@@ -185,8 +185,9 @@ export function useMapDocument(
       session?.editor.pauseEdits();
       try {
         if (session) {
+          // 还没看全过（刚建好就离开，如开发版的严格模式卸了又装）的镜头不记：记下就会把没摆好的 0,0 还回去
           const { x, y, scale } = session.editor.map.view;
-          lastCamera = { name: session.name, sheet: session.sheet, sheetId: session.sheetId, x, y, scale };
+          lastCamera = session.editor.fitNext ? undefined : { name: session.name, sheet: session.sheet, sheetId: session.sheetId, x, y, scale };
           try { session.editor.commitText(); } finally { session.save.close(); }
         }
       } finally {

@@ -44,6 +44,7 @@ function Shell() {
   const [setSection, setSetSection] = useState<SetSection>("agent");
   const [source, setSource] = useState<{ material: string; passage: number | null } | null>(null);
   const sourceTrigger = useRef<HTMLElement | null>(null);
+  const bookRequest = useRef(0);
   const [libRequest, setLibRequest] = useState<LibRequest | null>(null);
   const [side, setSide] = useState(false);
   const [tags, setTags] = useState(false);
@@ -87,7 +88,7 @@ function Shell() {
 
   const openBook = useCallback((text: string, title: string, landing?: BookLanding) => {
     setReading(null);
-    setChat({ kind: "book", text, title: title ? `读《${title}》` : "读这本书", landing });
+    setChat({ kind: "book", text, title, request: ++bookRequest.current, landing });
     go("chat");
   }, [go]);
   const openSource = useCallback((material: string, passage: number | null = null) => {
@@ -139,7 +140,7 @@ function Shell() {
       openPassage: ({ material, passage, book }) => {
         if (!book) openSource(material, passage);
         else if (book.original) {
-          openBook(book.original.text, book.title, { unit: book.original.unit, seq: book.seq, translation: book.text });
+          openBook(book.original.text, "", { unit: book.original.unit, seq: book.seq, translation: book.text });
         } else openBook(book.text, book.title, { unit: book.unit, seq: book.seq });
       },
       openLibrary: (r) => {

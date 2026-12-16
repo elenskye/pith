@@ -201,40 +201,47 @@ pub fn map_source_candidates(
     state.with_db(|c| candidates(c))
 }
 
-#[derive(Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct SourceAt {
     pub material: String,
     pub text: Option<String>,
     pub title: String,
     pub unit: Option<i64>,
+    pub translation: Option<String>,
 }
 
 /// 书签可能代表一条文献的多份材料：先开解析好的书，再选有原文的材料。
 #[tauri::command(async)]
 pub fn map_source_where(state: tauri::State<crate::AppState>, key: String) -> Result<Option<SourceAt>, String> {
-    state.with_db(|c| {
-        let err = crate::common::err;
-        let mut query = c.prepare(
-            "SELECT m.uid, t.uid, COALESCE(NULLIF(t.title, ''), m.title),
-                    (SELECT MIN(p.unit) FROM concept_paragraphs p WHERE p.text_id = t.id AND p.role = 'body'),
-                    CASE WHEN t.uid IS NOT NULL THEN 0
-                         WHEN EXISTS (SELECT 1 FROM passages p WHERE p.material_id = m.id) THEN 1
-                         ELSE 2 END
-             FROM kb_materials m LEFT JOIN concept_texts t ON m.source_kind = 'concept_text' AND t.uid = m.source_ref
-             WHERE m.id = ?1",
-        ).map_err(err)?;
-        let mut best = None;
-        for id in scope(c, &[key])? {
-            let (at, rank) = query.query_row([id], |r| {
-                Ok((SourceAt { material: r.get(0)?, text: r.get(1)?, title: r.get(2)?, unit: r.get(3)? }, r.get::<_, i64>(4)?))
-            }).map_err(err)?;
-            if best.as_ref().is_none_or(|(_, previous)| rank < *previous) {
-                best = Some((at, rank));
-                if rank == 0 { break; }
-            }
+    state.with_db(|c| source_where(c, &key))
+}
+
+pub(super) fn source_where(c: &Connection, key: &str) -> Result<Option<SourceAt>, String> {
+    let err = crate::common::err;
+    let mut query = c.prepare(
+        "SELECT m.uid, COALESCE(o.uid, t.uid),
+                COALESCE(NULLIF(COALESCE(o.title, t.title), ''), NULLIF(i.title, ''), m.title),
+                (SELECT MIN(p.unit) FROM concept_paragraphs p WHERE p.text_id = COALESCE(o.id, t.id) AND p.role = 'body'),
+                CASE WHEN o.id IS NOT NULL THEN t.uid END,
+                CASE WHEN t.uid IS NOT NULL THEN 0
+                     WHEN EXISTS (SELECT 1 FROM passages p WHERE p.material_id = m.id) THEN 1
+                     ELSE 2 END
+         FROM kb_materials m LEFT JOIN concept_texts t ON m.source_kind = 'concept_text' AND t.uid = m.source_ref
+         LEFT JOIN concept_texts o ON o.id = t.original_id
+         LEFT JOIN items i ON i.id = CASE WHEN o.id IS NOT NULL THEN o.item_id ELSE t.item_id END
+         WHERE m.id = ?1",
+    ).map_err(err)?;
+    let mut best = None;
+    for id in scope(c, &[key.to_string()])? {
+        let (at, rank) = query.query_row([id], |r| {
+            Ok((SourceAt { material: r.get(0)?, text: r.get(1)?, title: r.get(2)?, unit: r.get(3)?, translation: r.get(4)? }, r.get::<_, i64>(5)?))
+        }).map_err(err)?;
+        if best.as_ref().is_none_or(|(_, previous)| rank < *previous) {
+            best = Some((at, rank));
+            if rank == 0 { break; }
         }
-        Ok(best.map(|(at, _)| at))
-    })
+    }
+    Ok(best.map(|(at, _)| at))
 }
 
 #[tauri::command(async)]

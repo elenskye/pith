@@ -7,7 +7,7 @@
 //! - 只有「应用程序」里用正式数据目录的 Pith 用真的 Mathpix 和钥匙串；开发版、测试、指定了数据目录的打包版
 //!   用引擎的模拟服务（不联网、不花钱），`PITH_REAL_MODEL=1` 可以显式改用真接口。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -346,16 +346,17 @@ pub struct BookPassageAt {
     pub original: Option<BookPosition>,
 }
 
-/// 原文层的书和文本表共用 seq。译本另给第一段对齐的原著，阅读器在那一章打开指定的译本。
-pub fn passage_at(c: &Connection, uid: &str, seq: i64) -> Result<Option<BookPassageAt>, String> {
+/// 原文层的书和文本表共用 seq。译本附注沿所附正文找原著，落点保留附注自己的 seq。
+pub fn passage_at(c: &Connection, uid: &str, seq: i64, material_title: &str) -> Result<Option<BookPassageAt>, String> {
     let row = c.query_row(
-        "SELECT p.unit, t.title, o.uid FROM concept_paragraphs p
-         JOIN concept_texts t ON t.id = p.text_id LEFT JOIN concept_texts o ON o.id = t.original_id
+        "SELECT p.unit, COALESCE(NULLIF(t.title, ''), NULLIF(?3, ''), i.title, ''), o.uid, p.attached
+         FROM concept_paragraphs p JOIN concept_texts t ON t.id = p.text_id
+         LEFT JOIN concept_texts o ON o.id = t.original_id LEFT JOIN items i ON i.id = t.item_id
          WHERE t.uid = ?1 AND p.seq = ?2",
-        params![uid, seq],
-        |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+        params![uid, seq, material_title],
+        |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<i64>>(3)?)),
     ).optional().map_err(err)?;
-    let Some((unit, title, original_uid)) = row else { return Ok(None) };
+    let Some((unit, title, original_uid, attached)) = row else { return Ok(None) };
     let seq = seq as usize;
     let mut original = None;
     if let Some(o) = original_uid {
@@ -363,7 +364,10 @@ pub fn passage_at(c: &Connection, uid: &str, seq: i64) -> Result<Option<BookPass
             Some(a) => Some(a),
             None => load_books(c, &o, Some(uid))?.alignment,
         };
-        if let Some(other_seq) = alignment.and_then(|a| a.original_of(seq).into_iter().next()) {
+        if let Some(other_seq) = alignment.and_then(|a| {
+            a.original_of(seq).into_iter().next()
+                .or_else(|| attached.and_then(|body| a.original_of(body as usize).into_iter().next()))
+        }) {
             let other_unit = c.query_row(
                 "SELECT p.unit FROM concept_paragraphs p JOIN concept_texts t ON t.id = p.text_id WHERE t.uid = ?1 AND p.seq = ?2",
                 params![o, other_seq as i64], |r| Ok(r.get::<_, i64>(0)? as usize),
@@ -638,33 +642,81 @@ pub fn concept_text_get(state: State<AppState>, uid: String) -> Result<TextView,
 /// 一章的段落（原著）和对齐的译本那一章（含旁注、注释）、紧挨在前面的导读
 #[tauri::command(async)]
 pub fn concept_unit_get(state: State<AppState>, uid: String, unit: usize, translation: Option<String>) -> Result<UnitView, String> {
-    state.with_db(|c| {
-        let l = load_books(c, &uid, translation.as_deref())?;
-        let t = &l.original;
-        let info = unit_infos(t, l.alignment.as_ref()).into_iter().find(|u| u.index == unit).ok_or("找不到这一章")?;
-        let paragraphs: Vec<ParaView> = t.paragraphs.iter().filter(|p| p.unit == unit).map(|p| para_view(p, l.alignment.as_ref().map(|a| a.other_of(p.seq)).unwrap_or_default())).collect();
-        let mut translation = Vec::new();
-        let mut aligned = false;
-        let (mut merged, mut unmatched) = (0, 0);
-        if let (Some((_, zh)), Some(al)) = (&l.translation, &l.alignment)
-            && let Some(ua) = al.units.iter().find(|u| u.unit == unit)
-            && let Some(zu) = ua.other_unit
-        {
-            aligned = ua.aligned;
-            (merged, unmatched) = (ua.merged, ua.unmatched);
-            // 紧挨在前面的导读
-            let mut g = zu;
-            let mut guides = Vec::new();
-            while g > 0 && zh.units[g - 1].kind == UnitKind::Guide {
-                g -= 1;
-                guides.push(g);
-            }
-            guides.reverse();
-            for gu in guides {
-                translation.extend(zh.paragraphs.iter().filter(|p| p.unit == gu).map(|p| para_view(p, Vec::new())));
-            }
-            translation.extend(zh.paragraphs.iter().filter(|p| p.unit == zu).map(|p| para_view(p, al.original_of(p.seq))));
+    state.with_db(|c| unit_view(c, &uid, unit, translation.as_deref()))
+}
+
+fn unit_view(c: &Connection, uid: &str, unit: usize, translation: Option<&str>) -> Result<UnitView, String> {
+    let l = load_books(c, uid, translation)?;
+    let t = &l.original;
+    let info = unit_infos(t, l.alignment.as_ref()).into_iter().find(|u| u.index == unit).ok_or("找不到这一章")?;
+    let paragraphs: Vec<ParaView> = t.paragraphs.iter().filter(|p| p.unit == unit).map(|p| para_view(p, l.alignment.as_ref().map(|a| a.other_of(p.seq)).unwrap_or_default())).collect();
+    let mut translation = Vec::new();
+    let mut aligned = false;
+    let (mut merged, mut unmatched) = (0, 0);
+    if let (Some((_, zh)), Some(al)) = (&l.translation, &l.alignment)
+        && let Some(ua) = al.units.iter().find(|u| u.unit == unit)
+        && let Some(zu) = ua.other_unit
+    {
+        aligned = ua.aligned;
+        (merged, unmatched) = (ua.merged, ua.unmatched);
+        // 紧挨在前面的导读
+        let mut g = zu;
+        let mut guides = Vec::new();
+        while g > 0 && zh.units[g - 1].kind == UnitKind::Guide {
+            g -= 1;
+            guides.push(g);
         }
-        Ok(UnitView { unit: info, paragraphs, translation, aligned, merged, unmatched })
-    })
+        guides.reverse();
+        for gu in guides {
+            translation.extend(zh.paragraphs.iter().filter(|p| p.unit == gu).map(|p| para_view(p, Vec::new())));
+        }
+        let body: HashSet<_> = zh.paragraphs.iter().filter(|p| p.unit == zu && p.role == Role::Body).map(|p| p.seq).collect();
+        translation.extend(zh.paragraphs.iter().filter(|p| {
+            p.unit == zu || (matches!(p.role, Role::Sidenote | Role::Note) && p.attached.is_some_and(|seq| body.contains(&seq)))
+        }).map(|p| para_view(p, al.original_of(p.seq))));
+    }
+    Ok(UnitView { unit: info, paragraphs, translation, aligned, merged, unmatched })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_books_uses_the_requested_translation_and_checks_its_link() {
+        let (_dir, state, en, zh, _) = crate::concept::tests::library_with_books("concept-picked-translation");
+        state.with_db(|c| {
+            let mut text = store::text_load(c, &zh)?;
+            text.title = "另一份中译".into();
+            let newer = save_text_in(c, &text, &store::Meta::default(), None, None, "second", Some(&en))?;
+            assert_eq!(load_books(c, &en, None)?.translation.unwrap().0, newer);
+            let selected = load_books(c, &en, Some(&zh))?;
+            assert_eq!(selected.translation.unwrap().0, zh);
+            assert_eq!(selected.alignment, store::alignment_load(c, &en, &zh)?);
+            store::text_link(c, &zh, None, &apptext::now_iso())?;
+            assert_eq!(load_books(c, &en, Some(&zh)).err().as_deref(), Some("这份译本已经改了关联。"));
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn unit_view_includes_translation_notes_attached_from_another_unit() {
+        let (_dir, state, en, zh, _) = crate::concept::tests::library_with_books("concept-translation-notes");
+        state.with_db(|c| {
+            let text = store::text_load(c, &zh)?;
+            let note = text.paragraph("I.i.3 旁注").unwrap();
+            let body = note.attached.unwrap();
+            let other_unit = text.paragraph("I.iii.1").unwrap().unit;
+            c.execute("UPDATE concept_paragraphs SET unit = ?1 WHERE text_id = ?2 AND seq = ?3",
+                params![other_unit as i64, store::text_id(c, &zh)?, note.seq as i64]).map_err(err)?;
+            let at = passage_at(c, &zh, note.seq as i64, &text.title)?.unwrap();
+            let original = at.original.unwrap();
+            assert_eq!(original.text, en);
+            let view = unit_view(c, &en, original.unit, Some(&zh))?;
+            assert!(view.aligned);
+            assert!(view.translation.iter().any(|p| p.seq == body && p.role == Role::Body));
+            assert_eq!(view.translation.iter().filter(|p| p.seq == at.position.seq && p.attached == Some(body)).count(), 1);
+            Ok(())
+        }).unwrap();
+    }
 }

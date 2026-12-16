@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { passageTitle, refsWithoutSources } from "./refs.ts";
+import { passageBadges, passageTitle, refsWithoutSources } from "./refs.ts";
 
 test("拉入标题取第一句，认中英文标点和换行", () => {
   for (const stop of ["。", "？", "！", "；", ".", "?", "!", ";", "\n", "\r\n"]) {
@@ -32,4 +32,18 @@ test("摘书只摘属于这些书的编号，保留原顺序和未知编号", ()
   assert.deepEqual(refsWithoutSources(refs, new Set(["item:wealth", "source:workshop"]), sources), ["P999", "W7", "P21"]);
   assert.deepEqual(refsWithoutSources(refs, new Set(), sources), refs);
   assert.deepEqual(refs, ["P12", "W3", "P999", "W7", "P13", "P21"]);
+});
+
+test("每份原文保留主题里的首个编号，实心按挂载次序，空心按首次出现次序", () => {
+  const refs = ["P23", "W7", "P12", "W8", "P999", "P24", "P13", "P999", "W99"];
+  const sources = new Map([
+    ["P23", "item:second"], ["P24", "item:second"],
+    ["P12", "item:first"], ["P13", "item:first"],
+    ["W7", "source:removed"], ["W8", "source:removed"],
+  ]);
+  assert.deepEqual(passageBadges(refs, sources, new Map([["item:first", 1], ["item:second", 2]])), [
+    { number: 1, ref: "P12" }, { number: 2, ref: "P23" },
+    { number: 0, ref: "W7" }, { number: 0, ref: "P999" }, { number: 0, ref: "W99" },
+  ]);
+  assert.deepEqual(passageBadges([], sources, new Map()), []);
 });

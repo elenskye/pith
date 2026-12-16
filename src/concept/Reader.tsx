@@ -9,6 +9,7 @@ import { api, type ConceptPara, type ConceptRole, type ConceptUnitView } from "@
 import { Notice, Page } from "@/shared/parts";
 import { useStoredState } from "@/shared/ui";
 import type { BookLanding } from "@/app/nav";
+import { attachedNotes } from "./notes";
 
 const ROLE: Record<ConceptRole, string> = { body: "正文", heading: "标题", sidenote: "旁注", note: "注释", guide: "导读", matter: "前后附" };
 
@@ -69,7 +70,9 @@ function Apparatus({ p, focus }: { p: ConceptPara; focus?: boolean }) {
 
 function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { label: string; onClick?: () => void }[]; landing?: BookLanding }) {
   const [storedMode, setMode] = useStoredState<Mode>("concept.mode", "both");
-  const [showLanding, setShowLanding] = useState(() => landing?.seq !== undefined && storedMode === (landing.translation ? "en" : "zh"));
+  const [showLanding, setShowLanding] = useState(() =>
+    landing?.seq !== undefined ? storedMode === (landing.translation ? "en" : "zh") : !!landing?.translation,
+  );
   const mode = showLanding ? "both" : storedMode;
   const passageList = useRef<HTMLDivElement>(null);
   const isTarget = (p: ConceptPara, translation = false) => !!landing && landing.seq === p.seq && !!landing.translation === translation;
@@ -79,6 +82,8 @@ function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { la
   const zhBySeq = useMemo(() => new Map(view.translation.map((p) => [p.seq, p])), [view.translation]);
   const guides = view.translation.filter((p) => p.role === "guide");
   const body = view.paragraphs.filter((p) => p.role === "body");
+  const notes = useMemo(() => attachedNotes(view.paragraphs), [view.paragraphs]);
+  const translationNotes = useMemo(() => attachedNotes(view.translation), [view.translation]);
   const hasZh = view.translation.length > 0;
   const showZh = hasZh && mode !== "en";
   const showEn = mode !== "zh" || !hasZh;
@@ -134,7 +139,7 @@ function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { la
             </>
           )}
           {g.en.map((p) => {
-            const ownNotes = view.paragraphs.filter((x) => x.attached === p.seq && (x.role === "sidenote" || x.role === "note"));
+            const ownNotes = notes.get(p.seq) ?? [];
             return (
               <div key={p.seq} data-book-focus={isTarget(p) || undefined} className="col-span-full grid grid-cols-subgrid rounded">
                 <div className="pt-0.5 text-right">
@@ -164,11 +169,9 @@ function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { la
             {g.zh.map((zh) => (
               <div key={zh.seq} data-book-focus={isTarget(zh, true) || undefined} className="selectable rounded">
                 <Body p={zh} pages={false} />
-                {view.translation
-                  .filter((x) => x.attached === zh.seq && (x.role === "sidenote" || x.role === "note"))
-                  .map((n) => (
-                    <Apparatus key={n.seq} p={n} focus={isTarget(n, true)} />
-                  ))}
+                {translationNotes.get(zh.seq)?.map((n) => (
+                  <Apparatus key={n.seq} p={n} focus={isTarget(n, true)} />
+                ))}
               </div>
             ))}
           </div>
@@ -236,11 +239,9 @@ function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { la
                   <span className="pt-0.5 text-right t-tiny text-muted-foreground tabular-nums">{p.key}</span>
                   <div className="selectable t-item leading-relaxed">
                     {p.text}
-                    {view.translation
-                      .filter((x) => x.attached === p.seq && (x.role === "sidenote" || x.role === "note"))
-                      .map((n) => (
-                        <Apparatus key={n.seq} p={n} focus={isTarget(n, true)} />
-                      ))}
+                    {translationNotes.get(p.seq)?.map((n) => (
+                      <Apparatus key={n.seq} p={n} focus={isTarget(n, true)} />
+                    ))}
                   </div>
                 </div>
               ))
@@ -255,7 +256,8 @@ function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { la
                 <div key={p.seq} className="ml-[80px]">
                   <Apparatus p={p} focus={isTarget(p)} />
                 </div>
-              ) : isTarget(p) ? <Apparatus key={p.seq} p={p} focus /> : null,
+              ) : isTarget(p) && !(showEn && p.attached !== null && notes.get(p.attached)?.includes(p))
+                ? <Apparatus key={p.seq} p={p} focus /> : null,
             )}
         {!(mode === "zh" && hasZh && !view.aligned) && trailing.map(row)}
       </div>

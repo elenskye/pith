@@ -2,8 +2,8 @@
 import { KINDS, createProject, onRemoved, projects } from "./mockProject";
 import { handbook, handbookHandlers, levelOf, skillFiles } from "./mockHandbook";
 import { chatPreset, hasPreset, presetWindow } from "./mockModel";
-import { mockBookPosition, mockBookSources } from "./mockBook";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind, PassageAt } from "@/shared/ipc";
+import { mockBookPosition, mockBookSources, mockBookSummary } from "./mockBook";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind, MapHit, MapSource, PassageAt } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -16,7 +16,7 @@ const DEFAULT_PROMPT = "你是站主的研究助手，挑剔、追出处。先�
 let chatPrompt = DEFAULT_PROMPT;
 
 const m = (kind: MaterialKind, title: string, sub: string, body: string, days: number, src: Partial<Material> = {}): Material => ({
-  uid: uid("m"), kind, title, sub, body, sourceKind: null, sourceRef: null, createdAt: ago(days + 3), tendedAt: ago(days), passages: body ? 1 : 0, ...src,
+  uid: uid("m"), kind, title, sub, body, sourceKind: null, sourceRef: null, bookExists: false, createdAt: ago(days + 3), tendedAt: ago(days), passages: body ? 1 : 0, ...src,
 });
 
 const wnFull = m("full", "The Wealth of Nations", "Smith 1776 · 中英对照", "", 26, { sourceKind: "concept_text", sourceRef: "T-en", item: 1 });
@@ -56,6 +56,40 @@ wnFull.passages = book.length;
 const byKey = (k: string) => book.find((p) => p.key === k)!;
 // 1.3.0 第 3 期：本机文件的块（合成的）：Word 按小标题和段，字幕按时间点
 const filePara = (id: number, seq: number, role: "body" | "heading", unitLabel: string, loc: string, text: string): KbPassage => ({ id, seq, role, key: "", unitKey: "", unitLabel, page: null, text, attachment: null, pdfPage: null, anchor: `a${id}`, loc });
+// 合成原文，供 ?mock 走挂书、限定范围和拉入段落。
+export const mockMapMaterials: (MapSource & { passages: Omit<MapHit, "source">[] })[] = [
+  { key: "item:wealth", title: "分工与市场札记", group: "library", passages: [
+    { passage: "P12", at: "第一章 · 第 7 页", text: "分工使每个人能够专注于一道工序。制针工场把拉铁丝、剪截和磨尖分成不同的工作，工人反复练习后，动作更熟练，换工具的时间也少了。" },
+    { passage: "P13", at: "第三章 · 第 18 页", text: "市场的范围限制了分工。小镇上一名木匠往往兼做家具和修理，只有订单足够，他才可能专做其中一门。水路降低运输费用，把原先分隔的小市镇连在一起。对商人来说，路上少花一天，原先只能在附近卖的货物就可以运到更远的城镇。对工匠来说，这等于多了一群顾客，也使得购置专用工具变得合算。" },
+    { passage: "P14", at: "第五章 · 第 31 页", text: "价格的变化提示供求双方重新安排工作。当一种货物有余，商贩可以先减价，也可以把存货运往缺货的市场。" },
+  ] },
+  { key: "item:work", title: "交换、工时与账簿", group: "library", passages: [
+    { passage: "P21", at: "第二章 · 第 24 页", text: "工时账簿记下了工人在每道工序上花的时间。有了同一口径，才能比较分工前后的劳动投入。" },
+    { passage: "P22", at: "第四章 · 第 42 页", text: "鱼贩与菜贩交换货物时，往往要等到闭市。越难久放的货物越少被留到第二天，天气变化也会影响当天谈成的价格。" },
+    { passage: "P23", at: "第六章 · 第 53 页", text: "小额赊欠原本只凭记忆。商户来往多了以后，两边开始在账簿上各记一份，每到月末相互核对。" },
+  ] },
+  { key: "source:workshop", title: "城南工场调查", group: "sources", passages: [
+    { passage: "W1", at: "工序分配 · 第 2 段", text: "工场的分工随订单淡旺调整。旺季有人专门磨针，淡季则由同一名工人兼做磨针与检验。" },
+    { passage: "W2", at: "工具借用 · 第 4 段", text: "工场把常用的锉刀留在工位，较贵的量具由管事保管。借用记录使他们看清哪几个工位经常等同一把工具。" },
+    { passage: "W3", at: "收工时刻 · 第 7 段", text: "收工前，三组工人分别清点半成品。第二天的分工照手边材料重新分配，免得一道工序忙不过来，另一道工序没有活做。" },
+  ] },
+  { key: "source:port", title: "河港集市观察", group: "sources", passages: [
+    { passage: "W7", at: "渡口 · 第 1 段", text: "渡船增开以后，河两岸的市场开始在同一天开张。附近村子的货物当天就能送到集市。" },
+    { passage: "W8", at: "雨季 · 第 5 段", text: "雨季道路泥泞，船户仍可走水路。集市的鲜货来源因而从陆路沿线转到上下游的村庄。" },
+    { passage: "W9", at: "仓租 · 第 9 段", text: "货主愿意付一夜仓租，把布匹留到次日早市。仓里空位不足时，几家商户就合租一间，按各自存放的捆数分摊。" },
+  ] },
+];
+const mapMaterials = mockMapMaterials.map(({ key, title, group, passages }) => {
+  const material = m(group === "library" ? "full" : "web", title, "", "", 0, { passages: passages.length });
+  materials.push(material);
+  return {
+    key, material,
+    passages: passages.map(({ passage, text, at }, seq) => ({
+      handle: passage,
+      block: filePara(passage.startsWith("W") ? 8800 + Number(passage.slice(1)) : Number(passage.slice(1)), seq, "body", "", at, text),
+    })),
+  };
+});
 const FILE_PASSAGES: Record<string, KbPassage[]> = {
   "1": [
     filePara(8001, 0, "heading", "一、分工从哪来", "〈一、分工从哪来〉", "一、分工从哪来"),
@@ -1038,25 +1072,55 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   kb_material: ({ uid }) => {
     const x = materials.find((m) => m.uid === uid);
     if (!x) throw "这份原文不可用";
-    return x;
+    return { ...x, bookExists: x.sourceKind === "concept_text" && !!mockBookSummary(x.sourceRef) };
   },
   kb_passage_where: ({ passage }): PassageAt | null => {
-    const id = Number(String(passage).replace(/^P/i, ""));
+    const handle = typeof passage === "number" ? `P${passage}` : String(passage).toUpperCase();
+    for (const { material, passages } of mapMaterials) {
+      const p = passages.find(({ handle: ref, block }) => handle === ref || handle === `P${block.id}`);
+      if (p) return { material: material.uid, passage: p.block.id, book: null };
+    }
+    if (handle === `W${webPage.id}`) return { material: webMaterial.uid, passage: webPassage.id, book: null };
+    if (!/^P\d+$/.test(handle)) return null;
+    const id = Number(handle.slice(1));
     const fixture = mockBookSources.find((b) => b.passages.some((p) => p.id === id));
     if (fixture) {
       return { material: fixture.material, passage: id, book: mockBookPosition(fixture.text, fixture.passages.find((p) => p.id === id)!.key) };
     }
     const p = book.find((p) => p.id === id);
-    if (p) return { material: wnFull.uid, passage: id, book: mockBookPosition("T-en", p.key) };
+    if (p) return { material: wnFull.uid, passage: id, book: mockBookPosition("T-en", p.key || ` ${p.unitKey}`) };
     if (pdfPassages.some((p) => p.id === id)) return { material: pdfMaterial.uid, passage: id, book: null };
     if (webPassage.id === id) return { material: webMaterial.uid, passage: id, book: null };
     const ref = Object.keys(FILE_PASSAGES).find((key) => FILE_PASSAGES[key].some((p) => p.id === id));
     const x = ref ? materials.find((m) => m.sourceKind === "file" && m.sourceRef === ref) : undefined;
     return x ? { material: x.uid, passage: id, book: null } : null;
   },
+  map_source_where: ({ key }) => {
+    const source = mockBookSources.find((b) => b.key === key);
+    if (source) {
+      const book = mockBookSummary(source.text);
+      const target = mockBookSummary(book?.originalUid) ?? book;
+      const body = mockBookSources.find((b) => b.text === target?.uid)?.passages.find((p) => p.role === "body");
+      return {
+        material: source.material, text: target?.uid ?? null, title: target?.title ?? source.title,
+        unit: target && body ? mockBookPosition(target.uid, body.key)?.unit ?? null : null,
+        translation: book?.originalUid ? book.uid : null,
+      };
+    }
+    const material = mapMaterials.find((s) => s.key === key)?.material;
+    return material ? { material: material.uid, text: null, title: material.title, unit: null, translation: null } : null;
+  },
   kb_read: ({ material, unit, passage }) => {
     const x = materials.find((y) => y.uid === material);
     if (!x) throw "这份材料不存在了。";
+    const mapSource = mapMaterials.find((s) => s.material === x);
+    if (mapSource) {
+      const ps = mapSource.passages.map(({ block }) => block);
+      return {
+        units: [{ key: "", label: "", count: ps.length, chars: ps.reduce((a, p) => a + p.text.length, 0), first: ps[0].id }],
+        unit: 0, passages: ps, focus: ps.find((p) => p.id === passage)?.id ?? null, pairs: {}, pairTitle: null,
+      };
+    }
     if (x.sourceKind === "attachment") {
       const ps = x === pdfMaterial ? pdfPassages : [];
       const focus = ps.find((p) => p.id === passage)?.id ?? null;

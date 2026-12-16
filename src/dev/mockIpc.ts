@@ -4,7 +4,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { bookHandlers, mockBookSources } from "./mockBook";
 import { pithToolFamilies, pithToolsMatrix, setConfront, setPithTool } from "./mockHandbook";
-import { chatHandlers, lib } from "./mockChat";
+import { chatHandlers, lib, mockMapMaterials } from "./mockChat";
 import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
 import { intakeHandlers, intakeLib } from "./mockIntake";
@@ -64,31 +64,11 @@ import type {
 
 type Args = Record<string, unknown>;
 
-// 合成原文，供 ?mock 走挂书、限定范围和拉入段落。
 const mockMapSources: (MapSource & { passages: Omit<MapHit, "source">[] })[] = [
-  { key: "item:wealth", title: "分工与市场札记", group: "library", passages: [
-    { passage: "P12", at: "第一章 · 第 7 页", text: "分工使每个人能够专注于一道工序。制针工场把拉铁丝、剪截和磨尖分成不同的工作，工人反复练习后，动作更熟练，换工具的时间也少了。" },
-    { passage: "P13", at: "第三章 · 第 18 页", text: "市场的范围限制了分工。小镇上一名木匠往往兼做家具和修理，只有订单足够，他才可能专做其中一门。水路降低运输费用，把原先分隔的小市镇连在一起。对商人来说，路上少花一天，原先只能在附近卖的货物就可以运到更远的城镇。对工匠来说，这等于多了一群顾客，也使得购置专用工具变得合算。" },
-    { passage: "P14", at: "第五章 · 第 31 页", text: "价格的变化提示供求双方重新安排工作。当一种货物有余，商贩可以先减价，也可以把存货运往缺货的市场。" },
-  ] },
-  { key: "item:work", title: "交换、工时与账簿", group: "library", passages: [
-    { passage: "P21", at: "第二章 · 第 24 页", text: "工时账簿记下了工人在每道工序上花的时间。有了同一口径，才能比较分工前后的劳动投入。" },
-    { passage: "P22", at: "第四章 · 第 42 页", text: "鱼贩与菜贩交换货物时，往往要等到闭市。越难久放的货物越少被留到第二天，天气变化也会影响当天谈成的价格。" },
-    { passage: "P23", at: "第六章 · 第 53 页", text: "小额赊欠原本只凭记忆。商户来往多了以后，两边开始在账簿上各记一份，每到月末相互核对。" },
-  ] },
-  { key: "source:workshop", title: "城南工场调查", group: "sources", passages: [
-    { passage: "W1", at: "工序分配 · 第 2 段", text: "工场的分工随订单淡旺调整。旺季有人专门磨针，淡季则由同一名工人兼做磨针与检验。" },
-    { passage: "W2", at: "工具借用 · 第 4 段", text: "工场把常用的锉刀留在工位，较贵的量具由管事保管。借用记录使他们看清哪几个工位经常等同一把工具。" },
-    { passage: "W3", at: "收工时刻 · 第 7 段", text: "收工前，三组工人分别清点半成品。第二天的分工照手边材料重新分配，免得一道工序忙不过来，另一道工序没有活做。" },
-  ] },
-  { key: "source:port", title: "河港集市观察", group: "sources", passages: [
-    { passage: "W7", at: "渡口 · 第 1 段", text: "渡船增开以后，河两岸的市场开始在同一天开张。附近村子的货物当天就能送到集市。" },
-    { passage: "W8", at: "雨季 · 第 5 段", text: "雨季道路泥泞，船户仍可走水路。集市的鲜货来源因而从陆路沿线转到上下游的村庄。" },
-    { passage: "W9", at: "仓租 · 第 9 段", text: "货主愿意付一夜仓租，把布匹留到次日早市。仓里空位不足时，几家商户就合租一间，按各自存放的捆数分摊。" },
-  ] },
+  ...mockMapMaterials,
   ...mockBookSources.map(({ key, title, passages }) => ({
     key, title, group: "library" as const,
-    passages: passages.filter((p) => p.role === "body").map((p) => ({ passage: `P${p.id}`, at: p.key, text: p.text })),
+    passages: passages.filter((p) => p.role === "body" || p.role === "sidenote").map((p) => ({ passage: `P${p.id}`, at: p.key, text: p.text })),
   })),
 ];
 const mockMapHits = mockMapSources.flatMap(({ key, passages }) => passages.map((hit) => ({ ...hit, source: key })));
@@ -100,12 +80,13 @@ mockPrices.children!.attached![1].pith = { refs: ["P14", "W7"] };
 
 const readingSheet = newSheet("right");
 readingSheet.title = readingSheet.rootTopic.title = "国富论 · 读书示例";
-readingSheet.pith = { sources: [mockBookSources[0].key] };
+readingSheet.pith = { sources: mockBookSources.map((source) => source.key) };
 readingSheet.rootTopic.children = { attached: [
   { title: "制针工场", refs: ["P9002"] },
-  { title: "市场的范围", refs: ["P9006", "P9005"] },
-  { title: "水运", refs: ["P9007"] },
+  { title: "市场的范围", refs: ["P9010", "P9009"] },
+  { title: "水运", refs: ["P9011"] },
   { title: "中译", refs: ["P9104"] },
+  { title: "中译旁注", refs: ["P9109"] },
   { title: "PDF", refs: ["P7010"] },
 ].map(({ title, refs }) => ({ id: newId(), class: "topic", title, pith: { refs } })) };
 
@@ -818,10 +799,6 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   map_delete: ({ name }) => { mockMaps.delete(String(name)); },
   map_source_candidates: () => mockMapSources.map(({ passages: _, ...source }) => source),
-  map_source_where: ({ key }) => {
-    const source = mockBookSources.find((b) => b.key === key);
-    return source ? { material: source.material, text: source.text, title: source.title, unit: 0 } : null;
-  },
   map_source_search: ({ sources, query, limit = 8 }) => {
     const scope = new Set(sources as string[]);
     const text = String(query).trim().toLowerCase();

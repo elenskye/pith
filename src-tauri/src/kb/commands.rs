@@ -146,7 +146,7 @@ pub enum PassageRef {
     Handle(String),
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn kb_passage_where(state: State<AppState>, passage: PassageRef) -> Result<Option<PassageAt>, String> {
     let handle = match passage {
         PassageRef::Id(id) => Some(Handle::P(id)),
@@ -172,13 +172,13 @@ pub fn passage_where(c: &rusqlite::Connection, handle: Handle) -> Result<Option<
         }
     };
     let row = c.query_row(
-        "SELECT m.uid, CASE WHEN m.source_kind = 'concept_text' THEN m.source_ref END, p.seq
+        "SELECT m.uid, CASE WHEN m.source_kind = 'concept_text' THEN m.source_ref END, p.seq, m.title
          FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE p.id = ?1",
-        params![passage], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?, r.get(2)?)),
+        params![passage], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?, r.get(2)?, r.get::<_, String>(3)?)),
     ).optional().map_err(err)?;
-    let Some((material, text, seq)) = row else { return Ok(None) };
+    let Some((material, text, seq, title)) = row else { return Ok(None) };
     let book = match text {
-        Some(uid) => crate::concept::commands::passage_at(c, &uid, seq)?,
+        Some(uid) => crate::concept::commands::passage_at(c, &uid, seq, &title)?,
         None => None,
     };
     Ok(Some(PassageAt { material, passage, book }))

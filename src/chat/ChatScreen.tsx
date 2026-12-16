@@ -282,8 +282,7 @@ function BookThread({ book }: { book: BookTarget }) {
     <div className="thread-screen">
       <div className="thread is-wide">
         <div className="art">
-          <Header kicker="读书" stage={2} title={book.title} />
-          <BookHost book={book} />
+          <BookHost book={book} renderHeader={(title) => <Header kicker="读书" stage={2} title={title} />} />
         </div>
       </div>
       <div className="composer-wrap">

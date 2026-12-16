@@ -99,7 +99,8 @@
   color: var(--color-on-accent);
   font: 700 var(--text-label)/1 var(--font-sans);
 }
-.tm-refs .ref { width: var(--tm-ref-size); height: var(--tm-ref-size); font-size: var(--tm-ref-font); pointer-events: auto; cursor: pointer; }
+.tm-refs .ref { width: var(--tm-ref-size); height: var(--tm-ref-size); font-size: var(--tm-ref-font); pointer-events: auto; cursor: inherit; }
+.tm-canvas:not(.tm-dragging, .tm-linking, .tm-sizing) .tm-refs .ref { cursor: pointer; }
 .tm-refs .ref.is-missing { border: var(--tm-border-width) solid var(--color-line-2); background: transparent; }
 .tm-canvas .tm-source-dim { opacity: .35; }
 .tm-number { flex: none; font: 600 var(--tm-leaf-font)/1 var(--font-sans); font-variant-numeric: tabular-nums; }
@@ -146,7 +147,7 @@
 .tm-source-chips .pith-tag > span { overflow: hidden; text-overflow: ellipsis; }
 .m-chips { max-width: 100%; max-height: 56px; overflow: auto; scrollbar-width: thin; }
 .m-chips .pith-tag:not(.is-on) { background: var(--color-page); }
-.tm-panel-sources { margin-bottom: var(--space-2); }
+.tm-panel-sources { gap: var(--space-1); margin-bottom: var(--space-2); }
 .tm-pick-short { display: none; }
 .tm-rename {
   display: block;

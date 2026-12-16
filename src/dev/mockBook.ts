@@ -1,5 +1,5 @@
 // 仅开发用：解析成文本、读书各命令在浏览器预览（?mock）里的模拟实现，由 mockIpc.ts 并进命令表。
-// 两本手写的小书（英文和合成中文各两章，第二章有两段原文对一段中译），给导图和书阅读器共用。
+// 两本手写的小书（英文和合成中文，第三章有两段原文对一段中译），给导图和书阅读器共用。
 // 这里只是一个内存里的小模型，大致模仿 Rust（src-tauri/src/concept/commands.rs），不是规则的来源。
 import type { ConceptPara, ConceptPreview, ConceptReparseResult, ConceptTextSettings, ConceptTextSummary, ConceptTextView, ConceptUnitInfo, ConceptUnitKind, ConceptUnitView, KbPassage, LocalStatus, PassageAt } from "@/shared/ipc";
 
@@ -22,20 +22,25 @@ const EN: MText = {
   pageSource: "epub page-list",
   units: [
     { index: 0, key: "I.i", label: "Of the Division of Labour", depth: 1, kind: "chapter" },
-    { index: 1, key: "I.iii", label: "That the Division of Labour is limited by the Extent of the Market", depth: 1, kind: "chapter" },
+    { index: 1, key: "I.ii", label: "Of the Principle which gives occasion to the Division of Labour", depth: 1, kind: "chapter" },
+    { index: 2, key: "I.iii", label: "That the Division of Labour is limited by the Extent of the Market", depth: 1, kind: "chapter" },
   ],
   paragraphs: [
     p(0, 0, "heading", " I.i", "CHAPTER I.\nOF THE DIVISION OF LABOUR."),
     p(1, 0, "body", "I.i.1", "The greatest improvements in the productive powers of labour seem to have been the effects of the division of labour.", "13"),
-    p(2, 0, "body", "I.i.2", "To take an example, the trade of a pin-maker; a workman not educated to this business could scarce make one pin in a day.", "14", { breaks: [{ at: 60, page: "15" }] }),
-    p(3, 0, "sidenote", "I.i.2 旁注", "Example of pin-making.", "14", { attached: 2 }),
-    p(4, 1, "heading", " I.iii", "CHAPTER III.\nTHAT THE DIVISION OF LABOUR IS LIMITED BY THE EXTENT OF THE MARKET."),
-    p(5, 1, "body", "I.iii.1", "As it is the power of exchanging that gives occasion to the division of labour, so the extent of this division must always be limited by the extent of that power.", "31"),
-    p(6, 1, "body", "I.iii.2", "There are some sorts of industry which can be carried on nowhere but in a great town.", "31"),
-    p(7, 1, "body", "I.iii.3", "As by means of water-carriage a more extensive market is opened, so it is upon the sea-coast that industry begins to improve.", "32"),
-    p(8, 1, "body", "I.iii.4", "A coastal vessel can carry a load that would take many wagons over land. A workshop that once served one town can take orders from the towns along its route. The market grows before the workshop changes the way it assigns its work.", "33"),
-    p(9, 1, "body", "I.iii.5", "An inland town receives the same opportunity when it can trade along a navigable river. Goods travel downstream to the coast, and orders return from buyers who could not have reached those producers by road.", "34"),
-    p(10, 1, "body", "I.iii.6", "Merchants first look at what can be carried regularly and at a price their buyers can pay. When a route becomes dependable, a producer can buy tools and train workers for orders that are no longer occasional.", "35"),
+    p(2, 0, "body", "I.i.3", "To take an example, the trade of a pin-maker; a workman not educated to this business could scarce make one pin in a day.", "14", { breaks: [{ at: 60, page: "15" }] }),
+    p(3, 0, "sidenote", "I.i.3 旁注", "Example of pin-making.", "14", { attached: 2 }),
+    p(4, 0, "body", "I.i.5", "This great increase of the quantity of work is owing to three different circumstances.", "16"),
+    p(5, 1, "heading", " I.ii", "CHAPTER II.\nOF THE PRINCIPLE WHICH GIVES OCCASION TO THE DIVISION OF LABOUR."),
+    p(6, 1, "body", "I.ii.1", "This division of labour is a consequence of the propensity to truck, barter, and exchange one thing for another.", "21"),
+    p(7, 1, "body", "I.ii.2", "It is not from the benevolence of the butcher, the brewer, or the baker that we expect our dinner, but from their regard to their own interest.", "22"),
+    p(8, 2, "heading", " I.iii", "CHAPTER III.\nTHAT THE DIVISION OF LABOUR IS LIMITED BY THE EXTENT OF THE MARKET."),
+    p(9, 2, "body", "I.iii.1", "As it is the power of exchanging that gives occasion to the division of labour, so the extent of this division must always be limited by the extent of that power.", "31"),
+    p(10, 2, "body", "I.iii.2", "There are some sorts of industry which can be carried on nowhere but in a great town.", "31"),
+    p(11, 2, "body", "I.iii.3", "As by means of water-carriage a more extensive market is opened, so it is upon the sea-coast that industry begins to improve.", "32"),
+    p(12, 2, "body", "I.iii.4", "A coastal vessel can carry a load that would take many wagons over land. A workshop that once served one town can take orders from the towns along its route. The market grows before the workshop changes the way it assigns its work.", "33"),
+    p(13, 2, "body", "I.iii.5", "An inland town receives the same opportunity when it can trade along a navigable river. Goods travel downstream to the coast, and orders return from buyers who could not have reached those producers by road.", "34"),
+    p(14, 2, "body", "I.iii.6", "Merchants first look at what can be carried regularly and at a price their buyers can pay. When a route becomes dependable, a producer can buy tools and train workers for orders that are no longer occasional.", "35"),
   ],
 };
 
@@ -52,13 +57,14 @@ const ZH: MText = {
   paragraphs: [
     p(0, 0, "heading", " I.i", "第一章 论分工"),
     p(1, 0, "body", "I.i.1", "劳动生产力最大的增进，似乎都是分工的结果。"),
-    p(2, 0, "body", "I.i.2", "拿制针业来说，一个没受过这门训练的工人，一天恐怕连一枚针也做不出来。"),
+    p(2, 0, "body", "I.i.3", "拿制针业来说，一个没受过这门训练的工人，一天恐怕连一枚针也做不出来。"),
     p(3, 1, "heading", " I.iii", "第三章 论分工受市场范围的限制"),
     p(4, 1, "body", "I.iii.1", "分工起因于交换的能力，所以分工的程度总要受交换能力大小的限制；有些行业只能在大城市里经营。"),
     p(5, 1, "body", "I.iii.2", "水运开拓了更大的市场，所以各种产业最先在沿海一带改良。"),
     p(6, 1, "body", "I.iii.3", "一艘沿海航船载的货，走陆路得用许多辆车。原先只为一座城镇供货的工场，现在能接沿途各镇的订单。市场先扩展，工场才重新分工。"),
     p(7, 1, "body", "I.iii.4", "内陆城镇也能借通航河流获得同样的机会。货物顺流而下运到海边，原先走陆路够不着的买家开始向这些生产者下单。"),
     p(8, 1, "body", "I.iii.5", "商人先看什么货能经常运、买家付不付得起。路线稳定以后，生产者才会为这些持续的订单添置工具、培训工人。"),
+    p(9, 0, "sidenote", "I.i.3 旁注", "制针工场的例子。", null, { attached: 2 }),
   ],
 };
 
@@ -66,16 +72,16 @@ const ZH: MText = {
 const PAIRS: [number, number][] = [
   [1, 1],
   [2, 2],
-  [5, 4],
-  [6, 4],
-  [7, 5],
-  [8, 6],
-  [9, 7],
-  [10, 8],
+  [9, 4],
+  [10, 4],
+  [11, 5],
+  [12, 6],
+  [13, 7],
+  [14, 8],
 ];
 const UNIT_ALIGN = [
   { unit: 0, otherUnit: 0, method: "exact" as const, confidence: 1, low: false, merged: 0 },
-  { unit: 1, otherUnit: 1, method: "fitted" as const, confidence: 0.82, low: false, merged: 1 },
+  { unit: 2, otherUnit: 1, method: "fitted" as const, confidence: 0.82, low: false, merged: 1 },
 ];
 
 /** 模拟文献库里那两本书（mockIpc.ts 的条目 6、7，附件 104、105） */
@@ -99,12 +105,16 @@ export const mockBookSources = texts.map(({ summary: s, text }, index) => ({
   })),
 }));
 
+export const mockBookSummary = (uid: string | null | undefined) => texts.find((t) => t.summary.uid === uid)?.summary;
+
 export function mockBookPosition(uid: string, key: string): PassageAt["book"] {
   const book = texts.find((t) => t.summary.uid === uid);
   const p = book?.text.paragraphs.find((p) => p.key === key);
   if (!book || !p) return null;
   const o = book.summary.originalUid && texts.find((t) => t.summary.uid === book.summary.originalUid);
-  const other = book.text === ZH && o && o.text === EN ? EN.paragraphs.find((p0) => PAIRS.some(([a, b]) => a === p0.seq && b === p.seq)) : undefined;
+  const otherSeq = book.text === ZH && o && o.text === EN
+    ? PAIRS.find(([, seq]) => seq === p.seq)?.[0] ?? PAIRS.find(([, seq]) => seq === p.attached)?.[0] : undefined;
+  const other = EN.paragraphs.find((p0) => p0.seq === otherSeq);
   return { text: uid, title: book.summary.title, unit: p.unit, seq: p.seq,
     original: other && o ? { text: o.summary.uid, unit: other.unit, seq: other.seq } : null };
 }

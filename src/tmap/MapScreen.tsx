@@ -395,7 +395,7 @@ export default function MapScreen() {
             const current = sourceJumps.next();
             const at = await api.mapSourceWhere(key).catch(() => null);
             if (signal.aborted || !current()) return;
-            if (at?.text) nav.openBook(at.text, at.title, at.unit === null ? undefined : { unit: at.unit });
+            if (at?.text) nav.openBook(at.text, at.title, at.unit === null ? undefined : { unit: at.unit, translation: at.translation ?? undefined });
             else if (at) nav.openSource(at.material);
             else nav.say("原文不可用");
           }} />

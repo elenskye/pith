@@ -133,6 +133,64 @@ fn passage_where_keeps_the_translation_and_its_aligned_original() {
 }
 
 #[test]
+fn passage_where_aligns_attached_translation_notes_through_their_body() {
+    use concept_engine::text::Role;
+    let (_dir, state, en, zh, _) = library_with_books("passage-where-translation-notes");
+    let (_, material) = shelve(&state, &en, &zh);
+    state.with_db(|c| {
+        let translation = crate::concept::store::text_load(c, &zh)?;
+        let alignment = crate::concept::store::alignment_load(c, &en, &zh)?.unwrap();
+        for role in [Role::Sidenote, Role::Note] {
+            let note = translation.paragraphs.iter().find(|p| p.role == role && p.attached.is_some()).unwrap();
+            assert!(alignment.original_of(note.seq).is_empty());
+            let p = passages::at(c, material, note.seq as i64)?.unwrap();
+            let body = passages::at(c, material, note.attached.unwrap() as i64)?.unwrap();
+            let body_at = passage_where(c, Handle::P(body.id))?.unwrap().book.unwrap();
+            let note_at = passage_where(c, Handle::P(p.id))?.unwrap().book.unwrap();
+            assert_eq!((note_at.position.text.as_str(), note_at.position.unit, note_at.position.seq), (zh.as_str(), note.unit, note.seq));
+            assert!(body_at.original.is_some());
+            assert_eq!(note_at.original, body_at.original);
+        }
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn passage_where_keeps_readable_material_when_the_book_is_deleted() {
+    let (_dir, state, en, zh, _) = library_with_books("passage-where-deleted-book");
+    let (material, _) = shelve(&state, &en, &zh);
+    state.with_db(|c| {
+        let uid = store::by_source(c, "concept_text", &en)?.unwrap();
+        let p = passages::all(c, material)?.into_iter().find(|p| p.role == "body").unwrap();
+        assert!(store::material_get(c, &uid)?.book_exists);
+        assert!(passage_where(c, Handle::P(p.id))?.unwrap().book.is_some());
+        crate::concept::store::text_delete(c, &en)?;
+        let after = store::material_get(c, &uid)?;
+        assert!(!after.book_exists);
+        assert_eq!(after.source_ref.as_deref(), Some(en.as_str()));
+        assert_eq!(passage_where(c, Handle::P(p.id))?, Some(PassageAt { material: uid, passage: p.id, book: None }));
+        assert_eq!(passages::at(c, material, p.seq)?.unwrap().text, p.text);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn passage_where_falls_back_to_material_and_library_titles() {
+    let (_dir, state, en, zh, item) = library_with_books("passage-where-title");
+    let (material, _) = shelve(&state, &en, &zh);
+    state.with_db(|c| {
+        let p = passages::all(c, material)?.into_iter().find(|p| p.role == "body").unwrap();
+        c.execute("UPDATE concept_texts SET title = '' WHERE uid = ?1", [&en]).unwrap();
+        c.execute("UPDATE kb_materials SET title = '材料题名' WHERE id = ?1", [material]).unwrap();
+        assert_eq!(passage_where(c, Handle::P(p.id))?.unwrap().book.unwrap().title, "材料题名");
+        c.execute("UPDATE kb_materials SET title = '' WHERE id = ?1", [material]).unwrap();
+        let title: String = c.query_row("SELECT title FROM items WHERE id = ?1", [item], |r| r.get(0)).unwrap();
+        assert_eq!(passage_where(c, Handle::P(p.id))?.unwrap().book.unwrap().title, title);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn passage_where_leaves_a_pdf_in_the_source_panel() {
     let (_dir, state, _, attachment) = crate::pdf::tests::library_with(
         "passage-where-pdf", "合成 PDF", engine_pdf::samples::Sample::Mixed,

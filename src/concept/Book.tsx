@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpenText, LoaderCircle } from "lucide-react";
-import { api } from "@/shared/ipc";
+import { api, type ConceptTextSummary } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { NavItem, NavLabel, SideNav } from "@/app/SideNav";
 import type { BookLanding, BookTarget } from "@/app/nav";
@@ -17,17 +17,21 @@ type BookAt = { text: string | null; unit: number | null; landing?: BookLanding 
 const SHELF = { label: "书" };
 
 /** 书和侧栏；删掉一本书回到书架 */
-export function BookHost({ book }: { book: BookTarget }) {
+export function BookHost({ book, renderHeader }: { book: BookTarget; renderHeader: (title: string) => React.ReactNode }) {
   const [request, setRequest] = useState(book);
   const [at, setAt] = useState<BookAt>({ text: book.text, unit: book.landing?.unit ?? null, landing: book.landing });
+  const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList, staleTime: 0, enabled: !!at.text });
   if (request !== book) {
     setRequest(book);
     setAt({ text: book.text, unit: book.landing?.unit ?? null, landing: book.landing });
   }
+  const books = (texts.data ?? []).filter((t) => !t.originalUid || t.uid === at.text);
+  const active = books.find((t) => t.uid === at.text);
+  const title = active ? bookName(active) : (at.text === book.text && book.title) || SHELF.label;
   const shelf = { ...SHELF, onClick: () => setAt({ text: null, unit: null }) };
   let body: React.ReactNode;
   if (at.text && at.unit !== null) {
-    body = <UnitScreen key={JSON.stringify([at.text, at.unit, at.landing?.seq, at.landing?.translation])}
+    body = <UnitScreen key={JSON.stringify([at.text, at.unit, at.landing?.seq, at.landing?.translation, book.request])}
       textUid={at.text} unit={at.unit} landing={at.landing} crumbs={[shelf]} />;
   } else if (at.text) {
     body = <BookHome uid={at.text} shelf={shelf} onUnit={(unit) => setAt({ text: at.text, unit })} />;
@@ -35,31 +39,34 @@ export function BookHost({ book }: { book: BookTarget }) {
     body = <Shelf onOpen={(uid) => setAt({ text: uid, unit: null })} />;
   }
   return (
-    <div className={`skill-surface ${at.text ? "has-nav" : ""}`}>
-      {at.text && (
-        <div className="skill-nav no-swipe">
-          <BookSidebar at={at} onAt={setAt} />
-        </div>
-      )}
-      <div className="min-w-0">{body}</div>
-    </div>
+    <>
+      {renderHeader(title)}
+      <div className={`skill-surface ${at.text ? "has-nav" : ""}`}>
+        {at.text && (
+          <div className="skill-nav no-swipe">
+            <BookSidebar books={books} error={texts.error} at={at} onAt={setAt} />
+          </div>
+        )}
+        <div className="min-w-0">{body}</div>
+      </div>
+    </>
   );
 }
 
+const bookName = (text: ConceptTextSummary) => text.title || text.itemTitle || "（无标题）";
+
 /** 侧栏：书 → 章。书是解析过的原著（译本挂在原著下面，不单列） */
-function BookSidebar({ at, onAt }: { at: BookAt; onAt: (at: BookAt) => void }) {
-  const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList, staleTime: 0 });
-  const books = (texts.data ?? []).filter((t) => !t.originalUid || t.uid === at.text);
+function BookSidebar({ books, error, at, onAt }: { books: ConceptTextSummary[]; error: Error | null; at: BookAt; onAt: (at: BookAt) => void }) {
   const view = useQuery({ queryKey: ["conceptText", at.text], queryFn: () => api.conceptTextGet(at.text!), enabled: !!at.text });
   const chapters = (view.data?.units ?? []).filter((u) => u.body > 0 || u.index === at.unit);
   return (
     <SideNav title="书">
       <NavItem icon={<BookOpenText size={14} />} label="书" active={!at.text} onClick={() => onAt({ text: null, unit: null })} />
-      {texts.error && <p className="selectable px-2 t-small text-destructive">{String(texts.error)}</p>}
+      {error && <p className="selectable px-2 t-small text-destructive">{String(error)}</p>}
       {books.map((b) => (
         <div key={b.uid} className="mt-1">
           <NavItem
-            label={b.title || b.itemTitle || "（无标题）"}
+            label={bookName(b)}
             sub={[b.language === "zh" ? "中文" : "英文", b.translationUid ? "有中译" : null, b.hasPages ? "有页码" : null].filter(Boolean).join(" · ")}
             active={at.text === b.uid && at.unit === null}
             onClick={() => onAt({ text: b.uid, unit: null })}
@@ -145,6 +152,7 @@ function BookHome({ uid, shelf, onUnit }: { uid: string; shelf: { label: string;
     try {
       await api.conceptTextDelete(uid);
       qc.invalidateQueries({ queryKey: ["conceptTexts"] });
+      qc.invalidateQueries({ queryKey: ["source"] });
       shelf.onClick();
     } catch (e) {
       ui.notify(String(e), "error");

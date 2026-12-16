@@ -7,6 +7,49 @@ use crate::project::undo;
 
 const SHEET: &str = r#"[{"id":"s1","class":"sheet","title":"画布 1","rootTopic":{"id":"r1","class":"topic","title":"分工","structureClass":"org.xmind.ui.logic.right","children":{"attached":[{"id":"t1","title":"市场范围 [P3]","zz":1}]}},"extra":{"b":1,"a":2}}]"#;
 
+#[test]
+fn map_source_where_prefers_books_then_materials_with_passages() {
+    use crate::kb::{passages, store};
+    let c = crate::db::tests::memory_db();
+    let now = "2026-12-16T00:00:00Z";
+    let item = crate::edit::item_create(&c, "book", None).unwrap();
+    let uid: String = c.query_row("SELECT uid FROM items WHERE id = ?1", [item], |r| r.get(0)).unwrap();
+    let key = format!("item:{uid}");
+    let empty = store::material_add(&c, &store::Material { kind: "full".into(), title: "空材料".into(), ..Default::default() }, now).unwrap();
+    let excerpt = store::material_add(&c, &store::Material { kind: "full".into(), title: "有原文的材料".into(), ..Default::default() }, now).unwrap();
+    c.execute("UPDATE kb_materials SET item_id = ?1 WHERE id IN (?2, ?3)", rusqlite::params![item, empty.id, excerpt.id]).unwrap();
+    assert!(sources::source_where(&c, "item:missing").unwrap().is_none());
+    assert_eq!(sources::source_where(&c, &key).unwrap().unwrap().material, empty.uid);
+    passages::write(&c, excerpt.id, &[passages::Block { role: "body".into(), text: "只有一段。".into(), ..Default::default() }]).unwrap();
+    let at = sources::source_where(&c, &key).unwrap().unwrap();
+    assert_eq!((at.material, at.text, at.unit), (excerpt.uid, None, None));
+
+    let text = concept_engine::fixture::english();
+    let first = text.paragraph("I.i.1").unwrap().unit;
+    assert!(text.paragraphs.iter().any(|p| p.unit < first));
+    let book = crate::concept::commands::save_text_in(&c, &text, &Default::default(), None, Some(item), "map-book", None).unwrap();
+    let material = store::by_source(&c, "concept_text", &book).unwrap().unwrap();
+    assert_eq!(sources::source_where(&c, &key).unwrap(), Some(sources::SourceAt {
+        material, text: Some(book), title: text.title, unit: Some(first as i64), translation: None,
+    }));
+}
+
+#[test]
+fn map_source_where_opens_the_original_with_the_attached_translation() {
+    let (_dir, state, en, zh, _) = crate::concept::tests::library_with_books("map-source-translation");
+    state.with_db(|c| {
+        let material = crate::kb::store::by_source(c, "concept_text", &zh)?.unwrap();
+        let item = crate::concept::store::text_row_get(c, &zh)?.item_id.unwrap();
+        let uid: String = c.query_row("SELECT uid FROM items WHERE id = ?1", [item], |r| r.get(0)).unwrap();
+        let text = crate::concept::store::text_load(c, &en)?;
+        let first = text.paragraph("I.i.1").unwrap().unit;
+        assert_eq!(sources::source_where(c, &format!("item:{uid}"))?, Some(sources::SourceAt {
+            material, text: Some(en), title: text.title, unit: Some(first as i64), translation: Some(zh),
+        }));
+        Ok(())
+    }).unwrap();
+}
+
 /// 交回的临时目录要留着：它一走，整个目录就删了
 fn setup(name: &str) -> (crate::db::tests::TempDir, PathBuf, Studio) {
     let dir = temp_dir(name);

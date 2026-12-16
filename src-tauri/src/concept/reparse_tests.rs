@@ -10,6 +10,7 @@ use super::reparse::{self, Reparsed};
 use super::store;
 use super::tests::library_with_books;
 use crate::AppState;
+use crate::kb::{cite::Handle, commands::passage_where, passages, store as materials};
 
 const INSERTED: &str = "A paragraph the new parser found in front of the chapter.";
 
@@ -87,12 +88,34 @@ fn shifted_paragraph_numbers_are_realigned() {
     let (_dir, state, en, zh, _) = library_with_books("concept-reparse-shift");
     let before = everything(&state, &en, &zh);
     let new = shifted(&before.bodies[0]);
+    let old_unit = before.bodies[0].paragraph("I.iii.1").unwrap().unit;
+    let seq = before.bodies[0].paragraphs.iter().find(|p| p.unit == old_unit).unwrap().seq as i64;
+    let (material, reference) = state.with_db(|c| {
+        let uid = materials::by_source(c, "concept_text", &en)?.unwrap();
+        let material = materials::material_id(c, &uid)?;
+        Ok((material, passages::at(c, material, seq)?.unwrap().id))
+    }).unwrap();
     reparse_with(&state, &en, &new).unwrap();
     let after = everything(&state, &en, &zh);
     // 原著换成新的；译本没动；对齐按新的原著重算
     assert!(after.bodies[0] == new && after.bodies[1] == before.bodies[1]);
     assert!(after.alignment.as_ref() == Some(&align::align(&new, &before.bodies[1])) && after.alignment != before.alignment);
     assert!(after.bodies[0].paragraph("I.i.1").is_some_and(|p| p.text == INSERTED));
+    state.with_db(|c| {
+        // 原文块号码沿用 seq，重解析后查到该位置现在所在的章。
+        let updated = passages::at(c, material, seq)?.unwrap();
+        let at = passage_where(c, Handle::P(reference))?.unwrap().book.unwrap();
+        let current = &new.paragraphs[seq as usize];
+        assert_ne!(current.unit, old_unit);
+        assert_eq!(updated.id, reference);
+        assert_eq!(updated.key, current.key);
+        assert_eq!((at.position.text, at.position.unit, at.position.seq), (en.clone(), current.unit, current.seq));
+        let shifted = new.paragraph("I.iii.1").unwrap();
+        let p = passages::at(c, material, shifted.seq as i64)?.unwrap();
+        let at = passage_where(c, Handle::P(p.id))?.unwrap().book.unwrap();
+        assert_eq!((at.position.unit, at.position.seq), (shifted.unit, shifted.seq));
+        Ok(())
+    }).unwrap();
 }
 
 #[test]

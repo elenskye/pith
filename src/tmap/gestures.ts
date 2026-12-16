@@ -127,6 +127,8 @@ function pointerDown(editor: MapEditor, event: PointerEvent) {
   if (event.button !== 0) return;
   const target = event.target as Element;
   if (target.closest("a, .smm-node-note, .smm-richtext-node-edit-wrap, .tm-note")) return;
+  const ref = target.closest<HTMLElement>("[data-tm-ref]");
+  if (ref) event.preventDefault();
   editor.map.richText.hideEditText();
   stopCamera(editor);
   editor.focus();
@@ -145,7 +147,7 @@ function pointerDown(editor: MapEditor, event: PointerEvent) {
   }
   if (editor.pointers.size !== 1) return;
   const topic = targetNode(editor, target);
-  const passage = target.closest<HTMLElement>("[data-tm-ref]")?.dataset.tmRef;
+  const passage = ref?.dataset.tmRef;
   const width = topic && target.closest("[data-tm-width]") ? topic.getData("customTextWidth") ?? Math.max(editor.look.n("leaf-min"), topic.width - 2 * (topic.getData("paddingX") ?? 0)) : undefined;
   const gesture: Gesture = { id: event.pointerId, start: point, camera: { x: editor.map.view.x, y: editor.map.view.y }, topic, passage, width, moved: false, touch };
   editor.gesture = gesture;

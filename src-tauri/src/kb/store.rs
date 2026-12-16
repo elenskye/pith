@@ -21,6 +21,9 @@ pub struct Material {
     pub source_kind: Option<String>,
     #[serde(default)]
     pub source_ref: Option<String>,
+    /// 这份材料对应的书还在，能从原文面板进阅读器。
+    #[serde(default)]
+    pub book_exists: bool,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -60,7 +63,8 @@ const MATERIAL_COLUMNS: &str = "m.uid, m.kind, m.title, m.sub, m.body, m.source_
      COALESCE(m.item_id, CASE m.source_kind
        WHEN 'attachment' THEN (SELECT a.item_id FROM attachments a WHERE a.id = CAST(m.source_ref AS INTEGER))
        WHEN 'concept_text' THEN (SELECT t.item_id FROM concept_texts t WHERE t.uid = m.source_ref)
-     END)";
+     END),
+     EXISTS (SELECT 1 FROM concept_texts t WHERE m.source_kind = 'concept_text' AND t.uid = m.source_ref)";
 
 fn material_row(r: &rusqlite::Row) -> rusqlite::Result<Material> {
     Ok(Material {
@@ -79,6 +83,7 @@ fn material_row(r: &rusqlite::Row) -> rusqlite::Result<Material> {
         picture: r.get(12)?,
         missing: r.get(13)?,
         item: r.get(14)?,
+        book_exists: r.get(15)?,
     })
 }
 

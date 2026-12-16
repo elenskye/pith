@@ -20,6 +20,7 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
   const [sourceKey, fileKey] = sourcePanelKeys(material);
   const meta = useQuery({ queryKey: sourceKey, queryFn: () => api.kbMaterial(material) });
   const m = meta.data;
+  const bookText = m?.bookExists ? m.sourceRef : null;
   const original = useQuery({
     queryKey: ["sourceText", material, unit, unit === null ? passage : null],
     queryFn: () => api.kbRead(material, unit, unit === null ? passage : null),
@@ -78,7 +79,7 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
             <X />
           </button>
         </header>
-        {m && (attachment !== null || localPdf !== null || m.url || canOpenFile || m.item != null || (m.sourceKind === "concept_text" && m.sourceRef)) && (
+        {m && (attachment !== null || localPdf !== null || m.url || canOpenFile || m.item != null || bookText) && (
           <div className="source-actions">
             {(attachment !== null || localPdf !== null) && (
               <button
@@ -93,17 +94,18 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
                 阅读
               </button>
             )}
-            {m.sourceKind === "concept_text" && m.sourceRef && (
+            {bookText && (
               <button className="pith-link" disabled={switching || (passage !== null && original.isPending)} onClick={async () => {
                 if (!focused) {
-                  nav.openBook(m.sourceRef!, m.title);
+                  nav.openBook(bookText, m.title);
                   return;
                 }
                 const mine = jumps.next();
                 const at = await api.kbPassageWhere(focused.id).catch(() => null);
                 if (!mine()) return;
                 if (at?.book) nav.openPassage(at);
-                else nav.say(`P${focused.id} 不可用`);
+                else if (!at) nav.say(`P${focused.id} 不可用`);
+                else void qc.invalidateQueries({ queryKey: sourceKey, exact: true });
               }}>
                 读书
               </button>

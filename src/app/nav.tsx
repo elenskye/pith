@@ -6,7 +6,7 @@ export type Screen = "chat" | "mai" | "map" | "lib" | "set";
 
 export type MaiRequest = { focus?: string; lit?: string[]; local?: LocalGraph; uid?: string };
 export type BookLanding = { unit: number; seq?: number; translation?: string };
-export type BookTarget = { kind: "book"; text: string; title: string; landing?: BookLanding };
+export type BookTarget = { kind: "book"; text: string; title: string; request: number; landing?: BookLanding };
 
 /** 对话屏看的是什么：首页（null）、一段对话、一本书 */
 export type ChatTarget =

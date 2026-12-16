@@ -8,6 +8,7 @@ import type { MapEditor } from "./editor";
 import { avoid } from "./gestures";
 import { balanceSides, type Side } from "./layout";
 import { inkOn } from "./ops";
+import { passageBadges } from "./refs";
 import { escapeHtml, topicNumber, type Line, type Marker, type Point, type Structure, type Swatch, type Topic } from "./xmind";
 
 declare module "../vendor/simple-mind-map/index.js" {
@@ -98,15 +99,6 @@ export function buildRenderTree(editor: MapEditor): RenderTree {
     const radius = n(depth === 0 ? "root-radius" : "box-radius");
     const defaults = summary ? editor.look.theme.generalization : depth === 0 ? editor.look.theme.root : depth === 1 ? editor.look.theme.second : editor.look.theme.node;
     const rawImage = image ? editor.options.images.url(image.src) : undefined;
-    const refs = new Map<number, string>();
-    const missing = new Map<string, string>();
-    for (const ref of topic.refs) {
-      const source = editor.refSources.get(ref);
-      const index = source && sourceNumbers.get(source);
-      if (index) {
-        if (!refs.has(index)) refs.set(index, ref);
-      } else if (!missing.has(source ?? ref)) missing.set(source ?? ref, ref);
-    }
     const fillColor = (topic.fill === undefined ? style.fill : swatch(topic.fill)) ?? (underline ? "transparent" : depth === 0 ? editor.look.text : raised);
     const data: RenderData = {
       uid: topic.uid, text: topic.html ?? topic.title.split("\n").map((text) => `<p>${escapeHtml(text) || "<br>"}</p>`).join(""), richText: true, expand: true,
@@ -125,8 +117,7 @@ export function buildRenderTree(editor: MapEditor): RenderTree {
       image: rawImage || undefined, imageSize: rawImage ? { custom: true, width: image?.width || n("image-width"), height: image?.height || n("image-height") } : undefined,
       hyperlink: topic.href && safeHref(topic.href) ? topic.href : undefined, note: topic.note || undefined,
       pithMarkers: Object.keys(markerSvg).filter((marker) => topic.markers.includes(marker)), pithNumber: number,
-      pithPassages: [...[...refs].sort(([a], [b]) => a - b).map(([number, ref]) => ({ number, ref })),
-        ...[...missing.values()].map((ref) => ({ number: 0, ref }))],
+      pithPassages: passageBadges(topic.refs, editor.refSources, sourceNumbers),
       tag: topic.labels.map((text) => ({ text, style: { fill: tint, color: secondary, fontSize: n("tag-font"), height: n("tag-height") } })),
     };
     if (!topic.folded && topic.attached.length) {

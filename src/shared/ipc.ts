@@ -1028,6 +1028,7 @@ export type Material = {
   /** concept_text / web_page / attachment / file */
   sourceKind: string | null;
   sourceRef: string | null;
+  bookExists: boolean;
   createdAt: string;
   tendedAt: string;
   /** 切成了几块（书是段落数） */
@@ -1158,7 +1159,7 @@ export const api = {
   mapRename: (name: string, to: string) => invoke<string>("map_rename", { name, to }),
   mapDelete: (name: string) => invoke<void>("map_delete", { name }),
   mapSourceCandidates: () => invoke<MapSource[]>("map_source_candidates", {}),
-  mapSourceWhere: (key: string) => invoke<{ material: string; text: string | null; title: string; unit: number | null } | null>("map_source_where", { key }),
+  mapSourceWhere: (key: string) => invoke<{ material: string; text: string | null; title: string; unit: number | null; translation: string | null } | null>("map_source_where", { key }),
   mapSourceSearch: (sources: string[], query: string, limit?: number) => invoke<MapHit[]>("map_source_search", { sources, query, limit }),
   mapRefs: (handles: string[]) => invoke<Record<string, string>>("map_refs", { handles }),
   mapAiOpen: (session: string, map: string, sheetId: string) => invoke<null>("map_ai_open", { session, map, sheetId }),
