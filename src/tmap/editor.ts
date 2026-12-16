@@ -6,7 +6,7 @@ import { addBoundary, addSummary, annotationTitle, canAddAnnotation, cancelRelat
 import { center, fitView, reducedChanged, reveal, setCamera, stopCamera, zoomAt } from "./camera";
 import { bindGestures, clearGesture, type Gesture } from "./gestures";
 import { freezeMapSides } from "./layout";
-import { editResult, foldTarget, locateTopics, pushLimited, type Located } from "./ops";
+import { editResult, foldTarget, locateTopics, MapHistory, type Located } from "./ops";
 import { passageTitle, refsWithoutSources } from "./refs";
 import { applyAppearance, buildRenderTree, decorate, layoutOf, layoutOptions, layoutTheme, prefix, readTheme, refBadges, renderedSides, safeHref, showNote, stopRelayout, afterRender } from "./renderTree";
 import { applyTopicStyle, htmlToTitle, newTopic, prepareSheet, toXmind, type Background, type BranchColor, type Line, type MapPalette, type MapTree, type Marker, type Point, type Structure, type Swatch, type Topic, type TopicStyle, type TopicStyleUpdate, type XmindSheet } from "./xmind";
@@ -46,8 +46,7 @@ export class MapEditor {
   tree: MapTree;
   topics: Map<string, Located>;
   selected = new Set<string>();
-  private past: MapTree[] = [];
-  private future: MapTree[] = [];
+  private history = new MapHistory<MapTree, XmindSheet>(historyLimit);
   nodes = new Map<string, RenderNode>();
   look: ReturnType<typeof readTheme>;
   private themeObserver: MutationObserver;
@@ -301,8 +300,7 @@ export class MapEditor {
     this.map.richText.hideEditText(undefined, "cancel");
     this.original = original;
     this.tree = tree;
-    this.past = [];
-    this.future = [];
+    this.history.clear();
     this.loadVersion++;
     this.relationFrom = undefined;
     this.editNext = undefined;
@@ -320,33 +318,43 @@ export class MapEditor {
     this.refsReady = this.resolveRefs();
   }
 
+  /**
+   * 导图 AI 写了这张画布（`round` 是小窗的那一回）：安静换成磁盘上的新版，镜头、选中照旧；整回算撤销栈里的一步，
+   * ⌘Z 回到 AI 改之前（撤了照常自动存盘），⌘⇧Z 再回来。磁盘上就是这一版，不算改动、不存
+   */
+  adopt(sheet: XmindSheet, round: unknown) {
+    const { original, tree } = prepareSheet(sheet);
+    stopCamera(this);
+    stopRelayout(this);
+    this.map.richText.hideEditText(undefined, "cancel");
+    this.history.adopt(this.tree, this.original, round);
+    this.fitNext = tree.structure !== this.structure;
+    this.original = original;
+    this.tree = tree;
+    this.loadVersion++;
+    this.refresh();
+    this.refsReady = this.resolveRefs();
+  }
+
   change(edit: () => void, animate = true) {
     const before = structuredClone(this.tree);
     edit();
-    pushLimited(this.past, before, historyLimit);
-    this.future = [];
+    this.history.record(before, this.original);
     this.refresh(animate);
     this.options.onChange();
   }
 
-  undo() {
-    this.map.richText.hideEditText();
-    const before = this.past.pop();
-    if (!before) return;
-    pushLimited(this.future, this.tree, historyLimit);
-    this.fitNext = before.structure !== this.structure;
-    this.tree = before;
-    this.refresh();
-    this.options.onChange();
-  }
+  undo() { this.step("undo"); }
 
-  redo() {
+  redo() { this.step("redo"); }
+
+  private step(way: "undo" | "redo") {
     this.map.richText.hideEditText();
-    const after = this.future.pop();
-    if (!after) return;
-    pushLimited(this.past, this.tree, historyLimit);
-    this.fitNext = after.structure !== this.structure;
-    this.tree = after;
+    const next = this.history[way](this.tree, this.original);
+    if (!next) return;
+    this.fitNext = next.tree.structure !== this.structure;
+    this.tree = next.tree;
+    this.original = next.original;
     this.refresh();
     this.options.onChange();
   }

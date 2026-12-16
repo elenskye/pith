@@ -18,6 +18,7 @@ use crate::Studio;
 use crate::notes::{self, LogEntry, WriteGuard};
 
 pub mod agent;
+pub mod ai;
 mod markdown;
 mod ojson;
 mod outline;
@@ -634,3 +635,5 @@ pub fn map_export(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ai;

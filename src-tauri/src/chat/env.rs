@@ -733,6 +733,22 @@ pub(super) fn web_kit(app: &AppHandle, conversation: &str, gate: Option<(Arc<Mut
     })
 }
 
+/// 导图小窗的联网工具（3.4.0 第 6 期，`maps::ai`）：没有对话（不登记网址、不连到哪段对话），问不了站主
+/// （过门槛的不调），花费记 `map_ai`（用量页「导图」，和小窗的模型算同一个 24 小时合计）
+pub(crate) fn map_web_kit(app: &AppHandle) -> crate::web::Web {
+    let state: tauri::State<AppState> = app.state();
+    crate::web::kit(&crate::web::Setup {
+        root: &state.paths.root,
+        real: crate::agent::use_real_model(),
+        conversation: None,
+        seen: Vec::new(),
+        keys: Some(Arc::new(AppKeys(app.clone()))),
+        approve: None,
+        any_url: false,
+    })
+    .billed_as(crate::agent::usage::PURPOSE_MAP_AI)
+}
+
 /// 在知识库里找，写成一段文字（3.4.0 第 2 期起只剩知识库的测试用；对话和 MCP 走 `pith_search`）。搜索词空着：列出有哪些材料。缺向量时 `backfill` 在后台补
 #[cfg(test)]
 pub fn kb_search_in(db: &impl crate::kb::Db, local: &crate::local::LocalModels, query: &str, limit: usize, backfill: impl FnOnce()) -> Result<KbFound, String> {

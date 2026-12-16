@@ -38,6 +38,21 @@ pub fn candidates(c: &Connection) -> Result<Vec<Candidate>, String> {
     Ok(out)
 }
 
+/// 挂着的原文的书名（key → 书名；不在原文层的用 key）
+pub fn titles(c: &Connection, keys: &[String]) -> Result<Vec<(String, String)>, String> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all = candidates(c)?;
+    Ok(keys
+        .iter()
+        .map(|k| {
+            let title = all.iter().find(|c| &c.key == k).map_or_else(|| k.clone(), |c| c.title.clone());
+            (k.clone(), title)
+        })
+        .collect())
+}
+
 /// 挂的这几本 → 它们的材料 id
 fn scope(c: &Connection, keys: &[String]) -> Result<Vec<i64>, String> {
     let want: BTreeSet<&str> = keys.iter().map(String::as_str).collect();

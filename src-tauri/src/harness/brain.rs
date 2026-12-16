@@ -207,6 +207,36 @@ fn complete_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     Some(Turn::text(format!("（模拟）补全：{}", r.lines().next().unwrap_or("").trim())))
 }
 
+/// 导图小窗（3.4.0 第 6 期，`maps::ai`）：先读图、在挂的原文里找；初始化在图上加一枝（挂上找到的编号），点评只说不改
+fn map_turn(req: &Request, q: &str, done: &[(String, String)]) -> Option<Turn> {
+    let system = &req.system.first()?.text;
+    let at = system.find("（map 写「")? + "（map 写「".len();
+    let map = system[at..].split('」').next()?.to_string();
+    let sheet: u64 = system[at..].split("sheet 写 ").nth(1)?.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()?;
+    let has = |name: &str| done.iter().any(|(n, _)| n == name);
+    let got = |name: &str| done.iter().find(|(n, _)| n == name).map(|(_, r)| r.clone()).unwrap_or_default();
+    if !has("pith_map_read") {
+        return Some(Turn { text: "我先读一下这张图。".into(), calls: vec![("pith_map_read".into(), json!({ "map": map, "sheet": sheet }))], ..Default::default() });
+    }
+    if !has("pith_map_search") {
+        let words: String = q.chars().filter(|c| !"？?。，,！!「」".contains(*c)).take(16).collect();
+        return Some(Turn { text: "我在挂的原文里找找。".into(), calls: vec![("pith_map_search".into(), json!({ "map": map, "sheet": sheet, "q": words }))], ..Default::default() });
+    }
+    let refs: Vec<String> = crate::kb::cite::handles(&got("pith_map_search")).into_iter().take(2).map(|h| format!("[{h}]")).collect();
+    let init = q.starts_with("初始化这张导图");
+    if init && !has("pith_map_edit") && req.tools.iter().any(|t| t.name == "pith_map_edit") {
+        let read = got("pith_map_read");
+        let rev = read.lines().next()?.trim_start_matches("rev ").split('（').next()?.to_string();
+        let markdown = read.split_once("\n\n").map(|(_, md)| md.to_string())?;
+        let mut markdown = markdown.trim_end().to_string();
+        markdown.push_str(&format!("\n- 初版（模拟） {}\n", refs.first().cloned().unwrap_or_default()));
+        return Some(Turn { text: "我照写法写初版。".into(), calls: vec![("pith_map_edit".into(), json!({ "map": map, "sheet": sheet, "rev": rev, "markdown": markdown }))], ..Default::default() });
+    }
+    let line = if refs.is_empty() { "挂的原文里没找到相关的段落。".to_string() } else { format!("挂的原文里最相关的是这几段{}。", refs.join("")) };
+    let what = if init { "加了一枝「初版（模拟）」。" } else if q.contains("点评") { "只看了图，没有改。" } else { "" };
+    Some(Turn::text(format!("这是开发版的模拟回答，没有联网、不花钱。{what}{line}")))
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         // 压缩（2.0.0 第 10 期）：照四节写一份摘要，引对话里出现过的头两个编号
@@ -220,7 +250,8 @@ pub fn brain() -> Brain {
         if req.no_tools {
             return Turn::text("（模拟）先写到这里。");
         }
-        if let Some(t) = init_turn(req, &done)
+        if let Some(t) = map_turn(req, &q, &done)
+            .or_else(|| init_turn(req, &done))
             .or_else(|| ref_turn(req, &done))
             .or_else(|| plan_turn(req, &done))
             .or_else(|| undo_turn(req, &done))

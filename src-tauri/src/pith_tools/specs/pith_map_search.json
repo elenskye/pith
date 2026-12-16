@@ -1,8 +1,8 @@
 {
   "name": "pith_map_search",
   "title": "在导图挂的原文里找",
-  "description": "只在一张画布挂着的原文（文献库条目、Sources 里的网页和文件）里找段落，交回原文编号，可写进主题行尾的 [P12]。",
-  "details": "本机按意思加按词找，不花钱。没挂原文或找不到时交回空列表和原因 reason，站主在导图上挂。读全文用 pith_read_source。",
+  "description": "只在一张画布挂着的原文（文献库条目、Sources 里的网页和文件）里找段落，交回原文编号，可写进主题行尾的 [P12]；不带 q 列出能挂的原文和 key。",
+  "details": "本机按意思加按词找，不花钱。没挂原文或找不到时交回空列表和原因 reason。读全文用 pith_read_source。不带 q 时交回能挂的原文（key、书名、文献库还是 Sources、这张画布挂没挂），要挂就把 key 放进 pith_map_edit 的 sources。",
   "params": {
     "type": "object",
     "properties": {
@@ -18,7 +18,7 @@
       },
       "q": {
         "type": "string",
-        "description": "要找的意思或词"
+        "description": "要找的意思或词；不写就列出能挂的原文"
       },
       "limit": {
         "type": "integer",
@@ -29,11 +29,10 @@
       }
     },
     "required": [
-      "map",
-      "q"
+      "map"
     ]
   },
-  "result": "段落：原文编号、书名、出处、原文。 无命中时提供 reason。",
+  "result": "段落：原文编号、书名、出处、原文。 无命中时提供 reason。不带 q 时 sources 是能挂的原文。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -69,6 +68,32 @@
       },
       "reason": {
         "type": "string"
+      },
+      "sources": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            },
+            "attached": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "key",
+            "title",
+            "group",
+            "attached"
+          ]
+        }
       }
     },
     "required": [
@@ -113,6 +138,14 @@
       },
       "expect": {
         "contains": "[P1]"
+      }
+    },
+    {
+      "args": {
+        "map": "读书"
+      },
+      "expect": {
+        "contains": "（已挂）"
       }
     }
   ]

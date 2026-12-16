@@ -14,8 +14,9 @@ type SaveOptions = {
   snapshot(draft: boolean): string;
   write(content: string, base: string): Promise<string>;
   read(): Promise<SavedDoc>;
-  /** 把磁盘上的版本放进编辑器（同步）；打不开就抛 */
-  show(doc: SavedDoc): void;
+  /** 把磁盘上的版本放进编辑器（同步）；打不开就抛。quiet：本地没改、安静换的（导图 AI 写的这样换进来，算撤销栈里的一步）；
+   *  冲突时换的是 false（本地稿已另存成冲突稿，撤销栈从头来） */
+  show(doc: SavedDoc, quiet: boolean): void;
   /** 冲突时把本地稿另存成一张新图；给了 copy 就更新那一张 */
   keep(content: string, copy?: MapCopy): Promise<MapCopy>;
   say(message: string): void;
@@ -124,15 +125,15 @@ export class MapSave {
       if (this.closed || disk.stamp === this.stamp || this.deferCheck()) return;
       try {
         if (this.dirty || this.options.snapshot(true) !== this.saved) await this.resolve(disk);
-        else this.acceptDisk(disk);
+        else this.acceptDisk(disk, true);
       } catch (error) {
         this.options.say(String(error));
       }
     });
   }
 
-  private acceptDisk(disk: SavedDoc) {
-    this.options.show(disk);
+  private acceptDisk(disk: SavedDoc, quiet: boolean) {
+    this.options.show(disk, quiet);
     this.saved = this.closed ? disk.content : this.options.snapshot(false);
     this.stamp = disk.stamp;
   }
@@ -164,7 +165,7 @@ export class MapSave {
         if (kept && content === kept.content) break;
         kept = { copy: await this.options.keep(content, kept?.copy), content };
       }
-      this.acceptDisk(disk);
+      this.acceptDisk(disk, false);
     } catch (error) {
       return this.fail(error);
     } finally {

@@ -2,7 +2,7 @@
   "name": "pith_map_edit",
   "title": "改导图（Markdown）",
   "description": "交回一张画布改好的整份 Markdown（pith_map_read 的写法），合并进导图；或 create 新建一张导图。 改已有导图时必须传读出的 rev。",
-  "details": "带编号的行认得是哪个主题：只改字、备注、原文编号和挂在哪一枝，样式、手动位置、图片、标记原样保留；不写编号或自起唯一编号 ^名字 的行是新主题，概要、外框和联系线可引用这些编号；删掉的行连同子主题一起删。没改的行什么都不变；富文本标题的字变了才清掉 attributedTitle。概要、外框、联系线照后面三节，两头写主题编号。Markdown 有一处错就整份不写，交回每处错和行号。必须拍成快照才会保存，站主可在日志里撤销。create 时 map 是新导图的名字（撞名加「 2」），structure 定中心主题的结构，palette 为 ink（纸墨）或 branches（五色枝），新建无需 rev。样式、位置、结构细节用 pith_map_patch（要站主在设置里打开）。 标题、备注里的字面符号用反斜杠转义，例如 \\[P12]、\\<br>、\\^abc123、行首 \\#、\\-、\\> 和 \\\\。",
+  "details": "带编号的行认得是哪个主题：只改字、备注、原文编号和挂在哪一枝，样式、手动位置、图片、标记原样保留；不写编号或自起唯一编号 ^名字 的行是新主题，概要、外框和联系线可引用这些编号；删掉的行连同子主题一起删。没改的行什么都不变；富文本标题的字变了才清掉 attributedTitle。概要、外框、联系线照后面三节，两头写主题编号。Markdown 有一处错就整份不写，交回每处错和行号。必须拍成快照才会保存，站主可在日志里撤销。create 时 map 是新导图的名字（撞名加「 2」），structure 定中心主题的结构，palette 为 ink（纸墨）或 branches（五色枝），新建无需 rev。样式、位置、结构细节用 pith_map_patch（要站主在设置里打开）。 标题、备注里的字面符号用反斜杠转义，例如 \\[P12]、\\<br>、\\^abc123、行首 \\#、\\-、\\> 和 \\\\。 sources 给这张画布挂原文（新建时挂在第一张画布）：写原文的 key（pith_map_search 不带 q 列出能挂的，只有文献库条目和 Sources/ 里的），追加在已挂的后面，已挂的不重复；有一个不是能挂的就整份不写。初始化一张图时先挂原文，再照挂的原文写。",
   "params": {
     "type": "object",
     "properties": {
@@ -51,6 +51,13 @@
           "ink",
           "branches"
         ]
+      },
+      "sources": {
+        "type": "array",
+        "description": "要挂的原文 key，从 pith_map_search 不带 q 的结果里取",
+        "items": {
+          "type": "string"
+        }
       }
     },
     "required": [
@@ -58,7 +65,7 @@
       "markdown"
     ]
   },
-  "result": "导图名、画布号和改了几处（新加、改字、挪动、删掉）。",
+  "result": "导图名、画布号和改了几处（新加、改字、挪动、删掉），带 sources 时另给新挂了几本。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -78,6 +85,9 @@
         "type": "integer"
       },
       "removed": {
+        "type": "integer"
+      },
+      "attached": {
         "type": "integer"
       }
     },
@@ -163,6 +173,19 @@
         "map": "读书",
         "markdown": "# 国富论 ^root01\n- 分工 ^kid001\n- 重复 ^kid001\n",
         "rev": "<从 pith_map_read 复制的 rev>"
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    },
+    {
+      "args": {
+        "map": "读书",
+        "markdown": "# 国富论 ^root01\n- 分工 ^kid001\n  - 制针工场 ^kid002\n- 市场 ^kid003\n",
+        "rev": "<从 pith_map_read 复制的 rev>",
+        "sources": [
+          "item:没有这本"
+        ]
       },
       "expect": {
         "error": "rejected"

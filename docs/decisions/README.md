@@ -10,7 +10,7 @@
 | `kb-chat.md` | 原文层（全自动进来）和检索、本机服务、脉和激活、引用编号和计算、证据账、压缩、重答、对话写成 Markdown、联网 |
 | `agent.md` | Agent 循环、权限、预设、Pith 工具、本机与云端 MCP、引擎工具路径、对话摘要、Studio 技能 |
 | `project.md` | 项目、改文件和撤销、Studio 的快照、挂文件夹、不调 Coding CLI、命令行工具页 |
-| `map.md` | 思维导图：编辑器用 simple-mind-map、正本是 XMind 的 JSON、存法和冲突、`.xmind` 导入导出、手动位置、按画布挂原文、Agent 读改导图、什么时候存 |
+| `map.md` | 思维导图：编辑器用 simple-mind-map、正本是 XMind 的 JSON、存法和冲突、`.xmind` 导入导出、手动位置、按画布挂原文、Agent 读改导图、什么时候存、导图里的 AI（对话不存、单独一格预设、工具范围、撤销一步） |
 | `report.md` | 报告：按章存稿、排版只收文件夹和模板名、引用和编号、退回不出坏稿、版本另存、原生和派生模板、封面怎么拼 |
 | `word.md` | Word 引文、Word 的底子、宏和安装、排版插件 |
 | `visual.md` | 视觉的规矩、换配色的水面、WebKit 的坑 |

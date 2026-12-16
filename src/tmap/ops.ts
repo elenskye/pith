@@ -69,3 +69,52 @@ export function inkOn(fill: string, usual: string, others: string[]) {
   if (contrast(usual) >= 4.5) return usual;
   return [usual, ...others].reduce((best, color) => contrast(color) > contrast(best) ? color : best);
 }
+
+/**
+ * 编辑器的撤销栈：每一步记改之前的树和那时的正本（`original`，树装不下的字段在它里面）。
+ * 导图 AI 写了这张画布、编辑器换成磁盘上的新版时（`adopt`）连正本一起换，撤回去也换回去；
+ * 同一回（`round`）里 AI 接着写的几次只算一步：⌘Z 一下回到 AI 改之前，⌘⇧Z 再回来。
+ */
+export class MapHistory<T extends object, O> {
+  private past: T[] = [];
+  private future: T[] = [];
+  private originals = new WeakMap<T, O>();
+  /** 最近一步是哪一回 AI 换进来的；之后有别的改动、撤销、重做就作废 */
+  private round?: unknown;
+  private readonly limit: number;
+
+  constructor(limit: number) { this.limit = limit; }
+
+  /** 改之前记一步 */
+  record(before: T, original: O) {
+    this.originals.set(before, original);
+    pushLimited(this.past, before, this.limit);
+    this.future = [];
+    this.round = undefined;
+  }
+
+  /** 换进别处写的新版之前：记下现在的样子；同一回接着写的不另记 */
+  adopt(current: T, original: O, round: unknown) {
+    if (round !== undefined && round === this.round) return;
+    this.record(current, original);
+    this.round = round;
+  }
+
+  undo(current: T, original: O) { return this.move(this.past, this.future, current, original); }
+  redo(current: T, original: O) { return this.move(this.future, this.past, current, original); }
+
+  private move(from: T[], to: T[], current: T, original: O) {
+    const tree = from.pop();
+    if (!tree) return undefined;
+    this.originals.set(current, original);
+    pushLimited(to, current, this.limit);
+    this.round = undefined;
+    return { tree, original: this.originals.get(tree) ?? original };
+  }
+
+  clear() {
+    this.past = [];
+    this.future = [];
+    this.round = undefined;
+  }
+}

@@ -155,7 +155,8 @@ pub enum EditError {
     Change(ChangeError),
 }
 
-/// 照 Markdown 改一张画布，交回改了几处、写没写
+/// 照 Markdown 改一张画布，交回改了几处、写没写（测试用；工具走 [`edit_attaching`]）
+#[cfg(test)]
 pub fn edit(
     data: &Path,
     studio: &Studio,
@@ -163,28 +164,59 @@ pub fn edit(
     md: &str,
     author: (&str, &str),
 ) -> Result<(Changes, Option<String>), EditError> {
+    edit_attaching(data, studio, target, md, &[], author).map(|(c, _, log)| (c, log))
+}
+
+/// 画布上挂原文（3.4.0 第 6 期，外部 Agent 跑初始化用）：`keys` 追加在已挂的后面，已挂的不重复。交回新挂了几本
+fn attach(sheet: &mut Json, keys: &[String]) -> usize {
+    let mut list = sources::attached(sheet);
+    let before = list.len();
+    for k in keys {
+        if !list.contains(k) {
+            list.push(k.clone());
+        }
+    }
+    let added = list.len() - before;
+    if added > 0 {
+        tree::set_pith(sheet, "sources", Some(Json::Arr(list.into_iter().map(Json::str).collect())));
+    }
+    added
+}
+
+/// 照 Markdown 改一张画布，顺带挂上 `keys` 这几本原文（调用的一方先核过能挂）。交回改了几处、新挂了几本、写没写
+pub fn edit_attaching(
+    data: &Path,
+    studio: &Studio,
+    target: Target<'_>,
+    md: &str,
+    keys: &[String],
+    author: (&str, &str),
+) -> Result<(Changes, usize, Option<String>), EditError> {
     if target.rev.is_none() {
         return Err(EditError::Change(ChangeError::Read(ReadError::Invalid(
             "请交回读取这张画布时的 rev。".into(),
         ))));
     }
     let mut out = Changes::default();
+    let mut attached = 0;
     let written = change(
         data,
         studio,
         target,
         author,
         |s| {
-            let (next, c) = markdown::merge(s, md).map_err(EditError::Rejected)?;
+            let (mut next, c) = markdown::merge(s, md).map_err(EditError::Rejected)?;
+            attached = attach(&mut next, keys);
             out = c;
             Ok(next)
         },
         EditError::Change,
     )?;
-    Ok((out, written))
+    Ok((out, attached, written))
 }
 
-/// 照 Markdown 新建一张导图；名字撞了加「 2」。交回导图名
+/// 照 Markdown 新建一张导图；名字撞了加「 2」。交回导图名（测试用；工具走 [`create_attaching`]）
+#[cfg(test)]
 pub fn create(
     data: &Path,
     studio: &Studio,
@@ -192,6 +224,21 @@ pub fn create(
     md: &str,
     structure: Option<&str>,
     palette: Option<&str>,
+    author: (&str, &str),
+) -> Result<(String, Changes, String), EditError> {
+    create_attaching(data, studio, name, md, structure, palette, &[], author)
+}
+
+/// 新建，第一张画布挂上 `keys` 这几本原文（调用的一方先核过能挂）
+#[allow(clippy::too_many_arguments)]
+pub fn create_attaching(
+    data: &Path,
+    studio: &Studio,
+    name: &str,
+    md: &str,
+    structure: Option<&str>,
+    palette: Option<&str>,
+    keys: &[String],
     author: (&str, &str),
 ) -> Result<(String, Changes, String), EditError> {
     let fail = |e| EditError::Change(ChangeError::Failed(e));
@@ -224,7 +271,8 @@ pub fn create(
         }
         tree::set_pith(&mut sheet, "palette", Some(Json::str(palette)));
     }
-    let (sheet, changes) = markdown::merge(&sheet, md).map_err(EditError::Rejected)?;
+    let (mut sheet, changes) = markdown::merge(&sheet, md).map_err(EditError::Rejected)?;
+    attach(&mut sheet, keys);
     let sheets = Json::Arr(vec![sheet]);
     validate_sheets(&sheets).map_err(fail)?;
     let text = sheets.dump();

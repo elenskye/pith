@@ -11,10 +11,11 @@ import { UsageRing, DayBars } from "@/chat/Usage";
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
 
 // 还在用的：chat 对话（含子代理，子代理不单独记）、compact 压缩对话、chat_web 对话里的联网搜索与付费取页后备、
-// intake 导入文献库认题录的模型那一步（kb_import 是更早的名字）、extract / plan 排版、pdf_mathpix Mathpix 识别（引擎账本里 Pith 的那几行）。
+// intake 导入文献库认题录的模型那一步（kb_import 是更早的名字）、extract / plan 排版、pdf_mathpix Mathpix 识别（引擎账本里 Pith 的那几行）、
+// map_ai 导图页的 AI 小窗（模型和它的联网搜索，3.4.0 第 6 期）。
 // 以前的账照旧列出、统一标「以前」：chat_subagent 是 3.0.0 以前的子代理，research* 是事实调查和 Claude 的网页搜索、抓取，
 // concept* 是概念研究和 OpenAI 的网页搜索，web_tavily 是 Tavily（3.4.0 起 Pith 不用、也不再读引擎账本里那份）。
-const PURPOSE: Record<string, string> = { chat: "对话", compact: "对话", chat_web: "联网", extract: "排版", plan: "排版", intake: "导入文献库", kb_import: "导入文献库", pdf_mathpix: "识别" };
+const PURPOSE: Record<string, string> = { chat: "对话", compact: "对话", chat_web: "联网", extract: "排版", plan: "排版", intake: "导入文献库", kb_import: "导入文献库", pdf_mathpix: "识别", map_ai: "导图" };
 const PAST = ["chat_subagent", "web_tavily"];
 const purpose = (p: string) => PURPOSE[p] ?? (PAST.includes(p) || p.startsWith("research") || p.startsWith("concept") ? "以前" : p);
 

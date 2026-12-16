@@ -74,6 +74,19 @@ pub struct Toolbox {
 /// Pith 自有工具的清单（engine-core 的格式）
 pub use engine_core::tool::ToolSpec as PithSpec;
 
+/// 导图 AI 小窗能用的 Pith 自有工具（站主 12-16 定）：导图的四件、读挂的原文、联网搜索（花钱）、笔记只读、读技能
+pub const MAP_TOOLS: [&str; 9] = [
+    "pith_map_read",
+    "pith_map_edit",
+    "pith_map_patch",
+    "pith_map_search",
+    "pith_read_source",
+    "pith_web_search",
+    "pith_search",
+    "pith_read",
+    "pith_skills",
+];
+
 /// Pith 这一家默认开着的 Pith 自有工具（没读设置时；App 里照设置取，`pith_tools::access::enabled_tools`）
 fn pith_defaults() -> Vec<&'static PithSpec> {
     crate::pith_tools::access::defaults(crate::pith_tools::Family::Pith)
@@ -134,6 +147,25 @@ impl Toolbox {
     pub fn with_perms(mut self, saved: &perms::Saved) -> Toolbox {
         self.saved = saved.clone();
         self
+    }
+
+    /// 导图页 AI 小窗的工具箱（3.4.0 第 6 期，站主 12-16 定）：只有 `calculate` 和 [`MAP_TOOLS`] 里 Pith 这一家开着的；
+    /// 没有引擎工具、不派子代理、不问站主。写工具照子代理的规矩只给 Auto 档的（`perms::offered`），工具里也问不了站主
+    /// （`delegated`：花钱过门槛等要站主确认的不做）。`writes` 为假（点评）时连 Auto 的写工具也不给
+    pub fn for_map(pith: Vec<&'static PithSpec>, saved: &perms::Saved, writes: bool) -> Toolbox {
+        let pith = pith
+            .into_iter()
+            .filter(|s| MAP_TOOLS.contains(&s.name.as_str()))
+            .filter(|s| writes || !crate::pith_tools::access::writes(s))
+            .collect();
+        Toolbox {
+            names: vec!["calculate"],
+            pith,
+            engine: std::sync::Arc::new(crate::engines::Catalog::default()),
+            project: false,
+            saved: saved.clone(),
+            delegated: true,
+        }
     }
 
     pub(super) fn for_delegate(&self) -> Toolbox {

@@ -63,6 +63,70 @@ export function HangSources({ books, candidates, loading, failed, apply, close }
   </Modal>;
 }
 
+/** 在挂的几本里按意思 + 按词找（本机，不调模型）：主题右键「搜原文…」和 AI 小窗的「搜原文」页共用 */
+export function usePassageSearch(map: MapEditor, query: { text: string; immediate: boolean }, composing: boolean, excluded: string[]) {
+  const [hits, setHits] = useState<MapHit[]>([]);
+  const [pending, setPending] = useState(false);
+  const [status, setStatus] = useState("");
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const sources = map.sources;
+
+  useEffect(() => {
+    const scope = sources.filter((source) => !excluded.includes(source));
+    const text = query.text.trim();
+    setStatus("");
+    if (composing || !scope.length || !text) {
+      setPending(false);
+      if (!composing) setHits([]);
+      return;
+    }
+    let stale = false;
+    const signal = map.editSignal;
+    setPending(true);
+    const timer = window.setTimeout(() => {
+      if (signal.aborted) return;
+      void api.mapSourceSearch(scope, text).then((found) => {
+        if (stale || signal.aborted) return;
+        setHits(found);
+        setExpanded([]);
+        if (!found.length) setStatus("没找到");
+      }).catch(() => {
+        if (stale || signal.aborted) return;
+        setHits([]);
+        setStatus("搜索失败");
+      }).finally(() => { if (!stale && !signal.aborted) setPending(false); });
+    }, query.immediate ? 0 : 300);
+    return () => { stale = true; window.clearTimeout(timer); };
+  }, [query, composing, sources, excluded, map]);
+
+  const toggle = (passage: string) => setExpanded((list) => list.includes(passage)
+    ? list.filter((item) => item !== passage) : [...list, passage]);
+  return { hits, pending, status, expanded, toggle };
+}
+
+/** 一列段落：第几本、书名和出处、「拉进来」，原文点开看全 */
+export function PassageHits({ books, found, busy, pull }: {
+  books: AttachedSource[]; found: ReturnType<typeof usePassageSearch>; busy: boolean; pull(hit: MapHit): void;
+}) {
+  const { hits, pending, status, expanded, toggle } = found;
+  return <ul className="m-find-hits" aria-busy={pending || undefined}>
+    {status && <li className="m-find-status" role="status">{status}</li>}
+    {hits.map((hit) => {
+      const book = books.find(({ key }) => key === hit.source);
+      if (!book) return null;
+      const open = expanded.includes(hit.passage);
+      return <li key={hit.passage}>
+        <div className="m-find-h">
+          <b className="m-n" aria-hidden="true">{book.number}</b>
+          <span>{book.title}{hit.at && ` · ${hit.at}`}</span>
+          <button type="button" className="pith-link" disabled={pending || busy} onClick={() => pull(hit)}>拉进来</button>
+        </div>
+        <button type="button" className="m-find-quote" aria-expanded={open} onClick={() => toggle(hit.passage)}><q>{hit.text}</q></button>
+      </li>;
+    })}
+  </ul>;
+}
+
 export function FindPassages({ map, title, at, books, pull, close }: {
   map: MapEditor; title: string; at: Point; books: AttachedSource[]; pull(hit: MapHit): void; close(): void;
 }) {
@@ -72,11 +136,7 @@ export function FindPassages({ map, title, at, books, pull, close }: {
   const [query, setQuery] = useState({ text: title, immediate: true });
   const [composing, setComposing] = useState(false);
   const [excluded, setExcluded] = useState<string[]>([]);
-  const [hits, setHits] = useState<MapHit[]>([]);
-  const [pending, setPending] = useState(false);
-  const [status, setStatus] = useState("");
-  const [expanded, setExpanded] = useState<string[]>([]);
-  const sources = map.sources;
+  const found = usePassageSearch(map, query, composing, excluded);
 
   useLayoutEffect(() => {
     const box = panel.current!;
@@ -112,34 +172,6 @@ export function FindPassages({ map, title, at, books, pull, close }: {
     };
   }, []);
 
-  useEffect(() => {
-    const scope = sources.filter((source) => !excluded.includes(source));
-    const text = query.text.trim();
-    setStatus("");
-    if (composing || !scope.length || !text) {
-      setPending(false);
-      if (!composing) setHits([]);
-      return;
-    }
-    let stale = false;
-    const signal = map.editSignal;
-    setPending(true);
-    const timer = window.setTimeout(() => {
-      if (signal.aborted) return;
-      void api.mapSourceSearch(scope, text).then((found) => {
-        if (stale || signal.aborted) return;
-        setHits(found);
-        setExpanded([]);
-        if (!found.length) setStatus("没找到");
-      }).catch(() => {
-        if (stale || signal.aborted) return;
-        setHits([]);
-        setStatus("搜索失败");
-      }).finally(() => { if (!stale && !signal.aborted) setPending(false); });
-    }, query.immediate ? 0 : 300);
-    return () => { stale = true; window.clearTimeout(timer); };
-  }, [query, composing, sources, excluded, map]);
-
   return <div ref={panel} className="m-find" role="dialog" aria-label="搜原文">
     <form className="m-find-top" onSubmit={(event) => {
       event.preventDefault();
@@ -155,22 +187,6 @@ export function FindPassages({ map, title, at, books, pull, close }: {
     </form>
     <SourceChips books={books} className="m-find-scope" pressed={(key) => !excluded.includes(key)}
       toggle={(key) => setExcluded((list) => list.includes(key) ? list.filter((source) => source !== key) : [...list, key])} />
-    <ul className="m-find-hits" aria-busy={pending || undefined}>
-      {status && <li className="m-find-status" role="status">{status}</li>}
-      {hits.map((hit) => {
-        const book = books.find(({ key }) => key === hit.source);
-        if (!book) return null;
-        const open = expanded.includes(hit.passage);
-        return <li key={hit.passage}>
-          <div className="m-find-h">
-            <b className="m-n" aria-hidden="true">{book.number}</b>
-            <span>{book.title}{hit.at && ` · ${hit.at}`}</span>
-            <button type="button" className="pith-link" disabled={pending || composing} onClick={() => pull(hit)}>拉进来</button>
-          </div>
-          <button type="button" className="m-find-quote" aria-expanded={open} onClick={() => setExpanded((list) => open
-            ? list.filter((passage) => passage !== hit.passage) : [...list, hit.passage])}><q>{hit.text}</q></button>
-        </li>;
-      })}
-    </ul>
+    <PassageHits books={books} found={found} busy={composing} pull={pull} />
   </div>;
 }

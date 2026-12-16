@@ -28,7 +28,8 @@ onFlush(settleLeftover);
 type MapEntry = MapInfo & { sheets?: string[] };
 type MapLocation = { name: string; sheet: number };
 type Place = { sheet?: number; id?: string };
-type Session = MapLocation & { sheetId?: string; editor: MapEditor; save: MapSave };
+/** aiRound：导图 AI 小窗正开着这一回（`aiWrote`）：这时安静换进来的新版算撤销栈里的一步，同一回只算一步 */
+type Session = MapLocation & { sheetId?: string; editor: MapEditor; save: MapSave; aiRound?: number };
 
 export function useMapDocument(
   el: RefObject<HTMLDivElement | null>,
@@ -78,12 +79,14 @@ export function useMapDocument(
         return stamp;
       },
       read: () => api.mapRead(session.name),
-      show(latest) {
+      show(latest, quiet) {
         const next = parseSheets(latest.content);
         const at = sheetIndex(next, session.sheetId, session.sheet);
         const keepView = next[at].id === session.sheetId;
         if (signal.aborted) return;
-        map.load(next[at], { keepView });
+        const round = active.current?.editor === map ? active.current.aiRound : undefined;
+        if (quiet && keepView && round !== undefined) map.adopt(next[at], round);
+        else map.load(next[at], { keepView });
         sheets = next;
         Object.assign(session, { sheet: at, sheetId: next[at].id });
         showLocation();
@@ -212,6 +215,27 @@ export function useMapDocument(
 
   return {
     maps, name, current, selection, busy, active,
+    /** 导图 AI 要读图之前：正在改的字提交、没存的改动先存（AI 读到的是站主眼前这一版）。存不成交回 false */
+    async settleForAi() {
+      const session = active.current;
+      if (!session || transition.current) return false;
+      session.editor.commitText();
+      return session.save.flush("blur");
+    },
+    /** 导图 AI 这一回（`round`）写了这张图：对一下戳，安静换成新版（整回算撤销的一步） */
+    async aiWrote(round: number) {
+      const session = active.current;
+      if (!session) return;
+      session.aiRound = round;
+      if (!transition.current) await session.save.check();
+    },
+    /** 这一回答完：最后对一次戳，之后别处写的照旧（不算进这一步） */
+    async aiEnded(round: number) {
+      const session = active.current;
+      if (!session || session.aiRound !== round) return;
+      if (!transition.current) await session.save.check();
+      if (session.aiRound === round) session.aiRound = undefined;
+    },
     refreshList() {
       const signal = lifetime.current?.signal;
       if (!signal) return;

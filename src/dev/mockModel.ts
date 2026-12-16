@@ -56,8 +56,10 @@ const SLOTS: { id: PresetSlot; label: string }[] = [
   { id: "subagent_worker", label: "子代理 · 简单" },
   { id: "subagent_member", label: "子代理 · 重活" },
   { id: "subagent_auditor", label: "子代理 · 审查" },
+  { id: "map", label: "导图" },
 ];
-const slots: Record<PresetSlot, string> = { chat: "daily", import: "haiku", subagent_worker: "daily", subagent_member: "qwen", subagent_auditor: "neon" };
+// 「导图」空着：退回「对话」那一格
+const slots: Record<PresetSlot, string> = { chat: "daily", import: "haiku", subagent_worker: "daily", subagent_member: "qwen", subagent_auditor: "neon", map: "" };
 
 const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cny?: boolean }[] = [
   { id: "anthropic", label: "Anthropic", key: "anthropic" },

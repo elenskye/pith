@@ -771,7 +771,7 @@ export type ModelDef = {
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
 /** 用在哪的格子：对话、导入文献库、三档子代理 */
-export type PresetSlot = "chat" | "import" | "subagent_worker" | "subagent_member" | "subagent_auditor";
+export type PresetSlot = "chat" | "import" | "subagent_worker" | "subagent_member" | "subagent_auditor" | "map";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -1148,6 +1148,10 @@ export type MapImageInput = { path: string } | { data: string; ext: string };
 export type MapSource = { key: string; title: string; group: "library" | "sources" };
 export type MapHit = { passage: string; source: string; at: string; text: string };
 export type MapExportFormat = "xmind" | "mm" | "opml" | "md";
+/** 导图小窗的 AI（3.4.0 第 6 期）：对话只在内存里，按导图名 + 画布 id 一段 */
+export type MapAiSaid = { who: "you" | "ai"; text: string; steps?: ChatStep[]; ending?: ChatEnding; note?: string; writes: number };
+export type MapAiView = { messages: MapAiSaid[]; live: { text: string; steps: ChatStep[]; writes: number } | null };
+export type MapAiKind = "读书笔记" | "课程和学科大纲" | "历史时间线" | "国家和制度剖析";
 export type ImportRow = {
   file: string; name?: string; sheets: number; topics: number; images: number; relationships: number;
   summaries: number; boundaries: number; missing: string[]; error?: string;
@@ -1166,6 +1170,12 @@ export const api = {
   mapSourceCandidates: () => invoke<MapSource[]>("map_source_candidates", {}),
   mapSourceSearch: (sources: string[], query: string, limit?: number) => invoke<MapHit[]>("map_source_search", { sources, query, limit }),
   mapRefs: (handles: string[]) => invoke<Record<string, string>>("map_refs", { handles }),
+  /** sheet 从 0 起；init 给了就是初始化（后端拼那一句），不然发 text */
+  mapAiSend: (map: string, sheet: number, sheetId: string, text: string | null, init?: { kind: MapAiKind; scope: string }) =>
+    invoke<null>("map_ai_send", { map, sheet, sheetId, text, init: init ?? null }),
+  mapAiLive: (map: string, sheetId: string) => invoke<MapAiView>("map_ai_live", { map, sheetId }),
+  mapAiStop: (map: string, sheetId: string) => invoke<null>("map_ai_stop", { map, sheetId }),
+  mapAiClear: (map?: string, sheetId?: string) => invoke<null>("map_ai_clear", { map: map ?? null, sheetId: sheetId ?? null }),
   mapPickImport: () => open({ title: "导入 .xmind", multiple: true, filters: [{ name: "XMind", extensions: ["xmind"] }] }),
   mapImport: (paths: string[]) => invoke<ImportRow[]>("map_import", { paths }),
   mapPickExport: (name: string, format: MapExportFormat) => save({

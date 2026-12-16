@@ -127,7 +127,7 @@
 ## 思维导图
 
 - 正本和字段见[数据结构](schema.md#导图正本)，为什么这样做见[导图决定](decisions/map.md)，vendor 里改过什么见 `src/vendor/simple-mind-map/PITH.md`。
-- 命令：`maps_list`、`map_read`、`map_create`、`map_duplicate`、`map_save`、`map_rename`、`map_delete`、`map_image_put`、`map_import`、`map_export`（`maps/mod.rs`，复制整包资源、导入导出的活在 `package.rs`），`map_source_candidates`、`map_source_search`、`map_refs`（`maps/sources.rs`）。
+- 命令：`maps_list`、`map_read`、`map_create`、`map_duplicate`、`map_save`、`map_rename`、`map_delete`、`map_image_put`、`map_import`、`map_export`（`maps/mod.rs`，复制整包资源、导入导出的活在 `package.rs`），`map_source_candidates`、`map_source_search`、`map_refs`（`maps/sources.rs`），`map_ai_send`、`map_ai_live`、`map_ai_stop`、`map_ai_clear`（`maps/ai.rs`）。
 - 路径：读写前从 Studio 根逐段查 `Maps`、导图文件夹、`resources`、目标文件都不是软链接（`studio_index::current`），打开时 `O_NOFOLLOW` 再比 dev / ino；取图交回已打开的那个文件。
 - 存：经 `notes::commit_files`，拿 Studio 写锁、拍快照、写日志；原地替换（旧版先复制进暂存，新内容写同目录的隐藏临时文件，一次 `rename` 盖上去，正本没有不在的一刻）。界面存盘拍不成快照照样存，这条日志撤不了；Agent 写（`pith_map_edit`、`pith_map_patch`）拍不成快照就报错不写。每次存带上次读到的戳（文件签名），对不上不写；存之前过结构校验，不过就退回一句原因。改名、删除先打开日志再动文件，日志写不成时报「已改名 / 已移到废纸篓，日志没写成」。
 - 名字：先去控制字符再裁空白；撞名加「 2」（太长先截）；新建、Agent 新建、复制、导入共用 `unique_name`。只改大小写算改名；旧拼法还能打开时重扫 `Maps/`，索引按实际目录项更新。
@@ -135,7 +135,15 @@
 - 导入（`package.rs`）：按原始条目名查，不收出包的路径（`..`、绝对路径）、隐藏文件、`__MACOSX`（不分大小写）、重名、只差大小写、父目录大小写不一、软链接条目；单个文件 200 MiB、合计 1 GiB、两万个条目封顶，流式写进暂存；XML、Markdown 建树 200 层封顶。整包在 `Maps/.import-<26 位 UID>.pith-map.tmp` 里解包、转换、校验。下次导入只清符合这个命名的实际目录，UID 过 `common::is_uid`。XMind 8：不同目录下同名的图各起唯一名字（`pic.png`、`pic 2.png`），缺的图计进「没带过来的」，元素按 XMind、XHTML、XLink、SVG 的命名空间认。
 - 复制（`map_duplicate`）：校验传入的正本，在 `Maps/.duplicate-<26 位 UID>.pith-map.tmp` 里写正本、按相对路径复制原图的 `resources/`。资源沿用导入的大小和条目上限，逐层检查实际目录、文件，遇软链接或复制失败就清理暂存。复制与导入共用 `publish`，一次 `rename` 放入 `Maps/<名>/`，记 `create` 日志并更新索引，日志写失败就移回暂存。拍不成快照也能建图，拍成后可撤回整张图。
 - 导出：`.xmind` 把文件夹装回去；`manifest.json` 用 `ojson` 找到顶层 `file-entries` 补多出的图（没有这个键就在顶层加，别的字节不动），Pith 里新建的图新写 `metadata.json`、`manifest.json`。先写进排他创建、带 uid 的同目录临时文件，成了再 `rename`，失败只清这次的。`.mm`、OPML、Markdown 只导当前那张画布（序号越界报错）：字、备注、链接、标记、标签，画得出来的概要主题当作被概括范围所在父主题的子项排在后面；联系线、外框、样式、图不出。
-- Agent（`agent.rs`）：`pith_map_read` 交回 `rev`，由实际导图路径、正本戳、画布下标和 id 签出（正文第一行写明改的时候放进参数 `rev`）。卷能打开的大小写、Unicode 归一别名都按实际目录项取路径。`pith_map_edit` 改已有的图必须带，在写锁里核对，对不上交回 `stale`；`pith_map_patch` 的 `rev` 可选，带了就核对；`create` 不用带，收 `palette`（`ink` / `branches`）写进画布的 `pith.palette`。Markdown 合并认主题编号（id 开头 6 位起、撞了加长）：没写编号的行是新主题，没出现的编号连子主题删掉，行首行尾的空白不算改动；不认得的字段、样式、位置、图片、标记原样带着；写锁里读正本、合并、整份写回，日志记是哪家客户端，没变不写。Markdown 的字面转义：`\`、`[`、`<`、`^` 处处转义，行首的 `#`、`-`、`>` 转义，换行写 `<br>`；新主题可以自起 `^名字`，同一份稿里的概要、外框、联系线引用它；富文本标题字没变就不动 `attributedTitle`。改动单的值查白名单（尺寸收数或「数字 + px / pt」，线宽可为 0、字号要大于 0；数字字重转成字符串再查；类名、结构名查枚举，收真图里有的 `handdrawn-*`），标题、备注、标签、联系线标题 4000 字封顶，整单 500 条、1 MiB。挪、删附着主题时，概要、外框的范围缩到剩下还在的主题，一个都不剩才删（连同指向被删概要的联系线）。改动单不设画布的布局选项。
+- Agent（`agent.rs`）：`pith_map_read` 交回 `rev`，由实际导图路径、正本戳、画布下标和 id 签出（正文第一行写明改的时候放进参数 `rev`）。卷能打开的大小写、Unicode 归一别名都按实际目录项取路径。`pith_map_edit` 改已有的图必须带，在写锁里核对，对不上交回 `stale`；`pith_map_patch` 的 `rev` 可选，带了就核对；`create` 不用带，收 `palette`（`ink` / `branches`）写进画布的 `pith.palette`。`pith_map_edit` 的 `sources`（3.4.0 第 6 期）给这张画布挂原文：只收 `sources::candidates` 里有的 key（和界面「挂原文」同一份），有一个不认得整份退回；追加在已挂的后面、不重复，新建时挂在第一张画布；`pith_map_search` 不带 `q` 列出能挂的原文（key、书名、哪一类、这张挂没挂，最多 300 本）。Markdown 合并认主题编号（id 开头 6 位起、撞了加长）：没写编号的行是新主题，没出现的编号连子主题删掉，行首行尾的空白不算改动；不认得的字段、样式、位置、图片、标记原样带着；写锁里读正本、合并、整份写回，日志记是哪家客户端，没变不写。Markdown 的字面转义：`\`、`[`、`<`、`^` 处处转义，行首的 `#`、`-`、`>` 转义，换行写 `<br>`；新主题可以自起 `^名字`，同一份稿里的概要、外框、联系线引用它；富文本标题字没变就不动 `attributedTitle`。改动单的值查白名单（尺寸收数或「数字 + px / pt」，线宽可为 0、字号要大于 0；数字字重转成字符串再查；类名、结构名查枚举，收真图里有的 `handdrawn-*`），标题、备注、标签、联系线标题 4000 字封顶，整单 500 条、1 MiB。挪、删附着主题时，概要、外框的范围缩到剩下还在的主题，一个都不剩才删（连同指向被删概要的联系线）。改动单不设画布的布局选项。
+- 导图 AI 小窗（`maps/ai.rs`，3.4.0 第 6 期；为什么见[导图决定](decisions/map.md#导图里的-ai)）：
+  - 对话只在内存里：`Rooms`（App 管着的状态）按「导图名 + 画布 id」一间，小窗只开一个，进一间就清掉别的；`Room` 里 `history` 是给模型的对话（站主的话经 `prompt::user_text` 带日期，加每回的 `turns`，只往后追加），`shown` 给界面，`live` 是正在答的那一句（正文、步骤、这一回写了几次图）。一次只答一句（`begin` 占住）；一个字没发出去（没密钥、月上限在发之前挡住）的那一句从 `history` 拿掉。`map_ai_clear` 停下、丢掉；不进数据库、不写 Studio 的 Chats、不进脉。
+  - `map_ai_send` 记下就返回，后台线程跑 `run_turn` → `harness::run_main`（不带对峙 Hook，用途 `map_ai`），界面每 300 毫秒轮询 `map_ai_live`，`map_ai_stop` 置停止标记。初始化给 `init`（种类、范围），后端照这张画布挂的原文拼那一句（`init_text`）；「点评这张图」那一句用不带写工具的工具箱。
+  - 模型：`Setup::map_pick`，「导图」格（`Slot::Map`，不推荐、默认空着）选了且模型能用就用它，不然退回「对话」格，状态行第一格「导图 · 退回对话」。环境是 `ChatEnv`（`conversation`、`gate`、`project` 都是空的；联网用 `map_web_kit`：没有对话、问不了站主、记 `map_ai`），外面包一层 `MapEnv`：`pith_map_edit`、`pith_map_patch` 只许写这一张画布（不新建、不写别的图），联网搜索要站主确认时那一句换成「要站主确认，到首页对话里做」。
+  - 工具箱 `Toolbox::for_map`：`calculate` 加 `MAP_TOOLS`（导图四件、`pith_read_source`、`pith_web_search`、`pith_search`、`pith_read`、`pith_skills`）里 Pith 这一家开着的；没有引擎工具和对话自留的其他工具，`delegated` 为真（写工具只给 Auto，`calculate` 不编号，问不了站主）。
+  - 系统提示（`ai::system`）：这张画布是哪张、挂了哪几本，改前先 `pith_map_read`、照技能 `pith-maps`、只从挂的原文取材挂编号、批量改一张改动单、点评只说不改；第二块是站主在设置 › Agent「怎么做事」写的那段。
+  - 前端（`MapAi.tsx`、`ai.ts`）：⌘J 和格式栏开合按钮旁的按钮开合；位置大小在 `localStorage` 的 `pith.map.ai`，固定开关在 `pith.map.ai.pin`。发之前 `settleForAi` 提交正在改的字、先存盘；`live.writes` 涨了或这一回答完，`aiWrote` / `aiEnded` 让存盘对一次戳。
+  - 撤销一步：`MapSave` 安静重读时 `show(doc, quiet)` 带上「本地没改」；会话标着 AI 这一回（`aiRound`）时 `MapEditor.adopt` 换进磁盘版并在撤销栈（`ops.ts` 的 `MapHistory`）记一步，同一回接着写的不另记。撤销栈每一步带着那时的正本（`original`），撤回 AI 之前连正本一起换回去，撤了照常自动存盘。冲突（本地有没存的改动）照旧另存冲突稿、`load` 换磁盘版、撤销栈清空。
 - 前端存盘（`save.ts`、`source.ts`）：停手 3 秒存（正在原位改字时先不带没提交的字），换图、离开、失焦、隐藏、关窗口、导出、退出前先提交再存；写和查在一把锁里排队；撤销栈 100 步。窗口回到前台或收到 `studio-changed` 时查戳，字段小窗开着就推后，已经发出的读取回来也先不换图，关窗后补查。打开和安静重读用和快照一样的序列化作基线，版本戳取后端的值。
 - 冲突：戳不符时本地无改动就重读，有改动就用 `map_duplicate` 建「<原名> 冲突稿」（原名截到 76 字，资源地址沿用），等待期间再改用 `map_save` 更新同一份正本，然后换磁盘版并报冲突稿的名字。显式存盘在排队前记下冲突状态和次数，排队时已有或遇到冲突就回 `false`，依赖存盘的切图、导出、删除等停下，闲时存盘继续。
 - 换图：目标正本解析、画布转换成功后才换会话，重读也先转换再换底稿、树和历史。画布按 `sheet.id` 找，找不到退回下标（上次位置在 `localStorage` 的 `pith.map.last`）。切图、切画布或离页一开始就作废编辑信号，选图、粘贴、挂原文等迟到的回写和错误随之丢弃，取消切换后另开信号。离页先提交文字、停存盘定时器、定住快照，再解绑并销毁；快照出错仍清理、存盘回失败，未存稿留待再进导图页或退出前补存。
@@ -176,8 +184,8 @@
 ## 模型网关
 
 - Agent 循环经 `gateway::meter::send` 按最坏情况查月上限，再调用 `Model::send`（`HttpModel` 或模拟）。用量按 `gateway::catalog` 的价目记账，OpenRouter 回报实际费用时用回报值。
-- 月上限只有 `agent::usage::fits` 一处查，对话（含子代理）、联网搜索和付费取页后备、入库认题录的付费搜索和模型那一步、引擎按次计费的工具、排版、估价都调它，到了就不发；回答以「月上限」结束、后面跟原因。账本是 `agent/usage.jsonl` 加引擎共用账本里 Pith 自己的 Mathpix 行；引擎账本里 Tavily 那份 3.4.0 起不读（各 App 共用，Pith 不用 Tavily 了）。
-- 预设包含模型、思考档和说明。「用在哪」给对话、导入文献库与子代理的简单、重活、审查各选一个预设（`model.slots`）。升级时给缺的子代理格补推荐值。
+- 月上限只有 `agent::usage::fits` 一处查，对话（含子代理）、导图小窗、联网搜索和付费取页后备、入库认题录的付费搜索和模型那一步、引擎按次计费的工具、排版、估价都调它，到了就不发；回答以「月上限」结束、后面跟原因。账本是 `agent/usage.jsonl` 加引擎共用账本里 Pith 自己的 Mathpix 行；引擎账本里 Tavily 那份 3.4.0 起不读（各 App 共用，Pith 不用 Tavily 了）。
+- 预设包含模型、思考档和说明。「用在哪」给对话、导入文献库、子代理的简单、重活、审查和导图（3.4.0 第 6 期）各选一个预设（`model.slots`）。升级时给缺的子代理格补推荐值；「导图」不推荐、空着，空着或模型没密钥时退回「对话」格（`Setup::map_pick`）。
 - `gateway::presets::choose` 依次取这段对话换过的预设、「对话」格（`Slot::Chat`）、「日常」、清单上第一份。空的和已删的预设跳过，清单为空时用内置推荐。
 - 私有数据（思考签名、密文）只回放给同一来源（同一家、同一个模型），换了就丢；Anthropic 只看是不是同一家，换 Claude 模型照发。
 - **思考块绑着前文**：Claude 5 系的签名记着前面全部内容，前文变了再发就报错。`harness/bind.rs` 每次发之前和上一次比，从第一处不同起拿掉后面 Anthropic 的思考块。任何改发出去前文的地方（`clear`、`images::cap`）都走它。
@@ -200,6 +208,8 @@
 
 **子代理**。对话自留工具 `delegate` 按角色选预设，缺预设或密钥时退回当前对话的预设。子代理用同一个 `harness::run_into`（不带对峙 Hook）、`ChatEnv`、月上限、取消标志和轮数设置。子代理到了月上限交回「结束：未完成：<原因>」，主循环接着发也停在月上限。同批最多四个并行，主工具的写入按原顺序单独执行。子代理从任务和固定底座开始，交回摘要、实际产出、读到的原文编号和用量。主对话存交回结果，用量计入本回答和对话账，状态行按子代理分组。
 
+**导图小窗**（3.4.0 第 6 期）。不进库地跑一段同样的 `harness::run_main`（不带对峙 Hook），工具箱、环境和不存的做法见[思维导图](#思维导图)「导图 AI 小窗」。
+
 **对峙 Hook**（`harness/confront.rs`，3.4.0 第 4 期；为什么见[决定](decisions/agent.md#对峙-hook)）。只在首页对话的主循环（`harness::run_main`，`chat::run` 照设置键 `agent.confront` 传开关，没写算开，`agent::confront_in` 一处读、`agent_confront_set` 写）。
 - 开关开着时系统提示多一条（`prompt::system_chat`）：回复是结论时第一行只写 `[结论]`（全角 `【结论】` 也认）。
 - 记号：流式输出由 `confront::Head` 攒住开头几个字，是记号就去掉（连同后面的换行）；`harness::answer_text`、导出（`chat/export.rs`）也去掉；`transcript` 里留原样。
@@ -212,7 +222,7 @@
 
 - 设置 › Pith 工具的第一列是 Pith。只读项用开关；写工具在 `harness/perms.rs` 取 Never、Ask、Auto，底部「对话」组含换预设和起项目。外部各列用开关，按家保存在 `tool_access`。
 - 对话权限存于 `agent.permissions`。Never 从工具箱移除，Ask 按确认的内容执行，能撤的默认 Auto，不能撤的默认 Ask。已有的旧工具名读成新名，保存时清掉退役键。能撤的 Studio 写入用对应的日志记录撤销，文献库和预设沿用各自的撤销。排版等工具的只读动作直接执行。
-- 子代理的写工具由 `harness/perms.rs` 筛到 Auto。项目内的文件写入沿用快照和项目的笔，遇到要站主确认的操作交回主模型。
+- 子代理和导图小窗的写工具由 `harness/perms.rs` 筛到 Auto。项目内的文件写入沿用快照和项目的笔，遇到要站主确认的操作交回主模型（导图小窗里请站主到首页对话里做）。
 - 花钱的确认由 `perms::Spend` 判定。一次超过 $3、算不出费用、同类 24 小时累计超过 $20，或将超出月上限时先问。MCP 代调另走[引擎的报价和放行规则](decisions/engine.md)。
 
 ## 技能

@@ -540,6 +540,8 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     local::manage(app);
     // 对话：后台正在回答的几回（1.1.0 的 Agent 循环）
     chat::run::manage(app);
+    // 3.4.0 第 6 期：导图小窗的对话（只在内存里）
+    app.manage(maps::ai::Rooms::default());
     kb::index::manage(app);
     // 1.2.0：后台把文献库里的 PDF 一页页读出字（扫描页本机识别）
     pdf::manage(app);
@@ -658,6 +660,10 @@ pub fn run() {
             maps::sources::map_source_candidates,
             maps::sources::map_source_search,
             maps::sources::map_refs,
+            maps::ai::map_ai_send,
+            maps::ai::map_ai_live,
+            maps::ai::map_ai_stop,
+            maps::ai::map_ai_clear,
             studio_index::studio_open_file,
             reports::reports_open_latest,
             cli_tools::cli_status,

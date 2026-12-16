@@ -89,10 +89,12 @@ pub enum Slot {
     Member,
     #[serde(rename = "subagent_auditor")]
     Auditor,
+    /// 导图页的 AI 小窗（3.4.0 第 6 期）：没设时退回「对话」那一格
+    Map,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 5] = [Slot::Chat, Slot::Import, Slot::Worker, Slot::Member, Slot::Auditor];
+    pub const ALL: [Slot; 6] = [Slot::Chat, Slot::Import, Slot::Worker, Slot::Member, Slot::Auditor, Slot::Map];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -101,6 +103,7 @@ impl Slot {
             Slot::Worker => "子代理 · 简单",
             Slot::Member => "子代理 · 重活",
             Slot::Auditor => "子代理 · 审查",
+            Slot::Map => "导图",
         }
     }
 }
@@ -143,18 +146,19 @@ pub const HAIKU: &str = "haiku";
 /// 「导入文献库」那一格从旧默认「日常」改成「快读 · Haiku」做过了（一次；站主以后改回去不再动）
 const IMPORT_HAIKU_KEY: &str = "model.slots.import_haiku";
 
-/// 各用途推荐的预设
+/// 各用途推荐的预设。「导图」不推荐、空着（跟「对话」那一格走）
 pub fn recommended_slots() -> BTreeMap<Slot, String> {
     Slot::ALL
         .into_iter()
-        .map(|s| {
+        .filter_map(|s| {
             let id = match s {
                 Slot::Import => HAIKU,
                 Slot::Chat | Slot::Worker => DAILY,
                 Slot::Member => "qwen",
                 Slot::Auditor => "neon",
+                Slot::Map => return None,
             };
-            (s, id.to_string())
+            Some((s, id.to_string()))
         })
         .collect()
 }
@@ -324,6 +328,15 @@ impl Setup {
         self.slots.get(&slot).and_then(|id| self.preset(id)).and_then(Preset::pick)
             .filter(|p| ready(p.model.provider))
     }
+
+    /// 导图小窗用哪个（3.4.0 第 6 期）：「导图」格选了、模型能用就用它；不然退回「对话」那一格（第二项为真）。
+    /// 和子代理三格退回的做法一样
+    pub fn map_pick(&self, ready: impl Fn(Provider) -> bool) -> (Pick, bool) {
+        match self.delegate_pick(Slot::Map, ready) {
+            Some(p) => (p, false),
+            None => (self.pick(Slot::Chat), true),
+        }
+    }
 }
 
 /// 存模型（`old` 是改之前的 id；改了接口或名字，用它的预设跟着改）
@@ -455,6 +468,38 @@ mod tests {
         assert_eq!(without_neon.slots[&Slot::Member], "step");
     }
 
+    /// 「导图」格（3.4.0 第 6 期）：没设、设了的预设删了、模型没密钥时退回「对话」那一格；设了就用它
+    #[test]
+    fn map_slot_falls_back_to_the_chat_slot() {
+        let c = db();
+        let s = load_in(&c).unwrap();
+        assert!(!s.slots.contains_key(&Slot::Map), "新装空着");
+        set_slot(&c, Slot::Chat, "kimi").unwrap();
+        let s = load_in(&c).unwrap();
+        let (pick, fallback) = s.map_pick(|_| true);
+        assert!(fallback);
+        assert_eq!(pick.model.api_model, s.pick(Slot::Chat).model.api_model);
+        assert_eq!(pick.model.api_model, s.pick_of("kimi").model.api_model);
+
+        let s = set_slot(&c, Slot::Map, "qwen").unwrap();
+        let (pick, fallback) = s.map_pick(|_| true);
+        assert!(!fallback);
+        assert_eq!(pick.model.api_model, "qwen4-max");
+        // 模型没密钥：退回对话那格
+        let (pick, fallback) = s.map_pick(|p| p != pick.model.provider);
+        assert!(fallback);
+        assert_eq!(pick.model.api_model, s.pick_of("kimi").model.api_model);
+        // 选的预设删了：这一格清掉，退回
+        let mut presets = s.presets.clone();
+        presets.retain(|p| p.id != "qwen");
+        put(&c, PRESETS_KEY, &presets).unwrap();
+        let s = load_in(&c).unwrap();
+        assert!(!s.slots.contains_key(&Slot::Map));
+        assert!(s.map_pick(|_| true).1);
+        assert_eq!(Slot::Map.label(), "导图");
+        assert_eq!(serde_json::to_value(Slot::Map).unwrap(), "map");
+    }
+
     #[test]
     fn first_load_seeds_recommended_and_defaults() {
         let c = db();
@@ -574,7 +619,7 @@ mod tests {
         let json = r#"{"chat":"qwen","coding":"terra","subagent":"haiku","find":"ember","web":"ember","import":"step","research_work":"daily","concept":"kimi","format":"daily","review":"terra","worker":"daily"}"#;
         crate::metadata::put_setting(&c, SLOTS_KEY, Some(json)).unwrap();
         let s = load_in(&c).unwrap();
-        assert_eq!(s.slots.len(), Slot::ALL.len());
+        assert_eq!(s.slots.len(), Slot::ALL.len() - 1, "「导图」不推荐，空着");
         assert_eq!(s.of(Slot::Import).unwrap().id, "step", "别的格子照读");
         // 再存一格：旧的几格不再写回去
         let s = set_slot(&c, Slot::Import, "step").unwrap();

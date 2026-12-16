@@ -317,6 +317,79 @@
 .tm-import-table :is(th:first-child, th:last-child, td:last-child) { text-align: left; overflow-wrap: anywhere; }
 .tm-import-table tbody th { font-weight: 400; }
 .tm-import-table .tm-import-missing { color: var(--color-second); font-weight: 700; }
+/* 导图 AI 小窗（3.4.0 第 6 期）：页签栏能拖，四边和右下角能缩放；位置大小记在 localStorage */
+.tm-ai-btn { right: calc(var(--tm-edge-inset) + var(--space-6) + var(--space-2)); }
+.tm-ai-btn[aria-expanded="true"] { color: var(--color-text); }
+.m-ai {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  max-width: none;
+  padding: 0;
+  overflow: hidden;
+  box-shadow: var(--shadow-lg);
+}
+.m-ai-bar { display: flex; flex: none; align-items: center; gap: var(--space-1); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); cursor: grab; touch-action: none; user-select: none; }
+.m-ai-bar:active { cursor: grabbing; }
+.m-ai-bar .pith-seg { margin-right: auto; }
+.m-ai-icon { flex: none; width: var(--space-5); height: var(--space-5); border-radius: var(--radius-s); }
+.m-ai-icon.is-on { color: var(--color-text); }
+.m-ai-body { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.m-ai-body[hidden] { display: none; }
+.m-ai-page { display: flex; flex: 1; flex-direction: column; gap: var(--space-2); min-height: 0; padding: 0 var(--space-3) var(--space-3); }
+.m-ai-page .pith-search, .m-ai-page .pith-search:focus-within { width: 100%; }
+.m-ai-page .m-find-hits { flex: 1; }
+.m-ai-bare { display: grid; flex: 1; place-items: center; }
+.m-ai-bare .pith-tag-add.is-btn { position: static; }
+.m-ai-log { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.m-ai-you {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  background: var(--color-tint);
+  color: var(--color-text);
+  font: 400 var(--text-item)/var(--leading-item) var(--font-sans);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.m-ai-log > :first-child { margin-top: 0; }
+.m-ai-said { margin-top: var(--space-2); }
+.m-ai-said .pith-status { margin-top: var(--space-2); font-size: var(--text-small); }
+.m-ai-said .pith-p { margin-top: var(--space-2); font-size: var(--text-item); line-height: var(--leading-item); overflow-wrap: anywhere; }
+.m-ai-note { margin-top: var(--space-1); color: var(--color-text-3); font: 400 var(--text-small)/1.4 var(--font-sans); }
+.m-ai-input { display: flex; flex: none; flex-direction: column; gap: var(--space-2); }
+.m-ai-input textarea.pith-field { width: 100%; min-height: calc(var(--space-7) + var(--space-3)); resize: none; font: 400 var(--text-item)/var(--leading-item) var(--font-sans); }
+.m-ai-acts { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.m-ai-edge { position: absolute; z-index: 1; }
+.m-ai-edge.is-n, .m-ai-edge.is-s { left: var(--space-3); right: var(--space-3); height: var(--space-1); cursor: ns-resize; }
+.m-ai-edge.is-n { top: 0; }
+.m-ai-edge.is-s { bottom: 0; }
+.m-ai-edge.is-e, .m-ai-edge.is-w { top: var(--space-3); bottom: var(--space-3); width: var(--space-1); cursor: ew-resize; }
+.m-ai-edge.is-e { right: 0; }
+.m-ai-edge.is-w { left: 0; }
+.m-ai-edge.is-se { right: 0; bottom: 0; width: var(--space-3); height: var(--space-3); cursor: nwse-resize; }
+.tm-empty .tm-init-btn { pointer-events: auto; transform: translate(calc(var(--tm-fit-side) / -2), calc(var(--space-7) + var(--space-3))); }
+.m-init {
+  position: absolute;
+  z-index: 6;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  gap: var(--space-3);
+  width: min(440px, calc(100% - 2 * var(--tm-edge-inset)));
+  padding: var(--space-6) var(--space-4) var(--space-4);
+  box-shadow: var(--shadow-lg);
+  transform: translate(-50%, -50%);
+}
+.m-init-x { position: absolute; top: var(--space-2); right: var(--space-2); }
+.m-init > .pith-seg.m-init-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; margin: 0; }
+.m-init-kinds > button { justify-content: center; }
+.m-init-books { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.m-init-books .pith-tag-add.is-btn { position: static; }
+.m-init > .pith-field { width: 100%; }
+.m-init-go { justify-self: end; }
 /* 导图页右下有看全和缩放按钮：提示条挪到按钮上方 */
 :root:has(.tm-actions) .pith-toasts { bottom: calc(var(--space-4) + var(--space-6) + var(--space-2)); }
 

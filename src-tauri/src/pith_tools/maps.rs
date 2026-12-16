@@ -28,21 +28,7 @@ fn change_error(error: agent::ChangeError) -> Failure {
 
 /// 挂着的原文的书名（key → 书名；不在原文层的用 key）
 fn source_titles(ctx: &Ctx<'_>, keys: &[String]) -> Result<Vec<(String, String)>, Failure> {
-    if keys.is_empty() {
-        return Ok(Vec::new());
-    }
-    let all = ctx.state.with_db(|c| sources::candidates(c))?;
-    Ok(keys
-        .iter()
-        .map(|k| {
-            (
-                k.clone(),
-                all.iter()
-                    .find(|c| &c.key == k)
-                    .map_or_else(|| k.clone(), |c| c.title.clone()),
-            )
-        })
-        .collect())
+    Ok(ctx.state.with_db(|c| sources::titles(c, keys))?)
 }
 
 pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
@@ -100,10 +86,37 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     })
 }
 
+/// `sources` 参数（3.4.0 第 6 期）：要挂的原文 key，只收能挂的（文献库条目、`Sources/` 的，和界面「挂原文」同一份）；
+/// 有一个不认得就整份不写
+fn attachable(args: &Value, ctx: &Ctx<'_>) -> Result<Vec<String>, Failure> {
+    let keys: Vec<String> = args["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
+        .collect();
+    if keys.is_empty() {
+        return Ok(keys);
+    }
+    let all = ctx.state.with_db(|c| sources::candidates(c))?;
+    let bad: Vec<&str> = keys.iter().filter(|k| !all.iter().any(|c| &c.key == *k)).map(String::as_str).collect();
+    if !bad.is_empty() {
+        return Err(Failure::Rejected(format!(
+            "这几个不是能挂的原文，整份没写：{}。用 pith_map_search 不带 q 列出能挂的原文和它们的 key。",
+            bad.join("、")
+        )));
+    }
+    Ok(keys)
+}
+
 pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
     let data = &ctx.state.paths.root;
     let md = args["markdown"].as_str().unwrap();
+    let keys = attachable(args, ctx)?;
     let who = (ctx.client.name.as_str(), ctx.api_model().unwrap_or_default());
     let wrap = |e: agent::EditError| match e {
         agent::EditError::Rejected(list) => Failure::Rejected(format!(
@@ -114,19 +127,21 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         agent::EditError::Change(e) => change_error(e),
     };
     if args["create"].as_bool() == Some(true) {
-        let (name, changes, log_id) = agent::create(
+        let (name, changes, log_id) = agent::create_attaching(
             data,
             &studio,
             args["map"].as_str().unwrap(),
             md,
             args["structure"].as_str(),
             args["palette"].as_str(),
+            &keys,
             who,
         )
         .map_err(wrap)?;
+        let hung = if keys.is_empty() { String::new() } else { format!("，挂了 {} 本原文", keys.len()) };
         return Ok(Out {
-            text: format!("新建了导图「{name}」"),
-            data: json!({ "map": name, "sheet": 1, "added": changes.added, "changed": 0, "moved": 0, "removed": 0 }),
+            text: format!("新建了导图「{name}」{hung}"),
+            data: json!({ "map": name, "sheet": 1, "added": changes.added, "changed": 0, "moved": 0, "removed": 0, "attached": keys.len() }),
         }.with_log(ctx, Some(log_id)));
     }
     let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
@@ -136,18 +151,19 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         sheet: Some(n),
         rev: args["rev"].as_str(),
     };
-    let (c, log_id) = agent::edit(data, &studio, target, md, who).map_err(wrap)?;
+    let (c, attached, log_id) = agent::edit_attaching(data, &studio, target, md, &keys, who).map_err(wrap)?;
     let text = if log_id.is_none() {
         format!("导图「{name}」第 {n} 张画布没有改动")
     } else {
+        let hung = if attached > 0 { format!("，新挂了 {attached} 本原文") } else { String::new() };
         format!(
-            "改好了导图「{name}」第 {n} 张画布：新加 {}、改字 {}、挪动 {}、删掉 {}",
+            "改好了导图「{name}」第 {n} 张画布：新加 {}、改字 {}、挪动 {}、删掉 {}{hung}",
             c.added, c.changed, c.moved, c.removed
         )
     };
     Ok(Out {
         text,
-        data: json!({ "map": name, "sheet": n, "added": c.added, "changed": c.changed, "moved": c.moved, "removed": c.removed }),
+        data: json!({ "map": name, "sheet": n, "added": c.added, "changed": c.changed, "moved": c.moved, "removed": c.removed, "attached": attached }),
     }.with_log(ctx, log_id))
 }
 
@@ -189,13 +205,40 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }.with_log(ctx, log_id))
 }
 
+/// 不带 `q` 时最多列几本能挂的原文
+const LISTED: usize = 300;
+
+/// `pith_map_search` 不带 `q`（3.4.0 第 6 期）：列出能挂的原文（key、书名、哪一类），这张画布已挂的标出来；
+/// key 交给 `pith_map_edit` 的 `sources` 挂上
+fn attachable_list(attached: &[String], ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let all = ctx.state.with_db(|c| sources::candidates(c))?;
+    let mut text = String::from("能挂的原文（key · 书名）；挂上用 pith_map_edit 的 sources 参数：\n");
+    if all.is_empty() {
+        text = "原文层里还没有能挂的原文（文献库条目、Sources/ 里的网页和文件）。".into();
+    }
+    for c in all.iter().take(LISTED) {
+        let on = if attached.contains(&c.key) { "（已挂）" } else { "" };
+        let group = if c.group == "library" { "文献库" } else { "Sources" };
+        text.push_str(&format!("- {} · {}（{group}）{on}\n", c.key, c.title));
+    }
+    if all.len() > LISTED {
+        text.push_str(&format!("……还有 {} 本没列出。\n", all.len() - LISTED));
+    }
+    let listed: Vec<Value> = all
+        .iter()
+        .take(LISTED)
+        .map(|c| json!({ "key": c.key, "title": c.title, "group": c.group, "attached": attached.contains(&c.key) }))
+        .collect();
+    Ok(Out { text, data: json!({ "hits": [], "sources": listed }) })
+}
+
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
-    let q = args["q"].as_str().unwrap().trim();
-    if q.is_empty() {
-        return Err(Failure::Invalid("请给要找的".into()));
-    }
+    let q = args["q"].as_str().unwrap_or_default().trim();
     let attached = agent::attached(&ctx.state.studio(), &name, sheet(args)).map_err(read_error)?;
+    if q.is_empty() {
+        return attachable_list(&attached, ctx);
+    }
     let found = sources::search(
         ctx.state,
         &ctx.state.local,
