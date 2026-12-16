@@ -428,13 +428,15 @@ pub(crate) enum CallError {
     Denied(String),
     /// 过了花钱门槛、这一回不弹卡（`Gate::Later`）：没调，交回这一次最多花多少，由调用方去问站主
     Ask(f64),
+    /// 断网、超时、限流（引擎报的 `network`、`timeout`、`rate_limited`）：过一会儿再试可能就好了
+    Offline(String),
     Other(String),
 }
 
 impl CallError {
     pub(crate) fn message(self) -> String {
         match self {
-            Self::Budget(m) | Self::Denied(m) | Self::Other(m) => m,
+            Self::Budget(m) | Self::Denied(m) | Self::Offline(m) | Self::Other(m) => m,
             Self::Ask(usd) => format!("这一次最多约 ${usd:.3}，要站主先同意，没有调用。"),
         }
     }
@@ -562,7 +564,10 @@ pub(crate) fn call_gated(
             }
         }
         drop(_hold);
-        res.map_err(|e| CallError::Other(said_with_key_err(&e, host.take_key_error())))
+        res.map_err(|e| {
+            let said = said_with_key_err(&e, host.take_key_error());
+            if ["network", "timeout", "rate_limited"].contains(&e.kind.as_str()) { CallError::Offline(said) } else { CallError::Other(said) }
+        })
     })
 }
 

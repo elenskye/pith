@@ -29,7 +29,7 @@ fn sweep_staged(c: &Connection, intake_dir: &Path) {
 }
 
 /// 后台入库交给引擎的搜索密钥（Parallel、DeepSeek、百度千帆、OpenAlex）：只读内存里已有的（钥匙串预热过的、`PITH_API_KEY_FILE` 的文件），
-/// 绝不弹钥匙串框（和 `AppOpenAlex` 一样）；没有的当没交
+/// 绝不弹钥匙串框（和 `AppOpenAlex` 一样）；没有的当没交（钥匙串还没读完时 search 先不搜，见 `Deps::keys_ready`）
 struct CachedKeys(crate::AppHandle);
 
 impl crate::web::KeyStore for CachedKeys {
@@ -118,7 +118,16 @@ pub fn start(app: &crate::AppHandle) {
             }
             let net = http_for(&state, &mut http);
             let oa = crate::AppOpenAlex::new(app.clone());
-            let deps = Deps { http: net.as_ref(), openalex: Some(&oa), web: Some(&web), make_model: &make_model, read_pages: &read_pages, now: &now, cancel: &rt.cancel };
+            let deps = Deps {
+                http: net.as_ref(),
+                openalex: Some(&oa),
+                web: Some(&web),
+                make_model: &make_model,
+                read_pages: &read_pages,
+                now: &now,
+                cancel: &rt.cancel,
+                keys_ready: &crate::agent::secret::cache_ready,
+            };
             match step(&state, &deps, &mut pacer) {
                 Ok(Some((_, changed))) => {
                     let _ = app.emit("intake-changed", ());

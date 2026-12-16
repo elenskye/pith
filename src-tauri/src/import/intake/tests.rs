@@ -105,6 +105,12 @@ struct Env {
     web_hits: Arc<AtomicUsize>,
     /// 模型收到的每一次请求（用户那一条的字）
     prompts: Arc<Mutex<Vec<String>>>,
+    /// 钥匙串读完了没有（`Deps::keys_ready`）
+    keys_ready: AtomicBool,
+    /// 模型那头断网（交回网络错）
+    model_offline: Arc<AtomicBool>,
+    /// 付费搜索那头断网
+    web_offline: Arc<AtomicBool>,
 }
 
 fn env(name: &str) -> Env {
@@ -129,6 +135,9 @@ fn env(name: &str) -> Env {
         web: None,
         web_hits: Arc::default(),
         prompts: Arc::default(),
+        keys_ready: AtomicBool::new(true),
+        model_offline: Arc::default(),
+        web_offline: Arc::default(),
     }
 }
 
@@ -166,6 +175,7 @@ impl Env {
             let reply = self.reply.lock().unwrap().clone().ok_or("没设模型")?;
             let asked = asked.clone();
             let prompts = prompts.clone();
+            let offline = self.model_offline.clone();
             static UNPRICED: LazyLock<ModelSpec> = LazyLock::new(|| {
                 let mut def = catalog::recommended().into_iter().find(|d| d.api_model == "claude-haiku-5-5").unwrap();
                 def.input = 0.0;
@@ -178,6 +188,9 @@ impl Env {
             let m = MockModel::with_brain(
                 spec,
                 Box::new(move |req| {
+                    if offline.load(Ordering::SeqCst) {
+                        return Turn { error: Some(crate::gateway::GateError::new(crate::gateway::ErrorKind::Network, "测试里断网")), ..Default::default() };
+                    }
                     asked.fetch_add(1, Ordering::SeqCst);
                     prompts.lock().unwrap().push(req.messages.iter().map(|m| m.text()).collect::<Vec<_>>().join("\n"));
                     Turn::text(reply.clone())
@@ -195,7 +208,8 @@ impl Env {
         let now = move || at;
         let cancel = AtomicBool::new(false);
         let oa = self.oa.as_ref().map(|o| o as &dyn crate::metadata::openalex::OpenAlexEnv);
-        let deps = Deps { http: self.fake.as_ref(), openalex: oa, web: self.web.as_ref(), make_model: &make, read_pages: &read, now: &now, cancel: &cancel };
+        let ready = || self.keys_ready.load(Ordering::SeqCst);
+        let deps = Deps { http: self.fake.as_ref(), openalex: oa, web: self.web.as_ref(), make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &ready };
         let mut pacer = Pacer::immediate();
         for n in 0..max {
             if step(&self.state, &deps, &mut pacer).unwrap().is_none() {
@@ -473,7 +487,7 @@ fn after_a_restart_the_queue_goes_on_from_its_step() {
         let read = |_: &Path| "A Quiet Valley".to_string();
         let now = now_secs;
         let cancel = AtomicBool::new(false);
-        let deps = Deps { http: e.fake.as_ref(), openalex: None, web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel };
+        let deps = Deps { http: e.fake.as_ref(), openalex: None, web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &|| true };
         step(&e.state, &deps, &mut Pacer::immediate()).unwrap();
     }
     let stepped: String = e.state.with_db(|c| c.query_row("SELECT step FROM import_queue WHERE uid = ?1", [&uid[0]], |r| r.get(0)).map_err(err)).unwrap();
@@ -484,7 +498,7 @@ fn after_a_restart_the_queue_goes_on_from_its_step() {
     drop(state);
     let state = AppState::init(DataPaths::new(dir.join("data")));
     *state.intake.net.lock().unwrap() = Some(fake.clone());
-    let e = Env { dir, state, fake, page, reply, asked, home, unpriced, panic_read, reads, oa: None, web: None, web_hits: Arc::default(), prompts: Arc::default() };
+    let e = Env { dir, state, fake, page, reply, asked, home, unpriced, panic_read, reads, oa: None, web: None, web_hits: Arc::default(), prompts: Arc::default(), keys_ready: AtomicBool::new(true), model_offline: Arc::default(), web_offline: Arc::default() };
     e.drain();
     let r = e.row(&uid[0]);
     assert_eq!(r.status, DONE);
@@ -1291,7 +1305,7 @@ fn crossref_title_lookup_enriches_from_openalex_and_stores_refs() {
     let read = |_: &Path| String::new();
     let now = now_secs;
     let cancel = AtomicBool::new(false);
-    let deps = Deps { http: e.fake.as_ref(), openalex: Some(&oa), web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel };
+    let deps = Deps { http: e.fake.as_ref(), openalex: Some(&oa), web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &|| true };
     let mut pacer = Pacer::immediate();
     for _ in 0..20 {
         if step(&e.state, &deps, &mut pacer).unwrap().is_none() {
@@ -1318,11 +1332,13 @@ struct OaSearch {
     key: Option<String>,
     works: serde_json::Value,
     searches: AtomicUsize,
+    /// 断网：一律连不上
+    offline: AtomicBool,
 }
 
 impl OaSearch {
     fn new(key: Option<&str>, works: serde_json::Value) -> OaSearch {
-        OaSearch { key: key.map(str::to_string), works, searches: AtomicUsize::new(0) }
+        OaSearch { key: key.map(str::to_string), works, searches: AtomicUsize::new(0), offline: AtomicBool::new(false) }
     }
 }
 
@@ -1332,6 +1348,9 @@ impl engine_web::Transport for OaSearch {
     }
     fn send(&self, req: &engine_web::transport::Request, cancel: &engine_web::engine_core::Cancel) -> Result<engine_web::transport::Response, engine_web::Error> {
         cancel.check().map_err(|_| engine_web::Error::Cancelled)?;
+        if self.offline.load(Ordering::SeqCst) {
+            return Err(engine_web::Error::Network);
+        }
         if req.url.contains("search=") {
             self.searches.fetch_add(1, Ordering::SeqCst);
             let n = self.works.as_array().map_or(0, Vec::len);
@@ -1354,14 +1373,17 @@ impl crate::metadata::openalex::OpenAlexEnv for OaSearch {
     }
 }
 
-/// 模拟的搜索接口（`net::Fixtures`），数 Parallel、DeepSeek、千帆被调了几次
-struct CountingWeb(Arc<AtomicUsize>);
+/// 模拟的搜索接口（`net::Fixtures`），数 Parallel、DeepSeek、千帆被调了几次；第二个是断网
+struct CountingWeb(Arc<AtomicUsize>, Arc<AtomicBool>);
 
 impl engine_web::Transport for CountingWeb {
     fn resolve(&self, host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, engine_web::Error> {
         crate::net::Fixtures { round: 1 }.resolve(host, port)
     }
     fn send(&self, req: &engine_web::transport::Request, cancel: &engine_web::engine_core::Cancel) -> Result<engine_web::transport::Response, engine_web::Error> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(engine_web::Error::Network);
+        }
         if ["api.parallel.ai", "api.deepseek.com", "qianfan.baidubce.com"].iter().any(|h| req.url.contains(h)) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
@@ -1393,7 +1415,7 @@ impl Env {
     }
     /// 付费搜索：`real` 走真接口模式的计费、门槛、记账（网络仍是模拟服务）；`keys` 交了哪几家
     fn with_web(&mut self, real: bool, keys: Arc<dyn crate::web::KeyStore>) {
-        let t: Arc<dyn engine_web::Transport> = Arc::new(CountingWeb(self.web_hits.clone()));
+        let t: Arc<dyn engine_web::Transport> = Arc::new(CountingWeb(self.web_hits.clone(), self.web_offline.clone()));
         let seen = Arc::new(engine_web::SeenUrls::new());
         let w = if real { crate::web::mock_real(&self.state.paths.root, seen, t, keys, None) } else { crate::web::mock(&self.state.paths.root, seen, t) };
         self.web = Some(w.billed_as(identify::PURPOSE));
@@ -1550,23 +1572,40 @@ fn a_paid_search_over_the_threshold_waits_for_the_owner() {
     assert_eq!((r.status.as_str(), r.reason.as_deref(), r.step.as_str()), (NEEDS_YOU, Some("spend"), "search"), "{r:?}");
     assert_eq!(e.web_searches(), 0, "过了门槛不搜");
     let card = e.state.with_db(|c| card(c, &uid[0])).unwrap();
-    assert!(card.title.starts_with("联网搜"), "{}", card.title);
-    assert_eq!(card.changes[0].id, "search");
-    assert!(card.spend.as_ref().and_then(|s| s.usd).is_some_and(|u| u > 0.0 && u < 0.01));
-    // 同意了：接着搜；读第一页那一步也过了门槛，另问一次（两笔钱分开同意）
+    assert!(card.title.starts_with("联网搜、读第一页"), "{}", card.title);
+    assert_eq!((card.changes.len(), card.changes[0].id.as_str(), card.changes[0].field.as_str()), (1, "search", "联网搜、读第一页"));
+    // 金额是两样合计：比单搜一次（约 $0.001）多出读第一页的估价
+    let usd = card.spend.as_ref().and_then(|s| s.usd).unwrap();
+    assert!(usd > 0.002, "{usd}");
+    // 同意了：接着搜，读第一页也一起同意了，不再弹第二张卡（一行一张卡）
     let a = Answer { kind: "change".into(), checked: vec!["search".into()], ..Default::default() };
     e.state.with_db(|c| answer(c, &uid[0], &a, &text::now_iso())).unwrap();
     e.drain();
     let r = e.row(&uid[0]);
-    assert_eq!((r.status.as_str(), r.reason.as_deref(), r.step.as_str()), (NEEDS_YOU, Some("spend"), "model"), "{r:?}");
-    assert_eq!(e.web_searches(), 1);
+    assert_eq!(r.status, DONE, "{r:?}");
     assert!(!e.job(&uid[0]).found.web.is_empty());
-    assert!(e.state.with_db(|c| super::card(c, &uid[0])).unwrap().title.starts_with("读第一页"));
+    assert_eq!((e.web_searches(), e.asked.load(Ordering::SeqCst)), (1, 1), "同意过的不再搜第二次");
+}
+
+/// 没走付费搜（没交搜索的密钥）、只在读第一页时过门槛：照旧一张「读第一页」的卡
+#[test]
+fn only_reading_over_the_threshold_still_asks_once() {
+    let mut e = env("intake-fix5-read-only");
+    e.lookups(true);
+    e.with_web(true, Arc::new(crate::web::NoKeys));
+    spent_on_intake(&e, 19.9995);
+    *e.page.lock().unwrap() = format!("{VALLEY}\nJane Doe");
+    *e.reply.lock().unwrap() = Some(model_json(VALLEY));
+    let uid = e.add(&[&e.pdf("valley.pdf", &[VALLEY])]);
+    e.drain();
+    let r = e.row(&uid[0]);
+    assert_eq!((r.status.as_str(), r.reason.as_deref(), r.step.as_str()), (NEEDS_YOU, Some("spend"), "model"), "{r:?}");
+    assert!(e.state.with_db(|c| card(c, &uid[0])).unwrap().title.starts_with("读第一页"));
     let a = Answer { kind: "change".into(), checked: vec!["read".into()], ..Default::default() };
     e.state.with_db(|c| answer(c, &uid[0], &a, &text::now_iso())).unwrap();
     e.drain();
     assert_eq!(e.row(&uid[0]).status, DONE);
-    assert_eq!((e.web_searches(), e.asked.load(Ordering::SeqCst)), (1, 1), "同意过的不再搜第二次");
+    assert_eq!((e.web_searches(), e.asked.load(Ordering::SeqCst)), (0, 1));
 }
 
 #[test]
@@ -1583,10 +1622,11 @@ fn declining_the_paid_search_goes_on_without_it() {
     let a = Answer { kind: "change".into(), skipped: true, ..Default::default() };
     e.state.with_db(|c| answer(c, &uid[0], &a, &text::now_iso())).unwrap();
     e.drain();
-    assert_eq!(e.web_searches(), 0);
-    // 往下到读第一页：那一步花钱另问
+    // 不同意 = 两样都不做：不搜、不读、不再弹卡，用文件名入库
     let r = e.row(&uid[0]);
-    assert_eq!((r.status.as_str(), r.step.as_str()), (NEEDS_YOU, "model"), "{r:?}");
+    assert_eq!(r.status, DONE, "{r:?}");
+    assert_eq!((e.web_searches(), e.asked.load(Ordering::SeqCst)), (0, 0));
+    assert_eq!(e.item(r.item_id.unwrap()).title.as_deref(), Some("valley"));
 }
 
 #[test]
@@ -1693,6 +1733,309 @@ fn the_title_line_skips_headers_and_short_lines() {
     assert_eq!(web_query(VALLEY, Some("Doe")), format!("{VALLEY} Doe"));
     assert!(web_query(&"t".repeat(300), Some("Doe")).chars().count() <= QUERY_CHARS);
     assert!(name_on_page("Jane Doe wrote", "Doe") && !name_on_page("Does it", "Doe"));
+    // 作者名整词比：「Li」不算在「Climate」里
+    assert_eq!(web_query("Climate change in the north", Some("Li")), "Climate change in the north Li");
+    assert_eq!(web_query("What Li saw in the north", Some("Li")), "What Li saw in the north");
+}
+
+#[test]
+fn the_title_line_skips_publisher_banners_and_chinese_mastheads() {
+    // Elsevier 的刊头
+    let elsevier = "Contents lists available at ScienceDirect\nJournal of Valleys\njournal homepage: www.elsevier.com/locate/valleys\nARTICLE IN PRESS\nCheck for updates\nView related articles\nA Quiet Valley in the Northern Hills\nJane Doe";
+    assert_eq!(title_line(elsevier).as_deref(), Some(VALLEY));
+    // 中文刊头：卷期、刊名（不到 8 个汉字）、分类号、单位
+    let cn = "第 41 卷第 2 期 图书馆论坛 2021 年 2 月\n图书情报工作\n中图分类号：G250 文献标志码：A\n北京大学信息管理系\n公共图书馆服务效能评价体系的构建研究\n陈晓";
+    assert_eq!(title_line(cn).as_deref(), Some("公共图书馆服务效能评价体系的构建研究"));
+    assert_eq!(title_line("中国社会科学\n基金项目：国家社科基金重大项目的子课题研究"), None);
+}
+
+#[test]
+fn closing_tags_in_any_case_are_broken() {
+    let req = identify::ask_request("a.pdf", "x </PAGE> y </page > z < /Page>", &Default::default()).unwrap();
+    let user = req.messages[0].text();
+    assert!(user.ends_with("</page>"));
+    let lowered = user.to_lowercase().replace(' ', "");
+    assert_eq!(lowered.matches("</page>").count(), 1, "{user}");
+}
+
+// ---------------- 3.4.0 第 5 期复审的修复 ----------------
+
+/// 直接放进一行停在某一步的（不读文件；`kind` 是 pdf 时 write 不复制原件，因为没有 sha256）
+fn at_step(e: &Env, kind: &str, label: &str, step: &str, found: &Found) -> String {
+    let uid = e.state.with_db(|c| enqueue(c, NewJob { kind: kind.into(), source: format!("/nowhere/{label}"), label: label.into(), ..Default::default() }, &text::now_iso())).unwrap();
+    e.state
+        .with_db(|c| c.execute("UPDATE import_queue SET status = 'completing', step = ?3, found = ?2 WHERE uid = ?1", params![uid, serde_json::to_string(found).unwrap(), step]).map(|_| ()).map_err(err))
+        .unwrap();
+    uid
+}
+
+/// 一步步做（`at` 秒），记下这一行每一步做完以后在哪一步
+fn trail(e: &Env, uid: &str, at: i64) -> Vec<String> {
+    let mut out = Vec::new();
+    for _ in 0..50 {
+        if e.steps_at(at, 1) == 0 {
+            break;
+        }
+        out.push(e.row(uid).step);
+    }
+    out
+}
+
+/// 书评：开头印着被评的那本书和作者，OpenAlex 按这一行搜出那本书。只当候选给模型看，不当查到的、不记 DOI、不挂到库里那本书上
+#[test]
+fn a_book_review_is_not_taken_for_the_book() {
+    let mut e = env("intake-fix5-review");
+    e.lookups(true);
+    // 库里已经有那本书
+    e.text("@book{k, title={Kant's Theory of Mind}, author={Brook, Andrew}, year={1994}, doi={10.5555/kant}}");
+    e.fake.on(&net::doi_url("10.5555/kant"), &json!({ "type": "book", "title": "Kant's Theory of Mind", "author": [{ "family": "Brook", "given": "Andrew" }], "issued": { "date-parts": [[1994]] }, "DOI": "10.5555/kant" }).to_string(), CROSSREF_FINAL);
+    e.drain();
+    let book = e.items()[0];
+    e.with_oa(Some("oa-key"), json!([oa_work("W1", "Kant's Theory of Mind", "Andrew Brook", 1994, Some("10.5555/kant"))]));
+    *e.page.lock().unwrap() = "Kant's Theory of Mind\nAndrew Brook\nOxford: Clarendon Press, 1994\nReviewed by Jane Roe\nThis book argues that Kant's view of the mind is still of use.".into();
+    // 模型照候选抄了那本书的 DOI（页上没印）：不收
+    *e.reply.lock().unwrap() = Some(json!({ "itemType": "journalArticle", "title": "Review of Kant's Theory of Mind", "DOI": "10.5555/kant", "creators": [{ "lastName": "Roe", "firstName": "Jane" }], "date": "2020" }).to_string());
+    let uid = e.add(&[&e.pdf("review.pdf", &["Kant's Theory of Mind"])]);
+    e.drain();
+    let j = e.job(&uid[0]);
+    assert_eq!(e.oa_searches(), 1);
+    assert!(j.found.lookup.is_none() && j.found.doi.is_none() && j.found.openalex.is_none(), "{:?}", j.found);
+    assert!(j.found.oa_guess.is_some(), "当候选给模型");
+    let prompt = e.prompts.lock().unwrap()[0].clone();
+    assert!(prompt.contains(GUESS_LAYER), "{prompt}");
+    let r = e.row(&uid[0]);
+    assert_eq!(r.status, DONE, "{r:?}");
+    let id = r.item_id.unwrap();
+    assert_ne!(id, book, "没挂到那本书上");
+    assert!(e.item(book).attachments.is_empty());
+    assert_eq!(e.item(id).doi, None, "页上没印的 DOI 不收");
+    assert_eq!(e.state.with_db(|c| crate::metadata::openalex::get(c, id)).unwrap(), None, "不记别人的参考文献");
+}
+
+/// 续篇：正文第一段引了自己的上篇，上篇的题名、作者都在页上。上篇的题名不包含这一行，第二档也不认
+#[test]
+fn a_sequel_citing_its_first_part_is_not_taken_for_it() {
+    let mut e = env("intake-fix5-sequel");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([oa_work("W2", "Quiet Valleys I", "Jane Doe", 2019, Some("10.5555/qv1"))]));
+    *e.page.lock().unwrap() = "Quiet Valleys II\nJane Doe\nIn our earlier work Quiet Valleys I (Doe 2019) we walked the southern hills.".into();
+    *e.reply.lock().unwrap() = Some(model_json("Quiet Valleys II"));
+    let uid = e.add(&[&e.pdf("qv2.pdf", &["Quiet Valleys II"])]);
+    e.drain();
+    let j = e.job(&uid[0]);
+    assert_eq!(e.oa_searches(), 1);
+    assert!(j.found.lookup.is_none() && j.found.doi.is_none() && j.found.openalex.is_none() && j.found.oa_guess.is_none(), "{:?}", j.found);
+    assert_eq!(e.item(e.row(&uid[0]).item_id.unwrap()).title.as_deref(), Some("Quiet Valleys II"));
+}
+
+/// 参考文献里有被引的那篇（题名包含这一行、作者在页上）：「References」之后的不算
+#[test]
+fn a_work_in_the_references_is_not_taken_for_this_one() {
+    let mut e = env("intake-fix5-refs");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([oa_work("W3", "Quiet Valleys of the North: A Field Guide", "Richard Roe", 2018, Some("10.5555/guide"))]));
+    *e.page.lock().unwrap() = "Quiet Valleys of the North\nJane Doe\nAbstract\nWe walk.\nReferences\nRoe, R. 2018. Quiet Valleys of the North: A Field Guide. Hill Press.".into();
+    *e.reply.lock().unwrap() = Some(model_json("Quiet Valleys of the North"));
+    let uid = e.add(&[&e.pdf("qvn.pdf", &["Quiet Valleys of the North"])]);
+    e.drain();
+    let j = e.job(&uid[0]);
+    assert_eq!(e.oa_searches(), 1);
+    assert!(j.found.lookup.is_none() && j.found.doi.is_none() && j.found.openalex.is_none() && j.found.oa_guess.is_none(), "{:?}", j.found);
+    assert_eq!(e.row(&uid[0]).status, DONE);
+}
+
+/// 光 PDF 从页上取的一行搜 OpenAlex，第二档认上自己：进 `<known>` 当候选，由模型对照第一页定；不当查到的
+#[test]
+fn a_title_line_match_goes_to_the_model_as_a_candidate() {
+    let mut e = env("intake-fix5-guess");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([oa_work("W4", "Quiet Valleys of the North: Walking Notes", "Jane Doe", 2019, Some("10.5555/qv"))]));
+    e.with_web(true, Arc::new(Keys(&["parallel"])));
+    *e.page.lock().unwrap() = "Journal of Valleys 7(1)\nQuiet Valleys of the North:\nWalking Notes\nJane Doe\nAbstract\nWe walk.".into();
+    *e.reply.lock().unwrap() = Some(json!({ "itemType": "journalArticle", "title": "Quiet Valleys of the North: Walking Notes", "DOI": "10.5555/qv", "creators": [{ "lastName": "Doe", "firstName": "Jane" }], "date": "2019", "publicationTitle": "Journal of Valleys" }).to_string());
+    let uid = e.add(&[&e.pdf("qv.pdf", &["Quiet Valleys of the North:"])]);
+    e.drain();
+    let j = e.job(&uid[0]);
+    assert_eq!(e.oa_searches(), 1);
+    assert_eq!(e.web_searches(), 0, "有候选就不再付费搜");
+    assert!(j.found.lookup.is_none() && j.found.doi.is_none() && j.found.openalex.is_none(), "{:?}", j.found);
+    let guess = j.found.oa_guess.as_ref().expect("第二档认上了");
+    assert_eq!(guess.fields.get("title").map(String::as_str), Some("Quiet Valleys of the North: Walking Notes"));
+    assert_eq!(e.asked.load(Ordering::SeqCst), 1);
+    let prompt = e.prompts.lock().unwrap()[0].clone();
+    let known = &prompt[prompt.find("<known>").unwrap()..prompt.find("</known>").unwrap()];
+    assert!(known.contains(GUESS_LAYER) && known.contains("Walking Notes"), "{known}");
+    let id = e.row(&uid[0]).item_id.unwrap();
+    assert_eq!(e.item(id).title.as_deref(), Some("Quiet Valleys of the North: Walking Notes"));
+    assert_eq!(e.sources(id)["title"].0, "model", "模型认定的，不是查到的");
+    assert_eq!(e.item(id).doi, None, "页上没印 DOI");
+}
+
+/// 模型给的 DOI：前两页上印着才收
+#[test]
+fn a_doi_from_the_model_is_kept_only_when_printed_on_the_page() {
+    let e = env("intake-fix5-model-doi");
+    let reply = |d: &str| json!({ "title": "A Quiet Valley", "DOI": d, "creators": [{ "lastName": "Doe", "firstName": "Jane" }], "date": "2021" }).to_string();
+    *e.reply.lock().unwrap() = Some(reply("10.5555/printed"));
+    let printed = at_step(&e, "pdf", "a.pdf", "model", &Found { page: "A Quiet Valley\nJane Doe\nhttps://doi.org/10.5555/PRINTED".into(), ..Default::default() });
+    e.drain();
+    assert_eq!(e.item(e.row(&printed).item_id.unwrap()).doi.as_deref(), Some("10.5555/printed"));
+    *e.reply.lock().unwrap() = Some(reply("10.5555/elsewhere").replace("A Quiet Valley", "Another Quiet Valley"));
+    let unprinted = at_step(&e, "pdf", "b.pdf", "model", &Found { page: "Another Quiet Valley\nJane Doe".into(), ..Default::default() });
+    e.drain();
+    assert_eq!(e.item(e.row(&unprinted).item_id.unwrap()).doi, None);
+}
+
+/// 钥匙串还没读完：停在 search（不写 `searched`、不搜），几秒后读完了再搜；lookup 同样先等
+#[test]
+fn a_row_waits_while_the_keychain_is_still_being_read() {
+    let mut e = env("intake-fix5-keys");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([]));
+    e.with_web(true, Arc::new(Keys(&["parallel"])));
+    e.keys_ready.store(false, Ordering::SeqCst);
+    // 不带年份：两行题名一样也不算重复
+    *e.reply.lock().unwrap() = Some(json!({ "title": VALLEY, "creators": [{ "lastName": "Doe", "firstName": "Jane" }] }).to_string());
+    let t0 = now_secs();
+    let at_search = at_step(&e, "pdf", "s.pdf", "search", &Found { page: format!("{VALLEY}\nJane Doe"), ..Default::default() });
+    *e.page.lock().unwrap() = format!("{VALLEY}\nJane Doe");
+    let fresh = e.add(&[&e.pdf("valley.pdf", &[VALLEY])]);
+    e.drain_at(t0);
+    let r = e.row(&at_search);
+    assert_eq!((r.status.as_str(), r.step.as_str()), (COMPLETING, "search"), "{r:?}");
+    assert!(r.next_try.as_deref().is_some_and(|t| text_secs(t) - t0 <= 10), "{r:?}");
+    let j = e.job(&at_search);
+    assert!(!j.found.searched && !j.found.oa_searched, "没读完不做决定");
+    assert_eq!(e.row(&fresh[0]).step, "lookup");
+    assert_eq!((e.oa_searches(), e.web_searches(), e.asked.load(Ordering::SeqCst)), (0, 0, 0));
+    // 读完了
+    e.keys_ready.store(true, Ordering::SeqCst);
+    e.drain_at(t0 + 10);
+    assert_eq!((e.row(&at_search).status, e.row(&fresh[0]).status), (DONE.to_string(), DONE.to_string()));
+    assert_eq!((e.oa_searches(), e.web_searches()), (2, 2));
+}
+
+/// 光 PDF（没有编号、没有 PDF 属性）断网：OpenAlex 连不上 → 先用文件名入库、记 `offline` 和 `next_try`；网回来回头补时搜、读
+#[test]
+fn a_bare_pdf_added_offline_is_searched_and_read_later() {
+    let mut e = env("intake-fix5-bare-offline");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([]));
+    e.with_web(true, Arc::new(Keys(&["parallel"])));
+    e.oa.as_ref().unwrap().offline.store(true, Ordering::SeqCst);
+    e.web_offline.store(true, Ordering::SeqCst);
+    e.model_offline.store(true, Ordering::SeqCst);
+    *e.page.lock().unwrap() = format!("{VALLEY}\nJane Doe");
+    *e.reply.lock().unwrap() = Some(model_json(VALLEY));
+    let uid = e.add(&[&e.pdf("valley.pdf", &[VALLEY])]);
+    let t0 = now_secs();
+    e.drain_at(t0);
+    let r = e.row(&uid[0]);
+    assert_eq!((r.status.as_str(), r.step.as_str()), (COMPLETING, "lookup"), "{r:?}");
+    assert!(r.next_try.is_some());
+    let id = r.item_id.unwrap();
+    assert_eq!(e.item(id).title.as_deref(), Some("valley"));
+    let j = e.job(&uid[0]);
+    assert!(j.found.offline && !j.found.searched && !j.found.model_tried, "{:?}", j.found);
+    assert_eq!((e.web_searches(), e.asked.load(Ordering::SeqCst)), (0, 0));
+    // 网回来了：回头补时搜（OpenAlex 认不上 → 付费搜）、读第一页
+    e.oa.as_ref().unwrap().offline.store(false, Ordering::SeqCst);
+    e.web_offline.store(false, Ordering::SeqCst);
+    e.model_offline.store(false, Ordering::SeqCst);
+    e.drain_at(t0 + 3600);
+    let r = e.row(&uid[0]);
+    assert_eq!(r.status, DONE, "{r:?}");
+    assert_eq!((e.oa_searches(), e.web_searches(), e.asked.load(Ordering::SeqCst)), (1, 1, 1));
+    assert_eq!(e.item(id).title.as_deref(), Some(VALLEY));
+    assert_eq!(r.note, None, "读成了，没搜成的那句不留");
+}
+
+/// 没交搜索的密钥、模型那头断网：模型不记 `model_tried`，先入库，网回来回头补时再读
+#[test]
+fn a_pdf_whose_model_was_offline_is_read_later() {
+    let e = env("intake-fix5-model-offline");
+    e.lookups(true);
+    e.model_offline.store(true, Ordering::SeqCst);
+    *e.page.lock().unwrap() = format!("{VALLEY}\nJane Doe");
+    *e.reply.lock().unwrap() = Some(model_json(VALLEY));
+    let uid = e.add(&[&e.pdf("valley.pdf", &[VALLEY])]);
+    let t0 = now_secs();
+    e.drain_at(t0);
+    let r = e.row(&uid[0]);
+    assert_eq!((r.status.as_str(), r.step.as_str()), (COMPLETING, "lookup"), "{r:?}");
+    let j = e.job(&uid[0]);
+    assert!(j.found.offline && !j.found.model_tried, "{:?}", j.found);
+    assert_eq!(e.item(r.item_id.unwrap()).title.as_deref(), Some("valley"));
+    e.model_offline.store(false, Ordering::SeqCst);
+    e.drain_at(t0 + 3600);
+    assert_eq!(e.row(&uid[0]).status, DONE);
+    assert_eq!(e.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(e.item(r.item_id.unwrap()).title.as_deref(), Some(VALLEY));
+}
+
+/// 模型这一步一定不会读（读过了）：不付费搜，OpenAlex 照搜
+#[test]
+fn no_paid_search_when_the_model_will_not_read() {
+    let mut e = env("intake-fix5-no-reader");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([]));
+    e.with_web(true, Arc::new(Keys(&["parallel"])));
+    let uid = at_step(&e, "pdf", "v.pdf", "search", &Found { page: format!("{VALLEY}\nJane Doe"), model_tried: true, ..Default::default() });
+    e.drain();
+    assert_eq!(e.row(&uid).status, DONE);
+    assert_eq!((e.oa_searches(), e.web_searches()), (1, 0));
+    let noread = at_step(&e, "pdf", "w.pdf", "search", &Found { page: format!("{VALLEY}\nJane Doe"), answer: Some("noread".into()), ..Default::default() });
+    e.drain();
+    assert_eq!(e.row(&noread).status, DONE);
+    assert_eq!((e.oa_searches(), e.web_searches()), (2, 0));
+}
+
+/// 已有核过的 DOI、按题名认上的那篇 DOI 不一样：不认（不补它的字段、不换 OpenAlex 记录）
+#[test]
+fn a_title_match_with_another_doi_is_not_taken() {
+    let mut e = env("intake-fix5-doi-conflict");
+    e.lookups(true);
+    e.fake.routes.lock().unwrap().insert(net::doi_url("10.5555/ours"), Response { status: 404, body: String::new(), url: net::doi_url("10.5555/ours"), retry_after: None });
+    e.with_oa(Some("oa-key"), json!([oa_work("W7", VALLEY, "Jane Doe", 2019, Some("10.5555/theirs"))]));
+    let uid = e.text(&format!("@article{{v, title={{{VALLEY}}}, author={{Doe, Jane}}, doi={{10.5555/ours}}}}"));
+    e.drain();
+    let r = e.row(&uid[0]);
+    assert_eq!(r.status, DONE, "{r:?}");
+    assert_eq!(e.oa_searches(), 1);
+    let id = r.item_id.unwrap();
+    assert_eq!(e.item(id).doi.as_deref(), Some("10.5555/ours"));
+    assert_eq!(e.item(id).year, None, "没拿那一篇的年份");
+    let rec = e.state.with_db(|c| crate::metadata::openalex::get(c, id)).unwrap();
+    assert!(rec.as_ref().is_none_or(|r| r.openalex_id.is_none()), "{rec:?}");
+}
+
+/// BibTeX、RIS 的记录：只走 OpenAlex，不付费搜、不调模型
+#[test]
+fn records_only_go_to_openalex() {
+    let mut e = env("intake-fix5-record");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([]));
+    e.with_web(true, Arc::new(Keys(&["parallel", "deepseek"])));
+    *e.reply.lock().unwrap() = Some(model_json("Some web page"));
+    let cr = format!("https://api.crossref.org/works?query.bibliographic={}&rows=3&select=DOI,title,author,issued", net::query_escape("Some web page about valleys"));
+    e.fake.on(&cr, &json!({ "message": { "items": [] } }).to_string(), &cr);
+    let uid = e.text("@online{w, title={Some web page about valleys}, url={https://example.invalid/v}}");
+    e.drain();
+    assert_eq!(e.row(&uid[0]).status, DONE);
+    assert_eq!((e.oa_searches(), e.web_searches(), e.asked.load(Ordering::SeqCst)), (1, 0, 0));
+}
+
+/// 第一次入库查齐了：lookup 之后直接去 model（它跳过），不在 search 上停一步
+#[test]
+fn a_complete_lookup_skips_the_search_step() {
+    let mut e = env("intake-fix5-no-search-step");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([]));
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    let uid = e.text(DOI);
+    let steps = trail(&e, &uid[0], now_secs());
+    assert!(!steps.iter().any(|s| s == "search"), "{steps:?}");
+    assert_eq!(e.row(&uid[0]).status, DONE);
 }
 
 #[test]
@@ -1716,4 +2059,31 @@ fn a_row_that_went_in_offline_searches_when_it_is_completed_later() {
     assert_eq!(e.row(&uid[0]).status, DONE);
     assert_eq!((e.web_searches(), e.asked.load(Ordering::SeqCst)), (1, 1));
     assert_eq!(e.item(r.item_id.unwrap()).title.as_deref(), Some(VALLEY));
+}
+
+/// 付费搜索那头断网（OpenAlex 连得上、认不上）：同样先入库、回头补时再搜，不记 `searched`
+#[test]
+fn a_paid_search_that_was_offline_is_tried_again_later() {
+    let mut e = env("intake-fix5-web-offline");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([]));
+    e.with_web(true, Arc::new(Keys(&["parallel"])));
+    e.web_offline.store(true, Ordering::SeqCst);
+    *e.page.lock().unwrap() = format!("{VALLEY}\nJane Doe");
+    *e.reply.lock().unwrap() = Some(model_json(VALLEY));
+    let uid = e.add(&[&e.pdf("valley.pdf", &[VALLEY])]);
+    let t0 = now_secs();
+    e.drain_at(t0);
+    let r = e.row(&uid[0]);
+    assert_eq!((r.status.as_str(), r.step.as_str()), (COMPLETING, "lookup"), "{r:?}");
+    let j = e.job(&uid[0]);
+    assert!(j.found.offline && j.found.oa_searched && !j.found.searched, "{:?}", j.found);
+    assert!(r.note.as_deref().is_some_and(|n| n.starts_with("联网搜索没搜成")), "{r:?}");
+    assert_eq!(e.asked.load(Ordering::SeqCst), 0);
+    e.web_offline.store(false, Ordering::SeqCst);
+    e.drain_at(t0 + 3600);
+    let r = e.row(&uid[0]);
+    assert_eq!(r.status, DONE, "{r:?}");
+    assert_eq!((e.oa_searches(), e.web_searches(), e.asked.load(Ordering::SeqCst)), (1, 1, 1), "OpenAlex 搜过的不再搜");
+    assert_eq!(r.note, None);
 }

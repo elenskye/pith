@@ -10,17 +10,25 @@
 //! - **lookup**（不花钱，`metadata.enabled` 关着跳过）：DOI → doi.org；arXiv → Atom 接口（有正式 DOI 再查 DOI）；ISBN → Open Library；
 //!   都没有、有可信的题名 → Crossref 按题名搜前 3 条，只认题名完全相同、第一作者或年份对得上的那条；有 DOI、填了 OpenAlex 密钥 →
 //!   再按 DOI 取 OpenAlex 单篇（免费）。断网、限流 → `next_try` 往后推（1、5、15、60 分钟），先往下走到 write 用手里有的入库，回头补空的。
+//!   查齐了（题名、作者、年份都有）直接去 model（它跳过），不经 search。
+//! - **钥匙串还没读完**（正式版刚打开、授权框还开着；`Deps::keys_ready`）：lookup、search 不做决定，这一行原样留在这一步，5 秒后再看
+//!   （不然取不到密钥会被当成没交，免费的 OpenAlex、付费搜都跳过）。
 //! - **search**（先免费、再付费；只在还缺题名、作者、年份里的一样，且 `metadata.enabled` 开着时做）：拿手里最好的题名搜，没有就从前两页的字里
 //!   取最像题名的一行（`title_line`），一点能搜的字都没有就跳过。
-//!   c1 填了 OpenAlex 密钥 → OpenAlex 按题名搜前 5 条，照 Crossref 按题名同一个标准认（`pick_work`），认上了当 `lookup` 一层补进去
-//!   （记 OpenAlex 编号和参考文献、带 DOI 的当核过的标识），不再搜付费的。
-//!   c2 没认上 → 付费联网搜（engine-web `web_search`：中文 DeepSeek、千帆后备，别的 Parallel；只用交了密钥的家，一家都没有跳过），
+//!   c1 填了 OpenAlex 密钥 → OpenAlex 按题名搜前 5 条（已有核过的 DOI 时 DOI 不同的不算），`pick_work` 分两档：第一档和 Crossref 按题名同一个标准，
+//!   认上了当 `lookup` 一层补进去（记 OpenAlex 编号和参考文献、带 DOI 的当核过的标识）；第二档（搜到的题名在第 1 页开头那一段上、
+//!   用页上那一行搜的还要包含这一行）只当候选（`oa_guess`），不设 DOI、不记编号，放进给模型的 `<known>` 由模型对照第一页定。两档认上都不再付费搜。
+//!   c2 没认上 → 付费联网搜（engine-web `web_search`：中文 DeepSeek、千帆后备，别的 Parallel；只用交了密钥的家，一家都没有跳过）。
+//!   只给 PDF（BibTeX、RIS 的记录、贴的标识只走 OpenAlex）；模型这一步一定不会读（读过了、站主说了不读）时不搜。
 //!   结果的题名、网址、摘录存进 `found.web` 给 model；不存快照、不进原文层、不编 `[W..]` 号。真接口模式才真花钱：调前按最坏情况在月上限里占额，
-//!   这一次超过 $3、或最近 24 小时 `intake` 加上这次超过 $20 → `needs_you`（`spend`，停在 search，同意了接着搜）；花费记进用量账（用途 `intake`）。
-//!   断网、限流、月上限不够：不卡住，往 model 走（第一次入库的，回头补时再搜一次）。
-//! - **model**（花钱）：还缺题名、作者、年份里的一样，用「导入文献库」那一格照查到的各层（`known_of`）、搜到的结果和第一页补齐、规范剩下的字段
-//!   （查到的编号不让改；没有第一页的字、有搜到的也读）。断网先入库的，回头补完还缺也来 search、这一步。这一次超过 $3、或最近 24 小时
+//!   这一次超过 $3、或最近 24 小时 `intake` 加上这次超过 $20 → `needs_you`（`spend`，停在 search；卡上是「联网搜、读第一页」两样合计，
+//!   同意了接着搜、读第一页不再问，不同意两样都不做）；花费记进用量账（用途 `intake`）。搜成了先存（钱已经花了），再看是不是在退出。
+//!   断网、限流（OpenAlex 或付费搜）：记 `offline` 和 `next_try`，先用手里有的入库，回头补时再搜（试 10 次为止）；月上限不够、接口出错：往 model 走。
+//! - **model**（花钱）：还缺题名、作者、年份里的一样，用「导入文献库」那一格照查到的各层（`known_of`）、候选、搜到的结果和第一页补齐、规范剩下的字段
+//!   （查到的编号不让改；模型给的 DOI 只收前两页上印着的；PDF 没有第一页的字、有搜到的也读）。这一次超过 $3、或最近 24 小时
 //!   `intake`（含 search 花的）加上这次超过 $20 → `needs_you`（`spend`）。读不出题名 → `needs_you`（`unrecognized`）。
+//!   断网、限流：不记 `model_tried`，记 `offline` 和 `next_try`，先入库、回头补时再读。
+//! - 断网先入库的（lookup、search、model 哪一步断的都算）：write 以后回 lookup 等 `next_try`，回头补完还缺的再来 search、model。
 //! - **write**：题名（归一）+ 年份撞上已有的 → `needs_you`（`duplicate`）。不然建条目（`source = 'intake'`）或补已有的；
 //!   字段照来源的先后（`user` 永远不动；`lookup` 换得掉 `file`、`model`；`model` 换得掉 `file`），记进 `field_sources`。
 //!   PDF 在库锁外先复制进文件库（原文件不动），锁里只写行。一次打开只在第一次写库前备一份（`before-intake`，和「导入前」分开留）。
@@ -122,7 +130,8 @@ pub struct Found {
     pub page: String,
     /// 题名年份撞上的已有条目
     pub dup: Vec<i64>,
-    /// 站主在「要你看」里答的：merge:<条目> / new / read / noread（读第一页）/ search / nosearch（付费联网搜）
+    /// 站主在「要你看」里答的：merge:<条目> / new / read / noread（读第一页）/ search（付费联网搜，连读第一页一起同意；
+    /// 不同意记 noread）/ nosearch（3.4.0 第 5 期旧行：只不搜付费的）
     pub answer: Option<String>,
     /// 联网搜、读第一页这一次最多花多少（花钱卡上显示）
     pub spend_usd: Option<f64>,
@@ -151,6 +160,8 @@ pub struct Found {
     pub web: Vec<crate::web::search::Hit>,
     /// 付费联网搜索是哪一家答的
     pub web_via: Option<String>,
+    /// OpenAlex 按题名搜到、只认到第二档的那一篇（可能不是这一篇）：不当查到的，只给模型那一步当候选对照第一页看
+    pub oa_guess: Option<Got>,
 }
 
 /// 界面上的一行
@@ -355,6 +366,8 @@ pub struct Deps<'a> {
     /// 现在（Unix 秒）
     pub now: &'a dyn Fn() -> i64,
     pub cancel: &'a AtomicBool,
+    /// 后台读得到的密钥读完了没有（`agent::secret::cache_ready`）：没读完时 OpenAlex、付费搜索先不做决定，这一行等一会儿
+    pub keys_ready: &'a dyn Fn() -> bool,
 }
 
 fn iso(secs: i64) -> String {
@@ -821,7 +834,7 @@ fn run_step(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) ->
         "dedup" => dedup(g, j, &stamp),
         "lookup" => lookup(g, deps, pacer, j, now),
         "search" => search(g, deps, pacer, j, now),
-        "model" => model(g, deps, j, &stamp),
+        "model" => model(g, deps, j, now),
         "write" => write(g, j, now),
         _ => {
             g.with(|c| save(c, j, &Next::go(DONE, "done"), &stamp))?;
@@ -1206,6 +1219,30 @@ fn after_revisit(f: &Found, then: Next) -> Next {
     if core_missing(f) && (!f.searched || model_left) { Next::go(COMPLETING, "search") } else { then }
 }
 
+/// 第一次入库、查完以后：还缺题名、作者、年份的去 search，不缺的去 model（它自己跳过，不在 search 上停一步）
+fn first_next(f: &Found) -> Next {
+    Next::go(COMPLETING, if core_missing(f) { "search" } else { "model" })
+}
+
+/// 钥匙串还没读完：这一行原样留在这一步，过几秒再看
+const KEYS_WAIT_SECS: i64 = 5;
+
+fn keys_wait(now: i64, step: &'static str) -> Next {
+    Next { next_try: Some(iso(now + KEYS_WAIT_SECS)), ..Next::go(COMPLETING, step) }
+}
+
+/// search、model 断网（限流）没做成：记下 `offline` 和下一次什么时候试（照断网的次数往后推，和 lookup 同一个计数），
+/// 交回 `next_try`；试了太多次交回 None（就这样了，`offline` 清掉）
+fn retry_later(j: &mut Job, now: i64) -> Option<String> {
+    j.attempts += 1;
+    if j.attempts >= MAX_ATTEMPTS {
+        j.found.offline = false;
+        return None;
+    }
+    j.found.offline = true;
+    Some(iso(now + BACKOFF_MIN[(j.attempts as usize - 1).min(BACKOFF_MIN.len() - 1)] * 60))
+}
+
 /// lookup：联网补全（关着就跳过）。断网、限流：记下 next_try，先往下走（已经入库的就等着）
 fn lookup(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> Result<bool, String> {
     let stamp = iso(now);
@@ -1215,6 +1252,11 @@ fn lookup(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> R
         j.found.offline = false;
         let next = if revisit { Next::go(DONE, "done") } else { Next::go(COMPLETING, "model") };
         g.with(|c| save(c, j, &next, &stamp))?;
+        return Ok(false);
+    }
+    // 钥匙串还没读完（正式版刚打开、授权框还开着）：先不查，等一会儿（不然按 DOI 取 OpenAlex 那段会当成没交密钥）
+    if deps.openalex.is_some() && !(deps.keys_ready)() {
+        g.with(|c| save(c, j, &keys_wait(now, "lookup"), &stamp))?;
         return Ok(false);
     }
     let fetched = match verify_page_ids(deps.http, pacer, &mut j.found) {
@@ -1250,8 +1292,8 @@ fn lookup(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> R
             if let Some(got) = got {
                 j.found.lookup = Some(got);
             }
-            // 回头补的：写进已有的那一条（还缺的先搜、读第一页）；第一次：往下走（还缺的去搜）
-            let next = if revisit { after_revisit(&j.found, Next::go(COMPLETING, "write")) } else { Next::go(COMPLETING, "search") };
+            // 回头补的：写进已有的那一条（还缺的先搜、读第一页）；第一次：往下走（还缺的去搜，不缺的经 model 直接去写）
+            let next = if revisit { after_revisit(&j.found, Next::go(COMPLETING, "write")) } else { first_next(&j.found) };
             g.with(|c| save(c, j, &next, &stamp))?;
         }
         Err(e) => {
@@ -1260,7 +1302,7 @@ fn lookup(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> R
             if give_up {
                 // 补不成就算了：条目已经在（还缺的搜、读第一页），或往下用手里有的入库
                 j.found.offline = false;
-                let next = if revisit { after_revisit(&j.found, Next::go(DONE, "done")) } else { Next::go(COMPLETING, "search") };
+                let next = if revisit { after_revisit(&j.found, Next::go(DONE, "done")) } else { first_next(&j.found) };
                 g.with(|c| save(c, j, &next, &stamp))?;
                 return Ok(false);
             }
@@ -1304,19 +1346,40 @@ const TITLE_LINES: usize = 40;
 /// 从前两页认搜到的题名：归一、去空白后至少这么多字才算（太短的到处都有）
 const ON_PAGE_MIN: usize = 10;
 
+/// 题名、作者名只认第 1 页开头这么多字（再往下多半是正文、脚注、参考文献里别的文章）
+const HEAD_CHARS: usize = 1500;
+/// 读第一页的估价里，一条搜到的结果按这么长算（题名、网址、摘录写满）
+const HIT_GUESS_CHARS: usize = 800;
+
+/// 第 1 页开头那一段到哪为止：「Abstract」「摘要」或「References」「参考文献」起头的那一行
+static HEAD_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?im)^[\s\[【（(]*(?:abstract\b|摘\s*要|内容提要|references\b|bibliography\b|works\s+cited\b|参\s*考\s*文\s*献)").expect("页头收尾的正则")
+});
+/// 中文刊头的卷期（「第 41 卷第 2 期」）
+static VOL_ISSUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"第\s*\d+\s*[卷期辑]").expect("卷期的正则"));
+
+/// 第 1 页开头那一段：「Abstract / 摘要」之前，最多前 1500 字；「References / 参考文献」之后的不算
+fn page_head(page: &str) -> String {
+    let head: String = page.chars().take(HEAD_CHARS).collect();
+    let cut = HEAD_END.find(&head).map_or(head.len(), |m| m.start());
+    head[..cut].to_string()
+}
+
 /// 前两页的字里最像题名的一行（手里没有题名时拿来搜）。只看开头 40 行，取第一行：
-/// 中文至少 6 个汉字，不然至少 3 个词、15 个字；不超过 200 字；数字不到三成；不以句号收尾；
-/// 不像页眉页脚、出版信息、作者单位（网址、邮箱、DOI、arXiv、ISSN、版权、卷期页、期刊会议名、大学院系、收稿日期、
-/// 「Abstract」「摘要」「Keywords」「关键词」这类）。只拿来搜，认不认还看搜到的（`pick_work`）
+/// 中文至少 8 个汉字，不然至少 3 个词、15 个字；不超过 200 字；数字不到三成；不以句号收尾；
+/// 不像页眉页脚、出版信息、作者单位（网址、邮箱、DOI、arXiv、ISSN、版权、许可、卷期页、期刊会议名、出版商的样板话、大学院系、
+/// 收稿日期、「Abstract」「摘要」「Keywords」「关键词」、中图分类号、基金项目这类）。只拿来搜，认不认还看搜到的（`pick_work`）
 pub(crate) fn title_line(page: &str) -> Option<String> {
-    const NOISE: [&str; 27] = [
+    const NOISE: [&str; 45] = [
         "http", "www.", "@", "doi:", "doi.org", "arxiv", "issn", "isbn", "©", "copyright", "vol.", "volume", "pp.", "no.", "journal", "proceedings", "university",
-        "department", "received", "accepted", "published", "abstract", "keywords", "摘要", "关键词", "学报", "收稿",
+        "department", "received", "accepted", "published", "abstract", "keywords", "sciencedirect", "contents lists", "article in press", "check for updates",
+        "related articles", "downloaded", "cite this", "available online", "creative commons", "licen", "摘要", "关键词", "学报", "收稿", "中图分类号", "文献标志码",
+        "文章编号", "基金项目", "作者简介", "大学", "学院", "研究所",
     ];
     for line in page.lines().map(str::trim).filter(|l| !l.is_empty()).take(TITLE_LINES) {
         let chars = line.chars().count();
         let low = line.to_lowercase();
-        if chars > QUERY_CHARS || NOISE.iter().any(|n| low.contains(n)) || line.ends_with('.') || line.ends_with('。') {
+        if chars > QUERY_CHARS || NOISE.iter().any(|n| low.contains(n)) || VOL_ISSUE.is_match(line) || line.ends_with('.') || line.ends_with('。') {
             continue;
         }
         let digits = line.chars().filter(char::is_ascii_digit).count();
@@ -1325,7 +1388,7 @@ pub(crate) fn title_line(page: &str) -> Option<String> {
         }
         let han = line.chars().filter(|c| is_han(*c)).count();
         let words = line.split_whitespace().filter(|w| w.chars().any(char::is_alphabetic)).count();
-        if han >= 6 || (han == 0 && words >= 3 && chars >= 15) {
+        if han >= 8 || (han == 0 && words >= 3 && chars >= 15) {
             return Some(line.to_string());
         }
     }
@@ -1336,14 +1399,18 @@ fn is_han(c: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&c) || ('\u{3400}'..='\u{4dbf}').contains(&c)
 }
 
-/// 拿什么搜：手里最好的题名，没有就从前两页取（`title_line`）；截到 200 字
-fn search_title(f: &Found) -> Option<String> {
-    best_title(f).or_else(|| title_line(&f.page)).map(|t| t.trim().chars().take(QUERY_CHARS).collect::<String>()).filter(|t| !t.is_empty())
+/// 拿什么搜：手里最好的题名，没有就从前两页取（`title_line`）；截到 200 字。交回（搜索词, 是不是从页上取的那一行）
+fn search_title(f: &Found) -> Option<(String, bool)> {
+    let (t, from_line) = match best_title(f) {
+        Some(t) => (t, false),
+        None => (title_line(&f.page)?, true),
+    };
+    Some((t.trim().chars().take(QUERY_CHARS).collect::<String>(), from_line)).filter(|(t, _)| !t.is_empty())
 }
 
-/// 付费搜索的搜索词：题名，有第一作者就带上（题名里已经有的不重复），一共不超过 200 字
+/// 付费搜索的搜索词：题名，有第一作者就带上（题名里已经整词有了的不重复），一共不超过 200 字
 fn web_query(title: &str, author: Option<&str>) -> String {
-    match author.map(str::trim).filter(|a| !a.is_empty() && !text::title_norm(title).contains(&text::title_norm(a))) {
+    match author.map(str::trim).filter(|a| !a.is_empty() && !name_on_page(title, a)) {
         Some(a) => {
             let room = QUERY_CHARS.saturating_sub(a.chars().count() + 1);
             format!("{} {a}", title.chars().take(room).collect::<String>().trim_end())
@@ -1361,34 +1428,69 @@ fn name_on_page(page: &str, name: &str) -> bool {
     if n.is_ascii() { format!(" {} ", text::title_norm(page)).contains(&format!(" {n} ")) } else { on_page(page, &n) }
 }
 
-/// 按题名搜到的几篇里认出这一篇。先照 Crossref 按题名那条同一个标准（`net::pick`：归一题名完全相同，第一作者的姓或年份对得上）；
-/// 认不上、手里有前两页的字时再放宽一点：搜到的题名整个在前两页上（归一、去空白后至少 10 个字；搜的是从页上取的一行时多半只是题名的一截），
-/// 并且第一作者的姓或年份对得上、或搜到的第一作者的姓在前两页上
-fn pick_work(cands: &[net::Candidate], f: &Found, title: &str) -> Option<usize> {
-    let (fam, year) = (first_family(f), year_of(f));
-    if let Some(i) = net::pick(cands, title, fam.as_deref(), year) {
-        return Some(i);
-    }
-    if f.page.trim().is_empty() {
-        return None;
-    }
-    cands.iter().position(|c| {
-        let title_ok = squash(&c.title).chars().count() >= ON_PAGE_MIN && on_page(&f.page, &c.title);
-        title_ok && (net::author_or_year(c, fam.as_deref(), year) || c.first_family.as_deref().is_some_and(|n| name_on_page(&f.page, n)))
-    })
+/// 按题名搜到的几篇里认上的那一篇
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pick {
+    /// 第一档：和 Crossref 按题名同一个标准，当查到的
+    Sure(usize),
+    /// 第二档：只当候选（可能是书评评的那本书、页上引的别人的），给模型对照第一页看
+    Guess(usize),
 }
 
-/// c1：OpenAlex 按题名搜（填了 OpenAlex 密钥才搜），认上的那一篇
-fn by_openalex(deps: &Deps, pacer: &mut Pacer, email: Option<&str>, f: &Found, title: &str) -> Result<Option<engine_web::openalex::Work>, crate::metadata::openalex::OpenAlexError> {
+/// 按题名搜到的几篇里认出这一篇。第一档照 Crossref 按题名那条同一个标准（`net::pick`：归一题名完全相同，第一作者的姓或年份对得上）。
+/// 认不上、有第 1 页的字时第二档：搜到的题名（归一、去空白后至少 10 个字）在第 1 页开头那一段上（`page_head`），
+/// 用页上取的那一行搜的还要包含这一行、长度不超过它的 3 倍；并且第一作者的姓或年份对得上、或搜到的第一作者的姓在开头那一段上
+fn pick_work(cands: &[net::Candidate], f: &Found, title: &str, from_line: bool) -> Option<Pick> {
+    let (fam, year) = (first_family(f), year_of(f));
+    if let Some(i) = net::pick(cands, title, fam.as_deref(), year) {
+        return Some(Pick::Sure(i));
+    }
+    let head = page_head(&f.page);
+    if head.trim().is_empty() {
+        return None;
+    }
+    let line = squash(title);
+    let line_len = line.chars().count();
+    cands
+        .iter()
+        .position(|c| {
+            let t = squash(&c.title);
+            let len = t.chars().count();
+            let title_ok = len >= ON_PAGE_MIN && on_page(&head, &c.title);
+            let tied = !from_line || (line_len > 0 && t.contains(&line) && len <= 3 * line_len);
+            title_ok && tied && (net::author_or_year(c, fam.as_deref(), year) || c.first_family.as_deref().is_some_and(|n| name_on_page(&head, n)))
+        })
+        .map(Pick::Guess)
+}
+
+/// 已经有核过的 DOI、搜到的那篇 DOI 不一样：不是同一篇（同题的预印本和正式版、同名的另一篇），不认
+fn doi_conflicts(f: &Found, w: &engine_web::openalex::Work) -> bool {
+    let theirs = w.doi.as_deref().and_then(text::normalize_doi);
+    matches!((&f.doi, theirs), (Some(ours), Some(theirs)) if !ours.eq_ignore_ascii_case(&theirs))
+}
+
+/// c1：OpenAlex 按题名搜（填了 OpenAlex 密钥才搜），认上的那一篇和认的是哪一档（`true` = 第一档）
+fn by_openalex(
+    deps: &Deps,
+    pacer: &mut Pacer,
+    email: Option<&str>,
+    f: &Found,
+    title: &str,
+    from_line: bool,
+) -> Result<Option<(engine_web::openalex::Work, bool)>, crate::metadata::openalex::OpenAlexError> {
     use crate::metadata::openalex;
     let Some(oa) = deps.openalex else { return Ok(None) };
     let Some(key) = oa.key() else { return Ok(None) };
     let works = crate::net::linked(deps.cancel, |c| openalex::search_works(&key, email, oa.transport(), &oa.ledger(), pacer, title, OA_HITS, c))?;
+    let works: Vec<_> = works.into_iter().filter(|w| !doi_conflicts(f, w)).collect();
     let cands: Vec<net::Candidate> = works.iter().map(openalex::candidate).collect();
-    Ok(pick_work(&cands, f, title).map(|i| works[i].clone()))
+    Ok(pick_work(&cands, f, title, from_line).map(|p| match p {
+        Pick::Sure(i) => (works[i].clone(), true),
+        Pick::Guess(i) => (works[i].clone(), false),
+    }))
 }
 
-/// 认上的 OpenAlex 那一篇当查到的（`lookup` 一层）补进去：有查到的只补空的；记编号和参考文献；带 DOI 的当核过的标识
+/// 认上的 OpenAlex 那一篇（第一档）当查到的（`lookup` 一层）补进去：有查到的只补空的；记编号和参考文献；带 DOI 的当核过的标识
 fn take_work(f: &mut Found, work: &engine_web::openalex::Work) {
     use crate::metadata::openalex;
     let found = openalex::from_work(work);
@@ -1405,81 +1507,115 @@ fn take_work(f: &mut Found, work: &engine_web::openalex::Work) {
     }
 }
 
-/// search：题名、作者、年份还缺（联网补全开着）。先 OpenAlex 按题名搜（免费），认上了就不再搜；
-/// 认不上再付费联网搜（交了密钥的那几家），结果存进 `found` 给模型那一步。花钱过门槛 → `needs_you`（`spend`）；
-/// 断网、限流不卡住，往下走（回头补时再搜一次）。做完都去 model（不缺了 model 自己跳过）
+/// search 断网、限流：付费的、读第一页多半也做不成，先入库（已经入库的写回），`next_try` 到了回头补时再搜；
+/// 试了太多次就算了，往下走
+fn went_offline(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
+    let next = match retry_later(j, now) {
+        Some(t) => Next { next_try: Some(t), ..Next::go(COMPLETING, "write") },
+        None => {
+            j.found.searched = true;
+            Next::go(COMPLETING, "model")
+        }
+    };
+    g.with(|c| save(c, j, &next, &iso(now)))?;
+    Ok(false)
+}
+
+/// 读第一页最多花多少（付费搜的卡上和搜一起问时估：搜到的按 5 条写满算）；没有能用的模型是 0
+fn model_quote(deps: &Deps, j: &Job) -> f64 {
+    let Ok((m, meter)) = (deps.make_model)() else { return 0.0 };
+    let mut known = known_of(&j.found);
+    let full = "x".repeat(HIT_GUESS_CHARS / 2);
+    known.hits = vec![crate::web::search::Hit { title: full.clone(), url: String::new(), snippet: full }; WEB_HITS];
+    identify::ask_request(&j.label, &j.found.page, &known).map_or(0.0, |req| identify::ask_worst_usd(m.as_ref(), &meter, &req))
+}
+
+/// search：题名、作者、年份还缺（联网补全开着）。先 OpenAlex 按题名搜（免费）：第一档认上的当查到的，第二档认上的只当候选给模型看，
+/// 两种都不再付费搜；认不上再付费联网搜（只给 PDF，交了密钥的那几家；模型这一步一定不会读时不搜），结果存进 `found` 给模型那一步。
+/// 花钱过门槛 → `needs_you`（`spend`，同意了连读第一页一起同意）；断网、限流 → 先入库、回头补时再搜（`went_offline`）；
+/// 钥匙串还没读完 → 原样等几秒。做完都去 model（不缺了 model 自己跳过）
 fn search(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> Result<bool, String> {
-    use crate::metadata::openalex::OpenAlexError;
+    use crate::metadata::openalex::{self, OpenAlexError};
     use crate::web::search::HitsError;
     let stamp = iso(now);
-    let revisit = j.item_id.is_some();
     let to_model = |g: &Guard, j: &mut Job| g.with(|c| save(c, j, &Next::go(COMPLETING, "model"), &stamp));
     let settings = g.with(crate::metadata::settings_get)?;
     if j.found.searched || settings.enabled != Some(true) || !core_missing(&j.found) {
         to_model(g, j)?;
         return Ok(false);
     }
-    let Some(title) = search_title(&j.found) else {
+    // 钥匙串还没读完：取不到密钥不等于没交，先不做决定
+    if !(deps.keys_ready)() {
+        g.with(|c| save(c, j, &keys_wait(now, "search"), &stamp))?;
+        return Ok(false);
+    }
+    let Some((title, from_line)) = search_title(&j.found) else {
         // 没有能搜的字
         j.found.searched = true;
         to_model(g, j)?;
         return Ok(false);
     };
     if !j.found.oa_searched {
-        let got = by_openalex(deps, pacer, settings.email.as_deref(), &j.found, &title);
-        if deps.cancel.load(Ordering::SeqCst) {
-            // 退出：这一行停在这一步，下次接着搜
-            return Ok(false);
-        }
-        match got {
-            Ok(Some(work)) => {
-                take_work(&mut j.found, &work);
+        match by_openalex(deps, pacer, settings.email.as_deref(), &j.found, &title, from_line) {
+            Ok(Some((work, sure))) => {
+                if sure {
+                    take_work(&mut j.found, &work);
+                } else {
+                    j.found.oa_guess = Some(got_of_found(openalex::from_work(&work)));
+                }
                 j.found.oa_searched = true;
                 j.found.searched = true;
                 to_model(g, j)?;
                 return Ok(false);
             }
             Ok(None) => j.found.oa_searched = true,
-            Err(OpenAlexError::Offline(_)) => {
-                // 断网：付费的也搜不成，往下走；第一次入库的回头补时再搜
-                j.found.searched = revisit;
-                to_model(g, j)?;
-                return Ok(false);
-            }
-            // 密钥不对、今天的免费额度用完了、别的错：这一家算搜过，接着搜付费的
+            // 退出：这一行停在这一步，下次接着搜
+            Err(_) if deps.cancel.load(Ordering::SeqCst) => return Ok(false),
+            Err(OpenAlexError::Offline(_)) => return went_offline(g, j, now),
+            // 密钥不对、今天的免费额度用完了（有意接着付费搜，见 docs/decisions/library.md）、别的错：这一家算搜过
             Err(_) => j.found.oa_searched = true,
         }
+        if deps.cancel.load(Ordering::SeqCst) {
+            // 搜完才退出：搜过的记下，下次从付费搜接着来
+            g.with(|c| save(c, j, &Next::go(COMPLETING, "search"), &stamp))?;
+            return Ok(false);
+        }
     }
+    let model_off = j.found.model_tried || j.found.answer.as_deref() == Some("noread");
     let approved = match j.found.answer.as_deref() {
         Some("nosearch") => None,
         a => Some(a == Some("search")),
     };
-    let (Some(web), Some(approved)) = (deps.web, approved) else {
+    let web = deps.web.filter(|_| j.kind == "pdf" && !model_off);
+    let (Some(web), Some(approved)) = (web, approved) else {
         j.found.searched = true;
         to_model(g, j)?;
         return Ok(false);
     };
     let q = web_query(&title, first_family(&j.found).as_deref());
-    let got = crate::web::search::plain_hits(web, g, &q, WEB_HITS, approved, deps.cancel);
-    if deps.cancel.load(Ordering::SeqCst) {
-        return Ok(false);
-    }
-    match got {
+    match crate::web::search::plain_hits(web, g, &q, WEB_HITS, approved, deps.cancel) {
+        // 搜成了先存（钱已经花了），这时退出也不白搜
         Ok((via, hits)) => {
             j.found.web = hits;
             j.found.web_via = Some(via);
             j.found.searched = true;
         }
+        Err(_) if deps.cancel.load(Ordering::SeqCst) => return Ok(false),
         Err(HitsError::NoKey) => j.found.searched = true,
         Err(HitsError::Ask(usd)) => {
-            j.found.spend_usd = Some(usd);
+            // 一行一张卡：同意了连读第一页一起同意，卡上写两样合计
+            j.found.spend_usd = Some(usd + model_quote(deps, j));
             g.with(|c| save(c, j, &Next::ask("spend", "search"), &stamp))?;
             return Ok(false);
         }
-        Err(HitsError::Failed(e)) => {
-            // 月上限不够、断网、限流：不卡住；第一次入库的回头补时再搜一次
+        Err(HitsError::Offline(e)) => {
             j.found.note = Some(format!("联网搜索没搜成：{e}"));
-            j.found.searched = revisit;
+            return went_offline(g, j, now);
+        }
+        Err(HitsError::Failed(e)) => {
+            // 月上限不够、接口出错：不卡住，往下走
+            j.found.note = Some(format!("联网搜索没搜成：{e}"));
+            j.found.searched = true;
         }
     }
     to_model(g, j)?;
@@ -1513,8 +1649,11 @@ fn got_json(g: &Got) -> serde_json::Value {
     v
 }
 
+/// `<known>` 里候选那一层的名字（提示里照这个说）
+pub(crate) const GUESS_LAYER: &str = "候选（OpenAlex 按题名搜到，可能不是这一篇）";
+
 /// 给模型的「已经有的」：核过的编号、查到的（doi.org、Crossref、arXiv、Open Library、OpenAlex）、导入的记录、PDF 属性各一层，
-/// 和付费联网搜到的结果
+/// OpenAlex 第二档认上的候选，和付费联网搜到的结果
 fn known_of(f: &Found) -> identify::Known {
     let mut layers = Vec::new();
     let ids: serde_json::Map<String, serde_json::Value> =
@@ -1534,18 +1673,33 @@ fn known_of(f: &Found) -> identify::Known {
     if let Some(t) = &f.user_title {
         layers.push(("user".into(), serde_json::json!({ "fields": { "title": t } })));
     }
+    if let Some(g) = &f.oa_guess {
+        layers.push((GUESS_LAYER.into(), got_json(g)));
+    }
     identify::Known { layers, hits: f.web.clone() }
 }
 
-/// model：还缺题名、作者、年份的，照查到的、搜到的、第一页补齐、规范（花钱的过门槛先问）
-fn model(g: &Guard, deps: &Deps, j: &mut Job, stamp: &str) -> Result<bool, String> {
-    let to_write = |g: &Guard, j: &mut Job| g.with(|c| save(c, j, &Next::go(COMPLETING, "write"), stamp));
-    let unrecognized = |g: &Guard, j: &mut Job| g.with(|c| save(c, j, &Next::ask("unrecognized", "write"), stamp));
+/// 模型给的 DOI 在前两页上印着（摘录、候选里抄来的可能是别的文章的）
+fn doi_on_page(page: &str, doi: &str) -> bool {
+    text::normalize_doi(doi).is_some_and(|d| page.to_lowercase().contains(&d.to_lowercase()))
+}
+
+/// model：还缺题名、作者、年份的，照查到的、搜到的、第一页补齐、规范（花钱的过门槛先问）。断网、限流：先入库、回头补时再读
+fn model(g: &Guard, deps: &Deps, j: &mut Job, now: i64) -> Result<bool, String> {
+    use crate::gateway::ErrorKind;
+    let stamp = iso(now);
+    let to_write = |g: &Guard, j: &mut Job| g.with(|c| save(c, j, &Next::go(COMPLETING, "write"), &stamp));
+    let unrecognized = |g: &Guard, j: &mut Job| g.with(|c| save(c, j, &Next::ask("unrecognized", "write"), &stamp));
     if j.found.answer.as_deref() == Some("noread") || j.found.model_tried || !core_missing(&j.found) {
         to_write(g, j)?;
         return Ok(false);
     }
-    let Some(req) = identify::ask_request(&j.label, &j.found.page, &known_of(&j.found)) else {
+    let mut known = known_of(&j.found);
+    // 「只凭搜到的结果读」只给 PDF（记录、贴的标识不付费搜，这里也不该有）
+    if j.kind != "pdf" {
+        known.hits.clear();
+    }
+    let Some(req) = identify::ask_request(&j.label, &j.found.page, &known) else {
         // 没有字可读（不是 PDF、扫描页也没认出字，也没搜到什么）
         if best_title(&j.found).is_none() { unrecognized(g, j)? } else { to_write(g, j)? }
         return Ok(false);
@@ -1564,26 +1718,49 @@ fn model(g: &Guard, deps: &Deps, j: &mut Job, stamp: &str) -> Result<bool, Strin
     let quote = (worst > 0.0).then_some(worst);
     let today = spent_today(&meter, (deps.now)());
     let spend = crate::harness::perms::Spend { usd: quote, day_usd: today, ..Default::default() };
-    if j.found.answer.as_deref() != Some("read") && spend.asks() {
+    // 在付费搜的卡上同意过（`search`）就连读第一页一起同意了
+    let approved = matches!(j.found.answer.as_deref(), Some("read" | "search"));
+    if !approved && spend.asks() {
         j.found.spend_usd = quote;
-        g.with(|c| save(c, j, &Next::ask("spend", "model"), stamp))?;
+        g.with(|c| save(c, j, &Next::ask("spend", "model"), &stamp))?;
         return Ok(false);
     }
-    j.found.model_tried = true;
     match identify::ask_model(m.as_ref(), &meter, &req, deps.cancel) {
         Ok((Some(meta), _)) => {
+            j.found.model_tried = true;
             let mut fields = meta.fields;
-            // 核过的编号不让模型改（写入时查到的、记录给的值本来就比模型的高）
-            if j.found.doi.is_some() {
+            // 核过的编号不让模型改（写入时查到的、记录给的值本来就比模型的高）；没核过的 DOI 只收前两页上印着的
+            if j.found.doi.is_some() || fields.get("DOI").is_some_and(|d| !doi_on_page(&j.found.page, d)) {
                 fields.remove("DOI");
             }
             if j.found.isbn.is_some() {
                 fields.remove("ISBN");
             }
             j.found.model = Some(Got { item_type: meta.item_type, fields, creators: meta.creators, detail: Some(m.spec().label.to_string()) });
+            // 读成了：前面没搜成、没读成的那句不留
+            j.found.note = None;
         }
-        Ok((None, _)) => j.found.note = Some("模型没认出题名。".into()),
-        Err(e) => j.found.note = Some(format!("模型没读成：{e}")),
+        Ok((None, _)) => {
+            j.found.model_tried = true;
+            j.found.note = Some("模型没认出题名。".into());
+        }
+        // 退出：停在这一步，下次接着读
+        Err(e) if e.kind == ErrorKind::Cancelled => return Ok(false),
+        Err(e) if matches!(e.kind, ErrorKind::Network | ErrorKind::Busy) => {
+            j.found.note = Some(format!("模型没读成：{}", e.message));
+            match retry_later(j, now) {
+                // 先用手里有的入库，回头补时再读
+                Some(t) => {
+                    g.with(|c| save(c, j, &Next { next_try: Some(t), ..Next::go(COMPLETING, "write") }, &stamp))?;
+                    return Ok(false);
+                }
+                None => j.found.model_tried = true,
+            }
+        }
+        Err(e) => {
+            j.found.model_tried = true;
+            j.found.note = Some(format!("模型没读成：{}", e.message));
+        }
     }
     if best_title(&j.found).is_none() { unrecognized(g, j)? } else { to_write(g, j)? }
     Ok(false)

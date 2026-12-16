@@ -319,6 +319,12 @@ pub fn warm() {
     keychain::warm();
 }
 
+/// 后台只读缓存（`load_cached`）的那份读完了没有：读成了、被拒了都算读完；还没读、正在读（系统授权框还开着）是没读完。
+/// 开发版、测试的内存、文件模式一直算读完。没读完时后台别把「取不到」当成「没交密钥」
+pub fn cache_ready() -> bool {
+    !crate::agent::official() || keychain::ready()
+}
+
 /// 钥匙串（1.3.5，照 Pomelo）：所有密钥放在**一个**条目里（服务 Pith、账户 `api-keys`，内容是 JSON：条目名 → 密钥）。
 /// 自签名的 App 每装一次新版，钥匙串就当它是新的 App、每个条目问一次；以前一把密钥一个条目，十一把要问十一次，
 /// 现在一次。读一次放进内存，之后不再读；存、清掉时整条写回。
@@ -437,6 +443,11 @@ pub(crate) mod vault {
             &self.raw
         }
 
+        /// 读完了没有（读成、被拒都算；没读过、正在读不算）：`cached` 交回的 None 这时才当真
+        pub fn ready(&self) -> bool {
+            self.state.lock().is_ok_and(|s| matches!(&*s, Loaded::Ok(_) | Loaded::Failed))
+        }
+
         /// 只读已经放进内存的密钥（绝不碰钥匙串、不弹系统授权框）：没读过、正在读、曾被拒都返回 None
         pub fn cached(&self, account: &str) -> Option<String> {
             if account == MOVED {
@@ -517,6 +528,9 @@ mod keychain {
     pub fn warm() {
         VAULT.warm();
     }
+    pub fn ready() -> bool {
+        VAULT.ready()
+    }
     pub fn save(account: &str, key: &str) -> Result<(), String> {
         VAULT.save(account, key)
     }
@@ -536,6 +550,9 @@ mod keychain {
 mod keychain {
     const UNSUPPORTED: &str = "钥匙串只在 macOS 上可用";
     pub fn warm() {}
+    pub fn ready() -> bool {
+        true
+    }
     pub fn save(_: &str, _: &str) -> Result<(), String> {
         Err(UNSUPPORTED.into())
     }
@@ -554,6 +571,9 @@ mod keychain {
 #[cfg(test)]
 mod keychain {
     pub fn warm() {}
+    pub fn ready() -> bool {
+        true
+    }
     pub fn save(_: &str, _: &str) -> Result<(), String> {
         Err("测试不碰钥匙串".into())
     }
@@ -749,6 +769,19 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_is_ready_once_read_and_always_outside_the_keychain() {
+        let fake = Fake::default();
+        fake.write(vault::ITEM, br#"{"openalex-api-key":"oa"}"#).unwrap();
+        let v = vault::Vault::new(fake);
+        assert!(!v.ready());
+        v.warm();
+        assert!(v.ready());
+        assert_eq!(v.cached("openalex-api-key").as_deref(), Some("oa"));
+        // 测试、开发版不是钥匙串模式：一直算读完
+        assert!(cache_ready());
+    }
+
+    #[test]
     fn one_item_holds_every_key_and_saves_rewrite_it() {
         let v = vault::Vault::new(Fake::default());
         assert_eq!(v.load("openai-api-key").unwrap(), None);
@@ -783,13 +816,15 @@ mod tests {
         fake.write(vault::ITEM, br#"{"openalex-api-key":"oa-secret-123456"}"#).unwrap();
         fake.denied.lock().unwrap().push(vault::ITEM.into());
         let v = vault::Vault::new(fake);
-        // 没读过之前：cached 返回 None 且绝不读钥匙串
+        // 没读过之前：cached 返回 None 且绝不读钥匙串；这时还算「没读完」（后台别当没交密钥）
         assert_eq!(v.cached("openalex-api-key"), None);
+        assert!(!v.ready());
         assert_eq!(*v_reads(&v), 0, "NotYet 时 cached 不能碰钥匙串");
         // 启动 warm 被拒后：状态为 Failed，cached 仍返回 None 且绝不再读钥匙串
         v.warm();
         let reads_after_warm = *v_reads(&v);
         assert_eq!(reads_after_warm, 1);
+        assert!(v.ready(), "被拒也算读完：取不到就是取不到");
         assert_eq!(v.cached("openalex-api-key"), None);
         assert_eq!(v.cached("openalex-api-key"), None);
         assert_eq!(*v_reads(&v), reads_after_warm, "Failed 后 cached 不能重试读钥匙串");

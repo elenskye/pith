@@ -27,15 +27,16 @@ pub fn card(c: &Connection, uid: &str) -> Result<AskCard, String> {
             // 一项都不勾（「不要」）= 另起一条
         }
         Some("spend") if j.step == "search" => {
+            // 一行一张卡：联网搜和读第一页一起问，金额是两样合计
             let usd = j.found.spend_usd;
-            card.title = format!("联网搜 · {}", crate::text::short(&j.label, 24));
-            card.changes.push(item("search", j.label.clone(), "联网搜", None, Some(usd.map(|u| format!("约 ${u:.3}")).unwrap_or_else(|| "算不出".into()))));
-            card.spend = Some(Spend { usd, what: "联网搜索补题录".into(), ..Default::default() });
+            card.title = format!("联网搜、读第一页 · {}", crate::text::short(&j.label, 24));
+            card.changes.push(item("search", j.label.clone(), "联网搜、读第一页", None, Some(usd_text(usd))));
+            card.spend = Some(Spend { usd, what: "联网搜索补题录、读 PDF 第一页".into(), ..Default::default() });
         }
         Some("spend") => {
             let usd = j.found.spend_usd;
             card.title = format!("读第一页 · {}", crate::text::short(&j.label, 24));
-            card.changes.push(item("read", j.label.clone(), "读第一页", None, Some(usd.map(|u| format!("约 ${u:.2}")).unwrap_or_else(|| "算不出".into()))));
+            card.changes.push(item("read", j.label.clone(), "读第一页", None, Some(usd_text(usd))));
             card.spend = Some(Spend { usd, what: "读 PDF 第一页".into(), ..Default::default() });
         }
         _ => {
@@ -54,10 +55,19 @@ pub fn card(c: &Connection, uid: &str) -> Result<AskCard, String> {
     Ok(card)
 }
 
+/// 卡上的金额：不到一分钱多写一位
+fn usd_text(usd: Option<f64>) -> String {
+    match usd {
+        Some(u) if u < 0.01 => format!("约 ${u:.3}"),
+        Some(u) => format!("约 ${u:.2}"),
+        None => "算不出".into(),
+    }
+}
+
 /// 认不出的卡上那一个选项
 pub const USE_FILE_NAME: &str = "就用文件名";
 
-/// 答了「要你看」：勾了就并进那条、一项不勾另起一条；勾了读一次、不勾不读；写的题名 / 就用文件名。答了接着做
+/// 答了「要你看」：勾了就并进那条、一项不勾另起一条；勾了搜（连读）、读一次，不勾不搜不读；写的题名 / 就用文件名。答了接着做
 pub fn answer(c: &Connection, uid: &str, a: &Answer, now: &str) -> Result<IntakeRow, String> {
     let mut j = job(c, uid)?;
     if j.status != NEEDS_YOU {
@@ -73,9 +83,9 @@ pub fn answer(c: &Connection, uid: &str, a: &Answer, now: &str) -> Result<Intake
             "write"
         }
         Some("spend") if j.step == "search" => {
-            // 勾了搜一次（接着搜）；不勾不搜付费的，往下走（还缺的照常读第一页，那一步花钱另问）
+            // 勾了：搜一次、读第一页也同意了（接着搜）；不勾：两样都不做，照不读的走（不搜付费的、不读，用手里有的入库）
             let go = !a.skipped && a.checked.iter().any(|k| k == "search");
-            j.found.answer = Some(if go { "search" } else { "nosearch" }.into());
+            j.found.answer = Some(if go { "search" } else { "noread" }.into());
             "search"
         }
         Some("spend") => {

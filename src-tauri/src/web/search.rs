@@ -341,7 +341,9 @@ pub enum HitsError {
     NoKey,
     /// 过了花钱门槛（这一次最多花多少）：要站主先同意
     Ask(f64),
-    /// 月上限不够、断网、限流、接口出错
+    /// 断网、超时、限流：过一会儿再试
+    Offline(String),
+    /// 月上限不够、接口出错
     Failed(String),
 }
 
@@ -369,6 +371,7 @@ pub fn plain_hits(web: &Web, db: &impl crate::kb::Db, query: &str, max: usize, a
     let payload = json!({ "query": q, "source": source, "depth": "fast", "max_results": max.clamp(1, MAX_RESULTS) });
     let out = super::call_gated(web, db, "web_search", &payload, "联网搜索", None, cancel, super::Gate::Later { approved }).map_err(|e| match e {
         CallError::Ask(usd) => HitsError::Ask(usd),
+        CallError::Offline(m) => HitsError::Offline(m),
         e => HitsError::Failed(e.message()),
     })?;
     let via = out.data["source"].as_str().unwrap_or(source).to_string();

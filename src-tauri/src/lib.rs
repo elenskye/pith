@@ -289,15 +289,36 @@ impl metadata::Db for WorkerDb<'_> {
     }
 }
 
-/// App 运行时的 OpenAlex 环境：走 `gateway::keys::load_cached` 只读内存缓存（绝不弹钥匙串框；文件模式实查文件）、走引擎 `Ureq` 与共用账本
+/// 模拟模式（开发版）的 OpenAlex：按题名搜给合成的几篇（`net::Fixtures`，不联网、不记账）；按 DOI 取单篇当连不上
+/// （合成的里没有，交 404 会在开发库里记一堆「OpenAlex 没收录」，换真接口以后补旧也不再查）
+struct MockOpenAlex(net::Fixtures);
+
+impl engine_web::Transport for MockOpenAlex {
+    fn resolve(&self, host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, engine_web::Error> {
+        self.0.resolve(host, port)
+    }
+    fn send(&self, req: &engine_web::transport::Request, cancel: &engine_web::engine_core::Cancel) -> Result<engine_web::transport::Response, engine_web::Error> {
+        if req.url.contains("/works/") {
+            return Err(engine_web::Error::Network);
+        }
+        self.0.send(req, cancel)
+    }
+    fn simulated(&self) -> bool {
+        true
+    }
+}
+
+/// App 运行时的 OpenAlex 环境：走 `gateway::keys::load_cached` 只读内存缓存（绝不弹钥匙串框；文件模式实查文件）、共用账本；
+/// 真接口模式走引擎 `Ureq`，模拟模式（开发版）不联网（`MockOpenAlex`）
 pub(crate) struct AppOpenAlex {
     app: AppHandle,
-    transport: engine_web::Ureq,
+    transport: Box<dyn engine_web::Transport + Send + Sync>,
 }
 
 impl AppOpenAlex {
     pub(crate) fn new(app: AppHandle) -> Self {
-        Self { app, transport: engine_web::Ureq }
+        let transport: Box<dyn engine_web::Transport + Send + Sync> = if agent::use_real_model() { Box::new(engine_web::Ureq) } else { Box::new(MockOpenAlex(net::Fixtures { round: 1 })) };
+        Self { app, transport }
     }
 }
 
@@ -306,7 +327,7 @@ impl metadata::openalex::OpenAlexEnv for AppOpenAlex {
         gateway::keys::load_cached(&self.app, agent::secret::ApiKey::Openalex)
     }
     fn transport(&self) -> &dyn engine_web::Transport {
-        &self.transport
+        self.transport.as_ref()
     }
     fn ledger(&self) -> engine_web::engine_core::spend::Ledger {
         let state = self.app.state::<AppState>();

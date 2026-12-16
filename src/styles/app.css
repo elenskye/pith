@@ -375,8 +375,8 @@ p.mock-tag { margin-bottom: 20px; }
 .lib-table tbody tr.intake-row.is-open { background: var(--color-surface); }
 .lib-table tr.intake-row .ti b { font-size: var(--text-item); color: var(--color-text-3); }
 .lib-table tr.intake-row:is(.is-done, .is-you, .is-fail) .ti b { color: var(--color-text); }
-.intake-line { display: flex; min-width: 0; align-items: center; gap: 12px; padding-left: 4px; }
-.intake-step { flex: none; margin-left: -6px; color: var(--color-text-4); }
+.intake-line { display: flex; min-width: 0; align-items: center; gap: var(--space-3); padding-left: var(--space-1); }
+.intake-step { flex: none; margin-left: calc(var(--space-3) / -2); color: var(--color-text-4); }
 .intake-x { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; margin-left: auto; border-radius: 50%; color: var(--color-text-4); opacity: 0; transition: opacity .2s, color .2s, background .2s; }
 .intake-row:hover .intake-x, .intake-x:focus-visible { opacity: 1; }
 .intake-x:hover { color: var(--color-text); background: var(--color-tint); }
