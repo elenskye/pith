@@ -31,7 +31,7 @@ impl<F: Fn(Slot) -> Result<Option<Selected>, String> + Sync + Send> Env for EnvW
         (self.0)(slot)
     }
 
-    fn pith(&self, name: &str, input: &Value, interactive: bool) -> Result<Out, ToolError> {
+    fn pith(&self, name: &str, input: &Value, interactive: bool, api_model: &str) -> Result<Out, ToolError> {
         assert!(!interactive);
         let (text, data) = match name {
             "pith_read_source" if input["passage"] != "P98" => {
@@ -47,10 +47,15 @@ impl<F: Fn(Slot) -> Result<Option<Selected>, String> + Sync + Send> Env for EnvW
                 });
             }
             "pith_skills" => ("[P97] 技能示例", json!({})),
-            "pith_save_note" => (
-                "已存 n-20261216-0001",
-                json!({ "id": "n-20261216-0001", "path": "Notes/n-20261216-0001.md", "log_id": "log-1" }),
-            ),
+            "pith_save_note" => {
+                let child = catalog::model(CHILD).unwrap().api_model;
+                assert_eq!(api_model, child);
+                assert_eq!(input["model"], child);
+                (
+                    "已存 n-20261216-0001",
+                    json!({ "id": "n-20261216-0001", "path": "Notes/n-20261216-0001.md", "log_id": "log-1" }),
+                )
+            }
             _ => panic!("不该调用 {name}"),
         };
         Ok(Out {
@@ -238,7 +243,7 @@ fn child_cannot_delegate_or_ask_and_only_sees_auto_writes() {
                     ("pith_library_collect", json!({})),
                     (
                         "pith_save_note",
-                        json!({"model":"qwen4-max", "markdown":"测试笔记"}),
+                        json!({"model":"deepseek-flash", "markdown":"测试笔记"}),
                     ),
                 ]);
             }

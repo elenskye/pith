@@ -70,6 +70,12 @@
       "retry": true
     },
     {
+      "kind": "rejected",
+      "message": "这个文件读不了。",
+      "hint": "请照原因缩小文件后再读。",
+      "retry": true
+    },
+    {
       "kind": "failed",
       "message": "Pith 暂时无法完成这项操作。",
       "hint": "请用户检查 Studio、数据库或文件快照。",

@@ -1,6 +1,5 @@
-//! 按量计费的工具（Mathpix、引擎里按量计费的）的月上限：发之前按报价查一次，加上本月已花的超过月度上限就不发。
+//! 按量计费工具的月上限：报价预览用 `check`，发送前用 `reserve` 把在途估算算进月上限。
 //! 账本是 `agent/usage.jsonl`（和网关 `gateway::meter`、排版 Agent 共用一本账、一个月度上限）。
-//! 和 `gateway::meter` 分开：那边查上限时占住这一笔（`Ledger::reserve`），这里只查不占（`Ledger::check`）。
 
 use research_engine::ports::{ErrorKind, PortError};
 
@@ -69,5 +68,20 @@ mod tests {
         // 账本坏了：不当成没花钱
         std::fs::write(dir.join("agent/usage.jsonl"), "{坏了\n").unwrap();
         assert_eq!(m.check(0.01, "x").unwrap_err().kind, ErrorKind::Fatal);
+    }
+
+    #[test]
+    fn mathpix_reservations_count_toward_the_shared_in_flight_budget() {
+        let dir = temp_dir("mathpix-budget");
+        let mut mcp = Meter::new(&dir, 1.0);
+        mcp.now = || "2026-11-12T09:00:00".into();
+        let mut chat = Meter::new(&dir, 1.0);
+        chat.now = mcp.now;
+        let hold = mcp.reserve(0.6, "Mathpix 识别这几页").unwrap();
+        let Err(e) = chat.reserve(0.5, "Mathpix 识别这几页") else { panic!("在途的报价要计入月上限") };
+        assert_eq!(e.kind, ErrorKind::Budget);
+        assert!(e.message.contains("正在进行的请求"));
+        drop(hold);
+        assert!(chat.reserve(0.5, "Mathpix 识别这几页").is_ok());
     }
 }

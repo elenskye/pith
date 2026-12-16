@@ -193,7 +193,7 @@ pub fn undo(state: &AppState, undo: &Value) -> Result<(), String> {
     match undo["kind"].as_str() {
         Some("library") => library::undo(state, undo),
         Some("chat") => preset::undo(state, undo),
-        Some("studio") => crate::notes::log_undo(&state.paths.root, &state.studio(), undo["entry"].as_str().ok_or("找不到撤销记录。")?),
+        Some("studio") => crate::notes::log_undo(&state.paths.root, &state.studio(), undo["entry"].as_str().ok_or("找不到撤销记录。")?).map(|_| ()),
         _ => Err("这一步不能撤销。".into()),
     }
 }

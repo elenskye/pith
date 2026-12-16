@@ -220,9 +220,8 @@ fn kept_text(turns: &[Message], toolbox: &Toolbox) -> String {
     answer.join("\n\n")
 }
 
-/// 并好的 body：停下那一回的交付卡、技能提议，新的一回没有就留着
+/// 接着答时保留旧消息里存过的交付卡和技能卡，供翻看历史。
 fn keep_cards(mut body: Value, old: &Value) -> Value {
-    // 旧消息中的交付卡只作为历史内容交给界面。
     for k in ["delivery", "skill"] {
         if body[k].is_null() && !old[k].is_null() {
             body[k] = old[k].clone();
@@ -364,7 +363,8 @@ pub fn changed_or_not(r: &Resume, kept: &[harness::perms::Row], e: &str) -> Resu
     if r.asked.card.kind != harness::perms::CHANGE || r.asked.answer.as_ref().is_none_or(|a| a.skipped || a.checked.is_empty()) {
         return r;
     }
-    let text = match kept.first().filter(|k| k.tool == r.asked.card.tool) {
+    let canonical = harness::perms::canonical;
+    let text = match kept.first().filter(|k| canonical(&k.tool) == canonical(&r.asked.card.tool)) {
         Some(k) => format!("站主确认了，做了（{}），但这一回后来出错了：{e}", k.summary),
         None => format!("没做：这一回没起来（{e}），库没改。"),
     };

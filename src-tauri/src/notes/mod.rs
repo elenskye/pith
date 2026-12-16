@@ -23,7 +23,7 @@ use crate::{studio_index, studio_watch};
 
 pub use log::{LogEntry, LogRow, log_list, log_undo};
 pub use markdown::{LinkTarget, WikiLink, section_key, wiki_links};
-use markdown::{model_name, split_head, validate, yaml};
+use markdown::{split_head, validate, yaml};
 
 /// 串行分配编号、拍快照和记日志。
 pub(crate) static WRITING: Mutex<()> = Mutex::new(());
@@ -321,12 +321,11 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
         (format!("n-{day}-{number:04}"), updated.clone(), 1, None, note_path(&dir, claim, None)?, "save")
     };
 
-    let model = model_name(model);
     let mut seen = HashSet::new();
     let sources = crate::chat::calcs::groups(&draft.body).iter().flat_map(|group| group.numbers())
         .filter(|number| seen.insert(number.clone())).collect();
     let header = Header { id: &id, claim, answers: &draft.answers, as_of, confidence: draft.confidence.trim(), sources,
-        supersedes, client, model: &model, created: &created, updated: &updated, edits };
+        supersedes, client, model, created: &created, updated: &updated, edits };
     let mut writes = vec![Write { old: old.clone(), target: target.clone(), text: Some(header.render(&draft.body)) }];
     let mut changed = Vec::new();
 
@@ -381,7 +380,7 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
 
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
-        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model, deleted: false, round: None, undoes: None, hashes: Default::default() };
+        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model: model.into(), deleted: false, round: None, undoes: None, hashes: Default::default() };
     let log_id = entry.id.clone();
     let indexed = commit_files(data, studio, &dir, &writes, entry, true)?;
     drop(guard);
@@ -395,7 +394,7 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
     Ok(Saved { id, path, warnings, similar, changed, log_id })
 }
 
-pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str) -> Result<(String, String), EditError> {
+pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str, api_model: Option<&str>) -> Result<(String, String), EditError> {
     if new == old {
         return Err(EditError::Rejected("笔记不能取代自己。".into()));
     }
@@ -411,7 +410,7 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     let edits = fields["edits"].as_i64().and_then(|n| n.checked_add(1)).ok_or_else(|| EditError::Rejected("新笔记的 edits 有误，请修正修改次数。".into()))?;
     let at = crate::text::now_iso();
     let title = fields["claim"].as_str().unwrap_or_default().to_string();
-    let model = fields["model"].as_str().unwrap_or_default().to_string();
+    let model = api_model.or_else(|| fields["model"].as_str()).unwrap_or_default().to_string();
     let hash = fields.as_mut_hash().ok_or_else(|| EditError::Rejected("新笔记缺少 YAML 头部。".into()))?;
     hash.insert(Yaml::String("supersedes".into()), Yaml::String(old.into()));
     hash.insert(Yaml::String("edits".into()), Yaml::Integer(edits));
@@ -555,5 +554,8 @@ pub fn notes_log(state: tauri::State<crate::AppState>, limit: Option<usize>) -> 
 
 #[tauri::command(async)]
 pub fn notes_log_undo(state: tauri::State<crate::AppState>, entry: String) -> Result<(), String> {
-    log_undo(&state.paths.root, &state.studio(), &entry)
+    if !log_undo(&state.paths.root, &state.studio(), &entry)? {
+        return Err("这条日志已经撤回。".into());
+    }
+    Ok(())
 }

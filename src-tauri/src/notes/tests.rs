@@ -1,4 +1,5 @@
 use super::*;
+use super::markdown::model_name;
 use crate::db::tests::temp_dir;
 use crate::local::Mode;
 
@@ -143,7 +144,7 @@ edits: 88
 分组 [W3, C1；P5–7] 再引 [W3、P5，C2]
 ### 附录
 "#;
-    let saved = store(&dir, &studio, Edit::Save(None), text, "pith", "填错了", &local).unwrap();
+    let saved = store(&dir, &studio, Edit::Save(None), text, "pith", &markdown::model_name("填错了"), &local).unwrap();
     assert!(saved.similar.is_empty());
     assert_eq!(saved.warnings.len(), 1);
     assert!(saved.warnings[0].contains("n-20011231-0008"));
@@ -257,7 +258,7 @@ fn rename_updates_links_and_undo_restores_all_files() {
     assert_eq!(rows[2].entry.path, saved.path);
     assert_eq!(rows.iter().map(|row| (row.undone, row.can_undo)).collect::<Vec<_>>(), [(false, false), (true, false), (false, true)]);
     assert_eq!(fs::read_to_string(studio.root.join(".pith/log.jsonl")).unwrap().lines().count(), 3);
-    assert!(log_undo(&data, &studio, &entry).unwrap_err().contains("已经撤回"));
+    assert!(!log_undo(&data, &studio, &entry).unwrap());
 }
 
 #[test]

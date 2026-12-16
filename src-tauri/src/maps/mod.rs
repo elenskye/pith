@@ -253,10 +253,10 @@ fn actual_name(studio: &Studio, name: &str) -> Result<String, ReadError> {
 }
 
 fn entry(name: &str, action: &str) -> Result<LogEntry, String> {
-    entry_by(name, action, "pith")
+    entry_by(name, action, ("pith", ""))
 }
 
-fn entry_by(name: &str, action: &str, client: &str) -> Result<LogEntry, String> {
+fn entry_by(name: &str, action: &str, (client, model): (&str, &str)) -> Result<LogEntry, String> {
     Ok(LogEntry {
         id: crate::common::new_uid()?,
         at: crate::text::now_iso(),
@@ -266,7 +266,7 @@ fn entry_by(name: &str, action: &str, client: &str) -> Result<LogEntry, String> 
         note: None,
         title: name.into(),
         client: client.into(),
-        model: String::new(),
+        model: model.into(),
         deleted: false,
         round: None,
         undoes: None,

@@ -228,7 +228,7 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
 
 /// 照计划做
 pub(super) fn apply(d: &Doer, plan: &Plan, ops: &[Op]) -> Result<(Value, String), String> {
-    // 撤销那一摞上的名字：对话里改的写「对话」，MCP 里改的写「MCP」（MCP 是另一个进程，那一摞只在它自己那里）
+    // 对话里改的写「对话」，MCP 里改的写「MCP」；云端 MCP 和窗口共用这一摞。
     let label = format!("{} · {}", if d.conversation.is_some() { "对话" } else { "MCP" }, perms::label(&plan.tool));
     let (refs, kept) = crate::undoable_kept(d.state, &label, |c| {
         let tx = Tx::begin(c)?;

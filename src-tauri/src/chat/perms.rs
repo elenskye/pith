@@ -41,13 +41,14 @@ pub(crate) fn set_in(c: &Connection, tool: &str, level: Level) -> Result<(), Str
     crate::metadata::put_setting(c, KEY, Some(&serde_json::to_string(&saved).map_err(err)?))
 }
 
-/// 撤销回答里改库的那一行（Auto 做的、卡确认后做的）。这一回还在答时不撤（它可能接着改同一处）
+/// 撤销回答里的改动。这一回还在答时不撤（它可能接着改同一处）。
 #[tauri::command(async)]
-pub fn chat_change_undo(state: State<AppState>, runs: State<Runs>, uid: String, change: String) -> Result<Conversation, String> {
+pub fn chat_change_undo(app: crate::AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, change: String) -> Result<Conversation, String> {
     if runs.running(&uid) {
         return Err("这一回还在答，答完再撤。".into());
     }
     undo_change(&state, &uid, &change)?;
+    super::export::start(&app, &uid);
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, runs.running(&uid)))
 }

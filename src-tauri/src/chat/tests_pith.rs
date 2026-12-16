@@ -60,6 +60,11 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
     assert_eq!(view["chat"][1]["cells"].as_array().unwrap().len(), 1);
     assert_eq!(view["chat"][1]["cells"][0]["level"], "ask");
     assert_eq!(view["chat"][1]["cells"][0]["auto"], false);
+    let readback = view["tools"].as_array().unwrap().iter().find(|row| row["name"] == "pith_report_readback").unwrap();
+    assert_eq!(readback["cells"][0]["enabled"], true);
+    assert!(readback["cells"][0]["level"].is_null(), "{readback}");
+    access::set(&state, "pith", "pith_report_readback", Setting::Switch(false)).unwrap();
+    assert!(!chat_names(&state).iter().any(|n| n == "pith_report_readback"));
     assert!(access::set(&state, "pith", "project_init", Setting::Permission(Level::Auto)).is_err());
     assert!(access::set(&state, "pith", "pith_save_note", Setting::Switch(true)).is_err());
     access::set(&state, "pith", "pith_save_chat", Setting::Permission(Level::Auto)).unwrap();
@@ -86,6 +91,52 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
         let set = |names: Vec<String>| names.into_iter().collect::<std::collections::BTreeSet<_>>();
         let from_chat = set(shared(toolbox.tools().into_iter().map(|t| t.name).collect()));
         assert_eq!(from_chat, set(mcp_names(&state, Client::pith())), "同一份引擎清单下也一致");
+    }
+}
+
+#[test]
+fn conversation_supplies_the_exact_model_to_studio_writes() {
+    use crate::harness::tools::Env;
+    let (_dir, state) = app("pith-write-model");
+    let cancel = AtomicBool::new(false);
+    let env = super::tests_perms::chat_env(&state, "model-test", &cancel);
+    let model = "Custom-Model-2026-12-16";
+    let studio = state.studio();
+    let call = |name, args: Value| env.pith(name, &args, true, model).unwrap().data;
+    let note = |claim| format!("---\nclaim: {claim}\nconfidence: 高\n---\n## 结论\n## 依据\n");
+
+    let keep = call("pith_save_note", json!({"markdown": note("抽样甲")}));
+    let drop = call("pith_save_note", json!({"markdown": note("抽样乙"), "model": false}));
+    let merged = call("pith_merge_notes", json!({"keep": keep["id"], "drop": drop["id"], "markdown": note("抽样"), "model": "deepseek-flash"}));
+    let chat = call("pith_save_chat", json!({"title": "讨论", "summary": "摘要。", "model": "deepseek-flash"}));
+    call("pith_report_write", json!({"folder": "Reports/抽样", "file": "01.md", "markdown": "# 章", "model": "deepseek-flash"}));
+    call("pith_save_skill", json!({"name": "sample-test", "body": "---\nname: sample-test\n---\n整理样例。"}));
+    call("pith_map_edit", json!({"map": "抽样", "create": true, "markdown": "# 分层\n- 试访\n"}));
+    for out in [merged, chat] {
+        let text = std::fs::read_to_string(studio.abs(out["path"].as_str().unwrap()).unwrap()).unwrap();
+        assert!(text.contains(&format!("model: \"{model}\"")), "{text}");
+    }
+    let logs = crate::notes::log_list(&studio, 20).unwrap();
+    assert_eq!(logs.len(), 7);
+    assert!(logs.iter().all(|r| r.entry.model == model), "{logs:?}");
+
+    access::set(&state, "pith", "pith_save_chat", Setting::Permission(Level::Auto)).unwrap();
+    let toolbox = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+    let inside = toolbox.specs();
+    let mut client = Client::new("claude-ai");
+    let catalogs = Catalogs::new(&state);
+    let list = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+    for name in ["pith_save_note", "pith_merge_notes", "pith_save_chat", "pith_report_write"] {
+        let schema = &inside.iter().find(|s| s.name == name).unwrap().input_schema;
+        assert!(schema["properties"]["model"].is_null(), "{name}");
+        assert!(!schema["required"].as_array().unwrap().contains(&json!("model")));
+        let schema = &list["tools"].as_array().unwrap().iter().find(|s| s["name"] == name).unwrap()["inputSchema"];
+        assert!(schema["required"].as_array().unwrap().contains(&json!("model")));
+        let args = crate::pith_tools::spec(name).unwrap().examples[0].args.clone();
+        let mut args = args.as_object().unwrap().clone();
+        args.remove("model");
+        let ctx = crate::pith_tools::Ctx::outside(&state, client.clone(), Origin::Local);
+        assert_eq!(crate::pith_tools::call(name, &Value::Object(args), &ctx).unwrap_err().kind, "invalid_args", "{name}");
     }
 }
 

@@ -2,7 +2,7 @@
   "name": "pith_library_trash",
   "title": "移进回收站",
   "description": "把文献库里的几条移进回收站（能从回收站拿回来）。永久删除、清空回收站只有站主自己能做，没有工具。",
-  "details": "items 写条目号。\n在 Pith 的对话里照站主设的权限：直接改（回答里留一行，能撤销），或先给站主一张改库卡、勾了哪几项改哪几项。别的客户端里直接改，不进 Pith 的撤销：先核对清楚再改。试不过（条目不在、字段不认）会说原因，什么都不改。",
+  "details": "items 写条目号。\n在 Pith 的对话里照站主设的权限：直接改（回答里留一行，能撤销），或先给站主一张改库卡、勾了哪几项改哪几项。外部客户端先核对再直接改：云端 MCP 能在 Pith 里 ⌘Z 撤销，本机 pith-mcp 不进 Pith 的撤销。试不过（条目不在、字段不认）会说原因，什么都不改。",
   "params": {
     "type": "object",
     "properties": {
@@ -26,6 +26,10 @@
       "changed": {
         "type": "integer"
       },
+      "undo": {
+        "type": "string",
+        "description": "Pith 窗口能否撤销这次改动"
+      },
       "items": {
         "type": "array",
         "items": {
@@ -35,7 +39,8 @@
     },
     "required": [
       "changed",
-      "items"
+      "items",
+      "undo"
     ]
   },
   "errors": [

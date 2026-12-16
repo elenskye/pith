@@ -805,7 +805,7 @@ impl Driver {
         self.note(format!("改库的行 {}：{}", rows.len(), rows.iter().filter_map(|r| r["summary"].as_str()).collect::<Vec<_>>().join(" | ")));
         self.expect(!rows.is_empty(), "能撤的默认直接做、回答里留了改动行");
         if let Some(id) = rows.iter().rev().find(|r| r["undoable"].as_bool() != Some(false)).and_then(|r| r["id"].as_str()) {
-            ok("撤一行", super::perms::chat_change_undo(self.state(), self.app.state(), uid.clone(), id.into()));
+            ok("撤一行", super::perms::chat_change_undo(self.app.handle().clone(), self.state(), self.app.state(), uid.clone(), id.into()));
             self.note(format!("撤了 {id}"));
         }
         // 标签调成「先问」，再做一次：出改库卡、代答「做」

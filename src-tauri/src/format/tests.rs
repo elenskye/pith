@@ -1127,7 +1127,7 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
     ]);
     let save = |name: &str, signal: Signal| {
         std::thread::scope(|s| {
-            let run = s.spawn(|| env.pith("pith_format_spec", &json!({"action":"save","name":name,"docs":["Projects/规范.txt"],"requirements":reqs}), true).map(|o| o.text).map_err(|e| crate::pith_tools::error_text(&e)));
+            let run = s.spawn(|| env.pith("pith_format_spec", &json!({"action":"save","name":name,"docs":["Projects/规范.txt"],"requirements":reqs}), true, "mock").map(|o| o.text).map_err(|e| crate::pith_tools::error_text(&e)));
             for _ in 0..500 {
                 if view.lock().unwrap().ask.is_some() {
                     break;

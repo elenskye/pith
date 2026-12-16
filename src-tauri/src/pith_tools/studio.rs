@@ -13,7 +13,7 @@ use super::{Ctx, Failure, Family, Out};
 use crate::chat::handbook;
 use crate::common::{err, new_uid};
 use crate::kb::retrieve;
-use crate::notes::markdown::{body_length, model_name, split_head, yaml};
+use crate::notes::markdown::{body_length, split_head, yaml};
 use crate::notes::{self, Edit, LinkTarget, LogEntry, Write, wiki_links};
 use crate::{studio_index, text};
 
@@ -25,7 +25,7 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         Edit::Save(args["id"].as_str()),
         args["markdown"].as_str().unwrap(),
         &ctx.client.name,
-        args["model"].as_str().unwrap(),
+        &ctx.model(args),
         &ctx.state.local,
     )?;
     let mut text = format!("已存笔记 {} · `{}`", saved.id, saved.path);
@@ -73,6 +73,7 @@ pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         name,
         args["body"].as_str().unwrap(),
         &ctx.client.name,
+        ctx.api_model().unwrap_or_default(),
     )?;
     Ok(Out {
         text: format!("已存技能 `{path}`"),
@@ -209,7 +210,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         return Err(Failure::Rejected("摘要超过硬上限 8000 个字符，请精简。".into()));
     }
     let summary = trim_blank_lines(raw_summary);
-    let model = model_name(args["model"].as_str().unwrap());
+    let model = ctx.model(args);
     let started = args["started"].as_str();
     let link = args["link"].as_str();
     let requested_id = args["id"].as_str();
@@ -749,7 +750,7 @@ pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         },
         args["markdown"].as_str().unwrap(),
         &ctx.client.name,
-        args["model"].as_str().unwrap(),
+        &ctx.model(args),
         &ctx.state.local,
     )?;
     let mut text = format!("已合并到 {keep} · `{}`", saved.path);
@@ -774,6 +775,7 @@ pub(super) fn supersede(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         new,
         old,
         &ctx.client.name,
+        ctx.api_model(),
     )?;
     Ok(Out {
         text: format!("{new} 已标记取代 {old} · `{path}`"),

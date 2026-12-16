@@ -67,6 +67,86 @@ fn family_names_and_slugs() {
     );
 }
 
+#[test]
+fn library_write_describes_undo_for_each_mcp_origin() {
+    let (_dir, state) = fixture("mcp-library-undo", Mode::Off);
+    let item = state.with_db(|c| crate::edit::item_create(c, "book", None)).unwrap();
+    for (origin, title, expected) in [
+        (Origin::Cloud, "云端改的书", "能在 Pith 里 ⌘Z 撤销"),
+        (Origin::Local, "本机改的书", "不进 Pith 的撤销"),
+    ] {
+        let ctx = Ctx::outside(&state, Client::new("claude-ai"), origin);
+        let args = json!({"changes": [{"id": item, "field": "title", "value": title}]});
+        let done = call("pith_library_update", &args, &ctx).unwrap();
+        assert!(done.text.contains(expected), "{}", done.text);
+        assert_eq!(done.data["undo"], expected);
+        assert_eq!(done.data["changed"], 1);
+        assert_eq!(call("pith_library_update", &args, &ctx).unwrap().data["undo"], "无改动");
+        if origin == Origin::Cloud {
+            state.with_db(|c| {
+                let done = crate::edit::undo::undo(c, &mut state.history.lock().unwrap())?;
+                assert_eq!(done.label.as_deref(), Some("MCP · 改条目"));
+                assert_ne!(crate::library::item_get(c, item)?.title.as_deref(), Some(title));
+                Ok(())
+            }).unwrap();
+        }
+    }
+    for name in LIBRARY_WRITES {
+        let spec = spec(name).unwrap();
+        let details = spec.details.as_deref().unwrap();
+        assert!(details.contains("云端 MCP 能在 Pith 里 ⌘Z 撤销，本机 pith-mcp 不进 Pith 的撤销"), "{name}");
+        assert_eq!(spec.result_schema["properties"]["undo"]["type"], "string", "{name}");
+    }
+}
+
+#[test]
+fn errors_are_returned_even_if_a_tool_has_no_matching_declaration() {
+    for spec in manifest() {
+        for (kind, error) in [
+            ("stale", Failure::Stale),
+            ("invalid_args", Failure::Invalid("参数细节".into())),
+            ("not_found", Failure::Missing),
+            ("rejected", Failure::Rejected("拒绝原因".into())),
+            ("edited", Failure::Edited("改过了".into())),
+            ("locked", Failure::Locked("开着".into())),
+            ("report_problems", Failure::ReportProblems(Vec::new())),
+            ("failed", Failure::Failed("内部错误".into())),
+        ] {
+            let received = tool_error(spec, error);
+            assert_eq!(received.kind, kind);
+            assert!(!received.message.is_empty() && !received.hint.is_empty(), "{}: {kind}", spec.name);
+            if let Some(declared) = spec.errors.iter().find(|e| e.kind == kind) {
+                assert_eq!(received.retry, declared.retry);
+            } else {
+                assert!(!received.retry);
+            }
+            if kind == "rejected" {
+                assert_eq!(received.message, "拒绝原因");
+            }
+        }
+    }
+}
+
+#[test]
+fn oversized_text_and_duplicate_word_versions_return_rejected() {
+    let (_dir, state) = fixture("pith-rejected", Mode::Off);
+    let studio = state.studio();
+    let ctx = context(&state);
+    let file = fs::File::create(studio.projects().join("大.txt")).unwrap();
+    file.set_len((8 << 20) + 1).unwrap();
+    let error = call("pith_read", &json!({"target": "Projects/大.txt"}), &ctx).unwrap_err();
+    assert_eq!(error.kind, "rejected");
+    assert!(error.retry && error.message.contains("txt_read"));
+    let dir = studio.root.join("Reports/报告");
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["报告-v1.docx", "报告-v01.docx"] {
+        fs::write(dir.join(name), "").unwrap();
+    }
+    let error = call("pith_report_typeset", &json!({"folder": "Reports/报告", "template": "模板"}), &ctx).unwrap_err();
+    assert_eq!(error.kind, "rejected");
+    assert!(error.retry && error.message.contains("有多个 v1"));
+}
+
 pub(super) fn example_data(state: &AppState) {
     let studio = state.studio();
     crate::reports::tests::example_report(&studio);

@@ -19,7 +19,7 @@ pub trait Env: Send + Sync {
 
     /// Pith 自有工具（3.4.0 第 2 期，`pith_tools`）：和 MCP 同一条路，App 里带上这段对话（`pith_tools::Ctx` 的 `conversation`、`host`）。
     /// 改文献库的写工具走 `change_plan`、`change_apply`
-    fn pith(&self, name: &str, _input: &Value, _interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+    fn pith(&self, name: &str, _input: &Value, _interactive: bool, _api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         Err(crate::pith_tools::ToolError { kind: "not_found".into(), message: format!("这里用不了 {name}。"), hint: String::new(), retry: false, details: None })
     }
     /// 对话里给能看图的模型附的图（`pith_search` 命中 PDF 的那几页、段落旁边的图；`pith_web_fetch` 读到的那几段旁边的图）：

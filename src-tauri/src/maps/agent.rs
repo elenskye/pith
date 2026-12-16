@@ -111,7 +111,7 @@ fn change<E>(
     data: &Path,
     studio: &Studio,
     target: Target<'_>,
-    client: &str,
+    author: (&str, &str),
     f: impl FnOnce(&Json) -> Result<Json, E>,
     wrap: impl Fn(ChangeError) -> E,
 ) -> Result<Option<String>, E> {
@@ -133,7 +133,7 @@ fn change<E>(
     list[i] = next;
     validate_sheets(&sheets).map_err(fail)?;
     let text = sheets.dump();
-    let entry = entry_by(&doc.name, "edit", client).map_err(fail)?;
+    let entry = entry_by(&doc.name, "edit", author).map_err(fail)?;
     let log_id = entry.id.clone();
     write_by(
         data,
@@ -161,7 +161,7 @@ pub fn edit(
     studio: &Studio,
     target: Target<'_>,
     md: &str,
-    client: &str,
+    author: (&str, &str),
 ) -> Result<(Changes, Option<String>), EditError> {
     if target.rev.is_none() {
         return Err(EditError::Change(ChangeError::Read(ReadError::Invalid(
@@ -173,7 +173,7 @@ pub fn edit(
         data,
         studio,
         target,
-        client,
+        author,
         |s| {
             let (next, c) = markdown::merge(s, md).map_err(EditError::Rejected)?;
             out = c;
@@ -192,7 +192,7 @@ pub fn create(
     md: &str,
     structure: Option<&str>,
     palette: Option<&str>,
-    client: &str,
+    author: (&str, &str),
 ) -> Result<(String, Changes, String), EditError> {
     let fail = |e| EditError::Change(ChangeError::Failed(e));
     let class = match structure {
@@ -230,7 +230,7 @@ pub fn create(
     let text = sheets.dump();
     let _guard = WriteGuard::take(studio).map_err(fail)?;
     let name = unique_name(studio, name).map_err(fail)?;
-    let entry = entry_by(&name, "create", client).map_err(fail)?;
+    let entry = entry_by(&name, "create", author).map_err(fail)?;
     let log_id = entry.id.clone();
     write_by(
         data,
@@ -257,13 +257,13 @@ pub fn patch(
     studio: &Studio,
     target: Target<'_>,
     ops: &[Value],
-    client: &str,
+    author: (&str, &str),
 ) -> Result<Option<String>, PatchError> {
     change(
         data,
         studio,
         target,
-        client,
+        author,
         |s| patch::apply(s, ops).map_err(PatchError::Rejected),
         PatchError::Change,
     )

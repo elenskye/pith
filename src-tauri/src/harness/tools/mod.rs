@@ -193,11 +193,17 @@ impl Toolbox {
         self.specs_for(true)
     }
 
-    /// 给这个模型的工具：看不了图的没有 `pdf_render`，`pdf_read` 只给字。Pith 自有工具给长版说明（和 MCP 列的一样）
+    /// 给这个模型的工具：看不了图的没有 `pdf_render`，`pdf_read` 只给字。Pith 自有工具给长版说明。
     pub fn specs_for(&self, vision: bool) -> Vec<ToolSpec> {
         let fixed = self.fixed().map(|t| ToolSpec { name: t.name.into(), description: t.description.into(), input_schema: (t.schema)() });
         let pith = self.pith_tools().map(|s| {
-            let r = s.render(engine_core::tool::Detail::Full);
+            let mut r = s.render(engine_core::tool::Detail::Full);
+            if let Some(properties) = r.params["properties"].as_object_mut()
+                && properties.remove("model").is_some()
+                && let Some(required) = r.params["required"].as_array_mut()
+            {
+                required.retain(|p| p != "model");
+            }
             ToolSpec { name: r.name, description: r.description, input_schema: r.params }
         });
         let engine = self.engine_tools().filter(|t| crate::engines::Catalog::offered(t, vision)).map(|t| {
@@ -210,7 +216,8 @@ impl Toolbox {
     /// 查、读、算这类（只读的）工具，和改东西的：跟着它写的文字是过程话
     pub fn gathers(&self, name: &str) -> bool {
         // 列清单不算查：跟着它写的字留着（有的模型把回答和最后一次勾清单写在同一轮）
-        (name != "update_plan" && self.read_only(name).unwrap_or(false))
+        matches!(name, "kb_search" | "kb_read" | "library_search" | "library_item" | "web_search" | "web_fetch" | "web_find" | "load_skill")
+            || (name != "update_plan" && self.read_only(name).unwrap_or(false))
             || self.level(name).is_some()
             || self.pith(name).is_some()
             || (self.has(name)

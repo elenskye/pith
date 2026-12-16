@@ -67,7 +67,7 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     fs::write(studio.notes().join(".藏/别收.md"), another).unwrap();
     fs::write(studio.root.join(".pith/别收.md"), another).unwrap();
     fs::write(studio.chats("Pith").join("对话.md"), "---\ntitle: Pith 对话\n---\n估计方法").unwrap();
-    crate::chat::handbook::create_user(data, &studio, "own-skill", "检查抽样分布").unwrap();
+    crate::chat::handbook::create_user(data, &studio, "own-skill", "检查抽样分布", None).unwrap();
     fs::write(inbox.join("article.pdf"), b"%PDF-1.4").unwrap();
 
     let query = |q: &str| state.with_db(|c| studio_index::query(c, &studio, q, 18)).unwrap();

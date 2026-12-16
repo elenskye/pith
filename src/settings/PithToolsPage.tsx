@@ -43,7 +43,7 @@ export function PithToolsPage() {
   if (!query.data) return (
     <>
       <CloudMcp />
-      {query.isError && <Alert label="加载失败" />}
+      {query.isError && <Alert label="加载失败" title={String(query.error)} />}
     </>
   );
   const { families, tools, chat, command } = query.data;
@@ -86,6 +86,7 @@ export function PithToolsPage() {
           </td>
         );
       })}
+      {tool.cells.length < families.length && <td colSpan={families.length - tool.cells.length} />}
     </tr>
   );
 
@@ -110,7 +111,7 @@ export function PithToolsPage() {
         </div>
       </section>
       <div className="st pith-tool-matrix no-swipe">
-        {set.isError && <Alert label="保存失败" />}
+        {set.isError && <Alert label="保存失败" title={String(set.error)} />}
         <table aria-label="Pith 工具">
           <thead>
             <tr>

@@ -119,7 +119,8 @@ pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
     Ok(rows)
 }
 
-pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), String> {
+/// 撤回成功为 true，先前已经撤回为 false。
+pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, String> {
     let _guard = WriteGuard::take(studio)?;
     let entries = read(studio)?;
     let mut later = entries.iter().rev();
@@ -129,7 +130,7 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
             break entry;
         }
         if entry.action == "undo" && entry.undoes.as_deref() == Some(entry_id) {
-            return Err("这条日志已经撤回。".into());
+            return Ok(false);
         }
     };
     let round = entry.round.as_ref().ok_or("这条日志没有快照，撤不了。")?;
@@ -188,7 +189,7 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
             if let Err(e) = crate::studio_index::open(data).and_then(|c| crate::studio_index::sync(&c, studio, &paths, false, false)) {
                 eprintln!("撤回后的文件没建好索引：{e}");
             }
-            append(&mut log, &reverted).map_err(|e| format!("文件已撤回，{e}"))
+            append(&mut log, &reverted).map(|()| true).map_err(|e| format!("文件已撤回，{e}"))
         }
         Undone::Conflict(paths) => Err(format!("后来又改过：{}", paths.join("、"))),
     }

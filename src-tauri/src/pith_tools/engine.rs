@@ -276,6 +276,7 @@ impl Catalogs {
         };
 
         let mut estimated = None;
+        let mut hold = None;
         if paid {
             let quote = catalog.engine.call(
                 engines::MATHPIX_QUOTE,
@@ -295,9 +296,9 @@ impl Catalogs {
             if data["ask"].as_bool().ok_or("Mathpix 报价读不了。")? {
                 return Err(ask_owner(Some(usd)));
             }
-            gateway::port_meter::Meter::new(&ctx.state.paths.root, agent::budget(ctx.state))
-                .check(usd, "Mathpix 识别这几页")
-                .map_err(|e| e.message)?;
+            hold = Some(gateway::port_meter::Meter::new(&ctx.state.paths.root, agent::budget(ctx.state))
+                .reserve(usd, "Mathpix 识别这几页")
+                .map_err(|e| e.message)?);
             estimated = Some(usd);
             let key = Secret::for_key(ApiKey::Mathpix, agent::official())
                 .load()?
@@ -319,6 +320,7 @@ impl Catalogs {
                 return Err(ask_owner(quote.map(|q| q.usd).or(estimated)));
             }
         };
+        drop(hold); // 引擎返回前已记账。
         let mut text = done.text.clone();
         if let Some(next) = &done.next {
             text.push_str(&format!(

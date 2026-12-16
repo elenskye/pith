@@ -104,7 +104,7 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
     let data = &ctx.state.paths.root;
     let md = args["markdown"].as_str().unwrap();
-    let who = &ctx.client.name;
+    let who = (ctx.client.name.as_str(), ctx.api_model().unwrap_or_default());
     let wrap = |e: agent::EditError| match e {
         agent::EditError::Rejected(list) => Failure::Rejected(format!(
             "Markdown 有 {} 处不对，整份没写：\n{}",
@@ -164,7 +164,7 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             rev: args["rev"].as_str(),
         },
         ops,
-        &ctx.client.name,
+        (&ctx.client.name, ctx.api_model().unwrap_or_default()),
     )
     .map_err(|e| match e {
         agent::PatchError::Rejected(list) => Failure::Rejected(format!(

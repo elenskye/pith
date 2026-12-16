@@ -14,7 +14,7 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         file,
         args["markdown"].as_str().unwrap(),
         &ctx.client.name,
-        args["model"].as_str().unwrap(),
+        &ctx.model(args),
     ).map_err(|error| match error {
         Rejected::Invalid => Failure::Invalid("报告文件夹或稿件不是实际的文件。".into()),
         Rejected::Refused(message) => Failure::Invalid(message),

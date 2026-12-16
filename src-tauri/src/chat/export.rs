@@ -1,10 +1,10 @@
 //! Pith 的对话写成 Markdown（3.0.0）：Studio 的 `Chats/Pith/<开始日期> <标题> <uid 后 6 位>.md`，是脉上的点。
 //!
-//! - 每回答完一回（存好以后）、换支、改标题以后在后台写（`start`），不挡回答；写不成只记日志。
+//! - 每回答完一回（存好以后）、换支、改标题、撤销改动以后在后台写（`start`）；写不成只记日志。
 //! - 同一段对话始终是同一个文件：库里记着它的相对路径（`conversations.path`），标题变了就改名（新名字被占着就留原名）。
 //!   文件不在了（站主挪走、删了）就照现在的名字新写一份。
 //! - 内容：头部 YAML（`id`、`client: pith`、`model`、`created`、`updated`、`title`、`sources`、`notes`）。
-//!   `sources` 记这一支引过的编号，`notes` 记这一支存出的笔记编号。正文是看着的这一支，站主和回答交替
+//!   `sources` 记这一支引过的编号，`notes` 记主对话和子代理存出、仍在 Studio 的笔记。正文是看着的这一支，站主和回答交替
 //!   （`## 你` / `## Pith`），回答里的 `[n]` 照原样；文末「出处」列这一支引过的（编号 → 题名、位置、网址）。工具过程不写。
 //! - 删对话只删库里的，这份文件留着。
 
@@ -37,7 +37,7 @@ fn answer_text(body: &Value) -> String {
 }
 
 /// 整段对话的 Markdown
-pub fn render(conv: &Conversation) -> String {
+fn render(conv: &Conversation, studio: &Studio) -> Result<String, String> {
     let last = conv.messages.iter().rev().filter(|m| m.author != "you")
         .map(|m| &m.body)
         .find(|b| ["apiModel", "model"].iter().any(|k| b[k].as_str().is_some_and(|s| !s.is_empty())));
@@ -64,22 +64,43 @@ pub fn render(conv: &Conversation) -> String {
     let mut seen = HashSet::new();
     for m in conv.messages.iter().filter(|m| m.author != "you") {
         let turns: Vec<Message> = serde_json::from_value(m.body["transcript"].clone()).unwrap_or_default();
-        let mut calls = HashSet::new();
+        let mut calls = BTreeMap::new();
         for part in turns.iter().flat_map(|turn| &turn.parts) {
             match part {
-                Part::ToolCall { call_id, name, .. } if name == "pith_save_note" => { calls.insert(call_id); }
-                Part::ToolResult { call_id, output, is_error: false, .. } if calls.remove(call_id) => {
-                    // Ask 确认后同一个结果前面会多一句确认文字。
-                    if let Some((id, _)) = output.lines().next().and_then(|line| line.split_once("已存笔记 "))
-                        .and_then(|(_, rest)| rest.split_once(" · "))
-                        && crate::notes::id_parts(id).is_some() && seen.insert(id.to_string())
-                    {
-                        note_ids.push(id.to_string());
-                    }
+                Part::ToolCall { call_id, name, .. } if matches!(name.as_str(), "pith_save_note" | "delegate") => {
+                    calls.insert(call_id, name.as_str());
                 }
+                Part::ToolResult { call_id, output, is_error, .. } => match calls.remove(call_id) {
+                    Some("pith_save_note") if !is_error => {
+                        // Ask 确认后同一个结果前面会多一句确认文字。
+                        if let Some((id, _)) = output.lines().next().and_then(|line| line.split_once("已存笔记 "))
+                            .and_then(|(_, rest)| rest.split_once(" · "))
+                            && crate::notes::id_parts(id).is_some() && seen.insert(id.to_string())
+                        {
+                            note_ids.push(id.to_string());
+                        }
+                    }
+                    Some("delegate") if !is_error => {
+                        let result: Value = serde_json::from_str(output).unwrap_or_default();
+                        for item in result["产出"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                            if let Some((id, path)) = item.split_once(" · ")
+                                && path.starts_with("Notes/")
+                                && crate::notes::id_parts(id).is_some() && seen.insert(id.to_string())
+                            {
+                                note_ids.push(id.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
+    }
+    if !note_ids.is_empty() {
+        // 按编号核对，笔记改名后仍能认出；从对话或 Studio 日志撤回新建后，文件均已移除。
+        let existing: HashSet<_> = crate::notes::scan(studio)?.into_iter().filter_map(|n| n.id).collect();
+        note_ids.retain(|id| existing.contains(id));
     }
     out.push_str(&format!("sources: {}\nnotes: {}\n---\n", serde_json::json!(handles), serde_json::json!(note_ids)));
     let mut sources: BTreeMap<usize, String> = BTreeMap::new();
@@ -110,12 +131,13 @@ pub fn render(conv: &Conversation) -> String {
             out.push_str(&format!("[{n}] {line}\n"));
         }
     }
-    out
+    Ok(out)
 }
 
-/// 写一段对话（存好回答以后、换支、改名以后）。调用方持有 Studio 写锁。
+/// 重写当前分支的 Markdown。调用方持有 Studio 写锁。
 fn write(c: &Connection, studio: &Studio, uid: &str) -> Result<String, String> {
     let conv = store::get(c, uid)?;
+    let text = render(&conv, studio)?;
     let dir = studio.chats("Pith");
     std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 Chats/Pith：{e}"))?;
     let want = dir.join(file_name(&conv));
@@ -131,7 +153,7 @@ fn write(c: &Connection, studio: &Studio, uid: &str) -> Result<String, String> {
         }
     };
     let tmp = dir.join(format!(".incoming-{}", crate::common::new_uid()?));
-    std::fs::write(&tmp, render(&conv)).and_then(|_| std::fs::rename(&tmp, &target)).map_err(|e| {
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &target)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("写不进 Chats/Pith：{e}")
     })?;
@@ -221,22 +243,30 @@ mod tests {
             { "n": 1, "handle": "P17" }
         ]);
         let mut answer = reply("公报里也这么写 [2]。", web);
+        std::fs::create_dir_all(s.notes()).unwrap();
+        std::fs::write(s.notes().join("改过名的笔记.md"), "---\nid: n-20261125-0001\n---\n正文").unwrap();
+        std::fs::write(s.notes().join("子代理笔记.md"), "---\nid: n-20261125-0004\n---\n正文").unwrap();
+        std::fs::write(s.notes().join("无关笔记.md"), "---\nid: n-20261125-0005\n---\n正文").unwrap();
         use crate::gateway::Role;
         let call = |id: &str, name: &str| Part::ToolCall { call_id: id.into(), name: name.into(), input: json!({}), signature: None };
         let result = |id: &str, text: &str, is_error| Part::ToolResult { call_id: id.into(), output: text.into(), is_error, images: vec![] };
         answer["transcript"] = json!([
-            Message { role: Role::Assistant, parts: vec![call("a", "pith_save_note"), call("b", "pith_save_note"), call("c", "pith_save_note"), call("d", "pith_read")] },
+            Message { role: Role::Assistant, parts: vec![call("a", "pith_save_note"), call("b", "pith_save_note"), call("c", "pith_save_note"), call("d", "pith_read"), call("e", "delegate")] },
             Message { role: Role::User, parts: vec![
                 result("a", "已存笔记 n-20261125-0001 · `Notes/一.md`", false),
                 result("b", "站主确认了。已存笔记 n-20261125-0001 · `Notes/一.md`", false),
                 result("c", "已存笔记 n-20261125-0002 · `Notes/二.md`", true),
                 result("d", "已存笔记 n-20261125-0003 · `Notes/三.md`", false),
+                result("e", &json!({
+                    "摘要": "另提到了 n-20261125-0005",
+                    "产出": ["n-20261125-0001 · Notes/一.md", "n-20261125-0004 · Notes/四.md", "n-20261125-0002 · Notes/已撤回.md", "n-20261125-0005 · Projects/文件.md"]
+                }).to_string(), false),
             ] },
         ]);
         store::add_message(&c, &uid, store::ASSISTANT, &answer, NOW).unwrap();
         assert_eq!(write(&c, &s, &uid).unwrap(), rel);
         let text = std::fs::read_to_string(s.abs(&rel).unwrap()).unwrap();
-        assert!(text.contains("sources: [\"P17\",\"W45\"]\nnotes: [\"n-20261125-0001\"]\n"));
+        assert!(text.contains("sources: [\"P17\",\"W45\"]\nnotes: [\"n-20261125-0001\",\"n-20261125-0004\"]\n"));
         assert!(text.contains("[2] 「示例市统计公报」 example.org · 取于 2026-11-25 https://example.org/a\n"), "{text}");
         assert_eq!(files(&s).len(), 1);
 
@@ -259,6 +289,13 @@ mod tests {
         assert!(text.contains("公报里也这么写") && !text.contains("另一支的回答。"), "{text}");
         assert_eq!(files(&s).len(), 1);
 
+        // 撤销新建后文件消失，历史结果照留，重写时两个编号都拿掉。
+        std::fs::remove_file(s.notes().join("改过名的笔记.md")).unwrap();
+        std::fs::remove_file(s.notes().join("子代理笔记.md")).unwrap();
+        write(&c, &s, &uid).unwrap();
+        let text = std::fs::read_to_string(s.abs(&renamed).unwrap()).unwrap();
+        assert!(text.contains("sources: [\"P17\",\"W45\"]\nnotes: []\n"));
+
         // 站主把文件挪走了：照现在的名字新写一份
         std::fs::remove_file(s.abs(&renamed).unwrap()).unwrap();
         assert_eq!(write(&c, &s, &uid).unwrap(), renamed);
@@ -266,5 +303,48 @@ mod tests {
         // 删对话：文件留着
         store::delete(&c, &uid).unwrap();
         assert!(s.abs(&renamed).unwrap().is_file());
+    }
+
+    #[test]
+    fn undoing_a_delegated_note_rewrites_the_export() {
+        use crate::chat::run::Runs;
+        use crate::gateway::Role;
+        use crate::harness::perms::Row;
+        use std::time::{Duration, Instant};
+        use tauri::Manager;
+
+        let dir = temp_dir("chat-export-undo");
+        let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        app.manage(crate::AppState::init(crate::paths::DataPaths::new(dir.join("data"))));
+        app.manage(Runs::default());
+        let state = app.state::<crate::AppState>();
+        let studio = state.studio();
+        let saved = crate::notes::store(&state.paths.root, &studio, crate::notes::Edit::Save(None),
+            "---\nclaim: 抽样\nconfidence: 高\n---\n## 结论\n## 依据\n", "pith", "qwen4-max", &state.local).unwrap();
+        let mut body = reply("子代理存了一条笔记。", json!([]));
+        body["transcript"] = json!([
+            Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "child".into(), name: "delegate".into(), input: json!({}), signature: None }] },
+            Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "child".into(),
+                output: json!({"产出": [format!("{} · {}", saved.id, saved.path)]}).to_string(), is_error: false, images: vec![] }] },
+        ]);
+        body["changes"] = json!([Row { id: "change-1".into(), tool: "pith_save_note".into(), undoable: true,
+            undo: json!({"kind": "studio", "entry": saved.log_id}), ..Default::default() }]);
+        let (uid, rel) = {
+            let _guard = crate::notes::WriteGuard::take(&studio).unwrap();
+            state.with_db(|c| {
+                let uid = store::create(c, "抽样", None, None, NOW)?;
+                store::add_message(c, &uid, store::ASSISTANT, &body, NOW)?;
+                let rel = write(c, &studio, &uid)?;
+                Ok((uid, rel))
+            }).unwrap()
+        };
+        let path = studio.abs(&rel).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains(&format!("notes: [\"{}\"]", saved.id)));
+        super::super::perms::chat_change_undo(app.handle().clone(), state, app.state(), uid, "change-1".into()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&path).unwrap().contains("\nnotes: []\n") {
+            assert!(Instant::now() < deadline, "撤销后没有重写对话导出");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

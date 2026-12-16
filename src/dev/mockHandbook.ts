@@ -53,7 +53,7 @@ const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_re
 const ENGINE_WRITES = ["pdf_edit", "word_create", "word_edit", "excel_edit", "excel_create", "excel_format", "excel_sheet", "excel_chart", "excel_image", "excel_table", "word_math_edit", "word_comment", "word_revise", "word_compare", "word_clean", "word_table", "word_image", "word_fill", "word_note", "word_ref", "word_update"];
 const LIBRARY_WRITES = new Set(["pith_library_update", "pith_library_tag", "pith_library_collect", "pith_library_merge", "pith_library_trash", "pith_library_complete"]);
 const AUTO = new Set([...LIBRARY_WRITES, "chat_preset", "pith_save_note", "pith_save_skill", "pith_save_chat", "pith_merge_notes", "pith_supersede", "pith_map_edit", "pith_map_patch", "pith_report_write"]);
-const ASK_ONLY = new Set(["project_init", "pith_format_spec", "pith_format_plan", "pith_format_apply", "pith_report_typeset", "pith_report_readback", "pith_report_templates"]);
+const ASK_ONLY = new Set(["project_init", "pith_format_spec", "pith_format_plan", "pith_format_apply", "pith_report_typeset", "pith_report_templates"]);
 
 const tools: PithToolRow[] = PITH_TOOLS.map(([name, title, calls]) => ({
   name, title, paid: name === "pith_web_search",

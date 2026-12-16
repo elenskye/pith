@@ -79,8 +79,8 @@ pub(super) struct Scripted<'a> {
 }
 
 impl Env for Scripted<'_> {
-    fn pith(&self, name: &str, input: &Value, interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-        self.inner.pith(name, input, interactive)
+    fn pith(&self, name: &str, input: &Value, interactive: bool, api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        self.inner.pith(name, input, interactive, api_model)
     }
     fn change_plan(&self, tool: &str, input: &Value) -> Result<Plan, String> {
         self.inner.change_plan(tool, input)
@@ -385,6 +385,7 @@ fn a_studio_write_obeys_ask_and_can_be_undone_from_the_reply() {
     let deny = scripted(&fx.state, &fx.conv, &cancel, check(Some(0)));
     let (rejected, _) = go(&deny, &tb, write(), "保存笔记");
     assert_eq!(deny.cards.lock().unwrap()[0].tool, "pith_save_note");
+    assert_eq!(deny.cards.lock().unwrap()[0].changes[0].target, "分层抽样");
     assert!(rejected.changes.is_empty());
     assert!(crate::notes::scan(&fx.state.studio()).unwrap().is_empty());
 
@@ -392,7 +393,10 @@ fn a_studio_write_obeys_ask_and_can_be_undone_from_the_reply() {
     let (turned, _) = go(&allow, &tb, write(), "保存笔记");
     assert_eq!(turned.changes.len(), 1, "{:?}", results(&turned));
     assert!(turned.changes[0].undoable);
-    assert_eq!(crate::notes::scan(&fx.state.studio()).unwrap().len(), 1);
+    let studio = fx.state.studio();
+    let notes = crate::notes::scan(&studio).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert!(std::fs::read_to_string(&notes[0].path).unwrap().contains("model: \"claude-sonnet-5-5\""));
     save(&fx, &turned);
     perms::undo_change(&fx.state, &fx.conv, &turned.changes[0].id).unwrap();
     assert!(crate::notes::scan(&fx.state.studio()).unwrap().is_empty());
@@ -402,6 +406,66 @@ fn a_studio_write_obeys_ask_and_can_be_undone_from_the_reply() {
     assert!(auto.cards.lock().unwrap().is_empty());
     assert_eq!(turned.changes.len(), 1);
     assert!(turned.changes[0].undoable);
+    save(&fx, &turned);
+    let entry = turned.changes[0].undo["entry"].as_str().unwrap();
+    assert!(crate::notes::log_undo(&fx.state.paths.root, &studio, entry).unwrap());
+    perms::undo_change(&fx.state, &fx.conv, &turned.changes[0].id).unwrap();
+    let conv = fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
+    assert_eq!(conv.messages.last().unwrap().body["changes"][0]["undone"], true);
+}
+
+#[test]
+fn change_cards_show_the_target_and_chinese_action() {
+    let fx = fixture("perms-card-target");
+    let cancel = AtomicBool::new(false);
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(0)));
+    let tb = toolbox(&[("pith_report_write", Level::Ask)]);
+    let cases = [
+        ("pith_report_write", json!({"folder": "Reports/抽样", "file": "01-方法.md", "markdown": "方法"}), "Reports/抽样/01-方法.md", "写报告稿件"),
+        ("pith_format_spec", json!({"action": "set", "name": "规范"}), "规范", "修改"),
+        ("pith_format_spec", json!({"action": "delete", "name": "规范"}), "规范", "删除"),
+        ("pith_format_plan", json!({"action": "save", "thesis": "Projects/论文.docx", "spec": "规范"}), "Projects/论文.docx", "保存"),
+        ("pith_report_templates", json!({"action": "derive", "name": "新模板"}), "新模板", "派生模板"),
+    ];
+    for (name, input, target, field) in cases {
+        let (out, _) = go(&env, &tb, calls(vec![(name, input)]), "核对改动卡");
+        let item = &out.asks.first().unwrap_or_else(|| panic!("{name}: {:?}", results(&out))).card.changes[0];
+        assert_eq!((item.target.as_str(), item.field.as_str()), (target, field), "{name}");
+    }
+}
+
+#[test]
+fn unchanged_studio_writes_have_no_change_row_even_after_asking() {
+    let fx = fixture("perms-studio-noop");
+    let cancel = AtomicBool::new(false);
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
+    let write = || calls(vec![("pith_report_write", json!({"folder": "Reports/抽样", "file": "01.md", "markdown": "# 方法"}))]);
+    let (made, events) = go(&env, &toolbox(&[]), write(), "存稿件");
+    assert_eq!(made.changes.len(), 1);
+    assert_eq!(events.len(), 1);
+    for level in [Level::Auto, Level::Ask] {
+        let (same, events) = go(&env, &toolbox(&[("pith_report_write", level)]), write(), "再存一次");
+        assert!(results(&same)[0].contains("已存"));
+        assert_eq!(same.asks.len(), usize::from(level == Level::Ask));
+        assert!(same.changes.is_empty() && events.is_empty() && same.artifacts.is_empty());
+    }
+}
+
+#[test]
+fn reading_back_a_report_and_its_next_page_needs_no_confirmation() {
+    let fx = fixture("perms-report-readback");
+    let cancel = AtomicBool::new(false);
+    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let args = json!({"folder": "不存在"});
+    let next = json!({"folder": "不存在", "after": {"section": "text", "offset": 1}});
+    let tb = toolbox(&[("pith_report_readback", Level::Ask)]);
+    assert_eq!(tb.level("pith_report_readback"), None);
+    let (o, _) = go(&env, &tb, calls(vec![("pith_report_readback", args), ("pith_report_readback", next)]), "读回报告");
+    assert!(env.cards.lock().unwrap().is_empty());
+    assert!(o.changes.is_empty());
+    let results = results(&o);
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|text| text.contains("找不到报告文件夹")));
 }
 
 #[test]
@@ -542,7 +606,8 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     let tb = toolbox(&[("pith_library_tag", Level::Ask)]);
     let (o, _) = go(&env, &tb, calls(vec![("pith_library_tag", json!({ "items": fx.items, "add": ["就业"] }))]), "打标签");
     assert!(o.waiting);
-    let asked = o.asks[0].clone();
+    let mut asked = o.asks[0].clone();
+    asked.card.tool = "library_tag".into(); // 升级前存的卡。
     assert_eq!(asked.card.kind, "change");
     assert!(fx.items.iter().all(|i| tags(&fx.state, *i).is_empty()), "停在卡上：库没改");
     let body = run::reply_body(&o, "模拟", &[]);
@@ -565,7 +630,9 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     assert_eq!(env.applied.lock().unwrap()[0].0, Plan::of_card(&asked.card));
     let tagged: Vec<bool> = fx.items.iter().map(|i| !tags(&fx.state, *i).is_empty()).collect();
     assert_eq!(tagged, [true, false, true]);
-    let merged = run::resumed(&body, &r, Outcome { changes: vec![row.unwrap()], ..Default::default() }, &tb);
+    let row = row.unwrap();
+    assert_eq!(row.tool, "pith_library_tag");
+    let merged = run::resumed(&body, &r, Outcome { changes: vec![row], ..Default::default() }, &tb);
     assert_eq!(merged.changes.len(), 1);
     assert_eq!(merged.asks[0].answer.as_ref().unwrap().checked, a.checked);
 }
@@ -675,7 +742,7 @@ fn a_run_cut_off_by_quitting_keeps_its_change_rows() {
 #[test]
 fn a_resumed_run_that_fails_before_the_card_says_nothing_was_done() {
     use crate::gateway::Part;
-    let card = AskCard { kind: "change".into(), tool: "pith_library_tag".into(), ..Default::default() };
+    let card = AskCard { kind: "change".into(), tool: "library_tag".into(), ..Default::default() };
     let a = Answer { kind: "change".into(), checked: vec!["1".into()], ..Default::default() };
     let r = run::Resume {
         message: 1,

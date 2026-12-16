@@ -77,7 +77,7 @@ pub(super) struct DbEnv(pub(super) std::sync::Mutex<Connection>);
 
 /// 测试里直接连一个库时 Pith 自有工具的几个读的：文献库、原文（和 `pith_tools` 交回的同一种写法）
 pub(super) fn db_pith(db: &std::sync::Mutex<Connection>, name: &str, input: &serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-    let input = crate::pith_tools::prepare(name, input)?;
+    let input = crate::pith_tools::prepare(name, input, "mock")?;
     let fail = |e: String| crate::pith_tools::ToolError { kind: "rejected".into(), message: e, hint: String::new(), retry: false, details: None };
     let q = input["q"].as_str().unwrap_or_default();
     let (text, data) = match name {
@@ -111,7 +111,7 @@ pub(super) fn db_pith(db: &std::sync::Mutex<Connection>, name: &str, input: &ser
 }
 
 impl crate::harness::tools::Env for DbEnv {
-    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool, _api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         db_pith(&self.0, name, input)
     }
 }
@@ -316,6 +316,27 @@ fn a_waiting_card_survives_a_restart_and_resumes_into_the_same_message() {
     assert_eq!(o.asks.len(), 1);
     assert!(o.asks[0].answer.is_some());
     assert_eq!(o.text, "从斯密讲起。");
+}
+
+#[test]
+fn resuming_old_tool_calls_discards_process_text() {
+    use crate::gateway::{Message, Part, Role};
+    let toolbox = crate::harness::tools::Toolbox::for_chat(false);
+    let text = |s: &str| Message { role: Role::Assistant, parts: vec![Part::Text { text: s.into() }] };
+    let r = run::Resume {
+        message: 1,
+        results: Message::user("站主回答了。"),
+        asked: crate::harness::Asked { card: Default::default(), call_id: "ask".into(), answer: None, retired: false },
+    };
+    for tool in ["kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch", "web_find", "load_skill"] {
+        let call = Message { role: Role::Assistant, parts: vec![
+            Part::Text { text: "接下来读资料。".into() },
+            Part::ToolCall { call_id: "old".into(), name: tool.into(), input: json!({}), signature: None },
+        ] };
+        let old = json!({"transcript": [text("我先查一下。"), call]});
+        let next = crate::harness::Outcome { turns: vec![text("这是结论。")], ..Default::default() };
+        assert_eq!(run::resumed(&old, &r, next, &toolbox).text, "这是结论。", "{tool}");
+    }
 }
 
 #[test]

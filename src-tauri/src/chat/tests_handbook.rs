@@ -227,7 +227,7 @@ fn a_new_skill_of_your_own() {
     let data = state.paths.root.clone();
     let st = state.paths.studio();
     let skills = st.skills();
-    let made = handbook::create_user(&data, &st, " Tidy notes ", "# 整理笔记\n\n把这周的笔记按主题分好。\n\n1. 先列主题").unwrap();
+    let made = handbook::create_user(&data, &st, " Tidy notes ", "# 整理笔记\n\n把这周的笔记按主题分好。\n\n1. 先列主题", None).unwrap();
     assert_eq!(made.name.as_str(), "tidy-notes", "名字照规矩整理");
     // 文件头自动带名字和一句话（和「复制一份」的写法一样）
     let file = skills.join("tidy-notes/SKILL.md");
@@ -243,13 +243,13 @@ fn a_new_skill_of_your_own() {
     assert_eq!(body["command"], "tidy-notes");
     assert!(body["sent"].as_str().unwrap().contains("先列主题"));
     // 重名的拒（不盖）；名字不合规矩的拒；空正文拒
-    assert!(handbook::create_user(&data, &st, "tidy-notes", "换掉").unwrap_err().contains("已经有"));
+    assert!(handbook::create_user(&data, &st, "tidy-notes", "换掉", None).unwrap_err().contains("已经有"));
     assert!(std::fs::read_to_string(&file).unwrap().contains("先列主题"), "没盖掉");
     for bad in ["两个字", "x/y", "-a", "", "project:write-skill"] {
-        assert!(handbook::create_user(&data, &st, bad, "正文").is_err(), "{bad}");
+        assert!(handbook::create_user(&data, &st, bad, "正文", None).is_err(), "{bad}");
     }
-    assert!(handbook::create_user(&data, &st, "write-skill", "正文").is_ok(), "和自带的同名（去掉插件前缀）能建");
-    assert_eq!(handbook::create_user(&data, &st, "empty-one", " \n ").unwrap_err(), "技能是空的。");
+    assert!(handbook::create_user(&data, &st, "write-skill", "正文", None).is_ok(), "和自带的同名（去掉插件前缀）能建");
+    assert_eq!(handbook::create_user(&data, &st, "empty-one", " \n ", None).unwrap_err(), "技能是空的。");
     assert!(!skills.join("empty-one/SKILL.md").exists());
 }
 
@@ -259,7 +259,7 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     let data = state.paths.root.clone();
     let st = state.paths.studio();
     let skills = st.skills();
-    handbook::create_user(&data, &st, "tidy", "# 整理\n\n把笔记按主题分好。").unwrap();
+    handbook::create_user(&data, &st, "tidy", "# 整理\n\n把笔记按主题分好。", None).unwrap();
     let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
     let catalog = || {
         prompt::system_for("", &Toolbox::for_chat(false), &run::general_skills(&state), None)[0].text.clone()
@@ -283,7 +283,7 @@ fn your_skill_keeps_the_icon_you_pick() {
     let data = state.paths.root.clone();
     let st = state.paths.studio();
     let skills = st.skills();
-    handbook::create_user(&data, &st, "tidy", "# 整理\n\n把笔记按主题分好。").unwrap();
+    handbook::create_user(&data, &st, "tidy", "# 整理\n\n把笔记按主题分好。", None).unwrap();
     assert_eq!(book(&state).skills.iter().find(|s| s.name == "tidy").unwrap().icon, "", "没挑是空的");
     handbook::set_icon(&data, &st, "tidy", "scale").unwrap();
     let file = skills.join("tidy/SKILL.md");
@@ -340,12 +340,14 @@ fn skill_saves_and_deletes_can_be_undone() {
     let data = state.paths.root.clone();
     let st = state.paths.studio();
     let skills = st.skills();
-    handbook::create_user(&data, &st, "tidy", "# 整理\n\n第一版。").unwrap();
+    let made = handbook::create_user(&data, &st, "tidy", "# 整理\n\n第一版。", Some("scale")).unwrap();
+    assert_eq!(made.icon, "scale");
     handbook::save_user(&data, &st, "tidy", "# 整理\n\n第二版。").unwrap();
     let file = skills.join("tidy/SKILL.md");
     // 撤销改的那一回：回到第一版
     assert_eq!(undo::undo_last(&data, &skills, false).unwrap(), Undone::Done(1));
-    assert!(std::fs::read_to_string(&file).unwrap().contains("第一版"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("第一版") && text.contains("icon: scale"));
     // 删了再撤销：回来了
     handbook::delete_user(&state, "tidy").unwrap();
     assert!(!file.exists());

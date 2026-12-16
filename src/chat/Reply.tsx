@@ -1,5 +1,5 @@
 // 一条消息：你说的；回答的——任务清单和状态行（Status.tsx）、正文（MarkdownView.tsx；[n] 点开在右边展开页边注，
-// Sidenote.tsx）、问过的 ASK 卡（一行淡字，点开看全部）、交付卡、提议写的项目技能、
+// Sidenote.tsx）、问过的 ASK 卡（一行淡字，点开看全部）、历史交付卡和技能卡、
 // 这一回改的文件和「撤销」（都在 cards/），和这一回怎么结束的（停了、月上限、拒答……）。
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { useState } from "react";

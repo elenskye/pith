@@ -87,6 +87,8 @@ pub fn managed(name: &str) -> Option<Undo> {
     match name {
         "chat_preset" => Some(Undo::Chat),
         "project_init" => Some(Undo::None),
+        // 只读 Word 改动；内部留底更新仍按清单的写入工具串行。
+        "pith_report_readback" => None,
         n if crate::pith_tools::LIBRARY_WRITES.contains(&n) => Some(Undo::Library),
         "pith_save_note" | "pith_save_skill" | "pith_save_chat" | "pith_merge_notes"
         | "pith_supersede" | "pith_map_edit" | "pith_map_patch" | "pith_report_write" => Some(Undo::Studio),
@@ -273,7 +275,7 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     let prepared;
     let shared = crate::pith_tools::spec(name).is_some();
     let input = if shared {
-        match crate::pith_tools::prepare(name, input) {
+        match crate::pith_tools::prepare(name, input, ctx.model.spec().api_model) {
             Ok(v) => {
                 prepared = v;
                 &prepared
@@ -287,17 +289,33 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     if name == "pith_format_spec" && input["action"].as_str().is_some_and(|s| s.trim() == "save")
         && input["requirements"].as_array().is_some_and(|items| items.iter().any(|i| i["certainty"] == "inferred"))
     {
-        return match ctx.env.pith(name, input, !toolbox.delegated) {
+        return match ctx.env.pith(name, input, !toolbox.delegated, ctx.model.spec().api_model) {
             Ok(out) => ToolOut::ok(out.text, Step::new("save", label(name))),
             Err(e) => ToolOut::error(crate::pith_tools::error_text(&e)),
         };
     }
     let planned = if shared && managed(name) != Some(Undo::Library) {
-        let target = ["name", "map", "id", "keep", "new", "title", "folder", "plan", "thesis"]
-            .into_iter().find_map(|key| input[key].as_str()).unwrap_or_else(|| label(name));
-        let field = input["action"].as_str().unwrap_or_else(|| label(name));
+        let target = match name {
+            "pith_save_note" => input["markdown"].as_str()
+                .and_then(|md| crate::notes::markdown::split_head(md).ok())
+                .and_then(|(head, _)| crate::notes::markdown::yaml(head).ok())
+                .and_then(|fields| fields["claim"].as_str().map(str::to_string)),
+            "pith_report_write" => Some(format!("{}/{}", input["folder"].as_str().unwrap(), input["file"].as_str().unwrap())),
+            _ => None,
+        }.unwrap_or_else(|| {
+            ["name", "map", "id", "keep", "new", "title", "folder", "plan", "thesis"]
+                .into_iter().find_map(|key| input[key].as_str()).unwrap_or_else(|| label(name)).into()
+        });
+        let field = match input["action"].as_str() {
+            Some("save") => "保存",
+            Some("set") => "修改",
+            Some("delete") => "删除",
+            Some("plan") => "生成计划",
+            Some("derive") => "派生模板",
+            _ => label(name),
+        };
         Ok(Plan { tool: name.into(), title: label(name).into(), items: vec![ChangeItem {
-            id: "1".into(), target: short(target, 80), field: field.into(), op: input.clone(), ..Default::default()
+            id: "1".into(), target: short(&target, 80), field: field.into(), op: input.clone(), ..Default::default()
         }], spend: None })
     } else {
         ctx.env.change_plan(name, input)
@@ -316,10 +334,11 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
             r
         }
         _ => match execute(ctx, &plan, &[], !toolbox.delegated) {
-            Ok(a) => {
-                let mut r = ToolOut::ok(a.said, Step::new("save", a.row.summary.clone()));
-                r.change = Some(a.row);
-                r.artifacts = a.artifacts;
+            Ok((said, row, artifacts)) => {
+                let step = row.as_ref().map_or_else(|| label(name).into(), |r| r.summary.clone());
+                let mut r = ToolOut::ok(said, Step::new("save", step));
+                r.change = row;
+                r.artifacts = artifacts;
                 r
             }
             Err(e) => ToolOut::error(format!("没做成：{e}")),
@@ -329,7 +348,7 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
 
 /// 照计划做（`checked` 空 = 全部）：先过花钱的门槛（和档无关，Auto 也要过），再交给 `Env::change_apply`。
 /// 真改库只有这一处
-fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Result<Applied, String> {
+fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Result<(String, Option<Row>, Vec<String>), String> {
     if let Some(s) = plan.spend.as_ref().filter(|s| s.asks())
         && !(interactive && ctx.env.spend_ok(&s.card(&plan.title)))
     {
@@ -342,13 +361,16 @@ fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Res
         let id = crate::common::new_uid()?;
         let said = ctx.env.project_init(&req)?;
         let row = Row { id, tool: name.into(), summary: plan.title.clone(), undoable: false, ..Default::default() };
-        return Ok(Applied { row, said, artifacts: Vec::new() });
+        return Ok((said, Some(row), Vec::new()));
     }
     if crate::pith_tools::spec(name).is_some() && managed(name) != Some(Undo::Library) {
         let item = plan.items.first().ok_or("卡上没有改动。")?;
         let id = crate::common::new_uid()?;
-        let out = ctx.env.pith(name, &item.op, interactive).map_err(|e| crate::pith_tools::error_text(&e))?;
+        let out = ctx.env.pith(name, &item.op, interactive, ctx.model.spec().api_model).map_err(|e| crate::pith_tools::error_text(&e))?;
         let undo = out.data["log_id"].as_str().map_or(Value::Null, |entry| json!({ "kind": "studio", "entry": entry }));
+        if managed(name) == Some(Undo::Studio) && undo.is_null() {
+            return Ok((out.text, None, Vec::new()));
+        }
         let mut artifacts = Vec::new();
         if !undo.is_null() {
             match (out.data["id"].as_str(), out.data["path"].as_str(), out.data["map"].as_str()) {
@@ -362,9 +384,10 @@ fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Res
             }
         }
         let row = Row { id, tool: name.into(), summary: label(name).into(), undoable: !undo.is_null(), undo, undone: false };
-        return Ok(Applied { row, said: out.text, artifacts });
+        return Ok((out.text, Some(row), artifacts));
     }
-    ctx.env.change_apply(plan, checked)
+    let Applied { row, said, artifacts } = ctx.env.change_apply(plan, checked)?;
+    Ok((said, Some(row), artifacts))
 }
 
 /// 站主答了改库卡：只做勾了的（卡上存的那一份，不再问模型）。交回（给模型的结果, 是不是出错, 回答里的那一行）
@@ -376,9 +399,9 @@ pub fn settle(ctx: &Ctx, card: &AskCard, a: &Answer) -> (String, bool, Option<Ro
         return (format!("站主没要这张卡上的改动。{unchanged}别换个法子再改，要改先问清楚他要什么。"), false, None);
     }
     match execute(ctx, &plan, &checked, true) {
-        Ok(applied) => {
+        Ok((said, row, _)) => {
             let part = if checked.len() < plan.items.len() { format!("站主只勾了 {} 项（共 {} 项），只做了这几项。", checked.len(), plan.items.len()) } else { "站主确认了。".to_string() };
-            (format!("{part}{}", applied.said), false, Some(applied.row))
+            (format!("{part}{said}"), false, row)
         }
         Err(e) => (format!("站主确认了，但没做成：{e}"), true, None),
     }

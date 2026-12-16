@@ -248,11 +248,21 @@ impl<'a> Ctx<'a> {
         static NEVER: AtomicBool = AtomicBool::new(false);
         self.host.map_or(&NEVER, |h| h.cancel())
     }
+
+    fn api_model(&self) -> Option<&str> {
+        self.host.and_then(|h| h.api_model())
+    }
+
+    fn model(&self, args: &Value) -> String {
+        self.api_model().map_or_else(|| notes::markdown::model_name(args["model"].as_str().unwrap()), str::to_string)
+    }
 }
 
 /// 对话里调 `pith_*` 时对话那边给的：联网用这段对话的那份（出现过的网址、花钱弹卡），
 /// 排版认对话里的文件编号（`FILE-3`、`PDF-12`、项目里的文件）、推断项弹确认卡
 pub(crate) trait Host: Sync {
+    /// 当前调用工具的模型编号，来自预设。
+    fn api_model(&self) -> Option<&str> { None }
     /// 这段对话的联网工具（第一次用到时才造）
     fn web(&self) -> &crate::web::Web;
     fn cancel(&self) -> &AtomicBool;
@@ -437,15 +447,23 @@ fn not_found() -> ToolError {
 }
 
 /// 照清单核参数、补默认值（对话里由权限管的写工具先过这一步再算计划）
-pub(crate) fn prepare(name: &str, args: &Value) -> Result<Value, ToolError> {
+pub(crate) fn prepare(name: &str, args: &Value, api_model: &str) -> Result<Value, ToolError> {
     let spec = spec(name).ok_or_else(not_found)?;
-    prepared(spec, args).map_err(|error| tool_error(spec, error))
+    prepared(spec, args, Some(api_model)).map_err(|error| tool_error(spec, error))
 }
 
-fn prepared(spec: &ToolSpec, args: &Value) -> Result<Value, Failure> {
+fn prepared(spec: &ToolSpec, args: &Value, api_model: Option<&str>) -> Result<Value, Failure> {
     // 清单只支持单一类型；段落的数字编号先转成同义的文字编号。
     let mut normalized;
-    let args = if spec.name == "pith_read_source"
+    let args = if let Some(model) = api_model
+        && !spec.params["properties"]["model"].is_null()
+        && let Some(args) = args.as_object()
+    {
+        let mut args = args.clone();
+        args.insert("model".into(), model.into());
+        normalized = Value::Object(args);
+        &normalized
+    } else if spec.name == "pith_read_source"
         && let Some(id) = args["passage"].as_i64()
     {
         normalized = args.clone();
@@ -466,7 +484,7 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
         .iter()
         .find(|(tool, _, _)| *tool == name)
         .expect("工具有实现");
-    prepared(spec, args)
+    prepared(spec, args, ctx.api_model())
         .and_then(|args| handler(&args, ctx))
         .map_err(|error| tool_error(spec, error))
 }
@@ -508,11 +526,20 @@ fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
                 ("failed", None, None)
             }
         };
-        let declared = spec
+        let Some(declared) = spec
             .errors
             .iter()
             .find(|error| error.kind == kind)
-            .expect("工具错误已声明");
+        else {
+            eprintln!("{name} 返回了清单未声明的错误：{kind}");
+            return ToolError {
+                kind: kind.into(),
+                message: detail.unwrap_or_else(|| "Pith 无法完成这项操作。".into()),
+                hint: "请检查工具参数或 Pith 的日志。".into(),
+                retry: false,
+                details,
+            };
+        };
         ToolError {
             kind: kind.into(),
             message: if matches!(kind, "rejected" | "edited" | "locked") {

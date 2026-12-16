@@ -353,7 +353,7 @@ fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String)
 }
 
 /// 工具保存走同一套技能校验，快照和日志一起记。
-pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &str, client: &str) -> Result<(String, Option<String>), crate::notes::EditError> {
+pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &str, client: &str, model: &str) -> Result<(String, Option<String>), crate::notes::EditError> {
     use crate::notes::{self, EditError, LogEntry, Write};
     use crate::studio_index::current;
 
@@ -397,7 +397,7 @@ pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &
     };
     let entry = LogEntry { id: crate::common::new_uid()?, at: crate::text::now_iso(),
         action: if old.is_some() { "update" } else { "save" }.into(), kind: "skill".into(), path: path.clone(),
-        note: None, title: name.into(), client: client.into(), model: String::new(), deleted: false, round: None, undoes: None, hashes: Default::default() };
+        note: None, title: name.into(), client: client.into(), model: model.into(), deleted: false, round: None, undoes: None, hashes: Default::default() };
     let log_id = entry.id.clone();
     notes::commit_files(data, studio, &studio.skills(), &[Write { old, target, text: Some(text) }], entry, true)?;
     Ok((path, Some(log_id)))
@@ -405,7 +405,7 @@ pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &
 
 /// 新建一份站主的技能（说明书里的「＋」）：技能名整理（小写、空格和 `_` 换成 `-`）再校验；
 /// 已经有同名的报错（不当成改那一份）。交回新的那一张
-pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str) -> Result<SkillCard, String> {
+pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str, icon: Option<&str>) -> Result<SkillCard, String> {
     let _guard = crate::notes::WriteGuard::take(studio)?;
     let name: String = name.trim().to_lowercase().chars().map(|c| if c == ' ' || c == '_' { '-' } else { c }).collect();
     if is_native_skill(&name) {
@@ -414,7 +414,11 @@ pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str) -> Resu
     if plugins::user_skills(&studio.skills()).iter().any(|s| s.name == name) {
         return Err(format!("已经有一份叫「{name}」的技能。"));
     }
-    save_user_inner(data, studio, &name, body)?;
+    let (folder, mut text) = user_edit(studio, &name, body)?;
+    if let Some(icon) = icon {
+        text = with_icon(&text, icon)?;
+    }
+    snapped(data, studio, || write_user(studio, &folder, &text))?;
     plugins::user_skills(&studio.skills()).iter().find(|s| s.name == name).map(|s| skill_card(s, &[])).ok_or_else(|| "存了，但读不回来。".into())
 }
 
@@ -423,20 +427,29 @@ pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<
     if is_native_skill(name.trim()) {
         return Err("原生模板的技能改不了。".into());
     }
-    let icon = icon.trim();
-    if !icon.is_empty() && !plugins::SYMBOLS.contains(&icon) {
-        return Err(format!("没有「{icon}」这个图标。"));
-    }
     let _guard = crate::notes::WriteGuard::take(studio)?;
     let s = plugins::user_skills(&studio.skills()).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
     let rel = s.path.ok_or("找不到这份技能的文件。")?;
     let file = studio.skills().join(&rel);
     let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
     let old = std::fs::read_to_string(&file).map_err(|e| format!("读不了：{e}"))?;
-    // 没有 `---` 头（或头没闭合，读的时候整份都是正文）：拿掉图标就不用动；换图标在最前面补一个只有 icon 的头，原来的字原样留在后面
-    let head = head_of(&old);
-    if head.is_empty() && icon.is_empty() {
+    let text = with_icon(&old, icon)?;
+    if text == old {
         return Ok(());
+    }
+    check(&text, &s.name)?;
+    snapped(data, studio, || write_user(studio, &folder, &text))
+}
+
+fn with_icon(old: &str, icon: &str) -> Result<String, String> {
+    let icon = icon.trim();
+    if !icon.is_empty() && !plugins::SYMBOLS.contains(&icon) {
+        return Err(format!("没有「{icon}」这个图标。"));
+    }
+    // 没有 `---` 头（或头没闭合，读的时候整份都是正文）：拿掉图标就不用动；换图标在最前面补一个只有 icon 的头，原来的字原样留在后面
+    let head = head_of(old);
+    if head.is_empty() && icon.is_empty() {
+        return Ok(old.into());
     }
     let rest = &old.trim_start_matches('\u{feff}')[head.len()..];
     let mut lines: Vec<&str> = if head.is_empty() { vec!["---", "---"] } else { head.trim_end().lines().collect() };
@@ -446,9 +459,7 @@ pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<
         let at = lines.len() - 1;
         lines.insert(at, &line);
     }
-    let text = format!("{}\n{}", lines.join("\n"), if head.is_empty() { format!("\n{rest}") } else { rest.to_string() });
-    check(&text, &s.name)?;
-    snapped(data, studio, || write_user(studio, &folder, &text))
+    Ok(format!("{}\n{}", lines.join("\n"), if head.is_empty() { format!("\n{rest}") } else { rest.to_string() }))
 }
 
 /// 删站主的一个技能，保留 pith-format 下面的规范。取掉「自己用」的设置。
@@ -501,13 +512,12 @@ pub fn agent_handbook(state: State<AppState>) -> Result<Handbook, String> {
 #[tauri::command(async)]
 pub fn skill_save(state: State<AppState>, name: String, body: String, create: Option<bool>, icon: Option<String>) -> Result<(), String> {
     let (data, studio) = (&state.paths.root, state.studio());
-    let name = if create == Some(true) {
-        create_user(data, &studio, &name, &body)?.name
+    if create == Some(true) {
+        create_user(data, &studio, &name, &body, icon.as_deref()).map(|_| ())
     } else {
         save_user(data, &studio, &name, &body)?;
-        name
-    };
-    icon.as_deref().map_or(Ok(()), |i| set_icon(data, &studio, &name, i))
+        icon.as_deref().map_or(Ok(()), |i| set_icon(data, &studio, &name, i))
+    }
 }
 
 /// 换站主的一个技能的图标（通用的十六枚之一，空的拿掉）：只动 `---` 头里的 icon，正文照硬盘上的。交回整本说明书

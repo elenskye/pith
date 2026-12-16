@@ -148,7 +148,7 @@ pub(crate) fn write(
         at: crate::text::now_iso(),
         action: if old.is_some() { "update" } else { "create" }.into(),
         kind: "report".into(), path: path.clone(), note: None, title: title.into(),
-        client: client.into(), model: notes::markdown::model_name(model),
+        client: client.into(), model: model.into(),
         deleted: false, round: None, undoes: None, hashes: Default::default(),
     };
     if let Some(previous) = &old

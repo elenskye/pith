@@ -1,5 +1,5 @@
 // 回答的轻量 Markdown 怎么画（拆段在 chat/markdown.ts）：段落、列表、加粗、小标题、表格、代码块；[n] 是编号，点了由外面展开页边注。
-// 回答、ASK 卡的预览、提议的技能全文都用它。
+// 回答、ASK 卡预览和历史技能卡都用它。
 import { Fragment } from "react";
 import { api } from "@/shared/ipc";
 import { useNav } from "@/app/nav";

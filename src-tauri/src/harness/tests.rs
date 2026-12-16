@@ -31,14 +31,14 @@ impl Env for FakeEnv {
         })
     }
 
-    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool) -> Result<Out, ToolError> {
+    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool, _api_model: &str) -> Result<Out, ToolError> {
         fake_pith(name, input)
     }
 }
 
 /// 假的 Pith 自有工具：文献库两条、原文一段 P7、一页网页（参数照清单核过、补了默认值）
 fn fake_pith(name: &str, input: &serde_json::Value) -> Result<Out, ToolError> {
-    let input = crate::pith_tools::prepare(name, input)?;
+    let input = crate::pith_tools::prepare(name, input, "mock")?;
     let fail = |m: &str| ToolError { kind: "rejected".into(), message: m.into(), hint: String::new(), retry: false, details: None };
     let out = |text: String| Ok(Out { text, data: json!({}) });
     let s = |k: &str| input[k].as_str().unwrap_or_default().to_string();
@@ -172,7 +172,7 @@ struct AskEnv<'a> {
 }
 
 impl Env for AskEnv<'_> {
-    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool) -> Result<Out, ToolError> {
+    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool, _api_model: &str) -> Result<Out, ToolError> {
         fake_pith(name, input)
     }
     fn ask(&self, gate: &crate::harness::ask::Gate) -> crate::harness::ask::Reply {
@@ -455,7 +455,7 @@ impl Rec {
 }
 
 impl Env for Rec {
-    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool) -> Result<Out, ToolError> {
+    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool, _api_model: &str) -> Result<Out, ToolError> {
         match name {
             "pith_search" => self.note(format!("kb:{}", input["q"].as_str().unwrap_or_default())),
             "pith_web_fetch" => self.note("fetch"),

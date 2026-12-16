@@ -162,7 +162,7 @@ impl Toolbox {
 
     /// Pith 自有工具：交给 `Env::pith`（和 MCP 同一条路），对话这边加状态行，能看图的模型附图
     fn run_pith(&self, ctx: &Ctx, name: &str, input: &Value) -> ToolOut {
-        match ctx.env.pith(name, input, !self.delegated) {
+        match ctx.env.pith(name, input, !self.delegated, ctx.model.spec().api_model) {
             Ok(out) => {
                 let (kind, mut what) = pith_step(name, input, &out.data);
                 let mut text = out.text;

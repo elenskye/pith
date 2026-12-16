@@ -32,6 +32,7 @@
     { "kind": "locked", "message": "Word 正开着最新一版。", "hint": "请先在 Word 里保存并关掉该版本后再排版。", "retry": true },
     { "kind": "report_problems", "message": "报告未通过排版检查。", "hint": "请查阅 details.problems，修正后再排版。", "retry": true },
     { "kind": "not_found", "message": "找不到报告文件夹。", "hint": "请核对 Studio/Reports 下的文件夹名。", "retry": true },
+    { "kind": "rejected", "message": "报告暂时无法排版。", "hint": "请照原因处理报告文件后再排版。", "retry": true },
     { "kind": "failed", "message": "排版报告失败。", "hint": "请检查 Studio 是否可写。", "retry": false }
   ],
   "cost": { "kind": "free" },

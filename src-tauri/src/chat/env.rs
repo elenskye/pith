@@ -515,8 +515,8 @@ impl Env for ChatEnv<'_> {
         self.state.with_db(|c| crate::chat::calcs::saved_calcs(c, uid)).unwrap_or_default()
     }
 
-    fn pith(&self, name: &str, input: &Value, interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-        let host = ChatHost { env: self, interactive };
+    fn pith(&self, name: &str, input: &Value, interactive: bool, api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        let host = ChatHost { env: self, interactive, api_model };
         let ctx = crate::pith_tools::Ctx {
             state: self.state,
             client: crate::pith_tools::Client::pith(),
@@ -625,9 +625,14 @@ impl ChatEnv<'_> {
 struct ChatHost<'a, 'b> {
     env: &'a ChatEnv<'b>,
     interactive: bool,
+    api_model: &'a str,
 }
 
 impl crate::pith_tools::Host for ChatHost<'_, '_> {
+    fn api_model(&self) -> Option<&str> {
+        Some(self.api_model)
+    }
+
     fn web(&self) -> &crate::web::Web {
         self.env.web(self.interactive)
     }

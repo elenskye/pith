@@ -394,6 +394,7 @@ impl Caller<'_> {
             }
             yes = true;
         }
+        let mut hold = None;
         if tool.engine == "pdf" && matches!(tool.spec.cost, Cost::Metered { .. }) {
             let pair = (self.mathpix)().ok_or("没填 Mathpix 的密钥（设置 › API 接口）。扫描页已经在本机识别过了，先用 pdf_read 读字。")?;
             let (id, key) = pair.split_once(':').ok_or("Mathpix 的密钥不完整（设置 › API 接口）。")?;
@@ -410,7 +411,7 @@ impl Caller<'_> {
             if let Some(m) = &self.meter
                 && usd > 0.0
             {
-                m.check(usd, "Mathpix 识别这几页").map_err(|e| e.message)?;
+                hold = Some(m.reserve(usd, "Mathpix 识别这几页").map_err(|e| e.message)?);
             }
             if data["ask"].as_bool() == Some(true) {
                 let why = data["why"].as_str().unwrap_or("").trim().to_string();
@@ -439,6 +440,7 @@ impl Caller<'_> {
                 }
             }
         };
+        drop(hold); // 引擎返回前已记账。
         let label = files.first().map(|(id, _)| id.clone()).unwrap_or_else(|| "PDF".into());
         let mut text = back_to_ids(&done.text, &files);
         let mut images = Vec::new();
