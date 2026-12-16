@@ -421,7 +421,7 @@ fn missing_key_falls_back_to_the_current_conversation_model_and_effort() {
 }
 
 /// 模型仍由脚本回答，走月上限和记账分支时用预设的合成费用。
-struct BilledMock(MockModel, f64);
+pub(super) struct BilledMock(pub(super) MockModel, pub(super) f64);
 
 impl Model for BilledMock {
     fn spec(&self) -> &'static catalog::ModelSpec {

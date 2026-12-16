@@ -128,11 +128,16 @@ fn render(conv: &Conversation, studio: &Studio) -> Result<String, String> {
             continue;
         }
         let text = answer_text(&m.body);
-        if text.trim().is_empty() {
+        let rebuttals = rebuttals_text(&m.body);
+        // 正文和反方都空才跳过（auditor 交回后就停了的，正文空、反方照样有）
+        if text.trim().is_empty() && rebuttals.is_empty() {
             continue;
         }
-        out.push_str(&format!("\n## Pith\n\n{}\n", text.trim()));
-        out.push_str(&rebuttals_text(&m.body));
+        out.push_str("\n## Pith\n");
+        if !text.trim().is_empty() {
+            out.push_str(&format!("\n{}\n", text.trim()));
+        }
+        out.push_str(&rebuttals);
         for c in m.body.get("cites").and_then(Value::as_array).into_iter().flatten() {
             let Some(n) = c.get("n").and_then(Value::as_u64) else { continue };
             let s = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
@@ -380,5 +385,28 @@ mod tests {
         let text = render(&store::get(&c, &uid).unwrap(), &s).unwrap();
         assert!(!text.contains("结论]"), "{text}");
         assert!(text.contains("\n## Pith\n\n推荐 A [1]。\n\n### 反方 · auditor · neon · 第 1 轮\n\n样本太小 [1]。\n\n### 反方 · auditor · Neon · 第 2 轮\n\n照旧成立。\n"), "{text}");
+    }
+
+    /// 正文空、只有反方（auditor 交回后就停了）：这条回答照样写，反方和它的出处都在；正文和反方都空的才跳过
+    #[test]
+    fn a_reply_with_only_rebuttals_is_still_written() {
+        let c = memory_db();
+        let dir = temp_dir("chat-export-rebuttal-only");
+        let s = Studio::new(dir.join("Studio"));
+        let uid = store::create(&c, "选哪个", None, None, NOW).unwrap();
+        store::add_message(&c, &uid, "you", &json!({ "text": "A 和 B 选哪个？" }), NOW).unwrap();
+        let mut body = reply("", json!([{ "n": 1, "handle": "P17", "src": "《国富论》", "loc": "第 17 页" }]));
+        body["paragraphs"] = json!([]);
+        body["ending"] = json!("stopped");
+        body["rebuttals"] = json!([{ "round": 1, "model": "neon", "label": "Neon", "text": "样本太小 [1]。" }]);
+        store::add_message(&c, &uid, store::ASSISTANT, &body, NOW).unwrap();
+        store::add_message(&c, &uid, "you", &json!({ "text": "那 B 呢？" }), NOW).unwrap();
+        let mut empty = reply("", json!([]));
+        empty["paragraphs"] = json!([]);
+        store::add_message(&c, &uid, store::ASSISTANT, &empty, NOW).unwrap();
+        let text = render(&store::get(&c, &uid).unwrap(), &s).unwrap();
+        assert!(text.contains("\n## 你\n\nA 和 B 选哪个？\n\n## Pith\n\n### 反方 · auditor · Neon\n\n样本太小 [1]。\n\n## 你\n\n那 B 呢？\n"), "{text}");
+        assert_eq!(text.matches("## Pith").count(), 1, "两样都空的那条跳过：{text}");
+        assert!(text.ends_with("\n## 出处\n\n[1] 《国富论》 第 17 页\n"), "{text}");
     }
 }

@@ -182,10 +182,34 @@ fn with_asked(mut asks: Vec<Asked>, a: &Asked) -> Vec<Asked> {
     asks
 }
 
-/// 接着开的一回和停下的那一回并成一回：对话、状态行、问过的卡、钱都接上，回答照全部重算
-pub fn resumed(old: &Value, r: &Resume, mut o: Outcome, toolbox: &Toolbox) -> Outcome {
+/// 停下那一回的对话接上补上的那一批结果（停在卡上时这一批没接进 `transcript`）
+fn stopped_turns(old: &Value, r: &Resume) -> Vec<Message> {
     let mut turns: Vec<Message> = field(old, "transcript");
     turns.push(r.results.clone());
+    turns
+}
+
+/// 接着开的一回，实时那一份先摆上停下那一回的：步骤、写出来的字、改的库、反方意见（照存下时的算法：
+/// 对话连同补上的那一批结果一起重算，和 ASK 卡同一批的 auditor 也在里面；存下的那份编号已经换好，不能直接接）
+pub fn carry_over(v: &mut LiveView, old: &Value, r: &Resume, toolbox: &Toolbox) {
+    let mut steps: Vec<Step> = field(old, "steps");
+    steps.append(&mut v.steps);
+    v.steps = steps;
+    let said = kept_text(&field::<Vec<Message>>(old, "transcript"), toolbox);
+    if !said.trim().is_empty() {
+        v.text = format!("{said}\n\n{}", v.text);
+    }
+    let mut changes: Vec<harness::perms::Row> = field::<Vec<harness::perms::Row>>(old, "changes").iter().map(|c| c.shown()).collect();
+    changes.append(&mut v.changes);
+    v.changes = changes;
+    let mut rebuttals = harness::confront::rebuttals_in(&stopped_turns(old, r));
+    rebuttals.append(&mut v.rebuttals);
+    v.rebuttals = rebuttals;
+}
+
+/// 接着开的一回和停下的那一回并成一回：对话、状态行、问过的卡、钱都接上，回答照全部重算
+pub fn resumed(old: &Value, r: &Resume, mut o: Outcome, toolbox: &Toolbox) -> Outcome {
+    let mut turns = stopped_turns(old, r);
     turns.append(&mut o.turns);
     o.turns = turns;
     let mut steps: Vec<Step> = field(old, "steps");
@@ -199,6 +223,7 @@ pub fn resumed(old: &Value, r: &Resume, mut o: Outcome, toolbox: &Toolbox) -> Ou
     o.asks = asks;
     // 反方意见照并好的对话重算（存下的那份编号已经换成 [n]，不能再接）
     o.rebuttals = harness::confront::rebuttals_in(&o.turns);
+    o.unconfronted |= old.get("unconfronted").and_then(Value::as_bool).unwrap_or(false);
     o.cost_usd += old.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0);
     let t: crate::gateway::Tokens = field(old, "tokens");
     o.tokens = crate::gateway::Tokens { input: o.tokens.input + t.input, output: o.tokens.output + t.output, cache_read: o.tokens.cache_read + t.cache_read, cache_write: o.tokens.cache_write + t.cache_write };
@@ -420,20 +445,7 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
         v.turn = super::numbers::Turn::of(&conv.messages, resume.map(|r| r.message));
         if let (Some(r), Some(old)) = (resume, old.as_ref()) {
             v.into = conv.messages.iter().find(|m| m.id == r.message).map(|m| m.position);
-            let mut steps: Vec<Step> = field(old, "steps");
-            steps.append(&mut v.steps);
-            v.steps = steps;
-            let said = kept_text(&field::<Vec<Message>>(old, "transcript"), &toolbox);
-            if !said.trim().is_empty() {
-                v.text = format!("{said}\n\n{}", v.text);
-            }
-            let mut changes: Vec<harness::perms::Row> = field::<Vec<harness::perms::Row>>(old, "changes").iter().map(|c| c.shown()).collect();
-            changes.append(&mut v.changes);
-            v.changes = changes;
-            // 反方意见从停下那一回的对话里取原样的（存下的那份编号已经换好）
-            let mut rebuttals = harness::confront::rebuttals_in(&field::<Vec<Message>>(old, "transcript"));
-            rebuttals.append(&mut v.rebuttals);
-            v.rebuttals = rebuttals;
+            carry_over(&mut v, old, r, &toolbox);
         }
     }
     let (env, general, layer) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &project, &old, files, scope, &toolbox, main);

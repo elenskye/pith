@@ -112,6 +112,38 @@ fn what_is_shown_while_writing_matches_what_is_saved() {
     assert_eq!(turn.live(&raw[..raw.find("[P999999").unwrap() + 4], &gone), "新的 [2]，没有的 [P99");
 }
 
+/// 反方意见（3.4.0 第 4 期）和正文共一张表：正文先编、反方接着编；反方里正文没出现的号也进 `cites`，存下的反方换成 [n]，
+/// 和正在写时（`live_all`）一样
+#[test]
+fn rebuttals_share_the_numbers_with_the_answer() {
+    use crate::harness::confront::Rebuttal;
+    let c = memory_db();
+    let p = passages(&c);
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    ask(&c, &uid, "一问");
+    answer(&c, &uid, &format!("[P{}]", p[0]));
+    ask(&c, &uid, "二问");
+    let text = format!("推荐 A [P{}]，旧的 [P{}]。", p[1], p[0]);
+    let rebuttal = format!("样本太小 [P{}]，又见 [P{}]。", p[2], p[1]);
+    let o = Outcome {
+        text: text.clone(),
+        turns: said(&text),
+        rebuttals: vec![Rebuttal { round: 1, model: "neon".into(), text: rebuttal.clone(), ..Default::default() }],
+        ..Default::default()
+    };
+    let all = super::body::cite_text(&o);
+    assert!(all.starts_with(&text) && all.ends_with(&rebuttal), "正文在前、反方接着：{all}");
+    let turn = Turn::of(&store::get(&c, &uid).unwrap().messages, None);
+    let live = turn.live_all(&[&text, &rebuttal], &[]);
+    let mut turn = Turn::load(&c, &uid, None).unwrap();
+    let cites = turn.cites(&c, &all).unwrap();
+    let body = run::reply_body(&o, "模拟", &cites);
+    assert_eq!(self::text(&body), "推荐 A [2]，旧的 [1]。");
+    assert_eq!(body["rebuttals"][0]["text"], "样本太小 [3]，又见 [2]。", "反方里的号照 cites 换");
+    assert_eq!(ns(&body), [(format!("P{}", p[1]), 2), (format!("P{}", p[0]), 1), (format!("P{}", p[2]), 3)], "只在反方里出现的号也在 cites 里");
+    assert_eq!(live, [self::text(&body), body["rebuttals"][0]["text"].as_str().unwrap().to_string()], "正在写时和存下的一样");
+}
+
 #[test]
 fn the_number_the_user_writes_is_spelled_out_for_the_model() {
     let c = memory_db();

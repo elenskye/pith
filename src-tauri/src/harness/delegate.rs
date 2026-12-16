@@ -10,7 +10,7 @@ use crate::gateway::{BAD_INPUT_KEY, Message, Model, SystemBlock};
 use crate::text::short;
 
 use super::tools::{ToolOut, Toolbox};
-use super::{Ctx, DelegatePhase, DelegateStep, Ending, Event, Step, prompt};
+use super::{Ctx, DelegatePhase, DelegateStep, Ending, Event, Step, confront, prompt};
 
 pub type Selected = (Box<dyn Model>, Option<&'static str>);
 pub const PARALLEL: usize = 4;
@@ -33,6 +33,18 @@ struct Task {
 }
 
 pub(super) fn run(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &str) -> ToolOut {
+    let out = run_child(ctx, toolbox, id, input, purpose);
+    // auditor 交回就把反方意见发出去（不等同一批别的工具）；没成功交回的也发一条空的，好让主循环照先后放后面的
+    // （轮数由主循环的 `confront::Release` 编，`harness::run_into`）
+    if confront::is_auditor(input) {
+        let (text, model) = confront::auditor_return(input, &out.output, out.is_error).unwrap_or_default();
+        let label = if text.is_empty() { String::new() } else { confront::label_of(&model) };
+        (ctx.sink)(Event::Rebuttal(confront::Rebuttal { round: 0, model, label, text, call: id.into() }));
+    }
+    out
+}
+
+fn run_child(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &str) -> ToolOut {
     if ctx.cancel.load(Ordering::SeqCst) {
         return ToolOut::error("已停止，子代理没有开始。");
     }

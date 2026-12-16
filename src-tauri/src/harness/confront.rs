@@ -43,8 +43,11 @@ pub struct Rebuttal {
     /// 这个模型在预设里的显示名；找不到是空的，界面显示 `model`
     #[serde(default)]
     pub label: String,
-    /// 子代理的摘要原文（`delegate` 交回的「摘要」）
+    /// 子代理的摘要原文（`delegate` 交回的「摘要」，开头的 `[结论]` 去掉）
     pub text: String,
+    /// 哪一次调用（`call_id`）：只在一回之内给 `Release` 排先后用，不存、不给界面
+    #[serde(skip)]
+    pub call: String,
 }
 
 /// 模型在预设（模型清单）里的显示名；找不到交回空的
@@ -161,9 +164,10 @@ pub fn from_owner(m: &Message) -> bool {
     m.role == Role::User && m.parts.iter().any(|p| matches!(p, Part::Text { .. })) && !is_nudge(m)
 }
 
-/// 一次 `delegate` 是成功交回的 auditor：交回（摘要, 模型）。交回的结果后面可能接了程序的提醒，只读开头那个 JSON
+/// 一次 `delegate` 是成功交回的 auditor：交回（摘要, 模型）。交回的结果后面可能接了程序的提醒，只读开头那个 JSON。
+/// auditor 常照着草稿的格式写，摘要开头的 `[结论]` 去掉（给模型看的结果不动）
 pub fn auditor_return(input: &Value, output: &str, is_error: bool) -> Option<(String, String)> {
-    if is_error || input.get("role").and_then(Value::as_str) != Some("auditor") {
+    if is_error || !is_auditor(input) {
         return None;
     }
     let v: Value = serde_json::Deserializer::from_str(output).into_iter::<Value>().next()?.ok()?;
@@ -171,8 +175,76 @@ pub fn auditor_return(input: &Value, output: &str, is_error: bool) -> Option<(St
     if !delegate::DONE_REASONS.contains(&reason) {
         return None;
     }
-    let summary = v.get("摘要").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+    let summary = v.get("摘要").and_then(Value::as_str).map(|s| strip(s).trim()).filter(|s| !s.is_empty())?;
     Some((summary.to_string(), v.pointer("/用量/模型").and_then(Value::as_str).unwrap_or("").to_string()))
+}
+
+/// `delegate` 的参数是派 auditor
+pub fn is_auditor(input: &Value) -> bool {
+    input.get("role").and_then(Value::as_str) == Some("auditor")
+}
+
+/// 一批工具里 auditor 交回的反方意见（`delegate::run` 交回时经 sink 发来、`text` 空的是没成功交回）：交回就放给界面，
+/// 轮数照调用的先后接着这一回已有的编（和 `rebuttals_in` 照对话重算的一样）。同一批里前面的 auditor 还没交回，
+/// 后面先交回的等它交回再放
+pub struct Release {
+    state: std::sync::Mutex<Releasing>,
+}
+
+struct Releasing {
+    /// 这一批要跑的 auditor 调用，照先后
+    order: Vec<String>,
+    next: usize,
+    round: usize,
+    done: std::collections::HashMap<String, Option<Rebuttal>>,
+    all: Vec<Rebuttal>,
+}
+
+impl Releasing {
+    /// 照先后放：`rest` 时没交回的（崩了、没跑）跳过
+    fn drain(&mut self, rest: bool) -> Vec<Rebuttal> {
+        let mut out = Vec::new();
+        while let Some(id) = self.order.get(self.next).cloned() {
+            match self.done.remove(&id) {
+                Some(Some(mut r)) => {
+                    self.round += 1;
+                    r.round = self.round;
+                    self.all.push(r.clone());
+                    out.push(r);
+                }
+                Some(None) => {}
+                None if rest => {}
+                None => break,
+            }
+            self.next += 1;
+        }
+        out
+    }
+}
+
+impl Release {
+    /// `before`：这一回到这一批之前成功交回了几次；`order`：这一批要跑的 auditor 的 `call_id`，照先后
+    pub fn new(before: usize, order: Vec<String>) -> Release {
+        Release { state: std::sync::Mutex::new(Releasing { order, next: 0, round: before, done: Default::default(), all: Vec::new() }) }
+    }
+
+    /// 一个 auditor 交回了：交回现在能放出去的（编好轮数）
+    pub fn returned(&self, r: Rebuttal) -> Vec<Rebuttal> {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.order.contains(&r.call) {
+            return Vec::new();
+        }
+        let ok = !r.text.trim().is_empty();
+        s.done.insert(r.call.clone(), ok.then_some(r));
+        s.drain(false)
+    }
+
+    /// 这一批跑完了：交回（还没放出去的, 这一批全部）
+    pub fn finish(self) -> (Vec<Rebuttal>, Vec<Rebuttal>) {
+        let mut s = self.state.into_inner().unwrap_or_else(|e| e.into_inner());
+        let late = s.drain(true);
+        (late, s.all)
+    }
 }
 
 /// 一段对话里的反方意见：每个成功交回的 auditor 一轮，照先后从 `first` 起编号
@@ -187,7 +259,7 @@ fn rebuttals_from(msgs: &[Message], first: usize) -> Vec<Rebuttal> {
                 }
                 Part::ToolResult { call_id, output, is_error, .. } => {
                     if let Some((text, model)) = calls.remove(call_id.as_str()).and_then(|input| auditor_return(input, output, *is_error)) {
-                        out.push(Rebuttal { round: first + out.len(), label: label_of(&model), model, text });
+                        out.push(Rebuttal { round: first + out.len(), label: label_of(&model), model, text, call: call_id.clone() });
                     }
                 }
                 _ => {}
@@ -272,5 +344,30 @@ mod tests {
         // 结果后面接了打转的提醒也认
         assert!(auditor_return(&json!({ "role": "auditor" }), &format!("{done:#}\n\n（提醒：重复 3 次了。）"), false).is_some());
         assert!(auditor_return(&json!({ "role": "auditor" }), &format!("{done:#}"), true).is_none());
+    }
+
+    /// auditor 照着草稿的格式写了 `[结论]`：反方意见里去掉；只有记号的不算交回
+    #[test]
+    fn a_conclusion_mark_in_the_rebuttal_is_dropped() {
+        let out = |s: &str| format!("{:#}", json!({ "摘要": s, "结束": "做完", "用量": { "模型": "neon" } }));
+        let auditor = json!({ "role": "auditor" });
+        assert_eq!(auditor_return(&auditor, &out("[结论]\n反方：样本太小。"), false), Some(("反方：样本太小。".into(), "neon".into())));
+        assert_eq!(auditor_return(&auditor, &out("  【结论】 反方。"), false).unwrap().0, "反方。");
+        assert!(auditor_return(&auditor, &out("[结论]\n"), false).is_none());
+    }
+
+    /// 一批里的 auditor：交回就放，前面的没交回时后面的等着；没成功的不占轮数；跑完还没交回的跳过
+    #[test]
+    fn release_numbers_rebuttals_in_call_order() {
+        let r = |call: &str, text: &str| Rebuttal { call: call.into(), text: text.into(), model: "neon".into(), ..Default::default() };
+        let rel = Release::new(1, vec!["a".into(), "b".into(), "c".into(), "d".into()]);
+        assert!(rel.returned(r("b", "二")).is_empty(), "a 还没交回");
+        assert!(rel.returned(r("x", "不是这一批的")).is_empty());
+        let out = rel.returned(r("a", ""));
+        assert_eq!(out.iter().map(|x| (x.round, x.text.as_str())).collect::<Vec<_>>(), [(2, "二")], "a 没成功、不占轮数，b 接着这一回已有的一轮编");
+        assert!(rel.returned(r("d", "四")).is_empty(), "c 还没交回");
+        let (late, all) = rel.finish();
+        assert_eq!(late.iter().map(|x| (x.round, x.text.as_str())).collect::<Vec<_>>(), [(3, "四")], "c 没交回（崩了）：跑完照先后放");
+        assert_eq!(all.iter().map(|x| x.round).collect::<Vec<_>>(), [2, 3]);
     }
 }

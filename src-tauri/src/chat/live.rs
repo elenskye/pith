@@ -54,9 +54,9 @@ impl LiveView {
             all.push_str("\n\n");
             all.push_str(&r.text);
         }
-        let mut hs: Vec<cite::Handle> = cite::handles(&cite::with_aliases(&all, &self.turn.aliases)).into_iter().filter(|h| !self.checked.contains(h)).collect();
-        hs.dedup();
-        hs
+        // 去掉所有重复的（不只相邻的）；`Handle` 没有先后，用一个集合
+        let mut seen = std::collections::HashSet::new();
+        cite::handles(&cite::with_aliases(&all, &self.turn.aliases)).into_iter().filter(|h| !self.checked.contains(h) && seen.insert(*h)).collect()
     }
 }
 

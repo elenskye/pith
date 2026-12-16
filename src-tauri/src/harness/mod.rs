@@ -208,6 +208,8 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
     let mut msgs = history;
     // 对峙 Hook：这一回到现在成功交回的 auditor、退回过几次（接着开的一回从存下的对话里数）
     let (mut audits, mut retreats) = confront::tally(&msgs);
+    // 这一回派的 auditor 被月上限挡过（交回「未完成」）：再退回也派不成
+    let mut capped = false;
     let step = |out: &mut Outcome, s: Step| {
         (ctx.sink)(Event::Step(s.clone()));
         out.steps.push(s);
@@ -326,8 +328,10 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
         }
         if calls.is_empty() {
             // 对峙 Hook：要收尾的这一轮标了结论、这一回还没对峙过
-            if hook && out.ending == Ending::Done && audits == 0 && confront::marked(&reply.message.text()) {
-                if !last && retreats < confront::MAX_RETREATS && toolbox.has("delegate") {
+            // 工具箱里没有 delegate（系统提示也没加那一条）：本来就对峙不了，不管
+            if hook && toolbox.has("delegate") && out.ending == Ending::Done && audits == 0 && confront::marked(&reply.message.text()) {
+                // 不退回：下一轮就是最后一轮（不许调工具，退回了也派不成）、退回满了、这一回 auditor 已经被月上限挡过
+                if !last && out.rounds < ctx.limits.rounds && retreats < confront::MAX_RETREATS && !capped {
                     retreats += 1;
                     (ctx.sink)(Event::Reset);
                     step(out, Step::new("cite", confront::STEP));
@@ -358,16 +362,15 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
         } else {
             None
         };
-        let results: Vec<ToolOut> = match refuse {
-            Some(why) => calls.iter().map(|_| ToolOut::error(why)).collect(),
+        let auditor = |(_, n, input): &(String, String, serde_json::Value)| n == "delegate" && toolbox.has(n) && confront::is_auditor(input);
+        // 对峙 Hook：一回里 auditor 最多两轮，再派的不跑、直接回一句（worker、member 照旧）。开关关着不拦
+        let blocked: Vec<bool> = match refuse {
             None if hook => {
-                // 对峙 Hook：一回里 auditor 最多两轮，再派的不跑、直接回一句（worker、member 照旧）
                 let mut left = confront::MAX_AUDITS.saturating_sub(audits);
-                let blocked: Vec<bool> = calls
+                calls
                     .iter()
-                    .map(|(_, n, input)| {
-                        let auditor = n == "delegate" && toolbox.has(n) && input.get("role").and_then(serde_json::Value::as_str) == Some("auditor");
-                        if !auditor {
+                    .map(|c| {
+                        if !auditor(c) {
                             false
                         } else if left == 0 {
                             true
@@ -376,18 +379,45 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
                             false
                         }
                     })
-                    .collect();
-                let keep: Vec<_> = calls.iter().zip(&blocked).filter(|(_, b)| !**b).map(|(c, _)| c.clone()).collect();
-                let mut ran = toolbox.run_all(ctx, &keep, &msgs, purpose).into_iter();
+                    .collect()
+            }
+            _ => vec![false; calls.len()],
+        };
+        let keep: Vec<_> = calls.iter().zip(&blocked).filter(|(_, b)| !**b).map(|(c, _)| c.clone()).collect();
+        // auditor 交回就发反方意见（`delegate::run` 经 sink 发来），轮数照调用先后接着这一回已有的编
+        let release = confront::Release::new(audits, keep.iter().filter(|c| auditor(c)).map(|(id, _, _)| id.clone()).collect());
+        let relay = |e: Event| match e {
+            Event::Rebuttal(r) => {
+                for r in release.returned(r) {
+                    (ctx.sink)(Event::Rebuttal(r));
+                }
+            }
+            e => (ctx.sink)(e),
+        };
+        let results: Vec<ToolOut> = match refuse {
+            Some(why) => calls.iter().map(|_| ToolOut::error(why)).collect(),
+            None => {
+                let tools = Ctx { sink: &relay, ..*ctx };
+                let mut ran = toolbox.run_all(&tools, &keep, &msgs, purpose).into_iter();
                 blocked.iter().map(|b| if *b { ToolOut::error(confront::TOO_MANY) } else { ran.next().unwrap_or_else(|| ToolOut::error("工具没有执行。")) }).collect()
             }
-            None => toolbox.run_all(ctx, &calls, &msgs, purpose),
         };
+        let (late, fresh) = release.finish();
+        for r in late {
+            (ctx.sink)(Event::Rebuttal(r));
+        }
+        // 反方意见（开关关着也收，界面照样显示）
+        audits += fresh.len();
+        out.rebuttals.extend(fresh);
         let mut parts = Vec::new();
         // 这一批里的 ASK 卡：（第几格, 卡）。别的工具都跑完了再一张一张问
         let mut cards: Vec<(usize, AskCard)> = Vec::new();
         for ((call_id, name, input), mut r) in calls.into_iter().zip(results) {
             if let Some(child) = r.delegated.take() {
+                // auditor 到了月上限、交回「未完成」：这一回再退回也派不成，不再退回
+                if child.ending == Ending::Budget && confront::is_auditor(&input) {
+                    capped = true;
+                }
                 out.cost_usd += child.cost_usd;
                 out.add_tokens(&child.tokens);
                 // 子代理的步骤和改动已经实时发出。
@@ -397,15 +427,6 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             out.artifacts.append(&mut r.artifacts);
             if let Some(s) = r.step.take() {
                 step(out, s);
-            }
-            // auditor 交回的反方意见（开关关着也收，界面照样显示）
-            if name == "delegate"
-                && let Some((text, model)) = confront::auditor_return(&input, &r.output, r.is_error)
-            {
-                audits += 1;
-                let rb = confront::Rebuttal { round: audits, label: confront::label_of(&model), model, text };
-                (ctx.sink)(Event::Rebuttal(rb.clone()));
-                out.rebuttals.push(rb);
             }
             let asking = r.ask.is_some();
             if let Some(a) = r.ask.take() {
@@ -518,10 +539,12 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
 
 /// 给站主看的回答：最后一次查、读、算以后模型写的文字（跟着问题卡写的也算），按顺序连起来；
 /// 一段都没有（比如停在查的中途）就是最后一条有字的。开头的 `[结论]` 记号去掉；对峙 Hook 退回过的，退回之前写的不算
+/// （后备也只看最后一次退回以后的：退回以后没写出新回答就停了，不能把退回前没审过的草稿当回答）
 pub fn answer_text(turns: &[Message], toolbox: &Toolbox) -> String {
     let answer = kept_text(turns, toolbox);
     if answer.is_empty() {
-        return turns.iter().rev().filter(|m| m.role == Role::Assistant).map(|m| confront::strip(&m.text()).to_string()).find(|t| !t.trim().is_empty()).unwrap_or_default();
+        let from = turns.iter().rposition(confront::is_nudge).map_or(0, |i| i + 1);
+        return turns[from..].iter().rev().filter(|m| m.role == Role::Assistant).map(|m| confront::strip(&m.text()).to_string()).find(|t| !t.trim().is_empty()).unwrap_or_default();
     }
     answer
 }

@@ -203,9 +203,9 @@
 **对峙 Hook**（`harness/confront.rs`，3.4.0 第 4 期；为什么见[决定](decisions/agent.md#对峙-hook)）。只在首页对话的主循环（`harness::run_main`，`chat::run` 照设置键 `agent.confront` 传开关，没写算开，`agent::confront_in` 一处读、`agent_confront_set` 写）。
 - 开关开着时系统提示多一条（`prompt::system_chat`）：回复是结论时第一行只写 `[结论]`（全角 `【结论】` 也认）。
 - 记号：流式输出由 `confront::Head` 攒住开头几个字，是记号就去掉（连同后面的换行）；`harness::answer_text`、导出（`chat/export.rs`）也去掉；`transcript` 里留原样。
-- 退回：一轮没有工具调用、标了结论、不是最后一轮、这一回还没有成功交回的 auditor：发 `Event::Reset`、状态行加「退回：先对峙」（`cite`），往对话追加一条程序的话（`confront::NUDGE`，user 消息），接着循环。一回最多退回两次，第三次放行，`Outcome::unconfronted` 记一笔（存进 body，界面不显示）。退回之前写的不算回答。
+- 退回：一轮没有工具调用、标了结论、工具箱里有 `delegate`、这一回还没有成功交回的 auditor：发 `Event::Reset`、状态行加「退回：先对峙」（`cite`），往对话追加一条程序的话（`confront::NUDGE`，user 消息），接着循环。一回最多退回两次。注定白退的不退、直接放行：这一轮或下一轮是最后一轮（不许调工具）、这一回派的 auditor 被月上限挡过（交回「未完成」）。没对峙就放行的（退回满了、上面两种）`Outcome::unconfronted` 记一笔（存进 body，接着开的一回和停下那一回的并起来，界面不显示）。退回之前写的不算回答：`answer_text` 连「一段都没有就取最后一条有字的」那一步也只看最后一次退回以后的，退回以后没写出新回答就停了（月上限、停、出错、停在 ASK 卡上先存），正文是空的。
 - 两轮：一回里 auditor 成功交回（「结束」是做完、到轮数上限、打转收尾）最多两次，再派的那次 `delegate` 不跑、回「这一回已经对峙两轮了」（worker、member 照旧）。「这一回」从站主最后那句话算起，程序退回的那条不算站主的话；ASK 卡答了接着开的一回从存下的对话里数（`confront::tally`）。
-- 反方意见：每次 auditor 成功交回，摘要原文、模型（接口名和在模型清单里的显示名）、第几轮收进 `Outcome::rebuttals`，实时发 `Event::Rebuttal`（`chat_live` 的 `rebuttals`），存进回答 body 的 `rebuttals`（编号和正文一起换成 `[n]`，`body::cite_text`；旧回答没有这一项）。接着开的一回照并好的对话重算（`confront::rebuttals_in`）。界面在正文下面单独一块「反方 · auditor · 模型」，几轮时每轮前标数字；最新那条回答的块尾「再来一轮」发一句「再和 auditor 对峙一轮」（新的一回）。导出写在那条回答后面（`### 反方 · auditor · 模型`）。
+- 反方意见：每次 auditor 成功交回，摘要（开头的 `[结论]` 去掉）、模型（接口名和在模型清单里的显示名）、第几轮收进 `Outcome::rebuttals`，存进回答 body 的 `rebuttals`（编号和正文一起换成 `[n]`，`body::cite_text`；旧回答没有这一项）。实时那份：`delegate::run` 交回时就经 sink 发 `Event::Rebuttal`（`chat_live` 的 `rebuttals`），不等同一批别的工具；主循环用 `confront::Release` 接住、轮数照派的先后接着这一回已有的编（同一批里先派的 auditor 还没交回，后派的先交回也等它），和存下的、照对话重算的一样。接着开的一回：实时那份和存下的都照停下那一回的对话加上补上的那一批结果重算（`confront::rebuttals_in`；和 ASK 卡同一批的 auditor 结果在补上的那一批里）。界面在正文下面单独一块「反方 · auditor · 模型」，几轮时每轮前标数字；最新那条回答的块尾「再来一轮」发一句「再和 auditor 对峙一轮」（新的一回）。导出写在那条回答后面（`### 反方 · auditor · 模型`；正文空、只有反方的回答照样写）。
 - 开关关着：不加那一条、不退回、不限 auditor 次数；反方块照样显示。
 
 ## 工具权限

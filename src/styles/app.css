@@ -888,13 +888,13 @@ ol.pith-list { list-style: decimal; }
 .compact-sum .pith-p { font-size: var(--text-item); }
 @media (prefers-reduced-motion: reduce) { .compact-sum { animation: none; } }
 /* 反方（3.4.0 第 4 期，对峙 Hook）：回答下面左边一道细线隔开；块头一行小字，几轮时每轮前面一个数字；块尾「再来一轮」 */
-.rebut { margin-top: 26px; padding-left: 18px; border-left: 2px solid var(--color-line-2); }
+.rebut { margin-top: var(--space-5); padding-left: var(--space-4); border-left: 2px solid var(--color-line-2); }
 .rebut-h { font-size: var(--text-small); color: var(--color-text-3); }
 .rebut .pith-p { font-size: var(--text-item); color: var(--color-text-2); }
-.rebut-round { display: flex; gap: 12px; }
-.rebut-n { flex: none; padding-top: 16px; font-size: var(--text-small); color: var(--color-text-4); }
+.rebut-round { display: flex; gap: var(--space-3); }
+.rebut-n { flex: none; padding-top: var(--space-4); font-size: var(--text-small); color: var(--color-text-4); }
 .rebut-body { flex: 1; min-width: 0; }
-.rebut-more { display: inline-flex; align-items: center; gap: 6px; margin-top: 14px; font-size: var(--text-small); }
+.rebut-more { display: inline-flex; align-items: center; gap: var(--space-2); margin-top: var(--space-4); font-size: var(--text-small); }
 .msg.is-live .pith-p.is-writing::after { content: ""; display: inline-block; width: 2px; height: 1.05em; margin-left: 3px; vertical-align: -2px; background: var(--color-accent); animation: live-caret 1s steps(2) infinite; }
 @keyframes live-caret { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .msg.is-live .pith-p.is-writing::after { animation: none; } }
