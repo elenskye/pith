@@ -1,6 +1,6 @@
-//! 跑一批工具调用：只读的（计算、查原文、查文献库、取网页）一批里并行跑，最多 `Limits::parallel` 个一起；
-//! 问题卡、改东西的按顺序，子代理另成一批。`run_one` 照工具名分派：Pith 自有工具交给 `Env::pith`
-//! （和 MCP 同一条路），这里只包一层对话的东西（状态行、页图）；权限管的写工具交给 `perms::call`。
+//! 跑一批工具调用：照模型给的顺序分段，相邻的只读调用（最多 `Limits::parallel` 个一起）或相邻的子代理调用
+//! （最多 `delegate::PARALLEL` 个一起）各自并成一段并行跑，写工具各自一段。`run_one` 照工具名分派：Pith 自有工具
+//! 交给 `Env::pith`（和 MCP 同一条路），这里只包一层对话的东西（状态行、页图）；权限管的写工具交给 `perms::call`。
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,14 +13,16 @@ use crate::harness::perms;
 use crate::gateway::BAD_INPUT_KEY;
 
 impl Toolbox {
-    /// 会改东西的主调用把工具批隔开，先跑它前面的只读工具和子代理，再单独跑它。结果按原来的顺序。
+    /// 照模型给的顺序分段执行：相邻的同类调用（都是只读，或都是 `delegate`）并在一段里并行，
+    /// 跨类或碰到其他写工具先收尾上一段再接着跑。结果按原来的顺序。
     ///
-    /// `calculate` 接着这段对话编号（C1、C2……，回答里引 `[C1]`；`msgs` 是这一回到现在的整段对话）
+    /// 主对话里的 `calculate` 接着这段对话编号（C1、C2……，回答里引 `[C1]`；`msgs` 是这一回到现在的整段对话）；
+    /// 子代理里的 `calculate` 走 `run_one` 的无编号分支。
     pub fn run_all(&self, ctx: &Ctx, calls: &[(String, String, Value)], msgs: &[crate::gateway::Message], purpose: &str) -> Vec<ToolOut> {
         let mut results: Vec<Option<ToolOut>> = (0..calls.len()).map(|_| None).collect();
         let mut reads: Vec<usize> = Vec::new();
         let mut delegates: Vec<usize> = Vec::new();
-        let flush = |reads: &mut Vec<usize>, delegates: &mut Vec<usize>, results: &mut Vec<Option<ToolOut>>| {
+        let flush_reads = |reads: &mut Vec<usize>, results: &mut Vec<Option<ToolOut>>| {
             for chunk in reads.chunks(ctx.limits.parallel.max(1)) {
                 std::thread::scope(|s| {
                     let handles: Vec<_> = chunk.iter().map(|&i| (i, s.spawn(move || self.run_one(ctx, &calls[i].1, &calls[i].2)))).collect();
@@ -30,6 +32,11 @@ impl Toolbox {
                 });
             }
             reads.clear();
+        };
+        let flush_delegates = |delegates: &mut Vec<usize>, results: &mut Vec<Option<ToolOut>>| {
+            if delegates.is_empty() {
+                return;
+            }
             // 有一个子代理交回就接着领下一项，慢的那几个照常跑。
             let next = AtomicUsize::new(0);
             std::thread::scope(|s| {
@@ -58,26 +65,38 @@ impl Toolbox {
         // 下一个计算的编号（用到才数）
         let mut calc_next: Option<u32> = None;
         for (i, (_, name, input)) in calls.iter().enumerate() {
-            if self.has(name) && name == "calculate" && input.get(BAD_INPUT_KEY).is_none() {
-                let next = calc_next.get_or_insert_with(|| {
-                    let mut all = ctx.env.saved_calcs();
-                    all.extend(crate::chat::calcs::seen_in(msgs).calcs);
-                    all.keys().max().copied().unwrap_or(0) + 1
-                });
-                results[i] = Some(numbered_calc(input, next));
-                continue;
-            }
             match self.read_only(name) {
-                Some(true) => reads.push(i),
-                Some(false) if name == "delegate" => delegates.push(i),
+                Some(true) => {
+                    flush_delegates(&mut delegates, &mut results);
+                    if !self.delegated && name == "calculate" && input.get(BAD_INPUT_KEY).is_none() {
+                        if ctx.cancel.load(Ordering::SeqCst) {
+                            results[i] = Some(ToolOut::error("已停止，工具没有执行。"));
+                        } else {
+                            let next = calc_next.get_or_insert_with(|| {
+                                let mut all = ctx.env.saved_calcs();
+                                all.extend(crate::chat::calcs::seen_in(msgs).calcs);
+                                all.keys().max().copied().unwrap_or(0) + 1
+                            });
+                            results[i] = Some(numbered_calc(input, next));
+                        }
+                    } else {
+                        reads.push(i);
+                    }
+                }
+                Some(false) if name == "delegate" => {
+                    flush_reads(&mut reads, &mut results);
+                    delegates.push(i);
+                }
                 Some(_) => {
-                    flush(&mut reads, &mut delegates, &mut results);
+                    flush_reads(&mut reads, &mut results);
+                    flush_delegates(&mut delegates, &mut results);
                     results[i] = Some(self.run_one(ctx, name, input));
                 }
                 None => results[i] = Some(ToolOut::error(format!("没有叫 {name} 的工具。"))),
             }
         }
-        flush(&mut reads, &mut delegates, &mut results);
+        flush_reads(&mut reads, &mut results);
+        flush_delegates(&mut delegates, &mut results);
         results.into_iter().map(|r| r.unwrap_or_else(|| ToolOut::error("工具没有执行。"))).collect()
     }
 

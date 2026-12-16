@@ -329,8 +329,8 @@ pub struct Caller<'a> {
 
 impl Caller<'_> {
     /// 调一个工具，交回给模型看的文字和页图。`vision`：这个模型能不能看图
-    /// `confirm`：引擎说要先问站主的花钱，弹一张「允许 / 不要」的 ASK 卡（交回站主答应了没有；问不了的交回 false）
-    pub fn call(&self, name: &str, input: &Value, vision: bool, cancelled: &(dyn Fn() -> bool + Sync), confirm: &dyn Fn(&crate::harness::AskCard) -> bool) -> Result<Said, String> {
+    /// `confirm`：引擎说要先问站主的花钱或危险操作，弹一张「允许 / 不要」的 ASK 卡；`None` 表示无交互（子代理）
+    pub fn call(&self, name: &str, input: &Value, vision: bool, cancelled: &(dyn Fn() -> bool + Sync), confirm: Option<&dyn Fn(&crate::harness::AskCard) -> bool>) -> Result<Said, String> {
         let Some(tool) = self.catalog.get(name) else {
             return Err(match &self.catalog.problem {
                 Some(why) => format!("没有叫 {name} 的工具（{why}）。"),
@@ -381,6 +381,9 @@ impl Caller<'_> {
         let mut yes = false;
         // 每次都要问的（永久涂黑）：先问站主
         if tool.spec.confirm == engine_core::tool::Confirm::Always {
+            let Some(ask) = confirm else {
+                return Err(format!("{name} 这一步要站主确认，子代理做不了；写进交回的建议，由主模型来问。"));
+            };
             let label = files.first().map(|(id, _)| id.as_str()).unwrap_or("文件");
             let card = crate::harness::AskCard::confirm(
                 "确认",
@@ -389,7 +392,7 @@ impl Caller<'_> {
                 ),
                 &[("允许", "照这样做"), ("不要", "不做")],
             );
-            if !confirm(&card) {
+            if !ask(&card) {
                 return Err(format!("站主没让做 {name}，没有调。"));
             }
             yes = true;
@@ -417,7 +420,10 @@ impl Caller<'_> {
                 let why = data["why"].as_str().unwrap_or("").trim().to_string();
                 let pages = data["units"].as_f64().unwrap_or(0.0);
                 let label = files.first().map(|(id, _)| id.as_str()).unwrap_or("PDF");
-                if !confirm(&crate::harness::AskCard::spend("花钱", &format!("用 Mathpix 识别 {label} 的 {pages} 页，约 ${usd:.3}"), &why)) {
+                let Some(ask) = confirm else {
+                    return Err(format!("用 Mathpix 识别这 {pages} 页（约 ${usd:.3}）要站主确认，子代理做不了；写进交回的建议，由主模型来问。也可以先用 pdf_read 读本机识别的字，或者一次少识别几页。"));
+                };
+                if !ask(&crate::harness::AskCard::spend("花钱", &format!("用 Mathpix 识别 {label} 的 {pages} 页，约 ${usd:.3}"), &why)) {
                     return Err(format!("站主没答应这一次（{pages} 页，约 ${usd:.3}），没有调、没花钱。先用 pdf_read 读本机识别的字，或者一次少识别几页。"));
                 }
                 yes = true;
@@ -430,7 +436,10 @@ impl Caller<'_> {
             Called::Failed(e) => return Err(said(&e, &files)),
             Called::Quote { why, .. } => {
                 let why = why.unwrap_or_default();
-                if !confirm(&crate::harness::AskCard::spend("花钱", &format!("{name} 这一次要花钱"), &why)) {
+                let Some(ask) = confirm else {
+                    return Err(format!("{name} 这一步要站主确认才能花钱（{why}），子代理做不了；写进交回的建议，由主模型来问。"));
+                };
+                if !ask(&crate::harness::AskCard::spend("花钱", &format!("{name} 这一次要花钱"), &why)) {
                     return Err(format!("这一次要先问站主才能花（{why}），站主没答应，没有调。"));
                 }
                 match run(true)? {
@@ -813,5 +822,33 @@ mod tests {
         assert_eq!(c.tools.len(), 2);
         assert!(!c.overrides.contains_key("pdf_read"));
         assert!(c.get("txt_read").unwrap().spec.description.contains("FILE-3"));
+    }
+
+    #[test]
+    fn confirm_always_distinguishes_subagent_from_owner_refusal() {
+        let Some(installed) = installed_for_tests(false, Some("off".into())) else {
+            return;
+        };
+        let mut s = spec("pdf_redact", "pdf", json!({ "kind": "free" }), "new_bytes");
+        s.spec.confirm = engine_core::tool::Confirm::Always;
+        let m = Manifest { version: "9.9.9".into(), features: Map::new(), tools: vec![s], skipped: Vec::new() };
+        let catalog = Catalog::from_manifest(installed.engine, &m, false).unwrap();
+        let dir = crate::db::tests::temp_dir("engine-confirm-copy");
+        let pdf = dir.join("a.pdf");
+        std::fs::write(&pdf, b"%PDF").unwrap();
+        let caller = Caller {
+            catalog: Arc::new(catalog),
+            resolve: Box::new(move |_| Ok(pdf.clone())),
+            mathpix: Box::new(|| None),
+            meter: None,
+            images: dir.join("images"),
+            ledger: Some("off".into()),
+        };
+        let sub = caller.call("pdf_redact", &json!({ "file": "a.pdf" }), false, &|| false, None).unwrap_err();
+        assert!(sub.contains("这一步要站主确认") && sub.contains("子代理做不了") && sub.contains("由主模型来问"), "{sub}");
+        assert!(!sub.contains("站主没让做") && !sub.contains("站主没答应"), "{sub}");
+
+        let denied = caller.call("pdf_redact", &json!({ "file": "a.pdf" }), false, &|| false, Some(&|_| false)).unwrap_err();
+        assert!(denied.contains("站主没让做 pdf_redact"), "{denied}");
     }
 }

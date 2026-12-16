@@ -185,14 +185,19 @@ pub const LOOP_STOP: u32 = 5;
 
 /// 跑一回。`history` 是给模型看的整段对话（最后一条是站主这一问）。
 pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Message>, purpose: &str) -> Outcome {
+    let mut out = Outcome { model: ctx.model.spec().api_model.into(), ..Default::default() };
+    run_into(ctx, system, toolbox, history, purpose, &mut out);
+    out
+}
+
+pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Message>, purpose: &str, out: &mut Outcome) {
     let specs = toolbox.specs_for(ctx.model.spec().vision());
     let mut msgs = history;
-    let mut out = Outcome { model: ctx.model.spec().api_model.into(), ..Default::default() };
     let step = |out: &mut Outcome, s: Step| {
         (ctx.sink)(Event::Step(s.clone()));
         out.steps.push(s);
     };
-    step(&mut out, Step::new("think", "想了想"));
+    step(out, Step::new("think", "想了想"));
     let mut seen: HashMap<String, (String, u32)> = HashMap::new();
     // 这一问以来已经问了几次（接着开的一回从存下的对话里数）
     let mut asked = ask::asked_since_user(&msgs);
@@ -200,7 +205,6 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     // 界面上已经写出来、下一轮接着写时要另起一段的
     let mut carry = false;
     let u = Use { purpose, conversation: ctx.conversation };
-    let mut round = 0;
     // 一回之内清掉较早的工具结果（2.0.0 第 11 期，`clear`）：水位只往前走
     let step_at = clear::step_for(ctx.model.spec());
     let mut mark = clear::Mark::default();
@@ -211,7 +215,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             out.ending = Ending::Stopped;
             break;
         }
-        let last = round >= ctx.limits.rounds || wrap_up;
+        let last = out.rounds >= ctx.limits.rounds || wrap_up;
         // 页图：能看图的模型只带最近的几张，看不了图的都去掉（只改要发的这一份）
         let mut messages = msgs.clone();
         if ctx.model.spec().vision() {
@@ -225,7 +229,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             // 状态行写这一次新收起的几份；水位挪了却没有可收的（占地方的是最近几次的结果）不写
             let fresh = moved.cleared.saturating_sub(mark.cleared);
             if fresh > 0 {
-                step(&mut out, Step::new("think", format!("腾了地方：收起 {fresh} 份较早读过的原文")));
+                step(out, Step::new("think", format!("腾了地方：收起 {fresh} 份较早读过的原文")));
             }
             mark = moved;
         }
@@ -284,7 +288,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
         let calls: Vec<(String, String, serde_json::Value)> = reply.message.tool_calls().into_iter().map(|(i, n, v)| (i.to_string(), n.to_string(), v.clone())).collect();
         msgs.push(reply.message.clone());
         out.turns.push(reply.message.clone());
-        round += 1;
+        out.rounds += 1;
         match reply.stop {
             Stop::Paused => continue,
             Stop::Refusal => {
@@ -333,7 +337,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             }
             out.artifacts.append(&mut r.artifacts);
             if let Some(s) = r.step.take() {
-                step(&mut out, s);
+                step(out, s);
             }
             let asking = r.ask.is_some();
             if let Some(a) = r.ask.take() {
@@ -391,7 +395,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             }
             // 发卡：给它一个号，回答带着号来才认（`chat::run::Runs::signal`）
             card.stamp();
-            let reply = ctx.env.ask(&ask::Gate { card: &card, call_id: &call_id, out: &out, results: &parts });
+            let reply = ctx.env.ask(&ask::Gate { card: &card, call_id: &call_id, out, results: &parts });
             match reply {
                 // 改库卡：只做勾了的，照卡上存的那一份做（不再问模型）
                 ask::Reply::Answered(a) if change => {
@@ -438,12 +442,10 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             break;
         }
     }
-    out.rounds = round;
     out.text = answer_text(&out.turns, toolbox);
     if matches!(out.ending, Ending::Done | Ending::Limit | Ending::Looping | Ending::Asked) && !out.text.trim().is_empty() {
-        step(&mut out, Step::new("write", "写好了"));
+        step(out, Step::new("write", "写好了"));
     }
-    out
 }
 
 /// 给站主看的回答：最后一次查、读、算以后模型写的文字（跟着问题卡写的也算），按顺序连起来；

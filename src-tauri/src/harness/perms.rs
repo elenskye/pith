@@ -349,10 +349,13 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
 /// 照计划做（`checked` 空 = 全部）：先过花钱的门槛（和档无关，Auto 也要过），再交给 `Env::change_apply`。
 /// 真改库只有这一处
 fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Result<(String, Option<Row>, Vec<String>), String> {
-    if let Some(s) = plan.spend.as_ref().filter(|s| s.asks())
-        && !(interactive && ctx.env.spend_ok(&s.card(&plan.title)))
-    {
-        return Err("站主没答应花这笔钱，没做。".into());
+    if let Some(s) = plan.spend.as_ref().filter(|s| s.asks()) {
+        if !interactive {
+            return Err("这一步要站主确认花钱，子代理做不了；写进交回的建议，由主模型来问。".into());
+        }
+        if !ctx.env.spend_ok(&s.card(&plan.title)) {
+            return Err("站主没答应花这笔钱，没做。".into());
+        }
     }
     let name = canonical(&plan.tool);
     if name == "project_init" {

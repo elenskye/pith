@@ -347,7 +347,12 @@ fn released_exports_restore_the_chat_prompt_and_default_preset() {
 
 #[test]
 fn export_then_restore_reproduces_every_table() {
+    use crate::gateway::presets::{self, Slot};
+
     let lib = rich_library("tr-roundtrip");
+    for (slot, preset) in [(Slot::Worker, "kimi"), (Slot::Member, "step"), (Slot::Auditor, "qwen")] {
+        presets::set_slot(&lib.c, slot, preset).unwrap();
+    }
     lib.c.execute_batch(
         "INSERT INTO tool_access VALUES ('claude', 'pith_save_note', 0);
          INSERT INTO tool_calls VALUES ('claude', 'pith_save_note', 2, '2026-12-13T00:00:00.000Z');
@@ -380,6 +385,11 @@ fn export_then_restore_reproduces_every_table() {
     for (t, rows) in &before {
         assert_eq!(&after[t].rows, &rows.rows, "{t}");
     }
+    let slots = presets::load_in(&live).unwrap().slots;
+    assert_eq!(
+        (slots[&Slot::Worker].as_str(), slots[&Slot::Member].as_str(), slots[&Slot::Auditor].as_str()),
+        ("kimi", "step", "qwen")
+    );
     exercise(&live);
     // 原件：放回 Studio 的同一个相对位置，只读，内容一样
     for f in &files {

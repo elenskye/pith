@@ -1,3 +1,4 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 
 use serde::Deserialize;
@@ -5,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::chat::evidence;
 use crate::gateway::presets::Slot;
-use crate::gateway::{Message, Model, SystemBlock};
+use crate::gateway::{BAD_INPUT_KEY, Message, Model, SystemBlock};
 use crate::text::short;
 
 use super::tools::{ToolOut, Toolbox};
@@ -30,14 +31,20 @@ struct Task {
 }
 
 pub(super) fn run(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &str) -> ToolOut {
+    if ctx.cancel.load(Ordering::SeqCst) {
+        return ToolOut::error("已停止，子代理没有开始。");
+    }
+    if let Some(raw) = input.get(BAD_INPUT_KEY) {
+        return ToolOut::error(format!(
+            "参数不是完整的 JSON（可能被截断）：{}。重新调用一次。",
+            raw.as_str().unwrap_or("")
+        ));
+    }
     let Ok(task) = serde_json::from_value::<Task>(input.clone()) else {
         return ToolOut::error("delegate 要填 role（worker、member 或 auditor）、task 和 title。");
     };
     if task.task.trim().is_empty() || task.title.trim().is_empty() {
         return ToolOut::error("delegate 的任务和标题都不能为空。");
-    }
-    if ctx.cancel.load(Ordering::SeqCst) {
-        return ToolOut::error("已停止，子代理没有开始。");
     }
     let (role, slot, icon) = match task.role {
         Role::Worker => ("worker", Slot::Worker, "bg"),
@@ -89,13 +96,26 @@ pub(super) fn run(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose
                 ),
                 cache: true,
             }];
-            super::run(
-                &child,
-                &system,
-                &toolbox.for_delegate(),
-                vec![Message::user(task.task.trim())],
-                purpose,
-            )
+            let mut out = super::Outcome {
+                model: model.spec().api_model.into(),
+                ..Default::default()
+            };
+            if catch_unwind(AssertUnwindSafe(|| {
+                super::run_into(
+                    &child,
+                    &system,
+                    &toolbox.for_delegate(),
+                    vec![Message::user(task.task.trim())],
+                    purpose,
+                    &mut out,
+                );
+            }))
+            .is_err()
+            {
+                out.ending = Ending::Error;
+                out.note = Some("子代理出了内部错误。".into());
+            }
+            out
         }
         Err(note) => super::Outcome {
             ending: Ending::Error,

@@ -770,7 +770,7 @@ export type ModelDef = {
   off?: string | null;
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
-/** 用在哪的格子：对话和导入文献库 */
+/** 用在哪的格子：对话、导入文献库、三档子代理 */
 export type PresetSlot = "chat" | "import" | "subagent_worker" | "subagent_member" | "subagent_auditor";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {

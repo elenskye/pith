@@ -406,7 +406,7 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
         ledger: Some("off".into()),
     };
     let go = || false;
-    let call = |name: &str, input: serde_json::Value| kit.call(name, &input, false, &go, &|_| false).map(|s| s.text);
+    let call = |name: &str, input: serde_json::Value| kit.call(name, &input, false, &go, Some(&|_| false)).map(|s| s.text);
     let file = super::files::file_id(id);
     let outline = call("txt_outline", serde_json::json!({ "file": file })).unwrap();
     assert!(outline.contains("第3回"), "{outline}");

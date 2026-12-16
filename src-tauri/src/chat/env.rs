@@ -309,12 +309,12 @@ impl ChatEnv<'_> {
         let none = crate::project::undo::Recorder::new(&self.state.paths.root, &p.uid, Vec::new());
         let last = || self.state.with_db(|c| store::last_round(c, conv));
         let mark = |id: i64| self.state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
-        let choose = |card: &AskCard| if interactive { self.choose(card) } else { None };
+        let choose = |card: &AskCard| self.choose(card);
         let act = crate::project::act::Act {
             files,
             data: &self.state.paths.root,
             recorder: self.undo.as_ref().unwrap_or(&none),
-            choose: &choose,
+            choose: interactive.then_some(&choose),
             images: &self.state.paths.chat_images,
             last_round: &last,
             mark_undone: &mark,
@@ -335,7 +335,7 @@ impl ChatEnv<'_> {
         look["check_only"] = json!(true);
         loop {
             let was = std::fs::read(open).ok();
-            let seen = caller.call(name, &look, vision, &stop, &confirm)?;
+            let seen = caller.call(name, &look, vision, &stop, Some(&confirm))?;
             let mut card = opened::card(name, &label, &seen.data, &seen.text);
             loop {
                 let a = g.decide(&card, self.cancel).ok_or_else(no)?;
@@ -350,7 +350,7 @@ impl ChatEnv<'_> {
                 if std::fs::read(open).ok() != was {
                     break;
                 }
-                let mut said = caller.call(name, &real, vision, &stop, &confirm)?;
+                let mut said = caller.call(name, &real, vision, &stop, Some(&confirm))?;
                 let (placed, artifacts) = crate::project::write::place(f, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| self.before_change())?;
                 said.text = format!("{}\n{}\n\n{}", opened::said_of(&card, &checked), said.text.trim_end(), self.noted(placed));
                 said.artifacts = artifacts;
@@ -464,14 +464,26 @@ impl Env for ChatEnv<'_> {
 
     fn engine(&self, name: &str, input: &Value, vision: bool, interactive: bool) -> Result<crate::engines::Said, String> {
         let stop = || self.cancel.load(std::sync::atomic::Ordering::SeqCst);
-        let confirm = |card: &AskCard| interactive && self.confirm(card);
+        let ask = |card: &AskCard| self.confirm(card);
+        let confirm: Option<&dyn Fn(&AskCard) -> bool> = interactive.then_some(&ask);
         let caller = self.engine.get_or_init(|| (self.make_engine)());
         // 出新文件的（2.0.0 第 6 期）：只在项目里，交回的文件写进项目（改之前拍快照）
         let writes = caller.catalog.get(name).is_some_and(|t| t.writes);
         if writes && self.files.is_none() {
             return Err(format!("{name} 会出新文件，只在项目里的对话用。"));
         }
-        let _write = if writes {
+        // Word 正开着的那份（规则 4）：先给站主看改动卡，点头才写（`super::opened`）
+        let word = caller.catalog.get(name).is_some_and(|t| t.engine == "word");
+        let preview = input.get("check_only").and_then(Value::as_bool) == Some(true);
+        let open = self.files.as_deref().filter(|_| writes && word && !preview).and_then(|f| {
+            let source = input.get("file").and_then(Value::as_str).and_then(|id| (caller.resolve)(id.trim()).ok());
+            let save_as = input.get(crate::engines::SAVE_AS).and_then(Value::as_str);
+            super::opened::target(f, source.as_deref(), save_as).filter(|p| super::opened::open_in_word(p))
+        });
+        if open.is_some() && !interactive {
+            return Err("这份文件在 Word 里开着，这一步要站主确认，子代理做不了；写进交回的建议，由主模型来问。".into());
+        }
+        let _write = if writes && !preview {
             let write = held(&self.file_write);
             if stop() {
                 return Err("已停止。".into());
@@ -479,21 +491,19 @@ impl Env for ChatEnv<'_> {
             self.hold()?;
             Some(write)
         } else { None };
-        // Word 正开着的那份（规则 4）：先给站主看改动卡，点头才写（`super::opened`）
-        let word = caller.catalog.get(name).is_some_and(|t| t.engine == "word");
-        let preview = input.get("check_only").and_then(Value::as_bool) == Some(true);
-        if let Some(f) = self.files.as_deref().filter(|_| writes && word && !preview) {
-            let source = input.get("file").and_then(Value::as_str).and_then(|id| (caller.resolve)(id.trim()).ok());
-            let save_as = input.get(crate::engines::SAVE_AS).and_then(Value::as_str);
-            if let Some(open) = super::opened::target(f, source.as_deref(), save_as).filter(|p| super::opened::open_in_word(p)) {
-                if !interactive {
-                    return Err("这份文件在 Word 里开着，改之前要由主模型请站主确认，文件没改。".into());
-                }
-                return self.engine_shown(caller, f, name, input, vision, &open);
-            }
+        if let (Some(f), Some(open)) = (self.files.as_deref(), open) {
+            return self.engine_shown(caller, f, name, input, vision, &open);
         }
-        let mut said = caller.call(name, input, vision, &stop, &confirm)?;
-        if let Some(f) = self.files.as_deref().filter(|_| writes) {
+        let mut said = caller.call(name, input, vision, &stop, confirm)?;
+        if let Some(f) = self.files.as_deref().filter(|_| writes && !said.outputs.is_empty()) {
+            let _write = if _write.is_none() {
+                let write = held(&self.file_write);
+                if stop() {
+                    return Err("已停止。".into());
+                }
+                self.hold()?;
+                Some(write)
+            } else { None };
             let (placed, artifacts) = crate::project::write::place(
                 f,
                 &said.outputs,
@@ -758,4 +768,101 @@ fn web_images(web: &crate::web::Web, state: &AppState, data: &Value, cancel: &st
     let site = data["site"].as_str().unwrap_or_default();
     let Ok(images) = crate::web::fetch_images(web, state, &blocks, cancel) else { return Vec::new() };
     images.iter().filter_map(|im| crate::web::for_model(web, im, &format!("{site} 的图：{}", im.words()))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word_edit_catalog() -> Arc<crate::engines::Catalog> {
+        let spec: engine_core::runtime::RemoteSpec = serde_json::from_value(json!({
+            "name": "word_edit", "title": "word_edit", "description": "改 Word", "engine": "word",
+            "params": { "type": "object", "properties": { "file": { "type": "string" } } },
+            "result": "文字", "result_schema": {}, "errors": [],
+            "cost": { "kind": "free" }, "confirm": { "kind": "never" },
+            "effects": { "network": false, "writes": "new_bytes" }, "examples": []
+        })).unwrap();
+        let m = engine_core::runtime::Manifest {
+            version: "9.9.9".into(),
+            features: Default::default(),
+            tools: vec![spec],
+            skipped: Vec::new(),
+        };
+        Arc::new(crate::engines::Catalog::from_manifest(None, &m, false).unwrap())
+    }
+
+    #[test]
+    fn preview_and_subagent_open_in_word_do_not_hold_pen_or_file_write() {
+        let dir = crate::db::tests::temp_dir("env-preview-pen");
+        let root = dir.canonicalize().unwrap();
+        let proj_dir = root.join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let doc = proj_dir.join("论文.docx");
+        std::fs::write(&doc, b"docx").unwrap();
+        std::fs::write(proj_dir.join("~$文.docx"), b"lock").unwrap();
+
+        let state = AppState::init(crate::paths::DataPaths::new(root.join("data")));
+        let cancel = AtomicBool::new(false);
+        let files = Arc::new(crate::project::read::Files::new(vec![(proj_dir.clone(), true)]));
+        let catalog = word_edit_catalog();
+        let scope_files = Arc::clone(&files);
+        let images_dir = root.join("chat-images");
+        let env = ChatEnv {
+            state: &state,
+            app: None,
+            conversation: Some("conv-preview-pen".into()),
+            cancel: &cancel,
+            backfill: Box::new(|| {}),
+            make_web: Box::new(|_| panic!("不该调 web")),
+            web: std::sync::OnceLock::new(),
+            silent_web: std::sync::OnceLock::new(),
+            make_engine: Box::new(move || {
+                let scope_files = Arc::clone(&scope_files);
+                crate::engines::Caller {
+                    catalog: Arc::clone(&catalog),
+                    resolve: Box::new(move |id| scope_files.resolve(id)),
+                    mathpix: Box::new(|| None),
+                    meter: None,
+                    images: images_dir.clone(),
+                    ledger: Some("off".into()),
+                }
+            }),
+            engine: std::sync::OnceLock::new(),
+            project: Some(crate::project::store::Project {
+                uid: "proj-preview-pen".into(),
+                name: "测试项目".into(),
+                slug: "test".into(),
+                kind: None,
+                root: proj_dir.to_string_lossy().into_owned(),
+                initialized: true,
+                folders: Vec::new(),
+                missing: false,
+                created_at: "2026-12-16T00:00:00.000Z".into(),
+                updated_at: "2026-12-16T00:00:00.000Z".into(),
+            }),
+            files: Some(files),
+            gate: None,
+            undo: None,
+            pen: Mutex::new(None),
+            file_write: Mutex::new(()),
+            title: "测试".into(),
+        };
+
+        // 先占住 file_write，证明两条路径既不抢 file_write 也不拿项目 Pen。
+        let _write_busy = env.file_write.lock().unwrap();
+
+        // 1. check_only 预览：不加 file_write，不拿 Pen（无真实 engine 二进制会在 caller.call 报「没有 engine」）。
+        let preview_err = env
+            .engine("word_edit", &json!({ "file": "论文.docx", "check_only": true }), false, false)
+            .unwrap_err();
+        assert_eq!(preview_err, "没有 engine。");
+        assert!(env.pen.lock().unwrap().is_none(), "预览不能占住项目 Pen");
+
+        // 2. 子代理写 Word 正开着的文件：先拒写，不加 file_write，不拿 Pen，且文案统一。
+        let open_err = env
+            .engine("word_edit", &json!({ "file": "论文.docx" }), false, false)
+            .unwrap_err();
+        assert!(open_err.contains("在 Word 里开着") && open_err.contains("这一步要站主确认") && open_err.contains("子代理做不了") && open_err.contains("由主模型来问"), "{open_err}");
+        assert!(env.pen.lock().unwrap().is_none(), "Word 拒写不能占住项目 Pen");
+    }
 }

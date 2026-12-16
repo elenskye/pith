@@ -20,13 +20,15 @@ pub struct Said {
     pub artifacts: Vec<String>,
 }
 
+pub type Choose<'a> = &'a dyn Fn(&AskCard) -> Option<String>;
+
 pub struct Act<'a> {
     pub files: &'a Files,
     /// 数据目录（快照在这里）
     pub data: &'a Path,
     pub recorder: &'a Recorder,
-    /// 弹卡等站主：交回点的那一项
-    pub choose: &'a dyn Fn(&AskCard) -> Option<String>,
+    /// 弹卡等站主：交回点的那一项；`None` 表示无交互（子代理）
+    pub choose: Option<Choose<'a>>,
     /// 对话里的图存在哪（`数据目录/chat-images`）
     pub images: &'a Path,
     /// 这段对话里最近一回还没撤销的改动：（消息的行号, 那一回）
@@ -82,11 +84,17 @@ fn undo_round(a: &Act) -> Result<Said, String> {
     let n = match done {
         Undone::Done(n) => n,
         Undone::Conflict(changed) => {
+            let Some(choose) = a.choose else {
+                return Err(format!(
+                    "{} 后来又改过，撤销这一步要站主确认，子代理做不了；写进交回的建议，由主模型来问。",
+                    list(&changed)
+                ));
+            };
             let q = format!(
                 "撤销那一回：这几个文件后来又被改过（{}），撤销会把后来的改动也一起丢掉。",
                 list(&changed)
             );
-            if (a.choose)(&AskCard::confirm(
+            if choose(&AskCard::confirm(
                 "撤销",
                 &q,
                 &[("允许", "照样撤销"), ("不要", "不撤销")],

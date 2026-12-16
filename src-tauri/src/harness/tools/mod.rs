@@ -138,7 +138,7 @@ impl Toolbox {
 
     pub(super) fn for_delegate(&self) -> Toolbox {
         let mut toolbox = self.clone();
-        toolbox.names.retain(|n| !matches!(*n, "delegate" | "ask_user" | "chat_preset" | "project_init" | "update_plan"));
+        toolbox.names.retain(|n| !matches!(*n, "delegate" | "ask_user" | "chat_preset" | "project_init" | "update_plan" | "undo_round"));
         toolbox.delegated = true;
         toolbox
     }

@@ -557,3 +557,346 @@ fn stop_cancels_active_children_and_skips_queued_children_and_parent_requests() 
     assert!(ready.try_recv().is_err());
     assert!(result(&out.turns[1], 4).1);
 }
+
+#[test]
+fn delegate_followed_by_read_runs_read_after_child_finishes() {
+    let dir = temp_dir("delegate-order");
+    let meter = Meter::new(&dir, 0.0);
+    let child_done = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+
+    struct OrderEnv {
+        log: Arc<Mutex<Vec<&'static str>>>,
+        child_done: Arc<AtomicBool>,
+    }
+    impl Env for OrderEnv {
+        fn delegate_model(&self, _: Slot) -> Result<Option<Selected>, String> {
+            let log = Arc::clone(&self.log);
+            let child_done = Arc::clone(&self.child_done);
+            let brain: Brain = Box::new(move |_| {
+                log.lock().unwrap().push("child_start");
+                std::thread::sleep(Duration::from_millis(30));
+                child_done.store(true, Ordering::SeqCst);
+                log.lock().unwrap().push("child_end");
+                Turn::text("子代理写完了")
+            });
+            Ok(Some((
+                Box::new(MockModel::with_brain(catalog::model(CHILD).unwrap(), brain)),
+                None,
+            )))
+        }
+
+        fn pith(&self, name: &str, input: &Value, interactive: bool, _: &str) -> Result<Out, ToolError> {
+            assert_eq!(name, "pith_read_source");
+            assert!(interactive);
+            let p = input["passage"].as_str().unwrap();
+            if p == "P1" {
+                assert!(!self.child_done.load(Ordering::SeqCst), "delegate 前的只读应先跑");
+                self.log.lock().unwrap().push("read_before");
+            } else {
+                assert!(self.child_done.load(Ordering::SeqCst), "delegate 后的只读要等子代理做完");
+                self.log.lock().unwrap().push("read_after");
+            }
+            Ok(Out { text: format!("[{p}] 内容"), data: json!({}) })
+        }
+    }
+
+    let env = OrderEnv { log: Arc::clone(&log), child_done: Arc::clone(&child_done) };
+    let main = MockModel::scripted(
+        catalog::model(MAIN).unwrap(),
+        vec![
+            Turn::calls(vec![
+                ("pith_read_source", json!({"passage": "P1"})),
+                ("delegate", task("worker", "改内容")),
+                ("pith_read_source", json!({"passage": "P12"})),
+            ]),
+            Turn::text("主回答"),
+        ],
+    );
+    let ctx = Ctx {
+        model: &main,
+        effort: None,
+        meter: &meter,
+        conversation: Some(CONV),
+        env: &env,
+        cancel: &AtomicBool::new(false),
+        sink: &|_| {},
+        limits: Limits::default(),
+    };
+    let out = go(&ctx, &Toolbox::main());
+    assert_eq!(out.text, "主回答");
+    assert_eq!(*log.lock().unwrap(), vec!["read_before", "child_start", "child_end", "read_after"]);
+    assert_eq!(result(&out.turns[1], 0), ("[P1] 内容", false));
+    assert_eq!(handoff(&out, 1)["摘要"], "子代理写完了");
+    assert_eq!(result(&out.turns[1], 2), ("[P12] 内容", false));
+}
+
+#[test]
+fn child_calculate_is_unnumbered_and_parent_keeps_c1_sequence() {
+    let dir = temp_dir("delegate-calc");
+    let meter = Meter::new(&dir, 0.0);
+    let env = EnvWith(|_| -> Result<Option<Selected>, String> {
+        let brain: Brain = Box::new(|req| {
+            if req.messages.len() == 1 {
+                let expr = if req.messages[0].text() == "算一" { "2 + 3" } else { "10 * 4" };
+                return Turn::call("calculate", json!({"expression": expr}));
+            }
+            let (text, err) = result(req.messages.last().unwrap(), 0);
+            assert!(!err, "{text}");
+            assert!(!text.contains("C1"), "子代理计算不编对话级 C1：{text}");
+            Turn::text(format!("算得 {text}"))
+        });
+        Ok(Some((
+            Box::new(MockModel::with_brain(catalog::model(CHILD).unwrap(), brain)),
+            None,
+        )))
+    });
+    let main = MockModel::scripted(
+        catalog::model(MAIN).unwrap(),
+        vec![
+            Turn::calls(vec![
+                ("delegate", task("worker", "算一")),
+                ("delegate", task("worker", "算二")),
+                ("calculate", json!({"expression": "1 + 1"})),
+            ]),
+            Turn::text("主回答 [C1]"),
+        ],
+    );
+    let ctx = Ctx {
+        model: &main,
+        effort: None,
+        meter: &meter,
+        conversation: Some(CONV),
+        env: &env,
+        cancel: &AtomicBool::new(false),
+        sink: &|_| {},
+        limits: Limits::default(),
+    };
+    let out = go(&ctx, &Toolbox::main());
+    assert_eq!(handoff(&out, 0)["摘要"], "算得 2 + 3 = 5");
+    assert_eq!(handoff(&out, 1)["摘要"], "算得 10 * 4 = 40");
+    assert_eq!(result(&out.turns[1], 2), ("C1 = 1 + 1 = 2", false));
+
+    // 主对话已取消时，calculate 同样受取消检查约束。
+    let cancel = AtomicBool::new(true);
+    let ctx_cancelled = Ctx { cancel: &cancel, ..ctx };
+    let res = Toolbox::main().run_all(
+        &ctx_cancelled,
+        &[("c1".into(), "calculate".into(), json!({"expression": "1 + 1"}))],
+        &[],
+        "chat",
+    );
+    assert!(res[0].is_error && res[0].output.contains("已停止"), "{}", res[0].output);
+}
+
+#[test]
+fn child_spend_confirm_explains_subagent_cannot_ask_owner() {
+    struct SpendEnv;
+    impl Env for SpendEnv {
+        fn delegate_model(&self, _: Slot) -> Result<Option<Selected>, String> {
+            let brain: Brain = Box::new(|req| {
+                if req.messages.len() == 1 {
+                    return Turn::call("pith_library_complete", json!({"items": [1]}));
+                }
+                let (text, err) = result(req.messages.last().unwrap(), 0);
+                assert!(err, "{text}");
+                assert!(text.contains("这一步要站主确认"), "{text}");
+                assert!(text.contains("子代理做不了"), "{text}");
+                assert!(text.contains("由主模型来问"), "{text}");
+                assert!(!text.contains("站主没答应"), "{text}");
+                Turn::text(format!("建议主模型确认：{text}"))
+            });
+            Ok(Some((
+                Box::new(MockModel::with_brain(catalog::model(CHILD).unwrap(), brain)),
+                None,
+            )))
+        }
+
+        fn change_plan(&self, tool: &str, _: &Value) -> Result<harness::perms::Plan, String> {
+            Ok(harness::perms::Plan {
+                tool: tool.into(),
+                title: "补全条目".into(),
+                items: vec![harness::perms::ChangeItem {
+                    id: "1".into(),
+                    target: "条目 1".into(),
+                    field: "补全".into(),
+                    ..Default::default()
+                }],
+                spend: Some(harness::perms::Spend {
+                    usd: Some(5.0),
+                    over_budget: false,
+                    day_usd: 0.0,
+                    what: "补全 20 条".into(),
+                }),
+            })
+        }
+
+        fn spend_ok(&self, _: &harness::AskCard) -> bool {
+            panic!("子代理不能弹花钱确认卡")
+        }
+    }
+
+    let dir = temp_dir("delegate-spend-copy");
+    let meter = Meter::new(&dir, 0.0);
+    let main = MockModel::scripted(
+        catalog::model(MAIN).unwrap(),
+        vec![
+            Turn::call("delegate", task("worker", "补全条目")),
+            Turn::text("收到建议"),
+        ],
+    );
+    let ctx = Ctx {
+        model: &main,
+        effort: None,
+        meter: &meter,
+        conversation: Some(CONV),
+        env: &SpendEnv,
+        cancel: &AtomicBool::new(false),
+        sink: &|_| {},
+        limits: Limits::default(),
+    };
+    let out = go(&ctx, &Toolbox::main());
+    assert!(handoff(&out, 0)["摘要"].as_str().unwrap().contains("由主模型来问"));
+}
+
+#[test]
+fn child_panic_closes_status_group_and_preserves_changes_and_spend() {
+    let dir = temp_dir("delegate-panic");
+    let meter = Meter::new(&dir, 10.0);
+    let env = EnvWith(|_| -> Result<Option<Selected>, String> {
+        let brain: Brain = Box::new(|req| {
+            if req.messages.len() == 1 {
+                return Turn::calls(vec![
+                    ("pith_read_source", json!({"passage": "P12"})),
+                    ("pith_save_note", json!({"markdown": "崩溃前存的笔记"})),
+                ]);
+            }
+            panic!("模拟子代理中途崩溃");
+        });
+        Ok(Some((
+            Box::new(BilledMock(
+                MockModel::with_brain(catalog::model(CHILD).unwrap(), brain),
+                0.45,
+            )),
+            None,
+        )))
+    });
+    let main = BilledMock(
+        MockModel::scripted(
+            catalog::model(MAIN).unwrap(),
+            vec![
+                Turn::call("delegate", task("member", "会崩溃的任务")),
+                Turn::text("主模型照常收尾"),
+            ],
+        ),
+        0.10,
+    );
+    let events = Mutex::new(Vec::new());
+    let sink = |e| events.lock().unwrap().push(e);
+    let ctx = Ctx {
+        model: &main,
+        effort: None,
+        meter: &meter,
+        conversation: Some(CONV),
+        env: &env,
+        cancel: &AtomicBool::new(false),
+        sink: &sink,
+        limits: Limits::default(),
+    };
+    let out = go(&ctx, &Toolbox::main());
+    assert_eq!(out.ending, Ending::Done);
+    assert_eq!(out.text, "主模型照常收尾");
+    let data = handoff(&out, 0);
+    assert_eq!(data["结束"], "子代理出了内部错误。");
+    assert_eq!(data["产出"], json!(["n-20261216-0001 · Notes/n-20261216-0001.md"]));
+    assert_eq!(data["原文"], json!(["[P12] 水运扩大市场。正文写着 [P96]。"]));
+    assert_eq!(data["用量"]["轮数"], 1);
+    assert_eq!(data["用量"]["美元"], 0.45);
+    assert_eq!(out.changes.len(), 1);
+    assert_eq!(out.changes[0].tool, "pith_save_note");
+    assert!((out.cost_usd - 0.65).abs() < 1e-9, "主 0.10*2 + 子 0.45 = {}", out.cost_usd);
+    let calls = meter.ledger.all().unwrap();
+    assert_eq!(out.tokens.input, calls.iter().map(|c| c.tokens.input).sum::<u64>());
+    let done_steps = events
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .filter(|e| matches!(e, Event::Step(s) if s.delegate.as_ref().is_some_and(|d| d.phase == DelegatePhase::Done)))
+        .count();
+    assert_eq!(done_steps, 1, "实时状态组必须收到 Done 收尾");
+    assert_eq!(
+        out.steps.iter().filter(|s| s.delegate.as_ref().is_some_and(|d| d.phase == DelegatePhase::Done)).count(),
+        1
+    );
+}
+
+#[test]
+fn project_child_cannot_see_or_call_undo_round() {
+    let dir = temp_dir("delegate-no-undo");
+    let meter = Meter::new(&dir, 0.0);
+    let env = EnvWith(|_| -> Result<Option<Selected>, String> {
+        let brain: Brain = Box::new(|req| {
+            let names: Vec<_> = req.tools.iter().map(|t| t.name.as_str()).collect();
+            assert!(!names.contains(&"undo_round"), "项目子代理不能看到 undo_round");
+            assert!(names.contains(&"read_file"), "项目只读工具照旧保留");
+            if req.messages.len() == 1 {
+                return Turn::call("undo_round", json!({}));
+            }
+            let (text, err) = result(req.messages.last().unwrap(), 0);
+            assert!(err && text.contains("没有叫 undo_round 的工具"), "{text}");
+            Turn::text("已确认不能撤销")
+        });
+        Ok(Some((
+            Box::new(MockModel::with_brain(catalog::model(CHILD).unwrap(), brain)),
+            None,
+        )))
+    });
+    let toolbox = Toolbox::for_chat(true);
+    assert!(toolbox.has("undo_round"));
+    let main = MockModel::scripted(
+        catalog::model(MAIN).unwrap(),
+        vec![
+            Turn::call("delegate", task("worker", "试撤销")),
+            Turn::text("收到"),
+        ],
+    );
+    let ctx = Ctx {
+        model: &main,
+        effort: None,
+        meter: &meter,
+        conversation: Some(CONV),
+        env: &env,
+        cancel: &AtomicBool::new(false),
+        sink: &|_| {},
+        limits: Limits::default(),
+    };
+    let out = go(&ctx, &toolbox);
+    assert_eq!(handoff(&out, 0)["摘要"], "已确认不能撤销");
+}
+
+#[test]
+fn delegate_reports_truncated_json_input() {
+    let dir = temp_dir("delegate-bad-input");
+    let meter = Meter::new(&dir, 0.0);
+    let env = EnvWith(|_| panic!("截断参数不应启动子代理"));
+    let main = MockModel::scripted(
+        catalog::model(MAIN).unwrap(),
+        vec![
+            Turn::call("delegate", json!({ crate::gateway::BAD_INPUT_KEY: "{\"role\":\"worker\"" })),
+            Turn::text("重新调用"),
+        ],
+    );
+    let ctx = Ctx {
+        model: &main,
+        effort: None,
+        meter: &meter,
+        conversation: Some(CONV),
+        env: &env,
+        cancel: &AtomicBool::new(false),
+        sink: &|_| {},
+        limits: Limits::default(),
+    };
+    let out = go(&ctx, &Toolbox::main());
+    let (text, err) = result(&out.turns[1], 0);
+    assert!(err && text.contains("参数不是完整的 JSON（可能被截断）"), "{text}");
+}

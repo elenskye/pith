@@ -186,7 +186,7 @@ fn planted_tables_are_found_read_and_replanted_like_other_files() {
         ledger: Some("off".into()),
     };
     let go = || false;
-    let call = |name: &str, input: serde_json::Value| kit.call(name, &input, false, &go, &|_| false).map(|s| s.text);
+    let call = |name: &str, input: serde_json::Value| kit.call(name, &input, false, &go, Some(&|_| false)).map(|s| s.text);
     let file = files::file_id(f.id);
     let got = call("excel_read", serde_json::json!({ "file": file, "sheet": "问卷", "rows": "3" })).unwrap();
     assert!(got.contains("区里的选举"), "{got}");

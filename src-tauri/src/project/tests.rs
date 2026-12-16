@@ -506,7 +506,7 @@ impl ProjEnv {
             files,
             data: &self.data,
             recorder: &rec,
-            choose: &choose,
+            choose: Some(&choose),
             images: &images,
             last_round: &last,
             mark_undone: &mark,
@@ -644,6 +644,49 @@ fn an_engine_write_is_undone_through_the_loop() {
     );
 }
 
+#[test]
+fn undo_conflict_distinguishes_subagent_from_owner_refusal() {
+    if !super::undo::git_for_tests() {
+        return;
+    }
+    let dir = crate::db::tests::temp_dir("proj-undo-conflict-copy");
+    let root = dir.canonicalize().unwrap();
+    let data = root.join("data");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let doc = proj.join("a.txt");
+    std::fs::write(&doc, "v1").unwrap();
+    let rec = super::undo::Recorder::new(&data, "puc", vec![proj.clone()]);
+    rec.ensure();
+    std::fs::write(&doc, "v2").unwrap();
+    let round = rec.finish().unwrap();
+    // 后来又改过，触发撤销冲突。
+    std::fs::write(&doc, "v3").unwrap();
+    let files = Files::new(vec![(proj.clone(), true)]);
+    let images = data.join("chat-images");
+    let last = || Ok(Some((1_i64, round.clone())));
+    let mark = |_: i64| Ok(());
+    let fresh = super::undo::Recorder::new(&data, "puc", vec![proj.clone()]);
+
+    let sub = super::act::call(
+        &super::act::Act { files: &files, data: &data, recorder: &fresh, choose: None, images: &images, last_round: &last, mark_undone: &mark },
+        "undo_round",
+        &serde_json::json!({}),
+        false,
+    ).unwrap_err();
+    assert!(sub.contains("这一步要站主确认") && sub.contains("子代理做不了") && sub.contains("由主模型来问"), "{sub}");
+    assert!(!sub.contains("站主没让撤销") && !sub.contains("站主没答应"), "{sub}");
+
+    let refuse = |_: &crate::harness::AskCard| Some("不要".into());
+    let denied = super::act::call(
+        &super::act::Act { files: &files, data: &data, recorder: &fresh, choose: Some(&refuse), images: &images, last_round: &last, mark_undone: &mark },
+        "undo_round",
+        &serde_json::json!({}),
+        false,
+    ).unwrap_err();
+    assert!(denied.contains("站主没让撤销"), "{denied}");
+}
+
 /// 引擎改 Word（出新文件）：写进项目、换掉原文件，能撤销（要装好的 engine）
 #[test]
 fn engine_word_writes_land_in_the_project_and_can_be_undone() {
@@ -679,7 +722,7 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
             &serde_json::json!({ "markdown": "# 报告\n\n第一段。", "name": "报告.docx" }),
             false,
             &|| false,
-            &never,
+            Some(&never),
         )
         .unwrap();
     assert!(said.outputs.len() == 1 && said.source.is_none());
@@ -692,7 +735,7 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
     // 改这一份：默认换掉原文件
     let rec2 = super::undo::Recorder::new(&data, "pw", vec![proj.clone()]);
     let before = std::fs::read(proj.join("报告.docx")).unwrap();
-    let said = caller.call("word_edit", &serde_json::json!({ "file": "报告.docx", "edits": [{ "para": 2, "starts_with": "第一段", "text": "改过的一段。" }] }), false, &|| false, &never).unwrap();
+    let said = caller.call("word_edit", &serde_json::json!({ "file": "报告.docx", "edits": [{ "para": 2, "starts_with": "第一段", "text": "改过的一段。" }] }), false, &|| false, Some(&never)).unwrap();
     assert_eq!(
         said.source.as_deref(),
         Some(proj.join("报告.docx").as_path())
@@ -757,7 +800,7 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     };
     let never = |_: &crate::harness::AskCard| false;
     let doc = other.join("论文终稿.docx");
-    let made = caller.call("word_create", &serde_json::json!({ "markdown": "# 题目\n\n第一段。\n\n第二段。", "name": "论文终稿.docx" }), false, &|| false, &never).unwrap();
+    let made = caller.call("word_create", &serde_json::json!({ "markdown": "# 题目\n\n第一段。\n\n第二段。", "name": "论文终稿.docx" }), false, &|| false, Some(&never)).unwrap();
     super::write::place(&files, &made.outputs, None, Some(&doc.to_string_lossy()), &|| {}).unwrap();
     let id = doc.to_string_lossy().into_owned();
     // 没开着：不算
@@ -771,7 +814,7 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     let mut look = input.clone();
     look["check_only"] = serde_json::json!(true);
     let before = std::fs::read(&doc).unwrap();
-    let seen = caller.call("word_edit", &look, false, &|| false, &never).unwrap();
+    let seen = caller.call("word_edit", &look, false, &|| false, Some(&never)).unwrap();
     assert!(seen.outputs.is_empty() && std::fs::read(&doc).unwrap() == before, "只预览不出文件");
     let card = opened::card("word_edit", "论文终稿.docx", &seen.data, &seen.text);
     assert_eq!(card.title, "论文终稿.docx · 2 段", "{:?}", seen.data);
@@ -780,10 +823,10 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     // 只勾第一段（逐项的卡）；对不回请求项的旧引擎整张做
     let real = opened::narrow(&card, &input, &["1".into()]).unwrap();
     let rec = super::undo::Recorder::new(&data, "pwo", vec![proj.clone(), other.clone()]);
-    let said = caller.call("word_edit", &real, false, &|| false, &never).unwrap();
+    let said = caller.call("word_edit", &real, false, &|| false, Some(&never)).unwrap();
     let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| rec.ensure()).unwrap().0;
     assert!(text.contains("换掉了原文件") && !text.contains("撤销不回来"), "{text}");
-    let read = caller.call("word_read", &serde_json::json!({ "file": id }), false, &|| false, &never).unwrap().text;
+    let read = caller.call("word_read", &serde_json::json!({ "file": id }), false, &|| false, Some(&never)).unwrap().text;
     assert!(read.contains("改过的第一段"), "{read}");
     assert_eq!(read.contains("改过的第二段"), card.whole, "{read}");
     // 挂进来的文件夹里的也能撤
@@ -791,7 +834,7 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     assert_eq!(super::undo::undo(&data, &r, false).unwrap(), super::undo::Undone::Done(1));
     assert_eq!(std::fs::read(&doc).unwrap(), before, "撤销回到改之前");
     // 对比的两份也是文件：项目里的路径换成真路径、放行
-    let cmp = caller.call("word_compare", &serde_json::json!({ "old": id, "new": id, "check_only": true }), false, &|| false, &never);
+    let cmp = caller.call("word_compare", &serde_json::json!({ "old": id, "new": id, "check_only": true }), false, &|| false, Some(&never));
     assert!(cmp.is_ok(), "{cmp:?}");
 }
 
@@ -825,7 +868,7 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
         ledger: Some("off".into()),
     };
     let never = |_: &crate::harness::AskCard| false;
-    let call = |name: &str, input: serde_json::Value| caller.call(name, &input, false, &|| false, &never).unwrap();
+    let call = |name: &str, input: serde_json::Value| caller.call(name, &input, false, &|| false, Some(&never)).unwrap();
     // 建：没有原文件，落在主文件夹
     let rec = super::undo::Recorder::new(&data, "px", vec![proj.clone()]);
     let said = call("excel_create", serde_json::json!({ "name": "失业率", "sheets": [{ "name": "数据", "rows": [["年份", "青年", "成人"], ["2021", "14.3", "5.1"], ["2022", "13", "4.6"]] }] }));
