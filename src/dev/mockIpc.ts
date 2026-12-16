@@ -99,7 +99,7 @@ const mockMaps = new Map([
   ["空白导图", { content: JSON.stringify([newSheet("right")]), stamp: "1", modified: new Date(Date.now() - 120000).toISOString() }],
 ]);
 // 导图小窗的对话：导图名 + 画布 id 一段，只在内存里
-const mockAiRooms = new Map<string, MapAiView>();
+const mockAiRooms = new Map<string, MapAiView & { map: string; sheetId: string }>();
 // 导图里的图按「导图名/资源地址」找
 const mockMapImages = new Map([[`${sampleSheet.title}/${sampleImagePath}`, sampleImage]]);
 function createMockMap(base: string, content: string) {
@@ -825,29 +825,34 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return src;
   },
   // 导图小窗的 AI（3.4.0 第 6 期）：只在内存里；一回 1.2 秒，带一条工具步骤；初始化在中心主题下加一枝（磁盘上换了新版，小窗那边会安静换进来）
-  map_ai_send: ({ map, sheet, sheetId, text, init }) => {
-    const key = `${map}\u0000${sheetId}`;
-    for (const other of [...mockAiRooms.keys()]) if (other !== key) mockAiRooms.delete(other);
-    const room = mockAiRooms.get(key) ?? { messages: [], live: null };
-    mockAiRooms.set(key, room);
+  map_ai_open: ({ session, map, sheetId }) => {
+    mockAiRooms.clear();
+    mockAiRooms.set(String(session), { map: String(map), sheetId: String(sheetId), messages: [], live: null });
+    return null;
+  },
+  map_ai_send: ({ session, map, sheet, sheetId, text, init }) => {
+    const key = String(session);
+    const room = mockAiRooms.get(key);
+    const doc = mockMaps.get(String(map));
+    if (!room || room.map !== map || room.sheetId !== sheetId || !doc ||
+      (JSON.parse(doc.content) as XmindSheet[])[Number(sheet)]?.id !== sheetId) throw "MAP_AI_SESSION_CLOSED";
     if (room.live) throw "还在回答上一句。";
-    const kind = (init as { kind?: string; scope?: string } | null)?.kind;
+    const kind = (init as { kind?: string } | null)?.kind;
     const said = kind
-      ? `初始化这张导图：种类「${kind}」，范围「${(init as { scope?: string }).scope?.trim() || "不限"}」，挂的原文：「分工与市场札记」。照技能 pith-maps 里「${kind}」那一类的写法和模板，从挂的原文写初版；画布上已有的主题保留，在上面扩写。`
+      ? `初始化这张导图：种类「${kind}」。照技能 pith-maps 里这一类的写法和模板，从挂的原文写初版。`
       : String(text ?? "").trim();
     if (!said) throw "说点什么。";
-    room.messages.push({ who: "you", text: said, writes: 0 });
+    room.messages.push({ who: "you", text: said });
     const review = said === "点评这张图";
     const steps: ChatStep[] = [{ agent: "think", text: "想了想" }, { agent: "search", text: "在挂的原文里找「分工」：3 段" }];
-    room.live = { text: "", steps: steps.slice(0, 1), writes: 0 };
+    room.live = { text: "", steps: steps.slice(0, 1), writes: { round: newId(), stamps: [] } };
     const live = room.live;
     setTimeout(() => { if (room.live === live) live.steps = steps; }, 400);
     setTimeout(() => {
       if (room.live !== live || mockAiRooms.get(key) !== room) return;
-      let writes = 0;
       if (kind) {
         const doc = mockMaps.get(String(map));
-        if (doc) {
+        if (doc && (JSON.parse(doc.content) as XmindSheet[])[Number(sheet)]?.id === sheetId) {
           const sheets = JSON.parse(doc.content) as XmindSheet[];
           const root = sheets[Number(sheet)].rootTopic;
           const children = root.children ??= {};
@@ -855,7 +860,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
           doc.content = JSON.stringify(sheets);
           doc.stamp = String(Number(doc.stamp) + 1);
           doc.modified = now();
-          writes = 1;
+          live.writes.stamps.push(doc.stamp);
           live.steps = [...steps, { agent: "save", text: "改导图（Markdown）" }];
         }
       }
@@ -863,27 +868,31 @@ const handlers: Record<string, (a: Args) => unknown> = {
         ? "结构清楚，一级主题的说法统一。两处可以再看：\n\n- 「价格」一枝没挂原文编号，挂的书里有一段讲减价和运货 [P14]。\n- 「制针工场」下面可以加一句分工为什么省时间 [P12]。"
         : kind ? "初版写好了：加了一枝「第一部分」，挂了原文编号 [P12]。范围里还有两章没找到原文。"
         : "分工受市场范围的限制：市场小，木匠只能兼做几门 [P13]。";
-      room.messages.push({ who: "ai", text: answer, steps: live.steps, ending: "done", writes });
+      room.messages.push({ who: "ai", text: answer, steps: live.steps, ending: "done", writes: live.writes });
       room.live = null;
     }, 1200);
     return null;
   },
-  map_ai_live: ({ map, sheetId }) => {
-    const room = mockAiRooms.get(`${map}\u0000${sheetId}`);
-    return room ? structuredClone(room) : { messages: [], live: null };
+  map_ai_live: ({ session }) => {
+    const room = mockAiRooms.get(String(session));
+    if (!room) throw "MAP_AI_SESSION_CLOSED";
+    return structuredClone({ messages: room.messages, live: room.live });
   },
-  map_ai_stop: ({ map, sheetId }) => {
-    const room = mockAiRooms.get(`${map}\u0000${sheetId}`);
+  map_ai_stop: ({ session }) => {
+    const room = mockAiRooms.get(String(session));
     if (room?.live) {
-      room.messages.push({ who: "ai", text: room.live.text, steps: room.live.steps, ending: "stopped", writes: 0 });
+      room.messages.push({ who: "ai", text: room.live.text, steps: room.live.steps, ending: "stopped", writes: room.live.writes });
       room.live = null;
     }
     return null;
   },
-  map_ai_clear: ({ map, sheetId }) => {
-    if (map && sheetId) mockAiRooms.delete(`${map}\u0000${sheetId}`);
-    else mockAiRooms.clear();
-    return null;
+  map_ai_clear: ({ session }) => {
+    const key = String(session);
+    const room = mockAiRooms.get(key);
+    mockAiRooms.delete(key);
+    const writes = room?.messages.flatMap((said) => said.writes?.stamps.length ? [said.writes] : []) ?? [];
+    if (room?.live?.writes.stamps.length) writes.push(room.live.writes);
+    return writes;
   },
   graph_get: () => mockGraph ??= buildMockGraph(),
   graph_local: ({ uid }) => mockLocal(String(uid)),

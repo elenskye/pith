@@ -102,12 +102,19 @@ pub struct Web {
     images_dir: PathBuf,
     /// 记进 Pith 用量账的用途、算 24 小时合计的那一类（对话是 `chat_web`，入库是 `intake`）
     purpose: &'static str,
+    search_numbers: Option<Arc<std::sync::atomic::AtomicI64>>,
 }
 
 impl Web {
     /// 花费记成别的用途（入库的联网搜索记 `intake`，和读第一页的模型算同一个 24 小时合计）
     pub fn billed_as(mut self, purpose: &'static str) -> Web {
         self.purpose = purpose;
+        self
+    }
+
+    /// 小窗的搜索结果只在这一间编号、保留。
+    pub(crate) fn search_in_memory(mut self, numbers: Arc<std::sync::atomic::AtomicI64>) -> Self {
+        self.search_numbers = Some(numbers);
         self
     }
 
@@ -204,7 +211,7 @@ pub fn seen_texts(c: &Connection, conversation: &str) -> Result<Vec<String>, Str
 }
 
 /// 模拟模式给的假密钥：让引擎真选路代码走得下去，不给 tavily
-struct MockKeys;
+pub(crate) struct MockKeys;
 
 impl Keys for MockKeys {
     fn get(&self, name: &str) -> Option<Zeroizing<String>> {
@@ -260,6 +267,7 @@ pub fn kit(s: &Setup) -> Web {
         image_opts: FetchOptions { max_bytes: IMAGE_MAX_BYTES, follow_other_sites: true, ..net::options() },
         images_dir: s.root.join("chat-images"),
         purpose: crate::agent::usage::PURPOSE_CHAT_WEB,
+        search_numbers: None,
     }
 }
 
@@ -290,6 +298,7 @@ pub(crate) fn mock_with(root: &Path, seen: Arc<SeenUrls>, transport: Arc<dyn Tra
         image_opts: net::mock_options(),
         images_dir: root.join("chat-images"),
         purpose: crate::agent::usage::PURPOSE_CHAT_WEB,
+        search_numbers: None,
     }
 }
 
@@ -315,6 +324,7 @@ pub(crate) fn mock_real(root: &Path, seen: Arc<SeenUrls>, transport: Arc<dyn Tra
         image_opts: net::mock_options(),
         images_dir: root.join("chat-images"),
         purpose: crate::agent::usage::PURPOSE_CHAT_WEB,
+        search_numbers: None,
     }
 }
 

@@ -153,13 +153,18 @@ fn a_map_with_only_the_translation_keeps_the_translation() {
 #[test]
 fn reading_context_chapters_outlines_and_translations() {
     let (_dir, state, en, zh, _) = library_with_books("kb-read");
-    let (en_m, _) = shelve(&state, &en, &zh);
+    let (en_m, zh_m) = shelve(&state, &en, &zh);
     state
         .with_db(|c| {
             let t = crate::concept::store::text_load(c, &en)?;
             let p = passages::at(c, en_m, t.paragraph("I.iii.1").unwrap().seq as i64)?.unwrap();
             let ctx = read::read(c, &read::Req { passage: Some(p.id), scope: "context".into(), around: 1, translation: true, ..Default::default() })?;
             assert!(ctx.contains(&format!("[P{}] I.iii.1", p.id)) && ctx.contains("对照 [P"), "{ctx}");
+            let req = read::Req { passage: Some(p.id), scope: "context".into(), around: 1, translation: true, ..Default::default() };
+            let original_only = read::read_with_pages(c, &req, Some(&[en_m]))?.0;
+            assert!(original_only.contains(&format!("[P{}]", p.id)) && !original_only.contains("对照 [P"), "{original_only}");
+            let both = read::read_with_pages(c, &req, Some(&[en_m, zh_m]))?.0;
+            assert!(both.contains("对照 [P"), "{both}");
             assert!(!ctx.contains("I.ii."), "上下文不出这一章");
             let ch = read::read(c, &read::Req { passage: Some(p.id), scope: "chapter".into(), ..Default::default() })?;
             let in_unit = t.body_of(t.paragraph("I.iii.1").unwrap().unit).count();

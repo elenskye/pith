@@ -31,9 +31,9 @@ title: 画导图
    - 种类：读书笔记、课程和学科大纲、历史时间线、国家和制度剖析（下面四类）里哪一类；
    - 挂哪些原文：文献库条目或 `Sources/` 里的网页和文件；
    - 范围：整本、哪几章、哪段年代（如「第 1–3 章」「1840–1911」）。
-2. **挂原文**：`pith_map_search` 不带 `q` 列出能挂的原文（key、书名，已挂的标着），挑出站主说的那几本，把 key 放进 `pith_map_edit` 的 `sources` 挂上（新建时和 `create: true` 一起交；已有的图先 `pith_map_read` 拿 `rev`）。只能挂列出来的那些；站主要的书不在里面，请他先放进文献库或 `Sources/`。
+2. **查 key、挂原文**：用 `pith_map_search` 列候选，省略 `q` 和 `map` 就能查全库，可用 `title` 按书名筛选。每页 100 本，下一页把 `next_offset` 填进 `offset`。给了 `map` 会标出已挂的。新图用 `pith_map_edit` 的 `create: true`、`structure`、`palette` 及只有中心主题的 Markdown 起个架子，同一次用 `sources` 挂上 key。已有图先用 `pith_map_read` 拿 `rev` 和 Markdown，再原样交回并加 `sources`。站主要的书没列出时，请他先放进文献库或 `Sources/`。
 3. **读原文**：照范围用 `pith_map_search` 找要点、`pith_read_source` 读目录和章节，记下每个要点的原文编号。
-4. **写初版**：照下面那一类的结构、配色、一级主题和模板写，事实挂原文编号；画布上已有的主题保留，在上面扩写。新图 `create: true` 带 `structure`、`palette`；已有的图结构不合适时用 `pith_map_patch` `set` 中心主题的 `structure`。
+4. **写初版**：照下面那一类的结构、配色、一级主题和模板写，事实挂原文编号；画布上已有的主题保留，在上面扩写。扩写前用 `pith_map_read` 重拿 `rev`，把它随 Markdown 交给 `pith_map_edit`。有 `pith_map_patch` 时可带 `rev` 调中心主题的 `structure`，小窗里必须给本回读到的 `rev`。工具清单缺这件时沿现有结构扩写。
 5. **收尾**：告诉站主画了几枝、挂了哪几本、范围里哪些没找到原文，等他再改。
 
 Pith 自己的导图页里，站主在初始化面板里选好种类、挂好原文、写好范围，小窗里的 AI 从第 3 步做起。

@@ -80,6 +80,12 @@
       "retry": true
     },
     {
+      "kind": "rejected",
+      "message": "这里读不了这份原文。",
+      "hint": "请核对画布上挂的原文。",
+      "retry": false
+    },
+    {
       "kind": "failed",
       "message": "Pith 暂时无法完成这项操作。",
       "hint": "请用户检查 Studio、数据库或文件快照。",

@@ -15,17 +15,19 @@ export function clampBox(box: Box, width: number, height: number, min = boxMin):
 
 /** 拖边、拖角缩放：edges 是 n、s、e、w 的组合（如「se」），拖的那一边跟着指针走，对边不动 */
 export function resizeBox(start: Box, edges: string, dx: number, dy: number, width: number, height: number, min = boxMin): Box {
+  start = clampBox(start, width, height, min);
+  const minW = Math.min(min.w, width), minH = Math.min(min.h, height);
   let { x, y, w, h } = start;
-  if (edges.includes("e")) w = Math.min(Math.max(min.w, start.w + dx), width - start.x);
-  if (edges.includes("s")) h = Math.min(Math.max(min.h, start.h + dy), height - start.y);
+  if (edges.includes("e")) w = Math.min(Math.max(minW, start.w + dx), width - start.x);
+  if (edges.includes("s")) h = Math.min(Math.max(minH, start.h + dy), height - start.y);
   if (edges.includes("w")) {
     const right = start.x + start.w;
-    x = Math.min(Math.max(0, start.x + dx), right - min.w);
+    x = Math.min(Math.max(0, start.x + dx), right - minW);
     w = right - x;
   }
   if (edges.includes("n")) {
     const bottom = start.y + start.h;
-    y = Math.min(Math.max(0, start.y + dy), bottom - min.h);
+    y = Math.min(Math.max(0, start.y + dy), bottom - minH);
     h = bottom - y;
   }
   return { x, y, w, h };

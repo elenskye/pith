@@ -256,7 +256,7 @@ pub fn handle_menu(app: &crate::AppHandle, id: &str) {
 
 /// 问一句的话（没有回答在跑：None，直接退出）
 pub fn quit_question(running: usize) -> Option<String> {
-    (running > 0).then(|| format!("还有 {running} 段对话在回答。退出会停掉它们（已经写出来的回答留着）。"))
+    (running > 0).then(|| format!("还有 {running} 段对话在回答。退出会停掉它们。"))
 }
 
 /// ⌘Q：有回答在跑先问
@@ -264,7 +264,8 @@ pub fn quit(app: &crate::AppHandle) {
     if !matches!(*FLUSH.state.lock().unwrap_or_else(|e| e.into_inner()), FlushState::Ready { .. }) {
         return;
     }
-    let Some(q) = quit_question(app.state::<Runs>().count()) else {
+    let running = app.state::<Runs>().count() + app.state::<crate::maps::ai::Rooms>().count();
+    let Some(q) = quit_question(running) else {
         exit_after_flush(app);
         return;
     };
@@ -285,18 +286,27 @@ pub fn quit(app: &crate::AppHandle) {
 
 /// 真退出之前：停掉在跑的回答，等它们存下来（最多 `DRAIN`）；没等到的，已经写出来的替它存成一条「停了」的回答
 pub fn drain(app: &crate::AppHandle) {
-    if let Some(runs) = app.try_state::<Runs>() {
+    let runs = app.try_state::<Runs>();
+    let maps = app.try_state::<crate::maps::ai::Rooms>();
+    let start = Instant::now();
+    if let Some(runs) = &runs {
         runs.stop_all();
-        let start = Instant::now();
-        while runs.count() > 0 && start.elapsed() < DRAIN {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        if let Some(state) = app.try_state::<crate::AppState>() {
-            let now = crate::text::now_iso();
-            for half in runs.abandon() {
-                if !matches!(state.with_db(|c| crate::chat::run::save_half(c, &half, &now)), Ok(true)) {
-                    half.give_back();
-                }
+    }
+    if let Some(maps) = &maps {
+        maps.shutdown();
+    }
+    while (runs.as_ref().is_some_and(|r| r.count() > 0) || maps.as_ref().is_some_and(|r| r.count() > 0))
+        && start.elapsed() < DRAIN
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Some(runs) = runs
+        && let Some(state) = app.try_state::<crate::AppState>()
+    {
+        let now = crate::text::now_iso();
+        for half in runs.abandon() {
+            if !matches!(state.with_db(|c| crate::chat::run::save_half(c, &half, &now)), Ok(true)) {
+                half.give_back();
             }
         }
     }

@@ -23,8 +23,21 @@ pub struct Candidate {
 
 /// 能挂的：原文层里每个点一项（文献库条目一项，不管它有几份材料）
 pub fn candidates(c: &Connection) -> Result<Vec<Candidate>, String> {
+    let err = crate::common::err;
+    let mut st = c.prepare(
+        "SELECT m.id FROM kb_materials m
+         LEFT JOIN web_pages w ON m.source_kind = 'web_page' AND w.id = CAST(m.source_ref AS INTEGER)
+         LEFT JOIN kb_files f ON (m.source_kind = 'file' AND f.id = CAST(m.source_ref AS INTEGER))
+                              OR (m.source_kind = 'concept_text' AND f.format = 'epub' AND json_extract(f.meta, '$.text') = m.source_ref)
+         WHERE w.path GLOB 'Sources/*' OR (f.copy_path GLOB 'Sources/*' AND f.missing_at IS NULL)"
+    ).map_err(err)?;
+    let files: BTreeSet<i64> = st.query_map([], |r| r.get(0)).map_err(err)?
+        .collect::<Result<_, _>>().map_err(err)?;
     let mut seen: BTreeMap<String, Candidate> = BTreeMap::new();
-    for m in graph::materials(c)?.into_values() {
+    for (id, m) in graph::materials(c)? {
+        if m.item.is_none() && !files.contains(&id) {
+            continue;
+        }
         let key = source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid);
         let (title, group) = match &m.item {
             Some((_, _, t)) => (t.clone(), "library"),
@@ -54,7 +67,7 @@ pub fn titles(c: &Connection, keys: &[String]) -> Result<Vec<(String, String)>, 
 }
 
 /// 挂的这几本 → 它们的材料 id
-fn scope(c: &Connection, keys: &[String]) -> Result<Vec<i64>, String> {
+pub(crate) fn scope(c: &Connection, keys: &[String]) -> Result<Vec<i64>, String> {
     let want: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
     Ok(graph::materials(c)?
         .into_iter()

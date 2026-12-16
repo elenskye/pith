@@ -29,16 +29,26 @@ pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         around: args["around"].as_i64().unwrap(),
         translation: args["translation"].as_bool().unwrap(),
     };
-    let (text, next_passage) = ctx
-        .state
-        .with_db(|c| read::read_with_pages(c, &req))
-        .map_err(|reason| {
-            if reason.starts_with("没有编号 P") || reason.starts_with("没有材料 ") {
-                Failure::Missing
-            } else {
-                Failure::Failed(reason)
-            }
-        })?;
+    let attached = ctx.map.map(|scope| {
+        let canvas = crate::maps::agent::read(&ctx.state.studio(), &scope.place.map, Some(scope.place.sheet))
+            .map_err(|_| Failure::Rejected("这本没挂在这张画布上。".into()))?;
+        if canvas.map != scope.place.map || canvas.id != scope.place.id {
+            return Err(Failure::Rejected("这本没挂在这张画布上。".into()));
+        }
+        Ok(canvas.sources)
+    }).transpose()?;
+    let (text, next_passage) = ctx.state.with_db(|c| {
+        let materials = attached.as_ref().map(|keys| crate::maps::sources::scope(c, keys)).transpose()?;
+        read::read_with_pages(c, &req, materials.as_deref())
+    }).map_err(|reason| {
+        if reason == read::NOT_ATTACHED {
+            Failure::Rejected(reason)
+        } else if reason.starts_with("没有编号 P") || reason.starts_with("没有材料 ") {
+            Failure::Missing
+        } else {
+            Failure::Failed(reason)
+        }
+    })?;
     let mut data = json!({ "markdown": text });
     if let Some(id) = passage {
         data["passage"] = id.into();

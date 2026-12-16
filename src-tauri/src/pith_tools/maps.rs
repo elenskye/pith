@@ -49,6 +49,11 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     };
     let s = agent::read(&studio, name, sheet(args)).map_err(read_error)?;
     let titles = source_titles(ctx, &s.sources)?;
+    if let Some(scope) = ctx.map
+        && s.map == scope.place.map && s.id == scope.place.id
+    {
+        scope.revs.lock().unwrap_or_else(|e| e.into_inner()).insert(s.rev.clone());
+    }
     let mut text = format!(
         "rev {}（改已有导图时放进参数 rev）\n导图「{}」第 {}/{} 张画布「{}」\n",
         s.rev,
@@ -89,15 +94,14 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 /// `sources` 参数（3.4.0 第 6 期）：要挂的原文 key，只收能挂的（文献库条目、`Sources/` 的，和界面「挂原文」同一份）；
 /// 有一个不认得就整份不写
 fn attachable(args: &Value, ctx: &Ctx<'_>) -> Result<Vec<String>, Failure> {
-    let keys: Vec<String> = args["sources"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .map(str::to_string)
-        .collect();
+    let keys = match args.get("sources") {
+        None => return Ok(Vec::new()),
+        Some(keys) => keys.as_array().ok_or_else(|| Failure::Invalid("sources 请给一组原文 key。".into()))?,
+    };
+    let keys: Vec<String> = keys.iter().map(|k| {
+        k.as_str().map(str::trim).filter(|k| !k.is_empty()).map(str::to_string)
+            .ok_or_else(|| Failure::Invalid("sources 的每项都要是非空的原文 key。".into()))
+    }).collect::<Result<_, _>>()?;
     if keys.is_empty() {
         return Ok(keys);
     }
@@ -112,10 +116,25 @@ fn attachable(args: &Value, ctx: &Ctx<'_>) -> Result<Vec<String>, Failure> {
     Ok(keys)
 }
 
+/// 小窗只接受这一回从这张画布读出的 rev，画布重排后按实际 id 核对。
+fn check_target(ctx: &Ctx<'_>, target: &agent::Target<'_>) -> Result<(), Failure> {
+    let Some(scope) = target.scope else { return Ok(()) };
+    let current = agent::read(&ctx.state.studio(), target.name, target.sheet).map_err(read_error)?;
+    scope.check_sheet(&current.map, &current.id).map_err(Failure::Rejected)?;
+    let revs = scope.revs.lock().unwrap_or_else(|e| e.into_inner());
+    if !target.rev.is_some_and(|rev| revs.contains(rev)) {
+        return Err(Failure::Invalid("请交回本回从这张画布读到的 rev。".into()));
+    }
+    Ok(())
+}
+
 pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
     let data = &ctx.state.paths.root;
     let md = args["markdown"].as_str().unwrap();
+    if ctx.map.is_some() && args["sources"].as_array().is_some_and(|keys| !keys.is_empty()) {
+        return Err(Failure::Rejected("请在画布上挂原文。".into()));
+    }
     let keys = attachable(args, ctx)?;
     let who = (ctx.client.name.as_str(), ctx.api_model().unwrap_or_default());
     let wrap = |e: agent::EditError| match e {
@@ -127,6 +146,9 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         agent::EditError::Change(e) => change_error(e),
     };
     if args["create"].as_bool() == Some(true) {
+        if ctx.map.is_some() {
+            return Err(Failure::Rejected("导图小窗只改眼前这张图的这张画布。".into()));
+        }
         let (name, changes, log_id) = agent::create_attaching(
             data,
             &studio,
@@ -150,7 +172,9 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         name: &name,
         sheet: Some(n),
         rev: args["rev"].as_str(),
+        scope: ctx.map,
     };
+    check_target(ctx, &target)?;
     let (c, attached, log_id) = agent::edit_attaching(data, &studio, target, md, &keys, who).map_err(wrap)?;
     let text = if log_id.is_none() {
         format!("导图「{name}」第 {n} 张画布没有改动")
@@ -171,14 +195,12 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
     let ops = args["ops"].as_array().unwrap();
     let n = sheet(args).unwrap_or(1);
+    let target = agent::Target { name: &name, sheet: Some(n), rev: args["rev"].as_str(), scope: ctx.map };
+    check_target(ctx, &target)?;
     let log_id = agent::patch(
         &ctx.state.paths.root,
         &ctx.state.studio(),
-        agent::Target {
-            name: &name,
-            sheet: Some(n),
-            rev: args["rev"].as_str(),
-        },
+        target,
         ops,
         (&ctx.client.name, ctx.api_model().unwrap_or_default()),
     )
@@ -205,40 +227,47 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }.with_log(ctx, log_id))
 }
 
-/// 不带 `q` 时最多列几本能挂的原文
-const LISTED: usize = 300;
-
-/// `pith_map_search` 不带 `q`（3.4.0 第 6 期）：列出能挂的原文（key、书名、哪一类），这张画布已挂的标出来；
-/// key 交给 `pith_map_edit` 的 `sources` 挂上
-fn attachable_list(attached: &[String], ctx: &Ctx<'_>) -> Result<Out, Failure> {
+/// 不带 q 时列候选，每页 100 本。有导图名时同时标挂载状态。
+fn attachable_list(args: &Value, attached: Option<&[String]>, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    const PAGE: usize = 100;
+    let title = args["title"].as_str().unwrap_or_default().trim().to_lowercase();
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
     let all = ctx.state.with_db(|c| sources::candidates(c))?;
+    let mut page = all.iter().filter(|c| title.is_empty() || c.title.to_lowercase().contains(&title)).skip(offset);
     let mut text = String::from("能挂的原文（key · 书名）；挂上用 pith_map_edit 的 sources 参数：\n");
-    if all.is_empty() {
-        text = "原文层里还没有能挂的原文（文献库条目、Sources/ 里的网页和文件）。".into();
-    }
-    for c in all.iter().take(LISTED) {
-        let on = if attached.contains(&c.key) { "（已挂）" } else { "" };
+    let mut listed = Vec::new();
+    for c in page.by_ref().take(PAGE) {
+        let on = attached.is_some_and(|keys| keys.contains(&c.key));
         let group = if c.group == "library" { "文献库" } else { "Sources" };
-        text.push_str(&format!("- {} · {}（{group}）{on}\n", c.key, c.title));
+        let mark = if on { "（已挂）" } else { "" };
+        text.push_str(&format!("- {} · {}（{group}）{mark}\n", c.key, c.title));
+        let mut row = json!({ "key": c.key, "title": c.title, "group": c.group });
+        if attached.is_some() {
+            row["attached"] = on.into();
+        }
+        listed.push(row);
     }
-    if all.len() > LISTED {
-        text.push_str(&format!("……还有 {} 本没列出。\n", all.len() - LISTED));
+    if listed.is_empty() {
+        text = "这一页没有能挂的原文。".into();
     }
-    let listed: Vec<Value> = all
-        .iter()
-        .take(LISTED)
-        .map(|c| json!({ "key": c.key, "title": c.title, "group": c.group, "attached": attached.contains(&c.key) }))
-        .collect();
-    Ok(Out { text, data: json!({ "hits": [], "sources": listed }) })
+    let mut data = json!({ "hits": [], "sources": listed });
+    if page.next().is_some() {
+        let next = offset + PAGE;
+        text.push_str(&format!("下一页用 offset={next}。"));
+        data["next_offset"] = next.into();
+    }
+    Ok(Out { text, data })
 }
 
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
-    let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
     let q = args["q"].as_str().unwrap_or_default().trim();
-    let attached = agent::attached(&ctx.state.studio(), &name, sheet(args)).map_err(read_error)?;
+    let attached = args["map"].as_str()
+        .map(|name| agent::attached(&ctx.state.studio(), name, sheet(args)).map_err(read_error))
+        .transpose()?;
     if q.is_empty() {
-        return attachable_list(&attached, ctx);
+        return attachable_list(args, attached.as_deref(), ctx);
     }
+    let attached = attached.ok_or_else(|| Failure::Invalid("带 q 找段落时，请给导图名 map。".into()))?;
     let found = sources::search(
         ctx.state,
         &ctx.state.local,

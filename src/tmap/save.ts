@@ -1,3 +1,5 @@
+import type { MapAiWrites } from "@/shared/ipc";
+
 export const mapSaveConflict = "导图在别处改过，已重新读。";
 export const conflictNotice = (name: string) => `冲突，另存为 ${name}`;
 export type SaveReason = "idle" | "switch" | "leave" | "blur" | "hidden" | "close" | "export";
@@ -14,9 +16,8 @@ type SaveOptions = {
   snapshot(draft: boolean): string;
   write(content: string, base: string): Promise<string>;
   read(): Promise<SavedDoc>;
-  /** 把磁盘上的版本放进编辑器（同步）；打不开就抛。quiet：本地没改、安静换的（导图 AI 写的这样换进来，算撤销栈里的一步）；
-   *  冲突时换的是 false（本地稿已另存成冲突稿，撤销栈从头来） */
-  show(doc: SavedDoc, quiet: boolean): void;
+  /** 把磁盘版本放进编辑器。round 只在安静接收本回写出的正本时有值。 */
+  show(doc: SavedDoc, round?: string): void;
   /** 冲突时把本地稿另存成一张新图；给了 copy 就更新那一张 */
   keep(content: string, copy?: MapCopy): Promise<MapCopy>;
   say(message: string): void;
@@ -32,6 +33,9 @@ export class MapSave {
   private closed = false;
   private fieldOpen = false;
   private checkPending = false;
+  private aiSeen = new Map<string, number>();
+  private aiPending: { stamp: string; round: string }[] = [];
+  readAiWrites?: () => Promise<MapAiWrites[]>;
   private resolving = false;
   private conflictVersion = 0;
   private deferredCopy?: { copy: MapCopy; content: string };
@@ -115,25 +119,44 @@ export class MapSave {
     return true;
   }
 
+  /** 轮询和关窗都会交来版本戳，字段面板推迟查戳时留到补查。 */
+  receiveAiWrites(writes: MapAiWrites[]) {
+    for (const { round, stamps } of writes) {
+      if (!stamps.length) continue;
+      const seen = this.aiSeen.get(round) ?? 0;
+      this.aiPending.push(...stamps.slice(seen).map((stamp) => ({ round, stamp })));
+      if (stamps.length > seen) this.aiSeen.set(round, stamps.length);
+    }
+  }
+
   /** 磁盘上的图变了：没有未存改动就安静地重读，有就走冲突 */
   async check() {
     if (this.closed || this.deferCheck()) return;
     await this.exclusive(async () => {
       if (this.closed || this.deferCheck()) return;
+      const known = this.aiPending.at(-1);
       let disk: SavedDoc;
       try { disk = await this.options.read(); } catch { return; }
       if (this.closed || disk.stamp === this.stamp || this.deferCheck()) return;
+      // Studio 的通知可能比小窗轮询先到，读到戳以后再问后端。
+      const writes = await this.readAiWrites?.();
+      if (writes) this.receiveAiWrites(writes);
+      if (this.closed || this.deferCheck()) return;
+      let match = this.aiPending.length - 1;
+      while (match >= 0 && this.aiPending[match].stamp !== disk.stamp) match--;
+      const through = match >= 0 ? match : known ? this.aiPending.indexOf(known) : -1;
       try {
-        if (this.dirty || this.options.snapshot(true) !== this.saved) await this.resolve(disk);
-        else this.acceptDisk(disk, true);
+        if (this.dirty || this.options.snapshot(true) !== this.saved) await this.resolve(disk, through);
+        else this.acceptDisk(disk, through, this.aiPending[match]?.round);
       } catch (error) {
         this.options.say(String(error));
       }
     });
   }
 
-  private acceptDisk(disk: SavedDoc, quiet: boolean) {
-    this.options.show(disk, quiet);
+  private acceptDisk(disk: SavedDoc, through: number, round?: string) {
+    this.options.show(disk, round);
+    this.aiPending.splice(0, through + 1);
     this.saved = this.closed ? disk.content : this.options.snapshot(false);
     this.stamp = disk.stamp;
   }
@@ -150,7 +173,7 @@ export class MapSave {
   }
 
   /** 本地稿另存成冲突稿（等待期间新打的字也带上），再换成磁盘版；交回 false，切图、导出不往下走 */
-  private async resolve(disk: SavedDoc) {
+  private async resolve(disk: SavedDoc, through = this.aiPending.length - 1) {
     this.resolving = true;
     this.conflictVersion++;
     let kept = this.deferredCopy;
@@ -165,7 +188,7 @@ export class MapSave {
         if (kept && content === kept.content) break;
         kept = { copy: await this.options.keep(content, kept?.copy), content };
       }
-      this.acceptDisk(disk, false);
+      this.acceptDisk(disk, through);
     } catch (error) {
       return this.fail(error);
     } finally {

@@ -272,7 +272,7 @@ fn chat_round_with_web_search_replaces_w_handles_and_records_evidence() {
     // 和 App 里一样：Pith 自有工具经 `pith_tools::call`，联网的用这段对话的 kit
     impl Env for SearchEnv {
         fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool, _api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-            let ctx = crate::pith_tools::Ctx { state: &self.state, client: crate::pith_tools::Client::pith(), origin: crate::pith_tools::Origin::Local, conversation: Some(&self.conv), host: Some(self) };
+            let ctx = crate::pith_tools::Ctx { state: &self.state, client: crate::pith_tools::Client::pith(), origin: crate::pith_tools::Origin::Local, conversation: Some(&self.conv), host: Some(self), map: None };
             crate::pith_tools::call(name, input, &ctx)
         }
     }

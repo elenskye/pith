@@ -66,7 +66,7 @@ impl Toolbox {
         let mut calc_next: Option<u32> = None;
         for (i, (_, name, input)) in calls.iter().enumerate() {
             match self.read_only(name) {
-                Some(true) => {
+                Some(true) if !(purpose == crate::agent::usage::PURPOSE_MAP_AI && name == "pith_web_search") => {
                     flush_delegates(&mut delegates, &mut results);
                     if !self.delegated && name == "calculate" && input.get(BAD_INPUT_KEY).is_none() {
                         if ctx.cancel.load(Ordering::SeqCst) {
@@ -198,7 +198,13 @@ impl Toolbox {
                 }
                 ToolOut::ok(text, Step::new(kind, what)).with_images(images)
             }
-            Err(e) => ToolOut::error(crate::pith_tools::error_text(&e)),
+            Err(e) => {
+                let mut out = ToolOut::error(crate::pith_tools::error_text(&e));
+                if e.kind == "map_search_confirmation" {
+                    out.step = Some(Step::new("ask", "要确认 · 到首页"));
+                }
+                out
+            }
         }
     }
 }

@@ -48,12 +48,12 @@ test("同一回 AI 连着写几次只算一步；中间站主改过、撤过，�
 /** 一个只认字的编辑器：树就是一句话，撤销栈照编辑器的接法接上存盘 */
 function editor(start: string) {
   const history = new MapHistory<Tree, string>(100);
-  const state = { tree: { title: start }, original: `正本：${start}`, round: undefined as number | undefined };
+  const state = { tree: { title: start }, original: `正本：${start}` };
   return {
     state,
     history,
-    show(doc: SavedDoc, quiet: boolean) {
-      if (quiet && state.round !== undefined) history.adopt(state.tree, state.original, state.round);
+    show(doc: SavedDoc, round?: string) {
+      if (round !== undefined) history.adopt(state.tree, state.original, round);
       else history.clear();
       state.tree = { title: doc.content };
       state.original = `正本：${doc.content}`;
@@ -85,9 +85,10 @@ test("AI 的一回改动（写了两次）安静换进来，一次 ⌘Z 全回�
     async keep() { return assert.fail("不该有冲突稿"); },
     say: assert.fail,
   });
-  ed.state.round = 1;
+  save.receiveAiWrites([{ round: "一", stamps: ["2"] }]);
   disk = { content: "AI 加了两枝", stamp: "2" };
   await save.check();
+  save.receiveAiWrites([{ round: "一", stamps: ["2", "3"] }]);
   disk = { content: "AI 加了两枝、改了字号", stamp: "3" };
   await save.check();
   assert.equal(ed.state.tree.title, "AI 加了两枝、改了字号");
@@ -95,7 +96,7 @@ test("AI 的一回改动（写了两次）安静换进来，一次 ⌘Z 全回�
   assert.deepEqual(writes, []);
 
   assert.equal(ed.move("undo"), true);
-  assert.deepEqual(ed.state, { tree: { title: "原稿" }, original: "正本：原稿", round: 1 });
+  assert.deepEqual(ed.state, { tree: { title: "原稿" }, original: "正本：原稿" });
   save.changed();
   assert.equal(await save.flush("leave"), true);
   assert.deepEqual(writes, [["原稿", "3"]], "撤了照常存盘，戳是 AI 写完那一版的");
@@ -121,7 +122,7 @@ test("AI 写的时候站主也在改：照冲突稿的规矩，撤销栈从头�
     async keep(next) { kept.push(next); return { name: "读书 冲突稿", stamp: "1" }; },
     say(message) { messages.push(message); },
   });
-  ed.state.round = 1;
+  save.receiveAiWrites([{ round: "一", stamps: ["2"] }]);
   ed.history.record(ed.state.tree, ed.state.original);
   ed.state.tree = { title: "站主没存的改动" };
   save.changed();
@@ -131,3 +132,50 @@ test("AI 写的时候站主也在改：照冲突稿的规矩，撤销栈从头�
   assert.equal(ed.state.tree.title, "AI 改");
   assert.equal(ed.move("undo"), false, "冲突稿那样换进来的不能撤回本地稿");
 });
+
+for (const { label, changes, undo } of [
+  { label: "同一画布开两次小窗各改一回，要撤两步", changes: [
+    { content: "第一次", stamp: "2", round: "session-a:1" },
+    { content: "第二次", stamp: "3", round: "session-b:1" },
+  ], undo: ["第一次", "原稿"] },
+  { label: "等回答时外部写入，走 load", changes: [
+    { content: "AI 改", stamp: "2", round: "session-a:1" },
+    { content: "外部改", stamp: "3", round: "session-a:1", external: true },
+  ], undo: [] },
+  { label: "点评时外部写入，走 load", changes: [
+    { content: "外部改", stamp: "2", round: "session-a:1", external: true },
+  ], undo: [] },
+  { label: "字段面板推迟查戳，答完关小窗后补查仍算一步", changes: [
+    { content: "AI 改", stamp: "2", round: "session-a:1", defer: true },
+  ], undo: ["原稿"] },
+]) {
+  test(label, async () => {
+    const ed = editor("原稿");
+    let disk: SavedDoc = { content: "原稿", stamp: "1" };
+    const save = new MapSave("原稿", "1", {
+      snapshot: () => ed.state.tree.title,
+      async read() { return disk; },
+      show: ed.show,
+      async write() { return assert.fail("不该保存"); },
+      async keep() { return assert.fail("不该有冲突稿"); },
+      say: assert.fail,
+    });
+    for (const { round, external, defer, ...next } of changes) {
+      if (defer) save.setFieldOpen(true);
+      disk = next;
+      const writes = [{ round, stamps: external ? [] : [disk.stamp] }];
+      save.readAiWrites = async () => writes;
+      await save.check();
+      if (defer) {
+        assert.equal(ed.state.tree.title, "原稿");
+        save.receiveAiWrites(writes);
+      }
+      save.readAiWrites = undefined;
+      if (defer) await save.setFieldOpen(false);
+      assert.equal(ed.state.tree.title, disk.content);
+    }
+    const titles = [];
+    while (ed.move("undo")) titles.push(ed.state.tree.title);
+    assert.deepEqual(titles, undo);
+  });
+}

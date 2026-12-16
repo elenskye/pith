@@ -2,6 +2,7 @@
 //! 改都在写锁里读正本、合并、整份写回（`notes::commit_files` 拍快照、记日志，日志里「撤销这一回」）。
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -32,6 +33,7 @@ const STRUCTURES: [(&str, &str); 8] = [
 #[derive(Debug, Serialize)]
 pub struct Sheet {
     pub map: String,
+    pub id: String,
     /// 第几张（从 1 起）
     pub sheet: usize,
     pub sheets: Vec<String>,
@@ -77,6 +79,7 @@ pub fn read(studio: &Studio, name: &str, sheet: Option<usize>) -> Result<Sheet, 
     Ok(Sheet {
         rev: rev(studio, &doc, s, i),
         map: doc.name,
+        id: tree::id(s).to_string(),
         sheet: i + 1,
         sheets: titles(&sheets),
         sources: sources::attached(s),
@@ -97,6 +100,7 @@ pub struct Target<'a> {
     pub name: &'a str,
     pub sheet: Option<usize>,
     pub rev: Option<&'a str>,
+    pub(crate) scope: Option<&'a super::ai::Scope<'a>>,
 }
 
 #[derive(Debug)]
@@ -120,6 +124,9 @@ fn change<E>(
     let (doc, mut sheets, i) =
         load(studio, target.name, target.sheet).map_err(|e| wrap(ChangeError::Read(e)))?;
     let list = sheets.as_arr_mut().expect("校验过");
+    if let Some(scope) = target.scope {
+        scope.check_sheet(&doc.name, tree::id(&list[i])).map_err(|e| wrap(ChangeError::Read(ReadError::Invalid(e))))?;
+    }
     if target
         .rev
         .is_some_and(|old| old != rev(studio, &doc, &list[i], i))
@@ -135,6 +142,9 @@ fn change<E>(
     let text = sheets.dump();
     let entry = entry_by(&doc.name, "edit", author).map_err(fail)?;
     let log_id = entry.id.clone();
+    if target.scope.is_some_and(|scope| scope.cancel.load(Ordering::SeqCst)) {
+        return Err(wrap(ChangeError::Read(ReadError::Invalid("停了。".into()))));
+    }
     write_by(
         data,
         studio,
@@ -145,6 +155,9 @@ fn change<E>(
         true,
     )
     .map_err(fail)?;
+    if let Some(scope) = target.scope {
+        scope.room.wrote(stamp(&text));
+    }
     Ok(Some(log_id))
 }
 

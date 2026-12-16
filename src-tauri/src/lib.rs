@@ -660,6 +660,7 @@ pub fn run() {
             maps::sources::map_source_candidates,
             maps::sources::map_source_search,
             maps::sources::map_refs,
+            maps::ai::map_ai_open,
             maps::ai::map_ai_send,
             maps::ai::map_ai_live,
             maps::ai::map_ai_stop,

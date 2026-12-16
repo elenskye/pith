@@ -210,9 +210,11 @@ fn complete_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
 /// 导图小窗（3.4.0 第 6 期，`maps::ai`）：先读图、在挂的原文里找；初始化在图上加一枝（挂上找到的编号），点评只说不改
 fn map_turn(req: &Request, q: &str, done: &[(String, String)]) -> Option<Turn> {
     let system = &req.system.first()?.text;
-    let at = system.find("（map 写「")? + "（map 写「".len();
-    let map = system[at..].split('」').next()?.to_string();
-    let sheet: u64 = system[at..].split("sheet 写 ").nth(1)?.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()?;
+    let (_, canvas) = system.split_once("<canvas>\n")?;
+    let (canvas, _) = canvas.split_once("\n</canvas>")?;
+    let canvas: serde_json::Value = serde_json::from_str(canvas).ok()?;
+    let map = canvas["map"].as_str()?;
+    let sheet = canvas["sheet"].as_u64()?;
     let has = |name: &str| done.iter().any(|(n, _)| n == name);
     let got = |name: &str| done.iter().find(|(n, _)| n == name).map(|(_, r)| r.clone()).unwrap_or_default();
     if !has("pith_map_read") {

@@ -531,7 +531,11 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let kinds = args["kinds"].as_array().unwrap();
     // 空着：列出原文层里有哪些材料（看看有什么再找）
     if q.is_empty() {
-        let text = ctx.state.with_db(|c| retrieve::list_materials(c))?;
+        let text = if ctx.map.is_some() {
+            "请给要找的笔记关键词。".into()
+        } else {
+            ctx.state.with_db(|c| retrieve::list_materials(c))?
+        };
         return Ok(Out { text, data: json!({ "hits": [], "pages": [], "pictures": [] }) });
     }
     let studio = ctx.state.studio();
@@ -545,7 +549,8 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         ("skill", "技能"),
         ("source", "原文"),
     ] {
-        if !kinds.iter().any(|value| value == kind) {
+        let wanted = if ctx.map.is_some() { kind == "note" } else { kinds.iter().any(|value| value == kind) };
+        if !wanted {
             continue;
         }
         let entries: Vec<(String, Value, Option<retrieve::Hit>)> = if kind == "source" {
@@ -703,6 +708,9 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     } else {
         target.to_string()
     };
+    if ctx.map.is_some() && studio_index::kind(&path) != Some("note") {
+        return Err(Failure::Rejected("导图小窗只读 Notes/ 里的笔记。".into()));
+    }
     if !studio_index::visible(&path)
         || studio.abs(&path).is_none()
         || !readable_path(&path)

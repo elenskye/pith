@@ -7,21 +7,35 @@ import { useNav } from "@/app/nav";
 import { Block } from "@/chat/MarkdownView";
 import { paragraphsOf } from "@/chat/markdown";
 import { Status } from "@/chat/Status";
-import { api, type MapAiKind, type MapAiSaid, type MapAiView, type MapHit } from "@/shared/ipc";
+import { api, type ChatStep, type MapAiKind, type MapAiSaid, type MapAiView, type MapAiWrites, type MapHit } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { boxKey, clampBox, numberRefs, pullTarget, resizeBox, savedBox, type Box } from "./ai";
 import type { MapEditor, TopicSelection } from "./editor";
+import type { MapSave } from "./save";
+import { chipLabel } from "./ops";
+import { newId } from "./xmind";
 import { PassageHits, SourceChips, usePassageSearch, type AttachedSource } from "./MapSources";
 
 export type AiTab = "find" | "chat";
 export type AiRequest = { init: { kind: MapAiKind; scope: string } };
 /** 导图页交给小窗的：存盘、AI 写了图以后换新版（`useMapDocument`） */
-export type AiDocs = { settleForAi(): Promise<boolean>; aiWrote(round: number): Promise<void>; aiEnded(round: number): Promise<void> };
+export type AiDocs = { settleForAi(editor: MapEditor, name: string, sheetId: string): Promise<number | undefined> };
+type AiSession = { id: string; ready: Promise<null>; open: boolean };
+const CLOSED = "MAP_AI_SESSION_CLOSED";
 
 const REVIEW = "点评这张图";
 const KINDS: MapAiKind[] = ["读书笔记", "课程和学科大纲", "历史时间线", "国家和制度剖析"];
-const ENDING: Partial<Record<NonNullable<MapAiSaid["ending"]>, string>> = { stopped: "停了", budget: "月上限", refusal: "拒答", truncated: "截断", error: "出错", limit: "到轮数上限" };
+const ENDING: Partial<Record<NonNullable<MapAiSaid["ending"]>, string>> = { stopped: "停了", budget: "月上限", refusal: "拒答", truncated: "截断", error: "出错", limit: "轮数上限", looping: "打转" };
 const EDGES = ["n", "s", "e", "w", "se"] as const;
+
+const STEP_LABEL: Record<string, string> = { think: "思考", read: "读取", lib: "查看", search: "检索", web: "联网", save: "改图", compute: "计算" };
+const stepLabel = (step: ChatStep) => step.text === "导图 · 退回对话" ? "退回对话" : STEP_LABEL[step.agent] ?? step.text;
+
+function writesOf(view: MapAiView): MapAiWrites[] {
+  const writes = view.messages.flatMap((said) => said.writes ? [said.writes] : []);
+  if (view.live) writes.push(view.live.writes);
+  return writes;
+}
 
 /** 一条回答：原文编号能点开原文面板（网页编号只显示） */
 function Answer({ text }: { text: string }) {
@@ -42,9 +56,9 @@ function Said({ said }: { said: MapAiSaid }) {
   if (said.who === "you") return <p className="m-ai-you selectable">{said.text}</p>;
   const end = said.ending && ENDING[said.ending];
   return <div className="m-ai-said selectable">
-    {!!said.steps?.length && <Status steps={said.steps} />}
+    {!!said.steps?.length && <Status steps={said.steps} label={stepLabel} />}
     {said.text && <Answer text={said.text} />}
-    {(end || said.note) && <p className="m-ai-note" role="status">{[end, said.note].filter(Boolean).join("：")}</p>}
+    {(end || said.note) && <p className="m-ai-note" role="status" title={said.note}>{end ?? "提示"}</p>}
   </div>;
 }
 
@@ -75,18 +89,16 @@ function FindPage({ map, books, selection, openHang }: { map: MapEditor; books: 
   </div>;
 }
 
-function ChatPage({ name, sheet, sheetId, docs, request, consumed, say }: {
-  name: string; sheet: number; sheetId: string; docs: AiDocs; request: AiRequest | null; consumed(): void; say(message: string): void;
+function ChatPage({ map, name, sheetId, session, save, docs, request, consumed, say }: {
+  map: MapEditor; name: string; sheetId: string; session: AiSession; save: MapSave;
+  docs: AiDocs; request: AiRequest | null; consumed(): void; say(message: string): void;
 }) {
   const [view, setView] = useState<MapAiView>({ messages: [], live: null });
   const [running, setRunning] = useState(false);
   const [draft, setDraft] = useState("");
-  const round = useRef(0);
   const log = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
   const sending = useRef(false);
-  // 导图页每次重画都给一份新的；轮询只认最新的那份，不跟着重来
-  const docsRef = useRef(docs);
-  docsRef.current = docs;
 
   const send = async (text: string | null, init?: AiRequest["init"]) => {
     if (running || sending.current) {
@@ -95,24 +107,23 @@ function ChatPage({ name, sheet, sheetId, docs, request, consumed, say }: {
     }
     sending.current = true;
     try {
-      // AI 读的是站主眼前这一版：正在改的字提交、没存的先存；存不成（冲突）不发
-      if (!await docsRef.current.settleForAi()) return;
-      const r = ++round.current;
-      void docsRef.current.aiWrote(r);
-      await api.mapAiSend(name, sheet, sheetId, text, init);
+      await session.ready;
+      if (!session.open) return;
+      // 存盘回来以后先核对小窗和编辑器仍是原来的。
+      const sheet = await docs.settleForAi(map, name, sheetId);
+      if (sheet === undefined || !session.open) return;
+      await api.mapAiSend(session.id, name, sheet, sheetId, text, init);
+      if (!session.open) return;
       if (text) setDraft("");
+      follow.current = true;
       setRunning(true);
     } catch (error) {
-      say(String(error));
+      if (session.open && String(error) !== CLOSED) say(String(error));
     } finally {
       sending.current = false;
     }
   };
 
-  // 答到一半关了小窗：最后对一次戳，之后别处写的照旧
-  useEffect(() => () => { if (round.current) void docsRef.current.aiEnded(round.current); }, []);
-
-  // 初始化面板交来的那一句：只发一次（开发版的 StrictMode 会把副作用跑两遍）
   const handled = useRef<AiRequest | null>(null);
   useEffect(() => {
     if (!request || handled.current === request) return;
@@ -125,34 +136,38 @@ function ChatPage({ name, sheet, sheetId, docs, request, consumed, say }: {
   useEffect(() => {
     if (!running) return;
     let stop = false;
-    let seen = 0;
     let timer = 0;
     const tick = async () => {
-      const next = await api.mapAiLive(name, sheetId).catch(() => null);
-      if (stop) return;
-      if (next) {
+      try {
+        const next = await api.mapAiLive(session.id);
+        if (stop || !session.open) return;
         setView(next);
-        const writes = next.live?.writes ?? 0;
-        if (writes > seen) {
-          seen = writes;
-          void docsRef.current.aiWrote(round.current);
-        }
+        save.receiveAiWrites(writesOf(next));
+        const writes = next.live?.writes.stamps.length ?? 0;
+        if (writes > seen || !next.live) void save.check();
+        seen = writes;
         if (!next.live) {
           setRunning(false);
-          void docsRef.current.aiEnded(round.current);
+          return;
+        }
+      } catch (error) {
+        if (stop || !session.open) return;
+        if (String(error) === CLOSED) {
+          setRunning(false);
           return;
         }
       }
       timer = window.setTimeout(() => void tick(), 300);
     };
+    let seen = 0;
     void tick();
     return () => { stop = true; window.clearTimeout(timer); };
-  }, [running, name, sheetId]);
+  }, [running, session, save]);
 
   useLayoutEffect(() => {
     const box = log.current;
-    if (box) box.scrollTop = box.scrollHeight;
-  }, [view]);
+    if (box && follow.current && box.clientHeight) box.scrollTop = box.scrollHeight;
+  });
 
   const submit = () => {
     const text = draft.trim();
@@ -164,10 +179,13 @@ function ChatPage({ name, sheet, sheetId, docs, request, consumed, say }: {
     submit();
   };
   return <div className="m-ai-page">
-    <div ref={log} className="m-ai-log" aria-live="polite">
+    <div ref={log} className="m-ai-log" aria-live="polite" onScroll={(event) => {
+      const box = event.currentTarget;
+      if (box.clientHeight) follow.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 1;
+    }}>
       {view.messages.map((said, i) => <Fragment key={i}><Said said={said} /></Fragment>)}
       {view.live && <div className="m-ai-said">
-        <Status steps={view.live.steps} live />
+        <Status steps={view.live.steps} live label={stepLabel} />
         {view.live.text && <Answer text={view.live.text} />}
       </div>}
     </div>
@@ -177,19 +195,20 @@ function ChatPage({ name, sheet, sheetId, docs, request, consumed, say }: {
       <div className="m-ai-acts">
         <button type="button" className="pith-button pith-button--quiet pith-button--s" disabled={running} onClick={() => void send(REVIEW)}>点评</button>
         {running
-          ? <button type="button" className="pith-button pith-button--s" onClick={() => void api.mapAiStop(name, sheetId)}>停止</button>
+          ? <button type="button" className="pith-button pith-button--s" onClick={() => void api.mapAiStop(session.id)}>停止</button>
           : <button type="submit" className="pith-button pith-button--s" disabled={!draft.trim()}>发送</button>}
       </div>
     </form>
   </div>;
 }
 
-export function MapAi({ map, name, sheet, sheetId, books, selection, canvas, docs, tab, setTab, pinned, setPinned, close, openHang, request, consumed, say }: {
-  map: MapEditor; name: string; sheet: number; sheetId: string; books: AttachedSource[]; selection: TopicSelection[];
-  canvas: HTMLElement | null; docs: AiDocs; tab: AiTab; setTab(tab: AiTab): void; pinned: boolean; setPinned(pinned: boolean): void;
+export function MapAi({ map, name, sheetId, books, selection, canvas, save, docs, tab, setTab, pinned, setPinned, close, openHang, request, consumed, say }: {
+  map: MapEditor; name: string; sheetId: string; books: AttachedSource[]; selection: TopicSelection[];
+  canvas: HTMLElement | null; save: MapSave; docs: AiDocs; tab: AiTab; setTab(tab: AiTab): void; pinned: boolean; setPinned(pinned: boolean): void;
   close(): void; openHang(): void; request: AiRequest | null; consumed(): void; say(message: string): void;
 }) {
   const panel = useRef<HTMLElement>(null);
+  const [session, setSession] = useState<AiSession | null>(null);
   const [box, setBox] = useState<Box | null>(null);
   const closeRef = useRef(close);
   closeRef.current = close;
@@ -198,7 +217,7 @@ export function MapAi({ map, name, sheet, sheetId, books, selection, canvas, doc
   useLayoutEffect(() => {
     const stage = panel.current?.parentElement;
     if (!stage) return;
-    const inset = parseFloat(getComputedStyle(stage).getPropertyValue("--tm-edge-inset")) || 16;
+    const inset = parseFloat(getComputedStyle(stage).getPropertyValue("--tm-edge-inset"));
     setBox(savedBox(localStorage.getItem(boxKey), stage.clientWidth, stage.clientHeight, inset));
     const observer = new ResizeObserver(() => setBox((now) => now && clampBox(now, stage.clientWidth, stage.clientHeight)));
     observer.observe(stage);
@@ -206,7 +225,24 @@ export function MapAi({ map, name, sheet, sheetId, books, selection, canvas, doc
   }, []);
 
   // 对话只在内存里：小窗关了（换图、换画布时也重开一个）就清掉
-  useEffect(() => () => { void api.mapAiClear(name, sheetId).catch(() => {}); }, [name, sheetId]);
+  useLayoutEffect(() => {
+    const id = newId();
+    const current = { id, ready: api.mapAiOpen(id, name, sheetId), open: true };
+    void current.ready.catch(() => {});
+    let closing: Promise<MapAiWrites[]> | undefined;
+    const read = () => closing ?? api.mapAiLive(id).then(writesOf).catch(() => closing ?? []);
+    save.readAiWrites = read;
+    setSession(current);
+    return () => {
+      current.open = false;
+      closing = api.mapAiClear(id).catch(() => []);
+      void closing.then((writes) => {
+        save.receiveAiWrites(writes);
+        if (save.readAiWrites === read) save.readAiWrites = undefined;
+        if (writes.length) void save.check();
+      });
+    };
+  }, [map, name, sheetId, save]);
 
   // 不固定：点画布空白处（不是拖）、按 Esc 收起
   useEffect(() => {
@@ -223,9 +259,11 @@ export function MapAi({ map, name, sheet, sheetId, books, selection, canvas, doc
     };
     // 画布拿着焦点时编辑器自己吃掉 Esc（取消选中），这里在捕获阶段先看一眼；正在改字、开着菜单和别的小窗时不收
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       if (document.querySelector(".tm-menu, .tm-field, .pith-dialog, .m-find, .m-init")) return;
       if ((event.target as Element | null)?.closest?.(".smm-richtext-node-edit-wrap")) return;
+      event.preventDefault();
+      event.stopPropagation();
       closeRef.current();
     };
     canvas?.addEventListener("pointerdown", pointerDown);
@@ -273,14 +311,14 @@ export function MapAi({ map, name, sheet, sheetId, books, selection, canvas, doc
           className={tab === key ? "is-on" : ""} onClick={() => setTab(key)}>{key === "find" ? "搜原文" : "对话"}</button>)}
       </div>
       <button type="button" className={`pith-iconbtn m-ai-icon${pinned ? " is-on" : ""}`} aria-label="固定在屏幕上" aria-pressed={pinned}
-        onClick={() => setPinned(!pinned)}>{pinned ? <Pin size={15} /> : <PinOff size={15} />}</button>
-      <button type="button" className="pith-iconbtn m-ai-icon" aria-label="关上" onClick={close}><X size={16} /></button>
+        onClick={() => setPinned(!pinned)}>{pinned ? <Pin /> : <PinOff />}</button>
+      <button type="button" className="pith-iconbtn m-ai-icon" aria-label="关上" onClick={close}><X /></button>
     </header>
     <div hidden={tab !== "find"} className="m-ai-body">
       <FindPage map={map} books={books} selection={selection} openHang={openHang} />
     </div>
     <div hidden={tab !== "chat"} className="m-ai-body">
-      <ChatPage name={name} sheet={sheet} sheetId={sheetId} docs={docs} request={request} consumed={consumed} say={say} />
+      {session && <ChatPage key={session.id} map={map} name={name} sheetId={sheetId} session={session} save={save} docs={docs} request={request} consumed={consumed} say={say} />}
     </div>
     {EDGES.map((edge) => <i key={edge} className={`m-ai-edge is-${edge}`} aria-hidden="true" onPointerDown={(event) => drag(event, edge)} />)}
   </section>;
@@ -296,21 +334,26 @@ export function MapInit({ books, openHang, start, close }: {
   closeRef.current = close;
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || document.querySelector(".pith-dialog")) return;
+      if (event.defaultPrevented || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || document.querySelector(".pith-dialog")) return;
       event.preventDefault();
+      event.stopPropagation();
       closeRef.current();
     };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
   }, []);
   return <section className="m-init pith-panel" role="dialog" aria-label="初始化导图">
-    <button type="button" className="pith-iconbtn m-ai-icon m-init-x" aria-label="关上" onClick={close}><X size={16} /></button>
+    <button type="button" className="pith-iconbtn m-ai-icon m-init-x" aria-label="关上" onClick={close}><X /></button>
     <div className="pith-seg pith-seg--s m-init-kinds" role="radiogroup" aria-label="种类">
       {KINDS.map((item) => <button key={item} type="button" role="radio" aria-checked={kind === item}
         className={kind === item ? "is-on" : ""} onClick={() => setKind(item)}>{item}</button>)}
     </div>
     <div className="m-init-books">
-      <SourceChips books={books} className="" pressed={() => true} toggle={() => {}} />
+      <div className="tm-source-chips">
+        {books.map(({ key, title, number }) => <span key={key} className="pith-tag is-col is-on" title={title}>
+          <b className="m-n">{number}</b><span>{chipLabel(title)}</span>
+        </span>)}
+      </div>
       <button type="button" className="pith-tag-add is-btn" aria-label="挂原文" onClick={openHang}><Plus /></button>
     </div>
     <input className="pith-field" value={scope} aria-label="范围" placeholder="范围" onChange={(event) => setScope(event.currentTarget.value)}

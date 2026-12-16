@@ -235,12 +235,13 @@ pub(crate) struct Ctx<'a> {
     pub(crate) conversation: Option<&'a str>,
     /// 对话那边交进来的（MCP 里没有）
     pub(crate) host: Option<&'a dyn Host>,
+    pub(crate) map: Option<&'a crate::maps::ai::Scope<'a>>,
 }
 
 impl<'a> Ctx<'a> {
     /// MCP 里的一次调用：没有对话
     pub(crate) fn outside(state: &'a AppState, client: Client, origin: Origin) -> Self {
-        Self { state, client, origin, conversation: None, host: None }
+        Self { state, client, origin, conversation: None, host: None, map: None }
     }
 
     /// 停的标记：对话里是这一回的，MCP 里没有人点停

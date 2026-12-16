@@ -526,15 +526,7 @@ impl Env for ChatEnv<'_> {
     }
 
     fn pith(&self, name: &str, input: &Value, interactive: bool, api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-        let host = ChatHost { env: self, interactive, api_model };
-        let ctx = crate::pith_tools::Ctx {
-            state: self.state,
-            client: crate::pith_tools::Client::pith(),
-            origin: crate::pith_tools::Origin::Local,
-            conversation: self.conversation.as_deref(),
-            host: Some(&host),
-        };
-        crate::pith_tools::call(name, input, &ctx)
+        self.pith_in(name, input, interactive, api_model, None)
     }
 
     fn pith_images(&self, name: &str, data: &Value, interactive: bool) -> (Vec<crate::gateway::images::Image>, String) {
@@ -547,6 +539,22 @@ impl Env for ChatEnv<'_> {
 }
 
 impl ChatEnv<'_> {
+    pub(crate) fn pith_in(
+        &self, name: &str, input: &Value, interactive: bool, api_model: &str,
+        map: Option<&crate::maps::ai::Scope<'_>>,
+    ) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        let host = ChatHost { env: self, interactive, api_model };
+        let ctx = crate::pith_tools::Ctx {
+            state: self.state,
+            client: crate::pith_tools::Client::pith(),
+            origin: crate::pith_tools::Origin::Local,
+            conversation: self.conversation.as_deref(),
+            host: Some(&host),
+            map,
+        };
+        crate::pith_tools::call(name, input, &ctx)
+    }
+
     /// `pith_search` 命中的原文：出自文献库 PDF 的那几页的页图（站主 2026-11-29 定，1.3.2 放开到 8 张），
     /// 再加命中的段落旁边的图、命中的图片材料，合起来最多 `PAGE_IMAGES` 张
     fn page_images(&self, data: &Value) -> (Vec<crate::gateway::images::Image>, String) {

@@ -17,6 +17,9 @@ test("拖右下角放大缩小，拖左边、上边对边不动，不小于最�
   assert.deepEqual(resizeBox(start, "w", -40, 0, 1000, 800), { x: 60, y: 100, w: 400, h: 400 });
   assert.deepEqual(resizeBox(start, "w", -400, 0, 1000, 800), { x: 0, y: 100, w: 460, h: 400 });
   assert.deepEqual(resizeBox(start, "n", 0, 300, 1000, 800), { x: 100, y: 280, w: 360, h: 220 });
+  for (const edge of ["n", "s", "e", "w", "se"]) {
+    assert.deepEqual(resizeBox(start, edge, -20, -20, 200, 150), { x: 0, y: 0, w: 200, h: 150 });
+  }
 });
 
 test("存着的位置大小读回来；没存、坏了的放左下角", () => {

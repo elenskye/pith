@@ -4,7 +4,7 @@ import { Check } from "lucide-react";
 import { Agent } from "@/shared/marks";
 
 /** 主对话逐格排开。并行子代理各成一组，各自显示做到哪一步。 */
-export function Status({ steps, live }: { steps: ChatStep[]; live?: boolean }) {
+export function Status({ steps, live, label }: { steps: ChatStep[]; live?: boolean; label?(step: ChatStep): string }) {
   if (steps.length === 0) return null;
   const groups: number[][] = [];
   const active = new Map<string, number[]>();
@@ -22,9 +22,9 @@ export function Status({ steps, live }: { steps: ChatStep[]; live?: boolean }) {
     if (delegate.phase === "done") active.delete(delegate.id);
   });
   const step = (i: number, running: boolean) => (
-    <span key={i} className={`pith-status-step ${running ? "is-run" : "is-done"}`}>
+    <span key={i} className={`pith-status-step ${running ? "is-run" : "is-done"}`} title={label ? steps[i].text : undefined}>
       <Agent id={steps[i].agent} className="pith-agent" />
-      <span className={running ? "pith-shimmer" : ""}>{steps[i].text}</span>
+      <span className={running ? "pith-shimmer" : ""}>{label?.(steps[i]) ?? steps[i].text}</span>
     </span>
   );
   return (

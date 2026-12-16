@@ -767,9 +767,9 @@ fn agent_edits_are_written_logged_and_undoable() {
     let (_tmp, data, studio) = setup("maps-agent");
     let doc = create(&data, &studio, "国富论", &rich().dump()).unwrap();
     let ops: Vec<serde_json::Value> = serde_json::from_str(r#"[{"op":"set","topic":"a11111","field":"folded","value":true},{"op":"remove","topic":"nope00"}]"#).unwrap();
-    assert!(matches!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None }, &ops, ("claude-ai", "")), Err(agent::PatchError::Rejected(e)) if e.len() == 1 && e[0].index == 1));
+    assert!(matches!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None, scope: None }, &ops, ("claude-ai", "")), Err(agent::PatchError::Rejected(e)) if e.len() == 1 && e[0].index == 1));
     assert_eq!(read(&studio, "国富论").unwrap().content, doc.content, "整单不要：一个字都没写");
-    assert!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None }, &ops[..1], ("claude-ai", "")).unwrap().is_some());
+    assert!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None, scope: None }, &ops[..1], ("claude-ai", "")).unwrap().is_some());
     assert!(read(&studio, "国富论").unwrap().content.contains(r#""branch":"folded""#));
     let rows = log_list(&studio, 10).unwrap();
     assert_eq!((rows[0].entry.action.as_str(), rows[0].entry.client.as_str()), ("edit", "claude-ai"));
@@ -779,9 +779,9 @@ fn agent_edits_are_written_logged_and_undoable() {
     // Markdown：没改不写；改了写
     let sheet = agent::read(&studio, "国富论", None).unwrap();
     let md = sheet.markdown;
-    assert_eq!(agent::edit(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: Some(&sheet.rev) }, &md, ("codex", "")).unwrap(), (agent::Changes::default(), None));
+    assert_eq!(agent::edit(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: Some(&sheet.rev), scope: None }, &md, ("codex", "")).unwrap(), (agent::Changes::default(), None));
     assert_eq!(log_list(&studio, 10).unwrap().len(), rows.len() + 1);
-    let (c, _) = agent::edit(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: Some(&sheet.rev) }, &md.replace("- 市场 ^a66666", "- 市场 ^a66666\n  - 价格 [P9]"), ("codex", "")).unwrap();
+    let (c, _) = agent::edit(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: Some(&sheet.rev), scope: None }, &md.replace("- 市场 ^a66666", "- 市场 ^a66666\n  - 价格 [P9]"), ("codex", "")).unwrap();
     assert_eq!(c.added, 1);
     assert!(read(&studio, "国富论").unwrap().content.contains(r#""title":"价格","pith":{"refs":["P9"]}"#));
     assert!(agent::read(&studio, "国富论", Some(2)).is_err());
@@ -953,7 +953,7 @@ fn 版本号认同图的大小写和归一别名但不能改另一张同内容�
         }
     }
     let ops = [serde_json::json!({"op":"set","topic":"r1","field":"title","value":"不应写入"})];
-    let target = agent::Target { name: &second.name, sheet: None, rev: Some(&original.rev) };
+    let target = agent::Target { name: &second.name, sheet: None, rev: Some(&original.rev), scope: None };
     assert!(matches!(agent::patch(&data, &studio, target, &ops, ("codex", "")), Err(agent::PatchError::Change(agent::ChangeError::Stale))));
     assert_eq!(read(&studio, &second.name).unwrap().content, SHEET);
 }
@@ -1102,7 +1102,7 @@ fn audit_agent_revision_is_checked_and_snapshot_is_required() {
     let content = format!("{},{}]", SHEET.trim_end_matches(']'), SHEET.trim_matches(['[', ']']).replace("s1", "s2"));
     let doc = create(&data, &studio, "读书", &content).unwrap();
     let first = agent::read(&studio, "读书", Some(1)).unwrap();
-    let target = |sheet, rev| agent::Target { name: "读书", sheet: Some(sheet), rev };
+    let target = |sheet, rev| agent::Target { name: "读书", sheet: Some(sheet), rev, scope: None };
     assert!(matches!(
         agent::edit(&data, &studio, target(2, Some(&first.rev)), &first.markdown, ("codex", "")),
         Err(agent::EditError::Change(agent::ChangeError::Stale))

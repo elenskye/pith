@@ -237,7 +237,8 @@ pub(super) fn example_data(state: &AppState) {
             // 导图工具的样例：一张挂着这份材料的导图（3.2.0 第 8 期）
             let maps = studio.root.join("Maps/读书");
             fs::create_dir_all(&maps).unwrap();
-            let key = crate::graph::source_key(None, &material.uid);
+            c.execute("UPDATE kb_materials SET item_id = ?1 WHERE id = ?2", [id, material.id]).map_err(crate::common::err)?;
+            let key = &crate::graph::source_nodes(c, &[material.id])?[&material.id];
             fs::write(maps.join("content.json"), format!(
                 r##"[{{"id":"sheet1","class":"sheet","title":"画布 1","rootTopic":{{"id":"root01","class":"topic","title":"国富论","structureClass":"org.xmind.ui.logic.right","children":{{"attached":[{{"id":"kid001","class":"topic","title":"分工","style":{{"id":"st1","properties":{{"fo:color":"#333333"}}}},"children":{{"attached":[{{"id":"kid002","class":"topic","title":"制针工场"}}]}}}},{{"id":"kid003","class":"topic","title":"市场"}}]}}}},"pith":{{"sources":["{key}"]}}}}]"##
             )).unwrap();

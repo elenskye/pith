@@ -41,7 +41,7 @@ export default function MapScreen() {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiTab, setAiTab] = useState<AiTab>("find");
   const [pinned, setPinnedState] = useState(() => localStorage.getItem(pinKey) === "1");
-  const [aiRequest, setAiRequest] = useState<AiRequest | null>(null);
+  const [aiRequest, setAiRequest] = useState<(AiRequest & { editor: MapEditor; name: string; sheetId: string }) | null>(null);
   const [initOpen, setInitOpen] = useState(false);
   const setPinned = (on: boolean) => {
     localStorage.setItem(pinKey, on ? "1" : "0");
@@ -95,22 +95,26 @@ export default function MapScreen() {
 
   // ⌘J 开合 AI 小窗（焦点不在输入框时）
   useEffect(() => {
+    if (!map) return;
     const toggle = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
       if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "j" || typing(event.target)) return;
       event.preventDefault();
+      setAiRequest(null);
       setAiOpen((open) => !open);
     };
     window.addEventListener("keydown", toggle);
     return () => window.removeEventListener("keydown", toggle);
-  }, []);
+  }, [map]);
 
   useEffect(() => { if (!map) { setAiOpen(false); setInitOpen(false); } }, [map]);
   const sheetId = map ? active.current?.sheetId ?? String(current?.sheet ?? 0) : "";
   const startInit = (init: AiRequest["init"]) => {
+    if (!map || !sheetId) return;
     setInitOpen(false);
     setAiTab("chat");
     setAiOpen(true);
-    setAiRequest({ init });
+    setAiRequest({ init, editor: map, name, sheetId });
   };
 
   useLayoutEffect(() => {
@@ -368,9 +372,8 @@ export default function MapScreen() {
         <button className="pith-menu-item" role="menuitem" onClick={startImport}>导入 .xmind</button>
       </div>}
       {map && <>
-        {/* 备用图标先用搜索占位（站主 12-16：Atelier 画新的再换） */}
         <button className="pith-iconbtn pith-ink tm-side-btn tm-ai-btn" aria-label="AI" aria-expanded={aiOpen}
-          aria-keyshortcuts="Meta+J" onClick={() => setAiOpen(!aiOpen)}><Mark path="icons/ai" /></button>
+          aria-keyshortcuts="Meta+J" onClick={() => { setAiRequest(null); setAiOpen((open) => !open); }}><Mark path="icons/ai" /></button>
         <button id="m-side-btn" className="pith-iconbtn pith-ink tm-side-btn" aria-label="开合格式侧栏"
           aria-expanded={side} aria-controls="m-side" onClick={() => {
             localStorage.setItem(sideKey, side ? "closed" : "open");
@@ -388,10 +391,10 @@ export default function MapScreen() {
         <button type="button" className="pith-button pith-sweep tm-init-btn" onClick={() => setInitOpen(true)}>初始化</button>
       </div>}
       {map && initOpen && !busy && <MapInit books={books} openHang={openHang} start={startInit} close={() => { setInitOpen(false); map.focus(); }} />}
-      {map && aiOpen && <MapAi key={`${name}\u0000${sheetId}`} map={map} name={name} sheet={current?.sheet ?? 0} sheetId={sheetId}
+      {map && active.current && aiOpen && <MapAi key={`${name}\u0000${sheetId}`} map={map} name={name} sheetId={sheetId} save={active.current.save}
         books={books} selection={selection} canvas={el.current} docs={docs} tab={aiTab} setTab={setAiTab}
         pinned={pinned} setPinned={setPinned} close={() => { setAiOpen(false); setAiRequest(null); map.focus(); }} openHang={openHang}
-        request={aiRequest} consumed={() => setAiRequest(null)} say={nav.say} />}
+        request={aiRequest?.editor === map && aiRequest.name === name && aiRequest.sheetId === sheetId ? aiRequest : null} consumed={() => setAiRequest(null)} say={nav.say} />}
       {menu && <div key={menu.page} ref={menuEl} className="pith-menu tm-menu" role="menu" onKeyDown={menuKey}>
         {groups.filter((group) => group.length).map((group, index) => <div key={index} role="group">
           {index > 0 && <hr className="pith-menu-sep" />}

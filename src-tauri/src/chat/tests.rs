@@ -103,7 +103,7 @@ pub(super) fn db_pith(db: &std::sync::Mutex<Connection>, name: &str, input: &ser
                 around: input["around"].as_i64().unwrap_or(2),
                 translation: input["translation"].as_bool().unwrap_or(false),
             };
-            (crate::kb::read::read_with_pages(&db.lock().unwrap(), &req).map_err(fail)?.0, serde_json::json!({}))
+            (crate::kb::read::read_with_pages(&db.lock().unwrap(), &req, None).map_err(fail)?.0, serde_json::json!({}))
         }
         _ => return Err(fail(format!("测试里没有 {name}。"))),
     };

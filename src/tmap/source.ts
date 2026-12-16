@@ -28,8 +28,7 @@ onFlush(settleLeftover);
 type MapEntry = MapInfo & { sheets?: string[] };
 type MapLocation = { name: string; sheet: number };
 type Place = { sheet?: number; id?: string };
-/** aiRound：导图 AI 小窗正开着这一回（`aiWrote`）：这时安静换进来的新版算撤销栈里的一步，同一回只算一步 */
-type Session = MapLocation & { sheetId?: string; editor: MapEditor; save: MapSave; aiRound?: number };
+type Session = MapLocation & { sheetId?: string; editor: MapEditor; save: MapSave };
 
 export function useMapDocument(
   el: RefObject<HTMLDivElement | null>,
@@ -79,13 +78,12 @@ export function useMapDocument(
         return stamp;
       },
       read: () => api.mapRead(session.name),
-      show(latest, quiet) {
+      show(latest, round) {
         const next = parseSheets(latest.content);
         const at = sheetIndex(next, session.sheetId, session.sheet);
         const keepView = next[at].id === session.sheetId;
         if (signal.aborted) return;
-        const round = active.current?.editor === map ? active.current.aiRound : undefined;
-        if (quiet && keepView && round !== undefined) map.adopt(next[at], round);
+        if (keepView && round !== undefined) map.adopt(next[at], round);
         else map.load(next[at], { keepView });
         sheets = next;
         Object.assign(session, { sheet: at, sheetId: next[at].id });
@@ -216,25 +214,13 @@ export function useMapDocument(
   return {
     maps, name, current, selection, busy, active,
     /** 导图 AI 要读图之前：正在改的字提交、没存的改动先存（AI 读到的是站主眼前这一版）。存不成交回 false */
-    async settleForAi() {
+    async settleForAi(editor: MapEditor, name: string, sheetId: string) {
       const session = active.current;
-      if (!session || transition.current) return false;
+      if (!session || session.editor !== editor || session.name !== name || session.sheetId !== sheetId || transition.current) return;
       session.editor.commitText();
-      return session.save.flush("blur");
-    },
-    /** 导图 AI 这一回（`round`）写了这张图：对一下戳，安静换成新版（整回算撤销的一步） */
-    async aiWrote(round: number) {
-      const session = active.current;
-      if (!session) return;
-      session.aiRound = round;
-      if (!transition.current) await session.save.check();
-    },
-    /** 这一回答完：最后对一次戳，之后别处写的照旧（不算进这一步） */
-    async aiEnded(round: number) {
-      const session = active.current;
-      if (!session || session.aiRound !== round) return;
-      if (!transition.current) await session.save.check();
-      if (session.aiRound === round) session.aiRound = undefined;
+      if (!await session.save.flush("blur")) return;
+      await session.save.check();
+      if (active.current === session && session.name === name && session.sheetId === sheetId && !transition.current) return session.sheet;
     },
     refreshList() {
       const signal = lifetime.current?.signal;
