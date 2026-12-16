@@ -4,7 +4,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { bookHandlers, mockBookSources } from "./mockBook";
 import { pithToolFamilies, pithToolsMatrix, setConfront, setPithTool } from "./mockHandbook";
-import { chatHandlers, lib, mockMapMaterials } from "./mockChat";
+import { chatHandlers, lib, mockMapMaterials, mockReaderMaterial, mockReaderPassage } from "./mockChat";
 import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
 import { intakeHandlers, intakeLib } from "./mockIntake";
@@ -60,6 +60,8 @@ import type {
   MapSource,
   MapAiView,
   ChatStep,
+  ReaderAiSource,
+  ReaderAiSpot,
 } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
@@ -96,7 +98,8 @@ const mockMaps = new Map([
   ["空白导图", { content: JSON.stringify([newSheet("right")]), stamp: "1", modified: new Date(Date.now() - 120000).toISOString() }],
 ]);
 // 导图小窗的对话：导图名 + 画布 id 一段，只在内存里
-const mockAiRooms = new Map<string, MapAiView & { map: string; sheetId: string }>();
+// 导图小窗、阅读器侧栏同时只开一间（reader 是侧栏开在哪一份原文）
+const mockAiRooms = new Map<string, MapAiView & { map: string; sheetId: string; reader?: string }>();
 // 导图里的图按「导图名/资源地址」找
 const mockMapImages = new Map([[`${sampleSheet.title}/${sampleImagePath}`, sampleImage]]);
 function createMockMap(base: string, content: string) {
@@ -832,16 +835,18 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const room = mockAiRooms.get(key);
     const doc = mockMaps.get(String(map));
     if (!room || room.map !== map || room.sheetId !== sheetId || !doc ||
-      (JSON.parse(doc.content) as XmindSheet[])[Number(sheet)]?.id !== sheetId) throw "MAP_AI_SESSION_CLOSED";
+      (JSON.parse(doc.content) as XmindSheet[])[Number(sheet)]?.id !== sheetId) throw "AI_SESSION_CLOSED";
     if (room.live) throw "还在回答上一句。";
     const kind = (init as { kind?: string } | null)?.kind;
+    const scope = String((init as { scope?: string } | null)?.scope ?? "").split(/\s+/).filter(Boolean).join(" ");
     const said = kind
-      ? `初始化这张导图：种类「${kind}」。照技能 pith-maps 里这一类的写法和模板，从挂的原文写初版。`
+      ? `初始化 · ${kind}${scope ? ` · ${scope}` : ""}`
       : String(text ?? "").trim();
     if (!said) throw "说点什么。";
     room.messages.push({ who: "you", text: said });
     const review = said === "点评这张图";
-    const steps: ChatStep[] = [{ agent: "think", text: "想了想" }, { agent: "search", text: "在挂的原文里找「分工」：3 段" }];
+    const steps: ChatStep[] = [{ agent: "think", text: "想了想" }, { agent: "search", text: "在挂的原文里找「分工」：3 段" },
+      ...["P12", "P13", "P14"].map((p) => ({ agent: "read", text: `读原文 ${p}` }))];
     room.live = { text: "", steps: steps.slice(0, 1), writes: { round: newId(), stamps: [] } };
     const live = room.live;
     setTimeout(() => { if (room.live === live) live.steps = steps; }, 400);
@@ -872,7 +877,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   map_ai_live: ({ session }) => {
     const room = mockAiRooms.get(String(session));
-    if (!room) throw "MAP_AI_SESSION_CLOSED";
+    if (!room) throw "AI_SESSION_CLOSED";
     return structuredClone({ messages: room.messages, live: room.live });
   },
   map_ai_stop: ({ session }) => {
@@ -890,6 +895,52 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const writes = room?.messages.flatMap((said) => said.writes?.stamps.length ? [said.writes] : []) ?? [];
     if (room?.live?.writes.stamps.length) writes.push(room.live.writes);
     return writes;
+  },
+  // 阅读器的 AI 侧栏（3.4.0 第 8 期）：和导图小窗同一套房间；一回 1 秒，读眼前这一段、引它的编号
+  reader_ai_open: ({ session, source }) => {
+    mockAiRooms.clear();
+    mockAiRooms.set(String(session), { map: "", sheetId: "", reader: JSON.stringify(source), messages: [], live: null });
+    return mockReaderMaterial(source as ReaderAiSource);
+  },
+  reader_ai_send: ({ session, source, at, text }) => {
+    const key = String(session);
+    const room = mockAiRooms.get(key);
+    if (!room || room.reader !== JSON.stringify(source)) throw "AI_SESSION_CLOSED";
+    if (room.live) throw "还在回答上一句。";
+    const said = String(text ?? "").trim();
+    if (!said) throw "说点什么。";
+    room.messages.push({ who: "you", text: said });
+    const spot = at as ReaderAiSpot;
+    const passage = mockReaderPassage(source as ReaderAiSource, spot);
+    const steps: ChatStep[] = [{ agent: "think", text: "想了想" }, ...(passage ? [{ agent: "read", text: `读原文 P${passage}` }] : [])];
+    const live = room.live = { text: "", steps: steps.slice(0, 1), writes: { round: newId(), stamps: [] } };
+    setTimeout(() => { if (room.live === live) live.steps = steps; }, 400);
+    setTimeout(() => {
+      if (room.live !== live || mockAiRooms.get(key) !== room) return;
+      const answer = passage
+        ? `这是开发版的模拟回答。眼前这一页从这一段讲起 [P${passage}]。${spot.selection ? "选中的那句也看了。" : ""}`
+        : "这是开发版的模拟回答。眼前这一页没有读出字。";
+      room.messages.push({ who: "ai", text: answer, steps: live.steps, ending: "done" });
+      room.live = null;
+    }, 1000);
+    return null;
+  },
+  reader_ai_live: ({ session }) => {
+    const room = mockAiRooms.get(String(session));
+    if (!room?.reader) throw "AI_SESSION_CLOSED";
+    return structuredClone({ messages: room.messages, live: room.live });
+  },
+  reader_ai_stop: ({ session }) => {
+    const room = mockAiRooms.get(String(session));
+    if (room?.live) {
+      room.messages.push({ who: "ai", text: room.live.text, steps: room.live.steps, ending: "stopped" });
+      room.live = null;
+    }
+    return null;
+  },
+  reader_ai_clear: ({ session }) => {
+    mockAiRooms.delete(String(session));
+    return null;
   },
   graph_get: () => mockGraph ??= buildMockGraph(),
   graph_local: ({ uid }) => mockLocal(String(uid)),
@@ -951,7 +1002,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (!mcpRemote.on) throw new Error("云端已关闭");
     if (mcpRemote.pair) return mcpRemote.pair;
     if (mcpAsk) throw new Error("待确认");
-    const pair = { code: "4817", until: Math.floor(Date.now() / 1000) + 120 };
+    const pair = { code: "4817", until: Math.floor(Date.now() / 1000) + 120, seconds: 120 };
     mcpRemote.pair = pair;
     setTimeout(() => {
       if (mcpRemote.pair !== pair) return;
@@ -1431,9 +1482,6 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (o.title === "导入 .xmind") return ["/Users/mock/Downloads/导图示例.xmind", "/Users/mock/Downloads/课程笔记.xmind"];
     // 文献库「＋ 新建 › 入库文件…」（2.0.0 第 17 期）
     if (o.multiple && o.title === "入库的文件") return ["/Users/mock/Downloads/Lindqvist 2021 - Open data.pdf", "/Users/mock/Downloads/refs.bib"];
-    // 排版：规范文档（多选）、要排的论文
-    if (o.multiple) return ["/Users/mock/Documents/学校规范/某某大学本科毕业论文撰写规范（示例）.docx", "/Users/mock/Documents/学校规范/论文模板.docx"];
-    if (o.title?.includes("要排版的论文")) return "/Users/mock/Documents/毕业论文/论文二稿.docx";
     if (o.directory) {
       if (o.title?.includes("整库导出的文件夹")) return "/Users/mock/Pith Dev/exports/Pith 导出 20261109-130000";
       if (o.title?.includes("导出到")) return "/Users/mock/Pith Dev/exports";

@@ -178,6 +178,46 @@ fn continuous_events_run_at_the_batch_deadline() {
     assert_eq!(pending["Notes"].paths.len(), 2);
 }
 
+/// 外面只改了大小写：增量扫描不把旧拼法当成还在（大小写不敏感的卷上旧拼法也 stat 得到）
+#[test]
+fn case_only_renames_drop_the_old_spelling() {
+    let dir = temp_dir("studio-index-case");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let c = studio_index::open(&dir).unwrap();
+    fs::write(studio.notes().join("abc.md"), "---\nid: a\nclaim: 甲\n---\n正文").unwrap();
+    studio_index::sync(&c, &studio, &studio_index::TREES.map(str::to_string), false, true).unwrap();
+    fs::rename(studio.notes().join("abc.md"), studio.notes().join("ABC.md")).unwrap();
+    let paths = || -> Vec<String> {
+        c.prepare("SELECT path FROM search.studio_files WHERE kind = 'note' ORDER BY path").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    studio_index::sync(&c, &studio, &["Notes/abc.md".into(), "Notes/ABC.md".into()], false, false).unwrap();
+    assert_eq!(paths(), ["Notes/ABC.md"]);
+    // 只来了旧拼法的事件也一样
+    fs::rename(studio.notes().join("ABC.md"), studio.notes().join("Abc.md")).unwrap();
+    studio_index::sync(&c, &studio, &["Notes/ABC.md".into()], false, false).unwrap();
+    studio_index::sync(&c, &studio, &["Notes/Abc.md".into()], false, false).unwrap();
+    assert_eq!(paths(), ["Notes/Abc.md"]);
+}
+
+#[test]
+fn sources_retry_backs_off_and_new_events_keep_the_wait() {
+    assert_eq!(sources_retry(1), DEBOUNCE);
+    assert_eq!(sources_retry(2), DEBOUNCE * 2);
+    assert_eq!(sources_retry(5), DEBOUNCE * 16);
+    assert_eq!(sources_retry(40), SOURCES_RETRY_MAX);
+    assert!((1..60).all(|n| sources_retry(n) <= sources_retry(n + 1)));
+
+    let now = Instant::now();
+    let hold = now + sources_retry(6);
+    let mut pending = BTreeMap::new();
+    pending.insert("Sources", Pending { at: hold, deadline: hold, hold: Some(hold), paths: HashSet::new() });
+    queue(&mut pending, "Sources", "Sources/新放的.pdf", now);
+    assert_eq!(pending["Sources"].at, hold);
+    assert_eq!(pending["Sources"].paths.len(), 1);
+}
+
 #[test]
 fn recovering_a_failed_watch_reconciles_unseen_files() {
     let dir = temp_dir("studio-watch-recovery");

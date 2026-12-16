@@ -29,6 +29,9 @@ test("存着的位置大小读回来；没存、坏了的放左下角", () => {
     assert.equal(box.x, 16);
     assert.equal(box.y + box.h <= 800, true);
   }
+  const fallback = savedBox(null, 1000, 800, Number.NaN);
+  assert.equal(Number.isFinite(fallback.x) && Number.isFinite(fallback.y), true);
+  assert.equal(fallback.x >= 0 && fallback.y >= 0 && fallback.y + fallback.h <= 800, true);
 });
 
 test("回答里的原文编号换成 [n]，同一段同一个号，几段一起的拆开；网页编号原样", () => {
@@ -37,6 +40,7 @@ test("回答里的原文编号换成 [n]，同一段同一个号，几段一起�
     refs: ["P12", "P13", "P14"],
   });
   assert.deepEqual(numberRefs("没有编号"), { text: "没有编号", refs: [] });
+  assert.deepEqual(numberRefs("合写 [P12/P13]"), { text: "合写 [1][2]", refs: ["P12", "P13"] });
 });
 
 test("拉进来：只选中一个就拉到它下面，没选、选了几个、选的是概要都拉到中心主题下", () => {

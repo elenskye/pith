@@ -6,7 +6,7 @@ import { FileX, Lock, X } from "lucide-react";
 import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
-import { money } from "@/shared/format";
+import { clampTo, money } from "@/shared/format";
 import { MetadataSettingsSection } from "@/metadata/MetadataSettings";
 import { ImportPage } from "@/import/ImportPage";
 import "@/styles/st-skills.css";
@@ -177,13 +177,17 @@ function TextSettings() {
           <div className="st-v">
             <form
               className="st-inline"
+              noValidate
               onSubmit={(e) => {
                 e.preventDefault();
-                const n = Number(new FormData(e.currentTarget).get("limit"));
-                if (Number.isFinite(n)) void save(Math.round(n));
+                const input = e.currentTarget.elements.namedItem("limit") as HTMLInputElement;
+                const n = clampTo(input.value, v.pdfPageRange, true);
+                if (n === null) return void (input.value = String(v.settings.pdfPageLimit));
+                input.value = String(n);
+                if (n !== v.settings.pdfPageLimit) void save(n);
               }}
             >
-              <input name="limit" type="number" min={1} max={2000} defaultValue={v.settings.pdfPageLimit} className="pith-field pith-field--s st-num" aria-label="PDF 页数上限" />
+              <input name="limit" type="number" min={v.pdfPageRange[0]} max={v.pdfPageRange[1]} defaultValue={v.settings.pdfPageLimit} className="pith-field pith-field--s st-num" aria-label="PDF 页数上限" />
               <span className="st-sm">页</span>
               <button type="submit" className="pith-link">
                 存好

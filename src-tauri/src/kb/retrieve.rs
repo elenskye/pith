@@ -370,34 +370,6 @@ pub fn title_line(s: &Source) -> String {
     t
 }
 
-/// 检索结果写成给模型看的文字：每段前面是它的编号 [P123]
-#[cfg(test)]
-pub fn format(q: &str, f: &Found) -> String {
-    if f.hits.is_empty() {
-        let mut s = format!("原文里没有找到和「{q}」有关的段落（范围里 {} 份材料）。", f.materials);
-        if let Some(n) = &f.note {
-            s.push_str(&format!("\n{n}"));
-        }
-        return s;
-    }
-    let how = match (f.mode, f.reranked) {
-        ("semantic", true) => "按意思和词找、重排过",
-        ("semantic", false) => "按意思和词找",
-        (_, true) => "按词找、重排过",
-        _ => "按词找",
-    };
-    let mut out = format!("原文里和「{q}」最相关的 {} 段（{how}）：\n", f.hits.len());
-    if let Some(n) = &f.note {
-        out.push_str(&format!("（{n}）\n"));
-    }
-    for h in &f.hits {
-        out.push('\n');
-        out.push_str(&hit_text(h));
-    }
-    out.push_str(CITE_HINT);
-    out
-}
-
 /// 一段命中写成给模型看的几行：开头是编号 `[P123]`（证据账只认打头的编号，`cite::leading`），有译本时下一行「对照」
 pub fn hit_text(h: &Hit) -> String {
     let unit = if h.passage.unit_label.is_empty() || h.passage.key.is_empty() { String::new() } else { format!(" · {}", h.passage.unit_label) };

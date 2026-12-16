@@ -64,7 +64,7 @@ fn answer(env: &RefEnv, uid: &str, q: &str, refs: &[refs::Ref]) -> (harness::Out
 fn the_plan_ticks_one_item_at_a_time_and_stays_out_of_the_ledger() {
     let c = memory_db();
     kb_with_note(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     let env = RefEnv { db: DbEnv(Mutex::new(c)), me: uid.clone() };
     let (o, events) = answer(&env, &uid, "分几步找一找分工受什么限制", &[]);
     assert_eq!(o.ending, Ending::Done);
@@ -89,7 +89,7 @@ fn the_plan_ticks_one_item_at_a_time_and_stays_out_of_the_ledger() {
 
 /// 一段以前的对话：问了一句、读了一段、引了它
 fn old_conversation(c: &Connection, p: i64) -> String {
-    let uid = store::create(c, "斯密为什么说分工受市场范围限制", None, None, NOW).unwrap();
+    let uid = store::create(c, "斯密为什么说分工受市场范围限制", NOW).unwrap();
     store::add_message(c, &uid, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？", "sent": "x" }), NOW).unwrap();
     let turns = vec![
         Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "k".into(), name: "pith_search".into(), input: json!({ "q": "分工" }), signature: None }] },
@@ -107,7 +107,7 @@ fn only_named_conversations_can_be_read_and_their_citations_still_open() {
     let p = kb_with_note(&c);
     let old = old_conversation(&c, p);
     let other = old_conversation(&c, p);
-    let me = store::create(&c, "接着聊", None, None, NOW).unwrap();
+    let me = store::create(&c, "接着聊", NOW).unwrap();
     let before: Vec<(i64, String)> = c.prepare("SELECT id, body FROM messages ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
 
     // 没点名：读不了（不是翻全部历史的口子）
@@ -147,7 +147,7 @@ fn a_named_conversation_lists_only_the_evidence_of_the_branch_it_shows() {
     store::add_variant(&c, &old, first, "换个问法", &json!({ "text": "换个问法", "sent": "换个问法" }), NOW).unwrap();
     run::save_reply(&c, &old, "pith", None, &json!({ "paragraphs": ["没读原文的回答"] }), NOW).unwrap();
     assert!(evidence::list(&c, &old).unwrap().iter().any(|e| e.key == format!("P{p}")), "库里的账还记着那一支读的");
-    let me = store::create(&c, "接着聊", None, None, NOW).unwrap();
+    let me = store::create(&c, "接着聊", NOW).unwrap();
     let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into() };
     let conv = store::get(&c, &me).unwrap();
     let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着上次的说", "2026-12-05", None, None, std::slice::from_ref(&named)).unwrap();
@@ -171,7 +171,7 @@ fn a_project_conversation_reads_another_projects_conversation_read_only() {
     let (a, b) = (made("论文", "thesis"), made("读书会", "wn-club"));
     let old = old_conversation(&c, p);
     projects::set_conversation(&c, &old, Some(&b)).unwrap();
-    let me = store::create(&c, "写论文", None, None, NOW).unwrap();
+    let me = store::create(&c, "写论文", NOW).unwrap();
     projects::set_conversation(&c, &me, Some(&a)).unwrap();
     let rows = |c: &Connection| -> Vec<(i64, String)> { c.prepare("SELECT id, body FROM messages WHERE conversation_id = (SELECT id FROM conversations WHERE uid = ?1) ORDER BY id").unwrap().query_map([&old], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
     let projects_of = |c: &Connection| (projects::of_conversation(c, &old).unwrap().map(|p| p.uid), projects::of_conversation(c, &me).unwrap().map(|p| p.uid), projects::list(c).unwrap().len());
@@ -193,7 +193,7 @@ fn the_dev_brain_reads_the_named_conversation_with_the_tool() {
     let c = memory_db();
     let p = kb_with_note(&c);
     let old = old_conversation(&c, p);
-    let me = store::create(&c, "接着聊", None, None, NOW).unwrap();
+    let me = store::create(&c, "接着聊", NOW).unwrap();
     let env = RefEnv { db: DbEnv(Mutex::new(c)), me: me.clone() };
     let named = refs::Ref { kind: "chat".into(), uid: old, title: "斯密为什么说分工受市场范围限制".into() };
     let (o, _) = answer(&env, &me, "接着上次的说", &[named]);
@@ -204,7 +204,7 @@ fn the_dev_brain_reads_the_named_conversation_with_the_tool() {
 #[test]
 fn compaction_hands_open_plan_items_to_the_writer_but_does_not_keep_the_plan_verbatim() {
     let c = memory_db();
-    let uid = store::create(&c, "长", None, None, NOW).unwrap();
+    let uid = store::create(&c, "长", NOW).unwrap();
     for n in 0..3 {
         store::add_message(&c, &uid, "you", &json!({ "text": format!("第{n}问"), "sent": format!("第{n}问") }), NOW).unwrap();
         let plan = json!([{ "content": "读第二篇综述", "status": if n == 2 { "in_progress" } else { "completed" } }, { "content": "写对照表", "status": "pending" }]);

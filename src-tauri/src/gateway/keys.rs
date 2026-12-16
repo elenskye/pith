@@ -1,4 +1,4 @@
-//! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Mathpix 沿用以前的（排版 Agent、v0.4 概念研究、v0.3 事实调查当初各存的那一把，一家一把、几处共用），
+//! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Mathpix 沿用以前的（v0.2、v0.4 概念研究、v0.3 事实调查当初各存的那一把，一家一把、几处共用），
 //! 1.1.0 加 Google 一把（Gemini 的 API Key），1.3.4 加 Meta、阿里云百炼、阶跃星辰、Kimi、OpenRouter 五把。
 //! DeepSeek 那一把活在 Tauri 管着的 `KeyState` 里，「填过没有」的设置键照旧是 `research.key_saved.deepseek`。
 //! Vertex AI 不用密钥，用 gcloud 的 ADC（`vertex`）。存法照 `agent::secret`：正式版钥匙串，开发版、测试在内存或
@@ -64,7 +64,7 @@ pub fn mathpix_pair(app_id: &str, app_key: &str) -> String {
     format!("{}:{}", app_id.trim(), app_key.trim())
 }
 
-/// 网关自己管的几把（别的几把在排版 Agent、`KeyState` 和上面的 `openai_or_mathpix`）
+/// 网关自己管的几把（别的几把在 `agent`（Anthropic）、`KeyState` 和上面的 `openai_or_mathpix`）
 pub fn gateway_secret(which: ApiKey) -> &'static Secret {
     static GOOGLE: OnceLock<Secret> = OnceLock::new();
     static META: OnceLock<Secret> = OnceLock::new();
@@ -121,7 +121,7 @@ pub fn key_of(p: Provider) -> Option<ApiKey> {
 }
 
 pub fn secret<'a>(app: &'a AppHandle, which: ApiKey) -> &'a Secret {
-    // 几把密钥都活在 Tauri 管着的状态里（排版 Agent、`KeyState` 各一份，OpenAI、Mathpix 和网关的在进程级的静态变量里）
+    // 几把密钥都活在 Tauri 管着的状态里（`agent`（Anthropic）、`KeyState` 各一份，OpenAI、Mathpix 和网关的在进程级的静态变量里）
     let agent: tauri::State<'a, AgentState> = app.state();
     let key_state: tauri::State<'a, KeyState> = app.state();
     secret_of(which, agent.inner(), key_state.inner())

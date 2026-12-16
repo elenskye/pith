@@ -3,7 +3,8 @@
 //! - 主模型回复是结论（推荐、判断、方案）时第一行只写 `[结论]`（全角 `【结论】` 也认）。记号不给站主看：流式输出先攒住开头几个字
 //!   （`Head`），回答正文（`harness::answer_text`）、导出里都去掉；给模型看的 `turns` 留原样（只往后追加，缓存才命中）。
 //! - 标了结论、要收尾、开关开着、这一回还没有一次成功交回的 auditor：退回（状态行「退回：先对峙」，追加一条程序的话 `NUDGE`），
-//!   一回最多退回 `MAX_RETREATS` 次，再标照常放行、`Outcome::unconfronted` 记一笔。最后一轮（不许调工具）不退回。
+//!   一回最多退回 `MAX_RETREATS` 次，再标照常放行、`Outcome::unconfronted` 记一笔。最后一轮（不许调工具）不退回；
+//!   这一回 auditor 没跑成过（月上限、鉴权、额度、断网，结果后面接了 `failed` 那句）也不退回。
 //! - 一回里 auditor 最多成功派 `MAX_AUDITS` 次，再派的直接回 `TOO_MANY`（worker、member 照旧）。开关关着不退回、不限次数。
 //! - 每次 auditor 成功交回，摘要原文、模型、第几轮收进 `Outcome::rebuttals`，界面在回答下面单独一块「反方」。
 //!
@@ -31,6 +32,17 @@ pub const TOO_MANY: &str = "这一回已经对峙两轮了，直接写回答。"
 
 /// 状态行那一格
 pub const STEP: &str = "退回：先对峙";
+
+/// auditor 没跑成时接在它的结果后面的那句开头（`tally` 照它认出这一回 auditor 没跑成过）
+const FAILED: &str = "（程序：auditor 没跑成：";
+
+/// auditor 没跑成（月上限、鉴权、额度、断网、模型不在）：接在结果后面给主模型的话。`why` 只取第一句
+pub fn failed(why: &str) -> String {
+    let why = why.trim();
+    let first = why.find('。').map_or(why, |i| &why[..i]);
+    let first = if first.trim().is_empty() { "出错了" } else { first.trim() };
+    format!("\n\n{FAILED}{}。不用再派，这一条结论直接写。）", crate::text::short(first, 60))
+}
 
 /// 一轮反方意见（存进回答的 body：`rebuttals`）
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,11 +286,12 @@ pub fn rebuttals_in(turns: &[Message]) -> Vec<Rebuttal> {
     rebuttals_from(turns, 1)
 }
 
-/// 这一回（站主最后那句话以后）到现在：成功交回的 auditor 几次、退回过几次
-pub fn tally(msgs: &[Message]) -> (usize, usize) {
+/// 这一回（站主最后那句话以后）到现在：成功交回的 auditor 几次、退回过几次、auditor 没跑成过没有（ASK 卡续答以后照样记得）
+pub fn tally(msgs: &[Message]) -> (usize, usize, bool) {
     let start = msgs.iter().rposition(from_owner).map_or(0, |i| i + 1);
     let since = &msgs[start..];
-    (rebuttals_from(since, 1).len(), since.iter().filter(|m| is_nudge(m)).count())
+    let failed = since.iter().flat_map(|m| &m.parts).any(|p| matches!(p, Part::ToolResult { output, .. } if output.contains(FAILED)));
+    (rebuttals_from(since, 1).len(), since.iter().filter(|m| is_nudge(m)).count(), failed)
 }
 
 #[cfg(test)]
@@ -337,7 +350,18 @@ mod tests {
             call("d", "auditor"),
             result("d", json!({ "摘要": "", "结束": "超过月上限" })),
         ];
-        assert_eq!(tally(&msgs), (1, 1), "上一问的不算；worker、没做完的不算；退回的那条不算站主的话");
+        assert_eq!(tally(&msgs), (1, 1, false), "上一问的不算；worker、没做完的不算；退回的那条不算站主的话");
+        // auditor 没跑成、接了程序那句：续答时照样记得
+        let mut broke = msgs.clone();
+        broke.push(call("e", "auditor"));
+        broke.push(result("e", json!({ "摘要": "", "结束": "未完成：超过月上限" })));
+        if let Some(Part::ToolResult { output, .. }) = broke.last_mut().unwrap().parts.last_mut() {
+            output.push_str(&super::failed("超过月上限。下个月再说。"));
+        }
+        assert_eq!(tally(&broke), (1, 1, true));
+        assert!(super::failed("密钥不对。去设置里换。").contains("auditor 没跑成：密钥不对。不用再派"));
+        broke.push(Message::user("下一问"));
+        assert!(!tally(&broke).2, "上一问没跑成的不算这一回");
         let r = rebuttals_in(&msgs[3..]);
         assert_eq!(r.len(), 1);
         assert_eq!((r[0].round, r[0].model.as_str(), r[0].text.as_str()), (1, "neon", "反方：样本太小。"));

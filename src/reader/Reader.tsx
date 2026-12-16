@@ -35,6 +35,8 @@ import {
 } from "lucide-react";
 import { AppMarks, EditorViewer, compactPlan, readOutline, renderThumbnail, type AppMark, type AppMarkDraft, type AppMarkTool, type OutlineEntry, type Plan, type SignatureInput } from "@elenskye/engine-pdf-web";
 import { api, type Annotation, type Copied, type CopyRequest, type PdfInfo, type ReadingState } from "@/shared/ipc";
+import { Mark } from "@/shared/marks";
+import { ReaderAi, useReaderAiKeys } from "@/aside/ReaderAi";
 import { useMutate, useUi } from "@/shared/ui";
 import { Menu, Select, type MenuEntry } from "@/shared/controls";
 import { COLORS, DEFAULT_COLOR, excerptForCopy, pageSpan } from "./colors";
@@ -105,6 +107,11 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
   const [popup, setPopup] = useState<{ x: number; y: number; text: string; page: number; last: number } | null>(null);
   const [menu, setMenu] = useState<null | "shapes" | "more">(null);
   const [cited, setCited] = useState(false);
+  // AI 侧栏（3.4.0 第 8 期）：开过一次才建；收起只是藏起来，换 PDF、关阅读器就清掉
+  const [ai, setAi] = useState(false);
+  const [aiUsed, setAiUsed] = useState(false);
+  if (ai && !aiUsed) setAiUsed(true);
+  useReaderAiKeys(ai, setAi);
   const shapesBtn = useRef<HTMLButtonElement>(null);
   const moreBtn = useRef<HTMLButtonElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
@@ -605,6 +612,16 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
     { key: "open", label: "用系统程序打开", onPick: openSystem },
   ];
 
+  // 侧栏回答里的编号在这一份里：翻到那一页、亮出那一段（和引用点开同一套）
+  const spotlight = async (passage: number) => {
+    const v = viewer.current;
+    const spot = await api.kbPassageMarks(passage).catch(() => null);
+    if (!v || viewer.current !== v || !spot || spot.page < 1 || spot.page > pages) return;
+    if (spot.rects.length) v.spotlight(spot.page, spot.rects, { scroll: true });
+    else v.goToPage(spot.page);
+    setCited(spot.rects.length > 0);
+  };
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* 工具栏；标题栏藏在这条下面（titleBarStyle: Overlay）：左边让出红绿灯，整条能拖动窗口 */}
@@ -691,9 +708,12 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
           <PanelRight size={15} />
           {list.length > 0 && <span className="num">{list.length}</span>}
         </ToolButton>
+        <ToolButton onClick={() => setAi((s) => !s)} title="AI（⌘J）" active={ai}>
+          <Mark path="icons/ai" className="rd-ai" />
+        </ToolButton>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
         {left && status === "ready" && viewer.current?.document && <Side mode={left} onMode={setLeft} viewer={viewer.current} pages={pages} current={page.n} onGo={go} />}
         <div className="relative min-w-0 flex-1">
           <div ref={containerRef} tabIndex={0} className={`rl-viewer absolute inset-0 overflow-auto outline-none rd-tool-${tool}`} onPointerUp={onPointerUp} onScroll={onViewerScroll}>
@@ -782,6 +802,10 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
             onDelete={(id) => void remove([id])}
             onCopy={(a) => void copy(excerptForCopy(a.text ?? "", pageSpan(a.pageLabel, a.pageIndex, !!a.position?.nextPageRects?.length), a.pageIndex))}
           />
+        )}
+        {aiUsed && (
+          <ReaderAi source={file !== undefined ? { file } : { attachment: attachmentId }} open={ai} close={() => setAi(false)}
+            spot={() => ({ page: page.n })} scope={containerRef.current} jump={(id) => void spotlight(id)} />
         )}
       </div>
 

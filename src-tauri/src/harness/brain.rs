@@ -6,6 +6,7 @@
 //! 照站主设的权限，直接做的回答里留一行，要问的出改库卡。
 //! 话里有「补全」（第 17 期）：`pith_library_complete`（不写条目号 = 最近入库的那一批）→ 说一句。
 //! 问题里有网址：先 `pith_web_fetch` 取回那一页，回答里引它的一段。
+//! 阅读器的 AI 侧栏：读 `<reading>` 里眼前这一页的第一段（`pith_read_source`），回答引它的编号。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
 use serde_json::json;
@@ -196,7 +197,7 @@ fn tidy_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     Some(Turn::text(format!("（模拟）整理好了。{}", said.join("；"))))
 }
 
-/// 补全（第 17 期）：「补全」→ `library_complete`（最近入库的那一批）→ 照它交回的说一句
+/// 补全（第 17 期）：「补全」→ `pith_library_complete`（最近入库的那一批）→ 照它交回的说一句
 fn complete_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     if !(question(req).contains("补全") && req.tools.iter().any(|t| t.name == "pith_library_complete")) {
         return None;
@@ -239,6 +240,26 @@ fn map_turn(req: &Request, q: &str, done: &[(String, String)]) -> Option<Turn> {
     Some(Turn::text(format!("这是开发版的模拟回答，没有联网、不花钱。{what}{line}")))
 }
 
+/// 原文阅读器的 AI 侧栏（3.4.0 第 8 期，`reader::ai`）：读眼前这一页的第一段（`pith_read_source`），回答引它的编号
+fn reader_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    if !req.system.first()?.text.contains("你在 Pith 的原文阅读器里") {
+        return None;
+    }
+    let text = req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty())?;
+    let (_, reading) = text.rsplit_once("<reading>\n")?;
+    let (reading, _) = reading.split_once("\n</reading>")?;
+    let reading: serde_json::Value = serde_json::from_str(reading).ok()?;
+    let first = reading["passages"].as_array().and_then(|l| l.first()).and_then(|p| p["id"].as_str()).map(str::to_string);
+    let Some(first) = first else {
+        return Some(Turn::text("这是开发版的模拟回答，没有联网、不花钱。眼前这一页没有读出字。"));
+    };
+    if !done.iter().any(|(n, _)| n == "pith_read_source") {
+        return Some(Turn { text: "我先读一下眼前这一段。".into(), calls: vec![("pith_read_source".into(), json!({ "passage": first, "around": 1 }))], ..Default::default() });
+    }
+    let selected = if reading["selection"].is_string() { "选中的那句也看了。" } else { "" };
+    Some(Turn::text(format!("这是开发版的模拟回答，没有联网、不花钱。眼前这一页从这一段讲起 [{first}]。{selected}")))
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         // 压缩（2.0.0 第 10 期）：照四节写一份摘要，引对话里出现过的头两个编号
@@ -253,6 +274,7 @@ pub fn brain() -> Brain {
             return Turn::text("（模拟）先写到这里。");
         }
         if let Some(t) = map_turn(req, &q, &done)
+            .or_else(|| reader_turn(req, &done))
             .or_else(|| init_turn(req, &done))
             .or_else(|| ref_turn(req, &done))
             .or_else(|| plan_turn(req, &done))

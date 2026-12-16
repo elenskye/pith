@@ -399,13 +399,68 @@ fn no_retreat_when_it_cannot_lead_to_an_audit() {
     let main = MockModel::scripted(catalog::model(MAIN).unwrap(), vec![Turn::call("delegate", task("auditor", "审：推荐 A")), Turn::text("[结论]\n推荐 A。"), Turn::text("不应发出")]);
     let (out, _) = go_with(&main, &env, ask(), true, Limits::default(), 0.0, &AtomicBool::new(false));
     let (handoff, _) = result(&out.turns[1], 0);
-    let data: Value = serde_json::from_str(handoff).unwrap();
+    let data: Value = serde_json::Deserializer::from_str(handoff).into_iter::<Value>().next().unwrap().unwrap();
     assert!(data["结束"].as_str().unwrap().starts_with("未完成：") && data["结束"].as_str().unwrap().contains("月上限"), "{data}");
-    assert_eq!(main.requests().len(), 2);
+    assert!(handoff.contains("auditor 没跑成") && handoff.contains("不用再派"), "{handoff}");
+    assert_eq!(main.requests().len(), 2, "月上限不换模型重试");
     assert_eq!(retreats(&out), 0);
     assert!(out.unconfronted);
     assert!(out.rebuttals.is_empty());
     assert_eq!(out.text, "推荐 A。");
+}
+
+/// 子代理那一格的模型报鉴权错：换对话的模型重试一次，成了就照常算一轮对峙；状态行标「退回对话」
+#[test]
+fn a_subagent_auth_error_is_retried_once_with_the_chat_model() {
+    use crate::gateway::{ErrorKind, GateError};
+    let env = ChildEnv::new(|_, _| Turn { error: Some(GateError::new(ErrorKind::Auth, "密钥不对。到设置里换。")), ..Default::default() });
+    // 主模型的脚本里夹着子代理重试的那一轮（重试用的就是对话的模型）
+    let main = MockModel::scripted(
+        catalog::model(MAIN).unwrap(),
+        vec![Turn::call("delegate", task("auditor", "审：推荐 A")), Turn::text("反方：换了模型也看了。"), Turn::text("[结论]\n推荐 A。")],
+    );
+    let (out, _) = go(&main, &env, ask(), true, Limits::default());
+    assert_eq!(env.sent.load(Ordering::SeqCst), 1, "子代理那一格只试一次");
+    assert_eq!(main.requests().len(), 3);
+    assert_eq!(main.requests()[1].messages[0].text(), "审：推荐 A", "重试发的是同一个任务");
+    let label = catalog::model(MAIN).unwrap().label;
+    assert!(out.steps.iter().any(|s| s.text == format!("退回对话 · {label}")), "{:?}", out.steps);
+    assert_eq!(out.rebuttals.len(), 1);
+    assert_eq!(out.rebuttals[0].model, catalog::model(MAIN).unwrap().api_model);
+    assert_eq!(retreats(&out), 0);
+    assert!(!out.unconfronted);
+    assert_eq!(out.text, "推荐 A。");
+}
+
+/// auditor 换了模型也没跑成：不再为这一条结论退回，交回的话里写清没跑成、不用再派；按没对峙成放行
+#[test]
+fn a_failed_auditor_lets_the_conclusion_through_without_more_retreats() {
+    use crate::gateway::{ErrorKind, GateError};
+    let busy = || Turn { error: Some(GateError::new(ErrorKind::Busy, "额度用完了。等一会儿再试。")), ..Default::default() };
+    let env = ChildEnv::new(move |_, _| busy());
+    let main = MockModel::scripted(
+        catalog::model(MAIN).unwrap(),
+        vec![Turn::text("[结论]\n草稿。"), Turn::call("delegate", task("auditor", "审：草稿")), busy(), Turn::text("[结论]\n推荐 A。"), Turn::text("不应发出")],
+    );
+    let (out, _) = go(&main, &env, ask(), true, Limits::default());
+    assert_eq!(retreats(&out), 1, "第一次没派过退回；auditor 没跑成以后不再退回");
+    assert_eq!(main.requests().len(), 4);
+    let handoff = out.turns.iter().flat_map(|m| &m.parts).find_map(|p| match p {
+        Part::ToolResult { output, .. } => Some(output.clone()),
+        _ => None,
+    }).unwrap();
+    assert!(handoff.contains("auditor 没跑成：额度用完了。不用再派"), "{handoff}");
+    assert!(out.unconfronted);
+    assert!(out.rebuttals.is_empty());
+    assert_eq!(out.text, "推荐 A。");
+
+    // 停在 ASK 卡上、答了接着开的一回：照对话记得没跑成，标结论直接放行
+    let history: Vec<Message> = std::iter::once(Message::user("A 和 B 选哪个？")).chain(out.turns[..out.turns.len() - 1].iter().cloned()).collect();
+    let main = MockModel::scripted(catalog::model(MAIN).unwrap(), vec![Turn::text("[结论]\n还是 A。"), Turn::text("不应发出")]);
+    let (out, _) = go(&main, &ChildEnv::new(|_, _| panic!("没派")), history, true, Limits::default());
+    assert_eq!(main.requests().len(), 1);
+    assert_eq!(retreats(&out), 0);
+    assert!(out.unconfronted);
 }
 
 /// auditor 交回就发反方（不等同一批别的子代理）；同一批两个 auditor，后派的先交回也等先派的，轮数照派的先后，和存下的一样

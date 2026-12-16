@@ -93,6 +93,12 @@
       "retry": true
     },
     {
+      "kind": "locked",
+      "message": "Pith 的库正忙。",
+      "hint": "等几秒再调用。",
+      "retry": true
+    },
+    {
       "kind": "failed",
       "message": "Pith 暂时无法完成这项操作。",
       "hint": "请用户检查 Studio 或数据库。",

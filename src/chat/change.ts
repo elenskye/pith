@@ -64,6 +64,13 @@ export function changeSaid(card: AskCard, a: ChangeAnswer): { checked: number; t
 }
 
 /** 卡上头那一个总勾：全勾了点了全不勾，否则全勾 */
+/** 卡上一开始勾着的：再出的卡（「先关 Word」）照站主上次勾的，否则全勾 */
+export function initialChecked(card: AskCard): string[] {
+  const all = (card.changes ?? []).map((c) => c.id);
+  const kept = card.checked?.length ? all.filter((id) => card.checked!.includes(id)) : [];
+  return kept.length ? kept : all;
+}
+
 export function toggleAll(all: string[], checked: string[]): string[] {
   return all.every((id) => checked.includes(id)) ? [] : [...all];
 }

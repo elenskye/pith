@@ -334,3 +334,168 @@ fn new_and_renamed_notes_preserve_an_occupied_target() {
     assert_eq!(fs::read_to_string(&old).unwrap(), "旧笔记");
     assert!(log_list(&studio, 10).unwrap().is_empty());
 }
+
+fn superseding(claim: &str, old: &str) -> String {
+    format!("---\nclaim: {}\nconfidence: 中\nsupersedes: {old}\n---\n## 结论\n## 依据", json!(claim))
+}
+
+/// 取代不能绕成环：两篇互相取代、三篇绕一圈都拦下；不成环的照写
+#[test]
+fn supersedes_cycles_are_rejected() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-supersede-cycle");
+    let studio = Studio::new(dir.join("Studio"));
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |edit, text: &str| store(&dir, &studio, edit, text, "pith", "", &local);
+    let a = save(Edit::Save(None), &note("甲", "## 结论\n## 依据")).unwrap().id;
+    let b = save(Edit::Save(None), &superseding("乙", &a)).unwrap().id;
+    let cycle = |r: Result<Saved, EditError>| matches!(r, Err(EditError::Rejected(ref why)) if why.contains("互相取代"));
+    assert!(cycle(save(Edit::Save(Some(&a)), &superseding("甲", &b))), "两篇互相取代");
+    assert!(cycle(save(Edit::Save(Some(&a)), &superseding("甲", &a))), "取代自己");
+    let c = save(Edit::Save(None), &superseding("丙", &b)).unwrap().id;
+    assert!(cycle(save(Edit::Save(Some(&a)), &superseding("甲", &c))), "三篇绕一圈");
+    assert!(matches!(supersede(&dir, &studio, &a, &c, "pith", None), Err(EditError::Rejected(ref why)) if why.contains("互相取代")));
+    // 换掉原来的取代关系不算环：丙原来取代乙，改成取代甲
+    supersede(&dir, &studio, &c, &a, "pith", None).unwrap();
+    // 合并：乙并进甲；丙取代甲，甲再取代丙就成环
+    assert!(cycle(save(Edit::Merge { keep: &a, drop: &b }, &superseding("甲", &c))));
+    save(Edit::Merge { keep: &a, drop: &b }, &note("甲", "## 结论\n## 依据")).unwrap();
+    assert_eq!(log_list(&studio, 100).unwrap().iter().filter(|r| r.entry.action == "merge").count(), 1);
+}
+
+/// 外面放进来、没有编号的笔记也算相似笔记（交回路径），能按这个路径并掉
+#[test]
+fn notes_without_ids_are_similar_by_path_and_can_be_merged() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-idless-similar");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let outside = studio.notes().join("外面放的.md");
+    fs::write(&outside, "# 人口普查的抽样误差估计\n按地区分层").unwrap();
+    let c = studio_index::open(&dir).unwrap();
+    studio_index::sync(&c, &studio, &studio_index::TREES.map(str::to_string), false, true).unwrap();
+    let claim = "人口普查的抽样误差估计";
+    let saved = store(&dir, &studio, Edit::Save(None), &note(claim, "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    assert_eq!(saved.similar, ["Notes/外面放的.md"]);
+    let merged = store(&dir, &studio, Edit::Merge { keep: &saved.id, drop: "Notes/外面放的.md" }, &note(claim, "## 结论\n按地区分层\n## 依据"), "pith", "", &local).unwrap();
+    assert_eq!(merged.id, saved.id);
+    assert!(!outside.exists());
+    assert!(matches!(store(&dir, &studio, Edit::Merge { keep: &saved.id, drop: "Notes/不在.md" }, &note(claim, "## 结论\n## 依据"), "pith", "", &local), Err(EditError::Missing)));
+}
+
+/// 撤回时笔记所在的子文件夹换成了软链接：不撤，链接那头的文件不动
+#[test]
+fn undo_refuses_a_subfolder_replaced_by_a_symlink() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-undo-symlink");
+    let studio = Studio::new(dir.join("Studio"));
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let saved = store(&dir, &studio, Edit::Save(None), &note("甲", "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let sub = studio.notes().join("分类");
+    fs::create_dir(&sub).unwrap();
+    fs::rename(studio.abs(&saved.path).unwrap(), sub.join("甲.md")).unwrap();
+    let updated = store(&dir, &studio, Edit::Save(Some(&saved.id)), &note("甲", "## 结论\n改过\n## 依据"), "pith", "", &local).unwrap();
+    assert_eq!(updated.path, "Notes/分类/甲.md");
+    let elsewhere = dir.join("别处");
+    fs::rename(&sub, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &sub).unwrap();
+    let after = fs::read_to_string(elsewhere.join("甲.md")).unwrap();
+    let err = log_undo(&dir, &studio, &updated.log_id).unwrap_err();
+    assert!(err.contains("软链接"), "{err}");
+    assert_eq!(fs::read_to_string(elsewhere.join("甲.md")).unwrap(), after);
+}
+
+/// 写到一半崩了留下的暂存：放了超过一天、名字对得上的下次写时清掉；新的、名字不像的不动
+#[test]
+fn stale_write_stages_are_cleared_on_the_next_write() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-stale-stages");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let pith = studio.root.join(".pith");
+    fs::create_dir_all(&pith).unwrap();
+    let uid = || crate::common::new_uid().unwrap();
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 3600);
+    let age = |p: &Path| File::open(p).unwrap().set_modified(old_time).unwrap();
+    let stale = pith.join(format!(".write-{}", uid()));
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("new-0"), "半截").unwrap();
+    age(&stale);
+    let fresh = pith.join(format!(".write-{}", uid()));
+    fs::create_dir(&fresh).unwrap();
+    let lookalike = pith.join(".write-backup");
+    fs::create_dir(&lookalike).unwrap();
+    age(&lookalike);
+    let tmp = studio.notes().join(format!(".write-{}-0.pith-write.tmp", uid()));
+    fs::write(&tmp, "半截").unwrap();
+    age(&tmp);
+    let fresh_tmp = studio.notes().join(format!(".write-{}-1.pith-write.tmp", uid()));
+    fs::write(&fresh_tmp, "正在写").unwrap();
+    store(&dir, &studio, Edit::Save(None), &note("甲", "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    assert!(!stale.exists() && !tmp.exists());
+    assert!(fresh.is_dir() && lookalike.is_dir() && fresh_tmp.is_file());
+}
+
+#[test]
+fn stale_writes_restore_known_originals_and_keep_the_rest() {
+    let dir = temp_dir("notes-recover-stages");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let pith = studio.root.join(".pith");
+    let stale = pith.join(format!(".write-{}", crate::common::new_uid().unwrap()));
+    let legacy = pith.join(format!(".write-{}", crate::common::new_uid().unwrap()));
+    fs::create_dir_all(&stale).unwrap();
+    fs::create_dir(&legacy).unwrap();
+    fs::write(legacy.join("old-0"), "找不到原位").unwrap();
+    fs::write(stale.join("old-0"), "甲原件").unwrap();
+    fs::write(stale.join("old-1"), "乙原件").unwrap();
+    fs::write(stale.join("origins.json"), br#"["Notes/a.md","Notes/b.md"]"#).unwrap();
+    fs::write(studio.notes().join("b.md"), "站主保存").unwrap();
+    let age = std::time::SystemTime::now() - STALE_WRITE * 2;
+    for stage in [&stale, &legacy] {
+        File::open(stage).unwrap().set_modified(age).unwrap();
+    }
+    clear_stale_writes(&studio, &[]);
+    assert_eq!(fs::read_to_string(studio.notes().join("a.md")).unwrap(), "甲原件");
+    assert!(!stale.join("old-0").exists());
+    assert_eq!(fs::read_to_string(studio.notes().join("b.md")).unwrap(), "站主保存");
+    assert_eq!(fs::read_to_string(stale.join("old-1")).unwrap(), "乙原件");
+    assert_eq!(fs::read_to_string(legacy.join("old-0")).unwrap(), "找不到原位");
+}
+
+/// 日志太大了换一份新的，旧的留一份，列表和撤回照样看得到旧的
+#[test]
+fn big_logs_rotate_and_keep_one_old_file() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-log-rotate");
+    let studio = Studio::new(dir.join("Studio"));
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |claim: &str| store(&dir, &studio, Edit::Save(None), &note(claim, "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let first = save("甲");
+    let log = studio.root.join(".pith/log.jsonl");
+    let old = studio.root.join(".pith/log.1.jsonl");
+    let pad = format!("{}\n", json!({ "pad": "x".repeat(5 * 1024 * 1024) }));
+    std::io::Write::write_all(&mut OpenOptions::new().append(true).open(&log).unwrap(), pad.as_bytes()).unwrap();
+    let second = save("乙");
+    assert!(old.is_file());
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+    save("丙");
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
+    let rows = log_list(&studio, 10).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().any(|r| r.entry.id == first.log_id) && rows.iter().any(|r| r.entry.id == second.log_id));
+    assert!(log_undo(&dir, &studio, &first.log_id).unwrap());
+    assert!(!studio.abs(&first.path).unwrap().exists());
+}

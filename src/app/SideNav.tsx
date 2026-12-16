@@ -1,12 +1,9 @@
-// 技能放进对话以后，读书（书和各章）、排版（规范和排过的）左边那一列的外框和条目（app.css 的 .side-*）。
-import { Plus } from "lucide-react";
-
-export function SideNav({ title, children, footer }: { title: string; children: React.ReactNode; footer?: React.ReactNode }) {
+// 读书（书和各章）左边那一列的外框和条目（app.css 的 .side-*）。
+export function SideNav({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <nav aria-label={title} className="side-nav">
       <div className="side-nav-title">{title}</div>
       <div>{children}</div>
-      {footer && <div className="mt-2 border-t pt-2">{footer}</div>}
     </nav>
   );
 }
@@ -24,7 +21,6 @@ export function NavItem({
   active,
   indent,
   onClick,
-  onMenu,
   title,
 }: {
   label: React.ReactNode;
@@ -34,13 +30,11 @@ export function NavItem({
   active: boolean;
   indent?: boolean;
   onClick: () => void;
-  onMenu?: (e: React.MouseEvent) => void;
   title?: string;
 }) {
   return (
     <button
       onClick={onClick}
-      onContextMenu={onMenu}
       title={title}
       aria-label={typeof label === "string" ? label : undefined}
       aria-current={active ? "page" : undefined}
@@ -56,7 +50,3 @@ export function NavItem({
   );
 }
 
-/** 侧栏顶上的「新建」一行 */
-export function NavNew({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
-  return <NavItem icon={<Plus size={14} />} label={label} active={active} onClick={onClick} />;
-}

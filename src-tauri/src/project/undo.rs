@@ -821,6 +821,21 @@ impl Recorder {
         *b = Some(self.roots.iter().filter_map(|r| self.shoot(r)).collect());
     }
 
+    /// 拍成了所在文件夹；该文件既能进「之后」，也未在「之前」被排除。
+    /// 先 [`Recorder::ensure`]；没拍过、没拍成的盖不住
+    pub fn covers(&self, path: &Path) -> bool {
+        let Ok(b) = self.before.lock() else { return false };
+        b.as_ref()
+            .and_then(|shots| shots.iter().filter(|(s, _, _)| path.starts_with(&s.root)).max_by_key(|(s, _, _)| s.root.as_os_str().len()))
+            .is_some_and(|(s, before, at)| {
+                if ignored(&s.root, path) {
+                    return false;
+                }
+                let rel = path.strip_prefix(&s.root).unwrap().to_string_lossy();
+                !s.pre(*at).covers(&rel) || s.blob_at(before, &rel).is_some()
+            })
+    }
+
     /// 这一回到现在改了什么（没拍过「之前」、什么都没改：None）
     pub fn finish(&self) -> Option<Round> {
         let b = self.before.lock().ok()?;
@@ -1250,5 +1265,29 @@ mod tests {
                 && ignored(&root, &root.join("node_modules/a.js"))
         );
         assert!(!ignored(&root, &root.join("a.txt")));
+    }
+
+    /// 快照盖不盖得住：拍成了的文件夹里、不被忽略的才算；没拍过、文件夹外的不算
+    #[test]
+    fn the_recorder_says_which_files_its_snapshot_covers() {
+        if !git_for_tests() {
+            return;
+        }
+        let data = crate::db::tests::temp_dir("undo-cover-data");
+        let dir = crate::db::tests::temp_dir("undo-cover");
+        let other = crate::db::tests::temp_dir("undo-cover-other");
+        let root = dir.canonicalize().unwrap();
+        write(&root, ".gitignore", "out/\n");
+        write(&root, "a.txt", "a");
+        write(&root, "out/r.docx", "r");
+        let rec = Recorder::new(&data, "p-cover", vec![root.clone()]);
+        assert!(!rec.covers(&root.join("a.txt")), "还没拍");
+        rec.ensure();
+        assert!(rec.covers(&root.join("a.txt")) && rec.covers(&root.join("new/b.txt")));
+        assert!(!rec.covers(&root.join("out/r.docx")), "被忽略的");
+        write(&root, ".gitignore", "");
+        assert!(!rec.covers(&root.join("out/r.docx")), "拍之前时忽略的原件仍盖不住");
+        assert!(rec.covers(&root.join("a.txt")) && rec.covers(&root.join("new/b.txt")));
+        assert!(!rec.covers(&other.canonicalize().unwrap().join("x.txt")), "不在拍的文件夹里");
     }
 }

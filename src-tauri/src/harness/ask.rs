@@ -39,6 +39,12 @@ pub struct AskCard {
     /// 改库卡只能整张要或不要（一项勾掉 = 全勾掉）：Word 开着的那份的改动卡，对不回请求里哪一项的时候
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
+    /// 改库卡：发出这次调用的那一轮服务端回报的模型（Studio 写入记它）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// 改库卡再出一次时（Word 还开着，卡换成「先关 Word」）站主上次勾的那几项；空的是全勾
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

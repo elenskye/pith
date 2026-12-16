@@ -1,15 +1,13 @@
 // 导图页的 AI 小窗（3.4.0 第 6 期）：「搜原文」（本机，不调模型）和「对话」两页，浮在画布上，拖页签栏挪、拖边角缩放；
 // 对话只在内存里（后端 maps::ai），小窗关了、换图、换画布就清掉。AI 改了图，导图页安静换成新版，整回算撤销栈里的一步。
 // 初始化面板（种类、挂原文、范围）也在这里。
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Pin, PinOff, Plus, X } from "lucide-react";
 import { useNav } from "@/app/nav";
-import { Block } from "@/chat/MarkdownView";
-import { paragraphsOf } from "@/chat/markdown";
-import { Status } from "@/chat/Status";
-import { api, type ChatStep, type MapAiKind, type MapAiSaid, type MapAiView, type MapAiWrites, type MapHit } from "@/shared/ipc";
+import { AsideInput, AsideLog, CLOSED, useAsidePoll } from "@/aside/AsideChat";
+import { api, type MapAiKind, type MapAiView, type MapAiWrites, type MapHit } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
-import { boxKey, clampBox, numberRefs, pullTarget, resizeBox, savedBox, type Box } from "./ai";
+import { boxKey, clampBox, pullTarget, resizeBox, savedBox, type Box } from "./ai";
 import type { MapEditor, TopicSelection } from "./editor";
 import type { MapSave } from "./save";
 import { chipLabel } from "./ops";
@@ -21,15 +19,10 @@ export type AiRequest = { init: { kind: MapAiKind; scope: string } };
 /** 导图页交给小窗的：存盘、AI 写了图以后换新版（`useMapDocument`） */
 export type AiDocs = { settleForAi(editor: MapEditor, name: string, sheetId: string): Promise<number | undefined> };
 type AiSession = { id: string; ready: Promise<null>; open: boolean };
-const CLOSED = "MAP_AI_SESSION_CLOSED";
 
 const REVIEW = "点评这张图";
 const KINDS: MapAiKind[] = ["读书笔记", "课程和学科大纲", "历史时间线", "国家和制度剖析"];
-const ENDING: Partial<Record<NonNullable<MapAiSaid["ending"]>, string>> = { stopped: "停了", budget: "月上限", refusal: "拒答", truncated: "截断", error: "出错", limit: "轮数上限", looping: "打转" };
 const EDGES = ["n", "s", "e", "w", "se"] as const;
-
-const STEP_LABEL: Record<string, string> = { think: "思考", read: "读取", lib: "查看", search: "检索", web: "联网", save: "改图", compute: "计算" };
-const stepLabel = (step: ChatStep) => step.text === "导图 · 退回对话" ? "退回对话" : STEP_LABEL[step.agent] ?? step.text;
 
 function writesOf(view: MapAiView): MapAiWrites[] {
   const writes = view.messages.flatMap((said) => said.writes ? [said.writes] : []);
@@ -37,29 +30,16 @@ function writesOf(view: MapAiView): MapAiWrites[] {
   return writes;
 }
 
-/** 一条回答：原文编号能点开原文面板（网页编号只显示） */
-function Answer({ text }: { text: string }) {
+/** 回答里的原文编号点开原文面板（网页编号只显示） */
+function useOpenRef() {
   const nav = useNav();
-  const { text: shown, refs } = numberRefs(text);
-  const open = async (n: number) => {
-    const id = Number(refs[n - 1]?.slice(1));
-    if (!id) return;
+  return async (id: number) => {
     try {
       const at = await api.kbPassageWhere(id);
       if (at) nav.openSource(at.material, id);
+      else nav.say(`P${id} 不可用`);
     } catch (error) { nav.say(String(error)); }
   };
-  return <>{paragraphsOf(shown).map((p, i) => <Block key={i} text={p} open={null} onRef={(n) => void open(n)} className="pith-p" />)}</>;
-}
-
-function Said({ said }: { said: MapAiSaid }) {
-  if (said.who === "you") return <p className="m-ai-you selectable">{said.text}</p>;
-  const end = said.ending && ENDING[said.ending];
-  return <div className="m-ai-said selectable">
-    {!!said.steps?.length && <Status steps={said.steps} label={stepLabel} />}
-    {said.text && <Answer text={said.text} />}
-    {(end || said.note) && <p className="m-ai-note" role="status" title={said.note}>{end ?? "提示"}</p>}
-  </div>;
 }
 
 function FindPage({ map, books, selection, openHang }: { map: MapEditor; books: AttachedSource[]; selection: TopicSelection[]; openHang(): void }) {
@@ -96,9 +76,9 @@ function ChatPage({ map, name, sheetId, session, save, docs, request, consumed, 
   const [view, setView] = useState<MapAiView>({ messages: [], live: null });
   const [running, setRunning] = useState(false);
   const [draft, setDraft] = useState("");
-  const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const sending = useRef(false);
+  const openRef = useOpenRef();
 
   const send = async (text: string | null, init?: AiRequest["init"]) => {
     if (running || sending.current) {
@@ -133,72 +113,33 @@ function ChatPage({ map, name, sheetId, session, save, docs, request, consumed, 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request]);
 
-  useEffect(() => {
-    if (!running) return;
-    let stop = false;
-    let timer = 0;
-    const tick = async () => {
-      try {
-        const next = await api.mapAiLive(session.id);
-        if (stop || !session.open) return;
+  // 每一回：收到新版本戳就交给存盘那边，写了新版或答完就查一次磁盘
+  useAsidePoll({
+    running,
+    live: () => api.mapAiLive(session.id),
+    alive: () => session.open,
+    begin: () => {
+      let seen = 0;
+      return (next) => {
         setView(next);
         save.receiveAiWrites(writesOf(next));
         const writes = next.live?.writes.stamps.length ?? 0;
         if (writes > seen || !next.live) void save.check();
         seen = writes;
-        if (!next.live) {
-          setRunning(false);
-          return;
-        }
-      } catch (error) {
-        if (stop || !session.open) return;
-        if (String(error) === CLOSED) {
-          setRunning(false);
-          return;
-        }
-      }
-      timer = window.setTimeout(() => void tick(), 300);
-    };
-    let seen = 0;
-    void tick();
-    return () => { stop = true; window.clearTimeout(timer); };
-  }, [running, session, save]);
-
-  useLayoutEffect(() => {
-    const box = log.current;
-    if (box && follow.current && box.clientHeight) box.scrollTop = box.scrollHeight;
+      };
+    },
+    done: () => setRunning(false),
+    deps: [session, save],
   });
 
   const submit = () => {
     const text = draft.trim();
     if (text) void send(text);
   };
-  const key = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    event.preventDefault();
-    submit();
-  };
   return <div className="m-ai-page">
-    <div ref={log} className="m-ai-log" aria-live="polite" onScroll={(event) => {
-      const box = event.currentTarget;
-      if (box.clientHeight) follow.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 1;
-    }}>
-      {view.messages.map((said, i) => <Fragment key={i}><Said said={said} /></Fragment>)}
-      {view.live && <div className="m-ai-said">
-        <Status steps={view.live.steps} live label={stepLabel} />
-        {view.live.text && <Answer text={view.live.text} />}
-      </div>}
-    </div>
-    <form className="m-ai-input" onSubmit={(event) => { event.preventDefault(); submit(); }}>
-      <textarea className="pith-field" rows={2} value={draft} aria-label="说点什么" placeholder="说点什么"
-        onChange={(event) => setDraft(event.currentTarget.value)} onKeyDown={key} />
-      <div className="m-ai-acts">
-        <button type="button" className="pith-button pith-button--quiet pith-button--s" disabled={running} onClick={() => void send(REVIEW)}>点评</button>
-        {running
-          ? <button type="button" className="pith-button pith-button--s" onClick={() => void api.mapAiStop(session.id)}>停止</button>
-          : <button type="submit" className="pith-button pith-button--s" disabled={!draft.trim()}>发送</button>}
-      </div>
-    </form>
+    <AsideLog view={view} open={(id) => void openRef(id)} follow={follow} />
+    <AsideInput draft={draft} setDraft={setDraft} running={running} submit={submit} stop={() => void api.mapAiStop(session.id)}
+      extra={<button type="button" className="pith-button pith-button--quiet pith-button--s" disabled={running} onClick={() => void send(REVIEW)}>点评</button>} />
   </div>;
 }
 
@@ -212,14 +153,22 @@ export function MapAi({ map, name, sheetId, books, selection, canvas, save, docs
   const [box, setBox] = useState<Box | null>(null);
   const closeRef = useRef(close);
   closeRef.current = close;
+  const dragStop = useRef<(() => void) | null>(null);
+  useEffect(() => () => { dragStop.current?.(); }, []);
 
-  // 位置和大小：记在 localStorage，舞台变了挪回舞台里
+  // 位置和大小：记在 localStorage，舞台变了挪回舞台里；舞台藏起缩成 0 时不改，免得重开后弹回最小
   useLayoutEffect(() => {
     const stage = panel.current?.parentElement;
     if (!stage) return;
     const inset = parseFloat(getComputedStyle(stage).getPropertyValue("--tm-edge-inset"));
-    setBox(savedBox(localStorage.getItem(boxKey), stage.clientWidth, stage.clientHeight, inset));
-    const observer = new ResizeObserver(() => setBox((now) => now && clampBox(now, stage.clientWidth, stage.clientHeight)));
+    const sync = () => {
+      if (!stage.clientWidth || !stage.clientHeight) return;
+      setBox((now) => now
+        ? clampBox(now, stage.clientWidth, stage.clientHeight)
+        : savedBox(localStorage.getItem(boxKey), stage.clientWidth, stage.clientHeight, inset));
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
     observer.observe(stage);
     return () => observer.disconnect();
   }, []);
@@ -276,31 +225,43 @@ export function MapAi({ map, name, sheetId, books, selection, canvas, save, docs
     };
   }, [pinned, canvas]);
 
-  /** 拖页签栏挪、拖边角缩放：松手时记下 */
+  /** 拖页签栏挪、拖边角缩放：松手或丢捕获时记下 */
   const drag = (event: ReactPointerEvent<HTMLElement>, edges: string | null) => {
     const stage = panel.current?.parentElement;
     if (event.button !== 0 || !box || !stage) return;
     if (!edges && (event.target as Element).closest("button, input, textarea")) return;
     event.preventDefault();
+    dragStop.current?.();
     const handle = event.currentTarget;
-    handle.setPointerCapture(event.pointerId);
+    const pointerId = event.pointerId;
+    try { handle.setPointerCapture(pointerId); } catch { /* 指针已经抬起 */ }
     const start = { x: event.clientX, y: event.clientY, box };
     let last = box;
+    let done = false;
     const move = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId || !stage.clientWidth || !stage.clientHeight) return;
       const dx = e.clientX - start.x, dy = e.clientY - start.y;
       last = edges ? resizeBox(start.box, edges, dx, dy, stage.clientWidth, stage.clientHeight)
         : clampBox({ ...start.box, x: start.box.x + dx, y: start.box.y + dy }, stage.clientWidth, stage.clientHeight);
       setBox(last);
     };
-    const up = () => {
+    const finish = (saveBox: boolean) => {
+      if (done) return;
+      done = true;
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
-      localStorage.setItem(boxKey, JSON.stringify(last));
+      handle.removeEventListener("lostpointercapture", up);
+      if (dragStop.current === stop) dragStop.current = null;
+      if (saveBox) localStorage.setItem(boxKey, JSON.stringify(last));
     };
+    const up = (e: PointerEvent) => { if (e.pointerId === pointerId) finish(true); };
+    const stop = () => finish(false);
+    dragStop.current = stop;
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
+    handle.addEventListener("lostpointercapture", up);
   };
 
   return <section ref={panel} className="m-ai pith-panel" role="dialog" aria-label="AI"

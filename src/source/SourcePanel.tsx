@@ -45,6 +45,8 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
   const switching = original.isPlaceholderData;
   const focused = v?.passages.find((p) => p.id === v.focus);
   const pdfPosition = focused ?? (unit !== null ? v?.passages.find((p) => p.pdfPage !== null) : undefined);
+  // 「读书」的落点：切过章就是这一章第一段，和 PDF 一样
+  const bookPosition = focused ?? (unit !== null ? v?.passages.find((p) => p.role !== "matter") : undefined);
   const attachment = missing ? null : pdfPosition?.attachment ?? (m?.sourceKind === "attachment" && m.sourceRef ? Number(m.sourceRef) : null);
   const picture = v?.picture ?? (m?.picture != null ? { kind: "kb", id: m.picture, caption: "" } : null);
   const hasPairs = !!v && Object.keys(v.pairs).length > 0;
@@ -96,15 +98,15 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
             )}
             {bookText && (
               <button className="pith-link" disabled={switching || (passage !== null && original.isPending)} onClick={async () => {
-                if (!focused) {
+                if (!bookPosition) {
                   nav.openBook(bookText, m.title);
                   return;
                 }
                 const mine = jumps.next();
-                const at = await api.kbPassageWhere(focused.id).catch(() => null);
+                const at = await api.kbPassageWhere(bookPosition.id).catch(() => null);
                 if (!mine()) return;
                 if (at?.book) nav.openPassage(at);
-                else if (!at) nav.say(`P${focused.id} 不可用`);
+                else if (!at) nav.say(`P${bookPosition.id} 不可用`);
                 else void qc.invalidateQueries({ queryKey: sourceKey, exact: true });
               }}>
                 读书

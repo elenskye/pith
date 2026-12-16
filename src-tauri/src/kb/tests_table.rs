@@ -1,4 +1,4 @@
-//! 表格进原文层（2.0.3，`kb::tables`）：CSV（UTF-8、GBK）、TSV、多表 XLSX 的块、位置、表头；检索、`kb_read`；再种；上限；
+//! 表格进原文层（2.0.3，`kb::tables`）：CSV（UTF-8、GBK）、TSV、多表 XLSX 的块、位置、表头；检索、`pith_read_source`；再种；上限；
 //! 模型用 `FILE-n` 调 `excel_*`。
 
 use std::path::{Path, PathBuf};
@@ -150,14 +150,15 @@ fn planted_tables_are_found_read_and_replanted_like_other_files() {
     // 检索：命中的块写着表名和行号、带表头，FILE 编号给 excel_* 用
     let db = Mutex::new(c);
     let off = LocalModels::new(Mode::Off, PathBuf::from("/nonexistent"));
-    let found = crate::chat::env::kb_search_in(&db, &off, "地方选举", 5, || {}).unwrap();
+    let found = retrieve::search(&db, &off, "地方选举", 5).unwrap();
+    let found_text: String = found.hits.iter().map(retrieve::hit_text).collect();
     let body = ps.iter().find(|p| p.loc == "问卷 · 第 2–3 行").unwrap();
-    assert!(found.text.contains(&format!("[P{}] 《调查》 表格 · 调查.xlsx [材料 {} · FILE-{}] · 问卷 · 第 2–3 行\n| 行 | A 题号 | B 题目 |", body.id, m.id, f.id)), "{}", found.text);
+    assert!(found_text.contains(&format!("[P{}] 《调查》 表格 · 调查.xlsx [材料 {} · FILE-{}] · 问卷 · 第 2–3 行\n| 行 | A 题号 | B 题目 |", body.id, m.id, f.id)), "{found_text}");
     let c = db.into_inner().unwrap();
-    // kb_read：目录按表；读一张表
-    let outline = read::read(&c, &read::Req { material: Some(m.id), ..Default::default() }).unwrap();
+    // pith_read_source：目录按表；读一张表
+    let outline = read::read_with_pages(&c, &read::Req { material: Some(m.id), ..Default::default() }, None).map(|r| r.0).unwrap();
     assert!(outline.contains("受访者") && outline.contains("问卷"), "{outline}");
-    let sheet = read::read(&c, &read::Req { material: Some(m.id), chapter: Some("受访者".into()), ..Default::default() }).unwrap();
+    let sheet = read::read_with_pages(&c, &read::Req { material: Some(m.id), chapter: Some("受访者".into()), ..Default::default() }, None).map(|r| r.0).unwrap();
     assert!(sheet.contains("受访者 · 第 2–3 行\n| 行 | A 编号 | B 城市 | C 政治效能感 |") && sheet.contains("| 3 | 2 | 样本市 | 低 |"), "{sheet}");
     assert!(retrieve::list_materials(&c).unwrap().contains(&format!("[材料 {} · FILE-{}] 本机文件 《调查》", m.id, f.id)));
     // 原文件改了一格、再种：同一份材料，没改的那张表的块 id 不变

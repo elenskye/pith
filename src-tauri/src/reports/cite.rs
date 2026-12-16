@@ -27,7 +27,12 @@ impl<'a> Bibliography<'a> {
         let mut bib = Self { missing: md.is_none(), ..Default::default() };
         let Some(md) = md else { return bib };
         let events = events(md);
+        // 有段落或列表项、却一条都没认出来（写成了普通编号列表）：退回，不悄悄排出一份没有参考文献的 Word
+        let mut content = None;
         for (i, (event, span)) in events.iter().enumerate() {
+            if matches!(event, Event::Start(Tag::Paragraph | Tag::Item)) {
+                content.get_or_insert(span.start);
+            }
             let Some((Event::Text(_), first)) = events.get(i + 1) else { continue };
             let end = match event {
                 Event::Start(Tag::Paragraph) => span.end,
@@ -47,9 +52,15 @@ impl<'a> Bibliography<'a> {
             };
             let Some((key, entry)) = md[first.start..end].strip_prefix("[@").and_then(|s| s.split_once(']')) else { continue };
             if !valid_key(key) {
+                problems.push(Problem::new(REFERENCES, line_at(md, first.start), "cite",
+                    format!("参考文献键「{key}」写法不对：键里不能有空格、逗号、分号。")));
                 continue;
             }
             let entry = entry.trim();
+            if entry.contains("[[") {
+                problems.push(Problem::new(REFERENCES, line_at(md, first.start), "link",
+                    "双链 [[…]] 在 Word 里不显示，改成文字。"));
+            }
             if entry.is_empty() {
                 problems.push(Problem::new(REFERENCES, line_at(md, first.start), "cite",
                     format!("参考文献「{key}」缺少著录文字。")));
@@ -60,6 +71,10 @@ impl<'a> Bibliography<'a> {
             } else {
                 bib.entries.push((key, entry));
             }
+        }
+        if let Some(start) = content.filter(|_| bib.numbers.is_empty()) {
+            problems.push(Problem::new(REFERENCES, line_at(md, start), "cite",
+                "参考文献一条也没认出来：每条要以 [@key] 开头。"));
         }
         bib
     }
@@ -86,7 +101,12 @@ impl<'a> Bibliography<'a> {
                 let (key, locator) = part.split_once(',').map_or((part, None), |(key, loc)| (key, Some(loc.trim_start())));
                 let key = key.trim_end();
                 valid_key(key).then_some((key, locator))
-            }).collect::<Option<Vec<_>>>() else { continue };
+            }).collect::<Option<Vec<_>>>() else {
+                problems.push(Problem::new(file, line_at(md, start), "cite", format!(
+                    "引用「{}」写法不对：每个键以 @ 开头、键里不带空格，几处合引用「; @」隔开。", found.as_str(),
+                )));
+                continue;
+            };
             let line = line_at(md, start);
             let mut numbered = Vec::new();
             for (key, locator) in keys {

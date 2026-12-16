@@ -6,7 +6,7 @@ import { drawAnnotations, rangeOf } from "./annotations";
 import { ease, fitView, reveal } from "./camera";
 import type { MapEditor } from "./editor";
 import { avoid } from "./gestures";
-import { balanceSides, type Side } from "./layout";
+import { balanceSides, branchBox, placeDetached, type Box, type Side } from "./layout";
 import { inkOn } from "./ops";
 import { passageBadges } from "./refs";
 import { escapeHtml, topicNumber, type Line, type Marker, type Point, type Structure, type Swatch, type Topic } from "./xmind";
@@ -102,7 +102,7 @@ export function buildRenderTree(editor: MapEditor): RenderTree {
     const fillColor = (topic.fill === undefined ? style.fill : swatch(topic.fill)) ?? (underline ? "transparent" : depth === 0 ? editor.look.text : raised);
     const data: RenderData = {
       uid: topic.uid, text: topic.html ?? topic.title.split("\n").map((text) => `<p>${escapeHtml(text) || "<br>"}</p>`).join(""), richText: true, expand: true,
-      pithPosition: depth && (detached || editor.tree.free) ? topic.position : undefined, pithDetached: detached, pithUnderline: underline, pithLine: style.line, dir,
+      pithPosition: depth && detached ? (topic.position ?? editor.detachedLayout.get(topic.uid)) : depth && editor.tree.free ? topic.position : undefined, pithDetached: detached, pithUnderline: underline, pithLine: style.line, dir,
       pithMinWidth: n(depth < 2 ? "box-min" : "leaf-min"), pithMinHeight: n(depth === 0 ? "root-height" : depth === 1 ? "branch-height" : "leaf-height"),
       paddingX: n(depth === 0 ? "root-pad" : depth === 1 ? "branch-pad" : underline ? "leaf-pad" : "box-pad"),
       paddingY: n("text-pad-y"), borderRadius: style.shape === "pill" ? -1 : radius,
@@ -202,9 +202,43 @@ export function showNote(editor: MapEditor, text: string, x: number, y: number, 
   editor.notes.style.top = `${below + editor.notes.offsetHeight < innerHeight - inset ? below : Math.max(inset, rect.top - editor.notes.offsetHeight - gap)}px`;
 }
 
+/** 没摆过位置的游离主题压住主树或别的游离主题时，算一组只用于显示的避让坐标再排一次 */
+function repositionDetached(editor: MapEditor, root: RenderNode) {
+  editor.detachedSettled = true;
+  const unpositioned: { uid: string; center: Point; box: Box }[] = [];
+  const obstacles: Box[] = [{ left: root.left, top: root.top, right: root.left + root.width, bottom: root.top + root.height }];
+  const visitBranch = (node: RenderNode) => {
+    const detached = !!node.getData("pithDetached");
+    if (detached && !editor.topics.get(node.uid)?.topic.position) {
+      unpositioned.push({
+        uid: node.uid,
+        center: { x: node.left + node.width / 2, y: node.top + node.height / 2 },
+        box: branchBox(node),
+      });
+    } else {
+      obstacles.push(branchBox(node));
+    }
+    const collectIndependent = (current: RenderNode) => {
+      for (const child of current.children) {
+        if (child.getData("pithDetached") || child.getData("pithPosition")) visitBranch(child);
+        else collectIndependent(child);
+      }
+    };
+    collectIndependent(node);
+  };
+  for (const child of root.children) visitBranch(child);
+  if (!unpositioned.length) return false;
+  const moved = placeDetached(obstacles, unpositioned, editor.look.n("branch-gap-y"));
+  if (!moved.size) return false;
+  editor.detachedLayout = moved;
+  editor.redraw(false);
+  return true;
+}
+
 export function afterRender(editor: MapEditor) {
   const root = editor.map.renderer.root;
   if (!root) return;
+  if (!editor.detachedSettled && !editor.map.richText.showTextEdit && repositionDetached(editor, root)) return;
   if (editor.avoidNext && avoid(editor, root, editor.avoidNext)) return;
   const old = editor.nodes;
   const from = new Map<string, Point>();
@@ -224,6 +258,10 @@ export function afterRender(editor: MapEditor) {
   };
   visit(root);
   for (const id of editor.selected) if (!editor.nodes.has(id)) editor.selected.delete(id);
+  if (editor.ensureSelection) {
+    editor.ensureSelection = false;
+    if (!editor.selected.size && editor.nodes.has(root.uid)) editor.selected.add(root.uid);
+  }
   decorate(editor);
   editor.options.onSelect(editor.selection());
   const end = new Map([...editor.nodes].map(([uid, node]) => [uid, { x: node.left, y: node.top }]));
@@ -276,6 +314,10 @@ export function afterRender(editor: MapEditor) {
     const id = editor.revealNext;
     editor.revealNext = undefined;
     if (!fit) reveal(editor, id);
+  }
+  if (editor.restoreFocus) {
+    editor.restoreFocus = false;
+    if (!document.activeElement || document.activeElement === document.body) editor.el.focus({ preventScroll: true });
   }
 }
 

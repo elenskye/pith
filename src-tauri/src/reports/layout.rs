@@ -19,7 +19,7 @@ use super::cite::Bibliography;
 use super::record::sha256_hex;
 use super::style_notes::{self, FormatNote};
 
-const OUTLINE: &str = "大纲.md";
+pub(super) const OUTLINE: &str = "大纲.md";
 pub(super) const REFERENCES: &str = "参考文献.md";
 
 pub(super) struct Manuscript {
@@ -228,6 +228,14 @@ fn add_chapter(root: &Path, file: String, at_file: &str, line: usize, sections: 
     }
 }
 
+/// 大纲 YAML 里填进标题、封面的值（读回认「这段来自大纲」用；太短的不算）
+pub(super) fn outline_values(root: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    let md = read_optional(root, OUTLINE, "layout", &mut problems);
+    let (fields, _, _) = outline(root, md.as_deref(), &mut problems);
+    fields.into_values().map(|v| v.trim().to_string()).filter(|v| v.chars().count() >= 2).collect()
+}
+
 pub(super) fn manuscript(
     root: &Path, name: &str, props: &BTreeMap<String, String>,
     media: &mut BTreeMap<String, Vec<u8>>, problems: &mut Vec<Problem>,
@@ -288,6 +296,40 @@ pub(super) fn manuscript(
     }
 }
 
+/// 图题的一段原文：双链退回，引用换成编号
+fn caption(
+    md: &str, range: Range<usize>, text: &str, file: &str, bib: &mut Bibliography<'_>,
+    problems: &mut Vec<Problem>, alt: &mut String,
+) {
+    if md[range.clone()].contains("[[") {
+        problems.push(Problem::new(file, line_at(md, range.start), "link",
+            "双链 [[…]] 在 Word 里不显示，改成文字或 [@key] 引用。"));
+    }
+    let mut cites = Vec::new();
+    bib.scan(md, range.clone(), file, problems, |span, cite| cites.push((span, cite)));
+    if cites.is_empty() {
+        alt.push_str(text);
+        return;
+    }
+    let mut last = range.start;
+    for (span, cite) in cites {
+        alt.push_str(&md[last..span.start]);
+        alt.push_str(&cite);
+        last = span.end;
+    }
+    alt.push_str(&md[last..range.end]);
+}
+
+fn html_problem(md: &str, at: usize, html: &str, file: &str, problems: &mut Vec<Problem>) {
+    let tag = html.trim().to_ascii_lowercase().replace(' ', "");
+    if matches!(tag.as_str(), "<br>" | "<br/>") {
+        return;
+    }
+    let shown: String = html.trim().lines().next().unwrap_or_default().chars().take(30).collect();
+    problems.push(Problem::new(file, line_at(md, at), "layout",
+        format!("HTML「{shown}」在 Word 里会原样显示成字，改成 Markdown 或删掉。")));
+}
+
 enum Replacement {
     Picture(Block),
     Citation(String),
@@ -325,15 +367,30 @@ fn chapter(
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let start = i;
                 let mut alt = String::new();
+                // 图题里相邻的文字连成一段原文再查双链、给引用编号（方括号可能单独成事件）
+                let mut run: Option<(Range<usize>, String)> = None;
                 i += 1;
                 let mut nesting = 1;
                 while nesting > 0 {
-                    match &events[i].0 {
-                        Event::Start(Tag::Image { .. }) => nesting += 1,
-                        Event::End(TagEnd::Image) => nesting -= 1,
-                        Event::Text(t) | Event::Code(t) => alt.push_str(t),
-                        Event::SoftBreak | Event::HardBreak => alt.push(' '),
-                        _ => {}
+                    let (event, at) = &events[i];
+                    match (event, &mut run) {
+                        (Event::Text(t), Some((range, text))) if range.end == at.start => {
+                            range.end = at.end;
+                            text.push_str(t);
+                        }
+                        _ => {
+                            if let Some((range, text)) = run.take() {
+                                caption(md, range, &text, file, bib, problems, &mut alt);
+                            }
+                            match event {
+                                Event::Start(Tag::Image { .. }) => nesting += 1,
+                                Event::End(TagEnd::Image) => nesting -= 1,
+                                Event::Text(t) => run = Some((at.clone(), t.to_string())),
+                                Event::Code(t) => alt.push_str(t),
+                                Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                                _ => {}
+                            }
+                        }
                     }
                     i += 1;
                 }
@@ -350,6 +407,20 @@ fn chapter(
                 }
                 continue;
             }
+            // HTML 在 Word 里会原样排成字（`<br>` 除外）：退回
+            Event::Start(Tag::HtmlBlock) => {
+                let mut html = String::new();
+                while !matches!(events[i].0, Event::End(TagEnd::HtmlBlock)) {
+                    if let Event::Html(t) = &events[i].0 {
+                        html.push_str(t);
+                    }
+                    i += 1;
+                }
+                i += 1;
+                html_problem(md, span.start, &html, file, problems);
+                continue;
+            }
+            Event::InlineHtml(html) => html_problem(md, span.start, html, file, problems),
             Event::End(_) => depth -= 1,
             Event::Text(_) => {
                 let mut range = span.clone();

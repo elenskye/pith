@@ -4,6 +4,7 @@ import { FileText, LoaderCircle, MessageSquare, Sparkles } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type BackupInfo, type RestoreReport } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
+import { Switch } from "@/shared/controls";
 import { backupLabel, formatSize, formatTime } from "@/library/labels";
 import { ExportSection, RestoreResult } from "@/settings/Transfer";
 import { WordSettingsSection } from "@/settings/WordSettings";
@@ -31,7 +32,15 @@ export function SettingsPage({ section, onRestored }: { section: SettingsSection
       qc.invalidateQueries({ queryKey: ["notesLog"] }),
     ]),
   });
-  const rebuild = useMutation({ mutationFn: api.searchRebuild });
+  const autostart = useQuery({ queryKey: ["autostartStatus"], queryFn: api.autostartStatus });
+  const setAutostart = useMutation({
+    mutationFn: api.autostartSet,
+    onSuccess: async (on) => {
+      await qc.cancelQueries({ queryKey: ["autostartStatus"] });
+      qc.setQueryData(["autostartStatus"], on);
+    },
+    onError: (e) => notify(String(e), "error"),
+  });
   const [restoring, setRestoring] = useState<string | null>(null);
   const [restored, setRestored] = useState<{ b: BackupInfo; r: RestoreReport } | null>(null);
   const i = info.data;
@@ -102,18 +111,15 @@ export function SettingsPage({ section, onRestored }: { section: SettingsSection
               <span />
             </div>
             <div className="st-row">
-              <span className="st-k">搜索索引</span>
-              <span className="st-v num">{rebuild.data !== undefined ? `${rebuild.data} 条` : ""}</span>
-              <span className="st-act">
-                <button className="pith-link" onClick={() => rebuild.mutate()} disabled={rebuild.isPending}>
-                  {rebuild.isPending ? "在重建" : "重建"}
-                </button>
+              <span className="st-k">开机自启</span>
+              <span className="st-v">
+                <Switch on={autostart.data ?? false} onChange={(on) => setAutostart.mutate(on)} disabled={autostart.data === undefined || setAutostart.isPending} />
               </span>
+              <span />
             </div>
           </div>
           {reveal.error && <p className="st-err">{String(reveal.error)}</p>}
           {(revealStudio.error ?? moveStudio.error) && <p className="st-err">{String(revealStudio.error ?? moveStudio.error)}</p>}
-          {rebuild.error && <p className="st-err">{String(rebuild.error)}</p>}
         </>
       )}
 

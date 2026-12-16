@@ -8,7 +8,8 @@
 //!   推翻它的新笔记一定带上（不在结果里就补进来）。
 //! - **邻居**：前 `SEEDS` 个点在脉上连着的点，每个最多 `PER_SEED` 个，一共最多 `MAX_NEIGHBORS` 个，排在后面、标明连着谁。
 //! - 用在两处：Pith 对话每句自动做（`chat::run`，放在站主那句前面，存进 `sent`，不改系统提示）；两个 MCP 口的 `pith_activate`。
-//! - **不挡发送**：整次一个截止时间（`BUDGET`）；只用已经就绪的本机服务，不为激活去启动；向量来不及走词索引，重排来不及照 RRF。
+//! - **不挡发送**：整次一个截止时间（`BUDGET`）；只用已经就绪的本机服务，不为激活去启动；向量来不及走词索引，重排来不及照 RRF；
+//!   到点还在跑的 SQLite 查询打断（`bounded`）。
 //! - **`<脉>` 有上限**：整块约 `BLOCK_TOKENS` 个 token（和对话同一个估法），按完整条目取舍；题名、位置、推翻名单各有上限。
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -245,6 +246,43 @@ fn source_candidates(c: &Connection, ids: impl IntoIterator<Item = i64>) -> Resu
     Ok(out)
 }
 
+/// 调用方取 Studio 的位置也只等库锁到 `until`：等不到交回 None，这次不激活；库没打开时和 `AppState::studio` 一样用默认的位置
+pub fn studio_until(state: &crate::AppState, until: Instant) -> Option<Studio> {
+    match state.with_until(until, |c| Ok(crate::studio::resolve(c, &state.paths.root))) {
+        Ok(found) => found,
+        Err(_) => Some(Studio::new(crate::studio::default_root(&state.paths.root))),
+    }
+}
+
+/// 按词那一步晚了也给这么久（空闲的库锁到点仍可立即拿，查询本身也要有个头）
+const KEYWORD_GRACE: Duration = Duration::from_secs(1);
+
+/// 手里有库锁时跑 `f`，到 `until` 还没跑完就打断这条连接上正在跑的 SQLite 查询，当来不及（None）。
+/// 只在 `f` 还没结束时打断：结束先记下，打断的那边同一把锁里看过才动手，不会打断后来拿锁的别人
+fn bounded<T>(c: &Connection, until: Instant, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<Option<T>, String> {
+    let handle = c.get_interrupt_handle();
+    let done = &std::sync::Mutex::new(false);
+    let (wake, wait) = std::sync::mpsc::channel::<()>();
+    let out = std::thread::scope(|s| {
+        s.spawn(move || {
+            if wait.recv_timeout(until.saturating_duration_since(Instant::now())).is_err() {
+                let done = done.lock().unwrap_or_else(|e| e.into_inner());
+                if !*done {
+                    handle.interrupt();
+                }
+            }
+        });
+        let out = f(c);
+        *done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let _ = wake.send(());
+        out
+    });
+    match out {
+        Err(_) if Instant::now() >= until => Ok(None),
+        out => out.map(Some),
+    }
+}
+
 /// 找。`today` 是本地日期 `YYYY-MM-DD`（`as_of` 过期按它算）；`until` 是各可选阶段共用的截止时间。
 pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str, limit: usize, today: &str, until: Instant) -> Result<Activation, String> {
     let q = query.trim();
@@ -253,7 +291,8 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
     }
     let limit = limit.clamp(1, 20);
     // 先拿按词结果。本机服务或后续库锁来不及，手上已有结果可用。
-    let Some((mut cands, notes)) = db.with_until(until, |c| {
+    let keyword_until = until.max(Instant::now() + KEYWORD_GRACE);
+    let Some((mut cands, notes)) = db.with_until(until, |c| bounded(c, keyword_until, |c| {
         let notes = notes(c, studio)?;
         let mut cands: BTreeMap<String, Cand> = BTreeMap::new();
 
@@ -273,6 +312,10 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                 continue;
             }
             let kind = kind_of(&hit.kind);
+            // 冲突稿和原图差不多，不给（脉页上照旧）
+            if kind == "map" && crate::maps::conflict_of(studio, &map_name(&hit.path)).is_some() {
+                continue;
+            }
             let title = if matches!(kind, "report" | "map") { key.split_once('/').map_or(key.clone(), |(_, n)| n.to_string()) } else { hit.title.clone() };
             let target = studio_target(kind, &hit.path, hit.note.as_deref());
             let rrf = 1.0 / (K + cands.len() as f64 + 1.0);
@@ -284,7 +327,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
         let ids = crate::kb::index::keyword(c, q, PER_LIST)?.into_iter().map(|(id, _)| id);
         cands.extend(source_candidates(c, ids)?);
         Ok((cands, notes))
-    })? else {
+    }))?.flatten() else {
         return Ok(Activation { mode: "keyword", ..Default::default() });
     };
 
@@ -293,7 +336,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
     if let Some(m) = local.ready_until(Svc::Embedding, until)
         && let Ok(v) = embed::embed_within(local, &m, &[q.to_string()], Some(QUERY_TASK), Some(until))
         && Instant::now() < until
-        && let Some((note_hits, sources)) = db.with_until(until, |c| {
+        && let Some((note_hits, sources)) = db.with_until(until, |c| bounded(c, until, |c| {
             if Instant::now() >= until {
                 return Ok(None);
             }
@@ -305,7 +348,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             let ids = crate::kb::index::nearest(c, &tag, &v[0], PER_LIST)?.into_iter().map(|(id, _)| id);
             let sources = source_candidates(c, ids)?;
             Ok((Instant::now() < until).then_some((notes, sources)))
-        })?.flatten()
+        }))?.flatten().flatten()
     {
         mode = "semantic";
         for (rank, (path, _)) in note_hits.into_iter().filter(|(path, _)| notes.contains_key(path)).enumerate() {
@@ -518,22 +561,22 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
     if !hits.is_empty() && Instant::now() < until
         && let Some(g) = {
             let log = graph::log(studio);
-            db.with_until(until, |c| {
+            db.with_until(until, |c| bounded(c, until, |c| {
                 if Instant::now() < until { graph::build_with(c, studio, &log).map(Some) } else { Ok(None) }
-            })?.flatten()
+            }))?.flatten().flatten()
         }
         && Instant::now() < until
     {
         let links = g.links();
         // 原文邻居给它的第一段编号，照编号读；报告邻居给它的第一章
         let first_passage = |uid: &str| -> Option<i64> {
-            db.with_until(until, |c| {
+            db.with_until(until, |c| bounded(c, until, |c| {
                 if Instant::now() >= until { return Ok(None); }
                 c.query_row("SELECT MIN(p.id) FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE m.uid = ?1", [uid], |r| r.get(0)).map_err(err)
-            }).ok().flatten().flatten()
+            })).ok().flatten().flatten().flatten()
         };
         let first_chapter = |folder: &str| -> Option<String> {
-            db.with_until(until, |c| {
+            db.with_until(until, |c| bounded(c, until, |c| {
                 if Instant::now() >= until { return Ok(None); }
                 c.query_row(
                     "SELECT MIN(path) FROM search.studio_files WHERE root = ?1 AND kind = 'report' AND path > ?2 || '/' AND path < ?2 || '0'",
@@ -541,8 +584,9 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                     |r| r.get(0),
                 )
                 .map_err(err)
-            })
+            }))
             .ok()
+            .flatten()
             .flatten()
             .flatten()
         };
@@ -555,7 +599,9 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                     break;
                 }
                 // 截掉的不加回来；被推翻的要推翻它的那篇在结果里才带
-                if cut.contains(&node.key) || seen.contains(&node.key) {
+                if cut.contains(&node.key) || seen.contains(&node.key)
+                    || (node.kind == "map" && crate::maps::conflict_of(studio, &map_name(&node.key)).is_some())
+                {
                     continue;
                 }
                 let replaced = replaced_by(&node.key);
@@ -764,5 +810,47 @@ mod regression {
             drop(guard);
             assert!(result.unwrap().unwrap().hits.is_empty());
         });
+    }
+
+    /// 调用方取 Studio 位置也到点就不等了；锁空着照常取到
+    #[test]
+    fn 取_studio_位置到点不再等库锁() {
+        let dir = temp_dir("act-studio-deadline");
+        let state = crate::AppState::init(crate::paths::DataPaths::new(dir.to_path_buf()));
+        let studio = state.studio();
+        let guard = state.db.lock().unwrap();
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let state = &state;
+            scope.spawn(move || tx.send(studio_until(state, Instant::now() + Duration::from_millis(30)).is_none()).unwrap());
+            let result = rx.recv_timeout(Duration::from_secs(1));
+            drop(guard);
+            assert_eq!(result, Ok(true));
+        });
+        assert_eq!(studio_until(&state, Instant::now() + Duration::from_millis(30)).map(|s| s.root), Some(studio.root));
+    }
+
+    /// 拿到库锁以后的 SQLite 查询也到点打断，当来不及；没到点的照常交回，打断不留到下一条查询
+    #[test]
+    fn 到点打断已经开始的查询() {
+        let c = crate::db::tests::memory_db();
+        let endless = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT count(*) FROM r";
+        let started = Instant::now();
+        let got = bounded(&c, started + Duration::from_millis(50), |c| {
+            c.query_row(endless, [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())
+        });
+        assert_eq!(got, Ok(None));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let quick = bounded(&c, Instant::now() + Duration::from_millis(50), |c| {
+            c.query_row("SELECT 7", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())
+        });
+        assert_eq!(quick, Ok(Some(7)));
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(c.query_row("SELECT 8", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
+        // 没到点出的错照实交回
+        let failed = bounded(&c, Instant::now() + Duration::from_secs(5), |c| {
+            c.query_row("SELECT * FROM 没有这张表", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())
+        });
+        assert!(failed.is_err());
     }
 }

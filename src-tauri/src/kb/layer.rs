@@ -123,6 +123,9 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<(), St
     sync_paths(db, studio, &["Sources"], cancel)
 }
 
+/// 搜索快照放在这里（`web::search`）
+const SEARCH_SNAPSHOTS: &str = "Sources/Web/search/";
+
 /// 普通事件只遍历受影响的路径。目录事件也处理该目录下已消失的文件。
 pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &AtomicBool) -> Result<(), String> {
     let mut files = BTreeSet::new();
@@ -169,6 +172,10 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
                     tx.commit()
                 })?;
             }
+            continue;
+        }
+        // 搜索快照只跟着网页记录进原文层：恢复了更早的库、记录没了的，文件留在磁盘上，不当本机文件收
+        if rel.starts_with(SEARCH_SNAPSHOTS) {
             continue;
         }
         let old = db.with(|c| files::at_path(c, &path.to_string_lossy(), &rel))?;

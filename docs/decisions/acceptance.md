@@ -4,7 +4,7 @@
 
 ## 真实验收
 
-- 走真的 App 那条路：`real_app_acceptance`（`chat/acceptance_app.rs`）调界面调的命令。不要直接调 `harness::run`：那会绕过占位、权限、插件开关、压缩、卡停住再接着跑，多数问题出在这条路上。
+- 走真的 App 那条路：`real_app_acceptance`（`chat/acceptance_app.rs`）调界面调的命令。不要直接调 `harness::run`：那会绕过占位、权限、Pith 工具开关、压缩、卡停住再接着跑，多数问题出在这条路上。
 - 验收只用 Anthropic 模型（站主定）。「对话」格默认用 Sonnet，「导入文献库」格用 Haiku。验压缩时把这一段对话切到 Haiku。
 - 长对话（一回之内收起旧结果、压缩、重答）要在真接口上验，`?mock` 看不出思考块签名的 400。
 - 驱动里不当失败的：自动压缩过后手动压缩报「没有可以压的回合」。

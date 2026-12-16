@@ -243,7 +243,7 @@ mod tests {
         let dir = temp_dir("chat-export");
         let s = Studio::new(dir.join("Studio"));
         let _guard = crate::notes::WriteGuard::take(&s).unwrap();
-        let uid = store::create(&c, "分工为什么受市场范围限制", None, None, NOW).unwrap();
+        let uid = store::create(&c, "分工为什么受市场范围限制", NOW).unwrap();
         let tail: String = uid.chars().skip(uid.chars().count() - 6).collect();
         store::add_message(&c, &uid, "you", &json!({ "text": "斯密怎么说？" }), NOW).unwrap();
         let cite = json!([{ "n": 1, "handle": "P17", "kind": "原文", "src": "《国富论》 斯密", "loc": "第 1 篇第 3 章 · 第 17 页", "text": "分工受市场范围限制" }]);
@@ -353,7 +353,7 @@ mod tests {
         let (uid, rel) = {
             let _guard = crate::notes::WriteGuard::take(&studio).unwrap();
             state.with_db(|c| {
-                let uid = store::create(c, "抽样", None, None, NOW)?;
+                let uid = store::create(c, "抽样", NOW)?;
                 store::add_message(c, &uid, store::ASSISTANT, &body, NOW)?;
                 let rel = write(c, &studio, &uid)?;
                 Ok((uid, rel))
@@ -374,7 +374,7 @@ mod tests {
         let c = memory_db();
         let dir = temp_dir("chat-export-confront");
         let s = Studio::new(dir.join("Studio"));
-        let uid = store::create(&c, "选哪个", None, None, NOW).unwrap();
+        let uid = store::create(&c, "选哪个", NOW).unwrap();
         store::add_message(&c, &uid, "you", &json!({ "text": "A 和 B 选哪个？" }), NOW).unwrap();
         let mut body = reply("[结论]\n推荐 A [1]。", json!([{ "n": 1, "handle": "P17", "src": "《国富论》", "loc": "第 17 页" }]));
         body["rebuttals"] = json!([
@@ -393,7 +393,7 @@ mod tests {
         let c = memory_db();
         let dir = temp_dir("chat-export-rebuttal-only");
         let s = Studio::new(dir.join("Studio"));
-        let uid = store::create(&c, "选哪个", None, None, NOW).unwrap();
+        let uid = store::create(&c, "选哪个", NOW).unwrap();
         store::add_message(&c, &uid, "you", &json!({ "text": "A 和 B 选哪个？" }), NOW).unwrap();
         let mut body = reply("", json!([{ "n": 1, "handle": "P17", "src": "《国富论》", "loc": "第 17 页" }]));
         body["paragraphs"] = json!([]);

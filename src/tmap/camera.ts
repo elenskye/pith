@@ -9,7 +9,7 @@ export const center = (node: RenderNode, from: Point = { x: node.left, y: node.t
 /** 重排动画中主题此刻的位置 */
 export const livePos = (node: RenderNode): Point => node.pithMotion ?? { x: node.left, y: node.top };
 
-/** 画布上看得见的区域（扣掉左上工具行、右上开合按钮、右侧格式栏、右下按钮），画布内坐标 */
+/** 画布上看得见的区域（扣掉左上工具行、右上开合按钮、右侧格式栏、右下按钮、开着的 AI 小窗），画布内坐标 */
 function visibleArea(editor: MapEditor) {
   const pad = editor.look.n("fit-inline");
   const box = editor.el.getBoundingClientRect();
@@ -27,6 +27,21 @@ function visibleArea(editor: MapEditor) {
   if (panel) area.right = Math.min(area.right, panel.left - box.left - pad);
   const actions = rect(".tm-actions");
   if (actions) area.bottom = Math.min(area.bottom, actions.top - box.top - pad);
+  // AI 小窗浮在画布上：让到它旁边剩下最大的那一块；剩下的太小（不到三分之一）就不让
+  const ai = rect(".m-ai");
+  if (ai) {
+    const w = { left: ai.left - box.left - pad, right: ai.right - box.left + pad, top: ai.top - box.top - pad, bottom: ai.bottom - box.top + pad };
+    if (w.left < area.right && w.right > area.left && w.top < area.bottom && w.bottom > area.top) {
+      const size = (a: typeof area) => Math.max(0, a.right - a.left) * Math.max(0, a.bottom - a.top);
+      const best = [
+        { ...area, right: Math.min(area.right, w.left) },
+        { ...area, left: Math.max(area.left, w.right) },
+        { ...area, bottom: Math.min(area.bottom, w.top) },
+        { ...area, top: Math.max(area.top, w.bottom) },
+      ].reduce((a, b) => (size(b) > size(a) ? b : a));
+      if (size(best) * 3 >= size(area)) Object.assign(area, best);
+    }
+  }
   if (area.right - area.left < pad) area.right = area.left + pad;
   if (area.bottom - area.top < pad) area.bottom = area.top + pad;
   return area;

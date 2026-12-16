@@ -658,3 +658,75 @@ fn wrapper_is_executable_and_only_replaced_on_content_change() {
         0o755
     );
 }
+
+/// 两个真入口（本机、云端，外部的一家）逐件核：联网搜索和六件改库工具默认不列、直接调拒绝；站主打开后列出、能调
+#[test]
+fn paid_search_and_library_writes_are_off_by_default_on_both_entries() {
+    use super::super::access;
+    for (origin, at) in [(Origin::Local, "local"), (Origin::Cloud, "cloud")] {
+        let (_dir, state) = fixture(&format!("mcp-off-by-default-{at}"), Mode::Off);
+        let items: Vec<i64> = state
+            .with_db(|c| (0..3).map(|_| crate::edit::item_create(c, "journalArticle", None)).collect())
+            .unwrap();
+        let catalogs = engine::Catalogs::new(&state);
+        let mut client = Client::new("Claude Desktop");
+        let mut send = |method: &str, params: Value| request(&state, &catalogs, origin, &mut client, method, &params, None).unwrap();
+        send("initialize", json!({"clientInfo":{"name":"Claude Desktop"}}));
+        let listed = |list: &Value, name: &str| list["tools"].as_array().unwrap().iter().any(|t| t["name"] == name);
+        let calls = [
+            ("pith_web_search", json!({"query": "english economic policy"})),
+            ("pith_library_update", json!({"changes": [{"id": items[0], "field": "title", "value": "外部改的标题"}]})),
+            ("pith_library_tag", json!({"items": [items[0]], "add": ["外部"]})),
+            ("pith_library_collect", json!({"collection": "外部集", "add": [items[0]]})),
+            ("pith_library_complete", json!({"items": [items[0]]})),
+            ("pith_library_merge", json!({"master": items[0], "others": [items[1]]})),
+            ("pith_library_trash", json!({"items": [items[2]]})),
+        ];
+        let list = send("tools/list", json!({}));
+        for (name, args) in &calls {
+            assert!(!listed(&list, name), "{at} {name} 默认不列");
+            let off = send("tools/call", json!({"name": name, "arguments": args}));
+            assert_eq!(off["isError"], true, "{at} {name}");
+            assert!(off["content"][0]["text"].as_str().unwrap().contains("开关已关闭"), "{at} {name}: {off}");
+        }
+        for (name, _) in &calls {
+            access::set(&state, "claude", name, access::Setting::Switch(true)).unwrap();
+        }
+        let list = send("tools/list", json!({}));
+        for (name, args) in &calls {
+            assert!(listed(&list, name), "{at} {name} 打开后列出");
+            let got = send("tools/call", json!({"name": name, "arguments": args}));
+            let text = got["content"][0]["text"].as_str().unwrap_or_default().to_string();
+            assert!(!text.contains("开关已关闭"), "{at} {name}: {got}");
+            // 补全要联网查（测试里没有可查的标识）：调到了、交回查不到；别的都做成
+            if *name != "pith_library_complete" {
+                assert_eq!(got["isError"], false, "{at} {name}: {got}");
+            }
+        }
+        let after = state.with_db(|c| crate::library::item_get(c, items[0])).unwrap();
+        assert_eq!(after.title.as_deref(), Some("外部改的标题"));
+        assert!(after.tags.contains(&"外部".to_string()));
+        assert!(state.with_db(|c| crate::library::item_get(c, items[2])).unwrap().deleted_at.is_some());
+    }
+}
+
+/// 启动脚本被换成软链接：照内容一样也换回普通文件，链接指着的那份不动
+#[test]
+fn wrapper_replaces_a_symlink_instead_of_writing_through_it() {
+    let dir = temp_dir("mcp-wrapper-symlink");
+    let studio = Studio::new(dir.join("Studio"));
+    let path = wrapper_path(&studio).unwrap();
+    let exe = Path::new("/Applications/Pith.app/Contents/MacOS/pith");
+    write_wrapper(&studio, exe, None).unwrap();
+    let script = fs::read(&path).unwrap();
+    let outside = dir.join("outside.sh");
+    fs::write(&outside, &script).unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&outside, &path).unwrap();
+    write_wrapper(&studio, exe, None).unwrap();
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert!(meta.file_type().is_file());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+    assert_eq!(fs::read(&path).unwrap(), script);
+    assert_eq!(fs::read(&outside).unwrap(), script);
+}

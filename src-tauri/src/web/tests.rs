@@ -89,7 +89,7 @@ fn only_urls_that_came_up_in_the_conversation_are_fetched() {
     let web = kit(&s);
     assert!(fetch(&web, &state, BULLETIN, None, FetchArgs::default(), &never).is_ok());
     // 同一段对话：下一回造的工具也记得（站主的话、取回过的网页从库里重新记）
-    let conv = state.with_db(|c| crate::chat::store::create(c, "问失业率", None, None, "2026-11-30T10:00:00.000Z")).unwrap();
+    let conv = state.with_db(|c| crate::chat::store::create(c, "问失业率", "2026-11-30T10:00:00.000Z")).unwrap();
     state.with_db(|c| crate::chat::store::add_message(c, &conv, "you", &json!({ "text": format!("{BULLETIN} 这里的数对吗") }), "2026-11-30T10:00:00.000Z")).unwrap();
     let texts = state.with_db(|c| seen_texts(c, &conv)).unwrap();
     assert!(texts.iter().any(|t| t.contains(BULLETIN)));

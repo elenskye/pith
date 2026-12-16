@@ -15,12 +15,12 @@
 | xxhash-rust（notify 间接依赖） | 0.8.21 | BSL-1.0 | notify 轮询监听器的文件内容哈希 | https://github.com/DoumanAsh/xxhash-rust |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | ULID 随机部分 | https://github.com/rust-random/getrandom |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 | 解析 BibTeX | https://github.com/typst/biblatex |
-| sha2 / md-5 | 0.11.1 / 0.11.0 | MIT OR Apache-2.0 | 附件的 SHA-256 / MD5 | https://github.com/RustCrypto/hashes |
+| sha2 | 0.11.1 | MIT OR Apache-2.0 | 附件的 SHA-256 | https://github.com/RustCrypto/hashes |
 | tiny_http | 0.12.0 | MIT OR Apache-2.0 | 云端 MCP 的本机 HTTP | https://github.com/tiny-http/tiny-http |
 | ureq（native-tls、gzip） | 3.5.2 | MIT OR Apache-2.0 | 联网补全、各家模型接口 | https://github.com/algesten/ureq |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | 密钥存 macOS 钥匙串 | https://github.com/kornelski/rust-security-framework |
 | libc | 0.2.191 | MIT OR Apache-2.0 | 后台读 PDF 的线程降优先级 | https://github.com/rust-lang/libc |
-| objc2 / block2 / objc2-foundation | 0.6.5 / 0.6.2 / 0.3.2 | MIT | WKWebView 截图（换配色水面）；永久删除的原件放进系统废纸篓（NSFileManager）；仅 macOS | https://github.com/madsmtm/objc2 |
+| block2 / objc2-foundation（objc2 是它们的间接依赖） | 0.6.2 / 0.3.2 | MIT | WKWebView 截图（换配色水面）；永久删除的原件放进系统废纸篓（NSFileManager）；仅 macOS | https://github.com/madsmtm/objc2 |
 | objc2-app-kit / objc2-web-kit / objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 同上 | https://github.com/madsmtm/objc2 |
 | regex | 1.13.2 | MIT OR Apache-2.0 | 文字规则核对 | https://github.com/rust-lang/regex |
 | pulldown-cmark | 0.13.6 | MIT | 报告大纲和章节 Markdown 的结构及行号 | https://github.com/raphlinus/pulldown-cmark |

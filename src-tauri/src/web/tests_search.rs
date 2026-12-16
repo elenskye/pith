@@ -1,9 +1,9 @@
 //! 联网搜索与付费后备测试（不真联网、不花钱，全走模拟 `Transport`）：
 //! 1. 选路：中文走 DeepSeek、英文走 Parallel、`academic` 走 OpenAlex；
-//! 2. 快照进 `Sources/Web/search/` 与原文层，每条有 `[W..]` 编号，结果网址之后 `web_fetch` 能取、重开也能从库里恢复；
+//! 2. 快照进 `Sources/Web/search/` 与原文层，每条有 `[W..]` 编号，结果网址之后 `pith_web_fetch` 能取、重开也能从库里恢复；
 //! 3. 真接口模式下无密钥照实报错、月上限不够不调、调用完记进 Pith 用量账（`chat_web`）；
-//! 4. 真接口模式下 `web_fetch` 走 `via: "auto"`，本机取不到时自动换 Parallel Extract 并记账；
-//! 5. 对话层面：模拟模型调 `web_search`，回答里的 `[W..]` 换成 `[n]`、证据账认得。
+//! 4. 真接口模式下 `pith_web_fetch` 走 `via: "auto"`，本机取不到时自动换 Parallel Extract 并记账；
+//! 5. 对话层面：模拟模型调 `pith_web_search`，回答里的 `[W..]` 换成 `[n]`、证据账认得。
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -74,7 +74,7 @@ fn routes_chinese_to_deepseek_english_to_parallel_and_academic_to_openalex() {
 fn search_saves_snapshot_plants_into_kb_and_unlocks_web_fetch() {
     let (_dir, state, ..) = library_with_books("web-search-snap");
     let never = AtomicBool::new(false);
-    let conv = state.with_db(|c| crate::chat::store::create(c, "搜公报", None, None, "2026-12-15T10:00:00.000Z")).unwrap();
+    let conv = state.with_db(|c| crate::chat::store::create(c, "搜公报", "2026-12-15T10:00:00.000Z")).unwrap();
     let web = kit(&mk_setup(&state.paths.root, false, Some(&conv)));
 
     let res = search(
@@ -162,7 +162,7 @@ fn real_mode_respects_monthly_budget_and_records_usage() {
 
     let (_dir, state, ..) = library_with_books("web-search-budget");
     let never = AtomicBool::new(false);
-    let conv = state.with_db(|c| crate::chat::store::create(c, "计费测试", None, None, "2026-12-15T10:00:00.000Z")).unwrap();
+    let conv = state.with_db(|c| crate::chat::store::create(c, "计费测试", "2026-12-15T10:00:00.000Z")).unwrap();
 
     // 月上限设成最低档 $1.00，并先记一笔本月已花 $1.00：报价过不了月上限，不发请求、照实报错
     state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("1"))).unwrap();
@@ -197,14 +197,23 @@ fn real_mode_respects_monthly_budget_and_records_usage() {
 
     // 放开月上限到 $30：中文（DeepSeek）、英文（Parallel）、学术（OpenAlex）各搜一次，全记进用量账
     state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("30"))).unwrap();
+    // 工具这一次联网记了多少账：交回给回答和 delegate 的用量（`harness` 的 run_one 照这个数）
+    let tally = crate::web::Tally::start();
     let zh = search(&web, &state, &SearchArgs { query: "示例市国民经济公报".into(), kind: Kind::Web, ..Default::default() }, Some(&conv), &never).unwrap();
+    let inner = crate::web::Tally::start();
     let en = search(&web, &state, &SearchArgs { query: "english economic policy".into(), kind: Kind::Web, ..Default::default() }, Some(&conv), &never).unwrap();
+    let en_usd = inner.finish();
     let ac = search(&web, &state, &SearchArgs { query: "division of labor".into(), kind: Kind::Academic, ..Default::default() }, Some(&conv), &never).unwrap();
+    let billed = tally.finish();
     assert_eq!((zh.source.as_str(), en.source.as_str(), ac.source.as_str()), ("deepseek", "parallel", "openalex"));
 
     let calls = crate::agent::usage::Ledger::new(&state.paths.root).all().unwrap();
     let web_calls: Vec<_> = calls.iter().filter(|c| c.purpose == crate::agent::usage::PURPOSE_CHAT_WEB && !c.mock).collect();
     assert_eq!(web_calls.len(), 3, "三次搜索都应记进 usage.jsonl: {web_calls:?}");
+    let sum: f64 = web_calls.iter().map(|c| c.cost_usd).sum();
+    assert!(billed > 0.0 && (billed - sum).abs() < 1e-9, "{billed} vs {sum}");
+    let parallel: f64 = web_calls.iter().filter(|c| c.provider == "parallel").map(|c| c.cost_usd).sum();
+    assert!((en_usd - parallel).abs() < 1e-9, "套着数的里层只数自己那一段，外层照样算到");
     assert!(web_calls.iter().any(|c| c.provider == "deepseek" && c.cost_usd > 0.0 && c.conversation.as_deref() == Some(conv.as_str())));
     assert!(web_calls.iter().any(|c| c.provider == "parallel" && c.cost_usd > 0.0));
     assert!(web_calls.iter().any(|c| c.provider == "openalex" && c.cost_usd > 0.0));
@@ -290,7 +299,7 @@ fn chat_round_with_web_search_replaces_w_handles_and_records_evidence() {
 
     let (_dir, state, ..) = library_with_books("chat-web-search");
     let now = "2026-12-15T10:00:00.000Z";
-    let conv = state.with_db(|c| chat_store::create(c, "联网搜失业率", None, None, now)).unwrap();
+    let conv = state.with_db(|c| chat_store::create(c, "联网搜失业率", now)).unwrap();
     state
         .with_db(|c| chat_store::add_message(c, &conv, "you", &json!({ "text": "查一下 2024 年示例市失业率", "sent": "查一下 2024 年示例市失业率" }), now))
         .unwrap();
@@ -548,6 +557,45 @@ fn worst_case_budget_counts_pricier_fallback_services() {
 }
 
 #[test]
+fn a_web_approval_rechecks_an_expired_hold_before_sending() {
+    for full in [true, false] {
+        let (_dir, state, ..) = library_with_books("web-expired-card");
+        let never = AtomicBool::new(false);
+        let root = state.paths.root.clone();
+        let ledger = crate::agent::usage::Ledger::new(&root);
+        ledger.append(&crate::agent::usage::Call {
+            at: crate::text::now_iso(), purpose: crate::agent::usage::PURPOSE_CHAT_WEB.into(),
+            provider: "parallel".into(), kind: crate::agent::usage::KIND_SEARCH.into(), searches: 20,
+            model: "parallel/search".into(), tokens: Default::default(), cost_usd: 20.0,
+            estimated: false, mock: false, note: None, request_id: None, conversation: None,
+        }).unwrap();
+        let paths = state.paths.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let approvals = calls.clone();
+        let approve: ApproveFn = Arc::new(move |_, _, _, _| {
+            approvals.fetch_add(1, Ordering::SeqCst);
+            let file = root.join("agent/usage-held.jsonl");
+            let mut held: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            held["at"] = json!(0);
+            std::fs::write(&file, format!("{held}\n")).unwrap();
+            let settings = crate::AppState::open_for_tools(paths.clone()).unwrap();
+            settings.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some(if full { "20" } else { "30" }))).unwrap();
+            true
+        });
+        let web = mock_real(&state.paths.root, Arc::new(SeenUrls::new()), Arc::new(net::Fixtures { round: 1 }), Arc::new(MockKeys), Some(approve));
+        let result = search(&web, &state, &SearchArgs { query: "english economic policy".into(), kind: Kind::Web, ..Default::default() }, None, &never);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        if full {
+            assert!(result.unwrap_err().contains("月度上限"));
+            assert_eq!(ledger.all().unwrap().len(), 1, "未发送、未记新账");
+        } else {
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(ledger.all().unwrap().len(), 2);
+        }
+    }
+}
+
+#[test]
 fn parallel_confirmation_cards_are_serialized_without_overlapping() {
     use std::sync::Barrier;
 
@@ -689,18 +737,23 @@ fn search_snapshot_in_kb_is_one_chapter_and_context_reads_neighboring_results() 
             assert_eq!(outline[0].label, "");
             assert_eq!(outline[0].count, 3);
 
-            // kb_read(scope = "context") 读第 2 条结果时，能连同相邻的第 1 条和第 3 条一起读到
+            // pith_read_source(scope = "context") 读第 2 条结果时，能连同相邻的第 1 条和第 3 条一起读到
             let ps = crate::kb::passages::all(c, mat_id)?;
             assert_eq!(ps.len(), 3);
-            let ctx = crate::kb::read::read(
+            let ctx = crate::kb::read::read_with_pages(
                 c,
                 &crate::kb::read::Req { passage: Some(ps[1].id), scope: "context".into(), around: 1, ..Default::default() },
-            )?;
+                None,
+            )?
+            .0;
             assert!(ctx.contains(&format!("[P{}]", ps[0].id)) && ctx.contains(&format!("[P{}]", ps[1].id)) && ctx.contains(&format!("[P{}]", ps[2].id)), "{ctx}");
 
             // 页边注的真实结果网址照旧从 web_blocks.heading 取
             let cites = cite::cites(c, &[Handle::W(res.blocks[1])])?;
             assert_eq!(cites[0].url.as_deref(), Some(res.urls[1].as_str()));
+            // 用原文层的 [P..] 引同一条：一样是「搜索结果」、带那一条的网址
+            let by_p = cite::cites(c, &[Handle::P(ps[1].id)])?;
+            assert_eq!((by_p[0].kind.as_str(), by_p[0].url.as_deref()), ("搜索结果", Some(res.urls[1].as_str())), "{by_p:?}");
             Ok(())
         })
         .unwrap();
@@ -714,8 +767,8 @@ fn academic_doi_url_and_cross_conversation_reuse_survive_restart() {
     let (_dir, state, ..) = library_with_books("web-search-restart-reuse");
     let never = AtomicBool::new(false);
     let now = "2026-12-15T10:00:00.000Z";
-    let conv_a = state.with_db(|c| chat_store::create(c, "对话 A", None, None, now)).unwrap();
-    let conv_b = state.with_db(|c| chat_store::create(c, "对话 B", None, None, now)).unwrap();
+    let conv_a = state.with_db(|c| chat_store::create(c, "对话 A", now)).unwrap();
+    let conv_b = state.with_db(|c| chat_store::create(c, "对话 B", now)).unwrap();
 
     // 1. 学术搜索：论文同时有 oa_url 和 doi_url 时，块文字里写上 doi_url，重开后两者都能恢复
     let web_a = kit(&mk_setup(&state.paths.root, false, Some(&conv_a)));
@@ -776,4 +829,27 @@ fn record_usage_skips_non_finite_or_negative_usd_and_keychain_denial_is_not_mask
     let err = search(&web, &state, &SearchArgs { query: "division of labor".into(), kind: Kind::Web, ..Default::default() }, None, &never).unwrap_err();
     assert!(err.contains("钥匙串没让读密钥"), "钥匙串被拒应报钥匙串错误而不是没填: {err}");
     assert!(!err.contains("缺少"), "{err}");
+}
+
+/// 恢复了更早的库：搜索快照的文件还在、网页记录没了。扫原文时不当本机文件收，文件留在磁盘上
+#[test]
+fn an_orphan_search_snapshot_is_not_taken_as_a_local_file() {
+    let (_dir, state, ..) = library_with_books("web-search-orphan");
+    let never = AtomicBool::new(false);
+    let web = kit(&mk_setup(&state.paths.root, false, None));
+    let res = search(&web, &state, &SearchArgs { query: "示例市国民经济公报".into(), kind: Kind::Web, ..Default::default() }, None, &never).unwrap();
+    let page_id = res.page.unwrap();
+    let rel = state.with_db(|c| store::page(c, page_id)).unwrap().unwrap().path.unwrap();
+    state
+        .with_db(|c| {
+            c.execute("DELETE FROM kb_materials WHERE source_kind = 'web_page' AND source_ref = ?1", [page_id.to_string()]).map_err(crate::common::err)?;
+            c.execute("DELETE FROM web_pages WHERE id = ?1", [page_id]).map_err(crate::common::err)?;
+            Ok(())
+        })
+        .unwrap();
+    let studio = state.studio();
+    crate::kb::layer::sync(&state, &studio, &never).unwrap();
+    let taken: i64 = state.with_db(|c| c.query_row("SELECT COUNT(*) FROM kb_files WHERE copy_path = ?1", [&rel], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+    assert_eq!(taken, 0);
+    assert!(studio.abs(&rel).unwrap().exists(), "文件留着");
 }

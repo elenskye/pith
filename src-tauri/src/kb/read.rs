@@ -48,27 +48,24 @@ pub struct Req {
     pub translation: bool,
 }
 
-fn line(p: &Passage, pairs: &[Passage], physical: Option<&Source>, focus: bool) -> String {
+fn line(p: &Passage, pairs: &[Passage], source: &Source, focus: bool) -> String {
     let head = match p.role.as_str() {
         "heading" if focus => return format!("## [P{}] {}", p.id, p.text),
         "heading" => return format!("## {}", p.text),
         "matter" if !focus => return String::new(),
         _ => retrieve::locator(p),
     };
-    let pdf = physical.map_or_else(String::new, |source| retrieve::physical_page(p, Some(source)));
+    let pdf = retrieve::physical_page(p, Some(source));
     let mut s = format!("[P{}] {head}{pdf}\n{}", p.id, super::cite::defang(&p.text));
     if !pairs.is_empty() {
-        let handles = pairs.iter().map(|q| {
-            let page = if physical.is_some() { retrieve::physical_page(q, None) } else { String::new() };
-            format!("P{}{page}", q.id)
-        }).collect::<Vec<_>>().join(", ");
+        let handles = pairs.iter().map(|q| format!("P{}{}", q.id, retrieve::physical_page(q, None))).collect::<Vec<_>>().join(", ");
         s.push_str(&format!("\n  对照 [{handles}]：{}", super::cite::defang(&pairs.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n"))));
     }
     s
 }
 
 /// 一串段落写成文字，到 `budget` 为止。返回（文字, 没写进去的段数, 没写进去的大约 token, 下一段）
-fn render(c: &Connection, ps: &[Passage], translation: bool, budget: usize, physical: Option<&Source>, focus: Option<i64>, materials: Option<&[i64]>) -> Result<(String, usize, usize, Option<i64>), String> {
+fn render(c: &Connection, ps: &[Passage], translation: bool, budget: usize, source: &Source, focus: Option<i64>, materials: Option<&[i64]>) -> Result<(String, usize, usize, Option<i64>), String> {
     let mut partners: HashMap<i64, Option<Partner>> = HashMap::new();
     let mut out: VecDeque<(String, usize)> = VecDeque::new();
     let mut used = 0;
@@ -80,7 +77,7 @@ fn render(c: &Connection, ps: &[Passage], translation: bool, budget: usize, phys
         if let Some(materials) = materials {
             pairs.retain(|q| materials.contains(&q.material_id));
         }
-        let l = line(p, &pairs, physical, focus == Some(p.seq));
+        let l = line(p, &pairs, source, focus == Some(p.seq));
         if l.is_empty() {
             continue;
         }
@@ -124,27 +121,26 @@ fn whole_unit(c: &Connection, p: &Passage) -> Result<Vec<Passage>, String> {
     passages::unit(c, p.material_id, &p.unit_key, &p.unit_label)
 }
 
-/// 写成给模型看的文字，不带物理页码（3.4.0 第 2 期起只剩测试用；`pith_read_source` 用 [`read_with_pages`]）
-#[cfg(test)]
-pub fn read(c: &Connection, r: &Req) -> Result<String, String> {
-    read_inner(c, r, false, None).map(|(text, _)| text)
+/// 整份给全文的短材料（见 `read_with_pages` 末尾）：`p` 所在这一章后面那一章的第一段
+fn whole_next(c: &Connection, p: &Passage) -> Result<Option<i64>, String> {
+    let units = passages::outline(c, p.material_id)?;
+    if units.len() <= 1 {
+        return Ok(None);
+    }
+    let total: usize = passages::all(c, p.material_id)?.iter().map(|q| weight(&q.text)).sum();
+    if total > WHOLE_BUDGET {
+        return Ok(None);
+    }
+    let at = units.iter().position(|u| u.key == p.unit_key && u.label == p.unit_label);
+    Ok(at.and_then(|i| units.get(i + 1)).map(|u| u.first))
 }
 
 pub(crate) const NOT_ATTACHED: &str = "这本没挂在这张画布上。";
 
+/// 写成给模型看的文字（`pith_read_source`），带物理页码；接着读的段号另交回
 pub(crate) fn read_with_pages(c: &Connection, r: &Req, materials: Option<&[i64]>) -> Result<(String, Option<i64>), String> {
-    read_inner(c, r, true, materials)
-}
-
-fn read_inner(c: &Connection, r: &Req, physical: bool, materials: Option<&[i64]>) -> Result<(String, Option<i64>), String> {
     let tool = "pith_read_source";
-    let continuation = |n| {
-        if physical {
-            format!("从 `next_passage` 接着读：把它填进 `passage`，`scope` 用 `chapter`。本次 `next_passage` 是 P{n}。")
-        } else {
-            format!("{tool} 从 P{n} 接着读上下文。")
-        }
-    };
+    let continuation = |n| format!("从 `next_passage` 接着读：把它填进 `passage`，`scope` 用 `chapter`。本次 `next_passage` 是 P{n}。");
     if let Some(id) = r.passage {
         let p = passages::get(c, id)?.ok_or_else(|| format!("没有编号 P{id} 的段落。编号是 pith_search、pith_read_source 给的。"))?;
         if materials.is_some_and(|ids| !ids.contains(&p.material_id)) {
@@ -155,18 +151,22 @@ fn read_inner(c: &Connection, r: &Req, physical: bool, materials: Option<&[i64]>
         if r.scope == "chapter" {
             let all = whole_unit(c, &p)?;
             // MCP 用 passage 指定续读起点。
-            let start = if physical { all.partition_point(|q| q.seq < p.seq) } else { 0 };
-            let (text, left, tokens, next) = render(c, &all[start..], r.translation, CHAPTER_BUDGET, physical.then_some(&src), physical.then_some(p.seq), materials)?;
+            let start = all.partition_point(|q| q.seq < p.seq);
+            let (text, left, tokens, next) = render(c, &all[start..], r.translation, CHAPTER_BUDGET, &src, Some(p.seq), materials)?;
             let name = if p.unit_label.is_empty() { "这一份".to_string() } else { format!("「{}」", p.unit_label) };
             let mut out = format!("{head} 的{name}（{} 段）：\n\n{text}", all[start..].iter().filter(|p| passages::searchable(&p.role)).count());
             if let Some(n) = next {
                 out.push_str(&format!("\n\n（这一章还有 {left} 段、约 {tokens} token 没给出。{}）", continuation(n)));
+            } else if let Some(n) = whole_next(c, &p)? {
+                // 短材料是整份给的（带译文时一次给不完），这一章读完了接着给下一章
+                out.push_str(&format!("\n\n（这一章读完了，全文还有后面几章。{}）", continuation(n)));
+                return Ok((out, Some(n)));
             }
             return Ok((out, next));
         }
         let n = r.around.clamp(1, 8);
         let ps = passages::around(c, &p, n)?;
-        let (text, ..) = render(c, &ps, r.translation, CHAPTER_BUDGET, physical.then_some(&src), Some(p.seq), materials)?;
+        let (text, ..) = render(c, &ps, r.translation, CHAPTER_BUDGET, &src, Some(p.seq), materials)?;
         return Ok((format!("{head} {} 的上下文（前后各 {n} 段）：\n\n{text}", retrieve::locator(&p)), None));
     }
     let Some(m) = r.material else {
@@ -186,12 +186,12 @@ fn read_inner(c: &Connection, r: &Req, physical: bool, materials: Option<&[i64]>
             return Ok((format!("{head} 里没有「{ch}」这一章。目录：\n{}", outline_text(&units)), None));
         };
         let first = passages::get(c, u.first)?.ok_or("段落不在了。")?;
-        return read_inner(c, &Req { passage: Some(first.id), material: None, chapter: None, scope: "chapter".into(), around: r.around, translation: r.translation }, physical, materials);
+        return read_with_pages(c, &Req { passage: Some(first.id), material: None, chapter: None, scope: "chapter".into(), around: r.around, translation: r.translation }, materials);
     }
     let all = passages::all(c, m)?;
     let total: usize = all.iter().map(|p| weight(&p.text)).sum();
     if total <= WHOLE_BUDGET || units.len() <= 1 {
-        let (text, left, tokens, next) = render(c, &all, r.translation, CHAPTER_BUDGET, physical.then_some(&src), None, materials)?;
+        let (text, left, tokens, next) = render(c, &all, r.translation, CHAPTER_BUDGET, &src, None, materials)?;
         let mut out = format!("{head} 全文：\n\n{text}");
         if let Some(n) = next {
             out.push_str(&format!("\n\n（后面还有 {left} 段、约 {tokens} token 没给出。{}）", continuation(n)));

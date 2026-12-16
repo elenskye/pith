@@ -19,7 +19,7 @@ pub enum Place {
     File,
 }
 
-/// 哪一把密钥。v0.2 排版 Agent 只用 Anthropic；v0.3 事实调查加 DeepSeek（便宜的执行模型）；
+/// 哪一把密钥。v0.2 只有 Anthropic；v0.3 事实调查加 DeepSeek（便宜的执行模型）；
 /// v0.4 概念研究加 OpenAI（GPT-6.1 Sol）和 Mathpix（PDF 转文字，`app_id:app_key` 一对存在一个条目里）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

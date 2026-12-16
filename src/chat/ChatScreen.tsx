@@ -16,6 +16,8 @@ import { homePick, presetShown } from "@/chat/preset";
 import { isChangeCard } from "@/chat/change";
 import { citesOf } from "@/chat/numbers";
 import { BookHost } from "@/concept/Book";
+import { ReaderAi, ReaderAiButton, useReaderAiKeys } from "@/aside/ReaderAi";
+import { visibleRange } from "@/aside/refs";
 import { AGAIN, offersAgain } from "@/chat/rebut";
 
 export function ChatScreen() {
@@ -27,27 +29,19 @@ export function ChatScreen() {
   return <ConvThread key={t.uid} uid={t.uid} />;
 }
 
-/** 接着问：点名了技能就开一段新对话，否则在这段里问（回答在后台跑，ConvThread 轮询 chatLive）。
- *  uid 是 null（一本书的页面，还没有对话）：拿这一句开一段新对话（1.3.5 审查：以前先拿书名开一段、书名被当成问题回答，
- *  这一句再发时被「上一句还在回答」拒掉、字也没了）。返回是否发出去了（没发出去输入框留着字） */
-function useFollowUp(uid: (() => Promise<string>) | null, project: string | null = null) {
+/** 接着问：点名了技能就开一段新对话，否则在这段里问（回答在后台跑，ConvThread 轮询 chatLive）。返回是否发出去了（没发出去输入框留着字） */
+function useFollowUp(uid: () => Promise<string>) {
   const nav = useNav();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const send = async (a: Ask) => {
     setBusy(true);
     try {
-      if (!uid) {
-        const chat = await api.chatStart(a.text, project, a.command, a.refs);
-        qc.setQueryData(["chat", chat.uid], chat);
-        nav.openChat({ kind: "chat", uid: chat.uid });
-      } else {
-        const id = await uid();
-        qc.removeQueries({ queryKey: ["chatLive", id] });
-        const chat = await api.chatSend(id, a.text, a.command, a.refs);
-        qc.setQueryData(["chat", chat.uid], chat);
-        if (nav.chat?.kind !== "chat" || nav.chat.uid !== chat.uid) nav.openChat({ kind: "chat", uid: chat.uid });
-      }
+      const id = await uid();
+      qc.removeQueries({ queryKey: ["chatLive", id] });
+      const chat = await api.chatSend(id, a.text, a.command, a.refs);
+      qc.setQueryData(["chat", chat.uid], chat);
+      if (nav.chat?.kind !== "chat" || nav.chat.uid !== chat.uid) nav.openChat({ kind: "chat", uid: chat.uid });
       void qc.invalidateQueries({ queryKey: ["chats"] });
       return true;
     } catch (e) {
@@ -100,7 +94,7 @@ function ConvThread({ uid }: { uid: string }) {
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList });
   const projectUid = chat.data?.project ?? null;
   const project = projects.data?.find((p) => p.uid === projectUid) ?? null;
-  const { busy, send } = useFollowUp(async () => uid, projectUid);
+  const { busy, send } = useFollowUp(async () => uid);
   const running = !!chat.data?.running;
   const live = useLive(uid, running);
   const scroller = useRef<HTMLDivElement>(null);
@@ -275,19 +269,41 @@ function ConvThread({ uid }: { uid: string }) {
   );
 }
 
-/** 一本书：书的首页、目录、一章；问这本书时拿这一句开一段对话 */
+const ignore = () => {};
+
+/** 一本书：书的首页、目录、一章；右边能开 AI 侧栏（3.4.0 第 8 期），换书、离开就清掉 */
 function BookThread({ book }: { book: BookTarget }) {
-  const { busy, send } = useFollowUp(null);
+  const nav = useNav();
+  const [text, setText] = useState<string | null>(book.text);
+  const [ai, setAi] = useState(false);
+  const [used, setUsed] = useState(false);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  if (ai && !used) setUsed(true);
+  useReaderAiKeys(ai, text ? setAi : ignore);
+  // 发话时眼前看得见的段落（原文那一边的段落序号）；书的首页没有段落
+  const spot = () => {
+    if (!scroller) return {};
+    const view = scroller.getBoundingClientRect();
+    const rows = [...scroller.querySelectorAll<HTMLElement>("[data-seq]")].map((el) => {
+      const r = el.getBoundingClientRect();
+      return { seq: Number(el.dataset.seq), top: r.top, bottom: r.bottom };
+    });
+    return visibleRange(rows, view.top, view.bottom) ?? {};
+  };
   return (
-    <div className="thread-screen">
-      <div className="thread is-wide">
-        <div className="art">
-          <BookHost book={book} renderHeader={(title) => <Header kicker="读书" stage={2} title={title} />} />
+    <div className="thread-screen book-screen">
+      <div className="book-main">
+        <div className="thread is-wide" ref={setScroller}>
+          <div className="art">
+            <BookHost book={book} onText={setText} renderHeader={(title) => <Header kicker="读书" stage={2} title={title} />} />
+          </div>
         </div>
+        {text && <ReaderAiButton className="book-ai-btn" open={ai} toggle={() => setAi((now) => !now)} />}
       </div>
-      <div className="composer-wrap">
-        <Composer placeholder="问这本书……" busy={busy} onSend={send} />
-      </div>
+      {used && text && (
+        <ReaderAi key={text} source={{ text }} open={ai} close={() => setAi(false)} spot={spot} scope={scroller}
+          jump={(_, at) => nav.openPassage(at)} />
+      )}
     </div>
   );
 }
@@ -295,7 +311,7 @@ function BookThread({ book }: { book: BookTarget }) {
 function Header({ kicker, stage, who, title, created, tended, actions }: { kicker: string; stage: number; who?: string; title: string; created?: string; tended?: string; actions?: React.ReactNode }) {
   return (
     <>
-      <p className="kick">
+      <p className="kick pith-row">
         <span className="crim">{kicker}</span>
         <Stage stage={stage} />
         {who && <span>{who}</span>}

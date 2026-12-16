@@ -1,6 +1,6 @@
 /*
  * 共用零件（src/shared/parts.tsx，1.2.0 第 6 期照 R1 重画）：路径、标签、提示块、小标题。
- * 排版、事实调查、读书几页都用它们，改这里一起换。不描边、淡底、衬线；颜色只从 vendor/pith 的变量混出来，标签不用珊瑚色写字。
+ * 读书几页用它们，改这里一起换。不描边、淡底、衬线；颜色只从 vendor/pith 的变量混出来，标签不用珊瑚色写字。
  * 注意：这个文件跟着 parts.tsx 进来，排在 app.css、bundle.css 前面；要压过 pith- 开头的类就多写一层选择器。
  */
 
@@ -13,28 +13,23 @@
 .sk-crumb-btn:hover, .sk-crumb-btn:focus-visible { color: var(--color-text-2); }
 .sk-page-acts { display: flex; flex-shrink: 0; align-items: center; gap: 8px 14px; }
 
-/* ---------- 标签：软的小胶囊（同设置里的 .st-tag），几种语气从海蓝、梅红、金混出来 ---------- */
+/* ---------- 标签：软的小胶囊（同设置里的 .st-tag），两种语气从海蓝、金混出来 ---------- */
 .sk-badge { display: inline-block; flex-shrink: 0; padding: 1px 9px; border-radius: var(--radius-pill); background: var(--color-tint); font: 400 var(--text-tiny)/1.6 var(--font-sans); color: var(--color-text-3); white-space: nowrap; vertical-align: 1px; }
-.sk-badge.is-accent { background: color-mix(in srgb, var(--color-accent) 12%, var(--color-page)); color: var(--color-accent-text); }
 .sk-badge.is-ok { background: color-mix(in srgb, var(--color-accent) 12%, var(--color-page)); color: var(--color-accent-text); }
 .sk-badge.is-ok::before { content: ""; display: inline-block; width: 5px; height: 5px; margin-right: 6px; border-radius: 50%; background: var(--color-accent); vertical-align: 2px; }
 .sk-badge.is-warn { background: color-mix(in srgb, var(--color-gold) 34%, var(--color-page)); color: color-mix(in srgb, var(--color-second) 50%, var(--color-text)); }
-.sk-badge.is-danger { background: color-mix(in srgb, var(--color-second) 9%, var(--color-page)); color: var(--color-second); }
 
-/* ---------- 提示块：淡底、一句衬线的标题，下面几条小字（同 .mock-tag、.st-done.is-warn）；只有提醒、出错带三角 ---------- */
+/* ---------- 提示块：淡底、一句衬线的标题，下面几条小字（同 .mock-tag、.st-done.is-warn），带三角 ---------- */
 .sk-notice { padding: 12px 16px; border-radius: var(--radius-m); background: var(--color-tint); font-size: var(--text-ui); line-height: 1.65; color: var(--color-text-3); animation: rise .25s var(--out) both; }
 .sk-notice.is-warn { background: color-mix(in srgb, var(--color-gold) 26%, var(--color-page)); }
-.sk-notice.is-danger { background: color-mix(in srgb, var(--color-second) 7%, var(--color-page)); }
 .sk-notice > * + * { margin-top: 6px; }
 .sk-notice-t { display: flex; align-items: flex-start; gap: 8px; font: 400 var(--text-item)/1.55 var(--font-serif); color: var(--color-text); }
 .sk-notice-t > svg { flex: none; margin-top: .3em; }
 .sk-notice.is-warn .sk-notice-t > svg { color: color-mix(in srgb, var(--color-gold) 45%, var(--color-text-2)); }
-.sk-notice.is-danger .sk-notice-t > svg { color: var(--color-second); }
 .sk-notice-t > span { min-width: 0; }
 .sk-notice-list { display: grid; gap: 3px; padding-left: 18px; list-style: disc; }
 .sk-notice-list li { overflow-wrap: anywhere; }
 .sk-notice-list li::marker { color: var(--color-text-4); }
-.sk-notice-body .pith-link { font-size: var(--text-ui); }
 
 /* ---------- 小标题 ---------- */
 .sk-sec { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }

@@ -6,11 +6,11 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
-use super::{Doer, Op, change, ints, ops_of, plan_of, strs, text};
+use super::{Doer, Op, change, ints, ops_of, plan_of, strs, text, write_tx};
 use crate::AppState;
 use crate::common::{Tx, err};
 use crate::edit::{self, Target};
-use crate::harness::perms::{self, Plan};
+use crate::harness::perms::{self, ChangeItem, Plan};
 use crate::search::DocRef;
 
 /// 算计划，在回滚的事务里试一遍
@@ -226,21 +226,28 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
     Ok(plan_of(tool, items, None))
 }
 
-/// 照计划做
-pub(super) fn apply(d: &Doer, plan: &Plan, ops: &[Op]) -> Result<(Value, String), String> {
-    // 对话里改的写「对话」，MCP 里改的写「MCP」；云端 MCP 和窗口共用这一摞。
-    let label = format!("{} · {}", if d.conversation.is_some() { "对话" } else { "MCP" }, perms::label(&plan.tool));
-    let (refs, kept) = crate::undoable_kept(d.state, &label, |c| {
-        let tx = Tx::begin(c)?;
-        let refs = run_library(&tx, ops)?;
-        tx.commit()?;
-        Ok((refs.clone(), refs))
+/// 照计划做：核旧值、筛掉卡出来以后又改过的、写入在同一个写事务里。交回（每项做没做, 怎么撤, 附一句）
+pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<bool>, Value, String), String> {
+    // 对话里改的写「对话」，MCP 里改的写调用方（「Claude」）；云端 MCP 和窗口共用这一摞，本机 MCP 记进表、App 收进来
+    let who = if d.conversation.is_some() { "对话" } else { d.caller.unwrap_or("MCP") };
+    let label = format!("{who} · {}", perms::label(&plan.tool));
+    let ((fresh, refs), kept) = crate::undoable_kept(d.state, &label, who, |c| {
+        if d.caller.is_none() && !crate::chat::perms::change_enabled(c, perms::canonical(&plan.tool))? {
+            return Err(perms::disabled(&plan.tool));
+        }
+        let (fresh, refs) = write_tx(c, |c| {
+            let fresh = super::fresh(d, c, chosen, ops)?;
+            let live: Vec<Op> = ops.iter().zip(&fresh).filter(|(_, f)| **f).map(|(o, _)| o.clone()).collect();
+            let refs = if live.is_empty() { Vec::new() } else { run_library(c, &live)? };
+            Ok((fresh, refs))
+        })?;
+        Ok(((fresh, refs.clone()), refs))
     })?;
     let undo = match kept {
         Some((step, bytes)) => json!({ "kind": "library", "step": step, "changeset": zotero_import::util::hex(&bytes), "refs": refs_json(&refs) }),
         None => Value::Null,
     };
-    Ok((undo, String::new()))
+    Ok((fresh, undo, String::new()))
 }
 
 /// 这个集合还在（没进回收站，上面一层也没有）

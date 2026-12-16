@@ -8,6 +8,8 @@
 //! - 水位只往前走：清过的下一次照样清着，前缀不变、缓存只断一次；一次清够一批（清到台阶的一半），不每轮清一点。
 //! - 最近 [`KEEP`] 次调工具的结果原样；问站主的、技能全文、出错的、短的不清（再要一次代价大，或者本来就小）。
 //! - 换成的那一行写清是哪个工具、带过哪些编号（证据账里都有，回答里照样能引），要再看就再调一次。
+//! - 兜底：单份结果自己就占了台阶的 1/[`CAP_SHARE`] 以上（最近几次的也算），截到这么长、标「截了」（[`cap`]）。
+//!   只看这一份和台阶，截法每次一样，前缀不变。
 
 use crate::gateway::catalog::ModelSpec;
 use crate::gateway::{Message, Part, Role};
@@ -20,6 +22,8 @@ pub const MIN_CHARS: usize = 1200;
 pub const AT: f64 = 0.9;
 /// 一次清到台阶的几成
 pub const DOWN_TO: f64 = 0.5;
+/// 单份结果最多占台阶的几分之一，过了截掉（最近几次加上前文还放得下）
+pub const CAP_SHARE: u64 = 4;
 /// 这几个工具的结果不清
 const KEEP_TOOLS: [&str; 5] = ["ask_user", "pith_skills", "load_skill", "update_plan", "delegate"];
 
@@ -116,6 +120,34 @@ pub fn apply(messages: &mut [Message], upto: usize) -> usize {
                     images.clear();
                     n += 1;
                 }
+            }
+        }
+    }
+    n
+}
+
+const CUT_PREFIX: &str = "〔截了：";
+
+/// 单份工具结果过了 `step / CAP_SHARE`（token）就截到这么长，后面标「截了」（只改要发的这一份）。交回截了几份
+pub fn cap(messages: &mut [Message], step: u64) -> usize {
+    let max = step / CAP_SHARE;
+    if max == 0 {
+        return 0;
+    }
+    let est = crate::agent::usage::estimate_tokens;
+    let mut n = 0;
+    for m in messages.iter_mut().filter(|m| m.role == Role::User) {
+        for p in &mut m.parts {
+            if let Part::ToolResult { output, .. } = p {
+                let tokens = est(output);
+                if tokens <= max || output.contains(CUT_PREFIX) {
+                    continue;
+                }
+                let total = output.chars().count();
+                let keep = (total as u128 * max as u128 / tokens as u128) as usize;
+                let head: String = output.chars().take(keep).collect();
+                *output = format!("{head}\n\n{CUT_PREFIX}这份结果原来约 {total} 字，太长，只留了前 {keep} 字。要后面的，缩小范围再调一次。〕");
+                n += 1;
             }
         }
     }
@@ -235,6 +267,28 @@ mod tests {
     fn few_tool_rounds_are_never_cleared() {
         let msgs = round(3);
         assert_eq!(advance(&msgs, Mark::default(), 10, &chars), Mark::default());
+    }
+
+    #[test]
+    fn a_single_result_over_its_share_of_the_step_is_cut_and_marked() {
+        let mut msgs = round(3);
+        let huge = "长".repeat(60_000);
+        msgs.push(call("big", "kb_read"));
+        msgs.push(result("big", &huge));
+        let step = crate::agent::usage::estimate_tokens(&huge) * 2;
+        let mut view = msgs.clone();
+        assert_eq!(cap(&mut view, step), 1, "只截过了份额的那一份");
+        let Part::ToolResult { output, .. } = &view.last().unwrap().parts[0] else { panic!() };
+        assert!(output.contains("〔截了：") && output.contains("60000"), "{output}");
+        assert!(crate::agent::usage::estimate_tokens(output) <= step / CAP_SHARE + 100);
+        // 截法每次一样；截过的不再截
+        let mut again = msgs.clone();
+        cap(&mut again, step);
+        assert_eq!(again, view);
+        assert_eq!(cap(&mut view, step), 0);
+        // 存下的那份没动
+        let Part::ToolResult { output, .. } = &msgs.last().unwrap().parts[0] else { panic!() };
+        assert_eq!(output.chars().count(), 60_000);
     }
 
     #[test]

@@ -10,6 +10,8 @@ import { MapSave, type SaveReason } from "./save";
 import { newSheet, parseSheets, prepareSheet, replaceSheet, sheetIndex, toXmind, type Point, type Structure, type XmindSheet } from "./xmind";
 
 const lastMapKey = "pith.map.last";
+/** 别的页点名要开的图（App.tsx 的 openMap 写）：只用一次，打不开就照旧开上次那张 */
+const requestKey = "pith.map.request";
 const resourcePrefix = "xap:resources/";
 let departure: Promise<unknown> | undefined;
 /** 离开导图页时没写成的：下次进来先存完再读盘，退出前也再试一次 */
@@ -146,6 +148,20 @@ export function useMapDocument(
       let remembered: MapLocation & { id?: string } = { name: saved ?? "", sheet: 0 };
       if (saved?.startsWith("{")) {
         try { remembered = JSON.parse(saved) as MapLocation; } catch { /* 旧版只记导图名。 */ }
+      }
+      const wanted = sessionStorage.getItem(requestKey);
+      sessionStorage.removeItem(requestKey);
+      const asked = wanted && wanted !== remembered.name ? list.find((item) => item.name === wanted) : undefined;
+      if (asked) {
+        try {
+          const doc = await api.mapRead(asked.name);
+          if (signal.aborted) return;
+          show(doc, signal, {});
+          return;
+        } catch (error) {
+          if (signal.aborted) return;
+          events.current.say(String(error));
+        }
       }
       const first = list.find((item) => item.name === remembered?.name) ?? list[0];
       if (first) {

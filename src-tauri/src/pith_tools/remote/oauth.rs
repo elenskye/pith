@@ -68,6 +68,8 @@ pub(super) struct Saved {
 pub struct Pair {
     pub code: String,
     pub until: i64,
+    /// 一共等多少秒（界面的倒计时条只从这里取）
+    pub seconds: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,7 +122,9 @@ pub(super) struct Auth {
     pub closed: bool,
     auto: bool,
     window: Option<Window>,
+    /// 限流分两只桶：登记和发起授权一只，换令牌、刷新一只（登记被刷满不挡已连上的刷新）
     hits: VecDeque<Instant>,
+    token_hits: VecDeque<Instant>,
     pending: HashMap<String, Pending>,
     codes: HashMap<String, (Instant, Code)>,
     access: HashMap<String, Access>,
@@ -182,6 +186,21 @@ fn callback(uri: &str, auto: bool) -> Option<Family> {
     }
 }
 
+fn full(hits: &mut VecDeque<Instant>) -> bool {
+    let t = Instant::now();
+    while hits
+        .front()
+        .is_some_and(|h| t.duration_since(*h) >= Duration::from_secs(60))
+    {
+        hits.pop_front();
+    }
+    if hits.len() >= PER_MINUTE {
+        return true;
+    }
+    hits.push_back(t);
+    false
+}
+
 fn failure(status: u16, error: &str) -> (u16, Value) {
     (status, json!({ "error": error }))
 }
@@ -195,6 +214,7 @@ impl Auth {
             closed: false,
             window: None,
             hits: VecDeque::new(),
+            token_hits: VecDeque::new(),
             pending: HashMap::new(),
             codes: HashMap::new(),
             access: HashMap::new(),
@@ -231,6 +251,7 @@ impl Auth {
         let pair = Pair {
             code: pair_code(),
             until: now() + WINDOW.as_secs() as i64,
+            seconds: WINDOW.as_secs() as i64,
         };
         self.window = Some(Window {
             pair: pair.clone(),
@@ -245,19 +266,7 @@ impl Auth {
     }
 
     fn limited(&mut self) -> bool {
-        let t = Instant::now();
-        while self
-            .hits
-            .front()
-            .is_some_and(|h| t.duration_since(*h) >= Duration::from_secs(60))
-        {
-            self.hits.pop_front();
-        }
-        if self.hits.len() >= PER_MINUTE {
-            return true;
-        }
-        self.hits.push_back(t);
-        false
+        full(&mut self.hits)
     }
 
     pub(super) fn register(&mut self, body: &[u8]) -> (u16, Value) {
@@ -443,7 +452,7 @@ impl Auth {
     }
 
     pub(super) fn token(&mut self, body: &[u8]) -> (u16, Value) {
-        if self.limited() {
+        if full(&mut self.token_hits) {
             return failure(429, "slow_down");
         }
         let p = form(&String::from_utf8_lossy(body));

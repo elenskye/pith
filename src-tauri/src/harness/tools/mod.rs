@@ -14,8 +14,6 @@ use crate::gateway::images::Image;
 use crate::gateway::ToolSpec;
 pub use crate::engines::Said;
 pub use env::{Env, LibHit};
-#[cfg(test)]
-pub use env::KbFound;
 pub use table::{TOOLS, Tool};
 use table::PROJECT;
 
@@ -33,6 +31,8 @@ pub struct ToolOut {
     pub change: Option<perms::Row>,
     pub artifacts: Vec<String>,
     pub delegated: Option<Box<super::Outcome>>,
+    /// 这次调用联网花的钱（记了账的，失败的也算）：进回答和 `delegate` 交回的用量
+    pub cost_usd: f64,
 }
 
 impl ToolOut {
@@ -85,6 +85,24 @@ pub const MAP_TOOLS: [&str; 9] = [
     "pith_search",
     "pith_read",
     "pith_skills",
+];
+
+/// 原文阅读器 AI 侧栏能用的 Pith 自有工具（3.4.0 第 8 期，站主 12-16 定）：读原文（这份和别的）、笔记只读、联网三件、读技能。
+/// 没有任何写工具
+pub const READER_TOOLS: [&str; 7] = [
+    "pith_read_source",
+    "pith_search",
+    "pith_read",
+    "pith_web_search",
+    "pith_web_fetch",
+    "pith_web_find",
+    "pith_skills",
+];
+
+/// 以前版本有过、现在不给模型的查和写（旧对话里还留着它们的调用）
+const RETIRED: [&str; 12] = [
+    "kb_add", "kb_place", "kb_stage", "report_write", "report_read", "source_rank",
+    "write_file", "write_patch", "apply_patch", "bash_run", "bash_background", "page_screenshot",
 ];
 
 /// Pith 这一家默认开着的 Pith 自有工具（没读设置时；App 里照设置取，`pith_tools::access::enabled_tools`）
@@ -157,6 +175,23 @@ impl Toolbox {
             .into_iter()
             .filter(|s| MAP_TOOLS.contains(&s.name.as_str()))
             .filter(|s| writes || !crate::pith_tools::access::writes(s))
+            .collect();
+        Toolbox {
+            names: vec!["calculate"],
+            pith,
+            engine: std::sync::Arc::new(crate::engines::Catalog::default()),
+            project: false,
+            saved: saved.clone(),
+            delegated: true,
+        }
+    }
+
+    /// 原文阅读器 AI 侧栏的工具箱（3.4.0 第 8 期）：`calculate` 和 [`READER_TOOLS`] 里 Pith 这一家开着的；写工具一件不给
+    /// （清单里本来就没有，这里再按「会不会写」滤一遍兜底）。不派子代理、不问站主（`delegated`：花钱过门槛的不做）
+    pub fn for_reader(pith: Vec<&'static PithSpec>, saved: &perms::Saved) -> Toolbox {
+        let pith = pith
+            .into_iter()
+            .filter(|s| READER_TOOLS.contains(&s.name.as_str()) && !crate::pith_tools::access::writes(s))
             .collect();
         Toolbox {
             names: vec!["calculate"],
@@ -245,10 +280,14 @@ impl Toolbox {
         fixed.chain(pith).chain(engine).collect()
     }
 
-    /// 查、读、算这类（只读的）工具，和改东西的：跟着它写的文字是过程话
+    /// 查、读、算这类（只读的）工具，和改东西的：跟着它写的文字是过程话。
+    /// 旧对话里的工具名也认（续答重算时不把过程话并进正文）：3.4.0 改了名的（`format_*`、`library_update` 这些，[`perms::canonical`]）、
+    /// 以前版本退役的查和写（[`RETIRED`]）；执行清单只认新名
     pub fn gathers(&self, name: &str) -> bool {
         // 列清单不算查：跟着它写的字留着（有的模型把回答和最后一次勾清单写在同一轮）
         matches!(name, "kb_search" | "kb_read" | "library_search" | "library_item" | "web_search" | "web_fetch" | "web_find" | "load_skill")
+            || perms::canonical(name) != name
+            || RETIRED.contains(&name)
             || (name != "update_plan" && self.read_only(name).unwrap_or(false))
             || self.level(name).is_some()
             || self.pith(name).is_some()

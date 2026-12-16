@@ -280,15 +280,22 @@ pub fn save_as_attachment(c: &Connection, studio: &crate::studio::Studio, from: 
     let result = (|| {
         std::fs::write(&tmp, out).map_err(|e| format!("存不了临时文件：{e}"))?;
         let tx = Tx::begin(c)?;
-        let (id, mut refs) = edit::attachment_add_as(&tx, studio, item, &tmp, &name, &title)?;
-        tx.execute("INSERT INTO attachment_tags (attachment_id, tag_id, kind) SELECT ?1, tag_id, kind FROM attachment_tags WHERE attachment_id = ?2", params![id, from])
-            .map_err(err)?;
-        if item.is_none() {
-            tx.execute("INSERT INTO collection_attachments (collection_id, attachment_id) SELECT collection_id, ?1 FROM collection_attachments WHERE attachment_id = ?2", params![id, from])
+        // 外面这层事务没成时，放进 Library 的新文件也撤掉，不留没人认的文件
+        let (sha, _) = zotero_import::util::hash_file(&tmp).map_err(|e| format!("读不了临时文件：{e}"))?;
+        let staged = crate::originals::stage(studio, &tmp, &sha)?;
+        let (id, mut refs, placed) = edit::attachment_add_stored(&tx, studio, item, staged, "pdf", &name, &title)?;
+        let rest = (|| -> Result<_, String> {
+            tx.execute("INSERT INTO attachment_tags (attachment_id, tag_id, kind) SELECT ?1, tag_id, kind FROM attachment_tags WHERE attachment_id = ?2", params![id, from])
                 .map_err(err)?;
-        }
-        let annotations = copy_annotations(&tx, from, id, map, &labels)?;
-        tx.commit()?;
+            if item.is_none() {
+                tx.execute("INSERT INTO collection_attachments (collection_id, attachment_id) SELECT collection_id, ?1 FROM collection_attachments WHERE attachment_id = ?2", params![id, from])
+                    .map_err(err)?;
+            }
+            let annotations = copy_annotations(&tx, from, id, map, &labels)?;
+            tx.commit()?;
+            Ok(annotations)
+        })();
+        let annotations = rest.inspect_err(|_| placed.undo(studio))?;
         if let Some(i) = item {
             refs.push(DocRef::item(i));
         }

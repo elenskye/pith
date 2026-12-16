@@ -87,7 +87,7 @@ fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
     const NOW: &str = "2026-12-05T10:00:00.000Z";
     const LATER: &str = "2026-12-05T11:00:00.000Z";
     let p: i64 = one(c, "SELECT MIN(id) FROM passages");
-    let conv = chats::create(c, "分工和市场", None, None, NOW).unwrap();
+    let conv = chats::create(c, "分工和市场", NOW).unwrap();
     let asked = chats::add_message_id(c, &conv, "you", &json!({ "text": "分工和市场", "sent": "分工和市场" }), NOW).unwrap();
     let reply = |text: &str| {
         let turns = vec![
@@ -309,6 +309,25 @@ fn export_reports_files_missing_from_the_studio_and_finds_moved_ones() {
     assert!(r.checks.iter().all(|c| c.ok), "数据照常导出");
 }
 
+/// 导出期间换了 Studio 位置：这次导出删掉、报错，不留半成品
+#[test]
+fn export_is_dropped_when_the_studio_moves_meanwhile() {
+    let lib = rich_library("tr-export-moved");
+    let out = lib._dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let snap = snapshot(&lib.c).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let err = export_while(&snap, &lib.paths.studio(), &out, "0.1.0-test", || {
+        asked.set(asked.get() + 1);
+        false
+    })
+    .unwrap_err();
+    assert!(err.contains("换了 Studio 位置"), "{err}");
+    assert_eq!(asked.get(), 1);
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    assert!(export_while(&snap, &lib.paths.studio(), &out, "0.1.0-test", || true).is_ok());
+}
+
 // ---------------- 从导出恢复 ----------------
 
 #[test]
@@ -341,7 +360,7 @@ fn released_exports_restore_the_chat_prompt_and_default_preset() {
         assert_eq!(store::chat_prompt(&live).unwrap(), prompt);
         let slots = presets::load_in(&live).unwrap().slots;
         assert_eq!((slots[&Slot::Chat].as_str(), slots[&Slot::Import].as_str()), ("step", "neon"));
-        assert_eq!(slots.len(), Slot::ALL.len() - 1, "「导图」空着");
+        assert_eq!(slots.len(), Slot::ALL.len() - 2, "「导图」「阅读」空着");
     }
 }
 
@@ -689,7 +708,7 @@ fn use_after_reset(c: &Connection) {
     let id = edit::item_create(c, "book", None).unwrap();
     edit::item_update(c, id, &ItemPatch { fields: [("title".to_string(), "清库以后的第一本".to_string())].into(), ..Default::default() }).unwrap();
     kbs::material_add(c, &Material { kind: "full".into(), title: "一段原文".into(), body: "分工受市场范围限制。".into(), ..Default::default() }, NOW).unwrap();
-    let conv = crate::chat::store::create(c, "清库以后问一句", None, None, NOW).unwrap();
+    let conv = crate::chat::store::create(c, "清库以后问一句", NOW).unwrap();
     crate::chat::store::add_message(c, &conv, "you", &serde_json::json!({ "text": "分工和市场" }), NOW).unwrap();
     exercise(c);
     assert_eq!(crate::search::query(c, "清库以后的第一本").unwrap().map_or(0, |m| m.len()), 1, "新文献搜得到");

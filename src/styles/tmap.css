@@ -345,25 +345,6 @@
 .m-ai-page .m-find-hits { flex: 1; }
 .m-ai-bare { display: grid; flex: 1; place-items: center; }
 .m-ai-bare .pith-tag-add.is-btn { position: static; }
-.m-ai-log { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
-.m-ai-you {
-  margin-top: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-m);
-  background: var(--color-tint);
-  color: var(--color-text);
-  font: 400 var(--text-item)/var(--leading-item) var(--font-sans);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.m-ai-log > :first-child { margin-top: 0; }
-.m-ai-said { margin-top: var(--space-2); }
-.m-ai-said .pith-status { margin-top: var(--space-2); font-size: var(--text-small); }
-.m-ai-said .pith-p { margin-top: var(--space-2); font-size: var(--text-item); line-height: var(--leading-item); overflow-wrap: anywhere; }
-.m-ai-note { margin-top: var(--space-1); color: var(--color-text-3); font: 400 var(--text-small)/var(--leading-item) var(--font-sans); }
-.m-ai-input { display: flex; flex: none; flex-direction: column; gap: var(--space-2); }
-.m-ai-input textarea.pith-field { width: 100%; min-height: calc(var(--space-7) + var(--space-3)); resize: none; font: 400 var(--text-item)/var(--leading-item) var(--font-sans); }
-.m-ai-acts { display: flex; justify-content: flex-end; gap: var(--space-2); }
 .m-ai-edge { position: absolute; z-index: 1; }
 .m-ai-edge.is-n, .m-ai-edge.is-s { left: var(--space-3); right: var(--space-3); height: var(--space-1); cursor: ns-resize; }
 .m-ai-edge.is-n { top: 0; }

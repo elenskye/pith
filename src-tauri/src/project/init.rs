@@ -5,7 +5,7 @@
 //!
 //! 模板是文件：`src-tauri/defaults/init/<类型>/`（`build.rs` 编进 App）。每种带 `kind.json`（名字、一句话、要问站主的几句和
 //! 默认回答）和骨架里每个文件的模板，占位符 `{{name}}`、`{{slug}}`、`{{date}}` 和 `kind.json` 里问的那几句（`{{stack}}` 等）。
-//! 加一种类型 = 加一个文件夹。骨架里不随类型变的（几个空文件夹、三个软链接、`.pith/project.json`）由这里写。
+//! 加一种类型 = 加一个文件夹。骨架里不随类型变的（几个空文件夹、`LINKS` 的软链接、`.pith/project.json`）由这里写。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -402,7 +402,7 @@ fn io(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("写不了 {}：{e}", what.display())
 }
 
-/// 写骨架：模板里的文件、几个空文件夹、三个软链接、`.pith/project.json`。交回写了的顶层名字
+/// 写骨架：模板里的文件、几个空文件夹、`LINKS` 的软链接、`.pith/project.json`。交回写了的顶层名字
 fn write_skeleton(root: &Path, kind: &Kind, t: &Templates, vars: &BTreeMap<String, String>, uid: &str, now: &str) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(root).map_err(io(root))?;
     let mut top: Vec<String> = Vec::new();

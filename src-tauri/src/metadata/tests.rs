@@ -806,6 +806,73 @@ fn openalex_only_lookup_fills_empty_and_keeps_conflicts_pending() {
     .unwrap();
 }
 
+fn found_with(source: &str, fields: &[(&str, &str)]) -> Found {
+    Found {
+        source: source.into(),
+        item_type: "journalArticle".into(),
+        fields: fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        creators: Vec::new(),
+        date_alternatives: Vec::new(),
+    }
+}
+
+/// 升级后 OpenAlex 补旧只补了空摘要，也插了一条更新的记录：原来 doi.org 那条的待确认还在「待确认」和详情里；
+/// 同一处 doi.org 已经待确认，OpenAlex 不另起一处（doi.org 优先）
+#[test]
+fn openalex_backfill_does_not_push_an_older_conflict_out_of_review() {
+    let c = enabled();
+    record(&c, 1, "import", Ok(Fetched::Found { id: Identifier::Doi(DOI.into()), found: found_with("crossref", &[("issue", "2")]) })).unwrap();
+    let first = latest(&c, 1).unwrap().unwrap();
+    assert!(first.changes.iter().any(|ch| ch.field == "issue" && ch.state == "pending"));
+    let rec = openalex::OpenAlexRecord { doi: DOI.to_ascii_lowercase(), openalex_id: Some("W9".into()), refs: Vec::new() };
+    let oa = found_with("openalex", &[("abstractNote", "Synthetic abstract."), ("issue", "2")]);
+    let (res, _) = record_openalex_only(&c, 1, "openalex", Some(&rec), Some(&oa), Some(DOI)).unwrap();
+    assert_eq!((res.filled, res.conflicts), (1, 0), "{res:?}");
+    assert_eq!(value(&c, 1, "abstractNote").as_deref(), Some("Synthetic abstract."));
+    let oa_changes: String = c.query_row("SELECT changes FROM metadata_lookups WHERE source = 'openalex'", [], |r| r.get(0)).unwrap();
+    assert!(!oa_changes.contains("issue"), "{oa_changes}");
+    let review = |c: &Connection| -> Vec<i64> { c.prepare(REVIEW_IDS).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
+    assert_eq!(review(&c), vec![1]);
+    let l = latest(&c, 1).unwrap().unwrap();
+    assert_eq!((l.id, l.source.as_deref()), (first.id, Some("crossref")), "详情还给 doi.org 那条待确认");
+    // 处理完：不在「待确认」里，详情给最新的（OpenAlex 那条，能撤它补的摘要）
+    resolve(&c, first.id, "issue", false).unwrap();
+    assert!(review(&c).is_empty());
+    assert_eq!(latest(&c, 1).unwrap().unwrap().source.as_deref(), Some("openalex"));
+    // 之后再查一次 doi.org：盖掉前面两条
+    record(&c, 1, "manual", Ok(Fetched::Found { id: Identifier::Doi(DOI.into()), found: found_with("crossref", &[("issue", "2")]) })).unwrap();
+    let again = latest(&c, 1).unwrap().unwrap();
+    assert!(again.id > first.id && again.source.as_deref() == Some("crossref"));
+    assert_eq!(review(&c), vec![1]);
+}
+
+/// OpenAlex 回得慢，回来前站主把 DOI 改了、条目进了回收站：旧 DOI 查到的不写（字段、记录、OpenAlex 记录都不留）
+#[test]
+fn a_slow_answer_for_an_old_doi_is_not_written() {
+    let c = enabled();
+    let asked = identifiers_of(&c, 1).unwrap()[0].clone();
+    let rec = openalex::OpenAlexRecord { doi: DOI.to_ascii_lowercase(), openalex_id: Some("W1".into()), refs: vec!["W2".into()] };
+    let oa = found_with("openalex", &[("abstractNote", "Old DOI abstract.")]);
+    edit::item_update(&c, 1, &ItemPatch { fields: BTreeMap::from([("DOI".to_string(), "10.5555/fixed.9".to_string())]), ..Default::default() }).unwrap();
+    let (res, refs) = record_with_openalex(&c, 1, "edit", Ok(Fetched::Found { id: asked.clone(), found: oa.clone() }), Some(&rec), Some(DOI)).unwrap();
+    assert!(!res.found && refs.is_empty());
+    let (res, _) = record_openalex_only(&c, 1, "openalex", Some(&rec), Some(&oa), Some(DOI)).unwrap();
+    assert!(!res.found);
+    assert_eq!(value(&c, 1, "abstractNote"), None);
+    assert!(openalex::get(&c, 1).unwrap().is_none());
+    assert!(latest(&c, 1).unwrap().is_none());
+    // 新 DOI 查到的照写
+    let fixed = Identifier::Doi("10.5555/fixed.9".into());
+    let rec = openalex::OpenAlexRecord { doi: "10.5555/fixed.9".into(), openalex_id: Some("W3".into()), refs: Vec::new() };
+    let (res, _) = record_with_openalex(&c, 1, "edit", Ok(Fetched::Found { id: fixed.clone(), found: oa.clone() }), Some(&rec), Some("10.5555/fixed.9")).unwrap();
+    assert!(res.found && res.filled == 1);
+    // 进了回收站：不写
+    c.execute("UPDATE items SET deleted_at = 't' WHERE id = 1", []).unwrap();
+    let (res, _) = record_with_openalex(&c, 1, "manual", Ok(Fetched::Found { id: fixed, found: found_with("crossref", &[("volume", "9")]) }), None, None).unwrap();
+    assert!(!res.found);
+    assert_eq!(value(&c, 1, "volume"), None);
+}
+
 #[test]
 fn openalex_backfill_without_key_stops_without_backup_or_per_item_retry() {
     use std::sync::atomic::{AtomicUsize, Ordering};

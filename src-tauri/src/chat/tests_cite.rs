@@ -57,7 +57,7 @@ fn text(body: &Value) -> String {
 fn one_passage_keeps_one_number_and_new_ones_continue() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     ask(&c, &uid, "分工为什么受市场限制");
     let a = answer(&c, &uid, &format!("靠交换 [P{}]，市场小分不细 [P{}]。", p[0], p[1]));
     assert_eq!(text(&a), "靠交换 [1]，市场小分不细 [2]。");
@@ -75,7 +75,7 @@ fn one_passage_keeps_one_number_and_new_ones_continue() {
 fn a_retried_branch_numbers_along_its_own_ancestors() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     ask(&c, &uid, "第一问");
     answer(&c, &uid, &format!("[P{}] [P{}]", p[0], p[1]));
     ask(&c, &uid, "第二问");
@@ -96,7 +96,7 @@ fn a_retried_branch_numbers_along_its_own_ancestors() {
 fn what_is_shown_while_writing_matches_what_is_saved() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}]", p[0]));
     ask(&c, &uid, "二问");
@@ -119,7 +119,7 @@ fn rebuttals_share_the_numbers_with_the_answer() {
     use crate::harness::confront::Rebuttal;
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}]", p[0]));
     ask(&c, &uid, "二问");
@@ -148,7 +148,7 @@ fn rebuttals_share_the_numbers_with_the_answer() {
 fn the_number_the_user_writes_is_spelled_out_for_the_model() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
     let data = std::env::temp_dir().join("pith-tests-cite-alias");
@@ -166,7 +166,7 @@ fn the_number_the_user_writes_is_spelled_out_for_the_model() {
 fn a_bare_number_is_drawn_only_when_the_user_just_used_it() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
     // 站主这一句写了 [3]：模型照写的 [3] 画成那一段，新的接着编
@@ -204,7 +204,7 @@ fn old_body(c: &Connection, raw: &str) -> Value {
 fn old_conversations_are_renumbered_once_and_odd_ones_are_left_alone() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     ask(&c, &uid, "一问");
     store::add_message(&c, &uid, "pith", &old_body(&c, &format!("[P{}] [P{}]", p[0], p[1])), NOW).unwrap();
     ask(&c, &uid, "二问");
@@ -257,7 +257,7 @@ fn the_live_view_numbers_with_the_branch_table() {
     use std::sync::{Arc, Mutex};
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}]", p[0], p[1]));
     ask(&c, &uid, "二问");
@@ -288,14 +288,14 @@ fn old_web_cites_are_renumbered_only_when_the_block_checks_out() {
     let a = web_block(&c, "https://a.example.invalid/", "运河让市场变大。");
     let b = web_block(&c, "https://b.example.invalid/", "港口城市先富起来。");
     // 两块都在：重排
-    let ok = store::create(&c, "网页", None, None, NOW).unwrap();
+    let ok = store::create(&c, "网页", NOW).unwrap();
     ask(&c, &ok, "一问");
     store::add_message(&c, &ok, "pith", &old_body(&c, &format!("[P{}]，又见 [W{a}, W{b}]", p[0])), NOW).unwrap();
     assert_eq!(numbers::backfill(&c, &ok).unwrap(), 1);
     let m = store::get(&c, &ok).unwrap().messages.pop().unwrap().body;
     assert_eq!(ns(&m), [(format!("P{}", p[0]), 1), (format!("W{a}"), 2), (format!("W{b}"), 3)]);
     // 一处同时引两个网页、其中一块后来不在库里了：认不准是哪一块，整条不动
-    let odd = store::create(&c, "网页二", None, None, NOW).unwrap();
+    let odd = store::create(&c, "网页二", NOW).unwrap();
     ask(&c, &odd, "一问");
     let body = old_body(&c, &format!("见 [W{a}, W{b}]"));
     store::add_message(&c, &odd, "pith", &body, NOW).unwrap();
@@ -308,7 +308,7 @@ fn old_web_cites_are_renumbered_only_when_the_block_checks_out() {
 fn an_answered_line_lends_no_aliases_to_the_next_turn() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
     ask(&c, &uid, "展开 [3]");

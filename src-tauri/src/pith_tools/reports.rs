@@ -1,4 +1,3 @@
-use engine_word::Cancel;
 use serde_json::{Value, json};
 
 use super::{Ctx, Failure, Out};
@@ -27,7 +26,8 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = args["folder"].as_str().unwrap_or_default();
     let template = args["template"].as_str().unwrap_or_default();
-    let result = reports::typeset(&ctx.state.studio(), folder, template, &Cancel::new())
+    let studio = ctx.state.studio();
+    let result = crate::net::linked(ctx.cancel(), |cancel| reports::typeset(&studio, folder, template, cancel))
         .map_err(|error| match error {
             Rejected::Invalid => Failure::Invalid("报告文件夹或模板名不合规".into()),
             Rejected::Missing => Failure::Missing,
@@ -37,7 +37,13 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             Rejected::Problems(problems) => Failure::ReportProblems(problems),
             Rejected::Failed(message) => Failure::Failed(message),
         })?;
-    Ok(Out { text: format!("已排版，存为 {}。", result.path), data: json!(result) })
+    // 记不下日志只是撤不了，排出来的照样交回
+    let model = ctx.api_model().map(str::to_string)
+        .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))
+        .unwrap_or_default();
+    let log_id = reports::log_typeset(&studio, &result, &ctx.client.name, &model)
+        .inspect_err(|e| eprintln!("排版没记进 Studio 日志：{e}")).ok();
+    Ok(Out { text: format!("已排版，存为 {}。", result.path), data: json!(result) }.with_log(ctx, log_id))
 }
 
 pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
@@ -47,7 +53,7 @@ pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
         after: args.get("after").filter(|v| !v.is_null()).cloned(),
     };
-    let out = reports::readback::run(&ctx.state.studio(), folder, &req, &Cancel::new())
+    let out = crate::net::linked(ctx.cancel(), |cancel| reports::readback::run(&ctx.state.studio(), folder, &req, cancel))
         .map_err(|error| match error {
             Rejected::Invalid => Failure::Invalid("报告文件夹或读回参数不合规".into()),
             Rejected::Missing => Failure::Missing,

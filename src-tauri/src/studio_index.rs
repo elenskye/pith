@@ -119,6 +119,30 @@ pub(crate) fn current(studio: &Studio, rel: &str) -> io::Result<Option<(PathBuf,
     Ok(meta.map(|m| (path, m)))
 }
 
+/// 外面只改了大小写：路径里有一段在磁盘上没有一字不差的目录项、却有只差大小写的（大小写不敏感的卷上旧拼法也 stat 得到），
+/// 交回 false，当这条路径已经不在。别的情形（不在、Unicode 归一的别名）交回 true，照旧由 `collect` 判断。
+/// 读不了目录交回错误，不当成已删除。`seen`：读过的文件夹里有哪些名字
+fn exact_case(studio: &Studio, rel: &str, seen: &mut HashMap<PathBuf, Vec<String>>) -> io::Result<bool> {
+    let mut dir = studio.root.clone();
+    for part in rel.split('/') {
+        if !seen.contains_key(&dir) {
+            let names = match fs::read_dir(&dir) {
+                Ok(entries) => entries.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?,
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(true),
+                Err(e) => return Err(e),
+            };
+            seen.insert(dir.clone(), names);
+        }
+        let names = &seen[&dir];
+        if !names.iter().any(|n| n == part) {
+            let lower = part.to_lowercase();
+            return Ok(!names.iter().any(|n| n.to_lowercase() == lower));
+        }
+        dir.push(part);
+    }
+    Ok(true)
+}
+
 pub(crate) fn collect(studio: &Studio, rel: &str, files: &mut BTreeMap<String, (PathBuf, fs::Metadata)>) -> io::Result<()> {
     if !visible(rel) || files.contains_key(rel) {
         return Ok(());
@@ -155,9 +179,13 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
     let mut scopes = scopes.to_vec();
     scopes.sort_unstable();
     let mut parents: Vec<String> = Vec::new();
+    let mut names = HashMap::new();
     for scope in scopes {
         if !parents.iter().any(|p| Path::new(&scope).starts_with(p)) {
-            collect(studio, &scope, &mut files).map_err(err)?;
+            // 名字要和磁盘上的一字不差：外面只改了大小写，旧拼法在大小写不敏感的卷上还能 stat 到，当已经不在
+            if exact_case(studio, &scope, &mut names).map_err(err)? {
+                collect(studio, &scope, &mut files).map_err(err)?;
+            }
             parents.push(scope);
         }
     }
@@ -483,7 +511,7 @@ fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Opt
         "SELECT f.kind, f.path, f.title, snippet(studio_fts, 2, char(1), char(2), '…', 16), s.raw, f.note
            FROM search.studio_fts s JOIN search.studio_files f ON f.rowid = s.rowid
           WHERE f.root = ?1 AND studio_fts MATCH ?2 AND
-                (?4 IS NULL OR (f.note IS NOT NULL AND f.path <> ?4 AND f.note <> ?5)) AND
+                (?4 IS NULL OR (f.path <> ?4 AND (f.note IS NULL OR f.note <> ?5))) AND
                 f.kind IN (SELECT value FROM json_each(?6))
           ORDER BY CASE WHEN f.kind = 'note' AND f.rowid IN
                 (SELECT rowid FROM search.studio_fts WHERE studio_fts MATCH 'title : (' || ?2 || ')')
@@ -552,9 +580,10 @@ pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: 
         let own: Vec<(String, Vec<f32>)> = own.query_map([path], |r| Ok((r.get(0)?, embed::from_blob(r.get_ref(1)?.as_blob()?))))
             .map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
         if let Some((tag, _)) = own.first() {
+            // 没有编号的（外面放进来的）交回路径
             let mut st = c.prepare(
-                "SELECT f.note, v.vec FROM search.studio_vecs v JOIN search.studio_files f ON f.path = v.path
-                 WHERE f.root = ?1 AND f.path <> ?2 AND f.note <> ?3 AND v.model = ?4",
+                "SELECT COALESCE(f.note, f.path), v.vec FROM search.studio_vecs v JOIN search.studio_files f ON f.path = v.path
+                 WHERE f.root = ?1 AND f.path <> ?2 AND (f.note IS NULL OR f.note <> ?3) AND v.model = ?4",
             ).map_err(err)?;
             let mut rows = st.query(params![studio.root.to_string_lossy(), path, id, tag]).map_err(err)?;
             let mut scores: HashMap<String, f32> = HashMap::new();
@@ -578,7 +607,7 @@ pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: 
     if fts.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(keyword(c, studio, &fts, 3, Some((path, &id)), &["note"])?.into_iter().filter_map(|hit| hit.note).collect())
+    Ok(keyword(c, studio, &fts, 3, Some((path, &id)), &["note"])?.into_iter().map(|hit| hit.note.unwrap_or(hit.path)).collect())
 }
 
 #[tauri::command(async)]

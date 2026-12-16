@@ -116,16 +116,87 @@ fn attachable(args: &Value, ctx: &Ctx<'_>) -> Result<Vec<String>, Failure> {
     Ok(keys)
 }
 
-/// 小窗只接受这一回从这张画布读出的 rev，画布重排后按实际 id 核对。
-fn check_target(ctx: &Ctx<'_>, target: &agent::Target<'_>) -> Result<(), Failure> {
-    let Some(scope) = target.scope else { return Ok(()) };
+/// 小窗只接受这一回从这张画布读出的 rev，画布重排后按实际 id 核对。交回小窗里这张画布现在的样子（小窗外是 None）
+fn check_target(ctx: &Ctx<'_>, target: &agent::Target<'_>) -> Result<Option<agent::Sheet>, Failure> {
+    let Some(scope) = target.scope else { return Ok(None) };
     let current = agent::read(&ctx.state.studio(), target.name, target.sheet).map_err(read_error)?;
     scope.check_sheet(&current.map, &current.id).map_err(Failure::Rejected)?;
     let revs = scope.revs.lock().unwrap_or_else(|e| e.into_inner());
     if !target.rev.is_some_and(|rev| revs.contains(rev)) {
         return Err(Failure::Invalid("请交回本回从这张画布读到的 rev。".into()));
     }
-    Ok(())
+    drop(revs);
+    Ok(Some(current))
+}
+
+/// 小窗的联网搜索不存、不编库里的编号：画布上本来没有的 `W..` 编号都不是真的网页段落（撞上库里无关的网页、或成悬空编号），
+/// 写图前去掉。`[W3]` 这样写在行里的（转义的 `\[W3]` 不算）
+fn w_refs(md: &str) -> std::collections::HashSet<String> {
+    ref_spans(md).into_iter().map(|(_, _, r)| r).collect()
+}
+
+/// Markdown 里没转义的 `[W..]`：（起点, 终点, 编号）
+fn ref_spans(md: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = md[from..].find("[W").map(|i| from + i) {
+        from = i + 2;
+        let escaped = md[..i].bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1;
+        let digits = md[i + 2..].bytes().take_while(u8::is_ascii_digit).count();
+        if escaped || digits == 0 || md.as_bytes().get(i + 2 + digits) != Some(&b']') {
+            continue;
+        }
+        out.push((i, i + 3 + digits, md[i + 1..i + 2 + digits].to_string()));
+    }
+    out
+}
+
+/// 去掉 `known` 以外的 `[W..]`（连同前面一个空格），交回去掉以后的和去掉了哪几个
+fn strip_new_w(md: &str, known: &std::collections::HashSet<String>) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(md.len());
+    let mut removed = Vec::new();
+    let mut at = 0;
+    for (start, end, r) in ref_spans(md) {
+        if known.contains(&r) {
+            continue;
+        }
+        let cut = if md[..start].ends_with(' ') { start - 1 } else { start };
+        out.push_str(&md[at..cut.max(at)]);
+        at = end;
+        if !removed.contains(&r) {
+            removed.push(r);
+        }
+    }
+    out.push_str(&md[at..]);
+    (out, removed)
+}
+
+/// 改动单里的编号数组（`refs`）：去掉 `known` 以外的 `W..`
+fn strip_new_w_ops(v: &mut Value, known: &std::collections::HashSet<String>, removed: &mut Vec<String>) {
+    match v {
+        Value::Array(list) if !list.is_empty() && list.iter().all(|x| x.as_str().is_some_and(maps::is_ref)) => {
+            list.retain(|x| {
+                let r = x.as_str().unwrap_or_default();
+                let keep = !r.starts_with('W') || known.contains(r);
+                if !keep && !removed.iter().any(|d| d == r) {
+                    removed.push(r.to_string());
+                }
+                keep
+            });
+        }
+        Value::Array(list) => list.iter_mut().for_each(|x| strip_new_w_ops(x, known, removed)),
+        Value::Object(map) => map.values_mut().for_each(|x| strip_new_w_ops(x, known, removed)),
+        _ => {}
+    }
+}
+
+/// 交回的话末尾补一句去掉了哪几个
+fn dropped_note(removed: &[String]) -> String {
+    if removed.is_empty() {
+        return String::new();
+    }
+    let list = removed.iter().map(|r| format!("[{r}]")).collect::<Vec<_>>().join("");
+    format!("。去掉了 {list}：小窗搜到的网页不进导图编号，要留出处把网址写进备注")
 }
 
 pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
@@ -174,15 +245,18 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         rev: args["rev"].as_str(),
         scope: ctx.map,
     };
-    check_target(ctx, &target)?;
-    let (c, attached, log_id) = agent::edit_attaching(data, &studio, target, md, &keys, who).map_err(wrap)?;
+    let (md, removed) = match check_target(ctx, &target)? {
+        Some(current) => strip_new_w(md, &w_refs(&current.markdown)),
+        None => (md.to_string(), Vec::new()),
+    };
+    let (c, attached, log_id) = agent::edit_attaching(data, &studio, target, &md, &keys, who).map_err(wrap)?;
     let text = if log_id.is_none() {
-        format!("导图「{name}」第 {n} 张画布没有改动")
+        format!("导图「{name}」第 {n} 张画布没有改动{}", dropped_note(&removed))
     } else {
         let hung = if attached > 0 { format!("，新挂了 {attached} 本原文") } else { String::new() };
         format!(
-            "改好了导图「{name}」第 {n} 张画布：新加 {}、改字 {}、挪动 {}、删掉 {}{hung}",
-            c.added, c.changed, c.moved, c.removed
+            "改好了导图「{name}」第 {n} 张画布：新加 {}、改字 {}、挪动 {}、删掉 {}{hung}{}",
+            c.added, c.changed, c.moved, c.removed, dropped_note(&removed)
         )
     };
     Ok(Out {
@@ -193,15 +267,19 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
-    let ops = args["ops"].as_array().unwrap();
+    let mut ops = args["ops"].as_array().unwrap().clone();
     let n = sheet(args).unwrap_or(1);
     let target = agent::Target { name: &name, sheet: Some(n), rev: args["rev"].as_str(), scope: ctx.map };
-    check_target(ctx, &target)?;
+    let mut removed = Vec::new();
+    if let Some(current) = check_target(ctx, &target)? {
+        let known = w_refs(&current.markdown);
+        ops.iter_mut().for_each(|op| strip_new_w_ops(op, &known, &mut removed));
+    }
     let log_id = agent::patch(
         &ctx.state.paths.root,
         &ctx.state.studio(),
         target,
-        ops,
+        &ops,
         (&ctx.client.name, ctx.api_model().unwrap_or_default()),
     )
     .map_err(|e| match e {
@@ -217,9 +295,9 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     })?;
     let written = log_id.is_some();
     let text = if written {
-        format!("改好了导图「{name}」第 {n} 张画布（{} 条）", ops.len())
+        format!("改好了导图「{name}」第 {n} 张画布（{} 条）{}", ops.len(), dropped_note(&removed))
     } else {
-        format!("导图「{name}」第 {n} 张画布没有改动")
+        format!("导图「{name}」第 {n} 张画布没有改动{}", dropped_note(&removed))
     };
     Ok(Out {
         text,
@@ -261,6 +339,18 @@ fn attachable_list(args: &Value, attached: Option<&[String]>, ctx: &Ctx<'_>) -> 
 
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let q = args["q"].as_str().unwrap_or_default().trim();
+    // 导图小窗：只在眼前这张画布挂的原文里找（和 pith_read_source 一个口径）；挂原文在画布上做，不列全库
+    if let Some(scope) = ctx.map {
+        if q.is_empty() {
+            return Err(Failure::Rejected("小窗里只在这张画布挂的原文里找，请给 q；挂原文请站主在画布上挂。".into()));
+        }
+        if let Some(name) = args["map"].as_str() {
+            let current = agent::read(&ctx.state.studio(), name, sheet(args)).map_err(read_error)?;
+            if current.map != scope.place.map || current.id != scope.place.id {
+                return Err(Failure::Rejected("小窗只找眼前这张画布挂的原文。".into()));
+            }
+        }
+    }
     let attached = args["map"].as_str()
         .map(|name| agent::attached(&ctx.state.studio(), name, sheet(args)).map_err(read_error))
         .transpose()?;
@@ -297,4 +387,23 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         data["reason"] = reason.into();
     }
     Ok(Out { text, data })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn only_web_numbers_already_on_the_canvas_are_kept() {
+        let known = super::w_refs("- 市场 [W5]\n- 转义 \\[W7]\n");
+        assert_eq!(known, ["W5".to_string()].into_iter().collect());
+        let (md, removed) = super::strip_new_w("- 市场 [W5] [W1][W2]\n- 分工 [P3] [W1]\n- 转义 \\[W8]\n- [Wx] [W]\n", &known);
+        assert_eq!(md, "- 市场 [W5]\n- 分工 [P3]\n- 转义 \\[W8]\n- [Wx] [W]\n");
+        assert_eq!(removed, ["W1", "W2"]);
+        let mut ops = json!([{ "op": "add", "value": { "title": "W1", "refs": ["P3", "W9", "W5"] } }, { "op": "set", "field": "refs", "value": ["W9"] }]);
+        let mut removed = Vec::new();
+        super::strip_new_w_ops(&mut ops, &known, &mut removed);
+        assert_eq!(ops, json!([{ "op": "add", "value": { "title": "W1", "refs": ["P3", "W5"] } }, { "op": "set", "field": "refs", "value": [] }]));
+        assert_eq!(removed, ["W9"]);
+    }
 }

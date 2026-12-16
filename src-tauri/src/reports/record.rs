@@ -19,6 +19,13 @@ const RECORD_FILE: &str = "record.json";
 pub(super) struct Record {
     #[serde(default)]
     pub(super) versions: Vec<VersionRecord>,
+    /// 撤销过的排版里最大的版本号，号码照旧不再用
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) retired: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -45,6 +52,9 @@ pub(super) struct VersionRecord {
     pub(super) read_back: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reading: Option<Reading>,
+    /// 另存稿首次读回时借的留底文件名
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pristine_from: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -118,7 +128,7 @@ fn write_atomic(dir: &Path, target: &Path, prefix: &str, bytes: &[u8]) -> Result
     let id = crate::common::new_uid().map_err(|_| Rejected::Failed("建不了临时文件。".into()))?;
     let temp = dir.join(format!(".{prefix}-{id}.tmp"));
     let mut file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(failed)?;
-    let written = file.write_all(bytes);
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::rename(&temp, target));
     if result.is_err() {
@@ -174,7 +184,7 @@ pub(super) fn next_version(dir: &Path, name: &str, record: &Record) -> Result<u6
         };
         read().map_err(|_| Rejected::Failed("读不了报告版本。".into()))
     };
-    let mut max = scan(dir)?;
+    let mut max = scan(dir)?.max(record.retired);
     if let Some(pristine) = pristine_dir(dir)? {
         max = max.max(scan(&pristine)?);
     }
@@ -204,14 +214,21 @@ pub(super) fn publish(
     let failed = |_| Rejected::Failed("存不了报告 Word。".into());
     let mut file = OpenOptions::new().write(true).create_new(true).open(&stage).map_err(failed)?;
     let result = (|| {
-        file.write_all(bytes).map_err(failed)?;
+        file.write_all(bytes).and_then(|()| file.sync_all()).map_err(failed)?;
         if cancel.is_cancelled() {
             return Err(Rejected::Failed("排版已取消。".into()));
         }
-        let mut copy = OpenOptions::new().write(true).create_new(true).open(&backup)
-            .map_err(|_| Rejected::Failed("建不了报告留底文件。".into()))?;
+        // 留底先写临时名、落盘，再硬链接成正式名（已有同名的不盖）：断电也不会留下半份留底
+        let copy_stage = pristine.join(format!(".pith-pristine-{id}.tmp"));
+        let staged = (|| {
+            let mut copy = OpenOptions::new().write(true).create_new(true).open(&copy_stage)?;
+            copy.write_all(bytes)?;
+            copy.sync_all()?;
+            fs::hard_link(&copy_stage, &backup)
+        })();
+        let _ = fs::remove_file(&copy_stage);
+        staged.map_err(|_| Rejected::Failed("写不了报告留底。".into()))?;
         let result = (|| {
-            copy.write_all(bytes).map_err(|_| Rejected::Failed("写不了报告留底。".into()))?;
             let mut next = record.clone();
             next.upsert(entry);
             save_record(dir, &next)?;
@@ -237,7 +254,7 @@ impl VersionRecord {
             fingerprint: fingerprint(pristine, cancel)?,
             template: String::new(), base: None, base_version: None,
             chapters: BTreeMap::new(), chapter_ranges: Vec::new(), typeset_at: String::new(),
-            read_back: None, reading: None,
+            read_back: None, reading: None, pristine_from: None,
         })
     }
 }
@@ -253,6 +270,68 @@ fn fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<String, Rejected> {
         }))
 }
 
+/// 打不开的稿（WPS 另存、Strict Open XML、坏了）交回 `None`
+fn content_fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<Option<String>, Rejected> {
+    let Ok(doc) = Document::open(bytes) else { return Ok(None) };
+    match readback::fingerprint(&doc, cancel) {
+        Ok(fp) => Ok(Some(fp.value)),
+        Err(_) if cancel.is_cancelled() => Err(Rejected::Failed("排版已取消。".into())),
+        Err(_) => Ok(None),
+    }
+}
+
+/// 比 `version` 低的最近一份留底：（版本号, 文件名）
+fn lower_pristine(dir: &Path, name: &str, version: u64) -> Result<Option<(u64, String)>, Rejected> {
+    let Some(pristine) = pristine_dir(dir)? else { return Ok(None) };
+    let read = || -> io::Result<_> {
+        let mut best: Option<(u64, String)> = None;
+        for entry in fs::read_dir(&pristine)? {
+            let entry = entry?;
+            let path = entry.path();
+            if let Some(v) = version_number(&path, name).filter(|&v| v < version)
+                && best.as_ref().is_none_or(|(b, _)| v > *b)
+                && entry.file_type()?.is_file()
+                && let Some(file) = path.file_name().and_then(|s| s.to_str())
+            {
+                best = Some((v, file.to_string()));
+            }
+        }
+        Ok(best)
+    };
+    read().map_err(|_| Rejected::Failed("读不了报告留底。".into()))
+}
+
+/// 这一版没有留底、更低的版本有（站主另存为、手放的更高版号）：借最近那一版的留底和章节段号当原样，
+/// 交回（这一版的记录, 借来的留底, 借的哪一版）。整份报告都没有留底（早先排的旧稿）交回 `None`
+pub(super) fn borrowed(
+    dir: &Path, name: &str, version: u64, filename: &str, record: &Record, cancel: &Cancel,
+) -> Result<Option<(VersionRecord, Vec<u8>, u64)>, Rejected> {
+    let known = record.get(version).filter(|entry| entry.file == filename);
+    if let Some(entry) = known
+        && let Some(file) = &entry.pristine_from
+    {
+        let lower = version_number(Path::new(file), name)
+            .filter(|&v| v < version && !file.contains(['/', '\\']))
+            .ok_or_else(|| Rejected::Failed("另存稿的留底记录有误。".into()))?;
+        return Ok(read_pristine(dir, file)?.map(|bytes| (entry.clone(), bytes, lower)));
+    }
+    let Some((lower, lower_file)) = lower_pristine(dir, name, version)? else { return Ok(None) };
+    let Some(bytes) = read_pristine(dir, &lower_file)? else { return Ok(None) };
+    let mut entry = match record.get(lower).filter(|entry| entry.file == lower_file) {
+        Some(entry) => entry.clone(),
+        None => VersionRecord::recover(lower, &lower_file, &bytes, cancel)?,
+    };
+    entry.version = version;
+    entry.file = filename.into();
+    entry.sha256 = sha256_hex(&bytes);
+    // 旧记录没有留底文件名。只在基准一致时保留读回状态，章节段号从同一份留底取。
+    let previous = known.filter(|old| old.fingerprint == entry.fingerprint);
+    entry.read_back = previous.and_then(|old| old.read_back.clone());
+    entry.reading = previous.and_then(|old| old.reading.clone());
+    entry.pristine_from = Some(lower_file);
+    Ok(Some((entry, bytes, lower)))
+}
+
 pub(super) fn check_before_typeset(
     dir: &Path, name: &str, record: &mut Record, cancel: &Cancel,
 ) -> Result<(), Rejected> {
@@ -264,8 +343,15 @@ pub(super) fn check_before_typeset(
     }
     let filename = path.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;
     if !record.get(version).is_some_and(|entry| entry.file == filename) {
-        let Some(pristine) = read_pristine(dir, filename)? else { return Ok(()) };
-        record.upsert(VersionRecord::recover(version, filename, &pristine, cancel)?);
+        let entry = match read_pristine(dir, filename)? {
+            Some(pristine) => VersionRecord::recover(version, filename, &pristine, cancel)?,
+            // 不是 Pith 排的这一版跟更低那一版的留底比：内容一样放行，不一样先读回
+            None => match borrowed(dir, name, version, filename, record, cancel)? {
+                Some((entry, _, _)) => entry,
+                None => return Ok(()),
+            },
+        };
+        record.upsert(entry);
     }
     let entry = record.get_mut(version).unwrap();
     let bytes = fs::read(&path)
@@ -274,7 +360,10 @@ pub(super) fn check_before_typeset(
     if file_sha == entry.sha256 {
         return Ok(());
     }
-    let fp = fingerprint(&bytes, cancel)?;
+    // 打不开也按改过退回：读回会说清是什么原因
+    let Some(fp) = content_fingerprint(&bytes, cancel)? else {
+        return Err(Rejected::Edited(version));
+    };
     if fp == entry.fingerprint {
         entry.sha256 = file_sha;
         return Ok(());
@@ -283,4 +372,59 @@ pub(super) fn check_before_typeset(
         return Ok(());
     }
     Err(Rejected::Edited(version))
+}
+
+/// 撤掉第 `version` 版的排版：Word 还是排出来那份（和留底同一个 SHA-256）才挪进废纸篓，
+/// 仍被另存稿借用的留底和章段记录留着。版号记成用过的。调用方持有报告锁
+pub(super) fn retire(data: &Path, dir: &Path, filename: &str, version: u64) -> Result<bool, String> {
+    let said = |e: Rejected| match e {
+        Rejected::Failed(m) | Rejected::Refused(m) => m,
+        _ => "读不了报告留底。".into(),
+    };
+    let kept = read_pristine(dir, filename).map_err(said)?
+        .ok_or_else(|| format!("v{version} 的留底不在了，撤不了。"))?;
+    let target = dir.join(filename);
+    match target.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(format!("v{version} 的 Word 不是实际文件，撤不了。")),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(format!("v{version} 的 Word 已经不在了。")),
+        Err(_) => return Err(format!("读不了 v{version} 的 Word 文件。")),
+    }
+    let bytes = fs::read(&target).map_err(|_| format!("读不了 v{version} 的 Word 文件。"))?;
+    let pristine_sha = sha256_hex(&kept);
+    if sha256_hex(&bytes) != pristine_sha {
+        return Ok(false);
+    }
+    // 先记下版号用过，再挪文件：中途出错，下次排版照样从留底补回这一版
+    let mut record = load(dir).map_err(said)?.unwrap_or_default();
+    let name = dir.file_name().and_then(|s| s.to_str()).ok_or("报告文件夹名有误。")?;
+    let fingerprint = record.get(version).map(|entry| entry.fingerprint.clone());
+    let mut borrowed = false;
+    for entry in &mut record.versions {
+        if entry.pristine_from.as_deref() == Some(filename) {
+            borrowed = true;
+        } else if entry.pristine_from.is_none()
+            && entry.version > version
+            && !entry.file.contains(['/', '\\'])
+            && version_number(Path::new(&entry.file), name) == Some(entry.version)
+            && (entry.reading.as_ref().is_some_and(|r| r.original_sha == pristine_sha)
+                || (fingerprint.as_ref() == Some(&entry.fingerprint)
+                    && lower_pristine(dir, name, entry.version).map_err(said)?.is_some_and(|(_, file)| file == filename)))
+            && read_pristine(dir, &entry.file).map_err(said)?.is_none()
+        {
+            entry.pristine_from = Some(filename.into());
+            borrowed = true;
+        }
+    }
+    if !borrowed {
+        record.versions.retain(|entry| entry.version != version);
+    }
+    record.retired = record.retired.max(version);
+    save_record(dir, &record).map_err(said)?;
+    crate::originals::Trash::for_data(data).put(&target)?;
+    if !borrowed {
+        let backup = dir.join(PITH_DIR).join(PRISTINE_DIR).join(filename);
+        fs::remove_file(backup).map_err(|e| format!("Word 已挪进废纸篓，留底没删掉：{e}"))?;
+    }
+    Ok(true)
 }

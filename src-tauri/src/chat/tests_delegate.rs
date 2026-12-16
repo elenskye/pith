@@ -353,7 +353,7 @@ fn only_delivered_child_quotes_enter_the_parent_evidence_ledger() {
     );
     assert!(data["摘要"].as_str().unwrap().contains("[P99]"));
     let db = memory_db();
-    let uid = store::create(&db, "原文", None, None, NOW).unwrap();
+    let uid = store::create(&db, "原文", NOW).unwrap();
     store::add_message(&db, &uid, "you", &json!({"text":"读原文"}), NOW).unwrap();
     run::save_reply(
         &db,
@@ -437,6 +437,61 @@ impl Model for BilledMock {
         let mut reply = self.0.send(req, on, cancel)?;
         reply.cost_usd = Some(self.1);
         Ok(reply)
+    }
+}
+
+#[test]
+fn a_worker_switches_models_only_before_it_has_tool_results() {
+    struct BusyWorker(Option<MockModel>);
+    impl Model for BusyWorker {
+        fn spec(&self) -> &'static catalog::ModelSpec {
+            catalog::model(CHILD).unwrap()
+        }
+        fn is_mock(&self) -> bool {
+            true
+        }
+        fn send(&self, req: &Request, on: &mut dyn FnMut(Delta), cancel: &AtomicBool) -> Result<Reply, GateError> {
+            if let Some(model) = &self.0 && req.messages.len() == 1 {
+                return model.send(req, on, cancel);
+            }
+            Err(GateError::new(crate::gateway::ErrorKind::Busy, "模拟限流"))
+        }
+    }
+
+    let dir = temp_dir("worker-busy");
+    for wrote in [false, true] {
+        let env = EnvWith(|_| {
+            let mock = wrote.then(|| MockModel::scripted(catalog::model(CHILD).unwrap(), vec![
+                Turn::call("pith_save_note", json!({"markdown":"---\nclaim: 分层抽样\n---\n## 结论\n要覆盖各层。\n## 依据\n试访。"})),
+            ]));
+            Ok(Some((Box::new(BusyWorker(mock)) as Box<dyn Model>, None)))
+        });
+        let main = MockModel::with_brain(catalog::model(MAIN).unwrap(), Box::new(move |req| {
+            if req.system[0].text.starts_with("你是 Pith 的子代理") {
+                assert!(!wrote, "已执行工具的子代理不应换模型");
+                Turn::text("回退模型做完了")
+            } else if req.messages.len() == 1 {
+                Turn::call("delegate", task("worker", "整理笔记"))
+            } else {
+                Turn::text("收到")
+            }
+        }));
+        let meter = Meter::new(&dir, 0.0);
+        let ctx = Ctx { model: &main, effort: None, meter: &meter, conversation: Some(CONV), env: &env,
+            cancel: &AtomicBool::new(false), sink: &|_| {}, limits: Limits::default() };
+        let out = go(&ctx, &Toolbox::main());
+        let data = handoff(&out, 0);
+        if wrote {
+            let path = "n-20261216-0001 · Notes/n-20261216-0001.md";
+            assert!(data["结束"].as_str().unwrap().contains("模拟限流"), "{data}");
+            assert_eq!(data["产出"], json!([path]));
+            assert_eq!(out.artifacts, [path]);
+            assert_eq!(out.changes.len(), 1);
+            assert_eq!(out.changes[0].undo["entry"], "log-1");
+        } else {
+            assert_eq!(data["摘要"], "回退模型做完了");
+            assert!(out.changes.is_empty());
+        }
     }
 }
 

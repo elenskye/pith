@@ -140,6 +140,30 @@ pub(crate) fn id_parts(id: &str) -> Option<(&str, u32)> {
 pub(crate) struct Existing {
     pub(crate) path: PathBuf,
     pub(crate) id: Option<String>,
+    /// 头部 `supersedes`（一个或一串编号）
+    pub(crate) supersedes: Vec<String>,
+}
+
+/// 写下 `id` 取代 `start` 以后，沿取代关系能不能绕回 `id`（互相取代、更长的环）。
+/// `drop`：合并时被并掉的编号（别的笔记指向它的改成 `id`）。交回绕回来之前经过的那篇
+fn cycle(notes: &[Existing], id: &str, start: &[&str], drop: Option<&str>) -> Option<String> {
+    let mut next: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for n in notes {
+        let Some(nid) = n.id.as_deref().filter(|nid| *nid != id && Some(*nid) != drop) else { continue };
+        let out = next.entry(nid).or_default();
+        out.extend(n.supersedes.iter().map(|s| if Some(s.as_str()) == drop { id } else { s.as_str() }));
+    }
+    let mut seen = HashSet::new();
+    let mut queue: Vec<(&str, &str)> = start.iter().map(|s| (*s, *s)).collect();
+    while let Some((at, via)) = queue.pop() {
+        if at == id {
+            return Some(via.to_string());
+        }
+        if seen.insert(at) {
+            queue.extend(next.get(at).into_iter().flatten().map(|n| (*n, at)));
+        }
+    }
+    None
 }
 
 pub(crate) fn scan(studio: &Studio) -> Result<Vec<Existing>, String> {
@@ -156,8 +180,13 @@ pub(crate) fn scan(studio: &Studio) -> Result<Vec<Existing>, String> {
             // 程序写的 id 永远在第一行，头部很长时也能取到。
             Err(_) => text.lines().nth(1).filter(|line| line.starts_with("id:")).unwrap_or_default(),
         };
-        let id = yaml(head).ok().and_then(|fields| fields["id"].as_str().map(str::to_string));
-        notes.push(Existing { path, id });
+        let fields = yaml(head).unwrap_or(Yaml::Null);
+        let id = fields["id"].as_str().map(str::to_string);
+        let supersedes = match &fields["supersedes"] {
+            Yaml::Array(list) => list.iter().filter_map(Yaml::as_str).map(str::trim).map(str::to_string).collect(),
+            other => other.as_str().map(str::trim).map(str::to_string).into_iter().collect(),
+        };
+        notes.push(Existing { path, id, supersedes });
     }
     Ok(notes)
 }
@@ -293,7 +322,10 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
             if supersedes == Some(drop) || supersedes == Some(keep) {
                 supersedes = None;
             }
-            (Some(keep), Some(notes.iter().find(|n| n.id.as_deref() == Some(drop)).ok_or(EditError::Missing)?))
+            // 没有编号的（外面放进来的）按相似笔记交回的路径认
+            let found = notes.iter().find(|n| n.id.as_deref() == Some(drop))
+                .or_else(|| notes.iter().find(|n| n.id.is_none() && studio.rel(&n.path).as_deref() == Some(drop)));
+            (Some(keep), Some(found.ok_or(EditError::Missing)?))
         }
     };
     if let Some(id) = supersedes && !notes.iter().any(|note| note.id.as_deref() == Some(id)) {
@@ -320,6 +352,9 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
         }
         (format!("n-{day}-{number:04}"), updated.clone(), 1, None, note_path(&dir, claim, None)?, "save")
     };
+    if let Some(via) = supersedes.and_then(|s| cycle(&notes, &id, &[s], dropped.and_then(|n| n.id.as_deref()))) {
+        return Err(EditError::Rejected(format!("supersedes 会让 {id} 和 {via} 互相取代，请核对编号。")));
+    }
 
     let mut seen = HashSet::new();
     let sources = crate::chat::calcs::groups(&draft.body).iter().flat_map(|group| group.numbers())
@@ -404,6 +439,10 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     if !notes.iter().any(|n| n.id.as_deref() == Some(old)) {
         return Err(EditError::Missing);
     }
+    // 头部的 supersedes 整个换成 old
+    if let Some(via) = cycle(&notes, new, &[old], None) {
+        return Err(EditError::Rejected(format!("{new} 取代 {old} 会和 {via} 互相取代，请核对编号。")));
+    }
     let text = fs::read_to_string(&note.path).map_err(crate::common::err)?;
     let (head, body) = split_head(&text).map_err(EditError::Rejected)?;
     let mut fields = yaml(head).map_err(EditError::Rejected)?;
@@ -424,8 +463,78 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     Ok((path, log_id))
 }
 
+/// 写到一半崩了留下的暂存放多久以后清掉（留一阵，万一要从里面找回旧版）
+const STALE_WRITE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// 调用方持有写锁。清掉 `.pith/.write-<日志号>/` 和 `dirs` 里同目录的 `.write-<日志号>-<n>.pith-write.tmp`，
+/// 原件能无覆盖地放回才清。认不出的原件留在暂存。
+pub(crate) fn clear_stale_writes(studio: &Studio, dirs: &[&Path]) {
+    let pith = studio.root.join(".pith");
+    if !fs::symlink_metadata(&pith).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let stage = |name: &str| name.strip_prefix(".write-").is_some_and(crate::common::is_uid);
+    let adjacent = |name: &str| {
+        name.strip_prefix(".write-").and_then(|n| n.strip_suffix(".pith-write.tmp")).and_then(|n| n.rsplit_once('-'))
+            .is_some_and(|(id, i)| crate::common::is_uid(id) && !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
+    };
+    for (dir, in_pith) in std::iter::once((pith.as_path(), true)).chain(dirs.iter().map(|d| (*d, false))) {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let (Some(name), Ok(meta)) = (e.file_name().to_str().map(str::to_string), e.path().symlink_metadata()) else { continue };
+            if !meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE_WRITE) {
+                continue;
+            }
+            let done = if in_pith && meta.is_dir() && stage(&name) {
+                let path = e.path();
+                let Ok(children) = fs::read_dir(&path).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>()) else { continue };
+                let mut originals = children.iter().filter(|child| child.file_name().to_string_lossy().starts_with("old-")).peekable();
+                if originals.peek().is_some() {
+                    let origins = fs::read(path.join("origins.json")).ok()
+                        .and_then(|bytes| serde_json::from_slice::<Vec<Option<String>>>(&bytes).ok());
+                    let Some(origins) = origins else { continue };
+                    let id = name.trim_start_matches(".write-");
+                    if !log::entries(studio).is_ok_and(|rows| rows.iter().all(|row| row.id != id)) {
+                        continue;
+                    }
+                    let mut keep = false;
+                    for old in originals {
+                        let name = old.file_name();
+                        let target = name.to_str().and_then(|s| s.strip_prefix("old-")).and_then(|i| i.parse::<usize>().ok())
+                            .and_then(|i| origins.get(i)?.as_deref()).filter(|p| studio_index::visible(p))
+                            .and_then(|rel| {
+                                let target = studio.abs(rel)?;
+                                let (parent, _) = rel.rsplit_once('/')?;
+                                studio_index::current(studio, parent).ok().flatten().filter(|(_, m)| m.is_dir())?;
+                                Some(target)
+                            });
+                        if !old.file_type().is_ok_and(|t| t.is_file()) || !target.is_some_and(|target| {
+                            fs::hard_link(old.path(), target).and_then(|()| fs::remove_file(old.path())).is_ok()
+                        }) {
+                            keep = true;
+                        }
+                    }
+                    if keep {
+                        continue;
+                    }
+                }
+                fs::remove_dir_all(e.path())
+            } else if meta.is_file() && adjacent(&name) {
+                fs::remove_file(e.path())
+            } else {
+                continue;
+            };
+            if let Err(err) = done {
+                eprintln!("没清掉上次的暂存 {}：{err}", e.path().display());
+            }
+        }
+    }
+}
+
 /// 调用方持有写锁。一回内写文件、记日志、同步索引；写或记日志失败时恢复原文件。
 pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], mut entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
+    let parents: Vec<&Path> = writes.iter().filter_map(|w| w.target.parent()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    clear_stale_writes(studio, &parents);
     let mut hashes = BTreeMap::new();
     for change in writes {
         if let Some(old) = change.old.as_ref().filter(|p| **p != change.target).and_then(|p| studio.rel(p)) {
@@ -450,6 +559,8 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
     let mut applied = 0;
     let mut adjacent = BTreeMap::new();
     let done = (|| {
+        let origins: Vec<_> = writes.iter().map(|change| change.old.as_ref().and_then(|old| studio.rel(old))).collect();
+        fs::write(stage.join("origins.json"), serde_json::to_vec(&origins)?)?;
         for (i, change) in writes.iter().enumerate() {
             let Some(text) = &change.text else { continue };
             let mut file = if change.old.as_ref() == Some(&change.target) {

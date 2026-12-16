@@ -218,6 +218,10 @@ pub struct ModelStatus {
     budget_usd: f64,
     /// 对话一回最多几轮
     rounds: usize,
+    /// 月上限、轮数、汇率能填的范围 [下限, 上限]：设置页存之前夹到这里，规矩只写在 Rust
+    budget_range: (f64, f64),
+    rounds_range: (usize, usize),
+    rate_range: (f64, f64),
 }
 
 pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
@@ -253,6 +257,9 @@ pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
         cny_per_usd: s.cny_per_usd,
         budget_usd: crate::agent::budget(state),
         rounds: rounds(state),
+        budget_range: (crate::agent::usage::MIN_BUDGET_USD, crate::agent::usage::MAX_BUDGET_USD),
+        rounds_range: (crate::harness::ROUNDS_MIN, crate::harness::ROUNDS_MAX),
+        rate_range: presets::RATE_RANGE,
     }
 }
 

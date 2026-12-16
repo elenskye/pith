@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type WordInstallReport } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
+import { localDate } from "@/shared/format";
 import "@/styles/st-word.css";
 
 /** 一行状态：名、值（前面的小圆点：好的是强调色，要留意的是第二色）、小字的补充 */
@@ -77,7 +78,7 @@ export function WordSettingsSection() {
               待放入
             </Light>
           ) : (
-            <Light k="Word 模板" ok={inst.upToDate} sub={`${inst.record.version} · ${inst.record.installedAt.slice(0, 10)}`}>
+            <Light k="Word 模板" ok={inst.upToDate} sub={`${inst.record.version} · ${localDate(inst.record.installedAt)}`}>
               {inst.upToDate ? "已安装" : "旧版"}
             </Light>
           )}

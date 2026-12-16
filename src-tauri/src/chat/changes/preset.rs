@@ -3,10 +3,10 @@
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::{Doer, Op, change, ops_of, plan_of, text};
+use super::{Doer, Op, change, ops_of, plan_of, text, write_tx};
 use crate::AppState;
 use crate::common::Tx;
-use crate::harness::perms::Plan;
+use crate::harness::perms::{ChangeItem, Plan};
 
 /// 算计划，在回滚的事务里试一遍
 pub(super) fn plan(d: &Doer, input: &Value) -> Result<Plan, String> {
@@ -61,12 +61,21 @@ fn preset_plan(d: &Doer, c: &Connection, input: &Value) -> Result<Plan, String> 
     Ok(plan_of("chat_preset", vec![change(0, "这段对话".into(), "预设", Some(before), Some(p.name.clone()), &op)], None))
 }
 
-/// 照计划做
-pub(super) fn apply(d: &Doer, ops: &[Op]) -> Result<(Value, String), String> {
+/// 照计划做：核旧值和换在同一个写事务里
+pub(super) fn apply(d: &Doer, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<bool>, Value, String), String> {
     let Op::Preset { preset, from, conversation } = &ops[0] else { return Err("卡上的这一项不是换预设。".into()) };
     let conv = preset_conv(d, conversation.as_deref())?;
-    d.state.with_db(|c| crate::chat::store::set_preset(c, &conv, Some(preset)))?;
-    Ok((json!({ "kind": "chat", "conversation": conv, "from": from, "to": preset }), "这段对话下一回起用新的预设。".into()))
+    let fresh = d.state.with_db(|c| write_tx(c, |c| {
+        if !crate::chat::perms::change_enabled(c, "chat_preset")? {
+            return Err(crate::harness::perms::disabled("chat_preset"));
+        }
+        let fresh = super::fresh(d, c, chosen, ops)?;
+        if fresh.first() == Some(&true) {
+            crate::chat::store::set_preset(c, &conv, Some(preset))?;
+        }
+        Ok(fresh)
+    }))?;
+    Ok((fresh, json!({ "kind": "chat", "conversation": conv, "from": from, "to": preset }), "这段对话下一回起用新的预设。".into()))
 }
 
 /// 撤销：换回原来的

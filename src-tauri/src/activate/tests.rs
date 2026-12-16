@@ -188,7 +188,7 @@ fn pith_chat_puts_the_activation_before_your_sentence_once() {
         .with_db(|c| {
             crate::studio_index::sync(c, &studio, &crate::studio_index::TREES.map(str::to_string), false, false)?;
             crate::studio_index::fill(c, &studio, &state.local, None, true)?;
-            let uid = store::create(c, "抽样", None, None, "t")?;
+            let uid = store::create(c, "抽样", "t")?;
             let conv = store::get(c, &uid)?;
             let you = chat_run::you_body_with(c, &state.paths.root, &conv, Q, TODAY, None, None, &[])?;
             store::add_message(c, &uid, "you", &you, "t")?;
@@ -295,7 +295,7 @@ fn a_stopped_reply_drops_the_activation() {
     let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
     let uid = state
         .with_db(|c| {
-            let uid = store::create(c, "抽样", None, None, "t")?;
+            let uid = store::create(c, "抽样", "t")?;
             store::add_message(c, &uid, "you", &serde_json::json!({ "text": Q, "sent": Q }), "t")?;
             Ok(uid)
         })
@@ -377,4 +377,22 @@ fn reports_and_maps_come_back_readable() {
     assert_eq!((maps[0].title.as_str(), maps[0].target.as_str()), ("偏差", "偏差"));
     let text = render(&a, Reader::Mcp).unwrap();
     assert!(text.contains("pith_map_read"), "{text}");
+}
+
+/// 冲突稿（带 Pith 标记的）不进激活结果，按词、按邻居都不给；原图照给
+#[test]
+fn conflict_drafts_stay_out_of_activation() {
+    let map = r#"[{"id":"s1","title":"画布","rootTopic":{"id":"r","title":"抽样偏差的来源","children":{"attached":[{"id":"a","title":"拒访"}]}}}]"#;
+    let e = env("act-conflict", &[
+        ("Maps/偏差/content.json", map),
+        ("Maps/偏差 冲突稿/content.json", map),
+        ("Maps/偏差 冲突稿/.pith-conflict.json", r#"{"from":"偏差"}"#),
+        ("Notes/试访.md", &note("n-20261214-0401", "试访能发现抽样框漏掉的人", Q, "", "见 [[偏差 冲突稿]]、[[偏差]]。")),
+    ]);
+    for local in [mock(), LocalModels::new(Mode::Off, PathBuf::from("/nonexistent"))] {
+        let a = run(&e, &local);
+        let maps: Vec<&str> = a.hits.iter().filter(|h| h.kind == "map").map(|h| h.target.as_str()).collect();
+        assert!(!maps.contains(&"偏差 冲突稿"), "{:?}", a.hits);
+        assert!(maps.contains(&"偏差"), "{:?}", a.hits);
+    }
 }

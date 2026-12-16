@@ -15,8 +15,6 @@ use crate::AppState;
 use crate::gateway::keys;
 use crate::harness::ask::{Answer, Gate, Reply};
 use crate::harness::tools::{Env, LibHit, Toolbox};
-#[cfg(test)]
-use crate::harness::tools::KbFound;
 use crate::harness::{self, AskCard, Asked, Ending, Step};
 
 
@@ -158,6 +156,7 @@ impl ChatEnv<'_> {
         let d = super::changes::Doer {
             state: self.state,
             conversation: self.conversation.as_deref(),
+            caller: None,
             cancel: self.cancel,
         };
         f(&d)
@@ -307,8 +306,9 @@ impl ChatEnv<'_> {
             Some(write)
         } else { None };
         let none = crate::project::undo::Recorder::new(&self.state.paths.root, &p.uid, Vec::new());
-        let last = || self.state.with_db(|c| store::last_round(c, conv));
+        let last = || self.state.with_db(|c| store::last_step(c, conv));
         let mark = |id: i64| self.state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
+        let undo_change = |change: &str| super::perms::undo_change(self.state, conv, change);
         let choose = |card: &AskCard| self.choose(card);
         let act = crate::project::act::Act {
             files,
@@ -316,8 +316,9 @@ impl ChatEnv<'_> {
             recorder: self.undo.as_ref().unwrap_or(&none),
             choose: interactive.then_some(&choose),
             images: &self.state.paths.chat_images,
-            last_round: &last,
+            last_step: &last,
             mark_undone: &mark,
+            undo_change: &undo_change,
         };
         crate::project::act::call(&act, name, input, vision)
     }
@@ -327,7 +328,7 @@ impl ChatEnv<'_> {
     fn engine_shown(&self, caller: &crate::engines::Caller, f: &crate::project::read::Files, name: &str, input: &Value, vision: bool, open: &std::path::Path) -> Result<crate::engines::Said, String> {
         use super::opened;
         let stop = || self.cancel.load(Ordering::SeqCst);
-        let confirm = |card: &AskCard| self.confirm(card);
+        let confirm = |card: &AskCard| self.confirm(card) && crate::engines::has(name);
         let label = open.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let no = || format!("{label} 在 Word 里开着，站主没要这次的修改，文件没改。别换个法子再改，要改先问清楚他要什么。");
         let Some(g) = &self.gate else { return Err(format!("{label} 在 Word 里开着，改之前要给站主看，这里问不了站主，没改。")) };
@@ -341,9 +342,14 @@ impl ChatEnv<'_> {
                 let a = g.decide(&card, self.cancel).ok_or_else(no)?;
                 let checked: Vec<String> = if a.skipped { Vec::new() } else { card.changes.iter().filter(|c| a.checked.contains(&c.id)).map(|c| c.id.clone()).collect() };
                 let real = opened::narrow(&card, input, &checked).ok_or_else(no)?;
+                if !crate::engines::has(name) {
+                    return Err(harness::perms::disabled(name));
+                }
                 // Word 里还开着：先不写，等站主关了再点
                 if opened::open_in_word(open) {
                     card.title = opened::CLOSE_FIRST.into();
+                    // 再出的卡保住站主勾过的
+                    card.checked = checked.clone();
                     continue;
                 }
                 // 卡出来以后这份被存过：照现在的样子重新预览
@@ -351,7 +357,14 @@ impl ChatEnv<'_> {
                     break;
                 }
                 let mut said = caller.call(name, &real, vision, &stop, Some(&confirm))?;
-                let (placed, artifacts) = crate::project::write::place(f, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| self.before_change())?;
+                // 站主刚在改动卡上点过头：只拍快照，不再问撤不撤得回
+                let (placed, artifacts) = crate::project::write::place(f, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|_| {
+                    if !crate::engines::has(name) {
+                        return Err(harness::perms::disabled(name));
+                    }
+                    self.before_change();
+                    Ok(())
+                })?;
                 said.text = format!("{}\n{}\n\n{}", opened::said_of(&card, &checked), said.text.trim_end(), self.noted(placed));
                 said.artifacts = artifacts;
                 said.outputs.clear();
@@ -371,6 +384,37 @@ impl ChatEnv<'_> {
         if let Some(u) = &self.undo {
             u.ensure();
         }
+    }
+
+    /// 引擎写回项目之前（[`crate::project::write::place`]）：拍快照，再看这一回的快照盖不盖得住要换掉的那几份
+    /// （被忽略的、没有 git 时没有记录器的盖不住）。盖不住就是撤不回的改动（规则 4）：子代理不写；
+    /// 主对话照不能撤的写工具（`harness::perms`：只给 Ask）先出改动卡，站主勾了才写
+    fn before_write(&self, f: &crate::project::read::Files, replaced: &[std::path::PathBuf], tool: &str, interactive: bool) -> Result<(), String> {
+        self.before_change();
+        let bare: Vec<String> = replaced.iter().filter(|p| !self.undo.as_ref().is_some_and(|u| u.covers(p))).map(|p| f.rel(p)).collect();
+        if bare.is_empty() {
+            return Ok(());
+        }
+        let names = bare.join("、");
+        if !interactive {
+            return Err(format!("{names} 不在快照里，这次改动撤不回来，要站主确认，子代理做不了；写进交回的建议，由主模型来问。文件没改。"));
+        }
+        let no = || format!("{names} 不在快照里，改了撤不回来，站主没要这次的修改，文件没改。别换个法子再改，要改先问清楚他要什么。");
+        let Some(g) = &self.gate else { return Err(format!("{names} 不在快照里，改了撤不回来，这里问不了站主，没改。")) };
+        let changes = bare
+            .iter()
+            .enumerate()
+            .map(|(i, n)| harness::perms::ChangeItem { id: (i + 1).to_string(), target: n.clone(), field: "撤不回".into(), ..Default::default() })
+            .collect();
+        let card = AskCard { kind: harness::perms::CHANGE.into(), tool: tool.into(), title: format!("{} · 撤不回", crate::text::short(&bare[0], 24)), changes, whole: true, ..Default::default() };
+        let a = g.decide(&card, self.cancel).ok_or_else(no)?;
+        if a.skipped || a.checked.is_empty() {
+            return Err(no());
+        }
+        if !crate::engines::has(tool) {
+            return Err(harness::perms::disabled(tool));
+        }
+        Ok(())
     }
 }
 
@@ -396,6 +440,10 @@ impl Env for ChatEnv<'_> {
             }], spend: None });
         }
         self.doing(|d| super::changes::plan(d, tool, input))
+    }
+
+    fn change_enabled(&self, tool: &str) -> Result<bool, String> {
+        self.state.with_db(|c| super::perms::change_enabled(c, tool))
     }
 
     fn change_apply(&self, plan: &harness::perms::Plan, checked: &[String]) -> Result<harness::perms::Applied, String> {
@@ -464,7 +512,7 @@ impl Env for ChatEnv<'_> {
 
     fn engine(&self, name: &str, input: &Value, vision: bool, interactive: bool) -> Result<crate::engines::Said, String> {
         let stop = || self.cancel.load(std::sync::atomic::Ordering::SeqCst);
-        let ask = |card: &AskCard| self.confirm(card);
+        let ask = |card: &AskCard| self.confirm(card) && crate::engines::has(name);
         let confirm: Option<&dyn Fn(&AskCard) -> bool> = interactive.then_some(&ask);
         let caller = self.engine.get_or_init(|| (self.make_engine)());
         // 出新文件的（2.0.0 第 6 期）：只在项目里，交回的文件写进项目（改之前拍快照）
@@ -509,7 +557,7 @@ impl Env for ChatEnv<'_> {
                 &said.outputs,
                 said.source.as_deref(),
                 said.save_as.as_deref(),
-                &|| self.before_change(),
+                &|replaced| self.before_write(f, replaced, name, interactive),
             )?;
             if !placed.is_empty() {
                 said.text = format!("{}\n\n{}", said.text.trim_end(), self.noted(placed));
@@ -757,32 +805,6 @@ pub(crate) fn map_web_kit(app: &AppHandle) -> crate::web::Web {
     .billed_as(crate::agent::usage::PURPOSE_MAP_AI)
 }
 
-/// 在知识库里找，写成一段文字（3.4.0 第 2 期起只剩知识库的测试用；对话和 MCP 走 `pith_search`）。搜索词空着：列出有哪些材料。缺向量时 `backfill` 在后台补
-#[cfg(test)]
-pub fn kb_search_in(db: &impl crate::kb::Db, local: &crate::local::LocalModels, query: &str, limit: usize, backfill: impl FnOnce()) -> Result<KbFound, String> {
-    if query.trim().is_empty() {
-        let text = db.with(crate::kb::retrieve::list_materials)?;
-        return Ok(KbFound { text, hits: 0, semantic: false, ..Default::default() });
-    }
-    let f = crate::kb::retrieve::search(db, local, query, limit)?;
-    if f.note.is_some() {
-        backfill();
-    }
-    // 命中的段落里出自文献库 PDF 的那几页（按相关度，不重复）：给能看图的模型附页图
-    let mut pages: Vec<(i64, i64)> = Vec::new();
-    for h in &f.hits {
-        if let (Some(a), Some(p)) = (h.passage.attachment, h.passage.pdf_page)
-            && !pages.contains(&(a, p))
-        {
-            pages.push((a, p));
-        }
-    }
-    // 命中的段落后面的图、命中的图片材料（1.3.0 第 4 期）
-    let hit_ids: Vec<i64> = f.hits.iter().map(|h| h.passage.id).collect();
-    let pictures = db.with(|c| crate::kb::images::for_passages(c, &hit_ids))?;
-    Ok(KbFound { text: crate::kb::retrieve::format(query, &f), hits: f.hits.len(), semantic: f.mode == "semantic", images: Vec::new(), pages, pictures })
-}
-
 /// 一次知识库检索最多附几页的页图
 pub const PAGE_IMAGES: usize = 8;
 
@@ -888,5 +910,81 @@ mod tests {
             .unwrap_err();
         assert!(open_err.contains("在 Word 里开着") && open_err.contains("这一步要站主确认") && open_err.contains("子代理做不了") && open_err.contains("由主模型来问"), "{open_err}");
         assert!(env.pen.lock().unwrap().is_none(), "Word 拒写不能占住项目 Pen");
+    }
+
+    /// 引擎写回之前看快照盖不盖得住要换掉的那份：被忽略的、没有记录器（没 git）的盖不住，
+    /// 子代理不写、交回「要站主确认」；主对话问不了站主也不写；盖得住的照写
+    #[test]
+    fn engine_writes_the_snapshot_cannot_cover_need_the_owner() {
+        if !crate::project::undo::git_for_tests() {
+            return;
+        }
+        let dir = crate::db::tests::temp_dir("env-uncovered");
+        let root = dir.canonicalize().unwrap();
+        let proj_dir = root.join("proj");
+        std::fs::create_dir_all(proj_dir.join("out")).unwrap();
+        std::fs::write(proj_dir.join(".gitignore"), "out/\n").unwrap();
+        std::fs::write(proj_dir.join("a.txt"), "a").unwrap();
+        std::fs::write(proj_dir.join("out/r.txt"), "r").unwrap();
+        let state = AppState::init(crate::paths::DataPaths::new(root.join("data")));
+        let cancel = AtomicBool::new(false);
+        let files = Arc::new(crate::project::read::Files::new(vec![(proj_dir.clone(), true)]));
+        let toolbox = Toolbox::for_chat(true);
+        let mut env = ChatEnv {
+            state: &state,
+            app: None,
+            conversation: Some("conv-uncovered".into()),
+            cancel: &cancel,
+            backfill: Box::new(|| {}),
+            make_web: Box::new(|_| panic!("不该调 web")),
+            web: std::sync::OnceLock::new(),
+            silent_web: std::sync::OnceLock::new(),
+            make_engine: Box::new(|| panic!("不该调引擎")),
+            engine: std::sync::OnceLock::new(),
+            project: None,
+            files: Some(files.clone()),
+            gate: None,
+            undo: Some(crate::project::undo::Recorder::new(&root.join("data"), "p-uncovered", vec![proj_dir.clone()])),
+            pen: Mutex::new(None),
+            file_write: Mutex::new(()),
+            title: "测试".into(),
+        };
+        let (plain, ignored) = (proj_dir.join("a.txt"), proj_dir.join("out/r.txt"));
+        assert_eq!(env.before_write(&files, std::slice::from_ref(&plain), "txt_edit", false), Ok(()), "盖得住的照写");
+        let sub = env.before_write(&files, std::slice::from_ref(&ignored), "txt_edit", false).unwrap_err();
+        assert!(sub.contains("out/r.txt") && sub.contains("要站主确认") && sub.contains("子代理做不了"), "{sub}");
+        let main = env.before_write(&files, std::slice::from_ref(&ignored), "txt_edit", true).unwrap_err();
+        assert!(main.contains("问不了站主"), "{main}");
+        let view = Arc::new(Mutex::new(LiveView::default()));
+        let signal = Arc::new(Mutex::new(None));
+        env.gate = Some(ChatGate {
+            conv: "conv-uncovered".into(), view: view.clone(), signal: signal.clone(),
+            message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox,
+        });
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..200 {
+                    {
+                        let view = held(&view);
+                        if view.ask.is_some() {
+                            *held(&signal) = Some(Signal::Answer(Answer { checked: vec!["1".into()], ..Default::default() }));
+                            return;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                cancel.store(true, Ordering::SeqCst);
+                panic!("没有等到确认卡");
+            });
+            let err = crate::project::write::place(&files, &[crate::engines::Output {
+                filename: "r.txt".into(), mime_type: "text/plain".into(), bytes: b"new".to_vec(),
+            }], Some(&ignored), None, &|replaced| env.before_write(&files, replaced, "已关闭的引擎工具", true)).unwrap_err();
+            assert!(err.contains("作废"), "{err}");
+        });
+        assert_eq!(std::fs::read_to_string(&ignored).unwrap(), "r");
+        // 没有记录器（机器上没有 git）：换掉哪份都撤不回
+        env.undo = None;
+        assert!(env.before_write(&files, std::slice::from_ref(&plain), "txt_edit", false).unwrap_err().contains("子代理做不了"));
+        assert_eq!(env.before_write(&files, &[], "txt_edit", false), Ok(()), "只出新文件的不问");
     }
 }

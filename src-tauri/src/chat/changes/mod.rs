@@ -57,6 +57,8 @@ pub enum Op {
 pub struct Doer<'a> {
     pub state: &'a AppState,
     pub conversation: Option<&'a str>,
+    /// MCP 里调的：调用方的显示名（撤销提示里的「Claude · 改条目」）；对话里是 None
+    pub caller: Option<&'a str>,
     /// 这一回点了停（一条条联网查的补全每条之前看它）
     pub cancel: &'a std::sync::atomic::AtomicBool,
 }
@@ -142,25 +144,24 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
         notes.push(format!("放进「{}」要先建这个集合，一起建了。", create.target));
         chosen.insert(0, create.clone());
     }
-    // 卡出来以后又改过的那几项不做
     let ops = ops_of(&chosen)?;
-    let gone: Vec<bool> = d.state.with_db(|c| chosen.iter().zip(&ops).map(|(i, o)| stale(d, c, i, o)).collect())?;
-    let skipped: Vec<String> = chosen.iter().zip(&gone).filter(|(_, g)| **g).map(|(i, _)| format!("{}（{}）", i.target, i.field)).collect();
-    let (chosen, ops): (Vec<ChangeItem>, Vec<Op>) = chosen.into_iter().zip(ops).zip(gone).filter(|(_, g)| !g).map(|(p, _)| p).unzip();
+    let row_id = crate::common::new_uid()?;
+    // 卡上存的旧名（3.4.0 以前出的卡）照新名做。卡出来以后又改过的那几项不做：
+    // 核旧值、筛出仍有效的、写入在各领域的同一个写事务里（[`fresh`]），核完到写入之间别处插不进来
+    let tool = perms::canonical(&plan.tool);
+    let (kept, undo, said): (Vec<bool>, Value, String) = match tool {
+        t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => library::apply(d, plan, &chosen, &ops)?,
+        "chat_preset" => preset::apply(d, &chosen, &ops)?,
+        t => return Err(format!("{t} 不是改库的工具。")),
+    };
+    let skipped: Vec<String> = chosen.iter().zip(&kept).filter(|(_, k)| !**k).map(|(i, _)| format!("{}（{}）", i.target, i.field)).collect();
+    let chosen: Vec<ChangeItem> = chosen.into_iter().zip(kept).filter(|(_, k)| *k).map(|(i, _)| i).collect();
     if chosen.is_empty() {
         return Err(format!("卡上的这几项在卡出来以后又改过，都没做：{}。要改先重新看一遍现在的样子。", skipped.join("、")));
     }
     if !skipped.is_empty() {
         notes.push(format!("这几项在卡出来以后又改过，没做：{}。", skipped.join("、")));
     }
-    let row_id = crate::common::new_uid()?;
-    // 卡上存的旧名（3.4.0 以前出的卡）照新名做
-    let tool = perms::canonical(&plan.tool);
-    let (undo, said): (Value, String) = match tool {
-        t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => library::apply(d, plan, &ops)?,
-        "chat_preset" => preset::apply(d, &ops)?,
-        t => return Err(format!("{t} 不是改库的工具。")),
-    };
     let undoable = !undo.is_null();
     let summary = perms::summary(tool, chosen.len());
     let row = Row { id: row_id, tool: tool.to_string(), summary, undone: false, undoable, undo };
@@ -183,7 +184,37 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
         lines.push(said);
     }
     let artifacts = if undoable && crate::pith_tools::LIBRARY_WRITES.contains(&tool) { details } else { Vec::new() };
-    Ok(Applied { row, said: lines.join("\n"), artifacts })
+    Ok(Applied { row, said: lines.join("\n"), artifacts, items: chosen })
+}
+
+/// 每一项还算不算数（卡出来以后没改过）：在调用方的写事务里核（[`write_tx`]）
+fn fresh(d: &Doer, c: &Connection, chosen: &[ChangeItem], ops: &[Op]) -> Result<Vec<bool>, String> {
+    chosen.iter().zip(ops).map(|(i, o)| stale(d, c, i, o).map(|s| !s)).collect()
+}
+
+/// 先拿写锁的事务：核旧值到写入之间，别的连接（本机 MCP 的独立进程）提交不进来。
+/// 已在事务里的照旧嵌一层（`Tx`）
+fn write_tx<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    if !c.is_autocommit() {
+        let tx = crate::common::Tx::begin(c)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        return Ok(out);
+    }
+    c.execute_batch("BEGIN IMMEDIATE").map_err(crate::common::err)?;
+    match f(c) {
+        Ok(out) => match c.execute_batch("COMMIT") {
+            Ok(()) => Ok(out),
+            Err(e) => {
+                let _ = c.execute_batch("ROLLBACK");
+                Err(crate::common::err(e))
+            }
+        },
+        Err(e) => {
+            let _ = c.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 // ---------- 撤销回答里的那一行 ----------
@@ -195,5 +226,39 @@ pub fn undo(state: &AppState, undo: &Value) -> Result<(), String> {
         Some("chat") => preset::undo(state, undo),
         Some("studio") => crate::notes::log_undo(&state.paths.root, &state.studio(), undo["entry"].as_str().ok_or("找不到撤销记录。")?).map(|_| ()),
         _ => Err("这一步不能撤销。".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    /// 核旧值到写入之间别的连接（本机 MCP 的独立进程）提交不进来：写事务一开头就拿写锁
+    #[test]
+    fn the_write_lock_is_held_from_the_check_on() {
+        let dir = std::env::temp_dir().join(format!("pith-changes-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let a = Connection::open(&path).unwrap();
+        a.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('A');").unwrap();
+        let b = Connection::open(&path).unwrap();
+        b.busy_timeout(std::time::Duration::from_millis(50)).unwrap();
+        let got = super::write_tx(&a, |c| {
+            // 只读了旧值，还没写：另一条连接已经写不进来
+            let v: String = c.query_row("SELECT v FROM t", [], |r| r.get(0)).map_err(crate::common::err)?;
+            assert!(b.execute("UPDATE t SET v = 'C'", []).is_err(), "别的连接插进来了");
+            c.execute("UPDATE t SET v = 'B'", []).map_err(crate::common::err)?;
+            Ok(v)
+        });
+        assert_eq!(got.as_deref(), Ok("A"));
+        assert_eq!(b.query_row("SELECT v FROM t", [], |r| r.get::<_, String>(0)).unwrap(), "B");
+        // 出错整步回滚
+        assert!(super::write_tx(&a, |c| {
+            c.execute("UPDATE t SET v = 'D'", []).map_err(crate::common::err)?;
+            Err::<(), _>("不做".into())
+        }).is_err());
+        assert_eq!(b.query_row("SELECT v FROM t", [], |r| r.get::<_, String>(0)).unwrap(), "B");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

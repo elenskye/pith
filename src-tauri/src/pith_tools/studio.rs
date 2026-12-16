@@ -36,7 +36,7 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if !saved.similar.is_empty() {
         let claims = ctx.state.with_db(|c| {
             let mut stmt = c.prepare(
-                "SELECT claim FROM search.studio_files WHERE root = ?1 AND note = ?2 ORDER BY path LIMIT 1",
+                "SELECT claim FROM search.studio_files WHERE root = ?1 AND (note = ?2 OR path = ?2) ORDER BY path LIMIT 1",
             ).map_err(err)?;
             Ok(saved.similar.iter().map(|id| {
                 stmt.query_row(params![studio.root.to_string_lossy(), id], |r| r.get::<_, String>(0)).unwrap_or_default()
@@ -518,11 +518,32 @@ pub(super) fn activate(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         return Err(Failure::Invalid("请给一个问题或一句话".into()));
     }
     let limit = args["limit"].as_u64().unwrap() as usize;
-    let studio = ctx.state.studio();
+    let until = std::time::Instant::now() + crate::activate::BUDGET;
+    let studio = crate::activate::studio_until(ctx.state, until).ok_or_else(|| Failure::Locked("Pith 的库正忙，等一下再试。".into()))?;
     let today = crate::text::local_day(&crate::text::now_iso());
-    let found = crate::activate::activate(ctx.state, &studio, &ctx.state.local, q, limit, &today, std::time::Instant::now() + crate::activate::BUDGET)?;
+    let found = crate::activate::activate(ctx.state, &studio, &ctx.state.local, q, limit, &today, until)?;
     let text = crate::activate::render(&found, crate::activate::Reader::Mcp).unwrap_or_else(|| "脉里没有找到相关的点。".into());
     Ok(Out { text, data: serde_json::to_value(&found).map_err(|e| Failure::Failed(e.to_string()))? })
+}
+
+/// 一段原文命中：给模型看的几行、交回的数据（`pith_search` 的「原文」组）
+pub(crate) fn source_entry(hit: retrieve::Hit) -> (String, Value, Option<retrieve::Hit>) {
+    let p = &hit.passage;
+    let title = retrieve::title_line(&hit.source);
+    let raw = crate::kb::cite::defang(&p.text);
+    let mut snippet: String = raw.chars().take(retrieve::CLIP).collect();
+    if snippet.len() < raw.len() {
+        snippet.push('…');
+    }
+    let mut data = json!({ "kind": "source", "target": format!("P{}", p.id), "title": title, "material": p.material_id,
+        "locator": retrieve::locator(p), "snippet": snippet, "via": hit.via });
+    if let Some(page) = p.pdf_page {
+        data["pdf_page"] = page.into();
+    }
+    if let Some(a) = p.attachment {
+        data["pdf"] = crate::pdf::tools::file_id(a).into();
+    }
+    (retrieve::hit_text(&hit), data, Some(hit))
 }
 
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
@@ -562,24 +583,7 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             }
             source_note = found.note.clone();
             mode = found.mode;
-            found.hits.into_iter().map(|hit| {
-                let p = &hit.passage;
-                let title = retrieve::title_line(&hit.source);
-                let raw = crate::kb::cite::defang(&p.text);
-                let mut snippet: String = raw.chars().take(retrieve::CLIP).collect();
-                if snippet.len() < raw.len() {
-                    snippet.push('…');
-                }
-                let mut data = json!({ "kind": kind, "target": format!("P{}", p.id), "title": title, "material": p.material_id,
-                    "locator": retrieve::locator(p), "snippet": snippet, "via": hit.via });
-                if let Some(page) = p.pdf_page {
-                    data["pdf_page"] = page.into();
-                }
-                if let Some(a) = p.attachment {
-                    data["pdf"] = crate::pdf::tools::file_id(a).into();
-                }
-                (retrieve::hit_text(&hit), data, Some(hit))
-            }).collect()
+            found.hits.into_iter().map(source_entry).collect()
         } else {
             ctx.state.with_db(|c| studio_index::query_kind(c, &studio, q, limit, Some(kind)))?
                 .into_iter().map(|hit| {

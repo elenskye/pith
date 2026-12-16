@@ -76,7 +76,11 @@ pub fn activate_last(state: &crate::AppState, conv: &str, stop: &std::sync::atom
     if !text.is_empty() && !command {
         let today = crate::text::local_day(&crate::text::now_iso());
         let until = std::time::Instant::now() + crate::activate::BUDGET;
-        match crate::activate::activate(state, &state.studio(), &state.local, &text, crate::activate::LIMIT, &today, until) {
+        let found = match crate::activate::studio_until(state, until) {
+            Some(studio) => crate::activate::activate(state, &studio, &state.local, &text, crate::activate::LIMIT, &today, until),
+            None => Err("库锁到点还没空出来".into()),
+        };
+        match found {
             Ok(found) => {
                 if let Some(block) = crate::activate::render(&found, crate::activate::Reader::Chat) {
                     let sent = body["sent"].as_str().unwrap_or(&text).to_string();
@@ -117,6 +121,10 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
     if let Some(s) = &skill {
         note = Some(format!("（站主用了 /{}：这一回先照下面这份技能做。）\n{}", s.name, crate::plugins::render(s)));
     }
+    // 旧对话编辑后重答：3.4.0 以前的 `/format:*`、退役的项目技能现在都没有了。照实告诉模型（排版指去 /pith-format），不静默丢掉
+    if let Some(name) = typed.filter(|n| !crate::project::context::COMMANDS.contains(n) && skill.is_none()) {
+        note = Some(gone_command(name));
+    }
     let command = command.or(skill.as_ref().map(|s| s.name.as_str()));
     // `@` 点名的以前的对话（2.0.0 第 11 期）
     let refs = refs::clean(refs);
@@ -140,6 +148,15 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
 }
 
 
+
+/// 站主用的 `/名字` 现在没有了（旧对话里的排版命令、退役的项目技能）：给模型的一句
+fn gone_command(name: &str) -> String {
+    if name.starts_with("format") {
+        format!("（站主用了 /{name}：这个排版命令已经没有了，排版改用技能 /pith-format。先告诉站主这一句，再照他这句话的意思做。）")
+    } else {
+        format!("（站主用了 /{name}：这个命令或技能已经没有了。先告诉站主这一句，再照他这句话的意思做。）")
+    }
+}
 
 /// 这一回真要发出去的样子（页图：能看图的只带最近几张，看不了图的去掉；和 `harness::run` 一样），估输入用
 pub(super) fn sendable(past: &[Message], vision: bool) -> Vec<Message> {

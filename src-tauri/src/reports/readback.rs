@@ -130,16 +130,32 @@ pub(crate) fn run(
         ))
     })?;
     let filename = user_path.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;
-    let pristine_bytes = record::read_pristine(&dir, filename)?
-        .ok_or_else(|| Rejected::Refused("这一版没有留底，没法读回。".into()))?;
+    let mut record = record::load(&dir)?.unwrap_or_default();
+    let known = record.get(version).is_some_and(|entry| entry.file == filename);
+    // 另存稿固定用首次认定的留底。
+    let own = if record.get(version).is_some_and(|entry| entry.file == filename && entry.pristine_from.is_some()) {
+        None
+    } else {
+        record::read_pristine(&dir, filename)?
+    };
+    let (pristine_bytes, against) = match own {
+        Some(bytes) => {
+            if !known {
+                record.upsert(record::VersionRecord::recover(version, filename, &bytes, cancel)?);
+            }
+            (bytes, None)
+        }
+        None => {
+            let (entry, bytes, lower) = record::borrowed(&dir, name, version, filename, &record, cancel)?
+                .ok_or_else(|| Rejected::Refused("这一版没有留底，没法读回。".into()))?;
+            record.upsert(entry);
+            (bytes, Some(lower))
+        }
+    };
     let user_bytes = fs::read(&user_path)
         .map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?;
     let original_sha = record::sha256_hex(&pristine_bytes);
     let user_sha = record::sha256_hex(&user_bytes);
-    let mut record = record::load(&dir)?.unwrap_or_default();
-    if !record.get(version).is_some_and(|entry| entry.file == filename) {
-        record.upsert(record::VersionRecord::recover(version, filename, &pristine_bytes, cancel)?);
-    }
     let entry = record.get_mut(version).unwrap();
     let mut next = Vec::new();
     let mut tool_args = json!({ "original": "原样副本.docx", "file": filename });
@@ -174,7 +190,7 @@ pub(crate) fn run(
     let mut out = engine_word::tools::call("word_readback", &tool_args, &ctx).map_err(|e| {
         match e.kind.as_str() {
             "bad_args" | "invalid_args" => Rejected::Invalid,
-            "not_docx" | "damaged" | "locked" | "strict_ooxml" => {
+            "not_docx" | "damaged" | "locked" => {
                 let msg = if e.hint.is_empty() {
                     e.message
                 } else {
@@ -188,9 +204,22 @@ pub(crate) fn run(
 
     out.data["version"] = json!(version);
     out.data["file"] = json!(format!("Reports/{name}/{filename}"));
+    if let Some(lower) = against {
+        out.data["compared_with"] = json!(lower);
+    }
 
     let ranges = &entry.chapter_ranges;
     let has_ranges = !ranges.is_empty();
+    // 第一章前面的标题段、封面里填的值来自大纲 YAML
+    let first = ranges.iter().map(|r| r.start).min();
+    let values = match first {
+        Some(_) => dir.canonicalize().map(|root| super::layout::outline_values(&root)).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let from_outline = |item: &Value, old_para: usize| {
+        first.is_some_and(|start| old_para < start)
+            && item["before"].as_str().is_some_and(|text| values.iter().any(|v| text.contains(v.as_str())))
+    };
     let mut chapter_lines: Vec<(String, String)> = Vec::new();
     if let Some(items) = out.data["text"].as_array_mut() {
         let anchors = if !ranges.is_empty() && items.iter().any(|item|
@@ -204,8 +233,9 @@ pub(crate) fn run(
             if !is_main_container(&item["container"]) {
                 continue;
             }
-            let chapter = if let Some(old_para) = item["old_para"].as_u64() {
-                chapter_of(ranges, old_para as usize)
+            let chapter = if let Some(old_para) = item["old_para"].as_u64().map(|n| n as usize) {
+                chapter_of(ranges, old_para)
+                    .or_else(|| from_outline(item, old_para).then_some(super::layout::OUTLINE))
             } else if let Some(para) = item["para"].as_u64().filter(|_| !ranges.is_empty()) {
                 let idx = anchors.partition_point(|&(new, _)| new < para as usize);
                 let before = idx.checked_sub(1).and_then(|i| chapter_of(ranges, anchors[i].1));
@@ -255,7 +285,10 @@ pub(crate) fn run(
     }
     record::save_record(&dir, &record)?;
 
-    let mut text = format!("【v{version} · {filename}】\n{}", out.text);
+    let mut text = match against {
+        Some(lower) => format!("【v{version} · {filename}】（这一版不是 Pith 排的，跟 v{lower} 的留底比）\n{}", out.text),
+        None => format!("【v{version} · {filename}】\n{}", out.text),
+    };
     if !has_ranges {
         text.push_str("\n\n这一版没有章节段号记录，仍可读回 Word 改动。");
     }

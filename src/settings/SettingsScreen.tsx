@@ -1,7 +1,7 @@
 // 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），页数和顺序见 SET_PAGES。
 import { useEffect, useRef, useState } from "react";
 import { Leaf } from "@/shared/marks";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { PALETTES, paletteVars, useLook, type ThemePref } from "@/shared/theme";
@@ -19,7 +19,6 @@ import { LocalModels } from "@/settings/LocalModels";
 import { CliSettings } from "@/settings/CliSettings";
 import { EngineToolsPage } from "@/settings/EngineToolsPage";
 import { PithToolsPage } from "@/settings/PithToolsPage";
-import { Switch } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 
 /** 哪几页是旧设置页的块拼的（页的名字和顺序在 nav 的 SET_PAGES） */
@@ -81,6 +80,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           {page.id === "kb" && (
             <>
               <SearchIndex />
+              <StudioIndex />
               <LocalModels />
             </>
           )}
@@ -110,18 +110,6 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
 function Appearance() {
   const nav = useNav();
   const [look, setLook] = useLook();
-  const qc = useQueryClient();
-  const { notify } = useUi();
-  const autostartKey = ["autostartStatus"];
-  const autostart = useQuery({ queryKey: autostartKey, queryFn: api.autostartStatus });
-  const setAutostart = useMutation({
-    mutationFn: api.autostartSet,
-    onSuccess: async (on) => {
-      await qc.cancelQueries({ queryKey: autostartKey });
-      qc.setQueryData(autostartKey, on);
-    },
-    onError: (e) => notify(String(e), "error"),
-  });
   useEffect(warmWater, []);
   const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? "light");
   useEffect(() => setTheme(document.documentElement.dataset.theme ?? "light"), [look]);
@@ -175,17 +163,28 @@ function Appearance() {
           </button>
         ))}
       </div>
-      <div>
-        <label className="cli-path">
-          <Switch
-            on={autostart.data ?? false}
-            onChange={(on) => setAutostart.mutate(on)}
-            disabled={autostart.data === undefined || setAutostart.isPending}
-          />
-          开机自启
-        </label>
-      </div>
     </>
+  );
+}
+
+/** Studio 索引（`search.db`，⌘K 和 Studio 的搜索用）：重建（3.4.0 第 8 期从「数据」挪来） */
+function StudioIndex() {
+  const rebuild = useMutation({ mutationFn: api.searchRebuild });
+  return (
+    <div className="st kb-studio-index">
+      <div className="st-rows">
+        <div className="st-row">
+          <span className="st-k">Studio 索引</span>
+          <span className="st-v num">{rebuild.data !== undefined ? `${rebuild.data} 条` : ""}</span>
+          <span className="st-act">
+            <button className="pith-link" onClick={() => rebuild.mutate()} disabled={rebuild.isPending}>
+              {rebuild.isPending ? "在重建" : "重建"}
+            </button>
+          </span>
+        </div>
+      </div>
+      {rebuild.error && <p className="st-err">{String(rebuild.error)}</p>}
+    </div>
   );
 }
 
@@ -223,7 +222,6 @@ function SearchIndex() {
           <i style={{ width: `${pct}%` }} className={st.running ? "is-run" : ""} />
         </span>
       )}
-      {st.issue && <p className="mt-2 t-small text-muted-foreground">{st.issue}</p>}
       {st.error && !st.running && <p className="mt-2 t-small text-destructive">{st.error}</p>}
       {st.model && st.done < st.total && (
         <button className="pith-button pith-sweep mt-4" onClick={start} disabled={st.running}>

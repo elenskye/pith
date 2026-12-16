@@ -27,7 +27,8 @@ pub fn backups_restore(state: State<AppState>, file_name: String) -> Result<tran
 #[tauri::command(async)]
 pub fn export_create(app: crate::AppHandle, state: State<AppState>, dir: String) -> Result<transfer::ExportReport, String> {
     let (snap, studio) = state.with_db(|c| Ok((transfer::snapshot(c)?, crate::studio::resolve(c, &state.paths.root))))?;
-    transfer::export(&snap, &studio, std::path::Path::new(&dir), &app.package_info().version.to_string())
+    let unchanged = || state.with_db(|c| Ok(crate::studio::resolve(c, &state.paths.root))).is_ok_and(|now| now == studio);
+    transfer::export_while(&snap, &studio, std::path::Path::new(&dir), &app.package_info().version.to_string(), unchanged)
 }
 
 /// 在访达中显示一个整库导出（只认里面有 library.json 的文件夹）

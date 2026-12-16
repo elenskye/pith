@@ -284,7 +284,9 @@ edits: 2                      # 程序填
 - 改 JSON 工具：一张改动单里有一条非法，整单不写，返回出错那条；合法改动单写入后能撤。
 - 外部 Agent 默认看不到改 JSON 的工具。
 
-## 九、Pith 自己的 Agent（只留刀刃）
+## 九、Pith 自己的 Agent（只留刀刃）（已并）
+
+> 3.4.0 做完（第 2 期首页对话和外部同一套工具，第 3 期子代理，第 4 期对峙 Hook，第 5 期智能导入，第 6 期导图里的 AI，第 7 期书阅读器）。现行规矩：站主能做什么在 `docs/requirements.md`「对话（首页）」「文献库」「设置」，接线在 `docs/architecture.md`「Agent 循环和对话」「工具权限」「模型网关」「文献库、入库、备份」，取舍在 `docs/decisions/agent.md`「子代理」「对峙 Hook」、`docs/decisions/library.md`；下面是原样的简报，不一样的以那几处为准。和简报不一样的：月上限是硬停，花钱卡也不放行；对峙只管首页对话（导图小窗也不管），标结论用正文第一行的 `[结论]`，派的 auditor 被月上限挡了就不再退回；「站主可追加」做成最新那条回答块尾的「再来一轮」；智能导入在编号查不齐时先按题名查 OpenAlex，再付费联网搜（只给 PDF）。
 
 **做**
 - **只留三处**：
@@ -313,7 +315,9 @@ edits: 2                      # 程序填
 - 月预算设成很小的值，到额后 Pith 的 API 调用停止并提示。
 - 一份有 DOI 的 PDF 导入时不调模型；缺编号缺题名的才走到模型那一步。
 
-## 十、联网
+## 十、联网（已并）
+
+> 3.4.0 第 1 期做完（engine-web 那边是引擎 1.5.0）。现行规矩：站主能做什么在 `docs/requirements.md`「对话（首页）」，接线在 `docs/architecture.md`「原文、PDF、联网」「模型网关」，取舍在 `docs/decisions/kb-chat.md`「联网」；下面是原样的简报，不一样的以那几处为准。和简报不一样的：Pith 调 `web_search` 一律 `depth: fast`；论文的时限只按出版年份；对话和 MCP 用 Pith 自己的 `pith_web_search`、`pith_web_fetch`、`pith_web_find`，不给引擎同名的 `web_*`。
 
 **做**
 - **engine-web**（引擎简报）：新 `web_search` = Parallel（英文；日常 `fast`、调研 `basic` / `advanced`）+ DeepSeek（中文）+ 百度千帆（中文后备）；`web_fetch` 加 Parallel Extract、DeepSeek Fetch 做后备；OpenAlex 放进 engine-web 当一组 `web_` 工具；Tavily 改名 `web_tavily`，只给 Pomelo。

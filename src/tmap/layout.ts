@@ -1,5 +1,5 @@
 /** 排版和拖放用到的几条纯几何规矩，不碰画布 */
-import type { MapTree, Topic } from "./xmind";
+import type { MapTree, Point, Topic } from "./xmind";
 
 export type Box = { left: number; top: number; right: number; bottom: number };
 export type Side = "left" | "right";
@@ -57,6 +57,72 @@ export function branchBox(node: BranchNode): Box {
     box.bottom = Math.max(box.bottom, inner.bottom);
   }
   return box;
+}
+
+/** 放下避让要躲开的障碍：除了正在挪的那一枝（随它一起挪的部分），其余主题和独立定位的后代都算 */
+export function avoidObstacles(root: BranchNode, moving: BranchNode): Box[] {
+  const movingSet = new Set<BranchNode>();
+  const markMoving = (node: BranchNode) => {
+    movingSet.add(node);
+    for (const child of node.children) {
+      if (child.getData("pithDetached") || child.getData("pithPosition")) continue;
+      markMoving(child);
+    }
+  };
+  markMoving(moving);
+
+  const ancestors = new Set<BranchNode>();
+  const findAncestors = (node: BranchNode): boolean => {
+    if (node === moving) return true;
+    for (const child of node.children) {
+      if (findAncestors(child)) {
+        ancestors.add(node);
+        return true;
+      }
+    }
+    return false;
+  };
+  findAncestors(root);
+
+  const obstacles: Box[] = [];
+  const ownBox = (node: BranchNode): Box => ({ left: node.left, top: node.top, right: node.left + node.width, bottom: node.top + node.height });
+  const collect = (node: BranchNode) => {
+    if (movingSet.has(node)) {
+      for (const child of node.children) collect(child);
+      return;
+    }
+    if (ancestors.has(node)) {
+      obstacles.push(ownBox(node));
+      for (const child of node.children) collect(child);
+      return;
+    }
+    obstacles.push(branchBox(node));
+    const collectIndependent = (current: BranchNode) => {
+      for (const child of current.children) {
+        if (child.getData("pithDetached") || child.getData("pithPosition")) collect(child);
+        else collectIndependent(child);
+      }
+    };
+    collectIndependent(node);
+  };
+  collect(root);
+  return obstacles;
+}
+
+/** 没摆过位置的游离主题压住主树或别的游离主题时，沿竖向挪到最近的空处（只算显示坐标，不改原数据） */
+export function placeDetached(obstacles: Box[], unpositioned: { uid: string; center: Point; box: Box }[], gap: number) {
+  const placed = [...obstacles];
+  const moved = new Map<string, Point>();
+  for (const item of unpositioned) {
+    const shift = avoidShift(item.box, placed, "y", gap);
+    if (shift) {
+      moved.set(item.uid, { x: item.center.x, y: item.center.y + shift });
+      placed.push({ left: item.box.left, top: item.box.top + shift, right: item.box.right, bottom: item.box.bottom + shift });
+    } else {
+      placed.push(item.box);
+    }
+  }
+  return moved;
 }
 
 /**

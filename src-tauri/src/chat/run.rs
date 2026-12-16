@@ -595,7 +595,7 @@ fn run_harness(
     let mut settled_row = None;
     let patched: Option<Resume> = match resume {
         Some(r) if r.asked.card.kind == harness::perms::CHANGE => r.asked.answer.as_ref().map(|a| {
-            let (text, is_err, row) = harness::perms::settle(&ctx, &r.asked.card, a);
+            let (text, is_err, row) = harness::perms::settle(&ctx, toolbox, &r.asked.card, a);
             if let Some(row) = &row {
                 sink(Event::Change(row.clone()));
             }

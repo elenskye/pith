@@ -12,6 +12,7 @@ import { Select } from "@/shared/controls";
 import { useUi } from "@/shared/ui";
 import { EFFORT, PresetPicker, effortLabel, pricePair, thinkOf } from "@/chat/PresetPicker";
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
+import { clampTo } from "@/shared/format";
 
 const CHINESE: ModelProvider[] = ["aliyun", "stepfun", "kimi", "deepseek"];
 /** 新加一个模型时，照接口先填好思考和强度（照各家文档的写法，能改） */
@@ -91,13 +92,16 @@ function Rate({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => v
       {editing ? (
         <form
           className="mdl-budget"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            void run(() => api.modelRateSet(Number(v))).then((ok) => ok && setEditing(false));
+            const n = clampTo(v, s.rateRange);
+            if (n === null || n === s.cnyPerUsd) return setEditing(false);
+            void run(() => api.modelRateSet(n)).then((ok) => ok && setEditing(false));
           }}
           onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
         >
-          <input className="pith-field num" type="number" min={1} max={20} step={0.01} value={v} onChange={(e) => setV(e.target.value)} autoFocus />
+          <input className="pith-field num" type="number" min={s.rateRange[0]} max={s.rateRange[1]} step="any" value={v} onChange={(e) => setV(e.target.value)} autoFocus />
           <button className="pith-link" type="submit">
             存好
           </button>
@@ -307,7 +311,7 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
 // ---------- 预设 ----------
 
 // 格子都是后端交回的，这里只是短名
-const SLOT_SHORT: Record<string, string> = { chat: "对话", import: "导入文献库", subagent_worker: "简单", subagent_member: "重活", subagent_auditor: "审查", map: "导图" };
+const SLOT_SHORT: Record<string, string> = { chat: "对话", import: "导入文献库", subagent_worker: "简单", subagent_member: "重活", subagent_auditor: "审查", map: "导图", reader: "阅读" };
 
 function Presets({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
   const [open, setOpen] = useState<string | null>(null);

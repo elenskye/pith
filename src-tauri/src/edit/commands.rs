@@ -29,36 +29,73 @@ pub(crate) fn mutate<T>(state: &AppState, f: impl FnOnce(&Connection) -> Result<
 
 /// 文献库里能撤销的改动：记下改了什么，压进撤销的一摞（`edit::undo`），再更新索引。锁的先后：库 → 撤销记录
 pub(crate) fn undoable<T>(state: &AppState, label: &str, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<T, String> {
-    state.with_db(|c| {
-        let ((out, refs), cs) = edit::undo::record(c, f)?;
-        if let Some(bytes) = cs {
-            state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes, refs.clone());
-        }
-        after_change(state, c, &refs);
-        Ok(out)
-    })
+    undoable_kept(state, label, "MCP", f).map(|(out, _)| out)
 }
 
 /// 压进撤销那一摞的一步：（号, changeset）
 pub(crate) type Kept = (String, Vec<u8>);
 
-/// 同上，交回压进去的那一步的号和 changeset（对话里改库，2.0.0 第 14 期：回答里那一行的「撤销」认它）；什么都没改是 None
-pub(crate) fn undoable_kept<T>(state: &AppState, label: &str, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<(T, Option<Kept>), String> {
+/// 同上，交回压进去的那一步的号和 changeset（对话里改库，2.0.0 第 14 期：回答里那一行的「撤销」认它）；什么都没改是 None。
+/// `caller` 是调用方的显示名，只在本机 MCP 里记进 `library_steps`
+pub(crate) fn undoable_kept<T>(state: &AppState, label: &str, caller: &str, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<(T, Option<Kept>), String> {
     state.with_db(|c| {
-        let ((out, refs), cs) = edit::undo::record(c, f)?;
-        let kept = match cs {
-            Some(bytes) => Some((state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes.clone(), refs.clone()), bytes)),
-            None => None,
-        };
+        let ((out, refs), kept) = keep(state, c, label, caller, f)?;
         after_change(state, c, &refs);
         Ok((out, kept))
     })
 }
 
+/// 改库的结果和要更新索引的文档
+type Changed<T> = (T, Vec<search::DocRef>);
+
+/// 记一步。改库和记这一步在同一个写事务里（开头就拿写锁，App 和本机 MCP 两个进程的步先后不乱）：
+/// 本机 MCP（另一个进程，`AppState::apart`）记进 `library_steps`，回滚了这一行也没有；
+/// App 里先收进那张表里已有的（都在这一步之前），再压这一步
+fn keep<T>(state: &AppState, c: &Connection, label: &str, caller: &str, f: impl FnOnce(&Connection) -> Result<Changed<T>, String>) -> Result<(Changed<T>, Option<Kept>), String> {
+    if state.apart {
+        return write_tx(c, |c| {
+            let (done, cs) = edit::undo::record(c, f)?;
+            let kept = match cs {
+                Some(bytes) => Some((format!("mcp-{}", edit::undo::stash(c, label, caller, &bytes, &done.1)?), bytes)),
+                None => None,
+            };
+            Ok((done, kept))
+        });
+    }
+    let mut h = history(state)?;
+    let (done, cs, stashed) = write_tx(c, |c| {
+        let (done, cs) = edit::undo::record(c, f)?;
+        Ok((done, cs, edit::undo::unstash(c)?))
+    })?;
+    h.absorb(stashed);
+    let kept = cs.map(|bytes| (h.push(label, bytes.clone(), done.1.clone()), bytes));
+    Ok((done, kept))
+}
+
+fn history(state: &AppState) -> Result<std::sync::MutexGuard<'_, edit::undo::History>, String> {
+    state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())
+}
+
+/// 一开头就拿写锁的事务（别的进程插不进来），出错整个回滚；已在事务里的嵌一层（`Tx`）
+pub(super) fn write_tx<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    if !c.is_autocommit() {
+        let tx = crate::common::Tx::begin(c)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        return Ok(out);
+    }
+    c.execute_batch("BEGIN IMMEDIATE").map_err(crate::common::err)?;
+    let out = f(c).and_then(|out| c.execute_batch("COMMIT").map(|_| out).map_err(crate::common::err));
+    if out.is_err() {
+        let _ = c.execute_batch("ROLLBACK");
+    }
+    out
+}
+
 /// 撤掉文献库里指定的一步（不必是上一步，2.0.0 第 14 期），照记下的文档更新索引
 pub(crate) fn revert_step(state: &AppState, id: &str, forward: &[u8], refs: Vec<search::DocRef>) -> Result<edit::undo::Reverted, String> {
     state.with_db(|c| {
-        let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
+        let mut h = history(state)?;
         let r = edit::undo::revert(c, &mut h, id, forward, refs)?;
         if let edit::undo::Reverted::Done(refs) = &r {
             after_change(state, c, refs);
@@ -70,8 +107,8 @@ pub(crate) fn revert_step(state: &AppState, id: &str, forward: &[u8], refs: Vec<
 /// ⌘Z / ⌘⇧Z：撤销、重做文献库的上一步，照它记下的文档更新索引
 pub(crate) fn step_back(state: &AppState, redo: bool) -> Result<edit::undo::Done, String> {
     state.with_db(|c| {
-        let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
-        let done = if redo { edit::undo::redo(c, &mut h)? } else { edit::undo::undo(c, &mut h)? };
+        let mut h = history(state)?;
+        let done = edit::undo::step_back(c, &mut h, redo)?;
         after_change(state, c, &done.refs);
         Ok(done)
     })

@@ -101,6 +101,61 @@ fn deleting_the_format_skill_keeps_saved_specs_and_can_be_undone() {
 }
 
 #[test]
+fn seeded_skills_follow_the_builtin_unless_the_user_changed_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, state) = app("hb-seed-upgrade");
+    let studio = state.studio();
+    let file = |n: &str| studio.skills().join(n).join("SKILL.md");
+    let read = |n: &str| std::fs::read_to_string(file(n)).unwrap();
+    let seed = || state.with_db(|c| handbook::seed_skills(c, &studio)).unwrap();
+    let key = |n: &str| format!("{}|{n}", studio.root.display());
+    let sha = |s: &str| crate::format::planner::sha256(s.as_bytes());
+    let seeded = || -> Vec<String> { serde_json::from_str(&state.with_db(|c| crate::metadata::setting(c, "skills_seeded")).unwrap().unwrap()).unwrap() };
+    // 把某一份的记录换成给定的写法（模拟以前种下的）
+    let note = |n: &str, entry: String| {
+        let mut all: Vec<String> = seeded().into_iter().filter(|e| !e.starts_with(&key(n))).collect();
+        all.push(entry);
+        state.with_db(|c| crate::metadata::put_setting(c, "skills_seeded", Some(&serde_json::to_string(&all).unwrap()))).unwrap();
+    };
+    let maps = include_str!("../pith_tools/skills/pith-maps.md");
+    let format = include_str!("../pith_tools/skills/pith-format.md");
+    // 新 Studio 种下时记了内容
+    assert_eq!(read("pith-maps"), maps);
+    assert!(seeded().contains(&format!("{}|{}", key("pith-maps"), sha(maps))));
+
+    // 站主没改过、内置的换了：换新
+    let old = "---\nname: pith-maps\n---\n\n旧版\n";
+    std::fs::write(file("pith-maps"), old).unwrap();
+    note("pith-maps", format!("{}|{}", key("pith-maps"), sha(old)));
+    seed();
+    assert_eq!(read("pith-maps"), maps);
+    assert!(seeded().contains(&format!("{}|{}", key("pith-maps"), sha(maps))));
+
+    // 站主改过的不动
+    note("pith-maps", format!("{}|{}", key("pith-maps"), sha(old)));
+    std::fs::write(file("pith-maps"), "---\nname: pith-maps\n---\n\n我自己的\n").unwrap();
+    seed();
+    assert!(read("pith-maps").contains("我自己的"));
+
+    // 老 Studio：只记了名字，pith-format 是 3.3.0 内置的那份、0444：换新，权限照常
+    let v330 = include_str!("../../fixtures/skills/pith-format-3.3.0.md");
+    std::fs::write(file("pith-format"), v330).unwrap();
+    std::fs::set_permissions(file("pith-format"), std::fs::Permissions::from_mode(0o444)).unwrap();
+    note("pith-format", key("pith-format"));
+    seed();
+    assert_eq!(read("pith-format"), format);
+    assert!(!std::fs::metadata(file("pith-format")).unwrap().permissions().readonly());
+    assert!(seeded().contains(&format!("{}|{}", key("pith-format"), sha(format))));
+
+    // 老 Studio 里站主改过的（不是哪一版内置的）不动，记录照旧
+    note("pith-curate", key("pith-curate"));
+    std::fs::write(file("pith-curate"), "---\nname: pith-curate\n---\n\n我的整理法\n").unwrap();
+    seed();
+    assert!(read("pith-curate").contains("我的整理法"));
+    assert!(seeded().contains(&key("pith-curate")));
+}
+
+#[test]
 fn a_new_chat_prompt_is_used_from_the_next_turn() {
     let (_dir, state) = app("hb-prompt");
     let system = || state.with_db(|c| Ok(prompt::system_for(&store::chat_prompt(c)?, &Toolbox::for_chat(false), &[], None))).unwrap();
@@ -113,7 +168,7 @@ fn a_new_chat_prompt_is_used_from_the_next_turn() {
 #[test]
 fn the_conversation_preset_overrides_the_chat_slot() {
     let (_dir, state) = app("hb-presets");
-    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", NOW)).unwrap();
     let get = || state.with_db(|c| store::get(c, &conv)).unwrap();
     // 新对话：没换过，跟着默认预设
     assert_eq!((get().preset, get().preset_effective.as_str()), (None, DAILY));
@@ -121,7 +176,7 @@ fn the_conversation_preset_overrides_the_chat_slot() {
     assert_eq!((get().preset.as_deref(), get().preset_effective.as_str()), (Some("qwen"), "qwen"));
 
     // 改 对话默认预设：没换过的对话跟着变，换过的照旧
-    let other = state.with_db(|c| store::create(c, "另一段", None, None, NOW)).unwrap();
+    let other = state.with_db(|c| store::create(c, "另一段", NOW)).unwrap();
     state.with_db(|c| presets::set_slot(c, Slot::Chat, "kimi").map(|_| ())).unwrap();
     assert_eq!(state.with_db(|c| store::get(c, &other)).unwrap().preset_effective, "kimi");
     assert_eq!(get().preset_effective, "qwen");
@@ -133,8 +188,6 @@ fn the_conversation_preset_overrides_the_chat_slot() {
     state.with_db(|c| store::set_preset(c, &conv, Some("hydrogen"))).unwrap();
     state.with_db(|c| presets::delete_preset(c, "hydrogen").map(|_| ())).unwrap();
     assert_eq!((get().preset.as_deref(), get().preset_effective.as_str()), (Some("hydrogen"), "kimi"));
-    // 对话格用着的预设删不了
-    assert!(state.with_db(|c| presets::delete_preset(c, "kimi")).is_err());
     // 给界面的样子
     let v = serde_json::to_value(get()).unwrap();
     assert!(v.get("presetEffective").is_some() && v.get("preset").is_some());
@@ -162,7 +215,7 @@ fn conversations_upgraded_to_0028_use_the_default_preset() {
 #[test]
 fn switching_to_the_default_preset_stores_null_and_undo_survives_a_deleted_preset() {
     let (_dir, state) = app("hb-preset-null");
-    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", NOW)).unwrap();
     let raw = || state.with_db(|c| store::preset_of(c, &conv)).unwrap();
     state.with_db(|c| store::set_preset(c, &conv, Some("qwen"))).unwrap();
     assert_eq!(raw().as_deref(), Some("qwen"));
@@ -205,7 +258,7 @@ fn without_the_daily_preset_chat_falls_back_to_the_first_one() {
     let first = presets::recommended_presets()[1].id.clone();
     assert_eq!(state.with_db(|c| store::effective_preset(c, None)).unwrap(), first);
     assert_eq!(state.with_db(|c| store::set_chat_prompt(c, "新的")).unwrap(), "新的");
-    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", NOW)).unwrap();
     assert_eq!(state.with_db(|c| store::get(c, &conv)).unwrap().preset_effective, first);
 }
 
@@ -238,7 +291,7 @@ fn a_new_skill_of_your_own() {
     let card = hb.skills.iter().find(|s| s.name == "tidy-notes").expect("说明书里有");
     assert_eq!((card.editable, card.description.as_str()), (true, "把这周的笔记按主题分好。"));
     assert!(plugins::user_skills(&skills).iter().any(|s| s.name == "tidy-notes"));
-    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", NOW)).unwrap();
     let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "整理一下", "2026-12-05", Some("/tidy-notes"))).unwrap();
     assert_eq!(body["command"], "tidy-notes");
     assert!(body["sent"].as_str().unwrap().contains("先列主题"));
@@ -248,7 +301,7 @@ fn a_new_skill_of_your_own() {
     for bad in ["两个字", "x/y", "-a", "", "project:write-skill"] {
         assert!(handbook::create_user(&data, &st, bad, "正文", None).is_err(), "{bad}");
     }
-    assert!(handbook::create_user(&data, &st, "write-skill", "正文", None).is_ok(), "和自带的同名（去掉插件前缀）能建");
+    assert!(handbook::create_user(&data, &st, "write-skill", "正文", None).is_ok(), "和以前插件里的技能同名也能建");
     assert_eq!(handbook::create_user(&data, &st, "empty-one", " \n ", None).unwrap_err(), "技能是空的。");
     assert!(!skills.join("empty-one/SKILL.md").exists());
 }
@@ -260,7 +313,7 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     let st = state.paths.studio();
     let skills = st.skills();
     handbook::create_user(&data, &st, "tidy", "# 整理\n\n把笔记按主题分好。", None).unwrap();
-    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", NOW)).unwrap();
     let catalog = || {
         prompt::system_for("", &Toolbox::for_chat(false), &run::general_skills(&state), None)[0].text.clone()
     };
@@ -319,14 +372,12 @@ fn your_skill_keeps_the_icon_you_pick() {
     assert_eq!((s.icon.as_str(), s.body.as_str()), ("pen", old));
 }
 
+/// 说明书不再列工具清单（3.4.0 第 8 期去掉，开关在「Pith 工具」「引擎工具」两页）
 #[test]
-fn the_handbook_lists_tool_effects() {
-    let (_dir, state) = app("hb-plugin-effects");
-    let hb = book(&state);
-    let effect = |name: &str| hb.tools.iter().find(|t| t.name == name).map(|t| t.effect).unwrap();
-    assert_eq!((effect("pith_search"), effect("pith_library_update"), effect("pith_web_search")), ("read", "write", "paid"));
-    let v = serde_json::to_value(&hb).unwrap();
-    assert!(v.get("plugins").is_none() && v["tools"][0]["effect"].is_string() && v["skills"][0].get("icon").is_some() && v["skills"][0].get("auto").is_some());
+fn the_handbook_has_no_tool_list() {
+    let (_dir, state) = app("hb-no-tools");
+    let v = serde_json::to_value(book(&state)).unwrap();
+    assert!(v.get("plugins").is_none() && v.get("tools").is_none() && v["skills"][0].get("icon").is_some() && v["skills"][0].get("auto").is_some());
 }
 
 /// Studio 的 Skills/：存、删技能之前拍快照，能撤销（3.0.0）；放原件的、Chats/Pith/ 不拍

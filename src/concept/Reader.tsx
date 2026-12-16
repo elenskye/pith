@@ -1,12 +1,13 @@
 // 一章的原文（读书页里直接显示，带段落号；不做完整的 EPUB 阅读器）。
 // - 段落号在左边；有页码的版本在边上标段落开头的页，段内分页处插一个小标记；
+// - 原文那一边的段落带 data-seq（段落序号）：读书页的 AI 侧栏发话时据此算眼前看得见哪几段；
 // - 中英并排（可以只看原文或只看中译）；译本的旁注、注释、导读和正文的样子分开，导读收在最上面；
 //   中英分段不同的章是自动对齐的：一行是一组，一段原文可以对着几段中译、几段原文可以对着一段中译，没有对应的单独一行。
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type ConceptPara, type ConceptRole, type ConceptUnitView } from "@/shared/ipc";
-import { Notice, Page } from "@/shared/parts";
+import { Page } from "@/shared/parts";
 import { useStoredState } from "@/shared/ui";
 import type { BookLanding } from "@/app/nav";
 import { attachedNotes } from "./notes";
@@ -141,7 +142,7 @@ function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { la
           {g.en.map((p) => {
             const ownNotes = notes.get(p.seq) ?? [];
             return (
-              <div key={p.seq} data-book-focus={isTarget(p) || undefined} className="col-span-full grid grid-cols-subgrid rounded">
+              <div key={p.seq} data-seq={p.seq} data-book-focus={isTarget(p) || undefined} className="col-span-full grid grid-cols-subgrid rounded">
                 <div className="pt-0.5 text-right">
                   <span className="px-1 t-tiny font-medium text-muted-foreground tabular-nums">{p.key}</span>
                   {pages && p.page && <div className="mt-0.5 t-tiny text-muted-foreground tabular-nums">p.{p.page}</div>}
@@ -201,19 +202,6 @@ function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { la
         {body.length} 段{view.unit.sidenotes + view.unit.notes > 0 ? ` · 旁注 ${view.unit.sidenotes} · 注释 ${view.unit.notes}` : ""}
         {pages && view.unit.pages ? ` · p.${view.unit.pages[0]}–${view.unit.pages[1]}` : ""}
       </p>
-      {hasZh && !view.aligned && <Notice title={`未对齐 · ${body.length} / ${view.unit.otherCount ?? "?"} 段`} />}
-      {hasZh && view.aligned && view.unit.low && (
-        <Notice
-          title={`对齐存疑 · ${body.length} / ${view.unit.otherCount ?? "?"} 段${view.unit.method === "fitted" ? ` · ${Math.round((view.unit.confidence ?? 0) * 100)}%` : ""}`}
-        />
-      )}
-      {hasZh && view.aligned && !view.unit.low && view.unit.method === "fitted" && (
-        <p className="t-small text-muted-foreground tabular-nums">
-          自动对齐 · {body.length} / {view.unit.otherCount ?? "?"} 段
-          {view.merged > 0 ? ` · 一对多 ${view.merged}` : ""}
-          {view.unmatched > 0 ? ` · 无对应 ${view.unmatched}` : ""}
-        </p>
-      )}
       {showZh && guides.length > 0 && (
         <details className="rounded-md border border-border bg-muted/40 px-3 py-2 t-small">
           <summary className="cursor-pointer font-medium">
@@ -247,13 +235,13 @@ function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { la
               ))
           : view.paragraphs.map((p) =>
               p.role === "heading" ? (
-                <h2 key={p.seq} data-book-focus={isTarget(p) || undefined} className="mt-4 mb-1 rounded text-center t-ui font-semibold tracking-wide whitespace-pre-line">
+                <h2 key={p.seq} data-seq={p.seq} data-book-focus={isTarget(p) || undefined} className="mt-4 mb-1 rounded text-center t-ui font-semibold tracking-wide whitespace-pre-line">
                   {p.text}
                 </h2>
               ) : p.role === "body" ? (
                 (groupsAt.get(p.seq) ?? []).map(row)
               ) : p.attached === null && (p.role === "note" || p.role === "sidenote") ? (
-                <div key={p.seq} className="ml-[80px]">
+                <div key={p.seq} data-seq={p.seq} className="ml-[80px]">
                   <Apparatus p={p} focus={isTarget(p)} />
                 </div>
               ) : isTarget(p) && !(showEn && p.attached !== null && notes.get(p.attached)?.includes(p))

@@ -39,7 +39,7 @@ fn fixture(name: &str) -> Fx {
                 items.push(i);
             }
             crate::search::rebuild(c).ok();
-            let conv = store::create(c, "整理", None, None, NOW)?;
+            let conv = store::create(c, "整理", NOW)?;
             Ok((conv, items))
         })
         .unwrap();
@@ -84,6 +84,9 @@ impl Env for Scripted<'_> {
     }
     fn change_plan(&self, tool: &str, input: &Value) -> Result<Plan, String> {
         self.inner.change_plan(tool, input)
+    }
+    fn change_enabled(&self, tool: &str) -> Result<bool, String> {
+        self.inner.change_enabled(tool)
     }
     fn change_apply(&self, plan: &Plan, checked: &[String]) -> Result<Applied, String> {
         self.applied.lock().unwrap().push((plan.clone(), checked.to_vec()));
@@ -493,7 +496,7 @@ impl Env for Costly {
     }
     fn change_apply(&self, plan: &Plan, _checked: &[String]) -> Result<Applied, String> {
         self.applied.fetch_add(1, Ordering::SeqCst);
-        Ok(Applied { row: harness::perms::Row { id: "r".into(), tool: plan.tool.clone(), summary: "开了".into(), undoable: false, ..Default::default() }, said: "开了".into(), artifacts: Vec::new() })
+        Ok(Applied { row: harness::perms::Row { id: "r".into(), tool: plan.tool.clone(), summary: "开了".into(), undoable: false, ..Default::default() }, said: "开了".into(), artifacts: Vec::new(), items: plan.items.clone() })
     }
     fn spend_ok(&self, card: &AskCard) -> bool {
         self.spend_cards.lock().unwrap().push(card.clone());
@@ -538,7 +541,7 @@ fn switching_the_preset_can_be_switched_back() {
     let now = conv().preset_effective;
     assert_eq!((conv().preset, now.as_str()), (None, crate::gateway::presets::DAILY), "新对话跟着默认预设");
     let other = setup.presets.iter().find(|p| p.id != now).unwrap().clone();
-    let other_conv = fx.state.with_db(|c| store::create(c, "别的", None, None, NOW)).unwrap();
+    let other_conv = fx.state.with_db(|c| store::create(c, "别的", NOW)).unwrap();
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
     let (o, _) = go(&env, &toolbox(&[]), calls(vec![("chat_preset", json!({ "preset": other.name }))]), "换便宜点的");
@@ -625,7 +628,12 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     let sink = |_e: Event| {};
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
     let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    let (text, error, row) = harness::perms::settle(&ctx, &r.asked.card, &a);
+    // 卡出来以后站主把它改成了 Never：卡作废，库不改
+    let never = toolbox(&[("pith_library_tag", Level::Never)]);
+    let (text, error, row) = harness::perms::settle(&ctx, &never, &r.asked.card, &a);
+    assert!(error && text.contains("作废") && row.is_none(), "{text}");
+    assert!(fx.items.iter().all(|i| tags(&fx.state, *i).is_empty()));
+    let (text, error, row) = harness::perms::settle(&ctx, &tb, &r.asked.card, &a);
     assert!(!error && text.starts_with("站主只勾了 2 项（共 3 项）"), "{text}");
     assert_eq!(env.applied.lock().unwrap()[0].0, Plan::of_card(&asked.card));
     let tagged: Vec<bool> = fx.items.iter().map(|i| !tags(&fx.state, *i).is_empty()).collect();
@@ -635,6 +643,26 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     let merged = run::resumed(&body, &r, Outcome { changes: vec![row], ..Default::default() }, &tb);
     assert_eq!(merged.changes.len(), 1);
     assert_eq!(merged.asks[0].answer.as_ref().unwrap().checked, a.checked);
+}
+
+#[test]
+fn a_live_change_card_cannot_run_a_tool_switched_to_never() {
+    let fx = fixture("perms-live-never");
+    let cancel = AtomicBool::new(false);
+    let tb = toolbox(&[("pith_library_tag", Level::Ask)]);
+    let state = &fx.state;
+    let settings = AppState::open_for_tools(state.paths.clone()).unwrap();
+    let env = scripted(state, &fx.conv, &cancel, Box::new(move |card| {
+        assert_eq!(card.tool, "pith_library_tag");
+        settings.with_db(|c| perms::set_in(c, "pith_library_tag", Level::Never)).unwrap();
+        Reply::Answered(Answer { kind: "change".into(), checked: vec!["1".into()], ..Default::default() })
+    }));
+    let (out, _) = go(&env, &tb, calls(vec![("pith_library_tag", json!({"items": [fx.items[0]], "add": ["就业"]}))]), "打标签");
+    assert!(out.turns.iter().flat_map(|m| &m.parts).any(|p| matches!(p,
+        crate::gateway::Part::ToolResult { is_error: true, output, .. } if output.contains("作废"))));
+    assert!(env.applied.lock().unwrap().is_empty());
+    assert!(tags(state, fx.items[0]).is_empty());
+    assert!(out.changes.is_empty());
 }
 
 #[test]
@@ -650,6 +678,28 @@ fn a_row_undone_by_command_z_is_not_redone_by_shift_command_z() {
     // ⌘⇧Z：那一步已经从重做那一摞拿掉了
     assert!(crate::edit::commands::step_back(&fx.state, true).is_err() || tags(&fx.state, fx.items[0]).is_empty());
     assert!(tags(&fx.state, fx.items[0]).is_empty());
+}
+
+/// 在文献库 ⌘Z 撤了的那一行：交给界面时自己画成撤过的，⌘⇧Z 重做了又回来；库里存的不动
+#[test]
+fn a_row_undone_by_command_z_shows_as_undone_without_a_click() {
+    let fx = fixture("perms-z-shows");
+    let cancel = AtomicBool::new(false);
+    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("pith_library_tag", json!({ "items": [fx.items[0]], "add": ["就业"] }))]), "打标签");
+    save(&fx, &o);
+    let shown = || {
+        let mut conv = fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
+        perms::show_undone_steps(&fx.state, &mut conv);
+        run::for_ui(conv, false).messages.last().unwrap().body["changes"][0]["undone"].clone()
+    };
+    assert_eq!(shown(), json!(false));
+    crate::edit::commands::step_back(&fx.state, false).unwrap();
+    assert_eq!(shown(), json!(true));
+    let stored = fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
+    assert_eq!(stored.messages.last().unwrap().body["changes"][0]["undone"], json!(false), "库里存的不动");
+    crate::edit::commands::step_back(&fx.state, true).unwrap();
+    assert_eq!(shown(), json!(false), "重做了又回来");
 }
 
 #[test]
@@ -693,6 +743,8 @@ fn an_item_changed_after_the_card_is_not_done() {
     fx.state.with_db(|c| crate::edit::items_set_field(c, &[item], "title", "原富").map(|_| ())).unwrap();
     let applied = env.change_apply(&plan, &[]).unwrap();
     assert!(applied.said.contains("又改过，没做"), "{}", applied.said);
+    assert_eq!(applied.items.len(), 1, "交回的只有真做了的那一项（MCP 的 changed、items 照它）");
+    assert_eq!(applied.items[0].after.as_deref(), Some("道德情操论"));
     let title = |i: i64| fx.state.with_db(|c| crate::library::item_get(c, i)).unwrap().title;
     assert_eq!(title(item).as_deref(), Some("原富"));
     assert_eq!(title(fx.items[1]).as_deref(), Some("道德情操论"), "照卡写进去的值是去了空白的");
@@ -788,3 +840,98 @@ fn items_trashed_or_collections_removed_after_the_card_are_skipped() {
     assert_eq!(fx.state.with_db(|c| c.query_row("SELECT COUNT(*) FROM collection_items", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap(), 0);
 }
 
+
+/// 排版能撤：默认 Auto、不出卡；「撤销这一回」按消息先后取最近一回，撤的是排版，不碰更早那一回改的项目文件
+#[test]
+fn typesetting_a_report_is_an_undoable_studio_write_and_undo_round_takes_it_first() {
+    let fx = fixture("perms-typeset");
+    let cancel = AtomicBool::new(false);
+    let studio = fx.state.studio();
+    let dir = crate::reports::tests::example_report(&studio);
+    // 更早一回改过项目文件（没撤过）
+    let earlier = crate::project::undo::Round { project: "p".into(), ..Default::default() };
+    fx.state.with_db(|c| store::add_message(c, &fx.conv, "pith", &json!({"text": "改了文件", "undo": earlier}), NOW)).unwrap();
+    let auto = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let typeset = || calls(vec![("pith_report_typeset", json!({"folder": "Reports/抽样报告", "template": "测试模板"}))]);
+    let (turned, _) = go(&auto, &toolbox(&[]), typeset(), "排版");
+    assert!(auto.cards.lock().unwrap().is_empty());
+    assert_eq!(turned.changes.len(), 1, "{:?}", results(&turned));
+    assert!(turned.changes[0].undoable);
+    assert!(dir.join("抽样报告-v1.docx").is_file());
+    save(&fx, &turned);
+
+    let step = fx.state.with_db(|c| store::last_step(c, &fx.conv)).unwrap().unwrap();
+    assert!(step.round.is_none());
+    assert_eq!(step.studio, [turned.changes[0].id.clone()]);
+    let files = crate::project::read::Files::new(Vec::new());
+    let data = fx.state.paths.root.clone();
+    let recorder = crate::project::undo::Recorder::new(&data, "p", Vec::new());
+    let images = data.join("chat-images");
+    let last = || fx.state.with_db(|c| store::last_step(c, &fx.conv));
+    let mark = |_: i64| -> Result<(), String> { panic!("项目那一回不该撤") };
+    let undo_change = |change: &str| perms::undo_change(&fx.state, &fx.conv, change);
+    let act = crate::project::act::Act {
+        files: &files, data: &data, recorder: &recorder, choose: None, images: &images,
+        last_step: &last, mark_undone: &mark, undo_change: &undo_change,
+    };
+    let said = crate::project::act::call(&act, "undo_round", &json!({}), false).unwrap();
+    assert!(said.text.contains("Studio 的 1 步"), "{}", said.text);
+    assert!(!dir.join("抽样报告-v1.docx").exists());
+    // 这一行撤过了，再撤就轮到更早那一回的项目文件
+    let step = fx.state.with_db(|c| store::last_step(c, &fx.conv)).unwrap().unwrap();
+    assert!(step.round.is_some() && step.studio.is_empty());
+}
+
+#[test]
+fn undo_round_reverses_repeated_studio_edits_and_skips_rotated_logs() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let fx = fixture("perms-undo-ordered");
+    let state = &fx.state;
+    let studio = state.studio();
+    let data = &state.paths.root;
+    let root = fx._dir.canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "项目原件").unwrap();
+    let recorder = crate::project::undo::Recorder::new(data, "p-older", vec![root.clone()]);
+    recorder.ensure();
+    std::fs::write(&file, "改稿").unwrap();
+    let round = recorder.finish().unwrap();
+    let earlier = state.with_db(|c| store::add_message_id(c, &fx.conv, "pith", &json!({"undo": round}), NOW)).unwrap();
+    let note = |id, text| crate::notes::store(data, &studio, crate::notes::Edit::Save(id),
+        &format!("---\nclaim: 分层抽样\nconfidence: 高\n---\n## 结论\n{text}\n## 依据\n试访记录。"),
+        "Pith", "test", &state.local).unwrap();
+    let first = note(None, "初稿");
+    let path = studio.abs(&first.path).unwrap();
+    let initial = std::fs::read(&path).unwrap();
+    let second = note(Some(&first.id), "第二稿");
+    let third = note(Some(&first.id), "第三稿");
+    let row = |id: &str, entry: &str| json!({"id":id,"tool":"pith_save_note","summary":"存笔记","undoable":true,"undo":{"kind":"studio","entry":entry}});
+    let newest = state.with_db(|c| store::add_message_id(c, &fx.conv, "pith",
+        &json!({"changes": [row("second", &second.log_id), row("third", &third.log_id)]}), NOW)).unwrap();
+    let files = crate::project::read::Files::new(vec![(root.clone(), true)]);
+    let current = crate::project::undo::Recorder::new(data, "p-older", vec![root]);
+    let last_step = || state.with_db(|c| store::last_step(c, &fx.conv));
+    let mark = |id| state.with_db(|c| store::mark_undone(c, id, NOW));
+    let undo_change = |change: &str| perms::undo_change(state, &fx.conv, change);
+    let act = crate::project::act::Act { data, files: &files, recorder: &current, choose: None, images: &state.paths.chat_images,
+        last_step: &last_step, mark_undone: &mark, undo_change: &undo_change };
+    let said = crate::project::act::call(&act, "undo_round", &json!({}), false).unwrap();
+    assert!(said.text.contains("Studio 的 2 步"), "{}", said.text);
+    assert_eq!(std::fs::read(&path).unwrap(), initial);
+    let (_, body) = state.with_db(|c| store::message_body(c, newest)).unwrap();
+    assert!(body["changes"].as_array().unwrap().iter().all(|r| r["undone"] == true));
+
+    // 模拟轮转后回答还在，原日志已不在两份文件中。
+    let expired = state.with_db(|c| store::add_message_id(c, &fx.conv, "pith",
+        &json!({"changes": [row("expired", "lost-entry")]}), NOW)).unwrap();
+    let said = crate::project::act::call(&act, "undo_round", &json!({}), false).unwrap();
+    assert!(said.text.contains("已过期") && said.text.contains("改的 1 个文件"), "{}", said.text);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "项目原件");
+    let (_, body) = state.with_db(|c| store::message_body(c, expired)).unwrap();
+    assert_eq!(body["changes"][0]["undoable"], false);
+    let (_, body) = state.with_db(|c| store::message_body(c, earlier)).unwrap();
+    assert_eq!(body["undo"]["undone"], true);
+}

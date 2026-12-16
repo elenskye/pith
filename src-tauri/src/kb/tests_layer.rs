@@ -91,7 +91,7 @@ fn library_pdfs_books_and_sources_join_one_layer_and_keep_their_numbers() {
     let file_uid: String = state.with_db(|c| c.query_row("SELECT uid FROM kb_materials WHERE kind = 'file'", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
     let before = state.with_db(|c| Ok(ids(c, "SELECT p.id FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE m.kind = 'file' ORDER BY p.id"))).unwrap();
     assert!(!before.is_empty());
-    let text = state.with_db(|c| read::read(c, &read::Req { passage: Some(before[0]), scope: "context".into(), around: 2, ..Default::default() })).unwrap();
+    let text = state.with_db(|c| read::read_with_pages(c, &read::Req { passage: Some(before[0]), scope: "context".into(), around: 2, ..Default::default() }, None).map(|r| r.0)).unwrap();
     assert!(text.contains(&format!("[P{}]", before[0])) && text.contains("市场范围"), "{text}");
 
     // 再同步一遍：什么都不变，编号不变

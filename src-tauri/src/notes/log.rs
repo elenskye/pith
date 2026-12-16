@@ -46,14 +46,25 @@ pub(crate) fn entries(studio: &Studio) -> Result<Vec<LogEntry>, String> {
     read(studio)
 }
 
+/// 日志超过这么大，下次写之前换一份新的；旧的只留一份（`log.1.jsonl`），读的时候接在前面
+const ROTATE_AT: u64 = 4 * 1024 * 1024;
+const LOG: &str = "log.jsonl";
+const OLD: &str = "log.1.jsonl";
+
 fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
-    let path = studio.root.join(".pith/log.jsonl");
+    let mut entries = Vec::new();
+    for name in [OLD, LOG] {
+        read_into(&studio.root.join(".pith").join(name), &mut entries)?;
+    }
+    Ok(entries)
+}
+
+fn read_into(path: &Path, entries: &mut Vec<LogEntry>) -> Result<(), String> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("读不了 Studio 日志：{e}")),
     };
-    let mut entries = Vec::new();
     let mut reported = false;
     for (index, line) in BufReader::new(file).split(b'\n').enumerate() {
         let line = line.map_err(|e| format!("读不了 Studio 日志：{e}"))?;
@@ -66,7 +77,7 @@ fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
             Err(_) => {}
         }
     }
-    Ok(entries)
+    Ok(())
 }
 
 pub(crate) fn recent_hashes(studio: &Studio) -> Result<BTreeMap<String, Option<i64>>, String> {
@@ -88,7 +99,15 @@ pub(crate) fn open(studio: &Studio) -> Result<File, String> {
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         return Err("Studio 日志目录请用实际文件夹。".into());
     }
-    OpenOptions::new().create(true).append(true).custom_flags(libc::O_NOFOLLOW).open(dir.join("log.jsonl"))
+    // 调用方持有写锁：太大了先把这份挪成旧的（盖掉更早的那份）
+    let path = dir.join(LOG);
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > ROTATE_AT)
+        && !fs::symlink_metadata(dir.join(OLD)).is_ok_and(|m| m.is_symlink() || m.is_dir())
+        && let Err(e) = fs::rename(&path, dir.join(OLD))
+    {
+        eprintln!("Studio 日志没换成新的一份：{e}");
+    }
+    OpenOptions::new().create(true).append(true).custom_flags(libc::O_NOFOLLOW).open(path)
         .map_err(|e| format!("打不开 Studio 日志：{e}"))
 }
 
@@ -119,13 +138,28 @@ pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
     Ok(rows)
 }
 
+/// `root` 下 `rel` 所在的各级文件夹里有软链接（不在的那几级不算）
+fn linked_dir(root: &Path, rel: &str) -> bool {
+    let full = root.join(rel);
+    let mut at = full.parent();
+    while let Some(dir) = at.filter(|d| d.starts_with(root) && *d != root) {
+        if fs::symlink_metadata(dir).is_ok_and(|m| m.is_symlink()) {
+            return true;
+        }
+        at = dir.parent();
+    }
+    false
+}
+
+pub(crate) const MISSING_LOG: &str = "找不到这条 Studio 日志。";
+
 /// 撤回成功为 true，先前已经撤回为 false。
 pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, String> {
     let _guard = WriteGuard::take(studio)?;
     let entries = read(studio)?;
     let mut later = entries.iter().rev();
     let entry = loop {
-        let entry = later.next().ok_or("找不到这条 Studio 日志。")?;
+        let entry = later.next().ok_or(MISSING_LOG)?;
         if entry.id == entry_id {
             break entry;
         }
@@ -160,6 +194,10 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
     {
         return Err("Studio 目录已变，撤不了这条日志。".into());
     }
+    // 子文件夹换成了软链接：撤回会写到链接指的地方去
+    if round.files.iter().any(|f| linked_dir(&dir, &f.path)) {
+        return Err("Studio 里的文件夹换成了软链接，撤不了这条日志。".into());
+    }
 
     let mut log = open(studio)?;
     let mut reverted = LogEntry {
@@ -169,6 +207,8 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
     };
     let undone = if entry.kind == "map" && entry.action == "import" {
         crate::maps::package::undo_import(data, studio, entry, round)?
+    } else if entry.kind == "report" && entry.action == "typeset" {
+        crate::reports::undo_typeset(data, studio, entry)?
     } else {
         undo::undo(data, round, false)?
     };

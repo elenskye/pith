@@ -1,13 +1,14 @@
 // 读书：解析过的书 → 一本书（各章、译本）→ 一章（原文，中英并排）。左边是书和它的各章。
+// 对齐的诊断（对齐几章、存疑、置信度、转换器、解析提示）不上界面（3.4.0 第 8 期，站主 12-16 定）。
 // 文本层的规则都在 Rust（crates/concept-engine、src-tauri/src/concept/）；这里只管界面。
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpenText, LoaderCircle } from "lucide-react";
 import { api, type ConceptTextSummary } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { NavItem, NavLabel, SideNav } from "@/app/SideNav";
 import type { BookLanding, BookTarget } from "@/app/nav";
-import { Badge, Notice, Page, SectionTitle } from "@/shared/parts";
+import { Page, SectionTitle } from "@/shared/parts";
 import { ParseDialog } from "@/concept/ParseDialog";
 import { UnitScreen } from "@/concept/Reader";
 
@@ -17,7 +18,7 @@ type BookAt = { text: string | null; unit: number | null; landing?: BookLanding 
 const SHELF = { label: "书" };
 
 /** 书和侧栏；删掉一本书回到书架 */
-export function BookHost({ book, renderHeader }: { book: BookTarget; renderHeader: (title: string) => React.ReactNode }) {
+export function BookHost({ book, renderHeader, onText }: { book: BookTarget; renderHeader: (title: string) => React.ReactNode; onText?: (text: string | null) => void }) {
   const [request, setRequest] = useState(book);
   const [at, setAt] = useState<BookAt>({ text: book.text, unit: book.landing?.unit ?? null, landing: book.landing });
   const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList, staleTime: 0, enabled: !!at.text });
@@ -25,6 +26,8 @@ export function BookHost({ book, renderHeader }: { book: BookTarget; renderHeade
     setRequest(book);
     setAt({ text: book.text, unit: book.landing?.unit ?? null, landing: book.landing });
   }
+  // 看的是哪本书（读书页的 AI 侧栏换书就清掉）
+  useEffect(() => onText?.(at.text), [at.text, onText]);
   const books = (texts.data ?? []).filter((t) => !t.originalUid || t.uid === at.text);
   const active = books.find((t) => t.uid === at.text);
   const title = active ? bookName(active) : (at.text === book.text && book.title) || SHELF.label;
@@ -80,7 +83,6 @@ function BookSidebar({ books, error, at, onAt }: { books: ConceptTextSummary[]; 
                   indent
                   label={`${u.key} ${u.label}`}
                   title={u.label}
-                  right={u.aligned === false ? <Badge tone="warn">未对齐</Badge> : u.low ? <Badge tone="warn">对齐存疑</Badge> : undefined}
                   active={at.unit === u.index}
                   onClick={() => onAt({ text: b.uid, unit: u.index })}
                 />
@@ -126,7 +128,7 @@ function Shelf({ onOpen }: { onOpen: (uid: string) => void }) {
   );
 }
 
-/** 一本书：各章（段数、页码、对没对齐）、译本 */
+/** 一本书：各章（段数、页码）、译本 */
 function BookHome({ uid, shelf, onUnit }: { uid: string; shelf: { label: string; onClick: () => void }; onUnit: (unit: number) => void }) {
   const qc = useQueryClient();
   const ui = useUi();
@@ -179,16 +181,10 @@ function BookHome({ uid, shelf, onUnit }: { uid: string; shelf: { label: string;
       <div className="t-small text-muted-foreground">
         <p>
           {d.summary.itemTitle && <>{d.summary.itemTitle} · </>}
-          {d.summary.format.toUpperCase()} · {d.summary.hasPages ? `页码 · ${d.summary.pageSource}` : "无页码"}
-          {d.summary.converter && ` · ${d.summary.converter}`}
+          {d.summary.format.toUpperCase()} · {d.summary.hasPages ? "有页码" : "无页码"}
         </p>
         {d.translation ? (
-          <p className="tabular-nums">
-            中译：{d.translation.title || d.translation.itemTitle} · 对齐 {d.alignedUnits} 章
-            {d.fittedUnits > 0 && ` · 自动 ${d.fittedUnits}`}
-            {d.lowUnits.length > 0 && <span className="text-warn"> · 存疑 {d.lowUnits.length}（{d.lowUnits.slice(0, 8).join("、")}{d.lowUnits.length > 8 ? "…" : ""}）</span>}
-            {d.mismatchedUnits.length > 0 && <span className="text-warn"> · 未对齐 {d.mismatchedUnits.length}（{d.mismatchedUnits.slice(0, 8).join("、")}{d.mismatchedUnits.length > 8 ? "…" : ""}）</span>}
-          </p>
+          <p>中译：{d.translation.title || d.translation.itemTitle}</p>
         ) : (
           orphans.length > 0 && (
             <p className="flex items-center gap-2">
@@ -200,7 +196,6 @@ function BookHome({ uid, shelf, onUnit }: { uid: string; shelf: { label: string;
             </p>
           )
         )}
-        {d.summary.warnings.length > 0 && <Notice title="提示" items={d.summary.warnings} />}
       </div>
       <section>
         <SectionTitle>各章</SectionTitle>
@@ -211,8 +206,7 @@ function BookHome({ uid, shelf, onUnit }: { uid: string; shelf: { label: string;
               <th className="py-1 pr-2 font-normal">章</th>
               <th className="py-1 pr-2 text-right font-normal">正文</th>
               <th className="py-1 pr-2 text-right font-normal">旁注 / 注释</th>
-              <th className="py-1 pr-2 font-normal">页</th>
-              <th className="py-1 font-normal">中译</th>
+              <th className="py-1 font-normal">页</th>
             </tr>
           </thead>
           <tbody>
@@ -222,20 +216,7 @@ function BookHome({ uid, shelf, onUnit }: { uid: string; shelf: { label: string;
                 <td className="py-1 pr-2">{u.label}</td>
                 <td className="py-1 pr-2 text-right tabular-nums">{u.body}</td>
                 <td className="py-1 pr-2 text-right text-muted-foreground tabular-nums">{u.sidenotes + u.notes > 0 ? `${u.sidenotes} / ${u.notes}` : ""}</td>
-                <td className="py-1 pr-2 text-muted-foreground tabular-nums">{u.pages ? `${u.pages[0]}–${u.pages[1]}` : ""}</td>
-                <td className="py-1">
-                  {u.aligned === null ? (
-                    ""
-                  ) : !u.aligned ? (
-                    <Badge tone="warn">{`未对齐（${u.otherCount ?? 0} 段）`}</Badge>
-                  ) : u.low ? (
-                    <Badge tone="warn">{u.method === "fitted" ? `存疑（${u.otherCount ?? 0} 段）` : "对齐存疑"}</Badge>
-                  ) : u.method === "fitted" ? (
-                    <Badge>{`自动对齐（${u.otherCount ?? 0} 段）`}</Badge>
-                  ) : (
-                    <Badge tone="ok">对齐</Badge>
-                  )}
-                </td>
+                <td className="py-1 text-muted-foreground tabular-nums">{u.pages ? `${u.pages[0]}–${u.pages[1]}` : ""}</td>
               </tr>
             ))}
           </tbody>

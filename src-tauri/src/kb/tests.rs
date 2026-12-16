@@ -265,7 +265,7 @@ fn search_finds_passages_by_meaning_and_words_with_the_translation() {
     assert!(f.hits.iter().all(|h| h.source.id == en_m || h.pair.is_empty()), "{:?}", f.hits.iter().map(|h| (h.source.id, h.passage.key.clone())).collect::<Vec<_>>());
     let keys: Vec<i64> = f.hits.iter().map(|h| h.passage.id).collect();
     assert_eq!(keys.len(), keys.iter().collect::<std::collections::HashSet<_>>().len());
-    let text = retrieve::format("分工为什么受市场范围的限制", &f);
+    let text: String = f.hits.iter().map(retrieve::hit_text).collect();
     assert!(text.contains(&format!("[P{}]", f.hits[0].passage.id)) && text.contains("对照 [P") && text.contains("[材料 "));
     // 本机模型用不了：只按词
     let f = retrieve::search(&state, &off(), "pin-maker", 6).unwrap();
@@ -308,7 +308,7 @@ fn reading_context_chapters_outlines_and_translations() {
         .with_db(|c| {
             let t = crate::concept::store::text_load(c, &en)?;
             let p = passages::at(c, en_m, t.paragraph("I.iii.1").unwrap().seq as i64)?.unwrap();
-            let ctx = read::read(c, &read::Req { passage: Some(p.id), scope: "context".into(), around: 1, translation: true, ..Default::default() })?;
+            let ctx = read::read_with_pages(c, &read::Req { passage: Some(p.id), scope: "context".into(), around: 1, translation: true, ..Default::default() }, None).map(|r| r.0)?;
             assert!(ctx.contains(&format!("[P{}] I.iii.1", p.id)) && ctx.contains("对照 [P"), "{ctx}");
             let req = read::Req { passage: Some(p.id), scope: "context".into(), around: 1, translation: true, ..Default::default() };
             let original_only = read::read_with_pages(c, &req, Some(&[en_m]))?.0;
@@ -316,16 +316,17 @@ fn reading_context_chapters_outlines_and_translations() {
             let both = read::read_with_pages(c, &req, Some(&[en_m, zh_m]))?.0;
             assert!(both.contains("对照 [P"), "{both}");
             assert!(!ctx.contains("I.ii."), "上下文不出这一章");
-            let ch = read::read(c, &read::Req { passage: Some(p.id), scope: "chapter".into(), ..Default::default() })?;
+            let ch = read::read_with_pages(c, &read::Req { passage: Some(p.id), scope: "chapter".into(), ..Default::default() }, None).map(|r| r.0)?;
             let in_unit = t.body_of(t.paragraph("I.iii.1").unwrap().unit).count();
             assert_eq!(ch.matches("[P").count(), in_unit, "{ch}");
             // 材料：目录；按章号读
-            let outline = read::read(c, &read::Req { material: Some(en_m), ..Default::default() })?;
+            let outline = read::read_with_pages(c, &read::Req { material: Some(en_m), ..Default::default() }, None).map(|r| r.0)?;
             assert!(outline.contains("I.iii") && outline.contains("从 [P"), "{outline}");
-            let by_key = read::read(c, &read::Req { material: Some(en_m), chapter: Some("I.iii".into()), ..Default::default() })?;
-            assert_eq!(by_key, ch);
-            assert!(read::read(c, &read::Req { passage: Some(999_999), ..Default::default() }).is_err());
-            assert!(read::read(c, &read::Req::default()).is_err());
+            let by_key = read::read_with_pages(c, &read::Req { material: Some(en_m), chapter: Some("I.iii".into()), ..Default::default() }, None).map(|r| r.0)?;
+            // 按章号从这一章的标题读起；从一段读起的从那一段开始，后面一样
+            assert!(by_key.contains("## [P") && by_key.ends_with(ch.split_once("\n\n").unwrap().1), "{by_key}");
+            assert!(read::read_with_pages(c, &read::Req { passage: Some(999_999), ..Default::default() }, None).is_err());
+            assert!(read::read_with_pages(c, &read::Req::default(), None).is_err());
             // 面板：读到那一章，焦点在那一段，带对照
             let v = read::view(c, en_m, None, Some(p.id))?;
             assert_eq!(v.focus, Some(p.id));
@@ -341,8 +342,30 @@ fn reading_context_chapters_outlines_and_translations() {
     let body = (0..80).map(|i| format!("第 {i} 段。{}", "很长的一段话，".repeat(30))).collect::<Vec<_>>().join("\n\n");
     let m = store::material_add(&c, &note("长笔记", &body), NOW).unwrap();
     let first = passages::all(&c, m.id).unwrap()[0].id;
-    let ch = read::read(&c, &read::Req { passage: Some(first), scope: "chapter".into(), ..Default::default() }).unwrap();
+    let ch = read::read_with_pages(&c, &read::Req { passage: Some(first), scope: "chapter".into(), ..Default::default() }, None).map(|r| r.0).unwrap();
     assert!(ch.contains("没给出") && ch.contains("接着读") && read::weight(&ch) < read::CHAPTER_BUDGET + 400, "{}", read::weight(&ch));
+}
+
+/// 整份给的短材料：一章读完了 `next_passage` 指到下一章，不停在单元末（带译文时全文一次给不完，接着读走的是按章）
+#[test]
+fn short_material_continues_into_the_next_unit() {
+    let c = memory_db();
+    let body = "# 第一章\n\n甲段。\n\n乙段。\n\n# 第二章\n\n丙段。\n\n# 第三章\n\n丁段。";
+    let m = store::material_add(&c, &note("短笔记", body), NOW).unwrap();
+    let units = passages::outline(&c, m.id).unwrap();
+    assert_eq!(units.len(), 3, "{units:?}");
+    let chapter = |id| read::Req { passage: Some(id), scope: "chapter".into(), ..Default::default() };
+    let (text, next) = read::read_with_pages(&c, &chapter(units[0].first), None).unwrap();
+    assert_eq!(next, Some(units[1].first), "{text}");
+    assert!(text.contains("甲段") && !text.contains("丙段") && text.contains(&format!("P{}", units[1].first)), "{text}");
+    assert_eq!(read::read_with_pages(&c, &chapter(units[1].first), None).unwrap().1, Some(units[2].first));
+    assert_eq!(read::read_with_pages(&c, &chapter(units[2].first), None).unwrap().1, None);
+    // 长材料不接：按目录读
+    let long = (0..3).map(|i| format!("# 第{i}章\n\n{}", "很长的一段话，".repeat(400))).collect::<Vec<_>>().join("\n\n");
+    let m = store::material_add(&c, &note("长笔记", &long), NOW).unwrap();
+    let units = passages::outline(&c, m.id).unwrap();
+    assert!(units.len() > 1);
+    assert_eq!(read::read_with_pages(&c, &chapter(units[0].first), None).unwrap().1, None);
 }
 
 #[test]
@@ -701,10 +724,12 @@ fn searching_hands_back_the_pictures_of_the_hits() {
     std::fs::write(&md, "# 白板\n\n关于搬运工的一段话，搬运工只在大城市有活干。\n\n![搬运工](a.png)\n").unwrap();
     plant(&c, &root, &md);
     let db = Mutex::new(c);
-    let f = crate::chat::env::kb_search_in(&db, &off(), "搬运工", 5, || {}).unwrap();
-    assert!(f.hits > 0);
-    assert_eq!(f.pictures.len(), 1, "命中的那一块后面有一张图");
-    assert_eq!(f.pictures[0].caption, "搬运工");
+    let f = retrieve::search(&db, &off(), "搬运工", 5).unwrap();
+    assert!(!f.hits.is_empty());
+    let ids: Vec<i64> = f.hits.iter().map(|h| h.passage.id).collect();
+    let pictures = super::images::for_passages(&db.lock().unwrap(), &ids).unwrap();
+    assert_eq!(pictures.len(), 1, "命中的那一块后面有一张图");
+    assert_eq!(pictures[0].caption, "搬运工");
 }
 
 /// 没有目录的长 PDF 按 20 页分的「章」有页码时不进位置（1.3.0 第 7 期真验收里看到「第 1–20 页 · 第 1 页」）；真的章名照写

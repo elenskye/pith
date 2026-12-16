@@ -73,17 +73,18 @@ pub fn quote_of(text: &str, n: usize) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect()
 }
 
-/// 模型写过的编号（这几回模型写的字里）
+/// 模型写过的编号（这几回模型写的字里，和反方意见里：界面上反方块的编号一样能点开）
 pub fn cited_in(turns: &[Message]) -> Vec<Handle> {
     let mut out = Vec::new();
-    for m in turns.iter().filter(|m| m.role == Role::Assistant) {
-        for p in &m.parts {
-            if let Part::Text { text } = p {
-                for h in cite::handles(text) {
-                    if !out.contains(&h) {
-                        out.push(h);
-                    }
-                }
+    let texts = turns.iter().filter(|m| m.role == Role::Assistant).flat_map(|m| &m.parts).filter_map(|p| match p {
+        Part::Text { text } => Some(text.clone()),
+        _ => None,
+    });
+    let rebuttals = crate::harness::confront::rebuttals_in(turns).into_iter().map(|r| r.text);
+    for text in texts.chain(rebuttals) {
+        for h in cite::handles(&text) {
+            if !out.contains(&h) {
+                out.push(h);
             }
         }
     }
@@ -320,4 +321,33 @@ pub fn sources(c: &Connection, uid: &str) -> Result<Vec<SourceGroup>, String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::gateway::{Message, Part, Role};
+
+    /// 反方意见里引的编号（主模型正文没再提）也算引过：右栏「用到的资料」照样列出、压缩时有原话
+    #[test]
+    fn a_handle_cited_only_in_a_rebuttal_counts_as_cited() {
+        let handoff = json!({ "摘要": "反方：样本太小 [P2]。", "原文": ["[P2] 样本只有十户"], "结束": "做完", "用量": { "模型": "neon" } });
+        let turns = vec![
+            Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "a".into(), name: "delegate".into(), input: json!({ "role": "auditor", "task": "审", "title": "审" }), signature: None }] },
+            Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "a".into(), output: format!("{handoff:#}"), is_error: false, images: vec![] }] },
+            Message { role: Role::Assistant, parts: vec![Part::Text { text: "推荐 A [P1]。".into() }] },
+        ];
+        let cited = super::cited_in(&turns);
+        assert!(cited.contains(&super::Handle::P(1)) && cited.contains(&super::Handle::P(2)), "{cited:?}");
+        let ledger = super::scan(&turns, &|_| false);
+        let p2 = ledger.iter().find(|e| e.key == "P2").expect("auditor 读到的记进账");
+        assert!(p2.cited, "{ledger:?}");
+        // worker 交回的摘要不算反方，里面的编号不算引过
+        let mut worker = turns.clone();
+        if let Part::ToolCall { input, .. } = &mut worker[0].parts[0] {
+            input["role"] = "worker".into();
+        }
+        assert!(!super::scan(&worker, &|_| false).iter().find(|e| e.key == "P2").unwrap().cited);
+    }
 }

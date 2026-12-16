@@ -12,6 +12,8 @@ pub(crate) mod remote;
 mod reports;
 mod studio;
 #[cfg(test)]
+pub(crate) use studio::source_entry;
+#[cfg(test)]
 mod tests;
 mod web;
 

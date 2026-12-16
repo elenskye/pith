@@ -6,7 +6,7 @@ import { addBoundary, addSummary, annotationTitle, canAddAnnotation, cancelRelat
 import { center, fitView, reducedChanged, reveal, setCamera, stopCamera, zoomAt } from "./camera";
 import { bindGestures, clearGesture, type Gesture } from "./gestures";
 import { freezeMapSides } from "./layout";
-import { editResult, foldTarget, locateTopics, MapHistory, type Located } from "./ops";
+import { alignableStructure, editResult, foldTarget, locateTopics, MapHistory, resolveReloadSelection, visibleTopics, type Located } from "./ops";
 import { passageTitle, refsWithoutSources } from "./refs";
 import { applyAppearance, buildRenderTree, decorate, layoutOf, layoutOptions, layoutTheme, prefix, readTheme, refBadges, renderedSides, safeHref, showNote, stopRelayout, afterRender } from "./renderTree";
 import { applyTopicStyle, htmlToTitle, newTopic, prepareSheet, toXmind, type Background, type BranchColor, type Line, type MapPalette, type MapTree, type Marker, type Point, type Structure, type Swatch, type Topic, type TopicStyle, type TopicStyleUpdate, type XmindSheet } from "./xmind";
@@ -73,6 +73,11 @@ export class MapEditor {
   dropTarget?: RenderNode;
   destroyed = false;
   private loadVersion = 0;
+  private reloading = false;
+  ensureSelection = false;
+  restoreFocus = false;
+  detachedLayout = new Map<string, Point>();
+  detachedSettled = false;
   private edits = new AbortController();
   private imageTicket = 0;
   private imageRequests = new Map<string, number>();
@@ -126,6 +131,8 @@ export class MapEditor {
     this.themeObserver = new MutationObserver(() => {
       this.map.richText.hideEditText();
       this.look = readTheme(el, this.line);
+      this.detachedLayout.clear();
+      this.detachedSettled = false;
       this.redraw(false, "changeTheme");
     });
     this.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-palette"] });
@@ -167,10 +174,10 @@ export class MapEditor {
       else changeChildren(this, () => freezeMapSides(this.tree, renderedSides(this)));
     });
   }
-  /** 同级对齐：时间线、鱼骨图不生效 */
+  /** 同级对齐：组织图、时间线、鱼骨图不生效 */
   get align() { return this.tree.align; }
   set align(value: boolean) { if (value !== this.align) this.change(() => { this.tree.align = value; }); }
-  get alignable() { return this.structure !== "time" && this.structure !== "timeline" && this.structure !== "fish"; }
+  get alignable() { return alignableStructure(this.structure); }
   /** 主题层叠：分支自由布局里放下时允许压住别的 */
   get overlap() { return this.tree.overlap; }
   set overlap(value: boolean) { if (value !== this.overlap) this.change(() => { this.tree.overlap = value; }); }
@@ -289,6 +296,7 @@ export class MapEditor {
 
   load(sheet: XmindSheet, { keepView = false } = {}) {
     const { original, tree } = prepareSheet(sheet);
+    const hadFocus = this.el.contains(document.activeElement) || !document.activeElement || document.activeElement === document.body;
     if (!this.editSignal.aborted) {
       this.pauseEdits();
       this.resumeEdits();
@@ -298,7 +306,9 @@ export class MapEditor {
     clearGesture(this);
     this.pointers.clear();
     this.pinch = undefined;
-    this.map.richText.hideEditText(undefined, "cancel");
+    this.reloading = true;
+    try { this.map.richText.hideEditText(undefined, "cancel"); }
+    finally { this.reloading = false; }
     this.original = original;
     this.tree = tree;
     this.history.clear();
@@ -308,14 +318,15 @@ export class MapEditor {
     this.revealNext = undefined;
     this.avoidNext = undefined;
     this.el.classList.remove("tm-linking");
-    if (!keepView) {
-      this.selected.clear();
-      this.adjustedView = false;
-    }
+    if (!keepView) this.adjustedView = false;
+    this.selected = new Set(resolveReloadSelection(this.selected, visibleTopics(this.tree.root), this.tree.root.uid, keepView));
+    this.ensureSelection = true;
+    this.restoreFocus = hadFocus;
     this.fitNext = !keepView;
     this.highlight = undefined;
     this.refSources.clear();
     this.refresh(false);
+    if (hadFocus) this.el.focus({ preventScroll: true });
     this.refsReady = this.resolveRefs();
   }
 
@@ -325,15 +336,25 @@ export class MapEditor {
    */
   adopt(sheet: XmindSheet, round: unknown) {
     const { original, tree } = prepareSheet(sheet);
+    const hadSelection = this.selected.size > 0;
+    const hadFocus = this.el.contains(document.activeElement);
     stopCamera(this);
     stopRelayout(this);
-    this.map.richText.hideEditText(undefined, "cancel");
+    this.reloading = true;
+    try { this.map.richText.hideEditText(undefined, "cancel"); }
+    finally { this.reloading = false; }
     this.history.adopt(this.tree, this.original, round);
     this.fitNext = tree.structure !== this.structure;
     this.original = original;
     this.tree = tree;
     this.loadVersion++;
+    if (hadSelection) {
+      this.selected = new Set(resolveReloadSelection(this.selected, visibleTopics(this.tree.root), this.tree.root.uid, true));
+      this.ensureSelection = true;
+    }
+    if (hadFocus) this.restoreFocus = true;
     this.refresh();
+    if (hadFocus) this.el.focus({ preventScroll: true });
     this.refsReady = this.resolveRefs();
   }
 
@@ -361,6 +382,8 @@ export class MapEditor {
   }
 
   private refresh(animate = true) {
+    this.detachedLayout.clear();
+    this.detachedSettled = false;
     this.topics = locateTopics(this.tree.root);
     if (this.highlight && !this.sources.includes(this.highlight)) this.highlight = undefined;
     for (const uid of this.selected) if (!this.topics.has(uid)) this.selected.delete(uid);
@@ -502,6 +525,12 @@ export class MapEditor {
   };
 
   private finishEdit(node: RenderNode, edited: string, mode: EditMode) {
+    if (this.reloading) {
+      this.rich.isCompositing = false;
+      this.composeBase = undefined;
+      this.draft = undefined;
+      return;
+    }
     const composing = this.rich.isCompositing;
     const html = composing && this.composeBase !== undefined ? this.composeBase : edited;
     this.rich.isCompositing = false;
@@ -641,7 +670,9 @@ export class MapEditor {
 
   destroy() {
     this.pauseEdits();
-    this.map.richText.hideEditText(undefined, "cancel");
+    this.reloading = true;
+    try { this.map.richText.hideEditText(undefined, "cancel"); }
+    finally { this.reloading = false; }
     this.destroyed = true;
     this.abort.abort();
     clearTimeout(this.gesture?.timer);

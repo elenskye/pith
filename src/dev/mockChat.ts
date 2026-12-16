@@ -221,12 +221,12 @@ const confrontReply: ChatBody = {
 };
 
 const chats: Chat[] = [
-  { uid: "c-wn", title: Q, skill: null, refUid: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
+  { uid: "c-wn", title: Q, skill: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
     { position: 1, author: "you", body: { text: Q }, createdAt: ago(0.02) },
     { position: 2, author: "pith", body: firstReply, createdAt: ago(0.01) },
   ] },
   // 对峙 Hook（3.4.0 第 4 期）：标了结论先被退回，派 auditor 对峙两轮，回答下面单独一块「反方」（截图看）
-  { uid: "c-confront", title: CONFRONT_Q, skill: null, refUid: null, project: null, stage: 0, createdAt: ago(0.5), updatedAt: ago(0.4), running: false, preset: null, presetEffective: "", messages: [
+  { uid: "c-confront", title: CONFRONT_Q, skill: null, project: null, stage: 0, createdAt: ago(0.5), updatedAt: ago(0.4), running: false, preset: null, presetEffective: "", messages: [
     { position: 1, author: "you", body: { text: CONFRONT_Q }, createdAt: ago(0.5) },
     { position: 2, author: "pith", body: confrontReply, createdAt: ago(0.4) },
   ] },
@@ -235,7 +235,7 @@ const chats: Chat[] = [
     { t: "四大古文明发源的地理条件", days: 5, stage: 0 },
     { t: "第 2 章的引文格式", days: 8, stage: 2 },
     { t: "政治效能感最早怎么定义", days: 30, stage: 2 },
-  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, skill: null, refUid: null, project: [null, null, "pj-thesis", null][i], stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, preset: i === 0 ? "fable" : null, presetEffective: "", messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: "pith", body: reply(c.t).body, createdAt: ago(c.days) }] })),
+  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, skill: null, project: [null, null, "pj-thesis", null][i], stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, preset: i === 0 ? "fable" : null, presetEffective: "", messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: "pith", body: reply(c.t).body, createdAt: ago(c.days) }] })),
 ];
 
 // ---------- 一回回答（1.1.0）：照 Agent 循环的样子，几秒里一格格出来、一个字一个字写；能停 ----------
@@ -401,16 +401,20 @@ function wordReply(c: Chat, text: string): Turn | null {
     { id: "2", target: "第 13 段", field: "删", before: "（这一段重复了上文，可以删去。）", after: null },
     { id: "3", target: "表格 1 第 2 行第 1 格（第 20 段）", field: "改", before: "交换能力", after: "交换的能力" },
   ];
-  const card = (title: string): AskCard => ({ kind: "change", tool: "word_edit", title, questions: [], changes });
+  const card = (title: string, checked?: string[]): AskCard => ({ kind: "change", tool: "word_edit", title, questions: [], changes, ...(checked ? { checked } : {}) });
   const head = scripted([{ agent: "think", text: "想了想" }, { agent: "lib", text: `预览了对 ${file} 的修改` }, { agent: "ask", text: `问你：${file}` }], [], {});
   const no = () => scripted([{ agent: "write", text: "写好了" }], [`${file} 在 Word 里开着，你没要这次的修改，文件没改。（模拟）`], {});
   const done = (n: number) =>
     scripted([{ agent: "write", text: `改了 ${file}` }, { agent: "write", text: "写好了" }], [`${file} 改好了：${n} 段。（模拟）`], { undo: { project: c.project!, files: [{ path: file, kind: "modify" }] } });
-  const gate = (title: string, then: (n: number) => Turn): Gate => ({ card: card(title), at: head.beats[head.beats.length - 1].at + 200, then: (a) => ((a.checked ?? []).length ? then((a.checked ?? []).length) : no()) });
-  // 第一次确认：Word 还开着，卡换成「先关 Word」
-  const closeFirst = (): Turn => {
+  const gate = (title: string, then: (n: number, checked: string[]) => Turn, checked?: string[]): Gate => ({
+    card: card(title, checked),
+    at: head.beats[head.beats.length - 1].at + 200,
+    then: (a) => ((a.checked ?? []).length ? then((a.checked ?? []).length, a.checked ?? []) : no()),
+  });
+  // 第一次确认：Word 还开着，卡换成「先关 Word」，勾的照上次的
+  const closeFirst = (_n: number, checked: string[]): Turn => {
     const t = scripted([{ agent: "ask", text: `问你：${file}` }], [], {});
-    return { ...t, body: { ...t.body, ending: "asked" }, ask: { ...gate("先关 Word", done), at: t.beats[t.beats.length - 1].at + 200 } };
+    return { ...t, body: { ...t.body, ending: "asked" }, ask: { ...gate("先关 Word", done, checked), at: t.beats[t.beats.length - 1].at + 200 } };
   };
   return { ...head, body: { ...head.body, ending: "asked" }, ask: gate(`${file} · ${changes.length} 段`, closeFirst) };
 }
@@ -876,7 +880,7 @@ function contextOf(c: Chat | null, preset: string): ChatContext {
   return { window: presetWindow(preset), system, tools, summary, chat, used: system + tools + summary + chat, threshold: 0.8, canCompact: rest.filter((m) => m.author === "you").length >= 2 };
 }
 
-const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, skill: c.skill, refUid: c.refUid, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
+const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, skill: c.skill, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
 /** 实际用的预设：这段换过的还在就用它，否则跟着对话默认预设。 */
 const effective = (c: Chat) => ((c.presetEffective = c.preset && hasPreset(c.preset) ? c.preset : chatPreset()), c);
 const find = (u: unknown) => effective(chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })());
@@ -906,6 +910,20 @@ function pdfIndex() {
     files, done: pdfIx.done, locked: 1, failed: 0, pages: pdfIx.done * 21, ocrPages: 37, paused: pdfIx.paused, warming: false, error: null,
     current: reading ? { title: scan ? "国富论（扫描本）" : "Political Efficacy and Participation", page: pdfIx.page, pages: 24, ocr: scan } : null,
   };
+}
+
+/** 阅读器的 AI 侧栏（3.4.0 第 8 期）：这份原文在原文层里的材料 */
+export function mockReaderMaterial(source: { text?: string; attachment?: number; file?: number }): string | null {
+  if (source.text) return mockBookSources.find((b) => b.text === source.text)?.material ?? null;
+  if (source.attachment === 101) return pdfMaterial.uid;
+  return materials.find((m) => m.sourceKind === "file" && m.sourceRef === String(source.file))?.uid ?? null;
+}
+
+/** 阅读器的 AI 侧栏（3.4.0 第 8 期）：眼前这一页的第一段（书看看得见的第一段的序号，PDF 看物理页） */
+export function mockReaderPassage(source: { text?: string; attachment?: number; file?: number }, at: { first?: number | null; page?: number | null }): number | null {
+  if (source.text) return mockBookSources.find((b) => b.text === source.text)?.passages.find((p) => at.first != null && p.seq >= at.first)?.id ?? null;
+  const list = source.file !== undefined ? FILE_PASSAGES[String(source.file)] ?? [] : source.attachment === 101 ? pdfPassages : [];
+  return list.find((p) => p.pdfPage === (at.page ?? 1))?.id ?? null;
 }
 
 export const chatHandlers: Record<string, (a: Args) => unknown> = {
@@ -1045,7 +1063,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   chat_start: ({ text, project, command, refs, preset }) => {
     if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
-    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), skill: null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset && preset !== chatPreset() ? String(preset) : null, presetEffective: "", messages: [] });
+    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), skill: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset && preset !== chatPreset() ? String(preset) : null, presetEffective: "", messages: [] });
     chats.push(c);
     say(c, String(text), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
     return structuredClone(c);

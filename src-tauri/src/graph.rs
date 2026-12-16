@@ -134,7 +134,8 @@ pub(crate) struct Material {
     pub(crate) item: Option<(i64, String, String)>,
 }
 
-/// 原文层的材料（id → 材料），带它属于的文献库条目（id、uid、题名）
+/// 原文层的材料（id → 材料），带它属于的文献库条目（id、uid、题名）。条目在回收站里的不给（恢复后回来）；
+/// 永久删掉的附件留下的材料（`attachment_gone`，段落留着让旧编号还能点开）也不给
 pub(crate) fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, String> {
     let mut st = c
         .prepare(
@@ -142,7 +143,8 @@ pub(crate) fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, Strin
                FROM kb_materials m
                LEFT JOIN concept_texts t ON m.source_kind = 'concept_text' AND t.uid = m.source_ref
                LEFT JOIN attachments a ON m.source_kind = 'attachment' AND a.id = CAST(m.source_ref AS INTEGER)
-               LEFT JOIN items i ON i.id = COALESCE(m.item_id, a.item_id, t.item_id) AND i.deleted_at IS NULL
+               LEFT JOIN items i ON i.id = COALESCE(m.item_id, a.item_id, t.item_id)
+              WHERE m.source_kind IS NOT 'attachment_gone' AND i.deleted_at IS NULL
               ORDER BY m.id",
         )
         .map_err(err)?;
@@ -373,21 +375,28 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
         }
     }
 
-    // 线：论文间引用（OpenAlex）：A 的参考文献里有 B 的 OpenAlex 编号，两头都必须在脉上已有的文献库原文点（item:<uid>）
+    // 线：论文间引用（OpenAlex）：A 的参考文献里有 B 的 OpenAlex 编号，两头都必须在脉上已有的文献库原文点（item:<uid>）。
+    // 只用 DOI 还对得上的记录：改了 DOI、新的还没查到时不画旧 DOI 那篇的参考文献（记录留着）
     if !item_node.is_empty() {
         let mut st = c
             .prepare(
-                "SELECT o.item_id, o.openalex_id, o.refs
+                "SELECT o.item_id, o.openalex_id, o.refs, o.doi, i.doi
                    FROM item_openalex o
                    JOIN items i ON i.id = o.item_id
                   WHERE i.deleted_at IS NULL",
             )
             .map_err(err)?;
         let oa_rows: Vec<(i64, Option<String>, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?)))
             .map_err(err)?
-            .collect::<Result<_, _>>()
-            .map_err(err)?;
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?
+            .into_iter()
+            .filter(|(_, _, _, asked, now)| {
+                now.as_deref().and_then(crate::text::normalize_doi).is_some_and(|d| d.eq_ignore_ascii_case(asked.trim()))
+            })
+            .map(|(item, wid, refs, _, _)| (item, wid, refs))
+            .collect();
         let mut work_to_nodes: HashMap<String, Vec<String>> = HashMap::new();
         for (item_id, openalex_id, _) in &oa_rows {
             if let (Some(node_key), Some(wid)) = (

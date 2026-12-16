@@ -47,9 +47,12 @@ impl Default for Settings {
     }
 }
 
+/// PDF 页数上限能填的范围（设置页从 `SettingsView` 取）
+const PDF_PAGE_RANGE: (u32, u32) = (1, 2000);
+
 impl Settings {
     pub fn check(&self) -> Result<(), String> {
-        if !(1..=2000).contains(&self.pdf_page_limit) {
+        if !(PDF_PAGE_RANGE.0..=PDF_PAGE_RANGE.1).contains(&self.pdf_page_limit) {
             return Err("PDF 页数上限要在 1 到 2000 之间。".into());
         }
         if let Some(b) = &self.mathpix_base {
@@ -75,10 +78,11 @@ fn mock_mode() -> bool {
 pub struct SettingsView {
     settings: Settings,
     mathpix_page_usd: f64,
+    pdf_page_range: (u32, u32),
 }
 
 fn settings_view(state: &AppState) -> SettingsView {
-    SettingsView { settings: settings(state), mathpix_page_usd: crate::pdf::mathpix::PAGE_USD }
+    SettingsView { settings: settings(state), mathpix_page_usd: crate::pdf::mathpix::PAGE_USD, pdf_page_range: PDF_PAGE_RANGE }
 }
 
 #[tauri::command(async)]
@@ -176,12 +180,9 @@ pub struct TextSummary {
     item_title: Option<String>,
     attachment_id: Option<i64>,
     numbering: String,
-    page_source: String,
     has_pages: bool,
     original_uid: Option<String>,
     translation_uid: Option<String>,
-    converter: Option<String>,
-    warnings: Vec<String>,
 }
 
 fn summaries(c: &Connection) -> Result<Vec<TextSummary>, String> {
@@ -202,12 +203,9 @@ fn summaries(c: &Connection) -> Result<Vec<TextSummary>, String> {
             item_title,
             attachment_id: r.attachment_id,
             numbering: r.numbering.clone(),
-            page_source: r.page_source.clone(),
             has_pages: r.page_source != "none",
             original_uid: r.original_uid.clone(),
             translation_uid,
-            converter: r.meta.converter.clone(),
-            warnings: r.meta.warnings.clone(),
         });
     }
     Ok(out)
@@ -247,13 +245,6 @@ pub struct UnitInfo {
     sidenotes: usize,
     notes: usize,
     pages: Option<(String, String)>,
-    aligned: Option<bool>,
-    other_count: Option<usize>,
-    /// 这一章是怎么对上的：exact 段数相同 / fitted 算法对的 / none 没对上（没有译本是空）
-    method: Option<align::Method>,
-    /// 算法对的章：对得稳的段落占多少（0–1）、是不是要提示「可能有偏差」
-    confidence: Option<f32>,
-    low: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -262,11 +253,6 @@ pub struct TextView {
     summary: TextSummary,
     units: Vec<UnitInfo>,
     translation: Option<TextSummary>,
-    aligned_units: usize,
-    mismatched_units: Vec<String>,
-    /// 段数不同、算法对的章有几章；其中置信度低的
-    fitted_units: usize,
-    low_units: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -295,9 +281,6 @@ pub struct UnitView {
     /// 对齐的译本里这一章（含旁注、注释）和紧挨在前面的导读
     translation: Vec<ParaView>,
     aligned: bool,
-    /// 合并（一对多、多对一）的有几组、落空的有几段（算法对的章）
-    merged: usize,
-    unmatched: usize,
 }
 
 // ---------- 书（原著 + 译本 + 对齐） ----------
@@ -378,14 +361,11 @@ pub fn passage_at(c: &Connection, uid: &str, seq: i64, material_title: &str) -> 
     Ok(Some(BookPassageAt { position: BookPosition { text: uid.into(), unit, seq }, title, original }))
 }
 
-fn unit_infos(t: &Text, alignment: Option<&Alignment>) -> Vec<UnitInfo> {
-    let pv = text::preview(t);
-    pv.units
+fn unit_infos(t: &Text) -> Vec<UnitInfo> {
+    text::preview(t)
+        .units
         .into_iter()
-        .map(|u| {
-            let a = alignment.and_then(|a| a.units.iter().find(|x| x.unit == u.index));
-            UnitInfo { index: u.index, key: u.key, label: u.label, body: u.counts.body, sidenotes: u.counts.sidenote, notes: u.counts.note, pages: u.pages, aligned: a.map(|x| x.aligned), other_count: a.map(|x| x.other_count), method: a.map(|x| x.method), confidence: a.map(|x| x.confidence), low: a.map(|x| x.low) }
-        })
+        .map(|u| UnitInfo { index: u.index, key: u.key, label: u.label, body: u.counts.body, sidenotes: u.counts.sidenote, notes: u.counts.note, pages: u.pages })
         .collect()
 }
 
@@ -626,16 +606,7 @@ pub fn concept_text_get(state: State<AppState>, uid: String) -> Result<TextView,
         let loaded = load_books(c, &uid, None)?;
         let s = summary(c, &uid)?;
         let translation = loaded.translation.as_ref().and_then(|(t, _)| summary(c, t).ok());
-        let al = loaded.alignment.as_ref();
-        Ok(TextView {
-            units: unit_infos(&loaded.original, al),
-            aligned_units: al.map(|a| a.units.iter().filter(|u| u.aligned).count()).unwrap_or(0),
-            mismatched_units: al.map(|a| a.mismatched().iter().map(|u| u.key.clone()).collect()).unwrap_or_default(),
-            fitted_units: al.map(|a| a.units.iter().filter(|u| u.method == align::Method::Fitted).count()).unwrap_or(0),
-            low_units: al.map(|a| a.low().iter().map(|u| u.key.clone()).collect()).unwrap_or_default(),
-            summary: s,
-            translation,
-        })
+        Ok(TextView { units: unit_infos(&loaded.original), summary: s, translation })
     })
 }
 
@@ -648,17 +619,15 @@ pub fn concept_unit_get(state: State<AppState>, uid: String, unit: usize, transl
 fn unit_view(c: &Connection, uid: &str, unit: usize, translation: Option<&str>) -> Result<UnitView, String> {
     let l = load_books(c, uid, translation)?;
     let t = &l.original;
-    let info = unit_infos(t, l.alignment.as_ref()).into_iter().find(|u| u.index == unit).ok_or("找不到这一章")?;
+    let info = unit_infos(t).into_iter().find(|u| u.index == unit).ok_or("找不到这一章")?;
     let paragraphs: Vec<ParaView> = t.paragraphs.iter().filter(|p| p.unit == unit).map(|p| para_view(p, l.alignment.as_ref().map(|a| a.other_of(p.seq)).unwrap_or_default())).collect();
     let mut translation = Vec::new();
     let mut aligned = false;
-    let (mut merged, mut unmatched) = (0, 0);
     if let (Some((_, zh)), Some(al)) = (&l.translation, &l.alignment)
         && let Some(ua) = al.units.iter().find(|u| u.unit == unit)
         && let Some(zu) = ua.other_unit
     {
         aligned = ua.aligned;
-        (merged, unmatched) = (ua.merged, ua.unmatched);
         // 紧挨在前面的导读
         let mut g = zu;
         let mut guides = Vec::new();
@@ -675,7 +644,7 @@ fn unit_view(c: &Connection, uid: &str, unit: usize, translation: Option<&str>) 
             p.unit == zu || (matches!(p.role, Role::Sidenote | Role::Note) && p.attached.is_some_and(|seq| body.contains(&seq)))
         }).map(|p| para_view(p, al.original_of(p.seq))));
     }
-    Ok(UnitView { unit: info, paragraphs, translation, aligned, merged, unmatched })
+    Ok(UnitView { unit: info, paragraphs, translation, aligned })
 }
 
 #[cfg(test)]

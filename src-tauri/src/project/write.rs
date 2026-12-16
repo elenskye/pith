@@ -2,7 +2,8 @@
 //!
 //! - 只写项目里**能改的**文件夹（主文件夹、挂成能改的）；不写 `.git` 里面；路径先走到真身，软链接指出去的不认。
 //! - 一批要么全写、要么一份都不写（`commit`：临时文件 + 改名，中途失败写回原样）。
-//! - 改之前拍「之前」的快照（调用方给的 `before_change`），改了都能撤销。换掉快照不拍的文件（被忽略的）时结果里说一句：撤销不回来。
+//! - 改之前拍「之前」的快照（调用方给的 `before_change`，交给它要换掉的那几份；它说盖不住、不让写就一份都不写），
+//!   改了都能撤销。换掉快照不拍的文件（被忽略的）时结果里说一句：撤销不回来。
 
 use std::path::{Component, Path, PathBuf};
 
@@ -102,7 +103,7 @@ pub fn place(
     outputs: &[crate::engines::Output],
     source: Option<&Path>,
     save_as: Option<&str>,
-    before_change: &dyn Fn(),
+    before_change: &dyn Fn(&[PathBuf]) -> Result<(), String>,
 ) -> Result<(String, Vec<String>), String> {
     if outputs.is_empty() {
         return Ok((String::new(), Vec::new()));
@@ -161,14 +162,31 @@ pub fn place(
         };
         targets.push((path, replace));
     }
-    let replaced: Vec<PathBuf> = targets.iter().filter(|(p, _)| p.exists()).map(|(p, _)| p.clone()).collect();
+    let mut replaced = Vec::new();
+    for (path, _) in &targets {
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() => replaced.push(path.clone()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(format!("{} 不是可写回的文件。", f.rel(path))),
+        }
+    }
     let note = unsnapped_note(f, &replaced);
-    before_change();
+    before_change(&replaced)?;
     let files = targets
         .iter()
         .zip(outputs)
-        .map(|((p, _), o)| (p.clone(), std::fs::read(p).ok(), o.bytes.clone()))
-        .collect();
+        .map(|((p, _), o)| {
+            let prior = if replaced.contains(p) {
+                Some(std::fs::read(p).map_err(|e| format!("读不了原文件 {}：{e}。一处都没改。", f.rel(p)))?)
+            } else {
+                match p.symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    _ => return Err(format!("{} 原先没有文件，现在已不能新建。一处都没改。", f.rel(p))),
+                }
+            };
+            Ok((p.clone(), prior, o.bytes.clone()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     commit(f, files)?;
     let lines: Vec<String> = targets
         .iter()
@@ -237,15 +255,17 @@ pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>) -> Res
         }
         temps.push(temp);
     }
-    for (i, ((path, _, _), temp)) in files.iter().zip(&temps).enumerate() {
+    for (i, ((path, prior, _), temp)) in files.iter().zip(&temps).enumerate() {
         #[cfg(test)]
         let forced = FAIL_RENAME_AT.with(|x| x.get()) == Some(i);
         #[cfg(not(test))]
         let forced = false;
         let renamed = if forced {
             Err(std::io::Error::other("测试里假装失败"))
-        } else {
+        } else if prior.is_some() {
             std::fs::rename(temp, path)
+        } else {
+            link_new(temp, path)
         };
         if let Err(e) = renamed {
             let mut stuck: Vec<String> = Vec::new();
@@ -264,7 +284,7 @@ pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>) -> Res
                     stuck.push(f.rel(done));
                 }
             }
-            cleanup(&temps[i..]);
+            cleanup(&temps);
             if !stuck.is_empty() {
                 return Err(format!(
                     "换不了 {}：{e}。这几个文件已经改了、没能写回原样，请站主看一下：{}。",
@@ -278,7 +298,24 @@ pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>) -> Res
             ));
         }
     }
+    cleanup(&temps);
     Ok(())
+}
+
+/// 新文件落位、不盖已有的：先硬链接（原子的）；盘不支持硬链接（exFAT、网盘）就独占新建再写进去
+fn link_new(temp: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(temp, path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+            let copied = std::fs::File::open(temp).and_then(|mut src| std::io::copy(&mut src, &mut out)).and_then(|_| out.sync_all());
+            if copied.is_err() {
+                let _ = std::fs::remove_file(path);
+            }
+            copied
+        }
+    }
 }
 
 #[cfg(test)]
@@ -350,8 +387,27 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "alpha\n");
         assert!(!b.exists());
         assert!(std::fs::read_dir(&f.root).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".tmp")), "没留临时文件");
-        commit(&f, vec![(a.clone(), None, b"one".to_vec()), (b.clone(), None, b"two".to_vec())]).unwrap();
+        commit(&f, vec![(a.clone(), Some(b"alpha\n".to_vec()), b"one".to_vec()), (b.clone(), None, b"two".to_vec())]).unwrap();
         assert_eq!((std::fs::read_to_string(&a).unwrap(), std::fs::read_to_string(&b).unwrap()), ("one".into(), "two".into()));
+    }
+
+    #[test]
+    fn a_new_target_created_while_waiting_for_confirmation_stops_the_batch() {
+        let (_a, _b, f) = project("w-new-target");
+        let (a, b) = (f.root.join("a.txt"), f.root.join("b.txt"));
+        std::fs::write(&a, "原件").unwrap();
+        let err = place(&f, &[out("a.txt", b"new"), out("b.txt", b"new")], None, Some("."), &|replaced| {
+            assert_eq!(replaced, std::slice::from_ref(&a));
+            std::fs::write(&b, "站主刚存的文件").unwrap();
+            Ok(())
+        }).unwrap_err();
+        assert!(err.contains("b.txt") && err.contains("原先没有"), "{err}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "原件");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "站主刚存的文件");
+        let err = commit(&f, vec![(a.clone(), Some("原件".as_bytes().to_vec()), b"new".to_vec()), (b.clone(), None, b"new".to_vec())]).unwrap_err();
+        assert!(err.contains("b.txt"));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "原件");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "站主刚存的文件");
     }
 
     #[test]
@@ -360,7 +416,10 @@ mod tests {
         std::fs::write(f.root.join("a.docx"), "old").unwrap();
         let src = f.root.join("a.docx");
         let snapped = std::cell::Cell::new(0);
-        let (text, paths) = place(&f, &[out("a.docx", b"new")], Some(&src), None, &|| snapped.set(snapped.get() + 1)).unwrap();
+        let (text, paths) = place(&f, &[out("a.docx", b"new")], Some(&src), None, &|_| {
+            snapped.set(snapped.get() + 1);
+            Ok(())
+        }).unwrap();
         assert!(text.contains("换掉了原文件") && std::fs::read(&src).unwrap() == b"new");
         assert_eq!(snapped.get(), 1, "写之前拍了快照");
         assert_eq!(paths, ["a.docx"]);
@@ -369,7 +428,7 @@ mod tests {
             &[out("a.docx", b"v2")],
             Some(&src),
             Some("out/b.docx"),
-            &|| {},
+            &|_| Ok(()),
         )
         .unwrap();
         assert_eq!(std::fs::read(f.root.join("out/b.docx")).unwrap(), b"v2");
@@ -377,7 +436,7 @@ mod tests {
         let lib = crate::db::tests::temp_dir("w5-lib");
         let outside = lib.join("a.docx");
         std::fs::write(&outside, "lib").unwrap();
-        let (text, paths) = place(&f, &[out("a.docx", b"x")], Some(&outside), None, &|| {}).unwrap();
+        let (text, paths) = place(&f, &[out("a.docx", b"x")], Some(&outside), None, &|_| Ok(())).unwrap();
         assert!(text.contains("a (2).docx"), "{text}");
         assert_eq!(paths, ["a (2).docx"]);
         assert_eq!(std::fs::read(&outside).unwrap(), b"lib");
@@ -387,7 +446,7 @@ mod tests {
                 &[out("x.pdf", b"x")],
                 None,
                 Some(&f.folders[1].0.join("x.pdf").to_string_lossy()),
-                &|| {}
+                &|_| Ok(())
             )
             .unwrap_err()
             .contains("只读")
@@ -396,14 +455,14 @@ mod tests {
         std::fs::create_dir_all(f.root.join(".git")).unwrap();
         let inside_git = f.root.join(".git/c.docx");
         std::fs::write(&inside_git, "git").unwrap();
-        place(&f, &[out("c.docx", b"x")], Some(&inside_git), None, &|| {}).unwrap();
+        place(&f, &[out("c.docx", b"x")], Some(&inside_git), None, &|_| Ok(())).unwrap();
         assert_eq!((std::fs::read(&inside_git).unwrap(), std::fs::read(f.root.join("c.docx")).unwrap()), (b"git".to_vec(), b"x".to_vec()));
     }
 
     #[test]
     fn unsnapped_files_and_same_names() {
         let (_a, _b, f) = project("w6");
-        let none = || {};
+        let none = |_: &[PathBuf]| -> Result<(), String> { Ok(()) };
         // 换掉被忽略的文件，结果里说撤销不回来；新建的、拍得到的不说
         std::fs::write(f.root.join(".gitignore"), "out/\n").unwrap();
         std::fs::create_dir_all(f.root.join("out")).unwrap();
@@ -416,5 +475,26 @@ mod tests {
         place(&f, &[out("p.pdf", b"1"), out("p.pdf", b"2")], None, Some("parts"), &none).unwrap();
         assert_eq!(std::fs::read(f.root.join("parts/p.pdf")).unwrap(), b"1");
         assert_eq!(std::fs::read(f.root.join("parts/p (2).pdf")).unwrap(), b"2");
+    }
+
+    /// 快照盖不住要换掉的那份（调用方说不让写）：一份都不写；交给它的只有要换掉的、原来就在的
+    #[test]
+    fn nothing_is_written_when_the_snapshot_cannot_cover_it() {
+        let (_a, _b, f) = project("w7");
+        let src = f.root.join("a.txt");
+        std::fs::write(&src, "old").unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let refuse = |r: &[PathBuf]| -> Result<(), String> {
+            seen.borrow_mut().extend(r.iter().cloned());
+            Err("撤不回，没写。".into())
+        };
+        let err = place(&f, &[out("a.txt", b"new"), out("b.txt", b"x")], Some(&src), Some("out"), &refuse).unwrap_err();
+        assert_eq!(err, "撤不回，没写。");
+        assert!(seen.borrow().is_empty(), "另存的新文件不算换掉");
+        let err = place(&f, &[out("a.txt", b"new")], Some(&src), None, &refuse).unwrap_err();
+        assert!(err.contains("撤不回"));
+        assert_eq!(*seen.borrow(), std::slice::from_ref(&src));
+        assert_eq!(std::fs::read(&src).unwrap(), b"old");
+        assert!(!f.root.join("out").exists());
     }
 }

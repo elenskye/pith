@@ -398,6 +398,39 @@ fn organized_copy_is_a_new_attachment_with_marks_following_pages() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 另存到一半没成（复制标注时出错）：库里没有新附件，Library 里也不留新放的文件
+#[test]
+fn failed_copy_leaves_no_file_in_the_library() {
+    use engine_pdf::samples::Sample;
+    let c = setup();
+    let dir = temp_store("copy-rollback");
+    let studio = crate::studio::Studio::new(dir.clone());
+    annotation_create(&c, &hl(10, vec![[72.0, 700.0, 300.0, 712.0]], "third page")).unwrap();
+    c.execute_batch("CREATE TEMP TRIGGER no_copies BEFORE INSERT ON annotations WHEN NEW.attachment_id <> 10 BEGIN SELECT RAISE(ABORT, '不让复制'); END;").unwrap();
+    let src = Sample::TextEn.generate().unwrap();
+    let r = req(copy::Made::Organized, json!({ "pages": [{ "source": 0, "page": 3, "rotate": 90 }] }));
+    let (out, flattened, total) = copy::make(&src, None, &r).unwrap();
+    let map = copy::page_map(r.plan.pages.as_deref(), total);
+    let before: i64 = c.query_row("SELECT COUNT(*) FROM attachments", [], |r| r.get(0)).unwrap();
+    assert!(copy::save_as_attachment(&c, &studio, 10, &out, r.made, &map, flattened).is_err());
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM attachments", [], |r| r.get::<_, i64>(0)).unwrap(), before);
+    let files: Vec<_> = walkdir(&studio.library());
+    assert!(files.is_empty(), "{files:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn walkdir(d: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        if e.file_type().unwrap().is_dir() {
+            out.extend(walkdir(&e.path()));
+        } else {
+            out.push(e.path());
+        }
+    }
+    out
+}
+
 #[test]
 fn filled_and_signed_copies() {
     use engine_pdf::samples::Sample;

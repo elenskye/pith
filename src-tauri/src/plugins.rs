@@ -133,7 +133,7 @@ pub fn parse(text: &str, dir_name: &str, path: Option<String>) -> Option<Skill> 
 }
 
 /// 一个放技能的文件夹（`<dir>/<名字>/SKILL.md`）：最多 `PER_PLACE` 个、一份最多 64 KB；
-/// `inside`：只认真实路径在这个文件夹里的（软链接指到外面的不认）；`seen` 里有的（指到同一份的）不再算。按名字排
+/// 只认真实路径在这个文件夹里的（软链接指到外面的不认），指到同一份的只算一次。按名字排
 fn read_dir(dir: &Path)  -> Vec<Skill> {
     let Ok(inside) = dir.canonicalize() else { return Vec::new() };
     let mut seen = HashSet::new();

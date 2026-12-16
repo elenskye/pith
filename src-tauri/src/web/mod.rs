@@ -4,11 +4,11 @@
 //! 只在本机取，要站主确认的花钱退回说明。
 //!
 //! - **搜索**：`web::search` 调 engine-web 的 `web_search`（`source: "auto"`、`depth: "fast"`）和 `web_papers`（OpenAlex），
-//!   结果存成一份快照进 `Sources/Web/search/` 并进入原文层，每条一个 `[W..]` 编号，结果里的网址放进 `SeenUrls` 供 `web_fetch` 取全文。
+//!   结果存成一份快照进 `Sources/Web/search/` 并进入原文层，每条一个 `[W..]` 编号，结果里的网址放进 `SeenUrls` 供 `pith_web_fetch` 取全文。
 //!   入库补题录用的 `search::plain_hits` 只交回结果，不存快照、不进原文层、不编号。
 //! - **取回、找**：engine-web 的 `web_fetch`、`web_find` 工具。只取这段对话里出现过的网址（站主说过的、搜索结果或读过的网页里的），
 //!   守 robots.txt；App 一份 15 分钟的缓存；脚本页在本机用 WebKit 渲染；文章分了几页接着抓、合成一篇；挡程序的验证页照实说。
-//!   真接口模式下 `web_fetch` 用 `via: "auto"`，本机取不到时引擎自动换 Parallel Extract、DeepSeek Fetch；模拟模式只在本机取。
+//!   真接口模式下 `pith_web_fetch` 用 `via: "auto"`，本机取不到时引擎自动换 Parallel Extract、DeepSeek Fetch；模拟模式只在本机取。
 //!   Pith 把引擎分好的段存起来（快照、每段的编号 `key` 和位置、文中的图），给模型看的是 Pith 的写法：每段前面 `[W12]`。
 //! - **文中的图**：模型读到那几段时才下载（一次最多 `IMAGES_PER_READ` 张），页边注里显示，能看图的模型一起看。
 //! - **计费与密钥**：只在真接口模式（正式版或 `PITH_REAL_MODEL=1`）真调、按引擎报价过 Pith 月上限和花钱门槛，
@@ -382,25 +382,32 @@ impl Approve for Host<'_> {
     }
 }
 
-/// 这一类（`purpose`）最近 24 小时已花多少（用于 `perms::Spend` 判定）
-fn day_spend(data_dir: &Path, purpose: &str) -> f64 {
-    let cutoff = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| crate::text::iso_from_unix(d.as_secs() as i64 - 86_400, 0))
-        .unwrap_or_default();
-    crate::agent::usage::Ledger::new(data_dir)
-        .all()
-        .map(|calls| {
-            calls
-                .iter()
-                .filter(|c| !c.mock && c.purpose == purpose && c.at >= cutoff)
-                .map(|c| c.cost_usd)
-                .sum()
-        })
-        .unwrap_or(0.0)
+/// 一次工具调用里联网花了多少（`harness` 的 `run_one` 包着数，进回答的用量；失败的也算）：记账的那一处（[`record_usage`]）往上加。
+/// 只数这条线程上的（工具在哪条线程跑，记账就在哪条线程）
+pub(crate) struct Tally(Option<f64>);
+
+thread_local! {
+    static BILLED: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
-/// 把引擎交回的 `usage` 和 `extra_usage` 都记进 Pith 自己的用量账（`usage.jsonl`），用途照 `purpose`
+impl Tally {
+    /// 开始数（套着的里层接着往外层加）
+    pub(crate) fn start() -> Tally {
+        Tally(BILLED.with(|b| b.replace(Some(0.0))))
+    }
+
+    /// 数完：交回这一段花的
+    pub(crate) fn finish(self) -> f64 {
+        let got = BILLED.with(|b| b.replace(self.0)).unwrap_or(0.0);
+        if let Some(outer) = self.0 {
+            BILLED.with(|b| b.set(Some(outer + got)));
+        }
+        got
+    }
+}
+
+/// 把引擎交回的 `usage` 和 `extra_usage` 都记进 Pith 自己的用量账（`usage.jsonl`），用途照 `purpose`。
+/// 写不进账本的先留在进程里，之后的付费调用先停（`agent::usage::Ledger::append`）
 fn record_usage(data_dir: &Path, purpose: &str, tool: &str, conversation: Option<&str>, primary: Option<&Usage>, extra: &[Usage]) {
     let ledger = crate::agent::usage::Ledger::new(data_dir);
     let now = crate::text::now_iso();
@@ -413,7 +420,8 @@ fn record_usage(data_dir: &Path, purpose: &str, tool: &str, conversation: Option
             continue;
         }
         let searches = if u.unit == "usd" { u64::from(u.usd > 0.0) } else { units.round() as u64 };
-        let _ = ledger.append(&crate::agent::usage::Call {
+        BILLED.with(|b| b.set(b.get().map(|n| n + u.usd)));
+        let kept = ledger.append(&crate::agent::usage::Call {
             at: now.clone(),
             purpose: purpose.into(),
             provider: u.service.clone(),
@@ -428,6 +436,9 @@ fn record_usage(data_dir: &Path, purpose: &str, tool: &str, conversation: Option
             request_id: None,
             conversation: conversation.map(str::to_string),
         });
+        if let Err(e) = kept {
+            eprintln!("联网的用量记不上：{e}");
+        }
     }
 }
 
@@ -548,18 +559,25 @@ pub(crate) fn call_gated(
             let worst = worst_usd(&web.kit, &prepared, &host, &prices);
             if worst > 0.0 {
                 let budget = db.with(|conn| Ok(crate::agent::budget_in(conn))).map_err(CallError::Other)?;
-                let meter = crate::gateway::port_meter::Meter::new(&web.data, budget);
-                _hold = Some(meter.reserve(worst, what).map_err(|e| match e.kind {
-                    research_engine::ports::ErrorKind::Budget => CallError::Budget(e.message),
-                    _ => CallError::Other(e.message),
-                })?);
-                let day_usd = day_spend(&web.data, web.purpose);
+                // 占月上限和算 24 小时门槛在同一把锁里：同一类正在路上的也算进门槛（几路并行合起来越线的会被问到）
+                let (hold, day_usd) = reserve(web, budget, worst, what)?;
+                let mut hold = hold;
                 let spend = crate::harness::perms::Spend { usd: Some(worst), over_budget: false, day_usd, what: what.to_string() };
                 if spend.asks() || prepared.needs_confirm() {
                     let why = prepared.why().map(|w| w.to_string()).unwrap_or_else(|| format!("预计最多约 ${worst:.3}，24 小时内已花 ${day_usd:.2}"));
                     pass_gate(web, gate, what, worst, &why, cancel)?;
+                    if !hold.is_live().map_err(CallError::Other)? {
+                        prepared = web.kit.prepare(name, args, &ctx).map_err(|e| CallError::Other(said_with_key_err(&e, host.take_key_error())))?;
+                        let current = worst_usd(&web.kit, &prepared, &host, &prices);
+                        if current > worst {
+                            return Err(CallError::Other("报价已提高，请重新确认。".into()));
+                        }
+                        let budget = db.with(|conn| Ok(crate::agent::budget_in(conn))).map_err(CallError::Other)?;
+                        hold = reserve(web, budget, current, what)?.0;
+                    }
                     prepared = prepared.approve();
                 }
+                _hold = Some(hold);
             } else if prepared.needs_confirm() {
                 let why = prepared.why().map(|w| w.to_string()).unwrap_or_else(|| "需要确认".into());
                 pass_gate(web, gate, what, 0.0, &why, cancel)?;
@@ -579,6 +597,21 @@ pub(crate) fn call_gated(
             if ["network", "timeout", "rate_limited"].contains(&e.kind.as_str()) { CallError::Offline(said) } else { CallError::Other(said) }
         })
     })
+}
+
+/// 占住这一笔最坏情况（月上限），交回 24 小时门槛用的数（这一类最近 24 小时已花的 + 同一类正占着的）
+fn reserve(web: &Web, budget: f64, worst: f64, what: &str) -> Result<(crate::agent::usage::Hold, f64), CallError> {
+    let month = crate::text::now_iso().get(..7).unwrap_or("").to_string();
+    match crate::agent::usage::Ledger::new(&web.data).reserve_as(&month, worst, budget, Some(web.purpose)) {
+        Err(e) => Err(CallError::Other(format!("{e}。为了不超支，现在不发请求。"))),
+        Ok(Ok(got)) => Ok(got),
+        Ok(Err((spent, held))) => {
+            let busy = if held > 0.0 { format!("、正在进行的请求最多 ${held:.3}") } else { String::new() };
+            Err(CallError::Budget(format!(
+                "{what}最多可能花 ${worst:.3}，加上本月已花的 ${spent:.2}{busy} 会超过月度上限 ${budget:.2}，所以没有发送。可以在「设置 › 用量与费用」调高上限后点「继续」。"
+            )))
+        }
+    }
 }
 
 /// 过门槛：弹卡（`Card`），或站主已经同意过（`Later { approved: true }`）；不然不调
@@ -806,7 +839,7 @@ pub fn render(c: &Connection, page: i64, from: Option<i64>) -> Result<String, St
     Ok(shown(c, page, from)?.text)
 }
 
-/// `web_fetch(from = "W...")` 接着读时按块找那一页；搜索快照不走接着读，直接提示把结果里的网址传给 `web_fetch`
+/// `pith_web_fetch(from = "W...")` 接着读时按块找那一页；搜索快照不走接着读，直接提示把结果里的网址传给 `pith_web_fetch`
 pub fn block_page_for_fetch(c: &Connection, block_id: i64) -> Result<i64, String> {
     let Some((_, p)) = store::block(c, block_id)? else {
         return Err(format!("没有编号 W{block_id} 的段落。"));

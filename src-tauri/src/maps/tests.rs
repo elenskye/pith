@@ -1037,6 +1037,38 @@ fn 冲突稿保留原名和嵌套资源且源图无资源时也能新建() {
     }
 }
 
+/// 冲突稿带 Pith 的标记（隐藏文件，导出不带）；冲突稿建好后往原图插的图，存冲突稿时补过来；改了名就不算冲突稿
+#[test]
+fn 冲突稿有标记且存时从原图补图() {
+    let (_tmp, data, studio) = setup("maps-conflict-mark");
+    let source = create(&data, &studio, "原图", SHEET).unwrap();
+    let draft = package::duplicate(&data, &studio, &source.name, "原图 冲突稿", SHEET).unwrap();
+    assert_eq!(conflict_of(&studio, &draft.name).as_deref(), Some("原图"));
+    assert_eq!(conflict_of(&studio, &source.name), None);
+    assert_eq!(conflict_of(&studio, "../原图 冲突稿"), None);
+
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    let src = put_image(&studio, &source.name, &png, "png").unwrap();
+    let file = src.strip_prefix("xap:resources/").unwrap().to_string();
+    assert!(open_image(&studio, &draft.name, &file).is_none());
+    let content = SHEET.replace(r#""zz":1"#, &format!(r#""image":{{"src":"{src}"}}"#));
+    let stamp = save(&data, &studio, &draft.name, &content, &draft.stamp).unwrap();
+    let (path, _, _) = open_image(&studio, &draft.name, &file).unwrap();
+    assert_eq!(fs::read(path).unwrap(), png);
+    // 原图里也没有的图不补，照样存
+    let missing = content.replace(&file, "0000000000.png");
+    save(&data, &studio, &draft.name, &missing, &stamp).unwrap();
+    assert!(open_image(&studio, &draft.name, "0000000000.png").is_none());
+
+    let out = data.join("冲突稿.xmind");
+    package::export(&studio, &draft.name, "xmind", &out, 0).unwrap();
+    let zip = zip::ZipArchive::new(File::open(&out).unwrap()).unwrap();
+    assert!(zip.file_names().all(|n| !n.unwrap().contains(CONFLICT_MARK)));
+
+    let kept = rename(&data, &studio, &draft.name, "留下的图").unwrap();
+    assert_eq!(conflict_of(&studio, &kept), None);
+}
+
 #[test]
 fn 冲突稿遇到资源链接或超限就清掉半成品() {
     use std::os::unix::fs::symlink;

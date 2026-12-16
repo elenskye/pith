@@ -147,7 +147,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
             <option value="note">独立笔记</option>
           </Select>
           <label className="pith-search">
-            <Mark path="icons/search" className="pith-search-g" />
+            <Mark path="icons/search" />
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}

@@ -195,18 +195,23 @@ fn window_approval_access_and_grants_expire() {
 }
 
 #[test]
-fn sign_in_rate_is_shared_and_registration_is_capped() {
+fn sign_in_and_token_rates_are_separate_and_registration_is_capped() {
     let mut a = Auth::new(Saved::default(), true);
     for _ in 0..PER_MINUTE {
         assert_eq!(register(&mut a, "https://claude.ai").0, 201);
     }
     assert_eq!(a.saved.clients.len(), CLIENTS);
     assert!(matches!(a.authorize(""), Err((429, _))));
+    // 登记刷满了，换令牌、刷新照常
+    for _ in 0..PER_MINUTE {
+        assert_eq!(a.token(b"").0, 400);
+    }
     assert_eq!(a.token(b"").0, 429);
     for h in &mut a.hits {
         *h -= Duration::from_secs(60);
     }
     assert_eq!(register(&mut a, "https://claude.ai").0, 201);
+    assert_eq!(a.token(b"").0, 429);
 }
 
 #[test]
@@ -240,4 +245,15 @@ fn trial_pairs_automatically_and_only_refresh_hashes_survive_a_restart() {
             .is_none()
     );
     assert_eq!(refresh(&mut restarted, &next).0, 200);
+}
+
+/// 配对码等多久只在后端定一处，界面的倒计时从交回的 `seconds` 取
+#[test]
+fn pair_reports_its_own_wait() {
+    let mut a = Auth::new(Saved::default(), false);
+    let before = now();
+    let pair = a.open().unwrap();
+    assert_eq!(pair.seconds, WINDOW.as_secs() as i64);
+    assert!((before + pair.seconds..=now() + pair.seconds).contains(&pair.until));
+    assert_eq!(serde_json::to_value(&pair).unwrap()["seconds"], json!(WINDOW.as_secs()));
 }

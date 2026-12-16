@@ -1,19 +1,19 @@
 // 改库卡（ASK 卡的一种，kind = change）：权限是「先问」的写工具，后端先试写过了才出这张卡。
-// 一项一行：勾（默认全勾）、改的是谁、改哪、前后对比（原来的删除线、改成的加粗；加的只有加粗、删的只有删除线），不写说明。
+// 一项一行：勾（默认全勾；「先关 Word」再出的卡照上次勾的）、改的是谁、改哪、前后对比（原来的删除线、改成的加粗；加的只有加粗、删的只有删除线），不写说明。
 // 一个按钮：勾了几项是「确认」，全不勾变成「不要」（库不变）；三项以上头上多一个总勾。
 // Word 开着的那份的改动卡（tool 是 word_*，2.0.5）：一段一行，对比照字比（diffProse），对比占整行；whole 的卡整张要或不要（点哪一行都是全勾、全不勾）。
 // 改的是站主的库：照花钱卡、高危卡只认鼠标（数字、回车、空格都不管，勾和按钮不进 Tab 的顺序，`docs/decisions/agent.md`）。确认后卡收起、输入框回来。
 import { useEffect, useRef, useState } from "react";
 import type { AskCard, ChangeAnswer } from "@/shared/ipc";
 import { Agent } from "@/shared/marks";
-import { diffParts, diffProse, toggleAll } from "@/chat/change";
+import { diffParts, diffProse, initialChecked, toggleAll } from "@/chat/change";
 
 export function ChangePanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a: ChangeAnswer) => void; busy?: boolean }) {
   const items = card.changes ?? [];
   const all = items.map((c) => c.id);
-  const [checked, setChecked] = useState<string[]>(all);
+  const [checked, setChecked] = useState<string[]>(() => initialChecked(card));
   const panelRef = useRef<HTMLDivElement>(null);
-  const format = (card.tool === "pith_format_spec" || card.tool === "format_spec") && items.every((item) => item.field === "推断");
+  const format = card.tool === "pith_format_spec" && items.every((item) => item.field === "推断");
   const doc = (card.tool ?? "").startsWith("word_");
   const toggle = (id: string) => setChecked((c) => (card.whole ? toggleAll(all, c) : c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   // 键盘点出来的「点击」（回车、空格）detail 是 0：不认

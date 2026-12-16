@@ -33,8 +33,26 @@ pub(crate) struct Catalogs {
 
 #[derive(Default)]
 struct Cache {
-    modified: Option<SystemTime>,
+    stamp: Stamp,
     families: BTreeMap<&'static str, Option<Arc<Catalog>>>,
+}
+
+/// 清单缓存认的东西：开关文件的内容，`engine` 二进制的位置、大小、inode 和修改时间。哪样变了都重读
+#[derive(Default, PartialEq, Debug)]
+struct Stamp {
+    switches: Option<Vec<u8>>,
+    engine: Option<(PathBuf, u64, u64, Option<SystemTime>)>,
+}
+
+fn stamp(switches: Option<&Path>, engine: Option<&Path>) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    Stamp {
+        switches: switches.and_then(|p| fs::read(p).ok()),
+        engine: engine.and_then(|p| {
+            let meta = fs::metadata(p).ok()?;
+            Some((p.to_path_buf(), meta.len(), meta.ino(), meta.modified().ok()))
+        }),
+    }
 }
 
 pub(super) struct Catalog {
@@ -68,12 +86,10 @@ impl Catalogs {
             return None;
         }
         let mut cache = self.cache.lock().unwrap();
-        let modified = self
-            .switches
-            .as_ref()
-            .and_then(|p| fs::metadata(p).ok()?.modified().ok());
-        if cache.modified != modified {
-            cache.modified = modified;
+        let program = Engine::find().map(|e| e.program);
+        let now = stamp(self.switches.as_deref(), program.as_deref());
+        if cache.stamp != now {
+            cache.stamp = now;
             cache.families.clear();
         }
         cache

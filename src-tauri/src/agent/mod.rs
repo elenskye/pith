@@ -34,7 +34,7 @@ impl Default for AgentState {
 }
 
 impl AgentState {
-    /// Anthropic 的密钥（Claude 的网页搜索、抓取也用这一把）
+    /// Anthropic 的密钥
     pub(crate) fn secret(&self) -> &secret::Secret {
         &self.secret
     }

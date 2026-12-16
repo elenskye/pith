@@ -252,7 +252,7 @@ fn removing_a_project_keeps_its_conversations_and_files() {
     let w = world("proj-remove");
     let root = w.home.join("Documents/Studio/x");
     let made = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "x", "x", Some("work")), NOW).unwrap();
-    let conv = crate::chat::store::create(&w.c, "在项目里问一句", None, None, NOW).unwrap();
+    let conv = crate::chat::store::create(&w.c, "在项目里问一句", NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&made.project.uid)).unwrap();
     assert_eq!(crate::chat::store::get(&w.c, &conv).unwrap().project.as_deref(), Some(made.project.uid.as_str()));
     assert_eq!(store::of_conversation(&w.c, &conv).unwrap().unwrap().uid, made.project.uid);
@@ -352,7 +352,7 @@ fn init_command_runs_through_the_loop() {
     use crate::gateway::{catalog, meter::Meter, mock::MockModel};
     use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
     let w = world("proj-init-loop");
-    let conv = chats::create(&w.c, "/init", None, None, NOW).unwrap();
+    let conv = chats::create(&w.c, "/init", NOW).unwrap();
     let instructions = chats::chat_prompt(&w.c).unwrap();
     let home_default = crate::project::default_home(&w.c, &w.data);
     assert_eq!(home_default, w.data.join("Studio/Projects"), "测试的默认位置在数据目录下，不碰 ~/Documents/Studio");
@@ -499,7 +499,7 @@ impl ProjEnv {
     fn act(&self, name: &str, input: &serde_json::Value, vision: bool, files: &Files) -> Result<super::act::Said, String> {
         let rec = self.undo.lock().unwrap().clone();
         let choose = |_: &crate::harness::AskCard| None;
-        let last = || crate::chat::store::last_round(&self.c.lock().unwrap(), &self.conv);
+        let last = || crate::chat::store::last_step(&self.c.lock().unwrap(), &self.conv);
         let mark = |id: i64| crate::chat::store::mark_undone(&self.c.lock().unwrap(), id, NOW);
         let images = self.data.join("chat-images");
         let act = super::act::Act {
@@ -508,8 +508,9 @@ impl ProjEnv {
             recorder: &rec,
             choose: Some(&choose),
             images: &images,
-            last_round: &last,
+            last_step: &last,
             mark_undone: &mark,
+            undo_change: &|_| Err("测试里没有 Studio 的改动。".into()),
         };
         super::act::call(&act, name, input, vision)
     }
@@ -558,7 +559,7 @@ fn slash_skill_reads_the_skill_in_front_and_pith_skills_is_listed() {
     }
     std::fs::create_dir_all(w.data.join("Studio/Skills/mine")).unwrap();
     std::fs::write(w.data.join("Studio/Skills/mine/SKILL.md"), "---\nname: mine\ndescription: 我的写法\n---\n先结论。").unwrap();
-    let conv = chat_store::create(&w.c, "合并", None, None, NOW).unwrap();
+    let conv = chat_store::create(&w.c, "合并", NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     let c = chat_store::get(&w.c, &conv).unwrap();
     let you = chat_run::you_body(&w.c, &w.data, &c, "把两张表合起来", "2026-12-03", Some("/merge")).unwrap();
@@ -588,7 +589,7 @@ fn an_engine_write_is_undone_through_the_loop() {
     let root = w.home.join("Documents/Studio/d");
     let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "数据", "d", Some("work")), NOW).unwrap().project;
     std::fs::write(root.join("报告.docx"), "old").unwrap();
-    let conv = chats::create(&w.c, "改报告", None, None, NOW).unwrap();
+    let conv = chats::create(&w.c, "改报告", NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     let instructions = chats::chat_prompt(&w.c).unwrap();
     let World { _dir, data, c, .. } = w;
@@ -609,9 +610,15 @@ fn an_engine_write_is_undone_through_the_loop() {
     }
     let out = |name: &str, bytes: &[u8]| crate::engines::Output { filename: name.into(), mime_type: "application/octet-stream".into(), bytes: bytes.to_vec() };
     let rec = env.undo.lock().unwrap().clone();
-    let said = super::write::place(&env.files, &[out("报告.docx", b"new")], Some(&env.files.root.join("报告.docx")), None, &|| rec.ensure()).unwrap().0;
+    let said = super::write::place(&env.files, &[out("报告.docx", b"new")], Some(&env.files.root.join("报告.docx")), None, &|_| {
+        rec.ensure();
+        Ok(())
+    }).unwrap().0;
     assert!(said.contains("换掉了原文件"), "{said}");
-    super::write::place(&env.files, &[out("附录.pdf", b"pdf")], None, None, &|| rec.ensure()).unwrap();
+    super::write::place(&env.files, &[out("附录.pdf", b"pdf")], None, None, &|_| {
+        rec.ensure();
+        Ok(())
+    }).unwrap();
     let round = env.fresh_round().expect("改了文件");
     let mut files: Vec<String> = round.files.iter().map(|f| format!("{} {}", f.kind, f.path)).collect();
     files.sort();
@@ -664,12 +671,13 @@ fn undo_conflict_distinguishes_subagent_from_owner_refusal() {
     std::fs::write(&doc, "v3").unwrap();
     let files = Files::new(vec![(proj.clone(), true)]);
     let images = data.join("chat-images");
-    let last = || Ok(Some((1_i64, round.clone())));
+    let last = || Ok(Some(super::act::Step { message: 1, round: Some(round.clone()), studio: Vec::new() }));
+    let no_studio = |_: &str| Ok(());
     let mark = |_: i64| Ok(());
     let fresh = super::undo::Recorder::new(&data, "puc", vec![proj.clone()]);
 
     let sub = super::act::call(
-        &super::act::Act { files: &files, data: &data, recorder: &fresh, choose: None, images: &images, last_round: &last, mark_undone: &mark },
+        &super::act::Act { files: &files, data: &data, recorder: &fresh, choose: None, images: &images, last_step: &last, mark_undone: &mark, undo_change: &no_studio },
         "undo_round",
         &serde_json::json!({}),
         false,
@@ -679,7 +687,7 @@ fn undo_conflict_distinguishes_subagent_from_owner_refusal() {
 
     let refuse = |_: &crate::harness::AskCard| Some("不要".into());
     let denied = super::act::call(
-        &super::act::Act { files: &files, data: &data, recorder: &fresh, choose: Some(&refuse), images: &images, last_round: &last, mark_undone: &mark },
+        &super::act::Act { files: &files, data: &data, recorder: &fresh, choose: Some(&refuse), images: &images, last_step: &last, mark_undone: &mark, undo_change: &no_studio },
         "undo_round",
         &serde_json::json!({}),
         false,
@@ -726,7 +734,10 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
         )
         .unwrap();
     assert!(said.outputs.len() == 1 && said.source.is_none());
-    let text = super::write::place(&files, &said.outputs, None, None, &|| rec.ensure()).unwrap().0;
+    let text = super::write::place(&files, &said.outputs, None, None, &|_| {
+        rec.ensure();
+        Ok(())
+    }).unwrap().0;
     assert!(
         text.contains("报告.docx") && proj.join("报告.docx").is_file(),
         "{text}"
@@ -745,7 +756,10 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
         &said.outputs,
         said.source.as_deref(),
         said.save_as.as_deref(),
-        &|| rec2.ensure(),
+        &|_| {
+        rec2.ensure();
+        Ok(())
+    },
     )
     .unwrap().0;
     assert!(text.contains("换掉了原文件"), "{text}");
@@ -801,7 +815,7 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     let never = |_: &crate::harness::AskCard| false;
     let doc = other.join("论文终稿.docx");
     let made = caller.call("word_create", &serde_json::json!({ "markdown": "# 题目\n\n第一段。\n\n第二段。", "name": "论文终稿.docx" }), false, &|| false, Some(&never)).unwrap();
-    super::write::place(&files, &made.outputs, None, Some(&doc.to_string_lossy()), &|| {}).unwrap();
+    super::write::place(&files, &made.outputs, None, Some(&doc.to_string_lossy()), &|_| Ok(())).unwrap();
     let id = doc.to_string_lossy().into_owned();
     // 没开着：不算
     let source = (caller.resolve)(&id).unwrap();
@@ -824,7 +838,10 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     let real = opened::narrow(&card, &input, &["1".into()]).unwrap();
     let rec = super::undo::Recorder::new(&data, "pwo", vec![proj.clone(), other.clone()]);
     let said = caller.call("word_edit", &real, false, &|| false, Some(&never)).unwrap();
-    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| rec.ensure()).unwrap().0;
+    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|_| {
+        rec.ensure();
+        Ok(())
+    }).unwrap().0;
     assert!(text.contains("换掉了原文件") && !text.contains("撤销不回来"), "{text}");
     let read = caller.call("word_read", &serde_json::json!({ "file": id }), false, &|| false, Some(&never)).unwrap().text;
     assert!(read.contains("改过的第一段"), "{read}");
@@ -873,7 +890,10 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     let rec = super::undo::Recorder::new(&data, "px", vec![proj.clone()]);
     let said = call("excel_create", serde_json::json!({ "name": "失业率", "sheets": [{ "name": "数据", "rows": [["年份", "青年", "成人"], ["2021", "14.3", "5.1"], ["2022", "13", "4.6"]] }] }));
     assert!(said.outputs.len() == 1 && said.source.is_none());
-    let text = super::write::place(&files, &said.outputs, None, None, &|| rec.ensure()).unwrap().0;
+    let text = super::write::place(&files, &said.outputs, None, None, &|_| {
+        rec.ensure();
+        Ok(())
+    }).unwrap().0;
     assert!(text.contains("失业率.xlsx") && proj.join("失业率.xlsx").is_file(), "{text}");
     let first = rec.finish().unwrap();
     let read = call("excel_read", serde_json::json!({ "file": "失业率.xlsx" }));
@@ -884,12 +904,18 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     let snapped = std::cell::Cell::new(false);
     let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "changes": [{ "cell": "B3", "value": "13.5" }], "check_only": true }));
     assert!(said.outputs.is_empty());
-    assert_eq!(super::write::place(&files, &said.outputs, said.source.as_deref(), None, &|| snapped.set(true)).unwrap().0, "");
+    assert_eq!(super::write::place(&files, &said.outputs, said.source.as_deref(), None, &|_| {
+        snapped.set(true);
+        Ok(())
+    }).unwrap().0, "");
     assert!(!snapped.get() && std::fs::read(proj.join("失业率.xlsx")).unwrap() == before);
     // 改一格，再加一行：默认换掉原文件
     let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "changes": [{ "cell": "B3", "value": "13.5" }], "add_rows": [{ "after": 3, "rows": [["2023", "12.9", "4.4"]] }] }));
     assert_eq!(said.source.as_deref(), Some(proj.join("失业率.xlsx").as_path()));
-    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| rec2.ensure()).unwrap().0;
+    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|_| {
+        rec2.ensure();
+        Ok(())
+    }).unwrap().0;
     assert!(text.contains("换掉了原文件"), "{text}");
     let read = call("excel_read", serde_json::json!({ "file": "失业率.xlsx" }));
     assert!(read.text.contains("13.5") && read.text.contains("2023"), "{}", read.text);

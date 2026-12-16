@@ -13,6 +13,8 @@ export function EngineToolsPage() {
       args ? api.engineToolsSet(...args) : api.engineToolsReset(),
     onMutate: () => qc.cancelQueries({ queryKey: KEY }),
     onSuccess: (matrix) => qc.setQueryData(KEY, matrix),
+    // 整组改到一半出错：后端已把能改回的改回，这里重读显示真实状态
+    onError: () => qc.invalidateQueries({ queryKey: KEY }),
   });
   const query = useQuery({
     queryKey: KEY,

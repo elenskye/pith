@@ -52,6 +52,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 37, name: "drop_roles", sql: include_str!("../migrations/0037_drop_roles.sql") },
     Migration { version: 38, name: "source_layer", sql: include_str!("../migrations/0038_source_layer.sql") },
     Migration { version: 39, name: "openalex", sql: include_str!("../migrations/0039_openalex.sql") },
+    Migration { version: 40, name: "library_steps", sql: include_str!("../migrations/0040_library_steps.sql") },
 ];
 
 /// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和旧角色设置；它的升级前备份永不自动删（`backup`）
@@ -214,6 +215,8 @@ pub mod tests {
             "tool_access", "tool_calls", "tool_clients",
             // 3.4.0 OpenAlex 记录（0039）
             "item_openalex",
+            // 3.4.0 本机 MCP 的撤销步（0040）
+            "library_steps",
         ] {
             assert!(names.contains(&t), "缺表 {t}");
         }
@@ -222,7 +225,7 @@ pub mod tests {
         for gone in ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks", "roles", "kb_members", "kb_folders"] {
             assert!(!names.contains(&gone), "{gone} 应该删了");
         }
-        assert_eq!(names.len(), 51);
+        assert_eq!(names.len(), 52);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);
@@ -291,7 +294,7 @@ pub mod tests {
             if model.is_empty() {
                 put_setting(&c, presets::SLOTS_KEY, Some(r#"{"chat":"qwen","format":"kimi"}"#)).unwrap();
             }
-            let conv = store::create(&c, "现有对话", None, None, "t").unwrap();
+            let conv = store::create(&c, "现有对话", "t").unwrap();
             store::add_message(&c, &conv, store::ASSISTANT, &serde_json::json!({"paragraphs":["旧回答"]}), "t").unwrap();
 
             assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), latest());
@@ -408,6 +411,32 @@ pub mod tests {
         let snap = Connection::open(&files[0]).unwrap();
         assert_eq!(user_version(&snap).unwrap(), 38);
         assert!(!crate::transfer::table_names(&snap).unwrap().iter().any(|name| name == "item_openalex"));
+    }
+
+    /// 0040：新增 library_steps 表；已有文献保留，先做 before-v40 备份；备份里没有这张表
+    #[test]
+    fn v39_library_steps_upgrade() {
+        let dir = temp_dir("v39-library-steps");
+        let backups = dir.join("backups");
+        let mut c = open(&dir.join("library.db")).unwrap();
+        migrate(&mut c, &MIGRATIONS[..39], &backups).unwrap();
+        c.execute("INSERT INTO items (id, uid, item_type, title, source, created_at, updated_at) VALUES (1, 'U1', 'book', '旧书', 'manual', 't', 't')", []).unwrap();
+        assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), latest());
+        assert!(backup::list(&backups).unwrap().iter().any(|b| b.label == "before-v40"));
+        let title: String = c.query_row("SELECT title FROM items WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(title, "旧书");
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM library_steps", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        // 记一步、收走：表照常用
+        let id = crate::edit::undo::stash(&c, "Claude · 改条目", "Claude", b"x", &[crate::search::DocRef::item(1)]).unwrap();
+        assert_eq!(id, 1);
+        let got = crate::edit::undo::unstash(&c).unwrap();
+        assert_eq!((got.len(), got[0].label.as_str(), got[0].refs.as_slice()), (1, "Claude · 改条目", [crate::search::DocRef::item(1)].as_slice()));
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM library_steps", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let files: Vec<_> = std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().path()).collect();
+        let snap = Connection::open(&files[0]).unwrap();
+        assert_eq!(user_version(&snap).unwrap(), 39);
+        let has: i64 = snap.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'library_steps'", [], |r| r.get(0)).unwrap();
+        assert_eq!(has, 0);
     }
 
     /// 真实的升级路径：第 1 版库里已有数据 → 升到清库之前那一版，数据不丢、先做 before-v2 备份、新列为空。

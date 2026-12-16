@@ -187,7 +187,7 @@ fn set_switches(
     target: &str,
     on: bool,
 ) -> Result<CallerReport, String> {
-    let mut report = engine.callers(ledger)?;
+    let report = engine.callers(ledger)?;
     if !report.callers.iter().any(|c| c.id == caller)
         || !report.tools.iter().any(|t| t.engine == target)
     {
@@ -209,11 +209,34 @@ fn set_switches(
         })
         .map(|t| t.name.clone())
         .collect();
-    for tool in targets {
-        report = engine.set_caller(caller, &tool, on, ledger)?;
+    let changed = switch_all(&targets, on, |tool, on| engine.set_caller(caller, tool, on, ledger));
+    if !targets.is_empty() {
         engines::refresh();
     }
-    Ok(report)
+    Ok(changed?.unwrap_or(report))
+}
+
+/// 一格一格改；中途出错把这一轮已经改了的改回去（改不回去的留着，界面重读时照实显示），交回原来的错
+fn switch_all(
+    tools: &[String],
+    on: bool,
+    mut set: impl FnMut(&str, bool) -> Result<CallerReport, String>,
+) -> Result<Option<CallerReport>, String> {
+    let mut last = None;
+    for (i, tool) in tools.iter().enumerate() {
+        match set(tool, on) {
+            Ok(report) => last = Some(report),
+            Err(e) => {
+                for done in tools[..i].iter().rev() {
+                    if let Err(back) = set(done, !on) {
+                        eprintln!("{done} 没改回去：{back}");
+                    }
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(last)
 }
 
 #[tauri::command]
@@ -377,6 +400,30 @@ mod tests {
         assert_eq!(matrix.services[0].spent, 0.35);
         assert_eq!(matrix.services[0].limit, 20.0);
         assert_eq!(matrix.warning.as_deref(), Some("开关文件读不了。"));
+    }
+
+    #[test]
+    fn group_switch_rolls_back_when_engine_fails_midway() {
+        let tools: Vec<String> = ["a", "b", "c", "d"].map(String::from).into();
+        let empty = || CallerReport { callers: vec![], tools: vec![], warning: None };
+        let mut calls = Vec::new();
+        let result = switch_all(&tools, true, |tool, on| {
+            calls.push(format!("{tool}{}", if on { "+" } else { "-" }));
+            match (tool, on) {
+                ("c", true) => Err("engine 出错".into()),
+                ("a", false) => Err("还是出错".into()),
+                _ => Ok(empty()),
+            }
+        });
+        assert_eq!(result.unwrap_err(), "engine 出错");
+        assert_eq!(calls, ["a+", "b+", "c+", "b-", "a-"]);
+        let mut calls = 0;
+        assert!(switch_all(&tools, false, |_, _| {
+            calls += 1;
+            Ok(empty())
+        }).unwrap().is_some());
+        assert_eq!(calls, 4);
+        assert!(switch_all(&[], true, |_, _| unreachable!()).unwrap().is_none());
     }
 
     #[test]

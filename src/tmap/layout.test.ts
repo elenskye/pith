@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { avoidShift, balanceSides, balanceSplit, branchBox, type Box } from "./layout.ts";
+import { avoidObstacles, avoidShift, balanceSides, balanceSplit, branchBox, placeDetached, type Box } from "./layout.ts";
 
 test("枝的外框跳过绝对定位后代和游离主题，也跳过它们的子树", () => {
   const ordinary = { left: 90, top: 20, width: 40, height: 15, children: [], getData: () => undefined };
@@ -57,4 +57,46 @@ test("避让：推开一个又撞上另一个时接着找，挑总距离最近�
 
 test("避让：另一轴上不相交的不算", () => {
   assert.equal(avoidShift(box(0, 10, 100, 50), [box(300, 0, 100, 200), box(0, 0, 100, 50)], "y", 8), 48);
+});
+
+test("放下避让的障碍涵盖同枝兄弟、父主题和其他枝里独立定位的后代", () => {
+  type TestNode = { left: number; top: number; width: number; height: number; children: TestNode[]; getData(key: string): unknown };
+  const node = (left: number, top: number, width: number, height: number, children: TestNode[] = [], tag?: "pithPosition" | "pithDetached"): TestNode => ({
+    left, top, width, height, children, getData: (key: string) => key === tag,
+  });
+  const sibling = node(200, 0, 100, 40);
+  const moving = node(200, 20, 100, 40, [], "pithPosition");
+  const freeInOther = node(350, 20, 100, 40, [], "pithPosition");
+  const branch1 = node(80, 0, 80, 40, [sibling, moving]);
+  const branch2 = node(80, 120, 80, 40, [freeInOther]);
+  const root = node(0, 40, 60, 40, [branch1, branch2]);
+
+  // 二级主题压住同枝兄弟：往下方推开
+  const obstaclesForSub = avoidObstacles(root, moving);
+  assert.equal(avoidShift(branchBox(moving), obstaclesForSub, "y", 6), 26);
+
+  // 压住父主题也能避开
+  const onParent = node(80, 15, 80, 40, [], "pithPosition");
+  const parent = node(80, 0, 80, 40, [onParent]);
+  const root2 = node(0, 0, 60, 40, [parent]);
+  assert.equal(avoidShift(branchBox(onParent), avoidObstacles(root2, onParent), "y", 6), 31);
+
+  // 拖一级枝压住另一枝里独立定位的二级主题：也能躲开
+  const draggedBranch = node(350, 30, 100, 40, [], "pithPosition");
+  const root3 = node(0, 40, 60, 40, [draggedBranch, branch2]);
+  assert.equal(avoidShift(branchBox(draggedBranch), avoidObstacles(root3, draggedBranch), "y", 20), 50);
+});
+
+test("没摆过位置的游离主题压住左侧分支时竖向挪到空处，多个依次错开；不重叠不挪", () => {
+  const leftBranches = [box(-260, -80, 180, 100), box(-260, 40, 180, 100)];
+  const rootBox = box(-40, -26, 80, 52);
+  const d1 = { uid: "d1", center: { x: -138, y: 62 }, box: box(-188, 44, 100, 36) };
+  const d2 = { uid: "d2", center: { x: -138, y: 132 }, box: box(-188, 114, 100, 36) };
+  const moved = placeDetached([rootBox, ...leftBranches], [d1, d2], 20);
+  assert.deepEqual(moved.get("d1"), { x: -138, y: 178 });
+  assert.deepEqual(moved.get("d2"), { x: -138, y: 234 });
+
+  // 放在空处时不挪动
+  const clear = placeDetached([rootBox, box(80, -40, 180, 120)], [d1], 20);
+  assert.equal(clear.size, 0);
 });

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::chat::evidence;
 use crate::gateway::presets::Slot;
-use crate::gateway::{BAD_INPUT_KEY, Message, Model, SystemBlock};
+use crate::gateway::{BAD_INPUT_KEY, ErrorKind, Message, Model, Part, SystemBlock};
 use crate::text::short;
 
 use super::tools::{ToolOut, Toolbox};
@@ -92,52 +92,70 @@ fn run_child(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &st
         Event::Change(c) => (ctx.sink)(Event::Change(c)),
         _ => {}
     };
-    let mut out = match selected {
-        Ok(selected) => {
-            let (model, effort) = selected
-                .as_ref()
-                .map_or((ctx.model, ctx.effort), |(m, e)| (m.as_ref(), *e));
-            let child = Ctx {
-                model,
-                effort,
-                sink: &sink,
-                ..*ctx
-            };
-            let system = [SystemBlock {
-                text: format!(
-                    "你是 Pith 的子代理（{role}）。只做这项任务，做完就停。不能再派子代理、不能问站主。需要站主确认的改动别做，写进建议。最后一条回复写摘要，交代结论、依据的编号、没解决的事和产出路径（笔记、文件）。\n{}",
-                    prompt::SOURCE_RULE,
-                ),
-                cache: true,
-            }];
-            let mut out = super::Outcome {
-                model: model.spec().api_model.into(),
-                ..Default::default()
-            };
-            if catch_unwind(AssertUnwindSafe(|| {
-                super::run_into(
-                    &child,
-                    &system,
-                    &toolbox.for_delegate(),
-                    vec![Message::user(task.task.trim())],
-                    purpose,
-                    &mut out,
-                    // 对峙 Hook 不管子代理
-                    false,
-                );
-            }))
-            .is_err()
-            {
-                out.ending = Ending::Error;
-                out.note = Some("子代理出了内部错误。".into());
-            }
-            out
-        }
-        Err(note) => super::Outcome {
-            ending: Ending::Error,
-            note: Some(note),
+    let system = [SystemBlock {
+        text: format!(
+            "你是 Pith 的子代理（{role}）。只做这项任务，做完就停。不能再派子代理、不能问站主。需要站主确认的改动别做，写进建议。最后一条回复写摘要，交代结论、依据的编号、没解决的事和产出路径（笔记、文件）。\n{}",
+            prompt::SOURCE_RULE,
+        ),
+        cache: true,
+    }];
+    let attempt = |model: &dyn Model, effort: Option<&str>| {
+        let child = Ctx {
+            model,
+            effort,
+            sink: &sink,
+            ..*ctx
+        };
+        let mut out = super::Outcome {
+            model: model.spec().api_model.into(),
             ..Default::default()
-        },
+        };
+        if catch_unwind(AssertUnwindSafe(|| {
+            super::run_into(
+                &child,
+                &system,
+                &toolbox.for_delegate(),
+                vec![Message::user(task.task.trim())],
+                purpose,
+                &mut out,
+                // 对峙 Hook 不管子代理
+                false,
+            );
+        }))
+        .is_err()
+        {
+            out.ending = Ending::Error;
+            out.note = Some("子代理出了内部错误。".into());
+        }
+        out
+    };
+    // 子代理模型在首个工具前报鉴权、额度等错误，才换「对话」重试。已有工具结果时保留原来的交回。
+    let retry = |first: super::Outcome| {
+        if ctx.cancel.load(Ordering::SeqCst) {
+            return first;
+        }
+        let back = group(Step::new("think", format!("退回对话 · {}", ctx.model.spec().label)), DelegatePhase::Work);
+        (ctx.sink)(Event::Step(back.clone()));
+        let mut out = attempt(ctx.model, ctx.effort);
+        out.cost_usd += first.cost_usd;
+        out.add_tokens(&first.tokens);
+        out.steps = first.steps.into_iter().chain(std::iter::once(back)).chain(out.steps).collect();
+        out
+    };
+    let mut out = match selected {
+        Ok(Some((model, effort))) => {
+            let first = attempt(model.as_ref(), effort);
+            if first.ending == Ending::Error
+                && matches!(first.error, Some(ErrorKind::Auth | ErrorKind::Busy | ErrorKind::BadRequest))
+                && !first.turns.iter().flat_map(|m| &m.parts).any(|p| matches!(p, Part::ToolResult { .. }))
+            {
+                retry(first)
+            } else {
+                first
+            }
+        }
+        Ok(None) => attempt(ctx.model, ctx.effort),
+        Err(note) => retry(super::Outcome { ending: Ending::Error, note: Some(note), ..Default::default() }),
     };
     (ctx.sink)(Event::Step(finish.clone()));
     out.steps = std::iter::once(start)

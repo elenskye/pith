@@ -31,7 +31,7 @@ pub struct Page {
 }
 
 impl Page {
-    /// 这是联网搜索存下来的快照（`web_search`），不是取回的单页网页
+    /// 这是联网搜索存下来的快照（`pith_web_search`），不是取回的单页网页
     pub fn is_search(&self) -> bool {
         self.kind == "search"
     }

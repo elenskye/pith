@@ -42,7 +42,8 @@ function Shell() {
   const [chat, setChat] = useState<ChatTarget>(null);
   const [maiRequest, setMaiRequest] = useState<MaiRequest>();
   const [setSection, setSetSection] = useState<SetSection>("agent");
-  const [source, setSource] = useState<{ material: string; passage: number | null } | null>(null);
+  // over：在阅读器里打开的（阅读器的 AI 侧栏点了别的原文的编号），盖在阅读器上；别的照旧藏在阅读器后面
+  const [source, setSource] = useState<{ material: string; passage: number | null; over?: boolean } | null>(null);
   const sourceTrigger = useRef<HTMLElement | null>(null);
   const bookRequest = useRef(0);
   const [libRequest, setLibRequest] = useState<LibRequest | null>(null);
@@ -57,12 +58,14 @@ function Shell() {
   // 原文层的本机 PDF（1.3.0 第 5 期）：reading 记 0，readFile 记本机文件 id
   const [readFileId, setReadFileId] = useState<number | null>(null);
   const read = useCallback((id: number, page?: number, passage?: number) => {
+    setSource((s) => s && { ...s, over: false });
     setReadPage(page ?? null);
     setReadMark(passage ?? null);
     setReadFileId(null);
     setReading(id);
   }, []);
   const readFile = useCallback((file: number, page?: number, passage?: number) => {
+    setSource((s) => s && { ...s, over: false });
     setReadPage(page ?? null);
     setReadMark(passage ?? null);
     setReadFileId(file);
@@ -93,8 +96,8 @@ function Shell() {
   }, [go]);
   const openSource = useCallback((material: string, passage: number | null = null) => {
     if (!source) sourceTrigger.current = document.activeElement as HTMLElement | null;
-    setSource({ material, passage });
-  }, [source]);
+    setSource({ material, passage, over: reading !== null });
+  }, [source, reading]);
 
   // 换配色：五圈波纹（2.3 秒）。整页的水面扭曲（SVG 滤镜）在 WebKit 里每帧要 100 毫秒，1.0.3 拿掉了；
   // 颜色从点的地方洇开在 shared/theme 的 saveLook（View Transitions）。波纹先摆好，等洇开真的开始（INK_READY）才漾开
@@ -125,9 +128,9 @@ function Shell() {
         go("mai");
         setMaiRequest(request);
       },
-      // 导图页进来时打开「上次打开的图」（tmap/source.ts 的 pith.map.last），先记成这张再进去
+      // 导图页进来时先开点名的这张（tmap/source.ts 读 pith.map.request）；真打开了才记成「上次打开的图」
       openMap: (name) => {
-        localStorage.setItem("pith.map.last", JSON.stringify({ name, sheet: 0 }));
+        sessionStorage.setItem("pith.map.request", name);
         go("map");
       },
       setSection,
@@ -178,7 +181,7 @@ function Shell() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (reading !== null) return;
+      if (reading !== null && !source?.over) return;
       if (source) {
         if (e.key === "Escape" && !e.defaultPrevented) closeSource();
         return;
@@ -346,7 +349,7 @@ function Shell() {
               </div>
             )}
             {source && (
-              <SourcePanel key={JSON.stringify([source.material, source.passage])} {...source} hidden={reading !== null} onClose={closeSource} />
+              <SourcePanel key={JSON.stringify([source.material, source.passage])} material={source.material} passage={source.passage} hidden={reading !== null && !source.over} onClose={closeSource} />
             )}
             {(reading !== null || screen !== "set" || setSection !== "pith-tools") && <McpAskCard floating />}
             <Palette open={palette} onClose={() => setPalette(false)} />

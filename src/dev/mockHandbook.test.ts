@@ -46,7 +46,7 @@ test("项目设置没有 git 时使用警示样式", () => {
 test("the skill wall and slash menu use Studio skills", () => {
   const book = handbook();
   assert.equal("plugins" in book, false);
-  assert.ok(book.tools.some((tool) => tool.name === "pith_format_apply"));
+  assert.equal("tools" in book, false);
   assert.ok(book.skills.some((skill) => skill.name === "pith-format"));
   assert.deepEqual(book.skills.map((skill) => skill.name), skillFiles().map((skill) => skill.name));
   assert.ok(skillFiles().every(({ name }) => !name.includes(":")));

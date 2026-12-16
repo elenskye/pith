@@ -48,6 +48,8 @@ pub fn chat_get(state: State<AppState>, runs: State<Runs>, uid: String) -> Resul
         }
         store::get(c, &uid)
     })?;
+    let mut conv = conv;
+    super::perms::show_undone_steps(&state, &mut conv);
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
 
@@ -158,7 +160,7 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
     };
     let uid = state.with_db(|c| {
         let tx = Tx::begin(c)?;
-        let uid = store::create(c, &text, None, None, &now_iso())?;
+        let uid = store::create(c, &text, &now_iso())?;
         store::set_preset(c, &uid, preset.as_deref())?;
         if let Some(p) = project.as_deref().filter(|p| !p.is_empty()) {
             crate::project::store::set_conversation(c, &uid, Some(p))?;

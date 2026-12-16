@@ -14,7 +14,7 @@ const NOW: &str = "2026-11-25T10:00:00.000Z";
 /// 样本：一个知识库和一份原文材料、一段对话（问了一句、有回答）、改过的提示词和对话默认预设
 pub(crate) fn sample(c: &Connection) {
     kbs::material_add(c, &Material { kind: "full".into(), title: "Stigler 1951 原文".into(), body: "行业年轻时，企业什么都自己做；分工受市场范围限制。".into(), ..Default::default() }, NOW).unwrap();
-    let conv = store::create(c, "斯密为什么说分工受市场范围限制？", None, None, NOW).unwrap();
+    let conv = store::create(c, "斯密为什么说分工受市场范围限制？", NOW).unwrap();
     store::add_message(c, &conv, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？" }), NOW).unwrap();
     let reply = json!({ "steps": [{ "agent": "think", "text": "想了想" }, { "agent": "write", "text": "写好了" }], "paragraphs": ["因为分工靠交换。"], "cites": [], "transcript": [{ "role": "assistant", "parts": [{ "type": "text", "text": "因为分工靠交换。" }] }] });
     store::add_message(c, &conv, store::ASSISTANT, &reply, NOW).unwrap();
@@ -40,7 +40,7 @@ fn a_fresh_library_has_no_roles_and_can_edit_the_chat_prompt() {
 fn history_replays_what_was_sent_and_the_transcripts() {
     use crate::gateway::{Message, Part, Role as Who};
     let c = memory_db();
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     let conv = store::get(&c, &uid).unwrap();
     // 站主这一句：给人看的和发给模型的分开存
     let you = run::you_body(&c, &std::env::temp_dir(), &conv, "分工受什么限制？", "2026-11-26", None).unwrap();
@@ -91,8 +91,22 @@ pub(super) fn db_pith(db: &std::sync::Mutex<Connection>, name: &str, input: &ser
         "pith_library_item" => (env::describe_item(&db.lock().unwrap(), input["id"].as_i64().unwrap_or_default()).map_err(fail)?, serde_json::json!({})),
         "pith_search" => {
             let local = crate::local::LocalModels::new(crate::local::Mode::Off, std::path::PathBuf::from("/nonexistent"));
-            let found = env::kb_search_in(db, &local, q, input["limit"].as_u64().unwrap_or(10) as usize, || {}).map_err(fail)?;
-            (found.text, serde_json::json!({ "hits": vec![serde_json::json!({ "kind": "source" }); found.hits] }))
+            // 和 `pith_search` 只要原文时同一种写法
+            let found = crate::kb::retrieve::search(db, &local, q, input["limit"].as_u64().unwrap_or(10) as usize).map_err(fail)?;
+            let mut text = String::from("## 原文（用 pith_read_source）\n\n");
+            let mut hits = Vec::new();
+            for hit in found.hits {
+                let (line, data, _) = crate::pith_tools::source_entry(hit);
+                text.push_str(&line);
+                text.push('\n');
+                hits.push(data);
+            }
+            if hits.is_empty() {
+                text = "没有找到相关内容。".into();
+            } else {
+                text.push_str(crate::kb::retrieve::CITE_HINT.trim_start());
+            }
+            (text, serde_json::json!({ "hits": hits }))
         }
         "pith_read_source" => {
             let req = crate::kb::read::Req {
@@ -126,7 +140,7 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
     crate::edit::items_set_field(&c, &[item], "title", "An Inquiry into the Nature and Causes of the Wealth of Nations").unwrap();
     crate::search::rebuild(&c).ok();
     kbs::material_add(&c, &Material { kind: "file".into(), title: "读书笔记".into(), body: "Wealth of Nations 讲什么：分工、交换和市场。".into(), ..Default::default() }, NOW).unwrap();
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     let env = DbEnv(std::sync::Mutex::new(c));
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
@@ -198,7 +212,7 @@ fn reply_body_has_paragraphs_cards_and_the_transcript() {
 #[test]
 fn conversation_messages_stage_and_link() {
     let c = memory_db();
-    let uid = store::create(&c, "  一个很长很长的问题，  超过四十个字的话标题要截短，不然对话历史里放不下，所以要截短一点才好看  ", None, None, NOW).unwrap();
+    let uid = store::create(&c, "  一个很长很长的问题，  超过四十个字的话标题要截短，不然对话历史里放不下，所以要截短一点才好看  ", NOW).unwrap();
     let conv = store::get(&c, &uid).unwrap();
     assert!(conv.title.ends_with("……") && conv.title.chars().count() == 42);
     for i in 0..6 {
@@ -209,10 +223,9 @@ fn conversation_messages_stage_and_link() {
     assert_eq!(conv.stage, 1, "照料多了就长");
     assert_eq!(conv.updated_at, "2026-11-25T10:00:05.000Z");
 
-    // 旧对话存着的技能和运行编号照样读得出来
+    // 旧对话存着的技能照样读得出来
     c.execute("UPDATE conversations SET skill = 'format', ref_uid = 'RUN1' WHERE uid = ?1", [&uid]).unwrap();
-    let linked = store::get(&c, &uid).unwrap();
-    assert_eq!((linked.skill.as_deref(), linked.ref_uid.as_deref()), (Some("format"), Some("RUN1")));
+    assert_eq!(store::get(&c, &uid).unwrap().skill.as_deref(), Some("format"));
     store::rename(&c, &uid, "改个名").unwrap();
     assert_eq!(store::get(&c, &uid).unwrap().title, "改个名");
     store::delete(&c, &uid).unwrap();
@@ -257,7 +270,7 @@ pub(super) fn waiting_conv(c: &Connection) -> (String, crate::gateway::Message) 
         Part::ToolResult { call_id: "a1".into(), output: crate::harness::ask::PLACEHOLDER.into(), is_error: false, images: vec![] },
         Part::ToolResult { call_id: "c1".into(), output: "1+1 = 2".into(), is_error: false, images: vec![] },
     ];
-    let uid = store::create(c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(c, "分工", NOW).unwrap();
     store::add_message(c, &uid, "you", &json!({ "text": "分工", "sent": "（今天是 2026-12-03。）\n\n分工" }), NOW).unwrap();
     let o = Outcome {
         turns: vec![call.clone()],
@@ -370,7 +383,7 @@ fn a_new_message_retires_the_waiting_card() {
 fn old_question_cards_still_come_back() {
     // 2.0.0 以前存的问题卡（question + options）原样留在 body 里给界面画
     let c = memory_db();
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     store::add_message(&c, &uid, "pith", &json!({ "paragraphs": ["你想从哪个方向看？"], "ask": { "question": "先看哪一个？", "options": ["斯密", "Stigler"] }, "ending": "asked" }), NOW).unwrap();
     let conv = run::for_ui(store::get(&c, &uid).unwrap(), false);
     assert_eq!(conv.messages[0].body["ask"]["options"][1], "Stigler");
@@ -504,7 +517,7 @@ fn a_run_cut_off_by_quitting_keeps_what_it_had_written() {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
     let c = memory_db();
-    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", NOW).unwrap();
     store::add_message(&c, &uid, "you", &json!({ "text": "分工是什么" }), NOW).unwrap();
     let runs = run::Runs::default();
     let view = Arc::new(Mutex::new(run::LiveView { text: "分工是把一件活拆开。\n\n第二段写到一半".into(), ..Default::default() }));
@@ -524,7 +537,7 @@ fn a_run_cut_off_by_quitting_keeps_what_it_had_written() {
     left[0].give_back();
     assert_eq!(runs.abandon().len(), 1);
     // 什么都没写出来的不存
-    let empty = store::create(&c, "空", None, None, NOW).unwrap();
+    let empty = store::create(&c, "空", NOW).unwrap();
     store::add_message(&c, &empty, "you", &json!({ "text": "在吗" }), NOW).unwrap();
     let runs = run::Runs::default();
     runs.watch(&empty, Arc::default(), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));

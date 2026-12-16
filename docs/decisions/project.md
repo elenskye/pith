@@ -1,19 +1,19 @@
 # 项目
 
-管项目、项目里改文件和撤销、Studio 的快照、挂文件夹、项目技能、不调 Coding CLI 和命令行工具页。做法见 `docs/architecture.md`「项目和快照」「命令行工具」。
+管项目、项目里改文件和撤销、Studio 的快照、挂文件夹、不调 Coding CLI 和命令行工具页。做法见 `docs/architecture.md`「项目和快照」「命令行工具」。
 
 ## 项目
 
 - 项目 = 一个真文件夹 + 它的对话；删项目只删记录，文件夹一个字不动。新项目默认放 `<Studio>/Projects`。
 - 自带 Work、Research 两类模板，由 `/init` 起项目。项目模板是 `src-tauri/defaults/init/<类型>/` 下的文件，加类型只需加文件夹。项目工具按类型记录产出或研究方法、怎么核对结果、有哪些边界。
-- 新项目生成 `CLAUDE.md`、`.pith/project.json`、`docs/decisions/` 和 `skills/`，并把 `AGENTS.md` 链到 `CLAUDE.md`、把 `.claude/skills` 和 `.agents/skills` 链到 `skills/`。
+- 新项目生成 `CLAUDE.md`、`.pith/project.json`、`docs/decisions/`，把 `AGENTS.md` 链到 `CLAUDE.md`。
 - **认回来**：`<项目根>/.pith/project.json` 记着项目 `uid`（只认 26 位 Crockford）。启动时、换 Studio 时扫 `Studio/*/` 和 `Studio/Projects/*/` 两层，库里没有的挂回来；挪了地方的文件夹重新挂上时也按它认。
 - Pith 的对话留在 Pith 的库里（写一份 Markdown 到 `Chats/Pith/`），不落进项目文件夹；快照不进备份和整库导出。项目记忆不做成功能，要记的写进项目文档。
 - 项目里的文件模型写相对主文件夹的路径，挂的其他文件夹写绝对路径。
 
 ## 改文件和撤销
 
-- **不写代码**（简报「〇」）：模型没有写文件、打补丁、跑命令的工具。项目里改文件只有一条路：引擎工具交回新文件的字节，Pith 写回（`project/write.rs`），写前拍快照，回答下面「撤销这一回」。Word 开着的那份先给站主看（`decisions/agent.md`「权限和卡」）。
+- **不写代码**（简报「〇」）：模型没有写文件、打补丁、跑命令的工具。项目里改文件只有一条路：引擎工具交回新文件的字节，Pith 写回（`project/write.rs`），写前拍快照，回答下面「撤销这一回」。Word 开着的那份先给站主看（`decisions/agent.md`「权限和卡」）。要换掉的已有文件不在快照里（项目 `.gitignore` 忽略的、git 用不了没拍的）就撤不回：主对话写之前出一张「<文件名> · 撤不回」的卡，站主点头才写；子代理不写，写进交回的建议由主模型问（`ChatEnv::before_write`）。新建的文件撤销时挪走就行，不问。
 - 只写项目里能改的文件夹；不写 `.git` 里面；一批要么全写、要么一份都不写。同一项目同一时刻只一段对话能改文件（「笔」，拿不到就排队）。
 - 撤销永远不删文件：新长出来的挪进 `snapshots/<项目>/trash/<回>/`，多占地方换「撤销丢不了东西」；只删这一回里新长出来的空文件夹。
 - 不拍的只有不可能是成果的缓存目录（固定）和项目自己 `.gitignore` 忽略的；影子仓库路径照字面认、不做换行和过滤转换，撤销回来逐字节一样。
@@ -24,10 +24,9 @@
 - 笔记、外部对话摘要和 MCP 存技能要求写入前拍快照。设置里的技能修改也走 Studio 快照。快照记录留最近 200 回，撤回规则见[笔记](data.md#笔记)。
 - 不拍：`Library/`、`Sources/`、`LLM/`、`CLI/`（原件只读、模型和工具不归 Pith 改）、`Chats/Pith/`（随对话重写）和 Studio 的根。
 
-## 挂文件夹、技能
+## 挂文件夹
 
 - 挂已有内容的、默认位置以外的文件夹先出确认卡；禁区只有 `roots::off_limits` 一份（含 `~/Library`、点文件夹、`~/Documents`、`~/Desktop`、`~/Downloads` 本身，加 Studio 的规矩，`decisions/data.md`「两个根」）。项目主文件夹不能互相嵌套。
-- 项目里的技能优先于站主的、不许同名（存的时候发现同名就让换名）；项目和站主的技能名不许带 `:`（自带的才有 `插件:名字`）。
 
 ## 不调 Coding CLI、命令行工具页
 

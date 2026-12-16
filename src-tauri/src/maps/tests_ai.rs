@@ -504,9 +504,9 @@ fn map_search_batch_bills_before_the_next_gate_and_never_saves_hits() {
         ]),
         Some((text, err)) => {
             let results = &req.messages.last().unwrap().parts;
-            assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("[W1]") && output.contains("网址：https://") && output.contains("unemployment rate of 5.1%")));
+            assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("\n1. ") && !output.contains("[W") && output.contains("网址：https://") && output.contains("unemployment rate of 5.1%")), "{results:?}");
             assert!(err && text.contains(ai::ELSEWHERE), "{text}");
-            Turn::text("见 [W1]。")
+            Turn::text("见第 1 条。")
         }
     }));
     assert_eq!(view.messages[1].ending, Some(Ending::Done));
@@ -563,4 +563,67 @@ fn rooms_answer_one_at_a_time_and_forget_on_clear() {
     d.finish(Ok(Outcome::default()));
     rooms.finished();
     assert_eq!(rooms.count(), 0);
+}
+
+/// 初始化的气泡只显示种类和站主填的范围，给模型的任务说明不显示
+#[test]
+fn the_init_bubble_shows_only_the_kind_and_scope() {
+    assert_eq!(ai::init_shown("读书笔记", ""), "初始化 · 读书笔记");
+    assert_eq!(ai::init_shown("历史时间线", " 第 1–3 章\n 附录 "), "初始化 · 历史时间线 · 第 1–3 章 附录");
+}
+
+/// 关小窗时 AI 正在写图：等那一笔落盘、记下戳再关，戳交给编辑器（撤销栈不丢）
+#[test]
+fn clearing_waits_for_a_write_in_progress() {
+    use std::sync::atomic::Ordering;
+    let rooms = Arc::new(Rooms::default());
+    rooms.open("s".into(), MAP.into(), "sheet1".into()).unwrap();
+    let (room, _, stop) = rooms.begin("s", MAP, "sheet1", "问", Message::user("问")).unwrap();
+    let (held, writing) = (Arc::new(AtomicBool::new(false)), room.clone());
+    let flag = held.clone();
+    let writer = std::thread::spawn(move || {
+        // 和 `maps::agent::change` 一样：写锁里落盘，再记戳
+        let _guard = crate::notes::WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        flag.store(true, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        writing.wrote("正本".into());
+    });
+    while !held.load(Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let writes = rooms.clear_waiting("s");
+    writer.join().unwrap();
+    assert!(stop.load(Ordering::SeqCst), "先叫停");
+    assert_eq!(writes.iter().flat_map(|w| w.stamps.clone()).collect::<Vec<_>>(), ["正本"]);
+    assert_eq!(room.view(), ai::View::default());
+}
+
+/// 小窗写图：画布上本来没有的 `[W..]`（小窗联网搜索不存、没有真编号）写图前去掉，交回的话说一声；已有的留着
+#[test]
+fn map_writes_drop_web_numbers_the_canvas_does_not_have() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let f = fixture("map-ai-web-refs");
+    let path = f.state.studio().root.join("Maps").join(MAP).join("content.json");
+    std::fs::write(&path, content(&f.state).replace(r#""title":"市场""#, r#""title":"市场","pith":{"refs":["W5"]}"#)).unwrap();
+    let place = ai::place_of(&f.state, MAP, 1).unwrap();
+    let room = Room::default();
+    let cancel = AtomicBool::new(false);
+    let env = MapEnv { inner: chat_env(&f.state, &cancel, &room), scope: ai::Scope { place: &place, room: &room, cancel: &cancel, revs: Mutex::default() } };
+    let call = |name, input: Value| env.pith(name, &input, false, MODEL);
+    let read = call("pith_map_read", json!({"map": MAP})).unwrap();
+    let md = read.data["markdown"].as_str().unwrap().to_string();
+    assert!(md.contains("市场 [W5]"), "{md}");
+    let edited = call("pith_map_edit", json!({"map": MAP, "rev": read.data["rev"], "markdown": md.replace("市场 [W5]", "市场 [W5] [W1]").replace("制针工场", "制针工场 [W2]")})).unwrap();
+    assert!(edited.text.contains("去掉了 [W2][W1]"), "{}", edited.text);
+    let now = content(&f.state);
+    assert!(now.contains(r#""refs":["W5"]"#) && !now.contains("W1") && !now.contains("W2"), "{now}");
+    let read = call("pith_map_read", json!({"map": MAP})).unwrap();
+    let patched = call("pith_map_patch", json!({"map": MAP, "rev": read.data["rev"], "ops": [
+        {"op":"set","topic":"kid001","field":"refs","value":["W5","W3",f.passage]},
+    ]})).unwrap();
+    assert!(patched.text.contains("去掉了 [W3]"), "{}", patched.text);
+    let now = content(&f.state);
+    assert!(now.contains(&format!(r#""refs":["W5","{}"]"#, f.passage)) && !now.contains("W3"), "{now}");
 }

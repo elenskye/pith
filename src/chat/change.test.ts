@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AskCard } from "@/shared/ipc";
-import { changeSaid, diffParts, diffProse, isChangeAnswer, toggleAll } from "./change.ts";
+import { changeSaid, diffParts, diffProse, initialChecked, isChangeAnswer, toggleAll } from "./change.ts";
 
 test("lists joined by 、 diff item by item: kept plain, added bold, removed struck", () => {
   assert.deepEqual(diffParts("政治心理、测量", "政治心理、测量、就业"), [
@@ -68,4 +68,13 @@ test("long unchanged ends keep only the few characters next to the change", () =
 test("added and deleted paragraphs show whole", () => {
   assert.deepEqual(diffProse(null, "新加的一段"), [{ text: "新加的一段", kind: "add" }]);
   assert.deepEqual(diffProse("删掉的一段", null), [{ text: "删掉的一段", kind: "del" }]);
+});
+
+test("a card shown again after closing Word keeps what was checked; a fresh card is all checked", () => {
+  const changes = ["1", "2", "3"].map((id) => ({ id, target: `第 ${id} 段`, field: "改", before: "甲", after: "乙" }));
+  const card: AskCard = { kind: "change", tool: "word_edit", title: "论文.docx · 3 段", questions: [], changes };
+  assert.deepEqual(initialChecked(card), ["1", "2", "3"]);
+  assert.deepEqual(initialChecked({ ...card, title: "先关 Word", checked: ["3", "1"] }), ["1", "3"]);
+  // 记下的对不上任何一项：照全勾
+  assert.deepEqual(initialChecked({ ...card, checked: ["9"] }), ["1", "2", "3"]);
 });

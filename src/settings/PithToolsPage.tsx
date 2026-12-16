@@ -12,7 +12,6 @@ const FAMILY: Record<OutsideFamily, string> = {
   claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini", agy: "AGY", muse: "Muse", other: "其他",
 };
 const LEVELS: [PermLevel, string][] = [["never", "不给"], ["ask", "先问"], ["auto", "直接"]];
-const PAIR_SECONDS = 120;
 const CLIENTS = [
   ["Claude", "~/Library/Application Support/Claude/claude_desktop_config.json"],
   ["ChatGPT", "Settings › MCP"],
@@ -205,7 +204,7 @@ function CloudMcp() {
               {pair && left > 0 ? (
                 <div className="pith-remote-pair">
                   <strong className="num">{pair.code}</strong>
-                  <progress aria-label="连接倒计时" max={PAIR_SECONDS} value={left} />
+                  <progress aria-label="连接倒计时" max={pair.seconds} value={left} />
                 </div>
               ) : (
                 <button

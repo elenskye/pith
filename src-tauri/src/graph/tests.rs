@@ -193,7 +193,7 @@ fn a_pith_chat_gets_its_own_small_graph() {
     // 一篇笔记引了这本书：是书的灰邻居
     put(&studio, "Notes/分工.md", &format!("---\nid: {A}\nclaim: 分工受市场范围限制\nsources: [P{p}]\n---\n## 结论\n分工。\n"));
     crate::studio_index::sync(&c, &studio, &crate::studio_index::TREES.map(str::to_string), false, false).unwrap();
-    let uid = crate::chat::store::create(&c, "斯密为什么说分工受市场范围限制", None, None, NOW).unwrap();
+    let uid = crate::chat::store::create(&c, "斯密为什么说分工受市场范围限制", NOW).unwrap();
     crate::chat::store::add_message(&c, &uid, "you", &serde_json::json!({"text": "为什么"}), NOW).unwrap();
     crate::chat::store::add_message(&c, &uid, "pith", &serde_json::json!({"paragraphs": ["因为能交换 [1]"], "cites": [{"n": 1, "handle": format!("P{p}")}]}), NOW).unwrap();
 
@@ -226,7 +226,7 @@ fn bad_handles_in_an_old_chat_are_skipped() {
     let c = memory_db();
     let book = store::material_add(&c, &Material { kind: "full".into(), title: "国富论".into(), body: "分工受市场范围的限制。".into(), ..Default::default() }, NOW).unwrap();
     let p: i64 = c.query_row("SELECT MIN(id) FROM passages WHERE material_id = ?1", [book.id], |r| r.get(0)).unwrap();
-    let uid = crate::chat::store::create(&c, "旧对话", None, None, NOW).unwrap();
+    let uid = crate::chat::store::create(&c, "旧对话", NOW).unwrap();
     let cites = serde_json::json!([{"n": 1, "handle": ""}, {"n": 2, "handle": "原文"}, {"n": 3, "handle": format!("P{p}")}]);
     crate::chat::store::add_message(&c, &uid, "pith", &serde_json::json!({"paragraphs": ["见 [1][2][3]"], "cites": cites}), NOW).unwrap();
     let l = local(&c, &studio, &uid).unwrap();
@@ -328,4 +328,36 @@ fn paper_citation_edges_link_library_items_and_ignore_external_works() {
     // B 的 cited 加一，weight = edits(1) + cited(1) = 2；A 未被引用，cited = 0
     assert_eq!((g.node(&b_key).unwrap().cited, g.node(&b_key).unwrap().weight), (1, 2));
     assert_eq!((g.node(&a_key).unwrap().cited, g.node(&a_key).unwrap().weight), (0, 1));
+
+    // 站主把 A 的 DOI 改了、新的还没查到：旧 DOI 那篇的参考文献不画（记录留着）
+    crate::edit::items_set_field(&c, &[a], "DOI", "10.5555/a-fixed").unwrap();
+    let g = build(&c, &studio).unwrap();
+    assert!(!g.edges.iter().any(|e| e.kind == "paper"), "{:?}", g.edges);
+    assert!(crate::metadata::openalex::get(&c, a).unwrap().is_some());
+}
+
+/// 文献库删了的条目：进回收站时它的原文点藏起来、恢复后回来；永久删掉的附件留下的材料不当独立原文
+#[test]
+fn trashed_items_and_gone_attachments_leave_the_graph() {
+    let dir = temp_dir("graph-trash");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    let item = crate::edit::item_create(&c, "book", None).unwrap();
+    crate::edit::items_set_field(&c, &[item], "title", "国富论").unwrap();
+    let key = format!("item:{}", c.query_row("SELECT uid FROM items WHERE id = ?1", [item], |r| r.get::<_, String>(0)).unwrap());
+    let book = store::material_add(&c, &Material { kind: "full".into(), title: "国富论 正文".into(), body: "分工。".into(), ..Default::default() }, NOW).unwrap();
+    c.execute("UPDATE kb_materials SET item_id = ?1 WHERE id = ?2", [item, book.id]).unwrap();
+    let gone = store::material_add(&c, &Material { kind: "full".into(), title: "删掉的附件".into(), body: "还在的段落。".into(), ..Default::default() }, NOW).unwrap();
+    let shows = |uid: &str| build(&c, &studio).unwrap().nodes.iter().any(|n| n.material.as_deref() == Some(uid));
+    assert!(build(&c, &studio).unwrap().node(&key).is_some());
+    assert!(shows(&gone.uid));
+
+    c.execute("UPDATE items SET deleted_at = ?1 WHERE id = ?2", rusqlite::params![NOW, item]).unwrap();
+    assert!(build(&c, &studio).unwrap().node(&key).is_none());
+    assert!(!shows(&book.uid), "回收站里的不当独立原文");
+    c.execute("UPDATE items SET deleted_at = NULL WHERE id = ?1", [item]).unwrap();
+    assert!(build(&c, &studio).unwrap().node(&key).is_some(), "恢复后回来");
+
+    c.execute("UPDATE kb_materials SET source_kind = 'attachment_gone' WHERE id = ?1", [gone.id]).unwrap();
+    assert!(!shows(&gone.uid));
 }

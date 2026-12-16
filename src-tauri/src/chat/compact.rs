@@ -186,6 +186,8 @@ fn render(ms: &[store::Message], prior: Option<&SummaryMark>, budget_chars: usiz
                         let more = if output.chars().count() > RESULT_CHARS { "……" } else { "" };
                         out.push_str(&format!("（{}：{head}{more}）\n", if *is_error { "出错" } else { "结果" }));
                     }
+                    // 对峙 Hook 退回时程序追加的那条不是站主的话
+                    (Role::User, Part::Text { text }) if text == crate::harness::confront::NUDGE => out.push_str("（程序退回：先派 auditor 对峙）\n"),
                     (Role::User, Part::Text { text }) if !text.trim().is_empty() => out.push_str(&format!("\n站主：{}\n", text.trim())),
                     _ => {}
                 }
@@ -300,4 +302,22 @@ pub fn compact(db: &impl crate::kb::Db, uid: &str, w: &Writer, keep: usize, read
         Ok(Done { before, after, cost_usd: cost })
     })?;
     Ok(Some(done))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::gateway::Message;
+    use crate::harness::confront::NUDGE;
+
+    /// 对峙 Hook 退回的那条写成「程序」，不当站主的话
+    #[test]
+    fn the_retreat_nudge_is_not_written_as_the_owner() {
+        let turns = vec![Message::user("站主补一句"), Message::user(NUDGE)];
+        let m = |author: &str, body| super::store::Message { id: 0, position: 0, author: author.into(), body, created_at: String::new(), variants: None };
+        let text = super::render(&[m("you", json!({ "text": "A 和 B 选哪个？" })), m("ai", json!({ "transcript": turns }))], None, 10_000);
+        assert!(text.contains("站主：A 和 B 选哪个？") && text.contains("站主：站主补一句"), "{text}");
+        assert!(!text.contains(&format!("站主：{NUDGE}")) && text.contains("程序退回"), "{text}");
+    }
 }

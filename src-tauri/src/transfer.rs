@@ -65,7 +65,7 @@ const LABELS: &[(&str, &str)] = &[
     ("tool_access", "Pith 工具开关"),
     ("tool_calls", "Pith 工具调用次数"),
     ("tool_clients", "Pith 工具客户端"),
-    ("concept_texts", "概念研究的文本"),
+    ("concept_texts", "书的文本"),
     ("concept_units", "文本的单元"),
     ("concept_paragraphs", "文本的段落"),
     ("concept_alignments", "中英对齐"),
@@ -90,8 +90,8 @@ const LABELS: &[(&str, &str)] = &[
     ("library_watch", "盯着的文件夹"),
 ];
 
-/// 不进整库导出的表（过程数据）：入库的队列（2.0.0 第 17 期）。恢复以后它是空的
-const NOT_EXPORTED: &[&str] = &["import_queue"];
+/// 不进整库导出的表（过程数据）：入库的队列（2.0.0 第 17 期）、本机 MCP 记下的撤销步（3.4.0）。恢复以后它们是空的
+const NOT_EXPORTED: &[&str] = &["import_queue", "library_steps"];
 
 fn label(table: &str) -> String {
     LABELS.iter().find(|(t, _)| *t == table).map_or_else(|| table.to_string(), |(_, l)| l.to_string())
@@ -498,7 +498,14 @@ fn copy_checked(src: &Path, dst: &Path, sha: &str) -> Result<bool, String> {
 }
 
 /// 写出导出文件夹（在 `parent` 下新建 `Pith 导出 <时间>`），写完自检。自检不过就删掉，报错。
+/// App 里走 [`export_while`]（导出期间换了 Studio 位置就不要这次导出）
+#[cfg(test)]
 pub fn export(s: &Snapshot, studio: &Studio, parent: &Path, app_version: &str) -> Result<ExportReport, String> {
+    export_while(s, studio, parent, app_version, || true)
+}
+
+/// 同 [`export`]；改名成正式的文件夹之前问一次 `unchanged`：导出期间换了 Studio 位置就删掉这次导出、报错
+pub fn export_while(s: &Snapshot, studio: &Studio, parent: &Path, app_version: &str, unchanged: impl Fn() -> bool) -> Result<ExportReport, String> {
     if !parent.is_dir() {
         return Err("选的位置不是文件夹".into());
     }
@@ -552,6 +559,9 @@ pub fn export(s: &Snapshot, studio: &Studio, parent: &Path, app_version: &str) -
         let missing_after: HashSet<&String> = p.missing.iter().collect();
         if p.files.len() != listed.len() || missing.iter().any(|m| !missing_after.contains(m)) {
             return Err("导出自检没通过：原件对不上，已删除这次导出".into());
+        }
+        if !unchanged() {
+            return Err("导出时换了 Studio 位置，已删除这次导出，请再导一次。".into());
         }
         Ok((checks, missing))
     })();
@@ -863,6 +873,8 @@ pub fn apply(live: &mut Connection, studio: &Studio, p: Prepared, safety_backup:
             Ok(None) => kept += 1,
         }
     }
+    // 本机 MCP 记下的撤销步（备份里可能有）对不上换进来的库：和整库一起换成空的
+    crate::edit::undo::clear_stash(&p.conn)?;
     backup::copy_into(&p.conn, live)?;
     let missing = studio_files(live)?.iter().filter(|f| studio.abs(&f.path).is_none_or(|a| file_size(&a) != Some(f.size))).count();
     Ok(RestoreReport {

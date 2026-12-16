@@ -80,6 +80,60 @@ fn stamp(text: &str) -> String {
     format!("{:016x}", crate::kb::index::sig(text))
 }
 
+/// 冲突稿的标记（`map_duplicate` 只给冲突稿用）：建的时候在冲突稿的文件夹里放这个隐藏文件，记着原图的名字。
+/// 激活不给冲突稿（脉页上照旧）；存冲突稿时缺的图从原图补；改了名就不算冲突稿。导出 `.xmind` 不带隐藏文件
+pub(crate) const CONFLICT_MARK: &str = ".pith-conflict.json";
+
+/// 这张图是冲突稿：交回原图的名字
+pub(crate) fn conflict_of(studio: &Studio, name: &str) -> Option<String> {
+    clean_name(name).ok().filter(|n| n == name)?;
+    let (path, meta) = checked(studio, &format!("Maps/{name}/{CONFLICT_MARK}"), false).ok()??;
+    let mut text = String::new();
+    open_checked(&path, &meta).ok()?.take(64 * 1024).read_to_string(&mut text).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?["from"].as_str().map(str::to_string)
+}
+
+/// 冲突稿里写了、自己的 `resources/` 里没有的图（冲突稿建好以后才往原图插的），从原图补过来。调用方持有写锁；尽力而为
+fn fill_images(studio: &Studio, name: &str, from: &str, content: &str) {
+    static REF: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"xap:resources/([^"\\/]+)""#).unwrap());
+    let Ok(from) = clean_name(from) else { return };
+    for file in REF.captures_iter(content).map(|c| c[1].to_string()).collect::<std::collections::BTreeSet<_>>() {
+        let ext = Path::new(&file).extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        if file.starts_with('.') || file.chars().any(char::is_control) || file.contains(':') || !IMAGE_EXTS.contains(&ext.as_str()) {
+            continue;
+        }
+        let own = format!("Maps/{name}/{RESOURCES}");
+        if !matches!(checked(studio, &format!("{own}/{file}"), false), Ok(None)) {
+            continue;
+        }
+        let Ok(Some((src, meta))) = checked(studio, &format!("Maps/{from}/{RESOURCES}/{file}"), false) else { continue };
+        if meta.len() > IMAGE_MAX as u64 {
+            continue;
+        }
+        let copied = (|| {
+            let res = match checked(studio, &own, true)? {
+                Some((res, _)) => res,
+                None => {
+                    let res = dir(studio).join(name).join(RESOURCES);
+                    fs::create_dir(&res)?;
+                    res
+                }
+            };
+            let tmp = res.join(format!(".image-{}", crate::common::new_uid().map_err(io::Error::other)?));
+            let done = File::create_new(&tmp).and_then(|mut out| io::copy(&mut open_checked(&src, &meta)?, &mut out))
+                .and_then(|_| fs::rename(&tmp, res.join(&file)));
+            if done.is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+            done
+        })();
+        if let Err(e) = copied {
+            eprintln!("冲突稿没从原图补上图 {file}：{e}");
+        }
+    }
+}
+
 fn checked(
     studio: &Studio,
     rel: &str,
@@ -343,6 +397,9 @@ pub fn save(
     if now.content == content {
         return Ok(now.stamp);
     }
+    if let Some(from) = conflict_of(studio, &now.name) {
+        fill_images(studio, &now.name, &from, content);
+    }
     write(data, studio, name, content, true, "edit")?;
     Ok(stamp(content))
 }
@@ -386,6 +443,12 @@ pub fn rename(data: &Path, studio: &Studio, name: &str, new: &str) -> Result<Str
         .into_iter()
         .collect();
     fs::rename(&from, &to).map_err(|e| format!("改不了名：{e}"))?;
+    // 站主给冲突稿改了名，就当留下来的一张图
+    if checked(studio, &format!("Maps/{new}/{CONFLICT_MARK}"), false).is_ok_and(|m| m.is_some())
+        && let Err(e) = fs::remove_file(to.join(CONFLICT_MARK))
+    {
+        eprintln!("冲突稿的标记没清掉：{e}");
+    }
     crate::studio_watch::wrote(studio, &old_rel, None);
     crate::studio_watch::wrote(studio, &new_rel, hash);
     notes::log::append(&mut journal, &e).map_err(|_| "导图已改名，日志没写成。".to_string())?;

@@ -98,12 +98,16 @@ fn reports_allocate_versions_and_find_latest() {
         assert_eq!(out.version, v);
         assert_eq!(out.path, format!("Reports/{NAME}/{NAME}-v{v}.docx"));
     }
+    // 手放一个更高版号：不是 Pith 排的，读不了也先退回读回；内容和 v3 一样才放行
     let v7 = dir.join(format!("{NAME}-v7.DOCX"));
     fs::write(&v7, b"existing").unwrap();
     assert_eq!(latest(&studio, NAME), Some(v7.clone()));
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(7))));
+    let v3 = fs::read(dir.join(format!("{NAME}-v3.docx"))).unwrap();
+    fs::write(&v7, &v3).unwrap();
     assert_eq!(run().version, 8);
     assert_eq!(latest(&studio, NAME), Some(dir.join(format!("{NAME}-v8.docx"))));
-    assert_eq!(fs::read(v7).unwrap(), b"existing");
+    assert_eq!(fs::read(v7).unwrap(), v3);
     assert!(dir.join(".pith/record.json").is_file());
     assert!(dir.read_dir().unwrap().all(|entry| {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
@@ -1119,4 +1123,250 @@ fn reports_concurrent_typeset_and_readback_keep_all_version_records() {
     });
     let record = record::load(&dir).unwrap().unwrap();
     assert_eq!(record.versions.iter().map(|entry| entry.version).collect::<Vec<_>>(), [1, 2, 3]);
+}
+
+fn two_chapters(dir: &Path) {
+    fs::write(dir.join("大纲.md"), "---\n题目: 另存测试\n---\n- [第一章](01-绪论.md)\n- [第二章](02-结果.md)\n").unwrap();
+    fs::write(dir.join("01-绪论.md"), "# 第一章 绪论\n\n这是第一章的原始正文。").unwrap();
+    fs::write(dir.join("02-结果.md"), "# 第二章 结果\n\n这是第二章的原始正文。").unwrap();
+}
+
+#[test]
+fn reports_saved_as_a_new_version_is_read_back_against_the_last_pristine() {
+    let (_tmp, studio, dir) = fixture("reports-saved-as");
+    two_chapters(&dir);
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let orig = fs::read(studio.root.join(&v1.path)).unwrap();
+    let reading = Document::open(&orig).unwrap().read(&ReadOptions::ALL).unwrap();
+    let para = reading.paras.iter().find(|p| p.plain == "这是第二章的原始正文。").unwrap().para;
+    // 站主改完「另存为」v2：没有留底，跟 v1 的留底比
+    let edited = edit_para_text(&orig, para, "这是第二章", "这是第二章的另存正文。", false);
+    fs::write(dir.join(format!("{NAME}-v2.docx")), &edited).unwrap();
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(2))));
+
+    let rb = readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap();
+    assert_eq!(rb.data["version"], 2);
+    assert_eq!(rb.data["compared_with"], 1);
+    assert!(rb.text.contains("跟 v1 的留底比"), "{}", rb.text);
+    let changes = rb.data["text"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["after"], "这是第二章的另存正文。");
+    assert_eq!(changes[0]["chapter"], "02-结果.md");
+
+    // 读回以后放行，出 v3；v2 原样留着
+    assert_eq!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().version, 3);
+    assert_eq!(fs::read(dir.join(format!("{NAME}-v2.docx"))).unwrap(), edited);
+}
+
+#[test]
+fn reports_a_saved_copy_keeps_its_paginated_baseline_after_undoing_typeset() {
+    for legacy in [false, true] {
+        let (tmp, studio, dir) = fixture("reports-borrowed-undo");
+        two_chapters(&dir);
+        typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+        fs::write(dir.join("01-绪论.md"), "# 第一章 绪论\n\n第一章的新段落。\n\n这是第一章的原始正文。").unwrap();
+        let v2 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+        let log_id = log_typeset(&studio, &v2, "Pith", "test-model").unwrap();
+        let orig = fs::read(studio.root.join(&v2.path)).unwrap();
+        let mut pkg = Package::read(&orig).unwrap();
+        let xml = pkg.get_str("word/document.xml").unwrap()
+            .replace("这是第一章的原始正文。", "这是第一章的另存正文。")
+            .replace("这是第二章的原始正文。", "这是第二章的另存正文。");
+        pkg.set("word/document.xml", xml.into_bytes());
+        fs::write(dir.join(format!("{NAME}-v3.docx")), pkg.write().unwrap()).unwrap();
+        let mut args = readback::ReadbackArgs { version: Some(3), limit: Some(1), ..Default::default() };
+        let first = readback::run(&studio, NAME, &args, &Cancel::new()).unwrap();
+        assert_eq!(first.data["compared_with"], 2);
+        assert_eq!(first.data["text"][0]["chapter"], "01-绪论.md");
+        args.after = Some(first.data["next"].as_array().unwrap().first().unwrap().clone());
+        if legacy {
+            let mut rec = record::load(&dir).unwrap().unwrap();
+            rec.get_mut(3).unwrap().pristine_from = None;
+            record::save_record(&dir, &rec).unwrap();
+        }
+        assert!(crate::notes::log_undo(&tmp, &studio, &log_id).unwrap());
+        assert!(!studio.root.join(&v2.path).exists());
+        let following = readback::run(&studio, NAME, &args, &Cancel::new()).unwrap();
+        assert_eq!(following.data["compared_with"], 2);
+        assert_eq!(following.data["text"][0]["after"], "这是第二章的另存正文。");
+        assert_eq!(following.data["text"][0]["chapter"], "02-结果.md");
+        args.after = None;
+        assert_eq!(readback::run(&studio, NAME, &args, &Cancel::new()).unwrap().data["compared_with"], 2);
+    }
+}
+
+#[test]
+fn reports_unreadable_latest_word_is_returned_as_edited() {
+    let (_tmp, studio, _dir) = fixture("reports-unreadable");
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    fs::write(studio.root.join(&v1.path), b"saved by another app").unwrap();
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
+    // 读回说清原因
+    let err = readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap_err();
+    assert!(matches!(err, Rejected::Refused(_)), "{err:?}");
+}
+
+#[test]
+fn reports_typeset_can_be_undone_only_while_the_word_is_untouched() {
+    let (tmp, studio, dir) = fixture("reports-undo-typeset");
+    typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let v2 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let id = log_typeset(&studio, &v2, "Pith", "test-model").unwrap();
+    let file = format!("{NAME}-v2.docx");
+    assert!(crate::notes::log_undo(&tmp, &studio, &id).unwrap());
+    assert!(!dir.join(&file).exists());
+    assert!(!dir.join(".pith/pristine").join(&file).exists());
+    assert!(tmp.join("Trash").read_dir().unwrap().count() == 1);
+    let rec = record::load(&dir).unwrap().unwrap();
+    assert!(rec.get(2).is_none() && rec.get(1).is_some());
+    // 撤过的不再撤；版号不再用
+    assert!(!crate::notes::log_undo(&tmp, &studio, &id).unwrap());
+    let v3 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert_eq!(v3.version, 3);
+
+    // 站主动过的不删，交回原因
+    let id = log_typeset(&studio, &v3, "Pith", "test-model").unwrap();
+    let path = studio.root.join(&v3.path);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"\0");
+    fs::write(&path, &bytes).unwrap();
+    let err = crate::notes::log_undo(&tmp, &studio, &id).unwrap_err();
+    assert!(err.contains(&v3.path), "{err}");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(record::load(&dir).unwrap().unwrap().get(3).is_some());
+}
+
+#[test]
+fn reports_reject_malformed_citations_bibliographies_and_html() {
+    let (_tmp, studio, dir) = fixture("reports-malformed");
+    let chapter = dir.join("01.md");
+    fs::write(dir.join("参考文献.md"), "[@a] 文献甲。\n").unwrap();
+    // 写错的引用带行号退回，不原样排进 Word
+    for (text, line) in [("引 [@smith 2020]。", 1), ("正文。\n\n引 [@a; b]。", 3), ("引 [@ a]。", 1)] {
+        fs::write(&chapter, format!("{text}\n\n再引 [@a]。")).unwrap();
+        let issues = problems(&studio, TEMPLATE);
+        assert_eq!(issues.iter().map(|p| (p.line, p.kind)).collect::<Vec<_>>(), [(line, "cite")], "{issues:?}");
+        no_output(&dir);
+    }
+    // HTML 块、行内 HTML、注释都退回；<br> 放行
+    fs::write(&chapter, "<!-- 待补 -->\n\n上标 <sup>2</sup>，换行<br>这里 [@a]。\n\n<div>\n块\n</div>\n").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues.iter().map(|p| (p.line, p.kind)).collect::<Vec<_>>(),
+        [(1, "layout"), (3, "layout"), (3, "layout"), (5, "layout")], "{issues:?}");
+    // 参考文献写成普通编号列表：一条也认不出，退回
+    fs::write(&chapter, "正文。").unwrap();
+    fs::write(dir.join("参考文献.md"), "# 参考文献\n\n1. 作者甲. 标题[M]. 2025.\n2. 作者乙. 标题[J]. 2024.\n").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues.iter().map(|p| (p.file.as_str(), p.line, p.kind)).collect::<Vec<_>>(), [("参考文献.md", 3, "cite")], "{issues:?}");
+    // 键写错的著录也退回
+    fs::write(dir.join("参考文献.md"), "[@a b] 文献甲。\n\n[@c] 文献丙。\n").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues.iter().map(|p| (p.file.as_str(), p.line, p.kind)).collect::<Vec<_>>(), [("参考文献.md", 1, "cite")], "{issues:?}");
+}
+
+#[test]
+fn reports_dollar_prices_stay_text() {
+    let (_tmp, studio, dir) = fixture("reports-dollars");
+    fs::write(dir.join("01.md"), "# 价格\n\n每千次 $3/$5，另一家 $2 到 $4。").unwrap();
+    let out = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let doc = Document::open(&fs::read(studio.root.join(out.path)).unwrap()).unwrap();
+    let text = doc.text().unwrap();
+    assert!(text.contains("每千次 $3/$5，另一家 $2 到 $4。"), "{text}");
+}
+
+/// 正文里每段的纯文字（只看 w:t）
+fn para_plain(p: &engine_word::xml::El) -> String {
+    p.els().filter(|e| e.local() == "r")
+        .flat_map(|r| r.els().filter(|e| e.local() == "t"))
+        .flat_map(|t| t.children.iter())
+        .filter_map(|n| match n { engine_word::xml::Node::Raw(s) => Some(s.as_str()), _ => None })
+        .collect()
+}
+
+/// 删掉 `drop` 这几段，在 `before` 那段前面插一段 `text`（照着 `before` 的样子）
+fn restructure(bytes: &[u8], drop: &[&str], before: &str, text: &str) -> Vec<u8> {
+    use engine_word::xml::Node;
+    let mut pkg = Package::read(bytes).unwrap();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let mut doc = engine_word::xml::parse(&xml).unwrap();
+    let body = doc.root.els_mut().find(|e| e.local() == "body").unwrap();
+    body.children.retain(|n| !matches!(n, Node::El(p) if p.local() == "p" && drop.contains(&para_plain(p).as_str())));
+    let at = body.children.iter().position(|n| matches!(n, Node::El(p) if p.local() == "p" && para_plain(p) == before)).unwrap();
+    let Node::El(mut new) = body.children[at].clone() else { unreachable!() };
+    drop_rest(&mut new);
+    let run = new.els_mut().find(|e| e.local() == "r").unwrap();
+    run.els_mut().find(|e| e.local() == "t").unwrap().children = vec![Node::Raw(text.into())];
+    body.children.insert(at, Node::El(new));
+    pkg.set("word/document.xml", doc.to_xml().into_bytes());
+    pkg.write().unwrap()
+}
+
+/// 只留第一个 run
+fn drop_rest(p: &mut engine_word::xml::El) {
+    use engine_word::xml::Node;
+    let mut seen = false;
+    p.children.retain(|n| match n {
+        Node::El(e) if e.local() == "r" => !std::mem::replace(&mut seen, true),
+        _ => true,
+    });
+}
+
+/// 修订模式下删掉第一章几段、在第二章开头插一段：引擎给新增段的段号和留底锚点同一套，新增那段标第二章
+#[test]
+fn reports_readback_places_a_tracked_insertion_after_tracked_deletions() {
+    let (_tmp, studio, dir) = fixture("reports-tracked-move");
+    fs::write(dir.join("大纲.md"), "---\n题目: 修订定章\n---\n- [第一章](01-绪论.md)\n- [第二章](02-结果.md)\n").unwrap();
+    fs::write(dir.join("01-绪论.md"), "# 第一章 绪论\n\n第一章甲段。\n\n第一章乙段。\n\n第一章丙段。\n\n第一章丁段。\n\n第一章戊段。").unwrap();
+    fs::write(dir.join("02-结果.md"), "# 第二章 结果\n\n第二章原始正文。").unwrap();
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let path = studio.root.join(&v1.path);
+    let orig = fs::read(&path).unwrap();
+    let changed = restructure(&orig, &["第一章乙段。", "第一章丙段。", "第一章丁段。"], "第二章原始正文。", "第二章新插的一段。");
+    let opts = engine_word::compare::Options { author: "Elen".into(), date: "2026-12-16T08:00:00Z".into() };
+    let tracked = engine_word::compare::run(&Document::open(&orig).unwrap(), &Document::open(&changed).unwrap(), &opts).unwrap();
+    assert!(tracked.revisions > 0);
+    fs::write(&path, &tracked.bytes).unwrap();
+
+    let rb = readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap();
+    let added = rb.data["text"].as_array().unwrap().iter()
+        .find(|item| item["kind"] == "added" && item["after"].as_str().is_some_and(|s| s.contains("新插")))
+        .unwrap_or_else(|| panic!("{:#}", rb.data["text"]));
+    assert_eq!(added["chapter"], "02-结果.md", "{added:#}");
+}
+
+#[test]
+fn reports_readback_maps_title_edits_to_the_outline() {
+    let (_tmp, studio, dir) = fixture("reports-title-edit");
+    two_chapters(&dir);
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let path = studio.root.join(&v1.path);
+    let orig = fs::read(&path).unwrap();
+    let reading = Document::open(&orig).unwrap().read(&ReadOptions::ALL).unwrap();
+    let title = reading.paras.iter().find(|p| p.plain == "另存测试").unwrap().para;
+    fs::write(&path, edit_para_text(&orig, title, "另存", "另存测试改题", false)).unwrap();
+    let rb = readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap();
+    let changes = rb.data["text"].as_array().unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0]["chapter"], "大纲.md");
+}
+
+#[test]
+fn reports_number_citations_in_captions_and_reject_wiki_links_there() {
+    let (_tmp, studio, dir) = fixture("reports-captions");
+    fs::create_dir(dir.join("images")).unwrap();
+    fs::write(dir.join("images/a.png"), engine_word::samples::png_image(40, 20, None)).unwrap();
+    fs::write(dir.join("参考文献.md"), "[@a] 文献甲。\n").unwrap();
+    fs::write(dir.join("01.md"), "# 图\n\n![图一 取自 [[Notes/某篇]]](images/a.png)\n").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues.iter().map(|p| (p.line, p.kind)).collect::<Vec<_>>(), [(3, "link")], "{issues:?}");
+    fs::write(dir.join("参考文献.md"), "[@a] 文献甲，见 [[Notes/某篇]]。\n").unwrap();
+    fs::write(dir.join("01.md"), "# 图\n\n![图一 取样 [@a]](images/a.png)\n").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues.iter().map(|p| (p.file.as_str(), p.kind)).collect::<Vec<_>>(), [("参考文献.md", "link")], "{issues:?}");
+    // 只在图题里引用的那条照样编号，不报「未被引用」
+    fs::write(dir.join("参考文献.md"), "[@a] 文献甲。\n").unwrap();
+    let out = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert!(out.notices.is_empty(), "{:?}", out.notices);
+    let text = Document::open(&fs::read(studio.root.join(out.path)).unwrap()).unwrap().text().unwrap();
+    assert!(text.contains("图一 取样[1]"), "{text}");
 }

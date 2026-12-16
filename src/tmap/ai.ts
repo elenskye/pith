@@ -1,4 +1,5 @@
-// 导图 AI 小窗里几件不碰画布的小规矩（3.4.0 第 6 期），单独放好测。
+// 导图 AI 小窗里几件不碰画布的小规矩（3.4.0 第 6 期），单独放好测。原文编号、⌘J 的规矩和阅读器侧栏共用（aside/refs）。
+export { numberRefs, typing } from "../aside/refs.ts";
 
 /** 小窗在舞台里的位置和大小（像素，相对舞台左上角） */
 export type Box = { x: number; y: number; w: number; h: number };
@@ -39,19 +40,9 @@ export function savedBox(raw: string | null, width: number, height: number, inse
     const box = JSON.parse(raw ?? "") as Box;
     if ([box.x, box.y, box.w, box.h].every((n) => typeof n === "number" && Number.isFinite(n))) return clampBox(box, width, height);
   } catch { /* 没存过 */ }
+  const pad = Number.isFinite(inset) ? inset : 0;
   const w = 360, h = 460;
-  return clampBox({ x: inset, y: height - h - inset * 6, w, h }, width, height);
-}
-
-/** 回答里的原文编号 [P12]、[P12, P34] 换成 [1]、[2]（这一条里先出现的先编），交回换好的字和每个号对应的原文编号 */
-export function numberRefs(text: string) {
-  const refs: string[] = [];
-  const out = text.replace(/\[(P\d+(?:\s*[,，、]\s*P\d+)*)\]/g, (_, list: string) => list.split(/\s*[,，、]\s*/).map((handle) => {
-    let n = refs.indexOf(handle) + 1;
-    if (!n) n = refs.push(handle);
-    return `[${n}]`;
-  }).join(""));
-  return { text: out, refs };
+  return clampBox({ x: pad, y: height - h - pad * 6, w, h }, width, height);
 }
 
 /** 「拉进来」拉到哪：只选中一个（不是概要）就拉成它的子主题，别的（没选、选了好几个）拉到中心主题下 */
@@ -62,10 +53,4 @@ export function pullTarget(selection: { uid: string }[], root: string, isSummary
 /** 画布只有中心主题（没有子主题、没有游离主题）：画布中间出「初始化」 */
 export function bare(root: { attached: unknown[]; detached: unknown[] }) {
   return !root.attached.length && !root.detached.length;
-}
-
-/** ⌘J 只在焦点不在输入框时认 */
-export function typing(target: EventTarget | null) {
-  const el = target as { closest?: (s: string) => unknown; isContentEditable?: boolean } | null;
-  return !!el?.isContentEditable || !!el?.closest?.("input, textarea, select, [contenteditable=\"true\"]");
 }

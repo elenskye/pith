@@ -507,10 +507,47 @@ fn lookup_view(c: &Connection, id: i64) -> Result<LookupView, String> {
     .ok_or_else(|| "找不到这次联网补全的记录".to_string())
 }
 
-/// 这条文献最近一次联网补全
+/// 这条文献最近一次联网补全。OpenAlex 补旧插的新记录挤不掉原来还待确认的（[`REVIEW_IDS`] 同一个判定）：
+/// 还算数的几条里先给有待确认的 doi.org / Open Library 那条，再给有待确认的 OpenAlex 那条，都没有给最新的
 pub fn latest(c: &Connection, item_id: i64) -> Result<Option<LookupView>, String> {
-    let id: Option<i64> = c.query_row("SELECT MAX(id) FROM metadata_lookups WHERE item_id = ?1", [item_id], |r| r.get(0)).map_err(err)?;
-    id.map(|id| lookup_view(c, id)).transpose()
+    let mut st = c
+        .prepare_cached(
+            "SELECT m.id, m.source IS 'openalex',
+                    EXISTS (SELECT 1 FROM json_each(m.changes) j WHERE json_extract(j.value, '$.state') = 'pending')
+               FROM metadata_lookups m
+              WHERE m.item_id = ?1
+                AND NOT EXISTS (SELECT 1 FROM metadata_lookups x WHERE x.item_id = m.item_id AND x.id > m.id
+                                  AND (x.source IS NOT 'openalex' OR m.source IS 'openalex'))
+              ORDER BY m.id DESC",
+        )
+        .map_err(err)?;
+    let live: Vec<(i64, bool, bool)> = st.query_map([item_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    let pick = live.iter().find(|(_, oa, pending)| *pending && !*oa).or_else(|| live.iter().find(|(_, _, pending)| *pending)).or(live.first());
+    pick.map(|(id, _, _)| lookup_view(c, *id)).transpose()
+}
+
+/// 还算数的 doi.org / Open Library 那条里待确认的字段（OpenAlex 补旧不在这几处另起待确认：doi.org 优先）
+fn held_fields(c: &Connection, item_id: i64) -> Result<Vec<String>, String> {
+    let mut st = c
+        .prepare_cached(
+            "SELECT json_extract(j.value, '$.field')
+               FROM metadata_lookups m, json_each(m.changes) j
+              WHERE m.item_id = ?1 AND m.source IS NOT 'openalex'
+                AND json_extract(j.value, '$.state') = 'pending'
+                AND NOT EXISTS (SELECT 1 FROM metadata_lookups x WHERE x.item_id = m.item_id AND x.id > m.id AND x.source IS NOT 'openalex')",
+        )
+        .map_err(err)?;
+    st.query_map([item_id], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+/// 联网回来时条目还在、标识没换：发请求时问的（`asked`：doi.org / Open Library 的标识；`doi`：OpenAlex 的 DOI）现在还是这条文献的。
+/// 联网期间站主把 DOI 改了、条目进了回收站：查到的是旧标识的，一样不写（改了标识另排一次）
+fn still_asked(c: &Connection, item_id: i64, asked: Option<&Identifier>, doi: Option<&str>) -> Result<bool, String> {
+    let now: Vec<String> = identifiers_of(c, item_id)?.iter().map(Identifier::key).collect();
+    if now.is_empty() {
+        return Ok(false);
+    }
+    Ok(asked.is_none_or(|id| now.contains(&id.key())) && doi.is_none_or(|d| now.contains(&Identifier::Doi(d.to_string()).key())))
 }
 
 /// 联网查的结果
@@ -544,18 +581,27 @@ pub struct ItemResult {
 /// 记下查询结果：查到时按**现在**的库重新比较（联网期间可能被改过），空的直接补上，不同的列为待确认。
 #[cfg(test)]
 pub fn record(c: &Connection, item_id: i64, trigger: &str, fetched: Result<Fetched, String>) -> Result<(ItemResult, Vec<DocRef>), String> {
-    record_with_openalex(c, item_id, trigger, fetched, None)
+    record_with_openalex(c, item_id, trigger, fetched, None, None)
 }
 
-/// 同 [`record`]，在同一事务里一并保存 OpenAlex 记录（有则存）。
+/// 同 [`record`]，在同一事务里一并保存 OpenAlex 记录（有则存；`asked_doi` 是问 OpenAlex 时用的 DOI）。
+/// 条目进了回收站、标识换了：什么都不写（[`still_asked`]）
 pub fn record_with_openalex(
     c: &Connection,
     item_id: i64,
     trigger: &str,
     fetched: Result<Fetched, String>,
     oa: Option<&openalex::OpenAlexRecord>,
+    asked_doi: Option<&str>,
 ) -> Result<(ItemResult, Vec<DocRef>), String> {
     let tx = Tx::begin(c)?;
+    let asked = match &fetched {
+        Ok(Fetched::Found { id, .. } | Fetched::NotFound { id, .. }) => Some(id),
+        Err(_) => None,
+    };
+    if !still_asked(&tx, item_id, asked, oa.and(asked_doi))? {
+        return Ok((ItemResult::default(), Vec::new()));
+    }
     let now = text::now_iso();
     let insert = |identifier: &str, status: &str, source: Option<&str>, message: Option<&str>, record: Option<String>, changes: &[Change]| -> Result<(), String> {
         tx.execute(
@@ -593,21 +639,28 @@ pub fn record_with_openalex(
 }
 
 /// 只查了 OpenAlex（补旧或之前已查过 doi.org）：存 `item_openalex`；有空字段或冲突时补全并记一条 `metadata_lookups`，无改动时不覆盖原有待确认记录。
+/// doi.org 那条还待确认的字段不另起待确认；条目进了回收站、DOI 换了（`asked_doi` 不再是它的）什么都不写
 pub fn record_openalex_only(
     c: &Connection,
     item_id: i64,
     trigger: &str,
     oa: Option<&openalex::OpenAlexRecord>,
     found: Option<&Found>,
+    asked_doi: Option<&str>,
 ) -> Result<(ItemResult, Vec<DocRef>), String> {
     let tx = Tx::begin(c)?;
+    if !still_asked(&tx, item_id, None, asked_doi)? {
+        return Ok((ItemResult::default(), Vec::new()));
+    }
     let now = text::now_iso();
     if let Some(rec) = oa {
         openalex::save(&tx, item_id, rec, &now)?;
     }
     let (result, refs) = match found {
         Some(found) => {
-            let changes = plan(&current(&tx, item_id)?, found);
+            let held = held_fields(&tx, item_id)?;
+            let mut changes = plan(&current(&tx, item_id)?, found);
+            changes.retain(|ch| !(ch.state == "pending" && held.contains(&ch.field)));
             if changes.is_empty() {
                 (ItemResult { found: true, filled: 0, conflicts: 0 }, Vec::new())
             } else {
@@ -701,9 +754,11 @@ pub fn undo(c: &Connection, lookup_id: i64) -> Result<(LookupView, usize, Vec<Do
     Ok((lookup_view(c, lookup_id)?, n, if n > 0 { vec![DocRef::item(view.item_id)] } else { Vec::new() }))
 }
 
-/// 最近一次补全里还有待确认改动的文献（「待确认」视图）
+/// 还算数的补全记录里有待确认改动的文献（「待确认」视图）。还算数：doi.org / Open Library 那条只被之后同类的盖掉，
+/// OpenAlex 补旧那条被之后任何一条盖掉（补旧插的新记录挤不掉原来的待确认；详情 [`latest`] 同一个判定）
 pub const REVIEW_IDS: &str = "SELECT m.item_id FROM metadata_lookups m
-     WHERE m.id = (SELECT MAX(x.id) FROM metadata_lookups x WHERE x.item_id = m.item_id)
+     WHERE NOT EXISTS (SELECT 1 FROM metadata_lookups x WHERE x.item_id = m.item_id AND x.id > m.id
+                         AND (x.source IS NOT 'openalex' OR m.source IS 'openalex'))
        AND EXISTS (SELECT 1 FROM json_each(m.changes) j WHERE json_extract(j.value, '$.state') = 'pending')";
 
 // ---------------- 排队：导入后、改了 DOI / ISBN 后在后台查 ----------------
@@ -1059,7 +1114,7 @@ pub fn work_with<D: Db>(
                 let saved_oa = oa_record.is_some();
                 let mut wrote = false;
                 let res = db.with(|c| {
-                    let (res, refs) = record_with_openalex(c, item, &trigger, fetched, oa_record.as_ref())?;
+                    let (res, refs) = record_with_openalex(c, item, &trigger, fetched, oa_record.as_ref(), plan_job.openalex_doi.as_deref())?;
                     wrote = !refs.is_empty() || saved_oa;
                     if let Err(e) = crate::search::update(c, &refs) {
                         eprintln!("更新搜索索引失败：{e}");
@@ -1076,7 +1131,7 @@ pub fn work_with<D: Db>(
                     let saved_oa = oa_record.is_some();
                     let mut wrote = false;
                     let res = db.with(|c| {
-                        let (res, refs) = record_openalex_only(c, item, &trigger, oa_record.as_ref(), oa_found.as_ref())?;
+                        let (res, refs) = record_openalex_only(c, item, &trigger, oa_record.as_ref(), oa_found.as_ref(), plan_job.openalex_doi.as_deref())?;
                         wrote = !refs.is_empty() || saved_oa;
                         if let Err(e) = crate::search::update(c, &refs) {
                             eprintln!("更新搜索索引失败：{e}");

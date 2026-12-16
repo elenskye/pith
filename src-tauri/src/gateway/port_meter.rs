@@ -1,5 +1,5 @@
 //! 按量计费工具的月上限：报价预览用 `check`，发送前用 `reserve` 把在途估算算进月上限。
-//! 账本是 `agent/usage.jsonl`（和网关 `gateway::meter`、排版 Agent 共用一本账、一个月度上限）。
+//! 账本是 `agent/usage.jsonl`（和网关 `gateway::meter` 共用一本账、一个月度上限）。
 
 use research_engine::ports::{ErrorKind, PortError};
 
@@ -59,7 +59,7 @@ mod tests {
         let dir = temp_dir("research-meter");
         let mut m = Meter::new(&dir, 1.0);
         m.now = || "2026-11-12T09:00:00".into();
-        // 排版 Agent 本月已经花了 $0.6
+        // 本月已经花了 $0.6
         m.ledger.append(&Call { at: "2026-11-02T10:00:00".into(), purpose: "extract".into(), provider: "anthropic".into(), kind: "model".into(), searches: 0, model: "claude-opus-5-5".into(), tokens: Tokens::default(), cost_usd: 0.6, estimated: false, mock: false, note: None, request_id: None, conversation: None }).unwrap();
         m.check(0.3, "这次计划").unwrap();
         let e = m.check(0.5, "这次计划").unwrap_err();

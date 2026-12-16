@@ -1,26 +1,26 @@
 // 设置 › 用量与费用（1.3.4 从「模型与费用」分出来）：本月花了多少（大圈、每天的细柱、各家、缓存命中、月上限）、
-// 两个上限（月上限、一回最多查几轮）、最近的几笔。所有模型、转换接口合计一个月上限；
+// 月上限、最近的几笔（「每回轮数」3.4.0 第 8 期挪到设置 › Agent）。所有模型、转换接口合计一个月上限；
 // 发之前按最坏情况估、超了不发，人民币按「模型预设」里的汇率折美元。1.3.5 规则 0：这些说明不上界面。
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ModelStatus, type UsageCall } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
-import { money } from "@/shared/format";
+import { clampTo, localMinute, money } from "@/shared/format";
 import { UsageRing, DayBars } from "@/chat/Usage";
-import { useModelStatus, useSet } from "@/settings/ApiSettings";
+import { useModelStatus } from "@/settings/ApiSettings";
 
 // 还在用的：chat 对话（含子代理，子代理不单独记）、compact 压缩对话、chat_web 对话里的联网搜索与付费取页后备、
-// intake 导入文献库认题录的模型那一步（kb_import 是更早的名字）、extract / plan 排版、pdf_mathpix Mathpix 识别（引擎账本里 Pith 的那几行）、
-// map_ai 导图页的 AI 小窗（模型和它的联网搜索，3.4.0 第 6 期）。
-// 以前的账照旧列出、统一标「以前」：chat_subagent 是 3.0.0 以前的子代理，research* 是事实调查和 Claude 的网页搜索、抓取，
+// intake 智能导入的付费搜索和模型（kb_import 是更早的名字）、pdf_mathpix Mathpix 识别（引擎账本里 Pith 的那几行）、
+// map_ai 导图页的 AI 小窗（模型和它的联网搜索，3.4.0 第 6 期）、reader_ai 阅读器的 AI 侧栏（同上，第 8 期）。
+// 以前的账照旧列出：extract / plan 是旧排版（标「排版」）；其余统一标「以前」：chat_subagent 是 3.0.0 以前的子代理，research* 是事实调查和 Claude 的网页搜索、抓取，
 // concept* 是概念研究和 OpenAI 的网页搜索，web_tavily 是 Tavily（3.4.0 起 Pith 不用、也不再读引擎账本里那份）。
-const PURPOSE: Record<string, string> = { chat: "对话", compact: "对话", chat_web: "联网", extract: "排版", plan: "排版", intake: "导入文献库", kb_import: "导入文献库", pdf_mathpix: "识别", map_ai: "导图" };
+const PURPOSE: Record<string, string> = { chat: "对话", compact: "对话", chat_web: "联网", extract: "排版", plan: "排版", intake: "导入文献库", kb_import: "导入文献库", pdf_mathpix: "识别", map_ai: "导图", reader_ai: "阅读" };
 const PAST = ["chat_subagent", "web_tavily"];
 const purpose = (p: string) => PURPOSE[p] ?? (PAST.includes(p) || p.startsWith("research") || p.startsWith("concept") ? "以前" : p);
 
 export function UsageSettings() {
-  const { status, put } = useModelStatus();
+  const { status } = useModelStatus();
   const usage = useQuery({ queryKey: ["usage", null], queryFn: () => api.usageSummary(null), staleTime: 0 });
   const s = status.data;
   if (status.error) return <p className="set-line selectable">{String(status.error)}</p>;
@@ -29,10 +29,6 @@ export function UsageSettings() {
     <div className="mdl">
       {s.mock && <p className="mock-tag">模拟</p>}
       {usage.data && <Spend s={s} onBudget={() => void Promise.all([status.refetch(), usage.refetch()])} />}
-      <p className="set-h3">上限</p>
-      <div className="mdl-defaults">
-        <Rounds s={s} onStatus={put} />
-      </div>
       {usage.data && usage.data.recent.length > 0 && (
         <>
           <p className="set-h3">最近</p>
@@ -55,8 +51,8 @@ function Spend({ s, onBudget }: { s: ModelStatus; onBudget: () => void }) {
   const [budget, setBudget] = useState(String(s.budgetUsd));
   useEffect(() => setBudget(String(s.budgetUsd)), [s.budgetUsd]);
   const save = async () => {
-    const n = Number(budget);
-    if (!Number.isFinite(n) || n < 1 || n > 50) return notify("$1–50", "error");
+    const n = clampTo(budget, s.budgetRange);
+    if (n === null || n === s.budgetUsd) return setEditing(false);
     try {
       await api.agentBudgetSet(n);
       setEditing(false);
@@ -76,6 +72,7 @@ function Spend({ s, onBudget }: { s: ModelStatus; onBudget: () => void }) {
           {editing ? (
             <form
               className="mdl-budget"
+              noValidate
               onSubmit={(e) => {
                 e.preventDefault();
                 void save();
@@ -83,7 +80,7 @@ function Spend({ s, onBudget }: { s: ModelStatus; onBudget: () => void }) {
               onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
             >
               上限 $
-              <input className="pith-field num" type="number" min={1} max={50} step={1} value={budget} onChange={(e) => setBudget(e.target.value)} autoFocus />
+              <input className="pith-field num" type="number" min={s.budgetRange[0]} max={s.budgetRange[1]} step="any" value={budget} onChange={(e) => setBudget(e.target.value)} autoFocus />
               <button className="pith-link" type="submit">
                 存好
               </button>
@@ -125,47 +122,8 @@ function Spend({ s, onBudget }: { s: ModelStatus; onBudget: () => void }) {
   );
 }
 
-/** 一回最多查几轮（1.3.2）：到了再给一轮不查、只写的收尾 */
-function Rounds({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
-  const run = useSet(onStatus);
-  const [editing, setEditing] = useState(false);
-  const [n, setN] = useState(String(s.rounds));
-  useEffect(() => setN(String(s.rounds)), [s.rounds]);
-  return (
-    <div className="mdl-def">
-      <span className="mdl-def-k">每回轮数</span>
-      {editing ? (
-        <form
-          className="mdl-budget"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void run(() => api.modelRoundsSet(Number(n))).then((done) => done && setEditing(false));
-          }}
-          onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
-        >
-          <input className="pith-field num" type="number" min={5} max={200} step={1} value={n} onChange={(e) => setN(e.target.value)} autoFocus />
-          轮
-          <button className="pith-link" type="submit">
-            存好
-          </button>
-          <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
-            <X size={16} />
-          </button>
-        </form>
-      ) : (
-        <span className="mdl-rounds">
-          <span className="num">{s.rounds} 轮</span>
-          <button className="pith-link" onClick={() => setEditing(true)}>
-            改
-          </button>
-        </span>
-      )}
-    </div>
-  );
-}
-
 function Call({ c }: { c: UsageCall }) {
-  const when = c.at.slice(5, 16).replace("T", " ");
+  const when = localMinute(c.at);
   const tokens = c.tokens.input + c.tokens.cacheRead + c.tokens.cacheWrite;
   return (
     <div className={`mdl-call ${c.mock ? "is-mock" : ""}`}>

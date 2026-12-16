@@ -1,7 +1,7 @@
 //! 2.0.0 第 17 期的真跑（默认忽略；联网、花一点钱，算进 2.0.0 的上限）。
 //!
 //! 和 App 的后台线程走同一个 `intake::step`：真的联网（doi.org、arXiv、Crossref、Open Library，不带联系邮箱）、
-//! 「导入文献库」那一格的模型是 Haiku（站主 12-06 定），读真的 PDF 前两页（没字的本机识别）。最后对这一批跑一次 `library_complete` 的提议。
+//! 「导入文献库」那一格的模型是 Haiku（站主 12-06 定），读真的 PDF 前两页（没字的本机识别）。最后对这一批跑一次 `pith_library_complete` 的提议。
 //! 3.4.0 第 5 期起也走 search：OpenAlex（按 DOI 取单篇、按题名搜；密钥文件里有 OpenAlex 的才搜）和付费联网搜（照 App 的
 //! `web::kit(real).billed_as("intake")`，密钥文件里交了哪几家用哪几家）。每做一步打印这一行到了哪一步、这一步花了多少（Pith 用量账）、
 //! 调了几次 OpenAlex；最后每一行走过的步和合计。
@@ -182,12 +182,12 @@ fn real_intake_acceptance() {
     // 「把这批补全」：只看提议，不写
     match super::complete::plan(&state, &[], &|| false) {
         Ok(ps) => {
-            println!("\n== library_complete 的提议 {} 项", ps.len());
+            println!("\n== pith_library_complete 的提议 {} 项", ps.len());
             for p in ps {
                 println!("- [{}] {}：{} → {}（{}）", p.item, p.field, p.before.unwrap_or_default(), p.after.unwrap_or_default(), p.by);
             }
         }
-        Err(e) => println!("\n== library_complete：{e}"),
+        Err(e) => println!("\n== pith_library_complete：{e}"),
     }
 
     let ledger = crate::agent::usage::Ledger::new(&root).all().unwrap();

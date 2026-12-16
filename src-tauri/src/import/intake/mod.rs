@@ -1000,12 +1000,13 @@ pub(crate) struct Pdf {
     placed: Option<crate::originals::Placed>,
 }
 
-/// 写库前、库锁外面做的：备份（一次打开一次），PDF 先复制进 `Library/`（最大 200 MB，不占着库锁复制）
+/// 写库前、库锁外面做的：备份（一次打开一次），PDF 先复制进 `Library/`（最大 200 MB，不占着库锁复制）。
+/// 回头补的（已经入了库）只并字段、不再挂 PDF，不复制（拖进来的暂存文件第一遍写完就删了）
 fn before_write(g: &Guard, j: &Job) -> Result<Pdf, String> {
     ensure_backup(g)?;
     let studio = g.with(|c| Ok(crate::studio::resolve(c, &g.state.paths.root)))?;
-    let staged = match (j.kind.as_str(), &j.sha256) {
-        ("pdf", Some(sha)) => Some(crate::originals::stage(&studio, &j.path(), sha)?),
+    let staged = match (j.kind.as_str(), &j.sha256, j.item_id) {
+        ("pdf", Some(sha), None) => Some(crate::originals::stage(&studio, &j.path(), sha)?),
         _ => None,
     };
     Ok(Pdf { studio, staged, placed: None })
@@ -1373,13 +1374,13 @@ pub(crate) fn title_line(page: &str) -> Option<String> {
     const NOISE: [&str; 45] = [
         "http", "www.", "@", "doi:", "doi.org", "arxiv", "issn", "isbn", "©", "copyright", "vol.", "volume", "pp.", "no.", "journal", "proceedings", "university",
         "department", "received", "accepted", "published", "abstract", "keywords", "sciencedirect", "contents lists", "article in press", "check for updates",
-        "related articles", "downloaded", "cite this", "available online", "creative commons", "licen", "摘要", "关键词", "学报", "收稿", "中图分类号", "文献标志码",
-        "文章编号", "基金项目", "作者简介", "大学", "学院", "研究所",
+        "related articles", "downloaded", "cite this", "available online", "creative commons", "license:", "licence:", "licensed under", "licenced under", "摘要",
+        "关键词", "学报", "收稿", "中图分类号", "文献标志码", "文章编号", "基金项目", "作者简介",
     ];
     for line in page.lines().map(str::trim).filter(|l| !l.is_empty()).take(TITLE_LINES) {
         let chars = line.chars().count();
         let low = line.to_lowercase();
-        if chars > QUERY_CHARS || NOISE.iter().any(|n| low.contains(n)) || VOL_ISSUE.is_match(line) || line.ends_with('.') || line.ends_with('。') {
+        if chars > QUERY_CHARS || NOISE.iter().any(|n| low.contains(n)) || VOL_ISSUE.is_match(line) || unit_line(line) || line.ends_with('.') || line.ends_with('。') {
             continue;
         }
         let digits = line.chars().filter(char::is_ascii_digit).count();
@@ -1387,13 +1388,40 @@ pub(crate) fn title_line(page: &str) -> Option<String> {
             continue;
         }
         let han = line.chars().filter(|c| is_han(*c)).count();
-        let words = line.split_whitespace().filter(|w| w.chars().any(char::is_alphabetic)).count();
-        if han >= 8 || (han == 0 && words >= 3 && chars >= 15) {
+        let words = line.split_whitespace().filter(|w| w.chars().any(|c| c.is_alphabetic() && !is_han(c))).count();
+        // 中文至少 8 个汉字；中英混排的至少 6 个汉字、带英文词、一共 10 个字（刊名的中英对照多半不到 6 个汉字）；纯英文至少 3 个词、15 个字
+        if han >= 8 || (han >= 6 && words >= 1 && chars >= 10) || (han == 0 && words >= 3 && chars >= 15) {
             return Some(line.to_string());
         }
     }
     None
 }
+
+/// 中文作者单位那一行：带「大学」「学院」「研究所」这类词，并且像单位（以单位名收尾、带邮编、带逗号分隔的地名，
+/// 或以作者编号开头）。只带这些词的正经题名（「中国大学通识教育改革的制度逻辑」）不算
+fn unit_line(line: &str) -> bool {
+    const UNITS: [&str; 5] = ["大学", "学院", "研究所", "研究院", "研究中心"];
+    const ENDS: [&str; 9] = ["大学", "学院", "研究所", "研究院", "中心", "系", "实验室", "学部", "学校"];
+    if !UNITS.iter().any(|u| line.contains(u)) {
+        return false;
+    }
+    let tail = line.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ')' | '）' | ']' | '】'));
+    let numbered = UNIT_NUMBER.is_match(line);
+    let location = tail.rsplit_once(['，', ',', ';', '；']).is_some_and(|(unit, place)| {
+        let place = place.trim();
+        ENDS.iter().any(|e| unit.trim_end().ends_with(e))
+            && (matches!(place, "北京" | "上海" | "天津" | "重庆" | "香港" | "澳门")
+                || (place.chars().count() <= 8 && place.ends_with(['省', '市', '县', '区']) && place.chars().all(is_han)))
+    });
+    ENDS.iter().any(|e| tail.ends_with(e)) || POSTCODE.is_match(line) || location || numbered
+}
+
+static UNIT_NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^(?:[0-9]{1,2}[.．、)）\s]|[(（\[【][0-9]{1,2}[)）\]】]|[*¹²³])").expect("单位编号的正则")
+});
+
+/// 中文单位行里的邮编（六位数字）
+static POSTCODE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?:^|\D)\d{6}(?:\D|$)").expect("邮编的正则"));
 
 fn is_han(c: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&c) || ('\u{3400}'..='\u{4dbf}').contains(&c)
@@ -1507,11 +1535,16 @@ fn take_work(f: &mut Found, work: &engine_web::openalex::Work) {
     }
 }
 
-/// search 断网、限流：付费的、读第一页多半也做不成，先入库（已经入库的写回），`next_try` 到了回头补时再搜；
+/// 断网、限流时先去哪一步：还没入库的先入库（`write`），已经入库的等着从 `lookup` 回头补（和 `lookup` 断网时一样）
+fn offline_step(j: &Job) -> &'static str {
+    if j.item_id.is_some() { "lookup" } else { "write" }
+}
+
+/// search 断网、限流：付费的、读第一页多半也做不成，先入库（已经入库的等着），`next_try` 到了回头补时再搜；
 /// 试了太多次就算了，往下走
 fn went_offline(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
     let next = match retry_later(j, now) {
-        Some(t) => Next { next_try: Some(t), ..Next::go(COMPLETING, "write") },
+        Some(t) => Next { next_try: Some(t), ..Next::go(COMPLETING, offline_step(j)) },
         None => {
             j.found.searched = true;
             Next::go(COMPLETING, "model")
@@ -1521,13 +1554,15 @@ fn went_offline(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
     Ok(false)
 }
 
-/// 读第一页最多花多少（付费搜的卡上和搜一起问时估：搜到的按 5 条写满算）；没有能用的模型是 0
-fn model_quote(deps: &Deps, j: &Job) -> f64 {
-    let Ok((m, meter)) = (deps.make_model)() else { return 0.0 };
+/// 读第一页最多花多少（付费搜的卡上和搜一起问时估：搜到的按 5 条写满算）；没有能用的模型、没字可读是 0；
+/// 价目里没有这个模型的价（算出来是 0）是 None：算不出（和 `model` 那一步同一个认法）
+fn model_quote(deps: &Deps, j: &Job) -> Option<f64> {
+    let Ok((m, meter)) = (deps.make_model)() else { return Some(0.0) };
     let mut known = known_of(&j.found);
     let full = "x".repeat(HIT_GUESS_CHARS / 2);
     known.hits = vec![crate::web::search::Hit { title: full.clone(), url: String::new(), snippet: full }; WEB_HITS];
-    identify::ask_request(&j.label, &j.found.page, &known).map_or(0.0, |req| identify::ask_worst_usd(m.as_ref(), &meter, &req))
+    let Some(req) = identify::ask_request(&j.label, &j.found.page, &known) else { return Some(0.0) };
+    Some(identify::ask_worst_usd(m.as_ref(), &meter, &req)).filter(|usd| *usd > 0.0)
 }
 
 /// search：题名、作者、年份还缺（联网补全开着）。先 OpenAlex 按题名搜（免费）：第一档认上的当查到的，第二档认上的只当候选给模型看，
@@ -1603,8 +1638,8 @@ fn search(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> R
         Err(_) if deps.cancel.load(Ordering::SeqCst) => return Ok(false),
         Err(HitsError::NoKey) => j.found.searched = true,
         Err(HitsError::Ask(usd)) => {
-            // 一行一张卡：同意了连读第一页一起同意，卡上写两样合计
-            j.found.spend_usd = Some(usd + model_quote(deps, j));
+            // 一行一张卡：同意了连读第一页一起同意，卡上写两样合计；读第一页算不出就整张卡写「算不出」
+            j.found.spend_usd = model_quote(deps, j).map(|m| usd + m);
             g.with(|c| save(c, j, &Next::ask("spend", "search"), &stamp))?;
             return Ok(false);
         }
@@ -1749,9 +1784,9 @@ fn model(g: &Guard, deps: &Deps, j: &mut Job, now: i64) -> Result<bool, String> 
         Err(e) if matches!(e.kind, ErrorKind::Network | ErrorKind::Busy) => {
             j.found.note = Some(format!("模型没读成：{}", e.message));
             match retry_later(j, now) {
-                // 先用手里有的入库，回头补时再读
+                // 先用手里有的入库（已经入库的等着），回头补时再读
                 Some(t) => {
-                    g.with(|c| save(c, j, &Next { next_try: Some(t), ..Next::go(COMPLETING, "write") }, &stamp))?;
+                    g.with(|c| save(c, j, &Next { next_try: Some(t), ..Next::go(COMPLETING, offline_step(j)) }, &stamp))?;
                     return Ok(false);
                 }
                 None => j.found.model_tried = true,

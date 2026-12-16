@@ -34,17 +34,15 @@ export function Page({ crumbs, actions, children }: { crumbs: { label: string; o
   );
 }
 
-type Tone = "plain" | "accent" | "warn" | "danger" | "ok";
+type Tone = "plain" | "warn" | "ok";
 
 const TONES: Record<Tone, string> = {
   plain: "",
-  accent: "is-accent",
   warn: "is-warn",
-  danger: "is-danger",
   ok: "is-ok",
 };
 
-/** 一个软的小胶囊：plain 淡底灰字；accent、ok 海蓝（ok 前面多一个点）；warn 金底；danger 梅红 */
+/** 一个软的小胶囊：plain 淡底灰字；ok 海蓝、前面一个点；warn 金底 */
 export function Badge({ tone = "plain", title, children }: { tone?: Tone; title?: string; children: React.ReactNode }) {
   return (
     <span title={title} className={`sk-badge ${TONES[tone]}`}>
@@ -53,13 +51,13 @@ export function Badge({ tone = "plain", title, children }: { tone?: Tone; title?
   );
 }
 
-/** 醒目的提示：淡底的一块，一句衬线的标题，下面可以列几条；提醒、出错的标题前有个三角 */
-export function Notice({ tone = "warn", title, items, children }: { tone?: "warn" | "danger" | "info"; title?: React.ReactNode; items?: string[]; children?: React.ReactNode }) {
+/** 醒目的提示：淡底的一块，一句衬线的标题（前有个三角），下面可以列几条 */
+export function Notice({ title, items }: { title?: React.ReactNode; items?: string[] }) {
   return (
-    <div className={`sk-notice is-${tone} selectable`}>
+    <div className="sk-notice is-warn selectable">
       {title && (
         <p className="sk-notice-t">
-          {tone !== "info" && <TriangleAlert size={14} />}
+          <TriangleAlert size={14} />
           <span>{title}</span>
         </p>
       )}
@@ -70,16 +68,14 @@ export function Notice({ tone = "warn", title, items, children }: { tone?: "warn
           ))}
         </ul>
       )}
-      {children && <div className="sk-notice-body">{children}</div>}
     </div>
   );
 }
 
-export function SectionTitle({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
+export function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
     <div className="sk-sec">
       <h2 className="sk-sec-t">{children}</h2>
-      {right}
     </div>
   );
 }

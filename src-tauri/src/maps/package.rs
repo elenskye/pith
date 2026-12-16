@@ -6,7 +6,7 @@
 //! - 导出：`.xmind` 把文件夹整个装回 zip（`manifest.json` 只在多了图时补上那几项，`metadata.json` 没有才补）；
 //!   `.mm`、OPML、Markdown 只导一张画布（`outline.rs`）。
 //! - 原文件只读；导入先在 `Maps/.import-…` 暂存里解压并校验，再将整张导图一次挪进 Maps，拍快照并记日志；
-//!   撤回这条日志时整个文件夹进废纸篓。没导完的暂存在下次导入时清掉。
+//!   撤回这条日志时整个文件夹进废纸篓。没导完的暂存在下次导入时、启动时清掉。
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -177,23 +177,38 @@ fn base_name(path: &Path) -> String {
     }
 }
 
-fn import_one(data: &Path, studio: &Studio, path: &Path) -> Result<ImportRow, String> {
-    let _guard = WriteGuard::take(studio)?;
-    let root = dir(studio);
+/// 调用方持有写锁。上次没导完的导入、没建成的冲突稿留下的暂存（`Maps/.import-<UID>.pith-map.tmp`、`.duplicate-…`）：
+/// 只清名字对得上的实际文件夹（下次导入时、启动时）
+pub(crate) fn clear_stages(studio: &Studio) -> Result<(), String> {
     maps_root(studio)?;
-    fs::create_dir_all(&root).map_err(|e| format!("建不了 Maps 文件夹：{e}"))?;
-    for entry in fs::read_dir(&root).map_err(|e| format!("读不了导图列表：{e}"))? {
+    let entries = match fs::read_dir(dir(studio)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("读不了导图列表：{e}")),
+    };
+    for entry in entries {
         let entry = entry.map_err(|e| format!("读不了导图列表：{e}"))?;
         if entry.file_name().to_str().is_some_and(|name| {
-            name.strip_prefix(".import-")
-                .and_then(|id| id.strip_suffix(".pith-map.tmp"))
-                .is_some_and(crate::common::is_uid)
+            [".import-", ".duplicate-"].iter().any(|prefix| {
+                name.strip_prefix(prefix)
+                    .and_then(|id| id.strip_suffix(".pith-map.tmp"))
+                    .is_some_and(crate::common::is_uid)
+            })
         })
             && entry.file_type().is_ok_and(|t| t.is_dir())
         {
             fs::remove_dir_all(entry.path()).map_err(|e| format!("清不了导入暂存：{e}"))?;
         }
     }
+    Ok(())
+}
+
+fn import_one(data: &Path, studio: &Studio, path: &Path) -> Result<ImportRow, String> {
+    let _guard = WriteGuard::take(studio)?;
+    let root = dir(studio);
+    maps_root(studio)?;
+    fs::create_dir_all(&root).map_err(|e| format!("建不了 Maps 文件夹：{e}"))?;
+    clear_stages(studio)?;
     let name = unique_name(studio, &base_name(path))?;
     let mut log = entry(&name, "import")?;
     let stage = root.join(format!(".import-{}.pith-map.tmp", log.id));
@@ -332,6 +347,9 @@ pub(super) fn duplicate(
             }
         }
         fs::write(stage.join(CONTENT), content).map_err(|e| format!("写不了导图正本：{e}"))?;
+        // 只有冲突稿走这里：放上标记（`super::conflict_of`）
+        fs::write(stage.join(super::CONFLICT_MARK), serde_json::json!({ "from": from }).to_string())
+            .map_err(|e| format!("写不了冲突稿的标记：{e}"))?;
         publish(data, studio, &stage, content, &mut log)
     })();
     if let Err(e) = placed {

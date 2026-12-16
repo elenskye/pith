@@ -3,9 +3,18 @@ import type { ChatPlanItem, ChatStep } from "@/shared/ipc";
 import { Check } from "lucide-react";
 import { Agent } from "@/shared/marks";
 
-/** 主对话逐格排开。并行子代理各成一组，各自显示做到哪一步。 */
+/** 主对话逐格排开。并行子代理各成一组，各自显示做到哪一步。连着的同名几格并成一格，后面跟次数 */
 export function Status({ steps, live, label }: { steps: ChatStep[]; live?: boolean; label?(step: ChatStep): string }) {
   if (steps.length === 0) return null;
+  const shown = (i: number) => label?.(steps[i]) ?? steps[i].text;
+  const same = (a: number, b: number) => steps[a].agent === steps[b].agent && shown(a) === shown(b);
+  /** 一串格子里连着同名的并成一段 */
+  const runs = (list: number[]) => list.reduce<number[][]>((out, i) => {
+    const last = out.at(-1);
+    if (last && same(last[last.length - 1], i)) last.push(i);
+    else out.push([i]);
+    return out;
+  }, []);
   const groups: number[][] = [];
   const active = new Map<string, number[]>();
   steps.forEach(({ delegate }, i) => {
@@ -21,24 +30,38 @@ export function Status({ steps, live, label }: { steps: ChatStep[]; live?: boole
     group.push(i);
     if (delegate.phase === "done") active.delete(delegate.id);
   });
-  const step = (i: number, running: boolean) => (
-    <span key={i} className={`pith-status-step ${running ? "is-run" : "is-done"}`} title={label ? steps[i].text : undefined}>
-      <Agent id={steps[i].agent} className="pith-agent" />
-      <span className={running ? "pith-shimmer" : ""}>{label?.(steps[i]) ?? steps[i].text}</span>
-    </span>
-  );
+  const step = (run: number[], running: boolean) => {
+    const i = run[run.length - 1];
+    const title = label ? [...new Set(run.map((j) => steps[j].text))].join("\n") : undefined;
+    return (
+      <span key={run[0]} className={`pith-status-step ${running ? "is-run" : "is-done"}`} title={title}>
+        <Agent id={steps[i].agent} className="pith-agent" />
+        <span className={running ? "pith-shimmer" : ""}>{shown(i)}</span>
+        {run.length > 1 && <span className="num">{run.length}</span>}
+      </span>
+    );
+  };
+  // 不属于子代理的格子：连着同名的并起来（中间隔着子代理那一组的不并）
+  const items = groups.reduce<{ group: number[]; delegated: boolean }[]>((out, group) => {
+    const delegated = !!steps[group[0]].delegate;
+    const last = out.at(-1);
+    if (!delegated && last && !last.delegated && same(last.group[last.group.length - 1], group[0])) last.group.push(group[0]);
+    else out.push({ group: [...group], delegated });
+    return out;
+  }, []);
   return (
     <p className="pith-status">
-      {groups.map(([first, ...rest]) => {
-        if (!steps[first].delegate) return step(first, !!live && first === steps.length - 1);
+      {items.map(({ group, delegated }) => {
+        if (!delegated) return step(group, !!live && group[group.length - 1] === steps.length - 1);
+        const [first, ...rest] = group;
         const last = rest.at(-1) ?? first;
         const running = !!live && steps[last].delegate?.phase !== "done";
         return (
           <span key={first} className="pith-delegate">
-            {step(first, running && last === first)}
+            {step([first], running && last === first)}
             {rest.length > 0 && (
               <span className="pith-delegate-steps">
-                {rest.map((i) => step(i, running && i === last))}
+                {runs(rest).map((run) => step(run, running && run[run.length - 1] === last))}
               </span>
             )}
           </span>

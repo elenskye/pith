@@ -1,0 +1,65 @@
+/* 一次性的 AI 小窗（导图小窗、阅读器侧栏，3.4.0 第 6、8 期）共用的对话记录和输入框（src/aside/AsideChat.tsx）；颜色、字、间距只从变量取 */
+.ai-log { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.ai-you {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  background: var(--color-tint);
+  color: var(--color-text);
+  font: 400 var(--text-item)/var(--leading-item) var(--font-sans);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-log > :first-child { margin-top: 0; }
+.ai-said { margin-top: var(--space-2); }
+.ai-said .pith-status { margin-top: var(--space-2); font-size: var(--text-small); }
+.ai-said .pith-p { margin-top: var(--space-2); font-size: var(--text-item); line-height: var(--leading-item); overflow-wrap: anywhere; }
+.ai-note { margin-top: var(--space-1); color: var(--color-text-3); font: 400 var(--text-small)/var(--leading-item) var(--font-sans); }
+.ai-input { display: flex; flex: none; flex-direction: column; gap: var(--space-2); }
+.ai-input textarea.pith-field { width: 100%; min-height: calc(var(--space-7) + var(--space-3)); resize: none; font: 400 var(--text-item)/var(--leading-item) var(--font-sans); }
+.ai-acts { display: flex; justify-content: flex-end; gap: var(--space-2); }
+
+/* 阅读器的 AI 侧栏（3.4.0 第 8 期）：右边整高一栏，左边线能拖宽窄（记在 localStorage）；把正文挤窄，窗口太窄时浮在正文上。
+   组件引的样式排在 bundle.css 前面，所以压 .pith-panel、.pith-iconbtn 的都多写一层类 */
+.ai-side.pith-panel {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  padding: var(--space-3);
+  overflow: hidden;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
+  box-shadow: none;
+  animation: ai-side-in .32s var(--out) both;
+}
+.ai-side.pith-panel[hidden] { display: none; }
+.ai-side.pith-panel.is-over { position: absolute; top: 0; right: 0; bottom: 0; box-shadow: var(--shadow-lg); }
+.ai-side-edge { position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; width: var(--space-2); cursor: ew-resize; touch-action: none; }
+.ai-side-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: transparent; transition: background-color .2s; }
+.ai-side-edge:hover::after, .ai-side-edge.is-on::after { background: var(--color-line-2); }
+.ai-side-top { display: flex; flex: none; justify-content: flex-end; }
+.ai-side-top .pith-iconbtn { width: var(--space-5); height: var(--space-5); border-radius: var(--radius-s); }
+.ai-side-top .pith-iconbtn > svg { width: var(--text-item); height: var(--text-item); }
+.ai-quote { display: flex; align-items: center; gap: var(--space-1); min-width: 0; padding-left: var(--space-2); border-left: 2px solid var(--color-line-2); color: var(--color-text-3); font: 400 var(--text-small)/var(--leading-item) var(--font-sans); }
+.ai-quote > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ai-quote > button { flex: none; display: grid; place-items: center; width: var(--space-4); height: var(--space-4); border-radius: var(--radius-s); color: var(--color-text-3); }
+.ai-quote > button:hover { color: var(--color-text); }
+.ai-quote > button > svg { width: var(--text-small); height: var(--text-small); }
+/* 开侧栏的按钮：图标用方案的 icons/ai */
+.ai-toggle .mark, .rd-btn .mark.rd-ai { width: var(--space-4); height: var(--space-4); }
+.ai-toggle[aria-expanded="true"] { color: var(--color-text); }
+@keyframes ai-side-in { from { opacity: 0; transform: translateX(var(--space-3)); } }
+@media (prefers-reduced-motion: reduce) {
+  .ai-side.pith-panel { animation: none; }
+  .ai-side-edge::after { transition: none; }
+}
+/* 读书页：正文一栏 + 侧栏，开侧栏的按钮在正文那一栏的右上角 */
+.book-screen { display: flex; }
+.book-main { position: relative; flex: 1; min-width: 0; }
+.pith-iconbtn.book-ai-btn { position: absolute; top: var(--space-3); right: var(--space-3); z-index: 6; }

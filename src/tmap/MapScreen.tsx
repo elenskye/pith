@@ -110,11 +110,14 @@ export default function MapScreen() {
       if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "j" || typing(event.target)) return;
       event.preventDefault();
       setAiRequest(null);
-      setAiOpen((open) => !open);
+      if (aiOpen) {
+        setAiOpen(false);
+        map.focus();
+      } else setAiOpen(true);
     };
     window.addEventListener("keydown", toggle);
     return () => window.removeEventListener("keydown", toggle);
-  }, [map]);
+  }, [map, aiOpen]);
 
   useEffect(() => { if (!map) { setAiOpen(false); setInitOpen(false); } }, [map]);
   const sheetId = map ? active.current?.sheetId ?? String(current?.sheet ?? 0) : "";
@@ -382,7 +385,11 @@ export default function MapScreen() {
       </div>}
       {map && <>
         <button className="pith-iconbtn pith-ink tm-side-btn tm-ai-btn" aria-label="AI" aria-expanded={aiOpen}
-          aria-keyshortcuts="Meta+J" onClick={() => { setAiRequest(null); setAiOpen((open) => !open); }}><Mark path="icons/ai" /></button>
+          aria-keyshortcuts="Meta+J" onClick={() => {
+            setAiRequest(null);
+            if (aiOpen) { setAiOpen(false); map.focus(); }
+            else setAiOpen(true);
+          }}><Mark path="icons/ai" /></button>
         <button id="m-side-btn" className="pith-iconbtn pith-ink tm-side-btn" aria-label="开合格式侧栏"
           aria-expanded={side} aria-controls="m-side" onClick={() => {
             localStorage.setItem(sideKey, side ? "closed" : "open");

@@ -20,6 +20,8 @@ pub const DEFS_KEY: &str = "model.defs";
 pub const PRESETS_KEY: &str = "model.presets";
 pub const SLOTS_KEY: &str = "model.slots";
 pub const RATE_KEY: &str = "model.cny_per_usd";
+/// 汇率能填的范围（设置页的输入框从 `ModelStatus` 取，不另写）
+pub const RATE_RANGE: (f64, f64) = (1.0, 20.0);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,7 +83,7 @@ impl Preset {
 pub enum Slot {
     /// 对话默认预设
     Chat,
-    /// 导入文献库时读 PDF 第一页、认题名作者年份
+    /// 智能导入的最后一步：照查到的补齐、规范
     Import,
     #[serde(rename = "subagent_worker")]
     Worker,
@@ -91,10 +93,12 @@ pub enum Slot {
     Auditor,
     /// 导图页的 AI 小窗（3.4.0 第 6 期）：没设时退回「对话」那一格
     Map,
+    /// 原文阅读器的 AI 侧栏（3.4.0 第 8 期）：没设时退回「对话」那一格
+    Reader,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 6] = [Slot::Chat, Slot::Import, Slot::Worker, Slot::Member, Slot::Auditor, Slot::Map];
+    pub const ALL: [Slot; 7] = [Slot::Chat, Slot::Import, Slot::Worker, Slot::Member, Slot::Auditor, Slot::Map, Slot::Reader];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -104,6 +108,7 @@ impl Slot {
             Slot::Member => "子代理 · 重活",
             Slot::Auditor => "子代理 · 审查",
             Slot::Map => "导图",
+            Slot::Reader => "阅读",
         }
     }
 }
@@ -146,7 +151,7 @@ pub const HAIKU: &str = "haiku";
 /// 「导入文献库」那一格从旧默认「日常」改成「快读 · Haiku」做过了（一次；站主以后改回去不再动）
 const IMPORT_HAIKU_KEY: &str = "model.slots.import_haiku";
 
-/// 各用途推荐的预设。「导图」不推荐、空着（跟「对话」那一格走）
+/// 各用途推荐的预设。「导图」「阅读」不推荐、空着（跟「对话」那一格走）
 pub fn recommended_slots() -> BTreeMap<Slot, String> {
     Slot::ALL
         .into_iter()
@@ -156,7 +161,7 @@ pub fn recommended_slots() -> BTreeMap<Slot, String> {
                 Slot::Chat | Slot::Worker => DAILY,
                 Slot::Member => "qwen",
                 Slot::Auditor => "neon",
-                Slot::Map => return None,
+                Slot::Map | Slot::Reader => return None,
             };
             Some((s, id.to_string()))
         })
@@ -208,7 +213,7 @@ fn to_haiku_once(c: &Connection, done_key: &str, slot: &str, from: &str) -> Resu
 }
 
 /// 存着的「用在哪」：认得的格子照读；2.0.0 第 15 期拿掉的「编码」格（`coding`）、3.0.0 拿掉的「概念研究」「联网搜索」（`concept`、`web`）、
-/// 子代理的四格（`find`、`subagent`、`worker`、`review`）和别的不认得的键跳过，不报错，下次存时不再写回去
+/// 「Word 排版」「事实调查」（`format`、`research_work`）、子代理的四格（`find`、`subagent`、`worker`、`review`）和别的不认得的键跳过，不报错，下次存时不再写回去
 fn slots_of(json: &str) -> BTreeMap<Slot, String> {
     let raw: BTreeMap<String, String> = serde_json::from_str(json).unwrap_or_default();
     raw.into_iter().filter_map(|(k, v)| serde_json::from_value::<Slot>(serde_json::Value::String(k)).ok().map(|s| (s, v))).collect()
@@ -280,7 +285,7 @@ pub fn load_in(c: &Connection) -> Result<Setup, String> {
             }
         }
     }
-    let cny_per_usd = get(c, RATE_KEY).and_then(|v| v.parse::<f64>().ok()).filter(|r| (1.0..=20.0).contains(r)).unwrap_or(CNY_PER_USD);
+    let cny_per_usd = get(c, RATE_KEY).and_then(|v| v.parse::<f64>().ok()).filter(|r| (RATE_RANGE.0..=RATE_RANGE.1).contains(r)).unwrap_or(CNY_PER_USD);
     catalog::register(&defs, cny_per_usd);
     Ok(Setup { defs, presets, slots, cny_per_usd })
 }
@@ -332,7 +337,16 @@ impl Setup {
     /// 导图小窗用哪个（3.4.0 第 6 期）：「导图」格选了、模型能用就用它；不然退回「对话」那一格（第二项为真）。
     /// 和子代理三格退回的做法一样
     pub fn map_pick(&self, ready: impl Fn(Provider) -> bool) -> (Pick, bool) {
-        match self.delegate_pick(Slot::Map, ready) {
+        self.or_chat(Slot::Map, ready)
+    }
+
+    /// 阅读器 AI 侧栏用哪个（3.4.0 第 8 期）：「阅读」格，退回的做法和「导图」一样
+    pub fn reader_pick(&self, ready: impl Fn(Provider) -> bool) -> (Pick, bool) {
+        self.or_chat(Slot::Reader, ready)
+    }
+
+    fn or_chat(&self, slot: Slot, ready: impl Fn(Provider) -> bool) -> (Pick, bool) {
+        match self.delegate_pick(slot, ready) {
             Some(p) => (p, false),
             None => (self.pick(Slot::Chat), true),
         }
@@ -401,18 +415,18 @@ pub fn save_preset(c: &Connection, mut p: Preset) -> Result<Setup, String> {
     load_in(c)
 }
 
-/// 删预设：「用在哪」有格子在用就不删；切换过的对话跟回默认预设
+/// 删预设：「用在哪」用着它的格子清掉，照没设时的规矩退回（`load_in`）；切换过的对话跟回默认预设
 pub fn delete_preset(c: &Connection, id: &str) -> Result<Setup, String> {
     let mut s = load_in(c)?;
-    let used: Vec<&str> = s.slots.iter().filter(|(_, v)| v.as_str() == id).map(|(k, _)| k.label()).collect();
-    if !used.is_empty() {
-        return Err(format!("「{}」在用这个预设，先在「用在哪」换成别的。", used.join("」「")));
-    }
     if s.presets.len() <= 1 {
         return Err("至少留一个预设。".into());
     }
     s.presets.retain(|p| p.id != id);
+    s.slots.retain(|_, v| v != id);
+    let tx = crate::common::Tx::begin(c)?;
     put(c, PRESETS_KEY, &s.presets)?;
+    put(c, SLOTS_KEY, &s.slots)?;
+    tx.commit()?;
     load_in(c)
 }
 
@@ -427,7 +441,7 @@ pub fn set_slot(c: &Connection, slot: Slot, preset: &str) -> Result<Setup, Strin
 }
 
 pub fn set_rate(c: &Connection, cny_per_usd: f64) -> Result<Setup, String> {
-    if !(1.0..=20.0).contains(&cny_per_usd) {
+    if !(RATE_RANGE.0..=RATE_RANGE.1).contains(&cny_per_usd) {
         return Err("汇率写 1 到 20 之间的数（1 美元 = 多少元）。".into());
     }
     crate::metadata::put_setting(c, RATE_KEY, Some(&format!("{cny_per_usd}")))?;
@@ -498,6 +512,25 @@ mod tests {
         assert!(s.map_pick(|_| true).1);
         assert_eq!(Slot::Map.label(), "导图");
         assert_eq!(serde_json::to_value(Slot::Map).unwrap(), "map");
+    }
+
+    /// 「阅读」格（3.4.0 第 8 期）：新装空着，退回「对话」那一格；设了就用它，不碰「导图」那一格
+    #[test]
+    fn reader_slot_falls_back_to_the_chat_slot() {
+        let c = db();
+        let s = load_in(&c).unwrap();
+        assert!(!s.slots.contains_key(&Slot::Reader), "新装空着");
+        let (pick, fallback) = s.reader_pick(|_| true);
+        assert!(fallback);
+        assert_eq!(pick.model.api_model, s.pick(Slot::Chat).model.api_model);
+        let s = set_slot(&c, Slot::Reader, "haiku").unwrap();
+        let (pick, fallback) = s.reader_pick(|_| true);
+        assert!(!fallback);
+        assert_eq!(pick.model.api_model, s.pick_of("haiku").model.api_model);
+        assert!(s.reader_pick(|p| p != pick.model.provider).1, "模型没密钥：退回对话那格");
+        assert!(s.map_pick(|_| true).1, "「导图」照旧空着");
+        assert_eq!(Slot::Reader.label(), "阅读");
+        assert_eq!(serde_json::to_value(Slot::Reader).unwrap(), "reader");
     }
 
     #[test]
@@ -574,10 +607,10 @@ mod tests {
         // 用在哪
         let s = set_slot(&c, Slot::Import, &p.id).unwrap();
         assert_eq!(s.pick(Slot::Import).model.api_model, "moonshotai/kimi-k3.2-pro");
-        assert!(delete_preset(&c, &p.id).unwrap_err().contains("导入文献库"));
-        set_slot(&c, Slot::Import, HAIKU).unwrap();
+        // 用着也删得掉：那一格退回推荐的
         let s = delete_preset(&c, &p.id).unwrap();
         assert!(s.preset(&p.id).is_none());
+        assert_eq!(s.slots[&Slot::Import], HAIKU);
         // 关不掉的不能关
         assert!(save_preset(&c, Preset { think: false, ..s.preset(EMBER).unwrap().clone() }).unwrap_err().contains("关不掉"));
     }
@@ -619,7 +652,7 @@ mod tests {
         let json = r#"{"chat":"qwen","coding":"terra","subagent":"haiku","find":"ember","web":"ember","import":"step","research_work":"daily","concept":"kimi","format":"daily","review":"terra","worker":"daily"}"#;
         crate::metadata::put_setting(&c, SLOTS_KEY, Some(json)).unwrap();
         let s = load_in(&c).unwrap();
-        assert_eq!(s.slots.len(), Slot::ALL.len() - 1, "「导图」不推荐，空着");
+        assert_eq!(s.slots.len(), Slot::ALL.len() - 2, "「导图」「阅读」不推荐，空着");
         assert_eq!(s.of(Slot::Import).unwrap().id, "step", "别的格子照读");
         // 再存一格：旧的几格不再写回去
         let s = set_slot(&c, Slot::Import, "step").unwrap();
@@ -639,12 +672,20 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_used_by_the_chat_slot_cannot_be_deleted() {
+    fn deleting_a_preset_in_use_falls_its_slots_back() {
         let c = db();
         load_in(&c).unwrap();
         assert_eq!(load_in(&c).unwrap().slots[&Slot::Chat], DAILY);
         set_slot(&c, Slot::Chat, "kimi").unwrap();
-        assert!(delete_preset(&c, "kimi").unwrap_err().contains("对话"));
+        set_slot(&c, Slot::Map, "kimi").unwrap();
+        set_slot(&c, Slot::Member, "kimi").unwrap();
+        let s = delete_preset(&c, "kimi").unwrap();
+        assert_eq!(s.slots[&Slot::Chat], DAILY, "对话格退回日常");
+        assert!(!s.slots.contains_key(&Slot::Map), "导图格清掉，运行时跟对话");
+        assert_eq!(s.slots[&Slot::Member], "qwen", "子代理格照没设时退回推荐的");
+        // 「日常」也删了：对话格退回第一个
+        let s = delete_preset(&c, DAILY).unwrap();
+        assert_eq!(s.slots[&Slot::Chat], s.presets[0].id);
         assert!(delete_preset(&c, "step").is_ok());
     }
 }

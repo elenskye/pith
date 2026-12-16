@@ -80,8 +80,8 @@ const PAIRS: [number, number][] = [
   [14, 8],
 ];
 const UNIT_ALIGN = [
-  { unit: 0, otherUnit: 0, method: "exact" as const, confidence: 1, low: false, merged: 0 },
-  { unit: 2, otherUnit: 1, method: "fitted" as const, confidence: 0.82, low: false, merged: 1 },
+  { unit: 0, otherUnit: 0 },
+  { unit: 2, otherUnit: 1 },
 ];
 
 /** 模拟文献库里那两本书（mockIpc.ts 的条目 6、7，附件 104、105） */
@@ -89,7 +89,7 @@ const BOOKS = { en: { item: 6, attachment: 104 }, zh: { item: 7, attachment: 105
 
 type Stored = { summary: ConceptTextSummary; text: MText };
 function summary(uid: string, t: MText, itemId: number | null, attachmentId: number | null, originalUid: string | null, translationUid: string | null): ConceptTextSummary {
-  return { uid, title: t.title, language: t.language, format: t.format, itemId, itemTitle: t.title, attachmentId, numbering: t.numbering, pageSource: t.pageSource, hasPages: t.pageSource !== "none", originalUid, translationUid, converter: null, warnings: [] };
+  return { uid, title: t.title, language: t.language, format: t.format, itemId, itemTitle: t.title, attachmentId, numbering: t.numbering, hasPages: t.pageSource !== "none", originalUid, translationUid };
 }
 const texts: Stored[] = [
   { summary: summary("T-en", EN, BOOKS.en.item, BOOKS.en.attachment, null, "T-zh"), text: EN },
@@ -134,9 +134,7 @@ const count = (t: MText, unit: number, role: Para["role"]) => t.paragraphs.filte
 
 function unitInfos(uid: string): ConceptUnitInfo[] {
   const t = textOf(uid).text;
-  const al = aligned(uid);
   return t.units.map((u) => {
-    const a = al ? UNIT_ALIGN.find((x) => x.unit === u.index) : undefined;
     const pages = t.paragraphs.filter((x) => x.unit === u.index && x.page).map((x) => x.page!);
     return {
       index: u.index,
@@ -146,11 +144,6 @@ function unitInfos(uid: string): ConceptUnitInfo[] {
       sidenotes: count(t, u.index, "sidenote"),
       notes: count(t, u.index, "note"),
       pages: pages.length ? [pages[0], pages[pages.length - 1]] : null,
-      aligned: a ? true : null,
-      otherCount: a ? count(ZH, a.otherUnit, "body") : null,
-      method: a ? a.method : null,
-      confidence: a ? a.confidence : null,
-      low: a ? a.low : null,
     };
   });
 }
@@ -193,10 +186,10 @@ const ticketOf = (ticket: unknown) => tickets.get(ticket as number) ?? fail("这
 const view = (x: Para, partners: number[]): ConceptPara => ({ seq: x.seq, key: x.key, role: x.role, text: x.text, page: x.page, breaks: x.breaks, attached: x.attached, partners });
 
 export const bookHandlers: Record<string, (a: Args) => unknown> = {
-  concept_text_settings: () => ({ settings, mathpixPageUsd: 0.005 }),
+  concept_text_settings: () => ({ settings, mathpixPageUsd: 0.005, pdfPageRange: [1, 2000] }),
   concept_text_settings_set: ({ settings: s }) => {
     settings = s as ConceptTextSettings;
-    return { settings, mathpixPageUsd: 0.005 };
+    return { settings, mathpixPageUsd: 0.005, pdfPageRange: [1, 2000] };
   },
   concept_text_prepare: ({ attachmentId }) => {
     const id = attachmentId as number;
@@ -251,17 +244,8 @@ export const bookHandlers: Record<string, (a: Args) => unknown> = {
   concept_attachment_text: ({ attachmentId }) => existingOf(attachmentId as number),
   concept_text_get: ({ uid }): ConceptTextView => {
     const t = textOf(uid as string);
-    const al = aligned(uid as string);
     const tr = partnerOf(uid as string);
-    return {
-      summary: t.summary,
-      units: unitInfos(uid as string),
-      translation: tr?.summary ?? null,
-      alignedUnits: al ? UNIT_ALIGN.length : 0,
-      mismatchedUnits: [],
-      fittedUnits: al ? UNIT_ALIGN.filter((u) => u.method === "fitted").length : 0,
-      lowUnits: [],
-    };
+    return { summary: t.summary, units: unitInfos(uid as string), translation: tr?.summary ?? null };
   },
   concept_unit_get: ({ uid, unit, translation: requested }): ConceptUnitView => {
     const t = textOf(uid as string);
@@ -276,8 +260,6 @@ export const bookHandlers: Record<string, (a: Args) => unknown> = {
       paragraphs,
       translation,
       aligned: !!ua,
-      merged: ua?.merged ?? 0,
-      unmatched: 0,
     };
   },
   local_status: (): LocalStatus => ({ mode: "mock", dir: "~/Pith Dev/Studio/LLM", embedding: { key: "mock-embedding", id: "mock/embedding", name: "模拟向量模型", context: 8192, dimension: 256, query: null, task: null, candidates: null, documentTokens: null, queryTokens: null }, rerank: { key: "mock-rerank", id: "mock/rerank", name: "模拟重排模型", context: 8192, dimension: null, query: null, task: null, candidates: null, documentTokens: null, queryTokens: null }, embeddingRunning: true, rerankRunning: true, issue: null }),

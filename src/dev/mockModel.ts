@@ -57,9 +57,11 @@ const SLOTS: { id: PresetSlot; label: string }[] = [
   { id: "subagent_member", label: "子代理 · 重活" },
   { id: "subagent_auditor", label: "子代理 · 审查" },
   { id: "map", label: "导图" },
+  { id: "reader", label: "阅读" },
 ];
-// 「导图」空着：退回「对话」那一格
-const slots: Record<PresetSlot, string> = { chat: "daily", import: "haiku", subagent_worker: "daily", subagent_member: "qwen", subagent_auditor: "neon", map: "" };
+// 「导图」「阅读」空着：退回「对话」那一格
+const RECOMMENDED_SLOTS: Record<PresetSlot, string> = { chat: "daily", import: "haiku", subagent_worker: "daily", subagent_member: "qwen", subagent_auditor: "neon", map: "", reader: "" };
+const slots: Record<PresetSlot, string> = { ...RECOMMENDED_SLOTS };
 
 const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cny?: boolean }[] = [
   { id: "anthropic", label: "Anthropic", key: "anthropic" },
@@ -119,6 +121,9 @@ const status = (): ModelStatus => ({
   cnyPerUsd: rate,
   budgetUsd: budget,
   rounds,
+  budgetRange: [1, 50],
+  roundsRange: [5, 200],
+  rateRange: [1, 20],
 });
 
 const day = (d: number, h: number) => `2026-11-${String(d).padStart(2, "0")}T${String(h).padStart(2, "0")}:12:00.000Z`;
@@ -224,11 +229,17 @@ export const modelHandlers: Record<string, (a: Args) => unknown> = {
     presets = i >= 0 ? presets.map((x) => (x.id === p.id ? p : x)) : [...presets, p];
     return status();
   },
+  // 用着的格子照没设时退回：推荐的还在用推荐的；不然对话、导入退回「日常」（没了用第一个），别的清空（运行时跟对话）
   model_preset_delete: ({ id }) => {
-    const used = SLOTS.filter((x) => slots[x.id] === id).map((x) => x.label);
-    if (used.length) throw `「${used.join("」「")}」在用这个预设，先在「用在哪」换成别的。`;
     if (presets.length <= 1) throw "至少留一个预设。";
     presets = presets.filter((p) => p.id !== id);
+    const has = (p: string) => presets.some((x) => x.id === p);
+    const fallback = has("daily") ? "daily" : presets[0].id;
+    for (const x of SLOTS) {
+      if (slots[x.id] !== id) continue;
+      const rec = RECOMMENDED_SLOTS[x.id];
+      slots[x.id] = rec && has(rec) ? rec : x.id === "chat" || x.id === "import" ? fallback : "";
+    }
     return status();
   },
   model_slot_set: ({ slot, preset }) => {

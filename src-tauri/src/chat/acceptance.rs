@@ -113,7 +113,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
     let model = HttpModel::new(main.model, credential(), vertex.as_ref()).unwrap();
     let uid = match earlier {
         Some(u) => u,
-        None => state.with_db(|c| store::create(c, question, None, None, &crate::text::now_iso())).unwrap(),
+        None => state.with_db(|c| store::create(c, question, &crate::text::now_iso())).unwrap(),
     };
     let (conv, instructions) = state
         .with_db(|c| {

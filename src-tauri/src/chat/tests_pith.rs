@@ -94,6 +94,32 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
     }
 }
 
+/// 真发出去的请求（`specs_for`，不是 `tools()`）里的 Pith 自有工具和 MCP 列给 Pith 这一家的：名字、顺序、说明、参数一样；
+/// 只差对话由程序填的 `model`（请求里拿掉，MCP 照清单要）。看得了图和看不了图的模型一样
+#[test]
+fn the_request_and_mcp_carry_the_same_pith_tools_and_params() {
+    let (_dir, state) = app("pith-same-specs");
+    let toolbox = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+    let catalogs = Catalogs::new(&state);
+    let mut client = Client::pith();
+    let list = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+    let listed: Vec<&Value> = list["tools"].as_array().unwrap().iter().filter(|t| t["name"].as_str().unwrap().starts_with("pith_")).collect();
+    for vision in [true, false] {
+        let sent: Vec<_> = toolbox.specs_for(vision).into_iter().filter(|s| s.name.starts_with("pith_")).collect();
+        let names = |v: Vec<&str>| v.join(",");
+        assert_eq!(names(sent.iter().map(|s| s.name.as_str()).collect()), names(listed.iter().map(|t| t["name"].as_str().unwrap()).collect()), "同一份、同一个顺序");
+        for (s, l) in sent.iter().zip(&listed) {
+            assert_eq!(s.description, l["description"].as_str().unwrap(), "{}", s.name);
+            let mut want = l["inputSchema"].clone();
+            let filled = want["properties"].as_object_mut().is_some_and(|p| p.remove("model").is_some());
+            if filled && let Some(required) = want["required"].as_array_mut() {
+                required.retain(|r| r != "model");
+            }
+            assert_eq!(s.input_schema, want, "{}", s.name);
+        }
+    }
+}
+
 #[test]
 fn conversation_supplies_the_exact_model_to_studio_writes() {
     use crate::harness::tools::Env;
@@ -160,7 +186,7 @@ fn a_chat_search_hit_enters_the_ledger_and_brings_its_page_image() {
         })
         .unwrap();
     let word = "Glaciers".to_string();
-    let conv = state.with_db(|c| store::create(c, "山谷", None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "山谷", NOW)).unwrap();
     state.with_db(|c| store::add_message(c, &conv, "you", &json!({ "text": "山谷", "sent": "山谷" }), NOW)).unwrap();
 
     let cancel = AtomicBool::new(false);
@@ -256,4 +282,102 @@ fn permissions_saved_under_old_names_read_as_the_new_ones() {
     assert!(keys.iter().all(|k| k.starts_with("pith_") || !k.starts_with("library_")), "{keys:?}");
     assert_eq!(stored["pith_library_update"], "never");
     assert_eq!(stored["pith_library_collect"], "ask");
+}
+
+/// 服务端回报的模型和预设不一样（服务端回退）：Studio 写入记回报的那个；停在卡上、重开 App 才答的也照卡上记的
+#[test]
+fn studio_writes_record_the_model_the_service_reported() {
+    use crate::gateway::{GateError, Delta, Model, Reply, Request, catalog::ModelSpec};
+    use crate::harness::ask::{Answer, Reply as AskReply};
+    struct Served(MockModel, &'static str);
+    impl Model for Served {
+        fn spec(&self) -> &'static ModelSpec {
+            self.0.spec()
+        }
+        fn is_mock(&self) -> bool {
+            true
+        }
+        fn send(&self, req: &Request, on: &mut dyn FnMut(Delta), cancel: &AtomicBool) -> Result<Reply, GateError> {
+            self.0.send(req, on, cancel).map(|r| Reply { model: self.1.into(), ..r })
+        }
+    }
+    const SERVED: &str = "claude-sonnet-5-5-fallback";
+    let (_dir, state) = app("pith-served-model");
+    let conv = state.with_db(|c| store::create(c, "记模型", NOW)).unwrap();
+    access::set(&state, "pith", "pith_save_chat", Setting::Permission(Level::Ask)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let note = "---\nclaim: 回退\nconfidence: 高\n---\n## 结论\n## 依据\n";
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    assert_ne!(spec.api_model, SERVED);
+    let run_with = |answer: super::tests_perms::Answering, title: &'static str| {
+        let env = super::tests_perms::scripted(&state, &conv, &cancel, answer);
+        let model = Served(MockModel::with_brain(spec, super::tests_perms::calls(vec![
+            ("pith_save_note", json!({ "markdown": note })),
+            ("pith_save_chat", json!({ "title": title, "summary": format!("{title}的摘要。") })),
+        ])), SERVED);
+        let meter = Meter::new(&state.paths.root, 30.0);
+        let sink = |_: harness::Event| {};
+        let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+        let tb = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+        let o = harness::run(&ctx, &prompt::system(""), &tb, vec![Message::user("存")], "chat");
+        let cards = env.cards.lock().unwrap().clone();
+        (o, cards)
+    };
+    // 当场答：两件都记回报的模型
+    let (o, cards) = run_with(super::tests_perms::check(None), "回退");
+    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].model, SERVED);
+    let studio = state.studio();
+    let logs = crate::notes::log_list(&studio, 20).unwrap();
+    assert_eq!(logs.len(), 2, "{logs:?}");
+    assert!(logs.iter().all(|r| r.entry.model == SERVED), "{logs:?}");
+
+    // 停在卡上、重开以后才答（这时没有在跑的一轮）：照卡上记的
+    let (o, cards) = run_with(Box::new(|_| AskReply::Interrupted), "重开以后");
+    assert!(o.waiting);
+    let env = super::tests_perms::scripted(&state, &conv, &cancel, super::tests_perms::nobody());
+    let model = MockModel::with_brain(spec, super::tests_perms::calls(Vec::new()));
+    let meter = Meter::new(&state.paths.root, 30.0);
+    let sink = |_: harness::Event| {};
+    let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let tb = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+    let card = cards.last().unwrap();
+    let a = Answer { kind: "change".into(), checked: card.changes.iter().map(|i| i.id.clone()).collect(), ..Default::default() };
+    let (text, error, _) = harness::perms::settle(&ctx, &tb, card, &a);
+    assert!(!error, "{text}");
+    let logs = crate::notes::log_list(&studio, 20).unwrap();
+    assert_eq!(logs.len(), 4, "{text} {:?}", logs.iter().map(|r| (&r.entry.kind, &r.entry.path)).collect::<Vec<_>>());
+    assert!(logs.iter().all(|r| r.entry.model == SERVED), "{logs:?}");
+}
+
+/// 旧对话编辑后重答：3.4.0 以前的 `/format:*`、退役的项目技能不静默丢掉，给模型一句照实的话（排版指去 /pith-format）
+#[test]
+fn an_edited_message_with_a_retired_command_says_it_is_gone() {
+    let c = crate::db::tests::memory_db();
+    let dir = temp_dir("pith-gone-command");
+    let uid = store::create(&c, "旧对话", NOW).unwrap();
+    let conv = store::get(&c, &uid).unwrap();
+    let body = |cmd: &str| run::you_body_with(&c, &dir, &conv, "照学校的格式排一下", "2026-12-16", Some(cmd), None, &[]).unwrap();
+    let format = body("/format:thesis");
+    let sent = format["sent"].as_str().unwrap();
+    assert!(sent.contains("/format:thesis") && sent.contains("/pith-format"), "{sent}");
+    assert!(format.get("command").is_none(), "没有的命令不记成用过的");
+    let skill = body("/old-project-skill");
+    let sent = skill["sent"].as_str().unwrap();
+    assert!(sent.contains("/old-project-skill") && sent.contains("已经没有了") && !sent.contains("/pith-format"), "{sent}");
+    // 没带命令的照旧
+    let plain = run::you_body_with(&c, &dir, &conv, "照学校的格式排一下", "2026-12-16", None, None, &[]).unwrap();
+    assert!(!plain["sent"].as_str().unwrap().contains("已经没有了"));
+}
+
+/// 旧对话里改了名、退役的工具：续答重算时也算过程话（执行清单只认新名）
+#[test]
+fn old_tool_names_still_count_as_gathering_in_history() {
+    let tb = Toolbox::for_chat(false);
+    for old in ["format_plan", "format_apply", "library_update", "library_tag", "report_write", "write_file", "kb_add"] {
+        assert!(tb.gathers(old), "{old}");
+        assert!(!tb.has(old), "{old} 不在执行清单里");
+    }
+    assert!(!tb.gathers("update_plan"));
 }

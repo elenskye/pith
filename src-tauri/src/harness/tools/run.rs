@@ -25,7 +25,7 @@ impl Toolbox {
         let flush_reads = |reads: &mut Vec<usize>, results: &mut Vec<Option<ToolOut>>| {
             for chunk in reads.chunks(ctx.limits.parallel.max(1)) {
                 std::thread::scope(|s| {
-                    let handles: Vec<_> = chunk.iter().map(|&i| (i, s.spawn(move || self.run_one(ctx, &calls[i].1, &calls[i].2)))).collect();
+                    let handles: Vec<_> = chunk.iter().map(|&i| (i, s.spawn(move || self.run_billed(ctx, &calls[i].1, &calls[i].2)))).collect();
                     for (i, h) in handles {
                         results[i] = Some(h.join().unwrap_or_else(|_| ToolOut::error("工具出了内部错误。")));
                     }
@@ -90,7 +90,7 @@ impl Toolbox {
                 Some(_) => {
                     flush_reads(&mut reads, &mut results);
                     flush_delegates(&mut delegates, &mut results);
-                    results[i] = Some(self.run_one(ctx, name, input));
+                    results[i] = Some(self.run_billed(ctx, name, input));
                 }
                 None => results[i] = Some(ToolOut::error(format!("没有叫 {name} 的工具。"))),
             }
@@ -98,6 +98,14 @@ impl Toolbox {
         flush_reads(&mut reads, &mut results);
         flush_delegates(&mut delegates, &mut results);
         results.into_iter().map(|r| r.unwrap_or_else(|| ToolOut::error("工具没有执行。"))).collect()
+    }
+
+    /// 跑一个，数这一次联网记了多少账（[`ToolOut::cost_usd`]）
+    fn run_billed(&self, ctx: &Ctx, name: &str, input: &Value) -> ToolOut {
+        let tally = crate::web::Tally::start();
+        let mut r = self.run_one(ctx, name, input);
+        r.cost_usd += tally.finish();
+        r
     }
 
     fn run_one(&self, ctx: &Ctx, name: &str, input: &Value) -> ToolOut {
@@ -181,7 +189,7 @@ impl Toolbox {
 
     /// Pith 自有工具：交给 `Env::pith`（和 MCP 同一条路），对话这边加状态行，能看图的模型附图
     fn run_pith(&self, ctx: &Ctx, name: &str, input: &Value) -> ToolOut {
-        match ctx.env.pith(name, input, !self.delegated, ctx.model.spec().api_model) {
+        match ctx.env.pith(name, input, !self.delegated, &crate::harness::writer_model(ctx)) {
             Ok(out) => {
                 let (kind, mut what) = pith_step(name, input, &out.data);
                 let mut text = out.text;

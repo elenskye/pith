@@ -1,5 +1,39 @@
 // 导图页里几件不碰画布的小规矩，单独放好测。
-import type { Topic } from "./xmind";
+import type { Structure, Topic } from "./xmind";
+
+/** 同级对齐生效的结构：组织图（二级起竖排缩进）、时间线、鱼骨图不生效 */
+export function alignableStructure(structure: Structure) {
+  return structure !== "org" && structure !== "time" && structure !== "timeline" && structure !== "fish";
+}
+
+/** 会画出来的主题编号：收起枝下的附着子主题和概要不画，游离主题照画 */
+export function visibleTopics(root: Topic) {
+  const ids = new Set<string>();
+  const visit = (topic: Topic) => {
+    ids.add(topic.uid);
+    if (!topic.folded) {
+      for (const child of topic.attached) visit(child);
+      const rendered = new Set<string>();
+      for (const spec of topic.summaries) {
+        const match = /^\(\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(spec.range);
+        if (match && Number(match[1]) <= Number(match[2]) && Number(match[2]) < topic.attached.length) rendered.add(spec.topicId);
+      }
+      for (const item of topic.summary) if (rendered.has(item.uid)) ids.add(item.uid);
+    }
+    for (const child of topic.detached) visit(child);
+  };
+  visit(root);
+  return ids;
+}
+
+/** 换进磁盘版后确定选中：留着还能画出来的旧选中，都不在了就选中心主题 */
+export function resolveReloadSelection(previous: Iterable<string>, visible: ReadonlySet<string>, rootUid: string, keep: boolean) {
+  if (keep) {
+    const kept = [...previous].filter((uid) => visible.has(uid));
+    if (kept.length) return kept;
+  }
+  return [rootUid];
+}
 
 /** 多选收起、展开的目标状态：有一枝展开就全收起 */
 export function foldTarget(topics: { folded: boolean }[]) {

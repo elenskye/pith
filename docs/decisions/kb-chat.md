@@ -56,8 +56,9 @@
 
 ## 联网
 
-- 可搜可读：`web_search` 搜网页（`kind=web`，中文自动走 DeepSeek、后备百度千帆，别的走 Parallel）和论文（`kind=academic`，OpenAlex）；`web_fetch` 只取站主给的、搜索结果或这段对话里出现过的网址，真接口模式下用 `via: "auto"`，本机取不到时由 engine-web 自动换 Parallel Extract / DeepSeek Fetch；模拟模式只走本机和合成接口。
-- engine-web 守 robots.txt、同一站点至少隔 1.5 秒、自己跟跳转且每一跳都查不是本机和内网；真接口模式下付费搜索和付费取页后备先过 Pith 月上限和 `perms::Spend`，调完把 `usage` 与 `extra_usage` 记入 Pith 用量账（`chat_web`）与引擎共用账本。Pith 不给 Tavily 密钥。
+- 可搜可读：`pith_web_search` 搜网页（`kind=web`，中文自动走 DeepSeek、后备百度千帆，别的走 Parallel）和论文（`kind=academic`，OpenAlex，时限只按出版年份）；`pith_web_fetch` 只取站主给的、搜索结果或这段对话里出现过的网址，真接口模式下用 `via: "auto"`，本机取不到时由 engine-web 自动换 Parallel Extract / DeepSeek Fetch；模拟模式只走本机和合成接口；`pith_web_find` 在取回的页里找原话。引擎同名的 `web_*` 不给对话（Pith 自己的这几件代替）。
+- engine-web 守 robots.txt、同一站点至少隔 1.5 秒、自己跟跳转且每一跳都查不是本机和内网；真接口模式下付费搜索和付费取页后备先过 Pith 月上限（到了就不调，确认也不放行）和 `perms::Spend`，调完把 `usage` 与 `extra_usage` 记入 Pith 用量账（`chat_web`）与引擎共用账本。Pith 不给 Tavily 密钥。
+- 只走 engine-web 一条路（简报第十节）：各家模型自带的搜索、「联网搜索」那格预设都拿掉了，换模型不换搜索，钱照同一本账记、结果照同一种快照和编号存。Pith 不用 Tavily（engine-web 里的 `web_tavily` 只给 Pomelo），不用 Parallel `turbo`。
 - 搜索结果和取回的网页存进 `Sources/Web/`（搜索在 `Sources/Web/search/`，同内容只存一份、只读），分好的段存进 `web_pages`/`web_blocks`，块 id 就是 `[W12]`；存下就进原文层。
 
 ## 没做的、已知的
@@ -66,5 +67,6 @@
 - `kb::files` 的修改时间只记到整秒（定了不改，改格式会让所有文件被当成改过）：监听到的修改都会重读；启动补扫按大小和秒级修改时间跳过没变的，所以 App 关着时同一秒内等长替换的文件认不出。
 - 换了 Studio 的位置，本机服务要重开 Pith 才指过去。
 - 本机服务没开着时，激活这一句只按词找。
-- 认回 `Sources/` 的原件：同一秒里离线等长覆盖认不出（和上面修改时间只到秒是同一个边界）；认回一直扫不完时每 1.25 秒重试、只记日志，没有上限。
+- 文献库条目删了或进了回收站，它的 PDF 的原文（附件永久删掉后是 `attachment_gone` 材料）在脉上还是独立的原文点，不跟着条目消失。
+- 认回 `Sources/` 的原件：同一秒里离线等长覆盖认不出（和上面修改时间只到秒是同一个边界）。
 - 顶层单个 `Maps/<名>.json`（兼容入口）激活给的导图名带 `.json`，`pith_map_read` 读不了。

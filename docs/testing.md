@@ -21,7 +21,7 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 
 1. `migrations_only_add` 检查 migration 只建表、加列、建索引。改数据或删除的例外各有升级测试（`0022` 的 `passage_ids_survive_the_rebuild`、`0032` 的 `old_research_tables_are_dropped`、`0033` 的 `old_libraries_are_reset_keeping_settings`、`0037` 的 `v36_role_settings_upgrade`、`0038` 的 `v37_source_layer_upgrade`，最后两项在 `src-tauri/src/db.rs`）。
 2. `every_old_version_upgrades_to_latest` 把合成库投影到第 1…N-1 版，再升到最新。第 33 版（`db::RESET_VERSION`）以前用 `assert_reset` 核对清库范围、保留的行和迁入新键的对话配置。第 33 版起比较保留的表和列逐行一致。两种都用 `exercise` 验证 App 能读取。
-3. `frozen_fixtures_upgrade_to_latest`：`src-tauri/fixtures/library-vN.json` 是当时的代码冻结的样本库（现在到 `library-v37.json`）。第 33 版以后的：恢复 → 升级 → 同样检查；以前的不再走恢复（3.0.0 以前的导出拒收，`exports_from_before_the_reset_are_refused`），而是当作那一版的库升上来、照第 2 条核清库。没冻的几版由第 2 条兜着。
+3. `frozen_fixtures_upgrade_to_latest`：`src-tauri/fixtures/library-vN.json` 是当时的代码冻结的样本库（现在到 `library-v39.json`）。第 33 版以后的：恢复 → 升级 → 同样检查；以前的不再走恢复（3.0.0 以前的导出拒收，`exports_from_before_the_reset_are_refused`），而是当作那一版的库升上来、照第 2 条核清库。没冻的几版由第 2 条兜着。
 4. `old_libraries_are_reset_keeping_settings`：第 20、32 版的合成库照正式版那样打开（`AppState::init`）：先有 `before-v33` 备份且里面是旧数据，留的逐行一样、别的清空，数据目录里的旧文件一个不少，之后照常入库、写原文材料、开对话。
 
 **加新 migration 之前**先冻结当前版本：`cargo test -p pith --lib transfer::tests::freeze_fixture -- --ignored --exact`，提交生成的文件（用过的不改）。忘了先冻、migration 已加上的：`PITH_FREEZE_SCHEMA=<版本>` 把合成库投影到那一版再冻（小于 33 的导出自检会拒）。往 `rich_library` 补新表的数据，升级测试才测得到。
@@ -43,12 +43,12 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 | `chat::acceptance::real_chat_acceptance` | 对话的真跑；`PITH_ROUNDS` 空着默认跑 `anthropic` 那一轮（真调用、花钱） |
 | `chat::acceptance::real_pdf_acceptance` | PDF 的真跑；`PITH_ROUNDS` 空着只建库（导入、读字、同步原文、补向量），不花钱、不要密钥 |
 | `import::acceptance_intake::real_intake_acceptance` | 文献入库 |
-| `format::tests::real_thesis_format_flow` | 排版插件：`local/samples/real-thesis/` 的重庆大学规范（三份 .doc）和同一篇论文的草稿、终稿，走存规范、出计划、应用三步，写到 `local/tmp/p3-real/`；不花钱、不要环境变量 |
+| `format::tests::real_thesis_format_flow` | 学校规范排版（`pith-format`）：`local/samples/real-thesis/` 的重庆大学规范（三份 .doc）和同一篇论文的草稿、终稿，走存规范、出计划、应用三步，写到 `local/tmp/p3-real/`；不花钱、不要环境变量 |
 | `word::tests::prepare_e2e_library` | 把 `ZOTERO_COPY_DIR` 的副本导进 `PITH_E2E_DIR`（必须不存在或是空的，不能是正式目录），Word 端到端用 |
 | `maps::tests::real_xmind_round_trip` | 站主的真图（`local/samples/xmind/`，不进 Git，只读）：导入再导出每个文件逐字节一样，每张画布转成 Markdown 再原样交回不变；不要环境变量 |
 | `activate::tests::real_activation_time` | 真本机服务下激活的用时；要 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>` |
 
-共同的环境变量：`PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`（数据目录，放 `local/runs/<版本>/data`，别用正式目录）、`PITH_LOCAL_MODELS=real` 加 `PITH_LLM_DIR=<Studio 的 LLM 文件夹>`（用真本机服务；开发版的 Studio 里 `LLM/` 是空的，不设就是关的）、`ZOTERO_COPY_DIR`（`~/ResearchLab-test/` 的副本）。账本落在 `PITH_ACCEPT_DIR`，超上限拒绝。
+共同的环境变量：`PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`（数据目录，放 `local/runs/<版本>/data`，别用正式目录）、`PITH_LOCAL_MODELS=real` 加 `PITH_LLM_DIR=<Studio 的 LLM 文件夹>`（用真本机服务；开发版的 Studio 里 `LLM/` 是空的，不设就是关的）、`ZOTERO_COPY_DIR`（`~/ResearchLab-test/` 的副本）。账本落在 `PITH_ACCEPT_DIR`，超上限拒绝。其余只在 `#[ignore]` 测试里读的变量（如各驱动的场景、轮次、样本路径）写在那个测试的文档注释里，以代码为准。
 
 预算各驱动不一样（以代码为准）：
 
@@ -62,13 +62,13 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 
 ## 真窗口
 
-先备好 PDFium（`bash scripts/pdfium.sh`，可用 `AGENT_ENGINE_DIR` 指引擎仓库；直接跑 `tauri` 命令不会像 `app:*` 那样先跑它），再用 `pnpm tauri build --debug --bundles app` 打出调试 `.app`，从包里启动 `target/debug/bundle/macos/Pith.app/Contents/MacOS/pith`，环境里设 `PITH_DATA_DIR` 为测试目录。测菜单栏再加 `PITH_TRAY=1`，在包里验证关窗口、恢复窗口和退出。用正本所在目录不可写的测试图做一处改动，验证 ⌘Q 存盘失败后回到主窗口，再从菜单栏退出。测开机自启时到设置 › 外观点开关，核对测试目录的 LaunchAgent 文件，可带 `--hidden` 重启检查隐藏启动。测完退出并删测试包。
+先备好 PDFium（`bash scripts/pdfium.sh`，可用 `AGENT_ENGINE_DIR` 指引擎仓库；直接跑 `tauri` 命令不会像 `app:*` 那样先跑它），再用 `pnpm tauri build --debug --bundles app` 打出调试 `.app`，从包里启动 `target/debug/bundle/macos/Pith.app/Contents/MacOS/pith`，环境里设 `PITH_DATA_DIR` 为测试目录。测菜单栏再加 `PITH_TRAY=1`，在包里验证关窗口、恢复窗口和退出。用正本所在目录不可写的测试图做一处改动，验证 ⌘Q 存盘失败后回到主窗口，再从菜单栏退出。测开机自启时到设置 › 数据点开关，核对测试目录的 LaunchAgent 文件，可带 `--hidden` 重启检查隐藏启动。测完退出并删测试包。
 
 Word 端到端：用 `prepare_e2e_library` 备好临时数据目录，`PITH_DATA_DIR` 指它开 Pith；服务端口和令牌在 `<目录>/service.json`，`curl -H "Authorization: Bearer <令牌>" http://127.0.0.1:<端口>/v1/ping`，宏协议 `POST /v1/word`（格式见 `src-tauri/src/word/bridge.rs` 文件头）。先备份站主自己的桥接脚本（`~/Library/Application Scripts/com.microsoft.Word/Pith-bridge.sh`、`Pith.scpt`，测试用的 Pith 安装时会改连测试目录），测完放回去。看排版结果：`bash scripts/word-pdf.sh <.docx> <输出目录>` 用 Mac Word 导出 PDF、逐页渲染、标空白页；Word 是沙盒应用，第一次往某目录写会弹授权，所以固定一个输出目录。只渲染已有 PDF：`swift scripts/pdf-pages.swift <in.pdf> <输出目录>`。
 
 ## MCP 和 Studio
 
-- 先用测试目录打开一次 GUI 建库。从脚本客户端连接 `PITH_DATA_DIR=<测试目录> <pith路径> --mcp`，在标准输入逐行发 JSON-RPC。发 `initialize`（带 `clientInfo.name`）、`notifications/initialized`、`tools/list`（外部各家默认列出 16 件 Pith 工具、没有 `pith_map_patch`；在设置 › Pith 工具给那家打开改动单后是 17 件），再用 `tools/call` 存笔记和对话摘要。用该家开关重复列工具和调用，退出 GUI 后再试本机入口。也可直接让客户端运行 Studio 里的 `pith-mcp`。
+- 先用测试目录打开一次 GUI 建库。从脚本客户端连接 `PITH_DATA_DIR=<测试目录> <pith路径> --mcp`，在标准输入逐行发 JSON-RPC。发 `initialize`（带 `clientInfo.name`）、`notifications/initialized`、`tools/list`（外部各家默认列出 26 件 Pith 工具：34 件里去掉花钱的 `pith_web_search` 和默认关的 7 件，`pith_map_patch`、改文献库的六件；在设置 › Pith 工具给那家打开一件就多一件），再用 `tools/call` 存笔记和对话摘要。用该家开关重复列工具和调用，退出 GUI 后再试本机入口。也可直接让客户端运行 Studio 里的 `pith-mcp`。
 - 用同一测试目录启动 `PITH_DATA_DIR=<测试目录> <pith路径> --mcp-http 127.0.0.1:<端口>`。用脚本客户端在本机走 OAuth 发现、登记、授权和换令牌，回调设在 `127.0.0.1`。试用口自动同意配对。带 Bearer 令牌向 `/mcp` 发 `initialize`，后续请求带返回的 `Mcp-Session-Id`，再试列工具、读原文和存摘要。试用口不需要隧道。
 - 在测试 Studio 中添加、改名和删除笔记或对话文件，用 ⌘K 查索引。在盯着的入库文件夹里放入夹具，从别的屏回文献库看列表更新。要验真向量和相似笔记，给 GUI 和 MCP 进程设 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<带模型清单和 llmctl.sh 的 LLM 目录>`。
 

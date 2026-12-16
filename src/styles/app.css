@@ -91,7 +91,7 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 /* 1.3.0 第 6 期：窄窗口里正文让出页边注那一栏，输入框跟正文一样宽；背后一层纸色渐隐 */
 .thread:not(.is-wide) + .composer-wrap { width: max(420px, min(var(--width-content), calc(100% - var(--art-left) - var(--width-sidenote) - 32px - var(--gutter)))); }
 .thread-screen .composer-wrap::before { content: ""; position: absolute; z-index: -1; inset: -28px -16px -22px; background: linear-gradient(transparent, var(--color-page) 34px); pointer-events: none; }
-/* 铺满宽的页（读书、排版的表格）：底衬也铺满，不让表格行从输入框两边露出来 */
+/* 铺满宽的页（读书的表格）：底衬也铺满，不让表格行从输入框两边露出来 */
 .thread.is-wide + .composer-wrap::before { left: -100vw; right: -100vw; }
 .pith-composer { position: relative; height: auto; min-height: 56px; padding: 8px 10px 8px 18px; transition: box-shadow .2s; }
 .pith-composer:focus-within { box-shadow: var(--shadow-lg); }
@@ -144,6 +144,10 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .kick { display: flex; align-items: center; gap: 10px; font: 700 var(--text-small)/1 var(--font-sans); letter-spacing: .07em; color: var(--color-text-2); }
 .kick .stg { width: 17px; height: 17px; }
 .kick .crim { color: var(--color-second); }
+/* 页头这一行悬停时阶段图标演 stage-grow（方案的触发类 .pith-row）；列表行的珊瑚点、字右移不要 */
+.kick.pith-row { width: fit-content; }
+.kick.pith-row::before { content: none; }
+.kick.pith-row.pith-row > :is(b, span:first-child) { transform: none; }
 .art-title { margin-top: 14px; font: 600 var(--text-title)/1.22 var(--font-serif); letter-spacing: -.01em; }
 .art-meta { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--color-line-2); font-size: var(--text-ui); }
 .art-meta p { margin-left: auto; text-align: right; color: var(--color-text-4); line-height: 1.6; }
@@ -215,7 +219,7 @@ p.mock-tag { margin-bottom: 20px; }
 .skill-surface.has-nav { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 28px; }
 .skill-nav { position: sticky; top: 0; align-self: start; max-height: calc(100vh - var(--top-h) - 60px); overflow-y: auto; border-right: 1px solid var(--color-line); }
 
-/* 技能的一页（format/parts.tsx 的 Page）：跟着对话滚，头是一行小字的路径 */
+/* 读书的一页（shared/parts.tsx 的 Page）：跟着对话滚，头是一行小字的路径 */
 .skill-page { font-size: var(--text-ui); }
 .skill-page-head { display: flex; align-items: center; gap: 12px; min-height: 34px; padding-bottom: 12px; margin-bottom: 18px; border-bottom: 1px solid var(--color-line); }
 .crumbs { display: flex; flex: 1; min-width: 0; align-items: center; gap: 4px; font: 700 var(--text-small)/1.3 var(--font-sans); letter-spacing: .04em; color: var(--color-text-4); }
@@ -990,7 +994,7 @@ ol.pith-list { list-style: decimal; }
 .ask-preview { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px 12px; border-radius: var(--radius-m); background: var(--color-page); box-shadow: inset 0 0 0 1px var(--color-line-2); animation: ask-fade .2s var(--out) both; }
 @keyframes ask-fade { from { opacity: 0; } }
 .ask-preview-body { max-height: 240px; overflow-y: auto; font-size: var(--text-ui); scrollbar-width: thin; }
-.ask-preview-body > :first-child, .ask-preview-body > .pith-p.pith-h:first-child, .skill-body > :first-child, .skill-body > .pith-p.pith-h:first-child { margin-top: 0; }
+.ask-preview-body > :first-child, .ask-preview-body > .pith-p.pith-h:first-child { margin-top: 0; }
 .ask-note { height: 28px; padding: 0 2px; border: 0; border-top: 1px solid var(--color-line-2); outline: 0; background: transparent; font: inherit; font-size: var(--text-small); color: var(--color-text-2); }
 .ask-note::placeholder { color: var(--color-text-4); }
 .ask-review { display: flex; flex-direction: column; margin-top: 10px; border-top: 1px solid var(--color-line-2); }
@@ -1090,7 +1094,7 @@ ol.pith-list { list-style: decimal; }
 @keyframes dot-pulse { 50% { opacity: .35; } }
 /* 对话历史里在回答的那几段 */
 .br-run { display: inline-block; margin-right: 7px; background: var(--color-accent); vertical-align: .18em; animation: dot-pulse 1.2s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .br-run, .skill-card { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .br-run { animation: none; } }
 
 /* ⌘K 里改一条提示词 */
 .palette-edit { display: grid; gap: 10px; padding: 14px 18px 16px; }
@@ -1101,7 +1105,7 @@ ol.pith-list { list-style: decimal; }
 .palette-row .pr.pith-link { color: var(--color-text-4); }
 .palette-row:hover .pr.pith-link, .palette-row.is-active .pr.pith-link { color: var(--color-accent); }
 
-/* 开关（shared/controls 的 Switch；设置、排版共用） */
+/* 开关（shared/controls 的 Switch） */
 .sk-switch { position: relative; flex-shrink: 0; width: 30px; height: 18px; border-radius: var(--radius-pill); background: var(--color-line-2); transition: background-color .25s var(--out), opacity .2s; }
 .sk-switch.is-on { background: var(--color-accent); }
 .sk-switch > span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--color-raised); box-shadow: var(--shadow-sm); transition: transform .32s var(--spring); }

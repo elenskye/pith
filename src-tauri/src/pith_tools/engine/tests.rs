@@ -154,3 +154,31 @@ fn mathpix_attachments_are_saved_as_files() {
         assert_eq!(fs::read(saved).unwrap(), bytes);
     }
 }
+
+/// 清单缓存：同一秒里开关文件换了等长的内容、`engine` 换了一份，都要重读
+#[test]
+fn catalog_stamp_sees_same_second_switch_edits_and_a_new_engine() {
+    let dir = temp_dir("engine-catalog-stamp");
+    let switches = dir.join("callers.json");
+    let bin = dir.join("engine");
+    let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let write = |path: &Path, bytes: &[u8]| {
+        fs::write(path, bytes).unwrap();
+        fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+    };
+    write(&switches, br#"{"a":true}"#);
+    write(&bin, b"#!/bin/sh\n");
+    let first = stamp(Some(&switches), Some(&bin));
+    assert_eq!(first, stamp(Some(&switches), Some(&bin)));
+    write(&switches, br#"{"a":false"#);
+    let edited = stamp(Some(&switches), Some(&bin));
+    assert_ne!(edited, first);
+    // 装了新的 engine：先写临时文件再改名（换了 inode），修改时间照旧
+    let fresh = dir.join("engine.new");
+    write(&fresh, b"#!/bin/sh\n");
+    fs::rename(&fresh, &bin).unwrap();
+    assert_ne!(stamp(Some(&switches), Some(&bin)), edited);
+    fs::remove_file(&bin).unwrap();
+    assert_eq!(stamp(Some(&switches), Some(&bin)).engine, None);
+    assert_eq!(stamp(None, None), Stamp::default());
+}

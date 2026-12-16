@@ -12,7 +12,7 @@
       },
       "drop": {
         "type": "string",
-        "description": "笔记编号，如 n-20261201-0001"
+        "description": "笔记编号，如 n-20261201-0001；没有编号的笔记写存笔记时相似笔记交回的路径，如 Notes/外面放的.md"
       },
       "markdown": {
         "type": "string",

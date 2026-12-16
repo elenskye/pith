@@ -64,6 +64,15 @@ pub(super) struct ReportGuard {
 
 impl ReportGuard {
     pub(super) fn take(studio: &Studio) -> Result<Self, Rejected> {
+        Self::lock(studio, true)?.ok_or_else(|| Rejected::Failed("报告锁拿不到。".into()))
+    }
+
+    /// 拿不到就交回 `None`，不等：撤销时已经拿着笔记写锁，等报告锁会和写章（先报告锁再笔记锁）互相等
+    fn try_take(studio: &Studio) -> Result<Option<Self>, Rejected> {
+        Self::lock(studio, false)
+    }
+
+    fn lock(studio: &Studio, wait: bool) -> Result<Option<Self>, Rejected> {
         let dir = studio.root.join(".pith");
         fs::create_dir_all(&dir).map_err(|e| Rejected::Failed(format!("建不了 .pith 目录：{e}")))?;
         if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
@@ -76,12 +85,16 @@ impl ReportGuard {
             .custom_flags(libc::O_NOFOLLOW)
             .open(dir.join("reports.lock"))
             .map_err(|e| Rejected::Failed(format!("打不开报告锁：{e}")))?;
+        let op = if wait { libc::LOCK_EX } else { libc::LOCK_EX | libc::LOCK_NB };
         loop {
             // 每次 open 独立持有 file description，同进程多线程与跨进程均靠 flock 串行。
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-                return Ok(Self { _file: file });
+            if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
+                return Ok(Some(Self { _file: file }));
             }
             let error = std::io::Error::last_os_error();
+            if error.kind() == ErrorKind::WouldBlock {
+                return Ok(None);
+            }
             if error.kind() != ErrorKind::Interrupted {
                 return Err(Rejected::Failed(format!("报告锁拿不到：{error}")));
             }
@@ -321,6 +334,7 @@ fn typeset_with_versions(
         typeset_at: crate::text::now_iso(),
         read_back: None,
         reading: None,
+        pristine_from: None,
     };
     record::publish(&dir, &bytes, &record, entry, cancel)?;
     Ok(Typeset {
@@ -332,6 +346,52 @@ fn typeset_with_versions(
         citations,
         notices,
         warnings,
+    })
+}
+
+/// 排版记一条 Studio 日志（撤销走 [`undo_typeset`]），交回日志编号
+pub(crate) fn log_typeset(studio: &Studio, out: &Typeset, client: &str, model: &str) -> Result<String, String> {
+    use crate::project::undo::{Change, Folder, Round, STUDIO};
+    let (folder, file) = out.path.rsplit_once('/').ok_or("报告位置有误。")?;
+    let dir = studio.abs(folder).ok_or("报告位置有误。")?;
+    let entry = notes::LogEntry {
+        id: crate::common::new_uid()?,
+        at: crate::text::now_iso(),
+        action: "typeset".into(),
+        kind: "report".into(), path: out.path.clone(), note: None,
+        title: folder.strip_prefix("Reports/").unwrap_or(folder).into(),
+        client: client.into(), model: model.into(), deleted: false,
+        // 不拍快照：撤销时比的是留底（排出来的原样），见 `record::retire`
+        round: Some(Round {
+            project: STUDIO.into(),
+            folders: vec![Folder { root: dir.to_string_lossy().into_owned(), before: String::new(), after: String::new(), at: 0 }],
+            files: vec![Change { path: file.into(), kind: "create".into() }],
+            undone: false,
+        }),
+        undoes: None, hashes: Default::default(),
+    };
+    let _guard = WriteGuard::take(studio)?;
+    let mut log = notes::log::open(studio)?;
+    notes::log::append(&mut log, &entry)?;
+    Ok(entry.id)
+}
+
+/// 撤销一次排版（`notes::log_undo` 调，已拿着笔记写锁）：Word 还是排出来那份才删，动过的交回冲突
+pub(crate) fn undo_typeset(data: &Path, studio: &Studio, entry: &notes::LogEntry) -> Result<crate::project::undo::Undone, String> {
+    use crate::project::undo::Undone;
+    let (folder, file) = entry.path.rsplit_once('/').ok_or("报告日志的位置有误。")?;
+    let (name, dir) = report_folder(studio, folder, false).map_err(|_| "报告文件夹不在了，撤不了。")?;
+    let version = version_number(Path::new(file), name).ok_or("报告日志的位置有误。")?;
+    let Some(_guard) = ReportGuard::try_take(studio).map_err(|_| "报告锁拿不到。")? else {
+        return Err("正在排版或读回，等一下再撤。".into());
+    };
+    if crate::chat::opened::open_in_word(&dir.join(file)) {
+        return Err(format!("先在 Word 里关掉 v{version}。"));
+    }
+    Ok(if record::retire(data, &dir, file, version)? {
+        Undone::Done(1)
+    } else {
+        Undone::Conflict(vec![entry.path.clone()])
     })
 }
 

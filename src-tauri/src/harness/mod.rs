@@ -129,6 +129,31 @@ pub const ROUNDS_DEFAULT: usize = 40;
 pub const ROUNDS_MIN: usize = 5;
 pub const ROUNDS_MAX: usize = 200;
 
+// 这一线程正在执行的工具调用是哪个模型发出的：那一轮服务端真回报的 `reply.model`（Studio 写入记它）
+thread_local! {
+    static REPLIED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// 记下这一轮回报的模型，到这一轮的工具跑完（离开作用域换回原来的）。空的不算
+pub(crate) struct Replied(String);
+
+impl Replied {
+    pub(crate) fn set(model: &str) -> Self {
+        Replied(REPLIED.replace(model.trim().to_string()))
+    }
+}
+
+impl Drop for Replied {
+    fn drop(&mut self) {
+        REPLIED.set(std::mem::take(&mut self.0));
+    }
+}
+
+/// Studio 写入记的模型：发出这次调用那一轮真回报的；没有（还没回报过、并行读的线程）就是预设的
+pub(crate) fn writer_model(ctx: &Ctx) -> String {
+    REPLIED.with_borrow(|m| if m.is_empty() { ctx.model.spec().api_model.to_string() } else { m.clone() })
+}
+
 /// 循环要用的东西（不碰 Tauri，测试直接调）
 pub struct Ctx<'a> {
     pub model: &'a dyn Model,
@@ -170,6 +195,8 @@ pub struct Outcome {
     pub rebuttals: Vec<confront::Rebuttal>,
     /// 对峙 Hook 开着、标了结论却没对峙就放行了（退回满了、最后一轮）：只记，界面不显示
     pub unconfronted: bool,
+    /// 请求出错停下时网关的错误种类（子代理据此决定换对话模型重试，`delegate`）
+    pub error: Option<ErrorKind>,
 }
 
 impl Outcome {
@@ -200,6 +227,11 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
 pub fn run_main(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Message>, purpose: &str, confront: bool) -> Outcome {
     let mut out = Outcome { model: ctx.model.spec().api_model.into(), ..Default::default() };
     run_into(ctx, system, toolbox, history, purpose, &mut out, confront);
+    // 记账写不进（磁盘满、没权限）：回答照样留着，标一句；这本账上之后的付费调用先停（`agent::usage::Ledger::append`）
+    let lost = ctx.meter.ledger.unrecorded();
+    if lost > 0.0 && out.note.is_none() {
+        out.note = Some(format!("${lost:.3} 没记上账"));
+    }
     out
 }
 
@@ -207,9 +239,8 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
     let specs = toolbox.specs_for(ctx.model.spec().vision());
     let mut msgs = history;
     // 对峙 Hook：这一回到现在成功交回的 auditor、退回过几次（接着开的一回从存下的对话里数）
-    let (mut audits, mut retreats) = confront::tally(&msgs);
-    // 这一回派的 auditor 被月上限挡过（交回「未完成」）：再退回也派不成
-    let mut capped = false;
+    // 这一回派的 auditor 没跑成过（月上限、鉴权、额度、断网……）：这一条结论按没对峙成放行，不再退回
+    let (mut audits, mut retreats, mut audit_failed) = confront::tally(&msgs);
     let step = |out: &mut Outcome, s: Step| {
         (ctx.sink)(Event::Step(s.clone()));
         out.steps.push(s);
@@ -251,6 +282,8 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             mark = moved;
         }
         clear::apply(&mut messages, mark.upto);
+        // 兜底：单份结果自己就太大（最近几次的收不起来）截掉
+        clear::cap(&mut messages, step_at);
         bound.fix(&mut messages);
         let mut req = Request {
             system: system.to_vec(),
@@ -299,6 +332,7 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
                     out.cost_usd += ctx.meter.row_for(ctx.model.spec(), ctx.model.spec().api_model).usd(t);
                 }
                 out.ending = ending_of(e.kind);
+                out.error = Some(e.kind);
                 out.note = match (e.kind, &e.spent) {
                     (ErrorKind::Cancelled, _) => None,
                     // 写到一半断了：已经生成的照样计费（1.1.0 真实验收里 Gemini 中途 503，提示却说没有产生费用）
@@ -311,6 +345,7 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
         out.cost_usd += cost;
         out.add_tokens(&reply.tokens);
         out.model = reply.model.clone();
+        let _replied = Replied::set(&reply.model);
         let calls: Vec<(String, String, serde_json::Value)> = reply.message.tool_calls().into_iter().map(|(i, n, v)| (i.to_string(), n.to_string(), v.clone())).collect();
         msgs.push(reply.message.clone());
         out.turns.push(reply.message.clone());
@@ -330,8 +365,8 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             // 对峙 Hook：要收尾的这一轮标了结论、这一回还没对峙过
             // 工具箱里没有 delegate（系统提示也没加那一条）：本来就对峙不了，不管
             if hook && toolbox.has("delegate") && out.ending == Ending::Done && audits == 0 && confront::marked(&reply.message.text()) {
-                // 不退回：下一轮就是最后一轮（不许调工具，退回了也派不成）、退回满了、这一回 auditor 已经被月上限挡过
-                if !last && out.rounds < ctx.limits.rounds && retreats < confront::MAX_RETREATS && !capped {
+                // 不退回：下一轮就是最后一轮（不许调工具，退回了也派不成）、退回满了、这一回 auditor 没跑成过
+                if !last && out.rounds < ctx.limits.rounds && retreats < confront::MAX_RETREATS && !audit_failed {
                     retreats += 1;
                     (ctx.sink)(Event::Reset);
                     step(out, Step::new("cite", confront::STEP));
@@ -414,17 +449,20 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
         let mut cards: Vec<(usize, AskCard)> = Vec::new();
         for ((call_id, name, input), mut r) in calls.into_iter().zip(results) {
             if let Some(child) = r.delegated.take() {
-                // auditor 到了月上限、交回「未完成」：这一回再退回也派不成，不再退回
-                if child.ending == Ending::Budget && confront::is_auditor(&input) {
-                    capped = true;
+                // auditor 没跑成（月上限、鉴权、额度、断网、模型不在）：这一回不再为它退回，告诉主模型不用再派
+                if hook && matches!(child.ending, Ending::Budget | Ending::Error) && confront::is_auditor(&input) {
+                    audit_failed = true;
+                    r.output.push_str(&confront::failed(child.note.as_deref().unwrap_or("")));
                 }
                 out.cost_usd += child.cost_usd;
                 out.add_tokens(&child.tokens);
                 // 子代理的步骤和改动已经实时发出。
                 out.steps.extend(child.steps);
                 out.changes.extend(child.changes);
+                out.artifacts.extend(child.artifacts);
             }
             out.artifacts.append(&mut r.artifacts);
+            out.cost_usd += r.cost_usd;
             if let Some(s) = r.step.take() {
                 step(out, s);
             }
@@ -488,7 +526,7 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             match reply {
                 // 改库卡：只做勾了的，照卡上存的那一份做（不再问模型）
                 ask::Reply::Answered(a) if change => {
-                    let (text, error, row) = perms::settle(ctx, &card, &a);
+                    let (text, error, row) = perms::settle(ctx, toolbox, &card, &a);
                     set(&mut parts, text, error);
                     if let Some(row) = row {
                         (ctx.sink)(Event::Change(row.clone()));

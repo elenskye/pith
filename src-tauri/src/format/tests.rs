@@ -1,9 +1,9 @@
-//! 排版插件测试：
+//! 照规范排版的测试：
 //! - 摘录核对、数值换算、`assemble`、计划校验、应用到合成 docx（从旧 `agent/tests.rs` 迁来）
 //! - 规范存取与名字规矩、损坏的规范、旧数据一次性搬家（重名、标记、忽略运行记录）
 //! - 推断项上改库卡（勾掉不启用；全不勾明文仍存；无推断项不出卡；MCP `confirmed` 参数）
-//! - `format_plan` 的结构片段与指定段号全文
-//! - `format_apply` 论文改过退回、不覆盖已有文件
+//! - `pith_format_plan` 的结构片段与指定段号全文
+//! - `pith_format_apply` 论文改过退回、不覆盖已有文件
 //! - MCP 三个工具完整流程与软链接/越界路径拦截
 //! - 真文件测试（`#[ignore]`）：用 `local/samples/real-thesis/` 原件走 `save` 规范、`save` 计划、`apply`，输出到 `local/tmp/p3-real/`
 

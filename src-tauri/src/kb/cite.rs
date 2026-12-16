@@ -3,7 +3,7 @@
 //! - `[P123]`：原文层里的一块（检索、读原文给的）：段落号、页码、对照译文、一步到原文和文献库；
 //!   出自文献库的 PDF 的块带附件和物理页码，「在阅读器里打开」跳到那一页、亮出这一段（1.2.0 第 3 期）；
 //! - `[W45]`：对话里搜索结果或取回的网页的一块（`pith_web_search`、`pith_web_fetch` 给的）：网站或来源、日期、打开网页。
-//! - 编号按第一次出现的顺序；一处写几个（`[P12, W34]`、`[P12][P34]`）就是几个编号；一段范围（`[P12–P15]`）换成 `[a]–[b]`。
+//! - 编号按第一次出现的顺序；一处写几个（`[P12, W34]`、`[P12/P34]`、`[P12][P34]`）就是几个编号；一段范围（`[P12–P15]`）换成 `[a]–[b]`。
 //! - 库里没有的编号原样留着（程序不改模型的话，`docs/decisions/product.md`）。
 //! - 对话里整段连着编（2.0.3）：一支对话一张「编号 → 第几号」的表（`Numbers`），同一段原文在这一支里永远是同一个号，
 //!   新引的接着往下编；表怎么从存下的回答里拼、老对话怎么补在 `chat::numbers`。
@@ -52,6 +52,9 @@ struct Group {
     ranges: Vec<usize>,
 }
 
+/// 一处里几个编号之间的分隔（模型偶尔写 `[W27/W12]`）
+const SEPS: [&str; 7] = [",", "，", ";", "；", "、", "/", "／"];
+
 fn groups(text: &str) -> Vec<(usize, usize, Vec<Handle>)> {
     groups_full(text).into_iter().map(|g| (g.start, g.end, g.ids)).collect()
 }
@@ -96,7 +99,7 @@ fn groups_full(text: &str) -> Vec<Group> {
             while j < text.len() && b[j] == b' ' {
                 j += 1;
             }
-            if let Some(s) = [",", "，", ";", "；", "、"].iter().find(|s| text[j..].starts_with(**s)) {
+            if let Some(s) = SEPS.iter().find(|s| text[j..].starts_with(**s)) {
                 j += s.len();
                 continue;
             }
@@ -123,7 +126,7 @@ fn groups_full(text: &str) -> Vec<Group> {
                     while j < text.len() && b[j] == b' ' {
                         j += 1;
                     }
-                    if let Some(s) = [",", "，", ";", "；", "、"].iter().find(|s| text[j..].starts_with(**s)) {
+                    if let Some(s) = SEPS.iter().find(|s| text[j..].starts_with(**s)) {
                         j += s.len();
                         continue;
                     }
@@ -462,18 +465,6 @@ pub fn with_aliases(text: &str, aliases: &[(usize, Handle)]) -> String {
     out
 }
 
-/// 正在写的时候：照这支对话的表换，新出现的接着往下编；`gone` 是查过库里没有的（和存下时一样不给号）
-#[cfg(test)]
-pub fn number_live(text: &str, table: &Numbers, aliases: &[(usize, Handle)], gone: &[Handle]) -> String {
-    let mut t = table.clone();
-    for h in handles(&with_aliases(text, aliases)) {
-        if !gone.contains(&h) {
-            t.assign(h);
-        }
-    }
-    number_by(text, |h| if gone.contains(&h) { None } else { t.get(h) })
-}
-
 /// 页边注的一条
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -562,6 +553,22 @@ pub fn exists(c: &Connection, h: Handle) -> Result<bool, String> {
     })
 }
 
+/// 这一段出自搜索快照：Some(那一条的结果网址，按段落编号对回 `web_blocks`；对不上是 None)；不是搜索快照：None
+fn search_hit(c: &Connection, material: i64, anchor: Option<&str>) -> Result<Option<Option<String>>, String> {
+    use rusqlite::OptionalExtension;
+    let url: Option<Option<String>> = c
+        .query_row(
+            "SELECT (SELECT b.heading FROM web_blocks b WHERE b.page_id = w.id AND b.key = ?2 ORDER BY b.seq LIMIT 1)
+             FROM kb_materials m JOIN web_pages w ON w.id = CAST(m.source_ref AS INTEGER)
+             WHERE m.id = ?1 AND m.source_kind = 'web_page' AND w.kind = 'search'",
+            rusqlite::params![material, anchor],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(crate::common::err)?;
+    Ok(url.map(|u| u.map(|h| h.trim().to_string()).filter(|h| h.starts_with("http://") || h.starts_with("https://"))))
+}
+
 /// 查出编号对着的段落；`n_of` 只在查到了的时候调（库里没有的不占号）
 fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> usize) -> Result<Vec<Cite>, String> {
     let mut partners: std::collections::HashMap<i64, Option<Partner>> = std::collections::HashMap::new();
@@ -574,9 +581,11 @@ fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> us
                 let src = retrieve::source(c, p.material_id)?;
                 let pair = retrieve::pair_of(c, &p, &mut partners)?;
                 let by = if src.sub.is_empty() { String::new() } else { format!(" {}", src.sub) };
+                // 搜索快照里的一条：和 [W..] 一样写「搜索结果」、带那一条的网址（快照自己的 search:// 不给）
+                let hit = search_hit(c, p.material_id, p.anchor.as_deref())?;
                 out.push(Cite {
                     n,
-                    kind: kind_of(&src, &p.role),
+                    kind: if hit.is_some() { "搜索结果".into() } else { kind_of(&src, &p.role) },
                     src: format!("《{}》{by}", src.title),
                     loc: retrieve::locator(&p),
                     text: p.text.clone(),
@@ -585,7 +594,7 @@ fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> us
                     material: Some(src.uid.clone()),
                     passage: Some(p.id),
                     item: src.item,
-                    url: src.url.clone(),
+                    url: hit.flatten().or_else(|| src.url.clone()),
                     web_page: None,
                     attachment: p.attachment,
                     pdf_page: p.pdf_page,
@@ -675,13 +684,16 @@ mod tests {
         assert_eq!(number(t, &[P(12), P(34), W(56), P(99)]), "分工靠交换 [1]，市场小就分不细[2]。又见 [1][3] 和 [3][4]。这里 [1] 和 [P] 不动，[P7 不完整。");
         // 不认识的那一处原样留着；P5 和 W5 是两个编号
         assert_eq!(number("甲 [P12] 乙 [P5, P12] 丙 [W12]", &[P(12)]), "甲 [1] 乙 [P5, P12] 丙 [W12]");
-        assert_eq!(number_live("还在写 [P8]，接着 [w3]", &Numbers::default(), &[], &[]), "还在写 [1]，接着 [2]");
         assert_eq!(handles("[p7]；[ P8 ]"), [P(7), P(8)]);
         assert_eq!(W(3).to_string(), "W3");
         // 范围：两头各一个编号，中间一条线
         let r = "航海条例 [P2685–P2690]，又见 [P10-12, W4]。";
         assert_eq!(handles(r), [P(2685), P(2690), P(10), P(12), W(4)]);
         assert_eq!(number(r, &[P(2685), P(2690), P(10), P(12), W(4)]), "航海条例 [1]–[2]，又见 [3]–[4][5]。");
+        // 斜线和逗号一样分隔
+        let s = "见 [W27/W12]、[P12 / P13] 和【P5／W6】。";
+        assert_eq!(handles(s), [W(27), W(12), P(12), P(13), P(5), W(6)]);
+        assert_eq!(number(s, &[W(27), W(12), P(12), P(13), P(5), W(6)]), "见 [1][2]、[3][4] 和[5][6]。");
     }
 
     #[test]

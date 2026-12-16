@@ -4,20 +4,26 @@
 //! 存成一份 changeset，压进内存里的一摞。⌘Z 放它的反面，⌘⇧Z 再放一次。只在这次打开期间，退出就清；最多 100 步；
 //! 整库恢复时清空。永久删除、清空回收站不记（它们删文件，照旧先问）。
 //!
-//! 放回去时数据和记下的对不上（别处改过同一行，比如联网补全、永久删除）就整步不做、清空这一摞，不放一半。
+//! 放回去时数据和记下的对不上（比如联网补全、永久删除）就只丢掉冲突的一步，其余仍可尝试撤销。
 //! 搜索索引在 `search.db`（不在 session 里）：每一步记下它动过的文档，撤销、重做以后照着更新。
+//!
+//! 本机 MCP 是另一个进程（3.4.0 第 8 期）：它改库的每一步和改动在同一个写事务里记进 `library_steps`（[`stash`]），
+//! App 压步、撤销、重做之前按先后收进这一摞、删掉那几行（[`unstash`]、[`History::absorb`]）。最多留 100 行，超过 7 天的启动时清掉。
+
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use rusqlite::Connection;
 use rusqlite::session::{ConflictAction, ConflictType, Session, invert_strm};
 use serde::Serialize;
 
-use crate::common::err;
+use crate::common::{Tx, err};
 use crate::search::DocRef;
 
 const LIMIT: usize = 100;
 /// 不是文献库的数据（界面的设置、补全的记录……），不记。字段的来源（`field_sources`）也不记：⌘Z 撤字段时它不跟着撤；
 /// 入库的队列、盯着的文件夹是过程数据（2.0.0 第 17 期）
-const SKIP: &[&str] = &["settings", "metadata_lookups", "item_openalex", "reader_states", "field_sources", "import_queue", "library_watch"];
+/// 本机 MCP 记下的步（`library_steps`）自己也不记
+const SKIP: &[&str] = &["settings", "metadata_lookups", "item_openalex", "reader_states", "field_sources", "import_queue", "library_watch", "library_steps"];
 
 struct Step {
     /// 这一步的号（对话里的改库行认它，2.0.0 第 14 期）
@@ -28,10 +34,10 @@ struct Step {
     refs: Vec<DocRef>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct History {
-    undo: Vec<Step>,
-    redo: Vec<Step>,
+    undo: Vec<Arc<Step>>,
+    redo: Vec<Arc<Step>>,
 }
 
 impl History {
@@ -43,13 +49,105 @@ impl History {
     /// 压一步，交回它的号
     pub fn push(&mut self, label: &str, forward: Vec<u8>, refs: Vec<DocRef>) -> String {
         let id = crate::common::new_uid().unwrap_or_else(|_| format!("{}-{}", label, self.undo.len()));
-        self.undo.push(Step { id: id.clone(), label: label.into(), forward, refs });
+        self.undo.push(Arc::new(Step { id: id.clone(), label: label.into(), forward, refs }));
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
         }
         self.redo.clear();
         id
     }
+
+    /// 这一步已经用 ⌘Z 撤了（在重做那一摞里）
+    pub fn undone(&self, id: &str) -> bool {
+        self.redo.iter().any(|s| s.id == id)
+    }
+
+    /// 撤销那一摞里各步的名字（先的在前）
+    #[cfg(test)]
+    pub fn undo_labels(&self) -> Vec<&str> {
+        self.undo.iter().map(|s| s.label.as_str()).collect()
+    }
+
+    /// 收进本机 MCP 记下的步（[`unstash`] 取出来的，先的在前）：照 [`History::push`] 一步步压
+    pub fn absorb(&mut self, steps: Vec<Stashed>) {
+        for s in steps {
+            self.push(&s.label, s.forward, s.refs);
+        }
+    }
+}
+
+/// 本机 MCP 记在 `library_steps` 里的一步
+pub struct Stashed {
+    pub label: String,
+    pub forward: Vec<u8>,
+    pub refs: Vec<DocRef>,
+}
+
+/// `library_steps` 最多留几天（App 启动时清，[`prune_stash`]）
+const STASH_DAYS: i64 = 7;
+
+/// 本机 MCP 这边：记下一步（在调用方的写事务里，回滚了这一行也没有）；表里只留最近的 100 行。交回这一行的号
+pub fn stash(c: &Connection, label: &str, caller: &str, forward: &[u8], refs: &[DocRef]) -> Result<i64, String> {
+    c.execute(
+        "INSERT INTO library_steps (label, forward, refs, caller, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![label, forward, refs_text(refs), caller, crate::text::now_iso()],
+    )
+    .map_err(err)?;
+    let id = c.last_insert_rowid();
+    c.execute("DELETE FROM library_steps WHERE id <= ?1", [id - LIMIT as i64]).map_err(err)?;
+    Ok(id)
+}
+
+/// App 这边：取出 `library_steps` 里全部的步（按记下的先后）并删掉，在调用方的写事务里
+pub fn unstash(c: &Connection) -> Result<Vec<Stashed>, String> {
+    let mut st = c.prepare_cached("SELECT id, label, forward, refs FROM library_steps ORDER BY id").map_err(err)?;
+    let rows: Vec<(i64, Stashed)> = st
+        .query_map([], |r| Ok((r.get(0)?, Stashed { label: r.get(1)?, forward: r.get(2)?, refs: refs_parse(&r.get::<_, String>(3)?) })))
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    if let Some((last, _)) = rows.last() {
+        c.execute("DELETE FROM library_steps WHERE id <= ?1", [last]).map_err(err)?;
+    }
+    Ok(rows.into_iter().map(|(_, s)| s).collect())
+}
+
+/// App 启动时：清掉超过 7 天的
+pub fn prune_stash(c: &Connection) -> Result<(), String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let cutoff = crate::text::iso_from_unix(now - STASH_DAYS * 86_400, 0);
+    c.execute("DELETE FROM library_steps WHERE at < ?1", [cutoff]).map(|_| ()).map_err(err)
+}
+
+/// 整库换掉（恢复、导入整库）：记下的步对不上新库了
+pub fn clear_stash(c: &Connection) -> Result<(), String> {
+    c.execute("DELETE FROM library_steps", []).map(|_| ()).map_err(err)
+}
+
+/// 要更新索引的文档写成 `[["item",1],…]`（和对话里存的那一行同一种写法）
+fn refs_text(refs: &[DocRef]) -> String {
+    use crate::search::DocKind;
+    let all: Vec<(&str, i64)> = refs
+        .iter()
+        .map(|r| (match r.kind {
+            DocKind::Item => "item",
+            DocKind::Attachment => "attachment",
+            DocKind::Note => "note",
+        }, r.id))
+        .collect();
+    serde_json::to_string(&all).unwrap_or_else(|_| "[]".into())
+}
+
+fn refs_parse(text: &str) -> Vec<DocRef> {
+    let all: Vec<(String, i64)> = serde_json::from_str(text).unwrap_or_default();
+    all.into_iter()
+        .filter_map(|(kind, id)| match kind.as_str() {
+            "item" => Some(DocRef::item(id)),
+            "attachment" => Some(DocRef::attachment(id)),
+            "note" => Some(DocRef::note(id)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// 撤掉指定的一步（对话里改库那一行的「撤销」，2.0.0 第 14 期）
@@ -72,22 +170,21 @@ pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: V
         return Ok(Reverted::Already);
     }
     let at = h.undo.iter().position(|s| s.id == id);
-    let bytes = at.map(|i| h.undo[i].forward.clone()).unwrap_or_else(|| forward.to_vec());
+    let bytes = at.map_or(forward, |i| h.undo[i].forward.as_slice());
     if bytes.is_empty() {
         return Err("这一步没有记下改了什么，撤不回。".into());
     }
-    if invert(&bytes).and_then(|inv| apply(c, &inv)).is_err() {
-        // 不在两摞里（⌘Z 撤过以后重做那一摞被清了、App 重开过）而正向的整步还放得上：现在就是撤过的样子
-        if at.is_none() && fits(c, &bytes) {
-            return Ok(Reverted::Already);
-        }
-        return Err(REVERT_CHANGED.to_string());
+    let done = write_without_fk(c, |c| match apply(c, &invert(bytes)?) {
+        Ok(()) => Ok(Reverted::Done(at.map_or(refs, |i| h.undo[i].refs.clone()))),
+        // 退出 App 或清掉重做栈以后，试放正向的一步来判定是否已撤。
+        Err(e) if e == CHANGED && at.is_none() && fits(c, bytes)? => Ok(Reverted::Already),
+        Err(e) if e == CHANGED => Err(REVERT_CHANGED.into()),
+        Err(e) => Err(e),
+    })?;
+    if let Some(i) = at {
+        h.undo.remove(i);
     }
-    let refs = match at {
-        Some(i) => h.undo.remove(i).refs,
-        None => refs,
-    };
-    Ok(Reverted::Done(refs))
+    Ok(done)
 }
 
 /// 跑 `f`，记下它改了什么；什么都没改交回 None
@@ -114,53 +211,52 @@ fn dangling(c: &Connection) -> Result<std::collections::BTreeSet<(String, Option
     rows.collect::<Result<_, _>>().map_err(err)
 }
 
-/// changeset 里已经有级联的改动，放的时候关掉外键动作（不然放回去的删除会再级联一次、撞上自己）。
+/// changeset 自带级联改动。外键动作须在事务开始前关闭，避免重复级联。
+fn write_without_fk<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    use rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY;
+    let was_enabled = c.db_config(SQLITE_DBCONFIG_ENABLE_FKEY).map_err(err)?;
+    c.set_db_config(SQLITE_DBCONFIG_ENABLE_FKEY, false).map_err(err)?;
+    let result = super::commands::write_tx(c, f);
+    c.set_db_config(SQLITE_DBCONFIG_ENABLE_FKEY, was_enabled).map_err(err)?;
+    result
+}
+
 /// 有任何冲突 = 数据变了 → 整步不做。外键关着放，放完查一遍：没记下的写入在这一步的行下面挂了东西
 /// （新建的集合里又按 DOI 加了条目、新建的条目标了「不是重复」），撤掉它会留下指向不存在的行，也当数据变了、整步不做
 fn apply(c: &Connection, changeset: &[u8]) -> Result<(), String> {
-    c.execute_batch("PRAGMA foreign_keys = OFF").map_err(err)?;
-    let r = apply_checked(c, changeset);
-    c.execute_batch("PRAGMA foreign_keys = ON").map_err(err)?;
-    r
-}
-
-fn apply_checked(c: &Connection, changeset: &[u8]) -> Result<(), String> {
-    // 以前留下的悬空行不算这一步的
     let before = dangling(c)?;
-    c.execute_batch("BEGIN").map_err(err)?;
-    let mut input: &[u8] = changeset;
-    let applied = c.apply_strm(&mut input, None::<fn(&str) -> bool>, |_: ConflictType, _| ConflictAction::SQLITE_CHANGESET_ABORT).map_err(|_| CHANGED.to_string());
+    let tx = Tx::begin(c)?;
+    apply_rows(c, changeset)?;
     // 不记的那几张挂在条目下的（字段的来源、入库的队列）：条目撤没了就跟着清掉，不算悬空
-    let swept = applied.and_then(|_| {
-        c.execute_batch(
+    c.execute_batch(
             "DELETE FROM field_sources WHERE item_id NOT IN (SELECT id FROM items);
              DELETE FROM item_openalex WHERE item_id NOT IN (SELECT id FROM items);
              UPDATE import_queue SET item_id = NULL WHERE item_id IS NOT NULL AND item_id NOT IN (SELECT id FROM items);",
         )
-        .map_err(err)
-    });
-    let checked = swept.and_then(|_| dangling(c)).and_then(|after| if after.is_subset(&before) { Ok(()) } else { Err(CHANGED.to_string()) });
-    match checked {
-        Ok(()) => c.execute_batch("COMMIT").map_err(err).inspect_err(|_| {
-            let _ = c.execute_batch("ROLLBACK");
-        }),
-        Err(e) => {
-            let _ = c.execute_batch("ROLLBACK");
-            Err(e)
-        }
+        .map_err(err)?;
+    if !dangling(c)?.is_subset(&before) {
+        return Err(CHANGED.into());
     }
+    tx.commit()
+}
+
+fn apply_rows(c: &Connection, mut changeset: &[u8]) -> Result<(), String> {
+    let conflict = Arc::new(AtomicBool::new(false));
+    let reported = conflict.clone();
+    c.apply_strm(&mut changeset, None::<fn(&str) -> bool>, move |_: ConflictType, _| {
+        reported.store(true, Ordering::Relaxed);
+        ConflictAction::SQLITE_CHANGESET_ABORT
+    }).map_err(|e| if conflict.load(Ordering::Relaxed) { CHANGED.into() } else { err(e) })
 }
 
 /// 这份 changeset 现在能不能整份放上（只试，不留下）
-fn fits(c: &Connection, changeset: &[u8]) -> bool {
-    if c.execute_batch("PRAGMA foreign_keys = OFF; BEGIN").is_err() {
-        let _ = c.execute_batch("PRAGMA foreign_keys = ON");
-        return false;
+fn fits(c: &Connection, changeset: &[u8]) -> Result<bool, String> {
+    let _tx = Tx::begin(c)?;
+    match apply_rows(c, changeset) {
+        Ok(()) => Ok(true),
+        Err(e) if e == CHANGED => Ok(false),
+        Err(e) => Err(e),
     }
-    let mut input: &[u8] = changeset;
-    let ok = c.apply_strm(&mut input, None::<fn(&str) -> bool>, |_: ConflictType, _| ConflictAction::SQLITE_CHANGESET_ABORT).is_ok();
-    let _ = c.execute_batch("ROLLBACK; PRAGMA foreign_keys = ON");
-    ok
 }
 
 fn invert(changeset: &[u8]) -> Result<Vec<u8>, String> {
@@ -179,26 +275,37 @@ pub struct Done {
     pub refs: Vec<DocRef>,
 }
 
+#[cfg(test)]
 pub fn undo(c: &Connection, h: &mut History) -> Result<Done, String> {
-    let Some(s) = h.undo.pop() else { return Ok(Done { label: None, refs: vec![] }) };
-    if let Err(e) = invert(&s.forward).and_then(|inv| apply(c, &inv)) {
-        h.clear();
-        return Err(e);
-    }
-    let done = Done { label: Some(s.label.clone()), refs: s.refs.clone() };
-    h.redo.push(s);
-    Ok(done)
+    step_back(c, h, false)
 }
 
+#[cfg(test)]
 pub fn redo(c: &Connection, h: &mut History) -> Result<Done, String> {
-    let Some(s) = h.redo.pop() else { return Ok(Done { label: None, refs: vec![] }) };
-    if let Err(e) = apply(c, &s.forward) {
-        h.clear();
-        return Err(e.replace("撤不回", "重做不了"));
-    }
-    let done = Done { label: Some(s.label.clone()), refs: s.refs.clone() };
-    h.undo.push(s);
-    Ok(done)
+    step_back(c, h, true)
+}
+
+pub fn step_back(c: &Connection, h: &mut History, redo: bool) -> Result<Done, String> {
+    let mut next = h.clone();
+    let done = write_without_fk(c, |c| {
+        next.absorb(unstash(c)?);
+        let (from, to) = if redo { (&mut next.redo, &mut next.undo) } else { (&mut next.undo, &mut next.redo) };
+        let Some(s) = from.pop() else { return Ok(Ok(Done { label: None, refs: vec![] })) };
+        let inverse;
+        let bytes = if redo { &s.forward } else { inverse = invert(&s.forward)?; &inverse };
+        match apply(c, bytes) {
+            // 只丢弃冲突的这一步。数据库错误则回滚整笔，也不改内存。
+            Err(e) if e == CHANGED => Ok(Err(if redo { e.replace("撤不回", "重做不了") } else { e })),
+            Err(e) => Err(e),
+            Ok(()) => {
+                let done = Done { label: Some(s.label.clone()), refs: s.refs.clone() };
+                to.push(s);
+                Ok(Ok(done))
+            }
+        }
+    })?;
+    *h = next;
+    done
 }
 
 #[cfg(test)]
@@ -298,6 +405,38 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_commit_keeps_the_stash_and_both_history_stacks() {
+        let dir = crate::db::tests::temp_dir("undo-stash-commit");
+        let path = dir.join("library.db");
+        let mut c = Connection::open(&path).unwrap();
+        crate::db::configure(&c).unwrap();
+        c.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA busy_timeout = 0").unwrap();
+        crate::db::migrate(&mut c, crate::db::MIGRATIONS, &dir).unwrap();
+        let other = Connection::open(&path).unwrap();
+        let item = edit::item_create(&c, "book", None).unwrap();
+        let mut h = History::default();
+        step(&c, &mut h, "改题名", |c| edit::items_set_field(c, &[item], "title", "旧题名").map(|_| ()));
+        step(&c, &mut h, "改日期", |c| edit::items_set_field(c, &[item], "date", "2026").map(|_| ()));
+        undo(&c, &mut h).unwrap();
+        super::super::commands::write_tx(&other, |other| {
+            let ((), cs) = record(other, |c| edit::items_set_field(c, &[item], "title", "MCP 新题名").map(|_| ()))?;
+            stash(other, "MCP · 改题名", "MCP", &cs.unwrap(), &[])?;
+            Ok(())
+        }).unwrap();
+        other.execute_batch("BEGIN").unwrap();
+        assert_eq!(title(&other, item), "MCP 新题名");
+        assert!(undo(&c, &mut h).is_err(), "另一连接读着，提交会失败");
+        assert_eq!(h.undo_labels(), ["改题名"]);
+        assert_eq!(h.redo[0].label, "改日期");
+        assert_eq!(n(&c, "SELECT count(*) FROM library_steps"), 1);
+        assert_eq!(title(&c, item), "MCP 新题名");
+        other.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(undo(&c, &mut h).unwrap().label.as_deref(), Some("MCP · 改题名"));
+        assert_eq!(title(&c, item), "旧题名");
+        assert_eq!(n(&c, "SELECT count(*) FROM library_steps"), 0);
+    }
+
+    #[test]
     fn a_step_whose_rows_changed_since_is_refused_whole() {
         let c = crate::db::tests::memory_db();
         let mut h = History::default();
@@ -311,7 +450,7 @@ mod tests {
         let date: String = c.query_row("SELECT value FROM item_fields WHERE item_id = ?1 AND field = 'date'", [a], |r| r.get(0)).unwrap();
         assert_eq!(date, "1777", "整步不做");
         assert_eq!(title(&c, a), "甲");
-        assert_eq!(undo(&c, &mut h).unwrap().label, None, "这一摞清空了");
+        assert_eq!(undo(&c, &mut h).unwrap().label.as_deref(), Some("改条目"), "更早的步仍可撤");
     }
 
     /// 没记下的写入在这一步的行下面挂了东西：撤掉会留下悬空的行，整步不做（审核 7–9 期二.24 的三个例子）
@@ -333,7 +472,7 @@ mod tests {
         assert_eq!(n(&c, "SELECT count(*) FROM collections WHERE deleted_at IS NULL"), 1, "集合还在");
         assert_eq!(dangling(&c), 0);
         assert_eq!(n(&c, "PRAGMA foreign_keys"), 1);
-        assert_eq!(undo(&c, &mut h).unwrap().label, None, "这一摞清空了");
+        assert_eq!(undo(&c, &mut h).unwrap().label, None, "冲突的步已移除");
         // 新建条目 →「不是重复」（只插 duplicate_dismissals）→ 撤销新建条目
         let mut x = 0;
         step(&c, &mut h, "新建条目", |c| {
@@ -385,6 +524,45 @@ mod tests {
         assert!(cs.is_none(), "净改动为空");
         let ((), cs) = record(&c, |c| set(c, "乙")).unwrap();
         assert!(cs.is_some());
+    }
+
+    /// 本机 MCP 记下的步：最多留 100 行；收进来照 push 的规矩（清重做、限 100 步），先的在前；超过 7 天的清掉
+    #[test]
+    fn stashed_steps_are_capped_absorbed_in_order_and_pruned() {
+        let c = crate::db::tests::memory_db();
+        let count = |c: &Connection| n(c, "SELECT count(*) FROM library_steps");
+        for i in 0..105 {
+            stash(&c, &format!("Claude · {i}"), "Claude", b"x", &[DocRef::item(i), DocRef::note(7)]).unwrap();
+        }
+        assert_eq!(count(&c), 100);
+        let mut h = History::default();
+        h.push("App 的", vec![], vec![]);
+        h.redo.push(Arc::new(Step { id: "r".into(), label: "重做的".into(), forward: vec![], refs: vec![] }));
+        let got = unstash(&c).unwrap();
+        assert_eq!(count(&c), 0);
+        assert_eq!(got[0].label, "Claude · 5", "最早的 5 行挤掉了");
+        assert_eq!(got[0].refs, [DocRef::item(5), DocRef::note(7)]);
+        h.absorb(got);
+        assert!(h.redo.is_empty(), "清了重做");
+        assert_eq!(h.undo.len(), LIMIT);
+        assert_eq!(h.undo.last().unwrap().label, "Claude · 104");
+        assert_eq!(h.undo[0].label, "Claude · 5", "App 的那一步挤出去了");
+        // 启动时清掉超过 7 天的
+        stash(&c, "新的", "Claude", b"x", &[]).unwrap();
+        c.execute("INSERT INTO library_steps (label, forward, caller, at) VALUES ('旧的', x'00', 'Claude', '2020-01-01T00:00:00.000Z')", []).unwrap();
+        prune_stash(&c).unwrap();
+        assert_eq!(unstash(&c).unwrap().iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["新的"]);
+        stash(&c, "又一步", "Claude", b"x", &[]).unwrap();
+        clear_stash(&c).unwrap();
+        assert_eq!(count(&c), 0);
+    }
+
+    /// 记进表的那一行自己不进 changeset
+    #[test]
+    fn the_stash_table_is_not_recorded() {
+        let c = crate::db::tests::memory_db();
+        let ((), cs) = record(&c, |c| stash(c, "Claude · 改条目", "Claude", b"x", &[]).map(|_| ())).unwrap();
+        assert!(cs.is_none());
     }
 
     #[test]

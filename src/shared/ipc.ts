@@ -517,11 +517,11 @@ export type WordStatus = {
 
 export type WordInstallReport = { status: WordInstallStatus; templateError: string | null };
 
-// ---------- 排版 Agent（结构照 src-tauri/src/agent/） ----------
+// ---------- 用量账本（结构照 src-tauri/src/agent/） ----------
 
 export type AgentTokens = { input: number; output: number; cacheRead: number; cacheWrite: number };
 
-/** 用量账本里的一次模型调用。at：UTC ISO（与库里的时间同格式）；purpose：extract 提炼要求 | plan 文档计划 */
+/** 用量账本里的一次模型调用。at：UTC ISO（与库里的时间同格式）；purpose：chat、compact、chat_web、intake、map_ai、pdf_mathpix，以前的见 UsageSettings */
 export type AgentCall = {
   at: string;
   purpose: string;
@@ -544,8 +544,6 @@ export type AgentKeyPlace = "keychain" | "memory" | "file";
 export type ConceptRole = "body" | "heading" | "sidenote" | "note" | "guide" | "matter";
 export type ConceptUnitKind = "book" | "chapter" | "section" | "part" | "container" | "guide" | "notes" | "matter";
 export type ConceptNumbering = "glasgow" | "chapter" | "plain";
-/** 一章是怎么对上的：exact 段数相同、按顺序对；fitted 段数不同、算法对的（可能有偏差）；none 没对上 */
-export type ConceptAlignMethod = "exact" | "fitted" | "none";
 
 export type ConceptRoleCounts = { body: number; heading: number; sidenote: number; note: number; guide: number; matter: number };
 export type ConceptUnitPreview = { index: number; key: string; label: string; kind: ConceptUnitKind; depth: number; counts: ConceptRoleCounts; pages: [string, string] | null; first: string };
@@ -572,12 +570,9 @@ export type ConceptTextSummary = {
   itemTitle: string | null;
   attachmentId: number | null;
   numbering: string;
-  pageSource: string;
   hasPages: boolean;
   originalUid: string | null;
   translationUid: string | null;
-  converter: string | null;
-  warnings: string[];
 };
 
 /** `existing`（这个附件已经解析过的文本 uid）不为空：确认后走 conceptTextReparse（就地替换），不再存第二份 */
@@ -590,7 +585,7 @@ export type ConceptReparseResult = { summary: ConceptTextSummary; report: Concep
 
 /** 解析成文本的设置：PDF 超过多少页提示改用 EPUB、Mathpix 的接口地址 */
 export type ConceptTextSettings = { pdfPageLimit: number; mathpixBase: string | null };
-export type ConceptTextSettingsView = { settings: ConceptTextSettings; mathpixPageUsd: number };
+export type ConceptTextSettingsView = { settings: ConceptTextSettings; mathpixPageUsd: number; pdfPageRange: [number, number] };
 
 export type ConceptUnitInfo = {
   index: number;
@@ -600,24 +595,12 @@ export type ConceptUnitInfo = {
   sidenotes: number;
   notes: number;
   pages: [string, string] | null;
-  aligned: boolean | null;
-  otherCount: number | null;
-  /** 没有译本是 null */
-  method: ConceptAlignMethod | null;
-  /** 对得稳的段落占多少（0–1）；low = 要提示「可能有偏差」 */
-  confidence: number | null;
-  low: boolean | null;
 };
 
 export type ConceptTextView = {
   summary: ConceptTextSummary;
   units: ConceptUnitInfo[];
   translation: ConceptTextSummary | null;
-  alignedUnits: number;
-  mismatchedUnits: string[];
-  /** 段数不同、算法对的章数；其中置信度低的章 */
-  fittedUnits: number;
-  lowUnits: string[];
 };
 
 export type ConceptPageBreak = { at: number; page: string };
@@ -640,9 +623,6 @@ export type ConceptUnitView = {
   paragraphs: ConceptPara[];
   translation: ConceptPara[];
   aligned: boolean;
-  /** 算法对的章：合并（一对多、多对一）的组数、落空的段数 */
-  merged: number;
-  unmatched: number;
 };
 
 export type LocalServiceModel = { key: string; id: string; name: string; context: number; dimension: number | null; query: string | null; task: string | null; candidates: number | null; documentTokens: number | null; queryTokens: number | null };
@@ -702,7 +682,7 @@ export type PithToolsMatrix = {
   command: string;
 };
 
-export type McpRemotePair = { code: string; until: number };
+export type McpRemotePair = { code: string; until: number; seconds: number };
 export type McpRemoteAsk = { id: string; name: string; family: OutsideFamily; pair: string };
 export type McpRemoteView = {
   on: boolean;
@@ -760,7 +740,7 @@ export type ModelDef = {
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
 /** 用在哪的格子：对话、导入文献库、三档子代理 */
-export type PresetSlot = "chat" | "import" | "subagent_worker" | "subagent_member" | "subagent_auditor" | "map";
+export type PresetSlot = "chat" | "import" | "subagent_worker" | "subagent_member" | "subagent_auditor" | "map" | "reader";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -806,6 +786,10 @@ export type ModelStatus = {
   budgetUsd: number;
   /** 对话一回最多几轮（5–200，默认 40） */
   rounds: number;
+  /** 能填的范围 [下限, 上限]（规矩在 Rust，存之前夹到这里） */
+  budgetRange: [number, number];
+  roundsRange: [number, number];
+  rateRange: [number, number];
 };
 export type UsageSlice = { key: string; label: string; usd: number; calls: number };
 export type UsageCall = AgentCall & { provider: string; kind: string; searches: number; conversation?: string | null };
@@ -832,7 +816,6 @@ export type ChatSummary = {
   uid: string;
   title: string;
   skill: SkillId | null;
-  refUid: string | null;
   /** 生长阶段：0 发芽、1 生长、2 常青 */
   stage: number;
   /** 属于哪个项目（项目的 uid；2.0.0 第 2 期） */
@@ -876,7 +859,8 @@ export type ChatDelivery = { kind: string; title: string; desc: string; meta: st
 export type AskChoice = { label: string; description?: string; preview?: string };
 export type AskQuestion = { question: string; header: string; multiSelect: boolean; options: AskChoice[] };
 /** whole：改库卡只能整张要或不要（Word 开着的那份对不回请求里哪一项时） */
-export type AskCard = { questions: AskQuestion[]; kind?: string; id?: string; tool?: string; title?: string; changes?: ChangeItem[]; spend?: ChangeSpend | null; whole?: boolean };
+/** checked：改库卡再出一次（「先关 Word」）时站主上次勾的那几项，没有是全勾 */
+export type AskCard = { questions: AskQuestion[]; kind?: string; id?: string; tool?: string; title?: string; changes?: ChangeItem[]; spend?: ChangeSpend | null; whole?: boolean; checked?: string[] };
 export type AskPicked = { picked: string[]; other: string; note: string };
 export type AskAnswer = { skipped: boolean; items: AskPicked[] };
 /** 改库卡（kind = change，2.0.0 第 14 期）的一项：改的是谁、改哪、原来的（删除线）、改成的（加粗）；null 是没有（新加的、删掉的） */
@@ -1005,13 +989,10 @@ export type ChatCommand = "init" | (string & {});
 export type LoopId = "ask" | "split" | "find" | "read" | "keep";
 /** 一站靠的一样：工具、App 的功能（如引擎的读工具） */
 export type LoopUse = { kind: "tool" | "feature"; id: string; label: string };
-/** 一个工具：effect 是只读 read、会写 write（改库、改文件、出新文件）、花钱 paid（付费的服务） */
-export type HandbookTool = { name: string; effect: "read" | "write" | "paid" };
 export type HandbookStation = { id: LoopId; name: string; uses: LoopUse[] };
 export type HandbookSkill = { name: string; title: string; description: string; editable: boolean; icon: string; auto: boolean; body: string };
 export type Handbook = {
   loop: HandbookStation[];
-  tools: HandbookTool[];
   skills: HandbookSkill[];
   /** 对峙 Hook 开着（设置 › Agent「对峙」，3.4.0 第 4 期） */
   confront: boolean;
@@ -1143,6 +1124,10 @@ export type MapAiWrites = { round: string; stamps: string[] };
 export type MapAiSaid = { who: "you" | "ai"; text: string; steps?: ChatStep[]; ending?: ChatEnding; note?: string; writes?: MapAiWrites };
 export type MapAiView = { messages: MapAiSaid[]; live: { text: string; steps: ChatStep[]; writes: MapAiWrites } | null };
 export type MapAiKind = "读书笔记" | "课程和学科大纲" | "历史时间线" | "国家和制度剖析";
+/** 原文阅读器的 AI 侧栏（3.4.0 第 8 期）：开在哪一份原文（书、文献库的 PDF 附件、原文层的本机 PDF，三选一） */
+export type ReaderAiSource = { text?: string; attachment?: number; file?: number };
+/** 读到哪：书是看得见的段落序号（都空着是书的首页），PDF 是物理页码；selection 是选中的字 */
+export type ReaderAiSpot = { first?: number | null; last?: number | null; page?: number | null; selection?: string | null };
 export type ImportRow = {
   file: string; name?: string; sheets: number; topics: number; images: number; relationships: number;
   summaries: number; boundaries: number; missing: string[]; error?: string;
@@ -1169,6 +1154,12 @@ export const api = {
   mapAiLive: (session: string) => invoke<MapAiView>("map_ai_live", { session }),
   mapAiStop: (session: string) => invoke<null>("map_ai_stop", { session }),
   mapAiClear: (session: string) => invoke<MapAiWrites[]>("map_ai_clear", { session }),
+  /** 交回这份原文在原文层里的材料（还没进原文层是 null） */
+  readerAiOpen: (session: string, source: ReaderAiSource) => invoke<string | null>("reader_ai_open", { session, source }),
+  readerAiSend: (session: string, source: ReaderAiSource, at: ReaderAiSpot, text: string) => invoke<null>("reader_ai_send", { session, source, at, text }),
+  readerAiLive: (session: string) => invoke<MapAiView>("reader_ai_live", { session }),
+  readerAiStop: (session: string) => invoke<null>("reader_ai_stop", { session }),
+  readerAiClear: (session: string) => invoke<null>("reader_ai_clear", { session }),
   mapPickImport: () => open({ title: "导入 .xmind", multiple: true, filters: [{ name: "XMind", extensions: ["xmind"] }] }),
   mapImport: (paths: string[]) => invoke<ImportRow[]>("map_import", { paths }),
   mapPickExport: (name: string, format: MapExportFormat) => save({
@@ -1468,21 +1459,15 @@ export const api = {
   pickerDone: (session: number, done: PickerDone) => invoke<void>("picker_done", { session, done }),
   /** 系统的选择文件夹对话框；取消返回 null */
   pickFolder: async (title: string, defaultPath?: string) => (await open({ directory: true, multiple: false, title, defaultPath })) as string | null,
-  /** 任意文件（添加附件用） */
   /** 入库的文件（PDF、BibTeX、RIS，可多选；2.0.0 第 17 期） */
   pickIntakeFiles: async () => {
     const r = await open({ directory: false, multiple: true, title: "入库的文件", filters: [{ name: "PDF、BibTeX、RIS", extensions: ["pdf", "bib", "ris"] }] });
     return r === null ? [] : Array.isArray(r) ? r : [r];
   },
+  /** 任意文件（添加附件用） */
   pickAnyFile: async (title: string) => (await open({ directory: false, multiple: false, title })) as string | null,
   pickFile: async (title: string) =>
     (await open({ directory: false, multiple: false, title, filters: [{ name: "文献数据（BibTeX、RIS、CSL JSON）", extensions: ["bib", "bibtex", "ris", "json"] }] })) as string | null,
   pickCsl: async () => (await open({ directory: false, multiple: false, title: "选择 CSL 样式文件", filters: [{ name: "CSL 样式", extensions: ["csl", "xml"] }] })) as string | null,
-  /** 学校的规范、模板、附件（可多选） */
-  pickFormatDocs: async () => {
-    const r = await open({ directory: false, multiple: true, title: "选择学校的规范文档（可多选）", filters: [{ name: "规范文档", extensions: ["docx", "doc", "rtf", "txt", "md"] }] });
-    return r === null ? [] : Array.isArray(r) ? r : [r];
-  },
-  pickThesis: async () => (await open({ directory: false, multiple: false, title: "选择要排版的论文", filters: [{ name: "Word 文档", extensions: ["docx"] }] })) as string | null,
   pickDocx: async () => (await open({ directory: false, multiple: false, title: "选择有 Zotero 引文的 Word 文档", filters: [{ name: "Word 文档", extensions: ["docx"] }] })) as string | null,
 };

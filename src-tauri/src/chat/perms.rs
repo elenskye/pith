@@ -28,6 +28,15 @@ pub fn load(state: &AppState) -> Saved {
     state.with_db(|c| Ok(load_in(c))).unwrap_or_default()
 }
 
+/// Pith 的写工具以权限档作开关，其余自有工具用客户端开关。
+pub(crate) fn change_enabled(c: &Connection, tool: &str) -> Result<bool, String> {
+    if let Some(undo) = perms::managed(tool) {
+        return Ok(perms::level_of(&load_in(c), tool, undo) != Level::Never);
+    }
+    Ok(crate::pith_tools::access::enabled_tools(c, crate::pith_tools::Family::Pith)?
+        .iter().any(|spec| spec.name == tool))
+}
+
 /// 改一档。存的一律是新名，顺手清掉退役的键。
 pub(crate) fn set_in(c: &Connection, tool: &str, level: Level) -> Result<(), String> {
     let tool = perms::canonical(tool);
@@ -41,13 +50,32 @@ pub(crate) fn set_in(c: &Connection, tool: &str, level: Level) -> Result<(), Str
     crate::metadata::put_setting(c, KEY, Some(&serde_json::to_string(&saved).map_err(err)?))
 }
 
+/// 给界面的：改库那几行里，在文献库用 ⌘Z 撤了的（这一步在重做那一摞里）当撤过的画；⌘⇧Z 重做了又回来。
+/// 只改交给界面的这一份，库里存的不动（点「撤销」时照旧认作撤过了）
+pub fn show_undone_steps(state: &AppState, conv: &mut Conversation) {
+    let Ok(h) = state.history.lock() else { return };
+    for m in &mut conv.messages {
+        let Some(rows) = m.body.get_mut("changes").and_then(Value::as_array_mut) else { continue };
+        for row in rows {
+            let undone = row["undo"]["kind"] == "library" && row["undo"]["step"].as_str().is_some_and(|step| h.undone(step));
+            if undone {
+                row["undone"] = Value::Bool(true);
+            }
+        }
+    }
+}
+
 /// 撤销回答里的改动。这一回还在答时不撤（它可能接着改同一处）。
 #[tauri::command(async)]
 pub fn chat_change_undo(app: crate::AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, change: String) -> Result<Conversation, String> {
     if runs.running(&uid) {
         return Err("这一回还在答，答完再撤。".into());
     }
-    undo_change(&state, &uid, &change)?;
+    match undo_change(&state, &uid, &change) {
+        Ok(()) => {}
+        Err(e) if e == crate::notes::log::MISSING_LOG => {}
+        Err(e) => return Err(e),
+    }
     super::export::start(&app, &uid);
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, runs.running(&uid)))
@@ -78,10 +106,19 @@ pub fn undo_change(state: &AppState, conv: &str, change: &str) -> Result<(), Str
     if row["undoable"].as_bool() == Some(false) || row["undo"].is_null() {
         return Err("这一步不能撤销。".into());
     }
-    super::changes::undo(state, &row["undo"])?;
+    let result = super::changes::undo(state, &row["undo"]);
+    let missing = row["undo"]["kind"] == "studio" && result.as_ref().is_err_and(|e| e == crate::notes::log::MISSING_LOG);
+    if !missing {
+        result.as_ref().map_err(Clone::clone)?;
+    }
     state.with_db(|c| {
         let (id, mut body, i) = find_row(c, conv, change)?;
-        body["changes"][i]["undone"] = Value::Bool(true);
+        if missing {
+            body["changes"][i]["undoable"] = Value::Bool(false);
+        } else {
+            body["changes"][i]["undone"] = Value::Bool(true);
+        }
         store::set_body(c, id, &body, &crate::text::now_iso())
-    })
+    })?;
+    result
 }

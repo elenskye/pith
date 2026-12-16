@@ -91,7 +91,7 @@ export function CompactMark({ mark, cites }: { mark: ChatSummaryMark; cites: Map
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState<{ n: number; block: number; top: number } | null>(null);
   // 还没换成 [n] 的原文编号（老的、模拟的）去掉
-  const text = mark.text.replace(/\s*[[【](?:[PW]\d+[\s,，、–-]*)+[\]】]/g, "");
+  const text = mark.text.replace(/\s*[[【](?:[PW]\d+[\s,，、;；/／–-]*)+[\]】]/g, "");
   const paras = paragraphsOf(text);
   const onRefIn = (i: number) => (n: number, at?: HTMLElement) => {
     if (!cites.has(n)) return;
@@ -157,7 +157,8 @@ const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
 
 const WORD_ONLY = new Set<string>(["stopped", "truncated", "limit", "looping"]);
 
-/** 反方（3.4.0 第 4 期，对峙 Hook）：auditor 交回的原话单独一块。块头「反方 · auditor · 模型」，几轮时每轮前面标数字；
+/** 反方（3.4.0 第 4 期，对峙 Hook）：auditor 交回的原话单独一块。块头「反方 · auditor · 模型」，几轮时每轮前面标数字，
+ *  几轮模型不一样时模型名标在每一轮上；
  *  编号照回答的页边注能点（cites 是这条回答的）。again：块尾「再来一轮」（只给最新那条回答） */
 export function Rebuttals({ items, cites, again }: { items?: ChatRebuttal[]; cites?: ChatCite[]; again?: { busy: boolean; onAgain: () => void } }) {
   const [open, setOpen] = useState<number | null>(null);
@@ -165,6 +166,8 @@ export function Rebuttals({ items, cites, again }: { items?: ChatRebuttal[]; cit
   if (!items?.length) return null;
   const names = [...new Set(items.map((r) => r.label || r.model))];
   const many = items.length > 1;
+  // 几轮的模型不一样：块头不写模型，每轮自己标
+  const mixed = names.length > 1;
   const onRefIn = (key: string) => (n: number, at?: HTMLElement) => {
     if (!cites?.some((c) => c.n === n)) return;
     setOpen((o) => (o === n && note?.block === key ? null : n));
@@ -173,11 +176,12 @@ export function Rebuttals({ items, cites, again }: { items?: ChatRebuttal[]; cit
   };
   return (
     <section className="rebut">
-      <p className="rebut-h">反方 · auditor · {names.join("、")}</p>
+      <p className="rebut-h">反方 · auditor{mixed ? "" : ` · ${names[0]}`}</p>
       {items.map((r) => (
         <div key={r.round} className={many ? "rebut-round" : undefined}>
           {many && <span className="rebut-n num">{r.round}</span>}
           <div className="rebut-body">
+            {mixed && <p className="rebut-h">{r.label || r.model}</p>}
             {paragraphsOf(r.text).map((p, i) => {
               const key = `${r.round}:${i}`;
               const shown = note?.block === key ? cites?.find((c) => c.n === open && p.includes(`[${c.n}]`)) : undefined;

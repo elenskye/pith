@@ -1,13 +1,15 @@
-// 设置 › Agent：研究循环、对峙 Hook 的开关（3.4.0 第 4 期，默认开）、对话提示词和工具清单。
+// 设置 › Agent：研究循环、对峙 Hook 的开关（3.4.0 第 4 期，默认开）和每回轮数、对话提示词。
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, FileText, LoaderCircle, X, type LucideIcon } from "lucide-react";
-import { api, type Handbook as HandbookData, type HandbookStation, type LoopUse } from "@/shared/ipc";
+import { api, type Handbook as HandbookData, type HandbookStation, type LoopUse, type ModelStatus } from "@/shared/ipc";
+import { clampTo } from "@/shared/format";
+import { useModelStatus, useSet } from "@/settings/ApiSettings";
 import { useNav } from "@/app/nav";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
 import { VIEW, layout, type NodeKey } from "@/settings/handbookMap";
-import { Effect, toolIcon } from "@/settings/tools";
+import { toolIcon } from "@/settings/tools";
 import "@/styles/st-agent.css";
 
 // ---------- 功能的图标（工具的在 tools.tsx） ----------
@@ -91,10 +93,13 @@ export function Handbook() {
           </div>
         </div>
       </div>
-      <label className="cli-path">
-        <Switch on={h.confront} onChange={(on) => confront.mutate(on)} disabled={confront.isPending} />
-        对峙
-      </label>
+      <div className="hb-knobs">
+        <label className="cli-path">
+          <Switch on={h.confront} onChange={(on) => confront.mutate(on)} disabled={confront.isPending} />
+          对峙
+        </label>
+        <Rounds />
+      </div>
       <p className="set-h3">怎么做事</p>
       {chatPrompt.error && <p className="st-err st-pre selectable">{String(chatPrompt.error)}</p>}
       {draft !== null ? (
@@ -115,14 +120,55 @@ export function Handbook() {
           <button className="pith-button pith-button--quiet mt-5" onClick={() => setDraft(chatPrompt.data ?? null)}>改</button>
         </>
       )}
-      <p className="set-h3">工具</p>
-      <ul className="hb-tools">
-        {h.tools.map((tool) => {
-          const Icon = toolIcon(tool.name);
-          return <li key={tool.name}><Icon size={15} /><span title={tool.name}>{tool.name}</span><Effect effect={tool.effect} /></li>;
-        })}
-      </ul>
     </>
+  );
+}
+
+// ---------- 每回轮数（`chat.rounds`，1.3.2；到了再给一轮不查、只写的收尾。3.4.0 第 8 期从「用量与费用」挪来） ----------
+
+function Rounds() {
+  const { status, put } = useModelStatus();
+  return status.data ? <RoundsEdit s={status.data} onStatus={put} /> : null;
+}
+
+function RoundsEdit({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
+  const run = useSet(onStatus);
+  const [editing, setEditing] = useState(false);
+  const [n, setN] = useState(String(s.rounds));
+  useEffect(() => setN(String(s.rounds)), [s.rounds]);
+  return (
+    <div className="hb-rounds">
+      <span className="mdl-def-k">每回轮数</span>
+      {editing ? (
+        <form
+          className="mdl-budget"
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            const v = clampTo(n, s.roundsRange, true);
+            if (v === null || v === s.rounds) return setEditing(false);
+            void run(() => api.modelRoundsSet(v)).then((done) => done && setEditing(false));
+          }}
+          onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
+        >
+          <input className="pith-field num" type="number" min={s.roundsRange[0]} max={s.roundsRange[1]} step={1} value={n} onChange={(e) => setN(e.target.value)} autoFocus />
+          轮
+          <button className="pith-link" type="submit">
+            存好
+          </button>
+          <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
+            <X size={16} />
+          </button>
+        </form>
+      ) : (
+        <span className="mdl-rounds">
+          <span className="num">{s.rounds} 轮</span>
+          <button className="pith-link" onClick={() => setEditing(true)}>
+            改
+          </button>
+        </span>
+      )}
+    </div>
   );
 }
 

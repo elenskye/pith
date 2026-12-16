@@ -5,16 +5,13 @@
 
 use serde_json::{Value, json};
 
-use crate::harness::perms::Writes;
-
 pub struct Tool {
     pub group: &'static str,
     pub name: &'static str,
     pub description: &'static str,
     pub schema: fn() -> Value,
+    /// 改不改东西：怎么撤、归不归权限管见 `perms::managed`
     pub read_only: bool,
-    /// 改哪（2.0.0 第 14 期）：只读的没有。怎么撤、归不归权限管见 `perms::managed`
-    pub writes: Option<Writes>,
 }
 
 /// 项目工具分组
@@ -28,7 +25,6 @@ pub static TOOLS: &[Tool] = &[
         description: "精确计算一个算式（加减乘除、括号、百分数如 12%、整数次方 ^）。凡是要算的数都用它，不要心算。结果开头是这次计算的编号（C1、C2……，这段对话里接着编），报告里引这个数写 [C1]。",
         schema: || json!({ "type": "object", "properties": { "expression": { "type": "string", "description": "算式，例如 (1234 - 1000) / 1000 * 100" } }, "required": ["expression"] }),
         read_only: true,
-        writes: None,
     },
     Tool {
         group: "basic",
@@ -36,7 +32,6 @@ pub static TOOLS: &[Tool] = &[
         description: crate::harness::ask::DESCRIPTION,
         schema: crate::harness::ask::schema,
         read_only: false,
-        writes: None,
     },
     Tool {
         group: "basic",
@@ -48,7 +43,6 @@ pub static TOOLS: &[Tool] = &[
             "title": { "type": "string", "description": "几个字的标题" }
         }, "required": ["role", "task", "title"] }),
         read_only: false,
-        writes: None,
     },
     Tool {
         group: "basic",
@@ -56,7 +50,6 @@ pub static TOOLS: &[Tool] = &[
         description: crate::harness::plan::DESCRIPTION,
         schema: crate::harness::plan::schema,
         read_only: true,
-        writes: None,
     },
     Tool {
         group: "basic",
@@ -64,7 +57,6 @@ pub static TOOLS: &[Tool] = &[
         description: "读站主在这一句里用 @ 点名的一段以前的对话（只读）：交回站主说过的话、最后的回答，和那段对话读过、引过的原文编号。只能读点名了的（站主的话里会写 uid），读不了别的。引用里面的原文照样写编号，如 [P123]。",
         schema: || json!({ "type": "object", "properties": { "uid": { "type": "string", "description": "站主点名的那一段的 uid" } }, "required": ["uid"] }),
         read_only: true,
-        writes: None,
     },
     // 写的工具（2.0.0 第 14 期）：权限只在 `perms::call` 查（Never 的不给、Ask 出改库卡、Auto 直接做）
     Tool {
@@ -73,7 +65,6 @@ pub static TOOLS: &[Tool] = &[
         description: "换这段对话下一回起用的模型预设（和输入框下面那个预设按钮一样）：preset 写预设的名字（站主设置里的那些）。只换这段对话用的，别的对话和默认预设都不跟着变。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
         schema: || json!({ "type": "object", "properties": { "preset": { "type": "string", "description": "预设的名字" } }, "required": ["preset"] }),
         read_only: false,
-        writes: Some(Writes::Chat),
     },
     Tool {
         group: "basic",
@@ -90,7 +81,6 @@ pub static TOOLS: &[Tool] = &[
             }, "required": ["name", "slug"] })
         },
         read_only: false,
-        writes: Some(Writes::Project),
     },
     // 项目（2.0.0 第 3 期）：只在对话属于一个项目时给；路径写相对主文件夹的（挂的文件夹写完整路径），走不出项目的文件夹
     Tool {
@@ -102,7 +92,6 @@ pub static TOOLS: &[Tool] = &[
             "depth": { "type": "integer", "minimum": 1, "maximum": 3, "description": "列几层，默认 1" }
         } }),
         read_only: true,
-        writes: None,
     },
     Tool {
         group: "project",
@@ -114,7 +103,6 @@ pub static TOOLS: &[Tool] = &[
             "line_count": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "读几行，默认 2000" }
         }, "required": ["path"] }),
         read_only: true,
-        writes: None,
     },
     Tool {
         group: "project",
@@ -125,7 +113,6 @@ pub static TOOLS: &[Tool] = &[
             "path": { "type": "string", "description": "在哪个文件夹下找；不写是主文件夹" }
         }, "required": ["pattern"] }),
         read_only: true,
-        writes: None,
     },
     Tool {
         group: "project",
@@ -143,7 +130,6 @@ pub static TOOLS: &[Tool] = &[
             "offset": { "type": "integer", "minimum": 0, "description": "跳过前几条（翻页）" }
         }, "required": ["pattern"] }),
         read_only: true,
-        writes: None,
     },
     // Notebook、撤销（`crate::project::{notebook, undo}`）
     Tool {
@@ -157,14 +143,12 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["path"] })
         },
         read_only: true,
-        writes: None,
     },
     Tool {
         group: "project",
         name: "undo_round",
-        description: "撤销这段对话里最近一回改的文件（站主说「撤销这一回」「改回去」时用）：那一回新建的删掉、改的和删的写回原样，别的文件不动；之后又被别人改过的先问站主。撤销本身算在这一回里，还能再撤销。",
+        description: "撤销这段对话里最近一回的改动（站主说「撤销这一回」「改回去」时用）：项目里那一回新建的删掉、改的和删的写回原样，别的文件不动，之后又被别人改过的先问站主；那一回 Pith 工具写进 Studio 的（笔记、导图、报告稿件、排版）也一起撤。项目文件的撤销算在这一回里，还能再撤销。",
         schema: || json!({ "type": "object", "properties": {} }),
         read_only: false,
-        writes: Some(Writes::Project),
     },
 ];

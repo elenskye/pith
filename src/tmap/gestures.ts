@@ -3,7 +3,7 @@ import type { RenderNode } from "../vendor/simple-mind-map/index.js";
 import { cancelRelation, changeChildren, completeRelation } from "./annotations";
 import { center, setCamera, stopCamera, toCanvas, toLocal, zoomAt } from "./camera";
 import type { MapEditor } from "./editor";
-import { avoidShift, branchBox } from "./layout";
+import { avoidObstacles, avoidShift, branchBox } from "./layout";
 import { decorate, stopRelayout } from "./renderTree";
 import type { Point } from "./xmind";
 
@@ -297,7 +297,7 @@ function moveTopic(editor: MapEditor, node: RenderNode, drop: RenderNode | undef
 }
 
 /**
- * 主题层叠关着时，刚放下的一枝压住别的一级分支、游离主题或中心主题，就沿垂直于拖动的方向推到最近的空处。
+ * 主题层叠关着时，刚放下的一枝压住别的主题，就沿垂直于拖动的方向推到最近的空处。
  * 推了就停在排之前的样子再排一次，交回 true，下一次排完从原处动过去。
  */
 export function avoid(editor: MapEditor, root: RenderNode, { uid, axis }: { uid: string; axis: "x" | "y" }) {
@@ -308,11 +308,9 @@ export function avoid(editor: MapEditor, root: RenderNode, { uid, axis }: { uid:
   const moving = all.get(uid);
   const topic = editor.topics.get(uid)?.topic;
   if (!moving || !topic?.position) return false;
-  let branch = moving;
-  while (branch.parent && branch.parent !== root) branch = branch.parent;
-  const obstacles = [{ left: root.left, top: root.top, right: root.left + root.width, bottom: root.top + root.height },
-    ...root.children.filter((child) => child !== branch).map(branchBox)];
-  const shift = avoidShift(branchBox(moving), obstacles, axis, editor.look.n(axis === "x" ? "branch-gap-x" : "branch-gap-y"));
+  const topLevel = moving.parent === root;
+  const gap = editor.look.n(topLevel ? (axis === "x" ? "branch-gap-x" : "branch-gap-y") : (axis === "x" ? "gap-x" : "gap-y"));
+  const shift = avoidShift(branchBox(moving), avoidObstacles(root, moving), axis, gap);
   if (!shift) return false;
   topic.position = axis === "x" ? { x: topic.position.x + shift, y: topic.position.y } : { x: topic.position.x, y: topic.position.y + shift };
   all.forEach((node) => {

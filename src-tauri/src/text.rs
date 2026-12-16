@@ -348,7 +348,13 @@ pub fn html_to_text(html: &str) -> String {
     let mut skip_until: Option<&str> = None;
     while let Some((i, c)) = chars.next() {
         if c == '<' {
-            let end = html[i..].find('>').map(|e| i + e).unwrap_or(html.len() - 1);
+            // 后面没有 `>` 的 `<` 是正文里的小于号，照字面留着（原来按 `len - 1` 切，结尾是汉字时切在字中间会崩）
+            let Some(end) = html[i..].find('>').map(|e| i + e) else {
+                if skip_until.is_none() {
+                    out.push('<');
+                }
+                continue;
+            };
             let tag = html[i + 1..end].trim().to_ascii_lowercase();
             let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
             if let Some(stop) = skip_until {
@@ -578,6 +584,9 @@ mod tests {
         assert_eq!(html_to_text(html), "读书笔记\n内部效能感 & 外部效能感，公式 $E = mc^2$。\n第二段 中文");
         assert_eq!(html_to_text("<p>a</p>\n\n<p></p><p>b</p>"), "a\nb");
         assert_eq!(html_to_text("plain &unknown; text"), "plain &unknown; text");
+        // 没闭合的 `<`、结尾是汉字：不崩，照字面留着
+        assert_eq!(html_to_text("p < 0.05 的结果看起"), "p < 0.05 的结果看起");
+        assert_eq!(html_to_text("<p>甲</p>乙 <起"), "甲\n乙 <起");
         assert_eq!(text_to_html("第一段 <b>\n同段\n\n第二段"), "<p>第一段 &lt;b&gt;<br>同段</p><p>第二段</p>");
     }
 

@@ -158,14 +158,20 @@ impl Found {
 
 /// 一份原件在哪：记着的位置上有（大小对）就是它；不在就按内容在整个 `Sources/` 里找（`taken`：别的行记着的不认）
 pub fn locate(studio: &Studio, rel: &str, sha: Option<&str>, size: Option<u64>, taken: &HashSet<PathBuf>) -> Found {
-    let at = studio.abs(rel);
-    if let Some(p) = at.as_ref().filter(|p| fits(p, size) && exact(studio, rel)) {
+    let sources = studio.sources();
+    // 原位和候选都逐层绕开符号链接（和 `relocate` 一个规矩）
+    let at = studio.abs(rel).filter(|p| p.starts_with(&sources));
+    if let Some(p) = at.as_ref().filter(|p| no_links(studio, rel) && fits(p, size) && exact(studio, rel)) {
         return Found::Here(p.clone());
     }
     let Some(sha) = sha else { return Found::Missing };
-    let hint = at.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
-    match find_in(&studio.sources(), hint.as_deref(), sha, size, taken) {
-        Some(p) => match studio.rel(&p) {
+    if !std::fs::symlink_metadata(&sources).is_ok_and(|m| m.is_dir()) {
+        return Found::Missing;
+    }
+    let hint = at.as_ref().and_then(|p| p.parent().map(Path::to_path_buf))
+        .filter(|d| studio.rel(d).is_some_and(|r| no_links(studio, &r)));
+    match find_in(&sources, hint.as_deref(), sha, size, taken) {
+        Some(p) => match studio.rel(&p).filter(|r| no_links(studio, r)) {
             Some(r) => Found::Moved(p, r),
             None => Found::Missing,
         },
@@ -363,6 +369,38 @@ mod tests {
             Ok(())
         }).unwrap();
         assert_eq!(relocate(&state, &data, &cancel).unwrap().paths, ["Sources/a-new.md", "Sources/b-new.md"]);
+    }
+
+    /// 单件找回：原位上一级换成符号链接不算在原位；候选也不从链接里来；整个 Sources 是链接就找不回
+    #[cfg(unix)]
+    #[test]
+    fn 单件找回不跟符号链接() {
+        use std::os::unix::fs::symlink;
+        let data = crate::db::tests::temp_dir("sources-locate-linked");
+        let studio = Studio::new(data.join("Studio"));
+        let rel = "Sources/Files/a.md";
+        let path = studio.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "# 原件\n\n原件正文。\n").unwrap();
+        let (sha, _) = zotero_import::util::hash_file(&path).unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        let none = HashSet::new();
+        assert_eq!(locate(&studio, rel, Some(&sha), Some(size), &none), Found::Here(path.clone()));
+
+        let files = studio.root.join("Sources/Files");
+        let outside = data.join("外面");
+        std::fs::rename(&files, &outside).unwrap();
+        symlink(&outside, &files).unwrap();
+        assert_eq!(locate(&studio, rel, Some(&sha), Some(size), &none), Found::Missing, "链接那头的不算");
+        let copy = studio.root.join("Sources/b.md");
+        std::fs::copy(outside.join("a.md"), &copy).unwrap();
+        assert_eq!(locate(&studio, rel, Some(&sha), Some(size), &none), Found::Moved(copy.clone(), "Sources/b.md".into()));
+
+        let sources = studio.sources();
+        let moved = data.join("别的 Sources");
+        std::fs::rename(&sources, &moved).unwrap();
+        symlink(&moved, &sources).unwrap();
+        assert_eq!(locate(&studio, "Sources/b.md", Some(&sha), Some(size), &none), Found::Missing);
     }
 
     #[cfg(unix)]

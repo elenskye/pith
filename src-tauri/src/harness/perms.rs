@@ -32,14 +32,6 @@ pub enum Level {
     Auto,
 }
 
-/// 改哪
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Writes {
-    Chat,
-    Project,
-}
-
 /// 能否通过对应的日志或快照撤销。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Undo {
@@ -91,7 +83,9 @@ pub fn managed(name: &str) -> Option<Undo> {
         "pith_report_readback" => None,
         n if crate::pith_tools::LIBRARY_WRITES.contains(&n) => Some(Undo::Library),
         "pith_save_note" | "pith_save_skill" | "pith_save_chat" | "pith_merge_notes"
-        | "pith_supersede" | "pith_map_edit" | "pith_map_patch" | "pith_report_write" => Some(Undo::Studio),
+        | "pith_supersede" | "pith_map_edit" | "pith_map_patch" | "pith_report_write"
+        // 排版只新建一版 Word，记 Studio 日志；Word 没动过才撤得掉（`reports::undo_typeset`）
+        | "pith_report_typeset" => Some(Undo::Studio),
         n => crate::pith_tools::spec(n).filter(|s| crate::pith_tools::access::writes(s)).map(|_| Undo::None),
     }
 }
@@ -263,6 +257,8 @@ pub struct Applied {
     /// 交回模型的（短而准：改了哪几条）
     pub said: String,
     pub artifacts: Vec<String>,
+    /// 真做了的那几项（卡出来以后又改过、跳过的不在里面）
+    pub items: Vec<ChangeItem>,
 }
 
 /// 写的工具的一次调用（`Toolbox::run_one` 只把它们交到这里）
@@ -275,7 +271,7 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     let prepared;
     let shared = crate::pith_tools::spec(name).is_some();
     let input = if shared {
-        match crate::pith_tools::prepare(name, input, ctx.model.spec().api_model) {
+        match crate::pith_tools::prepare(name, input, &super::writer_model(ctx)) {
             Ok(v) => {
                 prepared = v;
                 &prepared
@@ -289,7 +285,7 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     if name == "pith_format_spec" && input["action"].as_str().is_some_and(|s| s.trim() == "save")
         && input["requirements"].as_array().is_some_and(|items| items.iter().any(|i| i["certainty"] == "inferred"))
     {
-        return match ctx.env.pith(name, input, !toolbox.delegated, ctx.model.spec().api_model) {
+        return match ctx.env.pith(name, input, !toolbox.delegated, &super::writer_model(ctx)) {
             Ok(out) => ToolOut::ok(out.text, Step::new("save", label(name))),
             Err(e) => ToolOut::error(crate::pith_tools::error_text(&e)),
         };
@@ -330,7 +326,8 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     match level {
         Level::Ask => {
             let mut r = ToolOut::ok(super::ask::PLACEHOLDER, Step::new("ask", short(&plan.title, 24)));
-            r.ask = Some(plan.card());
+            // 卡上记着发出这次调用的模型：重开 App 以后才答的也照它记
+            r.ask = Some(AskCard { model: super::writer_model(ctx), ..plan.card() });
             r
         }
         _ => match execute(ctx, &plan, &[], !toolbox.delegated) {
@@ -356,6 +353,9 @@ fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Res
         if !ctx.env.spend_ok(&s.card(&plan.title)) {
             return Err("站主没答应花这笔钱，没做。".into());
         }
+        if !checked.is_empty() && !ctx.env.change_enabled(canonical(&plan.tool))? {
+            return Err(disabled(&plan.tool));
+        }
     }
     let name = canonical(&plan.tool);
     if name == "project_init" {
@@ -369,7 +369,7 @@ fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Res
     if crate::pith_tools::spec(name).is_some() && managed(name) != Some(Undo::Library) {
         let item = plan.items.first().ok_or("卡上没有改动。")?;
         let id = crate::common::new_uid()?;
-        let out = ctx.env.pith(name, &item.op, interactive, ctx.model.spec().api_model).map_err(|e| crate::pith_tools::error_text(&e))?;
+        let out = ctx.env.pith(name, &item.op, interactive, &super::writer_model(ctx)).map_err(|e| crate::pith_tools::error_text(&e))?;
         let undo = out.data["log_id"].as_str().map_or(Value::Null, |entry| json!({ "kind": "studio", "entry": entry }));
         if managed(name) == Some(Undo::Studio) && undo.is_null() {
             return Ok((out.text, None, Vec::new()));
@@ -389,18 +389,31 @@ fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Res
         let row = Row { id, tool: name.into(), summary: label(name).into(), undoable: !undo.is_null(), undo, undone: false };
         return Ok((out.text, Some(row), artifacts));
     }
-    let Applied { row, said, artifacts } = ctx.env.change_apply(plan, checked)?;
+    let Applied { row, said, artifacts, .. } = ctx.env.change_apply(plan, checked)?;
     Ok((said, Some(row), artifacts))
 }
 
-/// 站主答了改库卡：只做勾了的（卡上存的那一份，不再问模型）。交回（给模型的结果, 是不是出错, 回答里的那一行）
-pub fn settle(ctx: &Ctx, card: &AskCard, a: &Answer) -> (String, bool, Option<Row>) {
+pub(crate) fn disabled(name: &str) -> String {
+    let title = label(name);
+    let title = if title.is_empty() { name } else { title };
+    format!("卡出来以后站主把「{title}」关了，这张卡作废。")
+}
+
+/// 只做站主勾选的改动。确认时发现工具已关，就作废这张卡。
+pub fn settle(ctx: &Ctx, toolbox: &Toolbox, card: &AskCard, a: &Answer) -> (String, bool, Option<Row>) {
     let plan = Plan::of_card(card);
     let checked: Vec<String> = if a.skipped { Vec::new() } else { plan.items.iter().filter(|i| a.checked.contains(&i.id)).map(|i| i.id.clone()).collect() };
+    let unchanged = if managed(&plan.tool) == Some(Undo::Library) { "库没改。" } else { "" };
     if checked.is_empty() {
-        let unchanged = if managed(&plan.tool) == Some(Undo::Library) { "库没改。" } else { "" };
         return (format!("站主没要这张卡上的改动。{unchanged}别换个法子再改，要改先问清楚他要什么。"), false, None);
     }
+    let name = canonical(&plan.tool);
+    match ctx.env.change_enabled(name) {
+        Ok(true) if toolbox.level(name).is_some_and(|l| l != Level::Never) => {}
+        Ok(_) => return (format!("{}没做。{unchanged}别换个法子再改。", disabled(name)), true, None),
+        Err(e) => return (format!("读不了当前工具设置：{e}。{unchanged}"), true, None),
+    }
+    let _replied = (!card.model.is_empty()).then(|| super::Replied::set(&card.model));
     match execute(ctx, &plan, &checked, true) {
         Ok((said, row, _)) => {
             let part = if checked.len() < plan.items.len() { format!("站主只勾了 {} 项（共 {} 项），只做了这几项。", checked.len(), plan.items.len()) } else { "站主确认了。".to_string() };

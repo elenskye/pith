@@ -71,32 +71,106 @@ fn family_names_and_slugs() {
 fn library_write_describes_undo_for_each_mcp_origin() {
     let (_dir, state) = fixture("mcp-library-undo", Mode::Off);
     let item = state.with_db(|c| crate::edit::item_create(c, "book", None)).unwrap();
-    for (origin, title, expected) in [
-        (Origin::Cloud, "云端改的书", "能在 Pith 里 ⌘Z 撤销"),
-        (Origin::Local, "本机改的书", "不进 Pith 的撤销"),
-    ] {
+    for (origin, title) in [(Origin::Cloud, "云端改的书"), (Origin::Local, "本机改的书")] {
         let ctx = Ctx::outside(&state, Client::new("claude-ai"), origin);
         let args = json!({"changes": [{"id": item, "field": "title", "value": title}]});
         let done = call("pith_library_update", &args, &ctx).unwrap();
-        assert!(done.text.contains(expected), "{}", done.text);
-        assert_eq!(done.data["undo"], expected);
+        assert!(done.text.contains("能在 Pith 里 ⌘Z 撤销"), "{}", done.text);
+        assert_eq!(done.data["undo"], "能在 Pith 里 ⌘Z 撤销");
         assert_eq!(done.data["changed"], 1);
         assert_eq!(call("pith_library_update", &args, &ctx).unwrap().data["undo"], "无改动");
-        if origin == Origin::Cloud {
-            state.with_db(|c| {
-                let done = crate::edit::undo::undo(c, &mut state.history.lock().unwrap())?;
-                assert_eq!(done.label.as_deref(), Some("MCP · 改条目"));
-                assert_ne!(crate::library::item_get(c, item)?.title.as_deref(), Some(title));
-                Ok(())
-            }).unwrap();
-        }
+        state.with_db(|c| {
+            let done = crate::edit::undo::undo(c, &mut state.history.lock().unwrap())?;
+            assert_eq!(done.label.as_deref(), Some("Claude · 改条目"), "提示里带调用方");
+            assert_ne!(crate::library::item_get(c, item)?.title.as_deref(), Some(title));
+            Ok(())
+        }).unwrap();
     }
+    // 认不出是哪家的写「MCP」
+    let ctx = Ctx::outside(&state, Client::new("some-tool"), Origin::Cloud);
+    call("pith_library_update", &json!({"changes": [{"id": item, "field": "title", "value": "别家改的书"}]}), &ctx).unwrap();
+    let done = crate::edit::commands::step_back(&state, false).unwrap();
+    assert_eq!(done.label.as_deref(), Some("MCP · 改条目"));
     for name in LIBRARY_WRITES {
         let spec = spec(name).unwrap();
         let details = spec.details.as_deref().unwrap();
-        assert!(details.contains("云端 MCP 能在 Pith 里 ⌘Z 撤销，本机 pith-mcp 不进 Pith 的撤销"), "{name}");
+        assert!(details.contains("站主能在 Pith 里 ⌘Z 撤销") && !details.contains("不进 Pith 的撤销"), "{name}");
         assert_eq!(spec.result_schema["properties"]["undo"]["type"], "string", "{name}");
     }
+}
+
+/// 本机 MCP 是另一个进程（这里用两个 `AppState` 指同一个库）：它改的库记进 `library_steps`，
+/// App 撤销时收进来、照真实的先后撤，值和检索索引都回去
+#[test]
+fn local_mcp_library_edits_undo_in_the_app_in_order() {
+    use crate::edit::commands::step_back;
+    let (_dir, app) = fixture("mcp-library-undo-apart", Mode::Off);
+    let mcp = AppState::open_for_tools(app.paths.clone()).unwrap();
+    let ctx = Ctx::outside(&mcp, Client::new("claude-ai"), Origin::Local);
+    let steps = |s: &AppState| s.with_db(|c| c.query_row("SELECT COUNT(*) FROM library_steps", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap();
+    let title = |id: i64| app.with_db(|c| crate::library::item_get(c, id)).unwrap().title.unwrap_or_default();
+    let found = |q: &str| app.with_db(|c| crate::search::query(c, q)).unwrap().map_or(0, |m| m.len());
+    let a = crate::undoable(&app, "新建条目", |c| {
+        let id = crate::edit::item_create(c, "book", None)?;
+        let patch = serde_json::from_value::<crate::edit::ItemPatch>(json!({ "fields": { "title": "国富论" } })).unwrap();
+        Ok((id, crate::edit::item_update(c, id, &patch)?))
+    })
+    .unwrap();
+    assert_eq!(found("国富论"), 1);
+
+    // MCP 改 → 记进表（App 那一摞还没有）→ App 撤销：值回去、检索也回去，表空了
+    let set = |value: &str| json!({"changes": [{"id": a, "field": "title", "value": value}]});
+    assert_eq!(call("pith_library_update", &set("国民财富的性质和原因"), &ctx).unwrap().data["undo"], "能在 Pith 里 ⌘Z 撤销");
+    assert_eq!(steps(&app), 1);
+    let caller: String = app.with_db(|c| c.query_row("SELECT caller FROM library_steps", [], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+    assert_eq!(caller, "Claude");
+    assert!(mcp.history.lock().unwrap().undo_labels().is_empty(), "MCP 进程自己不留");
+    assert_eq!(found("国民财富"), 1);
+    assert_eq!(step_back(&app, false).unwrap().label.as_deref(), Some("Claude · 改条目"));
+    assert_eq!(title(a), "国富论");
+    assert_eq!((found("国富论"), found("国民财富")), (1, 0), "检索索引也回去");
+    assert_eq!(steps(&app), 0, "收进来就删");
+    // 重做也照常
+    assert_eq!(step_back(&app, true).unwrap().label.as_deref(), Some("Claude · 改条目"));
+    assert_eq!(title(a), "国民财富的性质和原因");
+
+    // App 步、MCP 步、App 步交错：逐步撤，照真实的先后
+    crate::undoable(&app, "加标签", |c| Ok(((), crate::edit::tags_add(c, &[crate::edit::Target::item(a)], "经济学")?))).unwrap();
+    call("pith_library_tag", &json!({"items": [a], "add": ["古典"]}), &ctx).unwrap();
+    crate::undoable(&app, "批量改", |c| Ok(((), crate::edit::items_set_field(c, &[a], "date", "1776")?))).unwrap();
+    let order: Vec<String> = (0..4).map(|_| step_back(&app, false).unwrap().label.unwrap()).collect();
+    assert_eq!(order, ["批量改", "Claude · 加减标签", "加标签", "Claude · 改条目"]);
+    let tags = app.with_db(|c| crate::library::item_get(c, a)).unwrap().tags;
+    assert!(tags.is_empty(), "{tags:?}");
+    assert_eq!(title(a), "国富论");
+
+    // MCP 步之后 App 又改了同一条（不记撤销的写入）：撤 MCP 那步整步不做
+    call("pith_library_update", &set("被 MCP 改过"), &ctx).unwrap();
+    app.with_db(|c| crate::edit::items_set_field(c, &[a], "title", "App 又改过").map(|_| ())).unwrap();
+    let e = step_back(&app, false).unwrap_err();
+    assert!(e.contains("撤不回"), "{e}");
+    assert_eq!(title(a), "App 又改过");
+    assert_eq!(steps(&app), 0);
+}
+
+/// 整库恢复：本机 MCP 记下的步（备份里也有）对不上新库，恢复以后表是空的、App 那一摞也是空的
+#[test]
+fn restoring_the_library_clears_the_local_mcp_steps() {
+    let (_dir, app) = fixture("mcp-library-undo-restore", Mode::Off);
+    let mcp = AppState::open_for_tools(app.paths.clone()).unwrap();
+    let ctx = Ctx::outside(&mcp, Client::new("claude-ai"), Origin::Local);
+    let a = app.with_db(|c| crate::edit::item_create(c, "book", None)).unwrap();
+    let set = |value: &str| json!({"changes": [{"id": a, "field": "title", "value": value}]});
+    call("pith_library_update", &set("备份前改的"), &ctx).unwrap();
+    let backup = app.with_db(|c| crate::backup::snapshot(c, &app.paths.backups, "manual")).unwrap();
+    call("pith_library_update", &set("备份后改的"), &ctx).unwrap();
+    let steps = || app.with_db(|c| c.query_row("SELECT COUNT(*) FROM library_steps", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap();
+    assert_eq!(steps(), 2);
+    let name = backup.file_name().unwrap().to_string_lossy().into_owned();
+    app.replace_library(crate::transfer::prepare_backup(&app.paths.backups, &name).unwrap()).unwrap();
+    assert_eq!(steps(), 0);
+    assert_eq!(crate::edit::commands::step_back(&app, false).unwrap().label, None, "没有可撤的");
+    assert_eq!(app.with_db(|c| crate::library::item_get(c, a)).unwrap().title.as_deref(), Some("备份前改的"));
 }
 
 #[test]
@@ -487,7 +561,8 @@ fn specs_and_examples() {
             }
         }
         let added = notes::log_list(&studio, 200).unwrap().len() - before;
-        for row in notes::log_list(&studio, added).unwrap() {
+        // 排版留着：后面读回的例子要读这一版
+        for row in notes::log_list(&studio, added).unwrap().into_iter().filter(|row| row.entry.action != "typeset") {
             assert!(row.can_undo);
             notes::log_undo(&state.paths.root, &studio, &row.entry.id).unwrap();
         }
@@ -511,18 +586,6 @@ fn specs_and_examples() {
 
     let numeric = call("pith_read_source", &json!({"passage": 1}), &ctx).unwrap();
     assert!(numeric.text.contains("1.1 · 第 3 页 · 物理第 7 页"));
-    assert!(
-        !state
-            .with_db(|c| read::read(
-                c,
-                &read::Req {
-                    passage: Some(1),
-                    ..Default::default()
-                }
-            ))
-            .unwrap()
-            .contains("物理")
-    );
     let hits = call("pith_search", &json!({"q":"抽样","limit":2}), &ctx).unwrap();
     assert_eq!(hits.data["hits"][0]["kind"], "note");
     assert_eq!(hits.data["hits"][1]["via"], "keyword");
@@ -602,6 +665,24 @@ fn similar_with_local_vectors_and_keyword_fallback() {
             .unwrap();
         assert_eq!(vectors, if matches!(mode, Mode::Mock) { 2 } else { 0 });
     }
+}
+
+/// 没有编号的笔记当相似笔记时交回路径，列表里照样带它的那一句
+#[test]
+fn similar_notes_without_ids_keep_their_claims() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-tools-sim-idless", Mode::Off);
+    let studio = state.studio();
+    fs::create_dir_all(studio.notes()).unwrap();
+    let claim = "人口普查的抽样误差估计";
+    fs::write(studio.notes().join("外面放的.md"), format!("---\nclaim: {claim}\n---\n## 结论\n按地区分层。\n")).unwrap();
+    let c = studio_index::open(&state.paths.root).unwrap();
+    studio_index::sync(&c, &studio, &studio_index::TREES.map(str::to_string), false, true).unwrap();
+    let saved = call("pith_save_note", &json!({ "markdown": draft(claim, "按地区分层。"), "model": MODEL }), &context(&state)).unwrap();
+    assert_eq!(saved.data["similar"][0], json!({ "id": "Notes/外面放的.md", "claim": claim }), "{}", saved.text);
+    assert!(saved.text.contains(&format!("Notes/外面放的.md · {claim}")));
 }
 
 #[test]

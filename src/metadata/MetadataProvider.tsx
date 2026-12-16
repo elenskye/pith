@@ -155,6 +155,8 @@ function ConsentDialog({ initialEmail, onDone }: { initialEmail: string; onDone:
         <ul className="md-send">
           <li>DOI、邮箱 → doi.org · Crossref · DataCite</li>
           <li>ISBN → openlibrary.org</li>
+          <li>DOI、题名 → OpenAlex</li>
+          <li>题名、作者 → 联网搜索</li>
         </ul>
         <label className="md-field">
           <span>邮箱</span>

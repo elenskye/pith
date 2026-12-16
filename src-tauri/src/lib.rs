@@ -1,10 +1,11 @@
 //! Pith 后端：唯一读写 SQLite 的地方；v0.2 起还有 Word 集成（`word`：本机服务、引文排版桥、模板安装）
-//! 和排版 Agent（`agent`：调用 Claude 提炼要求、出文档计划，其余交给文档引擎）。
+//! 和 `agent`（密钥、用量账本、月上限）。
 //! Tauri 命令是界面（以及以后的 Agent 工具）共用的应用服务层，命名「模块_动作」；
 //! 返回 `Result<T, String>`，错误信息是给用户看的中文。
 
 mod activate;
 mod agent;
+mod aside;
 mod autostart;
 mod backup;
 mod chat;
@@ -88,6 +89,8 @@ pub struct AppState {
     local: std::sync::Arc<local::LocalModels>,
     /// 文献库的撤销（这次打开期间，`edit::undo`）
     history: Mutex<edit::undo::History>,
+    /// 另一个进程（本机 MCP、`--mcp-http`，`open_for_tools`）：改库的撤销步记进 `library_steps`，App 下次撤销前收进去
+    apart: bool,
     /// 文献入库的后台（2.0.0 第 17 期，`import::intake`）
     intake: import::intake::Runtime,
     studio_watch: studio_watch::Runtime,
@@ -123,6 +126,9 @@ impl AppState {
                 eprintln!("{e}");
             }
             format::on_startup(&paths.root, &studio);
+            if let Err(e) = edit::undo::prune_stash(&conn) {
+                eprintln!("清理本机 MCP 的撤销步失败：{e}");
+            }
             if existed {
                 // 尽力而为：自动备份失败不挡启动，设置页能看到备份列表。
                 // 3.0.0 起备份之后不再清附件文件：清库以后数据目录里的旧文件原地不动（附件的规矩重想之前）
@@ -155,13 +161,13 @@ impl AppState {
         db::configure(&conn)?;
         attach_search(&conn, &paths);
         pdf::attach(&conn, &paths);
-        Ok(Self::with_connection(paths, Ok(conn)))
+        Ok(Self { apart: true, ..Self::with_connection(paths, Ok(conn)) })
     }
 
     fn with_connection(paths: DataPaths, opened: Result<Connection, String>) -> Self {
         // 本机模型在 Studio 的 LLM/（开发版的 Studio 在数据目录里，那里的 LLM/ 是空的：除非 PITH_LLM_DIR 另指，就是 Off）
         let llm = opened.as_ref().map(|c| studio::resolve(c, &paths.root)).unwrap_or_else(|_| studio::Studio::new(studio::default_root(&paths.root))).llm();
-        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect(llm)), history: Mutex::default(), intake: import::intake::Runtime::default(), studio_watch: studio_watch::Runtime::default() }
+        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect(llm)), history: Mutex::default(), apart: false, intake: import::intake::Runtime::default(), studio_watch: studio_watch::Runtime::default() }
     }
 
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
@@ -530,7 +536,7 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     app.manage(AppState::init(DataPaths::new(root.to_path_buf())));
     // Word 集成：本机服务（Word 宏经它调用 Pith）
     app.manage(word::WordState::default());
-    // 排版 Agent：密钥、进行中的调用
+    // 密钥、用量账本、月上限
     agent::manage(app);
     // DeepSeek 的密钥
     gateway::keys::manage(app);
@@ -540,8 +546,8 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     local::manage(app);
     // 对话：后台正在回答的几回（1.1.0 的 Agent 循环）
     chat::run::manage(app);
-    // 3.4.0 第 6 期：导图小窗的对话（只在内存里）
-    app.manage(maps::ai::Rooms::default());
+    // 3.4.0 第 6、8 期：导图小窗、阅读器侧栏的对话（只在内存里，两处合起来同时只开一间）
+    app.manage(aside::Rooms::default());
     kb::index::manage(app);
     // 1.2.0：后台把文献库里的 PDF 一页页读出字（扫描页本机识别）
     pdf::manage(app);
@@ -666,6 +672,11 @@ pub fn run() {
             maps::ai::map_ai_live,
             maps::ai::map_ai_stop,
             maps::ai::map_ai_clear,
+            reader::ai::reader_ai_open,
+            reader::ai::reader_ai_send,
+            reader::ai::reader_ai_live,
+            reader::ai::reader_ai_stop,
+            reader::ai::reader_ai_clear,
             studio_index::studio_open_file,
             reports::reports_open_latest,
             cli_tools::cli_status,

@@ -151,6 +151,22 @@ pub fn on_startup(c: &Connection, data: &Path) {
     }
     adopt_projects(c, data, &s);
     crate::cli_tools::on_studio(c, data, &s);
+    clear_stages(&s);
+}
+
+/// 上次写到一半崩了留下的暂存（笔记的 `.pith/.write-…`、导图的 `.import-…`、`.duplicate-…`）。
+/// 只在写锁空着时清（不等，别人正在写就下次再说）
+fn clear_stages(s: &Studio) {
+    match crate::notes::WriteGuard::try_take(s) {
+        Ok(Some(_guard)) => {
+            crate::notes::clear_stale_writes(s, &[]);
+            if let Err(e) = crate::maps::package::clear_stages(s) {
+                eprintln!("导图的暂存没清掉：{e}");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("{e}"),
+    }
 }
 
 /// 启动时把 Pith 带的技能种进 `Skills/`（每个 Studio 每个名字一次）。只在 App 启动、还没人共用库连接时调：
@@ -342,6 +358,42 @@ mod tests {
         assert_eq!(crate::metadata::setting(&c, "project.home").unwrap(), None);
         assert!(dir.join("data/Studio/Library").is_dir());
         assert_eq!(recorded(&c).unwrap(), 0);
+    }
+
+    /// 启动时清上次没导完的导图暂存、写到一半的笔记暂存（放了一天以上的）；别人正拿着写锁就不清
+    #[test]
+    fn startup_clears_leftover_stages() {
+        let dir = temp_dir("studio-startup-stages");
+        let data = dir.join("data");
+        let c = memory_db();
+        let s = resolve(&c, &data);
+        let maps = s.root.join("Maps");
+        let pith = s.root.join(".pith");
+        std::fs::create_dir_all(&maps).unwrap();
+        std::fs::create_dir_all(&pith).unwrap();
+        let uid = || crate::common::new_uid().unwrap();
+        let import = maps.join(format!(".import-{}.pith-map.tmp", uid()));
+        let duplicate = maps.join(format!(".duplicate-{}.pith-map.tmp", uid()));
+        let write = pith.join(format!(".write-{}", uid()));
+        for d in [&import, &duplicate, &write] {
+            std::fs::create_dir_all(d.join("unpacked")).unwrap();
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 3600);
+        std::fs::File::open(&write).unwrap().set_modified(old).unwrap();
+        {
+            let _held = crate::notes::WriteGuard::take(&s).unwrap();
+            on_startup(&c, &data);
+            assert!(import.is_dir() && duplicate.is_dir() && write.is_dir(), "写锁有人拿着时不清");
+        }
+        // 进程里的写锁是全局的，别的测试正写着时再来一次
+        let cleared = (0..200).any(|_| {
+            on_startup(&c, &data);
+            !import.exists() || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                false
+            }
+        });
+        assert!(cleared && !duplicate.exists() && !write.exists());
     }
 
     #[test]

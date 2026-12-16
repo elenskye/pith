@@ -1587,6 +1587,24 @@ fn a_paid_search_over_the_threshold_waits_for_the_owner() {
     assert_eq!((e.web_searches(), e.asked.load(Ordering::SeqCst)), (1, 1), "同意过的不再搜第二次");
 }
 
+/// 读第一页的模型价目里没有价（算不出）：搜和读一起问的卡上整张写「算不出」，不只报搜索那一点
+#[test]
+fn a_search_card_with_an_unpriced_model_says_it_cannot_tell() {
+    let mut e = env("intake-fix8-unpriced-card");
+    e.lookups(true);
+    e.with_web(true, Arc::new(Keys(&["parallel"])));
+    e.unpriced.store(true, Ordering::SeqCst);
+    spent_on_intake(&e, 19.9995);
+    *e.page.lock().unwrap() = format!("{VALLEY}\nJane Doe");
+    *e.reply.lock().unwrap() = Some(model_json(VALLEY));
+    let uid = e.add(&[&e.pdf("valley.pdf", &[VALLEY])]);
+    e.drain();
+    let r = e.row(&uid[0]);
+    assert_eq!((r.status.as_str(), r.reason.as_deref(), r.step.as_str()), (NEEDS_YOU, Some("spend"), "search"), "{r:?}");
+    let card = e.state.with_db(|c| card(c, &uid[0])).unwrap();
+    assert_eq!(card.spend.as_ref().map(|s| s.usd), Some(None), "算不出");
+}
+
 /// 没走付费搜（没交搜索的密钥）、只在读第一页时过门槛：照旧一张「读第一页」的卡
 #[test]
 fn only_reading_over_the_threshold_still_asks_once() {
@@ -1747,6 +1765,23 @@ fn the_title_line_skips_publisher_banners_and_chinese_mastheads() {
     let cn = "第 41 卷第 2 期 图书馆论坛 2021 年 2 月\n图书情报工作\n中图分类号：G250 文献标志码：A\n北京大学信息管理系\n公共图书馆服务效能评价体系的构建研究\n陈晓";
     assert_eq!(title_line(cn).as_deref(), Some("公共图书馆服务效能评价体系的构建研究"));
     assert_eq!(title_line("中国社会科学\n基金项目：国家社科基金重大项目的子课题研究"), None);
+}
+
+/// 题名里带「大学」「学院」、「Licensing」的照样当题名；作者单位那一行（单位名收尾、邮编、逗号、编号开头）不算；
+/// 中英混排的短题名也认
+#[test]
+fn the_title_line_keeps_titles_that_only_mention_universities() {
+    assert_eq!(title_line("中国大学通识教育改革的制度逻辑\n陈晓").as_deref(), Some("中国大学通识教育改革的制度逻辑"));
+    for title in ["2025年中国大学图书馆发展报告", "2025年中国大学图书馆发展报告，资源与服务"] {
+        assert_eq!(title_line(title).as_deref(), Some(title));
+    }
+    assert_eq!(title_line("Software Licensing in Platform Markets\nJane Doe").as_deref(), Some("Software Licensing in Platform Markets"));
+    for unit in ["清华大学公共管理学院\n", "（清华大学 公共管理学院，北京 100084）\n", "1. 复旦大学上海图书情报专业\n", "中国人民大学国际关系学院，北京\n"] {
+        assert_eq!(title_line(&format!("{unit}城市青年就业的结构变化研究")).as_deref(), Some("城市青年就业的结构变化研究"), "{unit}");
+    }
+    assert_eq!(title_line("This work is licensed under a CC BY 4.0 license\nA Quiet Valley in the Northern Hills").as_deref(), Some(VALLEY));
+    assert_eq!(title_line("基于 LLM 的政策分析\n陈晓").as_deref(), Some("基于 LLM 的政策分析"));
+    assert_eq!(title_line("图书馆论坛 Library Tribune\n陈晓"), None, "刊名的中英对照不算");
 }
 
 #[test]
@@ -1948,6 +1983,47 @@ fn a_bare_pdf_added_offline_is_searched_and_read_later() {
     assert_eq!((e.oa_searches(), e.web_searches(), e.asked.load(Ordering::SeqCst)), (1, 1, 1));
     assert_eq!(e.item(id).title.as_deref(), Some(VALLEY));
     assert_eq!(r.note, None, "读成了，没搜成的那句不留");
+}
+
+/// 拖进来的光 PDF（只暂存在 intake/，第一遍入库后删了）断网入库：回头补只并字段、不再复制 PDF，网回来补成；
+/// 补的途中又断网，停在 lookup 等着，不去写
+#[test]
+fn a_dropped_bare_pdf_added_offline_is_completed_later() {
+    let mut e = env("intake-fix8-dropped-offline");
+    e.lookups(true);
+    e.with_oa(Some("oa-key"), json!([]));
+    e.with_web(true, Arc::new(Keys(&["parallel"])));
+    e.oa.as_ref().unwrap().offline.store(true, Ordering::SeqCst);
+    e.web_offline.store(true, Ordering::SeqCst);
+    e.model_offline.store(true, Ordering::SeqCst);
+    *e.page.lock().unwrap() = format!("{VALLEY}\nJane Doe");
+    *e.reply.lock().unwrap() = Some(model_json(VALLEY));
+    let dir = e.state.paths.root.join("intake");
+    let jobs = upload_jobs(&dir, "valley.pdf", &crate::fixtures::text_pdf(&[VALLEY])).unwrap();
+    let staged = PathBuf::from(jobs[0].staged.clone().unwrap());
+    let uid = e.state.with_db(|c| enqueue_all(c, jobs, &text::now_iso())).unwrap();
+    let t0 = now_secs();
+    e.drain_at(t0);
+    let r = e.row(&uid[0]);
+    assert_eq!((r.status.as_str(), r.step.as_str()), (COMPLETING, "lookup"), "{r:?}");
+    let id = r.item_id.unwrap();
+    assert!(!staged.exists(), "第一遍写完暂存的删了");
+    let pdfs = || e.state.with_db(|c| c.query_row("SELECT COUNT(*) FROM attachments WHERE item_id = ?1 AND deleted_at IS NULL", [id], |r| r.get::<_, i64>(0)).map_err(err)).unwrap();
+    assert_eq!(pdfs(), 1);
+    // 回头补：OpenAlex 通了、付费搜还断着 → 停在 lookup 等，不去写（以前走 write 复制已删的暂存文件，这一行就失败了）
+    e.oa.as_ref().unwrap().offline.store(false, Ordering::SeqCst);
+    e.drain_at(t0 + 3600);
+    let r = e.row(&uid[0]);
+    assert_eq!((r.status.as_str(), r.step.as_str()), (COMPLETING, "lookup"), "{r:?}");
+    // 网全回来了：搜、读第一页，写回那一条
+    e.web_offline.store(false, Ordering::SeqCst);
+    e.model_offline.store(false, Ordering::SeqCst);
+    e.drain_at(t0 + 7200);
+    let r = e.row(&uid[0]);
+    assert_eq!(r.status, DONE, "{r:?}");
+    assert_eq!(e.item(id).title.as_deref(), Some(VALLEY));
+    assert_eq!(e.items(), vec![id]);
+    assert_eq!(pdfs(), 1, "回头补不再挂 PDF");
 }
 
 /// 没交搜索的密钥、模型那头断网：模型不记 `model_tried`，先入库，网回来回头补时再读

@@ -45,7 +45,6 @@ pub struct ConvSummary {
     pub project: Option<String>,
     pub title: String,
     pub skill: Option<String>,
-    pub ref_uid: Option<String>,
     pub stage: i64,
     pub created_at: String,
     pub updated_at: String,
@@ -104,7 +103,6 @@ pub struct Conversation {
     pub uid: String,
     pub title: String,
     pub skill: Option<String>,
-    pub ref_uid: Option<String>,
     /// 属于哪个项目（2.0.0，项目的 uid）
     pub project: Option<String>,
     pub stage: i64,
@@ -134,12 +132,12 @@ pub fn title_of(text: &str) -> String {
     if t.chars().count() > 40 { format!("{}……", t.chars().take(40).collect::<String>()) } else if t.is_empty() { "新对话".into() } else { t.to_string() }
 }
 
-/// 新建一段对话
-pub fn create(c: &Connection, title: &str, skill: Option<&str>, ref_uid: Option<&str>, now: &str) -> Result<String, String> {
+/// 新建一段对话（`skill`、`ref_uid` 两列只剩旧对话有值，新的不写）
+pub fn create(c: &Connection, title: &str, now: &str) -> Result<String, String> {
     let uid = new_uid()?;
     c.execute(
-        "INSERT INTO conversations (uid, title, skill, ref_uid, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-        params![uid, title_of(title), skill, ref_uid, now],
+        "INSERT INTO conversations (uid, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+        params![uid, title_of(title), now],
     )
     .map_err(err)?;
     Ok(uid)
@@ -383,6 +381,29 @@ pub fn last_round(
     Ok(None)
 }
 
+/// 「撤销这一回」要撤的（`project::act`）：最近一条还有没撤的改动的回答——项目文件那一回（`undo`），
+/// 和 Pith 工具写进 Studio 的那几行（`changes[].undo.kind == "studio"`）
+pub fn last_step(c: &Connection, uid: &str) -> Result<Option<crate::project::act::Step>, String> {
+    let id = conv_id(c, uid)?;
+    let mut st = c.prepare("SELECT id, body FROM messages WHERE conversation_id = ?1 AND body LIKE '%\"undo\"%' ORDER BY position DESC").map_err(err)?;
+    let rows = st
+        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(err)?;
+    for row in rows {
+        let (id, body) = row.map_err(err)?;
+        let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let round = serde_json::from_value::<crate::project::undo::Round>(body["undo"].clone()).ok().filter(|r| !r.undone);
+        let studio: Vec<String> = body["changes"].as_array().into_iter().flatten()
+            .filter(|row| row["undo"]["kind"] == "studio" && row["undone"] != true && row["undoable"] != false)
+            .filter_map(|row| row["id"].as_str().map(str::to_string))
+            .collect();
+        if round.is_some() || !studio.is_empty() {
+            return Ok(Some(crate::project::act::Step { message: id, round, studio }));
+        }
+    }
+    Ok(None)
+}
+
 /// 一段对话里第几条消息的（行号, body）
 pub fn message_at(c: &Connection, uid: &str, position: i64) -> Result<(i64, Value), String> {
     let id = conv_id(c, uid)?;
@@ -451,11 +472,11 @@ pub fn pending_drop(c: &Connection, uid: &str) -> Result<(), String> {
 pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
     let id = conv_id(c, uid)?;
     #[allow(clippy::type_complexity)]
-    let (title, skill, ref_uid, stage, created_at, updated_at, project, preset): (String, Option<String>, Option<String>, i64, String, String, Option<String>, Option<String>) = c
+    let (title, skill, stage, created_at, updated_at, project, preset): (String, Option<String>, i64, String, String, Option<String>, Option<String>) = c
         .query_row(
-            "SELECT v.title, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid, v.preset FROM conversations v LEFT JOIN projects p ON p.id = v.project_id WHERE v.id = ?1",
+            "SELECT v.title, v.skill, v.stage, v.created_at, v.updated_at, p.uid, v.preset FROM conversations v LEFT JOIN projects p ON p.id = v.project_id WHERE v.id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .map_err(err)?;
     let preset_effective = effective_preset(c, preset.as_deref())?;
@@ -473,7 +494,7 @@ pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
     }
     let on: Vec<(i64, i64)> = messages.iter().map(|m| (m.id, m.position)).collect();
     let summaries = summaries_on(c, id, &on)?;
-    Ok(Conversation { uid: uid.into(), title, skill, ref_uid, project, stage, created_at, updated_at, messages, running: false, pending: pending_get(c, uid)?.map(|p| p.card), summaries, preset, preset_effective })
+    Ok(Conversation { uid: uid.into(), title, skill, project, stage, created_at, updated_at, messages, running: false, pending: pending_get(c, uid)?.map(|p| p.card), summaries, preset, preset_effective })
 }
 
 /// 实际用的预设：这段对话换过的 → 默认预设 → 「日常」（`presets::choose`）
@@ -520,10 +541,10 @@ pub fn delete(c: &Connection, uid: &str) -> Result<(), String> {
 
 /// 对话历史：新的在前
 pub fn list(c: &Connection) -> Result<Vec<ConvSummary>, String> {
-    let mut st = c.prepare("SELECT v.uid, v.title, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid FROM conversations v LEFT JOIN projects p ON p.id = v.project_id").map_err(err)?;
+    let mut st = c.prepare("SELECT v.uid, v.title, v.skill, v.stage, v.created_at, v.updated_at, p.uid FROM conversations v LEFT JOIN projects p ON p.id = v.project_id").map_err(err)?;
     let mut out = st
         .query_map([], |r| {
-            Ok(ConvSummary { uid: r.get(0)?, title: r.get(1)?, skill: r.get(2)?, ref_uid: r.get(3)?, stage: r.get(4)?, created_at: r.get(5)?, updated_at: r.get(6)?, project: r.get(7)? })
+            Ok(ConvSummary { uid: r.get(0)?, title: r.get(1)?, skill: r.get(2)?, stage: r.get(3)?, created_at: r.get(4)?, updated_at: r.get(5)?, project: r.get(6)? })
         })
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()

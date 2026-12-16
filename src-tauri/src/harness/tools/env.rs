@@ -58,6 +58,10 @@ pub trait Env: Send + Sync {
     fn change_plan(&self, _tool: &str, _input: &Value) -> Result<perms::Plan, String> {
         Err("这里改不了库。".into())
     }
+    /// 改动卡答完后重读设置，开答时的工具箱只用来核对工具范围。
+    fn change_enabled(&self, _tool: &str) -> Result<bool, String> {
+        Ok(true)
+    }
     /// 照计划做（`checked` 空 = 全部，只做勾了的）：一次算撤销的一步。只由 `perms::execute` 调（权限、花钱的门槛都在那里）
     fn change_apply(&self, _plan: &perms::Plan, _checked: &[String]) -> Result<perms::Applied, String> {
         Err("这里改不了库。".into())
@@ -70,22 +74,6 @@ pub trait Env: Send + Sync {
     fn saved_calcs(&self) -> crate::chat::calcs::Calcs {
         crate::chat::calcs::Calcs::new()
     }
-}
-
-/// 知识库检索的结果（已经写成给模型看的文字；只剩测试用，见 `chat::env::kb_search_in`）
-#[cfg(test)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct KbFound {
-    pub text: String,
-    pub hits: usize,
-    /// 按意思找的（不是只按词）
-    pub semantic: bool,
-    /// 命中 PDF 的段落那几页的页图（能看图的模型才有，最多 8 张）
-    pub images: Vec<Image>,
-    /// 命中的段落出自文献库 PDF 的哪几页（附件, 物理页码），按相关度
-    pub pages: Vec<(i64, i64)>,
-    /// 命中的段落后面的图、命中的图片材料那张（1.3.0 第 4 期），按相关度
-    pub pictures: Vec<crate::kb::images::Picture>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
