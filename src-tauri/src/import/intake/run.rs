@@ -28,6 +28,22 @@ fn sweep_staged(c: &Connection, intake_dir: &Path) {
     }
 }
 
+/// 后台入库交给引擎的搜索密钥（Parallel、DeepSeek、百度千帆、OpenAlex）：只读内存里已有的（钥匙串预热过的、`PITH_API_KEY_FILE` 的文件），
+/// 绝不弹钥匙串框（和 `AppOpenAlex` 一样）；没有的当没交
+struct CachedKeys(crate::AppHandle);
+
+impl crate::web::KeyStore for CachedKeys {
+    fn has(&self, name: &str) -> bool {
+        self.load(name).ok().flatten().is_some()
+    }
+
+    fn load(&self, name: &str) -> Result<Option<engine_web::engine_core::call::Zeroizing<String>>, String> {
+        use crate::agent::secret::ApiKey;
+        let Some(which) = ApiKey::WEB.into_iter().chain([ApiKey::Deepseek]).find(|k| k.service() == name) else { return Ok(None) };
+        Ok(crate::gateway::keys::load_cached(&self.0, which).map(engine_web::engine_core::call::Zeroizing::new))
+    }
+}
+
 /// 上次照联系邮箱造的联网（邮箱没变就接着用）
 pub type HttpCache = Option<(Option<String>, Arc<dyn Http>)>;
 
@@ -67,6 +83,17 @@ pub fn start(app: &crate::AppHandle) {
         let mut http: HttpCache = None;
         let mut next_scan = Instant::now();
         let make_model = || crate::gateway::commands::default_model(&app);
+        // 付费联网搜索：真接口模式交内存里已有的密钥（不弹钥匙串框），模拟模式是模拟服务；花费记「导入文献库」
+        let web = crate::web::kit(&crate::web::Setup {
+            root: &state.paths.root,
+            real: crate::agent::use_real_model(),
+            conversation: None,
+            seen: Vec::new(),
+            keys: Some(Arc::new(CachedKeys(app.clone()))),
+            approve: None,
+            any_url: true,
+        })
+        .billed_as(crate::import::intake::identify::PURPOSE);
         let read_pages = |p: &Path| crate::import::intake::identify::read_first_pages(p);
         let now = now_secs;
         loop {
@@ -91,7 +118,7 @@ pub fn start(app: &crate::AppHandle) {
             }
             let net = http_for(&state, &mut http);
             let oa = crate::AppOpenAlex::new(app.clone());
-            let deps = Deps { http: net.as_ref(), openalex: Some(&oa), make_model: &make_model, read_pages: &read_pages, now: &now, cancel: &rt.cancel };
+            let deps = Deps { http: net.as_ref(), openalex: Some(&oa), web: Some(&web), make_model: &make_model, read_pages: &read_pages, now: &now, cancel: &rt.cancel };
             match step(&state, &deps, &mut pacer) {
                 Ok(Some((_, changed))) => {
                     let _ = app.emit("intake-changed", ());

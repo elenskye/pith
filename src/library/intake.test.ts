@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { IntakeRow } from "@/shared/ipc";
-import { DONE_HOLD, FADE, MAX_SHOWN, POLL_AHEAD, SKIP_HOLD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, shownRows, stuck, walkEntries, type EntryLike } from "./intake.ts";
+import { DONE_HOLD, FADE, MAX_SHOWN, POLL_AHEAD, SKIP_HOLD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, searching, shownRows, stuck, walkEntries, type EntryLike } from "./intake.ts";
 
 test("only PDF, BibTeX and RIS; hidden files are skipped", () => {
   assert.equal(acceptName("Smith 2020.pdf"), true);
@@ -64,7 +64,7 @@ test("pasted text goes in only when every token looks like an identifier, a URL 
   assert.equal(intakeText("   "), null);
 });
 
-const row = (uid: string, status: IntakeRow["status"]): IntakeRow => ({ uid, label: `${uid}.pdf`, kind: "pdf", status, reason: null, error: null, note: null, itemId: null, title: null, updatedAt: "2026-12-06T08:00:00Z", nextTry: null });
+const row = (uid: string, status: IntakeRow["status"]): IntakeRow => ({ uid, label: `${uid}.pdf`, kind: "pdf", status, step: "lookup", reason: null, error: null, note: null, itemId: null, title: null, updatedAt: "2026-12-06T08:00:00Z", nextTry: null });
 
 test("rows keep the order they first appeared in; new ones go below, gone ones drop out", () => {
   let order = mergeOrder([], [row("a", "queued"), row("b", "queued")]);
@@ -138,4 +138,11 @@ test("a skipped row with an error stays like a failed one and does not fade", ()
   const seen = markSeen(new Map(), [bad, same], 1000);
   assert.deepEqual([...seen.keys()], ["s"]);
   assert.deepEqual(shownRows([bad, same], ["b", "s"], seen, new Set(), 1000 + SKIP_HOLD + FADE).map((r) => r.uid), ["b"]);
+});
+
+test("the search step shows while it searches or waits for the owner's yes", () => {
+  assert.equal(searching({ ...row("s", "completing"), step: "search" }), true);
+  assert.equal(searching({ ...row("s", "needs_you"), step: "search" }), true);
+  assert.equal(searching({ ...row("s", "completing"), step: "model" }), false);
+  assert.equal(searching({ ...row("s", "done"), step: "done" }), false);
 });

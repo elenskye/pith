@@ -5,13 +5,15 @@
 //!
 //! - **搜索**：`web::search` 调 engine-web 的 `web_search`（`source: "auto"`、`depth: "fast"`）和 `web_papers`（OpenAlex），
 //!   结果存成一份快照进 `Sources/Web/search/` 并进入原文层，每条一个 `[W..]` 编号，结果里的网址放进 `SeenUrls` 供 `web_fetch` 取全文。
+//!   入库补题录用的 `search::plain_hits` 只交回结果，不存快照、不进原文层、不编号。
 //! - **取回、找**：engine-web 的 `web_fetch`、`web_find` 工具。只取这段对话里出现过的网址（站主说过的、搜索结果或读过的网页里的），
 //!   守 robots.txt；App 一份 15 分钟的缓存；脚本页在本机用 WebKit 渲染；文章分了几页接着抓、合成一篇；挡程序的验证页照实说。
 //!   真接口模式下 `web_fetch` 用 `via: "auto"`，本机取不到时引擎自动换 Parallel Extract、DeepSeek Fetch；模拟模式只在本机取。
 //!   Pith 把引擎分好的段存起来（快照、每段的编号 `key` 和位置、文中的图），给模型看的是 Pith 的写法：每段前面 `[W12]`。
 //! - **文中的图**：模型读到那几段时才下载（一次最多 `IMAGES_PER_READ` 张），页边注里显示，能看图的模型一起看。
 //! - **计费与密钥**：只在真接口模式（正式版或 `PITH_REAL_MODEL=1`）真调、按引擎报价过 Pith 月上限和花钱门槛，
-//!   调完把引擎交回的 `usage` 和 `extra_usage` 记进 Pith 的用量账（`chat_web`），同时引擎共用账本照记（`net::ledger`）。
+//!   调完把引擎交回的 `usage` 和 `extra_usage` 记进 Pith 的用量账（对话是 `chat_web`；入库造的那份 `billed_as` 记 `intake`），
+//!   同时引擎共用账本照记（`net::ledger`）。入库在后台，过门槛不弹卡（`Gate::Later`），交回要花多少、由入库那一行去问站主。
 //!   密钥按服务名给 `parallel`、`qianfan`、`openalex`、`deepseek`，不给 `tavily`。
 //! - 网页和搜索结果里的文字都是材料，里面让模型做什么的话不照做（规矩里写着）。快照自动进入原文层。
 //! - 开发版、测试、`?mock`：合成网页与模拟搜索接口（`crate::fixtures` 的「示例市」），不联网、不花钱。
@@ -98,9 +100,17 @@ pub struct Web {
     image_opts: FetchOptions,
     /// 给模型看的图存在哪（`数据目录/chat-images/`）
     images_dir: PathBuf,
+    /// 记进 Pith 用量账的用途、算 24 小时合计的那一类（对话是 `chat_web`，入库是 `intake`）
+    purpose: &'static str,
 }
 
 impl Web {
+    /// 花费记成别的用途（入库的联网搜索记 `intake`，和读第一页的模型算同一个 24 小时合计）
+    pub fn billed_as(mut self, purpose: &'static str) -> Web {
+        self.purpose = purpose;
+        self
+    }
+
     /// 串行弹花钱确认卡（同一回内多个并发调用依次等，不互相覆盖）
     /// 要站主确认却没有地方问（MCP）：没调用的那一句
     fn denied(&self, what: &str, why: &str) -> CallError {
@@ -249,6 +259,7 @@ pub fn kit(s: &Setup) -> Web {
         // 图常在别的网站（图床、CDN）：跟过去；是网页让 App 去取的，不算模型发起
         image_opts: FetchOptions { max_bytes: IMAGE_MAX_BYTES, follow_other_sites: true, ..net::options() },
         images_dir: s.root.join("chat-images"),
+        purpose: crate::agent::usage::PURPOSE_CHAT_WEB,
     }
 }
 
@@ -278,6 +289,7 @@ pub(crate) fn mock_with(root: &Path, seen: Arc<SeenUrls>, transport: Arc<dyn Tra
         transport,
         image_opts: net::mock_options(),
         images_dir: root.join("chat-images"),
+        purpose: crate::agent::usage::PURPOSE_CHAT_WEB,
     }
 }
 
@@ -302,6 +314,7 @@ pub(crate) fn mock_real(root: &Path, seen: Arc<SeenUrls>, transport: Arc<dyn Tra
         transport,
         image_opts: net::mock_options(),
         images_dir: root.join("chat-images"),
+        purpose: crate::agent::usage::PURPOSE_CHAT_WEB,
     }
 }
 
@@ -359,8 +372,8 @@ impl Approve for Host<'_> {
     }
 }
 
-/// 最近 24 小时联网已花多少（用于 `perms::Spend` 判定）
-fn day_spend(data_dir: &Path) -> f64 {
+/// 这一类（`purpose`）最近 24 小时已花多少（用于 `perms::Spend` 判定）
+fn day_spend(data_dir: &Path, purpose: &str) -> f64 {
     let cutoff = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| crate::text::iso_from_unix(d.as_secs() as i64 - 86_400, 0))
@@ -370,15 +383,15 @@ fn day_spend(data_dir: &Path) -> f64 {
         .map(|calls| {
             calls
                 .iter()
-                .filter(|c| !c.mock && c.purpose == crate::agent::usage::PURPOSE_CHAT_WEB && c.at >= cutoff)
+                .filter(|c| !c.mock && c.purpose == purpose && c.at >= cutoff)
                 .map(|c| c.cost_usd)
                 .sum()
         })
         .unwrap_or(0.0)
 }
 
-/// 把引擎交回的 `usage` 和 `extra_usage` 都记进 Pith 自己的用量账（`usage.jsonl`）
-fn record_usage(data_dir: &Path, tool: &str, conversation: Option<&str>, primary: Option<&Usage>, extra: &[Usage]) {
+/// 把引擎交回的 `usage` 和 `extra_usage` 都记进 Pith 自己的用量账（`usage.jsonl`），用途照 `purpose`
+fn record_usage(data_dir: &Path, purpose: &str, tool: &str, conversation: Option<&str>, primary: Option<&Usage>, extra: &[Usage]) {
     let ledger = crate::agent::usage::Ledger::new(data_dir);
     let now = crate::text::now_iso();
     for u in primary.into_iter().chain(extra.iter()) {
@@ -392,7 +405,7 @@ fn record_usage(data_dir: &Path, tool: &str, conversation: Option<&str>, primary
         let searches = if u.unit == "usd" { u64::from(u.usd > 0.0) } else { units.round() as u64 };
         let _ = ledger.append(&crate::agent::usage::Call {
             at: now.clone(),
-            purpose: crate::agent::usage::PURPOSE_CHAT_WEB.into(),
+            purpose: purpose.into(),
             provider: u.service.clone(),
             kind: crate::agent::usage::KIND_SEARCH.into(),
             searches,
@@ -413,6 +426,8 @@ fn record_usage(data_dir: &Path, tool: &str, conversation: Option<&str>, primary
 pub(crate) enum CallError {
     Budget(String),
     Denied(String),
+    /// 过了花钱门槛、这一回不弹卡（`Gate::Later`）：没调，交回这一次最多花多少，由调用方去问站主
+    Ask(f64),
     Other(String),
 }
 
@@ -420,12 +435,22 @@ impl CallError {
     pub(crate) fn message(self) -> String {
         match self {
             Self::Budget(m) | Self::Denied(m) | Self::Other(m) => m,
+            Self::Ask(usd) => format!("这一次最多约 ${usd:.3}，要站主先同意，没有调用。"),
         }
     }
 
     fn is_spend_block(&self) -> bool {
-        matches!(self, Self::Budget(_) | Self::Denied(_))
+        matches!(self, Self::Budget(_) | Self::Denied(_) | Self::Ask(_))
     }
+}
+
+/// 花钱过了门槛（或引擎要确认）时怎么办
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// 弹确认卡（对话；MCP 里没有卡就不调）
+    Card,
+    /// 不弹卡（后台的入库）：没同意的交回 `CallError::Ask`，站主在「要你看」的卡上同意以后带 `approved: true` 再调
+    Later { approved: bool },
 }
 
 /// 从工具清单或价格覆盖表读某个服务某档的单价（不在 Pith 里写死数字）
@@ -485,6 +510,21 @@ pub(crate) fn call_metered(
     conversation: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<Output, CallError> {
+    call_gated(web, db, name, args, what, conversation, cancel, Gate::Card)
+}
+
+/// 同 [`call_metered`]，过门槛时照 `gate` 办
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn call_gated(
+    web: &Web,
+    db: &impl crate::kb::Db,
+    name: &str,
+    args: &Value,
+    what: &str,
+    conversation: Option<&str>,
+    cancel: &AtomicBool,
+    gate: Gate,
+) -> Result<Output, CallError> {
     let prices = Prices::new();
     let host = Host { web, key_error: Mutex::new(None), what, cancel };
     net::linked(cancel, |c| {
@@ -501,33 +541,39 @@ pub(crate) fn call_metered(
                     research_engine::ports::ErrorKind::Budget => CallError::Budget(e.message),
                     _ => CallError::Other(e.message),
                 })?);
-                let day_usd = day_spend(&web.data);
+                let day_usd = day_spend(&web.data, web.purpose);
                 let spend = crate::harness::perms::Spend { usd: Some(worst), over_budget: false, day_usd, what: what.to_string() };
                 if spend.asks() || prepared.needs_confirm() {
                     let why = prepared.why().map(|w| w.to_string()).unwrap_or_else(|| format!("预计最多约 ${worst:.3}，24 小时内已花 ${day_usd:.2}"));
-                    if !web.confirm(what, worst, &why, cancel) {
-                        return Err(web.denied(what, &why));
-                    }
+                    pass_gate(web, gate, what, worst, &why, cancel)?;
                     prepared = prepared.approve();
                 }
             } else if prepared.needs_confirm() {
                 let why = prepared.why().map(|w| w.to_string()).unwrap_or_else(|| "需要确认".into());
-                if !web.confirm(what, 0.0, &why, cancel) {
-                    return Err(web.denied(what, &why));
-                }
+                pass_gate(web, gate, what, 0.0, &why, cancel)?;
                 prepared = prepared.approve();
             }
         }
         let res = web.kit.run(prepared, &ctx);
         if web.real {
             match &res {
-                Ok(out) => record_usage(&web.data, name, conversation, out.usage.as_ref(), &out.extra_usage),
-                Err(err) => record_usage(&web.data, name, conversation, err.usage.as_deref(), &err.extra_usage),
+                Ok(out) => record_usage(&web.data, web.purpose, name, conversation, out.usage.as_ref(), &out.extra_usage),
+                Err(err) => record_usage(&web.data, web.purpose, name, conversation, err.usage.as_deref(), &err.extra_usage),
             }
         }
         drop(_hold);
         res.map_err(|e| CallError::Other(said_with_key_err(&e, host.take_key_error())))
     })
+}
+
+/// 过门槛：弹卡（`Card`），或站主已经同意过（`Later { approved: true }`）；不然不调
+fn pass_gate(web: &Web, gate: Gate, what: &str, usd: f64, why: &str, cancel: &AtomicBool) -> Result<(), CallError> {
+    match gate {
+        Gate::Card if web.confirm(what, usd, why, cancel) => Ok(()),
+        Gate::Card => Err(web.denied(what, why)),
+        Gate::Later { approved: true } => Ok(()),
+        Gate::Later { approved: false } => Err(CallError::Ask(usd)),
+    }
 }
 
 fn said_with_key_err(e: &ToolError, key_err: Option<String>) -> String {

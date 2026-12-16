@@ -1,4 +1,5 @@
-//! OpenAlex 文献补全：按 DOI 取单篇（免费，不在后台花钱），补全空字段，并存下 OpenAlex 编号和参考文献列表供脉画线。
+//! OpenAlex 文献补全：按 DOI 取单篇（免费，不在后台花钱），补全空字段，并存下 OpenAlex 编号和参考文献列表供脉画线；
+//! 入库还缺题录时按题名搜（`search_works`，免费密钥每天 $1 的额度里扣）。
 //!
 //! - 联网走引擎的 `engine_web::openalex::Client` 和 `Transport`（测试里换假实现，不联网）；
 //! - 包装一层 `Transport` 顺手带联系邮箱（`mailto`）；参考文献取引擎 `Work::referenced_works`；
@@ -11,7 +12,7 @@ use std::time::Duration;
 use engine_web::engine_core::Cancel;
 use engine_web::engine_core::call::Usage;
 use engine_web::engine_core::spend::{Entry, Ledger};
-use engine_web::openalex::{Client, Spent, Work};
+use engine_web::openalex::{Client, Search, Spent, Work};
 use engine_web::transport::{Request, Response};
 use engine_web::{Error, Transport};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -280,14 +281,65 @@ pub fn fetch_work(
             Ok(OpenAlexOutcome::Found { record, found })
         }
         Ok((None, _)) => Ok(OpenAlexOutcome::NotFound { doi: norm_doi }),
-        Err(f) => Err(match f.error {
-            Error::Network | Error::Timeout | Error::UnknownHost => OpenAlexError::Offline(crate::net::message(&f.error)),
-            Error::Auth => OpenAlexError::StopAll("OpenAlex 密钥无效，请到「设置 › API 接口」检查".into()),
-            Error::OpenAlexDailyBudget => OpenAlexError::StopAll("OpenAlex 今日免费额度已用完，明天再试".into()),
-            Error::Cancelled => OpenAlexError::StopAll("已停止".into()),
-            other => OpenAlexError::Other(format!("OpenAlex 查询失败：{}", crate::net::message(&other))),
-        }),
+        Err(f) => Err(classify(f.error)),
     }
+}
+
+fn classify(e: Error) -> OpenAlexError {
+    match e {
+        Error::Network | Error::Timeout | Error::UnknownHost => OpenAlexError::Offline(crate::net::message(&e)),
+        Error::Auth => OpenAlexError::StopAll("OpenAlex 密钥无效，请到「设置 › API 接口」检查".into()),
+        Error::OpenAlexDailyBudget => OpenAlexError::StopAll("OpenAlex 今日免费额度已用完，明天再试".into()),
+        Error::Cancelled => OpenAlexError::StopAll("已停止".into()),
+        other => OpenAlexError::Other(format!("OpenAlex 查询失败：{}", crate::net::message(&other))),
+    }
+}
+
+/// 按题名搜 OpenAlex（入库还缺题录时）：前 `per_page` 条。按次计费（每次约 $0.001），免费密钥每天 $1 的额度里扣，
+/// 和按 DOI 取单篇一样只记引擎共用账本；没密钥直接报错不联网
+#[allow(clippy::too_many_arguments)]
+pub fn search_works(
+    key: &str,
+    email: Option<&str>,
+    transport: &dyn Transport,
+    ledger: &Ledger,
+    pacer: &mut Pacer,
+    query: &str,
+    per_page: u64,
+    cancel: &Cancel,
+) -> Result<Vec<Work>, OpenAlexError> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(OpenAlexError::StopAll("没有填 OpenAlex 的 API 密钥".into()));
+    }
+    let query: String = query.trim().chars().take(300).collect();
+    pacer.wait("api.openalex.org", GAP);
+    let wrapped = WrappingTransport::new(transport, email);
+    let client = Client::new(key, &wrapped);
+    let call = client.search(&Search { query: &query, per_page: per_page.clamp(1, 25), ..Default::default() }, cancel);
+    let spent = match &call {
+        Ok((_, s)) => *s,
+        Err(f) => f.spent,
+    };
+    record_ledger(ledger, transport.simulated(), wrapped.responded.load(Ordering::SeqCst), spent);
+    call.map(|(page, _)| page.works).map_err(|f| classify(f.error))
+}
+
+/// OpenAlex 的一篇 → 按题名认的时候比的那几样（DOI 没有是空的）
+pub fn candidate(work: &Work) -> super::net::Candidate {
+    let first_family = work.authors.first().map(|a| split_name(&plain(&a.name))).and_then(|c| c.family.or(c.literal));
+    super::net::Candidate {
+        doi: work.doi.as_deref().and_then(crate::text::normalize_doi).unwrap_or_default(),
+        title: plain(&work.title),
+        first_family,
+        year: work.year.map(|y| y as i64),
+    }
+}
+
+/// OpenAlex 的一篇 → 存进 `item_openalex` 的记录
+pub fn record_of(work: &Work) -> OpenAlexRecord {
+    let doi = work.doi.as_deref().and_then(crate::text::normalize_doi).unwrap_or_default().to_ascii_lowercase();
+    OpenAlexRecord { doi, openalex_id: Some(work.id.clone()), refs: work.referenced_works.clone() }
 }
 
 // ---------------- 数据库读写 ----------------

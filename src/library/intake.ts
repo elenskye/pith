@@ -148,6 +148,9 @@ export function dotOf(s: IntakeStatus): "read" | "fill" | "done" | "you" | "fail
   }
 }
 
+/** 在联网搜（还在补，或在等站主同意这一笔搜索的钱） */
+export const searching = (r: IntakeRow) => r.step === "search" && (r.status === "completing" || r.status === "needs_you");
+
 /** 还在做 */
 export const working = (r: IntakeRow) => r.status === "queued" || r.status === "reading" || r.status === "completing";
 

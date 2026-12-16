@@ -1,18 +1,18 @@
 // 文献入库：文献库整页接拖放、⌘V 贴标识；入库中的行在表格最上面，一个圆点 + 名字。
 // 圆点：在认、在补、好了（停 2 秒淡出，正式条目接上）、要你看（点开是改库卡，答了就收）、出错（悬停看那句错，点一下重试，× 收起）；
-// 同一份文件的闪一下就收，点它跳到已有那条。不写说明文字（规则 0）。
+// 同一份文件的闪一下就收，点它跳到已有那条；在联网搜（还缺题录，先 OpenAlex 再付费搜索）的圆点旁一个放大镜。不写说明文字（规则 0）。
 // 原生拖放关着（tauri.conf.json dragDropEnabled false，阅读器里的 HTML5 拖动要用）：拖进来的文件没有路径，字节经原始字节 IPC 送进 Rust。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { api, type AskAnswer, type ChangeAnswer, type IntakeRow } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { ChangePanel } from "@/chat/ChangePanel";
 import { AskPanel } from "@/chat/AskPanel";
-import { MAX_UPLOAD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, shownRows, stuck, walkEntries, type EntryLike, type LocalRow, type ShownRow } from "./intake";
+import { MAX_UPLOAD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, searching, shownRows, stuck, walkEntries, type EntryLike, type LocalRow, type ShownRow } from "./intake";
 
 let localSeq = 0;
-const localRow = (label: string, error: string): LocalRow => ({ uid: `local-${++localSeq}`, label, kind: "pdf", status: "failed", reason: null, error, note: null, itemId: null, title: null, updatedAt: new Date().toISOString(), nextTry: null, local: true });
+const localRow = (label: string, error: string): LocalRow => ({ uid: `local-${++localSeq}`, label, kind: "pdf", status: "failed", step: "recognize", reason: null, error, note: null, itemId: null, title: null, updatedAt: new Date().toISOString(), nextTry: null, local: true });
 
 export type Intake = {
   shown: ShownRow[];
@@ -290,6 +290,7 @@ function IntakeLine({ r, dot, live, closable, open, onClick, onDismiss, cols, ch
         <td colSpan={cols} className="ti">
           <div className="intake-line">
             <i className={`st-dot ${DOT[dot] ?? ""}`} aria-hidden="true" />
+            {searching(r) && <Search size={12} className="intake-step" aria-label="联网搜" />}
             <b className="truncate">{r.title || r.label}</b>
             {closable && (
               <button

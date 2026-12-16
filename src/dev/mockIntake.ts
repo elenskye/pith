@@ -1,8 +1,9 @@
 // 仅开发用：文献入库的假队列和盯着的文件夹。规则在 Rust（import/intake/、import/watch.rs），
-// 这里只让 ?mock 看得到样子：行按时间走 queued → reading → completing → done，一行要你看（题名年份撞上已有的），一行出错（点了重试会好）。
+// 这里只让 ?mock 看得到样子：行按时间走 queued → reading → completing → done，一行要你看（题名年份撞上已有的），一行出错（点了重试会好），
+// 一行停在联网搜（search：还缺题录，OpenAlex 认不上、在付费搜索）。
 // 入库好了的条目写进 mockIpc 的同一份假文献库（intakeLib 由 mockIpc 接上）。数据全是合成的。
 import { emit } from "@tauri-apps/api/event";
-import type { AskAnswer, AskCard, ChangeAnswer, IntakeRow, IntakeStatus, WatchFolder } from "@/shared/ipc";
+import type { AskAnswer, AskCard, ChangeAnswer, IntakeRow, IntakeStatus, IntakeStep, WatchFolder } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 
@@ -14,7 +15,7 @@ export const intakeLib = {
   fill: (_id: number, _field: string, _value: string): void => undefined,
 };
 
-type Plan = "ok" | "fail" | "dup" | "same";
+type Plan = "ok" | "fail" | "dup" | "same" | "search";
 type MRow = {
   uid: string;
   label: string;
@@ -33,6 +34,8 @@ type MRow = {
   doneAt: number | null;
   pdf: string | null;
   updatedAt: string;
+  /** 定下来的那一步（停在联网搜的那一行） */
+  step?: IntakeStep;
 };
 
 const rows: MRow[] = [];
@@ -57,6 +60,7 @@ function advance(r: MRow) {
   if (e < 2500) return;
   if (r.plan === "fail") return void Object.assign(r, { fixed: "failed", error: "PDF 打不开（可能坏了）", updatedAt: iso() });
   if (r.plan === "dup") return void Object.assign(r, { fixed: "needs_you", reason: "duplicate", updatedAt: iso() });
+  if (r.plan === "search") return void Object.assign(r, { fixed: "completing", step: "search", updatedAt: iso() });
   if (e < 4500) return;
   r.itemId = intakeLib.create(r.found.title, r.found.creator, r.found.year, r.pdf, r.kind === "doi" ? { DOI: r.label } : {});
   Object.assign(r, { fixed: "done", doneAt: now(), updatedAt: iso() });
@@ -68,11 +72,18 @@ function statusOf(r: MRow): IntakeStatus {
   return e < 700 ? "queued" : e < 2500 ? "reading" : "completing";
 }
 
+function stepOf(r: MRow, status: IntakeStatus): IntakeStep {
+  if (r.step) return r.step;
+  if (status === "queued" || status === "reading") return "recognize";
+  if (status === "completing") return "lookup";
+  return status === "needs_you" ? "write" : "done";
+}
+
 function view(r: MRow): IntakeRow {
   const status = statusOf(r);
   // 在认的前一会儿只有文件名，认出来了换成题名
   const titled = status !== "queued" && (status !== "reading" || now() - r.t0 > 1500);
-  return { uid: r.uid, label: r.label, kind: r.kind, status, reason: r.reason, error: r.error, note: null, itemId: r.itemId, title: titled && r.plan !== "fail" ? r.found.title : null, updatedAt: r.updatedAt, nextTry: null };
+  return { uid: r.uid, label: r.label, kind: r.kind, status, step: stepOf(r, status), reason: r.reason, error: r.error, note: null, itemId: r.itemId, title: titled && r.plan !== "fail" ? r.found.title : null, updatedAt: r.updatedAt, nextTry: null };
 }
 
 const find = (uid: unknown) => rows.find((r) => r.uid === uid) ?? (() => { throw "找不到这一行"; })();
@@ -104,6 +115,7 @@ function seedIntake() {
   row("10.1000/synthetic.2024.17", "doi", "ok", { title: "城市青年就业的结构变化（合成）", creator: "陈晓", year: "2024" }, { t0: now() + 900 });
   row("效能感 2021.pdf", "pdf", "dup", { title: "公民政治效能感的测量与比较", creator: "张明", year: "2021" }, { other: 1, t0: now() - 2400 });
   row("scan-0042.pdf", "pdf", "fail", { title: "示例市劳动力调查（合成扫描件）", creator: "示例市统计局", year: "2019" }, { t0: now() - 2400 });
+  row("working-paper-17.pdf", "pdf", "search", { title: "A Quiet Valley in the Northern Hills (synthetic)", creator: "Doe", year: "" }, { t0: now() - 2400 });
   wake();
 }
 

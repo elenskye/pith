@@ -759,7 +759,7 @@ fn record_usage_skips_non_finite_or_negative_usd_and_keychain_denial_is_not_mask
         Usage { service: "parallel".into(), unit: "search_fast".into(), units: 1.0, usd: f64::INFINITY, estimated: false },
         Usage { service: "parallel".into(), unit: "search_fast".into(), units: 1.0, usd: -0.5, estimated: false },
     ];
-    record_usage(&state.paths.root, "web_search", None, None, &bad);
+    record_usage(&state.paths.root, crate::agent::usage::PURPOSE_CHAT_WEB, "web_search", None, None, &bad);
     assert!(crate::agent::usage::Ledger::new(&state.paths.root).all().unwrap().is_empty(), "非有限或负数的 usd 不应写入账本");
 
     struct DeniedKeys;

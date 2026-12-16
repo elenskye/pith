@@ -6,6 +6,7 @@
 
 use std::sync::atomic::AtomicBool;
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{CallError, Web, call_metered, provider_label, save_page_in, store};
@@ -121,21 +122,13 @@ fn search_web(
     let out = call_metered(web, db, "web_search", &payload, "联网搜索", conversation, cancel).map_err(CallError::message)?;
     let source = out.data["source"].as_str().unwrap_or("parallel").to_string();
     let fallback_from = out.data["fallback_from"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let results = out.data["results"].as_array().cloned().unwrap_or_default();
 
-    let mut items = Vec::with_capacity(results.len());
+    let raw = raw_hits(&out.data);
+    let mut items = Vec::with_capacity(raw.len());
     let mut urls = Vec::new();
-    for hit in &results {
-        let url = hit["url"].as_str().unwrap_or("").trim().to_string();
-        if url.is_empty() {
-            continue;
-        }
+    for RawHit { url, title, site, published, excerpt } in raw {
         web.seen.add(&url);
         urls.push(url.clone());
-        let title = collapse(hit["title"].as_str().unwrap_or(""));
-        let site = hit["site"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| store::site(&url));
-        let published = hit["published"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        let excerpt = collapse(hit["content"].as_str().unwrap_or(""));
 
         let mut head = if title.is_empty() { "（无标题）".to_string() } else { title.clone() };
         let mut meta = Vec::new();
@@ -300,6 +293,87 @@ fn search_academic(
     }
 
     finalize(web, db, q, Kind::Academic, &source, None, total, items, urls, conversation)
+}
+
+/// 引擎 `web_search` 交回的一条（网址空的不要）
+struct RawHit {
+    url: String,
+    title: String,
+    site: String,
+    published: Option<String>,
+    excerpt: String,
+}
+
+fn raw_hits(data: &serde_json::Value) -> Vec<RawHit> {
+    let mut out = Vec::new();
+    for hit in data["results"].as_array().into_iter().flatten() {
+        let url = hit["url"].as_str().unwrap_or("").trim().to_string();
+        if url.is_empty() {
+            continue;
+        }
+        let title = collapse(hit["title"].as_str().unwrap_or(""));
+        let site = hit["site"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| store::site(&url));
+        let published = hit["published"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let excerpt = collapse(hit["content"].as_str().unwrap_or(""));
+        out.push(RawHit { url, title, site, published, excerpt });
+    }
+    out
+}
+
+// ---------------- 入库用：只要结果，不存 ----------------
+
+/// 入库搜到的一条：题名、网址、摘录（存进入库那一行的 `found`，给读题录的模型看）
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hit {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+/// 入库搜索一条摘录最多多少字
+const HIT_CHARS: usize = 400;
+
+/// 入库搜索没搜成
+#[derive(Debug)]
+pub enum HitsError {
+    /// 一家搜索的密钥都没交：不搜
+    NoKey,
+    /// 过了花钱门槛（这一次最多花多少）：要站主先同意
+    Ask(f64),
+    /// 月上限不够、断网、限流、接口出错
+    Failed(String),
+}
+
+/// 中文的问题（两个以上汉字、没有假名；和引擎选路同一个认法）
+fn is_chinese(q: &str) -> bool {
+    let kana = q.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+    !kana && q.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c) || ('\u{3400}'..='\u{4dbf}').contains(c)).nth(1).is_some()
+}
+
+/// 用哪一家：中文交给引擎的 `auto`（DeepSeek，千帆后备；没 DeepSeek 的引擎照交了密钥的挑）；别的 Parallel，没交就 DeepSeek、千帆。
+/// 一家都没交是 None
+fn source_for(web: &Web, q: &str) -> Option<&'static str> {
+    let has = |k: &str| web.keys.has(k);
+    if is_chinese(q) {
+        return ["deepseek", "qianfan", "parallel"].into_iter().any(has).then_some("auto");
+    }
+    ["parallel", "deepseek", "qianfan"].into_iter().find(|k| has(k))
+}
+
+/// 入库：搜一次普通网页（engine-web `web_search`，`depth: fast`），只交回（哪一家, 结果）。**不存快照、不进原文层、不编 `[W..]` 号、
+/// 不登记网址**（入库不是对话）。花钱照 `web` 的用途记账、算 24 小时合计；过门槛不弹卡：`approved` 是站主已经在卡上同意过
+pub fn plain_hits(web: &Web, db: &impl crate::kb::Db, query: &str, max: usize, approved: bool, cancel: &AtomicBool) -> Result<(String, Vec<Hit>), HitsError> {
+    let q = query.trim();
+    let Some(source) = source_for(web, q) else { return Err(HitsError::NoKey) };
+    let payload = json!({ "query": q, "source": source, "depth": "fast", "max_results": max.clamp(1, MAX_RESULTS) });
+    let out = super::call_gated(web, db, "web_search", &payload, "联网搜索", None, cancel, super::Gate::Later { approved }).map_err(|e| match e {
+        CallError::Ask(usd) => HitsError::Ask(usd),
+        e => HitsError::Failed(e.message()),
+    })?;
+    let via = out.data["source"].as_str().unwrap_or(source).to_string();
+    let hits = raw_hits(&out.data).into_iter().map(|h| Hit { title: h.title, url: h.url, snippet: clip(&h.excerpt, HIT_CHARS) }).collect();
+    Ok((via, hits))
 }
 
 struct HitItem {

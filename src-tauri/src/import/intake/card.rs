@@ -1,4 +1,4 @@
-//! 「要你看」：题名年份撞上已有的、读第一页要花钱、认不出题名，给站主的那张卡和站主的回答。
+//! 「要你看」：题名年份撞上已有的、联网搜索或读第一页要花钱、认不出题名，给站主的那张卡和站主的回答。
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
@@ -25,6 +25,12 @@ pub fn card(c: &Connection, uid: &str) -> Result<AskCard, String> {
                 card.changes.push(item(&format!("merge:{d}"), format!("{}（条目 {d}）", crate::text::short(&t.unwrap_or_default(), 40)), "并进", None, Some(ours.clone())));
             }
             // 一项都不勾（「不要」）= 另起一条
+        }
+        Some("spend") if j.step == "search" => {
+            let usd = j.found.spend_usd;
+            card.title = format!("联网搜 · {}", crate::text::short(&j.label, 24));
+            card.changes.push(item("search", j.label.clone(), "联网搜", None, Some(usd.map(|u| format!("约 ${u:.3}")).unwrap_or_else(|| "算不出".into()))));
+            card.spend = Some(Spend { usd, what: "联网搜索补题录".into(), ..Default::default() });
         }
         Some("spend") => {
             let usd = j.found.spend_usd;
@@ -65,6 +71,12 @@ pub fn answer(c: &Connection, uid: &str, a: &Answer, now: &str) -> Result<Intake
                 _ => "new".into(),
             });
             "write"
+        }
+        Some("spend") if j.step == "search" => {
+            // 勾了搜一次（接着搜）；不勾不搜付费的，往下走（还缺的照常读第一页，那一步花钱另问）
+            let go = !a.skipped && a.checked.iter().any(|k| k == "search");
+            j.found.answer = Some(if go { "search" } else { "nosearch" }.into());
+            "search"
         }
         Some("spend") => {
             let read = !a.skipped && a.checked.iter().any(|k| k == "read");

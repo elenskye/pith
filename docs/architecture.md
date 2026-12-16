@@ -176,7 +176,7 @@
 ## 模型网关
 
 - Agent 循环经 `gateway::meter::send` 按最坏情况查月上限，再调用 `Model::send`（`HttpModel` 或模拟）。用量按 `gateway::catalog` 的价目记账，OpenRouter 回报实际费用时用回报值。
-- 月上限只有 `agent::usage::fits` 一处查，对话（含子代理）、联网搜索和付费取页后备、入库认题录的模型那一步、引擎按次计费的工具、排版、估价都调它，到了就不发；回答以「月上限」结束、后面跟原因。账本是 `agent/usage.jsonl` 加引擎共用账本里 Pith 自己的 Mathpix 行；引擎账本里 Tavily 那份 3.4.0 起不读（各 App 共用，Pith 不用 Tavily 了）。
+- 月上限只有 `agent::usage::fits` 一处查，对话（含子代理）、联网搜索和付费取页后备、入库认题录的付费搜索和模型那一步、引擎按次计费的工具、排版、估价都调它，到了就不发；回答以「月上限」结束、后面跟原因。账本是 `agent/usage.jsonl` 加引擎共用账本里 Pith 自己的 Mathpix 行；引擎账本里 Tavily 那份 3.4.0 起不读（各 App 共用，Pith 不用 Tavily 了）。
 - 预设包含模型、思考档和说明。「用在哪」给对话、导入文献库与子代理的简单、重活、审查各选一个预设（`model.slots`）。升级时给缺的子代理格补推荐值。
 - `gateway::presets::choose` 依次取这段对话换过的预设、「对话」格（`Slot::Chat`）、「日常」、清单上第一份。空的和已删的预设跳过，清单为空时用内置推荐。
 - 私有数据（思考签名、密文）只回放给同一来源（同一家、同一个模型），换了就丢；Anthropic 只看是不是同一家，换 Claude 模型照发。
@@ -267,6 +267,8 @@
 - 文献库 ⌘Z（`edit/undo.rs`）：改数据的命令走 `edit/commands.rs` 的 `undoable`，在 SQLite session 里跑，changeset 压进 `AppState.history`（最多 100 步，只在本次打开期间）。任何冲突整步不做并清空这一摞；放完查外键，多出悬空行也整步回滚。不记 `settings`、`field_sources`、`reader_states` 等；永久删除、导入、整库恢复不可撤。
 - 字段来源高低：站主 > 查到的 = 导入的 > 模型 > PDF 属性；站主改过或清空过的谁都不换（`field_sources`、`edit::By`）。
 - 文献入库（`import/intake/`）由后台线程跑队列，每步写回状态，重开可续。联网和读模型在库锁外。一次打开首次写库前备 `before-intake`。App 外壳 `App.tsx` 监听 `intake-changed`、`library-changed`，在任何一屏都更新入库和文献列表的查询缓存。
+- 入库一行六步（细节在 `import/intake/mod.rs` 开头）：**recognize**（读原件：DOI、arXiv、ISBN，PDF 属性的题名作者，前两页的字）→ **dedup** → **lookup**（有编号查 doi.org / arXiv / Open Library，没编号有可信题名查 Crossref；有 DOI 加 OpenAlex 单篇；不花钱）→ **search**（还缺题名、作者、年份才做：先 OpenAlex 按题名搜、照 Crossref 按题名同一个标准认，认上就当查到的；认不上再付费联网搜 `web::search::plain_hits`，结果存进这一行的 `found.web`）→ **model**（还缺才调：「导入文献库」那一格照查到的各层、搜到的结果、第一页补齐、规范，查到的编号和来源的值不让改）→ **write**（字段先后 `user` > `lookup` = `import` > `model` > `file`）。联网补全关着时 lookup、search 都跳过。
+- 入库花钱的两步（search 的付费搜索、model）都只在真接口模式真花：调前按最坏情况在月上限里占额，这一次超过 $3 或最近 24 小时用途 `intake` 合计超过 $20 → 这一行停下「要你看」（花钱卡），站主同意了接着做；花费记进 Pith 用量账，用途都是 `intake`（用量页「导入文献库」）。后台的搜索密钥只读内存里已有的（`run.rs` `CachedKeys`），不弹钥匙串框；对话那份联网工具和入库这份是两个 `web::Web`（入库的 `billed_as("intake")`、过门槛不弹卡 `web::Gate::Later`）。界面上在 search 的行圆点旁一个放大镜。
 - 不收的地方（`intake::forbidden`）：`roots::off_limits`、当前数据目录、Studio 的 `SEALED` 那几个，挪了地方的数据目录按里面的标志认。这些地方不让收也不让盯。
 - 导入：先预览不写库；导入时先 `before-import` 备份，一个事务写入并核对，失败回滚并撤掉这次放进 `Library/` 的文件。
 - 升级和备份保留见[数据决定](decisions/data.md#migration-和设置键)。

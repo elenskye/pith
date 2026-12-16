@@ -519,18 +519,22 @@ pub fn crossref_search(http: &dyn Http, pacer: &mut Pacer, title: &str) -> Resul
 
 /// 搜到的几条里认出那一条：归一题名完全相同，且第一作者的姓或年份对得上。只认一条，认不出是 None
 pub fn crossref_pick(cands: &[Candidate], title: &str, first_family: Option<&str>, year: Option<i64>) -> Option<String> {
+    pick(cands, title, first_family, year).map(|i| cands[i].doi.clone())
+}
+
+/// 同 [`crossref_pick`] 的标准（入库按题名搜 OpenAlex 也用它）：交回认上的那一条在第几
+pub fn pick(cands: &[Candidate], title: &str, first_family: Option<&str>, year: Option<i64>) -> Option<usize> {
     let want = text::title_norm(title);
     if want.is_empty() {
         return None;
     }
+    cands.iter().position(|c| text::title_norm(&c.title) == want && author_or_year(c, first_family, year))
+}
+
+/// 第一作者的姓或年份对得上
+pub fn author_or_year(c: &Candidate, first_family: Option<&str>, year: Option<i64>) -> bool {
     let fam = first_family.map(text::title_norm).filter(|f| !f.is_empty());
-    cands
-        .iter()
-        .find(|c| {
-            text::title_norm(&c.title) == want
-                && (fam.as_ref().is_some_and(|f| c.first_family.as_deref().map(text::title_norm).as_ref() == Some(f)) || (year.is_some() && c.year == year))
-        })
-        .map(|c| c.doi.clone())
+    fam.as_ref().is_some_and(|f| c.first_family.as_deref().map(text::title_norm).as_ref() == Some(f)) || (year.is_some() && c.year == year)
 }
 
 #[cfg(test)]

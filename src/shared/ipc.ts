@@ -1103,13 +1103,16 @@ export type PdfIndexStatus = {
 
 /** 文献入库：队列里的一行。queued / reading 在认，completing 在补（断网的也是它），needs_you 要你看，done 好了，failed 出错，skipped 同一份文件 */
 export type IntakeStatus = "queued" | "reading" | "completing" | "needs_you" | "done" | "failed" | "skipped";
-/** label 是文件名或标识；认出了题名 title 就有；itemId：入了库的、或 skipped 指已有那条；error 一句中文（skipped 带 error 的是认不出的文件）；
+/** 入库的一步：认 → 查重 → 联网查 → 联网搜（search：OpenAlex 按题名、付费搜索）→ 模型补 → 写 */
+export type IntakeStep = "recognize" | "dedup" | "lookup" | "search" | "model" | "write" | "done";
+/** label 是文件名或标识；认出了题名 title 就有；step 在哪一步；itemId：入了库的、或 skipped 指已有那条；error 一句中文（skipped 带 error 的是认不出的文件）；
  * note：做完了也想说的一句（模型没读成为什么）；nextTry：断网、限流时什么时候再试 */
 export type IntakeRow = {
   uid: string;
   label: string;
   kind: string;
   status: IntakeStatus;
+  step: IntakeStep;
   reason: "duplicate" | "unrecognized" | "spend" | "same_file" | null;
   error: string | null;
   note: string | null;
