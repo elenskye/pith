@@ -10,6 +10,12 @@ import { balanceSides, type Side } from "./layout";
 import { inkOn } from "./ops";
 import { escapeHtml, topicNumber, type Line, type Marker, type Point, type Structure, type Swatch, type Topic } from "./xmind";
 
+declare module "../vendor/simple-mind-map/index.js" {
+  interface RenderData {
+    pithPassages?: { number: number; ref: string }[];
+  }
+}
+
 const layouts: Record<Structure, Layout> = {
   right: "logicalStructure", left: "logicalStructureLeft", org: "organizationStructure", time: "pithTimeline", brace: "pithBrace",
   map: "mindMap", fish: "fishbone", timeline: "timeline",
@@ -92,13 +98,14 @@ export function buildRenderTree(editor: MapEditor): RenderTree {
     const radius = n(depth === 0 ? "root-radius" : "box-radius");
     const defaults = summary ? editor.look.theme.generalization : depth === 0 ? editor.look.theme.root : depth === 1 ? editor.look.theme.second : editor.look.theme.node;
     const rawImage = image ? editor.options.images.url(image.src) : undefined;
-    const refNumbers = new Set<number>();
-    const missing = new Set<string>();
+    const refs = new Map<number, string>();
+    const missing = new Map<string, string>();
     for (const ref of topic.refs) {
       const source = editor.refSources.get(ref);
       const index = source && sourceNumbers.get(source);
-      if (index) refNumbers.add(index);
-      else missing.add(source ?? ref);
+      if (index) {
+        if (!refs.has(index)) refs.set(index, ref);
+      } else if (!missing.has(source ?? ref)) missing.set(source ?? ref, ref);
     }
     const fillColor = (topic.fill === undefined ? style.fill : swatch(topic.fill)) ?? (underline ? "transparent" : depth === 0 ? editor.look.text : raised);
     const data: RenderData = {
@@ -118,7 +125,8 @@ export function buildRenderTree(editor: MapEditor): RenderTree {
       image: rawImage || undefined, imageSize: rawImage ? { custom: true, width: image?.width || n("image-width"), height: image?.height || n("image-height") } : undefined,
       hyperlink: topic.href && safeHref(topic.href) ? topic.href : undefined, note: topic.note || undefined,
       pithMarkers: Object.keys(markerSvg).filter((marker) => topic.markers.includes(marker)), pithNumber: number,
-      pithRefs: [...[...refNumbers].sort((a, b) => a - b), ...Array<number>(missing.size).fill(0)],
+      pithPassages: [...[...refs].sort(([a], [b]) => a - b).map(([number, ref]) => ({ number, ref })),
+        ...[...missing.values()].map((ref) => ({ number: 0, ref }))],
       tag: topic.labels.map((text) => ({ text, style: { fill: tint, color: secondary, fontSize: n("tag-font"), height: n("tag-height") } })),
     };
     if (!topic.folded && topic.attached.length) {
@@ -175,16 +183,19 @@ export function prefix(editor: MapEditor, node: RenderNode) {
 }
 
 export function refBadges(editor: MapEditor, node: RenderNode) {
-  const refs = node.getData("pithRefs");
+  const refs = node.getData("pithPassages");
   if (!refs?.length) return null;
   const { n } = editor.look;
   const el = document.createElement("div");
   el.className = "tm-refs";
-  el.setAttribute("aria-hidden", "true");
-  for (const number of refs) {
-    const badge = document.createElement("b");
+  for (const { number, ref } of refs) {
+    const badge = document.createElement("button");
+    badge.type = "button";
+    badge.dataset.tmRef = ref;
+    badge.setAttribute("aria-label", ref);
     badge.className = number ? "ref" : "ref is-missing";
     if (number) badge.textContent = String(number);
+    badge.addEventListener("click", (event) => { if (event.detail === 0) editor.options.onPassage(ref, editor.editSignal); });
     el.append(badge);
   }
   return { el, width: n("ref-inset") + refs.length * n("ref-size") + (refs.length - 1) * n("content-gap"), height: n("ref-size") };

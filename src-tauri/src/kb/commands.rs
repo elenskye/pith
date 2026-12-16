@@ -1,10 +1,13 @@
 //! 原文阅读和索引的 IPC。
 
 use std::sync::Arc;
+
+use rusqlite::{OptionalExtension, params};
 use tauri::State;
 
+use crate::common::err;
 use crate::{AppHandle, AppState};
-use super::{files, index::{self, Indexer, IndexStatus}, pdf as pdfkb, read::{self, View}, store::{self, Material}};
+use super::{cite::Handle, files, index::{self, Indexer, IndexStatus}, pdf as pdfkb, read::{self, View}, store::{self, Material}};
 
 #[tauri::command]
 pub fn kb_material(state: State<AppState>, uid: String) -> Result<Material, String> {
@@ -128,19 +131,55 @@ pub fn kb_index_start(app: AppHandle, state: State<AppState>, ix: State<Arc<Inde
     index::status(&state, &state.local, &ix)
 }
 
-/// 段落编号在哪份原文；不在了是 None
-#[derive(serde::Serialize)]
+/// 段落编号在哪份原文；书还带阅读器的章和段。
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PassageAt {
     pub material: String,
+    pub passage: i64,
+    pub book: Option<crate::concept::commands::BookPassageAt>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum PassageRef {
+    Id(i64),
+    Handle(String),
 }
 
 #[tauri::command]
-pub fn kb_passage_where(state: State<AppState>, passage: i64) -> Result<Option<PassageAt>, String> {
-    state.with_db(|c| passage_where(c, passage))
+pub fn kb_passage_where(state: State<AppState>, passage: PassageRef) -> Result<Option<PassageAt>, String> {
+    let handle = match passage {
+        PassageRef::Id(id) => Some(Handle::P(id)),
+        PassageRef::Handle(s) => Handle::parse(&s),
+    };
+    let Some(handle) = handle else { return Ok(None) };
+    state.with_db(|c| passage_where(c, handle))
 }
 
-pub fn passage_where(c: &rusqlite::Connection, passage: i64) -> Result<Option<PassageAt>, String> {
-    let Some(p) = super::passages::get(c, passage)? else { return Ok(None) };
-    let s = super::retrieve::source(c, p.material_id)?;
-    Ok(Some(PassageAt { material: s.uid }))
+pub fn passage_where(c: &rusqlite::Connection, handle: Handle) -> Result<Option<PassageAt>, String> {
+    let passage = match handle {
+        Handle::P(id) => id,
+        Handle::W(id) => {
+            // 网页挂进原文层时沿用段落锚点，旧快照用页内顺序。
+            return c.query_row(
+                "SELECT m.uid, p.id FROM web_blocks b
+                 JOIN kb_materials m ON m.source_kind = 'web_page' AND m.source_ref = CAST(b.page_id AS TEXT)
+                 JOIN passages p ON p.material_id = m.id
+                    AND (p.anchor = b.key OR (b.key IS NULL AND p.seq = b.seq))
+                 WHERE b.id = ?1 ORDER BY p.id LIMIT 1",
+                [id], |r| Ok(PassageAt { material: r.get(0)?, passage: r.get(1)?, book: None }),
+            ).optional().map_err(err);
+        }
+    };
+    let row = c.query_row(
+        "SELECT m.uid, CASE WHEN m.source_kind = 'concept_text' THEN m.source_ref END, p.seq
+         FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE p.id = ?1",
+        params![passage], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?, r.get(2)?)),
+    ).optional().map_err(err)?;
+    let Some((material, text, seq)) = row else { return Ok(None) };
+    let book = match text {
+        Some(uid) => crate::concept::commands::passage_at(c, &uid, seq)?,
+        None => None,
+    };
+    Ok(Some(PassageAt { material, passage, book }))
 }

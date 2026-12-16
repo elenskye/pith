@@ -7,6 +7,8 @@ use std::sync::atomic::AtomicBool;
 
 use rusqlite::Connection;
 
+use super::cite::Handle;
+use super::commands::{PassageAt, passage_where};
 use super::store::{self, Material};
 use super::{align, cite, index, passages, read, retrieve};
 use crate::concept::tests::library_with_books;
@@ -86,6 +88,96 @@ fn shelve(state: &crate::AppState, en: &str, zh: &str) -> (i64, i64) {
             Ok((id(en)?, id(zh)?))
         })
         .unwrap()
+}
+
+#[test]
+fn passage_where_finds_the_books_chapter_and_paragraph() {
+    let (_dir, state, en, zh, _) = library_with_books("passage-where-book");
+    let (material, _) = shelve(&state, &en, &zh);
+    state.with_db(|c| {
+        let p = passages::all(c, material)?.into_iter().find(|p| p.key == "I.iii.1").unwrap();
+        let at = passage_where(c, Handle::P(p.id))?.unwrap();
+        assert_eq!(at.passage, p.id);
+        assert_eq!(at.material, store::by_source(c, "concept_text", &en)?.unwrap());
+        let book = at.book.unwrap();
+        let text = crate::concept::store::text_load(c, &en)?;
+        assert_eq!(book.position.text, en);
+        assert_eq!(book.position.seq as i64, p.seq);
+        assert_eq!(text.units[book.position.unit].key, "I.iii");
+        assert_eq!(text.paragraphs[book.position.seq].key, p.key);
+        assert_eq!(book.original, None);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn passage_where_keeps_the_translation_and_its_aligned_original() {
+    let (_dir, state, en, zh, _) = library_with_books("passage-where-translation");
+    let (_, material) = shelve(&state, &en, &zh);
+    state.with_db(|c| {
+        let p = passages::all(c, material)?.into_iter().find(|p| p.key == "I.i.3").unwrap();
+        let at = passage_where(c, Handle::P(p.id))?.unwrap();
+        assert_eq!(at.material, store::by_source(c, "concept_text", &zh)?.unwrap());
+        let book = at.book.unwrap();
+        let translation = crate::concept::store::text_load(c, &zh)?;
+        let original = crate::concept::store::text_load(c, &en)?;
+        assert_eq!(book.position.text, zh);
+        assert_eq!(book.position.seq as i64, p.seq);
+        assert_eq!(translation.units[book.position.unit].key, "I.i");
+        let other = book.original.unwrap();
+        assert_eq!(other.text, en);
+        assert_eq!(original.units[other.unit].key, "I.i");
+        assert_eq!(original.paragraphs[other.seq].key, "I.i.3");
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn passage_where_leaves_a_pdf_in_the_source_panel() {
+    let (_dir, state, _, attachment) = crate::pdf::tests::library_with(
+        "passage-where-pdf", "合成 PDF", engine_pdf::samples::Sample::Mixed,
+    );
+    state.with_db(|c| {
+        let uid = store::by_source(c, super::pdf::SOURCE, &attachment.to_string())?.unwrap();
+        let material = store::material_id(c, &uid)?;
+        passages::write(c, material, &[passages::Block {
+            role: "body".into(), text: "PDF 里的第一段。".into(), attachment: Some(attachment), pdf_page: Some(1), ..Default::default()
+        }])?;
+        let p = passages::at(c, material, 0)?.unwrap();
+        let at = passage_where(c, Handle::P(p.id))?.unwrap();
+        assert_eq!(at, PassageAt { material: uid, passage: p.id, book: None });
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn passage_where_returns_none_for_a_missing_number() {
+    assert_eq!(passage_where(&memory_db(), Handle::P(123)).unwrap(), None);
+}
+
+#[test]
+fn passage_where_opens_the_saved_web_paragraph() {
+    use crate::web::store::{self as web, NewBlock, NewPage};
+    let c = memory_db();
+    let page = web::save(&c, &NewPage {
+        kind: "html", url: "https://example.org/page", final_url: "https://example.org/page", fetched_at: NOW,
+        blocks: vec![
+            NewBlock { role: "body".into(), text: "带锚点的第一段。".into(), key: Some("anchor".into()), ..Default::default() },
+            NewBlock { role: "body".into(), text: "没有锚点的第二段。".into(), ..Default::default() },
+        ],
+        ..Default::default()
+    }, None).unwrap();
+    let material = store::material_add(&c, &Material {
+        kind: "web".into(), title: "合成网页".into(),
+        source_kind: Some("web_page".into()), source_ref: Some(page.to_string()), ..Default::default()
+    }, NOW).unwrap();
+    for block in web::blocks(&c, page).unwrap() {
+        let p = passages::at(&c, material.id, block.seq).unwrap().unwrap();
+        assert_eq!(
+            passage_where(&c, Handle::W(block.id)).unwrap(),
+            Some(PassageAt { material: material.uid.clone(), passage: p.id, book: None }),
+        );
+    }
 }
 
 #[test]

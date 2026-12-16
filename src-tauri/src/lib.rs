@@ -658,6 +658,7 @@ pub fn run() {
             maps::map_import,
             maps::map_export,
             maps::sources::map_source_candidates,
+            maps::sources::map_source_where,
             maps::sources::map_source_search,
             maps::sources::map_refs,
             maps::ai::map_ai_open,

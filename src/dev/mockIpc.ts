@@ -2,7 +2,7 @@
 // 一个很小的内存模型，大致模仿 Rust 命令，不是规则的来源（规则与测试在 Rust）。数据全部是合成的。新增命令时同步这里。
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import { bookHandlers } from "./mockBook";
+import { bookHandlers, mockBookSources } from "./mockBook";
 import { pithToolFamilies, pithToolsMatrix, setConfront, setPithTool } from "./mockHandbook";
 import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
@@ -86,6 +86,10 @@ const mockMapSources: (MapSource & { passages: Omit<MapHit, "source">[] })[] = [
     { passage: "W8", at: "雨季 · 第 5 段", text: "雨季道路泥泞，船户仍可走水路。集市的鲜货来源因而从陆路沿线转到上下游的村庄。" },
     { passage: "W9", at: "仓租 · 第 9 段", text: "货主愿意付一夜仓租，把布匹留到次日早市。仓里空位不足时，几家商户就合租一间，按各自存放的捆数分摊。" },
   ] },
+  ...mockBookSources.map(({ key, title, passages }) => ({
+    key, title, group: "library" as const,
+    passages: passages.filter((p) => p.role === "body").map((p) => ({ passage: `P${p.id}`, at: p.key, text: p.text })),
+  })),
 ];
 const mockMapHits = mockMapSources.flatMap(({ key, passages }) => passages.map((hit) => ({ ...hit, source: key })));
 const mockSampleSheet = structuredClone(sampleSheet);
@@ -94,7 +98,19 @@ const [mockDivision, mockPrices] = mockSampleSheet.rootTopic.children!.attached!
 mockDivision.children!.attached![0].pith = { refs: ["P12", "W1"] };
 mockPrices.children!.attached![1].pith = { refs: ["P14", "W7"] };
 
+const readingSheet = newSheet("right");
+readingSheet.title = readingSheet.rootTopic.title = "国富论 · 读书示例";
+readingSheet.pith = { sources: [mockBookSources[0].key] };
+readingSheet.rootTopic.children = { attached: [
+  { title: "制针工场", refs: ["P9002"] },
+  { title: "市场的范围", refs: ["P9006", "P9005"] },
+  { title: "水运", refs: ["P9007"] },
+  { title: "中译", refs: ["P9104"] },
+  { title: "PDF", refs: ["P7010"] },
+].map(({ title, refs }) => ({ id: newId(), class: "topic", title, pith: { refs } })) };
+
 const mockMaps = new Map([
+  [readingSheet.title, { content: JSON.stringify([readingSheet]), stamp: "1", modified: new Date().toISOString() }],
   [sampleSheet.title, { content: JSON.stringify([mockSampleSheet]), stamp: "1", modified: new Date(Date.now() - 60000).toISOString() }],
   ["空白导图", { content: JSON.stringify([newSheet("right")]), stamp: "1", modified: new Date(Date.now() - 120000).toISOString() }],
 ]);
@@ -802,6 +818,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   map_delete: ({ name }) => { mockMaps.delete(String(name)); },
   map_source_candidates: () => mockMapSources.map(({ passages: _, ...source }) => source),
+  map_source_where: ({ key }) => {
+    const source = mockBookSources.find((b) => b.key === key);
+    return source ? { material: source.material, text: source.text, title: source.title, unit: 0 } : null;
+  },
   map_source_search: ({ sources, query, limit = 8 }) => {
     const scope = new Set(sources as string[]);
     const text = String(query).trim().toLowerCase();

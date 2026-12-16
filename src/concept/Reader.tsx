@@ -2,12 +2,13 @@
 // - 段落号在左边；有页码的版本在边上标段落开头的页，段内分页处插一个小标记；
 // - 中英并排（可以只看原文或只看中译）；译本的旁注、注释、导读和正文的样子分开，导读收在最上面；
 //   中英分段不同的章是自动对齐的：一行是一组，一段原文可以对着几段中译、几段原文可以对着一段中译，没有对应的单独一行。
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type ConceptPara, type ConceptRole, type ConceptUnitView } from "@/shared/ipc";
 import { Notice, Page } from "@/shared/parts";
 import { useStoredState } from "@/shared/ui";
+import type { BookLanding } from "@/app/nav";
 
 const ROLE: Record<ConceptRole, string> = { body: "正文", heading: "标题", sidenote: "旁注", note: "注释", guide: "导读", matter: "前后附" };
 
@@ -55,10 +56,10 @@ function Body({ p, pages }: { p: ConceptPara; pages: boolean }) {
   return <>{out}</>;
 }
 
-function Apparatus({ p }: { p: ConceptPara }) {
+function Apparatus({ p, focus }: { p: ConceptPara; focus?: boolean }) {
   const tone = p.role === "sidenote" ? "border-warn bg-warn" : "border-border bg-muted/50";
   return (
-    <div className={`mt-1 rounded border-l-2 px-2 py-1 t-small leading-relaxed text-muted-foreground ${tone}`}>
+    <div data-book-focus={focus || undefined} className={`mt-1 rounded border-l-2 px-2 py-1 t-small leading-relaxed text-muted-foreground ${tone}`}>
       <span className="mr-1 t-tiny font-medium">{ROLE[p.role]}</span>
       <span className="t-tiny tabular-nums">{p.key}</span>
       <p className="selectable">{p.text}</p>
@@ -66,8 +67,15 @@ function Apparatus({ p }: { p: ConceptPara }) {
   );
 }
 
-export function Reader({ view, crumbs }: { view: ConceptUnitView; crumbs: { label: string; onClick?: () => void }[] }) {
-  const [mode, setMode] = useStoredState<Mode>("concept.mode", "both");
+function Reader({ view, crumbs, landing }: { view: ConceptUnitView; crumbs: { label: string; onClick?: () => void }[]; landing?: BookLanding }) {
+  const [storedMode, setMode] = useStoredState<Mode>("concept.mode", "both");
+  const [showLanding, setShowLanding] = useState(() => landing?.seq !== undefined && storedMode === (landing.translation ? "en" : "zh"));
+  const mode = showLanding ? "both" : storedMode;
+  const passageList = useRef<HTMLDivElement>(null);
+  const isTarget = (p: ConceptPara, translation = false) => !!landing && landing.seq === p.seq && !!landing.translation === translation;
+  useLayoutEffect(() => {
+    if (landing?.seq !== undefined) passageList.current?.querySelector("[data-book-focus]")?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [landing]);
   const zhBySeq = useMemo(() => new Map(view.translation.map((p) => [p.seq, p])), [view.translation]);
   const guides = view.translation.filter((p) => p.role === "guide");
   const body = view.paragraphs.filter((p) => p.role === "body");
@@ -128,7 +136,7 @@ export function Reader({ view, crumbs }: { view: ConceptUnitView; crumbs: { labe
           {g.en.map((p) => {
             const ownNotes = view.paragraphs.filter((x) => x.attached === p.seq && (x.role === "sidenote" || x.role === "note"));
             return (
-              <div key={p.seq} className="col-span-full grid grid-cols-subgrid rounded">
+              <div key={p.seq} data-book-focus={isTarget(p) || undefined} className="col-span-full grid grid-cols-subgrid rounded">
                 <div className="pt-0.5 text-right">
                   <span className="px-1 t-tiny font-medium text-muted-foreground tabular-nums">{p.key}</span>
                   {pages && p.page && <div className="mt-0.5 t-tiny text-muted-foreground tabular-nums">p.{p.page}</div>}
@@ -137,7 +145,7 @@ export function Reader({ view, crumbs }: { view: ConceptUnitView; crumbs: { labe
                   <div className="selectable font-serif t-item leading-relaxed">
                     <Body p={p} pages={pages} />
                     {ownNotes.map((n) => (
-                      <Apparatus key={n.seq} p={n} />
+                      <Apparatus key={n.seq} p={n} focus={isTarget(n)} />
                     ))}
                   </div>
                 )}
@@ -154,12 +162,12 @@ export function Reader({ view, crumbs }: { view: ConceptUnitView; crumbs: { labe
             )}
             {g.zh.length === 0 && <span className="t-small text-muted-foreground">—</span>}
             {g.zh.map((zh) => (
-              <div key={zh.seq} className="selectable">
+              <div key={zh.seq} data-book-focus={isTarget(zh, true) || undefined} className="selectable rounded">
                 <Body p={zh} pages={false} />
                 {view.translation
                   .filter((x) => x.attached === zh.seq && (x.role === "sidenote" || x.role === "note"))
                   .map((n) => (
-                    <Apparatus key={n.seq} p={n} />
+                    <Apparatus key={n.seq} p={n} focus={isTarget(n, true)} />
                   ))}
               </div>
             ))}
@@ -177,7 +185,7 @@ export function Reader({ view, crumbs }: { view: ConceptUnitView; crumbs: { labe
           {hasZh && (
             <div className="flex overflow-hidden rounded-md border t-small">
               {(["both", "en", "zh"] as Mode[]).map((m) => (
-                <button key={m} onClick={() => setMode(m)} className={`px-2 py-1 ${mode === m ? "bg-accent text-accent-foreground" : "hover:bg-muted"}`}>
+                <button key={m} onClick={() => { setMode(m); setShowLanding(false); }} className={`px-2 py-1 ${mode === m ? "bg-accent text-accent-foreground" : "hover:bg-muted"}`}>
                   {m === "both" ? "中英并排" : m === "en" ? "原文" : "中译"}
                 </button>
               ))}
@@ -219,35 +227,35 @@ export function Reader({ view, crumbs }: { view: ConceptUnitView; crumbs: { labe
         </details>
       )}
 
-      <div>
+      <div ref={passageList}>
         {mode === "zh" && hasZh && !view.aligned
           ? view.translation
               .filter((p) => p.role === "body")
               .map((p) => (
-                <div key={p.seq} className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-4 border-b border-border/50 py-2">
+                <div key={p.seq} data-book-focus={isTarget(p, true) || undefined} className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-4 border-b border-border/50 py-2">
                   <span className="pt-0.5 text-right t-tiny text-muted-foreground tabular-nums">{p.key}</span>
                   <div className="selectable t-item leading-relaxed">
                     {p.text}
                     {view.translation
                       .filter((x) => x.attached === p.seq && (x.role === "sidenote" || x.role === "note"))
                       .map((n) => (
-                        <Apparatus key={n.seq} p={n} />
+                        <Apparatus key={n.seq} p={n} focus={isTarget(n, true)} />
                       ))}
                   </div>
                 </div>
               ))
           : view.paragraphs.map((p) =>
               p.role === "heading" ? (
-                <h2 key={p.seq} className="mt-4 mb-1 text-center t-ui font-semibold tracking-wide whitespace-pre-line">
+                <h2 key={p.seq} data-book-focus={isTarget(p) || undefined} className="mt-4 mb-1 rounded text-center t-ui font-semibold tracking-wide whitespace-pre-line">
                   {p.text}
                 </h2>
               ) : p.role === "body" ? (
                 (groupsAt.get(p.seq) ?? []).map(row)
               ) : p.attached === null && (p.role === "note" || p.role === "sidenote") ? (
                 <div key={p.seq} className="ml-[80px]">
-                  <Apparatus p={p} />
+                  <Apparatus p={p} focus={isTarget(p)} />
                 </div>
-              ) : null,
+              ) : isTarget(p) ? <Apparatus key={p.seq} p={p} focus /> : null,
             )}
         {!(mode === "zh" && hasZh && !view.aligned) && trailing.map(row)}
       </div>
@@ -257,9 +265,10 @@ export function Reader({ view, crumbs }: { view: ConceptUnitView; crumbs: { labe
 }
 
 /** 读一章（加载中、出错的外壳） */
-export function UnitScreen({ textUid, unit, crumbs }: { textUid: string; unit: number; crumbs: { label: string; onClick?: () => void }[] }) {
-  const q = useQuery({ queryKey: ["conceptUnit", textUid, unit], queryFn: () => api.conceptUnitGet(textUid, unit) });
+export function UnitScreen({ textUid, unit, crumbs, landing }: { textUid: string; unit: number; crumbs: { label: string; onClick?: () => void }[]; landing?: BookLanding }) {
+  const translation = landing?.translation;
+  const q = useQuery({ queryKey: ["conceptUnit", textUid, unit, translation], queryFn: () => api.conceptUnitGet(textUid, unit, translation) });
   if (q.error) return <p className="selectable m-6 t-small text-destructive">{String(q.error)}</p>;
   if (!q.data) return <LoaderCircle size={16} className="m-6 st-spin text-muted-foreground" />;
-  return <Reader view={q.data} crumbs={crumbs} />;
+  return <Reader view={q.data} crumbs={crumbs} landing={landing} />;
 }

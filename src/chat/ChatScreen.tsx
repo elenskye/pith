@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type AskAnswer, type AskCard, type ChangeAnswer, type ChatLive } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Stage } from "@/shared/marks";
-import { useNav, skillName, dateOf, when } from "@/app/nav";
+import { useNav, skillName, dateOf, when, type BookTarget } from "@/app/nav";
 import { Home } from "@/chat/Home";
 import { Composer, type Ask } from "@/chat/Composer";
 import { AskPanel } from "@/chat/AskPanel";
@@ -23,7 +23,7 @@ export function ChatScreen() {
   const t = nav.chat;
   // 首页和「在这个项目里开新对话」是同一个（同一个 key）：去掉项目的小标签不重来，打了的字还在
   if (!t || t.kind === "project") return <Home key="home" project={t?.project} />;
-  if (t.kind === "book") return <BookThread key={t.text} text={t.text} title={t.title} />;
+  if (t.kind === "book") return <BookThread key={t.text} book={t} />;
   return <ConvThread key={t.uid} uid={t.uid} />;
 }
 
@@ -276,14 +276,14 @@ function ConvThread({ uid }: { uid: string }) {
 }
 
 /** 一本书：书的首页、目录、一章；问这本书时拿这一句开一段对话 */
-function BookThread({ text, title }: { text: string; title: string }) {
+function BookThread({ book }: { book: BookTarget }) {
   const { busy, send } = useFollowUp(null);
   return (
     <div className="thread-screen">
       <div className="thread is-wide">
         <div className="art">
-          <Header kicker="读书" stage={2} title={title} />
-          <BookHost initial={{ text, unit: null }} />
+          <Header kicker="读书" stage={2} title={book.title} />
+          <BookHost book={book} />
         </div>
       </div>
       <div className="composer-wrap">

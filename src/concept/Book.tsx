@@ -1,32 +1,34 @@
 // 读书：解析过的书 → 一本书（各章、译本）→ 一章（原文，中英并排）。左边是书和它的各章。
 // 文本层的规则都在 Rust（crates/concept-engine、src-tauri/src/concept/）；这里只管界面。
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpenText, LoaderCircle } from "lucide-react";
 import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { NavItem, NavLabel, SideNav } from "@/app/SideNav";
+import type { BookLanding, BookTarget } from "@/app/nav";
 import { Badge, Notice, Page, SectionTitle } from "@/shared/parts";
 import { ParseDialog } from "@/concept/ParseDialog";
 import { UnitScreen } from "@/concept/Reader";
 
 /** 看到哪：哪本书、哪一章 */
-export type BookAt = { text: string | null; unit: number | null };
+type BookAt = { text: string | null; unit: number | null; landing?: BookLanding };
 
 const SHELF = { label: "书" };
 
 /** 书和侧栏；删掉一本书回到书架 */
-export function BookHost({ initial }: { initial: BookAt }) {
-  const [at, setAt] = useState<BookAt>(initial);
-  useEffect(() => {
-    const home = () => setAt({ text: null, unit: null });
-    window.addEventListener("pith:concept-home", home);
-    return () => window.removeEventListener("pith:concept-home", home);
-  }, []);
+export function BookHost({ book }: { book: BookTarget }) {
+  const [request, setRequest] = useState(book);
+  const [at, setAt] = useState<BookAt>({ text: book.text, unit: book.landing?.unit ?? null, landing: book.landing });
+  if (request !== book) {
+    setRequest(book);
+    setAt({ text: book.text, unit: book.landing?.unit ?? null, landing: book.landing });
+  }
   const shelf = { ...SHELF, onClick: () => setAt({ text: null, unit: null }) };
   let body: React.ReactNode;
   if (at.text && at.unit !== null) {
-    body = <UnitScreen key={`${at.text}-${at.unit}`} textUid={at.text} unit={at.unit} crumbs={[shelf]} />;
+    body = <UnitScreen key={JSON.stringify([at.text, at.unit, at.landing?.seq, at.landing?.translation])}
+      textUid={at.text} unit={at.unit} landing={at.landing} crumbs={[shelf]} />;
   } else if (at.text) {
     body = <BookHome uid={at.text} shelf={shelf} onUnit={(unit) => setAt({ text: at.text, unit })} />;
   } else {
@@ -47,9 +49,9 @@ export function BookHost({ initial }: { initial: BookAt }) {
 /** 侧栏：书 → 章。书是解析过的原著（译本挂在原著下面，不单列） */
 function BookSidebar({ at, onAt }: { at: BookAt; onAt: (at: BookAt) => void }) {
   const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList, staleTime: 0 });
-  const books = (texts.data ?? []).filter((t) => !t.originalUid);
+  const books = (texts.data ?? []).filter((t) => !t.originalUid || t.uid === at.text);
   const view = useQuery({ queryKey: ["conceptText", at.text], queryFn: () => api.conceptTextGet(at.text!), enabled: !!at.text });
-  const chapters = (view.data?.units ?? []).filter((u) => u.body > 0);
+  const chapters = (view.data?.units ?? []).filter((u) => u.body > 0 || u.index === at.unit);
   return (
     <SideNav title="书">
       <NavItem icon={<BookOpenText size={14} />} label="书" active={!at.text} onClick={() => onAt({ text: null, unit: null })} />
@@ -143,7 +145,7 @@ function BookHome({ uid, shelf, onUnit }: { uid: string; shelf: { label: string;
     try {
       await api.conceptTextDelete(uid);
       qc.invalidateQueries({ queryKey: ["conceptTexts"] });
-      window.dispatchEvent(new CustomEvent("pith:concept-home"));
+      shelf.onClick();
     } catch (e) {
       ui.notify(String(e), "error");
     }

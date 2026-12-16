@@ -576,7 +576,6 @@ export type ConceptTextSummary = {
   hasPages: boolean;
   originalUid: string | null;
   translationUid: string | null;
-  createdAt: string;
   converter: string | null;
   warnings: string[];
 };
@@ -597,12 +596,9 @@ export type ConceptUnitInfo = {
   index: number;
   key: string;
   label: string;
-  kind: ConceptUnitKind;
-  depth: number;
   body: number;
   sidenotes: number;
   notes: number;
-  guide: number;
   pages: [string, string] | null;
   aligned: boolean | null;
   otherCount: number | null;
@@ -617,43 +613,36 @@ export type ConceptTextView = {
   summary: ConceptTextSummary;
   units: ConceptUnitInfo[];
   translation: ConceptTextSummary | null;
-  original: ConceptTextSummary | null;
   alignedUnits: number;
   mismatchedUnits: string[];
   /** 段数不同、算法对的章数；其中置信度低的章 */
   fittedUnits: number;
   lowUnits: string[];
-  /** 对齐时用的向量模型（null = 只看长度和锚点） */
-  alignmentSimilarity: string | null;
 };
 
 export type ConceptPageBreak = { at: number; page: string };
+type BookPosition = { text: string; unit: number; seq: number };
+export type PassageAt = { material: string; passage: number; book: (BookPosition & { title: string; original: BookPosition | null }) | null };
 export type ConceptPara = {
   seq: number;
   key: string;
   role: ConceptRole;
-  number: number | null;
   text: string;
   page: string | null;
   breaks: ConceptPageBreak[];
   attached: number | null;
-  marker: string | null;
   /** 对齐的另一边（seq）：一段可能对着几段，没对上是空的 */
   partners: number[];
 };
 
 export type ConceptUnitView = {
-  textUid: string;
   unit: ConceptUnitInfo;
   paragraphs: ConceptPara[];
-  translationUid: string | null;
   translation: ConceptPara[];
-  translationLabel: string | null;
   aligned: boolean;
   /** 算法对的章：合并（一对多、多对一）的组数、落空的段数 */
   merged: number;
   unmatched: number;
-  language: string;
 };
 
 export type LocalServiceModel = { key: string; id: string; name: string; context: number; dimension: number | null; query: string | null; task: string | null; candidates: number | null; documentTokens: number | null; queryTokens: number | null };
@@ -1169,6 +1158,7 @@ export const api = {
   mapRename: (name: string, to: string) => invoke<string>("map_rename", { name, to }),
   mapDelete: (name: string) => invoke<void>("map_delete", { name }),
   mapSourceCandidates: () => invoke<MapSource[]>("map_source_candidates", {}),
+  mapSourceWhere: (key: string) => invoke<{ material: string; text: string | null; title: string; unit: number | null } | null>("map_source_where", { key }),
   mapSourceSearch: (sources: string[], query: string, limit?: number) => invoke<MapHit[]>("map_source_search", { sources, query, limit }),
   mapRefs: (handles: string[]) => invoke<Record<string, string>>("map_refs", { handles }),
   mapAiOpen: (session: string, map: string, sheetId: string) => invoke<null>("map_ai_open", { session, map, sheetId }),
@@ -1241,8 +1231,8 @@ export const api = {
   kbMaterial: (uid: string) => invoke<Material>("kb_material", { uid }),
   /** 读一份材料的原文：给了段落读它那一章，给了章（目录下标）读那一章 */
   kbRead: (material: string, unit: number | null, passage: number | null) => invoke<KbView>("kb_read", { material, unit, passage }),
-  /** 段落编号在哪份材料（面板里点 [P123]）；不在了是 null */
-  kbPassageWhere: (passage: number) => invoke<{ material: string } | null>("kb_passage_where", { passage }),
+  /** 段落编号在哪份材料、书的哪一章哪一段；不在了是 null */
+  kbPassageWhere: (passage: number | string) => invoke<PassageAt | null>("kb_passage_where", { passage }),
   kbIndexStatus: () => invoke<KbIndexStatus>("kb_index_status"),
   pdfIndexStatus: () => invoke<PdfIndexStatus>("pdf_index_status"),
   pdfIndexPause: (paused: boolean) => invoke<PdfIndexStatus>("pdf_index_pause", { paused }),
@@ -1447,7 +1437,7 @@ export const api = {
   conceptTextsList: () => invoke<ConceptTextSummary[]>("concept_texts_list"),
   conceptAttachmentText: (attachmentId: number) => invoke<string | null>("concept_attachment_text", { attachmentId }),
   conceptTextGet: (uid: string) => invoke<ConceptTextView>("concept_text_get", { uid }),
-  conceptUnitGet: (uid: string, unit: number) => invoke<ConceptUnitView>("concept_unit_get", { uid, unit }),
+  conceptUnitGet: (uid: string, unit: number, translation?: string) => invoke<ConceptUnitView>("concept_unit_get", { uid, unit, translation }),
   localStatus: () => invoke<LocalStatus>("local_status"),
   cliStatus: () => invoke<CliStatus>("cli_status"),
   /** 没装就装、装了就更新：后台做，进度听 `cli-changed` */

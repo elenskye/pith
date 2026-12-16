@@ -99,7 +99,7 @@
   color: var(--color-on-accent);
   font: 700 var(--text-label)/1 var(--font-sans);
 }
-.tm-refs .ref { width: var(--tm-ref-size); height: var(--tm-ref-size); font-size: var(--tm-ref-font); }
+.tm-refs .ref { width: var(--tm-ref-size); height: var(--tm-ref-size); font-size: var(--tm-ref-font); pointer-events: auto; cursor: pointer; }
 .tm-refs .ref.is-missing { border: var(--tm-border-width) solid var(--color-line-2); background: transparent; }
 .tm-canvas .tm-source-dim { opacity: .35; }
 .tm-number { flex: none; font: 600 var(--tm-leaf-font)/1 var(--font-sans); font-variant-numeric: tabular-nums; }

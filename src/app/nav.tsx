@@ -1,17 +1,19 @@
 // 外框的状态：在哪一屏、哪段对话、设置的哪一页……几屏之间互相跳都经过这里（App.tsx 提供）。
 import { createContext, useContext } from "react";
-import type { LocalGraph, SkillId } from "@/shared/ipc";
+import type { LocalGraph, PassageAt, SkillId } from "@/shared/ipc";
 
 export type Screen = "chat" | "mai" | "map" | "lib" | "set";
 
 export type MaiRequest = { focus?: string; lit?: string[]; local?: LocalGraph; uid?: string };
+export type BookLanding = { unit: number; seq?: number; translation?: string };
+export type BookTarget = { kind: "book"; text: string; title: string; landing?: BookLanding };
 
 /** 对话屏看的是什么：首页（null）、一段对话、一本书 */
 export type ChatTarget =
   | null
   | { kind: "chat"; uid: string }
   /** 打开一本解析好的书；问这本书时才建对话 */
-  | { kind: "book"; text: string; title: string }
+  | BookTarget
   /** 在这个项目里开新对话（对话历史组头的「＋」）：首页，发出去的第一句属于这个项目 */
   | { kind: "project"; project: string };
 
@@ -53,6 +55,8 @@ export type Nav = {
   setSection: SetSection;
   openSettings: (s: SetSection) => void;
   openSource: (material: string, passage?: number | null) => void;
+  openBook: (text: string, title: string, landing?: BookLanding) => void;
+  openPassage: (at: PassageAt) => void;
   /** 文献库：选中一条、看待确认的补全 */
   openLibrary: (r: LibRequest) => void;
   openItem: (id: number) => void;

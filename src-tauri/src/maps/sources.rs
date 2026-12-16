@@ -201,6 +201,42 @@ pub fn map_source_candidates(
     state.with_db(|c| candidates(c))
 }
 
+#[derive(Serialize)]
+pub struct SourceAt {
+    pub material: String,
+    pub text: Option<String>,
+    pub title: String,
+    pub unit: Option<i64>,
+}
+
+/// 书签可能代表一条文献的多份材料：先开解析好的书，再选有原文的材料。
+#[tauri::command(async)]
+pub fn map_source_where(state: tauri::State<crate::AppState>, key: String) -> Result<Option<SourceAt>, String> {
+    state.with_db(|c| {
+        let err = crate::common::err;
+        let mut query = c.prepare(
+            "SELECT m.uid, t.uid, COALESCE(NULLIF(t.title, ''), m.title),
+                    (SELECT MIN(p.unit) FROM concept_paragraphs p WHERE p.text_id = t.id AND p.role = 'body'),
+                    CASE WHEN t.uid IS NOT NULL THEN 0
+                         WHEN EXISTS (SELECT 1 FROM passages p WHERE p.material_id = m.id) THEN 1
+                         ELSE 2 END
+             FROM kb_materials m LEFT JOIN concept_texts t ON m.source_kind = 'concept_text' AND t.uid = m.source_ref
+             WHERE m.id = ?1",
+        ).map_err(err)?;
+        let mut best = None;
+        for id in scope(c, &[key])? {
+            let (at, rank) = query.query_row([id], |r| {
+                Ok((SourceAt { material: r.get(0)?, text: r.get(1)?, title: r.get(2)?, unit: r.get(3)? }, r.get::<_, i64>(4)?))
+            }).map_err(err)?;
+            if best.as_ref().is_none_or(|(_, previous)| rank < *previous) {
+                best = Some((at, rank));
+                if rank == 0 { break; }
+            }
+        }
+        Ok(best.map(|(at, _)| at))
+    })
+}
+
 #[tauri::command(async)]
 pub fn map_source_search(
     state: tauri::State<crate::AppState>,

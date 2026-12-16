@@ -4,6 +4,7 @@ import { Mark } from "@/shared/marks";
 import { useNav } from "@/app/nav";
 import { api, type ImportRow, type MapExportFormat, type MapSource } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
+import { latestOnly } from "@/source/refs";
 import type { MapContext, MapEditor, MapHit } from "./editor";
 import { MapFormat, StructureButtons } from "./MapFormat";
 import { FindPassages, HangSources, SourceChips } from "./MapSources";
@@ -52,11 +53,19 @@ export default function MapScreen() {
     return saved === null ? !matchMedia("(max-width: 820px)").matches : saved === "open";
   });
   const nav = useNav();
+  const [sourceJumps] = useState(latestOnly);
   const docs = useMapDocument(el, nav.say, (hit, at, canvas) => {
     setPopup(null);
     setField(null);
     setFind(null);
     setMenu({ hit, at, canvas, page: hit.kind === "topic" || hit.kind === "blank" ? hit.kind : "annotation" });
+  }, async (ref, signal) => {
+    if (signal.aborted) return;
+    const current = sourceJumps.next();
+    const at = await api.kbPassageWhere(ref).catch(() => null);
+    if (signal.aborted || !current()) return;
+    if (at) nav.openPassage(at);
+    else nav.say(`${ref} 不可用`);
   });
   const { maps, name, current, selection, busy, active } = docs;
   const map = active.current?.editor;
@@ -379,7 +388,17 @@ export default function MapScreen() {
             localStorage.setItem(sideKey, side ? "closed" : "open");
             setSide(!side);
           }}><Mark path="icons/side" /></button>
-        <MapFormat map={map} selection={selection} visible={side} busy={busy} books={books} toggleSource={toggleSource} openHang={openHang} />
+        <MapFormat map={map} selection={selection} visible={side} busy={busy} books={books} openHang={openHang}
+          openSource={async (key) => {
+            const signal = map.editSignal;
+            if (signal.aborted) return;
+            const current = sourceJumps.next();
+            const at = await api.mapSourceWhere(key).catch(() => null);
+            if (signal.aborted || !current()) return;
+            if (at?.text) nav.openBook(at.text, at.title, at.unit === null ? undefined : { unit: at.unit });
+            else if (at) nav.openSource(at.material);
+            else nav.say("原文不可用");
+          }} />
         <div className="tm-actions" inert={busy}>
           <button className="pith-button pith-button--quiet pith-button--s" onClick={() => { map.fit(); map.focus(); }}>看全</button>
           <button className="pith-button pith-button--quiet pith-button--s tm-square" aria-label="缩小" onClick={() => { map.zoom(.8); map.focus(); }}><Minus size={16} /></button>

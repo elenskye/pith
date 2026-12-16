@@ -564,7 +564,7 @@ fn passage_ids_survive_the_rebuild() {
     with_copy_path(&c);
     let cite_after = crate::kb::cite::cites(&c, &[crate::kb::cite::Handle::P(top)]).unwrap();
     assert_eq!(cite_after, cite_before, "旧的引用打开还是同一段");
-    let at = crate::kb::commands::passage_where(&c, top).unwrap().unwrap();
+    let at = crate::kb::commands::passage_where(&c, crate::kb::cite::Handle::P(top)).unwrap().unwrap();
     assert_eq!(at.material, one::<String>(&c, &format!("SELECT uid FROM kb_materials WHERE id = {material}")), "知识库面板里点 [P{top}] 还是那份材料");
     crate::search::attach_memory(&c).unwrap();
     exercise(&c);

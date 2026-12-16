@@ -30,6 +30,7 @@ type Options = {
   onChange(): void;
   onSelect(selection: TopicSelection[]): void;
   onContext?(hit: MapContext, client: Point, canvas: Point): void;
+  onPassage(ref: string, signal: AbortSignal): void;
   onError(message: string): void;
 };
 const historyLimit = 100;

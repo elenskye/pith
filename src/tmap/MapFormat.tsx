@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import { Mark } from "@/shared/marks";
 import type { MapEditor, TopicSelection } from "./editor";
-import { SourceChips, type AttachedSource } from "./MapSources";
+import type { AttachedSource } from "./MapSources";
 import type { Background, BranchColor, Line, MapPalette, Marker, Structure, Swatch, TopicStyle } from "./xmind";
 
 const structures: [Structure, string][] = [
@@ -50,9 +50,9 @@ function Swatches<T extends Swatch | Background | "auto">({ label, options, acti
   </div>;
 }
 
-export function MapFormat({ map, selection, visible, busy, books, toggleSource, openHang }: {
+export function MapFormat({ map, selection, visible, busy, books, openSource, openHang }: {
   map: MapEditor; selection: TopicSelection[]; visible: boolean; busy: boolean; books: AttachedSource[];
-  toggleSource(key: string): void; openHang(): void;
+  openSource(key: string): void; openHang(): void;
 }) {
   const [tab, setTab] = useState<"style" | "canvas">("style");
   const all = (matches: (topic: TopicSelection) => boolean) => !!selection.length && selection.every(matches);
@@ -140,8 +140,11 @@ export function MapFormat({ map, selection, visible, busy, books, toggleSource, 
     </div>
     <div id="m-p-canvas" role="tabpanel" aria-labelledby="m-tab-canvas" hidden={tab !== "canvas"}>
       <section className="pith-panel-grp">
-        <h3 className="pith-panel-grp-h">原文</h3>
-        {!!books.length && <SourceChips books={books} className="tm-panel-sources" pressed={(key) => map.highlightedSource === key} toggle={toggleSource} />}
+        <h3 className="pith-panel-grp-h">挂的原文</h3>
+        {!!books.length && <div className="tm-panel-sources grid justify-items-start">
+          {books.map(({ key, title }) => <button key={key} type="button" className="pith-link text-left"
+            onClick={() => openSource(key)}>{title}</button>)}
+        </div>}
         <button className="pith-button pith-button--quiet pith-button--s" onClick={openHang}>挂原文…</button>
       </section>
       <section className="pith-panel-grp">

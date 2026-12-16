@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use concept_engine::align::{self, Alignment};
 use concept_engine::mathpix as text_mathpix;
 use concept_engine::text::{self, Numbering, Preview, Role, Text, UnitKind};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
@@ -180,7 +180,6 @@ pub struct TextSummary {
     has_pages: bool,
     original_uid: Option<String>,
     translation_uid: Option<String>,
-    created_at: String,
     converter: Option<String>,
     warnings: Vec<String>,
 }
@@ -207,7 +206,6 @@ fn summaries(c: &Connection) -> Result<Vec<TextSummary>, String> {
             has_pages: r.page_source != "none",
             original_uid: r.original_uid.clone(),
             translation_uid,
-            created_at: r.created_at.clone(),
             converter: r.meta.converter.clone(),
             warnings: r.meta.warnings.clone(),
         });
@@ -245,12 +243,9 @@ pub struct UnitInfo {
     index: usize,
     key: String,
     label: String,
-    kind: UnitKind,
-    depth: u32,
     body: usize,
     sidenotes: usize,
     notes: usize,
-    guide: usize,
     pages: Option<(String, String)>,
     aligned: Option<bool>,
     other_count: Option<usize>,
@@ -267,14 +262,11 @@ pub struct TextView {
     summary: TextSummary,
     units: Vec<UnitInfo>,
     translation: Option<TextSummary>,
-    original: Option<TextSummary>,
     aligned_units: usize,
     mismatched_units: Vec<String>,
     /// 段数不同、算法对的章有几章；其中置信度低的
     fitted_units: usize,
     low_units: Vec<String>,
-    /// 对齐时用了哪个向量模型的语义相似度（没用是空：只看长度和锚点）
-    alignment_similarity: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -283,35 +275,29 @@ pub struct ParaView {
     seq: usize,
     key: String,
     role: Role,
-    number: Option<u32>,
     text: String,
     page: Option<String>,
     breaks: Vec<text::PageBreak>,
     attached: Option<usize>,
-    marker: Option<String>,
     /// 对齐的另一边（seq）：一段可能对着几段，没对上是空的
     partners: Vec<usize>,
 }
 
 fn para_view(p: &text::Paragraph, partners: Vec<usize>) -> ParaView {
-    ParaView { seq: p.seq, key: p.key.clone(), role: p.role, number: p.number, text: p.text.clone(), page: p.page.clone(), breaks: p.breaks.clone(), attached: p.attached, marker: p.marker.clone(), partners }
+    ParaView { seq: p.seq, key: p.key.clone(), role: p.role, text: p.text.clone(), page: p.page.clone(), breaks: p.breaks.clone(), attached: p.attached, partners }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnitView {
-    text_uid: String,
     unit: UnitInfo,
     paragraphs: Vec<ParaView>,
-    translation_uid: Option<String>,
     /// 对齐的译本里这一章（含旁注、注释）和紧挨在前面的导读
     translation: Vec<ParaView>,
-    translation_label: Option<String>,
     aligned: bool,
     /// 合并（一对多、多对一）的有几组、落空的有几段（算法对的章）
     merged: usize,
     unmatched: usize,
-    language: String,
 }
 
 // ---------- 书（原著 + 译本 + 对齐） ----------
@@ -322,10 +308,19 @@ struct Loaded {
     alignment: Option<Alignment>,
 }
 
-fn load_books(c: &Connection, uid: &str) -> Result<Loaded, String> {
+fn load_books(c: &Connection, uid: &str, translation_uid: Option<&str>) -> Result<Loaded, String> {
     let original = store::text_load(c, uid)?;
-    let (translation, alignment) = match store::partner(c, uid)? {
-        Some((t, true)) => {
+    let related = match translation_uid {
+        Some(t) => {
+            if store::partner(c, t)?.as_ref().is_none_or(|(o, is_translation)| o != uid || *is_translation) {
+                return Err("这份译本已经改了关联。".into());
+            }
+            Some(t.to_string())
+        }
+        None => store::partner(c, uid)?.and_then(|(t, is_translation)| is_translation.then_some(t)),
+    };
+    let (translation, alignment) = match related {
+        Some(t) => {
             let text = store::text_load(c, &t)?;
             // 旧算法算的对齐在这里按新算法重算、存回去
             let al = store::alignment_ensure(c, uid, &original, &t, &text, &apptext::now_iso())?;
@@ -336,13 +331,56 @@ fn load_books(c: &Connection, uid: &str) -> Result<Loaded, String> {
     Ok(Loaded { original, translation, alignment })
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct BookPosition {
+    pub text: String,
+    pub unit: usize,
+    pub seq: usize,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct BookPassageAt {
+    #[serde(flatten)]
+    pub position: BookPosition,
+    pub title: String,
+    pub original: Option<BookPosition>,
+}
+
+/// 原文层的书和文本表共用 seq。译本另给第一段对齐的原著，阅读器在那一章打开指定的译本。
+pub fn passage_at(c: &Connection, uid: &str, seq: i64) -> Result<Option<BookPassageAt>, String> {
+    let row = c.query_row(
+        "SELECT p.unit, t.title, o.uid FROM concept_paragraphs p
+         JOIN concept_texts t ON t.id = p.text_id LEFT JOIN concept_texts o ON o.id = t.original_id
+         WHERE t.uid = ?1 AND p.seq = ?2",
+        params![uid, seq],
+        |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+    ).optional().map_err(err)?;
+    let Some((unit, title, original_uid)) = row else { return Ok(None) };
+    let seq = seq as usize;
+    let mut original = None;
+    if let Some(o) = original_uid {
+        let alignment = match store::alignment_load(c, &o, uid)? {
+            Some(a) => Some(a),
+            None => load_books(c, &o, Some(uid))?.alignment,
+        };
+        if let Some(other_seq) = alignment.and_then(|a| a.original_of(seq).into_iter().next()) {
+            let other_unit = c.query_row(
+                "SELECT p.unit FROM concept_paragraphs p JOIN concept_texts t ON t.id = p.text_id WHERE t.uid = ?1 AND p.seq = ?2",
+                params![o, other_seq as i64], |r| Ok(r.get::<_, i64>(0)? as usize),
+            ).optional().map_err(err)?;
+            original = other_unit.map(|unit| BookPosition { text: o, unit, seq: other_seq });
+        }
+    }
+    Ok(Some(BookPassageAt { position: BookPosition { text: uid.into(), unit, seq }, title, original }))
+}
+
 fn unit_infos(t: &Text, alignment: Option<&Alignment>) -> Vec<UnitInfo> {
     let pv = text::preview(t);
     pv.units
         .into_iter()
         .map(|u| {
             let a = alignment.and_then(|a| a.units.iter().find(|x| x.unit == u.index));
-            UnitInfo { index: u.index, key: u.key, label: u.label, kind: u.kind, depth: u.depth, body: u.counts.body, sidenotes: u.counts.sidenote, notes: u.counts.note, guide: u.counts.guide, pages: u.pages, aligned: a.map(|x| x.aligned), other_count: a.map(|x| x.other_count), method: a.map(|x| x.method), confidence: a.map(|x| x.confidence), low: a.map(|x| x.low) }
+            UnitInfo { index: u.index, key: u.key, label: u.label, body: u.counts.body, sidenotes: u.counts.sidenote, notes: u.counts.note, pages: u.pages, aligned: a.map(|x| x.aligned), other_count: a.map(|x| x.other_count), method: a.map(|x| x.method), confidence: a.map(|x| x.confidence), low: a.map(|x| x.low) }
         })
         .collect()
 }
@@ -581,12 +619,8 @@ pub fn concept_attachment_text(state: State<AppState>, attachment_id: i64) -> Re
 #[tauri::command(async)]
 pub fn concept_text_get(state: State<AppState>, uid: String) -> Result<TextView, String> {
     state.with_db(|c| {
-        let loaded = load_books(c, &uid)?;
+        let loaded = load_books(c, &uid, None)?;
         let s = summary(c, &uid)?;
-        let original = match &s.original_uid {
-            Some(o) => summary(c, o).ok(),
-            None => None,
-        };
         let translation = loaded.translation.as_ref().and_then(|(t, _)| summary(c, t).ok());
         let al = loaded.alignment.as_ref();
         Ok(TextView {
@@ -595,27 +629,21 @@ pub fn concept_text_get(state: State<AppState>, uid: String) -> Result<TextView,
             mismatched_units: al.map(|a| a.mismatched().iter().map(|u| u.key.clone()).collect()).unwrap_or_default(),
             fitted_units: al.map(|a| a.units.iter().filter(|u| u.method == align::Method::Fitted).count()).unwrap_or(0),
             low_units: al.map(|a| a.low().iter().map(|u| u.key.clone()).collect()).unwrap_or_default(),
-            alignment_similarity: match &loaded.translation {
-                Some((t, _)) => store::alignment_meta(c, &uid, t)?.and_then(|(_, model)| model),
-                None => None,
-            },
             summary: s,
             translation,
-            original,
         })
     })
 }
 
 /// 一章的段落（原著）和对齐的译本那一章（含旁注、注释）、紧挨在前面的导读
 #[tauri::command(async)]
-pub fn concept_unit_get(state: State<AppState>, uid: String, unit: usize) -> Result<UnitView, String> {
+pub fn concept_unit_get(state: State<AppState>, uid: String, unit: usize, translation: Option<String>) -> Result<UnitView, String> {
     state.with_db(|c| {
-        let l = load_books(c, &uid)?;
+        let l = load_books(c, &uid, translation.as_deref())?;
         let t = &l.original;
         let info = unit_infos(t, l.alignment.as_ref()).into_iter().find(|u| u.index == unit).ok_or("找不到这一章")?;
         let paragraphs: Vec<ParaView> = t.paragraphs.iter().filter(|p| p.unit == unit).map(|p| para_view(p, l.alignment.as_ref().map(|a| a.other_of(p.seq)).unwrap_or_default())).collect();
         let mut translation = Vec::new();
-        let mut translation_label = None;
         let mut aligned = false;
         let (mut merged, mut unmatched) = (0, 0);
         if let (Some((_, zh)), Some(al)) = (&l.translation, &l.alignment)
@@ -624,7 +652,6 @@ pub fn concept_unit_get(state: State<AppState>, uid: String, unit: usize) -> Res
         {
             aligned = ua.aligned;
             (merged, unmatched) = (ua.merged, ua.unmatched);
-            translation_label = Some(ua.other_label.clone());
             // 紧挨在前面的导读
             let mut g = zu;
             let mut guides = Vec::new();
@@ -638,6 +665,6 @@ pub fn concept_unit_get(state: State<AppState>, uid: String, unit: usize) -> Res
             }
             translation.extend(zh.paragraphs.iter().filter(|p| p.unit == zu).map(|p| para_view(p, al.original_of(p.seq))));
         }
-        Ok(UnitView { text_uid: uid.clone(), unit: info, paragraphs, translation_uid: l.translation.as_ref().map(|(u, _)| u.clone()), translation, translation_label, aligned, merged, unmatched, language: t.language.clone() })
+        Ok(UnitView { unit: info, paragraphs, translation, aligned, merged, unmatched })
     })
 }

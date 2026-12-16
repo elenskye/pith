@@ -94,7 +94,17 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
               </button>
             )}
             {m.sourceKind === "concept_text" && m.sourceRef && (
-              <button className="pith-link" onClick={() => nav.openChat({ kind: "book", text: m.sourceRef!, title: `读《${m.title}》` })}>
+              <button className="pith-link" disabled={switching || (passage !== null && original.isPending)} onClick={async () => {
+                if (!focused) {
+                  nav.openBook(m.sourceRef!, m.title);
+                  return;
+                }
+                const mine = jumps.next();
+                const at = await api.kbPassageWhere(focused.id).catch(() => null);
+                if (!mine()) return;
+                if (at?.book) nav.openPassage(at);
+                else nav.say(`P${focused.id} 不可用`);
+              }}>
                 读书
               </button>
             )}
@@ -190,7 +200,7 @@ function Refs({ text, jumps }: { text: string; jumps: ReturnType<typeof latestOn
     const mine = jumps.next();
     const at = await api.kbPassageWhere(id).catch(() => null);
     if (!mine()) return;
-    if (at) nav.openSource(at.material, id);
+    if (at) nav.openSource(at.material, at.passage);
     else nav.say(`P${id} 不可用`);
   };
   return splitRefs(text).map((part, i) => typeof part === "string" ? part : (

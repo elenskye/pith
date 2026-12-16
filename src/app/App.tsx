@@ -10,7 +10,7 @@ import { INK_READY } from "@/shared/theme";
 import { AFTER_CHANGE, UiProvider, useUi } from "@/shared/ui";
 import { ReadContext, ReadFileContext } from "@/reader/useRead";
 import { MetadataProvider } from "@/metadata/MetadataProvider";
-import { NavContext, type ChatTarget, type Draft, type LibRequest, type MaiRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
+import { NavContext, type BookLanding, type ChatTarget, type Draft, type LibRequest, type MaiRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
 import { TopBar } from "@/app/TopBar";
 import { flushAll } from "@/app/flush";
 import { History } from "@/app/History";
@@ -85,6 +85,16 @@ function Shell() {
     requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
   }, []);
 
+  const openBook = useCallback((text: string, title: string, landing?: BookLanding) => {
+    setReading(null);
+    setChat({ kind: "book", text, title: title ? `读《${title}》` : "读这本书", landing });
+    go("chat");
+  }, [go]);
+  const openSource = useCallback((material: string, passage: number | null = null) => {
+    if (!source) sourceTrigger.current = document.activeElement as HTMLElement | null;
+    setSource({ material, passage });
+  }, [source]);
+
   // 换配色：五圈波纹（2.3 秒）。整页的水面扭曲（SVG 滤镜）在 WebKit 里每帧要 100 毫秒，1.0.3 拿掉了；
   // 颜色从点的地方洇开在 shared/theme 的 saveLook（View Transitions）。波纹先摆好，等洇开真的开始（INK_READY）才漾开
   const lakeN = useRef(0);
@@ -124,9 +134,13 @@ function Shell() {
         setSetSection(s);
         go("set");
       },
-      openSource: (material, passage = null) => {
-        if (!source) sourceTrigger.current = document.activeElement as HTMLElement | null;
-        setSource({ material, passage });
+      openSource,
+      openBook,
+      openPassage: ({ material, passage, book }) => {
+        if (!book) openSource(material, passage);
+        else if (book.original) {
+          openBook(book.original.text, book.title, { unit: book.original.unit, seq: book.seq, translation: book.text });
+        } else openBook(book.text, book.title, { unit: book.unit, seq: book.seq });
       },
       openLibrary: (r) => {
         setLibRequest(r);
@@ -145,7 +159,7 @@ function Shell() {
       draft,
       compose: setDraft,
     }),
-    [screen, go, chat, setSection, source, side, tags, lake, ui, draft],
+    [screen, go, chat, setSection, openSource, openBook, side, tags, lake, ui, draft],
   );
 
   // Pith 不在前台时弹了 ASK 卡、长的一回做完：发系统通知，回来时打开那段对话
@@ -250,13 +264,11 @@ function Shell() {
     const open = async (e: Event) => {
       const uid = (e as CustomEvent<string>).detail;
       const t = (await api.conceptTextsList()).find((x) => x.uid === uid);
-      setReading(null);
-      setChat({ kind: "book", text: uid, title: t?.title ? `读《${t.title}》` : "读这本书" });
-      go("chat");
+      openBook(uid, t?.title || t?.itemTitle || "");
     };
     window.addEventListener("pith:open-concept", open);
     return () => window.removeEventListener("pith:open-concept", open);
-  }, [go]);
+  }, [openBook]);
 
   // 库被整个换掉（恢复）：各屏回到起点，留在设置页看结果
   const afterRestore = useCallback(() => {

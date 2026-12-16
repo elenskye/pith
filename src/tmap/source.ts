@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onFlush } from "@/app/flush";
 import { api, type ImportRow, type MapDoc, type MapExportFormat, type MapInfo } from "@/shared/ipc";
 import { MapEditor, type MapContext, type TopicSelection } from "./editor";
+import { setCamera } from "./camera";
 import { MapSave, type SaveReason } from "./save";
 import { newSheet, parseSheets, prepareSheet, replaceSheet, sheetIndex, toXmind, type Point, type Structure, type XmindSheet } from "./xmind";
 
@@ -27,13 +28,17 @@ onFlush(settleLeftover);
 
 type MapEntry = MapInfo & { sheets?: string[] };
 type MapLocation = { name: string; sheet: number };
-type Place = { sheet?: number; id?: string };
+type Camera = MapLocation & { sheetId?: string; x: number; y: number; scale: number };
+type Place = { sheet?: number; id?: string; camera?: Camera };
 type Session = MapLocation & { sheetId?: string; editor: MapEditor; save: MapSave };
+/** 离页照旧存盘并销毁编辑器，同一窗口回来时把镜头还给原画布。 */
+let lastCamera: Camera | undefined;
 
 export function useMapDocument(
   el: RefObject<HTMLDivElement | null>,
   say: (message: string) => void,
   onContext: (hit: MapContext, at: Point, canvas: Point) => void,
+  onPassage: (ref: string, signal: AbortSignal) => void,
 ) {
   const [maps, setMaps] = useState<MapEntry[]>([]);
   const [current, setCurrent] = useState<(MapLocation & { sheets: string[] }) | null>(null);
@@ -44,8 +49,8 @@ export function useMapDocument(
   const lifetime = useRef<AbortController>(null);
   const editNewRoot = useRef(false);
   const transition = useRef<Promise<void> | null>(null);
-  const events = useRef({ say, onContext });
-  events.current = { say, onContext };
+  const events = useRef({ say, onContext, onPassage });
+  events.current = { say, onContext, onPassage };
 
   /** 打开一张图：先把目标画布解析、校验好，成了才换掉当前的编辑器 */
   function show(doc: MapDoc, signal: AbortSignal, place: Place = {}, editRoot = false) {
@@ -106,8 +111,16 @@ export function useMapDocument(
       onChange: () => saver.changed(),
       onSelect: (topics) => { if (!signal.aborted) setSelection(topics); },
       onContext: (...args) => events.current.onContext(...args),
+      onPassage: (...args) => events.current.onPassage(...args),
       onError: (message) => events.current.say(message),
     });
+    const { camera } = place;
+    if (camera?.name === session.name &&
+        (camera.sheetId ? camera.sheetId === session.sheetId : camera.sheet === session.sheet)) {
+      map.fitNext = false;
+      map.adjustedView = true;
+      setCamera(map, camera.x, camera.y, camera.scale);
+    }
     active.current = Object.assign(session, { editor: map, save: saver });
     editNewRoot.current = editRoot;
     showLocation();
@@ -135,7 +148,10 @@ export function useMapDocument(
         try { remembered = JSON.parse(saved) as MapLocation; } catch { /* 旧版只记导图名。 */ }
       }
       const first = list.find((item) => item.name === remembered?.name) ?? list[0];
-      if (first) show(await api.mapRead(first.name), signal, first.name === remembered?.name ? remembered : {});
+      if (first) {
+        const place = first.name === remembered?.name ? { ...remembered, camera: lastCamera } : {};
+        show(await api.mapRead(first.name), signal, place);
+      }
     })().catch((error) => { if (!signal.aborted) events.current.say(String(error)); })
       .finally(() => { if (!signal.aborted) setBusy(false); });
 
@@ -169,6 +185,8 @@ export function useMapDocument(
       session?.editor.pauseEdits();
       try {
         if (session) {
+          const { x, y, scale } = session.editor.map.view;
+          lastCamera = { name: session.name, sheet: session.sheet, sheetId: session.sheetId, x, y, scale };
           try { session.editor.commitText(); } finally { session.save.close(); }
         }
       } finally {

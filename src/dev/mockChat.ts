@@ -2,7 +2,8 @@
 import { KINDS, createProject, onRemoved, projects } from "./mockProject";
 import { handbook, handbookHandlers, levelOf, skillFiles } from "./mockHandbook";
 import { chatPreset, hasPreset, presetWindow } from "./mockModel";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind } from "@/shared/ipc";
+import { mockBookPosition, mockBookSources } from "./mockBook";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind, PassageAt } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -27,6 +28,9 @@ const materials: Material[] = [
   m("image", "白板：分工的三个原因", "图片 · 白板.heic", "", 3, { sourceKind: "file", sourceRef: "3", picture: 1 }),
   m("full", "政治效能感（本机副本）", "PDF · efficacy.pdf", "", 2, { sourceKind: "file", sourceRef: "4" }),
   m("file", "岗位与薪资", "表格 · 岗位与薪资.xlsx", "", 1, { sourceKind: "file", sourceRef: "6" }),
+  ...mockBookSources.map((b) => ({
+    ...wnFull, uid: b.material, title: b.title, sub: "", sourceRef: b.text, item: b.item, passages: b.passages.length,
+  })),
 ];
 const Q = "斯密为什么说分工受市场范围限制？";
 
@@ -1036,14 +1040,19 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     if (!x) throw "这份原文不可用";
     return x;
   },
-  kb_passage_where: ({ passage }) => {
-    const id = Number(passage);
-    if (book.some((p) => p.id === id)) return { material: wnFull.uid };
-    if (pdfPassages.some((p) => p.id === id)) return { material: pdfMaterial.uid };
-    if (webPassage.id === id) return { material: webMaterial.uid };
+  kb_passage_where: ({ passage }): PassageAt | null => {
+    const id = Number(String(passage).replace(/^P/i, ""));
+    const fixture = mockBookSources.find((b) => b.passages.some((p) => p.id === id));
+    if (fixture) {
+      return { material: fixture.material, passage: id, book: mockBookPosition(fixture.text, fixture.passages.find((p) => p.id === id)!.key) };
+    }
+    const p = book.find((p) => p.id === id);
+    if (p) return { material: wnFull.uid, passage: id, book: mockBookPosition("T-en", p.key) };
+    if (pdfPassages.some((p) => p.id === id)) return { material: pdfMaterial.uid, passage: id, book: null };
+    if (webPassage.id === id) return { material: webMaterial.uid, passage: id, book: null };
     const ref = Object.keys(FILE_PASSAGES).find((key) => FILE_PASSAGES[key].some((p) => p.id === id));
     const x = ref ? materials.find((m) => m.sourceKind === "file" && m.sourceRef === ref) : undefined;
-    return x ? { material: x.uid } : null;
+    return x ? { material: x.uid, passage: id, book: null } : null;
   },
   kb_read: ({ material, unit, passage }) => {
     const x = materials.find((y) => y.uid === material);
@@ -1065,15 +1074,17 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       const units = [{ key: "", label: "", count: 1, chars: x.body.length, first: webPassage.id }];
       return { units, unit: 0, passages: [webPassage], focus: webPassage.id === passage ? webPassage.id : null, pairs: {}, pairTitle: null, images: { [webPassage.id]: webImages } };
     }
-    const keys = [...new Set(book.map((p) => p.unitKey))];
+    const fixture = mockBookSources.find((b) => b.material === material);
+    const paragraphs = fixture ? fixture.passages.map((p) => ({ ...p, zh: "" })) : book;
+    const keys = [...new Set(paragraphs.map((p) => p.unitKey))];
     const units: KbUnit[] = keys.map((k) => {
-      const ps = book.filter((p) => p.unitKey === k);
+      const ps = paragraphs.filter((p) => p.unitKey === k);
       return { key: k, label: ps[0].unitLabel, count: ps.filter((p) => p.role === "body").length, chars: ps.reduce((a, p) => a + p.text.length, 0), first: ps[0].id };
     });
-    const focus = book.find((p) => p.id === passage) ?? null;
+    const focus = paragraphs.find((p) => p.id === passage) ?? null;
     const at = focus ? keys.indexOf(focus.unitKey) : Math.min(Number(unit ?? 0), keys.length - 1);
-    const ps = book.filter((p) => p.unitKey === keys[at]);
-    return { units, unit: at, passages: ps.map(({ zh: _zh, ...p }) => p), focus: focus?.id ?? null, pairs: Object.fromEntries(ps.filter((p) => p.zh).map((p) => [String(p.id), p.zh])), pairTitle: "国富论（杨敬年译）" };
+    const ps = paragraphs.filter((p) => p.unitKey === keys[at]);
+    return { units, unit: at, passages: ps.map(({ zh: _zh, ...p }) => p), focus: focus?.id ?? null, pairs: Object.fromEntries(ps.filter((p) => p.zh).map((p) => [String(p.id), p.zh])), pairTitle: fixture ? null : "国富论（杨敬年译）" };
   },
   kb_file_info: ({ material }) => {
     const x = materials.find((y) => y.uid === material);

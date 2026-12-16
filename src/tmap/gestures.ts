@@ -7,7 +7,7 @@ import { avoidShift, branchBox } from "./layout";
 import { decorate, stopRelayout } from "./renderTree";
 import type { Point } from "./xmind";
 
-export type Gesture = { id: number; start: Point; camera: Point; topic?: RenderNode; width?: number; moved: boolean; touch: boolean; timer?: number; opened?: boolean };
+export type Gesture = { id: number; start: Point; camera: Point; topic?: RenderNode; passage?: string; width?: number; moved: boolean; touch: boolean; timer?: number; opened?: boolean };
 const directions: Record<string, Point> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 } };
 
 export function bindGestures(editor: MapEditor, signal: AbortSignal) {
@@ -113,7 +113,7 @@ function contextMenu(editor: MapEditor, event: MouseEvent) {
 }
 
 function doubleClick(editor: MapEditor, event: MouseEvent) {
-  if ((event.target as Element).closest("a, [data-tm-fold], [data-tm-width], .smm-node-note, .smm-richtext-node-edit-wrap")) return;
+  if ((event.target as Element).closest("a, [data-tm-fold], [data-tm-width], [data-tm-ref], .smm-node-note, .smm-richtext-node-edit-wrap")) return;
   const node = targetNode(editor, event.target as Element);
   if (node && !editor.map.richText.showTextEdit) editor.openEdit(node.uid, false);
 }
@@ -145,8 +145,9 @@ function pointerDown(editor: MapEditor, event: PointerEvent) {
   }
   if (editor.pointers.size !== 1) return;
   const topic = targetNode(editor, target);
+  const passage = target.closest<HTMLElement>("[data-tm-ref]")?.dataset.tmRef;
   const width = topic && target.closest("[data-tm-width]") ? topic.getData("customTextWidth") ?? Math.max(editor.look.n("leaf-min"), topic.width - 2 * (topic.getData("paddingX") ?? 0)) : undefined;
-  const gesture: Gesture = { id: event.pointerId, start: point, camera: { x: editor.map.view.x, y: editor.map.view.y }, topic, width, moved: false, touch };
+  const gesture: Gesture = { id: event.pointerId, start: point, camera: { x: editor.map.view.x, y: editor.map.view.y }, topic, passage, width, moved: false, touch };
   editor.gesture = gesture;
   if (touch && topic) gesture.timer = window.setTimeout(() => {
     gesture.opened = true;
@@ -242,6 +243,11 @@ function finishPointer(editor: MapEditor, event: PointerEvent, cancelled: boolea
     const ids = new Set(editor.selected);
     if (ids.has(topic.uid)) ids.delete(topic.uid); else ids.add(topic.uid);
     editor.select(ids);
+    return;
+  }
+  if (gesture.passage) {
+    editor.previousClick = editor.previousTouch = undefined;
+    editor.options.onPassage(gesture.passage, editor.editSignal);
     return;
   }
   const wasSelected = editor.selected.has(topic.uid);
