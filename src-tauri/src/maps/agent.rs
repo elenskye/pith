@@ -114,7 +114,7 @@ fn change<E>(
     client: &str,
     f: impl FnOnce(&Json) -> Result<Json, E>,
     wrap: impl Fn(ChangeError) -> E,
-) -> Result<bool, E> {
+) -> Result<Option<String>, E> {
     let fail = |e| wrap(ChangeError::Failed(e));
     let _guard = WriteGuard::take(studio).map_err(fail)?;
     let (doc, mut sheets, i) =
@@ -128,22 +128,24 @@ fn change<E>(
     }
     let next = f(&list[i])?;
     if next == list[i] {
-        return Ok(false);
+        return Ok(None);
     }
     list[i] = next;
     validate_sheets(&sheets).map_err(fail)?;
     let text = sheets.dump();
+    let entry = entry_by(&doc.name, "edit", client).map_err(fail)?;
+    let log_id = entry.id.clone();
     write_by(
         data,
         studio,
         &doc.name,
         &text,
         true,
-        entry_by(&doc.name, "edit", client).map_err(fail)?,
+        entry,
         true,
     )
     .map_err(fail)?;
-    Ok(true)
+    Ok(Some(log_id))
 }
 
 #[derive(Debug)]
@@ -160,7 +162,7 @@ pub fn edit(
     target: Target<'_>,
     md: &str,
     client: &str,
-) -> Result<(Changes, bool), EditError> {
+) -> Result<(Changes, Option<String>), EditError> {
     if target.rev.is_none() {
         return Err(EditError::Change(ChangeError::Read(ReadError::Invalid(
             "请交回读取这张画布时的 rev。".into(),
@@ -191,7 +193,7 @@ pub fn create(
     structure: Option<&str>,
     palette: Option<&str>,
     client: &str,
-) -> Result<(String, Changes), EditError> {
+) -> Result<(String, Changes, String), EditError> {
     let fail = |e| EditError::Change(ChangeError::Failed(e));
     let class = match structure {
         None => STRUCTURES[0].1,
@@ -228,17 +230,19 @@ pub fn create(
     let text = sheets.dump();
     let _guard = WriteGuard::take(studio).map_err(fail)?;
     let name = unique_name(studio, name).map_err(fail)?;
+    let entry = entry_by(&name, "create", client).map_err(fail)?;
+    let log_id = entry.id.clone();
     write_by(
         data,
         studio,
         &name,
         &text,
         false,
-        entry_by(&name, "create", client).map_err(fail)?,
+        entry,
         true,
     )
     .map_err(fail)?;
-    Ok((name, changes))
+    Ok((name, changes, log_id))
 }
 
 #[derive(Debug)]
@@ -254,7 +258,7 @@ pub fn patch(
     target: Target<'_>,
     ops: &[Value],
     client: &str,
-) -> Result<bool, PatchError> {
+) -> Result<Option<String>, PatchError> {
     change(
         data,
         studio,

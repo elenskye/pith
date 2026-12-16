@@ -1,9 +1,8 @@
 //! 工具权限的设置和命令：设置 `agent.permissions`（工具名 → 档），
-//! 权限表（`agent_permissions`）、改一档（`agent_permission_set`）、撤销回答里改库的那一行（`chat_change_undo`）。
+//! Pith 工具页改档，回答里撤销改动。
 //! 档怎么用在 `harness::perms`（只那一处查）。
 
 use rusqlite::{Connection, params};
-use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
 
@@ -11,7 +10,7 @@ use super::run::{self, Runs};
 use super::store::{self, Conversation};
 use crate::AppState;
 use crate::common::err;
-use crate::harness::perms::{self, Level, Saved, Undo, WRITERS, Writes};
+use crate::harness::perms::{self, Level, Saved};
 
 /// 设置里的键
 pub const KEY: &str = "agent.permissions";
@@ -29,65 +28,17 @@ pub fn load(state: &AppState) -> Saved {
     state.with_db(|c| Ok(load_in(c))).unwrap_or_default()
 }
 
-/// 权限表的一行
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PermRow {
-    pub tool: String,
-    pub plugin: String,
-    /// 插件的中文名（`plugin.json` 的 `pith.title`）
-    pub plugin_title: String,
-    pub label: String,
-    pub writes: Writes,
-    pub undo: Undo,
-    pub level: Level,
-    /// 项目里的现有规矩：只看不改
-    pub fixed: bool,
-}
-
-/// 全部写的工具：由权限管的，加项目里的那几个（`fixed`，照项目的规矩，`perms::fixed_level`）
-pub fn rows(saved: &Saved) -> Vec<PermRow> {
-    WRITERS
-        .iter()
-        .map(|t| {
-            let fixed = perms::managed(t.name).is_none();
-            let level = if fixed { perms::fixed_level(t.name) } else { perms::level_of(saved, t.name, t.undo) };
-            PermRow { tool: t.name.into(), plugin: t.plugin.into(), plugin_title: crate::plugins::title(t.plugin), label: perms::label(t.name).into(), writes: t.writes, undo: t.undo, level, fixed }
-        })
-        .collect()
-}
-
-/// 权限表：关掉的插件那一组不列
-pub fn table_in(c: &Connection) -> Vec<PermRow> {
-    let off = crate::plugins::off_in(c);
-    rows(&load_in(c)).into_iter().filter(|r| !off.contains(&r.plugin)).collect()
-}
-
-/// 改一档：不能撤的不能设成直接做；项目里的规矩不能改
-/// 存的一律是新名（旧名读进来时已经换掉）
-pub fn set_in(c: &Connection, tool: &str, level: Level) -> Result<Vec<PermRow>, String> {
-    let t = perms::writer(tool).ok_or_else(|| format!("没有叫 {tool} 的写的工具。"))?;
-    if perms::managed(t.name).is_none() {
-        return Err("项目里的工具照项目的规矩，这里不能改。".into());
-    }
-    if !perms::allowed(t.undo, level) {
+/// 改一档。存的一律是新名，顺手清掉退役的键。
+pub(crate) fn set_in(c: &Connection, tool: &str, level: Level) -> Result<(), String> {
+    let tool = perms::canonical(tool);
+    let undo = perms::managed(tool).ok_or_else(|| format!("没有叫 {tool} 的写的工具。"))?;
+    if !perms::allowed(undo, level) {
         return Err(format!("「{}」做了不能撤销，不能设成直接做。", perms::label(tool)));
     }
     let mut saved = load_in(c);
     saved.retain(|name, _| perms::managed(name).is_some());
-    saved.insert(t.name.into(), level);
-    crate::metadata::put_setting(c, KEY, Some(&serde_json::to_string(&saved).map_err(err)?))?;
-    Ok(table_in(c))
-}
-
-#[tauri::command]
-pub fn agent_permissions(state: State<AppState>) -> Result<Vec<PermRow>, String> {
-    state.with_db(|c| Ok(table_in(c)))
-}
-
-#[tauri::command]
-pub fn agent_permission_set(state: State<AppState>, tool: String, level: Level) -> Result<Vec<PermRow>, String> {
-    state.with_db(|c| set_in(c, &tool, level))
+    saved.insert(tool.into(), level);
+    crate::metadata::put_setting(c, KEY, Some(&serde_json::to_string(&saved).map_err(err)?))
 }
 
 /// 撤销回答里改库的那一行（Auto 做的、卡确认后做的）。这一回还在答时不撤（它可能接着改同一处）

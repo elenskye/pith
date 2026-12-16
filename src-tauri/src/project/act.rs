@@ -16,7 +16,6 @@ pub const NAMES: [&str; 2] = ["read_notebook", "undo_round"];
 #[derive(Debug, Default)]
 pub struct Said {
     pub text: String,
-    pub card: Option<Value>,
     pub images: Vec<crate::gateway::images::Image>,
 }
 
@@ -59,7 +58,6 @@ pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, St
             Ok(Said {
                 text: t,
                 images,
-                ..Default::default()
             })
         }
         "undo_round" => undo_round(a).map(text),

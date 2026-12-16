@@ -13,7 +13,7 @@ export function ChangePanel({ card, onAnswer, busy }: { card: AskCard; onAnswer:
   const all = items.map((c) => c.id);
   const [checked, setChecked] = useState<string[]>(all);
   const panelRef = useRef<HTMLDivElement>(null);
-  const format = card.tool === "pith_format_spec" || card.tool === "format_spec";
+  const format = (card.tool === "pith_format_spec" || card.tool === "format_spec") && items.every((item) => item.field === "推断");
   const doc = (card.tool ?? "").startsWith("word_");
   const toggle = (id: string) => setChecked((c) => (card.whole ? toggleAll(all, c) : c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   // 键盘点出来的「点击」（回车、空格）detail 是 0：不认

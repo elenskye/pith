@@ -3,14 +3,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { Check, CircleAlert, Coins, Copy, Unlink } from "lucide-react";
 import { Switch } from "@/shared/controls";
-import { api, type McpRemoteView, type PithToolFamily } from "@/shared/ipc";
+import { api, type McpRemoteView, type OutsideFamily, type PermLevel } from "@/shared/ipc";
 
 const KEY = ["pithToolsMatrix"];
 const REMOTE = ["mcpRemoteView"];
 const ASKS = ["mcpRemoteAsks"];
-const FAMILY: Record<PithToolFamily, string> = {
+const FAMILY: Record<OutsideFamily, string> = {
   claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini", agy: "AGY", muse: "Muse", other: "其他",
 };
+const LEVELS: [PermLevel, string][] = [["never", "不给"], ["ask", "先问"], ["auto", "直接"]];
 const PAIR_SECONDS = 120;
 const CLIENTS = [
   ["Claude", "~/Library/Application Support/Claude/claude_desktop_config.json"],
@@ -28,7 +29,11 @@ export function PithToolsPage() {
   const set = useMutation({
     mutationFn: (args: Parameters<typeof api.pithToolsSet>) => api.pithToolsSet(...args),
     onMutate: () => qc.cancelQueries({ queryKey: KEY }),
-    onSuccess: (matrix) => qc.setQueryData(KEY, matrix),
+    onSuccess: (matrix) => {
+      qc.setQueryData(KEY, matrix);
+      void qc.invalidateQueries({ queryKey: ["chatContext"] });
+      void qc.invalidateQueries({ queryKey: ["chatSkills"] });
+    },
   });
   const query = useQuery({
     queryKey: KEY,
@@ -41,9 +46,48 @@ export function PithToolsPage() {
       {query.isError && <Alert label="加载失败" />}
     </>
   );
-  const { families, tools, command } = query.data;
+  const { families, tools, chat, command } = query.data;
   const json = JSON.stringify({ mcpServers: { pith: { command } } });
   const toml = `[mcp_servers.pith]\ncommand = ${JSON.stringify(command)}`;
+
+  const row = (tool: (typeof tools)[number]) => (
+    <tr key={tool.name}>
+      <th scope="row">
+        <span className="pith-tool-label">
+          {tool.title}
+          {tool.paid && <Coins className="pith-tool-coins" role="img" aria-label="付费" />}
+        </span>
+        <code className="pith-tool-name">{tool.name}</code>
+      </th>
+      {tool.cells.map((cell) => {
+        const label = `${families.find((f) => f.slug === cell.family)?.label} · ${tool.title}`;
+        return (
+          <td key={cell.family}>
+            {cell.level ? (
+              <div className="pith-tool-levels" role="group" aria-label={label}>
+                {LEVELS.map(([level, name]) => level === "auto" && !cell.auto ? <span key={level} /> : (
+                  <button
+                    key={level}
+                    className={cell.level === level ? "is-on" : ""}
+                    aria-pressed={cell.level === level}
+                    aria-label={name}
+                    title={name}
+                    disabled={set.isPending}
+                    onClick={() => { if (level !== cell.level) set.mutate([cell.family, tool.name, level]); }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="pith-tool-cell">
+                <Switch title={label} on={cell.enabled} onChange={(on) => set.mutate([cell.family, tool.name, on])} disabled={set.isPending} />
+                <span className="pith-tool-calls num">{cell.calls > 0 ? cell.calls : ""}</span>
+              </div>
+            )}
+          </td>
+        );
+      })}
+    </tr>
+  );
 
   return (
     <>
@@ -67,7 +111,7 @@ export function PithToolsPage() {
       </section>
       <div className="st pith-tool-matrix no-swipe">
         {set.isError && <Alert label="保存失败" />}
-        <table aria-label="Pith 工具开关">
+        <table aria-label="Pith 工具">
           <thead>
             <tr>
               <th scope="col">工具</th>
@@ -77,35 +121,19 @@ export function PithToolsPage() {
                     {label}
                     {seen && <span className="st-dot is-done" role="img" aria-label="已连接过" title={client ?? undefined} />}
                   </span>
+                  {slug === "pith" && (
+                    <span className="pith-tool-levels" aria-hidden="true">
+                      {LEVELS.map(([level, name]) => <span key={level}>{name}</span>)}
+                    </span>
+                  )}
                 </th>
               ))}
             </tr>
           </thead>
+          <tbody>{tools.map(row)}</tbody>
           <tbody>
-            {tools.map((tool) => (
-              <tr key={tool.name}>
-                <th scope="row">
-                  <span className="pith-tool-label">
-                    {tool.title}
-                    {tool.paid && <Coins className="pith-tool-coins" role="img" aria-label="付费" />}
-                  </span>
-                  <code className="pith-tool-name">{tool.name}</code>
-                </th>
-                {tool.cells.map((cell, i) => (
-                  <td key={cell.family}>
-                    <div className="pith-tool-cell">
-                      <Switch
-                        title={`${families[i].label} · ${tool.title}`}
-                        on={cell.enabled}
-                        onChange={(on) => set.mutate([cell.family, tool.name, on])}
-                        disabled={set.isPending}
-                      />
-                      <span className="pith-tool-calls num">{cell.calls > 0 ? cell.calls : ""}</span>
-                    </div>
-                  </td>
-                ))}
-              </tr>
-            ))}
+            <tr className="pith-tool-group"><th scope="rowgroup" colSpan={families.length + 1}>对话</th></tr>
+            {chat.map(row)}
           </tbody>
         </table>
       </div>

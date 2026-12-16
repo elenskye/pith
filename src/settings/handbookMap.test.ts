@@ -2,8 +2,8 @@
 // 说明书的纯函数（2.0.0 第 15 期）：图怎么摆、技能怎么分组
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Handbook, HandbookSkill } from "@/shared/ipc";
-import { RING, VIEW, layout, ringPoints, skillKey, tidySkillName } from "./handbookMap.ts";
+import type { Handbook } from "@/shared/ipc";
+import { RING, VIEW, layout, ringPoints, tidySkillName } from "./handbookMap.ts";
 
 const LOOP: Handbook["loop"] = [
   { id: "ask", name: "问", uses: [{ kind: "tool", id: "ask_user", label: "ask_user" }] },
@@ -35,9 +35,7 @@ test("every station is inside the view", () => {
   assert.ok(l.ring.startsWith("M") && l.arrow.startsWith("M"));
 });
 
-test("skill names are tidied as typed; the same name in two places is two cards", () => {
-  const s = (name: string, origin: HandbookSkill["origin"], project?: string) => ({ name, origin, project });
+test("skill names are tidied as typed for slash commands", () => {
   assert.equal(tidySkillName("Tidy notes_v2"), "tidy-notes-v2");
   assert.equal(tidySkillName("验收 Brief!"), "brief");
-  assert.notEqual(skillKey(s("x", "user")), skillKey(s("x", "project", "pj-a")));
 });

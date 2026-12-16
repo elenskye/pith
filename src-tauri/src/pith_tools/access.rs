@@ -4,10 +4,11 @@ use std::collections::HashMap;
 
 use engine_core::tool::{Cost, ToolSpec, Writes};
 use rusqlite::{Connection, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Family, manifest, mcp, spec};
 use crate::{AppState, common::err, studio, text::now_iso};
+use crate::harness::perms::{self, Level};
 
 pub(crate) fn paid(spec: &ToolSpec) -> bool {
     matches!(spec.cost, Cost::Metered { .. })
@@ -25,15 +26,12 @@ const OPT_IN: [&str; 7] = [
     "pith_library_complete",
 ];
 
-/// Pith 自己的对话默认关着的：存对话摘要是给外部各家的（Pith 自己的对话存全文）
-const PITH_OFF: [&str; 1] = ["pith_save_chat"];
-
-/// 默认：外部各家不给花钱的和 [`OPT_IN`]；Pith 自己的对话除了 [`PITH_OFF`] 全给（写的经对话的权限，花钱的经对话的确认卡）
+/// 普通开关的默认值。Pith 的写工具单独读权限档。
 fn enabled(spec: &ToolSpec, family: Family, setting: Option<bool>) -> bool {
     let name = spec.name.as_str();
     setting.unwrap_or_else(|| {
         if family == Family::Pith {
-            !PITH_OFF.contains(&name)
+            true
         } else {
             !paid(spec) && !OPT_IN.contains(&name)
         }
@@ -47,7 +45,13 @@ pub(crate) fn writes(spec: &ToolSpec) -> bool {
 
 /// 没读设置时这一家开着的（工具箱的默认；App 里照设置取 [`enabled_tools`]）
 pub(crate) fn defaults(family: Family) -> Vec<&'static ToolSpec> {
-    manifest().iter().filter(|spec| enabled(spec, family, None)).collect()
+    let saved = perms::Saved::new();
+    manifest().iter().filter(|spec| {
+        if family == Family::Pith && let Some(undo) = perms::managed(&spec.name) {
+            return perms::level_of(&saved, &spec.name, undo) != Level::Never;
+        }
+        enabled(spec, family, None)
+    }).collect()
 }
 
 /// 这一家开着的 Pith 自有工具：MCP 列给这一家的、Pith 自己的对话里给模型的（`Family::Pith`）都是这一份
@@ -65,13 +69,22 @@ pub(crate) fn enabled_tools(
         .map_err(err)?
         .collect::<Result<HashMap<_, _>, _>>()
         .map_err(err)?;
+    let saved = (family == Family::Pith).then(|| crate::chat::perms::load_in(c));
     Ok(manifest()
         .iter()
-        .filter(|spec| enabled(spec, family, settings.get(&spec.name).copied()))
+        .filter(|spec| {
+            if let Some(saved) = &saved && let Some(undo) = perms::managed(&spec.name) {
+                return perms::level_of(saved, &spec.name, undo) != Level::Never;
+            }
+            enabled(spec, family, settings.get(&spec.name).copied())
+        })
         .collect())
 }
 
 pub(super) fn allow_call(c: &Connection, family: Family, spec: &ToolSpec) -> Result<bool, String> {
+    if family == Family::Pith && let Some(undo) = perms::managed(&spec.name) {
+        return Ok(perms::level_of(&crate::chat::perms::load_in(c), &spec.name, undo) == Level::Auto);
+    }
     // 和开关的读写由同一条 SQL 串行，接受这次调用的同时计数。
     c.execute(
         "INSERT INTO tool_calls (family, tool, calls, last_at)
@@ -98,6 +111,7 @@ pub(super) fn record_client(c: &Connection, family: Family, name: &str) -> Resul
 pub struct Matrix {
     families: Vec<FamilyRow>,
     tools: Vec<ToolRow>,
+    chat: Vec<ToolRow>,
     command: String,
 }
 
@@ -122,6 +136,10 @@ struct Cell {
     family: &'static str,
     enabled: bool,
     calls: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<Level>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto: Option<bool>,
 }
 
 fn matrix(c: &Connection, data: &std::path::Path) -> Result<Matrix, String> {
@@ -133,7 +151,7 @@ fn matrix(c: &Connection, data: &std::path::Path) -> Result<Matrix, String> {
         .map_err(err)?
         .collect::<Result<HashMap<_, _>, _>>()
         .map_err(err)?;
-    let kinds: Vec<Family> = Family::ALL.into_iter().filter(|f| *f != Family::Pith).collect();
+    let kinds = Family::ALL;
     let families: Vec<_> = kinds
         .iter()
         .map(|&f| FamilyRow {
@@ -159,35 +177,38 @@ fn matrix(c: &Connection, data: &std::path::Path) -> Result<Matrix, String> {
         .map_err(err)?
         .collect::<Result<HashMap<_, _>, _>>()
         .map_err(err)?;
-    let tools = manifest()
-        .iter()
-        .map(|spec| ToolRow {
-            name: &spec.name,
-            title: &spec.title,
-            paid: paid(spec),
-            cells: families
-                .iter()
-                .zip(&kinds)
-                .map(|(f, &family)| {
-                    let (setting, calls) = settings
-                        .get(&(f.slug.into(), spec.name.clone()))
-                        .copied()
-                        .unwrap_or_default();
-                    Cell {
-                        family: f.slug,
-                        enabled: enabled(spec, family, setting),
-                        calls,
-                    }
-                })
-                .collect(),
-        })
-        .collect();
+    let saved = crate::chat::perms::load_in(c);
+    let cell = |family: Family, name: &str, spec: Option<&ToolSpec>| {
+        let slug = family.slug();
+        let (setting, calls) = settings.get(&(slug.into(), name.into())).copied().unwrap_or_default();
+        let permission = (family == Family::Pith).then(|| perms::managed(name)).flatten();
+        let level = permission.map(|undo| perms::level_of(&saved, name, undo));
+        Cell {
+            family: slug,
+            enabled: level.map_or_else(|| spec.is_some_and(|spec| enabled(spec, family, setting)), |l| l != Level::Never),
+            calls, level,
+            auto: permission.map(|undo| perms::allowed(undo, Level::Auto)),
+        }
+    };
+    let tools = manifest().iter().map(|spec| ToolRow {
+        name: &spec.name,
+        title: &spec.title,
+        paid: paid(spec),
+        cells: kinds.iter().map(|&family| cell(family, &spec.name, Some(spec))).collect(),
+    }).collect();
+    let chat = ["chat_preset", "project_init"].into_iter().map(|name| ToolRow {
+        name,
+        title: perms::label(name),
+        paid: false,
+        cells: vec![cell(Family::Pith, name, None)],
+    }).collect();
     let command = mcp::wrapper_path(&studio::resolve(c, data))?
         .to_string_lossy()
         .into_owned();
     Ok(Matrix {
         families,
         tools,
+        chat,
         command,
     })
 }
@@ -197,36 +218,43 @@ pub fn pith_tools_matrix(state: tauri::State<AppState>) -> Result<Matrix, String
     state.with_db(|c| matrix(c, &state.paths.root))
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Setting {
+    Switch(bool),
+    Permission(Level),
+}
+
 #[tauri::command(async)]
 pub fn pith_tools_set(
     state: tauri::State<AppState>,
     family: String,
     tool: String,
-    enabled: bool,
+    value: Setting,
 ) -> Result<Matrix, String> {
-    set(&state, &family, &tool, enabled)
+    set(&state, &family, &tool, value)
 }
 
-pub(super) fn set(
+pub(crate) fn set(
     state: &AppState,
     family: &str,
     tool: &str,
-    enabled: bool,
+    value: Setting,
 ) -> Result<Matrix, String> {
-    if !Family::ALL
-        .iter()
-        .any(|f| *f != Family::Pith && f.slug() == family)
-        || spec(tool).is_none()
-    {
-        return Err("找不到这个客户端或工具。".into());
-    }
+    let family = Family::ALL.into_iter().find(|f| f.slug() == family).ok_or("找不到这个客户端。")?;
+    let permission = family == Family::Pith && perms::managed(tool).is_some();
     state.with_db(|c| {
-        c.execute(
-            "INSERT INTO tool_access (family, tool, enabled) VALUES (?1, ?2, ?3)
-             ON CONFLICT(family, tool) DO UPDATE SET enabled = excluded.enabled",
-            params![family, tool, enabled],
-        )
-        .map_err(err)?;
+        match value {
+            Setting::Permission(level) if permission => crate::chat::perms::set_in(c, tool, level)?,
+            Setting::Switch(on) if !permission && spec(tool).is_some() => {
+                c.execute(
+                    "INSERT INTO tool_access (family, tool, enabled) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(family, tool) DO UPDATE SET enabled = excluded.enabled",
+                    params![family.slug(), tool, on],
+                ).map_err(err)?;
+            }
+            _ => return Err("找不到这个工具或设置。".into()),
+        }
         matrix(c, &state.paths.root)
     })
 }

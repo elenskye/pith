@@ -9,7 +9,6 @@ import { LayoutGrid, MessageCircle, Plus, X } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project } from "@/shared/ipc";
 import { Agent, Mark, skillMark } from "@/shared/marks";
-import { openPlugins } from "@/settings/pluginTarget";
 import { useNav } from "@/app/nav";
 
 export type Ask = { text: string; command: ChatCommand | null; refs: ChatRef[] };
@@ -66,10 +65,10 @@ export function Composer({
   const nav = useNav();
   const [text, setText] = useState("");
   const [command, setCommand] = useState<ChatCommand | null>(null);
-  const commands = COMMANDS.filter((c) => c.id !== "init" || !project);
-  // 技能文件（2.0.0 第 5 期）：自带插件的、站主的、这个项目的；选了这一回开头先读进来。和内置命令同名的不列（发出去只有一个名字，分不出是哪个）
-  const skillFiles = useQuery({ queryKey: ["chatSkills", project?.uid ?? null], queryFn: () => api.chatSkills(project?.uid ?? null), enabled: allowSkill });
-  const files = allowSkill ? (skillFiles.data ?? []).filter((f) => !COMMANDS.some((c) => c.id === f.name)) : [];
+  // 技能文件（2.0.0 第 5 期）：Studio 的；选了这一回开头先读进来。和内置命令同名的不列（发出去只有一个名字，分不出是哪个）
+  const skillFiles = useQuery({ queryKey: ["chatSkills"], queryFn: api.chatSkills, enabled: allowSkill });
+  const commands = !project && skillFiles.data?.projectInit ? COMMANDS : [];
+  const files = allowSkill ? (skillFiles.data?.skills ?? []).filter((f) => !COMMANDS.some((c) => c.id === f.name)) : [];
   const fileOf = (name: string | null) => files.find((f) => f.name === name);
   // @ 点名的以前的对话（2.0.0 第 11 期）；atFrom：@ 单子开着时，从字段的第几个字起是筛的字
   const [refs, setRefs] = useState<ChatRef[]>([]);
@@ -121,13 +120,13 @@ export function Composer({
   }, [menu]);
 
   const fixed = files.length + commands.length;
-  // `/` 单子最下面一行「插件库…」：去设置 › 插件
+  // `/` 单子最下面一行「技能」：去设置 › 技能
   const libRow = fixed + promptList.length + (canSave ? 1 : 0);
   const options = menu === "/" ? libRow + 1 : menu === "@" ? pastOpts.length : 0;
   const pick = (i: number) => {
     if (menu === "/" && i === libRow) {
       setMenu(null);
-      openPlugins(nav);
+      nav.openSettings("skills");
       return;
     }
     if (menu === "/" && i >= fixed + promptList.length) {
@@ -341,7 +340,7 @@ export function Composer({
                   <span className="comp-ic">
                     <LayoutGrid size={15} strokeWidth={1.8} />
                   </span>
-                  插件库…
+                  技能
                 </button>
               </>
             )}

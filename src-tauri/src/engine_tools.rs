@@ -5,7 +5,17 @@ use engine_core::runtime::Engine;
 use engine_core::tool::Cost;
 use serde::Serialize;
 
-use crate::{AppState, agent, common::err, engines, plugins};
+use crate::{AppState, agent, common::err, engines};
+
+pub(crate) fn engine_title(engine: &str) -> &str {
+    match engine {
+        "pdf" => "PDF",
+        "txt" => "文件",
+        "word" => "Word",
+        "excel" => "表格",
+        _ => engine,
+    }
+}
 
 #[derive(Default, Serialize)]
 pub struct Matrix {
@@ -88,7 +98,7 @@ fn merge(
             .is_none_or(|group| group.engine != tool.engine)
         {
             groups.push(Group {
-                title: plugins::title(&plugins::of_engine(&tool.engine)),
+                title: engine_title(&tool.engine).into(),
                 engine: tool.engine.clone(),
                 tools: Vec::new(),
             });
@@ -342,7 +352,7 @@ mod tests {
         );
         assert_eq!(
             matrix.groups[1].title,
-            plugins::title(&plugins::of_engine("txt"))
+            "文件"
         );
         assert_eq!(
             matrix

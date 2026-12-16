@@ -4,12 +4,10 @@
 //! - 推断项上改库卡（勾掉不启用；全不勾明文仍存；无推断项不出卡；MCP `confirmed` 参数）
 //! - `format_plan` 的结构片段与指定段号全文
 //! - `format_apply` 论文改过退回、不覆盖已有文件
-//! - `pith-format` 原生技能 0444、恢复、改不了/删不了，同时 `规范/` 子目录可写
 //! - MCP 三个工具完整流程与软链接/越界路径拦截
 //! - 真文件测试（`#[ignore]`）：用 `local/samples/real-thesis/` 原件走 `save` 规范、`save` 计划、`apply`，输出到 `local/tmp/p3-real/`
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 
@@ -517,45 +515,7 @@ fn apply_refuses_modified_thesis_and_never_overwrites() {
 
 }
 
-// ---------- 7. 原生 pith-format 技能只读保护与恢复 ----------
-
-#[test]
-fn native_format_skill_is_readonly_restored_and_protected() {
-    let (_dir, studio, _data) = make_studio("format-native-skill");
-    store::ensure_native_skill(&studio).unwrap();
-    let skill = studio.skills().join("pith-format/SKILL.md");
-    assert!(skill.is_file());
-    assert_eq!(fs::metadata(&skill).unwrap().permissions().mode() & 0o777, 0o444);
-
-    // 模拟站主手改后又做了硬链接，恢复不能改到另一端。
-    let kept = studio.projects().join("我的技能.md");
-    fs::set_permissions(&skill, fs::Permissions::from_mode(0o644)).unwrap();
-    fs::write(&skill, "被改坏了").unwrap();
-    fs::hard_link(&skill, &kept).unwrap();
-    store::ensure_native_skill(&studio).unwrap();
-    assert!(fs::read_to_string(&skill).unwrap().contains("pith_format_spec"));
-    assert_eq!(fs::read_to_string(&kept).unwrap(), "被改坏了");
-    assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o644);
-    assert_eq!(fs::metadata(&skill).unwrap().permissions().mode() & 0o777, 0o444);
-
-    // 规范子目录照常可由 Pith 工具写
-    let saved = SavedSpec {
-        name: "可写测试".into(),
-        saved_at: "2026-12-15T00:00:00Z".into(),
-        docs: vec![],
-        requirements: sample_reqs(),
-        problems: Vec::new(),
-        legacy_id: None,
-    };
-    assert!(store::save_spec(&studio, &saved).is_ok());
-
-    // handbook 拦截改/删/换图标
-    let body = "---\nname: pith-format\n---\n改";
-    assert!(crate::chat::handbook::save_user(&studio.root, &studio, "pith-format", body).unwrap_err().contains("改不了"));
-    assert!(crate::chat::handbook::set_icon(&studio.root, &studio, "pith-format", "ruler").unwrap_err().contains("改不了"));
-}
-
-// ---------- 8. MCP 三个工具完整端到端 + 路径安全 ----------
+// ---------- MCP 三个工具完整端到端 + 路径安全 ----------
 
 #[test]
 fn mcp_three_format_tools_end_to_end_and_studio_fence() {

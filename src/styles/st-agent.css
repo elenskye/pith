@@ -53,3 +53,11 @@
   .hb-arrow { animation: none; opacity: 1; }
   .hb-node, .hb-card { animation: none; }
 }
+
+.hb-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(var(--space-7) * 4), 1fr)); gap: var(--space-1) var(--space-4); margin: 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--color-line); list-style: none; }
+.hb-tools li { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--space-5); color: var(--color-text-3); }
+.hb-tools li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--text-small)/1 var(--font-mono); color: var(--color-text-2); }
+.tl-fx { display: grid; place-items: center; flex: none; width: var(--space-5); height: var(--space-5); border-radius: 50%; font-style: normal; }
+.tl-fx.is-read { color: var(--color-text-4); }
+.tl-fx.is-write { color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
+.tl-fx.is-paid { color: var(--color-second); background: color-mix(in srgb, var(--color-second) 10%, transparent); }

@@ -214,27 +214,21 @@ pub fn chat_answer(app: AppHandle, state: State<AppState>, runs: State<Runs>, ui
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
 
-/// 存下提议的项目技能（`propose_skill` 的卡上点「存」）：写进项目的文件夹，卡上记一笔
-#[tauri::command]
-pub fn chat_skill_save(state: State<AppState>, runs: State<Runs>, uid: String, position: i64) -> Result<Conversation, String> {
-    // 写进项目的文件夹：同一个项目的另一段对话正在改文件就不写（不等）
-    let held = state.with_db(|c| Ok(crate::project::store::of_conversation(c, &uid)?.map(|p| (p.uid, store::get(c, &uid).map(|v| v.title).unwrap_or_default()))))?;
-    let _pen = match &held {
-        Some((project, title)) => Some(crate::project::workers::try_take(project, &uid, title).map_err(|o| crate::project::workers::busy(&o))?),
-        None => None,
-    };
-    state.with_db(|c| crate::project::skills::save_from_chat(c, &state.paths.root, &uid, position, &now_iso()))?;
-    state.with_db(|c| store::get(c, &uid)).map(|conv| run::for_ui(conv, runs.running(&uid)))
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashMenu {
+    skills: Vec<crate::plugins::Skill>,
+    project_init: bool,
 }
 
-/// 输入框 / 里列的技能（2.0.0 第 5 期）：自带插件的（关掉的插件的不列）、站主的、这个项目的
+/// 输入框的斜杠菜单。
 #[tauri::command]
-pub fn chat_skills(state: State<AppState>, project: Option<String>) -> Result<Vec<crate::plugins::Skill>, String> {
-    let p = match project.as_deref().filter(|p| !p.is_empty()) {
-        Some(uid) => state.with_db(|c| crate::project::store::find(c, uid))?,
-        None => None,
-    };
-    Ok(run::skills_on(&state.studio().skills(), p.as_ref(), &crate::plugins::off(&state)))
+pub fn chat_skills(state: State<AppState>) -> SlashMenu {
+    let saved = super::perms::load(&state);
+    SlashMenu {
+        skills: crate::plugins::user_skills(&state.studio().skills()),
+        project_init: saved.get("project_init") != Some(&crate::harness::perms::Level::Never),
+    }
 }
 
 /// 正在回答的那一回到哪了（没在回答是 null）

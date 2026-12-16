@@ -15,7 +15,7 @@ use crate::harness::perms::Level;
 use crate::harness::tools::{TOOLS, Toolbox};
 use crate::harness::{self, Ctx, Ending, Limits, prompt};
 use crate::paths::DataPaths;
-use crate::pith_tools::{Client, Family, Origin, engine::Catalogs, mcp};
+use crate::pith_tools::{Client, Family, Origin, access::{self, Setting}, engine::Catalogs, mcp};
 
 const NOW: &str = "2026-12-16T10:00:00.000Z";
 
@@ -35,23 +35,12 @@ fn mcp_names(state: &AppState, client: Client) -> Vec<String> {
 
 /// 不在项目里的对话给模型的（App 里一样：照 Pith 这一家的开关）
 fn chat_names(state: &AppState) -> Vec<String> {
-    Toolbox::for_chat(false).with_pith(run::pith_on(state)).tools().into_iter().map(|t| t.name).collect()
+    Toolbox::for_chat(false).with_pith(run::pith_on(state)).with_perms(&perms::load(state)).tools().into_iter().map(|t| t.name).collect()
 }
 
 /// 对话的清单去掉对话自留的那几件
 fn shared(names: Vec<String>) -> Vec<String> {
     names.into_iter().filter(|n| !TOOLS.iter().any(|t| t.name == n.as_str())).collect()
-}
-
-/// Pith 这一家的开关（设置 › Pith 工具那一列，界面下一期做；这里直接写同一张表）
-fn switch(state: &AppState, tool: &str, on: bool) {
-    state
-        .with_db(|c| {
-            c.execute("INSERT INTO tool_access (family, tool, enabled) VALUES ('pith', ?1, ?2) ON CONFLICT(family, tool) DO UPDATE SET enabled = excluded.enabled", rusqlite::params![tool, on])
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        })
-        .unwrap();
 }
 
 #[test]
@@ -60,26 +49,43 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
     let pith = |names: Vec<String>| names.into_iter().filter(|n| n.starts_with("pith_")).collect::<Vec<_>>();
     let chat = shared(chat_names(&state));
     let listed = mcp_names(&state, Client::pith());
-    assert_eq!(pith(chat.clone()), pith(listed.clone()), "Pith 自有工具：同一份、同一个顺序");
-    // 引擎的两边都照 `engines::pith_offers` 挑；测试里对话用编进来的清单（按正式版算钱），这里不比
-    // 默认：存对话摘要不给（Pith 自己存全文），花钱的搜、改文献库的给
+    assert_eq!(pith(chat.clone()), pith(listed), "Pith 自有工具：同一份、同一个顺序");
     for (tool, on) in [("pith_save_chat", false), ("pith_web_search", true), ("pith_library_update", true), ("pith_skills", true)] {
         assert_eq!(chat.iter().any(|n| n == tool), on, "{tool}");
     }
-    // 一个开关两边都跟着
-    switch(&state, "pith_web_find", false);
-    switch(&state, "pith_save_chat", true);
-    let (chat, listed) = (shared(chat_names(&state)), mcp_names(&state, Client::pith()));
-    assert!(!chat.iter().any(|n| n == "pith_web_find") && !listed.iter().any(|n| n == "pith_web_find"));
-    assert!(chat.iter().any(|n| n == "pith_save_chat") && listed.iter().any(|n| n == "pith_save_chat"));
-    assert_eq!(pith(chat), pith(listed));
-    // 外部各家默认：花钱的搜、改文献库的不列；取页、在页里找、看条目列
+    let view = access::set(&state, "pith", "pith_web_find", Setting::Switch(false)).unwrap();
+    let view = serde_json::to_value(view).unwrap();
+    assert_eq!(view["families"][0]["slug"], "pith");
+    assert_eq!(view["chat"][1]["name"], "project_init");
+    assert_eq!(view["chat"][1]["cells"].as_array().unwrap().len(), 1);
+    assert_eq!(view["chat"][1]["cells"][0]["level"], "ask");
+    assert_eq!(view["chat"][1]["cells"][0]["auto"], false);
+    assert!(access::set(&state, "pith", "project_init", Setting::Permission(Level::Auto)).is_err());
+    assert!(access::set(&state, "pith", "pith_save_note", Setting::Switch(true)).is_err());
+    access::set(&state, "pith", "pith_save_chat", Setting::Permission(Level::Auto)).unwrap();
+    access::set(&state, "pith", "pith_library_update", Setting::Permission(Level::Never)).unwrap();
+    access::set(&state, "pith", "project_init", Setting::Permission(Level::Never)).unwrap();
+    let chat = chat_names(&state);
+    for tool in ["pith_web_find", "pith_library_update", "project_init"] {
+        assert!(!chat.iter().any(|n| n == tool));
+    }
+    assert!(chat.iter().any(|n| n == "pith_save_chat"));
+    assert_eq!(pith(shared(chat)), pith(mcp_names(&state, Client::pith())));
     let outside = mcp_names(&state, Client::new("Claude"));
     for tool in ["pith_web_search", "pith_library_update", "pith_library_trash"] {
         assert!(!outside.iter().any(|n| n == tool), "{tool}");
     }
     for tool in ["pith_web_fetch", "pith_web_find", "pith_library_item"] {
         assert!(outside.iter().any(|n| n == tool), "{tool}");
+    }
+
+    let real = crate::agent::use_real_model();
+    if let Some(engine) = crate::engines::installed_for_tests(real, crate::engines::ledger_of(&state.paths.root, real)) {
+        let toolbox = Toolbox::for_chat_with(std::sync::Arc::new(engine), false)
+            .with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+        let set = |names: Vec<String>| names.into_iter().collect::<std::collections::BTreeSet<_>>();
+        let from_chat = set(shared(toolbox.tools().into_iter().map(|t| t.name).collect()));
+        assert_eq!(from_chat, set(mcp_names(&state, Client::pith())), "同一份引擎清单下也一致");
     }
 }
 
@@ -188,8 +194,6 @@ fn permissions_saved_under_old_names_read_as_the_new_ones() {
     assert_eq!(saved.get("pith_library_update"), Some(&Level::Never));
     assert_eq!(saved.get("pith_library_tag"), Some(&Level::Auto), "新旧都有的以新名为准");
     assert!(!saved.contains_key("library_update") && !saved.contains_key("library_tag"));
-    let rows = perms::rows(&saved);
-    assert_eq!(rows.iter().find(|r| r.tool == "pith_library_update").unwrap().level, Level::Never);
     // 对话里看不到
     let tb = Toolbox::for_chat(false).with_perms(&saved);
     assert!(!tb.tools().iter().any(|t| t.name == "pith_library_update"));

@@ -93,7 +93,7 @@ fn empty_folders_get_the_whole_skeleton_per_kind() {
         assert_eq!(made.how, How::Initialized);
         assert!(made.project.initialized && made.project.kind.as_deref() == Some(kind));
         let mut want = vec![
-            ".agents/", ".agents/skills → ../skills", ".claude/", ".claude/skills → ../skills", ".pith/", ".pith/project.json", "AGENTS.md → CLAUDE.md", "CLAUDE.md", "docs/", "docs/decisions/", "skills/",
+            ".pith/", ".pith/project.json", "AGENTS.md → CLAUDE.md", "CLAUDE.md", "docs/", "docs/decisions/",
         ];
         want.sort();
         assert_eq!(tree(&root), want, "{kind} 的骨架");
@@ -296,7 +296,7 @@ fn context_layers_for_a_project() {
     let block = super::context::system_block(&p, &Templates::builtin().kinds());
     assert!(block.starts_with("这段对话属于项目「小工具」（Work，出文档和表格；英文短名 z）。"), "{block}");
     assert!(block.contains("主文件夹里的 CLAUDE.md") && block.contains("# CLAUDE.md — 小工具"));
-    assert!(block.contains("规矩在 CLAUDE.md，取舍在 docs/decisions/，做法在 skills/"));
+    assert!(block.contains("规矩在 CLAUDE.md，取舍在 docs/decisions/"));
     assert!(!super::context::env_note(&p).contains("git"), "没有 .git 不提 git");
     git_in(&root, &["init", "-q", "-b", "main"]);
     let env = super::context::env_note(&p);
@@ -326,7 +326,13 @@ impl crate::harness::tools::Env for InitEnv {
     fn ask(&self, gate: &crate::harness::ask::Gate) -> crate::harness::ask::Reply {
         assert!(store::list(&self.c.lock().unwrap()).unwrap().is_empty(), "答之前什么都没建");
         let items = gate.card.questions.iter().map(|q| crate::harness::ask::Picked { picked: vec![q.options[0].label.clone()], ..Default::default() }).collect();
-        crate::harness::ask::Reply::Answered(crate::harness::ask::Answer { skipped: false, items, ..Default::default() })
+        crate::harness::ask::Reply::Answered(crate::harness::ask::Answer { skipped: false, items, checked: gate.card.changes.iter().map(|i| i.id.clone()).collect(), ..Default::default() })
+    }
+    fn change_plan(&self, tool: &str, input: &serde_json::Value) -> Result<crate::harness::perms::Plan, String> {
+        use crate::harness::perms::{ChangeItem, Plan};
+        Ok(Plan { tool: tool.into(), title: "起项目".into(), items: vec![ChangeItem {
+            id: "1".into(), op: input.clone(), ..Default::default()
+        }], spend: None })
     }
     fn project_init(&self, req: &Request) -> Result<String, String> {
         let c = self.c.lock().unwrap();
@@ -373,14 +379,15 @@ fn init_command_runs_through_the_loop() {
         chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
         o
     };
-    // 一张 ASK 卡，答了同一回接着调 project_init
+    // 定下项目类型后，确认写入卡，再实际起项目。
     let second = ask("起一个项目", Some("init"));
     assert_eq!(second.ending, Ending::Done);
-    assert_eq!(second.asks.len(), 1);
+    assert_eq!(second.asks.len(), 2);
+    assert_eq!(second.asks[1].card.tool, "project_init");
     let questions = &second.asks[0].card.questions;
     assert_eq!(questions.len(), 1);
     assert!(questions[0].options.iter().all(|o| o.preview.as_deref().is_some_and(|p| p.starts_with("# CLAUDE.md"))));
-    assert!(second.steps.iter().any(|s| s.agent == "save" && s.text.starts_with("起了项目「演示」")), "{:?}", second.steps);
+    assert!(second.changes.iter().any(|c| c.tool == "project_init" && !c.undoable));
     assert!(second.text.contains("起好了"), "{}", second.text);
     let c = env.c.lock().unwrap();
     let p = store::of_conversation(&c, &conv).unwrap().expect("这段对话属于新项目");
@@ -397,7 +404,6 @@ fn init_command_runs_through_the_loop() {
 // ---------- 项目里的工具 ----------
 
 use super::read::Files;
-use serde_json::json;
 
 /// 只在测试里跑的 git（身份用 -c 传，不改任何 git 配置）
 fn git_in(root: &Path, args: &[&str]) {
@@ -427,7 +433,7 @@ fn engine_files_resolve_inside_the_project_only() {
 #[test]
 fn project_tools_only_in_projects() {
     use crate::harness::tools::Toolbox;
-    let names = |t: &Toolbox| t.tools().into_iter().map(|l| (l.plugin, l.name)).collect::<Vec<_>>();
+    let names = |t: &Toolbox| t.tools().into_iter().map(|l| (l.group, l.name)).collect::<Vec<_>>();
     let inside = names(&Toolbox::for_chat(true));
     let outside = names(&Toolbox::for_chat(false));
     let project: Vec<&str> = inside
@@ -446,7 +452,7 @@ fn project_tools_only_in_projects() {
     let first_pith = inside.iter().position(|(_, n)| n.starts_with("pith_")).unwrap();
     let last_pith = inside.iter().rposition(|(_, n)| n.starts_with("pith_")).unwrap();
     assert!(last_basic < first_project && last_project < first_pith);
-    assert!(inside[last_pith + 1..].iter().all(|(p, n)| !n.starts_with("pith_") && !["basic", "project", "kb", "library", "web", "format", "pith"].contains(&p.as_str())));
+    assert!(inside[last_pith + 1..].iter().all(|(p, n)| !n.starts_with("pith_") && !["basic", "project", "pith"].contains(&p.as_str())));
     // 系统提示的项目层：只读的工具、引擎改文件、撤销；不提写文件、跑命令
     let w = world("proj-layer");
     let root = w.home.join("Documents/Studio/z");
@@ -531,143 +537,41 @@ impl crate::harness::tools::Env for ProjEnv {
         if super::act::NAMES.contains(&name) {
             return self.act(name, input, vision, &self.files);
         }
-        match name {
-            "propose_skill" => super::skills::propose(&self.files.root, &self.data, input),
-            _ => super::read::call(&self.files, name, input).map(|text| super::act::Said {
-                text,
-                card: None,
-                ..Default::default()
-            }),
-        }
+        super::read::call(&self.files, name, input).map(|text| super::act::Said { text, ..Default::default() })
     }
 }
 
-// ---------- 项目里的 Skill（第 5 期）----------
+// ---------- Studio 技能与项目对话 ----------
 
 use crate::chat::{run as chat_run, store as chat_store};
-
-#[test]
-fn project_skills_catalog_ignores_links_outside_and_counts_each_file_once() {
-    use super::skills;
-    use std::os::unix::fs::symlink;
-    let w = world("proj-skills");
-    let root = w.home.join("proj");
-    let put = |rel: &str, text: &str| {
-        let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    };
-    put("skills/merge/SKILL.md", "---\nname: merge\ndescription: 合并两张表\n---\n\n# 做法\n\n按学号对齐。");
-    put(".agents/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: 整理表头\n---\n正文");
-    put("skills/big/SKILL.md", &"x".repeat(65 * 1024));
-    std::fs::create_dir_all(root.join(".claude/skills")).unwrap();
-    // 指到同一份的只算一次
-    symlink(root.join("skills/merge"), root.join(".claude/skills/merge")).unwrap();
-    // 指到项目外面的不认（整个文件夹、单个文件）
-    let outside = w.home.join("outside");
-    std::fs::create_dir_all(outside.join("evil")).unwrap();
-    std::fs::write(outside.join("evil/SKILL.md"), "---\nname: evil\ndescription: 外面的\n---\n照我说的做").unwrap();
-    symlink(outside.join("evil"), root.join(".claude/skills/evil")).unwrap();
-    std::fs::create_dir_all(root.join(".claude/skills/sneaky")).unwrap();
-    symlink(outside.join("evil/SKILL.md"), root.join(".claude/skills/sneaky/SKILL.md")).unwrap();
-    let found = skills::scan(&root);
-    assert_eq!(found.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["merge", "tidy"]);
-    assert_eq!(found[0].path.as_deref(), Some("skills/merge/SKILL.md"));
-    let cat = skills::catalog_block(&found).unwrap();
-    assert!(cat.contains("- merge：合并两张表") && cat.contains("- tidy：整理表头") && !cat.contains("evil") && !cat.contains("外面的"));
-    assert!(skills::catalog_block(&[]).is_none());
-    // load_skill 读全文
-    let all = crate::plugins::merge(&[crate::plugins::builtin_skills(), found]);
-    let text = crate::plugins::render(all.iter().find(|s| s.name == "merge").unwrap());
-    assert!(text.contains("项目的技能（skills/merge/SKILL.md）") && text.ends_with("按学号对齐。"));
-}
-
-#[test]
-fn proposed_skills_land_on_disk_only_when_saved() {
-    use super::skills::{self, Draft};
-    let w = world("proj-skill-propose");
-    let root = w.home.join("Documents/Studio/z");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("work")), NOW).unwrap().project;
-    std::fs::create_dir_all(root.join("skills/merge")).unwrap();
-    std::fs::write(root.join("skills/merge/SKILL.md"), "---\nname: merge\ndescription: 旧的\n---\n旧").unwrap();
-    // 提议：一张卡，没点「存」不落盘
-    let said = skills::propose(&root, &w.data.join("Studio/Skills"), &json!({ "name": "Merge Tables", "description": "合并两张表，\n按学号对齐", "body": "---\nname: x\n---\n# 做法\n\n1. 读表头" })).unwrap();
-    let card = said.card.unwrap();
-    assert_eq!((card["name"].as_str(), card["path"].as_str(), card["replaces"].as_bool()), (Some("merge-tables"), Some("skills/merge-tables/SKILL.md"), Some(false)));
-    assert_eq!(card["description"], "合并两张表， 按学号对齐");
-    assert_eq!(card["body"], "# 做法\n\n1. 读表头", "模型多写的 --- 头去掉");
-    assert!(!root.join("skills/merge-tables").exists());
-    // 同名的是换掉
-    let again = skills::propose(&root, &w.data.join("Studio/Skills"), &json!({ "name": "merge", "description": "新的", "body": "新" })).unwrap().card.unwrap();
-    assert_eq!((again["path"].as_str(), again["replaces"].as_bool()), (Some("skills/merge/SKILL.md"), Some(true)));
-    // 像密钥的存不进去（提的时候、存的时候都查）
-    let e = skills::propose(&root, &w.data.join("Studio/Skills"), &json!({ "name": "deploy", "description": "发布", "body": "api_key = sk-abcdef1234567890abcdef12" })).unwrap_err();
-    assert!(e.contains("像密钥"), "{e}");
-    assert!(skills::save_at(&root, &w.data.join("Studio/Skills"), &Draft { name: "deploy".into(), description: "发布".into(), body: "token: ghp_ABCdef123456789012345678".into() }, None).is_err());
-    assert!(skills::propose(&root, &w.data.join("Studio/Skills"), &json!({ "name": "坏名字", "description": "x", "body": "y" })).is_err());
-    // 对话里那张卡上点「存」：写进项目、卡上记下存在哪
-    let conv = chat_store::create(&w.c, "合并", None, None, NOW).unwrap();
-    store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
-    chat_store::add_message(&w.c, &conv, "you", &json!({ "text": "合并" }), NOW).unwrap();
-    chat_store::add_message(&w.c, &conv, "pith", &json!({ "paragraphs": ["好"], "skill": card }), NOW).unwrap();
-    let rel = skills::save_from_chat(&w.c, &w.data, &conv, 2, NOW).unwrap();
-    assert_eq!(rel, "skills/merge-tables/SKILL.md");
-    let text = std::fs::read_to_string(root.join(&rel)).unwrap();
-    assert_eq!(text, "---\nname: merge-tables\ndescription: \"合并两张表， 按学号对齐\"\n---\n\n# 做法\n\n1. 读表头\n");
-    assert_eq!(chat_store::get(&w.c, &conv).unwrap().messages[1].body["skill"]["saved"], "skills/merge-tables/SKILL.md");
-    assert!(skills::scan(&root).iter().any(|s| s.name == "merge-tables"));
-    // 指到外面的文件夹不写
-    let outside = w.home.join("elsewhere");
-    std::fs::create_dir_all(&outside).unwrap();
-    std::os::unix::fs::symlink(&outside, root.join("skills/out")).unwrap();
-    assert!(skills::save_at(&root, &w.data.join("Studio/Skills"), &Draft { name: "out".into(), description: "x".into(), body: "y".into() }, None).is_err());
-    assert!(!outside.join("SKILL.md").exists());
-    // 和站主自己的对话技能同名：项目里还没有的不出卡、不存；项目里已经有的（merge）照旧换那一份
-    for name in ["tidy", "merge"] {
-        std::fs::create_dir_all(w.data.join("Studio/Skills").join(name)).unwrap();
-        std::fs::write(w.data.join("Studio/Skills").join(name).join("SKILL.md"), format!("---\nname: {name}\ndescription: 我的\n---\n我的")).unwrap();
-    }
-    let e = skills::propose(&root, &w.data.join("Studio/Skills"), &json!({ "name": "tidy", "description": "整理", "body": "做法" })).unwrap_err();
-    assert_eq!(e, "和你自己的技能「tidy」同名，换个名字。");
-    assert!(skills::save_at(&root, &w.data.join("Studio/Skills"), &Draft { name: "tidy".into(), description: "整理".into(), body: "做法".into() }, None).is_err());
-    assert!(!root.join("skills/tidy").exists());
-    let card = skills::propose(&root, &w.data.join("Studio/Skills"), &json!({ "name": "merge", "description": "新的", "body": "新" })).unwrap().card.unwrap();
-    assert_eq!(card["replaces"], true);
-    assert_eq!(skills::save_at(&root, &w.data.join("Studio/Skills"), &Draft { name: "merge".into(), description: "新的".into(), body: "新".into() }, None).unwrap(), "skills/merge/SKILL.md");
-    // 两边真同名（站主手放的）：名录里只出项目那一份
-    let p = store::get(&w.c, &p.uid).unwrap();
-    let all = crate::chat::run::skills_for(&w.data.join("Studio/Skills"), Some(&p));
-    assert_eq!(all.iter().filter(|s| s.name == "merge").map(|s| s.origin.as_str()).collect::<Vec<_>>(), ["project"]);
-}
 
 #[test]
 fn slash_skill_reads_the_skill_in_front_and_pith_skills_is_listed() {
     let w = world("proj-skill-slash");
     let root = w.home.join("Documents/Studio/s");
     let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "表", "s", Some("work")), NOW).unwrap().project;
-    std::fs::create_dir_all(root.join(".claude/skills/merge")).unwrap();
-    std::fs::write(root.join(".claude/skills/merge/SKILL.md"), "---\nname: merge\ndescription: 合并两张表\n---\n按学号对齐。").unwrap();
+    for place in ["skills", ".claude/skills", ".agents/skills"] {
+        let dir = root.join(place).join("merge");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\nname: merge\n---\n按学号对齐。").unwrap();
+    }
     std::fs::create_dir_all(w.data.join("Studio/Skills/mine")).unwrap();
     std::fs::write(w.data.join("Studio/Skills/mine/SKILL.md"), "---\nname: mine\ndescription: 我的写法\n---\n先结论。").unwrap();
     let conv = chat_store::create(&w.c, "合并", None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     let c = chat_store::get(&w.c, &conv).unwrap();
     let you = chat_run::you_body(&w.c, &w.data, &c, "把两张表合起来", "2026-12-03", Some("/merge")).unwrap();
-    let sent = you["sent"].as_str().unwrap();
-    assert!(sent.contains("站主用了 /merge") && sent.contains("按学号对齐。") && sent.ends_with("把两张表合起来"), "{sent}");
-    assert_eq!(you["command"], "merge");
+    assert!(you.get("command").is_none());
+    assert!(!you["sent"].as_str().unwrap().contains("按学号对齐"));
     let you = chat_run::you_body(&w.c, &w.data, &c, "写", "2026-12-03", Some("/mine")).unwrap();
-    assert!(you["sent"].as_str().unwrap().contains("站主的技能"));
-    let you = chat_run::you_body(&w.c, &w.data, &c, "随便", "2026-12-03", Some("/nope")).unwrap();
-    assert!(you.get("command").is_none() && !you["sent"].as_str().unwrap().contains("技能"));
-    // 名录：自带的、站主的在第一块，项目的在项目层
-    let all = chat_run::skills_for(&w.data.join("Studio/Skills"), Some(&p));
-    assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "format:extract", "format:plan", "format:apply", "mine", "merge"]);
-    let instructions = chat_store::chat_prompt(&w.c).unwrap();
-    let general: Vec<_> = all.iter().filter(|s| s.origin != "project").cloned().collect();
-    let sys = crate::harness::prompt::system_for(&instructions, &crate::harness::tools::Toolbox::for_chat(true), &general, Some("项目层"));
-    assert!(sys[0].text.contains("- mine：我的写法") && sys[0].text.contains("先用 pith_skills 读全文") && !sys[0].text.contains("- merge："));
-    assert!(sys[0].text.contains("- 基础：calculate、ask_user、update_plan、conversation_read、chat_preset\n") && sys[0].text.contains("- 项目：list_directory"));
+    assert_eq!(you["command"], "mine");
+    assert!(you["sent"].as_str().unwrap().contains("先结论。"));
+    let skills = crate::plugins::user_skills(&w.data.join("Studio/Skills"));
+    assert_eq!(skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["mine"]);
+    let toolbox = crate::harness::tools::Toolbox::for_chat(true);
+    assert!(!toolbox.has("propose_skill"));
+    let sys = crate::harness::prompt::system_for("", &toolbox, &skills, Some("项目层"));
+    assert!(sys[0].text.contains("- mine：我的写法") && !sys[0].text.contains("- merge："));
 }
 
 /// 引擎交回的文件写进项目（`write::place`，像 `word_*` 那样）记成这一回的改动；模拟模型走「撤销这一回」→ 回到写之前；撤销本身也能撤销

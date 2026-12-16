@@ -1,8 +1,7 @@
-//! 「像不像密钥」只写这一处：模型接口的报错（`gateway`）、提议的技能（`skills`）、站主的技能（`chat::handbook`）都用。
+//! 遮住模型接口报错里像密钥的值。
 //! 源自 Peck 的 `skill_propose.rs` 和 `harness/spill.rs`。规则是「常见的写法」，认不全。
 //!
 //! - [`redact`]：一段文字里像密钥的值换成 `***`；
-//! - [`secret_lines`]：哪几行像带着密钥（技能存不进去）。
 
 use std::sync::OnceLock;
 
@@ -69,63 +68,6 @@ pub fn redact(text: &str) -> String {
     r.token.replace_all(&t, "***").into_owned()
 }
 
-fn token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+')
-}
-
-/// 这一行像带着真的密钥（比 [`redact`] 严：占位的、太短的不算，免得好好的技能存不进去）
-fn secret_in(line: &str) -> bool {
-    if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
-        return true;
-    }
-    let r = rules();
-    if r.jwt.is_match(line) || r.url.captures(line).is_some_and(|c| c[3].len() >= 6 && !c[3].starts_with('$') && !c[3].starts_with('<') && !c[3].contains("***")) {
-        return true;
-    }
-    let tokens: Vec<&str> = line.split(|c: char| !token_char(c)).filter(|t| !t.is_empty()).collect();
-    for t in &tokens {
-        for p in PREFIXES {
-            if let Some(rest) = t.strip_prefix(p)
-                && rest.len() >= 16
-                && rest.chars().any(|c| c.is_ascii_digit())
-            {
-                return true;
-            }
-        }
-        // 32 个字符以上、大小写字母和数字都有好几个的长串：多半是随机生成的密钥
-        if t.len() >= 32 {
-            let upper = t.chars().filter(char::is_ascii_uppercase).count();
-            let lower = t.chars().filter(char::is_ascii_lowercase).count();
-            let digit = t.chars().filter(char::is_ascii_digit).count();
-            if upper >= 3 && lower >= 3 && digit >= 3 && t.matches('_').count() <= 1 {
-                return true;
-            }
-        }
-    }
-    // `api_key = …`、`password: …` 后面跟着像真值的（不是 <占位>、${变量}）
-    let lower = line.to_ascii_lowercase();
-    for key in ["api_key", "apikey", "api-key", "secret", "token", "password", "passwd", "access_key", "private_key"] {
-        let Some(at) = lower.find(key) else { continue };
-        let rest = &line[at + key.len()..];
-        let Some(sep) = rest.find(['=', ':']) else { continue };
-        if rest[..sep].chars().any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' ' | '"' | '\''))) {
-            continue;
-        }
-        let value = rest[sep + 1..].trim().trim_matches(['"', '\'', '`']);
-        let value: String = value.chars().take_while(|c| token_char(*c) || matches!(c, '.' | '/')).collect();
-        let placeholder = value.contains("xxx") || value.contains("***") || value.starts_with("your") || value.starts_with('$') || value.is_empty();
-        if !placeholder && value.len() >= 12 && value.chars().any(|c| c.is_ascii_digit()) && value.chars().any(|c| c.is_ascii_alphabetic()) {
-            return true;
-        }
-    }
-    false
-}
-
-/// 哪几行像带着密钥（行号从 1 起）
-pub fn secret_lines(text: &str) -> Vec<usize> {
-    text.lines().enumerate().filter(|(_, l)| secret_in(l)).map(|(i, _)| i + 1).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,11 +112,5 @@ mod tests {
         ] {
             assert_eq!(redact(text), text);
         }
-    }
-
-    #[test]
-    fn skill_lines_with_real_secrets_are_found() {
-        assert_eq!(secret_lines("api_key = sk-abcdef1234567890abcdef12\n正文\ntoken: ghp_ABCdef123456789012345678"), vec![1, 3]);
-        assert!(secret_lines("api_key = <你的 key>\npassword: ${DB_PASSWORD}\n从钥匙串读 token").is_empty());
     }
 }

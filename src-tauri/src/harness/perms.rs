@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::ask::{Answer, AskCard};
 use super::tools::{ToolOut, Toolbox, short};
@@ -36,22 +36,16 @@ pub enum Level {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Writes {
-    Library,
     Chat,
     Project,
 }
 
-/// 怎么撤
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// 能否通过对应的日志或快照撤销。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Undo {
-    /// 文献库的 ⌘Z（`edit::undo`）
     Library,
-    /// 这段对话的设置改回去
     Chat,
-    /// 项目：撤销这一回（快照）
-    Round,
-    /// 不能撤
+    Studio,
     None,
 }
 
@@ -71,32 +65,6 @@ pub fn allowed(undo: Undo, level: Level) -> bool {
 /// 设置里存的：工具名 → 档（没存的取默认）
 pub type Saved = BTreeMap<String, Level>;
 
-/// 权限表上的一个写的工具
-pub struct Writer {
-    pub name: &'static str,
-    /// 归哪个插件（权限表分组、关掉插件那一组不列）
-    pub plugin: &'static str,
-    pub writes: Writes,
-    pub undo: Undo,
-}
-
-/// 全部写的工具（权限表的行，顺序就是表上的顺序）：改文献库、换预设的由权限管；项目里的、排版的照它们自己的规矩（[`fixed_level`]）。
-/// 文献库那几个是 Pith 自有工具（`pith_tools`），对话和 MCP 同一套
-pub static WRITERS: &[Writer] = &[
-    Writer { name: "chat_preset", plugin: "basic", writes: Writes::Chat, undo: Undo::Chat },
-    Writer { name: "project_init", plugin: "basic", writes: Writes::Project, undo: Undo::None },
-    Writer { name: "pith_library_update", plugin: "library", writes: Writes::Library, undo: Undo::Library },
-    Writer { name: "pith_library_tag", plugin: "library", writes: Writes::Library, undo: Undo::Library },
-    Writer { name: "pith_library_collect", plugin: "library", writes: Writes::Library, undo: Undo::Library },
-    Writer { name: "pith_library_merge", plugin: "library", writes: Writes::Library, undo: Undo::Library },
-    Writer { name: "pith_library_trash", plugin: "library", writes: Writes::Library, undo: Undo::Library },
-    Writer { name: "pith_library_complete", plugin: "library", writes: Writes::Library, undo: Undo::Library },
-    Writer { name: "undo_round", plugin: "project", writes: Writes::Project, undo: Undo::Round },
-    Writer { name: "pith_format_spec", plugin: "format", writes: Writes::Project, undo: Undo::None },
-    Writer { name: "pith_format_plan", plugin: "format", writes: Writes::Project, undo: Undo::None },
-    Writer { name: "pith_format_apply", plugin: "format", writes: Writes::Project, undo: Undo::None },
-];
-
 /// 3.4.0 以前的工具名换成现在的（设置里存的档、卡上和回答里存的那一行都可能还是旧名）
 pub fn canonical(name: &str) -> &str {
     match name {
@@ -113,26 +81,36 @@ pub fn canonical(name: &str) -> &str {
     }
 }
 
-/// 权限表上的这个工具（旧名也认）
-pub fn writer(name: &str) -> Option<&'static Writer> {
-    let name = canonical(name);
-    WRITERS.iter().find(|w| w.name == name)
-}
-
-/// 由权限管的（项目里的、排版的除外：它们照自己的规矩，权限表里只看不改）：交回怎么撤
+/// 只有对话的两件写工具和清单里会写的 Pith 工具受权限管理。
 pub fn managed(name: &str) -> Option<Undo> {
-    writer(name).filter(|w| w.writes != Writes::Project).map(|w| w.undo)
+    let name = canonical(name);
+    match name {
+        "chat_preset" => Some(Undo::Chat),
+        "project_init" => Some(Undo::None),
+        n if crate::pith_tools::LIBRARY_WRITES.contains(&n) => Some(Undo::Library),
+        "pith_save_note" | "pith_save_skill" | "pith_save_chat" | "pith_merge_notes"
+        | "pith_supersede" | "pith_map_edit" | "pith_map_patch" | "pith_report_write" => Some(Undo::Studio),
+        n => crate::pith_tools::spec(n).filter(|s| crate::pith_tools::access::writes(s)).map(|_| Undo::None),
+    }
 }
 
-/// 一个工具现在的档：存的（不合规矩的不认）→ 默认。设置在读进来时已经换成新名（`chat::perms::load_in`）
+/// 没存档时，Pith 对话默认省去供外部客户端存摘要的工具。
 pub fn level_of(saved: &Saved, name: &str, undo: Undo) -> Level {
-    saved.get(canonical(name)).copied().filter(|l| allowed(undo, *l)).unwrap_or_else(|| default_level(undo))
+    let name = canonical(name);
+    saved.get(name).copied().filter(|l| allowed(undo, *l)).unwrap_or_else(|| {
+        if name == "pith_save_chat" { Level::Never } else { default_level(undo) }
+    })
 }
 
-/// 项目里、排版的那几个（权限表上 `fixed`，只看不改）真实的样子：起项目要站主点头（先出 ask_user 卡），
-/// 存排版规范时推断项出卡给站主勾；撤销这一回、排版计划和应用直接做
-pub fn fixed_level(name: &str) -> Level {
-    if matches!(canonical(name), "project_init" | "pith_format_spec") { Level::Ask } else { Level::Auto }
+/// 在会写的工具里，只读动作直接执行。Never 仍从清单拿掉整件工具。
+pub(super) fn reads_only(name: &str, input: &Value) -> bool {
+    let action = input["action"].as_str().map(str::trim);
+    match name {
+        "pith_format_spec" => matches!(action, Some("list" | "get" | "read")),
+        "pith_format_plan" => action == Some("read"),
+        "pith_report_templates" => matches!(action, None | Some("list")),
+        _ => false,
+    }
 }
 
 /// 几个字的中文名（权限表、改库卡用；旧名也认）
@@ -150,7 +128,7 @@ pub fn label(name: &str) -> &'static str {
         "pith_format_spec" => "排版规范",
         "pith_format_plan" => "排版计划",
         "pith_format_apply" => "应用排版",
-        _ => "",
+        n => crate::pith_tools::spec(n).map_or("", |s| s.title.as_str()),
     }
 }
 
@@ -283,7 +261,8 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     };
     // Pith 自有的写工具先照清单核参数、补默认值（和 MCP 同一份清单）
     let prepared;
-    let input = if crate::pith_tools::spec(name).is_some() {
+    let shared = crate::pith_tools::spec(name).is_some();
+    let input = if shared {
         match crate::pith_tools::prepare(name, input) {
             Ok(v) => {
                 prepared = v;
@@ -294,7 +273,26 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     } else {
         input
     };
-    let plan = match ctx.env.change_plan(name, input) {
+    // 存规范已有逐条确认的卡，直接复用。
+    if name == "pith_format_spec" && input["action"].as_str().is_some_and(|s| s.trim() == "save")
+        && input["requirements"].as_array().is_some_and(|items| items.iter().any(|i| i["certainty"] == "inferred"))
+    {
+        return match ctx.env.pith(name, input) {
+            Ok(out) => ToolOut::ok(out.text, Step::new("save", label(name))),
+            Err(e) => ToolOut::error(crate::pith_tools::error_text(&e)),
+        };
+    }
+    let planned = if shared && managed(name) != Some(Undo::Library) {
+        let target = ["name", "map", "id", "keep", "new", "title", "folder", "plan", "thesis"]
+            .into_iter().find_map(|key| input[key].as_str()).unwrap_or_else(|| label(name));
+        let field = input["action"].as_str().unwrap_or_else(|| label(name));
+        Ok(Plan { tool: name.into(), title: label(name).into(), items: vec![ChangeItem {
+            id: "1".into(), target: short(target, 80), field: field.into(), op: input.clone(), ..Default::default()
+        }], spend: None })
+    } else {
+        ctx.env.change_plan(name, input)
+    };
+    let plan = match planned {
         Ok(p) => p,
         Err(e) => return ToolOut::error(format!("没改：{e}")),
     };
@@ -303,13 +301,13 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     }
     match level {
         Level::Ask => {
-            let mut r = ToolOut::ok(super::ask::PLACEHOLDER, Step::new("ask", format!("改库：{}", short(&plan.title, 24))));
+            let mut r = ToolOut::ok(super::ask::PLACEHOLDER, Step::new("ask", short(&plan.title, 24)));
             r.ask = Some(plan.card());
             r
         }
         _ => match execute(ctx, &plan, &[]) {
             Ok(a) => {
-                let mut r = ToolOut::ok(format!("{}（站主看得到这一行，能撤销。）", a.said), Step::new("save", a.row.summary.clone()));
+                let mut r = ToolOut::ok(a.said, Step::new("save", a.row.summary.clone()));
                 r.change = Some(a.row);
                 r
             }
@@ -326,6 +324,23 @@ pub fn execute(ctx: &Ctx, plan: &Plan, checked: &[String]) -> Result<Applied, St
     {
         return Err("站主没答应花这笔钱，没做。".into());
     }
+    let name = canonical(&plan.tool);
+    if name == "project_init" {
+        let item = plan.items.first().ok_or("卡上没有改动。")?;
+        let req = serde_json::from_value(item.op.clone()).map_err(crate::common::err)?;
+        let id = crate::common::new_uid()?;
+        let said = ctx.env.project_init(&req)?;
+        let row = Row { id, tool: name.into(), summary: plan.title.clone(), undoable: false, ..Default::default() };
+        return Ok(Applied { row, said });
+    }
+    if crate::pith_tools::spec(name).is_some() && managed(name) != Some(Undo::Library) {
+        let item = plan.items.first().ok_or("卡上没有改动。")?;
+        let id = crate::common::new_uid()?;
+        let out = ctx.env.pith(name, &item.op).map_err(|e| crate::pith_tools::error_text(&e))?;
+        let undo = out.data["log_id"].as_str().map_or(Value::Null, |entry| json!({ "kind": "studio", "entry": entry }));
+        let row = Row { id, tool: name.into(), summary: label(name).into(), undoable: !undo.is_null(), undo, undone: false };
+        return Ok(Applied { row, said: out.text });
+    }
     ctx.env.change_apply(plan, checked)
 }
 
@@ -334,7 +349,8 @@ pub fn settle(ctx: &Ctx, card: &AskCard, a: &Answer) -> (String, bool, Option<Ro
     let plan = Plan::of_card(card);
     let checked: Vec<String> = if a.skipped { Vec::new() } else { plan.items.iter().filter(|i| a.checked.contains(&i.id)).map(|i| i.id.clone()).collect() };
     if checked.is_empty() {
-        return ("站主没要这张改库卡上的改动，库没改。别换个法子再改，要改先问清楚他要什么。".into(), false, None);
+        let unchanged = if managed(&plan.tool) == Some(Undo::Library) { "库没改。" } else { "" };
+        return (format!("站主没要这张卡上的改动。{unchanged}别换个法子再改，要改先问清楚他要什么。"), false, None);
     }
     match execute(ctx, &plan, &checked) {
         Ok(applied) => {
@@ -347,7 +363,7 @@ pub fn settle(ctx: &Ctx, card: &AskCard, a: &Answer) -> (String, bool, Option<Ro
 
 /// 卡的结果写成什么（停在卡上、App 重开以后接着开的一回先用它占位，真做完再换）
 pub fn pending_text(a: &Answer) -> String {
-    if a.skipped || a.checked.is_empty() { "站主没要这张改库卡上的改动，库没改。".into() } else { format!("站主勾了 {} 项。", a.checked.len()) }
+    if a.skipped || a.checked.is_empty() { "站主没要这张卡上的改动。".into() } else { format!("站主勾了 {} 项。", a.checked.len()) }
 }
 
 /// 回答里的那一行的字：「加标签 · 改了 3 条」

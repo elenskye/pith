@@ -1,6 +1,6 @@
 // 设置 › Agent 说明书（2.0.0 第 15 期）要的纯函数：研究的循环六站怎么摆成一圈、技能卡的键。
 // 数据都是后端 agent_handbook 交回的，这里只照着摆。单测在 handbookMap.test.ts。
-import type { Handbook, HandbookSkill } from "@/shared/ipc";
+import type { Handbook } from "@/shared/ipc";
 
 /** 图的坐标系（viewBox）：宽 720、高 240；HTML 的圆钮照百分比放在同一处 */
 export const VIEW = { w: 720, h: 240 };
@@ -35,6 +35,3 @@ export function layout(h: Pick<Handbook, "loop">): Layout {
 
 /** 新建技能时名字边打边整理（和后端一样：小写，空格、`_` 换成 `-`；别的照后端校验） */
 export const tidySkillName = (raw: string) => raw.toLowerCase().replace(/[\s_]/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-{2,}/g, "-").replace(/^-/, "").slice(0, 64);
-
-/** 一张技能卡的键（同名的技能在不同来源里各是各的） */
-export const skillKey = (s: Pick<HandbookSkill, "origin" | "name" | "project">) => `${s.origin}:${s.project ?? ""}:${s.name}`;

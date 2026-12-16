@@ -100,6 +100,8 @@ pub struct Saved {
     pub similar: Vec<String>,
     #[serde(skip)]
     pub(crate) changed: Vec<String>,
+    #[serde(skip)]
+    pub(crate) log_id: String,
 }
 
 /// 调用方持有 Studio 写锁；删除和撤回文件都不退回编号。
@@ -380,6 +382,7 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
         path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model, deleted: false, round: None, undoes: None, hashes: Default::default() };
+    let log_id = entry.id.clone();
     let indexed = commit_files(data, studio, &dir, &writes, entry, true)?;
     drop(guard);
     let similar = indexed.map(|c| {
@@ -389,10 +392,10 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
         eprintln!("笔记没建好索引：{e}");
         None
     }).unwrap_or_default();
-    Ok(Saved { id, path, warnings, similar, changed })
+    Ok(Saved { id, path, warnings, similar, changed, log_id })
 }
 
-pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str) -> Result<String, EditError> {
+pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str) -> Result<(String, String), EditError> {
     if new == old {
         return Err(EditError::Rejected("笔记不能取代自己。".into()));
     }
@@ -417,8 +420,9 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),
         path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, round: None, undoes: None, hashes: Default::default() };
     let writes = [Write { old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?) }];
-    let _ = commit_files(data, studio, &studio.notes(), &writes, entry, true)?;
-    Ok(path)
+    let log_id = entry.id.clone();
+    commit_files(data, studio, &studio.notes(), &writes, entry, true)?;
+    Ok((path, log_id))
 }
 
 /// 调用方持有写锁。一回内写文件、记日志、同步索引；写或记日志失败时恢复原文件。

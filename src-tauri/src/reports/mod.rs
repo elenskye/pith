@@ -115,7 +115,7 @@ fn report_folder<'a>(studio: &Studio, folder: &'a str, create: bool) -> Result<(
 
 pub(crate) fn write(
     data: &Path, studio: &Studio, folder: &str, file: &str, markdown: &str, client: &str, model: &str,
-) -> Result<String, Rejected> {
+) -> Result<(String, Option<String>), Rejected> {
     let Some(name) = folder.strip_prefix("Reports/") else {
         return Err(Rejected::Refused(format!("folder「{folder}」不在 Reports/ 下。")));
     };
@@ -154,11 +154,12 @@ pub(crate) fn write(
     if let Some(previous) = &old
         && fs::read(previous).is_ok_and(|bytes| bytes == markdown.as_bytes())
     {
-        return Ok(path);
+        return Ok((path, None));
     }
     let writes = [notes::Write { old, target, text: Some(markdown.into()) }];
+    let log_id = entry.id.clone();
     notes::commit_files(data, studio, &dir, &writes, entry, true).map_err(Rejected::Failed)?;
-    Ok(path)
+    Ok((path, Some(log_id)))
 }
 
 pub(crate) fn typeset(

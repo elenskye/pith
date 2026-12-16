@@ -365,8 +365,7 @@ pub fn register(defs: &[ModelDef], cny_per_usd: f64) {
     r.list = list;
 }
 
-/// 设置里现在的模型（真接口的检查用）
-#[cfg(test)]
+/// 设置里现在的模型。
 pub fn models() -> Vec<&'static ModelSpec> {
     registry().read().map(|r| r.list.clone()).unwrap_or_default()
 }

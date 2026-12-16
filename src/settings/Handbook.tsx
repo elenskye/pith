@@ -1,18 +1,12 @@
-// 设置 › Agent = 说明书：用图说话，不写说明文字。
-// 顶上一张图：研究的循环几站（问 拆 找 读 留，一圈；站照后端给的）。
-// 点一站，右边（窄了在下面）出它的卡；再点一下、点别处收回。下面是对话提示词和工具权限表。
-// 插件、技能在设置 › 插件（Plugins.tsx）：卡里点一个工具，跳到那一页、打开它的插件。
-// 数据都是 agent_handbook 交回的（后端从真的清单取）。
+// 设置 › Agent：研究循环、对话提示词和工具清单。
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, FileText, LoaderCircle, X, type LucideIcon } from "lucide-react";
 import { api, type Handbook as HandbookData, type HandbookStation, type LoopUse } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { useUi } from "@/shared/ui";
-import { PermSettings } from "@/settings/PermSettings";
 import { VIEW, layout, type NodeKey } from "@/settings/handbookMap";
-import { openPlugins } from "@/settings/pluginTarget";
-import { toolIcon } from "@/settings/tools";
+import { Effect, toolIcon } from "@/settings/tools";
 import "@/styles/st-agent.css";
 
 // ---------- 功能的图标（工具的在 tools.tsx） ----------
@@ -20,9 +14,6 @@ import "@/styles/st-agent.css";
 /** 后端几站里的 feature（`chat/handbook.rs` 的 LOOP）：原文、引擎的读工具（没装时列的那一块） */
 const FEATURE_ICONS: Record<string, LucideIcon> = { kb: BookOpen, engine: FileText };
 const featureIcon = (id: string): LucideIcon => FEATURE_ICONS[id] ?? toolIcon(id);
-
-/** 工具 → 它的插件（插件卡上列的工具） */
-const pluginOfTool = (h: HandbookData, name: string) => h.plugins.find((p) => p.tools.some((t) => t.name === name))?.name;
 
 // ---------- 整页 ----------
 
@@ -109,7 +100,12 @@ export function Handbook() {
         </>
       )}
       <p className="set-h3">工具</p>
-      <PermSettings />
+      <ul className="hb-tools">
+        {h.tools.map((tool) => {
+          const Icon = toolIcon(tool.name);
+          return <li key={tool.name}><Icon size={15} /><span title={tool.name}>{tool.name}</span><Effect effect={tool.effect} /></li>;
+        })}
+      </ul>
     </>
   );
 }
@@ -155,20 +151,11 @@ function Diagram({ h, sel, onPick, onClear }: { h: HandbookData; sel: NodeKey | 
 
 function Card({ h, k }: { h: HandbookData; k: NodeKey }) {
   const s = h.loop.find((x) => `loop:${x.id}` === k);
-  return s ? <StationCard s={s} h={h} /> : null;
+  return s ? <StationCard s={s} /> : null;
 }
 
-/** 点一个工具：去设置 › 插件，打开它的插件 */
-function useToolGo(h: HandbookData) {
+function StationCard({ s }: { s: HandbookStation }) {
   const nav = useNav();
-  return (name: string, plugin?: string) => {
-    const p = plugin ?? pluginOfTool(h, name);
-    if (p) openPlugins(nav, { tab: "plugins", open: p });
-  };
-}
-
-function StationCard({ s, h }: { s: HandbookStation; h: HandbookData }) {
-  const go = useToolGo(h);
   const icon = (u: LoopUse) => {
     const I = u.kind === "tool" ? toolIcon(u.id) : featureIcon(u.id);
     return (
@@ -184,12 +171,11 @@ function StationCard({ s, h }: { s: HandbookStation; h: HandbookData }) {
       </div>
       <ul className="hb-uses">
         {s.uses.map((u, i) => {
-          // 工具：跳到设置 › 插件里它的那个插件
-          const tool = u.kind === "tool" ? pluginOfTool(h, u.id) : undefined;
+          const page = u.id.startsWith("pith_") ? "pith-tools" : u.id === "engine" || u.id.endsWith("_read") ? "engine-tools" : null;
           return (
             <li key={`${u.kind}:${u.id}:${i}`}>
-              {tool ? (
-                <button className="hb-use is-go" onClick={() => go(u.id, tool)} title={u.kind === "tool" ? u.id : undefined}>
+              {page ? (
+                <button className="hb-use is-go" onClick={() => nav.openSettings(page)} title={u.kind === "tool" ? u.id : undefined}>
                   {icon(u)}
                   <span>{u.label}</span>
                 </button>

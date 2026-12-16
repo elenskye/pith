@@ -98,6 +98,7 @@ impl Catalogs {
             let spec = t.spec;
             let allowed = if family == Family::Pith {
                 engines::pith_offers(&spec.name, &spec.cost, self.real, quote_on)
+                    && spec.effects.writes == Writes::None
             } else {
                 (spec.name != engines::MATHPIX || quote_on) && engines::can_bill(&spec.name, &spec.cost, self.real)
             };

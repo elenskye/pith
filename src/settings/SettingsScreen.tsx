@@ -14,7 +14,7 @@ import { PresetSettings } from "@/settings/PresetSettings";
 import { ProjectSettings } from "@/settings/ProjectSettings";
 import { UsageSettings } from "@/settings/UsageSettings";
 import { Handbook } from "@/settings/Handbook";
-import { Plugins } from "@/settings/Plugins";
+import { Skills } from "@/settings/Skills";
 import { LocalModels } from "@/settings/LocalModels";
 import { CliSettings } from "@/settings/CliSettings";
 import { EngineToolsPage } from "@/settings/EngineToolsPage";
@@ -72,12 +72,12 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
         ))}
       </nav>
       <div className="set-main" ref={main}>
-        <div className={`inner ${["agent", "plugins", "engine-tools", "pith-tools"].includes(page.id) ? "is-wide" : ""}`} key={page.id}>
+        <div className={`inner ${["agent", "skills", "engine-tools", "pith-tools"].includes(page.id) ? "is-wide" : ""}`} key={page.id}>
           <p className="set-k">设置</p>
           <h2 className="set-h2 set-h2-page">{page.name}</h2>
           {page.id === "projects" && <ProjectSettings />}
           {page.id === "agent" && <Handbook />}
-          {page.id === "plugins" && <Plugins />}
+          {page.id === "skills" && <Skills />}
           {page.id === "kb" && (
             <>
               <SearchIndex />

@@ -21,9 +21,9 @@ mod embedded {
 }
 
 /// 每种类型都有的空文件夹
-const DIRS: &[&str] = &["docs/decisions", "skills", ".pith", ".claude", ".agents"];
+const DIRS: &[&str] = &["docs/decisions", ".pith"];
 /// 每种类型都有的软链接：（链接, 指向）
-const LINKS: &[(&str, &str)] = &[("AGENTS.md", "CLAUDE.md"), (".claude/skills", "../skills"), (".agents/skills", "../skills")];
+const LINKS: &[(&str, &str)] = &[("AGENTS.md", "CLAUDE.md")];
 pub const MARKER: &str = ".pith/project.json";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -179,7 +179,7 @@ pub fn is_empty_dir(p: &Path) -> bool {
 }
 
 /// 起项目的请求（`project_init` 工具、设置 › 项目的新建）
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     /// 不写：默认位置下的短名文件夹

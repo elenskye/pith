@@ -345,7 +345,7 @@ fn report_templates_tools_list_derive_and_reject_native_skill_writes() {
     assert_eq!(out.data["path"], "Skills/pith-thesis/毕业论文-示例.dotx");
     assert!(studio.root.join(out.data["path"].as_str().unwrap()).is_file());
 
-    for native_skill in ["pith-thesis", "pith-survey", "pith-format"] {
+    for native_skill in ["pith-thesis", "pith-survey"] {
         let body = format!("---\nname: {native_skill}\n---\n改过的正文。");
         let error = call("pith_save_skill", &json!({"name": native_skill, "body": body}), &ctx).unwrap_err();
         assert_eq!(error.kind, "rejected");
@@ -805,6 +805,9 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
         call("pith_save_chat", &args, &pith).unwrap_err().kind,
         "rejected"
     );
+    let copied = call("pith_save_chat", &json!({"title":"手动摘要","summary":"另存的摘要。","model":MODEL}), &pith).unwrap();
+    let path = copied.data["path"].as_str().unwrap();
+    assert!(path.starts_with("Chats/Pith/") && path != "Chats/Pith/Pith.md");
     assert_eq!(fs::read_to_string(pith_file).unwrap(), pith_markdown);
     fs::write(
         studio.chats("Muse").join("尾号.md"),

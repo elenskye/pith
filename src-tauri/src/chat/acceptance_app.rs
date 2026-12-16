@@ -1,6 +1,6 @@
 //! 2.0.0 第 18 期的真实验收驱动（默认忽略）：经真的 `AppHandle`（Tauri 的模拟运行时，`crate::Rt`）和真的命令函数
 //! （`chat_start`、`chat_send`、`chat_answer`、`chat_retry`、`chat_variant`、`chat_compact`、`chat_change_undo`、项目、入库……）
-//! 把 App 的对话那条路走一遍：占位、组工具箱和权限、插件开关、压缩、收起旧结果、证据账、ASK 卡停住再接着跑、改库卡、
+//! 把 App 的对话那条路走一遍：占位、组工具箱和权限、工具开关、压缩、收起旧结果、证据账、ASK 卡停住再接着跑、改库卡、
 //! 存回答。站主由这里代答（每张卡打印一行）。
 //!
 //! 模型走 App 自己的预设和格子：对话格用 `PITH_MAIN`（默认「验收 · Sonnet High」），其他格子指「验收 · Haiku Extra」，
@@ -581,15 +581,14 @@ impl Driver {
         tiny_docx(&dir.join("访谈记录.docx"), &["访谈一：毕业半年还在找工作。", "访谈二：读研是为了推迟就业。"]);
         let state = self.state();
         ok("同步原文", crate::kb::layer::sync(state.inner(), &state.studio(), &std::sync::atomic::AtomicBool::new(false)));
-        let off = crate::plugins::off(&self.state());
-        let toolbox = crate::harness::tools::Toolbox::for_chat(false).with_perms(&super::perms::load(&self.state())).without_plugins(&off);
+        let toolbox = crate::harness::tools::Toolbox::for_chat(false).with_pith(super::run::pith_on(&state)).with_perms(&super::perms::load(&state));
         let listed = toolbox.tools();
         println!("  工具箱（不在项目里）一共 {} 个", listed.len());
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
         for t in &listed {
-            match groups.iter_mut().find(|(p, _)| *p == t.plugin) {
+            match groups.iter_mut().find(|(p, _)| *p == t.group) {
                 Some((_, v)) => v.push(t.name.clone()),
-                None => groups.push((t.plugin.clone(), vec![t.name.clone()])),
+                None => groups.push((t.group.clone(), vec![t.name.clone()])),
             }
         }
         // 太大的组拆开：一段对话点名最多 8 个
@@ -810,12 +809,12 @@ impl Driver {
             self.note(format!("撤了 {id}"));
         }
         // 标签调成「先问」，再做一次：出改库卡、代答「做」
-        ok("改权限", super::perms::agent_permission_set(self.state(), "pith_library_tag".into(), Level::Ask));
+        ok("改权限", self.state().with_db(|c| super::perms::set_in(c, "pith_library_tag", Level::Ask)));
         let cards = self.scene.borrow().cards.len();
         self.say(&uid, "再给这几篇打上『口径』的标签。", None);
         let asked = self.scene.borrow().cards[cards..].iter().any(|c| c.starts_with("改库卡"));
         self.expect(asked, "设成「先问」以后出了改库卡");
-        ok("改回权限", super::perms::agent_permission_set(self.state(), "pith_library_tag".into(), Level::Auto));
+        ok("改回权限", self.state().with_db(|c| super::perms::set_in(c, "pith_library_tag", Level::Auto)));
         self.note(format!("集合 {} 个，标签 {} 个，回收站 {} 条", self.count("SELECT COUNT(*) FROM collections"), self.count("SELECT COUNT(DISTINCT tag_id) FROM item_tags"), self.count("SELECT COUNT(*) FROM items WHERE deleted_at IS NOT NULL")));
         self.not_error(&uid);
     }

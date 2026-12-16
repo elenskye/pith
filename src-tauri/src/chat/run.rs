@@ -13,12 +13,12 @@ use tauri::Manager;
 
 use super::store::{self, Conversation};
 // 跑的时候的样子、拼对话和存回答的在 `live`、`body`；别处经这里用
-pub use super::body::{activate_last, for_ui, history, reply_body, save_reply, skills_on, you_body_with};
+pub use super::body::{activate_last, for_ui, history, reply_body, save_reply, you_body_with};
 pub(super) use super::body::sendable;
 pub use super::live::{CARD_GONE, Claim, LiveView, Runs, Signal, Slot, save_half};
-pub(super) use super::live::{ATTACH, held};
+pub(super) use super::live::held;
 #[cfg(test)]
-pub use super::{body::{paragraphs, skills_for, you_body}, live::BUSY};
+pub use super::{body::{paragraphs, you_body}, live::BUSY};
 use super::{compact, evidence, refs};
 use crate::AppState;
 // 挑模型、造模型在网关
@@ -51,25 +51,22 @@ pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Me
     Ok((build(app, &state, main)?, meter))
 }
 
-/// 还没答过一回的小环（2.0.3）：系统提示和工具现估（对话提示词、这些插件、在不在项目里；项目层不算）
+/// 还没答过一回的小环（2.0.3）：系统提示和工具现估（对话提示词、工具、在不在项目里；项目层不算）
 pub fn fixed_estimate(state: &AppState, project: Option<&str>, vision: bool) -> Result<(u64, u64), String> {
     let instructions = state.with_db(|c| store::chat_prompt(c))?;
     let p = match project {
         Some(p) => state.with_db(|c| crate::project::store::find(c, p))?,
         None => None,
     };
-    let off = crate::plugins::off(state);
-    let toolbox = Toolbox::for_chat(p.is_some()).with_pith(pith_on(state)).with_perms(&super::perms::load(state)).without_plugins(&off);
-    let general = general_skills(state, &skills_on(&state.studio().skills(), p.as_ref(), &off));
+    let toolbox = Toolbox::for_chat(p.is_some()).with_pith(pith_on(state)).with_perms(&super::perms::load(state));
+    let general = general_skills(state);
     let system = prompt::system_for(&instructions, &toolbox, &general, None);
     Ok((compact::estimate(&system, &[], &[]), compact::estimate(&[], &toolbox.specs_for(vision), &[])))
 }
 
-/// 系统提示第一块的技能名录：只列 `pith_skills` 读得到的（Studio `Skills/` 里的）；「自己决定用」关掉的不列（设置 › 插件），
-/// `/` 点名照常读得到。自带插件的技能（`format:*`、`project:*`）`pith_skills` 读不到，不列（下半期并进 Studio 的 `pith-format`）。
-/// 真跑和现估都走这里
-fn general_skills(state: &AppState, skills: &[crate::plugins::Skill]) -> Vec<crate::plugins::Skill> {
-    crate::plugins::listed(&skills.iter().filter(|s| s.origin == "user").cloned().collect::<Vec<_>>(), &crate::plugins::manual(state))
+/// 系统提示里的 Studio 技能名录。关掉「自己用」的技能仍可用斜杠点名。
+pub(super) fn general_skills(state: &AppState) -> Vec<crate::plugins::Skill> {
+    crate::plugins::listed(&crate::plugins::user_skills(&state.studio().skills()), &crate::plugins::manual(state))
 }
 
 /// Pith 这一家开着的 Pith 自有工具（设置 › Pith 工具；和 MCP 列给 Pith 这一家的同一份）
@@ -422,13 +419,10 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     // 项目里的对话：项目的文件夹（读过的文件记在这里）
     let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);
     let scope = crate::engines::Scope { files: files.clone() };
-    // 项目里的对话：工具箱里没有 project_init，系统提示多一块项目层（2.0.0）；技能：自带的、站主的进第一块，项目的进项目层
-    // 关掉的插件：它的工具、技能都不给（设置 › Agent）
-    let off = crate::plugins::off(&state);
+    // 项目里的对话多一块项目层，工具箱里没有 project_init。
     let toolbox = Toolbox::for_chat(project.is_some())
         .with_pith(pith_on(&state))
-        .with_perms(&super::perms::load(&state))
-        .without_plugins(&off);
+        .with_perms(&super::perms::load(&state));
     // 编号表（2.0.3）：这一支到现在的（接着写的那一条不算，它会整条重写）。接着开的一回：先把停下那一回的步骤、
     // 写出来的字、改的库摆上，界面上从头到尾只有一条（不再和存下的那半条各显示一份）
     if let Ok(mut v) = view.lock() {
@@ -447,12 +441,12 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
             v.changes = changes;
         }
     }
-    let (env, general, layer) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &project, &old, files, scope, &off, &toolbox, main);
+    let (env, general, layer) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &project, &old, files, scope, &toolbox, main);
     let (outcome, system, specs, window) = run_harness(&state, conv_uid, view, cancel, resume, &conv, &old, model.as_ref(), main, &meter, &env, &toolbox, &instructions, &general, &layer)?;
     save_answer(&state, conv_uid, env, outcome, main, window, &system, &specs, &old)
 }
 
-/// `chat_env` 交回的：env、自带和站主的技能、项目层
+/// `chat_env` 交回的：env、Studio 技能名录、项目层
 type EnvParts<'a> = (ChatEnv<'a>, Vec<crate::plugins::Skill>, Option<String>);
 
 /// `answer` 的第一段：快照、技能、项目层，组这一回的 `ChatEnv`（工具箱已经在 `answer` 里组好）。交回 env 和后面要的
@@ -471,7 +465,6 @@ fn chat_env<'a>(
     old: &Option<Value>,
     files: Option<Arc<crate::project::read::Files>>,
     scope: crate::engines::Scope,
-    off: &[String],
     toolbox: &'a Toolbox,
     main: Pick,
 ) -> EnvParts<'a> {
@@ -496,15 +489,9 @@ fn chat_env<'a>(
         }
         _ => None,
     };
-    let skills = skills_on(&state.studio().skills(), project.as_ref(), off);
-    let general = general_skills(state, &skills);
+    let general = general_skills(state);
     let layer = project.as_ref().map(|p| {
-        let mut l = crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds());
-        let mine: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin == "project").cloned().collect();
-        if let Some(cat) = crate::project::skills::catalog_block(&mine) {
-            l.push_str(&format!("\n\n{cat}"));
-        }
-        l
+        crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds())
     });
     let web_view = view.clone();
     let web_signal = signal.clone();

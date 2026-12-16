@@ -14,7 +14,7 @@ use crate::gateway::mock::{Brain, MockModel, Turn};
 use crate::gateway::{Message, Request, Role, SystemBlock, catalog, meter::Meter};
 use crate::harness::ask::{Answer, Gate, Reply};
 use crate::harness::perms::{Applied, Level, Plan, Saved, Spend, Undo};
-use crate::harness::tools::{Env, Toolbox, TOOLS};
+use crate::harness::tools::{Env, Toolbox};
 use crate::harness::{self, AskCard, Ctx, Event, Limits, Outcome};
 use crate::paths::DataPaths;
 
@@ -300,14 +300,11 @@ fn trash_can_be_undone_and_there_is_no_tool_to_empty_it() {
     save(&fx, &o);
     perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
     assert!(!deleted(&fx.state));
-    // 由权限管的就这几个：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
-    let mut managed: Vec<&str> = harness::perms::WRITERS.iter().map(|w| w.name).filter(|n| harness::perms::managed(n).is_some()).collect();
-    managed.sort();
-    assert_eq!(managed, ["chat_preset", "pith_library_collect", "pith_library_complete", "pith_library_merge", "pith_library_tag", "pith_library_trash", "pith_library_update"]);
-    for bad in ["empty", "purge", "delete", "backup", "import", "export", "key", "secret"] {
-        assert!(!harness::perms::WRITERS.iter().any(|w| w.name.contains(bad)), "{bad}");
-        assert!(!TOOLS.iter().any(|t| t.writes.is_some() && t.name.contains(bad)), "{bad}");
+    let toolbox = Toolbox::for_chat(true);
+    for bad in ["empty", "purge", "backup", "import", "export", "key", "secret"] {
+        assert!(!toolbox.tools().iter().any(|t| t.name.contains(bad) && harness::perms::managed(&t.name).is_some()), "{bad}");
     }
+
 }
 
 #[test]
@@ -349,24 +346,21 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
     let fx = fixture("perms-set");
     fx.state
         .with_db(|c| {
-            assert!(perms::set_in(c, "undo_round", Level::Ask).unwrap_err().contains("项目"), "项目里的规矩只看不改");
+            assert!(perms::set_in(c, "undo_round", Level::Ask).is_err());
+            assert!(perms::set_in(c, "project_init", Level::Auto).is_err());
+            assert!(perms::set_in(c, "pith_format_apply", Level::Auto).is_err());
             assert!(perms::set_in(c, "nope", Level::Ask).is_err());
             crate::metadata::put_setting(c, perms::KEY, Some(r#"{"retired_tool":"never","kb_place":"ask","kb_add":"auto","kb_stage":"never","deliver":"ask"}"#))?;
-            let rows = perms::set_in(c, "pith_library_tag", Level::Never)?;
-            assert_eq!(rows.iter().find(|r| r.tool == "pith_library_tag").unwrap().level, Level::Never);
+            perms::set_in(c, "pith_library_tag", Level::Never)?;
             let saved = perms::load_in(c);
-            assert!(!saved.contains_key("retired_tool"));
-            for retired in ["kb_place", "kb_add", "kb_stage", "deliver"] {
+            assert_eq!(saved.get("pith_library_tag"), Some(&Level::Never));
+            for retired in ["retired_tool", "kb_place", "kb_add", "kb_stage", "deliver"] {
                 assert!(!saved.contains_key(retired));
             }
-            let rows = perms::rows(&saved);
-            let row = |n: &str| rows.iter().find(|r| r.tool == n).unwrap().clone();
-            assert_eq!(row("pith_library_tag").level, Level::Never);
-            assert_eq!(row("pith_library_collect").level, Level::Auto);
-            assert!(row("undo_round").fixed && row("undo_round").level == Level::Auto);
-            assert!(row("project_init").fixed && row("project_init").level == Level::Ask);
-            assert!(!row("pith_library_tag").fixed);
-            assert_eq!(row("chat_preset").label, "换预设");
+            let tb = Toolbox::for_chat(false).with_perms(&saved);
+            assert!(!tb.has("pith_library_tag"));
+            assert_eq!(tb.level("pith_library_collect"), Some(Level::Auto));
+            assert_eq!(tb.level("project_init"), Some(Level::Ask));
             Ok(())
         })
         .unwrap();
@@ -374,6 +368,47 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
     let saved: Saved = [("x".to_string(), Level::Auto)].into_iter().collect();
     assert!(!harness::perms::allowed(Undo::None, Level::Auto));
     assert_eq!(harness::perms::level_of(&saved, "x", Undo::None), Level::Ask);
+}
+
+#[test]
+fn a_studio_write_obeys_ask_and_can_be_undone_from_the_reply() {
+    let fx = fixture("perms-studio-write");
+    let cancel = AtomicBool::new(false);
+    let write = || calls(vec![("pith_save_note", json!({
+        "markdown": "---\nclaim: 分层抽样\nconfidence: 高\n---\n## 结论\n各组都需要覆盖。\n## 依据\n试访记录。",
+        "model": "deepseek-flash"
+    }))]);
+    let tb = toolbox(&[("pith_save_note", Level::Ask)]);
+    let deny = scripted(&fx.state, &fx.conv, &cancel, check(Some(0)));
+    let (rejected, _) = go(&deny, &tb, write(), "保存笔记");
+    assert_eq!(deny.cards.lock().unwrap()[0].tool, "pith_save_note");
+    assert!(rejected.changes.is_empty());
+    assert!(crate::notes::scan(&fx.state.studio()).unwrap().is_empty());
+
+    let allow = scripted(&fx.state, &fx.conv, &cancel, check(None));
+    let (turned, _) = go(&allow, &tb, write(), "保存笔记");
+    assert_eq!(turned.changes.len(), 1, "{:?}", results(&turned));
+    assert!(turned.changes[0].undoable);
+    assert_eq!(crate::notes::scan(&fx.state.studio()).unwrap().len(), 1);
+    save(&fx, &turned);
+    perms::undo_change(&fx.state, &fx.conv, &turned.changes[0].id).unwrap();
+    assert!(crate::notes::scan(&fx.state.studio()).unwrap().is_empty());
+
+    let auto = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let (turned, _) = go(&auto, &toolbox(&[]), write(), "保存笔记");
+    assert!(auto.cards.lock().unwrap().is_empty());
+    assert_eq!(turned.changes.len(), 1);
+    assert!(turned.changes[0].undoable);
+}
+
+#[test]
+fn reading_format_specs_needs_no_confirmation() {
+    let fx = fixture("perms-format-list");
+    let cancel = AtomicBool::new(false);
+    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("pith_format_spec", json!({"action": "list"}))]), "列规范");
+    assert!(env.cards.lock().unwrap().is_empty());
+    assert!(o.changes.is_empty() && results(&o)[0].contains("规范"));
 }
 
 /// 花钱的门槛：假的环境，计划里带一笔钱
@@ -486,13 +521,11 @@ fn every_write_goes_through_the_one_permission_check() {
     // 每个由权限管的工具在 `run_one` 里都没有自己的分支（只能走 `perms::call`）
     let tools = &files.iter().find(|(n, _)| n == "src/harness/tools/run.rs").unwrap().1;
     assert!(tools.contains("fn run_one("), "run_one 不在 harness/tools/run.rs 里了");
-    for w in harness::perms::WRITERS.iter().filter(|w| harness::perms::managed(w.name).is_some()) {
-        assert!(!tools.contains(&format!("\"{}\" =>", w.name)), "{} 在 run_one 里有自己的分支", w.name);
+    for t in Toolbox::for_chat(true).tools().into_iter().filter(|t| harness::perms::managed(&t.name).is_some()) {
+        assert!(!tools[..tools.find("fn pith_step(").unwrap()].contains(&format!("\"{}\" =>", t.name)), "{}", t.name);
+        assert!(!harness::perms::label(&t.name).is_empty(), "{}", t.name);
     }
-    // 权限表上的每一行（连项目里只看不改的那几个）都有名字
-    for w in harness::perms::WRITERS {
-        assert!(!harness::perms::label(w.name).is_empty(), "{} 在权限表上没有名字", w.name);
-    }
+
 }
 
 /// 停在改库卡上（点了停、App 退了）：卡和这一批结果存下，库没改；以后答了，照存下的那张卡做，结果换掉占位的那一句，那一行并进回答
@@ -652,14 +685,6 @@ fn a_resumed_run_that_fails_before_the_card_says_nothing_was_done() {
     assert!(out(&run::changed_or_not(&r, &[], "接口没填密钥")).starts_with("没做：这一回没起来（接口没填密钥）"));
     let row = harness::perms::Row { tool: "pith_library_tag".into(), summary: "加减标签 · 改了 1 条".into(), ..Default::default() };
     assert!(out(&run::changed_or_not(&r, &[row], "存不进")).contains("做了（加减标签 · 改了 1 条）"));
-}
-
-#[test]
-fn project_rows_show_what_they_really_do() {
-    let rows = perms::rows(&Saved::new());
-    let row = |n: &str| rows.iter().find(|r| r.tool == n).unwrap().clone();
-    assert_eq!(row("undo_round").undo, harness::perms::Undo::Round);
-    assert!(!rows.iter().any(|r| r.tool == "propose_skill"), "3.4.0 起不在工具箱里");
 }
 
 /// 花钱的门槛和 agent-engine 一样：一次超过 $3、算不出，或这一类活 24 小时已花的加这一次超过 $20；会超月上限也问

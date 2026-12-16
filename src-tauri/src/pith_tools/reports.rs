@@ -7,7 +7,7 @@ use crate::reports::{self, Rejected, readback::ReadbackArgs};
 pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = args["folder"].as_str().unwrap();
     let file = args["file"].as_str().unwrap();
-    let path = reports::write(
+    let (path, log_id) = reports::write(
         &ctx.state.paths.root,
         &ctx.state.studio(),
         folder,
@@ -21,7 +21,7 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         Rejected::Failed(message) => Failure::Failed(message),
         _ => Failure::Failed("写不了报告稿件。".into()),
     })?;
-    Ok(Out { text: format!("已存 `{path}`。"), data: json!({"path": path}) })
+    Ok(Out { text: format!("已存 `{path}`。"), data: json!({"path": path}) }.with_log(ctx, log_id))
 }
 
 pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

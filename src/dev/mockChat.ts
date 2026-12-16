@@ -1,8 +1,8 @@
 // 仅开发用：对话、提示词和原文层的假后端（?mock）。
 import { KINDS, createProject, onRemoved, projects } from "./mockProject";
-import { addProjectSkill, handbook, handbookHandlers, pluginsOff, skillFiles } from "./mockHandbook";
+import { handbook, handbookHandlers, levelOf, skillFiles } from "./mockHandbook";
 import { chatPreset, hasPreset, presetWindow } from "./mockModel";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind } from "@/shared/ipc";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -206,7 +206,7 @@ const INIT_KINDS = KINDS.map((k) => [k.id, k.name] as const);
 
 /** /init：先一张问题卡；答了在默认位置起项目，这段对话属于它（和开发版的模拟模型一样） */
 function initReply(c: Chat, text: string, command: string | null): Turn | null {
-  if (c.project) return null;
+  if (c.project || levelOf("project_init") === "never") return null;
   if (command === "init") {
     const head = scripted([{ agent: "think", text: "想了想" }, { agent: "ask", text: "问你：类型" }], ["起项目之前先定几件事。"], {});
     const card: AskCard = {
@@ -231,6 +231,20 @@ function initReply(c: Chat, text: string, command: string | null): Turn | null {
 function made(c: Chat, text: string): Turn {
   const kind = INIT_KINDS.find(([, n]) => text.includes(n))?.[0] ?? "work";
   const slug = `demo-${kind}-${projects.length + 1}`;
+  const q = [{ agent: "ask", text: "起项目" }] satisfies ChatStep[];
+  const head = scripted(q, [], { ending: "asked" });
+  const card: AskCard = {
+    kind: "change", tool: "project_init", title: "起项目", questions: [],
+    changes: [{ id: "1", target: "演示", field: "起项目", before: null, after: slug }],
+  };
+  return { ...head, ask: {
+    card, at: head.beats[head.beats.length - 1].at + 100,
+    then: (a) => a.checked?.includes("1") ? createDemoProject(c, kind, slug)
+      : scripted([{ agent: "write", text: "写好了" }], ["好，先不建。"], {}),
+  } };
+}
+
+function createDemoProject(c: Chat, kind: string, slug: string): Turn {
   const made = createProject(null, "演示", slug, kind);
   return {
     ...scripted(
@@ -242,18 +256,6 @@ function made(c: Chat, text: string): Turn {
   };
 }
 const sims = new Map<string, Sim>();
-
-/** 技能（2.0.0 第 5 期）在 mockHandbook：说明书的卡片墙和输入框 / 单子是同一份；提议存了的也算 */
-
-/** 项目里说「记成技能」：提议一份项目技能（卡上点「存」才写） */
-function skillReply(c: Chat, text: string): Turn | null {
-  if (!c.project || !/记成技能|写成技能|技能/.test(text)) return null;
-  return scripted(
-    [{ agent: "think", text: "想了想" }, { agent: "write", text: "提议写技能 merge-survey" }, { agent: "write", text: "写好了" }],
-    ["把今天合表的做法记成一份技能，下面是提议。点「存」才写进项目。"],
-    { skill: { name: "merge-survey", description: "合并两期问卷：按学号对齐，缺的标出来", body: "# 合并两期问卷\n\n1. 读两张表的表头，对上学号那一列\n2. 按学号合并，缺的一行标「缺」\n3. 数一遍：合并前后人数对得上", path: "skills/merge-survey/SKILL.md", replaces: false } },
-  );
-}
 
 /** 提示词（2.0.0 第 8 期）：只在内存里 */
 const prompts: Prompt[] = [];
@@ -514,26 +516,6 @@ export const lib = {
   drop: (_step: object): void => undefined,
   removeCollection: (_id: number): void => undefined,
 };
-
-/** 插件的中文名（照 defaults/plugins/<名>/.claude-plugin/plugin.json 的 pith.title） */
-const PLUGIN_TITLE: Record<string, string> = { library: "文献库", basic: "基础", project: "项目", format: "排版" };
-const perm = (tool: string, plugin: string, label: string, writes: PermRow["writes"], undo: PermRow["undo"], fixed = false, level?: PermLevel): PermRow => ({ tool, plugin, pluginTitle: PLUGIN_TITLE[plugin] ?? plugin, label, writes, undo, level: level ?? (undo === "none" ? "ask" : "auto"), fixed });
-/** 站主 12-05：能撤的默认直接做，不能撤的默认先问 */
-const perms: PermRow[] = [
-  perm("pith_library_update", "library", "改条目", "library", "library"),
-  perm("pith_library_tag", "library", "加减标签", "library", "library"),
-  perm("pith_library_collect", "library", "放进集合", "library", "library"),
-  perm("pith_library_merge", "library", "合并重复", "library", "library"),
-  perm("pith_library_trash", "library", "移进回收站", "library", "library"),
-  // 2.0.0 第 17 期：Rust 默认照「能撤的 Auto」；?mock 先问，好看得到改库卡（设置 › Agent 的权限表里能改回 Auto）
-  perm("pith_library_complete", "library", "补全条目", "library", "library", false, "ask"),
-  perm("chat_preset", "basic", "换预设", "chat", "chat"),
-  perm("undo_round", "project", "撤销这一回", "project", "round", true, "auto"),
-  perm("pith_format_spec", "format", "排版规范", "project", "none", true, "ask"),
-  perm("pith_format_plan", "format", "排版计划", "project", "none", true, "auto"),
-  perm("pith_format_apply", "format", "应用排版", "project", "none", true, "auto"),
-];
-const levelOf = (tool: string) => perms.find((p) => p.tool === tool)?.level ?? "ask";
 
 /** 做过的写：撤销回答里那一行用 */
 const changeLog = new Map<string, { conv: string; change: ChatChange; step: object; undo: () => void }>();
@@ -831,7 +813,7 @@ const find = (u: unknown) => effective(chats.find((c) => c.uid === u) ?? (() => 
 const say = (c: Chat, text: string, command: string | null = null, refs: ChatRef[] = []) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
-  const { beats, body, after, ask }: Turn = refReply(refs) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? skillReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text);
+  const { beats, body, after, ask }: Turn = refReply(refs) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? workReply(c, text) ?? spendReply(text) ?? reply(text);
   sims.set(c.uid, { conv: c.uid, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();
@@ -886,18 +868,8 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     }
     return structuredClone(c);
   },
-  // 2.0.0 第 14 期：权限表、撤销回答里那一行改动
-  agent_permissions: () => structuredClone(perms.filter((p) => !pluginsOff.has(p.plugin))),
-  // 2.0.0 第 15 期：说明书、技能的复制和改
   agent_handbook: () => handbook(),
   ...handbookHandlers,
-  agent_permission_set: ({ tool, level }) => {
-    const p = perms.find((x) => x.tool === tool) ?? (() => { throw "没有这个工具。"; })();
-    if (p.fixed) throw "这一行是项目的规矩，改不了。";
-    if (level === "auto" && p.undo === "none") throw "撤不回的工具不能直接做。";
-    p.level = level as PermLevel;
-    return structuredClone(perms.filter((x) => !pluginsOff.has(x.plugin)));
-  },
   chat_change_undo: ({ uid: u, change }) => {
     const c = find(u);
     if (sims.has(c.uid)) throw "这一回还在答，答完再撤。";
@@ -961,7 +933,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     c.summaries = [...(c.summaries ?? []), { upto, text }];
     return structuredClone(c);
   },
-  chat_skills: ({ project }) => skillFiles(project ? String(project) : null),
+  chat_skills: () => ({ skills: skillFiles(), projectInit: levelOf("project_init") !== "never" }),
   prompt_list: () => structuredClone([...prompts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))),
   prompt_save: ({ name, body }) => {
     const text = String(body).trimEnd();
@@ -994,15 +966,6 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     if (changed.length && !force) return { done: false, count: 0, changed };
     m.body = { ...m.body, undo: { ...u, undone: true } };
     return { done: true, count: u.files.length, changed: [] };
-  },
-  chat_skill_save: ({ uid: u, position }) => {
-    const c = find(u);
-    const m = c.messages.find((x) => x.position === position);
-    const sk = m?.body.skill;
-    if (!m || !sk) throw "那条消息里没有技能的提议。";
-    m.body = { ...m.body, skill: { ...sk, saved: sk.path } };
-    addProjectSkill(c.project ?? null, sk.name, sk.description, sk.body);
-    return structuredClone(c);
   },
   // 证据账里 cited 的：模拟的拿这段对话里出现过的编号，按资料分组
   chat_sources: ({ uid: u }) => (groupSources(find(u).messages.flatMap((m) => (m.author === "you" ? [] : (m.body.cites ?? []))))),

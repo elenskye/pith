@@ -6,7 +6,7 @@
 
 - 根目录是 Cargo 工作区：`src-tauri` 加 `crates/` 下四个，输出在根 `target/`。
 - `src/`：前端（React 19 + TypeScript + Tailwind v4）。
-- `src-tauri/`：Rust 后端。`src/` 代码，`migrations/` 顺序编号 SQL，`defaults/` 编进 App 的文件（自带插件和它们的技能、项目模板），`word/` Word 一侧源文件，`fixtures/` 冻结的样本库和合成夹具，`vendor/pdfium/` PDFium 静态库（不进 Git）。
+- `src-tauri/`：Rust 后端。`src/` 代码，`migrations/` 顺序编号 SQL，`defaults/` 编进 App 的项目模板，`word/` Word 一侧源文件，`fixtures/` 冻结的样本库和合成夹具，`vendor/pdfium/` PDFium 静态库（不进 Git）。
 - `crates/`：`zotero-import`（只读读 Zotero 副本）、`pith-word`（Word 插件这一侧：引文、VBA 工程和模板；包和 XML 树用 engine-word）、`research-engine`（按量计费接口的出错、精确小数、文字折叠、合成夹具）、`concept-engine`（文本层：书解析成章、段落号、页码，中英对齐）。都不碰数据库和网络，模块表在各自 README。
 - `poc/word-addin/`：早期引文验证，独立 pnpm 包，`pnpm check` 会跑它。
 - `scripts/`：`install-app.sh`、`pdfium.sh`、`engine-web.sh`、`clean-build.sh`、`app-icon.sh`、`cite-render.ts`、`word-icons.*`、`word-pdf.sh`、`pdf-pages.swift`、`pdf-check.mjs`、`webkit-perf.swift`、`cloud-setup.sh`（不在任何流程里）。
@@ -24,7 +24,7 @@
 | `source/`、`library/` | 原文面板（`SourcePanel.tsx`，`nav.openSource(material, passage?)` 打开）、引用和 Markdown 表格的小工具；文献库（含入库的行） |
 | `reader/` | 阅读器（单独打包，第一次阅读才加载） |
 | `concept/` | 读书的页（`Book.tsx`、`Reader.tsx`）和解析成文本的弹窗 |
-| `settings/` | 设置各页、说明书、插件库、权限表。工具开关在 `EngineToolsPage.tsx` 和 `PithToolsPage.tsx` |
+| `settings/` | 设置各页、说明书、技能墙。工具开关在 `EngineToolsPage.tsx` 和 `PithToolsPage.tsx` |
 | `cite/`、`picker/` | 引文排版（citeproc-js，CSL 来源见 `cite/SOURCES.md`）；Word 插入引文的搜索窗 |
 | `import/`、`metadata/` | 导入；联网补全的界面 |
 | `shared/` | `ipc.ts`（唯一的 invoke 入口）、`controls.tsx`（下拉、弹层定位）、`marks.tsx`（图形）、`theme.ts` |
@@ -52,14 +52,14 @@
 | `project/` | 项目、只读工具、引擎交回的文件写回、快照撤销（项目和 Studio）、项目技能 |
 | `engines.rs`、`engine_tools.rs` | 对话接 `engine` 命令；引擎工具设置页的开关与用量 |
 | `pith_tools/` | Pith 工具清单与分发，`mcp.rs` 本机入口、`remote/` 云端入口、`access.rs` 开关与次数、`engine.rs` 转出引擎工具 |
-| `plugins.rs`、`prompts.rs` | 插件和技能；提示词库 |
+| `plugins.rs`、`prompts.rs` | Studio 技能；提示词库 |
 | `library.rs`、`edit.rs`、`edit/`、`fields.rs`、`dedup.rs`、`search.rs`、`text.rs` | 文献库查询、写操作和 ⌘Z、字段规则、去重、搜索索引 |
 | `reader.rs`、`reader/`、`protocol.rs` | 标注和阅读位置；`rl-file://` 协议 |
 | `import/`、`metadata/` | 导入、文献入库队列（`import/intake/`）、盯文件夹、联网补全 |
 | `backup.rs`、`transfer.rs`、`transfer/` | 快照备份；整库导出、恢复 |
 | `concept/` | 文本层的 App 一侧：存取、重新解析、命令（名字沿用 `concept`） |
 | `reports/` | 报告：章节和大纲（`layout.rs`）、引用编号（`cite.rs`）、模板（`templates.rs`）、留底和记录（`record.rs`）、读回（`readback.rs`）、格式备注（`style_notes.rs`），见[报告](#报告) |
-| `word/`、`format/`、`agent/` | Word 集成；排版插件（提炼规范、出计划、应用三个工具）；`agent/` 只剩全 App 共用的 `usage`（用量账本、月上限）和 `secret`（钥匙串） |
+| `word/`、`format/`、`agent/` | Word 集成；学校规范排版（提炼规范、出计划、应用）；`agent/` 只剩全 App 共用的 `usage`（用量账本、月上限）和 `secret`（钥匙串） |
 | `cli_tools.rs` | 命令行工具页：`Studio/CLI/` 里的 gcloud、Codex |
 | `window.rs`、`autostart.rs` | 窗口、菜单栏和退出；开机自启 |
 | `snapshot.rs`、`fixtures/` | 换配色的网页截图；模拟模式的合成网页 |
@@ -146,8 +146,10 @@
 ## Pith 工具与 MCP
 
 - 两个 MCP 口共用 `pith_tools::mcp::request`。Pith 工具定义在 `pith_tools/specs/`（这里是清单正本），按 agent-engine 的 `ToolSpec` 校验参数和补默认值。Pith 工具自身不调语言模型。写工具的快照规则见[项目决定](decisions/project.md#studio-的快照)，导图的见[思维导图](#思维导图)。
-- 一共 24 件：存笔记 `pith_save_note`、存技能 `pith_save_skill`、读技能 `pith_skills`、存对话 `pith_save_chat`、激活脉 `pith_activate`、搜 `pith_search`、读一个点 `pith_read`、读原文 `pith_read_source`、搜文献库 `pith_library_search`、取题录 `pith_citation`、合并笔记 `pith_merge_notes`、标取代 `pith_supersede`、列未整理对话 `pith_unsorted_chats`，导图的读 `pith_map_read`、改 Markdown `pith_map_edit`、改动单 `pith_map_patch`、在挂的原文里找 `pith_map_search`；报告的写一份 `pith_report_write`、排版 `pith_report_typeset`、读回 `pith_report_readback`、模板 `pith_report_templates`；学校规范排版的 `pith_format_spec`、`pith_format_plan`、`pith_format_apply`。
-- 默认开关（`access.rs`）：没存过开关的，免费的开、计费的关；`pith_map_patch` 对外部各家默认关（`OPT_IN`），所以外部客户端默认列出 23 件，站主打开改动单是 24 件，另加获准的引擎工具。`Family::Pith` 这一家的默认值两个导图写工具都开，但 Pith 自己的对话还用自带工具清单（`harness/tools/table.rs`，没有导图工具），换用这套工具在 3.4.0 第 2 期。
+- 共享清单共 34 件，含 Studio、原文、导图、报告、学校规范排版、文献库的八件和联网的三件。清单正本为 `src-tauri/src/pith_tools/specs/`。
+- 外部各家默认给 26 件。`pith_web_fetch`、`pith_web_find` 开，计费的 `pith_web_search`、六件文献库写工具及 `pith_map_patch` 关。各家还可使用获准的引擎工具。
+- Pith 对话和 MCP 共用清单与工具实现。对话直接调用 Rust，默认给 33 件共享工具，`pith_save_chat` 默认关。读取权限和开关后再组清单；对话按需附页图、记证据账、确认写入和计费。Pith 对话和 MCP 的 Pith 家按同一规则筛引擎工具，项目对话再加出新文件的引擎工具。
+- `pith_search` 和 `pith_activate` 的检索范围不含 `Projects/`。
 - `pith_read` 读笔记、对话、报告和 `Projects/` 里的文本文件，超过 8 MB 的退回、让用 `txt_read` 分段读（每页都整份读、还占着写锁）。
 - `pith_read_source` 给物理页码或段落位置。`passage` 配 `scope=chapter` 从该段读到章末，限长时返回 `next_passage`，用它作下一次的 `passage`。
 - 本机 MCP 用同一个可执行文件加 `--mcp`，标准输入输出逐行传 JSON-RPC。GUI 启动、换 Studio 时写 `pith-mcp` 启动脚本，非空的 `PITH_DATA_DIR` 一并写入。工具进程只打开现有库，缺库或待升级时请先开 App。每 5 秒看工具列表是否变化，变了发 `notifications/tools/list_changed`。
@@ -186,8 +188,8 @@
 
 - 一回回答在后台线程跑（`chat::run`），马上返回；界面轮询 `chat_live`，`chat_stop` 停。同一段对话同时只答一句：`Runs::claim` 先占位再存站主那句，占不到就不存。
 - 工具接口是 `harness::tools::Env`：App 里是 `chat::env::ChatEnv`（不碰 Tauri，真实验收也用它），测试里是假的。
-- 自带工具 30 个，按插件分：basic 7（`calculate`、`ask_user`、`update_plan`、`conversation_read`、`load_skill`、`chat_preset`、`project_init`）、kb（「原文」）2（`kb_search`、`kb_read`）、library 8、web 3（`web_search`、`web_fetch`、`web_find`）、project 7（`list_directory`、`read_file`、`find_files`、`search_text`、`propose_skill`、`read_notebook`、`undo_round`）、format 3（`format_spec`、`format_plan`、`format_apply`）；引擎工具另算。清单以 `harness/tools/table.rs` 为准。
-- 发给模型的对话只往后追加（`sent` + `transcript`）；`sent`、`transcript` 不给前端。
+- 对话自留十二件。通用的六件是 `ask_user`、`update_plan`、`calculate`、`conversation_read`、`chat_preset`、`project_init`。项目的六件是 `list_directory`、`read_file`、`find_files`、`search_text`、`read_notebook`、`undo_round`。项目对话省去 `project_init`。
+- 发给模型的对话只往后追加（`sent` + `transcript`）；`sent`、`transcript` 不给前端。Markdown 导出写当前分支，头部 `model` 用本回预设的官方模型编号，`notes` 收这一支经 `pith_save_note` 存成的编号。
 - 同一批工具：只读的并行，会改东西的照模型写的顺序，ASK 卡最后过闸门等站主。
 - **一支对话**：消息有 `parent_id`，`conversations.leaf_id` 是看着的那一支的末尾；`history()` 只走这一支。重答在站主那句下加一版；那一回改了文件且能撤销的，自动先撤销。
 - **引用编号整段对话连着编**（`chat::numbers`）：模型写 `[P123]`（原文）、`[W12]`（网页）、`[C1]`（计算），存的时候照这一支的表换成 `[n]` 写死。老对话第一次读时 `numbers::backfill` 重排，核对不上的整条不动。页边注的「原文」点开原文面板（`kb_passage_where` 找到材料）。
@@ -198,21 +200,20 @@
 
 ## 工具权限
 
-- 写文献库、换预设等的工具归 `harness/perms.rs` 一处管。档存在设置 `agent.permissions`（never / ask / auto），下次保存时清掉工具清单里已退役的键。没存的能撤的 auto、不能撤的 ask，不能撤的写成 auto 也照 ask。不要在别处另开写入口，有测试扫源码守着。
-- ask 先在回滚的事务里试写，不过就交回「没改：原因」不出卡；做的实现在 `chat/changes/`，每个领域一个文件管计划、做、撤。
-- 单独花钱的活要不要先问只由 `perms::Spend` 判定：一次超过 $3、算不出，或这一类 24 小时合计超过 $20，会超月上限也问（站主 2026-12-14 定，和 agent-engine 同一套数）。MCP 代调另走[引擎的报价和放行规则](decisions/engine.md)。
-- 插件关掉（设置 `agent.plugins.off`）对模型就是不存在：工具、技能名录、斜杠命令、权限表都没有；必带的 `basic`、`kb`、`project` 关不掉。
+- 设置 › Pith 工具的第一列是 Pith。只读项用开关；写工具在 `harness/perms.rs` 取 Never、Ask、Auto，底部「对话」组含换预设和起项目。外部各列用开关，按家保存在 `tool_access`。
+- 对话权限存于 `agent.permissions`。Never 从工具箱移除，Ask 按确认的内容执行，能撤的默认 Auto，不能撤的默认 Ask。已有的旧工具名读成新名，保存时清掉退役键。能撤的 Studio 写入用对应的日志记录撤销，文献库和预设沿用各自的撤销。排版等工具的只读动作直接执行。
+- 花钱的确认由 `perms::Spend` 判定。一次超过 $3、算不出费用、同类 24 小时累计超过 $20，或将超出月上限时先问。MCP 代调另走[引擎的报价和放行规则](decisions/engine.md)。
 
-## 插件、技能
+## 技能
 
-- 插件清单在 `src-tauri/defaults/plugins/<名>/.claude-plugin/plugin.json`（Claude Code 格式加一节 `pith`），由 `plugins.rs` 编进 App。自带九个插件（basic、excel、files、kb、library、pdf、project、web、word），`TOOLS` 里每个工具的 `plugin` 指向所属插件。
-- 技能三处：自带（`插件:技能`）、站主的（Studio 的 `Skills/<名字>/SKILL.md`，平铺）、项目里的 `skills/`、`.claude/skills/`、`.agents/skills/`。同名项目的盖过站主的。
+- 唯一名录是 `Studio/Skills/<名字>/SKILL.md`。设置 › 技能提供新建、改、删、撤销和「自己用」。关掉「自己用」后仍可用 `/技能名` 点名，旧对话的命令原样保留。
+- 内置的 `pith-*` 逐个 Studio 种一次，已有文件不覆盖。学校排版的三步在 `pith-format`，删这个技能时保留同目录的 `规范/`。新项目模板只建项目骨架。
 
 ## 项目和快照
 
 - **路径一律先规范化**（`project/roots.rs`）：拒 `/`、家目录、数据目录、`~/Zotero`、`~/Pith`、`~/Pith Dev`、`~/Library`、点文件夹等，Studio 里照 Studio 的规矩（`SEALED` 那几个、Studio 本身、`Projects/` 本身不行）；禁区名单只有 `roots::off_limits` 一份，文献入库也从它取；解软链接只用 `roots::real`。软链接指到项目外的不读。
 - 项目模板是文件（`defaults/init/<类型>/`，`build.rs` 编进 App）。`init::create` 只往空文件夹或新文件夹写骨架，有东西的一个文件不加。默认位置 `<Studio>/Projects`。
-- 「项目」插件只在项目里的主对话给。读都先 `canonicalize`、必须在项目文件夹里。改文件只有引擎工具交回新文件这一条路（`project/write.rs` 的 `resolve_write`、`place`、`commit`）：只写能改的文件夹、不写 `.git`、一批全写或全不写；同一项目同一时刻只一段对话能改（`project/workers.rs` 的「笔」，拿不到就排队）。
+- 项目文件工具只在项目里的主对话给。读都先 `canonicalize`、必须在项目文件夹里。改文件只有引擎工具交回新文件这一条路（`project/write.rs` 的 `resolve_write`、`place`、`commit`）：只写能改的文件夹、不写 `.git`、一批全写或全不写；同一项目同一时刻只一段对话能改（`project/workers.rs` 的「笔」，拿不到就排队）。
 - **快照和撤销**（`project/undo.rs`）：每个能改的文件夹一个 bare 影子仓库在 `数据目录/snapshots/`；什么算不拍只有 `undo::ignored` 一处；撤销不删新建的文件，只挪回或挪进 `trash/`。超过 30 天由 `sweep.rs` 清掉，撤不了会明说。Studio 的快照同一套，放 `snapshots/studio/`。
 
 ## 命令行工具
@@ -240,7 +241,7 @@
 - 暂缺（状态 `missing`）：读的时候文件不在或不是这份内容，一小时后再排；`Sources/` 里的文件回来（同步看到它没变或刚认回）马上再排（`store::missing_back`）。本机 PDF 读完字没切成块的，下次 `layer::sync` 开头补切，写事务里先核对材料仍指向同一份 PDF SHA，再写段落和切块记录。
 - 文献库 PDF 失去附件时只清 `attachment_id`，段落、物理页码留着（`kb::pdf::detach_attachment`）。
 - 页图给能看图的模型（`gateway::images`）：存成文件，对话只记 SHA-256；一次请求最多带最近 16 张；看不了图的模型没有这些参数。
-- 联网只在 Rust 里：做法以 `web/mod.rs` 开头为准。`web_search` 调 engine-web 的 `web_search`（中文自动走 DeepSeek、后备百度千帆，别的走 Parallel）和 `web_papers`（OpenAlex 论文），结果存快照进 `Sources/Web/search/` 并进原文层，每条一个 `[W..]` 编号，结果里的网址记入 `SeenUrls` 供 `web_fetch` 取全文。`web_fetch` 只取这段对话里出现过的网址（守 robots.txt，不取本机和内网），真接口模式下走 `via: "auto"`，本机取不到时自动换 Parallel Extract / DeepSeek Fetch；模拟模式只走本机与合成接口。按次付费调用在真接口模式下过 Pith 月上限和 `perms::Spend`，`usage` 与 `extra_usage` 记入 Pith 用量账（`chat_web`）并同步写引擎共用账本；密钥给 `parallel`、`qianfan`、`openalex`、`deepseek`，不给 Tavily。取回的页存进 `Sources/Web/`，段落进原文层。
+- 联网只在 Rust 里：做法以 `web/mod.rs` 开头为准。`pith_web_search` 调 engine-web 的 `web_search`（中文自动走 DeepSeek、后备百度千帆，别的走 Parallel）和 `web_papers`（OpenAlex 论文），结果存快照进 `Sources/Web/search/` 并进原文层，每条一个 `[W..]` 编号，结果里的网址记入 `SeenUrls` 供 `pith_web_fetch` 取全文。对话里的 `pith_web_fetch` 只取这一支出现过的网址（守 robots.txt，不取本机和内网），真接口模式下走 `via: "auto"`，本机取不到时自动换 Parallel Extract / DeepSeek Fetch；模拟模式只走本机与合成接口。按次付费调用在真接口模式下过 Pith 月上限和 `perms::Spend`，`usage` 与 `extra_usage` 记入 Pith 用量账（`chat_web`）并同步写引擎共用账本；密钥给 `parallel`、`qianfan`、`openalex`、`deepseek`，不给 Tavily。取回的页存进 `Sources/Web/`，段落进原文层。
 - 联网补全：只发标识和题名；没打开时 Rust 拒绝联网；后台一次一条，读库、联网、写库分开拿锁。打开补全且填了 OpenAlex 密钥时，有 DOI 的条目查完 doi.org 后再经 `engine-web` 的 `openalex::Client` 免费按 DOI 取单篇（带联系邮箱 `mailto`，调用记入引擎账本），补空字段、冲突进待确认并存下 `item_openalex`（OpenAlex 编号与参考文献）；App 启动、填密钥和打开补全时在后台把已有 DOI 缺记录的条目排进队列补旧，不在后台花钱。
 
 ## 本机服务
@@ -271,7 +272,7 @@
 ## Word
 
 - **Word 引文**：Word 里的宏（`src-tauri/word/`）只读写 Word → AppleScript → `pith-bridge.sh`（读 `service.json`，Pith 没开就启动）→ 本机服务 `127.0.0.1:<随机端口>` + 令牌（`word/service.rs`）→ `word::bridge` 刷新计划 → 前端 citeproc-js 排版 → 回到宏。Word 外直接改 .docx 副本，写完用独立解析器核对。文档里的数据：引文控件 `pith:cite:<ID>`、书目控件 `pith:bibliography`、数据部件 `urn:pith:citations:v1`。
-- **学校规范排版**是对话里的插件「排版」（`format/`）：模型调 `format_spec` 提炼规范、`format_plan` 出计划、`format_apply` 应用，MCP 上同名带 `pith_`。排版、校验、统计由程序完成，校验器用另一套解析器。模型交的参数只当数据，逐项核对才用。为什么这样做见[排版插件](decisions/word.md#排版插件)。
+- **学校规范排版**在 `format/`。对话和 MCP 都调用 `pith_format_spec`、`pith_format_plan`、`pith_format_apply`。排版、统计由程序完成，校验器用另一套解析器。模型交的参数逐项核对后再用。
 
 ## 文本层（书）
 

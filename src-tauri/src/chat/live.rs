@@ -119,8 +119,6 @@ impl Claim {
 /// 这段对话正在回答
 pub const BUSY: &str = "上一句还在回答。等它答完，或者先点停。";
 
-/// 确认卡上「把这个文件夹挂成项目」那一项
-pub(super) const ATTACH: &str = "挂上";
 
 /// 答给一张已经不在等的卡
 pub const CARD_GONE: &str = "这张卡已经收起来了。";

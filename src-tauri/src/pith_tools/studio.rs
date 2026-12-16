@@ -54,23 +54,20 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         data: json!({
             "id": saved.id, "path": saved.path, "warnings": saved.warnings, "similar": similar,
         }),
-    })
+    }.with_log(ctx, Some(saved.log_id)))
 }
 
 pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let name = args["name"].as_str().unwrap();
-    if crate::reports::templates::native_skill(name) || crate::format::is_native_skill(name) {
+    if crate::reports::templates::native_skill(name) {
         return Err(Failure::Rejected("原生模板的技能改不了。".into()));
     }
-    if name.contains(':') {
-        return Err(Failure::Rejected("自带的技能改不了，请复制一份。".into()));
-    }
-    if !crate::project::skills::valid_name(name) {
+    if !crate::plugins::valid_name(name) {
         return Err(Failure::Invalid(
             "技能名限 64 个小写字母、数字或连字符".into(),
         ));
     }
-    let path = handbook::save_user_logged(
+    let (path, log_id) = handbook::save_user_logged(
         &ctx.state.paths.root,
         &ctx.state.studio(),
         name,
@@ -80,12 +77,12 @@ pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out {
         text: format!("已存技能 `{path}`"),
         data: json!({ "path": path }),
-    })
+    }.with_log(ctx, log_id))
 }
 
 pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     use crate::plugins::{SKILL_MAX, parse};
-    use crate::project::skills::valid_name;
+    use crate::plugins::valid_name;
 
     let name = args["name"].as_str();
     if name.is_some_and(|name| !valid_name(name)) {
@@ -94,6 +91,11 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         ));
     }
 
+    let manual = if ctx.client.family == Family::Pith && name.is_none() {
+        crate::plugins::manual(ctx.state)
+    } else {
+        Vec::new()
+    };
     let studio = ctx.state.studio();
     let _guard = notes::WRITING
         .lock()
@@ -127,7 +129,7 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             {
                 continue;
             }
-            let Some(skill) = parse(&content, folder, "user", None)
+            let Some(skill) = parse(&content, folder, None)
                 .filter(|skill| valid_name(&skill.name))
             else {
                 continue;
@@ -164,7 +166,7 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                     data: json!({ "name": skill.name, "path": path, "content": content, "files": files }),
                 });
             }
-            if name.is_none() && seen.insert(skill.name.clone()) {
+            if name.is_none() && !manual.contains(&skill.name) && seen.insert(skill.name.clone()) {
                 skills.push((skill, path));
             }
         }
@@ -287,10 +289,6 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         ));
     }
 
-    if ctx.client.family == Family::Pith {
-        return Err(Failure::Rejected("Pith 自己的对话由 Pith 保存。".into()));
-    }
-
     let studio = ctx.state.studio();
     let family = ctx.client.family.folder();
     let folder = format!("Chats/{family}");
@@ -336,7 +334,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         if check_link_owner && same_link {
             link_owners.push(path.clone());
         }
-        if !file.starts_with(&dir) {
+        if !file.starts_with(&dir) || (ctx.client.family == Family::Pith && fields["saved"].as_str().is_none()) {
             other_family |= requested_id.is_some() && requested_id == id;
             continue;
         }
@@ -462,6 +460,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
     let changed = old.is_some();
     // 同一分钟重试可能一字未改，快照没有可撤销的差异。
+    let mut log_id = None;
     if !changed || fs::read(&target).map_err(err)? != markdown.as_bytes() {
         let entry = LogEntry {
             id: new_uid()?,
@@ -478,7 +477,8 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             undoes: None,
             hashes: Default::default(),
         };
-        let _ = notes::commit_files(
+        log_id = Some(entry.id.clone());
+        notes::commit_files(
             &ctx.state.paths.root,
             &studio,
             &dir,
@@ -491,7 +491,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             true,
         )?;
     }
-    Ok(chat_out(&id, &path, false, changed, warnings))
+    Ok(chat_out(&id, &path, false, changed, warnings).with_log(ctx, log_id))
 }
 
 fn chat_out(id: &str, path: &str, duplicate: bool, updated: bool, warnings: Vec<String>) -> Out {
@@ -762,13 +762,13 @@ pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out {
         text,
         data: json!({ "id": keep, "path": saved.path, "changed": saved.changed, "warnings": saved.warnings }),
-    })
+    }.with_log(ctx, Some(saved.log_id)))
 }
 
 pub(super) fn supersede(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let new = args["new"].as_str().unwrap();
     let old = args["old"].as_str().unwrap();
-    let path = notes::supersede(
+    let (path, log_id) = notes::supersede(
         &ctx.state.paths.root,
         &ctx.state.studio(),
         new,
@@ -778,7 +778,7 @@ pub(super) fn supersede(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out {
         text: format!("{new} 已标记取代 {old} · `{path}`"),
         data: json!({ "path": path, "new": new, "old": old }),
-    })
+    }.with_log(ctx, Some(log_id)))
 }
 
 pub(super) fn unsorted_chats(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

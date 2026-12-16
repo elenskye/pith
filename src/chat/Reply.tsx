@@ -15,7 +15,6 @@ import { Sidenote } from "@/chat/Sidenote";
 import { Plan, Status } from "@/chat/Status";
 import { AskedLine } from "@/chat/cards/AskedLine";
 import { DeliverCard } from "@/chat/cards/DeliverCard";
-import { SkillCard } from "@/chat/cards/SkillCard";
 import { UndoRow } from "@/chat/cards/UndoRow";
 import { ChangeRows } from "@/chat/cards/ChangeRow";
 
@@ -196,7 +195,6 @@ export function Reply({ msg, conv, first, retry }: { msg: ChatMessage; conv: str
       )}
       {b.mock && <span className="mock-tag">模拟</span>}
       {b.delivery && <DeliverCard delivery={b.delivery} />}
-      {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
       <ChangeRows changes={b.changes} conv={conv}>
         {b.undo && b.undo.files.length > 0 && <UndoRow undo={b.undo} conv={conv} position={msg.position} />}
       </ChangeRows>

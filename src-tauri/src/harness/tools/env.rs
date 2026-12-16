@@ -11,7 +11,7 @@ use crate::gateway::images::Image;
 /// 工具要碰的外面的东西（App 里是数据库和本机模型；测试里是假的）
 pub trait Env: Send + Sync {
     /// Pith 自有工具（3.4.0 第 2 期，`pith_tools`）：和 MCP 同一条路，App 里带上这段对话（`pith_tools::Ctx` 的 `conversation`、`host`）。
-    /// 权限管的写工具（`pith_library_*`）不走这里，走 `change_plan`、`change_apply`
+    /// 改文献库的写工具走 `change_plan`、`change_apply`
     fn pith(&self, name: &str, _input: &Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         Err(crate::pith_tools::ToolError { kind: "not_found".into(), message: format!("这里用不了 {name}。"), hint: String::new(), retry: false, details: None })
     }

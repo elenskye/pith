@@ -313,13 +313,13 @@ pub(crate) enum Family {
 
 impl Family {
     const ALL: [Self; 7] = [
+        Self::Pith,
         Self::Claude,
         Self::ChatGpt,
         Self::Gemini,
         Self::Agy,
         Self::Muse,
         Self::Other,
-        Self::Pith,
     ];
 
     pub(crate) fn from_client_name(name: &str) -> Self {
@@ -378,6 +378,15 @@ impl Family {
 pub(crate) struct Out {
     pub(crate) text: String,
     pub(crate) data: Value,
+}
+
+impl Out {
+    fn with_log(mut self, ctx: &Ctx<'_>, log_id: Option<String>) -> Self {
+        if ctx.host.is_some() && let Some(log_id) = log_id {
+            self.data["log_id"] = Value::String(log_id);
+        }
+        self
+    }
 }
 
 #[derive(Debug, Serialize)]

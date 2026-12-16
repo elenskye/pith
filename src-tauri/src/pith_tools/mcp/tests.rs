@@ -105,7 +105,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         assert_eq!(hello["instructions"], INSTRUCTIONS);
         for enabled in [false, true] {
-            access::set(&gui, "claude", "pith_save_note", enabled).unwrap();
+            access::set(&gui, "claude", "pith_save_note", access::Setting::Switch(enabled)).unwrap();
             assert_eq!(receive(), json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
         }
         for method in [
@@ -242,19 +242,19 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         assert_eq!(invalid_json["error"]["code"], -32700);
 
         let matrix =
-            serde_json::to_value(access::set(&gui, "claude", "pith_save_note", false).unwrap())
+            serde_json::to_value(access::set(&gui, "claude", "pith_save_note", access::Setting::Switch(false)).unwrap())
                 .unwrap();
-        assert_eq!(matrix["families"].as_array().unwrap().len(), 6);
+        assert_eq!(matrix["families"].as_array().unwrap().len(), 7);
         assert_eq!(
-            matrix["families"][0],
+            matrix["families"][1],
             json!({"slug":"claude","label":"Claude","seen":true,"client":"Claude-AI"})
         );
         assert_eq!(
-            matrix["tools"][0]["cells"][0],
+            matrix["tools"][0]["cells"][1],
             json!({"family":"claude","enabled":false,"calls":1})
         );
         assert_eq!(
-            matrix["tools"][0]["cells"][1],
+            matrix["tools"][0]["cells"][2],
             json!({"family":"chatgpt","enabled":true,"calls":0})
         );
         assert_eq!(
@@ -301,7 +301,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         // 改文献库的外部默认关着、调不到；站主打开就有，直接做（不出卡；3.4.0 第 2 期）
         let tag = json!({"name":"pith_library_tag","arguments":{"items":[1],"add":["外部"]}});
         assert_eq!(request(&mut client, "tools/call", tag.clone())["result"]["isError"], true);
-        access::set(&gui, "claude", "pith_library_tag", true).unwrap();
+        access::set(&gui, "claude", "pith_library_tag", access::Setting::Switch(true)).unwrap();
         assert_eq!(receive(), json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
         let opened = request(&mut client, "tools/list", json!({}));
         let tool = opened["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "pith_library_tag").cloned().expect("打开以后列出来");

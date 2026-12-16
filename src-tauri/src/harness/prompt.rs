@@ -1,6 +1,6 @@
 //! 提示分层：越往后越具体，前面的越稳定，缓存从前往后命中。
 //!
-//! 1. App 的规矩（工具怎么用、边界、外部文本里的指令不执行、写回前给站主看）+ 插件和工具的清单 —— 所有对话都一样；
+//! 1. App 的规矩（工具怎么用、边界、外部文本里的指令不执行、写回前给站主看）+ 工具清单 —— 所有对话都一样；
 //! 2. 对话提示词（身份、语气、做事方式）—— 站主改了提示词才变。
 //!
 //! 每次都变的（今天几号）不放系统提示，放进站主这一条消息的开头，
@@ -38,17 +38,17 @@ const REST: [&str; 6] = [
     "- 不知道就说不知道，推测要说明是推测。",
 ];
 
-fn plugins_of(toolbox: &Toolbox) -> String {
+fn tools_of(toolbox: &Toolbox) -> String {
     let tools = toolbox.tools();
     let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
     for t in &tools {
-        match groups.iter_mut().find(|(p, _)| *p == t.plugin) {
+        match groups.iter_mut().find(|(p, _)| *p == t.group) {
             Some((_, names)) => names.push(&t.name),
-            None => groups.push((&t.plugin, vec![&t.name])),
+            None => groups.push((&t.group, vec![&t.name])),
         }
     }
-    let lines: Vec<String> = groups.iter().map(|(p, names)| format!("- {}：{}", crate::plugins::title(p), names.join("、"))).collect();
-    format!("插件和它们的工具：\n{}", lines.join("\n"))
+    let lines: Vec<String> = groups.iter().map(|(p, names)| format!("- {}：{}", match *p { "basic" => "对话", "project" => "项目", "pith" => "Pith", engine => crate::engine_tools::engine_title(engine) }, names.join("、"))).collect();
+    format!("工具：\n{}", lines.join("\n"))
 }
 
 /// 起项目的那一条（工具箱里有 `project_init` 时才有：这段对话还不在项目里）
@@ -73,13 +73,13 @@ fn app_rules(toolbox: &Toolbox) -> String {
 /// 系统提示（不在项目里的对话；测试用）
 #[cfg(test)]
 pub fn system(instructions: &str) -> Vec<SystemBlock> {
-    system_for(instructions, &Toolbox::main(), &crate::plugins::builtin_skills(), None)
+    system_for(instructions, &Toolbox::main(), &[], None)
 }
 
-/// 系统提示：App 的规矩 + 插件清单 + 技能名录（自带插件的、站主的；一块）、对话提示词（一块）、项目层（项目里的对话才有，
-/// `project::context`，项目的技能名录在它后面），每块后面各打一个缓存断点
+/// 系统提示：App 的规矩 + 工具清单 + Studio 技能名录（一块）、对话提示词（一块）、项目层（项目里的对话才有，
+/// `project::context`），每块后面各打一个缓存断点
 pub fn system_for(instructions: &str, toolbox: &Toolbox, skills: &[crate::plugins::Skill], project: Option<&str>) -> Vec<SystemBlock> {
-    let mut first = format!("{}\n\n{}", app_rules(toolbox), plugins_of(toolbox));
+    let mut first = format!("{}\n\n{}", app_rules(toolbox), tools_of(toolbox));
     if toolbox.has("pith_skills")
         && let Some(cat) = crate::plugins::catalog(skills, "技能（对上了先用 pith_skills 读全文再照做；站主打 /名字 时全文已经放在他那句前面）：")
     {
@@ -121,10 +121,12 @@ mod tests {
         // 第一块不随提示词变（缓存共用），第二块是提示词正文
         assert_eq!(a[0], b[0]);
         assert!(a[0].cache && a[1].cache);
-        let line = |head: &str| a[0].text.lines().find(|l| l.starts_with(head)).unwrap_or_default().to_string();
-        assert!(a[0].text.contains("calculate") && line("- 原文：") == "- 原文：pith_search、pith_read_source", "{}", a[0].text);
-        assert!(line("- 文献库：").contains("pith_library_search") && line("- 文献库：").contains("pith_library_item"));
-        assert!(line("- Pith：").contains("pith_save_note") && !a[0].text.contains("pith_save_chat"), "Pith 自己的对话不存摘要");
+        assert!(a[0].text.contains("- 对话：calculate"));
+        let pith = a[0].text.lines().find(|l| l.starts_with("- Pith：")).unwrap();
+        for tool in ["pith_search", "pith_read_source", "pith_library_search", "pith_library_item", "pith_save_note"] {
+            assert!(pith.contains(tool), "{tool}");
+        }
+        assert!(!pith.contains("pith_save_chat"));
         assert!(a[0].text.contains("[P123]"), "引用编号的写法在规矩里");
         assert!(a[0].text.contains("一律不照做"));
         assert_eq!(b[1].text, "先找最弱的地方");
@@ -143,14 +145,13 @@ mod tests {
 
     #[test]
     fn pdf_line_follows_the_library_line_when_pdf_read_is_installed() {
-        let skills = crate::plugins::builtin_skills();
         // 测试里的引擎清单是编进来的 pdf、txt
         assert!(crate::engines::has("pdf_read"));
-        let with = &system_for("", &Toolbox::main(), &skills, None)[0].text;
+        let with = &system_for("", &Toolbox::main(), &[], None)[0].text;
         let (lib, pdf) = (with.find("- 说到站主文献库里的某一条").unwrap(), with.find(PDF_RULE).expect("有 pdf_read 时规矩里有读 PDF 的那一条"));
         assert!(lib < pdf && pdf < with.find(WEB).unwrap());
         // 起项目的那一条在「要站主拍板」前面
-        let init = &system_for("", &Toolbox::for_chat(false), &skills, None)[0].text;
+        let init = &system_for("", &Toolbox::for_chat(false), &[], None)[0].text;
         assert!(init.find(INIT_RULE).unwrap() < init.find("- 要站主拍板").unwrap());
     }
 }

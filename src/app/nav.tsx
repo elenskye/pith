@@ -16,13 +16,13 @@ export type ChatTarget =
   | { kind: "project"; project: string };
 
 /** 设置各页 */
-export type SetSection = "projects" | "agent" | "plugins" | "kb" | "keys" | "cli" | "engine-tools" | "pith-tools" | "presets" | "usage" | "word" | "import" | "data" | "look";
+export type SetSection = "projects" | "agent" | "skills" | "kb" | "keys" | "cli" | "engine-tools" | "pith-tools" | "presets" | "usage" | "word" | "import" | "data" | "look";
 
 /** 设置各页的名字，按枝桠上的顺序（设置页、⌘K 都从这里取） */
 export const SET_PAGES: [SetSection, string][] = [
   ["projects", "项目"],
   ["agent", "Agent"],
-  ["plugins", "插件"],
+  ["skills", "技能"],
   ["kb", "检索"],
   ["keys", "API 接口"],
   ["cli", "命令行工具"],

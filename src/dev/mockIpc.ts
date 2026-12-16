@@ -3,6 +3,7 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { bookHandlers } from "./mockBook";
+import { pithToolFamilies, pithToolsMatrix, setPithTool } from "./mockHandbook";
 import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
@@ -35,7 +36,6 @@ import type {
   ListQuery,
   ListRow,
   PdfHit,
-  PithToolsMatrix,
   McpRemoteAsk,
   McpRemoteView,
   LookupChange,
@@ -569,58 +569,10 @@ const mcpRemote: McpRemoteView = {
 let mcpAsk: McpRemoteAsk | null = null;
 let mcpAskUntil = 0;
 
-const pithToolFamilies: PithToolsMatrix["families"] = [
-  { slug: "claude", label: "Claude", seen: true, client: "Claude-AI" },
-  { slug: "chatgpt", label: "ChatGPT", seen: false, client: null },
-  { slug: "gemini", label: "Gemini", seen: false, client: null },
-  { slug: "agy", label: "AGY", seen: false, client: null },
-  { slug: "muse", label: "Muse", seen: false, client: null },
-  { slug: "other", label: "其他", seen: false, client: null },
-];
-const pithToolRows: PithToolsMatrix["tools"] = ([
-  ["pith_save_note", "存笔记", 12],
-  ["pith_save_skill", "存技能", 0],
-  ["pith_skills", "读技能", 0],
-  ["pith_save_chat", "存对话", 3],
-  ["pith_activate", "激活脉", 0],
-  ["pith_search", "搜 Studio 和原文", 28],
-  ["pith_read", "读一个点", 9],
-  ["pith_read_source", "读原文", 4],
-  ["pith_library_search", "搜文献库", 0],
-  ["pith_citation", "拿题录", 0],
-  ["pith_merge_notes", "合并笔记", 0],
-  ["pith_supersede", "标记取代", 0],
-  ["pith_unsorted_chats", "列未整理的旧对话", 0],
-  ["pith_report_typeset", "排版报告", 0],
-  ["pith_report_templates", "报告模板", 0],
-  ["pith_format_spec", "排版规范", 0],
-  ["pith_format_plan", "排版计划", 0],
-  ["pith_format_apply", "应用排版", 0],
-  ["pith_library_item", "看条目", 0],
-  ["pith_web_search", "联网搜", 0],
-  ["pith_web_fetch", "取网页", 0],
-  ["pith_web_find", "在网页里找", 0],
-  ["pith_library_update", "改条目", 0],
-  ["pith_library_tag", "加减标签", 0],
-  ["pith_library_collect", "放进集合", 0],
-  ["pith_library_merge", "合并重复", 0],
-  ["pith_library_trash", "移进回收站", 0],
-  ["pith_library_complete", "补全条目", 0],
-] as const).map(([name, title, calls]) => ({
-  name, title, paid: name === "pith_web_search",
-  // 外部默认关：花钱的搜、改文献库的（后端 pith_tools::access）
-  cells: pithToolFamilies.map(({ slug }) => ({ family: slug, enabled: name !== "pith_web_search" && !/^pith_library_(?:update|tag|collect|merge|trash|complete)$/.test(name), calls: slug === "claude" ? calls : 0 })),
-}));
-const pithToolsMatrix = (): PithToolsMatrix => ({
-  families: pithToolFamilies.map((family) => ({ ...family })),
-  tools: pithToolRows.map((tool) => ({ ...tool, cells: tool.cells.map((cell) => ({ ...cell })) })),
-  command: `${info.studioDir}/CLI/bin/pith-mcp`,
-});
-
 const engineCallers: EngineToolsMatrix["callers"] = [
   { id: "pith", name: "Pith", kind: "app" },
   { id: "pomelo", name: "Pomelo", kind: "app" },
-  ...pithToolFamilies.map(({ slug, label }) => ({ id: slug, name: label, kind: "agent" as const })),
+  ...pithToolFamilies.filter(({ slug }) => slug !== "pith").map(({ slug, label }) => ({ id: slug, name: label, kind: "agent" as const })),
 ];
 const engineGroups: EngineToolsMatrix["groups"] = ([
   ["pdf", "PDF", [
@@ -900,12 +852,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
     }
     return engineToolsMatrix();
   },
-  pith_tools_matrix: pithToolsMatrix,
-  pith_tools_set: ({ family, tool, enabled }) => {
-    const cell = pithToolRows.find((row) => row.name === tool)?.cells.find((cell) => cell.family === family);
-    if (!cell || typeof enabled !== "boolean") throw new Error("找不到这个客户端或工具。");
-    cell.enabled = enabled;
-    return pithToolsMatrix();
+  pith_tools_matrix: () => pithToolsMatrix(`${info.studioDir}/CLI/bin/pith-mcp`),
+  pith_tools_set: ({ family, tool, value }) => {
+    setPithTool(family, tool, value);
+    return pithToolsMatrix(`${info.studioDir}/CLI/bin/pith-mcp`);
   },
   mcp_remote_view: () => {
     if (mcpRemote.pair && mcpRemote.pair.until <= Date.now() / 1000) mcpRemote.pair = null;

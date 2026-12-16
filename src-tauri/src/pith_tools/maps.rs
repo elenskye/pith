@@ -114,7 +114,7 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         agent::EditError::Change(e) => change_error(e),
     };
     if args["create"].as_bool() == Some(true) {
-        let (name, changes) = agent::create(
+        let (name, changes, log_id) = agent::create(
             data,
             &studio,
             args["map"].as_str().unwrap(),
@@ -127,7 +127,7 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         return Ok(Out {
             text: format!("新建了导图「{name}」"),
             data: json!({ "map": name, "sheet": 1, "added": changes.added, "changed": 0, "moved": 0, "removed": 0 }),
-        });
+        }.with_log(ctx, Some(log_id)));
     }
     let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
     let n = sheet(args).unwrap_or(1);
@@ -136,8 +136,8 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         sheet: Some(n),
         rev: args["rev"].as_str(),
     };
-    let (c, written) = agent::edit(data, &studio, target, md, who).map_err(wrap)?;
-    let text = if !written {
+    let (c, log_id) = agent::edit(data, &studio, target, md, who).map_err(wrap)?;
+    let text = if log_id.is_none() {
         format!("导图「{name}」第 {n} 张画布没有改动")
     } else {
         format!(
@@ -148,14 +148,14 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out {
         text,
         data: json!({ "map": name, "sheet": n, "added": c.added, "changed": c.changed, "moved": c.moved, "removed": c.removed }),
-    })
+    }.with_log(ctx, log_id))
 }
 
 pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
     let ops = args["ops"].as_array().unwrap();
     let n = sheet(args).unwrap_or(1);
-    let written = agent::patch(
+    let log_id = agent::patch(
         &ctx.state.paths.root,
         &ctx.state.studio(),
         agent::Target {
@@ -177,6 +177,7 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         )),
         agent::PatchError::Change(e) => change_error(e),
     })?;
+    let written = log_id.is_some();
     let text = if written {
         format!("改好了导图「{name}」第 {n} 张画布（{} 条）", ops.len())
     } else {
@@ -185,7 +186,7 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out {
         text,
         data: json!({ "map": name, "sheet": n, "ops": ops.len(), "written": written }),
-    })
+    }.with_log(ctx, log_id))
 }
 
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

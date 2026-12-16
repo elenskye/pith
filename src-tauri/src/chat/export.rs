@@ -4,7 +4,7 @@
 //! - 同一段对话始终是同一个文件：库里记着它的相对路径（`conversations.path`），标题变了就改名（新名字被占着就留原名）。
 //!   文件不在了（站主挪走、删了）就照现在的名字新写一份。
 //! - 内容：头部 YAML（`id`、`client: pith`、`model`、`created`、`updated`、`title`、`sources`、`notes`）。
-//!   `sources` 记这一支引过的编号，`notes` 暂为空。正文是看着的这一支，站主和回答交替
+//!   `sources` 记这一支引过的编号，`notes` 记这一支存出的笔记编号。正文是看着的这一支，站主和回答交替
 //!   （`## 你` / `## Pith`），回答里的 `[n]` 照原样；文末「出处」列这一支引过的（编号 → 题名、位置、网址）。工具过程不写。
 //! - 删对话只删库里的，这份文件留着。
 
@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::store::{self, Conversation};
 use crate::common::err;
+use crate::gateway::{Message, Part, catalog};
 use crate::studio::Studio;
 
 /// YAML 里的一个值：一律写成双引号字符串
@@ -37,7 +38,19 @@ fn answer_text(body: &Value) -> String {
 
 /// 整段对话的 Markdown
 pub fn render(conv: &Conversation) -> String {
-    let model = conv.messages.iter().rev().filter(|m| m.author != "you").find_map(|m| m.body.get("model").and_then(Value::as_str).filter(|s| !s.is_empty())).unwrap_or("");
+    let last = conv.messages.iter().rev().filter(|m| m.author != "you")
+        .map(|m| &m.body)
+        .find(|b| ["apiModel", "model"].iter().any(|k| b[k].as_str().is_some_and(|s| !s.is_empty())));
+    let model = last.and_then(|body| {
+        if let Some(api) = body["apiModel"].as_str().filter(|s| !s.is_empty()) {
+            return Some(api);
+        }
+        let label = body["model"].as_str()?;
+        // 老回答只存了显示名。只有模型清单能唯一对上时，才补官方编号。
+        let models = catalog::models();
+        let mut matches = models.iter().filter(|m| m.label == label || m.api_model == label).map(|m| m.api_model);
+        matches.next().filter(|first| matches.all(|next| next == *first))
+    }).unwrap_or("");
     let mut out = String::from("---\n");
     for (k, v) in [("id", conv.uid.as_str()), ("client", "pith"), ("model", model), ("created", conv.created_at.as_str()), ("updated", conv.updated_at.as_str()), ("title", conv.title.as_str())] {
         out.push_str(&format!("{k}: {}\n", quoted(v)));
@@ -47,7 +60,28 @@ pub fn render(conv: &Conversation) -> String {
         .flat_map(|m| m.body["cites"].as_array().into_iter().flatten())
         .filter_map(|cite| cite["handle"].as_str())
         .filter(|handle| seen.insert(*handle)).collect();
-    out.push_str(&format!("sources: {}\nnotes: []\n---\n", serde_json::json!(handles)));
+    let mut note_ids = Vec::new();
+    let mut seen = HashSet::new();
+    for m in conv.messages.iter().filter(|m| m.author != "you") {
+        let turns: Vec<Message> = serde_json::from_value(m.body["transcript"].clone()).unwrap_or_default();
+        let mut calls = HashSet::new();
+        for part in turns.iter().flat_map(|turn| &turn.parts) {
+            match part {
+                Part::ToolCall { call_id, name, .. } if name == "pith_save_note" => { calls.insert(call_id); }
+                Part::ToolResult { call_id, output, is_error: false, .. } if calls.remove(call_id) => {
+                    // Ask 确认后同一个结果前面会多一句确认文字。
+                    if let Some((id, _)) = output.lines().next().and_then(|line| line.split_once("已存笔记 "))
+                        .and_then(|(_, rest)| rest.split_once(" · "))
+                        && crate::notes::id_parts(id).is_some() && seen.insert(id.to_string())
+                    {
+                        note_ids.push(id.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out.push_str(&format!("sources: {}\nnotes: {}\n---\n", serde_json::json!(handles), serde_json::json!(note_ids)));
     let mut sources: BTreeMap<usize, String> = BTreeMap::new();
     for m in &conv.messages {
         if m.author == "you" {
@@ -150,7 +184,7 @@ mod tests {
     const NOW: &str = "2026-11-25T10:00:00.000Z";
 
     fn reply(text: &str, cites: Value) -> Value {
-        json!({ "steps": [{ "agent": "think", "text": "工具过程" }], "paragraphs": text.split("\n\n").collect::<Vec<_>>(), "cites": cites, "model": "DeepSeek V3", "transcript": [] })
+        json!({ "steps": [{ "agent": "think", "text": "工具过程" }], "paragraphs": text.split("\n\n").collect::<Vec<_>>(), "cites": cites, "model": "日常模型", "apiModel": "deepseek-flash", "transcript": [] })
     }
 
     fn files(s: &Studio) -> Vec<String> {
@@ -174,7 +208,7 @@ mod tests {
         let rel = write(&c, &s, &uid).unwrap();
         assert_eq!(rel, format!("Chats/Pith/2026-11-25 分工为什么受市场范围限制 {tail}.md"));
         let text = std::fs::read_to_string(s.abs(&rel).unwrap()).unwrap();
-        assert!(text.starts_with(&format!("---\nid: \"{uid}\"\nclient: \"pith\"\nmodel: \"DeepSeek V3\"\ncreated: \"{NOW}\"\n")), "{text}");
+        assert!(text.starts_with(&format!("---\nid: \"{uid}\"\nclient: \"pith\"\nmodel: \"deepseek-flash\"\ncreated: \"{NOW}\"\n")), "{text}");
         assert!(text.contains("title: \"分工为什么受市场范围限制\"\nsources: [\"P17\"]\nnotes: []\n---\n"));
         assert!(text.contains("\n## 你\n\n斯密怎么说？\n\n## Pith\n\n因为分工靠交换 [1]。\n\n市场小就分不细。\n"), "{text}");
         assert!(text.ends_with("\n## 出处\n\n[1] 《国富论》 斯密 第 1 篇第 3 章 · 第 17 页\n"), "{text}");
@@ -186,10 +220,23 @@ mod tests {
             { "n": 2, "handle": "W45", "kind": "网页", "src": "示例市统计公报", "loc": "example.org · 取于 2026-11-25", "url": "https://example.org/a" },
             { "n": 1, "handle": "P17" }
         ]);
-        store::add_message(&c, &uid, store::ASSISTANT, &reply("公报里也这么写 [2]。", web), NOW).unwrap();
+        let mut answer = reply("公报里也这么写 [2]。", web);
+        use crate::gateway::Role;
+        let call = |id: &str, name: &str| Part::ToolCall { call_id: id.into(), name: name.into(), input: json!({}), signature: None };
+        let result = |id: &str, text: &str, is_error| Part::ToolResult { call_id: id.into(), output: text.into(), is_error, images: vec![] };
+        answer["transcript"] = json!([
+            Message { role: Role::Assistant, parts: vec![call("a", "pith_save_note"), call("b", "pith_save_note"), call("c", "pith_save_note"), call("d", "pith_read")] },
+            Message { role: Role::User, parts: vec![
+                result("a", "已存笔记 n-20261125-0001 · `Notes/一.md`", false),
+                result("b", "站主确认了。已存笔记 n-20261125-0001 · `Notes/一.md`", false),
+                result("c", "已存笔记 n-20261125-0002 · `Notes/二.md`", true),
+                result("d", "已存笔记 n-20261125-0003 · `Notes/三.md`", false),
+            ] },
+        ]);
+        store::add_message(&c, &uid, store::ASSISTANT, &answer, NOW).unwrap();
         assert_eq!(write(&c, &s, &uid).unwrap(), rel);
         let text = std::fs::read_to_string(s.abs(&rel).unwrap()).unwrap();
-        assert!(text.contains("sources: [\"P17\",\"W45\"]\n"));
+        assert!(text.contains("sources: [\"P17\",\"W45\"]\nnotes: [\"n-20261125-0001\"]\n"));
         assert!(text.contains("[2] 「示例市统计公报」 example.org · 取于 2026-11-25 https://example.org/a\n"), "{text}");
         assert_eq!(files(&s).len(), 1);
 
@@ -205,7 +252,7 @@ mod tests {
         write(&c, &s, &uid).unwrap();
         let text = std::fs::read_to_string(s.abs(&renamed).unwrap()).unwrap();
         assert!(text.contains("换个问法") && text.contains("另一支的回答。") && !text.contains("公报里也这么写"), "{text}");
-        assert!(text.contains("sources: [\"P17\"]\n"));
+        assert!(text.contains("sources: [\"P17\"]\nnotes: []\n"));
         store::show_variant(&c, &uid, 3).unwrap();
         write(&c, &s, &uid).unwrap();
         let text = std::fs::read_to_string(s.abs(&renamed).unwrap()).unwrap();

@@ -355,6 +355,7 @@ mod tests {
         for (name, content) in [
             ("pith-curate", include_str!("pith_tools/skills/pith-curate.md")),
             ("pith-scripts", include_str!("pith_tools/skills/pith-scripts.md")),
+            ("pith-format", include_str!("pith_tools/skills/pith-format.md")),
             ("pith-maps", include_str!("pith_tools/skills/pith-maps.md")),
             ("pith-review", include_str!("pith_tools/skills/pith-review.md")),
         ] {
@@ -364,7 +365,7 @@ mod tests {
         }
         let mut names: Vec<_> = crate::plugins::user_skills(&first.skills()).into_iter().map(|skill| skill.name).collect();
         names.sort();
-        assert_eq!(names, ["pith-curate", "pith-maps", "pith-review", "pith-scripts"]);
+        assert_eq!(names, ["pith-curate", "pith-format", "pith-maps", "pith-review", "pith-scripts"]);
 
         let removed = first.skills().join("pith-curate");
         std::fs::remove_dir_all(&removed).unwrap();
@@ -373,7 +374,7 @@ mod tests {
         assert!(!removed.exists());
 
         let next = Studio::new(dir.join("Other Studio"));
-        let custom = next.skills().join("pith-curate/SKILL.md");
+        let custom = next.skills().join("pith-format/SKILL.md");
         std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
         std::fs::write(&custom, "站主自己的技能。").unwrap();
         crate::metadata::put_setting(&c, HOME_KEY, next.root.to_str()).unwrap();

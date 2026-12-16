@@ -21,7 +21,6 @@ pub mod notebook;
 pub mod read;
 pub mod roots;
 pub mod secrets;
-pub mod skills;
 pub mod store;
 pub mod sweep;
 pub mod undo;

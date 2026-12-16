@@ -132,8 +132,6 @@ pub struct Outcome {
     pub asks: Vec<Asked>,
     /// 停在最后一张卡上等站主（点了停、App 退出）：`turns` 停在那次调用，答了从它的结果接着开一回
     pub waiting: bool,
-    /// 提议写的项目技能（2.0.0 第 5 期，`project::skills`）：一回里最后一份
-    pub skill: Option<serde_json::Value>,
     pub ending: Ending,
     /// 界面上跟在结束词后面的：出错、超了月上限的原因，拒答时模型给的原因；别的结束只有结束词（`why` 给模型看的另算）
     pub note: Option<String>,
@@ -313,9 +311,6 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             if let Some(a) = r.ask.take() {
                 cards.push((parts.len(), a));
             }
-            if let Some(k) = r.skill.take() {
-                out.skill = Some(k);
-            }
             // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有）
             let entry = seen.entry(format!("{name}:{input}")).or_insert((String::new(), 0));
             if entry.0 == r.output && !asking {
@@ -391,7 +386,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
                     retired = true;
                 }
                 ask::Reply::Unavailable(why) if change => set(&mut parts, format!("这张改库卡没给站主（{why}），库没改。"), true),
-                // 问不了站主：结果末尾都是「自己判断」那一句（插件的「先问」当跳过）
+                // 问不了站主：结果末尾都是「自己判断」那一句
                 ask::Reply::Unavailable(why) => set(&mut parts, if why.ends_with(ask::ON_YOUR_OWN) { why } else { format!("{why}{}", ask::ON_YOUR_OWN) }, true),
             }
         }

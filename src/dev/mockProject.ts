@@ -74,7 +74,7 @@ export function createProject(path: string | null, name: string, slug: string, k
   if (empty && !kind) throw "空文件夹要选一种类型。";
   const p = make({ name: name.trim(), slug: slug || root.split("/").pop()!.toLowerCase(), kind: kind || null, root, initialized: empty, createdAt: now(), updatedAt: now() });
   projects.push(p);
-  const wrote = empty ? ["CLAUDE.md", "AGENTS.md", "docs/", "skills/", ".pith/", ".claude/", ".agents/"] : [];
+  const wrote = empty ? ["CLAUDE.md", "AGENTS.md", "docs/", ".pith/"] : [];
   return { project: structuredClone(p), how: empty ? "initialized" : "attached", wrote };
 }
 

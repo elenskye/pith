@@ -1,10 +1,14 @@
-// 工具的小图标（说明书、插件小窗共用）：照名字的前缀挑一个 Lucide；影响（只读 / 会写 / 花钱）一个小记号。
-import { BookOpen, Calculator, Coins, Eye, FilePen, FileText, FileType, FolderSearch, Globe, Library, ListChecks, MessageCircleQuestionMark, PenLine, Quote, Sheet, SlidersHorizontal, Sparkles, Terminal, Wrench, type LucideIcon } from "lucide-react";
+// 工具的小图标（说明书和改动行共用）：照名字的前缀挑一个 Lucide；影响（只读 / 会写 / 花钱）一个小记号。
+import { BookOpen, Calculator, Coins, Eye, FilePen, FileText, FileType, FolderSearch, Globe, Map, NotebookPen, Save, Library, ListChecks, MessageCircleQuestionMark, PenLine, Quote, Sheet, SlidersHorizontal, Sparkles, Terminal, Wrench, type LucideIcon } from "lucide-react";
 import type { HandbookTool } from "@/shared/ipc";
 
 const TOOL_ICONS: [RegExp, LucideIcon][] = [
   [/^(?:pith_)?library_|zotero|^pith_citation$/, Library],
-  [/^kb_(?:search|read)$|^pith_(?:search|read_source)$/, BookOpen],
+  [/^(?:kb_(?:search|read)|pith_(?:search|read|read_source|activate))$/, BookOpen],
+  [/^pith_map_/, Map],
+  [/^pith_(?:report|format)_/, FileType],
+  [/^pith_(?:save_note|merge_notes|supersede)$/, NotebookPen],
+  [/^pith_save_chat$/, Save],
   [/^(?:pith_)?web_|search/, Globe],
   [/^pdf_|^txt_/, FileText],
   [/^word_/, FileType],

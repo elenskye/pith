@@ -2,7 +2,7 @@
 //! （agent-engine，`engine-core` 的 runtime）。启动后第一次用到时读一次 `engine tools`，读成了这次启动就用它：重装 `engine` 以后
 //! 重开 Pith 就有新工具，设置改了开关也会重读。没读成（没装、太旧、卡住）过 [`RETRY`] 再试。
 //!
-//! - **给哪些**：先看引擎给 Pith 的开关，再套 App 的规矩。清单按引擎分组（`plugin`）。**出新文件**的只给项目里的
+//! - **给哪些**：先看引擎给 Pith 的开关，再套 App 的规矩。清单按引擎分组。**出新文件**的只给项目里的
 //!   主对话（2.0.0 第 6 期）：交回的文件 Pith 写进项目（默认换掉原文件，`save_as` 另存；原文件不在项目里的存进主文件夹），
 //!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。`web_search`、`web_papers`、`web_fetch`、`web_find` 让给 Pith 的 `pith_web_*`。
 //!   Pith 这一家给哪些只在 [`pith_offers`] 一处算：对话、MCP 列 Pith 这一家、「引擎工具」页都调它。
@@ -96,8 +96,6 @@ const WRITE_NOTE: &str = "交回的文件 Pith 直接写进项目：默认换掉
 #[derive(Clone, Debug)]
 pub struct Tool {
     pub engine: String,
-    /// 插件名（「PDF」「文件」「Word」「表格」）
-    pub plugin: String,
     /// 覆盖过的说明和参数
     pub spec: ToolSpec,
     /// 不花钱、不出新文件：一批里并行跑
@@ -192,7 +190,6 @@ impl Catalog {
                 let writes = spec.effects.writes != Writes::None;
                 let read_only = !matches!(spec.cost, Cost::Metered { .. }) && !writes;
                 Some(Tool {
-                    plugin: plugin(&engine),
                     engine,
                     spec,
                     read_only,
@@ -232,10 +229,6 @@ impl Catalog {
     }
 }
 
-/// 引擎那一组的插件名（`defaults/plugins/<名字>/` 的 `engine`）
-fn plugin(engine: &str) -> String {
-    crate::plugins::of_engine(engine)
-}
 
 pub(crate) fn obj(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()

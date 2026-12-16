@@ -421,7 +421,7 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
     // 说明里写着怎么写 file；工具在「文件」一组
     let toolbox = crate::harness::tools::Toolbox::main();
     assert!(toolbox.specs().iter().find(|t| t.name == "txt_read").unwrap().description.contains("FILE-3"));
-    assert_eq!(toolbox.tools().iter().filter(|t| t.plugin == "files").count(), 4);
+    assert_eq!(toolbox.tools().iter().filter(|t| t.group == "txt").count(), 4);
 }
 
 // ---------- 1.3.0 第 4 期：书和图 ----------

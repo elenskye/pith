@@ -5,8 +5,9 @@
 // 撤了以后照文献库的 ⌘Z 刷新全部查询。改文件的那一行（UndoRow）也是这一种行，放在最前面。
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { FolderPlus, Merge, PencilLine, SlidersHorizontal, Tag, Trash2, Undo2, WandSparkles, type LucideIcon } from "lucide-react";
+import { FolderPlus, Merge, PencilLine, SlidersHorizontal, Tag, Trash2, WandSparkles, type LucideIcon } from "lucide-react";
 import { api, type ChatChange } from "@/shared/ipc";
+import { toolIcon } from "@/settings/tools";
 import { useNav } from "@/app/nav";
 
 // 3.4.0 起改库的工具叫 pith_library_*；以前存下的回答里是旧名，照样认
@@ -51,7 +52,7 @@ function ChangeRow({ change, conv }: { change: ChatChange; conv: string }) {
   const nav = useNav();
   const qc = useQueryClient();
   const [working, setWorking] = useState(false);
-  const Icon = ICON[change.tool] ?? Undo2;
+  const Icon = ICON[change.tool] ?? toolIcon(change.tool);
   const undo = async () => {
     setWorking(true);
     try {

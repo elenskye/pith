@@ -60,7 +60,7 @@ impl Toolbox {
             return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
         }
         // 写的工具（文献库、换预设）：权限只在这一处查，真改库只经它（2.0.0 第 14 期）
-        if perms::managed(name).is_some() && self.has(name) {
+        if self.level(name).is_some() && !perms::reads_only(name, input) {
             return perms::call(ctx, self, name, input);
         }
         if self.pith(name).is_some() {
@@ -97,19 +97,6 @@ impl Toolbox {
                 Ok((title, text)) => ToolOut::ok(text, Step::new("read", format!("读了以前的「{}」", short(&title, 24)))),
                 Err(e) => ToolOut::error(e),
             },
-            "project_init" => {
-                let req: crate::project::init::Request = match serde_json::from_value(input.clone()) {
-                    Ok(r) => r,
-                    Err(e) => return ToolOut::error(format!("参数不对：{e}")),
-                };
-                match ctx.env.project_init(&req) {
-                    Ok(text) => {
-                        let what = if text.starts_with("起好了") { format!("起了项目「{}」", short(&req.name, 20)) } else { format!("挂上了项目「{}」", short(&req.name, 20)) };
-                        ToolOut::ok(text, Step::new("save", what))
-                    }
-                    Err(e) => ToolOut::error(format!("项目没起成：{e}")),
-                }
-            }
             "list_directory" | "read_file" | "find_files" | "search_text" | "read_notebook"
             | "undo_round" => {
                 let path = || {
@@ -128,12 +115,7 @@ impl Toolbox {
                     _ => ("save", "撤销了上一回改的文件".to_string()),
                 };
                 match ctx.env.project(name, input, ctx.model.spec().vision()) {
-                    Ok(said) => {
-                        let mut r =
-                            ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images);
-                        r.skill = said.card;
-                        r
-                    }
+                    Ok(said) => ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images),
                     Err(e) => ToolOut::error(e),
                 }
             }
@@ -222,7 +204,7 @@ fn pith_step(name: &str, input: &Value, data: &Value) -> (&'static str, String) 
     }
 }
 
-/// 排版插件工具的状态行
+/// 排版工具的状态行
 fn format_step(name: &str, input: &Value) -> (&'static str, String) {
     let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
     match name {

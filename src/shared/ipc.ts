@@ -678,8 +678,9 @@ export type CliToolView = {
 /** `cli-changed` 事件也带这一份 */
 export type CliStatus = { tools: CliToolView[]; path: boolean; bin: string };
 
-export type PithToolFamily = "claude" | "chatgpt" | "gemini" | "agy" | "muse" | "other";
-export type EngineCaller = "pith" | "pomelo" | PithToolFamily;
+export type OutsideFamily = "claude" | "chatgpt" | "gemini" | "agy" | "muse" | "other";
+export type PithToolFamily = "pith" | OutsideFamily;
+export type EngineCaller = "pomelo" | PithToolFamily;
 export type EngineToolsMatrix = {
   callers: { id: EngineCaller; name: string; kind: "app" | "agent" }[];
   groups: {
@@ -697,26 +698,30 @@ export type EngineToolsMatrix = {
   problem: string | null;
 };
 
+export type PithToolCell = {
+  family: PithToolFamily;
+  enabled: boolean;
+  calls: number;
+  level?: PermLevel;
+  auto?: boolean;
+};
+export type PithToolRow = { name: string; title: string; paid: boolean; cells: PithToolCell[] };
 export type PithToolsMatrix = {
   families: { slug: PithToolFamily; label: string; seen: boolean; client: string | null }[];
-  tools: {
-    name: string;
-    title: string;
-    paid: boolean;
-    cells: { family: PithToolFamily; enabled: boolean; calls: number }[];
-  }[];
+  tools: PithToolRow[];
+  chat: PithToolRow[];
   command: string;
 };
 
 export type McpRemotePair = { code: string; until: number };
-export type McpRemoteAsk = { id: string; name: string; family: PithToolFamily; pair: string };
+export type McpRemoteAsk = { id: string; name: string; family: OutsideFamily; pair: string };
 export type McpRemoteView = {
   on: boolean;
   host: string;
   url: string;
   state: "off" | "starting" | "on" | "failed";
   error: string | null;
-  grants: { id: string; name: string; family: PithToolFamily; used: number }[];
+  grants: { id: string; name: string; family: OutsideFamily; used: number }[];
   pair: McpRemotePair | null;
 };
 
@@ -898,22 +903,8 @@ export type ChatAsked = { card: AskCard; callId: string; answer?: AskAnswer | Ch
 export type ChatChange = { id: string; tool: string; summary: string; undoable: boolean; undone: boolean };
 /** 写的工具的权限（2.0.0 第 14 期）：never 模型看不到、ask 出改库卡、auto 直接做 */
 export type PermLevel = "never" | "ask" | "auto";
-/** 设置 › Agent 权限表的一行。undo = none 的不能 auto；fixed：项目里改文件、跑命令的现有规矩，只看不改 */
-export type PermRow = {
-  tool: string;
-  plugin: string;
-  /** 插件的中文名（plugin.json 的 pith.title） */
-  pluginTitle: string;
-  label: string;
-  writes: "library" | "chat" | "project";
-  undo: "library" | "chat" | "round" | "none";
-  level: PermLevel;
-  fixed: boolean;
-};
-/** 提议写的项目技能（propose_skill）：点「存」才写进 path；saved 是保存路径 */
-export type ChatSkillCard = { name: string; description: string; body: string; path: string; replaces: boolean; saved?: string };
-/** 技能（2.0.0 第 5 期，plugins.rs）：origin 是 plugin:<插件>、user、project */
-export type SkillFile = { name: string; description: string; title: string; origin: string; path: string | null; icon?: string };
+/** Studio 的斜杠技能。 */
+export type SkillFile = { name: string; description: string; title: string; path: string | null; icon?: string };
 /** done 写完 / asked 问了你 / limit 轮数到了 / looping 打转 / stopped 停了 / budget 月上限 / refusal 拒答 / truncated 被截断 / error 出错 */
 export type ChatEnding = "done" | "asked" | "limit" | "looping" | "stopped" | "budget" | "refusal" | "truncated" | "error";
 /** 一条消息的内容：你说的只有 text；Pith 的是状态行、段落（[n] 是编号）、出处、问题卡、交付卡，和这一回用的模型、花的钱、怎么结束的 */
@@ -931,8 +922,6 @@ export type ChatBody = {
   asks?: ChatAsked[];
   /** 停在最后一张卡上等你 */
   waiting?: boolean;
-  /** 提议写的项目技能 */
-  skill?: ChatSkillCard | null;
   delivery?: ChatDelivery | null;
   /** 这一回改了项目里的哪些文件（2.0.0 第 6 期）：回答下面「撤销」 */
   undo?: ChatUndo | null;
@@ -1024,18 +1013,12 @@ export type LoopId = "ask" | "split" | "find" | "read" | "keep";
 /** 一站靠的一样：工具、App 的功能（如引擎的读工具） */
 export type LoopUse = { kind: "tool" | "feature"; id: string; label: string };
 /** 一个工具：effect 是只读 read、会写 write（改库、改文件、出新文件）、花钱 paid（付费的服务） */
-export type HandbookTool = { name: string; plugin: string; effect: "read" | "write" | "paid" };
+export type HandbookTool = { name: string; effect: "read" | "write" | "paid" };
 export type HandbookStation = { id: LoopId; name: string; uses: LoopUse[] };
-/** 技能：builtin 自带插件的（只看，要改先复制一份；plugin 是哪个插件）、user 站主的、project 项目的（project 是项目的 uid、projectName 是名字）。
- *  name 是调用名（自带的是「插件:技能」），title 是 / 单子里写的；body 是正文（不带 `---` 头） */
-export type HandbookSkill = { name: string; title: string; description: string; origin: "builtin" | "user" | "project"; project?: string; projectName?: string; plugin?: string; editable: boolean; icon: string; auto: boolean; body: string };
-/** 插件：icon 是 plugin.json 的 pith.icon（= 插件名，marks/plugins/<icon>）；required 的关不了；tools 是它的工具（引擎那几组照装好的 engine），
- *  skills 是它带的技能的调用名；auto：「自己决定用」开着 */
-export type HandbookPlugin = { name: string; title: string; icon: string; required: boolean; enabled: boolean; auto: boolean; tools: HandbookTool[]; skills: string[] };
+export type HandbookSkill = { name: string; title: string; description: string; editable: boolean; icon: string; auto: boolean; body: string };
 export type Handbook = {
   loop: HandbookStation[];
-  /** 自带的插件（顺序固定） */
-  plugins: HandbookPlugin[];
+  tools: HandbookTool[];
   skills: HandbookSkill[];
 };
 
@@ -1214,10 +1197,7 @@ export const api = {
   chatContext: (uid: string | null, preset: string | null = null) => invoke<ChatContext | null>("chat_context", { uid, preset }),
   /** 现在就压缩（留最后一回完整） */
   chatCompact: (uid: string) => invoke<Chat>("chat_compact", { uid }),
-  /** 提议的项目技能点「存」 */
-  chatSkillSave: (uid: string, position: number) => invoke<Chat>("chat_skill_save", { uid, position }),
-  /** 输入框 / 里列的技能：自带插件的、站主的、这个项目的 */
-  chatSkills: (project: string | null) => invoke<SkillFile[]>("chat_skills", { project }),
+  chatSkills: () => invoke<{ skills: SkillFile[]; projectInit: boolean }>("chat_skills"),
   chatRename: (uid: string, title: string) => invoke<void>("chat_rename", { uid, title }),
   chatDelete: (uid: string) => invoke<void>("chat_delete", { uid }),
   projectList: () => invoke<Project[]>("project_list"),
@@ -1417,28 +1397,16 @@ export const api = {
   modelKeyClear: (which: ApiKeyWhich) => invoke<ModelStatus>("model_key_clear", { which }),
   modelVertexSet: (config: { project: string; location: string }) => invoke<ModelStatus>("model_vertex_set", { config }),
   usageSummary: (conversation?: string | null) => invoke<UsageSummary>("usage_summary", { conversation: conversation ?? null }),
-  /** 设置 › Agent 的权限表（2.0.0 第 14 期）：一行一个会写的工具，加上项目里的现有规矩（fixed） */
-  agentPermissions: () => invoke<PermRow[]>("agent_permissions"),
-  /** 改一个工具的档：不能撤的设 auto、fixed 的报错 */
-  agentPermissionSet: (tool: string, level: PermLevel) => invoke<PermRow[]>("agent_permission_set", { tool, level }),
-  /** 设置 › Agent 的说明书（2.0.0 第 15 期）：循环六站、插件、技能 */
   agentHandbook: () => invoke<Handbook>("agent_handbook"),
-  /** 自带的技能复制一份成站主的，交回新的那张 */
-  skillCopy: (name: string) => invoke<HandbookSkill>("skill_copy", { name }),
-  /** 开、关一个插件（required 的报错）：下一句就生效，交回整本说明书 */
-  pluginSet: (name: string, enabled: boolean) => invoke<Handbook>("plugin_set", { name, enabled }),
-  /** 改站主的、项目的技能（自带的报错）；icon：站主的换图标（空串拿掉，不给不动） */
-  skillSave: (origin: "user" | "project", name: string, body: string, project?: string, icon?: string) => invoke<void>("skill_save", { origin, name, body, project: project ?? null, create: null, icon: icon ?? null }),
+  skillSave: (name: string, body: string) => invoke<void>("skill_save", { name, body, create: null, icon: null }),
   /** 新建一份站主的技能（名字照规矩整理；同名的已经有了报错，不改它） */
-  skillCreate: (name: string, body: string, icon?: string) => invoke<void>("skill_save", { origin: "user", name, body, project: null, create: true, icon: icon || null }),
+  skillCreate: (name: string, body: string, icon?: string) => invoke<void>("skill_save", { name, body, create: true, icon: icon || null }),
   /** 删站主的一个技能，交回整本说明书 */
   skillDelete: (name: string) => invoke<Handbook>("skill_delete", { name }),
   /** 撤销 Studio 的 Skills/ 里最近一回存、删（之后又被改过的先交回来，force 才照样撤销） */
   skillsUndo: (force: boolean) => invoke<UndoReply>("skills_undo", { force }),
   /** 只换站主的一个技能的图标（空的拿掉），正文不动；交回整本说明书 */
   skillIcon: (name: string, icon: string) => invoke<Handbook>("skill_icon", { name, icon }),
-  /** 带技能的插件「自己决定用」开、关（关了只在 /点名 时用），交回整本说明书 */
-  pluginAuto: (name: string, auto: boolean) => invoke<Handbook>("plugin_auto", { name, auto }),
   /** 站主的一个技能「自己决定用」开、关 */
   skillAuto: (name: string, auto: boolean) => invoke<Handbook>("skill_auto", { name, auto }),
   /** 解析成文本的设置（PDF 页数上限、Mathpix 的接口地址） */
@@ -1469,8 +1437,8 @@ export const api = {
     invoke<EngineToolsMatrix>("engine_tools_set", { caller, target, on }),
   engineToolsReset: (caller?: EngineCaller) => invoke<EngineToolsMatrix>("engine_tools_reset", { caller: caller ?? null }),
   pithToolsMatrix: () => invoke<PithToolsMatrix>("pith_tools_matrix"),
-  pithToolsSet: (family: PithToolFamily, tool: string, enabled: boolean) =>
-    invoke<PithToolsMatrix>("pith_tools_set", { family, tool, enabled }),
+  pithToolsSet: (family: PithToolFamily, tool: string, value: boolean | PermLevel) =>
+    invoke<PithToolsMatrix>("pith_tools_set", { family, tool, value }),
   mcpRemoteView: () => invoke<McpRemoteView>("mcp_remote_view"),
   mcpRemoteSet: (on: boolean) => invoke<void>("mcp_remote_set", { on }),
   mcpRemoteHost: (host: string) => invoke<string>("mcp_remote_host", { host }),

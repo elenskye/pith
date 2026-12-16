@@ -1,7 +1,7 @@
-//! 三个排版工具的统一 Rust 核心（对话插件工具 + MCP 工具共用）：
-//! - `spec`（`format_spec` / `pith_format_spec`）
-//! - `plan`（`format_plan` / `pith_format_plan`）
-//! - `apply`（`format_apply` / `pith_format_apply`）
+//! 三个排版工具的统一 Rust 核心（对话和 MCP 共用）：
+//! - `spec`（`pith_format_spec`）
+//! - `plan`（`pith_format_plan`）
+//! - `apply`（`pith_format_apply`）
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;

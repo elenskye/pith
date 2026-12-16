@@ -459,6 +459,11 @@ impl Env for Rec {
         match name {
             "pith_search" => self.note(format!("kb:{}", input["q"].as_str().unwrap_or_default())),
             "pith_web_fetch" => self.note("fetch"),
+            "pith_save_note" => {
+                self.note("save");
+                return Ok(Out { text: "已存笔记 n-20261125-0001".into(), data: json!({}) });
+            }
+
             "pith_web_find" => {
                 self.note("find");
                 return Ok(Out { text: "找到 1 处".into(), data: json!({ "site": "stats.example.gov" }) });
@@ -466,10 +471,6 @@ impl Env for Rec {
             _ => {}
         }
         fake_pith(name, input)
-    }
-    fn project_init(&self, _r: &crate::project::init::Request) -> Result<String, String> {
-        self.note("init");
-        Ok("起好了。".into())
     }
     fn project(&self, name: &str, _i: &serde_json::Value, _v: bool) -> Result<crate::project::act::Said, String> {
         self.note(format!("project:{name}"));
@@ -488,12 +489,12 @@ fn go_in(env: &dyn Env, model: &MockModel, meter: &Meter, question: &str) -> Out
 #[test]
 fn a_batch_runs_in_the_order_written_around_a_changing_call() {
     let env = Rec::default();
-    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("pith_search", json!({ "q": "前" })), ("project_init", json!({ "name": "新项目" })), ("pith_search", json!({ "q": "后" }))]), Turn::text("好")]);
-    let o = go_in(&env, &main, &meter("harness-order"), "先查再起项目再查");
+    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("pith_search", json!({ "q": "前" })), ("pith_save_note", json!({ "markdown": "笔记", "model": "deepseek-flash" })), ("pith_search", json!({ "q": "后" }))]), Turn::text("好")]);
+    let o = go_in(&env, &main, &meter("harness-order"), "先查再存笔记再查");
     assert_eq!(o.ending, Ending::Done);
-    assert_eq!(env.seen(), ["kb:前", "init", "kb:后"]);
+    assert_eq!(env.seen(), ["kb:前", "save", "kb:后"]);
     // 结果还是按调用的顺序
-    assert!(matches!(&o.turns[1].parts[1], Part::ToolResult { output, .. } if output.contains("起好了")));
+    assert!(matches!(&o.turns[1].parts[1], Part::ToolResult { output, .. } if output.contains("已存笔记")));
 }
 
 #[test]

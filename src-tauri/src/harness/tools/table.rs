@@ -8,22 +8,22 @@ use serde_json::{Value, json};
 use crate::harness::perms::Writes;
 
 pub struct Tool {
-    pub plugin: &'static str,
+    pub group: &'static str,
     pub name: &'static str,
     pub description: &'static str,
     pub schema: fn() -> Value,
     pub read_only: bool,
-    /// 改哪（2.0.0 第 14 期）：只读的没有。怎么撤、归不归权限管见 `perms::WRITERS`
+    /// 改哪（2.0.0 第 14 期）：只读的没有。怎么撤、归不归权限管见 `perms::managed`
     pub writes: Option<Writes>,
 }
 
-/// 项目那一组的插件名
+/// 项目工具分组
 pub const PROJECT: &str = "project";
 
 /// 全部工具（顺序固定：缓存的前缀里不能变）
 pub static TOOLS: &[Tool] = &[
     Tool {
-        plugin: "basic",
+        group: "basic",
         name: "calculate",
         description: "精确计算一个算式（加减乘除、括号、百分数如 12%、整数次方 ^）。凡是要算的数都用它，不要心算。结果开头是这次计算的编号（C1、C2……，这段对话里接着编），报告里引这个数写 [C1]。",
         schema: || json!({ "type": "object", "properties": { "expression": { "type": "string", "description": "算式，例如 (1234 - 1000) / 1000 * 100" } }, "required": ["expression"] }),
@@ -31,7 +31,7 @@ pub static TOOLS: &[Tool] = &[
         writes: None,
     },
     Tool {
-        plugin: "basic",
+        group: "basic",
         name: "ask_user",
         description: crate::harness::ask::DESCRIPTION,
         schema: crate::harness::ask::schema,
@@ -39,7 +39,7 @@ pub static TOOLS: &[Tool] = &[
         writes: None,
     },
     Tool {
-        plugin: "basic",
+        group: "basic",
         name: "update_plan",
         description: crate::harness::plan::DESCRIPTION,
         schema: crate::harness::plan::schema,
@@ -47,7 +47,7 @@ pub static TOOLS: &[Tool] = &[
         writes: None,
     },
     Tool {
-        plugin: "basic",
+        group: "basic",
         name: "conversation_read",
         description: "读站主在这一句里用 @ 点名的一段以前的对话（只读）：交回站主说过的话、最后的回答，和那段对话读过、引过的原文编号。只能读点名了的（站主的话里会写 uid），读不了别的。引用里面的原文照样写编号，如 [P123]。",
         schema: || json!({ "type": "object", "properties": { "uid": { "type": "string", "description": "站主点名的那一段的 uid" } }, "required": ["uid"] }),
@@ -56,7 +56,7 @@ pub static TOOLS: &[Tool] = &[
     },
     // 写的工具（2.0.0 第 14 期）：权限只在 `perms::call` 查（Never 的不给、Ask 出改库卡、Auto 直接做）
     Tool {
-        plugin: "basic",
+        group: "basic",
         name: "chat_preset",
         description: "换这段对话下一回起用的模型预设（和输入框下面那个预设按钮一样）：preset 写预设的名字（站主设置里的那些）。只换这段对话用的，别的对话和默认预设都不跟着变。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
         schema: || json!({ "type": "object", "properties": { "preset": { "type": "string", "description": "预设的名字" } }, "required": ["preset"] }),
@@ -64,7 +64,7 @@ pub static TOOLS: &[Tool] = &[
         writes: Some(Writes::Chat),
     },
     Tool {
-        plugin: "basic",
+        group: "basic",
         name: "project_init",
         description: "起一个项目：在一个文件夹里摆好骨架和规矩，或者把一个已有的文件夹挂成项目；这段对话从此属于它。先用 ask_user 一张卡把名字、英文短名、类型、位置和这种类型要问的几句给站主看，他答了再调。文件夹不存在或是空的才写骨架；有东西的只挂上，一个文件都不加。",
         schema: || {
@@ -82,7 +82,7 @@ pub static TOOLS: &[Tool] = &[
     },
     // 项目（2.0.0 第 3 期）：只在对话属于一个项目时给；路径写相对主文件夹的（挂的文件夹写完整路径），走不出项目的文件夹
     Tool {
-        plugin: "project",
+        group: "project",
         name: "list_directory",
         description: "列项目文件夹里有什么（守 .gitignore，不进 .git，软链接标 →、不跟进去）。path 写相对主文件夹的路径，挂的文件夹写完整路径；不写是主文件夹。",
         schema: || json!({ "type": "object", "properties": {
@@ -93,7 +93,7 @@ pub static TOOLS: &[Tool] = &[
         writes: None,
     },
     Tool {
-        plugin: "project",
+        group: "project",
         name: "read_file",
         description: "读项目里的一个文字文件，每行带行号；一次最多 2000 行或 50 KB，长的用 start_line 接着读。PDF、Word、表格这类读不了，用引擎工具（file 写同一个相对路径）。项目的文件夹以外的读不了。",
         schema: || json!({ "type": "object", "properties": {
@@ -105,7 +105,7 @@ pub static TOOLS: &[Tool] = &[
         writes: None,
     },
     Tool {
-        plugin: "project",
+        group: "project",
         name: "find_files",
         description: "按文件名找项目里的文件（glob：*.md、src/**/*.ts），新改的在前，最多 100 个；守 .gitignore。",
         schema: || json!({ "type": "object", "properties": {
@@ -116,7 +116,7 @@ pub static TOOLS: &[Tool] = &[
         writes: None,
     },
     Tool {
-        plugin: "project",
+        group: "project",
         name: "search_text",
         description: "在项目的文件里搜字（默认照原样比，regex 为 true 是正则），守 .gitignore、跳过二进制文件。mode：content 列命中的行（context 带前后几行），files 只列文件，count 每个文件几处。结果多时照提示用 offset 往后翻。",
         schema: || json!({ "type": "object", "properties": {
@@ -135,7 +135,7 @@ pub static TOOLS: &[Tool] = &[
     },
     // Notebook、撤销（`crate::project::{notebook, undo}`）
     Tool {
-        plugin: "project",
+        group: "project",
         name: "read_notebook",
         description: "读项目里的 Jupyter Notebook（.ipynb）：每个单元的代码或文字和输出（文字、出错）；输出里的图给能看图的模型附上（一次最多 6 张）。cells 写单元号：3、1-10、5-。",
         schema: || {
@@ -148,7 +148,7 @@ pub static TOOLS: &[Tool] = &[
         writes: None,
     },
     Tool {
-        plugin: "project",
+        group: "project",
         name: "undo_round",
         description: "撤销这段对话里最近一回改的文件（站主说「撤销这一回」「改回去」时用）：那一回新建的删掉、改的和删的写回原样，别的文件不动；之后又被别人改过的先问站主。撤销本身算在这一回里，还能再撤销。",
         schema: || json!({ "type": "object", "properties": {} }),

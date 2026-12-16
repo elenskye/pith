@@ -1,15 +1,14 @@
-//! 排版规范与计划的存储、原生 `pith-format` 技能维护、旧数据一次性迁移。
+//! 排版规范与计划的存储、旧数据一次性迁移。
 //!
 //! - 规范存在 `Studio/Skills/pith-format/规范/<名>.json`：经 `WriteGuard` 加锁、临时文件改名原子落盘，
 //!   读回时重新 `assemble` 和校验，外面手改坏的标「损坏」不用。
-//! - `Studio/Skills/pith-format/SKILL.md`：原生技能，0444 只读，被改就恢复，不跟软链接。
 //! - 计划存在 `数据目录/format/plans/<编号>.json`：只给本次排版用，不进 Studio。
 //! - 旧数据搬家：启动时把 `数据目录/format/<ULID>/ruleset.json` 转进 `Studio/Skills/pith-format/规范/`，
 //!   搬完在旧目录留 `.migrated` 标记，下次不再搬；旧的运行记录不搬。
 
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -23,13 +22,6 @@ use super::planner::Draft;
 pub const SKILL_FOLDER: &str = "pith-format";
 pub const SPECS_DIR_NAME: &str = "规范";
 const LEGACY_MIGRATED_MARKER: &str = ".migrated";
-const SKILL_MD: &str = include_str!("../pith_tools/skills/pith-format.md");
-
-/// 是不是原生排版技能（`chat/handbook.rs` 和 `pith_save_skill` 据此拦截修改和删除）
-pub fn is_native_skill(folder: &str) -> bool {
-    folder == SKILL_FOLDER
-}
-
 /// 规范名规则（照派生模板）：不能空、不含首尾空白、不以 `.` 开头、不含 `/` `\`、不含控制字符、限 60 字
 pub fn validate_spec_name(name: &str) -> Result<String, String> {
     if name.is_empty()
@@ -44,15 +36,6 @@ pub fn validate_spec_name(name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
-/// 种入并恢复 `Studio/Skills/pith-format/SKILL.md`（0444 只读，不跟软链接）
-pub fn ensure_native_skill(studio: &Studio) -> Result<(), String> {
-    if !studio.root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-        return Err("Studio 请用实际文件夹。".into());
-    }
-    let _guard = WriteGuard::take(studio)?;
-    ensure_native_skill_locked(studio).map_err(|e| format!("存不了原生排版技能：{e}"))
-}
-
 fn ensure_dir_no_symlink(path: &Path) -> io::Result<()> {
     match fs::create_dir(path) {
         Ok(()) => Ok(()),
@@ -62,38 +45,11 @@ fn ensure_dir_no_symlink(path: &Path) -> io::Result<()> {
     }
 }
 
-fn ensure_native_skill_locked(studio: &Studio) -> io::Result<()> {
-    let root = studio.skills();
-    let dir = root.join(SKILL_FOLDER);
-    ensure_dir_no_symlink(&root)?;
-    ensure_dir_no_symlink(&dir)?;
-    let path = dir.join("SKILL.md");
-    let bytes = SKILL_MD.as_bytes();
-    let readonly = Permissions::from_mode(0o444);
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() => {
-            let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path)?;
-            let mut old = Vec::new();
-            file.read_to_end(&mut old)?;
-            if old == bytes && meta.permissions().mode() & 0o777 == 0o444 {
-                return Ok(());
-            }
-        }
-        Ok(_) => return Err(io::Error::other("原生排版技能请用实际文件。")),
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    atomic_write(&path, bytes, Some(readonly))
-}
-
-fn atomic_write(target: &Path, bytes: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
+fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = target.with_file_name(format!(".pith-format-{}.tmp", crate::common::new_uid().map_err(io::Error::other)?));
     let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let result = (|| {
         file.write_all(bytes)?;
-        if let Some(mode) = permissions {
-            file.set_permissions(mode)?;
-        }
         file.sync_all()?;
         fs::rename(&tmp, target)
     })();
@@ -242,7 +198,6 @@ pub fn save_spec(studio: &Studio, spec: &SavedSpec) -> Result<PathBuf, super::to
     use super::tools::ToolErr;
     validate_spec_name(&spec.name).map_err(ToolErr::Invalid)?;
     let _guard = WriteGuard::take(studio).map_err(ToolErr::Failed)?;
-    ensure_native_skill_locked(studio).map_err(|e| ToolErr::Failed(format!("存不了原生排版技能：{e}")))?;
     let dir = specs_dir(studio, true).map_err(ToolErr::Failed)?.expect("create=true 必有目录");
     let target = dir.join(format!("{}.json", spec.name));
     let existing = match find_spec_file(&dir, &spec.name) {
@@ -263,7 +218,7 @@ pub fn save_spec(studio: &Studio, spec: &SavedSpec) -> Result<PathBuf, super::to
 
 fn save_spec_locked(target: &Path, spec: &SavedSpec) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(spec).map_err(|e| e.to_string())?;
-    atomic_write(target, &bytes, None).map_err(|e| format!("存不了规范：{e}"))
+    atomic_write(target, &bytes).map_err(|e| format!("存不了规范：{e}"))
 }
 
 /// 同一把锁内读取、校验和写入。
@@ -286,9 +241,6 @@ pub fn update_spec(
 
 /// 列出全部规范；损坏的也列出来并标 `broken: true`
 pub fn list_specs(studio: &Studio) -> Result<Vec<SpecEntry>, String> {
-    if let Err(e) = ensure_native_skill(studio) {
-        eprintln!("{e}");
-    }
     let Some(dir) = specs_dir(studio, false)? else { return Ok(Vec::new()) };
     let rd = fs::read_dir(&dir).map_err(|e| format!("读不了规范目录：{e}"))?;
     let mut entries = Vec::new();
@@ -531,7 +483,6 @@ pub fn migrate_legacy_rulesets(data_dir: &Path, studio: &Studio) -> Result<usize
     let mut migrated = 0;
     let mut failed = Vec::new();
     if !ids.is_empty() {
-        ensure_native_skill_locked(studio).map_err(|e| format!("搬旧规范前种不了原生技能：{e}"))?;
         let dir = specs_dir(studio, true)?.expect("create=true 必有目录");
         // ID 和规范同一次落盘。重试时连已移进回收站的也算搬过。
         let mut done = std::collections::HashSet::new();
@@ -588,7 +539,7 @@ pub fn migrate_legacy_rulesets(data_dir: &Path, studio: &Studio) -> Result<usize
     if !failed.is_empty() {
         return Err(format!("旧排版规范未搬完：{}", failed.join("；")));
     }
-    atomic_write(&marker, format!("migrated={migrated} at={}\n", crate::text::now_iso()).as_bytes(), None)
+    atomic_write(&marker, format!("migrated={migrated} at={}\n", crate::text::now_iso()).as_bytes())
         .map_err(|e| format!("写不了旧排版规范迁移标记：{e}"))?;
     Ok(migrated)
 }

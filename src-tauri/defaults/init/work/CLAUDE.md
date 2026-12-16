@@ -22,7 +22,6 @@
 | 在哪 | 放什么 |
 | --- | --- |
 | `docs/decisions/` | 决定，一事一文 |
-| `skills/` | 学到的做法：`skills/<名字>/SKILL.md`（`.claude/skills`、`.agents/skills` 都指到这里） |
 | `.pith/` | Pith 认这个项目用的，别动 |
 
 这个项目不用 Git。
@@ -36,5 +35,5 @@
 ## 规矩
 
 1. 不用你自家的云端记忆、云端项目知识存这个项目的东西；要记的写进项目的文件。
-2. 学到的做法写成 `skills/<名字>/SKILL.md`。
+2. 可复用的做法存进 Studio 的 `Skills/`。
 3. 不动 Pith 的数据（数据目录、数据库）。

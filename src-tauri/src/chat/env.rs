@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::AppHandle;
 use tauri::Manager;
 
-use super::run::{ATTACH, LiveView, Signal, Slot, held, reply_body, save_reply};
+use super::run::{LiveView, Signal, Slot, held, reply_body, save_reply};
 use super::{refs, store};
 use crate::AppState;
 use crate::gateway::keys;
@@ -365,6 +365,20 @@ impl ChatEnv<'_> {
 
 impl Env for ChatEnv<'_> {
     fn change_plan(&self, tool: &str, input: &Value) -> Result<harness::perms::Plan, String> {
+        if tool == "project_init" {
+            let mut req: crate::project::init::Request = serde_json::from_value(input.clone()).map_err(crate::common::err)?;
+            let target = self.state.with_db(|c| {
+                let data = &self.state.paths.root;
+                crate::project::init::target(c, &crate::project::fence(c, data), &crate::project::default_home(c, data), &req)
+            })?;
+            let path = target.root.to_string_lossy().into_owned();
+            req.path = Some(path.clone());
+            let title = if target.plain { "起项目" } else { "挂文件夹" };
+            return Ok(harness::perms::Plan { tool: tool.into(), title: title.into(), items: vec![harness::perms::ChangeItem {
+                id: "1".into(), target: req.name.clone(), field: title.into(), after: Some(path),
+                op: serde_json::to_value(req).map_err(crate::common::err)?, ..Default::default()
+            }], spend: None });
+        }
         self.doing(|d| super::changes::plan(d, tool, input))
     }
 
@@ -413,33 +427,13 @@ impl Env for ChatEnv<'_> {
         if crate::project::act::NAMES.contains(&name) {
             return self.act(name, input, vision, f);
         }
-        match name {
-            "propose_skill" => crate::project::skills::propose(&f.root, &self.state.studio().skills(), input),
-            _ => crate::project::read::call(f, name, input).map(|text| Said {
-                text,
-                card: None,
-                ..Default::default()
-            }),
-        }
+        crate::project::read::call(f, name, input).map(|text| Said { text, ..Default::default() })
     }
 
     /// 起项目（`project_init`）：这段对话从此属于它
     fn project_init(&self, req: &crate::project::init::Request) -> Result<String, String> {
         let conv = self.conversation.as_deref().ok_or("这里起不了项目。")?;
         let data = &self.state.paths.root;
-        // 先看落在哪（规矩先查过）。不是「默认位置下新建的文件夹」：挂上以后 Pith 能读、能改里面的文件，先问站主
-        let target = self.state.with_db(|c| {
-            if let Some(p) = crate::project::store::of_conversation(c, conv)? {
-                return Err(format!("这段对话已经属于项目「{}」了。", p.name));
-            }
-            crate::project::init::target(c, &crate::project::fence(c, data), &crate::project::default_home(c, data), req)
-        })?;
-        if !target.plain {
-            let card = AskCard::confirm("挂文件夹", &format!("把 {} 挂成项目「{}」？", target.root.display(), req.name.trim()), &[(ATTACH, "Pith 能读、能改里面的文件"), ("不要", "什么都不动")]);
-            if self.choose(&card).as_deref() != Some(ATTACH) {
-                return Err(format!("站主没同意把 {} 挂成项目，什么都没动。", target.root.display()));
-            }
-        }
         self.state.with_db(|c| {
             if let Some(p) = crate::project::store::of_conversation(c, conv)? {
                 return Err(format!("这段对话已经属于项目「{}」了。", p.name));
@@ -496,10 +490,6 @@ impl Env for ChatEnv<'_> {
     }
 
     fn pith(&self, name: &str, input: &Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-        // 改文献库的只经权限那一处（`harness::perms`：Ask 出改库卡、Auto 直接做）
-        if harness::perms::managed(name).is_some() {
-            return Err(crate::pith_tools::ToolError { kind: "rejected".into(), message: format!("{name} 要经权限，不能直接调。"), hint: String::new(), retry: false, details: None });
-        }
         let ctx = crate::pith_tools::Ctx {
             state: self.state,
             client: crate::pith_tools::Client::pith(),
