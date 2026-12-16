@@ -738,6 +738,7 @@ pub fn run() {
             word::word_zotero_convert,
             word::word_reveal_file,
             agent::agent_budget_set,
+            agent::agent_confront_set,
             gateway::commands::model_status,
             gateway::commands::model_def_save,
             gateway::commands::model_def_delete,

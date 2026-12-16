@@ -1,0 +1,276 @@
+//! 对峙 Hook（3.4.0 第 4 期，简报第九节）：只管 Pith 自己首页对话的主循环（`harness::run_main`），子代理、压缩、别的用途不拦。
+//!
+//! - 主模型回复是结论（推荐、判断、方案）时第一行只写 `[结论]`（全角 `【结论】` 也认）。记号不给站主看：流式输出先攒住开头几个字
+//!   （`Head`），回答正文（`harness::answer_text`）、导出里都去掉；给模型看的 `turns` 留原样（只往后追加，缓存才命中）。
+//! - 标了结论、要收尾、开关开着、这一回还没有一次成功交回的 auditor：退回（状态行「退回：先对峙」，追加一条程序的话 `NUDGE`），
+//!   一回最多退回 `MAX_RETREATS` 次，再标照常放行、`Outcome::unconfronted` 记一笔。最后一轮（不许调工具）不退回。
+//! - 一回里 auditor 最多成功派 `MAX_AUDITS` 次，再派的直接回 `TOO_MANY`（worker、member 照旧）。开关关着不退回、不限次数。
+//! - 每次 auditor 成功交回，摘要原文、模型、第几轮收进 `Outcome::rebuttals`，界面在回答下面单独一块「反方」。
+//!
+//! 「这一回」从站主最后那句话算起（接着开的一回从存下的对话里数，`tally`）；程序退回的那条 user 消息不算站主的话。
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::delegate;
+use crate::gateway::{Message, Part, Role};
+
+/// 一回最多对峙几轮（站主 2026-12-16 定）
+pub const MAX_AUDITS: usize = 2;
+/// 一回最多退回几次；再标结论照常放行
+pub const MAX_RETREATS: usize = 2;
+
+/// 系统提示里的那一条（开关开着、工具箱里有 delegate 时才加）
+pub const PROMPT: &str = "- 这次回复是结论（推荐、判断、方案）时，第一行只写 [结论]，第二行起写正文；查资料、闲聊、简单问答不写。写结论之前先用 delegate 派 auditor 审你的结论草稿（草稿和依据写进 task），看了反方意见再写；一回最多对峙两轮。";
+
+/// 退回时追加给模型的那条（程序的话，固定文字）
+pub const NUDGE: &str = "（程序：你这条回复标了 [结论]，这一回还没派 auditor 对峙。先用 delegate 派 auditor 审这个结论草稿（草稿和依据写进 task），看了反方意见再写回答，回答第一行照样写 [结论]。）";
+
+/// 第三次派 auditor 的结果
+pub const TOO_MANY: &str = "这一回已经对峙两轮了，直接写回答。";
+
+/// 状态行那一格
+pub const STEP: &str = "退回：先对峙";
+
+/// 一轮反方意见（存进回答的 body：`rebuttals`）
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rebuttal {
+    /// 这一回的第几轮（从 1 起）
+    pub round: usize,
+    /// 子代理实际回答的模型（接口里的名字）
+    pub model: String,
+    /// 这个模型在预设里的显示名；找不到是空的，界面显示 `model`
+    #[serde(default)]
+    pub label: String,
+    /// 子代理的摘要原文（`delegate` 交回的「摘要」）
+    pub text: String,
+}
+
+/// 模型在预设（模型清单）里的显示名；找不到交回空的
+pub fn label_of(model: &str) -> String {
+    crate::gateway::catalog::by_api_name(None, model).map(|m| m.label.to_string()).filter(|l| !l.trim().is_empty() && l != model).unwrap_or_default()
+}
+
+const OPEN: [char; 2] = ['[', '【'];
+const CLOSE: [char; 2] = [']', '】'];
+const WORD: [char; 2] = ['结', '论'];
+
+/// `s`（已去掉开头空白）和记号比：完整的记号交回它的字节长度；还可能是记号（太短）交回 `Err(true)`；不是记号 `Err(false)`
+fn match_mark(s: &str) -> Result<usize, bool> {
+    let mut chars = s.char_indices();
+    for i in 0..4 {
+        let Some((_, c)) = chars.next() else { return Err(true) };
+        let ok = match i {
+            0 => OPEN.contains(&c),
+            1 | 2 => c == WORD[i - 1],
+            _ => CLOSE.contains(&c),
+        };
+        if !ok {
+            return Err(false);
+        }
+        if i == 3 {
+            return Ok(chars.next().map_or(s.len(), |(j, _)| j));
+        }
+    }
+    Err(false)
+}
+
+/// 这段文字以 `[结论]` 开头（允许前面有空白）
+pub fn marked(text: &str) -> bool {
+    match_mark(text.trim_start()).is_ok()
+}
+
+/// 去掉开头的记号（连同后面的空白、换行）；没有记号原样交回
+pub fn strip(text: &str) -> &str {
+    let t = text.trim_start();
+    match match_mark(t) {
+        Ok(n) => t[n..].trim_start(),
+        Err(_) => text,
+    }
+}
+
+/// 流式输出时攒住开头几个字：确定不是记号再放出去，是记号就去掉（连同后面的换行）
+#[derive(Default)]
+pub struct Head {
+    buf: String,
+    state: HeadState,
+}
+
+#[derive(Default, PartialEq)]
+enum HeadState {
+    #[default]
+    Deciding,
+    /// 记号去掉了，接着去掉后面的空白
+    Stripping,
+    Open,
+}
+
+impl Head {
+    /// 来了一段：交回现在能放出去的（可能是空的）
+    pub fn push(&mut self, t: &str) -> String {
+        match self.state {
+            HeadState::Open => t.to_string(),
+            HeadState::Stripping => {
+                let rest = t.trim_start();
+                if !rest.is_empty() {
+                    self.state = HeadState::Open;
+                }
+                rest.to_string()
+            }
+            HeadState::Deciding => {
+                self.buf.push_str(t);
+                let s = self.buf.trim_start();
+                if s.is_empty() {
+                    return String::new();
+                }
+                match match_mark(s) {
+                    Err(true) => String::new(),
+                    Ok(n) => {
+                        let rest = s[n..].trim_start().to_string();
+                        self.buf.clear();
+                        self.state = if rest.is_empty() { HeadState::Stripping } else { HeadState::Open };
+                        rest
+                    }
+                    Err(false) => {
+                        self.state = HeadState::Open;
+                        std::mem::take(&mut self.buf)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 写完了：还攒着的（没凑够记号那几个字）放出去
+    pub fn finish(&mut self) -> String {
+        self.state = HeadState::Open;
+        std::mem::take(&mut self.buf)
+    }
+}
+
+/// 这是程序退回时追加的那条（不是站主的话）
+pub fn is_nudge(m: &Message) -> bool {
+    m.role == Role::User && {
+        let mut texts = m.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.as_str()) } else { None }).peekable();
+        texts.peek().is_some() && texts.all(|t| t == NUDGE)
+    }
+}
+
+/// 站主说的话（带文字的 user 消息；工具结果、程序退回的那条不算）
+pub fn from_owner(m: &Message) -> bool {
+    m.role == Role::User && m.parts.iter().any(|p| matches!(p, Part::Text { .. })) && !is_nudge(m)
+}
+
+/// 一次 `delegate` 是成功交回的 auditor：交回（摘要, 模型）。交回的结果后面可能接了程序的提醒，只读开头那个 JSON
+pub fn auditor_return(input: &Value, output: &str, is_error: bool) -> Option<(String, String)> {
+    if is_error || input.get("role").and_then(Value::as_str) != Some("auditor") {
+        return None;
+    }
+    let v: Value = serde_json::Deserializer::from_str(output).into_iter::<Value>().next()?.ok()?;
+    let reason = v.get("结束").and_then(Value::as_str)?;
+    if !delegate::DONE_REASONS.contains(&reason) {
+        return None;
+    }
+    let summary = v.get("摘要").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+    Some((summary.to_string(), v.pointer("/用量/模型").and_then(Value::as_str).unwrap_or("").to_string()))
+}
+
+/// 一段对话里的反方意见：每个成功交回的 auditor 一轮，照先后从 `first` 起编号
+fn rebuttals_from(msgs: &[Message], first: usize) -> Vec<Rebuttal> {
+    let mut calls: std::collections::HashMap<&str, &Value> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for m in msgs {
+        for p in &m.parts {
+            match p {
+                Part::ToolCall { call_id, name, input, .. } if name == "delegate" => {
+                    calls.insert(call_id.as_str(), input);
+                }
+                Part::ToolResult { call_id, output, is_error, .. } => {
+                    if let Some((text, model)) = calls.remove(call_id.as_str()).and_then(|input| auditor_return(input, output, *is_error)) {
+                        out.push(Rebuttal { round: first + out.len(), label: label_of(&model), model, text });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// 一条回答（`transcript`）里的反方意见：接着开的一回和停下的那一回并成一回以后重算（编号从 1 起）
+pub fn rebuttals_in(turns: &[Message]) -> Vec<Rebuttal> {
+    rebuttals_from(turns, 1)
+}
+
+/// 这一回（站主最后那句话以后）到现在：成功交回的 auditor 几次、退回过几次
+pub fn tally(msgs: &[Message]) -> (usize, usize) {
+    let start = msgs.iter().rposition(from_owner).map_or(0, |i| i + 1);
+    let since = &msgs[start..];
+    (rebuttals_from(since, 1).len(), since.iter().filter(|m| is_nudge(m)).count())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn marks_are_recognised_with_spaces_and_full_width_brackets() {
+        for t in ["[结论]\n推荐 A。", "  \n[结论] 推荐 A。", "【结论】\r\n推荐 A。", "[结论】推荐 A。"] {
+            assert!(marked(t), "{t}");
+            assert_eq!(strip(t), "推荐 A。", "{t}");
+        }
+        for t in ["结论：推荐 A。", "[结] 推荐", "推荐 A。\n[结论]", "[P12] 原文"] {
+            assert!(!marked(t), "{t}");
+            assert_eq!(strip(t), t);
+        }
+        assert_eq!(strip("[结论]"), "");
+    }
+
+    #[test]
+    fn head_holds_back_the_first_few_characters() {
+        let run = |chunks: &[&str]| {
+            let mut h = Head::default();
+            let mut out: String = chunks.iter().map(|c| h.push(c)).collect();
+            out.push_str(&h.finish());
+            out
+        };
+        assert_eq!(run(&["[", "结", "论]", "\n", "\n推荐", " A。"]), "推荐 A。");
+        assert_eq!(run(&["  【结论】\n推荐 A。"]), "推荐 A。");
+        assert_eq!(run(&["[P", "12] 原文"]), "[P12] 原文");
+        assert_eq!(run(&["\n好的"]), "\n好的");
+        assert_eq!(run(&["[结"]), "[结", "没写完的照样放出去");
+        // 还没定下来时什么都不放
+        let mut h = Head::default();
+        assert_eq!(h.push("[结"), "");
+        assert_eq!(h.push("论]\n正"), "正");
+    }
+
+    #[test]
+    fn tally_counts_auditors_and_retreats_since_the_owner_spoke() {
+        let call = |id: &str, role: &str| Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: id.into(), name: "delegate".into(), input: json!({ "role": role, "task": "t", "title": "t" }), signature: None }] };
+        let result = |id: &str, out: Value| Message { role: Role::User, parts: vec![Part::ToolResult { call_id: id.into(), output: format!("{out:#}"), is_error: false, images: vec![] }] };
+        let done = json!({ "摘要": "反方：样本太小。", "结束": "做完", "用量": { "模型": "neon" } });
+        let msgs = vec![
+            Message::user("上一问"),
+            call("a", "auditor"),
+            result("a", done.clone()),
+            Message::user("这一问"),
+            Message { role: Role::Assistant, parts: vec![Part::Text { text: "[结论]\nA".into() }] },
+            Message::user(NUDGE),
+            call("b", "auditor"),
+            result("b", done.clone()),
+            call("c", "worker"),
+            result("c", done.clone()),
+            call("d", "auditor"),
+            result("d", json!({ "摘要": "", "结束": "超过月上限" })),
+        ];
+        assert_eq!(tally(&msgs), (1, 1), "上一问的不算；worker、没做完的不算；退回的那条不算站主的话");
+        let r = rebuttals_in(&msgs[3..]);
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].round, r[0].model.as_str(), r[0].text.as_str()), (1, "neon", "反方：样本太小。"));
+        // 结果后面接了打转的提醒也认
+        assert!(auditor_return(&json!({ "role": "auditor" }), &format!("{done:#}\n\n（提醒：重复 3 次了。）"), false).is_some());
+        assert!(auditor_return(&json!({ "role": "auditor" }), &format!("{done:#}"), true).is_none());
+    }
+}

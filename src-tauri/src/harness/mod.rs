@@ -16,6 +16,7 @@ pub mod bind;
 pub mod brain;
 pub mod calc;
 pub mod clear;
+pub mod confront;
 pub(crate) mod delegate;
 pub mod perms;
 pub mod plan;
@@ -75,6 +76,8 @@ pub enum Event {
     Plan(Vec<PlanItem>),
     /// 写的工具改了库（2.0.0 第 14 期）：回答里多一行「改了 3 条 · 撤销」
     Change(perms::Row),
+    /// auditor 交回了一轮反方意见（3.4.0 第 4 期，`confront`）
+    Rebuttal(confront::Rebuttal),
 }
 
 /// 任务清单的一项（2.0.0 第 11 期）：照 Claude Code 的 TodoWrite，一次只一项在做
@@ -163,6 +166,10 @@ pub struct Outcome {
     pub plan: Vec<PlanItem>,
     /// 写的工具改了库的（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，照先后
     pub changes: Vec<perms::Row>,
+    /// auditor 交回的反方意见（3.4.0 第 4 期，`confront`）：一轮一条，照先后
+    pub rebuttals: Vec<confront::Rebuttal>,
+    /// 对峙 Hook 开着、标了结论却没对峙就放行了（退回满了、最后一轮）：只记，界面不显示
+    pub unconfronted: bool,
 }
 
 impl Outcome {
@@ -183,16 +190,24 @@ fn ending_of(kind: ErrorKind) -> Ending {
 pub const LOOP_WARN: u32 = 3;
 pub const LOOP_STOP: u32 = 5;
 
-/// 跑一回。`history` 是给模型看的整段对话（最后一条是站主这一问）。
+/// 跑一回（没有对峙 Hook；测试用）。`history` 是给模型看的整段对话（最后一条是站主这一问）。
+#[cfg(test)]
 pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Message>, purpose: &str) -> Outcome {
+    run_main(ctx, system, toolbox, history, purpose, false)
+}
+
+/// 跑一回。首页对话的主循环带对峙 Hook（`confront`，设置 › Agent 的开关）；子代理（`delegate` 直接调 `run_into`）不带
+pub fn run_main(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Message>, purpose: &str, confront: bool) -> Outcome {
     let mut out = Outcome { model: ctx.model.spec().api_model.into(), ..Default::default() };
-    run_into(ctx, system, toolbox, history, purpose, &mut out);
+    run_into(ctx, system, toolbox, history, purpose, &mut out, confront);
     out
 }
 
-pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Message>, purpose: &str, out: &mut Outcome) {
+pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Message>, purpose: &str, out: &mut Outcome, hook: bool) {
     let specs = toolbox.specs_for(ctx.model.spec().vision());
     let mut msgs = history;
+    // 对峙 Hook：这一回到现在成功交回的 auditor、退回过几次（接着开的一回从存下的对话里数）
+    let (mut audits, mut retreats) = confront::tally(&msgs);
     let step = |out: &mut Outcome, s: Step| {
         (ctx.sink)(Event::Step(s.clone()));
         out.steps.push(s);
@@ -248,6 +263,19 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
         // 输出上限照这个模型官方的最大（思考算在里面）；输入长时让出位置，不超过上下文。上下文不截断
         req.max_output_tokens = crate::gateway::catalog::stream_max_output(ctx.model.spec(), req.input_estimate());
         let mut streamed = false;
+        // 开头的 `[结论]` 不给站主看：先攒住开头几个字
+        let mut head = confront::Head::default();
+        let emit = |t: String, streamed: &mut bool| {
+            if t.is_empty() {
+                return;
+            }
+            // 上一轮写的留着：这一轮另起一段
+            if !*streamed && carry {
+                (ctx.sink)(Event::Text("\n\n".into()));
+            }
+            *streamed = true;
+            (ctx.sink)(Event::Text(t));
+        };
         let sent = meter::send(
             ctx.model,
             ctx.meter,
@@ -255,16 +283,12 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             &req,
             &mut |d| {
                 if let Delta::Text(t) = d {
-                    // 上一轮写的留着：这一轮另起一段
-                    if !streamed && carry {
-                        (ctx.sink)(Event::Text("\n\n".into()));
-                    }
-                    streamed = true;
-                    (ctx.sink)(Event::Text(t));
+                    emit(head.push(&t), &mut streamed);
                 }
             },
             ctx.cancel,
         );
+        emit(head.finish(), &mut streamed);
         let (reply, cost) = match sent {
             Ok(x) => x,
             Err(e) => {
@@ -301,6 +325,20 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             _ => {}
         }
         if calls.is_empty() {
+            // 对峙 Hook：要收尾的这一轮标了结论、这一回还没对峙过
+            if hook && out.ending == Ending::Done && audits == 0 && confront::marked(&reply.message.text()) {
+                if !last && retreats < confront::MAX_RETREATS && toolbox.has("delegate") {
+                    retreats += 1;
+                    (ctx.sink)(Event::Reset);
+                    step(out, Step::new("cite", confront::STEP));
+                    let nudge = Message::user(confront::NUDGE);
+                    msgs.push(nudge.clone());
+                    out.turns.push(nudge);
+                    carry = false;
+                    continue;
+                }
+                out.unconfronted = true;
+            }
             if out.ending == Ending::Done && last {
                 out.ending = if wrap_up { Ending::Looping } else { Ending::Limit };
             }
@@ -322,6 +360,27 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
         };
         let results: Vec<ToolOut> = match refuse {
             Some(why) => calls.iter().map(|_| ToolOut::error(why)).collect(),
+            None if hook => {
+                // 对峙 Hook：一回里 auditor 最多两轮，再派的不跑、直接回一句（worker、member 照旧）
+                let mut left = confront::MAX_AUDITS.saturating_sub(audits);
+                let blocked: Vec<bool> = calls
+                    .iter()
+                    .map(|(_, n, input)| {
+                        let auditor = n == "delegate" && toolbox.has(n) && input.get("role").and_then(serde_json::Value::as_str) == Some("auditor");
+                        if !auditor {
+                            false
+                        } else if left == 0 {
+                            true
+                        } else {
+                            left -= 1;
+                            false
+                        }
+                    })
+                    .collect();
+                let keep: Vec<_> = calls.iter().zip(&blocked).filter(|(_, b)| !**b).map(|(c, _)| c.clone()).collect();
+                let mut ran = toolbox.run_all(ctx, &keep, &msgs, purpose).into_iter();
+                blocked.iter().map(|b| if *b { ToolOut::error(confront::TOO_MANY) } else { ran.next().unwrap_or_else(|| ToolOut::error("工具没有执行。")) }).collect()
+            }
             None => toolbox.run_all(ctx, &calls, &msgs, purpose),
         };
         let mut parts = Vec::new();
@@ -338,6 +397,15 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             out.artifacts.append(&mut r.artifacts);
             if let Some(s) = r.step.take() {
                 step(out, s);
+            }
+            // auditor 交回的反方意见（开关关着也收，界面照样显示）
+            if name == "delegate"
+                && let Some((text, model)) = confront::auditor_return(&input, &r.output, r.is_error)
+            {
+                audits += 1;
+                let rb = confront::Rebuttal { round: audits, label: confront::label_of(&model), model, text };
+                (ctx.sink)(Event::Rebuttal(rb.clone()));
+                out.rebuttals.push(rb);
             }
             let asking = r.ask.is_some();
             if let Some(a) = r.ask.take() {
@@ -449,21 +517,35 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
 }
 
 /// 给站主看的回答：最后一次查、读、算以后模型写的文字（跟着问题卡写的也算），按顺序连起来；
-/// 一段都没有（比如停在查的中途）就是最后一条有字的
+/// 一段都没有（比如停在查的中途）就是最后一条有字的。开头的 `[结论]` 记号去掉；对峙 Hook 退回过的，退回之前写的不算
 pub fn answer_text(turns: &[Message], toolbox: &Toolbox) -> String {
+    let answer = kept_text(turns, toolbox);
+    if answer.is_empty() {
+        return turns.iter().rev().filter(|m| m.role == Role::Assistant).map(|m| confront::strip(&m.text()).to_string()).find(|t| !t.trim().is_empty()).unwrap_or_default();
+    }
+    answer
+}
+
+/// `answer_text` 去掉「一个字没留就取最后一段」那一步：最后一次查、读、算（和退回）以后写的字
+pub fn kept_text(turns: &[Message], toolbox: &Toolbox) -> String {
     let mut answer: Vec<String> = Vec::new();
-    for m in turns.iter().filter(|m| m.role == Role::Assistant) {
+    for m in turns {
+        if confront::is_nudge(m) {
+            answer.clear();
+            continue;
+        }
+        if m.role != Role::Assistant {
+            continue;
+        }
         if m.tool_calls().iter().any(|(_, n, _)| toolbox.gathers(n)) {
             answer.clear();
             continue;
         }
         let t = m.text();
-        if !t.trim().is_empty() {
-            answer.push(t.trim().to_string());
+        let t = confront::strip(&t).trim();
+        if !t.is_empty() {
+            answer.push(t.to_string());
         }
-    }
-    if answer.is_empty() {
-        return turns.iter().rev().filter(|m| m.role == Role::Assistant).map(Message::text).find(|t| !t.trim().is_empty()).unwrap_or_default();
     }
     answer.join("\n\n")
 }

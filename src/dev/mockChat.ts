@@ -155,10 +155,42 @@ const firstReply: ChatBody = {
   ending: "asked",
 };
 
+const CONFRONT_Q = "政治效能感用哪套量表测更合适？";
+const confrontReply: ChatBody = {
+  steps: [
+    { agent: "search", text: "在原文和 Studio 里找「政治效能感 量表」：4 处" },
+    { agent: "cite", text: "退回：先对峙" },
+    { agent: "cite", text: "auditor · 审量表的结论", delegate: { id: "mock-a1", phase: "start" } },
+    { agent: "read", text: "读了 P7020 的上下文", delegate: { id: "mock-a1", phase: "work" } },
+    { agent: "cite", text: "交回", delegate: { id: "mock-a1", phase: "done" } },
+    { agent: "cite", text: "auditor · 再审改过的稿", delegate: { id: "mock-a2", phase: "start" } },
+    { agent: "web", text: "取回了 stats.example.gov 的网页", delegate: { id: "mock-a2", phase: "work" } },
+    { agent: "cite", text: "交回", delegate: { id: "mock-a2", phase: "done" } },
+    { agent: "write", text: "写好了" },
+  ],
+  paragraphs: [
+    "推荐用内外两维的量表：内在效能问「我能不能懂政治」，外在效能问「政府会不会理我」，分开测比合成一个总分更能比较[1]。",
+    "但样本只有一个城市，外在效能那几题受当地事件影响大；要跨地区比较，最好再配一组本地的客观指标对照[2]。",
+  ],
+  cites: [pdfCite(1), webCite(2)],
+  rebuttals: [
+    { round: 1, model: "neon", label: "Neon", text: "两维量表本身没问题，但草稿把「分开测更好」说成定论了：原文只说两维能区分，没比较过合成总分的效度[1]。另外样本只有一个城市，推广要打折。" },
+    { round: 2, model: "neon", label: "Neon", text: "改过的稿把推广范围收住了，可以。还剩一处：外在效能受近期事件影响，公报里同年的失业率变化就可能拉低这几题[2]，建议写明测量时间。" },
+  ],
+  model: "DeepSeek Flash",
+  costUsd: 0.0094,
+  ending: "done",
+};
+
 const chats: Chat[] = [
   { uid: "c-wn", title: Q, skill: null, refUid: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
     { position: 1, author: "you", body: { text: Q }, createdAt: ago(0.02) },
     { position: 2, author: "pith", body: firstReply, createdAt: ago(0.01) },
+  ] },
+  // 对峙 Hook（3.4.0 第 4 期）：标了结论先被退回，派 auditor 对峙两轮，回答下面单独一块「反方」（截图看）
+  { uid: "c-confront", title: CONFRONT_Q, skill: null, refUid: null, project: null, stage: 0, createdAt: ago(0.5), updatedAt: ago(0.4), running: false, preset: null, presetEffective: "", messages: [
+    { position: 1, author: "you", body: { text: CONFRONT_Q }, createdAt: ago(0.5) },
+    { position: 2, author: "pith", body: confrontReply, createdAt: ago(0.4) },
   ] },
   ...[
     { t: "Stigler 的生命周期论站得住吗", days: 2, stage: 1 },

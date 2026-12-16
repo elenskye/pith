@@ -270,14 +270,15 @@ pub fn allowed(a: &Answer) -> bool {
     !a.skipped && a.items.first().is_some_and(|p| p.picked.iter().any(|l| l == "允许"))
 }
 
-/// 这一问（站主最后一句话）以来问了几次：数对话里站主那句以后的 `ask_user` 调用
+/// 这一问（站主最后一句话）以来问了几次：数对话里站主那句以后的 `ask_user` 调用（对峙 Hook 退回的那条不算站主的话）
 pub fn asked_since_user(msgs: &[Message]) -> usize {
     let mut n = 0;
     for m in msgs.iter().rev() {
-        match m.role {
-            Role::User if m.parts.iter().any(|p| matches!(p, Part::Text { .. })) => break,
-            Role::Assistant => n += m.tool_calls().iter().filter(|(_, name, _)| *name == "ask_user").count(),
-            _ => {}
+        if super::confront::from_owner(m) {
+            break;
+        }
+        if m.role == Role::Assistant {
+            n += m.tool_calls().iter().filter(|(_, name, _)| *name == "ask_user").count();
         }
     }
     n

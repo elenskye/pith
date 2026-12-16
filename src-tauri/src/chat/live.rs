@@ -32,6 +32,8 @@ pub struct LiveView {
     /// 同上，带怎么撤：只给 Rust（退出时没答完、出错了，存进 body 还能撤），不给界面
     #[serde(skip)]
     pub kept: Vec<harness::perms::Row>,
+    /// auditor 交回的反方意见（3.4.0 第 4 期）：子代理交回就有，编号照正文一起换
+    pub rebuttals: Vec<harness::confront::Rebuttal>,
     /// 这一回接着写进的那条消息的位置（停在 ASK 卡上先存过的、答了卡接着开的一回）：界面不再单画那一条，只画这一回
     pub into: Option<i64>,
     /// 编号表（2.0.3，这一支到这一回开始）和站主这一回写的光秃秃的号：正在写的正文照它换号
@@ -47,7 +49,14 @@ pub struct LiveView {
 impl LiveView {
     /// 正文里还没查过库的编号
     pub(super) fn unchecked(&self) -> Vec<cite::Handle> {
-        cite::handles(&cite::with_aliases(&self.text, &self.turn.aliases)).into_iter().filter(|h| !self.checked.contains(h)).collect()
+        let mut all = self.text.clone();
+        for r in &self.rebuttals {
+            all.push_str("\n\n");
+            all.push_str(&r.text);
+        }
+        let mut hs: Vec<cite::Handle> = cite::handles(&cite::with_aliases(&all, &self.turn.aliases)).into_iter().filter(|h| !self.checked.contains(h)).collect();
+        hs.dedup();
+        hs
     }
 }
 
@@ -160,7 +169,14 @@ impl Runs {
     /// 正文里的段落编号（[P123]）已经照这段对话的表换成 [n]（新的接着往下编，和存下的一样）
     pub fn view(&self, conv: &str) -> Option<LiveView> {
         let mut v = held(&self.live).get(conv).map(|l| held(&l.view).clone())?;
-        v.text = v.turn.live(&v.text, &v.gone);
+        // 正文先编、反方接着编（和存下时一样）
+        let texts: Vec<&str> = std::iter::once(v.text.as_str()).chain(v.rebuttals.iter().map(|r| r.text.as_str())).collect();
+        let numbered = v.turn.live_all(&texts, &v.gone);
+        let mut numbered = numbered.into_iter();
+        v.text = numbered.next().unwrap_or_default();
+        for (r, t) in v.rebuttals.iter_mut().zip(numbered) {
+            r.text = t;
+        }
         Some(v)
     }
 
@@ -225,9 +241,15 @@ pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<boo
         return Ok(false);
     }
     let mut turn = super::numbers::Turn::of(&conv.messages, None);
-    let cites = turn.cites(c, &half.view.text)?;
+    let mut all = half.view.text.clone();
+    for r in &half.view.rebuttals {
+        all.push_str("\n\n");
+        all.push_str(&r.text);
+    }
+    let cites = turn.cites(c, &all)?;
     let text = cite::number_cites(&half.view.text, &cites);
-    let body = json!({
+    let rebuttals: Vec<harness::confront::Rebuttal> = half.view.rebuttals.iter().map(|r| harness::confront::Rebuttal { text: cite::number_cites(&r.text, &cites), ..r.clone() }).collect();
+    let mut body = json!({
         "steps": half.view.steps,
         "paragraphs": paragraphs(&text),
         "cites": cites,
@@ -235,6 +257,9 @@ pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<boo
         "ending": Ending::Stopped,
         "changes": half.view.kept,
     });
+    if !rebuttals.is_empty() {
+        body["rebuttals"] = json!(rebuttals);
+    }
     store::add_message(c, &half.conv, store::ASSISTANT, &body, now)?;
     Ok(true)
 }

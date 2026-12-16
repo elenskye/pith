@@ -463,6 +463,7 @@ pub fn with_aliases(text: &str, aliases: &[(usize, Handle)]) -> String {
 }
 
 /// 正在写的时候：照这支对话的表换，新出现的接着往下编；`gone` 是查过库里没有的（和存下时一样不给号）
+#[cfg(test)]
 pub fn number_live(text: &str, table: &Numbers, aliases: &[(usize, Handle)], gone: &[Handle]) -> String {
     let mut t = table.clone();
     for h in handles(&with_aliases(text, aliases)) {

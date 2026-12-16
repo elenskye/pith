@@ -98,8 +98,22 @@ impl Turn {
     }
 
     /// 正在写的正文换成 [n]（和存下时一样：查过库里没有的不给号）
+    #[cfg(test)]
     pub fn live(&self, text: &str, gone: &[Handle]) -> String {
-        cite::number_live(text, &self.table, &self.aliases, gone)
+        self.live_all(&[text], gone).pop().unwrap_or_default()
+    }
+
+    /// 几段一起换（正文、反方意见）：新的号照先后接着编，同一段原文在几段里是同一个号
+    pub fn live_all(&self, texts: &[&str], gone: &[Handle]) -> Vec<String> {
+        let mut t = self.table.clone();
+        for text in texts {
+            for h in cite::handles(&cite::with_aliases(text, &self.aliases)) {
+                if !gone.contains(&h) {
+                    t.assign(h);
+                }
+            }
+        }
+        texts.iter().map(|text| cite::number_by(text, |h| if gone.contains(&h) { None } else { t.get(h) })).collect()
     }
 }
 

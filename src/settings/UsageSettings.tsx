@@ -10,10 +10,13 @@ import { money } from "@/shared/format";
 import { UsageRing, DayBars } from "@/chat/Usage";
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
 
-// chat_web 是对话里的联网搜索与付费取页后备；以前的账照旧显示：chat_subagent 是 3.0.0 以前的子代理，research_search、research_fetch 是 Claude 的网页搜索、抓取，concept_search 是 OpenAI 的网页搜索；
-// 别的 research* 是 2.0.0 以前事实调查留下的账，别的 concept* 是 3.0.0 以前概念研究留下的账
-const PURPOSE: Record<string, string> = { chat: "对话", chat_subagent: "子代理", chat_web: "联网", extract: "排版", plan: "排版", kb_import: "导入文献库", research_search: "网页搜索", research_fetch: "网页抓取", concept_search: "网页搜索" };
-const purpose = (p: string) => PURPOSE[p] ?? (p.startsWith("research") ? "事实调查" : p.startsWith("concept") ? "概念研究" : p);
+// 还在用的：chat 对话（含子代理，子代理不单独记）、compact 压缩对话、chat_web 对话里的联网搜索与付费取页后备、
+// intake 导入文献库认题录的模型那一步（kb_import 是更早的名字）、extract / plan 排版、pdf_mathpix Mathpix 识别（引擎账本里 Pith 的那几行）。
+// 以前的账照旧列出、统一标「以前」：chat_subagent 是 3.0.0 以前的子代理，research* 是事实调查和 Claude 的网页搜索、抓取，
+// concept* 是概念研究和 OpenAI 的网页搜索，web_tavily 是 Tavily（3.4.0 起 Pith 不用、也不再读引擎账本里那份）。
+const PURPOSE: Record<string, string> = { chat: "对话", compact: "对话", chat_web: "联网", extract: "排版", plan: "排版", intake: "导入文献库", kb_import: "导入文献库", pdf_mathpix: "识别" };
+const PAST = ["chat_subagent", "web_tavily"];
+const purpose = (p: string) => PURPOSE[p] ?? (PAST.includes(p) || p.startsWith("research") || p.startsWith("concept") ? "以前" : p);
 
 export function UsageSettings() {
   const { status, put } = useModelStatus();

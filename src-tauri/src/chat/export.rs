@@ -31,9 +31,24 @@ pub fn file_name(conv: &Conversation) -> String {
     [date, title.as_str(), tail.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ") + ".md"
 }
 
-/// 一条回答的正文：段落连起来
+/// 一条回答的正文：段落连起来（开头的 `[结论]` 记号不写进去，3.4.0 第 4 期）
 fn answer_text(body: &Value) -> String {
-    body.get("paragraphs").and_then(Value::as_array).map(|ps| ps.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")).unwrap_or_default()
+    let text = body.get("paragraphs").and_then(Value::as_array).map(|ps| ps.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")).unwrap_or_default();
+    crate::harness::confront::strip(&text).to_string()
+}
+
+/// 回答下面的反方意见：一轮一节，标模型和第几轮
+fn rebuttals_text(body: &Value) -> String {
+    let rs: Vec<crate::harness::confront::Rebuttal> = body.get("rebuttals").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    let many = rs.len() > 1;
+    rs.iter()
+        .filter(|r| !r.text.trim().is_empty())
+        .map(|r| {
+            let who = if r.label.is_empty() { &r.model } else { &r.label };
+            let round = if many { format!(" · 第 {} 轮", r.round) } else { String::new() };
+            format!("\n### 反方 · auditor · {who}{round}\n\n{}\n", r.text.trim())
+        })
+        .collect()
 }
 
 /// 整段对话的 Markdown
@@ -117,6 +132,7 @@ fn render(conv: &Conversation, studio: &Studio) -> Result<String, String> {
             continue;
         }
         out.push_str(&format!("\n## Pith\n\n{}\n", text.trim()));
+        out.push_str(&rebuttals_text(&m.body));
         for c in m.body.get("cites").and_then(Value::as_array).into_iter().flatten() {
             let Some(n) = c.get("n").and_then(Value::as_u64) else { continue };
             let s = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
@@ -346,5 +362,23 @@ mod tests {
             assert!(Instant::now() < deadline, "撤销后没有重写对话导出");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+    /// 对峙 Hook（3.4.0 第 4 期）：`[结论]` 记号不进导出；反方意见跟在那条回答后面，一轮一节
+    #[test]
+    fn conclusion_marks_stay_out_and_rebuttals_follow_the_answer() {
+        let c = memory_db();
+        let dir = temp_dir("chat-export-confront");
+        let s = Studio::new(dir.join("Studio"));
+        let uid = store::create(&c, "选哪个", None, None, NOW).unwrap();
+        store::add_message(&c, &uid, "you", &json!({ "text": "A 和 B 选哪个？" }), NOW).unwrap();
+        let mut body = reply("[结论]\n推荐 A [1]。", json!([{ "n": 1, "handle": "P17", "src": "《国富论》", "loc": "第 17 页" }]));
+        body["rebuttals"] = json!([
+            { "round": 1, "model": "neon", "label": "", "text": "样本太小 [1]。" },
+            { "round": 2, "model": "neon", "label": "Neon", "text": "照旧成立。" },
+        ]);
+        store::add_message(&c, &uid, store::ASSISTANT, &body, NOW).unwrap();
+        let text = render(&store::get(&c, &uid).unwrap(), &s).unwrap();
+        assert!(!text.contains("结论]"), "{text}");
+        assert!(text.contains("\n## Pith\n\n推荐 A [1]。\n\n### 反方 · auditor · neon · 第 1 轮\n\n样本太小 [1]。\n\n### 反方 · auditor · Neon · 第 2 轮\n\n照旧成立。\n"), "{text}");
     }
 }

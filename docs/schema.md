@@ -81,6 +81,7 @@
 | --- | --- |
 | `chat.prompt` | 对话提示词正文。缺省、空串或等于两份退役默认中的一份时，读取内置默认。保存内置默认写空串 |
 | `model.slots` | 各用途格子的预设 ID，`model.slots.chat` 指其中的 `chat` 字段。见[模型网关](architecture.md#模型网关) |
+| `agent.confront` | 对峙 Hook 开关（`"1"` / `"0"`），缺省为开。见[Agent 循环和对话](architecture.md#agent-循环和对话) |
 | `mcp.remote.on` | 云端 MCP 开关，缺省为开 |
 | `mcp.remote.host` | 云端 MCP 域名 |
 | `mcp.remote.auth` | OAuth 已登记的客户端与授权，刷新令牌只存哈希。恢复时沿用当前库的值，见[恢复规则](decisions/data.md#整库导出和恢复) |
@@ -105,7 +106,7 @@
 - 文本层：重新解析保持 `concept_texts` 的 id、uid 不变，换掉 `units` / `paragraphs`、重算对齐。对齐是派生的：`concept_alignments.algorithm` 比 App 旧就用两份文本重算。`concept_aligned_pairs` 一对多、多对一写成多行。
 - 对话：`messages.parent_id`（0 = 一支的开头，NULL = 老消息按位置接前一条）+ `variant` 表示重答的分支，`conversations.leaf_id` 是正在看的那一支，`history()` 只走这一支。`messages.author` 给站主消息记 `you`，给助手回答记 `pith`。body 是 JSON，加字段不改表。`chat_evidence` 是派生的（回答存下时从 `transcript` 记）；表里是所有支的，「这一支读过的」从这一支的 `transcript` 现扫。压缩（`chat_summaries`）不改原消息，摘要块存下后不再变。
 - 项目：删项目只删记录，文件夹一个字不动；`<项目根>/.pith/project.json` 记着项目 `uid`，启动时扫 Studio 认回来（`docs/decisions/project.md`）。
-- 回答 body 里不改表的项：`undo`（一回改了哪些文件）、`plan`、`refs`、`cites` 等，形状在对应代码里。
+- 回答 body 里不改表的项：`undo`（一回改了哪些文件）、`plan`、`refs`、`cites`、`rebuttals`（auditor 的反方意见，3.4.0 第 4 期）、`unconfronted` 等，形状在对应代码里。
 - 入库：`import_queue` 是过程数据，整库导出不带，恢复后是空的；`library_watch.since` 恢复时改成恢复的时刻。
 - 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读），如 `metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`。退役设置的处理见[数据决定](decisions/data.md#migration-和设置键)。
 - `0022` 重建 `passages`，`0032` 删旧事实调查的表和列。从第 33 版以前升级会经过 `0033`，删 13 张废弃表并清空研究数据。升至当前版本保留 `settings`（除 `chat_numbers:*`，对话配置按下一条迁移）、`prompts`、`signatures`，磁盘上的用户文件原地保留。`0034`、`0035` 增加 Studio 原件路径和大小相关列，`0036` 增加 [Pith 工具表](#表的地图51-张)（表数见那一节开头）。

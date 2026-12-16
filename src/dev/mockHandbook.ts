@@ -115,6 +115,12 @@ const skills: HandbookSkill[] = [
   { name: "weekly", title: "周记", editable: true, icon: "clock", auto: true, description: "把这一周读过的整理成一页", body: "# 周记\n\n列出这周读过的原文，每份写一句。" },
 ];
 
+/** 对峙 Hook 开着（agent_confront_set 改它，mockIpc.ts） */
+let confront = true;
+export function setConfront(on: unknown) {
+  confront = on !== false;
+}
+
 export function handbook(): Handbook {
   const names = [...CHAT_READS, ...CHAT_WRITES.map(([name]) => name), ...PITH_TOOLS.map(([name]) => name), ...ENGINE_READS, ...ENGINE_WRITES];
   return {
@@ -124,6 +130,7 @@ export function handbook(): Handbook {
       effect: name === "pith_web_search" ? "paid" : AUTO.has(name) || ASK_ONLY.has(name) || name === "undo_round" || ENGINE_WRITES.includes(name) ? "write" : "read",
     })),
     skills: skills.map((s) => ({ ...s, auto: !manual.has(s.name) })),
+    confront,
   };
 }
 

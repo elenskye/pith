@@ -933,7 +933,11 @@ export type ChatBody = {
   costUsd?: number;
   ending?: ChatEnding;
   note?: string | null;
+  /** auditor 交回的反方意见（3.4.0 第 4 期，对峙 Hook）：一轮一条，编号已换成这一支的 [n] */
+  rebuttals?: ChatRebuttal[];
 };
+/** 一轮反方意见：第几轮、实际回答的模型（接口里的名字）和它在预设里的显示名（找不到是空的）、摘要原文 */
+export type ChatRebuttal = { round: number; model: string; label: string; text: string };
 /** variants：站主这一句重答过（2.0.0 第 10 期），看着的是第几版（index 从 1 起）、每一版站主那一句的位置 */
 export type ChatMessage = { position: number; author: string; body: ChatBody; createdAt: string; variants?: { index: number; positions: number[] } | null };
 /** 压过的地方（2.0.0 第 10 期）：盖到 upto 那一条（含），后面画一条细线，点开看摘要（编号是这一支连着编的 [n]，2.0.3） */
@@ -971,7 +975,7 @@ export type ChatPlanItem = { content: string; status: "pending" | "in_progress" 
 export type ChatRef = { kind: "chat"; uid: string; title: string };
 /** 正在回答的那一回（轮询 chat_live） */
 /** into：这一回接着写进的那条消息的位置（停在 ASK 卡上先存过的），对话里不再单画它 */
-export type ChatLive = { run: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; plan?: ChatPlanItem[]; changes?: ChatChange[]; into?: number | null };
+export type ChatLive = { run: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; plan?: ChatPlanItem[]; changes?: ChatChange[]; into?: number | null; rebuttals?: ChatRebuttal[] };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
 /** preset：输入框下面换过的预设（只这段，2.0.0 第 15 期）；null 跟着默认预设。presetEffective：实际用的预设 id */
 export type Chat = Omit<ChatSummary, "uid"> & { uid: string; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[]; preset: string | null; presetEffective: string };
@@ -1020,6 +1024,8 @@ export type Handbook = {
   loop: HandbookStation[];
   tools: HandbookTool[];
   skills: HandbookSkill[];
+  /** 对峙 Hook 开着（设置 › Agent「对峙」，3.4.0 第 4 期） */
+  confront: boolean;
 };
 
 export type MaterialKind = "full" | "web" | "file" | "scan" | "image";
@@ -1383,6 +1389,8 @@ export const api = {
   citeStyleSource: (id: string) => invoke<{ xml: string; lang: string | null }>("cite_style_source", { id }),
   /** Agent 状态、月度上限 */
   agentBudgetSet: (usd: number) => invoke<void>("agent_budget_set", { usd }),
+  /** 对峙 Hook 开、关（设置键 agent.confront） */
+  agentConfrontSet: (on: boolean) => invoke<void>("agent_confront_set", { on }),
   // 模型和用量（1.1.0）
   modelStatus: () => invoke<ModelStatus>("model_status"),
   modelDefSave: (def: ModelDef, old: string | null) => invoke<ModelStatus>("model_def_save", { def, old }),

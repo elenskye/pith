@@ -17,6 +17,9 @@ import { isChangeCard } from "@/chat/change";
 import { citesOf } from "@/chat/numbers";
 import { BookHost } from "@/concept/Book";
 
+/** 反方块尾「再来一轮」发的那一句（走正常的发送：新的一回，auditor 次数从 0 算） */
+const AGAIN = "再和 auditor 对峙一轮";
+
 export function ChatScreen() {
   const nav = useNav();
   const t = nav.chat;
@@ -248,7 +251,13 @@ function ConvThread({ uid }: { uid: string }) {
                 {m.author === "you" ? (
                   <YouLine body={m.body} onEdit={editable ? (t) => void retry(m.position, t) : undefined} />
                 ) : (
-                  <Reply msg={m} conv={uid} first={!c.skill && i === 0} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
+                  <Reply
+                    msg={m}
+                    conv={uid}
+                    first={!c.skill && i === 0}
+                    retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null}
+                    again={i === rest.length - 1 && !running ? { busy: locked, onAgain: () => void send({ text: AGAIN, command: null, refs: [] }) } : undefined}
+                  />
                 )}
                 {mark && <CompactMark mark={mark} cites={cites} />}
               </Fragment>

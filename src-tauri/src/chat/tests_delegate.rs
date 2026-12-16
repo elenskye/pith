@@ -481,7 +481,8 @@ fn child_charges_share_the_month_limit_and_are_summed_into_the_reply() {
     };
     let out = go(&ctx, &Toolbox::main());
     let data = handoff(&out, 0);
-    assert!(data["结束"].as_str().unwrap().contains("月上限"));
+    let ended = data["结束"].as_str().unwrap();
+    assert!(ended.starts_with("未完成：") && ended.contains("月上限"), "{ended}");
     assert_eq!(
         data["原文"],
         json!(["[P12] 水运扩大市场。正文写着 [P96]。"])
@@ -491,6 +492,39 @@ fn child_charges_share_the_month_limit_and_are_summed_into_the_reply() {
     assert_eq!(out.ending, Ending::Budget);
     assert_eq!(out.cost_usd, 1.0);
     assert_eq!(meter.ledger.all().unwrap().len(), 2);
+}
+
+/// 月上限（3.4.0 第 4 期验收）：本月已花到了上限，主循环一个请求都不发，停在月上限、结束词后面有原因
+#[test]
+fn main_loop_sends_nothing_once_the_month_is_spent() {
+    let dir = temp_dir("delegate-budget-main");
+    let meter = Meter::new(&dir, 1.0);
+    std::fs::create_dir_all(dir.join("agent")).unwrap();
+    std::fs::write(
+        dir.join("agent/usage.jsonl"),
+        format!("{{\"at\":\"{}\",\"purpose\":\"chat\",\"model\":\"deepseek-flash\",\"tokens\":{{\"input\":1,\"output\":1}},\"costUsd\":1.0}}\n", crate::text::now_iso()),
+    )
+    .unwrap();
+    let main = BilledMock(MockModel::scripted(catalog::model(MAIN).unwrap(), vec![Turn::text("不应发出")]), 0.1);
+    let env = EnvWith(|_| panic!("不该派子代理"));
+    let ctx = Ctx {
+        model: &main,
+        effort: None,
+        meter: &meter,
+        conversation: Some(CONV),
+        env: &env,
+        cancel: &AtomicBool::new(false),
+        sink: &|_| {},
+        limits: Limits::default(),
+    };
+    let out = go(&ctx, &Toolbox::main());
+    assert_eq!(out.ending, Ending::Budget);
+    assert!(out.note.as_deref().is_some_and(|n| n.contains("月上限")), "{:?}", out.note);
+    assert!(main.0.requests().is_empty(), "一个请求都不发");
+    assert_eq!(out.cost_usd, 0.0);
+    let body = run::reply_body(&out, "模拟", &[]);
+    assert_eq!(body["ending"], "budget");
+    assert!(body["note"].as_str().unwrap().contains("月上限"));
 }
 
 #[test]

@@ -19,6 +19,8 @@ pub struct Handbook {
     pub stations: Vec<Station>,
     pub tools: Vec<ToolRef>,
     pub skills: Vec<SkillCard>,
+    /// 对峙 Hook 开着（`agent.confront`，3.4.0 第 4 期）
+    pub confront: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -160,7 +162,7 @@ fn from_db(c: &Connection, data: &Path) -> Handbook {
         .collect();
     let skills = plugins::user_skills(&crate::studio::resolve(c, data).skills())
         .iter().map(|s| skill_card(s, &manual)).collect();
-    Handbook { stations, tools, skills }
+    Handbook { stations, tools, skills, confront: crate::agent::confront_in(c) }
 }
 
 /// 整本说明书

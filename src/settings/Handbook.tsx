@@ -1,10 +1,11 @@
-// 设置 › Agent：研究循环、对话提示词和工具清单。
+// 设置 › Agent：研究循环、对峙 Hook 的开关（3.4.0 第 4 期，默认开）、对话提示词和工具清单。
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, FileText, LoaderCircle, X, type LucideIcon } from "lucide-react";
 import { api, type Handbook as HandbookData, type HandbookStation, type LoopUse } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { useUi } from "@/shared/ui";
+import { Switch } from "@/shared/controls";
 import { VIEW, layout, type NodeKey } from "@/settings/handbookMap";
 import { Effect, toolIcon } from "@/settings/tools";
 import "@/styles/st-agent.css";
@@ -31,6 +32,17 @@ export function Handbook() {
       setDraft(null);
     },
     onError: (e) => ui.notify(String(e), "error"),
+  });
+  // 对峙：标了「结论」没派过 auditor 的退回（关了照样显示反方意见）
+  const confront = useMutation({
+    mutationFn: api.agentConfrontSet,
+    onMutate: (on) => qc.setQueryData<HandbookData>(["agentHandbook"], (h) => (h ? { ...h, confront: on } : h)),
+    // 系统提示跟着多一条或少一条：小环重估
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["chatContext"] }),
+    onError: (e) => {
+      ui.notify(String(e), "error");
+      void qc.invalidateQueries({ queryKey: ["agentHandbook"] });
+    },
   });
   const [sel, setSel] = useState<NodeKey | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
@@ -79,6 +91,10 @@ export function Handbook() {
           </div>
         </div>
       </div>
+      <label className="cli-path">
+        <Switch on={h.confront} onChange={(on) => confront.mutate(on)} disabled={confront.isPending} />
+        对峙
+      </label>
       <p className="set-h3">怎么做事</p>
       {chatPrompt.error && <p className="st-err st-pre selectable">{String(chatPrompt.error)}</p>}
       {draft !== null ? (

@@ -242,7 +242,7 @@ impl ChatEnv<'_> {
             let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
             // 号照这一支的表接着编（2.0.3）：先存过的那一条不算（整条重写）
             let mut turn = super::numbers::Turn::load(c, &g.conv, *message)?;
-            let cites = turn.cites(c, &o.text)?;
+            let cites = turn.cites(c, &super::body::cite_text(&o))?;
             let mut body = reply_body(
                 &o,
                 &g.label,

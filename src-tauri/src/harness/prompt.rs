@@ -57,7 +57,8 @@ const INIT_RULE: &str = "- 站主要起一个项目（在一个文件夹里摆�
 
 
 /// App 的规矩：读 PDF 的那一条跟在「说到文献库」后面，只在这台机器上现在有 `pdf_read` 时才有；起项目的那一条跟在「要站主拍板」前面；
-fn app_rules(toolbox: &Toolbox) -> String {
+/// 对峙 Hook 开着（`confront`）时，派子代理那一条后面跟上标「结论」的那一条
+fn app_rules(toolbox: &Toolbox, confront: bool) -> String {
     let mut lines: Vec<String> = LOOKUP.iter().chain(&CITE).map(|l| l.to_string()).collect();
     if crate::engines::has("pdf_read") {
         lines.push(PDF_RULE.into());
@@ -69,6 +70,9 @@ fn app_rules(toolbox: &Toolbox) -> String {
     lines.push(ASK.into());
     if toolbox.has("delegate") {
         lines.push("- 查资料、读长文、整理一批东西等多步任务用 delegate：简单活派 worker，重活派 member，审 member 的产出派 auditor。写清任务和所需背景。交回摘要、产出路径和原文编号。引用以交回的原文清单为准，要细节自己再读。".into());
+        if confront {
+            lines.push(super::confront::PROMPT.into());
+        }
     }
     lines.extend(REST.iter().map(|l| l.to_string()));
     format!("{APP_HEAD}\n{}", lines.join("\n"))
@@ -80,10 +84,16 @@ pub fn system(instructions: &str) -> Vec<SystemBlock> {
     system_for(instructions, &Toolbox::main(), &[], None)
 }
 
-/// 系统提示：App 的规矩 + 工具清单 + Studio 技能名录（一块）、对话提示词（一块）、项目层（项目里的对话才有，
-/// `project::context`），每块后面各打一个缓存断点
+/// 系统提示，没有对峙那一条（测试用）
+#[cfg(test)]
 pub fn system_for(instructions: &str, toolbox: &Toolbox, skills: &[crate::plugins::Skill], project: Option<&str>) -> Vec<SystemBlock> {
-    let mut first = format!("{}\n\n{}", app_rules(toolbox), tools_of(toolbox));
+    system_chat(instructions, toolbox, skills, project, false)
+}
+
+/// 系统提示：App 的规矩 + 工具清单 + Studio 技能名录（一块）、对话提示词（一块）、项目层（项目里的对话才有，
+/// `project::context`），每块后面各打一个缓存断点。对峙 Hook 开着（`confront`）时规矩里多标「结论」的那一条
+pub fn system_chat(instructions: &str, toolbox: &Toolbox, skills: &[crate::plugins::Skill], project: Option<&str>, confront: bool) -> Vec<SystemBlock> {
+    let mut first = format!("{}\n\n{}", app_rules(toolbox, confront), tools_of(toolbox));
     if toolbox.has("pith_skills")
         && let Some(cat) = crate::plugins::catalog(skills, "技能（对上了先用 pith_skills 读全文再照做；站主打 /名字 时全文已经放在他那句前面）：")
     {
@@ -146,6 +156,17 @@ mod tests {
         assert!(t.contains("\n（照 /x 做。）\n\n") && t.ends_with("这样说对吗"));
     }
 
+
+    #[test]
+    fn confront_line_only_when_the_switch_is_on() {
+        let on = &system_chat("", &Toolbox::main(), &[], None, true)[0].text;
+        let off = &system_chat("", &Toolbox::main(), &[], None, false)[0].text;
+        assert!(on.contains(super::super::confront::PROMPT) && on.contains("[结论]"));
+        assert!(!off.contains("[结论]"));
+        assert_eq!(off, &system_for("", &Toolbox::main(), &[], None)[0].text);
+        // 紧跟在派子代理那一条后面
+        assert!(on.find("用 delegate：").unwrap() < on.find("[结论]").unwrap());
+    }
 
     #[test]
     fn pdf_line_follows_the_library_line_when_pdf_read_is_installed() {

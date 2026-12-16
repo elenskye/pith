@@ -14,6 +14,8 @@ use super::{Ctx, DelegatePhase, DelegateStep, Ending, Event, Step, prompt};
 
 pub type Selected = (Box<dyn Model>, Option<&'static str>);
 pub const PARALLEL: usize = 4;
+/// 交回的「结束」里算成功交回的那几种（做完、到轮数上限收了尾、打转收了尾）：对峙 Hook 数 auditor 的轮数照它（`confront`）
+pub const DONE_REASONS: [&str; 3] = ["做完", "到轮数上限，已收尾", "重复调用，已收尾"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -108,6 +110,8 @@ pub(super) fn run(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose
                     vec![Message::user(task.task.trim())],
                     purpose,
                     &mut out,
+                    // 对峙 Hook 不管子代理
+                    false,
                 );
             }))
             .is_err()
@@ -137,14 +141,20 @@ pub(super) fn run(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose
         .find(|m| m.role == crate::gateway::Role::Assistant && m.tool_calls().is_empty())
         .map(Message::text)
         .unwrap_or_default();
-    let reason = out.note.as_deref().unwrap_or(match out.ending {
-        Ending::Done => "做完",
-        Ending::Limit => "到轮数上限，已收尾",
-        Ending::Looping => "重复调用，已收尾",
-        Ending::Stopped => "已停止",
-        Ending::Truncated => "回复被截断",
-        _ => "未完成",
-    });
+    let reason = match (out.ending.clone(), out.note.as_deref()) {
+        // 到了月上限：未完成，带上原因（主循环接着发也会停在月上限）
+        (Ending::Budget, Some(note)) => format!("未完成：{note}"),
+        (_, Some(note)) => note.to_string(),
+        (ending, None) => match ending {
+            Ending::Done => DONE_REASONS[0],
+            Ending::Limit => DONE_REASONS[1],
+            Ending::Looping => DONE_REASONS[2],
+            Ending::Stopped => "已停止",
+            Ending::Truncated => "回复被截断",
+            _ => "未完成",
+        }
+        .to_string(),
+    };
     let output = json!({
         "摘要": summary,
         "产出": out.artifacts,

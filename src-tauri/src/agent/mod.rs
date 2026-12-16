@@ -70,6 +70,22 @@ pub fn agent_budget_set(state: State<AppState>, usd: f64) -> Result<(), String> 
     state.with_db(|c| crate::metadata::put_setting(c, BUDGET_KEY, Some(&v)))
 }
 
+/// 对峙 Hook 的开关（3.4.0 第 4 期，设置 › Agent「对峙」）：`"1"` / `"0"`，没写算开
+pub(crate) const CONFRONT_KEY: &str = "agent.confront";
+
+pub(crate) fn confront_in(c: &rusqlite::Connection) -> bool {
+    crate::metadata::setting(c, CONFRONT_KEY).ok().flatten().as_deref() != Some("0")
+}
+
+pub(crate) fn confront(state: &AppState) -> bool {
+    state.with_db(|c| Ok(confront_in(c))).unwrap_or(true)
+}
+
+#[tauri::command(async)]
+pub fn agent_confront_set(state: State<AppState>, on: bool) -> Result<(), String> {
+    state.with_db(|c| crate::metadata::put_setting(c, CONFRONT_KEY, Some(if on { "1" } else { "0" })))
+}
+
 pub fn manage(app: &crate::App) {
     app.manage(AgentState::default());
 }
@@ -77,6 +93,16 @@ pub fn manage(app: &crate::App) {
 #[cfg(test)]
 mod tests {
     use super::usage;
+
+    #[test]
+    fn confront_is_on_unless_written_off() {
+        let c = crate::db::tests::memory_db();
+        assert!(super::confront_in(&c), "没写算开");
+        crate::metadata::put_setting(&c, super::CONFRONT_KEY, Some("0")).unwrap();
+        assert!(!super::confront_in(&c));
+        crate::metadata::put_setting(&c, super::CONFRONT_KEY, Some("1")).unwrap();
+        assert!(super::confront_in(&c));
+    }
 
     #[test]
     fn parallel_requests_hold_their_worst_case_under_the_cap() {

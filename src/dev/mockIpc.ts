@@ -3,7 +3,7 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { bookHandlers } from "./mockBook";
-import { pithToolFamilies, pithToolsMatrix, setPithTool } from "./mockHandbook";
+import { pithToolFamilies, pithToolsMatrix, setConfront, setPithTool } from "./mockHandbook";
 import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
@@ -1349,6 +1349,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
   ...projectHandlers,
   // 模型和用量（mockModel.ts）
   ...modelHandlers,
+  // 设置 › Agent「对峙」（3.4.0 第 4 期）
+  agent_confront_set: ({ on }) => setConfront(on),
   // 文献入库、盯着的文件夹（mockIntake.ts，2.0.0 第 17 期）
   ...intakeHandlers,
   // 系统对话框（@tauri-apps/plugin-dialog）：返回合成路径

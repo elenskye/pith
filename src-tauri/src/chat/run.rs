@@ -60,7 +60,7 @@ pub fn fixed_estimate(state: &AppState, project: Option<&str>, vision: bool) -> 
     };
     let toolbox = Toolbox::for_chat(p.is_some()).with_pith(pith_on(state)).with_perms(&super::perms::load(state));
     let general = general_skills(state);
-    let system = prompt::system_for(&instructions, &toolbox, &general, None);
+    let system = prompt::system_chat(&instructions, &toolbox, &general, None, crate::agent::confront(state));
     Ok((compact::estimate(&system, &[], &[]), compact::estimate(&[], &toolbox.specs_for(vision), &[])))
 }
 
@@ -197,6 +197,8 @@ pub fn resumed(old: &Value, r: &Resume, mut o: Outcome, toolbox: &Toolbox) -> Ou
     let mut asks = with_asked(field(old, "asks"), &r.asked);
     asks.append(&mut o.asks);
     o.asks = asks;
+    // 反方意见照并好的对话重算（存下的那份编号已经换成 [n]，不能再接）
+    o.rebuttals = harness::confront::rebuttals_in(&o.turns);
     o.cost_usd += old.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0);
     let t: crate::gateway::Tokens = field(old, "tokens");
     o.tokens = crate::gateway::Tokens { input: o.tokens.input + t.input, output: o.tokens.output + t.output, cache_read: o.tokens.cache_read + t.cache_read, cache_write: o.tokens.cache_write + t.cache_write };
@@ -204,20 +206,9 @@ pub fn resumed(old: &Value, r: &Resume, mut o: Outcome, toolbox: &Toolbox) -> Ou
     o
 }
 
-/// 停下那一回写出来、留到最后的字（`harness::answer_text` 去掉「一个字没留就取最后一段」那一步）：接着开的一回先摆上
+/// 停下那一回写出来、留到最后的字（`harness::kept_text`）：接着开的一回先摆上
 fn kept_text(turns: &[Message], toolbox: &Toolbox) -> String {
-    let mut answer: Vec<String> = Vec::new();
-    for m in turns.iter().filter(|m| m.role == Who::Assistant) {
-        if m.tool_calls().iter().any(|(_, n, _)| toolbox.gathers(n)) {
-            answer.clear();
-            continue;
-        }
-        let t = m.text();
-        if !t.trim().is_empty() {
-            answer.push(t.trim().to_string());
-        }
-    }
-    answer.join("\n\n")
+    harness::kept_text(turns, toolbox)
 }
 
 /// 接着答时保留旧消息里存过的交付卡和技能卡，供翻看历史。
@@ -439,6 +430,10 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
             let mut changes: Vec<harness::perms::Row> = field::<Vec<harness::perms::Row>>(old, "changes").iter().map(|c| c.shown()).collect();
             changes.append(&mut v.changes);
             v.changes = changes;
+            // 反方意见从停下那一回的对话里取原样的（存下的那份编号已经换好）
+            let mut rebuttals = harness::confront::rebuttals_in(&field::<Vec<Message>>(old, "transcript"));
+            rebuttals.append(&mut v.rebuttals);
+            v.rebuttals = rebuttals;
         }
     }
     let (env, general, layer) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &project, &old, files, scope, &toolbox, main);
@@ -559,6 +554,10 @@ fn run_harness(
                     v.changes.push(c.shown());
                     v.kept.push(c);
                 }
+                Event::Rebuttal(r) => {
+                    v.rebuttals.push(r);
+                    new_handles = v.unchecked();
+                }
             }
         }
         // 新写出来的编号查一下库里有没有（库的锁在 view 的锁外面拿）：没有的正在写时也不给号，和存下的一样
@@ -603,7 +602,9 @@ fn run_harness(
         _ => None,
     };
     let resume = patched.as_ref().or(resume);
-    let system = prompt::system_for(instructions, toolbox, general, layer.as_deref());
+    // 对峙 Hook 的开关（设置 › Agent）：关着时系统提示不加那一条、循环不退回、不限 auditor 次数
+    let confront = crate::agent::confront(state);
+    let system = prompt::system_chat(instructions, toolbox, general, layer.as_deref(), confront);
     let specs = toolbox.specs_for(main.model.vision());
     let window = crate::harness::clear::window_for(main.model);
     // 以前几回的页图从文件读回来（对话里只记了 SHA-256）；接着开的一回先补上那一批结果
@@ -645,7 +646,7 @@ fn run_harness(
             }
         }
     }
-    let mut outcome = harness::run(&ctx, &system, toolbox, past, "chat");
+    let mut outcome = harness::run_main(&ctx, &system, toolbox, past, "chat", confront);
     if let Some(row) = settled_row {
         outcome.changes.insert(0, row);
     }
@@ -681,7 +682,7 @@ fn save_answer(
     // 号照这一支的表接着编（2.0.3）
     let (cites, mut calcs) = state.with_db(|c| {
         let mut turn = super::numbers::Turn::load(c, conv_uid, message)?;
-        Ok((turn.cites(c, &outcome.text)?, super::calcs::saved_calcs(c, conv_uid)?))
+        Ok((turn.cites(c, &super::body::cite_text(&outcome))?, super::calcs::saved_calcs(c, conv_uid)?))
     })?;
     calcs.extend(super::calcs::seen_in(&outcome.turns).calcs);
     let mut body = reply_body(&outcome, main.model.label, &cites);

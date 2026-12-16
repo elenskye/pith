@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::store::{self, Conversation};
 use super::{evidence, refs};
 use crate::gateway::{Message, Part, Role as Who};
+use crate::harness::confront::Rebuttal;
 use crate::harness::{Outcome, prompt};
 use crate::kb::cite::{self, Cite};
 
@@ -217,10 +218,12 @@ pub fn show_calcs(body: &mut Value, calcs: &super::calcs::Calcs) {
 
 /// 一回的结果 → 消息的 body（前端照它画：状态行、段落、页边注、问题卡；`transcript` 只给下一回用）。
 /// `cites` 是回答里的段落编号查出来的页边注（`numbers::Turn::cites`，号是整段对话连着编的）：正文里的 [P123] 换成 [n]；
+/// 反方意见（3.4.0 第 4 期）里的编号也照 `cites` 换（`cites` 要用 [`cite_text`] 查：正文和反方一起）
 pub fn reply_body(o: &Outcome, model_label: &str, cites: &[Cite]) -> Value {
     let text = cite::number_cites(&o.text, cites);
     let paragraphs = paragraphs(&text);
-    json!({
+    let rebuttals: Vec<Rebuttal> = o.rebuttals.iter().map(|r| Rebuttal { text: cite::number_cites(&r.text, cites), ..r.clone() }).collect();
+    let mut body = json!({
         "steps": o.steps,
         "paragraphs": paragraphs,
         "cites": cites,
@@ -235,7 +238,24 @@ pub fn reply_body(o: &Outcome, model_label: &str, cites: &[Cite]) -> Value {
         "transcript": o.turns,
         "plan": o.plan,
         "changes": o.changes,
-    })
+    });
+    if !rebuttals.is_empty() {
+        body["rebuttals"] = json!(rebuttals);
+    }
+    if o.unconfronted {
+        body["unconfronted"] = json!(true);
+    }
+    body
+}
+
+/// 要查页边注的字：正文在前、反方意见接着（号照先后编，正文的号小）
+pub fn cite_text(o: &Outcome) -> String {
+    let mut all = o.text.clone();
+    for r in &o.rebuttals {
+        all.push_str("\n\n");
+        all.push_str(&r.text);
+    }
+    all
 }
 
 /// 给前端的对话：去掉只给模型看的（`sent`、`transcript`）；摘要里的编号换成这一支的号（2.0.3）

@@ -9,6 +9,8 @@
 //!
 //! 1.2.0 起 Mathpix 交给 engine-pdf：钱记在引擎所有 App 共用的账本（agent-engine `CLAUDE.md`「五」「花钱的规矩」），Pith 不另记；
 //! `Ledger::all` 把那里 Pith 自己名字的行（`pdf::app_name`）一起读进来，月上限、用量圈照样算到。
+//! 引擎账本里 Tavily 那份不读（3.4.0 第 4 期）：Pith 3.4.0 起不用 Tavily，那本账是各 App 共用的，读进来会把别家的花费算进 Pith 的月上限。
+//! 账本文件本身不删、不改。
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -81,15 +83,11 @@ pub struct Ledger {
     path: PathBuf,
     /// engine-pdf 的 Mathpix 账（共用账本里 Pith 的那几行）
     engine: engine_pdf::mathpix::spend::Book,
-    /// engine-web 的 Tavily 账（以前的对话搜索记的；不再新记，用量和本月合计照旧算上）
-    web: engine_web::engine_core::spend::Book,
     app: &'static str,
 }
 
 /// engine 账本里 Mathpix 的那一行记成 Pith 账本的样子
 pub const PURPOSE_PDF_MATHPIX: &str = "pdf_mathpix";
-/// engine-web 账本里 Tavily 的那一行（以前事实调查、对话的搜索记的）
-pub const PURPOSE_WEB_TAVILY: &str = "web_tavily";
 /// 联网搜索和付费取页后备记进 Pith 账本的用途
 pub const PURPOSE_CHAT_WEB: &str = "chat_web";
 
@@ -149,7 +147,6 @@ impl Ledger {
         Ledger {
             path: data_dir.join("agent").join("usage.jsonl"),
             engine: crate::net::ledger(data_dir).book("pdf", "Mathpix"),
-            web: crate::net::ledger(data_dir).book("web", "tavily"),
             app: crate::pdf::app_name(),
         }
     }
@@ -175,21 +172,6 @@ impl Ledger {
                 request_id: None,
                 conversation: None,
             })
-            .chain(self.web.entries(std::time::UNIX_EPOCH).into_iter().filter(|e| e.app == self.app).map(|e| Call {
-                at: crate::text::iso_from_unix(e.at as i64, 0),
-                purpose: PURPOSE_WEB_TAVILY.into(),
-                provider: "tavily".into(),
-                kind: KIND_SEARCH.into(),
-                searches: e.units.max(0.0).round() as u64,
-                model: "tavily".into(),
-                tokens: Tokens::default(),
-                cost_usd: e.usd,
-                estimated: e.estimated,
-                mock: false,
-                note: Some("engine-web".into()),
-                request_id: None,
-                conversation: None,
-            }))
             .collect()
     }
 
@@ -304,6 +286,23 @@ mod tests {
         // 月上限对所有接口合计
         assert!((l.month_total("2026-11").unwrap() - 0.536).abs() < 1e-9);
         assert_eq!(DEFAULT_BUDGET_USD, 30.0);
+    }
+
+    /// 引擎共用账本里 Tavily 那份不读（各 App 共用，Pith 3.4.0 起不用 Tavily）；文件留着不动
+    #[test]
+    fn the_shared_tavily_book_is_not_counted() {
+        use engine_web::engine_core::call::Usage;
+        use engine_web::engine_core::spend::Entry;
+        let dir = temp_dir("agent-ledger-tavily");
+        let usage = Usage { service: "tavily".into(), unit: "credit".into(), units: 2.0, usd: 0.016, estimated: false };
+        let book = crate::net::ledger(&dir).book("web", "tavily");
+        book.record(&Entry::of(crate::pdf::app_name(), &usage)).unwrap();
+        book.record(&Entry::of("Pomelo", &usage)).unwrap();
+        let l = Ledger::new(&dir);
+        l.append(&call(&crate::text::now_iso(), 0.5, false)).unwrap();
+        assert_eq!(l.all().unwrap().len(), 1);
+        assert!((l.month_total(&crate::text::now_iso()[..7]).unwrap() - 0.5).abs() < 1e-9);
+        assert_eq!(book.entries(std::time::UNIX_EPOCH).len(), 2, "账本文件不改");
     }
 
     #[test]

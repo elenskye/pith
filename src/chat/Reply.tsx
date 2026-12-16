@@ -1,11 +1,11 @@
 // 一条消息：你说的；回答的——任务清单和状态行（Status.tsx）、正文（MarkdownView.tsx；[n] 点开在右边展开页边注，
-// Sidenote.tsx）、问过的 ASK 卡（一行淡字，点开看全部）、历史交付卡和技能卡、
+// Sidenote.tsx）、反方（auditor 交回的原话，3.4.0 第 4 期；最新那条回答的块尾「再来一轮」）、问过的 ASK 卡（一行淡字，点开看全部）、历史交付卡和技能卡、
 // 这一回改的文件和「撤销」（都在 cards/），和这一回怎么结束的（停了、月上限、拒答……）。
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FoldVertical, Pencil, Square } from "lucide-react";
-import { api, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatRef, type ChatStep, type ChatSummaryMark } from "@/shared/ipc";
+import { FoldVertical, Pencil, Square, Swords } from "lucide-react";
+import { api, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatRebuttal, type ChatRef, type ChatStep, type ChatSummaryMark } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { RefMark, refAlive } from "@/chat/Composer";
 import { money } from "@/shared/format";
@@ -157,7 +157,51 @@ const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
 
 const WORD_ONLY = new Set<string>(["stopped", "truncated", "limit", "looping"]);
 
-export function Reply({ msg, conv, first, retry }: { msg: ChatMessage; conv: string; first: boolean; retry?: Retry | null }) {
+/** 反方（3.4.0 第 4 期，对峙 Hook）：auditor 交回的原话单独一块。块头「反方 · auditor · 模型」，几轮时每轮前面标数字；
+ *  编号照回答的页边注能点（cites 是这条回答的）。again：块尾「再来一轮」（只给最新那条回答） */
+export function Rebuttals({ items, cites, again }: { items?: ChatRebuttal[]; cites?: ChatCite[]; again?: { busy: boolean; onAgain: () => void } }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const [note, setNote] = useState<{ block: string; top: number } | null>(null);
+  if (!items?.length) return null;
+  const names = [...new Set(items.map((r) => r.label || r.model))];
+  const many = items.length > 1;
+  const onRefIn = (key: string) => (n: number, at?: HTMLElement) => {
+    if (!cites?.some((c) => c.n === n)) return;
+    setOpen((o) => (o === n && note?.block === key ? null : n));
+    const block = at?.closest(".pith-block");
+    setNote({ block: key, top: at && block ? Math.max(0, Math.round(at.getBoundingClientRect().top - block.getBoundingClientRect().top - 6)) : 0 });
+  };
+  return (
+    <section className="rebut">
+      <p className="rebut-h">反方 · auditor · {names.join("、")}</p>
+      {items.map((r) => (
+        <div key={r.round} className={many ? "rebut-round" : undefined}>
+          {many && <span className="rebut-n num">{r.round}</span>}
+          <div className="rebut-body">
+            {paragraphsOf(r.text).map((p, i) => {
+              const key = `${r.round}:${i}`;
+              const shown = note?.block === key ? cites?.find((c) => c.n === open && p.includes(`[${c.n}]`)) : undefined;
+              return (
+                <div key={i} className="pith-block">
+                  <Block text={p} open={note?.block === key ? open : null} onRef={onRefIn(key)} className="pith-p selectable" />
+                  {shown && <Sidenote cite={shown} top={note?.top} />}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+      {again && (
+        <button className="pith-link rebut-more" disabled={again.busy} onClick={again.onAgain}>
+          <Swords size={13} />
+          再来一轮
+        </button>
+      )}
+    </section>
+  );
+}
+
+export function Reply({ msg, conv, first, retry, again }: { msg: ChatMessage; conv: string; first: boolean; retry?: Retry | null; again?: { busy: boolean; onAgain: () => void } }) {
   const b = msg.body;
   const [open, setOpen] = useState<number | null>(null);
   // 页边注对齐点的那个编号所在的行（以前总在这一截的顶上：长的一截、表格里点下面的编号，页边注在屏幕外面）
@@ -184,6 +228,7 @@ export function Reply({ msg, conv, first, retry }: { msg: ChatMessage; conv: str
             .map((c) => <Sidenote key={c.n} cite={c} top={noteAt?.top} />)}
         </div>
       ))}
+      <Rebuttals items={b.rebuttals} cites={b.cites} again={again} />
       {(b.asks ?? []).map((a) => (
         <AskedLine key={a.callId} asked={a} />
       ))}
@@ -224,6 +269,7 @@ export function LiveReply({ live, onStop }: { live: ChatLive; onStop: () => void
           <Block text={p} open={null} onRef={() => {}} className={`pith-p selectable ${i === paragraphs.length - 1 ? "is-writing" : ""}`} />
         </div>
       ))}
+      <Rebuttals items={live.rebuttals} />
       <ChangeRows changes={live.changes} conv="" />
       <button className="stop-btn live-stop" aria-label="停" onClick={onStop}>
         <Square size={8} fill="currentColor" strokeWidth={0} />

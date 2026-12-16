@@ -176,7 +176,7 @@
 ## 模型网关
 
 - Agent 循环经 `gateway::meter::send` 按最坏情况查月上限，再调用 `Model::send`（`HttpModel` 或模拟）。用量按 `gateway::catalog` 的价目记账，OpenRouter 回报实际费用时用回报值。
-- 月上限只有 `agent::usage::fits` 一处查，对话、排版、估价都调它。
+- 月上限只有 `agent::usage::fits` 一处查，对话（含子代理）、联网搜索和付费取页后备、入库认题录的模型那一步、引擎按次计费的工具、排版、估价都调它，到了就不发；回答以「月上限」结束、后面跟原因。账本是 `agent/usage.jsonl` 加引擎共用账本里 Pith 自己的 Mathpix 行；引擎账本里 Tavily 那份 3.4.0 起不读（各 App 共用，Pith 不用 Tavily 了）。
 - 预设包含模型、思考档和说明。「用在哪」给对话、导入文献库与子代理的简单、重活、审查各选一个预设（`model.slots`）。升级时给缺的子代理格补推荐值。
 - `gateway::presets::choose` 依次取这段对话换过的预设、「对话」格（`Slot::Chat`）、「日常」、清单上第一份。空的和已删的预设跳过，清单为空时用内置推荐。
 - 私有数据（思考签名、密文）只回放给同一来源（同一家、同一个模型），换了就丢；Anthropic 只看是不是同一家，换 Claude 模型照发。
@@ -198,7 +198,15 @@
 - **一回之内收起旧结果**（`harness/clear.rs`）：只改要发的那份，`transcript` 原样。
 - **ASK 卡**（`harness/ask.rs`）：参数照 Claude Code 的 AskUserQuestion。先把这一回存下再等站主；卡有随机号，答的时候核对，对不上回 `CARD_GONE`。回答线程收尾靠 drop guard，panic 也不把对话卡死。
 
-**子代理**。对话自留工具 `delegate` 按角色选预设，缺预设或密钥时退回当前对话的预设。子代理用同一个 `harness::run`、`ChatEnv`、月上限、取消标志和轮数设置。同批最多四个并行，主工具的写入按原顺序单独执行。子代理从任务和固定底座开始，交回摘要、实际产出、读到的原文编号和用量。主对话存交回结果，用量计入本回答和对话账，状态行按子代理分组。
+**子代理**。对话自留工具 `delegate` 按角色选预设，缺预设或密钥时退回当前对话的预设。子代理用同一个 `harness::run_into`（不带对峙 Hook）、`ChatEnv`、月上限、取消标志和轮数设置。子代理到了月上限交回「结束：未完成：<原因>」，主循环接着发也停在月上限。同批最多四个并行，主工具的写入按原顺序单独执行。子代理从任务和固定底座开始，交回摘要、实际产出、读到的原文编号和用量。主对话存交回结果，用量计入本回答和对话账，状态行按子代理分组。
+
+**对峙 Hook**（`harness/confront.rs`，3.4.0 第 4 期；为什么见[决定](decisions/agent.md#对峙-hook)）。只在首页对话的主循环（`harness::run_main`，`chat::run` 照设置键 `agent.confront` 传开关，没写算开，`agent::confront_in` 一处读、`agent_confront_set` 写）。
+- 开关开着时系统提示多一条（`prompt::system_chat`）：回复是结论时第一行只写 `[结论]`（全角 `【结论】` 也认）。
+- 记号：流式输出由 `confront::Head` 攒住开头几个字，是记号就去掉（连同后面的换行）；`harness::answer_text`、导出（`chat/export.rs`）也去掉；`transcript` 里留原样。
+- 退回：一轮没有工具调用、标了结论、不是最后一轮、这一回还没有成功交回的 auditor：发 `Event::Reset`、状态行加「退回：先对峙」（`cite`），往对话追加一条程序的话（`confront::NUDGE`，user 消息），接着循环。一回最多退回两次，第三次放行，`Outcome::unconfronted` 记一笔（存进 body，界面不显示）。退回之前写的不算回答。
+- 两轮：一回里 auditor 成功交回（「结束」是做完、到轮数上限、打转收尾）最多两次，再派的那次 `delegate` 不跑、回「这一回已经对峙两轮了」（worker、member 照旧）。「这一回」从站主最后那句话算起，程序退回的那条不算站主的话；ASK 卡答了接着开的一回从存下的对话里数（`confront::tally`）。
+- 反方意见：每次 auditor 成功交回，摘要原文、模型（接口名和在模型清单里的显示名）、第几轮收进 `Outcome::rebuttals`，实时发 `Event::Rebuttal`（`chat_live` 的 `rebuttals`），存进回答 body 的 `rebuttals`（编号和正文一起换成 `[n]`，`body::cite_text`；旧回答没有这一项）。接着开的一回照并好的对话重算（`confront::rebuttals_in`）。界面在正文下面单独一块「反方 · auditor · 模型」，几轮时每轮前标数字；最新那条回答的块尾「再来一轮」发一句「再和 auditor 对峙一轮」（新的一回）。导出写在那条回答后面（`### 反方 · auditor · 模型`）。
+- 开关关着：不加那一条、不退回、不限 auditor 次数；反方块照样显示。
 
 ## 工具权限
 
