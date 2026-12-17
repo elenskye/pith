@@ -13,6 +13,7 @@ pub(crate) fn engine_title(engine: &str) -> &str {
         "txt" => "文件",
         "word" => "Word",
         "excel" => "表格",
+        "web" => "网页",
         _ => engine,
     }
 }

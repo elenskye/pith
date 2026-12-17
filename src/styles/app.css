@@ -546,6 +546,8 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .prj-pop .pith-link { font-size: var(--text-small); }
 .prj-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.2px var(--color-line-2); }
 .prj-path { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+/* 路径放不下时截开头，留着末尾的文件夹名：外层从右往左排，里面的 <bdi> 照旧从左往右 */
+.prj-pop-val, .prj-folder > .num { direction: rtl; text-align: left; }
 .prj-pop-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prj-folders { display: flex; flex-direction: column; align-items: stretch; gap: 4px; max-height: calc(5 * 28px + 4 * 4px); overflow-y: auto; }
 .prj-folder { display: flex; align-items: center; gap: 8px; min-height: 28px; }

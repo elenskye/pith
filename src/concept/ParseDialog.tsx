@@ -44,10 +44,10 @@ function Preview({ p, onNumbering, original, onOriginal }: { p: ConceptTextPrevi
           <thead className="sticky top-0 bg-card text-muted-foreground">
             <tr className="border-b">
               <th className="px-2 py-1 font-normal">单元</th>
-              <th className="px-2 py-1 text-right font-normal">正文</th>
-              <th className="px-2 py-1 text-right font-normal">旁注</th>
-              <th className="px-2 py-1 text-right font-normal">注释</th>
-              <th className="px-2 py-1 text-right font-normal">导读</th>
+              <th className="whitespace-nowrap px-2 py-1 text-right font-normal">正文</th>
+              <th className="whitespace-nowrap px-2 py-1 text-right font-normal">旁注</th>
+              <th className="whitespace-nowrap px-2 py-1 text-right font-normal">注释</th>
+              <th className="whitespace-nowrap px-2 py-1 text-right font-normal">导读</th>
               <th className="px-2 py-1 font-normal">页</th>
             </tr>
           </thead>

@@ -133,7 +133,9 @@ export function ProjectPop({ p, anchor, open, onClose }: { p: Project; anchor: R
       <div className="prj-pop-sec">
         <p className="prj-pop-k">主文件夹</p>
         <p className={`prj-path ${p.missing ? "is-missing" : ""}`}>
-          <span className="prj-pop-val num selectable">{tilde(p.root)}</span>
+          <span className="prj-pop-val num selectable">
+            <bdi dir="ltr">{tilde(p.root)}</bdi>
+          </span>
           <button type="button" className="pith-link" onClick={moveRoot}>
             换
           </button>
@@ -144,7 +146,9 @@ export function ProjectPop({ p, anchor, open, onClose }: { p: Project; anchor: R
         <div className="prj-folders">
           {p.folders.map((f) => (
             <div key={f.path} className={`prj-folder ${f.missing ? "is-missing" : ""}`}>
-              <span className="num selectable">{tilde(f.path)}</span>
+              <span className="num selectable">
+                <bdi dir="ltr">{tilde(f.path)}</bdi>
+              </span>
               <span className="seg seg-sm">
                 <button
                   type="button"

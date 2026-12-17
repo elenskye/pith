@@ -96,7 +96,7 @@ export function Composer({
     .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, 30);
   useEffect(() => setActive(0), [query]);
-  // 提示词（2.0.0 第 8 期）：`/` 单子里命令后面；选了填进输入框。输入框里有字时最后一行「存成提示词」
+  // 提示词（2.0.0 第 8 期）：`/` 单子里命令、技能后面；选了填进输入框。输入框里有字时最后一行「存成提示词」
   const prompts = useQuery({ queryKey: ["prompts"], queryFn: api.promptList, enabled: allowSkill });
   const promptList = allowSkill ? (prompts.data ?? []) : [];
   const canSave = allowSkill && text.trim().length > 0;
@@ -138,10 +138,10 @@ export function Composer({
       // 接在已经打的字后面（不盖掉）
       const body = promptList[i - fixed].body;
       setText((t) => (t.trim() ? `${t.replace(/\s+$/, "")}\n${body}` : body));
-    } else if (menu === "/" && i >= files.length) {
-      setCommand(commands[i - files.length].id);
+    } else if (menu === "/" && i >= commands.length) {
+      setCommand(files[i - commands.length].name);
     } else if (menu === "/") {
-      setCommand(files[i].name);
+      setCommand(commands[i].id);
     }
     else if (menu === "@") {
       // 筛的字不留在字段里
@@ -295,25 +295,25 @@ export function Composer({
           >
             {show === "/" && (
               <>
-                {files.length > 0 && <p>技能</p>}
-                {files.map((f, j) => {
-                  const i = j;
-                  return (
-                    <button key={f.name} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
-                      <Mark path={skillMark(f)} style={{ width: 18, height: 18 }} />
-                      <span className="k is-file">/{f.name}</span>
-                      {f.title && f.title !== f.name && <span className="t">{f.title}</span>}
-                    </button>
-                  );
-                })}
                 {commands.length > 0 && <p>命令</p>}
                 {commands.map((c, j) => {
-                  const i = files.length + j;
+                  const i = j;
                   return (
                     <button key={c.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                       <Mark path={c.mark} style={{ width: 18, height: 18 }} />
                       <span className="k">{c.cmd}</span>
                       {c.name}
+                    </button>
+                  );
+                })}
+                {files.length > 0 && <p>技能</p>}
+                {files.map((f, j) => {
+                  const i = commands.length + j;
+                  return (
+                    <button key={f.name} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
+                      <Mark path={skillMark(f)} style={{ width: 18, height: 18 }} />
+                      <span className="k is-file">/{f.name}</span>
+                      {f.title && f.title !== f.name && <span className="t">{f.title}</span>}
                     </button>
                   );
                 })}
