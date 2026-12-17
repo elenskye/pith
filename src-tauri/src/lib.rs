@@ -36,7 +36,7 @@ mod reports;
 mod originals;
 mod paths;
 mod pdf;
-mod plugins;
+mod skills;
 mod project;
 mod prompts;
 mod protocol;
@@ -822,7 +822,6 @@ pub fn run() {
             chat::commands::chat_prompt_set,
             project::commands::project_list,
             project::commands::project_setup,
-            project::commands::project_create,
             project::commands::project_update,
             project::commands::project_remove,
             project::commands::project_folder_add,
@@ -1148,9 +1147,9 @@ mod tests {
         assert!(report.safety_backup.is_some_and(|b| b.ends_with("-before-restore.db")));
         assert!(other.paths.studio().abs(&kept).unwrap().is_file(), "本机文件放回另一个 Studio 的 Sources/Files/");
         let other_skills = other.paths.studio().skills();
-        assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other_skills).unwrap(), 1);
-        assert_eq!(plugins::user_skills(&other_skills)[0].name, "mine");
-        assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other_skills).unwrap(), 0, "同名的已经有了不换");
+        assert_eq!(skills::restore_user_skills(std::path::Path::new(&r.path), &other_skills).unwrap(), 1);
+        assert_eq!(skills::user_skills(&other_skills)[0].name, "mine");
+        assert_eq!(skills::restore_user_skills(std::path::Path::new(&r.path), &other_skills).unwrap(), 0, "同名的已经有了不换");
     }
 
     fn dir_of(p: &DataPaths) -> std::path::PathBuf {

@@ -117,9 +117,9 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
         || super::perms::load_in(c).get("project_init") != Some(&crate::harness::perms::Level::Never));
     let mut note = command.and_then(|cmd| crate::project::context::command_note(cmd, project.as_ref(), &crate::project::init::Templates::builtin(), &crate::project::default_home(c, data)));
     // 技能（2.0.0 第 5 期）：`/名字` 在这一回开头先读进来
-    let skill = typed.filter(|name| !crate::project::context::COMMANDS.contains(name)).and_then(|name| crate::plugins::user_skills(&crate::studio::resolve(c, data).skills()).into_iter().find(|s| s.name == name));
+    let skill = typed.filter(|name| !crate::project::context::COMMANDS.contains(name)).and_then(|name| crate::skills::user_skills(&crate::studio::resolve(c, data).skills()).into_iter().find(|s| s.name == name));
     if let Some(s) = &skill {
-        note = Some(format!("（站主用了 /{}：这一回先照下面这份技能做。）\n{}", s.name, crate::plugins::render(s)));
+        note = Some(format!("（站主用了 /{}：这一回先照下面这份技能做。）\n{}", s.name, crate::skills::render(s)));
     }
     // 旧对话编辑后重答：3.4.0 以前的 `/format:*`、退役的项目技能现在都没有了。照实告诉模型（排版指去 /pith-format），不静默丢掉
     if let Some(name) = typed.filter(|n| !crate::project::context::COMMANDS.contains(n) && skill.is_none()) {

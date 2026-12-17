@@ -47,7 +47,7 @@
 | `project/` | 项目、只读工具、引擎交回的文件写回、快照撤销（项目和 Studio） |
 | `engines.rs`、`engine_tools.rs` | 对话接 `engine` 命令；引擎工具的开关与用量 |
 | `pith_tools/` | Pith 工具清单与分发，本机和云端 MCP |
-| `plugins.rs`、`prompts.rs` | Studio 技能（模块名沿用旧称）；提示词库 |
+| `skills.rs`、`prompts.rs` | Studio 技能；提示词库 |
 | `library.rs`、`edit/`、`fields.rs`、`dedup.rs`、`search.rs` | 文献库查询、写操作和 ⌘Z、字段规则、去重、搜索索引 |
 | `reader.rs`、`reader/`、`protocol.rs` | 标注和阅读位置、阅读器 AI 侧栏；`rl-file://` 协议 |
 | `import/`、`metadata/` | 导入、文献入库队列、盯文件夹、联网补全 |

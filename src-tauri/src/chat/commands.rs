@@ -219,7 +219,7 @@ pub fn chat_answer(app: AppHandle, state: State<AppState>, runs: State<Runs>, ui
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlashMenu {
-    skills: Vec<crate::plugins::Skill>,
+    skills: Vec<crate::skills::Skill>,
     project_init: bool,
 }
 
@@ -228,7 +228,7 @@ pub struct SlashMenu {
 pub fn chat_skills(state: State<AppState>) -> SlashMenu {
     let saved = super::perms::load(&state);
     SlashMenu {
-        skills: crate::plugins::user_skills(&state.studio().skills()),
+        skills: crate::skills::user_skills(&state.studio().skills()),
         project_init: saved.get("project_init") != Some(&crate::harness::perms::Level::Never),
     }
 }

@@ -34,7 +34,6 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .issue-tag { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 0 5px; border-radius: var(--radius-s); background: color-mix(in srgb, var(--color-second) 10%, transparent); font-size: var(--text-tiny); font-style: normal; line-height: 1.6; color: var(--color-second); white-space: nowrap; }
 /* 提示色 */
 .bg-warn { background: color-mix(in srgb, var(--color-gold) 38%, var(--color-page)); }
-.text-warn { color: color-mix(in srgb, var(--color-second) 55%, var(--color-text)); }
 .border-warn { border-color: color-mix(in srgb, var(--color-gold) 80%, var(--color-line-2)); }
 .page-enter { animation: page-in .42s var(--out) both; }
 @keyframes page-in { from { opacity: 0; transform: translateY(8px); } }
@@ -510,7 +509,6 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .set-block-title { margin-bottom: 14px; font: 600 var(--text-lead)/1.2 var(--font-serif); }
 /* 块与块之间只留一条线（3.4.1）：前一块以一列行（.st-rows、滚动窗）收尾，最后一行的底线就当分隔，下一块不再画顶线 */
 :is(.set-block, .st):has(> :is(.st-rows, .scroll-list):last-child, > .st:last-child > :is(.st-rows, .scroll-list):last-child) + .set-block { margin-top: 36px; padding-top: 0; border-top: 0; }
-.role-k { display: flex; align-items: center; justify-content: space-between; margin-top: 34px; }
 .chat-prompt { margin-top: 18px; font: 400 var(--text-body)/1.85 var(--font-serif); }
 .kv { display: grid; grid-template-columns: 120px 1fr; row-gap: 10px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--color-line-2); font-size: var(--text-ui); }
 .kv dt { color: var(--color-text-4); }
@@ -672,7 +670,6 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .mdl-key-act { display: flex; align-items: center; gap: 14px; font-size: var(--text-ui); color: var(--color-text-4); }
 .mdl-key-form { display: flex; align-items: center; gap: 8px; }
 .mdl-key-form input { width: 260px; height: 34px; }
-.mdl-calls { display: grid; }
 .mdl-call { display: grid; grid-template-columns: 96px 70px minmax(0, 1fr) 170px 64px; align-items: baseline; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--color-line); font-size: var(--text-ui); color: var(--color-text-3); }
 .mdl-call .mdl-call-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-2); }
 .mdl-call em { font-style: normal; color: var(--color-text-4); }
@@ -689,7 +686,6 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 @media (prefers-reduced-motion: reduce) { .use-pop, .use-pop.is-leaving { animation: none; } }
 
 /* 设置 › 用量与费用：两个上限（1.3.4 从「模型与费用」分出来） */
-.mdl-defaults { display: grid; gap: 14px; padding-bottom: 8px; }
 .mdl-def { display: grid; grid-template-columns: 148px minmax(0, auto) minmax(0, 1fr); align-items: center; gap: 12px 18px; }
 .mdl-def-k { font-size: var(--text-ui); color: var(--color-text-3); }
 /* 设置 › API 接口：一个接口一块 */

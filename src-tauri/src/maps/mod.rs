@@ -1,4 +1,4 @@
-//! 思维导图（3.2.0 第 6 期，简报第八节）。
+//! 思维导图（3.2.0 第 6 期，`docs/decisions/map.md`）。
 //!
 //! - 一张导图一个文件夹 `Maps/<名>/`：正本 `content.json` 照 XMind 的 content.json（sheet 数组）存，
 //!   前端交来的文字原样落盘（键的先后不动，认不得的字段原样带着）；图片在 `resources/`，主题里写 `xap:resources/<文件>`。

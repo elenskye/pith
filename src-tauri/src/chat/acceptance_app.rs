@@ -385,7 +385,12 @@ impl Driver {
     fn project(&self, kind: &str, name: &str) -> crate::project::store::Project {
         let stamp = crate::text::now_iso().replace([':', '-', 'T'], "");
         let dir = self.base.join("projects").join(format!("{kind}-{}", &stamp[..stamp.len().min(14)]));
-        let made = ok("建项目", crate::project::commands::project_create(self.state(), Some(dir.display().to_string()), format!("{name} {}", &stamp[..stamp.len().min(14)]), None, Some(kind.into())));
+        let state = self.state();
+        let req = crate::project::init::Request { path: Some(dir.display().to_string()), name: format!("{name} {}", &stamp[..stamp.len().min(14)]), slug: String::new(), kind: Some(kind.into()), answers: Default::default() };
+        let made = ok("建项目", state.with_db(|c| {
+            let home_default = crate::project::default_home(c, &state.paths.root);
+            crate::project::init::create(c, &crate::project::fence(c, &state.paths.root), &home_default, &crate::project::init::Templates::builtin(), &req, &crate::text::now_iso())
+        }));
         println!("  项目 {}：{}（{}）", made.project.name, made.project.root, made.describe());
         made.project
     }

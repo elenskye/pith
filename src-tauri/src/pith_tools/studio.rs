@@ -62,7 +62,7 @@ pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if crate::reports::templates::native_skill(name) {
         return Err(Failure::Rejected("原生模板的技能改不了。".into()));
     }
-    if !crate::plugins::valid_name(name) {
+    if !crate::skills::valid_name(name) {
         return Err(Failure::Invalid(
             "技能名限 64 个小写字母、数字或连字符".into(),
         ));
@@ -82,8 +82,8 @@ pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 }
 
 pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
-    use crate::plugins::{SKILL_MAX, parse};
-    use crate::plugins::valid_name;
+    use crate::skills::{SKILL_MAX, parse};
+    use crate::skills::valid_name;
 
     let name = args["name"].as_str();
     if name.is_some_and(|name| !valid_name(name)) {
@@ -93,7 +93,7 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }
 
     let manual = if ctx.client.family == Family::Pith && name.is_none() {
-        crate::plugins::manual(ctx.state)
+        crate::skills::manual(ctx.state)
     } else {
         Vec::new()
     };

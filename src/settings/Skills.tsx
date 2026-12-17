@@ -33,15 +33,15 @@ export function Skills() {
 
   return (
     <>
-      {undo && <div className="pl-bar"><SkillsUndo onDone={() => setUndo(false)} /></div>}
-      <div className="pl-wall">
+      {undo && <div className="skl-bar"><SkillsUndo onDone={() => setUndo(false)} /></div>}
+      <div className="skl-wall">
         {skills.map((s, i) => (
-          <button key={s.name} className="pl-card pith-lift pith-ink" style={{ "--i": i } as React.CSSProperties} onClick={() => { setUndo(false); setOpenRaw({ kind: "skill", name: s.name }); }}>
-            <Mark path={skillMark(s)} className="pl-ic" />
+          <button key={s.name} className="skl-card pith-lift pith-ink" style={{ "--i": i } as React.CSSProperties} onClick={() => { setUndo(false); setOpenRaw({ kind: "skill", name: s.name }); }}>
+            <Mark path={skillMark(s)} className="skl-ic" />
             <SkillName s={s} />
           </button>
         ))}
-        <button className="pl-card pl-new pith-ink" style={{ "--i": skills.length } as React.CSSProperties} onClick={() => { setUndo(false); setOpenRaw({ kind: "new" }); }} aria-label="新建技能" title="新建技能">
+        <button className="skl-card skl-new pith-ink" style={{ "--i": skills.length } as React.CSSProperties} onClick={() => { setUndo(false); setOpenRaw({ kind: "new" }); }} aria-label="新建技能" title="新建技能">
           <Plus size={20} strokeWidth={1.6} />
         </button>
       </div>
@@ -83,7 +83,7 @@ function SkillsUndo({ onDone }: { onDone: () => void }) {
     }
   };
   return changed ? (
-    <span className="undo-ask pl-undo" onKeyDown={(e) => e.key === "Escape" && setChanged(null)}>
+    <span className="undo-ask skl-undo" onKeyDown={(e) => e.key === "Escape" && setChanged(null)}>
       <span className="num">
         {changed.slice(0, 4).join("、")}
         {changed.length > 4 ? ` … ${changed.length}` : ""} 改过
@@ -96,7 +96,7 @@ function SkillsUndo({ onDone }: { onDone: () => void }) {
       </button>
     </span>
   ) : (
-    <button className="pith-link pl-undo" onClick={() => void go(false)} disabled={busy}>
+    <button className="pith-link skl-undo" onClick={() => void go(false)} disabled={busy}>
       撤销
     </button>
   );
@@ -119,8 +119,8 @@ function Shell({ head, children, onClose, wide }: { head: React.ReactNode; child
   }, [onClose]);
   return (
     <div className="pith-scrim" onMouseDown={onClose}>
-      <div ref={box} className={`pith-dialog pl-dialog ${wide ? "is-wide" : ""}`} role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
-        <header className="pl-head">
+      <div ref={box} className={`pith-dialog skl-dialog ${wide ? "is-wide" : ""}`} role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
+        <header className="skl-head">
           {head}
           <button onClick={onClose} className="pith-dialog-x" aria-label="关上">
             <X size={16} />
@@ -183,8 +183,8 @@ function SkillDialog({ s, onClose, onChanged }: { s: HandbookSkill; onClose: () 
       wide
       head={
         <>
-          <Mark path={skillMark(s)} className="pl-big" />
-          <div className="pl-title">
+          <Mark path={skillMark(s)} className="skl-big" />
+          <div className="skl-title">
             <h2>{s.title || s.name}</h2>
             <code>/{s.name}</code>
           </div>
@@ -195,15 +195,15 @@ function SkillDialog({ s, onClose, onChanged }: { s: HandbookSkill; onClose: () 
       {s.editable ? (
         <SkillEditor body={s.body} onSave={save} />
       ) : (
-        <pre className="hb-body pl-body selectable">{s.body}</pre>
+        <pre className="hb-body skl-body selectable">{s.body}</pre>
       )}
-      <footer className="pl-switches">
+      <footer className="skl-switches">
         <label>
           <Switch on={s.auto} onChange={(v) => void setAuto(v)} />
           自己用
         </label>
         {s.editable && (
-          <button className="pl-del" onClick={() => void remove()} aria-label="删掉" title="删掉">
+          <button className="skl-del" onClick={() => void remove()} aria-label="删掉" title="删掉">
             <Trash2 size={15} />
           </button>
         )}
@@ -236,10 +236,10 @@ function NewSkillDialog({ onClose, onChanged }: { onClose: () => void; onChanged
       wide
       head={
         <>
-          <Mark path={`symbols/${icon || DEFAULT_SYMBOL}`} className="pl-big" />
-          <div className="pl-title">
+          <Mark path={`symbols/${icon || DEFAULT_SYMBOL}`} className="skl-big" />
+          <div className="skl-title">
             {/* 名字就是 /命令：只收小写字母、数字、-；输入法拼字时先不动，拼完再收拾 */}
-            <label className="pl-name">
+            <label className="skl-name">
               <i>/</i>
               <input
                 className="pith-field"
@@ -265,7 +265,7 @@ function NewSkillDialog({ onClose, onChanged }: { onClose: () => void; onChanged
 /** 挑图标：十六枚通用的；再点一下挑中的就是不要（用默认的） */
 function IconPick({ value, onPick }: { value: string; onPick: (icon: string) => void }) {
   return (
-    <div className="pl-pick" role="radiogroup" aria-label="图标">
+    <div className="skl-pick" role="radiogroup" aria-label="图标">
       {SYMBOLS.map((k) => (
         <button key={k} role="radio" aria-checked={value === k} aria-label={k} title={k} className={`pith-ink ${value === k ? "is-on" : ""}`} onClick={() => onPick(value === k ? "" : k)}>
           <Mark path={`symbols/${k}`} />
@@ -286,7 +286,7 @@ function SkillEditor({ body, onSave, ready = true, focus = true }: { body: strin
     setBusy(false);
   };
   return (
-    <div className="hb-editing pl-editing">
+    <div className="hb-editing skl-editing">
       <textarea
         className="pith-field hb-area is-mono"
         value={draft}

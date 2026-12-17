@@ -8,7 +8,7 @@ use tauri::State;
 
 use crate::AppState;
 use crate::harness::tools::TOOLS;
-use crate::plugins::{self, Skill};
+use crate::skills::{self, Skill};
 use crate::project::undo;
 use crate::studio::Studio;
 
@@ -92,7 +92,7 @@ fn skill_card(s: &Skill, manual: &[String]) -> SkillCard {
 
 /// 说明书和技能墙取同一份数据。
 fn from_db(c: &Connection, data: &Path) -> Handbook {
-    let manual = plugins::manual_in(c);
+    let manual = skills::manual_in(c);
     let engine = crate::engines::catalog();
     let engine_reads: Vec<String> = engine.tools.iter().filter(|t| t.read_only && t.name().ends_with("_read")).map(|t| t.name().to_string()).collect();
     let stations = LOOP
@@ -118,7 +118,7 @@ fn from_db(c: &Connection, data: &Path) -> Handbook {
             Station { id: (*id).into(), name: (*name).into(), uses: out }
         })
         .collect();
-    let skills = plugins::user_skills(&crate::studio::resolve(c, data).skills())
+    let skills = skills::user_skills(&crate::studio::resolve(c, data).skills())
         .iter().map(|s| skill_card(s, &manual)).collect();
     Handbook { stations, skills, confront: crate::agent::confront_in(c) }
 }
@@ -382,10 +382,10 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
 
 /// 改过的全文先读一遍：读得出、名字没变、正文不空、不超长
 fn check(text: &str, name: &str) -> Result<(), String> {
-    if text.len() as u64 > plugins::SKILL_MAX {
-        return Err(format!("太长了（最多 {} KB）。", plugins::SKILL_MAX / 1024));
+    if text.len() as u64 > skills::SKILL_MAX {
+        return Err(format!("太长了（最多 {} KB）。", skills::SKILL_MAX / 1024));
     }
-    match plugins::parse(text, name, None) {
+    match skills::parse(text, name, None) {
         Some(s) if s.name == name && s.body.trim().is_empty() => Err("技能是空的。".into()),
         Some(s) if s.name == name => Ok(()),
         Some(_) => Err("名字不能改。".into()),
@@ -395,7 +395,7 @@ fn check(text: &str, name: &str) -> Result<(), String> {
 
 /// 新建的技能的 `---` 头：名字、一句话（正文第一段，和「复制一份」出来的一样写在头里）
 fn new_head(name: &str, body: &str) -> String {
-    let description = plugins::parse(body, name, None).map(|s| s.description).unwrap_or_default();
+    let description = skills::parse(body, name, None).map(|s| s.description).unwrap_or_default();
     let quoted = description.replace('\\', "\\\\").replace('"', "\\\"");
     format!("---\nname: {name}\ndescription: \"{quoted}\"\n---\n")
 }
@@ -418,14 +418,14 @@ fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String)
         return Err("原生模板的技能改不了。".into());
     }
     let class = studio.skills();
-    let (folder, old) = match plugins::user_skills(&class).into_iter().find(|s| s.name == name) {
+    let (folder, old) = match skills::user_skills(&class).into_iter().find(|s| s.name == name) {
         Some(s) => {
             let rel = s.path.ok_or("找不到这份技能的文件。")?;
             let file = class.join(&rel);
             let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
             (folder, std::fs::read_to_string(&file).map_err(|e| format!("读不了：{e}"))?)
         }
-        None if plugins::valid_name(name) => {
+        None if skills::valid_name(name) => {
             let existing = class.join(name);
             let existing = if name == crate::format::store::SKILL_FOLDER { existing.join("SKILL.md") } else { existing };
             if existing.symlink_metadata().is_ok() {
@@ -499,7 +499,7 @@ pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str, icon: O
     if is_native_skill(&name) {
         return Err("原生模板的技能改不了。".into());
     }
-    if plugins::user_skills(&studio.skills()).iter().any(|s| s.name == name) {
+    if skills::user_skills(&studio.skills()).iter().any(|s| s.name == name) {
         return Err(format!("已经有一份叫「{name}」的技能。"));
     }
     let (folder, mut text) = user_edit(studio, &name, body)?;
@@ -507,7 +507,7 @@ pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str, icon: O
         text = with_icon(&text, icon)?;
     }
     snapped(data, studio, || write_user(studio, &folder, &text))?;
-    plugins::user_skills(&studio.skills()).iter().find(|s| s.name == name).map(|s| skill_card(s, &[])).ok_or_else(|| "存了，但读不回来。".into())
+    skills::user_skills(&studio.skills()).iter().find(|s| s.name == name).map(|s| skill_card(s, &[])).ok_or_else(|| "存了，但读不回来。".into())
 }
 
 /// 换站主的一个技能的图标（`---` 头里的 `icon`；空的拿掉，界面给默认的）。正文、别的头照旧
@@ -516,7 +516,7 @@ pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<
         return Err("原生模板的技能改不了。".into());
     }
     let _guard = crate::notes::WriteGuard::take(studio)?;
-    let s = plugins::user_skills(&studio.skills()).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
+    let s = skills::user_skills(&studio.skills()).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
     let rel = s.path.ok_or("找不到这份技能的文件。")?;
     let file = studio.skills().join(&rel);
     let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
@@ -531,7 +531,7 @@ pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<
 
 fn with_icon(old: &str, icon: &str) -> Result<String, String> {
     let icon = icon.trim();
-    if !icon.is_empty() && !plugins::SYMBOLS.contains(&icon) {
+    if !icon.is_empty() && !skills::SYMBOLS.contains(&icon) {
         return Err(format!("没有「{icon}」这个图标。"));
     }
     // 没有 `---` 头（或头没闭合，读的时候整份都是正文）：拿掉图标就不用动；换图标在最前面补一个只有 icon 的头，原来的字原样留在后面
@@ -558,7 +558,7 @@ pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
     let studio = state.studio();
     let _guard = crate::notes::WriteGuard::take(&studio)?;
     let class = studio.skills();
-    let s = plugins::user_skills(&class).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
+    let s = skills::user_skills(&class).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
     let rel = s.path.ok_or("找不到这份技能的文件。")?;
     let file = class.join(&rel);
     let dir = file.parent().ok_or("位置不对。")?;
@@ -567,8 +567,8 @@ pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
     }
     // 设置先拿掉（拿不掉就什么都不删）；文件删不了再把设置放回去，两边都和删之前一样
     state.with_db(|c| {
-        let manual = plugins::manual_in(c).contains(&s.name);
-        plugins::set_auto_in(c, &s.name, true)?;
+        let manual = skills::manual_in(c).contains(&s.name);
+        skills::set_auto_in(c, &s.name, true)?;
         let gone = snapped(&state.paths.root, &studio, || {
             // 排版规范也存在这层目录，只删技能正文。
             if dir.file_name().is_some_and(|name| name == crate::format::store::SKILL_FOLDER) {
@@ -581,7 +581,7 @@ pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
         });
         if let Err(e) = gone {
             if manual {
-                let _ = plugins::set_auto_in(c, &s.name, false);
+                let _ = skills::set_auto_in(c, &s.name, false);
             }
             return Err(format!("删不了：{e}"));
         }
@@ -636,6 +636,6 @@ pub fn skills_undo(state: State<AppState>, force: bool) -> Result<crate::project
 /// 站主的一个技能「自己决定用」开、关
 #[tauri::command]
 pub fn skill_auto(state: State<AppState>, name: String, auto: bool) -> Result<Handbook, String> {
-    state.with_db(|c| plugins::set_auto_in(c, &name, auto))?;
+    state.with_db(|c| skills::set_auto_in(c, &name, auto))?;
     build(&state)
 }

@@ -1,4 +1,4 @@
-//! Studio：站主的文件都在这里（3.0.0，`docs/brief-3.x.md` 第一节）。数据目录只放库、派生数据和缓存。
+//! Studio：站主的文件都在这里（3.0.0，`docs/decisions/data.md`）。数据目录只放库、派生数据和缓存。
 //!
 //! - 位置：设置 `studio.home`（绝对路径）。没设时正式版（发布构建、数据目录是 `~/Pith`）是 `~/Documents/Studio`，
 //!   别的（调试构建、测试、换了数据目录的打包版）是 `<数据目录>/Studio`。
@@ -12,8 +12,8 @@ use std::path::{Component, Path, PathBuf};
 
 /// 设置里的 Studio 位置
 pub const HOME_KEY: &str = "studio.home";
-/// 不再读的旧设置：项目的默认位置（3.0.0 起固定是 `<Studio>/Projects`）
-const RETIRED: [&str; 1] = ["project.home"];
+/// 不再读的旧设置：项目的默认位置（3.0.0 起固定是 `<Studio>/Projects`）、删掉的 Vertex AI 接口
+const RETIRED: [&str; 3] = ["project.home", "model.vertex.project", "model.vertex.location"];
 
 /// 骨架：启动时、换位置时确保在
 pub const SKELETON: [&str; 16] =
@@ -360,6 +360,17 @@ mod tests {
         assert_eq!(recorded(&c).unwrap(), 0);
     }
 
+    #[test]
+    fn the_old_vertex_settings_are_retired() {
+        let dir = temp_dir("studio-retired-vertex");
+        let c = memory_db();
+        crate::metadata::put_setting(&c, "model.vertex.project", Some("/x")).unwrap();
+        crate::metadata::put_setting(&c, "model.vertex.location", Some("us-central1")).unwrap();
+        on_startup(&c, &dir.join("data"));
+        assert_eq!(crate::metadata::setting(&c, "model.vertex.project").unwrap(), None);
+        assert_eq!(crate::metadata::setting(&c, "model.vertex.location").unwrap(), None);
+    }
+
     /// 启动时清上次没导完的导图暂存、写到一半的笔记暂存（放了一天以上的）；别人正拿着写锁就不清
     #[test]
     fn startup_clears_leftover_stages() {
@@ -415,7 +426,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
             assert!(crate::studio_watch::self_write(&first, first.rel(&path).as_deref().unwrap(), Some(crate::kb::index::sig(content))));
         }
-        let mut names: Vec<_> = crate::plugins::user_skills(&first.skills()).into_iter().map(|skill| skill.name).collect();
+        let mut names: Vec<_> = crate::skills::user_skills(&first.skills()).into_iter().map(|skill| skill.name).collect();
         names.sort();
         assert_eq!(names, ["pith-curate", "pith-format", "pith-maps", "pith-review", "pith-scripts"]);
 

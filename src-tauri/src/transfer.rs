@@ -546,7 +546,7 @@ pub fn export_while(s: &Snapshot, studio: &Studio, parent: &Path, app_version: &
         std::fs::write(partial.join(FILES_JSON), serde_json::to_vec_pretty(&listed).map_err(err)?).map_err(|e| format!("写不了 {FILES_JSON}：{e}"))?;
         write_json(&partial.join(JSON_NAME), s, app_version)?;
         // 站主的技能：Studio 的 Skills/，跟着导出
-        crate::plugins::export_user_skills(&studio.skills(), &partial)?;
+        crate::skills::export_user_skills(&studio.skills(), &partial)?;
         std::fs::write(partial.join("README.txt"), readme(s, app_version)).map_err(|e| format!("写不了说明文件：{e}"))?;
         // 自检：按导出完整地准备一次恢复（读、核对摘要、重建临时库、逐表核对、重算全部原件的哈希），
         // 重建出来的每张表都要与库里的一模一样

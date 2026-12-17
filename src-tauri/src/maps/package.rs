@@ -1,4 +1,4 @@
-//! `.xmind` 导入导出（3.2.0 第 7 期，简报第八节「无损导入导出」）。
+//! `.xmind` 导入导出（3.2.0 第 7 期，`docs/decisions/map.md`「无损导入导出」）。
 //!
 //! - 导入：`.xmind` 是 zip。XMind Zen 以后的（有 `content.json`）整包原样拆进 `Maps/<名>/`：`content.json` 一字不改，
 //!   `metadata.json`、`manifest.json`、`content.xml`、`Thumbnails/`、`resources/` 和认不得的文件都照原路径放着，导出时原样装回去。

@@ -3,7 +3,7 @@
 use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::{AppState, backup, plugins, transfer};
+use crate::{AppState, backup, skills, transfer};
 
 #[tauri::command(async)]
 pub fn backups_list(state: State<AppState>) -> Result<Vec<backup::BackupInfo>, String> {
@@ -56,7 +56,7 @@ pub fn export_restore(state: State<AppState>, dir: String) -> Result<transfer::R
     // 站主的技能放回 Studio 的 Skills/（恢复以后 Studio 照恢复来的设置取）
     let studio = state.studio();
     if let Err(e) = crate::notes::WriteGuard::take(&studio).and_then(|_guard| {
-        plugins::restore_user_skills(std::path::Path::new(&dir), &studio.skills())
+        skills::restore_user_skills(std::path::Path::new(&dir), &studio.skills())
     }) {
         eprintln!("技能没放回去：{e}");
     }

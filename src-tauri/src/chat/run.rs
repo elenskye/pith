@@ -65,8 +65,8 @@ pub fn fixed_estimate(state: &AppState, project: Option<&str>, vision: bool) -> 
 }
 
 /// 系统提示里的 Studio 技能名录。关掉「自己用」的技能仍可用斜杠点名。
-pub(super) fn general_skills(state: &AppState) -> Vec<crate::plugins::Skill> {
-    crate::plugins::listed(&crate::plugins::user_skills(&state.studio().skills()), &crate::plugins::manual(state))
+pub(super) fn general_skills(state: &AppState) -> Vec<crate::skills::Skill> {
+    crate::skills::listed(&crate::skills::user_skills(&state.studio().skills()), &crate::skills::manual(state))
 }
 
 /// Pith 这一家开着的 Pith 自有工具（设置 › Pith 工具；和 MCP 列给 Pith 这一家的同一份）
@@ -454,7 +454,7 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
 }
 
 /// `chat_env` 交回的：env、Studio 技能名录、项目层
-type EnvParts<'a> = (ChatEnv<'a>, Vec<crate::plugins::Skill>, Option<String>);
+type EnvParts<'a> = (ChatEnv<'a>, Vec<crate::skills::Skill>, Option<String>);
 
 /// `answer` 的第一段：快照、技能、项目层，组这一回的 `ChatEnv`（工具箱已经在 `answer` 里组好）。交回 env 和后面要的
 /// 自带和站主的技能、项目层
@@ -548,7 +548,7 @@ fn run_harness(
     env: &ChatEnv,
     toolbox: &Toolbox,
     instructions: &str,
-    general: &[crate::plugins::Skill],
+    general: &[crate::skills::Skill],
     layer: &Option<String>,
 ) -> Result<(Outcome, Vec<SystemBlock>, Vec<crate::gateway::ToolSpec>, u64), String> {
     let sink = |e: Event| {

@@ -1,4 +1,4 @@
-//! 命令行工具（3.0.0，`docs/brief-3.x.md` 第一节 `Studio/CLI/`）：站主用的 Codex CLI 放在 Studio 里。
+//! 命令行工具（3.0.0，`docs/decisions/project.md` 的「命令行工具页」；`Studio/CLI/`）：站主用的 Codex CLI 放在 Studio 里。
 //!
 //! - 布局：`CLI/codex/`（`npm install --prefix`）、`CLI/bin/` 里指向它的相对软链接（Studio 整个挪走照样指得对）；
 //!   加进命令路径的只有 `CLI/bin`。

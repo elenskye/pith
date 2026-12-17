@@ -87,16 +87,16 @@ pub fn system(instructions: &str) -> Vec<SystemBlock> {
 
 /// 系统提示，没有对峙那一条（测试用）
 #[cfg(test)]
-pub fn system_for(instructions: &str, toolbox: &Toolbox, skills: &[crate::plugins::Skill], project: Option<&str>) -> Vec<SystemBlock> {
+pub fn system_for(instructions: &str, toolbox: &Toolbox, skills: &[crate::skills::Skill], project: Option<&str>) -> Vec<SystemBlock> {
     system_chat(instructions, toolbox, skills, project, false)
 }
 
 /// 系统提示：App 的规矩 + 工具清单 + Studio 技能名录（一块）、对话提示词（一块）、项目层（项目里的对话才有，
 /// `project::context`），每块后面各打一个缓存断点。对峙 Hook 开着（`confront`）时规矩里多标「结论」的那一条
-pub fn system_chat(instructions: &str, toolbox: &Toolbox, skills: &[crate::plugins::Skill], project: Option<&str>, confront: bool) -> Vec<SystemBlock> {
+pub fn system_chat(instructions: &str, toolbox: &Toolbox, skills: &[crate::skills::Skill], project: Option<&str>, confront: bool) -> Vec<SystemBlock> {
     let mut first = format!("{}\n\n{}", app_rules(toolbox, confront), tools_of(toolbox));
     if toolbox.has("pith_skills")
-        && let Some(cat) = crate::plugins::catalog(skills, "技能（对上了先用 pith_skills 读全文再照做；站主打 /名字 时全文已经放在他那句前面）：")
+        && let Some(cat) = crate::skills::catalog(skills, "技能（对上了先用 pith_skills 读全文再照做；站主打 /名字 时全文已经放在他那句前面）：")
     {
         first.push_str(&format!("\n\n{cat}"));
     }

@@ -9,7 +9,7 @@ use crate::db::tests::{TempDir, temp_dir};
 use crate::gateway::presets::{self, DAILY, Slot};
 use crate::harness::tools::{Env, TOOLS, Toolbox};
 use crate::harness::prompt;
-use crate::plugins;
+use crate::skills;
 use crate::paths::DataPaths;
 
 const NOW: &str = "2026-12-05T10:00:00.000Z";
@@ -67,14 +67,14 @@ fn studio_skills_include_the_seeded_format_workflow() {
     // 不能借着改换名字；带 --- 头的整份写
     assert!(handbook::save_user(&data, &st, "write-skill", "---\nname: other\n---\n\n正文").unwrap_err().contains("名字不能改"));
     handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: 新的一句话\n---\n\n新正文").unwrap();
-    let s = crate::plugins::user_skills(&skills).into_iter().find(|s| s.name == "write-skill").unwrap();
+    let s = crate::skills::user_skills(&skills).into_iter().find(|s| s.name == "write-skill").unwrap();
     assert_eq!((s.description.as_str(), s.body.as_str()), ("新的一句话", "新正文"));
     // 空正文不存（只有头的整份也一样）
     assert_eq!(handbook::save_user(&data, &st, "write-skill", "  \n").unwrap_err(), "技能是空的。");
     assert_eq!(handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: x\n---\n").unwrap_err(), "技能是空的。");
     // 新建一份：名字照规矩；同名的文件夹已经在了（里面那份读不出名字）不盖
     handbook::save_user(&data, &st, "fresh-one", "新的做法").unwrap();
-    assert!(crate::plugins::user_skills(&skills).iter().any(|s| s.name == "fresh-one" && s.body == "新的做法"));
+    assert!(crate::skills::user_skills(&skills).iter().any(|s| s.name == "fresh-one" && s.body == "新的做法"));
     let class = skills.clone();
     std::fs::create_dir_all(class.join("odd")).unwrap();
     std::fs::write(class.join("odd/SKILL.md"), "---\nname: someone-else\n---\n\n别人的\n").unwrap();
@@ -315,7 +315,7 @@ fn a_new_skill_of_your_own() {
     let hb = book(&state);
     let card = hb.skills.iter().find(|s| s.name == "tidy-notes").expect("说明书里有");
     assert_eq!((card.editable, card.description.as_str()), (true, "把这周的笔记按主题分好。"));
-    assert!(plugins::user_skills(&skills).iter().any(|s| s.name == "tidy-notes"));
+    assert!(skills::user_skills(&skills).iter().any(|s| s.name == "tidy-notes"));
     let conv = state.with_db(|c| store::create(c, "问", NOW)).unwrap();
     let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "整理一下", "2026-12-05", Some("/tidy-notes"))).unwrap();
     assert_eq!(body["command"], "tidy-notes");
@@ -343,16 +343,16 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
         prompt::system_for("", &Toolbox::for_chat(false), &run::general_skills(&state), None)[0].text.clone()
     };
     assert!(catalog().contains("- tidy："));
-    state.with_db(|c| plugins::set_auto_in(c, "tidy", false)).unwrap();
+    state.with_db(|c| skills::set_auto_in(c, "tidy", false)).unwrap();
     assert!(!catalog().contains("- tidy："));
     let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "整理", "2026-12-05", Some("/tidy"))).unwrap();
     assert_eq!(body["command"], "tidy");
     assert!(body["sent"].as_str().unwrap().contains("# 整理"));
     assert!(!book(&state).skills.iter().find(|s| s.name == "tidy").unwrap().auto);
-    state.with_db(|c| crate::metadata::put_setting(c, plugins::MANUAL_KEY, Some(r#"["project:nope","tidy","tidy","a b"]"#))).unwrap();
-    assert_eq!(plugins::manual(&state), ["tidy"]);
+    state.with_db(|c| crate::metadata::put_setting(c, skills::MANUAL_KEY, Some(r#"["project:nope","tidy","tidy","a b"]"#))).unwrap();
+    assert_eq!(skills::manual(&state), ["tidy"]);
     handbook::delete_user(&state, "tidy").unwrap();
-    assert!(plugins::manual(&state).is_empty() && !skills.join("tidy").exists());
+    assert!(skills::manual(&state).is_empty() && !skills.join("tidy").exists());
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn your_skill_keeps_the_icon_you_pick() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert_eq!(text.matches("icon:").count(), 1);
     assert!(text.contains("icon: pen") && text.contains("新的做法"), "{text}");
-    assert_eq!(plugins::user_skills(&skills).iter().find(|s| s.name == "tidy").unwrap().icon, "pen", "/ 单子");
+    assert_eq!(skills::user_skills(&skills).iter().find(|s| s.name == "tidy").unwrap().icon, "pen", "/ 单子");
     handbook::set_icon(&data, &st, "tidy", "").unwrap();
     assert!(!std::fs::read_to_string(&file).unwrap().contains("icon:"));
     assert!(handbook::set_icon(&data, &st, "tidy", "rocket").unwrap_err().contains("没有"));
@@ -383,7 +383,7 @@ fn your_skill_keeps_the_icon_you_pick() {
     std::fs::create_dir_all(file.parent().unwrap().with_file_name("bare")).unwrap();
     std::fs::write(file.parent().unwrap().with_file_name("bare").join("SKILL.md"), "# 光秃秃\n\n一段。").unwrap();
     handbook::set_icon(&data, &st, "bare", "flag").unwrap();
-    let s = plugins::user_skills(&skills).into_iter().find(|s| s.name == "bare").unwrap();
+    let s = skills::user_skills(&skills).into_iter().find(|s| s.name == "bare").unwrap();
     assert_eq!((s.icon.as_str(), s.body.as_str()), ("flag", "# 光秃秃\n\n一段。"));
     // 头没闭合的旧文件：读的时候整份是正文；换图标不丢字，拿掉图标不动文件
     let open = file.parent().unwrap().with_file_name("open");
@@ -393,7 +393,7 @@ fn your_skill_keeps_the_icon_you_pick() {
     handbook::set_icon(&data, &st, "open", "").unwrap();
     assert_eq!(std::fs::read_to_string(open.join("SKILL.md")).unwrap(), old);
     handbook::set_icon(&data, &st, "open", "pen").unwrap();
-    let s = plugins::user_skills(&skills).into_iter().find(|s| s.name == "open").unwrap();
+    let s = skills::user_skills(&skills).into_iter().find(|s| s.name == "open").unwrap();
     assert_eq!((s.icon.as_str(), s.body.as_str()), ("pen", old));
 }
 

@@ -178,7 +178,7 @@ pub fn is_empty_dir(p: &Path) -> bool {
     }
 }
 
-/// 起项目的请求（`project_init` 工具、设置 › 项目的新建）
+/// 起项目的请求（`project_init` 工具）
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {

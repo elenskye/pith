@@ -618,12 +618,13 @@ fn map_writes_drop_web_numbers_the_canvas_does_not_have() {
     let edited = call("pith_map_edit", json!({"map": MAP, "rev": read.data["rev"], "markdown": md.replace("市场 [W5]", "市场 [W5] [W1]").replace("制针工场", "制针工场 [W2]")})).unwrap();
     assert!(edited.text.contains("去掉了 [W2][W1]"), "{}", edited.text);
     let now = content(&f.state);
-    assert!(now.contains(r#""refs":["W5"]"#) && !now.contains("W1") && !now.contains("W2"), "{now}");
+    // 带引号比：原文编号是随机的 ULID，里面可能正好有 W1、W2 这两个字
+    assert!(now.contains(r#""refs":["W5"]"#) && !now.contains(r#""W1""#) && !now.contains(r#""W2""#), "{now}");
     let read = call("pith_map_read", json!({"map": MAP})).unwrap();
     let patched = call("pith_map_patch", json!({"map": MAP, "rev": read.data["rev"], "ops": [
         {"op":"set","topic":"kid001","field":"refs","value":["W5","W3",f.passage]},
     ]})).unwrap();
     assert!(patched.text.contains("去掉了 [W3]"), "{}", patched.text);
     let now = content(&f.state);
-    assert!(now.contains(&format!(r#""refs":["W5","{}"]"#, f.passage)) && !now.contains("W3"), "{now}");
+    assert!(now.contains(&format!(r#""refs":["W5","{}"]"#, f.passage)) && !now.contains(r#""W3""#), "{now}");
 }

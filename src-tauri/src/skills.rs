@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn user_skills_stay_inside_the_skill_directory() {
-        let dir = crate::db::tests::temp_dir("plugins-skills").join("Skills");
+        let dir = crate::db::tests::temp_dir("skills-user").join("Skills");
         std::fs::create_dir_all(dir.join("tidy")).unwrap();
         std::fs::write(dir.join("tidy/SKILL.md"), "---\nname: tidy\ndescription: 整理\n---\n正文").unwrap();
         std::fs::create_dir_all(dir.join("big")).unwrap();
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn exports_carry_skills_and_restore_skips_what_is_there() {
-        let dir = crate::db::tests::temp_dir("plugins-skill-export");
+        let dir = crate::db::tests::temp_dir("skills-export");
         let (skills, export, target) = (dir.join("Studio/Skills"), dir.join("export"), dir.join("other/Skills"));
         for (rel, text) in [("tidy", "---\nname: tidy\n---\n正文"), ("glossary", GLOSSARY)] {
             std::fs::create_dir_all(skills.join(rel)).unwrap();

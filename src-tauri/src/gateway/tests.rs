@@ -734,6 +734,11 @@ fn live_presets() {
 }
 
 #[test]
+fn old_vertex_ledger_rows_keep_their_label() {
+    assert_eq!(super::commands::provider_label("vertex"), "Vertex AI");
+}
+
+#[test]
 fn error_text_from_the_service_hides_keys_before_it_is_cut() {
     let raw = "invalid key 'sk-ant-api03-abcdefghijklmnop1234' (header: Bearer\tsk-proj-abcdefghijklmnop5678) {\"api_key\": \"tvly-abcdefghijklmnop9012\"}";
     let s = super::short(raw, 400);

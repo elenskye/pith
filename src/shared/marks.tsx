@@ -33,7 +33,7 @@ export function Leaf({ className }: { className?: string }) {
   return <Mark path="garden/leaf" className={className} />;
 }
 
-/** 给站主的技能挑的通用图标（方案 pith 1.7.0 的 marks/symbols/，和后端 plugins::SYMBOLS 一样）；没挑的给 DEFAULT_SYMBOL */
+/** 给站主的技能挑的通用图标（方案 pith 1.7.0 的 marks/symbols/，和后端 skills::SYMBOLS 一样）；没挑的给 DEFAULT_SYMBOL */
 export const SYMBOLS = ["lens", "scale", "pen", "chart", "bookmark", "bulb", "talk", "list", "clock", "map", "ruler", "scissors", "mail", "compass", "tube", "flag"];
 export const DEFAULT_SYMBOL = "list";
 

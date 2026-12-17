@@ -23,55 +23,55 @@
 .st .st-tag.is-warn { background: color-mix(in srgb, var(--color-second) 10%, transparent); color: var(--color-second); }
 
 /* Studio 技能墙和技能小窗。 */
-.pl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); margin-bottom: var(--space-5); }
-.pl-undo { font-size: var(--text-ui); animation: pl-in .3s var(--out) backwards; }
+.skl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); margin-bottom: var(--space-5); }
+.skl-undo { font-size: var(--text-ui); animation: skl-in .3s var(--out) backwards; }
 
 /* 卡片墙：图标、名字、/命令；悬停上墨（.pith-lift 上浮、.pith-ink 淡底滑进来，图标细线重写） */
-.pl-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--space-3); }
-.pl-card { position: relative; display: grid; grid-template-rows: auto auto 1fr; justify-items: start; align-content: start; gap: 3px; min-width: 0; min-height: 132px; padding: 18px 18px 16px; border-radius: var(--radius-l); background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-line); text-align: left; cursor: pointer; animation: pl-in .4s var(--out) backwards; animation-delay: calc(var(--i, 0) * .03s); }
-.pl-card .pl-ic { width: 40px; height: 40px; margin-bottom: 10px; color: var(--color-text); }
-.pl-card b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--text-item)/1.35 var(--font-serif); color: var(--color-text); }
-.pl-card b.is-code { font: 600 var(--text-ui)/1.5 var(--font-mono); }
-.pl-card code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--text-small)/1.4 var(--font-mono); color: var(--color-text-4); }
-.pl-new { grid-template-rows: 1fr; place-items: center; justify-items: center; align-content: center; background: none; box-shadow: none; border: 1px dashed var(--color-line-2); color: var(--color-text-4); }
-.pl-new:hover { color: var(--color-text); border-color: var(--color-text-4); }
-@keyframes pl-in { from { opacity: 0; transform: translateY(6px); } }
+.skl-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--space-3); }
+.skl-card { position: relative; display: grid; grid-template-rows: auto auto 1fr; justify-items: start; align-content: start; gap: 3px; min-width: 0; min-height: 132px; padding: 18px 18px 16px; border-radius: var(--radius-l); background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-line); text-align: left; cursor: pointer; animation: skl-in .4s var(--out) backwards; animation-delay: calc(var(--i, 0) * .03s); }
+.skl-card .skl-ic { width: 40px; height: 40px; margin-bottom: 10px; color: var(--color-text); }
+.skl-card b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--text-item)/1.35 var(--font-serif); color: var(--color-text); }
+.skl-card b.is-code { font: 600 var(--text-ui)/1.5 var(--font-mono); }
+.skl-card code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--text-small)/1.4 var(--font-mono); color: var(--color-text-4); }
+.skl-new { grid-template-rows: 1fr; place-items: center; justify-items: center; align-content: center; background: none; box-shadow: none; border: 1px dashed var(--color-line-2); color: var(--color-text-4); }
+.skl-new:hover { color: var(--color-text); border-color: var(--color-text-4); }
+@keyframes skl-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* 小窗：方案的 Dialog，头上大图标、名字、/命令 */
-.pl-dialog { width: min(90vw, 560px); }
-.pl-dialog.is-wide { width: min(90vw, 660px); }
-.pl-dialog > .pl-head { align-items: center; gap: var(--space-4); margin-bottom: var(--space-5); }
-.pl-big { width: 56px; height: 56px; color: var(--color-text); }
-.pl-title { display: grid; gap: 2px; flex: 1; min-width: 0; }
-.pl-title h2 { font: 600 var(--text-lead)/1.2 var(--font-serif); color: var(--color-text); }
-.pl-title code { font: 400 var(--text-ui)/1.4 var(--font-mono); color: var(--color-text-4); }
-.pl-name { display: flex; align-items: center; gap: var(--space-2); font: 600 var(--text-item)/1.4 var(--font-mono); }
-.pl-name i { font-style: normal; color: var(--color-text-4); }
-.pl-name input { flex: 1; min-width: 0; font: inherit; }
-.pl-dialog > * + * { margin-top: var(--space-5); }
-.pl-dialog > .pl-head + * { margin-top: 0; }
+.skl-dialog { width: min(90vw, 560px); }
+.skl-dialog.is-wide { width: min(90vw, 660px); }
+.skl-dialog > .skl-head { align-items: center; gap: var(--space-4); margin-bottom: var(--space-5); }
+.skl-big { width: 56px; height: 56px; color: var(--color-text); }
+.skl-title { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.skl-title h2 { font: 600 var(--text-lead)/1.2 var(--font-serif); color: var(--color-text); }
+.skl-title code { font: 400 var(--text-ui)/1.4 var(--font-mono); color: var(--color-text-4); }
+.skl-name { display: flex; align-items: center; gap: var(--space-2); font: 600 var(--text-item)/1.4 var(--font-mono); }
+.skl-name i { font-style: normal; color: var(--color-text-4); }
+.skl-name input { flex: 1; min-width: 0; font: inherit; }
+.skl-dialog > * + * { margin-top: var(--space-5); }
+.skl-dialog > .skl-head + * { margin-top: 0; }
 
 
 /* 开关：一排，旁边几个字 */
 /* 吸在小窗底下：内容长了也不用滚到底才找得到（吸附线不算小窗的内边距，所以往下让 20px） */
-.pl-dialog > .pl-switches { position: sticky; bottom: -20px; z-index: 1; margin-bottom: -20px; padding-bottom: 20px; background: var(--color-raised); }
-.pl-switches { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--color-line); }
-.pl-switches label { display: inline-flex; align-items: center; gap: var(--space-2); font: 400 var(--text-ui)/1 var(--font-sans); color: var(--color-text-2); cursor: pointer; }
-.pl-del { display: grid; place-items: center; width: 30px; height: 30px; margin-left: auto; border-radius: var(--radius-s); color: var(--color-text-4); transition: background .2s, color .2s; }
-.pl-del:hover { background: var(--color-tint); color: var(--color-second); }
+.skl-dialog > .skl-switches { position: sticky; bottom: -20px; z-index: 1; margin-bottom: -20px; padding-bottom: 20px; background: var(--color-raised); }
+.skl-switches { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--color-line); }
+.skl-switches label { display: inline-flex; align-items: center; gap: var(--space-2); font: 400 var(--text-ui)/1 var(--font-sans); color: var(--color-text-2); cursor: pointer; }
+.skl-del { display: grid; place-items: center; width: 30px; height: 30px; margin-left: auto; border-radius: var(--radius-s); color: var(--color-text-4); transition: background .2s, color .2s; }
+.skl-del:hover { background: var(--color-tint); color: var(--color-second); }
 
 /* 技能正文：看的、改的 */
-.pl-body { max-height: 46vh; margin: 0; }
-.pl-editing { display: grid; gap: var(--space-3); justify-items: start; }
-.pl-dialog .pl-editing textarea { width: 100%; height: 300px; max-height: 46vh; resize: vertical; }
+.skl-body { max-height: 46vh; margin: 0; }
+.skl-editing { display: grid; gap: var(--space-3); justify-items: start; }
+.skl-dialog .skl-editing textarea { width: 100%; height: 300px; max-height: 46vh; resize: vertical; }
 
 /* 挑图标：一排放下十六枚，方的 */
-.pl-pick { display: flex; flex-wrap: wrap; gap: 2px; }
-.pl-pick button { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: var(--radius-s); color: var(--color-text); opacity: .5; cursor: pointer; transition: opacity .2s var(--out), box-shadow .2s var(--out); }
-.pl-pick button:hover { opacity: 1; }
-.pl-pick button .mark { width: 24px; height: 24px; }
-.pl-pick button.is-on { opacity: 1; box-shadow: inset 0 0 0 1.5px var(--color-text); }
+.skl-pick { display: flex; flex-wrap: wrap; gap: 2px; }
+.skl-pick button { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: var(--radius-s); color: var(--color-text); opacity: .5; cursor: pointer; transition: opacity .2s var(--out), box-shadow .2s var(--out); }
+.skl-pick button:hover { opacity: 1; }
+.skl-pick button .mark { width: 24px; height: 24px; }
+.skl-pick button.is-on { opacity: 1; box-shadow: inset 0 0 0 1.5px var(--color-text); }
 
 @media (prefers-reduced-motion: reduce) {
-  .pl-card { animation: none; }
+  .skl-card { animation: none; }
 }

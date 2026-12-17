@@ -1,9 +1,9 @@
-//! 项目的 Tauri 命令（设置 › 项目、对话历史的分组）。规矩都在 `store`、`roots`、`init` 里，这里只取连接、记时间。
+//! 项目的 Tauri 命令（对话历史里点项目名弹出的浮层 `src/app/ProjectPop.tsx`、对话历史的分组）。规矩都在 `store`、`roots`、`init` 里，这里只取连接、记时间。
 
 use serde::Serialize;
 use tauri::State;
 
-use super::init::{self, Created, Kind, Request, Templates};
+use super::init::{Kind, Templates};
 use super::store::{self, Patch, Project};
 use super::{fence, roots};
 use crate::AppState;
@@ -44,16 +44,6 @@ pub fn project_setup(state: State<AppState>) -> Result<Setup, String> {
             home: super::default_home(c, &state.paths.root).to_string_lossy().into_owned(),
             snapshots: super::undo::available(),
         })
-    })
-}
-
-/// 新建（设置 › 项目：选文件夹、类型、名字，用模板的默认回答，不经模型）。空文件夹写骨架，有东西的只挂上
-#[tauri::command]
-pub fn project_create(state: State<AppState>, path: Option<String>, name: String, slug: Option<String>, kind: Option<String>) -> Result<Created, String> {
-    state.with_db(|c| {
-        let home_default = super::default_home(c, &state.paths.root);
-        let req = Request { path, name, slug: slug.unwrap_or_default(), kind, answers: Default::default() };
-        init::create(c, &fence(c, &state.paths.root), &home_default, &Templates::builtin(), &req, &now_iso())
     })
 }
 

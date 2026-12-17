@@ -377,6 +377,7 @@ pub fn provider_label(p: &str) -> String {
         "qianfan" => "百度千帆",
         "openalex" => "OpenAlex",
         "mathpix" => "Mathpix",
+        "vertex" => "Vertex AI",
         other => other,
     }
     .to_string()

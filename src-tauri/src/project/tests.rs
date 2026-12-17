@@ -568,7 +568,7 @@ fn slash_skill_reads_the_skill_in_front_and_pith_skills_is_listed() {
     let you = chat_run::you_body(&w.c, &w.data, &c, "写", "2026-12-03", Some("/mine")).unwrap();
     assert_eq!(you["command"], "mine");
     assert!(you["sent"].as_str().unwrap().contains("先结论。"));
-    let skills = crate::plugins::user_skills(&w.data.join("Studio/Skills"));
+    let skills = crate::skills::user_skills(&w.data.join("Studio/Skills"));
     assert_eq!(skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["mine"]);
     let toolbox = crate::harness::tools::Toolbox::for_chat(true);
     assert!(!toolbox.has("propose_skill"));
