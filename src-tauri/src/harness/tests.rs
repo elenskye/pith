@@ -557,7 +557,7 @@ fn live_page_images() {
     let only = std::env::var("PITH_ONLY").unwrap_or_default();
     for (id, which) in [("anthropic/claude-haiku-5-5", ApiKey::Anthropic), ("openai/gpt-6-luna", ApiKey::Openai), (std::env::var("PITH_GEMINI").ok().and_then(|g| catalog::model(&g).map(|m| m.id)).unwrap_or("google/gemini-4-argon"), ApiKey::Google)].into_iter().filter(|(i, _)| i.contains(only.as_str())) {
         let spec = catalog::model(id).unwrap();
-        let model = HttpModel::new(spec, Credential::Key(which.find_in(&keys).expect("密钥文件里缺这一家")), None).unwrap();
+        let model = HttpModel::new(spec, Credential::Key(which.find_in(&keys).expect("密钥文件里缺这一家")));
         let sink = |_e: Event| {};
         let cancel = AtomicBool::new(false);
         let ctx = Ctx { model: &model, effort: spec.default_effort, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };

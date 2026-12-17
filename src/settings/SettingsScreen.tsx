@@ -1,17 +1,17 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），页数和顺序见 SET_PAGES。
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），七页；有几段的页在标题下面一排切换（3.4.1 由十四页并成七页）。
+// 页、段的名字和顺序见 nav 的 SET_PAGES；段的 id 就是以前的页 id，nav.openSettings("keys") 照样落到对的那一段。
 import { useEffect, useRef, useState } from "react";
 import { Leaf } from "@/shared/marks";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { PALETTES, paletteVars, useLook, type ThemePref } from "@/shared/theme";
-import { useNav, SET_PAGES, type SetSection } from "@/app/nav";
+import { useNav, SET_PAGES, setPageOf, type SetSection } from "@/app/nav";
 import { branch, labelDelay } from "@/app/branch";
-import { NotesLogSection, SettingsPage, type SettingsSection } from "@/settings/SettingsPage";
+import { NotesLogSection, SettingsPage } from "@/settings/SettingsPage";
 import { LibrarySettings } from "@/settings/LibrarySettings";
 import { ApiSettings } from "@/settings/ApiSettings";
 import { PresetSettings } from "@/settings/PresetSettings";
-import { ProjectSettings } from "@/settings/ProjectSettings";
 import { UsageSettings } from "@/settings/UsageSettings";
 import { Handbook } from "@/settings/Handbook";
 import { Skills } from "@/settings/Skills";
@@ -21,29 +21,30 @@ import { EngineToolsPage } from "@/settings/EngineToolsPage";
 import { PithToolsPage } from "@/settings/PithToolsPage";
 import { warmWater } from "@/app/water";
 
-/** 哪几页是旧设置页的块拼的（页的名字和顺序在 nav 的 SET_PAGES） */
-const BLOCKS: Partial<Record<SetSection, [SettingsSection, string][]>> = {
-  word: [["word", ""]],
-  data: [["general", ""], ["backup", "备份与导出"]],
-};
-const PAGES = SET_PAGES.map(([id, name]) => ({ id, name, blocks: BLOCKS[id] }));
+/** 宽版的几段（图、表宽） */
+const WIDE: SetSection[] = ["agent", "skills", "engine-tools", "pith-tools"];
+
+/** 每一页上次停在哪一段（点枝桠回到那一段；只记这次打开，不存盘） */
+const lastPart = new Map<string, SetSection>();
 
 const STEP = 46;
-const NODES = [{ kind: "g" as const, y: 36 }, ...PAGES.map((_, i) => ({ kind: "i" as const, y: 92 + i * STEP }))];
+const NODES = [{ kind: "g" as const, y: 36 }, ...SET_PAGES.map((_, i) => ({ kind: "i" as const, y: 92 + i * STEP }))];
 // 主枝跟着页数长：长到最后一根小枝的根（节点下 20）再往下 20（和对话历史一样），页多了枝就长（以前写死 470，第十页挂在枝外面）
 const TRUNK = NODES[NODES.length - 1].y + 40;
 const NAV_H = TRUNK + 30;
 
 export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
   const nav = useNav();
-  const page = PAGES.find((p) => p.id === nav.setSection) ?? PAGES[0];
-  const on = PAGES.indexOf(page);
+  const part = nav.setSection;
+  const page = setPageOf(part);
+  const on = SET_PAGES.indexOf(page);
   const { paths, dots } = branch(10, TRUNK, NODES.map((n, k) => ({ ...n, on: k - 1 === on })), { lead: 0.1, step: 0.06 });
-  // 换一页从头看（以前留着上一页滚到的地方）
+  lastPart.set(page.name, part);
+  // 换一页、换一段都从头看
   const main = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (main.current) main.current.scrollTop = 0;
-  }, [page.id]);
+  }, [part]);
 
   return (
     <div className="set page-enter">
@@ -59,50 +60,90 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
         <p className="br-h" style={{ top: 36 - 12 + 20, "--d": `${labelDelay(0, 0.1, 0.06)}s` } as React.CSSProperties}>
           设置
         </p>
-        {PAGES.map((p, i) => (
+        {SET_PAGES.map((p, i) => (
           <button
-            key={p.id}
-            className={`br-st pith-row ${p.id === page.id ? "is-on" : ""}`}
+            key={p.name}
+            className={`br-st pith-row ${p === page ? "is-on" : ""}`}
             style={{ top: 92 + i * STEP - 11 + 20, "--d": `${labelDelay(i + 1, 0.1, 0.06)}s` } as React.CSSProperties}
-            onClick={() => nav.openSettings(p.id)}
+            onClick={() => nav.openSettings(lastPart.get(p.name) ?? p.parts[0][0])}
           >
             {p.name}
           </button>
         ))}
       </nav>
       <div className="set-main" ref={main}>
-        <div className={`inner ${["agent", "skills", "engine-tools", "pith-tools"].includes(page.id) ? "is-wide" : ""}`} key={page.id}>
+        <div className={`inner ${WIDE.includes(part) ? "is-wide" : ""}`} key={page.name}>
           <p className="set-k">设置</p>
-          <h2 className="set-h2 set-h2-page">{page.name}</h2>
-          {page.id === "projects" && <ProjectSettings />}
-          {page.id === "agent" && <Handbook />}
-          {page.id === "skills" && <Skills />}
-          {page.id === "kb" && (
-            <>
-              <SearchIndex />
-              <StudioIndex />
-              <LocalModels />
-            </>
+          <h2 className={`set-h2 set-h2-page ${page.parts.length > 1 ? "has-seg" : ""}`}>{page.name}</h2>
+          {page.parts.length > 1 && (
+            <div className="seg set-seg" role="tablist" aria-label={page.name}>
+              {page.parts.map(([id, name]) => (
+                <button key={id} role="tab" aria-selected={id === part} className={id === part ? "is-on" : ""} onClick={() => id !== part && nav.openSettings(id)}>
+                  {name}
+                </button>
+              ))}
+            </div>
           )}
-          {page.id === "look" && <Appearance />}
-          {page.id === "keys" && <ApiSettings />}
-          {page.id === "cli" && <CliSettings />}
-          {page.id === "engine-tools" && <EngineToolsPage />}
-          {page.id === "pith-tools" && <PithToolsPage />}
-          {page.id === "presets" && <PresetSettings />}
-          {page.id === "usage" && <UsageSettings />}
-          {page.id === "import" && <LibrarySettings onDone={() => nav.go("lib")} />}
-          {page.blocks?.map(([s, title]) => (
-            <section key={s} className="set-block">
-              {title && <h3 className="set-block-title">{title}</h3>}
-              <SettingsPage section={s} onRestored={onRestored} />
-            </section>
-          ))}
-          {page.id === "data" && <NotesLogSection />}
+          <div className="set-part" key={part} role={page.parts.length > 1 ? "tabpanel" : undefined}>
+            <Part part={part} onRestored={onRestored} />
+          </div>
         </div>
       </div>
     </div>
   );
+}
+
+/** 一段的内容 */
+function Part({ part, onRestored }: { part: SetSection; onRestored: () => void }) {
+  const nav = useNav();
+  switch (part) {
+    case "agent":
+      return <Handbook />;
+    case "skills":
+      return <Skills />;
+    case "keys":
+      return <ApiSettings />;
+    case "presets":
+      return <PresetSettings />;
+    case "usage":
+      return <UsageSettings />;
+    case "pith-tools":
+      return <PithToolsPage />;
+    case "engine-tools":
+      return <EngineToolsPage />;
+    case "cli":
+      return <CliSettings />;
+    case "import":
+      return <LibrarySettings onDone={() => nav.go("lib")} />;
+    case "word":
+      return (
+        <section className="set-block">
+          <SettingsPage section="word" onRestored={onRestored} />
+        </section>
+      );
+    case "data":
+      return (
+        <>
+          <section className="set-block">
+            <SettingsPage section="general" onRestored={onRestored} />
+          </section>
+          <section className="set-block">
+            <h3 className="set-block-title">备份与导出</h3>
+            <SettingsPage section="backup" onRestored={onRestored} />
+          </section>
+          <NotesLogSection />
+        </>
+      );
+    case "kb":
+      return (
+        <>
+          <KbIndex />
+          <LocalModels />
+        </>
+      );
+    case "look":
+      return <Appearance />;
+  }
 }
 
 // ---------- 外观 ----------
@@ -167,12 +208,50 @@ function Appearance() {
   );
 }
 
-/** Studio 索引（`search.db`，⌘K 和 Studio 的搜索用）：重建（3.4.0 第 8 期从「数据」挪来） */
-function StudioIndex() {
+/** 检索的两个索引，一行一个（3.4.1 并成一列 .st-rows）：原文（词索引、向量进度，能建、补齐）；
+ *  Studio（`search.db`，⌘K 和 Studio 的搜索用，能重建） */
+function KbIndex() {
+  const ui = useUi();
+  const q = useQuery({ queryKey: ["kbIndex"], queryFn: api.kbIndexStatus, refetchInterval: (x) => (x.state.data?.running ? 1000 : false) });
   const rebuild = useMutation({ mutationFn: api.searchRebuild });
+  const st = q.data;
+  const pct = st?.total ? Math.round((st.done / st.total) * 100) : 100;
+  const start = async () => {
+    try {
+      await api.kbIndexStart();
+      void q.refetch();
+    } catch (e) {
+      ui.notify(String(e), "error");
+    }
+  };
   return (
-    <div className="st kb-studio-index">
+    <div className="st kb-index">
       <div className="st-rows">
+        {st && (
+          <div className="st-row">
+            <span className="st-k">原文索引</span>
+            <span className="st-v">
+              <span className="num">
+                {st.materials} 份 · {st.total.toLocaleString()} 块
+              </span>
+              <small className="num" title={st.model ?? undefined}>
+                {st.model ? `语义 ${st.done.toLocaleString()} / ${st.total.toLocaleString()}` : "仅按词"}
+              </small>
+              {st.model && st.total > 0 && (
+                <span className="prog-bar" aria-hidden="true">
+                  <i style={{ width: `${pct}%` }} className={st.running ? "is-run" : ""} />
+                </span>
+              )}
+            </span>
+            <span className="st-act">
+              {st.model && st.done < st.total && (
+                <button className="pith-link" onClick={start} disabled={st.running}>
+                  {st.running ? "在建" : st.done === 0 ? "建索引" : "补齐"}
+                </button>
+              )}
+            </span>
+          </div>
+        )}
         <div className="st-row">
           <span className="st-k">Studio 索引</span>
           <span className="st-v num">{rebuild.data !== undefined ? `${rebuild.data} 条` : ""}</span>
@@ -183,51 +262,8 @@ function StudioIndex() {
           </span>
         </div>
       </div>
+      {st?.error && !st.running && <p className="st-err selectable">{st.error}</p>}
       {rebuild.error && <p className="st-err">{String(rebuild.error)}</p>}
-    </div>
-  );
-}
-
-/** 原文检索的词索引与向量进度 */
-function SearchIndex() {
-  const ui = useUi();
-  const q = useQuery({ queryKey: ["kbIndex"], queryFn: api.kbIndexStatus, refetchInterval: (x) => (x.state.data?.running ? 1000 : false) });
-  const st = q.data;
-  if (!st) return null;
-  const pct = st.total ? Math.round((st.done / st.total) * 100) : 100;
-  const start = async () => {
-    try {
-      await api.kbIndexStart();
-      void q.refetch();
-    } catch (e) {
-      ui.notify(String(e), "error");
-    }
-  };
-  return (
-    <div className="kb-index">
-      <div className="kb-index-row">
-        <span className="num">
-          {st.materials} 份 · {st.total.toLocaleString()} 块
-        </span>
-        {st.model ? (
-          <span className="num" title={st.model}>
-            语义 {st.done.toLocaleString()} / {st.total.toLocaleString()}
-          </span>
-        ) : (
-          <span>仅按词</span>
-        )}
-      </div>
-      {st.model && st.total > 0 && (
-        <span className="prog-bar" aria-hidden="true">
-          <i style={{ width: `${pct}%` }} className={st.running ? "is-run" : ""} />
-        </span>
-      )}
-      {st.error && !st.running && <p className="mt-2 t-small text-destructive">{st.error}</p>}
-      {st.model && st.done < st.total && (
-        <button className="pith-button pith-sweep mt-4" onClick={start} disabled={st.running}>
-          {st.running ? "在建" : st.done === 0 ? "建索引" : "补齐"}
-        </button>
-      )}
     </div>
   );
 }

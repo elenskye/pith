@@ -1,16 +1,16 @@
-//! 命令行工具（3.0.0，`docs/brief-3.x.md` 第一节 `Studio/CLI/`）：站主用的 gcloud、Codex CLI 统一放在 Studio 里。
+//! 命令行工具（3.0.0，`docs/brief-3.x.md` 第一节 `Studio/CLI/`）：站主用的 Codex CLI 放在 Studio 里。
 //!
-//! - 布局：`CLI/gcloud/google-cloud-sdk/…`（官方包解开的样子）、`CLI/codex/`（`npm install --prefix`）、
-//!   `CLI/bin/` 里指向两者的相对软链接（Studio 整个挪走照样指得对）；加进命令路径的只有 `CLI/bin`。
+//! - 布局：`CLI/codex/`（`npm install --prefix`）、`CLI/bin/` 里指向它的相对软链接（Studio 整个挪走照样指得对）；
+//!   加进命令路径的只有 `CLI/bin`。
 //! - 版本、登录状态只看文件：不运行工具（规则 4：Pith 不启动 Coding CLI）、不读凭据内容。登录信息留在原处。
-//! - 联网下载、跑 npm、跑 `gcloud components update` 只在站主点按钮时发生，后台线程里做，进度经 `cli-changed` 给界面；
+//! - 联网跑 npm 只在站主点按钮时发生，后台线程里做，进度经 `cli-changed` 给界面；
 //!   先装进临时文件夹，成了再换进 `CLI/<工具>/`，失败不留半截。执行器（`Runner`）可替换，测试里全是假的。
 //! - 命令路径：正式版在 `~/.zshenv` 里维护一段带头尾标记的块；调试构建、测试、换了数据目录的一律不碰家目录。
 
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
@@ -25,32 +25,23 @@ pub const EVENT: &str = "cli-changed";
 /// `~/.zshenv` 里那段的头尾
 pub const BEGIN: &str = "# >>> Pith CLI >>>";
 pub const END: &str = "# <<< Pith CLI <<<";
-/// gcloud 官方的 macOS arm64 包（不带版本号的就是最新版；解开是 `google-cloud-sdk/`）
-pub const GCLOUD_URL: &str = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-darwin-arm.tar.gz";
 /// Codex CLI 的 npm 包
 pub const CODEX_PACKAGE: &str = "@openai/codex";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tool {
-    Gcloud,
     Codex,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 2] = [Tool::Gcloud, Tool::Codex];
+    pub const ALL: [Tool; 1] = [Tool::Codex];
 
     fn id(self) -> &'static str {
-        match self {
-            Tool::Gcloud => "gcloud",
-            Tool::Codex => "codex",
-        }
+        "codex"
     }
     fn name(self) -> &'static str {
-        match self {
-            Tool::Gcloud => "gcloud",
-            Tool::Codex => "Codex",
-        }
+        "Codex"
     }
     /// `CLI/<工具>/`
     fn dir(self, cli: &Path) -> PathBuf {
@@ -58,31 +49,20 @@ impl Tool {
     }
     /// 从 `CLI/` 起的可执行文件
     fn exe_rel(self) -> &'static str {
-        match self {
-            Tool::Gcloud => "gcloud/google-cloud-sdk/bin/gcloud",
-            Tool::Codex => "codex/node_modules/.bin/codex",
-        }
+        "codex/node_modules/.bin/codex"
     }
     fn exe(self, cli: &Path) -> PathBuf {
         cli.join(self.exe_rel())
     }
-    /// 版本：gcloud 读 `VERSION`，Codex 读包的 `package.json`（不运行工具）
+    /// 版本：读包的 `package.json`（不运行工具）
     fn version(self, cli: &Path) -> Option<String> {
-        let v = match self {
-            Tool::Gcloud => std::fs::read_to_string(cli.join("gcloud/google-cloud-sdk/VERSION")).ok()?.trim().to_string(),
-            Tool::Codex => {
-                let text = std::fs::read_to_string(cli.join("codex/node_modules/@openai/codex/package.json")).ok()?;
-                serde_json::from_str::<serde_json::Value>(&text).ok()?["version"].as_str()?.trim().to_string()
-            }
-        };
+        let text = std::fs::read_to_string(cli.join("codex/node_modules/@openai/codex/package.json")).ok()?;
+        let v = serde_json::from_str::<serde_json::Value>(&text).ok()?["version"].as_str()?.trim().to_string();
         (!v.is_empty() && v.len() <= 40).then_some(v)
     }
     /// 登录了没有：只看这个文件在不在
     fn login_file(self, home: &Path) -> PathBuf {
-        match self {
-            Tool::Gcloud => home.join(".config/gcloud/application_default_credentials.json"),
-            Tool::Codex => home.join(".codex/auth.json"),
-        }
+        home.join(".codex/auth.json")
     }
 }
 
@@ -174,12 +154,8 @@ pub fn status(cli: &Path, home: &Path, jobs: &Jobs, path: bool) -> CliStatus {
 
 // ---------------- 执行器 ----------------
 
-/// 联网、解包、跑命令都经它；测试里换成假的（不联网、不真装）
+/// 联网、跑命令都经它；测试里换成假的（不联网、不真装）
 pub trait Runner: Send + Sync {
-    /// 下载到 `to`；`progress(已下, 总共)`
-    fn download(&self, url: &str, to: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(), String>;
-    /// 解开 .tar.gz 到 `into`（已存在的空文件夹）
-    fn untar(&self, archive: &Path, into: &Path) -> Result<(), String>;
     /// 跑一个命令；`path_first` 放在 PATH 最前面。没成交回原因
     fn run(&self, program: &Path, args: &[OsString], path_first: Option<&Path>) -> Result<(), String>;
     /// 站主终端里的 npm（绝对路径）
@@ -189,11 +165,43 @@ pub trait Runner: Send + Sync {
 /// 真的执行器：只在站主点了「安装」「更新」时用
 pub struct RealRunner;
 
-/// 跑命令最多等这么久（npm、gcloud 的更新都是联网的）
+/// 跑命令最多等这么久（npm 的更新是联网的）
 const RUN_LIMIT: Duration = Duration::from_secs(30 * 60);
 
+/// 站主终端里的 PATH：从「应用程序」打开的 App 只有很短的 PATH，看不到 `.zshrc` 里加的目录。
+/// 问一次登录的交互 shell（10 秒内没回就算了），记住；跑 npm 时也把它交给它（要找 node）。
+pub fn shell_path() -> Option<&'static str> {
+    static P: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let shell = std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/zsh".into());
+        let mut child = std::process::Command::new(shell)
+            .args(["-ilc", "printf '\n__PITH_PATH__%s__END__\n' \"$PATH\""])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if started.elapsed() > Duration::from_secs(10) => {
+                    let _ = child.kill();
+                    return None;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+                Err(_) => return None,
+            }
+        }
+        let out = String::from_utf8_lossy(&child.wait_with_output().ok()?.stdout).to_string();
+        let path = out.split("__PITH_PATH__").nth(1)?.split("__END__").next()?.trim().to_string();
+        (!path.is_empty()).then_some(path)
+    })
+    .as_deref()
+}
+
 fn login_path() -> String {
-    crate::gateway::vertex::shell_path().map(str::to_string).unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into())
+    shell_path().map(str::to_string).unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into())
 }
 
 /// 命令的输出里最后一行有字的（当失败原因），最长 200 个字
@@ -202,49 +210,7 @@ fn last_line(text: &str) -> Option<String> {
     Some(l.chars().take(200).collect())
 }
 
-/// 下载用的连接：TLS 一定要指 native-tls（Pith 只编进了它；ureq 默认的 rustls 没编进来，碰到 https 会 panic，
-/// 3.0.0 正式版装 gcloud 时后台线程就这样死掉，进度停在 0）
-fn download_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_recv_response(Some(Duration::from_secs(60)))
-        .timeout_recv_body(Some(Duration::from_secs(60)))
-        .user_agent(crate::metadata::net::APP_UA)
-        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-        .build()
-        .into()
-}
-
 impl Runner for RealRunner {
-    fn download(&self, url: &str, to: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(), String> {
-        use std::io::{Read, Write};
-        let mut resp = download_agent().get(url).call().map_err(|e| format!("下载没成：{e}"))?;
-        let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-        let mut reader = resp.body_mut().with_config().limit(1 << 30).reader();
-        let mut file = std::fs::File::create(to).map_err(|e| format!("写不了下载的文件：{e}"))?;
-        let mut buf = vec![0u8; 256 * 1024];
-        let mut got = 0u64;
-        loop {
-            let n = reader.read(&mut buf).map_err(|e| format!("下载断了：{e}"))?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n]).map_err(|e| format!("写不了下载的文件：{e}"))?;
-            got += n as u64;
-            progress(got, total);
-        }
-        file.flush().map_err(|e| format!("写不了下载的文件：{e}"))?;
-        if total.is_some_and(|t| t != got) {
-            return Err("下载不完整。".into());
-        }
-        Ok(())
-    }
-
-    fn untar(&self, archive: &Path, into: &Path) -> Result<(), String> {
-        let out = std::process::Command::new("/usr/bin/tar").arg("-xzf").arg(archive).arg("-C").arg(into).stdin(std::process::Stdio::null()).output().map_err(|e| format!("解不开：{e}"))?;
-        if out.status.success() { Ok(()) } else { Err(format!("解不开：{}", last_line(&String::from_utf8_lossy(&out.stderr)).unwrap_or_default())) }
-    }
-
     fn run(&self, program: &Path, args: &[OsString], path_first: Option<&Path>) -> Result<(), String> {
         let name = program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut path = login_path();
@@ -284,7 +250,7 @@ impl Runner for RealRunner {
 
     fn find_npm(&self) -> Option<PathBuf> {
         // 站主的 npm 多半是 nvm 装的，只在终端的 PATH 里（App 的 PATH 里没有）
-        let mut dirs: Vec<PathBuf> = crate::gateway::vertex::shell_path().map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = shell_path().map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
         dirs.into_iter().map(|d| d.join("npm")).find(|p| p.is_file())
     }
@@ -326,41 +292,11 @@ pub fn install(t: Tool, cli: &Path, runner: &dyn Runner, progress: &dyn Fn(Optio
     std::fs::create_dir_all(cli).map_err(|e| format!("建不了 {}：{e}", cli.display()))?;
     let tmp = staging(cli, t);
     remove_any(&tmp);
-    let r = match t {
-        Tool::Gcloud if t.exe(cli).is_file() => {
-            progress(None);
-            runner.run(&t.exe(cli), &["components".into(), "update".into(), "--quiet".into()], None)
-        }
-        Tool::Gcloud => fresh_gcloud(cli, &tmp, runner, progress),
-        Tool::Codex => codex(cli, &tmp, runner, progress),
-    };
+    let r = codex(cli, &tmp, runner, progress);
     remove_any(&tmp);
     r?;
     link(cli);
     Ok(())
-}
-
-fn fresh_gcloud(cli: &Path, tmp: &Path, runner: &dyn Runner, progress: &dyn Fn(Option<f32>)) -> Result<(), String> {
-    let unpacked = tmp.join("gcloud");
-    std::fs::create_dir_all(&unpacked).map_err(|e| format!("建不了临时文件夹：{e}"))?;
-    let archive = tmp.join("google-cloud-cli.tar.gz");
-    progress(Some(0.0));
-    let mut last = -1i32;
-    runner.download(GCLOUD_URL, &archive, &mut |got, total| {
-        if let Some(t) = total.filter(|&t| t > 0) {
-            let pct = (got.saturating_mul(100) / t).min(100) as i32;
-            if pct != last {
-                last = pct;
-                progress(Some(pct as f32 / 100.0));
-            }
-        }
-    })?;
-    progress(None);
-    runner.untar(&archive, &unpacked)?;
-    if !unpacked.join("google-cloud-sdk/bin/gcloud").is_file() {
-        return Err("包里没有 gcloud。".into());
-    }
-    swap_in(&unpacked, &Tool::Gcloud.dir(cli))
 }
 
 fn codex(cli: &Path, tmp: &Path, runner: &dyn Runner, progress: &dyn Fn(Option<f32>)) -> Result<(), String> {
@@ -490,19 +426,9 @@ pub fn path_on(c: &Connection) -> bool {
     crate::metadata::setting(c, PATH_KEY).ok().flatten().as_deref() != Some("0")
 }
 
-/// 现在的 `CLI/bin`（`gateway::vertex::find_gcloud` 先找这里）
-static BIN: RwLock<Option<PathBuf>> = RwLock::new(None);
-
-pub fn bin_dir() -> Option<PathBuf> {
-    BIN.read().ok()?.clone()
-}
-
-/// 启动时、换了 Studio 的位置以后：记下 `CLI/bin`、补软链接、正式版照开关改 `~/.zshenv`。尽力而为
+/// 启动时、换了 Studio 的位置以后：补软链接、正式版照开关改 `~/.zshenv`。尽力而为
 pub fn on_studio(c: &Connection, data: &Path, studio: &Studio) {
     let cli = studio.cli();
-    if let Ok(mut b) = BIN.write() {
-        *b = Some(cli.join("bin"));
-    }
     if cli.is_dir() {
         link(&cli);
     }
@@ -594,18 +520,14 @@ pub fn cli_reveal(app: crate::AppHandle, state: tauri::State<crate::AppState>, t
 mod tests {
     use super::*;
     use crate::db::tests::temp_dir;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// 假的执行器：下载写个小文件，解包造出 `google-cloud-sdk/`，npm 造出 `node_modules/`；记下跑过什么。不联网、不真装
+    /// 假的执行器：npm 造出 `node_modules/`；记下跑过什么。不联网、不真装
     #[derive(Default)]
     struct Fake {
         calls: Mutex<Vec<String>>,
-        fail_download: bool,
-        empty_tar: bool,
         fail_npm: bool,
         no_npm: bool,
         version: &'static str,
-        downloads: AtomicUsize,
     }
 
     impl Fake {
@@ -615,29 +537,6 @@ mod tests {
     }
 
     impl Runner for Fake {
-        fn download(&self, url: &str, to: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(), String> {
-            self.calls.lock().unwrap().push(format!("download {url}"));
-            self.downloads.fetch_add(1, Ordering::SeqCst);
-            for got in [25, 50, 75, 100] {
-                progress(got, Some(100));
-            }
-            if self.fail_download {
-                return Err("下载断了：假的".into());
-            }
-            std::fs::write(to, b"tgz").map_err(|e| e.to_string())
-        }
-        fn untar(&self, archive: &Path, into: &Path) -> Result<(), String> {
-            assert!(archive.is_file());
-            self.calls.lock().unwrap().push("untar".into());
-            if self.empty_tar {
-                return Ok(());
-            }
-            let sdk = into.join("google-cloud-sdk");
-            std::fs::create_dir_all(sdk.join("bin")).unwrap();
-            std::fs::write(sdk.join("bin/gcloud"), b"#!/bin/sh\n").unwrap();
-            std::fs::write(sdk.join("VERSION"), format!("{}\n", self.version)).unwrap();
-            Ok(())
-        }
         fn run(&self, program: &Path, args: &[OsString], path_first: Option<&Path>) -> Result<(), String> {
             let line = format!("{} {}", program.file_name().unwrap().to_string_lossy(), args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "));
             self.calls.lock().unwrap().push(format!("{line} | {}", path_first.map(|p| p.display().to_string()).unwrap_or_default()));
@@ -665,43 +564,9 @@ mod tests {
     }
 
     #[test]
-    fn gcloud_installs_from_the_official_package_then_updates_itself() {
-        let dir = temp_dir("cli-gcloud");
-        let cli = dir.join("Studio/CLI");
-        let home = dir.join("home");
-        let fake = Fake { version: "551.0.0", ..Default::default() };
-        let seen = Mutex::new(Vec::new());
-        install(Tool::Gcloud, &cli, &fake, &|p| seen.lock().unwrap().push(p)).unwrap();
-        assert_eq!(fake.calls(), vec![format!("download {GCLOUD_URL}"), "untar".into()]);
-        let seen = seen.into_inner().unwrap();
-        assert!(seen.contains(&Some(0.5)) && seen.contains(&Some(1.0)) && seen.last() == Some(&None), "{seen:?}");
-        let s = status(&cli, &home, &Jobs::default(), true);
-        let g = &s.tools[0];
-        assert!(g.installed && !g.login);
-        assert_eq!(g.version.as_deref(), Some("551.0.0"));
-        assert_eq!(std::fs::read_link(cli.join("bin/gcloud")).unwrap(), PathBuf::from("../gcloud/google-cloud-sdk/bin/gcloud"));
-        assert!(cli.join("bin/gcloud").is_file(), "软链接指得到");
-        assert!(leftovers(&cli).is_empty());
-        // 装了以后：跑它自己的更新，不再下载
-        let again = Fake::default();
-        install(Tool::Gcloud, &cli, &again, &|_| {}).unwrap();
-        assert_eq!(again.calls(), vec!["gcloud components update --quiet | ".to_string()]);
-        assert_eq!(again.downloads.load(Ordering::SeqCst), 0);
-        // 登录只看文件在不在
-        std::fs::create_dir_all(home.join(".config/gcloud")).unwrap();
-        std::fs::write(home.join(".config/gcloud/application_default_credentials.json"), b"{}").unwrap();
-        assert!(status(&cli, &home, &Jobs::default(), true).tools[0].login);
-    }
-
-    #[test]
     fn a_failed_install_leaves_nothing_half_done() {
         let dir = temp_dir("cli-fail");
         let cli = dir.join("CLI");
-        for fake in [Fake { fail_download: true, ..Default::default() }, Fake { empty_tar: true, ..Default::default() }] {
-            assert!(install(Tool::Gcloud, &cli, &fake, &|_| {}).is_err());
-            assert!(!cli.join("gcloud").exists() && leftovers(&cli).is_empty());
-            assert!(cli.join("bin/gcloud").symlink_metadata().is_err());
-        }
         assert_eq!(install(Tool::Codex, &cli, &Fake { no_npm: true, ..Default::default() }, &|_| {}).unwrap_err(), "没找到 npm");
         // 已装的 Codex 更新失败：旧的原样留着
         install(Tool::Codex, &cli, &Fake { version: "0.90.0", ..Default::default() }, &|_| {}).unwrap();
@@ -728,10 +593,10 @@ mod tests {
         assert_eq!(Tool::Codex.version(&cli).as_deref(), Some("0.99.1"));
         assert!(leftovers(&cli).is_empty());
         let home = dir.join("home");
-        assert!(!status(&cli, &home, &Jobs::default(), true).tools[1].login);
+        assert!(!status(&cli, &home, &Jobs::default(), true).tools[0].login);
         std::fs::create_dir_all(home.join(".codex")).unwrap();
         std::fs::write(home.join(".codex/auth.json"), b"{}").unwrap();
-        assert!(status(&cli, &home, &Jobs::default(), true).tools[1].login);
+        assert!(status(&cli, &home, &Jobs::default(), true).tools[0].login);
     }
 
     #[test]
@@ -739,25 +604,22 @@ mod tests {
         let dir = temp_dir("cli-links");
         let cli = dir.join("CLI");
         std::fs::create_dir_all(cli.join("bin")).unwrap();
-        std::os::unix::fs::symlink("../gcloud/google-cloud-sdk/bin/gcloud", cli.join("bin/gcloud")).unwrap();
-        std::fs::write(cli.join("bin/codex"), b"mine").unwrap();
+        std::os::unix::fs::symlink("../codex/node_modules/.bin/codex", cli.join("bin/codex")).unwrap();
         std::fs::write(cli.join("bin/other"), b"x").unwrap();
         link(&cli);
-        assert!(cli.join("bin/gcloud").symlink_metadata().is_err(), "没装的软链接拿掉");
-        assert_eq!(std::fs::read(cli.join("bin/codex")).unwrap(), b"mine");
+        assert!(cli.join("bin/codex").symlink_metadata().is_err(), "没装的软链接拿掉");
         assert_eq!(std::fs::read(cli.join("bin/other")).unwrap(), b"x");
+        // 站主自己放的同名普通文件不动
+        std::fs::write(cli.join("bin/codex"), b"mine").unwrap();
+        link(&cli);
+        assert_eq!(std::fs::read(cli.join("bin/codex")).unwrap(), b"mine");
+        std::fs::remove_file(cli.join("bin/codex")).unwrap();
         // Studio 整个挪走：相对的软链接照样指得到
-        install(Tool::Gcloud, &cli, &Fake::default(), &|_| {}).unwrap();
+        install(Tool::Codex, &cli, &Fake::default(), &|_| {}).unwrap();
         let moved = dir.join("moved/CLI");
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::rename(&cli, &moved).unwrap();
-        assert!(moved.join("bin/gcloud").is_file());
-    }
-
-    #[test]
-    fn downloads_use_the_tls_that_is_compiled_in() {
-        // 默认的 rustls 没编进来：用它连 https 会 panic（3.0.0 装 gcloud 卡在 0 的原因）
-        assert_eq!(download_agent().config().tls_config().provider(), ureq::tls::TlsProvider::NativeTls);
+        assert!(moved.join("bin/codex").is_file());
     }
 
     #[test]
@@ -765,15 +627,14 @@ mod tests {
         let jobs = Jobs::default();
         jobs.begin(Tool::Codex).unwrap();
         assert!(jobs.begin(Tool::Codex).is_err());
-        jobs.begin(Tool::Gcloud).unwrap();
-        jobs.progress(Tool::Gcloud, Some(0.3));
+        jobs.progress(Tool::Codex, Some(0.3));
         let dir = temp_dir("cli-jobs");
         let s = status(&dir.join("CLI"), &dir, &jobs, false);
         assert!(s.tools.iter().all(|t| t.running && !t.installed && t.version.is_none()));
         assert_eq!(s.tools[0].progress, Some(0.3));
         jobs.finish(Tool::Codex, Err("没找到 npm".into()));
         let s = status(&dir.join("CLI"), &dir, &jobs, false);
-        assert!(!s.tools[1].running && s.tools[1].error.as_deref() == Some("没找到 npm"));
+        assert!(!s.tools[0].running && s.tools[0].error.as_deref() == Some("没找到 npm"));
         // 再开始一回：原因清掉
         jobs.begin(Tool::Codex).unwrap();
         assert!(jobs.get(Tool::Codex).error.is_none());

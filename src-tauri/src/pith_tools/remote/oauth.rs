@@ -20,6 +20,8 @@ const ACCESS_LIFE: Duration = Duration::from_secs(3600);
 const CLIENTS: usize = 20;
 const REGISTERS: u8 = 3;
 const PER_MINUTE: usize = 30;
+/// `/token` 认不出的请求（格式不对、没发过的授权码和刷新令牌）每分钟最多几次：另一只更紧的桶，不占正常客户端的
+const BAD_PER_MINUTE: usize = 10;
 const IDLE: i64 = 30 * 86_400;
 const LIFE: i64 = 90 * 86_400;
 pub(super) const COOKIE: &str = "pith_wait";
@@ -122,9 +124,11 @@ pub(super) struct Auth {
     pub closed: bool,
     auto: bool,
     window: Option<Window>,
-    /// 限流分两只桶：登记和发起授权一只，换令牌、刷新一只（登记被刷满不挡已连上的刷新）
+    /// 限流分三只桶：登记和发起授权一只，换令牌、刷新一只（登记被刷满不挡已连上的刷新），
+    /// `/token` 认不出的请求另一只（乱发的、乱猜的不挤正常客户端的刷新）
     hits: VecDeque<Instant>,
     token_hits: VecDeque<Instant>,
+    bad_token_hits: VecDeque<Instant>,
     pending: HashMap<String, Pending>,
     codes: HashMap<String, (Instant, Code)>,
     access: HashMap<String, Access>,
@@ -187,6 +191,10 @@ fn callback(uri: &str, auto: bool) -> Option<Family> {
 }
 
 fn full(hits: &mut VecDeque<Instant>) -> bool {
+    full_at(hits, PER_MINUTE)
+}
+
+fn full_at(hits: &mut VecDeque<Instant>, per_minute: usize) -> bool {
     let t = Instant::now();
     while hits
         .front()
@@ -194,7 +202,7 @@ fn full(hits: &mut VecDeque<Instant>) -> bool {
     {
         hits.pop_front();
     }
-    if hits.len() >= PER_MINUTE {
+    if hits.len() >= per_minute {
         return true;
     }
     hits.push_back(t);
@@ -215,6 +223,7 @@ impl Auth {
             window: None,
             hits: VecDeque::new(),
             token_hits: VecDeque::new(),
+            bad_token_hits: VecDeque::new(),
             pending: HashMap::new(),
             codes: HashMap::new(),
             access: HashMap::new(),
@@ -452,11 +461,21 @@ impl Auth {
     }
 
     pub(super) fn token(&mut self, body: &[u8]) -> (u16, Value) {
-        if full(&mut self.token_hits) {
-            return failure(429, "slow_down");
-        }
         let p = form(&String::from_utf8_lossy(body));
         let get = |k: &str| p.get(k).map_or("", String::as_str);
+        // 先认：是发过的授权码、刷新令牌才扣正常的桶；认不出的走更紧的另一只（仍限流，挡乱猜）
+        let known = match get("grant_type") {
+            "authorization_code" => self.codes.contains_key(&hash(get("code"))),
+            "refresh_token" => {
+                let h = hash(get("refresh_token"));
+                self.saved.grants.iter().any(|g| g.refresh == h || g.prev == h)
+            }
+            _ => false,
+        };
+        let limited = if known { full(&mut self.token_hits) } else { full_at(&mut self.bad_token_hits, BAD_PER_MINUTE) };
+        if limited {
+            return failure(429, "slow_down");
+        }
         match get("grant_type") {
             "authorization_code" => {
                 let hashed = hash(get("code"));

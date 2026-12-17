@@ -10,6 +10,7 @@ import { useNav } from "@/app/nav";
 import { api, EFFORTS, type ModelCurrency, type ModelDef, type ModelItemView, type ModelProvider, type ModelStatus, type ModelThinking, type Preset, type PresetView } from "@/shared/ipc";
 import { Select } from "@/shared/controls";
 import { useUi } from "@/shared/ui";
+import { ScrollList } from "@/shared/ScrollList";
 import { EFFORT, PresetPicker, effortLabel, pricePair, thinkOf } from "@/chat/PresetPicker";
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
 import { clampTo } from "@/shared/format";
@@ -20,7 +21,6 @@ const DEFAULTS: Record<ModelProvider, { thinking: ModelThinking; efforts: string
   anthropic: { thinking: "always", efforts: ["low", "medium", "high", "xhigh", "max"], def: "high" },
   openai: { thinking: "switch", efforts: ["low", "medium", "high", "xhigh", "max"], def: "medium" },
   google: { thinking: "always", efforts: ["low", "medium", "high", "xhigh"], def: "high" },
-  vertex: { thinking: "always", efforts: ["low", "medium", "high", "xhigh"], def: "high" },
   meta: { thinking: "always", efforts: ["minimal", "low", "medium", "high", "xhigh", "max"], def: "max" },
   aliyun: { thinking: "switch", efforts: ["low", "high", "xhigh"], def: "high" },
   stepfun: { thinking: "always", efforts: ["low", "medium", "high", "xhigh", "max"], def: "medium" },
@@ -68,9 +68,11 @@ function Models({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) =>
   return (
     <div className="prs-list">
       <Rate s={s} onStatus={onStatus} />
-      {s.models.map((m) => (
-        <ModelRow key={m.id} s={s} m={m} open={open === m.id} onOpen={(o) => setOpen(o ? m.id : null)} onStatus={onStatus} />
-      ))}
+      <ScrollList label="模型">
+        {s.models.map((m) => (
+          <ModelRow key={m.id} s={s} m={m} open={open === m.id} onOpen={(o) => setOpen(o ? m.id : null)} onStatus={onStatus} />
+        ))}
+      </ScrollList>
       {open === "+" ? (
         <ModelEditor s={s} old={null} start={blankDef()} onDone={() => setOpen(null)} onStatus={onStatus} />
       ) : (
@@ -318,9 +320,11 @@ function Presets({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) =
   const first = s.models[0];
   return (
     <div className="prs-list">
-      {s.presets.map((p) => (
-        <PresetRow key={p.id} s={s} p={p} open={open === p.id} onOpen={(o) => setOpen(o ? p.id : null)} onStatus={onStatus} />
-      ))}
+      <ScrollList label="预设">
+        {s.presets.map((p) => (
+          <PresetRow key={p.id} s={s} p={p} open={open === p.id} onOpen={(o) => setOpen(o ? p.id : null)} onStatus={onStatus} />
+        ))}
+      </ScrollList>
       {open === "+" ? (
         <PresetEditor s={s} start={{ id: "", name: "", model: first?.id ?? "", think: true, effort: null, note: "" }} onDone={() => setOpen(null)} onStatus={onStatus} />
       ) : (

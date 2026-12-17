@@ -175,14 +175,50 @@ pub(crate) fn write(
     Ok((path, Some(log_id)))
 }
 
+/// 只排版、不记日志（测试用；工具走 [`typeset_logged`]）
+#[cfg(test)]
 pub(crate) fn typeset(
     studio: &Studio, folder: &str, template: &str, cancel: &Cancel,
 ) -> Result<Typeset, Rejected> {
     typeset_with_versions(studio, folder, template, cancel, &templates::NATIVE)
 }
 
+/// 排版并记一条 Studio 日志（`log`，一般是 [`log_typeset`]），交回（排版结果, 日志编号）。
+/// 两步都成才算排好：日志记不下（撤不了）就在报告锁里把刚发布的这一版撤回（同撤销，版号不再用），报失败
+pub(crate) fn typeset_logged(
+    data: &Path, studio: &Studio, folder: &str, template: &str, cancel: &Cancel,
+    log: impl FnOnce(&Typeset) -> Result<String, String>,
+) -> Result<(Typeset, String), Rejected> {
+    let mut logged = None;
+    let out = typeset_inner(studio, folder, template, cancel, &templates::NATIVE, |dir, out| {
+        let e = match log(out) {
+            Ok(id) => {
+                logged = Some(id);
+                return Ok(());
+            }
+            Err(e) => e,
+        };
+        let file = out.path.rsplit_once('/').map_or(out.path.as_str(), |(_, file)| file);
+        Err(Rejected::Failed(match record::retire(data, dir, file, out.version) {
+            Ok(true) => format!("v{} 排好了，但记不进 Studio 日志（{e}），撤不了，已撤回；再排一次。", out.version),
+            Ok(false) => format!("v{} 排好了，但记不进 Studio 日志（{e}），撤不了；Word 刚被改过，没撤回。", out.version),
+            Err(r) => format!("v{} 排好了，但记不进 Studio 日志（{e}），撤不了；撤回也没成（{r}）。", out.version),
+        }))
+    })?;
+    Ok((out, logged.unwrap_or_default()))
+}
+
+#[cfg(test)]
 fn typeset_with_versions(
     studio: &Studio, folder: &str, template: &str, cancel: &Cancel, natives: &[(&str, &str, u32)],
+) -> Result<Typeset, Rejected> {
+    typeset_inner(studio, folder, template, cancel, natives, |_, _| Ok(()))
+}
+
+/// `published`：发布以后、放报告锁之前调（记日志）；出错交回它的错
+fn typeset_inner(
+    studio: &Studio, folder: &str, template: &str, cancel: &Cancel, natives: &[(&str, &str, u32)],
+    published: impl FnOnce(&Path, &Typeset) -> Result<(), Rejected>,
 ) -> Result<Typeset, Rejected> {
     report_folder(studio, folder, false)?;
     if template.trim().is_empty() || matches!(template, "." | "..") || template.contains(['/', '\\', '\0']) {
@@ -337,7 +373,7 @@ fn typeset_with_versions(
         pristine_from: None,
     };
     record::publish(&dir, &bytes, &record, entry, cancel)?;
-    Ok(Typeset {
+    let out = Typeset {
         path: format!("Reports/{name}/{filename}"),
         version,
         paragraphs,
@@ -346,7 +382,9 @@ fn typeset_with_versions(
         citations,
         notices,
         warnings,
-    })
+    };
+    published(&dir, &out)?;
+    Ok(out)
 }
 
 /// 排版记一条 Studio 日志（撤销走 [`undo_typeset`]），交回日志编号

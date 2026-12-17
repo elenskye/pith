@@ -102,7 +102,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
       { g: "去", k: "思维导图", n: "思维导图", run: close(() => nav.go("map")) },
       { g: "去", k: "文献库", n: "文献库", run: close(() => nav.go("lib")) },
       { g: "去", k: "设置", n: "导入文献", r: "Zotero · BibTeX", run: close(() => nav.openSettings("import")) },
-      ...SET_PAGES.map(([s, n]) => ({ g: "去", k: "设置", n, run: close(() => nav.openSettings(s)) })),
+      ...SET_PAGES.flatMap((p) => p.parts.map(([s, n]) => ({ g: "去", k: "设置", n: p.parts.length > 1 ? n : p.name, run: close(() => nav.openSettings(s)) }))),
       ...(texts.data ?? [])
         .filter((t) => !t.originalUid)
         .map((t) => ({ g: "书", k: "书", n: t.title || t.itemTitle || "（无标题）", run: close(() => window.dispatchEvent(new CustomEvent("pith:open-concept", { detail: t.uid }))) })),

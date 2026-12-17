@@ -250,11 +250,11 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             json!({"slug":"claude","label":"Claude","seen":true,"client":"Claude-AI"})
         );
         assert_eq!(
-            matrix["tools"][0]["cells"][1],
+            matrix["groups"][0]["tools"][0]["cells"][1],
             json!({"family":"claude","enabled":false,"calls":1})
         );
         assert_eq!(
-            matrix["tools"][0]["cells"][2],
+            matrix["groups"][0]["tools"][0]["cells"][2],
             json!({"family":"chatgpt","enabled":true,"calls":0})
         );
         assert_eq!(

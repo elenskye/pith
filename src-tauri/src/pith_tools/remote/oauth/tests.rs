@@ -202,8 +202,8 @@ fn sign_in_and_token_rates_are_separate_and_registration_is_capped() {
     }
     assert_eq!(a.saved.clients.len(), CLIENTS);
     assert!(matches!(a.authorize(""), Err((429, _))));
-    // 登记刷满了，换令牌、刷新照常
-    for _ in 0..PER_MINUTE {
+    // 登记刷满了，换令牌、刷新照常（认不出的请求走自己那只桶）
+    for _ in 0..BAD_PER_MINUTE {
         assert_eq!(a.token(b"").0, 400);
     }
     assert_eq!(a.token(b"").0, 429);
@@ -212,6 +212,30 @@ fn sign_in_and_token_rates_are_separate_and_registration_is_capped() {
     }
     assert_eq!(register(&mut a, "https://claude.ai").0, 201);
     assert_eq!(a.token(b"").0, 429);
+}
+
+/// `/token` 先认再扣：乱发的、乱猜的只占自己那只更紧的桶（满了照样 429），已连上的客户端刷新照常；
+/// 认得出的请求仍受原来的每分钟上限
+#[test]
+fn junk_token_requests_do_not_starve_real_refreshes() {
+    let mut a = Auth::new(Saved::default(), false);
+    let (client, code) = sign_in(&mut a);
+    let (status, mut token) = exchange(&mut a, &client, &code, VERIFIER);
+    assert_eq!(status, 200);
+    let junk: [&[u8]; 4] = [b"", b"grant_type=password", b"grant_type=refresh_token&refresh_token=guess", b"grant_type=authorization_code&code=guess&code_verifier=x"];
+    for i in 0..BAD_PER_MINUTE {
+        assert_eq!(a.token(junk[i % junk.len()]).0, 400);
+    }
+    for body in junk {
+        assert_eq!(a.token(body).0, 429, "乱发的自己也限流");
+    }
+    // 正常客户端的刷新照常，直到它自己的每分钟上限（换令牌用掉了一次）
+    for _ in 1..PER_MINUTE {
+        let (status, next) = refresh(&mut a, &token);
+        assert_eq!(status, 200);
+        token = next;
+    }
+    assert_eq!(refresh(&mut a, &token).0, 429);
 }
 
 #[test]

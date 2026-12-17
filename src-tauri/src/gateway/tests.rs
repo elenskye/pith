@@ -54,9 +54,7 @@ fn request(o: &Origin) -> Request {
 }
 
 fn body(id: &str, req: &Request) -> Value {
-    let cred = if id.starts_with("vertex/") { Credential::Adc } else { Credential::Key("k".into()) };
-    let v = vertex::VertexConfig { project: "my-project-123".into(), location: "global".into() };
-    HttpModel::new(spec(id), cred, Some(&v)).unwrap().body(req)
+    HttpModel::new(spec(id), Credential::Key("k".into())).body(req)
 }
 
 #[test]
@@ -132,18 +130,17 @@ fn deepseek_body_replays_reasoning_content_and_switches_thinking() {
 }
 
 #[test]
-fn gemini_body_carries_thought_signatures_for_key_and_vertex() {
-    for id in ["google/gemini-3.8-flash", "vertex/gemini-3.8-flash"] {
-        let b = body(id, &request(&origin(id)));
-        let contents = b["contents"].as_array().unwrap();
-        assert_eq!(contents[1]["role"], "model");
-        let call = contents[1]["parts"].as_array().unwrap().iter().find(|p| p.get("functionCall").is_some()).unwrap();
-        assert_eq!(call["thoughtSignature"], "TS-CALL", "{id}");
-        assert_eq!(contents[2]["parts"][0]["functionResponse"]["name"], "library_search");
-        assert_eq!(b["generationConfig"]["thinkingConfig"], json!({ "includeThoughts": true, "thinkingLevel": "medium" }));
-        assert_eq!(b["systemInstruction"]["parts"][0]["text"], "App 的规矩\n\n角色");
-        assert_eq!(b["tools"][0]["functionDeclarations"][0]["name"], "library_search");
-    }
+fn gemini_body_carries_thought_signatures() {
+    let id = "google/gemini-3.8-flash";
+    let b = body(id, &request(&origin(id)));
+    let contents = b["contents"].as_array().unwrap();
+    assert_eq!(contents[1]["role"], "model");
+    let call = contents[1]["parts"].as_array().unwrap().iter().find(|p| p.get("functionCall").is_some()).unwrap();
+    assert_eq!(call["thoughtSignature"], "TS-CALL");
+    assert_eq!(contents[2]["parts"][0]["functionResponse"]["name"], "library_search");
+    assert_eq!(b["generationConfig"]["thinkingConfig"], json!({ "includeThoughts": true, "thinkingLevel": "medium" }));
+    assert_eq!(b["systemInstruction"]["parts"][0]["text"], "App 的规矩\n\n角色");
+    assert_eq!(b["tools"][0]["functionDeclarations"][0]["name"], "library_search");
 }
 
 // ---------- 流 ----------
@@ -192,8 +189,7 @@ fn run(model: &HttpModel, req: &Request) -> (Result<Reply, GateError>, Vec<Delta
 
 fn served(id: &str, body: String) -> (FakeServer, HttpModel) {
     let server = FakeServer::start(move |_| Resp::sse(&body));
-    let vertex = vertex::VertexConfig { project: "my-project-123".into(), location: "global".into() };
-    let m = HttpModel::new(spec(id), Credential::Key("k".into()), Some(&vertex)).unwrap().at(&format!("{}/x", server.base));
+    let m = HttpModel::new(spec(id), Credential::Key("k".into())).at(&format!("{}/x", server.base));
     (server, m)
 }
 
@@ -301,7 +297,7 @@ fn retries_busy_answers_then_reports_in_chinese() {
     let h = hits.clone();
     let ok = sse(&[json!({ "type": "message_start", "message": { "model": "claude-haiku-5-5", "usage": { "input_tokens": 5 } } }), json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 2 } }), json!({ "type": "message_stop" })]);
     let server = FakeServer::start(move |_| if h.fetch_add(1, Ordering::SeqCst) < 2 { Resp::json(529, r#"{"error":{"type":"overloaded_error","message":"busy"}}"#) } else { Resp::sse(&ok) });
-    let m = HttpModel::new(spec("anthropic/claude-haiku-5-5"), Credential::Key("sk-ant-test".into()), None).unwrap().at(&format!("{}/v1/messages", server.base));
+    let m = HttpModel::new(spec("anthropic/claude-haiku-5-5"), Credential::Key("sk-ant-test".into())).at(&format!("{}/v1/messages", server.base));
     let r = run(&m, &Request { messages: vec![Message::user("hi")], max_output_tokens: 100, ..Default::default() }).0.unwrap();
     assert_eq!(r.stop, Stop::EndTurn);
     assert_eq!(hits.load(Ordering::SeqCst), 3);
@@ -313,7 +309,7 @@ fn retries_busy_answers_then_reports_in_chinese() {
 
     // 密钥不对：不重试，说清楚、不带密钥
     let server = FakeServer::start(|_| Resp::json(401, r#"{"error":{"type":"authentication_error","message":"invalid x-api-key"}}"#));
-    let m = HttpModel::new(spec("anthropic/claude-sonnet-5-5"), Credential::Key("sk-ant-secret".into()), None).unwrap().at(&format!("{}/v1/messages", server.base));
+    let m = HttpModel::new(spec("anthropic/claude-sonnet-5-5"), Credential::Key("sk-ant-secret".into())).at(&format!("{}/v1/messages", server.base));
     let e = run(&m, &Request { messages: vec![Message::user("hi")], max_output_tokens: 100, ..Default::default() }).0.unwrap_err();
     assert_eq!(e.kind, ErrorKind::Auth);
     assert!(e.message.contains("密钥") && !e.message.contains("secret"));
@@ -358,7 +354,7 @@ fn meter_checks_the_budget_and_records_each_call() {
     // 真接口：最坏情况超了月上限就不发
     std::fs::write(dir.join("agent/usage.jsonl"), "{\"at\":\"2026-11-02T10:00:00\",\"purpose\":\"chat\",\"model\":\"claude-opus-5-5\",\"tokens\":{\"input\":1,\"output\":1},\"costUsd\":0.99}\n").unwrap();
     let server = FakeServer::start(|_| Resp::json(500, "{}"));
-    let real = HttpModel::new(spec("anthropic/claude-opus-5-5"), Credential::Key("k".into()), None).unwrap().at(&server.base);
+    let real = HttpModel::new(spec("anthropic/claude-opus-5-5"), Credential::Key("k".into())).at(&server.base);
     let e = meter::send(&real, &meter, &u, &Request { messages: vec![Message::user("hi")], max_output_tokens: 16_000, ..Default::default() }, &mut |_| {}, &AtomicBool::new(false)).unwrap_err();
     assert_eq!(e.kind, ErrorKind::Budget);
     assert!(e.message.contains("月上限"));
@@ -404,10 +400,21 @@ fn usage_summary_splits_by_provider_purpose_and_cache() {
     assert_eq!((s.recent[1].cost_usd, s.recent[1].note.as_deref()), (0.0, Some("免费额度（按价目约 $0.0005）")));
 }
 
+/// 用量页最近的调用：联网那一笔的「模型」只写服务名（账本里是 `deepseek/request`），模型调用照旧
 #[test]
-fn vertex_has_its_own_models() {
-    assert_eq!(catalog::model("vertex/gemini-4-carbon").unwrap().provider, Provider::Vertex);
-    assert!(HttpModel::new(spec("vertex/gemini-4-carbon"), Credential::Adc, None).is_err());
+fn usage_summary_names_web_searches_by_service() {
+    let dir = temp_dir("gateway-usage-search");
+    let l = Ledger::new(&dir);
+    std::fs::create_dir_all(dir.join("agent")).unwrap();
+    let lines = [
+        r#"{"at":"2026-11-02T10:00:00","purpose":"chat","provider":"openai_compatible","model":"deepseek-flash","tokens":{"input":10,"output":1},"costUsd":0.01}"#,
+        r#"{"at":"2026-11-02T10:00:01","purpose":"chat_web","provider":"deepseek","kind":"search","searches":1,"model":"deepseek/request","tokens":{"input":0,"output":0},"costUsd":0.004,"note":"web_search"}"#,
+    ];
+    std::fs::write(dir.join("agent/usage.jsonl"), lines.join("\n") + "\n").unwrap();
+    let s = commands::summarize(&l, "2026-11", 30.0, false, None);
+    assert_eq!(s.recent.iter().map(|c| c.model.as_str()).collect::<Vec<_>>(), ["DeepSeek", "deepseek-flash"]);
+    assert_eq!(s.recent[0].purpose, "chat_web");
+    assert_eq!(l.all().unwrap()[1].model, "deepseek/request", "账本不改");
 }
 
 #[test]
@@ -433,27 +440,25 @@ fn thinking_can_be_switched_off_where_the_model_allows() {
 }
 
 #[test]
-fn gemini_and_vertex_calls_are_priced_and_count_towards_the_budget() {
+fn gemini_calls_are_priced_and_count_towards_the_budget() {
     let u = Use { purpose: "chat", conversation: None };
     let req = Request { messages: vec![Message::user("hi")], max_output_tokens: 100, ..Default::default() };
     let cancel = AtomicBool::new(false);
-    for provider in ["google", "vertex"] {
-        let dir = temp_dir(&format!("gateway-priced-{provider}"));
-        let mut meter = Meter::new(&dir, 1.0);
-        meter.now = || "2026-11-26T10:00:00.000Z".into();
-        let s = sse(&[json!({ "candidates": [{ "content": { "parts": [{ "text": "好" }] }, "finishReason": "STOP" }], "usageMetadata": { "promptTokenCount": 500, "candidatesTokenCount": 20 } })]);
-        let (server, m) = served(&format!("{provider}/gemini-3.8-flash"), s);
-        let (_, cost) = meter::send(&m, &meter, &u, &req, &mut |_| {}, &cancel).unwrap();
-        assert!((cost - 0.00045).abs() < 1e-9, "{provider}: {cost}");
-        let calls = meter.ledger.all().unwrap();
-        assert_eq!((calls[0].provider.as_str(), calls[0].cost_usd), (provider, cost));
-        assert_eq!(meter.ledger.month_total("2026-11").unwrap(), cost);
+    let dir = temp_dir("gateway-priced-google");
+    let mut meter = Meter::new(&dir, 1.0);
+    meter.now = || "2026-11-26T10:00:00.000Z".into();
+    let s = sse(&[json!({ "candidates": [{ "content": { "parts": [{ "text": "好" }] }, "finishReason": "STOP" }], "usageMetadata": { "promptTokenCount": 500, "candidatesTokenCount": 20 } })]);
+    let (server, m) = served("google/gemini-3.8-flash", s);
+    let (_, cost) = meter::send(&m, &meter, &u, &req, &mut |_| {}, &cancel).unwrap();
+    assert!((cost - 0.00045).abs() < 1e-9, "{cost}");
+    let calls = meter.ledger.all().unwrap();
+    assert_eq!((calls[0].provider.as_str(), calls[0].cost_usd), ("google", cost));
+    assert_eq!(meter.ledger.month_total("2026-11").unwrap(), cost);
 
-        meter.budget_usd = cost;
-        let over = meter::send(&m, &meter, &u, &req, &mut |_| {}, &cancel).unwrap_err();
-        assert_eq!(over.kind, ErrorKind::Budget);
-        assert_eq!(server.requests().len(), 1);
-    }
+    meter.budget_usd = cost;
+    let over = meter::send(&m, &meter, &u, &req, &mut |_| {}, &cancel).unwrap_err();
+    assert_eq!(over.kind, ErrorKind::Budget);
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[test]
@@ -469,7 +474,7 @@ fn free_tier_daily_quota_is_not_retried_and_says_when_it_comes_back() {
         h.fetch_add(1, Ordering::SeqCst);
         Resp::json(429, &body)
     });
-    let m = HttpModel::new(spec("google/gemini-3.8-flash"), Credential::Key("k".into()), None).unwrap().at(&format!("{}/x", server.base));
+    let m = HttpModel::new(spec("google/gemini-3.8-flash"), Credential::Key("k".into())).at(&format!("{}/x", server.base));
     let e = run(&m, &request(&origin("google/gemini-3.8-flash"))).0.unwrap_err();
     assert_eq!(hits.load(Ordering::SeqCst), 1, "一天的额度用完了不重试");
     assert!(e.message.contains("免费层每天只能调 20 次") && e.message.contains("约 1 小时 31 分钟后恢复"), "{}", e.message);
@@ -482,7 +487,7 @@ fn free_tier_message_without_a_count() {
         { "@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{ "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "quotaDimensions": { "model": "gemini-4-argon" } }] },
         { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "60300s" }
     ] } });
-    let m = super::gemini::error_message(429, &body, false);
+    let m = super::gemini::error_message(429, &body);
     assert!(m.contains("gemini-4-argon 在免费层每天的次数用完了") && !m.contains('?'), "{m}");
 }
 
@@ -497,13 +502,13 @@ fn live_max_output() {
     let mut m = Meter::new(&temp_dir("gateway-live-max-output"), 50.0);
     m.now = crate::text::now_iso;
     let mut failed = Vec::new();
-    for spec in catalog::models().into_iter().filter(|s| s.provider != Provider::Vertex && s.id.contains(only.as_str())) {
-        let which: ApiKey = super::keys::key_of(spec.provider).unwrap();
+    for spec in catalog::models().into_iter().filter(|s| s.id.contains(only.as_str())) {
+        let which: ApiKey = super::keys::key_of(spec.provider);
         let Some(key) = which.find_in(&keys) else {
             println!("{}：密钥文件里没有，跳过", spec.id);
             continue;
         };
-        let model = HttpModel::new(spec, Credential::Key(key), None).unwrap();
+        let model = HttpModel::new(spec, Credential::Key(key));
         let mut req = Request {
             system: vec![SystemBlock { text: "只回一个字。".into(), cache: false }],
             tools: Vec::new(),
@@ -571,7 +576,7 @@ fn openrouter_reasoning_details_go_back_and_its_cost_is_booked() {
         json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 1000, "completion_tokens": 20, "prompt_tokens_details": { "cached_tokens": 400 }, "cost": 0.0123 } }),
     ]) + "data: [DONE]\n\n";
     let server = FakeServer::start(move |_| Resp::sse(&stream));
-    let m = HttpModel::new(spec, Credential::Key("k".into()), None).unwrap().at(&format!("{}/x", server.base));
+    let m = HttpModel::new(spec, Credential::Key("k".into())).at(&format!("{}/x", server.base));
     let dir = temp_dir("gateway-openrouter");
     let meter = Meter::new(&dir, 30.0);
     let (reply, cost) = meter::send(&m, &meter, &Use { purpose: "chat", conversation: None }, &Request { messages: vec![Message::user("hi")], max_output_tokens: 100, effort: Some("high".into()), ..Default::default() }, &mut |_| {}, &AtomicBool::new(false)).unwrap();
@@ -670,12 +675,12 @@ fn live_presets() {
     let mut failed = Vec::new();
     let mut total = 0.0;
     for spec in specs.into_iter().filter(|s| s.id.contains(only.as_str())) {
-        let which: ApiKey = super::keys::key_of(spec.provider).unwrap();
+        let which: ApiKey = super::keys::key_of(spec.provider);
         let Some(key) = which.find_in(&keys) else {
             println!("{}：密钥文件里没有 {} 的，跳过", spec.id, which.label());
             continue;
         };
-        let model = HttpModel::new(spec, Credential::Key(key), None).unwrap();
+        let model = HttpModel::new(spec, Credential::Key(key));
         // 默认最浅的一档（便宜）；`PITH_EFFORT=high` 这类照它（核对思考的放回）
         let wanted = std::env::var("PITH_EFFORT").ok();
         let pick = spec.settle(true, wanted.as_deref().or_else(|| spec.efforts.iter().find(|e| **e != "none").copied()));

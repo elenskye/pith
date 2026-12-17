@@ -329,6 +329,8 @@ impl Catalogs {
         }
         // 每次确认的工具只生成新文件。花钱仍须由站主在 Pith 里确认。
         options.yes = !paid && spec.confirm == Confirm::Always;
+        let stop = ctx.cancel();
+        let _ocr = engines::ocr_turn(name, &input, &|| stop.load(std::sync::atomic::Ordering::Relaxed))?;
         let done = match catalog.engine.call(name, &input, &context, &options)? {
             Called::Done(done) => done,
             Called::Failed(e) => return Err(failed(e)),

@@ -9,6 +9,7 @@ import { useUi } from "@/shared/ui";
 import { clampTo, localMinute, money } from "@/shared/format";
 import { UsageRing, DayBars } from "@/chat/Usage";
 import { useModelStatus } from "@/settings/ApiSettings";
+import { ScrollList } from "@/shared/ScrollList";
 
 // 还在用的：chat 对话（含子代理，子代理不单独记）、compact 压缩对话、chat_web 对话里的联网搜索与付费取页后备、
 // intake 智能导入的付费搜索和模型（kb_import 是更早的名字）、pdf_mathpix Mathpix 识别（引擎账本里 Pith 的那几行）、
@@ -32,11 +33,11 @@ export function UsageSettings() {
       {usage.data && usage.data.recent.length > 0 && (
         <>
           <p className="set-h3">最近</p>
-          <div className="mdl-calls">
-            {usage.data.recent.slice(0, 16).map((c, i) => (
+          <ScrollList label="最近">
+            {usage.data.recent.map((c, i) => (
               <Call key={i} c={c} />
             ))}
-          </div>
+          </ScrollList>
         </>
       )}
     </div>

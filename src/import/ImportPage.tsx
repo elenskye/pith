@@ -5,6 +5,7 @@ import { Checks, AFTER_CHANGE } from "@/shared/ui";
 import { api, type FileIssue, type FilePreview, type RunDetail, type RunSummary, type ZoteroPreview } from "@/shared/ipc";
 import { formatSize, formatTime, itemTypeLabel, sourceLabel } from "@/library/labels";
 import { useMetadata } from "@/metadata/MetadataProvider";
+import { ScrollList } from "@/shared/ScrollList";
 import "@/styles/st-import.css";
 
 type Stage =
@@ -83,27 +84,27 @@ function Choose({ onPick, error, onOpenRun }: { onPick: (w: "zotero" | "file") =
       </div>
       {error && <p className="st-err selectable">{error}</p>}
 
-      <p className="set-h3">导入记录</p>
-      {runs.data && runs.data.length === 0 ? (
-        <p className="empty-note py-3">没有</p>
-      ) : (
-        <div className="st-list">
-          {runs.data?.map((r) => (
-            <div key={r.id} className="st-item" title={r.sourcePath ?? ""}>
-              <span>
-                <b className="num">{formatTime(r.startedAt)}</b>
-                <span className="st-sub">
-                  {[sourceLabel(r.source), baseName(r.sourcePath), summaryText(r)].filter(Boolean).join(" · ")}
+      {runs.data && runs.data.length > 0 && (
+        <>
+          <p className="set-h3">导入记录</p>
+          <ScrollList label="导入记录">
+            {runs.data.map((r) => (
+              <div key={r.id} className="st-item" title={r.sourcePath ?? ""}>
+                <span>
+                  <b className="num">{formatTime(r.startedAt)}</b>
+                  <span className="st-sub">
+                    {[sourceLabel(r.source), baseName(r.sourcePath), summaryText(r)].filter(Boolean).join(" · ")}
+                  </span>
                 </span>
-              </span>
-              <span className="st-act">
-                <button onClick={() => open.mutate(r.id)} className="pith-link">
-                  看报告
-                </button>
-              </span>
-            </div>
-          ))}
-        </div>
+                <span className="st-act">
+                  <button onClick={() => open.mutate(r.id)} className="pith-link">
+                    看报告
+                  </button>
+                </span>
+              </div>
+            ))}
+          </ScrollList>
+        </>
       )}
     </>
   );

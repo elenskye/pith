@@ -8,6 +8,7 @@ import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
 import { clampTo, money } from "@/shared/format";
 import { MetadataSettingsSection } from "@/metadata/MetadataSettings";
+import { ScrollList } from "@/shared/ScrollList";
 import { ImportPage } from "@/import/ImportPage";
 import "@/styles/st-skills.css";
 
@@ -63,7 +64,7 @@ function WatchFolders() {
   return (
     <div className="st">
       {list.length > 0 && (
-        <div className="st-rows">
+        <ScrollList label="盯着的文件夹">
           {list.map((w) => (
             <div key={w.id} className={`st-row watch-row ${w.enabled ? "" : "is-off"}`}>
               <span className="st-k watch-k">
@@ -81,7 +82,7 @@ function WatchFolders() {
               </span>
             </div>
           ))}
-        </div>
+        </ScrollList>
       )}
       <button className="pith-button pith-sweep mt-4" aria-label="加文件夹" onClick={() => void add()}>
         ＋

@@ -69,8 +69,21 @@ const chat: PithToolRow[] = CHAT_WRITES.map(([name, title]) => ({
   name, title, paid: false, cells: [{ family: "pith", enabled: true, calls: 0, level: AUTO.has(name) ? "auto" : "ask", auto: AUTO.has(name) }],
 }));
 
+/** 六类，和后端 pith_tools/access.rs 的 GROUPS、group_of 一样分：按名字的前缀，剩下的是脉 */
+const GROUPS = ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网"];
+const CHAT_GROUP = ["pith_save_chat", "pith_unsorted_chats", "pith_save_skill", "pith_skills", "chat_preset", "project_init"];
+const groupOf = (name: string) =>
+  CHAT_GROUP.includes(name) ? 1
+  : name.startsWith("pith_library_") || name === "pith_citation" ? 2
+  : name.startsWith("pith_map_") ? 3
+  : name.startsWith("pith_report_") || name.startsWith("pith_format_") ? 4
+  : name.startsWith("pith_web_") ? 5
+  : 0;
+
 export function pithToolsMatrix(command: string): PithToolsMatrix {
-  return structuredClone({ families: pithToolFamilies, tools, chat, command });
+  const rows = [...tools, ...chat];
+  const groups = GROUPS.map((title, i) => ({ title, tools: rows.filter((row) => groupOf(row.name) === i) }));
+  return structuredClone({ families: pithToolFamilies, groups, command });
 }
 
 export function setPithTool(family: unknown, tool: unknown, value: unknown) {

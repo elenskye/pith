@@ -1,6 +1,6 @@
 //! 设置 › API 接口、设置 › 模型预设、输入框下面的预设和用量圈用的命令（`model_*`、`usage_*`）。1.3.4 起是预设制。
 //!
-//! - API 接口：九个接口的密钥（Vertex AI 是项目、区域和 gcloud 登录），Mathpix 一把别的密钥。只管存取和更新，不列模型。
+//! - API 接口：九个接口的密钥，Mathpix 一把别的密钥。只管存取和更新，不列模型。
 //! - 模型预设：模型（站主手填，Pith 先填好推荐的）、预设、用在哪、人民币汇率（`presets`）。
 //! - 一回最多几轮（`chat.rounds`）。
 //! - 用量：本月合计、各家、各用途、缓存命中、最近几笔（都从账本算，不存别处）。
@@ -12,7 +12,6 @@ use tauri::State;
 
 use super::catalog::{self, ModelDef, Pick};
 use super::presets::{self, Preset, Setup, Slot};
-use super::vertex::{self, VertexConfig};
 use super::{Provider, keys};
 use crate::AppState;
 use crate::agent::secret::{ApiKey, Place};
@@ -27,23 +26,16 @@ pub fn rounds(state: &AppState) -> usize {
     crate::agent::setting(state, ROUNDS_KEY).and_then(|v| v.parse::<usize>().ok()).filter(|n| (ROUNDS_MIN..=ROUNDS_MAX).contains(n)).unwrap_or(ROUNDS_DEFAULT)
 }
 
-pub fn vertex_config(state: &AppState) -> VertexConfig {
-    VertexConfig { project: crate::agent::setting(state, vertex::PROJECT_KEY).unwrap_or_default(), location: crate::agent::setting(state, vertex::LOCATION_KEY).unwrap_or_else(|| vertex::DEFAULT_LOCATION.into()) }
-}
-
-/// 这个接口能不能用：填了密钥；Vertex 是填了项目、有 ADC
-pub fn ready(app: &AppHandle, state: &AppState, p: Provider) -> bool {
-    match keys::key_of(p) {
-        Some(k) => keys::present(app, k),
-        None => vertex_config(state).is_set() && vertex::adc_present(),
-    }
+/// 这个接口能不能用：填了密钥
+pub fn ready(app: &AppHandle, p: Provider) -> bool {
+    keys::present(app, keys::key_of(p))
 }
 
 /// 没有对话的事（导入文献库）用哪个模型、思考多深：那一格的接口没填密钥就用「日常」（2.0.0 第 15 期以前退回「对话」那一格）。开发版不看密钥
 pub fn pick(app: &AppHandle, state: &AppState, slot: Slot) -> Pick {
     let real = crate::agent::use_real_model();
     let s = presets::load(state);
-    s.pick_ready(slot, s.daily(), |p| !real || ready(app, state, p))
+    s.pick_ready(slot, s.daily(), |p| !real || ready(app, p))
 }
 
 /// 对话这一回用的模型；首页还没选预设时，按对话默认预设估算。
@@ -53,46 +45,37 @@ pub fn chat_pick(state: &AppState, preset: Option<&str>) -> Pick {
 }
 
 /// 这个预设能发请求的模型（真接口）。开发版、测试别处各有模拟的
-pub fn http_model(app: &AppHandle, state: &AppState, pick: Pick) -> Result<Box<dyn super::Model>, String> {
-    let credential = match keys::key_of(pick.model.provider) {
-        Some(k) => super::http::Credential::Key(keys::load(app, k)?),
-        None => super::http::Credential::Adc,
-    };
-    let vertex = vertex_config(state);
-    Ok(Box::new(super::http::HttpModel::new(pick.model, credential, Some(&vertex)).map_err(|e| e.message)?))
+pub fn http_model(app: &AppHandle, pick: Pick) -> Result<Box<dyn super::Model>, String> {
+    let credential = super::http::Credential::Key(keys::load(app, keys::key_of(pick.model.provider))?);
+    Ok(Box::new(super::http::HttpModel::new(pick.model, credential)))
 }
 
 /// 开发版、测试用模拟的模型，都能用；真接口看 [`ready`]
-pub fn usable(app: &AppHandle, state: &AppState, p: Provider) -> bool {
-    !crate::agent::use_real_model() || ready(app, state, p)
+pub fn usable(app: &AppHandle, p: Provider) -> bool {
+    !crate::agent::use_real_model() || ready(app, p)
 }
 
 /// 这个预设的模型：真接口经 [`http_model`]；开发版、测试是照 `harness::brain` 演的模拟模型
-pub fn build(app: &AppHandle, state: &AppState, pick: Pick) -> Result<Box<dyn super::Model>, String> {
+pub fn build(app: &AppHandle, pick: Pick) -> Result<Box<dyn super::Model>, String> {
     if !crate::agent::use_real_model() {
         let mut m = super::mock::MockModel::with_brain(pick.model, crate::harness::brain::brain());
         m.delay = if cfg!(test) { std::time::Duration::ZERO } else { std::time::Duration::from_millis(35) };
         return Ok(Box::new(m));
     }
-    http_model(app, state, pick)
+    http_model(app, pick)
 }
 
 /// 子代理缺预设或密钥时交回空，沿用主对话已建好的模型。
 pub(crate) fn delegate_model(app: &AppHandle, state: &AppState, slot: Slot) -> Result<Option<crate::harness::delegate::Selected>, String> {
-    let Some(pick) = presets::load(state).delegate_pick(slot, |p| usable(app, state, p)) else { return Ok(None) };
+    let Some(pick) = presets::load(state).delegate_pick(slot, |p| usable(app, p)) else { return Ok(None) };
     if !crate::agent::use_real_model() {
-        return build(app, state, pick).map(|model| Some((model, pick.effort)));
+        return build(app, pick).map(|model| Some((model, pick.effort)));
     }
-    let credential = match keys::key_of(pick.model.provider) {
-        Some(which) => {
-            let secret = keys::secret(app, which);
-            let key = if secret.place() == Place::File { secret.load_cached() } else { secret.load()? };
-            let Some(key) = key.filter(|key| !key.trim().is_empty()) else { return Ok(None) };
-            super::http::Credential::Key(key)
-        }
-        None => super::http::Credential::Adc,
-    };
-    let model = super::http::HttpModel::new(pick.model, credential, Some(&vertex_config(state))).map_err(|e| e.message)?;
+    let secret = keys::secret(app, keys::key_of(pick.model.provider));
+    let key = if secret.place() == Place::File { secret.load_cached() } else { secret.load()? };
+    let Some(key) = key.filter(|key| !key.trim().is_empty()) else { return Ok(None) };
+    let credential = super::http::Credential::Key(key);
+    let model = super::http::HttpModel::new(pick.model, credential);
     Ok(Some((Box::new(model), pick.effort)))
 }
 
@@ -101,20 +84,17 @@ pub fn default_model(app: &AppHandle) -> Result<(Box<dyn super::Model>, super::m
     use tauri::Manager;
     let state: State<AppState> = app.state();
     let main = pick(app, &state, Slot::Import);
-    if !usable(app, &state, main.model.provider) {
+    if !usable(app, main.model.provider) {
         return Err(not_ready(main.model.provider));
     }
-    let model = build(app, &state, main)?;
+    let model = build(app, main)?;
     let meter = super::meter::Meter::new(&state.paths.root, crate::agent::budget(&state));
     Ok((model, meter))
 }
 
 /// 接口没填密钥时的话
 pub fn not_ready(p: Provider) -> String {
-    match p {
-        Provider::Vertex => "Vertex AI 还不能用：到「设置 › API 接口」填项目 ID，并在终端里跑一次 gcloud auth application-default login。".into(),
-        p => format!("还没有填 {} 的密钥。到「设置 › API 接口」填好，或者在「设置 › 模型预设」换一个预设。", p.label()),
-    }
+    format!("还没有填 {} 的密钥。到「设置 › API 接口」填好，或者在「设置 › 模型预设」换一个预设。", p.label())
 }
 
 // ---------- 给设置页看的 ----------
@@ -125,9 +105,9 @@ pub struct ProviderView {
     id: Provider,
     label: &'static str,
     ready: bool,
-    /// 用哪把密钥（Vertex 没有）
-    key: Option<ApiKey>,
-    key_place: Option<Place>,
+    /// 用哪把密钥
+    key: ApiKey,
+    key_place: Place,
     /// 按人民币计价（中国的几家）；界面上只标一个 ¥（1.3.5 规则 0，不写说明）
     cny: bool,
     /// 清单里有几个模型在这个接口上
@@ -141,15 +121,6 @@ pub struct KeyView {
     label: &'static str,
     has: bool,
     place: Place,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VertexView {
-    project: String,
-    location: String,
-    adc: bool,
-    gcloud: bool,
 }
 
 /// 装好的 `engine`（2.0.0，`crate::engines`）：版本、给模型几个工具；没装是 None
@@ -209,7 +180,6 @@ pub struct ModelStatus {
     providers: Vec<ProviderView>,
     /// 不是模型接口、但在「API 接口」填的密钥（Mathpix）
     other_keys: Vec<KeyView>,
-    vertex: VertexView,
     engine: EngineView,
     models: Vec<ModelView>,
     presets: Vec<PresetView>,
@@ -227,7 +197,7 @@ pub struct ModelStatus {
 pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
     let s = presets::load(state);
     let mock = !crate::agent::use_real_model();
-    let ready_of = |p: Provider| ready(app, state, p);
+    let ready_of = |p: Provider| ready(app, p);
     let providers = Provider::ALL
         .into_iter()
         .map(|p| ProviderView {
@@ -235,18 +205,16 @@ pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
             label: p.label(),
             ready: ready_of(p),
             key: keys::key_of(p),
-            key_place: keys::key_of(p).map(|k| keys::secret(app, k).place()),
+            key_place: keys::secret(app, keys::key_of(p)).place(),
             cny: p.chinese(),
             models: s.defs.iter().filter(|d| d.provider == p).count(),
         })
         .collect();
     let other = |which: ApiKey| KeyView { which, label: which.label(), has: keys::present(app, which), place: keys::secret(app, which).place() };
-    let v = vertex_config(state);
     ModelStatus {
         mock,
         providers,
         other_keys: std::iter::once(ApiKey::Mathpix).chain(ApiKey::WEB).map(other).collect(),
-        vertex: VertexView { project: v.project, location: v.location, adc: vertex::adc_present(), gcloud: vertex::find_gcloud().is_some() },
         engine: {
             let c = crate::engines::catalog();
             EngineView { version: c.version.clone(), tools: c.tools.len() }
@@ -353,19 +321,6 @@ pub fn model_key_clear(app: AppHandle, state: State<AppState>, which: ApiKey) ->
     Ok(status(&app, &state))
 }
 
-#[tauri::command(async)]
-pub fn model_vertex_set(app: AppHandle, state: State<AppState>, config: VertexConfig) -> Result<ModelStatus, String> {
-    config.check()?;
-    state.with_db(|c| {
-        let tx = crate::common::Tx::begin(c)?;
-        crate::metadata::put_setting(c, vertex::PROJECT_KEY, Some(config.project.trim()).filter(|s| !s.is_empty()))?;
-        crate::metadata::put_setting(c, vertex::LOCATION_KEY, Some(config.location.trim()).filter(|s| !s.is_empty()))?;
-        tx.commit()
-    })?;
-    vertex::token().forget();
-    Ok(status(&app, &state))
-}
-
 // ---------- 用量 ----------
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -412,7 +367,6 @@ pub fn provider_label(p: &str) -> String {
         "openai" => "OpenAI",
         "openai_compatible" | "deepseek" => "DeepSeek",
         "google" => "Gemini",
-        "vertex" => "Vertex AI",
         "meta" => "Meta",
         "aliyun" => "阿里云百炼",
         "stepfun" => "阶跃星辰",
@@ -466,7 +420,13 @@ pub fn summarize(ledger: &Ledger, month: &str, budget_usd: f64, mock: bool, conv
     let (input, read, write) = models.iter().fold((0, 0, 0), |(i, r, w), c| (i + c.tokens.input, r + c.tokens.cache_read, w + c.tokens.cache_write));
     let total = input + read + write;
     let mut recent: Vec<Call> = all.iter().rev().take(20).cloned().collect();
-    recent.iter_mut().for_each(|c| c.request_id = None);
+    for c in &mut recent {
+        c.request_id = None;
+        // 联网那几笔在账本里的 model 是「服务/单位」（`deepseek/request`，`web::record_usage`）：给人看的只写服务名，用途另有一栏
+        if c.kind == crate::agent::usage::KIND_SEARCH {
+            c.model = provider_label(&c.provider.to_lowercase());
+        }
+    }
     UsageSummary {
         month: month.to_string(),
         spent_usd: this.iter().map(|c| c.cost_usd).sum(),

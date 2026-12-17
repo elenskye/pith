@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::catalog::ModelSpec;
-use super::vertex::{self, VertexConfig};
 use super::{Delta, ErrorKind, GateError, Model, Origin, Provider, Reply, Request, Tokens, Wire, WireStream, anthropic, chat, gemini, openai};
 
 pub const WAITS: [u64; 5] = [2, 5, 15, 30, 60];
@@ -33,36 +32,27 @@ fn agent(timeout_recv_body: Duration) -> ureq::Agent {
 
 pub enum Credential {
     Key(String),
-    /// Vertex：gcloud 的 ADC 换来的令牌
-    Adc,
 }
 
 pub struct HttpModel {
     spec: &'static ModelSpec,
     credential: Credential,
     url: String,
-    /// Vertex 的配额项目（`x-goog-user-project`）
-    quota_project: Option<String>,
     agent: ureq::Agent,
     /// 测试里把重试的等待缩短
     waits: Vec<u64>,
 }
 
 impl HttpModel {
-    pub fn new(spec: &'static ModelSpec, credential: Credential, vertex: Option<&VertexConfig>) -> Result<HttpModel, GateError> {
+    pub fn new(spec: &'static ModelSpec, credential: Credential) -> HttpModel {
         let url = match spec.provider {
             Provider::Anthropic => anthropic::URL.to_string(),
             Provider::Openai => openai::URL.to_string(),
             Provider::Meta => openai::META_URL.to_string(),
             Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi | Provider::Openrouter => chat::url(spec.provider).to_string(),
             Provider::Google => gemini::url(spec.api_model),
-            Provider::Vertex => match vertex.filter(|v| v.is_set()) {
-                Some(v) => v.gemini_url(spec.api_model),
-                None => return Err(GateError::new(ErrorKind::Auth, "还没填 Vertex AI 的项目 ID：在「设置 › API 接口」里填。")),
-            },
         };
-        let quota_project = (spec.provider == Provider::Vertex).then(|| vertex.map(|v| v.project.trim().to_string()).unwrap_or_default());
-        Ok(HttpModel { spec, credential, url, quota_project, agent: agent(Duration::from_secs(BODY_SECS)), waits: WAITS.to_vec() })
+        HttpModel { spec, credential, url, agent: agent(Duration::from_secs(BODY_SECS)), waits: WAITS.to_vec() }
     }
 
     /// 测试用：换成本机假服务的地址、不真等
@@ -98,10 +88,11 @@ impl HttpModel {
         }
     }
 
-    fn headers(&self) -> Result<Vec<(&'static str, String)>, GateError> {
+    fn headers(&self) -> Vec<(&'static str, String)> {
+        let Credential::Key(k) = &self.credential;
         let mut h = vec![("accept", "text/event-stream".to_string())];
-        match (&self.credential, self.spec.provider) {
-            (Credential::Key(k), Provider::Anthropic) => {
+        match self.spec.provider {
+            Provider::Anthropic => {
                 h.push(("x-api-key", k.clone()));
                 h.push(("anthropic-version", anthropic::API_VERSION.into()));
                 let betas: Vec<&str> = [(self.spec.fallback, anthropic::FALLBACK_BETA), (anthropic::binds(self.spec), anthropic::BINDING_BETA)].into_iter().filter_map(|(on, b)| on.then_some(b)).collect();
@@ -109,16 +100,10 @@ impl HttpModel {
                     h.push(("anthropic-beta", betas.join(",")));
                 }
             }
-            (Credential::Key(k), Provider::Google) => h.push(("x-goog-api-key", k.clone())),
-            (Credential::Key(k), _) => h.push(("authorization", format!("Bearer {k}"))),
-            (Credential::Adc, _) => {
-                h.push(("authorization", format!("Bearer {}", vertex::token().get()?)));
-                if let Some(p) = self.quota_project.as_ref().filter(|p| !p.is_empty()) {
-                    h.push(("x-goog-user-project", p.clone()));
-                }
-            }
+            Provider::Google => h.push(("x-goog-api-key", k.clone())),
+            _ => h.push(("authorization", format!("Bearer {k}"))),
         }
-        Ok(h)
+        h
     }
 
     fn error_message(&self, status: u16, body: &Value) -> String {
@@ -126,8 +111,7 @@ impl HttpModel {
             Provider::Anthropic => anthropic::error_message(status, body),
             Provider::Openai | Provider::Meta => openai::error_message(self.spec.provider, status, body),
             Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi | Provider::Openrouter => chat::error_message(self.spec.provider, status, body),
-            Provider::Google => gemini::error_message(status, body, false),
-            Provider::Vertex => gemini::error_message(status, body, true),
+            Provider::Google => gemini::error_message(status, body),
         }
     }
 }
@@ -198,7 +182,7 @@ impl Model for HttpModel {
                 return Err(GateError::cancelled());
             }
             let mut r = self.agent.post(&self.url).header("content-type", "application/json");
-            for (k, v) in self.headers()? {
+            for (k, v) in self.headers() {
                 r = r.header(k, v);
             }
             let sent = r.send(body.as_str());
@@ -223,9 +207,6 @@ impl Model for HttpModel {
             }
             let after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<u64>().ok());
             let v = read_error_body(&mut resp);
-            if status == 401 && matches!(self.credential, Credential::Adc) {
-                vertex::token().forget();
-            }
             // 要等很久的（Google 免费额度一天的上限用完了）不重试，直接说清楚
             let long_wait = retry_delay(&v).is_some_and(|d| d > 90);
             if retryable(status) && attempt < self.waits.len() && !long_wait {

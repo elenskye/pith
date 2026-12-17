@@ -124,6 +124,10 @@ mod flight {
         pub purpose: Option<String>,
         /// 占的时间（Unix 秒）
         pub at: i64,
+        /// 写不进账本的一笔（3.4.1）：整行留在这里，别的进程算月上限、24 小时门槛也看得见，进程退出也不丢；
+        /// 哪个进程拿到锁、账本能写了就补记上再删。不看进程在不在、不过期，放占额（[`release`]）也不碰它
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub call: Option<super::Call>,
     }
 
     /// 拿着锁的占额：丢掉就放锁
@@ -188,7 +192,7 @@ mod flight {
         let before = f.held.len();
         let mut unreleased = UNRELEASED.lock().unwrap_or_else(|e| e.into_inner());
         let (me, cutoff) = (std::process::id(), now() - STALE_SECS);
-        f.held.retain(|h| alive(h.pid) && h.at >= cutoff && !(h.pid == me && unreleased.iter().any(|(p, id)| p == &f.path && *id == h.id)));
+        f.held.retain(|h| h.call.is_some() || (alive(h.pid) && h.at >= cutoff && !(h.pid == me && unreleased.iter().any(|(p, id)| p == &f.path && *id == h.id))));
         if broken || f.held.len() != before {
             f.save()?;
         }
@@ -203,7 +207,7 @@ mod flight {
     pub(super) fn release(ledger: &Path, id: u64) {
         let done = lock(ledger).and_then(|mut f| {
             let me = std::process::id();
-            f.held.retain(|h| !(h.pid == me && h.id == id));
+            f.held.retain(|h| !(h.pid == me && h.id == id && h.call.is_none()));
             f.save()
         });
         if let Err(e) = done {
@@ -214,7 +218,18 @@ mod flight {
 
     impl Flight {
         pub(super) fn contains(&self, id: u64) -> bool {
-            self.held.iter().any(|h| h.pid == std::process::id() && h.id == id)
+            self.held.iter().any(|h| h.pid == std::process::id() && h.id == id && h.call.is_none())
+        }
+
+        /// 留在这里、还没记上账本的（哪个进程留的都算）：（进程, 编号, 那一笔）
+        pub(super) fn unrecorded(&self) -> Vec<(u32, u64, super::Call)> {
+            self.held.iter().filter_map(|h| h.call.clone().map(|c| (h.pid, h.id, c))).collect()
+        }
+
+        /// 补记上账本的删掉
+        pub(super) fn forget(&mut self, done: &[(u32, u64)]) -> Result<(), String> {
+            self.held.retain(|h| !(h.call.is_some() && done.contains(&(h.pid, h.id))));
+            self.save()
         }
 
         /// 各进程正占着的（`purpose` 给了只算那一类的）
@@ -249,9 +264,13 @@ mod flight {
     }
 }
 
-/// 写不进账本的那几笔（磁盘满、没权限）：先留在进程里，下一次记账、占额时补记。
+/// 写不进账本的那几笔（磁盘满、没权限）：先写进占额文件（`flight::Held::call`，各进程看得见、退出不丢），
+/// 那里也写不进才留在进程里；下一次占额时补记。
 /// 有没记上的，这本账上的付费调用先停（[`Ledger::reserve_as`]、[`Ledger::check`] 报错），回答照样留着
 static UNRECORDED: std::sync::Mutex<Vec<(PathBuf, Call)>> = std::sync::Mutex::new(Vec::new());
+
+/// 本进程里占额文件的编号（占的、没记上账的共用，不会撞）
+static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// 占着的一笔：请求结束（记完账）时丢掉就放回
 pub struct Hold {
@@ -285,8 +304,8 @@ const DAY_SECS: i64 = 86_400;
 impl Ledger {
     /// 只查不占（报价预览，`PortMeter::check`）：超了交回（已花, 别的请求占着的）
     pub fn check(&self, month: &str, worst_usd: f64, budget: f64) -> Result<Result<(), (f64, f64)>, String> {
-        let f = flight::lock(&self.path)?;
-        self.flush()?;
+        let mut f = flight::lock(&self.path)?;
+        self.flush(&mut f)?;
         let spent = self.month_total(month)?;
         let held = f.held(None);
         Ok(if fits(spent, held, worst_usd, budget) { Ok(()) } else { Err((spent, held)) })
@@ -307,9 +326,8 @@ impl Ledger {
     /// 同 [`Ledger::reserve`]，再按这一类活（`purpose`）算 24 小时门槛用的数：最近 24 小时已花的，加上同一类别的请求正占着的
     /// （不算这一笔）。读和占在同一把锁里：几路并行时后来的看得见先来的，合起来越线的那一笔会被问到。交回（占着的, 那个数）
     pub fn reserve_as(&self, month: &str, worst_usd: f64, budget: f64, purpose: Option<&str>) -> Result<Reserved, String> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut f = flight::lock(&self.path)?;
-        self.flush()?;
+        self.flush(&mut f)?;
         let spent = self.month_total(month)?;
         let held = f.held(None);
         if !fits(spent, held, worst_usd, budget) {
@@ -320,7 +338,7 @@ impl Ledger {
             None => 0.0,
         };
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        f.push(flight::Held { pid: std::process::id(), id, usd: worst_usd, purpose: purpose.map(str::to_string), at: flight::now() })?;
+        f.push(flight::Held { pid: std::process::id(), id, usd: worst_usd, purpose: purpose.map(str::to_string), at: flight::now(), call: None })?;
         Ok(Ok((Hold { path: self.path.clone(), id }, day)))
     }
 
@@ -331,17 +349,20 @@ impl Ledger {
         Ok(self.all()?.iter().filter(|c| !c.mock && c.purpose == purpose && c.at >= cutoff).map(|c| c.cost_usd).sum())
     }
 
-    /// 这本账上还没记上的钱（写不进账本、留在进程里的那几笔）
+    /// 这本账上还没记上的钱：占额文件里留着的（各进程的）加上只留在本进程里的
     pub fn unrecorded(&self) -> f64 {
+        let held: f64 = flight::lock(&self.path).map(|f| f.unrecorded().iter().map(|(_, _, c)| c.cost_usd).sum()).unwrap_or(0.0);
+        held + self.unrecorded_here()
+    }
+
+    fn unrecorded_here(&self) -> f64 {
         UNRECORDED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(p, _)| p == &self.path).map(|(_, c)| c.cost_usd).sum()
     }
 
-    /// 补记：把留在进程里的那几笔写进账本。还写不进就报错（付费调用先停）
-    fn flush(&self) -> Result<(), String> {
+    /// 补记（拿着占额的锁）：把留在进程里的、占额文件里留着的那几笔写进账本。还写不进就报错（付费调用先停）。
+    /// 写进账本以后占额文件没删成：下次会再记一遍（宁多勿少）
+    fn flush(&self, f: &mut flight::Flight) -> Result<(), String> {
         let mut left = UNRECORDED.lock().unwrap_or_else(|e| e.into_inner());
-        if !left.iter().any(|(p, _)| p == &self.path) {
-            return Ok(());
-        }
         let mut err = None;
         left.retain(|(p, c)| {
             if p != &self.path || err.is_some() {
@@ -355,11 +376,26 @@ impl Ledger {
                 }
             }
         });
+        let pending = f.unrecorded();
+        let mut done = Vec::new();
+        for (pid, id, call) in &pending {
+            if err.is_some() {
+                break;
+            }
+            match self.write(call) {
+                Ok(()) => done.push((*pid, *id)),
+                Err(e) => err = Some(e),
+            }
+        }
+        if !done.is_empty() {
+            f.forget(&done)?;
+        }
         match err {
             None => Ok(()),
             Some(e) => {
-                let usd: f64 = left.iter().filter(|(p, _)| p == &self.path).map(|(_, c)| c.cost_usd).sum();
-                Err(format!("用量账本写不进（{e}），有 ${usd:.3} 还没记上，付费调用先停"))
+                let here: f64 = left.iter().filter(|(p, _)| p == &self.path).map(|(_, c)| c.cost_usd).sum();
+                let held: f64 = f.unrecorded().iter().map(|(_, _, c)| c.cost_usd).sum();
+                Err(format!("用量账本写不进（{e}），有 ${:.3} 还没记上，付费调用先停", here + held))
             }
         }
     }
@@ -397,16 +433,30 @@ impl Ledger {
             .collect()
     }
 
-    /// 记一笔。写不进账本（磁盘满、没权限）不丢：这一笔留在进程里、照样算花过（[`Ledger::unrecorded`]），
-    /// 这本账上之后的付费调用先停、等补记上（[`Ledger::reserve_as`]）；调用方的回答照样留着，交回 Ok。
-    /// 记之前先补记之前没记上的
+    /// 记一笔。写不进账本（磁盘满、没权限）不丢：这一笔先写进占额文件（各进程算上限时看得见、退出也不丢），
+    /// 那里也写不进才留在进程里；照样算花过（[`Ledger::unrecorded`]），这本账上之后的付费调用先停、等补记上
+    /// （[`Ledger::reserve_as`]）；调用方的回答照样留着，交回 Ok
     pub fn append(&self, call: &Call) -> Result<(), String> {
         serde_json::to_string(call).map_err(|e| e.to_string())?;
-        if self.flush().is_ok() && self.write(call).is_ok() {
+        if self.unrecorded_here() == 0.0 && self.write(call).is_ok() {
             return Ok(());
         }
-        eprintln!("用量账本写不进：{} 的 ${:.4} 先留在进程里，付费调用先停", call.purpose, call.cost_usd);
-        UNRECORDED.lock().unwrap_or_else(|e| e.into_inner()).push((self.path.clone(), call.clone()));
+        let kept = flight::lock(&self.path).and_then(|mut f| {
+            self.flush(&mut f)?;
+            self.write(call)
+        });
+        let Err(e) = kept else { return Ok(()) };
+        let held = flight::lock(&self.path).and_then(|mut f| {
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            f.push(flight::Held { pid: std::process::id(), id, usd: call.cost_usd, purpose: Some(call.purpose.clone()), at: flight::now(), call: Some(call.clone()) })
+        });
+        match held {
+            Ok(()) => eprintln!("用量账本写不进（{e}）：{} 的 ${:.4} 先记在占额文件里，付费调用先停", call.purpose, call.cost_usd),
+            Err(h) => {
+                eprintln!("用量账本写不进（{e}；{h}）：{} 的 ${:.4} 先留在进程里，付费调用先停", call.purpose, call.cost_usd);
+                UNRECORDED.lock().unwrap_or_else(|e| e.into_inner()).push((self.path.clone(), call.clone()));
+            }
+        }
         Ok(())
     }
 
@@ -539,11 +589,52 @@ mod tests {
         assert!((l.month_total(&now[..7]).unwrap() - 0.25).abs() < 1e-9, "补记进了账本");
     }
 
+    /// 没记上的那一笔写在占额文件里：别的进程（这里是另一条线程、另一本账）也看得见、也停；
+    /// 留下它的进程退出了也不丢，别的进程账本能写了就补记上、从占额文件里删掉
+    #[test]
+    fn an_unrecorded_call_is_shared_through_the_held_file() {
+        let dir = temp_dir("agent-ledger-stuck-shared");
+        let now = crate::text::now_iso();
+        let month = now[..7].to_string();
+        let l = Ledger::new(&dir);
+        FAIL_WRITES.with(|f| f.set(true));
+        assert!(l.append(&Call { purpose: PURPOSE_CHAT_WEB.into(), ..call(&now, 0.25, false) }).is_ok());
+        FAIL_WRITES.with(|f| f.set(false));
+        assert_eq!(l.unrecorded_here(), 0.0, "不只留在进程里");
+        let (_, path) = flight::files(&dir.join("agent/usage.jsonl"));
+        // 留下它的进程已经退出
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        child.wait().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut held: flight::Held = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(held.call.as_ref().map(|c| c.cost_usd), Some(0.25));
+        held.pid = child.id();
+        std::fs::write(&path, serde_json::to_string(&held).unwrap() + "\n").unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let other = Ledger::new(&dir);
+                // 账本还写不进：另一个进程也停，报的是这一笔
+                FAIL_WRITES.with(|f| f.set(true));
+                let e = other.check(&month, 0.01, 30.0).expect_err("另一个进程也停");
+                assert!(e.contains("$0.250"), "{e}");
+                assert!((other.unrecorded() - 0.25).abs() < 1e-9);
+                // 能写了：另一个进程补记上，占额文件里删掉，月上限算进去
+                FAIL_WRITES.with(|f| f.set(false));
+                assert!(matches!(other.check(&month, 29.8, 30.0), Ok(Err((s, h))) if (s - 0.25).abs() < 1e-9 && h == 0.0));
+                assert_eq!(other.unrecorded(), 0.0);
+            });
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "");
+        let all = l.all().unwrap();
+        assert_eq!(all.len(), 1, "只记一次");
+        assert_eq!(all[0].purpose, PURPOSE_CHAT_WEB);
+    }
+
     /// 占额文件里写一笔（模拟别的进程）
     fn held_by(dir: &Path, pid: u32, usd: f64, at: i64) {
         let (_, path) = flight::files(&dir.join("agent/usage.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let line = serde_json::to_string(&flight::Held { pid, id: 1, usd, purpose: Some(PURPOSE_CHAT_WEB.into()), at }).unwrap();
+        let line = serde_json::to_string(&flight::Held { pid, id: 1, usd, purpose: Some(PURPOSE_CHAT_WEB.into()), at, call: None }).unwrap();
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
         writeln!(f, "{line}").unwrap();
     }

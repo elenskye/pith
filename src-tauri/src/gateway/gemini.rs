@@ -1,4 +1,4 @@
-//! Gemini 原生 `streamGenerateContent?alt=sse`，照 Peck 的 `convert/gemini.rs` 改的；API Key 和 Vertex AI 共用，只有地址和认证不同。
+//! Gemini 原生 `streamGenerateContent?alt=sse`，照 Peck 的 `convert/gemini.rs` 改的。
 //!
 //! thought signature 是回放的关键：调用工具的那一段必须原样带回，不然 400。
 //! - 挂在工具调用上的：放进 `Part::ToolCall.signature`；
@@ -317,17 +317,14 @@ fn free_tier(body: &Value) -> Option<String> {
     Some(format!("Google 的免费额度用完了：{model} {limit}，{wait}。可以先换别的模型；项目开了计费就没有这个限制。"))
 }
 
-pub fn error_message(status: u16, body: &Value, vertex: bool) -> String {
-    let who = if vertex { "Vertex AI" } else { "Gemini" };
+pub fn error_message(status: u16, body: &Value) -> String {
     let detail = body.pointer("/error/message").or_else(|| body.pointer("/0/error/message")).and_then(Value::as_str).map(|m| format!("（{}）", super::short(m, 200))).unwrap_or_default();
     match status {
-        401 if vertex => "Vertex AI 拒绝了认证：在终端跑一次 gcloud auth application-default login，再看项目有没有开 Vertex AI 和计费。".into(),
-        403 if vertex => format!("这个项目调不了 Vertex AI{detail}。多半是还没打开 Vertex AI API（Google 现在叫 Agent Platform API）：在终端跑 gcloud services enable aiplatform.googleapis.com --project 你的项目 ID，或在 Google Cloud 控制台打开；一般还要项目开了计费。"),
         400 if detail.contains("API key") => "Google 的 API Key 不对或已失效。到「设置 › API 接口」重新填写。".into(),
-        401 | 403 => format!("{who} 的认证不对{detail}。到「设置 › API 接口」检查。"),
+        401 | 403 => format!("Gemini 的认证不对{detail}。到「设置 › API 接口」检查。"),
         404 => format!("找不到这个模型{detail}。"),
-        429 => free_tier(body).unwrap_or_else(|| format!("{who} 调用太频繁或额度用完了{detail}。等一会儿再试。")),
-        s if s >= 500 => format!("{who} 的服务出错（{s}）。等一会儿再试。"),
+        429 => free_tier(body).unwrap_or_else(|| format!("Gemini 调用太频繁或额度用完了{detail}。等一会儿再试。")),
+        s if s >= 500 => format!("Gemini 的服务出错（{s}）。等一会儿再试。"),
         _ => format!("请求没有被接受{detail}。"),
     }
 }

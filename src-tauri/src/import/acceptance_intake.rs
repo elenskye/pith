@@ -114,10 +114,10 @@ fn real_intake_acceptance() {
     println!("进队列 {} 行（PDF {} 份）", uids.len(), files.len());
 
     let pick = catalog::model("anthropic/claude-haiku-5-5").unwrap().settle(true, Some("high"));
-    let which = crate::gateway::keys::key_of(pick.model.provider).unwrap();
+    let which = crate::gateway::keys::key_of(pick.model.provider);
     let key = which.find_in(&keys).expect("密钥文件里没有 Anthropic 的");
     let make = || -> Result<(Box<dyn Model>, Meter), String> {
-        let m: Box<dyn Model> = Box::new(HttpModel::new(pick.model, Credential::Key(key.clone()), None).map_err(|e| e.to_string())?);
+        let m: Box<dyn Model> = Box::new(HttpModel::new(pick.model, Credential::Key(key.clone())));
         Ok((m, Meter::new(&root, 5.0)))
     };
     let http: Arc<dyn Http> = Arc::new(Ureq::new(None));

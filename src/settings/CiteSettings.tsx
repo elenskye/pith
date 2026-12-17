@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type CiteStyle, type ZoteroConvertReport, type ZoteroDocPreview } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Light } from "@/settings/WordSettings";
+import { ScrollList } from "@/shared/ScrollList";
 import "@/styles/st-word.css";
 
 function kindLabel(s: CiteStyle): string {
@@ -42,27 +43,29 @@ export function CiteStylesSection() {
           {importStyle.isPending ? "在导入" : "导入 .csl…"}
         </button>
       </div>
-      <div className="st-list">
-        {(styles.data ?? []).map((s) => (
-          <div key={s.id} className="st-item">
-            <span>
-              <b>{s.label}</b>
-              <span className="st-sub">
-                {kindLabel(s)}
-                {s.imported ? " · 导入" : " · 内置"}
-                {s.en !== s.label && !s.imported ? ` · ${s.en}` : ""}
+      {!!styles.data?.length && (
+        <ScrollList label="引文样式">
+          {styles.data.map((s) => (
+            <div key={s.id} className="st-item">
+              <span>
+                <b>{s.label}</b>
+                <span className="st-sub">
+                  {kindLabel(s)}
+                  {s.imported ? " · 导入" : " · 内置"}
+                  {s.en !== s.label && !s.imported ? ` · ${s.en}` : ""}
+                </span>
               </span>
-            </span>
-            <span className="st-act">
-              {s.imported && (
-                <button className="pith-link is-danger" onClick={() => askRemove(s)}>
-                  删除
-                </button>
-              )}
-            </span>
-          </div>
-        ))}
-      </div>
+              <span className="st-act">
+                {s.imported && (
+                  <button className="pith-link is-danger" onClick={() => askRemove(s)}>
+                    删除
+                  </button>
+                )}
+              </span>
+            </div>
+          ))}
+        </ScrollList>
+      )}
       {(importStyle.error || remove.error || styles.error) && <p className="st-err selectable">{String(importStyle.error ?? remove.error ?? styles.error)}</p>}
     </>
   );

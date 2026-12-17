@@ -1,8 +1,7 @@
 //! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Mathpix 沿用以前的（v0.2、v0.4 概念研究、v0.3 事实调查当初各存的那一把，一家一把、几处共用），
 //! 1.1.0 加 Google 一把（Gemini 的 API Key），1.3.4 加 Meta、阿里云百炼、阶跃星辰、Kimi、OpenRouter 五把。
 //! DeepSeek 那一把活在 Tauri 管着的 `KeyState` 里，「填过没有」的设置键照旧是 `research.key_saved.deepseek`。
-//! Vertex AI 不用密钥，用 gcloud 的 ADC（`vertex`）。存法照 `agent::secret`：正式版钥匙串，开发版、测试在内存或
-//! `PITH_API_KEY_FILE` 的文件里。
+//! 存法照 `agent::secret`：正式版钥匙串，开发版、测试在内存或 `PITH_API_KEY_FILE` 的文件里。
 
 use std::sync::OnceLock;
 
@@ -104,19 +103,18 @@ pub fn saved_setting(which: ApiKey) -> &'static str {
     }
 }
 
-/// 这个接口用哪把密钥（Vertex 没有）
-pub fn key_of(p: Provider) -> Option<ApiKey> {
+/// 这个接口用哪把密钥
+pub fn key_of(p: Provider) -> ApiKey {
     match p {
-        Provider::Anthropic => Some(ApiKey::Anthropic),
-        Provider::Openai => Some(ApiKey::Openai),
-        Provider::Google => Some(ApiKey::Google),
-        Provider::Vertex => None,
-        Provider::Meta => Some(ApiKey::Meta),
-        Provider::Aliyun => Some(ApiKey::Aliyun),
-        Provider::Stepfun => Some(ApiKey::Stepfun),
-        Provider::Kimi => Some(ApiKey::Kimi),
-        Provider::Deepseek => Some(ApiKey::Deepseek),
-        Provider::Openrouter => Some(ApiKey::Openrouter),
+        Provider::Anthropic => ApiKey::Anthropic,
+        Provider::Openai => ApiKey::Openai,
+        Provider::Google => ApiKey::Google,
+        Provider::Meta => ApiKey::Meta,
+        Provider::Aliyun => ApiKey::Aliyun,
+        Provider::Stepfun => ApiKey::Stepfun,
+        Provider::Kimi => ApiKey::Kimi,
+        Provider::Deepseek => ApiKey::Deepseek,
+        Provider::Openrouter => ApiKey::Openrouter,
     }
 }
 

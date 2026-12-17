@@ -601,7 +601,10 @@ const engineGroups: EngineToolsMatrix["groups"] = ([
 const engineToolsMatrix = (): EngineToolsMatrix => ({
   callers: engineCallers,
   groups: structuredClone(engineGroups),
-  services: [{ engine: "pdf", service: "Mathpix", spent: 0.38, limit: 20 }],
+  services: [
+    { title: "Mathpix", engine: "pdf", service: "mathpix", spent: 0.38, limit: 20 },
+    { title: "百度千帆", engine: "web", service: "qianfan", spent: 0.12, limit: 20 },
+  ],
   warning: null, problem: null,
 });
 
@@ -1485,8 +1488,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (o.directory) {
       if (o.title?.includes("整库导出的文件夹")) return "/Users/mock/Pith Dev/exports/Pith 导出 20261109-130000";
       if (o.title?.includes("导出到")) return "/Users/mock/Pith Dev/exports";
-      // 项目（2.0.0 第 2 期）：新建选的文件夹（Studio 下、空的）、挂一个、换主文件夹
-      if (o.title === "项目的文件夹") return "/Users/mock/Documents/Studio/pin-factory";
+      // 项目（2.0.0 第 2 期）：挂一个、换主文件夹
       if (o.title === "挂一个文件夹") return "/Users/mock/Documents/Sandbox/survey-2026";
       if (o.title === "主文件夹") return `/Users/mock/Archive/${String(o.defaultPath ?? "project").split("/").pop()}`;
       // 设置 › 文献库：盯着的文件夹（2.0.0 第 17 期）

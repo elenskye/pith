@@ -49,6 +49,27 @@ const RETRY: Duration = Duration::from_secs(10);
 /// 一次工具调用最长多久（到了当取消）：卡住的 `engine` 不能一直占着这一回
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// 会在本机识别（Vision）的引擎工具：扫描页没字时 `pdf_read`（`ocr` 没关）、`pdf_find` 也识别
+const LOCAL_OCR: [&str; 5] = ["pdf_ocr", "pdf_read", "pdf_find", "pdf_searchable", "pdf_redact"];
+/// 本机识别排队（进程里同一时间只跑一个）：新装、重启后第一次识别要等系统编译识别模型（约 40 秒），
+/// 这时同时起的第二个 `engine` 不到 2 秒就报「第 N 页识别失败」
+static LOCAL_OCR_TURN: Mutex<()> = Mutex::new(());
+
+/// 轮到这一次本机识别（不识别的工具交回 `None`，不排）：前一个没完就等，等的时候叫停了就不调
+pub(crate) fn ocr_turn(name: &str, input: &Value, cancelled: &dyn Fn() -> bool) -> Result<Option<std::sync::MutexGuard<'static, ()>>, String> {
+    if !LOCAL_OCR.contains(&name) || (name == "pdf_read" && input.get("ocr") == Some(&Value::Bool(false))) {
+        return Ok(None);
+    }
+    loop {
+        match LOCAL_OCR_TURN.try_lock() {
+            Ok(turn) => return Ok(Some(turn)),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Ok(Some(p.into_inner())),
+            Err(std::sync::TryLockError::WouldBlock) if cancelled() => return Err(format!("{name} 还在排队等本机识别，已叫停，没有调。")),
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
 /// Pith 代调的花钱工具必须能过月上限，并且在真调模式下。
 pub(crate) fn can_bill(name: &str, cost: &Cost, real: bool) -> bool {
     !matches!(cost, Cost::Metered { .. }) || (real && METERED.contains(&name))
@@ -429,6 +450,7 @@ impl Caller<'_> {
                 yes = true;
             }
         }
+        let _ocr = ocr_turn(name, &input, cancelled)?;
         // 起不来、输出读不懂的错里可能带真路径：也换回编号
         let run = |yes: bool| engine.call(name, &input, &context, &Options { yes, cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files));
         let done = match run(yes)? {
@@ -850,5 +872,51 @@ mod tests {
 
         let denied = caller.call("pdf_redact", &json!({ "file": "a.pdf" }), false, &|| false, Some(&|_| false)).unwrap_err();
         assert!(denied.contains("站主没让做 pdf_redact"), "{denied}");
+    }
+
+    /// 本机识别排队：两路同时调 `pdf_ocr`（假的 `engine`，记下每次起止），一个完了另一个才起；
+    /// 排队时叫停的不调；不识别的工具（`pdf_info`、关了 `ocr` 的 `pdf_read`）不排
+    #[test]
+    fn local_ocr_calls_run_one_at_a_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::db::tests::temp_dir("engine-ocr-turn");
+        let log = dir.join("calls.log");
+        let bin = dir.join("engine");
+        std::fs::write(&bin, format!(
+            "#!/bin/sh\ncat > /dev/null\necho \"start $2\" >> '{log}'\nsleep 0.3\necho \"end $2\" >> '{log}'\necho '{{\"text\":\"识别好了\",\"data\":{{}}}}'\n",
+            log = log.display(),
+        )).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let catalog = Catalog::from_manifest(Some(Engine::at(&bin)), &built_in_manifest(), true).unwrap();
+        let pdf = dir.join("a.pdf");
+        std::fs::write(&pdf, b"%PDF").unwrap();
+        let caller = Caller {
+            catalog: Arc::new(catalog),
+            resolve: Box::new(move |_| Ok(pdf.clone())),
+            mathpix: Box::new(|| None),
+            meter: None,
+            images: dir.join("images"),
+            ledger: Some("off".into()),
+        };
+        let ocr = || caller.call("pdf_ocr", &json!({ "file": "PDF-1", "pages": [1] }), false, &|| false, None).map(|s| s.text);
+        let (a, b) = std::thread::scope(|s| {
+            let a = s.spawn(ocr);
+            let b = s.spawn(ocr);
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!((a.unwrap(), b.unwrap()), ("识别好了".into(), "识别好了".into()));
+        let lines: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(str::to_string).collect();
+        assert_eq!(lines, ["start pdf_ocr", "end pdf_ocr", "start pdf_ocr", "end pdf_ocr"], "一个完了另一个才起");
+
+        // 前一个还在识别：排队时叫停的不调
+        let turn = ocr_turn("pdf_ocr", &json!({}), &|| false).unwrap();
+        assert!(turn.is_some());
+        let stopped = caller.call("pdf_ocr", &json!({ "file": "PDF-1", "pages": [1] }), false, &|| true, None).unwrap_err();
+        assert!(stopped.contains("已叫停"), "{stopped}");
+        // 不识别的不排
+        assert!(ocr_turn("pdf_info", &json!({}), &|| true).unwrap().is_none());
+        assert!(ocr_turn("pdf_read", &json!({ "ocr": false }), &|| true).unwrap().is_none());
+        drop(turn);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 4, "叫停的那次没起 engine");
     }
 }

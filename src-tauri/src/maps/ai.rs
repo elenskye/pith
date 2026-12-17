@@ -218,11 +218,11 @@ fn answer(app: &crate::AppHandle, room: &Room, place: &Place, history: Vec<Messa
         return Ok(Outcome { ending: Ending::Stopped, ..Default::default() });
     }
     let setup = crate::gateway::presets::load(state);
-    let (pick, fallback) = setup.map_pick(|p| crate::gateway::commands::usable(app, state, p));
-    if !crate::gateway::commands::usable(app, state, pick.model.provider) {
+    let (pick, fallback) = setup.map_pick(|p| crate::gateway::commands::usable(app, p));
+    if !crate::gateway::commands::usable(app, pick.model.provider) {
         return Err(crate::gateway::commands::not_ready(pick.model.provider));
     }
-    let model = crate::gateway::commands::build(app, state, pick)?;
+    let model = crate::gateway::commands::build(app, pick)?;
     let meter = crate::gateway::meter::Meter::new(&state.paths.root, crate::agent::budget(state));
     let toolbox = Toolbox::for_map(crate::chat::run::pith_on(state), &crate::chat::perms::load(state), !review);
     let instructions = state.with_db(|c| crate::chat::store::chat_prompt(c))?;

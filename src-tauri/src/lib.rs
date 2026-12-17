@@ -173,6 +173,8 @@ impl AppState {
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
         // 拿着这把锁时 panic 过一次（中毒）照样用：没提交的事务在栈展开时已经撤回（`common::Tx` 的 Drop），连接是好的；
         // 不然一次 panic 以后每条命令都报错，只能重启
+        // 别的进程（本机 MCP）：App 正在整库恢复就不碰库（拿着共享锁直到这一笔做完）
+        let _restore = if self.apart { Some(backup::restore_lock::shared(&self.paths.root)?) } else { None };
         let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_mut() {
             Ok(conn) => f(conn),
@@ -205,6 +207,8 @@ impl AppState {
 
     fn replace_library(&self, prepared: transfer::Prepared) -> Result<transfer::RestoreReport, String> {
         self.lookups.cancel();
+        // 从「恢复前」备份到整库替换、重建索引：别的进程（本机 MCP）不能提交，不然改动被盖掉、也不在备份里
+        let _restore = backup::restore_lock::exclusive(&self.paths.root)?;
         let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
         self.epoch.fetch_add(1, Ordering::SeqCst);
         // 整库换掉：记下的改动对不上新库了
@@ -789,7 +793,6 @@ pub fn run() {
             gateway::commands::model_rounds_set,
             gateway::commands::model_key_set,
             gateway::commands::model_key_clear,
-            gateway::commands::model_vertex_set,
             gateway::commands::usage_summary,
             chat::commands::chat_list,
             chat::commands::chat_get,
@@ -1045,6 +1048,55 @@ mod tests {
         let aside = paths.backups.join(r.safety_backup.unwrap());
         assert_eq!(std::fs::read(aside).unwrap(), b"this is not a database", "坏掉的库留着");
         assert!(state.with_db(|c| library::items_list(c, &library::ListQuery { q: "x".into(), ..library::ListQuery::of(library::Scope::All) })).is_ok(), "搜索能用");
+    }
+
+    /// 整库恢复和本机 MCP（另一个进程，这里是另开的句柄）：恢复拿着独占锁时 MCP 不碰库、马上报错；
+    /// MCP 手上那一笔没做完，恢复等它；放了以后两边照常
+    #[test]
+    fn restore_and_local_mcp_exclude_each_other() {
+        use std::time::Duration;
+        let lib = transfer::tests::rich_library("lib-restore-lock");
+        let paths = lib.paths.clone();
+        drop(lib.c);
+        let state = AppState::init(paths.clone());
+        let manual = state.with_db(|c| backup::snapshot(c, &paths.backups, backup::MANUAL)).unwrap();
+        let manual = manual.file_name().unwrap().to_string_lossy().into_owned();
+        let mcp = AppState::open_for_tools(paths.clone()).unwrap();
+        let items = count(&mcp, "SELECT COUNT(*) FROM items");
+
+        // 正在恢复（另一个句柄拿着独占锁）：MCP 读写都不做，不等
+        let restoring = backup::restore_lock::exclusive(&paths.root).unwrap();
+        let started = std::time::Instant::now();
+        let e = mcp.with_db(|c| edit::item_create(c, "book", None)).unwrap_err();
+        assert_eq!(e, backup::restore_lock::RESTORING);
+        assert!(started.elapsed() < Duration::from_secs(1), "不阻塞");
+        // App 自己进程里的读写不受这把锁管（靠主库的 Mutex）
+        assert_eq!(count(&state, "SELECT COUNT(*) FROM items"), items);
+        drop(restoring);
+        // 并行的测试起子进程时，fork 到 exec 之间子进程短暂带着这把锁的句柄：放了以后稍等一下再试
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let id = loop {
+            match mcp.with_db(|c| edit::item_create(c, "book", None)) {
+                Err(e) if e == backup::restore_lock::RESTORING && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                other => break other.unwrap(),
+            }
+        };
+
+        // MCP 正拿着共享锁写：恢复等不到就报错，不往下走
+        let writing = backup::restore_lock::shared(&paths.root).unwrap();
+        let e = backup::restore_lock::exclusive_within(&paths.root, Duration::from_millis(100)).unwrap_err();
+        assert!(e.contains("本机 MCP"), "{e}");
+        // 写完放了：恢复接着做，MCP 那一笔在「恢复前」备份里
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(writing);
+        });
+        let r = restore(&state, &manual).unwrap();
+        release.join().unwrap();
+        let safety = paths.backups.join(r.safety_backup.unwrap());
+        let n: i64 = Connection::open(&safety).unwrap().query_row("SELECT COUNT(*) FROM items WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "MCP 提交的那一笔在恢复前备份里");
+        assert_eq!(count(&mcp, &format!("SELECT COUNT(*) FROM items WHERE id = {id}")), 0, "恢复之后 MCP 看到的是新库");
     }
 
     /// 恢复之前开始的后台补全：恢复之后不再读写（不会把旧库的结果写进新库）

@@ -7,7 +7,7 @@
 //! ```bash
 //! PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/runs/1.1.0/data \
 //! PITH_BOOK_EN=local/samples/books/en-penguin-skinner.epub PITH_BOOK_ZH=local/samples/books/zh-yang-jingnian-2011.epub \
-//! PITH_ROUNDS=anthropic,openai,deepseek,google,chapter,followup [PITH_VERTEX_PROJECT=<项目 ID>] cargo test -p pith real_chat_acceptance -- --ignored --nocapture
+//! PITH_ROUNDS=anthropic,openai,deepseek,google,chapter,followup cargo test -p pith real_chat_acceptance -- --ignored --nocapture
 //! ```
 //! 每一轮打印：模型、怎么结束的、状态行、花了多少（含缓存命中）、引用编号对上了几个、回答。整个目录的账本超过 $20 就不发（网关的月上限）。
 
@@ -87,8 +87,6 @@ const ROUNDS: &[Round] = &[
     Round { name: "chapter", model: "anthropic/claude-sonnet-5-5", question: "把第一篇第三章整章读一遍，告诉我这一章的论证是怎么一步步展开的，每一步标出处。", after: None },
     Round { name: "longchapter", model: "anthropic/claude-sonnet-5-5", question: "把第四篇第二章整章读一遍，概括斯密反对限制进口的论证是怎么展开的，每一步标出处。", after: None },
     Round { name: "google_lite", model: "google/gemini-3.5-flash-lite", question: "斯密怎么区分生产性劳动和非生产性劳动？举书里的例子，标出处。", after: None },
-    Round { name: "vertex", model: "vertex/gemini-3.8-flash", question: "斯密怎么区分生产性劳动和非生产性劳动？举书里的例子，标出处。", after: None },
-    Round { name: "vertex_lite", model: "vertex/gemini-3.5-flash-lite", question: "斯密怎么区分生产性劳动和非生产性劳动？举书里的例子，标出处。", after: None },
 ];
 
 /// 一回的结果
@@ -102,15 +100,13 @@ struct Asked {
 #[allow(clippy::too_many_arguments)]
 fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, name: &str, question: &str, earlier: Option<String>) -> Asked {
     let key = |k: ApiKey| k.find_in(keys);
-    // Vertex 的几轮：PITH_VERTEX_PROJECT（区域 PITH_VERTEX_LOCATION，空着是 global），认证用 gcloud 的 ADC
-    let vertex = std::env::var("PITH_VERTEX_PROJECT").ok().filter(|p| !p.is_empty()).map(|project| crate::gateway::vertex::VertexConfig { project, location: std::env::var("PITH_VERTEX_LOCATION").unwrap_or_default() });
     let main = catalog::default_pick(model_id);
     let provider = main.model.provider;
-    let credential = || match crate::gateway::keys::key_of(provider) {
-        Some(which) => Credential::Key(key(which).unwrap_or_else(|| panic!("密钥文件里没有 {} 的", provider.label()))),
-        None => Credential::Adc,
+    let credential = || {
+        let which = crate::gateway::keys::key_of(provider);
+        Credential::Key(key(which).unwrap_or_else(|| panic!("密钥文件里没有 {} 的", provider.label())))
     };
-    let model = HttpModel::new(main.model, credential(), vertex.as_ref()).unwrap();
+    let model = HttpModel::new(main.model, credential());
     let uid = match earlier {
         Some(u) => u,
         None => state.with_db(|c| store::create(c, question, &crate::text::now_iso())).unwrap(),

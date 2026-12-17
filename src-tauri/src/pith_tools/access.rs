@@ -110,9 +110,31 @@ pub(super) fn record_client(c: &Connection, family: Family, name: &str) -> Resul
 #[derive(Serialize)]
 pub struct Matrix {
     families: Vec<FamilyRow>,
-    tools: Vec<ToolRow>,
-    chat: Vec<ToolRow>,
+    groups: Vec<Group>,
     command: String,
+}
+
+/// 设置页里的一类工具（能整类折起来）
+#[derive(Serialize)]
+struct Group {
+    title: &'static str,
+    tools: Vec<ToolRow>,
+}
+
+/// 各类的名字，按设置页里的顺序
+const GROUPS: [&str; 6] = ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网"];
+
+/// 工具归哪一类（`GROUPS` 里的下标）：按名字的前缀分，剩下的是脉
+fn group_of(name: &str) -> usize {
+    const CHAT: [&str; 6] = ["pith_save_chat", "pith_unsorted_chats", "pith_save_skill", "pith_skills", "chat_preset", "project_init"];
+    match name {
+        n if CHAT.contains(&n) => 1,
+        n if n.starts_with("pith_library_") || n == "pith_citation" => 2,
+        n if n.starts_with("pith_map_") => 3,
+        n if n.starts_with("pith_report_") || n.starts_with("pith_format_") => 4,
+        n if n.starts_with("pith_web_") => 5,
+        _ => 0,
+    }
 }
 
 #[derive(Serialize)]
@@ -195,22 +217,22 @@ fn matrix(c: &Connection, data: &std::path::Path) -> Result<Matrix, String> {
         title: &spec.title,
         paid: paid(spec),
         cells: kinds.iter().map(|&family| cell(family, &spec.name, Some(spec))).collect(),
-    }).collect();
+    });
+    // 只有 Pith 自己的对话里有的两样，排在「对话和技能」后面
     let chat = ["chat_preset", "project_init"].into_iter().map(|name| ToolRow {
         name,
         title: perms::label(name),
         paid: false,
         cells: vec![cell(Family::Pith, name, None)],
-    }).collect();
+    });
+    let mut groups: Vec<Group> = GROUPS.iter().map(|&title| Group { title, tools: Vec::new() }).collect();
+    for row in tools.chain(chat) {
+        groups[group_of(row.name)].tools.push(row);
+    }
     let command = mcp::wrapper_path(&studio::resolve(c, data))?
         .to_string_lossy()
         .into_owned();
-    Ok(Matrix {
-        families,
-        tools,
-        chat,
-        command,
-    })
+    Ok(Matrix { families, groups, command })
 }
 
 #[tauri::command(async)]

@@ -11,6 +11,7 @@ import { Switch } from "@/shared/controls";
 import { VIEW, layout, type NodeKey } from "@/settings/handbookMap";
 import { toolIcon } from "@/settings/tools";
 import "@/styles/st-agent.css";
+import "@/styles/st-skills.css";
 
 // ---------- 功能的图标（工具的在 tools.tsx） ----------
 
@@ -93,12 +94,17 @@ export function Handbook() {
           </div>
         </div>
       </div>
-      <div className="hb-knobs">
-        <label className="cli-path">
-          <Switch on={h.confront} onChange={(on) => confront.mutate(on)} disabled={confront.isPending} />
-          对峙
-        </label>
-        <Rounds />
+      <div className="st hb-knobs">
+        <div className="st-rows">
+          <div className="st-row">
+            <span className="st-k">对峙</span>
+            <span className="st-v">
+              <Switch label="对峙" on={h.confront} onChange={(on) => confront.mutate(on)} disabled={confront.isPending} />
+            </span>
+            <span />
+          </div>
+          <Rounds />
+        </div>
       </div>
       <p className="set-h3">怎么做事</p>
       {chatPrompt.error && <p className="st-err st-pre selectable">{String(chatPrompt.error)}</p>}
@@ -137,37 +143,41 @@ function RoundsEdit({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus
   const [n, setN] = useState(String(s.rounds));
   useEffect(() => setN(String(s.rounds)), [s.rounds]);
   return (
-    <div className="hb-rounds">
-      <span className="mdl-def-k">每回轮数</span>
+    <div className="st-row">
+      <span className="st-k">每回轮数</span>
       {editing ? (
-        <form
-          className="mdl-budget"
-          noValidate
-          onSubmit={(e) => {
-            e.preventDefault();
-            const v = clampTo(n, s.roundsRange, true);
-            if (v === null || v === s.rounds) return setEditing(false);
-            void run(() => api.modelRoundsSet(v)).then((done) => done && setEditing(false));
-          }}
-          onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
-        >
-          <input className="pith-field num" type="number" min={s.roundsRange[0]} max={s.roundsRange[1]} step={1} value={n} onChange={(e) => setN(e.target.value)} autoFocus />
-          轮
-          <button className="pith-link" type="submit">
-            存好
-          </button>
-          <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
-            <X size={16} />
-          </button>
-        </form>
+        <span className="st-v">
+          <form
+            className="st-inline"
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              const v = clampTo(n, s.roundsRange, true);
+              if (v === null || v === s.rounds) return setEditing(false);
+              void run(() => api.modelRoundsSet(v)).then((done) => done && setEditing(false));
+            }}
+            onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
+          >
+            <input className="pith-field pith-field--s st-num num" type="number" min={s.roundsRange[0]} max={s.roundsRange[1]} step={1} value={n} onChange={(e) => setN(e.target.value)} aria-label="每回轮数" autoFocus />
+            <span className="st-sm">轮</span>
+            <button className="pith-link" type="submit">
+              存好
+            </button>
+            <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
+              <X size={16} />
+            </button>
+          </form>
+        </span>
       ) : (
-        <span className="mdl-rounds">
-          <span className="num">{s.rounds} 轮</span>
+        <span className="st-v num">{s.rounds} 轮</span>
+      )}
+      <span className="st-act">
+        {!editing && (
           <button className="pith-link" onClick={() => setEditing(true)}>
             改
           </button>
-        </span>
-      )}
+        )}
+      </span>
     </div>
   );
 }

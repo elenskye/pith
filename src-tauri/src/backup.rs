@@ -268,6 +268,53 @@ pub fn daily(conn: &Connection, dir: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(path))
 }
 
+/// 整库恢复和别的进程（本机 MCP、`--mcp-http`）之间的写锁：数据目录里的 `restore.lock`（flock，进程退出自动放）。
+/// 恢复从「恢复前」备份到整库替换全程拿独占的；别的进程每次碰库拿共享的，拿不到就报 [`RESTORING`]、不等。
+/// App 自己进程里靠主库那把 Mutex，不用这把。
+pub mod restore_lock {
+    use std::fs::{self, File, OpenOptions, TryLockError};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    pub const FILE: &str = "restore.lock";
+    pub const RESTORING: &str = "正在恢复数据，稍后再试";
+    /// 恢复等别的进程写完手上那一笔的最长时间
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn open(root: &Path) -> Result<File, String> {
+        fs::create_dir_all(root).map_err(|e| format!("无法创建 {}：{e}", root.display()))?;
+        OpenOptions::new().create(true).truncate(false).write(true).open(root.join(FILE)).map_err(|e| format!("恢复的锁打不开：{e}"))
+    }
+
+    /// 恢复用：等别的进程手上那一笔写完（最多 [`WAIT`]），拿到以后别的进程都碰不了库，丢掉就放
+    pub fn exclusive(root: &Path) -> Result<File, String> {
+        exclusive_within(root, WAIT)
+    }
+
+    pub(crate) fn exclusive_within(root: &Path, wait: Duration) -> Result<File, String> {
+        let file = open(root)?;
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(TryLockError::WouldBlock) if start.elapsed() < wait => std::thread::sleep(Duration::from_millis(20)),
+                Err(TryLockError::WouldBlock) => return Err("本机 MCP 正在写库，稍后再恢复".into()),
+                Err(TryLockError::Error(e)) => return Err(format!("恢复的锁拿不到：{e}")),
+            }
+        }
+    }
+
+    /// 别的进程碰库前拿：正在恢复就报错，不等
+    pub fn shared(root: &Path) -> Result<File, String> {
+        let file = open(root)?;
+        match file.try_lock_shared() {
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => Err(RESTORING.into()),
+            Err(TryLockError::Error(e)) => Err(format!("恢复的锁拿不到：{e}")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

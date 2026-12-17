@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
-import { Check, CircleAlert, Coins, Copy, Unlink } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Coins, Copy, Unlink } from "lucide-react";
 import { Switch } from "@/shared/controls";
-import { api, type McpRemoteView, type OutsideFamily, type PermLevel } from "@/shared/ipc";
+import { useStoredState } from "@/shared/ui";
+import { api, type McpRemoteView, type OutsideFamily, type PermLevel, type PithToolRow } from "@/shared/ipc";
 
 const KEY = ["pithToolsMatrix"];
 const REMOTE = ["mcpRemoteView"];
@@ -23,8 +24,27 @@ export function Alert({ label, title }: { label: string; title?: string }) {
   return <span className="pith-remote-error" role="img" aria-label={label} title={title}><CircleAlert aria-hidden="true" /></span>;
 }
 
+/** 工具表里一类的组头：类名、几个工具、小箭头；点了展开、收起这一类（两张工具表共用，3.4.1） */
+export function GroupToggle({ title, count, open, onToggle }: { title: string; count: number; open: boolean; onToggle: () => void }) {
+  return (
+    <button type="button" className="pith-tool-fold" aria-expanded={open} onClick={onToggle}>
+      <span>{title}</span>
+      <span className="num pith-tool-count">{count}</span>
+      <ChevronRight className="pith-tool-chev" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** 展开了哪几类（默认全收起；记在本机，两张表各记各的） */
+export function useOpenGroups(key: string) {
+  const [open, setOpen] = useStoredState<string[]>(key, []);
+  const toggle = (title: string) => setOpen(open.includes(title) ? open.filter((t) => t !== title) : [...open, title]);
+  return [open, toggle] as const;
+}
+
 export function PithToolsPage() {
   const qc = useQueryClient();
+  const [open, toggle] = useOpenGroups("set.pithTools.open");
   const set = useMutation({
     mutationFn: (args: Parameters<typeof api.pithToolsSet>) => api.pithToolsSet(...args),
     onMutate: () => qc.cancelQueries({ queryKey: KEY }),
@@ -45,11 +65,11 @@ export function PithToolsPage() {
       {query.isError && <Alert label="加载失败" title={String(query.error)} />}
     </>
   );
-  const { families, tools, chat, command } = query.data;
+  const { families, groups, command } = query.data;
   const json = JSON.stringify({ mcpServers: { pith: { command } } });
   const toml = `[mcp_servers.pith]\ncommand = ${JSON.stringify(command)}`;
 
-  const row = (tool: (typeof tools)[number]) => (
+  const row = (tool: PithToolRow) => (
     <tr key={tool.name}>
       <th scope="row">
         <span className="pith-tool-label">
@@ -63,18 +83,22 @@ export function PithToolsPage() {
         return (
           <td key={cell.family}>
             {cell.level ? (
-              <div className="pith-tool-levels" role="group" aria-label={label}>
-                {LEVELS.map(([level, name]) => level === "auto" && !cell.auto ? <span key={level} /> : (
-                  <button
-                    key={level}
-                    className={cell.level === level ? "is-on" : ""}
-                    aria-pressed={cell.level === level}
-                    aria-label={name}
-                    title={name}
-                    disabled={set.isPending}
-                    onClick={() => { if (level !== cell.level) set.mutate([cell.family, tool.name, level]); }}
-                  />
-                ))}
+              // 底下和开关那格一样留一行次数：几档的圆点和同一行的开关上下对齐（3.4.1）
+              <div className="pith-tool-cell">
+                <div className="pith-tool-levels" role="group" aria-label={label}>
+                  {LEVELS.map(([level, name]) => level === "auto" && !cell.auto ? <span key={level} /> : (
+                    <button
+                      key={level}
+                      className={cell.level === level ? "is-on" : ""}
+                      aria-pressed={cell.level === level}
+                      aria-label={name}
+                      title={name}
+                      disabled={set.isPending}
+                      onClick={() => { if (level !== cell.level) set.mutate([cell.family, tool.name, level]); }}
+                    />
+                  ))}
+                </div>
+                <span className="pith-tool-calls num">{cell.calls > 0 ? cell.calls : ""}</span>
               </div>
             ) : (
               <div className="pith-tool-cell">
@@ -130,11 +154,20 @@ export function PithToolsPage() {
               ))}
             </tr>
           </thead>
-          <tbody>{tools.map(row)}</tbody>
-          <tbody>
-            <tr className="pith-tool-group"><th scope="rowgroup" colSpan={families.length + 1}>对话</th></tr>
-            {chat.map(row)}
-          </tbody>
+          {groups.map((group) => {
+            const isOpen = open.includes(group.title);
+            return (
+              <tbody key={group.title}>
+                <tr className="pith-tool-group">
+                  <th scope="rowgroup">
+                    <GroupToggle title={group.title} count={group.tools.length} open={isOpen} onToggle={() => toggle(group.title)} />
+                  </th>
+                  {families.map(({ slug }) => <td key={slug} />)}
+                </tr>
+                {isOpen && group.tools.map(row)}
+              </tbody>
+            );
+          })}
         </table>
       </div>
     </>

@@ -80,9 +80,8 @@ export function createProject(path: string | null, name: string, slug: string, k
 
 export const projectHandlers: Record<string, (a: Args) => unknown> = {
   project_list: () => structuredClone(projects),
-  // 地址带 nogit：这台机器上没有 git（设置 › 项目里的「没有 git」）
+  // 地址带 nogit：这台机器上没有 git（对话历史里项目浮层的「没有 git」）
   project_setup: () => ({ kinds: KINDS, home: DEFAULT_HOME, snapshots: !new URLSearchParams(location.search).has("nogit") }),
-  project_create: ({ path, name, slug, kind }) => createProject((path as string | null) ?? null, String(name), String(slug ?? ""), (kind as string | null) ?? null),
   project_update: ({ uid: u, patch, root }) => {
     const p = find(u);
     const x = patch as ProjectPatch;

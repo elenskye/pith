@@ -395,7 +395,13 @@ pub(super) fn retire(data: &Path, dir: &Path, filename: &str, version: u64) -> R
     if sha256_hex(&bytes) != pristine_sha {
         return Ok(false);
     }
-    // 先记下版号用过，再挪文件：中途出错，下次排版照样从留底补回这一版
+    // 先记下版号用过，再挪文件；挪不进废纸篓就把记录改回原样（Word 还在，读回状态和章段号不能丢）
+    let record_path = dir.join(PITH_DIR).join(RECORD_FILE);
+    let before = match fs::read(&record_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(_) => return Err("读不了报告记录。".into()),
+    };
     let mut record = load(dir).map_err(said)?.unwrap_or_default();
     let name = dir.file_name().and_then(|s| s.to_str()).ok_or("报告文件夹名有误。")?;
     let fingerprint = record.get(version).map(|entry| entry.fingerprint.clone());
@@ -421,7 +427,16 @@ pub(super) fn retire(data: &Path, dir: &Path, filename: &str, version: u64) -> R
     }
     record.retired = record.retired.max(version);
     save_record(dir, &record).map_err(said)?;
-    crate::originals::Trash::for_data(data).put(&target)?;
+    if let Err(e) = crate::originals::Trash::for_data(data).put(&target) {
+        let back = match &before {
+            Some(bytes) => write_atomic(&dir.join(PITH_DIR), &record_path, "record", bytes).map_err(said),
+            None => fs::remove_file(&record_path).map_err(|e| e.to_string()),
+        };
+        return Err(match back {
+            Ok(()) => e,
+            Err(b) => format!("{e}；报告记录也没改回（{b}）"),
+        });
+    }
     if !borrowed {
         let backup = dir.join(PITH_DIR).join(PRISTINE_DIR).join(filename);
         fs::remove_file(backup).map_err(|e| format!("Word 已挪进废纸篓，留底没删掉：{e}"))?;

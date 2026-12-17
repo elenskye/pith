@@ -51,6 +51,8 @@ struct Cell {
 
 #[derive(Serialize)]
 struct Service {
+    /// 给人看的名字（DeepSeek、百度千帆）
+    title: String,
     engine: String,
     service: String,
     spent: f64,
@@ -139,6 +141,7 @@ fn merge(
             .into_iter()
             .flat_map(|usage| usage.services)
             .map(|s| Service {
+                title: crate::gateway::commands::provider_label(&s.service.to_lowercase()),
                 engine: s.engine,
                 service: s.service,
                 spent: s.last_24h_usd,
@@ -209,25 +212,40 @@ fn set_switches(
         })
         .map(|t| t.name.clone())
         .collect();
-    let changed = switch_all(&targets, on, |tool, on| engine.set_caller(caller, tool, on, ledger));
+    let changed = switch_all(caller, &targets, on, |tool, on| engine.set_caller(caller, tool, on, ledger), || engine.callers(ledger));
     if !targets.is_empty() {
         engines::refresh();
     }
     Ok(changed?.unwrap_or(report))
 }
 
-/// 一格一格改；中途出错把这一轮已经改了的改回去（改不回去的留着，界面重读时照实显示），交回原来的错
+/// 一格一格改；中途出错把这一轮已经改了的改回去，交回原来的错。改回之前现读一次（`now`）：
+/// 只改回现在还是这次写进去的那格，别的窗口后来改过的不动；读不出就都不动（改不回去的留着，界面重读时照实显示）
 fn switch_all(
+    caller: &str,
     tools: &[String],
     on: bool,
     mut set: impl FnMut(&str, bool) -> Result<CallerReport, String>,
+    now: impl FnOnce() -> Result<CallerReport, String>,
 ) -> Result<Option<CallerReport>, String> {
     let mut last = None;
     for (i, tool) in tools.iter().enumerate() {
         match set(tool, on) {
             Ok(report) => last = Some(report),
             Err(e) => {
-                for done in tools[..i].iter().rev() {
+                let done = &tools[..i];
+                if done.is_empty() {
+                    return Err(e);
+                }
+                let current = match now() {
+                    Ok(report) => report,
+                    Err(read) => {
+                        eprintln!("读不出现在的开关，改了的没改回去：{read}");
+                        return Err(e);
+                    }
+                };
+                let mine = |tool: &str| current.tools.iter().find(|t| t.name == tool).and_then(|t| t.callers.get(caller)).is_some_and(|c| c.on == on);
+                for done in done.iter().rev().filter(|t| mine(t)) {
                     if let Err(back) = set(done, !on) {
                         eprintln!("{done} 没改回去：{back}");
                     }
@@ -397,9 +415,21 @@ mod tests {
         assert!(paid.paid);
         assert_eq!(paid.cells[0].calls, 0);
         assert_eq!((paid.cells[1].caller.as_str(), paid.cells[1].calls), ("claude", 7));
+        assert_eq!(matrix.services[0].title, "Mathpix");
         assert_eq!(matrix.services[0].spent, 0.35);
         assert_eq!(matrix.services[0].limit, 20.0);
         assert_eq!(matrix.warning.as_deref(), Some("开关文件读不了。"));
+    }
+
+    /// 现在的开关：`on` 里的工具对 `caller` 是开的
+    fn switches(caller: &str, all: &[&str], on: &[&str]) -> CallerReport {
+        use engine_core::callers::SwitchCell;
+        let tools = all.iter().map(|name| ToolSwitches {
+            name: name.to_string(), engine: "pdf".into(), title: name.to_string(),
+            writes: engine_core::tool::Writes::None, cost: Cost::Free, network: false,
+            callers: [(caller.to_string(), SwitchCell { on: on.contains(name), default: false })].into(),
+        });
+        CallerReport { callers: vec![], tools: tools.collect(), warning: None }
     }
 
     #[test]
@@ -407,23 +437,44 @@ mod tests {
         let tools: Vec<String> = ["a", "b", "c", "d"].map(String::from).into();
         let empty = || CallerReport { callers: vec![], tools: vec![], warning: None };
         let mut calls = Vec::new();
-        let result = switch_all(&tools, true, |tool, on| {
+        let result = switch_all("pith", &tools, true, |tool, on| {
             calls.push(format!("{tool}{}", if on { "+" } else { "-" }));
             match (tool, on) {
                 ("c", true) => Err("engine 出错".into()),
                 ("a", false) => Err("还是出错".into()),
                 _ => Ok(empty()),
             }
-        });
+        }, || Ok(switches("pith", &["a", "b", "c", "d"], &["a", "b"])));
         assert_eq!(result.unwrap_err(), "engine 出错");
         assert_eq!(calls, ["a+", "b+", "c+", "b-", "a-"]);
         let mut calls = 0;
-        assert!(switch_all(&tools, false, |_, _| {
+        assert!(switch_all("pith", &tools, false, |_, _| {
             calls += 1;
             Ok(empty())
-        }).unwrap().is_some());
+        }, || unreachable!()).unwrap().is_some());
         assert_eq!(calls, 4);
-        assert!(switch_all(&[], true, |_, _| unreachable!()).unwrap().is_none());
+        assert!(switch_all("pith", &[], true, |_, _| unreachable!(), || unreachable!()).unwrap().is_none());
+    }
+
+    /// 回滚只改回现在还是这次写进去的那格：别的窗口这时已经关掉的（a）不再动；读不出现在的开关就都不动
+    #[test]
+    fn group_switch_rollback_leaves_cells_changed_by_another_window() {
+        let tools: Vec<String> = ["a", "b", "c"].map(String::from).into();
+        let empty = || CallerReport { callers: vec![], tools: vec![], warning: None };
+        let mut calls = Vec::new();
+        let result = switch_all("pith", &tools, true, |tool, on| {
+            calls.push(format!("{tool}{}", if on { "+" } else { "-" }));
+            if (tool, on) == ("c", true) { Err("engine 出错".into()) } else { Ok(empty()) }
+        }, || Ok(switches("pith", &["a", "b", "c"], &["b"])));
+        assert_eq!(result.unwrap_err(), "engine 出错");
+        assert_eq!(calls, ["a+", "b+", "c+", "b-"], "a 已被别的窗口关掉，不动");
+        let mut calls = Vec::new();
+        let result = switch_all("pith", &tools, true, |tool, on| {
+            calls.push(format!("{tool}{}", if on { "+" } else { "-" }));
+            if (tool, on) == ("c", true) { Err("engine 出错".into()) } else { Ok(empty()) }
+        }, || Err("开关文件读不了。".into()));
+        assert_eq!(result.unwrap_err(), "engine 出错");
+        assert_eq!(calls, ["a+", "b+", "c+"]);
     }
 
     #[test]

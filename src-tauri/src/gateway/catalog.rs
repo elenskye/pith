@@ -306,8 +306,6 @@ fn test_extras() -> Vec<ModelDef> {
         def(Google, "gemini-4-argon", "Gemini 4 Argon", 1_048_576, 65_536, Always, G, "high", true, (4.0, 20.0, 0.20)),
         def(Google, "gemini-3.8-flash", "Gemini 3.8 Flash", 1_048_576, 65_536, Always, G, "medium", true, (0.75, 3.75, 0.075)),
         def(Google, "gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", 1_048_576, 65_536, Always, &["minimal", "low", "medium", "high"], "low", true, (0.30, 2.50, 0.03)),
-        def(Vertex, "gemini-4-carbon", "Gemini 4 Carbon", 1_048_576, 65_536, Always, G, "high", true, (4.0, 20.0, 0.20)),
-        def(Vertex, "gemini-3.8-flash", "Gemini 3.8 Flash", 1_048_576, 65_536, Always, G, "medium", true, (0.75, 3.75, 0.075)),
     ]
 }
 

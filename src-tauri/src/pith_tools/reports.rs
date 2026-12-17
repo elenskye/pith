@@ -27,7 +27,11 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = args["folder"].as_str().unwrap_or_default();
     let template = args["template"].as_str().unwrap_or_default();
     let studio = ctx.state.studio();
-    let result = crate::net::linked(ctx.cancel(), |cancel| reports::typeset(&studio, folder, template, cancel))
+    let model = ctx.api_model().map(str::to_string)
+        .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))
+        .unwrap_or_default();
+    let log = |out: &reports::Typeset| reports::log_typeset(&studio, out, &ctx.client.name, &model);
+    let (result, log_id) = crate::net::linked(ctx.cancel(), |cancel| reports::typeset_logged(&ctx.state.paths.root, &studio, folder, template, cancel, log))
         .map_err(|error| match error {
             Rejected::Invalid => Failure::Invalid("报告文件夹或模板名不合规".into()),
             Rejected::Missing => Failure::Missing,
@@ -37,13 +41,8 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             Rejected::Problems(problems) => Failure::ReportProblems(problems),
             Rejected::Failed(message) => Failure::Failed(message),
         })?;
-    // 记不下日志只是撤不了，排出来的照样交回
-    let model = ctx.api_model().map(str::to_string)
-        .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))
-        .unwrap_or_default();
-    let log_id = reports::log_typeset(&studio, &result, &ctx.client.name, &model)
-        .inspect_err(|e| eprintln!("排版没记进 Studio 日志：{e}")).ok();
-    Ok(Out { text: format!("已排版，存为 {}。", result.path), data: json!(result) }.with_log(ctx, log_id))
+    // 记不下日志（撤不了）的已在报告锁里撤回、报了失败
+    Ok(Out { text: format!("已排版，存为 {}。", result.path), data: json!(result) }.with_log(ctx, Some(log_id)))
 }
 
 pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

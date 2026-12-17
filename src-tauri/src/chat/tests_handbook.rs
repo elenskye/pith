@@ -155,6 +155,31 @@ fn seeded_skills_follow_the_builtin_unless_the_user_changed_them() {
     assert!(seeded().contains(&key("pith-curate")));
 }
 
+/// 算完升级动作、换新之前外部编辑器存了一下：换之前现读一次，对不上就当站主改过，不盖、记录照旧，下次启动也不动
+#[test]
+fn an_external_save_between_plan_and_replace_is_kept() {
+    let (_dir, state) = app("hb-seed-race");
+    let studio = state.studio();
+    let file = studio.skills().join("pith-maps").join("SKILL.md");
+    let seed = || state.with_db(|c| handbook::seed_skills(c, &studio)).unwrap();
+    let key = format!("{}|pith-maps", studio.root.display());
+    let sha = |s: &str| crate::format::planner::sha256(s.as_bytes());
+    let seeded = || -> Vec<String> { serde_json::from_str(&state.with_db(|c| crate::metadata::setting(c, "skills_seeded")).unwrap().unwrap()).unwrap() };
+    let old = "---\nname: pith-maps\n---\n\n旧版\n";
+    std::fs::write(&file, old).unwrap();
+    let mut all: Vec<String> = seeded().into_iter().filter(|e| !e.starts_with(&key)).collect();
+    all.push(format!("{key}|{}", sha(old)));
+    state.with_db(|c| crate::metadata::put_setting(c, "skills_seeded", Some(&serde_json::to_string(&all).unwrap()))).unwrap();
+    let mine = "---\nname: pith-maps\n---\n\n外部编辑器刚存的\n";
+    handbook::BEFORE_SEED_WRITE.with(|hook| hook.set(Some(Box::new(move |path: &std::path::Path| std::fs::write(path, mine).unwrap()))));
+    seed();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "没盖掉");
+    assert!(seeded().contains(&format!("{key}|{}", sha(old))), "记录照旧");
+    assert!(!std::fs::read_dir(file.parent().unwrap()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "临时文件删了");
+    seed();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "下次启动：改过的不动");
+}
+
 #[test]
 fn a_new_chat_prompt_is_used_from_the_next_turn() {
     let (_dir, state) = app("hb-prompt");

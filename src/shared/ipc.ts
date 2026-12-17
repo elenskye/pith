@@ -629,7 +629,7 @@ export type LocalServiceModel = { key: string; id: string; name: string; context
 
 /** 本机模型（Studio/LLM 里的向量和重排模型）的状态 */
 /** 设置 › 命令行工具（3.0.0）：Studio/CLI/ 里的一个工具。版本、登录只看文件 */
-export type CliTool = "gcloud" | "codex";
+export type CliTool = "codex";
 export type CliToolView = {
   id: CliTool;
   name: string;
@@ -662,7 +662,7 @@ export type EngineToolsMatrix = {
       cells: { caller: EngineCaller; on: boolean; locked: boolean; calls: number }[];
     }[];
   }[];
-  services: { engine: string; service: string; spent: number; limit: number }[];
+  services: { title: string; engine: string; service: string; spent: number; limit: number }[];
   warning: string | null;
   problem: string | null;
 };
@@ -677,8 +677,8 @@ export type PithToolCell = {
 export type PithToolRow = { name: string; title: string; paid: boolean; cells: PithToolCell[] };
 export type PithToolsMatrix = {
   families: { slug: PithToolFamily; label: string; seen: boolean; client: string | null }[];
-  tools: PithToolRow[];
-  chat: PithToolRow[];
+  /** 一类一组（脉、文献库……），设置页里能整类折起来 */
+  groups: { title: string; tools: PithToolRow[] }[];
   command: string;
 };
 
@@ -706,8 +706,8 @@ export type LocalStatus = {
 
 // ---------- 接口、模型预设和用量（1.3.4 起预设制，src-tauri/src/gateway/） ----------
 
-/** 十个接口。中国的几家（aliyun、stepfun、kimi、deepseek）走中国站、按人民币计价 */
-export type ModelProvider = "anthropic" | "openai" | "google" | "vertex" | "meta" | "aliyun" | "stepfun" | "kimi" | "deepseek" | "openrouter";
+/** 九个接口。中国的几家（aliyun、stepfun、kimi、deepseek）走中国站、按人民币计价 */
+export type ModelProvider = "anthropic" | "openai" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "deepseek" | "openrouter";
 export type ApiKeyWhich = "anthropic" | "deepseek" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "openrouter" | "parallel" | "qianfan" | "openalex";
 /** always 一直想（只能调强度）；switch 能关；never 不想 */
 export type ModelThinking = "always" | "switch" | "never";
@@ -775,7 +775,6 @@ export type ModelStatus = {
   mock: boolean;
   providers: ModelProviderView[];
   otherKeys: ModelKeyView[];
-  vertex: { project: string; location: string; adc: boolean; gcloud: boolean };
   /** 装好的 engine（agent-engine）：版本、给模型几个工具；没装 version 是 null */
   engine: { version: string | null; tools: number };
   models: ModelItemView[];
@@ -1207,9 +1206,6 @@ export const api = {
   projectSetup: () => invoke<ProjectSetup>("project_setup"),
   /** 回答下面的「撤销」：position 是那条回答的位置；后来又改过的先交回来（changed），force 照样撤销 */
   projectUndo: (conversation: string, position: number, force: boolean) => invoke<UndoReply>("project_undo", { conversation, position, force }),
-  /** null：回到默认位置 */
-  /** 空文件夹写骨架（用模板的默认回答），有东西的只挂上；path 是 null：默认位置/短名 */
-  projectCreate: (path: string | null, name: string, slug: string | null, kind: string | null) => invoke<ProjectCreated>("project_create", { path, name, slug, kind }),
   /** root：换主文件夹（照规矩查过） */
   projectUpdate: (uid: string, patch: ProjectPatch, root: string | null = null) => invoke<Project>("project_update", { uid, patch, root }),
   /** 只删记录：对话变成没有项目的，文件夹一个字不动 */
@@ -1400,7 +1396,6 @@ export const api = {
   /** Mathpix 要两项：key 是 app_id，appKey 是 app_key */
   modelKeySet: (which: ApiKeyWhich, key: string, appKey?: string) => invoke<ModelStatus>("model_key_set", { which, key, appKey: appKey ?? null }),
   modelKeyClear: (which: ApiKeyWhich) => invoke<ModelStatus>("model_key_clear", { which }),
-  modelVertexSet: (config: { project: string; location: string }) => invoke<ModelStatus>("model_vertex_set", { config }),
   usageSummary: (conversation?: string | null) => invoke<UsageSummary>("usage_summary", { conversation: conversation ?? null }),
   agentHandbook: () => invoke<Handbook>("agent_handbook"),
   skillSave: (name: string, body: string) => invoke<void>("skill_save", { name, body, create: null, icon: null }),

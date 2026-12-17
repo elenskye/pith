@@ -54,7 +54,5 @@
   .hb-node, .hb-card { animation: none; }
 }
 
-/* 对峙开关和每回轮数一行（3.4.0 第 8 期） */
-.hb-knobs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-6); margin-top: var(--space-5); }
-.hb-knobs .cli-path { margin-top: 0; }
-.hb-rounds { display: inline-flex; align-items: center; gap: var(--space-4); min-height: var(--space-6); }
+/* 对峙开关、每回轮数：两行 .st-row（3.4.1 统一成设置里一行一项的样子） */
+.hb-knobs { margin-top: var(--space-6); }

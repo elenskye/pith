@@ -6,9 +6,12 @@ import { handbook, handbookHandlers, levelOf, pithToolsMatrix, setPithTool, skil
 test("Pith permissions and external switches share the tools page", () => {
   const matrix = () => pithToolsMatrix("/mock/pith-mcp");
   assert.equal(matrix().families[0].slug, "pith");
-  assert.equal(matrix().tools.length, 34);
-  assert.deepEqual(matrix().chat.map((row) => row.cells.map((cell) => cell.family)), [["pith"], ["pith"]]);
-  const cells = (name: string) => matrix().tools.find((row) => row.name === name)!.cells;
+  const groups = matrix().groups;
+  assert.deepEqual(groups.map((g) => g.title), ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网"]);
+  assert.equal(groups.reduce((n, g) => n + g.tools.length, 0), 36);
+  // 「对话和技能」最后两行只有 Pith 一列
+  assert.deepEqual(groups[1].tools.slice(-2).map((row) => [row.name, row.cells.map((cell) => cell.family)]), [["chat_preset", ["pith"]], ["project_init", ["pith"]]]);
+  const cells = (name: string) => matrix().groups.flatMap((g) => g.tools).find((row) => row.name === name)!.cells;
   assert.equal(cells("pith_web_search")[0].enabled, true);
   assert.equal(cells("pith_web_search")[1].enabled, false);
   assert.equal(cells("pith_save_chat")[0].level, "never");
@@ -28,19 +31,23 @@ test("Pith permissions and external switches share the tools page", () => {
   }
 });
 
-test("工具表补齐对话行的列，错误提示带调用原因", () => {
+test("工具表按类展开，补齐对话行的列，错误提示带调用原因", () => {
   const page = readFileSync(new URL("../settings/PithToolsPage.tsx", import.meta.url), "utf8");
-  assert.match(page, /chat\.map\(row\)/);
+  assert.match(page, /group\.tools\.map\(row\)/);
   assert.match(page, /tool\.cells\.length < families\.length && <td colSpan=\{families\.length - tool\.cells\.length\}/);
   assert.match(page, /<Alert label="加载失败" title=\{String\(query\.error\)\}/);
   assert.match(page, /<Alert label="保存失败" title=\{String\(set\.error\)\}/);
 });
 
-test("项目设置没有 git 时使用警示样式", () => {
-  const page = readFileSync(new URL("../settings/ProjectSettings.tsx", import.meta.url), "utf8");
+test("项目浮层没有 git 时只显示警示图标", () => {
+  const pop = readFileSync(new URL("../app/ProjectPop.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
-  assert.match(page, /!setup\.data\.snapshots\s*&&\s*\(\s*<p className="prj-nosnap">/);
-  assert.match(css, /\.prj-nosnap\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;[^}]*gap:[^}]*font-size:\s*var\(--text-ui\);[^}]*color:\s*var\(--color-second\)/);
+  assert.match(pop, /!setup\.data\.snapshots\s*&&/);
+  const tag = pop.match(/<span className="prj-pop-nogit"[^>]*>/)?.[0] ?? "";
+  assert.match(tag, /title="没有 git"/);
+  assert.match(tag, /aria-label="没有 git"/);
+  assert.match(pop, /<TriangleAlert size=\{14\}/);
+  assert.match(css, /\.prj-pop-nogit\s*\{[^}]*color:\s*var\(--color-second\)/);
 });
 
 test("the skill wall and slash menu use Studio skills", () => {

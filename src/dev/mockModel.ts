@@ -63,11 +63,10 @@ const SLOTS: { id: PresetSlot; label: string }[] = [
 const RECOMMENDED_SLOTS: Record<PresetSlot, string> = { chat: "daily", import: "haiku", subagent_worker: "daily", subagent_member: "qwen", subagent_auditor: "neon", map: "", reader: "" };
 const slots: Record<PresetSlot, string> = { ...RECOMMENDED_SLOTS };
 
-const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cny?: boolean }[] = [
+const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich; cny?: boolean }[] = [
   { id: "anthropic", label: "Anthropic", key: "anthropic" },
   { id: "openai", label: "OpenAI", key: "openai" },
   { id: "google", label: "Gemini", key: "google" },
-  { id: "vertex", label: "Vertex AI", key: null },
   { id: "meta", label: "Meta", key: "meta" },
   { id: "aliyun", label: "阿里云百炼", key: "aliyun", cny: true },
   { id: "stepfun", label: "阶跃星辰", key: "stepfun", cny: true },
@@ -77,19 +76,18 @@ const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cn
 ];
 
 const keys = new Set<ApiKeyWhich>(["anthropic", "deepseek"]);
-const vertex = { project: "", location: "global", adc: false, gcloud: true };
 let budget = 30;
 let rounds = 40;
 let rate = 7.1;
 
 const idOf = (d: ModelDef) => `${d.provider}/${d.apiModel.trim()}`;
-const ready = (p: ModelProvider) => (p === "vertex" ? !!vertex.project && vertex.adc : keys.has(PROVIDERS.find((x) => x.id === p)!.key!));
+const ready = (p: ModelProvider) => keys.has(PROVIDERS.find((x) => x.id === p)!.key);
 const usd = (d: ModelDef, v: number) => (d.currency === "cny" ? v / rate : v);
 
 const status = (): ModelStatus => ({
   mock: true,
   providers: PROVIDERS.map(
-    (p): ModelProviderView => ({ id: p.id, label: p.label, ready: ready(p.id), key: p.key, keyPlace: p.key ? "memory" : null, cny: !!p.cny, models: defs.filter((d) => d.provider === p.id).length }),
+    (p): ModelProviderView => ({ id: p.id, label: p.label, ready: ready(p.id), key: p.key, keyPlace: "memory", cny: !!p.cny, models: defs.filter((d) => d.provider === p.id).length }),
   ),
   otherKeys: [
     { which: "mathpix", label: "Mathpix", has: keys.has("mathpix"), place: "memory" },
@@ -97,7 +95,6 @@ const status = (): ModelStatus => ({
     { which: "qianfan", label: "百度千帆", has: keys.has("qianfan"), place: "memory" },
     { which: "openalex", label: "OpenAlex", has: keys.has("openalex"), place: "memory" },
   ],
-  vertex,
   engine: { version: "1.0.0", tools: 31 },
   models: defs.map((d): ModelItemView => ({ id: idOf(d), label: d.label || d.apiModel, def: d, ready: true, presets: presets.filter((p) => p.model === idOf(d)).map((p) => p.name) })),
   presets: presets.map((p): PresetView => {
@@ -268,12 +265,6 @@ export const modelHandlers: Record<string, (a: Args) => unknown> = {
     keys.delete(which as ApiKeyWhich);
     return status();
   },
-  model_vertex_set: ({ config }) => {
-    const c = config as { project: string; location: string };
-    vertex.project = c.project;
-    vertex.location = c.location || "global";
-    return status();
-  },
   usage_summary: ({ conversation }) => summary((conversation as string | null) ?? null),
   agent_budget_set: ({ usd }) => {
     const n = Number(usd);
@@ -283,11 +274,10 @@ export const modelHandlers: Record<string, (a: Args) => unknown> = {
   ...cliHandlers(),
 };
 
-/** 设置 › 命令行工具：gcloud 装好并登录了，Codex 没装；点「安装」「更新」走一段假进度再装好 */
+/** 设置 › 命令行工具：Codex 没装；点「安装」「更新」走一段假进度再装好 */
 function cliHandlers(): Record<string, (a: Args) => unknown> {
   const cli = "~/Pith Dev/Studio/CLI";
   const tools: CliToolView[] = [
-    { id: "gcloud", name: "gcloud", installed: true, version: "551.0.0", dir: `${cli}/gcloud`, login: true, running: false, progress: null, error: null },
     { id: "codex", name: "Codex", installed: false, version: null, dir: `${cli}/codex`, login: false, running: false, progress: null, error: null },
   ];
   let path = true;
@@ -307,7 +297,7 @@ function cliHandlers(): Record<string, (a: Args) => unknown> {
         }, (i + 1) * 600),
       );
       setTimeout(() => {
-        Object.assign(t, { running: false, progress: null, installed: true, version: t.id === "codex" ? "0.98.0" : "552.0.0" });
+        Object.assign(t, { running: false, progress: null, installed: true, version: "0.98.0" });
         void emit("cli-changed", view());
       }, (steps.length + 1) * 600);
       return view();

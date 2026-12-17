@@ -17,26 +17,25 @@ export type ChatTarget =
   /** 在这个项目里开新对话（对话历史组头的「＋」）：首页，发出去的第一句属于这个项目 */
   | { kind: "project"; project: string };
 
-/** 设置各页 */
-export type SetSection = "projects" | "agent" | "skills" | "kb" | "keys" | "cli" | "engine-tools" | "pith-tools" | "presets" | "usage" | "word" | "import" | "data" | "look";
+/** 设置的一段（3.4.1 起一页里能有几段，页顶切换；以前一段就是一页，id 照旧） */
+export type SetSection = "agent" | "skills" | "kb" | "keys" | "cli" | "engine-tools" | "pith-tools" | "presets" | "usage" | "word" | "import" | "data" | "look";
 
-/** 设置各页的名字，按枝桠上的顺序（设置页、⌘K 都从这里取） */
-export const SET_PAGES: [SetSection, string][] = [
-  ["projects", "项目"],
-  ["agent", "Agent"],
-  ["skills", "技能"],
-  ["kb", "检索"],
-  ["keys", "API 接口"],
-  ["cli", "命令行工具"],
-  ["engine-tools", "引擎工具"],
-  ["pith-tools", "Pith 工具"],
-  ["presets", "模型预设"],
-  ["usage", "用量与费用"],
-  ["word", "Word 与引文"],
-  ["import", "文献库"],
-  ["data", "数据"],
-  ["look", "外观"],
+/** 设置的一页：枝桠上的名字、页里的几段（id · 名字）。只有一段的页不显示切换 */
+export type SetPage = { name: string; parts: [SetSection, string][] };
+
+/** 设置各页，按枝桠上的顺序（设置页、⌘K 都从这里取） */
+export const SET_PAGES: SetPage[] = [
+  { name: "Agent", parts: [["agent", "做事"], ["skills", "技能"]] },
+  { name: "模型", parts: [["keys", "API 接口"], ["presets", "模型预设"]] },
+  { name: "用量", parts: [["usage", "用量"]] },
+  { name: "工具", parts: [["pith-tools", "Pith 工具"], ["engine-tools", "引擎工具"], ["cli", "命令行工具"]] },
+  { name: "文献库", parts: [["import", "文献库"], ["word", "Word 与引文"]] },
+  { name: "数据", parts: [["data", "数据"], ["kb", "检索"]] },
+  { name: "外观", parts: [["look", "外观"]] },
 ];
+
+/** 这一段在哪一页 */
+export const setPageOf = (s: SetSection): SetPage => SET_PAGES.find((p) => p.parts.some(([id]) => id === s)) ?? SET_PAGES[0];
 
 /** 等着填进输入框的（⌘K 选的提示词）：下一个输入框拿走 */
 export type Draft = { text?: string };

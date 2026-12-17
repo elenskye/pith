@@ -1236,6 +1236,47 @@ fn reports_typeset_can_be_undone_only_while_the_word_is_untouched() {
     assert!(record::load(&dir).unwrap().unwrap().get(3).is_some());
 }
 
+/// 排好了但 Studio 日志记不下（撤不了）：刚发布的这一版撤回（Word 进废纸篓、留底和记录删掉），报失败；版号不再用
+#[test]
+fn reports_typeset_is_withdrawn_when_the_undo_log_cannot_be_written() {
+    let (tmp, studio, dir) = fixture("reports-typeset-log-fails");
+    let err = typeset_logged(&tmp, &studio, NAME, TEMPLATE, &Cancel::new(), |_| Err("磁盘满".into())).unwrap_err();
+    let Rejected::Failed(message) = err else { panic!("{err:?}") };
+    assert!(message.contains("v1") && message.contains("磁盘满") && message.contains("已撤回"), "{message}");
+    let file = format!("{NAME}-v1.docx");
+    assert!(!dir.join(&file).exists());
+    assert!(!dir.join(".pith/pristine").join(&file).exists());
+    assert_eq!(tmp.join("Trash").read_dir().unwrap().count(), 1);
+    assert!(record::load(&dir).unwrap().unwrap_or_default().get(1).is_none());
+    // 记得下：交回日志编号，日志能撤
+    let (out, id) = typeset_logged(&tmp, &studio, NAME, TEMPLATE, &Cancel::new(), |out| log_typeset(&studio, out, "Pith", "test-model")).unwrap();
+    assert_eq!(out.version, 2, "撤回的版号不再用");
+    assert!(studio.root.join(&out.path).is_file());
+    assert!(crate::notes::log_undo(&tmp, &studio, &id).unwrap());
+    assert!(!studio.root.join(&out.path).exists());
+}
+
+/// 撤版时 Word 挪不进废纸篓：报告记录改回原样（读回状态、章段号都在），Word 留着；能挪了再撤照常
+#[test]
+fn reports_undo_keeps_the_record_when_the_word_cannot_be_trashed() {
+    let (tmp, studio, dir) = fixture("reports-undo-trash-fails");
+    typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let v2 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let id = log_typeset(&studio, &v2, "Pith", "test-model").unwrap();
+    let record_file = dir.join(".pith/record.json");
+    let before = fs::read(&record_file).unwrap();
+    // 废纸篓的位置被一个文件占着：建不了
+    fs::write(tmp.join("Trash"), b"").unwrap();
+    assert!(crate::notes::log_undo(&tmp, &studio, &id).is_err());
+    assert!(studio.root.join(&v2.path).is_file());
+    assert_eq!(fs::read(&record_file).unwrap(), before, "记录改回原样");
+    assert!(record::load(&dir).unwrap().unwrap().get(2).is_some_and(|e| !e.chapter_ranges.is_empty()));
+    fs::remove_file(tmp.join("Trash")).unwrap();
+    assert!(crate::notes::log_undo(&tmp, &studio, &id).unwrap());
+    assert!(!studio.root.join(&v2.path).exists());
+    assert!(record::load(&dir).unwrap().unwrap().get(2).is_none());
+}
+
 #[test]
 fn reports_reject_malformed_citations_bibliographies_and_html() {
     let (_tmp, studio, dir) = fixture("reports-malformed");

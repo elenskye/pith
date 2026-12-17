@@ -9,6 +9,7 @@ import { backupLabel, formatSize, formatTime } from "@/library/labels";
 import { ExportSection, RestoreResult } from "@/settings/Transfer";
 import { WordSettingsSection } from "@/settings/WordSettings";
 import { CiteStylesSection, ZoteroConvertSection } from "@/settings/CiteSettings";
+import { ScrollList } from "@/shared/ScrollList";
 
 /** 原来的八页。1.0.2 起设置照 R1 分七页（SettingsScreen），这几页是其中的内容块 */
 export type SettingsSection = "general" | "backup" | "word";
@@ -133,9 +134,9 @@ export function SettingsPage({ section, onRestored }: { section: SettingsSection
           </div>
           {backupNow.error && <p className="st-err">{String(backupNow.error)}</p>}
           {restored && <RestoreResult r={restored.r} title={`恢复到了 ${restored.b.createdAt} 的备份（${backupLabel(restored.b.label)}）`} onClose={() => setRestored(null)} />}
-          {backups.data && backups.data.length === 0 ? null : (
-            <div className="st-list">
-              {backups.data?.map((b) => (
+          {backups.data && backups.data.length > 0 && (
+            <ScrollList label="备份">
+              {backups.data.map((b) => (
                 <div key={b.fileName} className="st-item" title={b.fileName}>
                   <span>
                     <b className="num">{b.createdAt}</b>
@@ -154,7 +155,7 @@ export function SettingsPage({ section, onRestored }: { section: SettingsSection
                   </span>
                 </div>
               ))}
-            </div>
+            </ScrollList>
           )}
 
           <ExportSection exportsDir={i ? `${i.dataDir}/exports` : undefined} onRestored={afterRestore} />
@@ -191,7 +192,7 @@ export function NotesLogSection() {
   return (
     <section className="set-block st">
       <h3 className="set-block-title">日志</h3>
-      <div className="st-list">
+      <ScrollList label="日志">
         {rows.map((row) => {
           const Icon = row.kind === "chat" ? MessageSquare : row.kind === "skill" ? Sparkles : FileText;
           return (
@@ -211,7 +212,7 @@ export function NotesLogSection() {
             </div>
           );
         })}
-      </div>
+      </ScrollList>
     </section>
   );
 }

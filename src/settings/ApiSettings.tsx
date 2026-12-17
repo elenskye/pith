@@ -1,11 +1,12 @@
-// 设置 › API 接口：只管密钥的存取和更新——十个接口（Vertex AI 是项目、区域和 gcloud 登录）、
+// 设置 › API 接口：只管密钥的存取和更新——九个接口的密钥、
 // Mathpix 一把别的密钥。模型和预设在「模型预设」，用量在「用量与费用」。
 // 大留白、少按钮：填过的密钥只露「换」「清掉」。1.3.5 照规则 0：不写说明；存好就收起，Esc 或 × 退出。
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type ApiKeyWhich, type ModelKeyView, type ModelProviderView, type ModelStatus } from "@/shared/ipc";
+import { api, type ApiKeyWhich, type ModelKeyView, type ModelStatus } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
+import { ScrollList } from "@/shared/ScrollList";
 
 // 钥匙串是常态，不写；只标两种少见的
 const PLACE: Record<string, string> = { keychain: "", memory: "临时", file: "文件" };
@@ -45,28 +46,24 @@ export function ApiSettings() {
     <div className="mdl">
       {s.mock && <p className="mock-tag">模拟</p>}
       <p className="set-h3">模型</p>
-      {s.providers.map((p) => (
-        <ProviderBlock key={p.id} s={s} p={p} onStatus={put} />
-      ))}
+      <ScrollList label="模型">
+        {s.providers.flatMap((p) =>
+          p.key ? [<KeyRow key={p.id} which={p.key} label={p.label} has={p.ready} place={p.keyPlace ?? "memory"} cny={p.cny} off={!p.ready && !s.mock} onStatus={put} />] : [],
+        )}
+      </ScrollList>
       <p className="set-h3">其他</p>
-      {s.otherKeys.map((k) => (
-        <KeyRow key={k.which} which={k.which} label={k.label} has={k.has} place={k.place} onStatus={put} />
-      ))}
-      <EngineRow engine={s.engine} />
+      <ScrollList label="其他">
+        {s.otherKeys.map((k) => (
+          <KeyRow key={k.which} which={k.which} label={k.label} has={k.has} place={k.place} onStatus={put} />
+        ))}
+        <EngineRow engine={s.engine} />
+      </ScrollList>
     </div>
   );
 }
 
-/** 一个接口：密钥（Vertex 是项目和登录） */
-function ProviderBlock({ s, p, onStatus }: { s: ModelStatus; p: ModelProviderView; onStatus: (s: ModelStatus) => void }) {
-  return (
-    <section className={`mdl-prov ${p.ready || s.mock ? "" : "is-off"}`}>
-      {p.key ? <KeyRow which={p.key} label={p.label} has={p.ready} place={p.keyPlace ?? "memory"} cny={p.cny} onStatus={onStatus} /> : <Vertex s={s} onStatus={onStatus} />}
-    </section>
-  );
-}
-
-function KeyRow({ which, label, has, place, cny, onStatus }: { which: ApiKeyWhich; label: string; has: boolean; place: ModelKeyView["place"]; cny?: boolean; onStatus: (s: ModelStatus) => void }) {
+/** 一把密钥一行（模型的接口、别的服务）；off：接口没密钥（名字淡一点） */
+function KeyRow({ which, label, has, place, cny, off, onStatus }: { which: ApiKeyWhich; label: string; has: boolean; place: ModelKeyView["place"]; cny?: boolean; off?: boolean; onStatus: (s: ModelStatus) => void }) {
   const { notify } = useUi();
   const [editing, setEditing] = useState(!has);
   const [key, setKey] = useState("");
@@ -97,7 +94,7 @@ function KeyRow({ which, label, has, place, cny, onStatus }: { which: ApiKeyWhic
     setEditing(false);
   };
   return (
-    <div className="mdl-key">
+    <div className={`mdl-key ${off ? "is-off" : ""} ${editing && has ? "is-open" : ""}`}>
       <div className="mdl-key-name">
         <i className={has ? "is-on" : ""} />
         <b>{label}</b>
@@ -161,70 +158,6 @@ function EngineRow({ engine }: { engine: ModelStatus["engine"] }) {
       ) : (
         <code className="mdl-cmd selectable">agent-engine/scripts/install.sh</code>
       )}
-    </div>
-  );
-}
-
-/** Vertex AI：项目和区域（不用密钥，gcloud 登录）。和密钥一样：填过只露一行和「换」，存好就收起 */
-function Vertex({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
-  const { notify } = useUi();
-  const [project, setProject] = useState(s.vertex.project);
-  const [location, setLocation] = useState(s.vertex.location || "global");
-  const [editing, setEditing] = useState(!s.vertex.project);
-  const ready = s.providers.find((p) => p.id === "vertex")?.ready ?? false;
-  const dirty = project.trim() !== s.vertex.project || location.trim() !== (s.vertex.location || "global");
-  const back = () => {
-    setProject(s.vertex.project);
-    setLocation(s.vertex.location || "global");
-    setEditing(false);
-  };
-  const save = async () => {
-    try {
-      onStatus(await api.modelVertexSet({ project: project.trim(), location: location.trim() }));
-      setEditing(false);
-    } catch (e) {
-      notify(String(e), "error");
-    }
-  };
-  return (
-    <div className="mdl-key is-vertex">
-      <div className="mdl-key-name">
-        <i className={ready ? "is-on" : ""} />
-        <b>Vertex AI</b>
-        <span className={`mdl-dot ${s.vertex.gcloud ? "is-on" : ""}`}>gcloud</span>
-        <span className={`mdl-dot ${s.vertex.adc ? "is-on" : ""}`}>登录</span>
-      </div>
-      {s.vertex.project && !editing ? (
-        <div className="mdl-key-act">
-          <span className="selectable">
-            {s.vertex.project} · {s.vertex.location || "global"}
-          </span>
-          <button className="pith-link" onClick={() => setEditing(true)}>
-            换
-          </button>
-        </div>
-      ) : (
-        <form
-          className="mdl-key-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void save();
-          }}
-          onKeyDown={(e) => s.vertex.project && e.key === "Escape" && back()}
-        >
-          <input className="pith-field selectable" placeholder="项目 ID" value={project} onChange={(e) => setProject(e.target.value)} autoFocus={!!s.vertex.project} />
-          <input className="pith-field selectable mdl-loc" placeholder="区域" value={location} onChange={(e) => setLocation(e.target.value)} />
-          <button className="pith-button pith-sweep" type="submit" disabled={!dirty || !project.trim()}>
-            存好
-          </button>
-          {s.vertex.project && (
-            <button className="mdl-x" type="button" onClick={back} aria-label="不换">
-              <X size={16} />
-            </button>
-          )}
-        </form>
-      )}
-      {!s.vertex.adc && <code className="mdl-cmd selectable">gcloud auth application-default login</code>}
     </div>
   );
 }

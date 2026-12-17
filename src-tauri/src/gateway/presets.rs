@@ -177,6 +177,21 @@ fn put(c: &Connection, key: &str, value: &impl Serialize) -> Result<(), String> 
     crate::metadata::put_setting(c, key, Some(&json))
 }
 
+/// 读模型清单：认不出的接口（删掉的接口）那一条跳过，不连累别的
+fn defs_of(json: &str) -> Result<Vec<ModelDef>, String> {
+    let raw: Vec<serde_json::Value> = serde_json::from_str(json).map_err(|e| format!("设置里的模型清单读不了：{e}"))?;
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value::<ModelDef>(v).ok()).collect())
+}
+
+/// 读预设：模型不在清单里的（模型被跳过或删了）那一条跳过
+fn presets_of(json: &str, defs: &[ModelDef]) -> Vec<Preset> {
+    serde_json::from_str::<Vec<Preset>>(json).unwrap_or_default().into_iter().filter(|p| defs.iter().any(|d| d.id() == p.model)).collect()
+}
+
+fn saved_defs(c: &Connection) -> Vec<ModelDef> {
+    get(c, DEFS_KEY).and_then(|v| defs_of(&v).ok()).unwrap_or_else(catalog::recommended)
+}
+
 /// 不再读的旧设置（1.3.4 起的默认模型、每个模型的思考、刷新拿到的模型；3.0.0 拿掉的「读」那一格改快读的记号；旧排版页的「发送全文」）：
 /// 启动时（和整库恢复以后）删掉（2.0.0 第 9 期）
 const RETIRED: [&str; 5] = ["model.prefs", "model.thinking", "model.discovered", "model.slots.subagent_haiku", "agent.send_mode"];
@@ -240,21 +255,21 @@ pub fn choose(known: &[String], conv: Option<&str>, fallback: Option<&str>) -> S
 /// 有哪些预设（只读设置，不填推荐的：还没存过就是推荐的那几个）
 pub fn known_ids(c: &Connection) -> Vec<String> {
     match get(c, PRESETS_KEY) {
-        Some(v) => serde_json::from_str::<Vec<Preset>>(&v).unwrap_or_default().into_iter().map(|p| p.id).collect(),
+        Some(v) => presets_of(&v, &saved_defs(c)).into_iter().map(|p| p.id).collect(),
         None => recommended_presets().into_iter().map(|p| p.id).collect(),
     }
 }
 
 /// 预设的名字（只读设置；认不得的原样）
 pub fn label_in(c: &Connection, id: &str) -> String {
-    let all: Vec<Preset> = get(c, PRESETS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_else(recommended_presets);
+    let all: Vec<Preset> = get(c, PRESETS_KEY).map(|v| presets_of(&v, &saved_defs(c))).unwrap_or_else(recommended_presets);
     all.into_iter().find(|p| p.id == id).map(|p| p.name).unwrap_or_else(|| id.to_string())
 }
 
 /// 读这一套（第一次读时填好推荐的、存下），顺手登记模型
 pub fn load_in(c: &Connection) -> Result<Setup, String> {
     let defs: Vec<ModelDef> = match get(c, DEFS_KEY) {
-        Some(v) => serde_json::from_str(&v).map_err(|e| format!("设置里的模型清单读不了：{e}"))?,
+        Some(v) => defs_of(&v)?,
         None => {
             let tx = crate::common::Tx::begin(c)?;
             put(c, DEFS_KEY, &catalog::recommended())?;
@@ -268,7 +283,7 @@ pub fn load_in(c: &Connection) -> Result<Setup, String> {
             catalog::recommended()
         }
     };
-    let presets: Vec<Preset> = get(c, PRESETS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let presets: Vec<Preset> = get(c, PRESETS_KEY).map(|v| presets_of(&v, &defs)).unwrap_or_default();
     let mut slots = get(c, SLOTS_KEY).map(|v| slots_of(&v)).unwrap_or_default();
     // 升级补推荐的格。子代理找不到所选或推荐预设时，这一格留空，运行时跟当前对话。
     let fallback = Some(DAILY.to_string()).filter(|id| presets.iter().any(|p| &p.id == id)).or_else(|| presets.first().map(|p| p.id.clone()));
@@ -669,6 +684,40 @@ mod tests {
         for k in ["subagent", "find", "review", "worker"] {
             assert!(serde_json::from_value::<Slot>(serde_json::json!(k)).is_err(), "子代理的格子：认不得");
         }
+    }
+
+    /// 旧数据里有删掉的接口名：那一条模型和用它的预设跳过，别的照读，不报错
+    #[test]
+    fn saved_models_with_removed_providers_are_skipped() {
+        let c = db();
+        let defs = catalog::recommended();
+        let mut raw = serde_json::to_value(&defs).unwrap();
+        raw.as_array_mut().unwrap().push(serde_json::json!({
+            "provider": "vertex",
+            "apiModel": "gemini-4-carbon",
+            "label": "Gemini 4 Carbon",
+            "context": 1_048_576,
+            "maxOutput": 65_536,
+            "thinking": "always",
+            "efforts": ["low", "medium", "high"],
+            "defaultEffort": "high",
+            "vision": true,
+            "currency": "usd",
+            "input": 4.0,
+            "output": 20.0,
+            "cacheRead": 0.2
+        }));
+        crate::metadata::put_setting(&c, DEFS_KEY, Some(&raw.to_string())).unwrap();
+        let mut presets = recommended_presets();
+        presets.push(Preset { id: "old-model".into(), name: "旧模型".into(), model: "vertex/gemini-4-carbon".into(), think: true, effort: None, note: String::new() });
+        put(&c, PRESETS_KEY, &presets).unwrap();
+        let s = load_in(&c).unwrap();
+        assert_eq!(s.defs, defs);
+        assert!(s.presets.iter().all(|p| p.id != "old-model" && p.model != "vertex/gemini-4-carbon"));
+        assert_eq!(s.presets.len(), recommended_presets().len());
+        assert!(s.preset(DAILY).is_some());
+        assert!(!known_ids(&c).contains(&"old-model".to_string()));
+        assert_eq!(label_in(&c, "old-model"), "old-model");
     }
 
     #[test]

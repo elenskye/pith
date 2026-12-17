@@ -28,7 +28,7 @@ pub enum ApiKey {
     Deepseek,
     Openai,
     Mathpix,
-    /// 1.1.0：Gemini 的 API Key（Vertex AI 不用密钥，用 gcloud 的 ADC）
+    /// 1.1.0：Gemini 的 API Key
     Google,
     /// 1.3.4：Meta（api.meta.ai）、阿里云百炼（北京）、阶跃星辰（中国站）、Kimi（中国站）、OpenRouter
     Meta,

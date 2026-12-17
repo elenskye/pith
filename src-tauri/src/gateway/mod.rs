@@ -3,10 +3,10 @@
 //! - 中立的消息和片段（`Message`、`Part`）：各家的编码器把它变成自己的 body，流解析把回答变回它。
 //!   思考、Gemini 的签名、各家私有的块挂在 `Opaque` 上，只回放给同一来源（换了模型整块丢掉）。
 //! - 四条线协议：Anthropic Messages（`anthropic`）、OpenAI Responses（`openai`）、DeepSeek Chat Completions（`deepseek`）、
-//!   Gemini（`gemini`，API Key 和 Vertex AI 共用）。地址、认证、重试在 `http`；Vertex 的项目和 ADC 令牌在 `vertex`。
+//!   Gemini（`gemini`，API Key）。地址、认证、重试在 `http`。
 //! - 1.3.4 起是预设制：模型（站主手填，Pith 预先填好推荐的）在 `catalog`，预设和「用在哪」在 `presets`；
 //!   别处只认预设。记账、月上限在 `meter`（接现有的账本 `agent/usage.jsonl`）。
-//! - 十个接口：Anthropic、OpenAI、Gemini、Vertex AI、Meta、阿里云百炼、阶跃星辰、Kimi、DeepSeek、OpenRouter。
+//! - 九个接口：Anthropic、OpenAI、Gemini、Meta、阿里云百炼、阶跃星辰、Kimi、DeepSeek、OpenRouter。
 //!   Meta 走 Responses（和 OpenAI 同一套，几处方言），阿里云、阶跃、Kimi、OpenRouter 和 DeepSeek 走 Chat Completions（`chat`，各家方言）。
 //! - 模拟模型（`mock`）：脚本化，测试和开发版用，不联网、不花钱。
 //! - 密钥（`keys`）：沿用 `agent::secret` 的钥匙串 / 内存 / 密钥文件，加 Google 一把。
@@ -24,7 +24,6 @@ pub mod mock;
 pub mod openai;
 pub mod port_meter;
 pub mod presets;
-pub mod vertex;
 
 use std::sync::atomic::AtomicBool;
 
@@ -35,7 +34,7 @@ pub use crate::agent::usage::Tokens;
 
 // ---------- 供应商 ----------
 
-/// 接口（1.3.4 起十家）。中国的几家（阿里云、阶跃星辰、Kimi、DeepSeek）走中国站、按人民币计价
+/// 接口（1.3.4 起九家）。中国的几家（阿里云、阶跃星辰、Kimi、DeepSeek）走中国站、按人民币计价
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
@@ -43,8 +42,6 @@ pub enum Provider {
     Openai,
     /// Gemini（API Key）
     Google,
-    /// Vertex AI 上的 Gemini（gcloud 的 ADC）
-    Vertex,
     /// Meta 的 Muse（api.meta.ai，Responses）
     Meta,
     /// 阿里云百炼（北京，dashscope.aliyuncs.com，Chat Completions）
@@ -59,14 +56,13 @@ pub enum Provider {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 10] = [Provider::Anthropic, Provider::Openai, Provider::Google, Provider::Vertex, Provider::Meta, Provider::Aliyun, Provider::Stepfun, Provider::Kimi, Provider::Deepseek, Provider::Openrouter];
+    pub const ALL: [Provider; 9] = [Provider::Anthropic, Provider::Openai, Provider::Google, Provider::Meta, Provider::Aliyun, Provider::Stepfun, Provider::Kimi, Provider::Deepseek, Provider::Openrouter];
 
     pub fn id(self) -> &'static str {
         match self {
             Provider::Anthropic => "anthropic",
             Provider::Openai => "openai",
             Provider::Google => "google",
-            Provider::Vertex => "vertex",
             Provider::Meta => "meta",
             Provider::Aliyun => "aliyun",
             Provider::Stepfun => "stepfun",
@@ -81,7 +77,6 @@ impl Provider {
             Provider::Anthropic => "Anthropic",
             Provider::Openai => "OpenAI",
             Provider::Google => "Gemini",
-            Provider::Vertex => "Vertex AI",
             Provider::Meta => "Meta",
             Provider::Aliyun => "阿里云百炼",
             Provider::Stepfun => "阶跃星辰",
@@ -96,7 +91,7 @@ impl Provider {
             Provider::Anthropic => Wire::Messages,
             Provider::Openai | Provider::Meta => Wire::Responses,
             Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi | Provider::Openrouter => Wire::Chat,
-            Provider::Google | Provider::Vertex => Wire::Gemini,
+            Provider::Google => Wire::Gemini,
         }
     }
 
@@ -301,7 +296,7 @@ pub struct Reply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
-    /// 没填密钥、密钥不对、Vertex 没登录
+    /// 没填密钥、密钥不对
     Auth,
     /// 超过月上限，没发
     Budget,

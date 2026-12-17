@@ -170,6 +170,11 @@ fn is_native_skill(folder: &str) -> bool {
 
 /// 写一份站主的技能（Studio 的 `Skills/<文件夹>/SKILL.md`）：不写软链接，不写到文件夹外面；先写临时文件再改名
 fn write_user(studio: &Studio, folder: &str, text: &str) -> Result<(), String> {
+    write_user_if(studio, folder, text, || Ok(true)).map(|_| ())
+}
+
+/// 同 [`write_user`]；新内容写好放在旁边以后、换过去之前问一次 `still`，交回 `false` 就不换（交回 `Ok(false)`）
+fn write_user_if(studio: &Studio, folder: &str, text: &str, still: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
     if is_native_skill(folder) {
         return Err("原生模板的技能改不了。".into());
     }
@@ -188,12 +193,18 @@ fn write_user(studio: &Studio, folder: &str, text: &str) -> Result<(), String> {
         return Err("那个位置指到外面了，不写。".into());
     }
     let tmp = dir.join(format!(".SKILL.md.pith-{}.tmp", std::process::id()));
-    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, dir.join("SKILL.md"))).map_err(|e| {
+    let fail = |e: String| {
         let _ = std::fs::remove_file(&tmp);
-        format!("写不进去：{e}")
-    })?;
+        e
+    };
+    std::fs::write(&tmp, text).map_err(|e| fail(format!("写不进去：{e}")))?;
+    if !still().map_err(fail)? {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(false);
+    }
+    std::fs::rename(&tmp, dir.join("SKILL.md")).map_err(|e| fail(format!("写不进去：{e}")))?;
     crate::studio_watch::wrote(studio, &format!("Skills/{folder}/SKILL.md"), Some(crate::kb::index::sig(text)));
-    Ok(())
+    Ok(true)
 }
 
 /// 自带技能提交过的各版内容（SHA-256，取自 git 历史到 6f6394e，3.3.0 发版 8bc277e 那几份都在里面）：
@@ -281,6 +292,15 @@ fn seed_action(name: &str, builtin: &str, entry: Option<Option<&str>>, disk: &On
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 测试用：种技能算完动作、换新之前调一次（模拟外部编辑器这时存了一下）
+    pub(crate) static BEFORE_SEED_WRITE: std::cell::Cell<Option<SeedHook>> = std::cell::Cell::new(None);
+}
+
+#[cfg(test)]
+pub(crate) type SeedHook = Box<dyn FnOnce(&Path)>;
+
 /// 每个 Studio 种一次，站主既有的技能照原样留着；记下种入时的内容，站主没改过的跟着内置的换新版。
 pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
     const KEY: &str = "skills_seeded";
@@ -308,13 +328,14 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
         }
     };
     let class = studio.skills();
-    let plan = |seeded: &[String]| -> Result<Vec<Seed>, String> {
+    let plan = |seeded: &[String]| -> Result<Vec<(Seed, OnDisk)>, String> {
         skills.iter().map(|(name, content, key)| {
             let builtin = crate::format::planner::sha256(content.as_bytes());
-            Ok(seed_action(name, &builtin, seeded_entry(seeded, key), &on_disk(&class, name)?))
+            let disk = on_disk(&class, name)?;
+            Ok((seed_action(name, &builtin, seeded_entry(seeded, key), &disk), disk))
         }).collect()
     };
-    if plan(&read_seeded()?)?.iter().all(|a| *a == Seed::Keep) {
+    if plan(&read_seeded()?)?.iter().all(|(a, _)| *a == Seed::Keep) {
         return Ok(());
     }
     let _guard = crate::notes::WriteGuard::take(studio)?;
@@ -323,18 +344,28 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
         return Err("技能目录请用实际文件夹。".into());
     }
     let actions = plan(&seeded)?;
-    for ((name, content, key), action) in skills.iter().zip(actions) {
+    for ((name, content, key), (action, seen)) in skills.iter().zip(actions) {
         let note = match action {
             Seed::Keep => continue,
             Seed::Note(h) => h,
             Seed::Write => {
+                #[cfg(test)]
+                BEFORE_SEED_WRITE.with(|hook| hook.take().map(|f| f(&class.join(name).join("SKILL.md"))));
                 // 3.3.0 的 pith-format 是 0444：先放开再换，换完是平常的权限
                 let file = class.join(name).join("SKILL.md");
                 if let Some(m) = file.symlink_metadata().ok().filter(|m| m.is_file() && m.permissions().readonly()) {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m.permissions().mode() | 0o200)).map_err(crate::common::err)?;
                 }
-                write_user(studio, name, content)?;
+                // 外部编辑器不受 Studio 写锁约束：换之前现读一次，和算动作时看到的不一样就当站主改过，不换、记录照旧
+                let still = || -> Result<bool, String> {
+                    // 本来没有的：文件夹是写临时文件时刚建的，SKILL.md 还没有就算没变
+                    let absent = || class.join(name).join("SKILL.md").symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                    Ok(on_disk(&class, name)? == seen || (seen == OnDisk::Missing && absent()))
+                };
+                if !write_user_if(studio, name, content, still)? {
+                    continue;
+                }
                 Some(crate::format::planner::sha256(content.as_bytes()))
             }
         };

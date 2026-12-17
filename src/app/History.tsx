@@ -1,13 +1,14 @@
 // 对话历史：没有按钮，⌘\（Ctrl+\）或两指往右滑叫出来，往左滑、Esc、点空白处收起。
 // 不是有底色的侧栏，是从左边长出来的枝桠，和对话页是同一张纸；叫出来时页面往右让 60、正文变淡。
 // 有项目时按项目分组（2.0.0 第 2 期）：组头是项目名和一个「＋」（在这个项目里开新对话），最后一组是「没有项目的」；没有项目照旧按时间分。
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ChatSummary, type Project } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { useNav, skillName, when } from "@/app/nav";
 import { branch, labelDelay, type BranchNode } from "@/app/branch";
+import { ProjectPop } from "@/app/ProjectPop";
 
 type Row = BranchNode & { t?: string; c?: ChatSummary; p?: Project };
 type Group = { t: string; p?: Project; chats: ChatSummary[] };
@@ -48,6 +49,12 @@ export function History() {
   const running = useQuery({ queryKey: ["chatRunning"], queryFn: api.chatRunning, enabled: nav.side, refetchInterval: nav.side ? 1500 : false });
   const busy = new Set(running.data ?? []);
   const current = nav.chat?.kind === "chat" ? nav.chat.uid : null;
+  const [pop, setPop] = useState<{ uid: string; p: Project; open: boolean } | null>(null);
+  const popAnchor = useRef<HTMLElement | null>(null);
+  const closePop = useCallback(() => setPop((s) => (s ? { ...s, open: false } : null)), []);
+  useEffect(() => {
+    if (!nav.side) closePop();
+  }, [nav.side, closePop]);
 
   const rows = useMemo(() => {
     const out: Row[] = [{ kind: "new", y: 54 }];
@@ -76,6 +83,7 @@ export function History() {
 
   const height = rows[rows.length - 1].y + 80;
   const { paths, dots } = branch(30, height - 40, rows);
+  const popP = pop ? (projects.data?.find((x) => x.uid === pop.uid) ?? pop.p) : null;
 
   return (
     <>
@@ -102,7 +110,16 @@ export function History() {
             if (r.kind === "g")
               return r.p ? (
                 <p key={`p${r.p.uid}`} className={`br-lbl br-g br-pj ${r.p.missing ? "is-missing" : ""} ${r.on ? "is-on" : ""}`} style={{ ...style, top: r.y - 7 }} title={r.p.root}>
-                  {r.t}
+                  <button
+                    type="button"
+                    className="br-pj-name"
+                    onClick={(e) => {
+                      popAnchor.current = e.currentTarget;
+                      setPop({ uid: r.p!.uid, p: r.p!, open: true });
+                    }}
+                  >
+                    {r.t}
+                  </button>
                   <button className="br-add" onClick={() => nav.openChat({ kind: "project", project: r.p!.uid })} aria-label={`在「${r.t}」里开新对话`}>
                     <Plus size={12} strokeWidth={2} />
                   </button>
@@ -132,6 +149,7 @@ export function History() {
           })}
         </div>
       </nav>
+      {pop && popP && <ProjectPop p={popP} anchor={popAnchor} open={pop.open} onClose={closePop} />}
     </>
   );
 }

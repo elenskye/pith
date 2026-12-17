@@ -205,7 +205,7 @@ mod tests {
         assert!(f.check(&data.join("Studio/demo"), &none).is_ok(), "Studio 里面可以");
         assert!(f.check(&data.join("Studio/Projects/demo"), &none).is_ok(), "Studio/Projects 里面可以");
         assert!(f.check(&data.join("Studio/Projects"), &none).is_err(), "Projects 本身不行");
-        for sealed in ["Library", "Library/12", "Sources/Web", "LLM", "CLI/gcloud"] {
+        for sealed in ["Library", "Library/12", "Sources/Web", "LLM", "CLI/codex"] {
             assert!(f.check(&data.join("Studio").join(sealed), &none).unwrap_err().contains("Studio 的"), "{sealed}");
         }
         // 正式版的 Studio 在 ~/Documents 下：同样的规矩

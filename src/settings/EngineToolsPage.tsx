@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Coins, RotateCcw } from "lucide-react";
-import { Alert } from "@/settings/PithToolsPage";
+import { Alert, GroupToggle, useOpenGroups } from "@/settings/PithToolsPage";
 import { Switch } from "@/shared/controls";
 import { api } from "@/shared/ipc";
 
@@ -8,6 +8,7 @@ const KEY = ["engineToolsMatrix"];
 
 export function EngineToolsPage() {
   const qc = useQueryClient();
+  const [open, toggle] = useOpenGroups("set.engineTools.open");
   const update = useMutation({
     mutationFn: (args: Parameters<typeof api.engineToolsSet> | null) =>
       args ? api.engineToolsSet(...args) : api.engineToolsReset(),
@@ -32,9 +33,9 @@ export function EngineToolsPage() {
   return (
     <>
       <div className="pith-tool-toolbar">
-        {services.map(({ engine, service, spent, limit }) => (
+        {services.map(({ title, engine, service, spent, limit }) => (
           <div className="pith-tool-service" key={`${engine}/${service}`}>
-            <span>{service.charAt(0).toUpperCase() + service.slice(1)}</span>
+            <span>{title}</span>
             <span className="num">${spent.toFixed(2)} / ${limit}</span>
           </div>
         ))}
@@ -62,7 +63,9 @@ export function EngineToolsPage() {
           {groups.map((group) => (
             <tbody key={group.engine}>
               <tr className="pith-tool-group">
-                <th scope="rowgroup">{group.title}</th>
+                <th scope="rowgroup">
+                  <GroupToggle title={group.title} count={group.tools.length} open={open.includes(group.engine)} onToggle={() => toggle(group.engine)} />
+                </th>
                 {callers.map(({ id, name }, i) => {
                   const cells = group.tools.map((tool) => tool.cells[i]).filter((cell) => !cell.locked);
                   return (
@@ -77,7 +80,7 @@ export function EngineToolsPage() {
                   );
                 })}
               </tr>
-              {group.tools.map((tool) => (
+              {open.includes(group.engine) && group.tools.map((tool) => (
                 <tr key={tool.name}>
                   <th scope="row">
                     <span className="pith-tool-label">

@@ -44,11 +44,11 @@ pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Me
     let state: tauri::State<AppState> = app.state();
     let preset = state.with_db(|c| store::get(c, conv_uid).map(|v| v.preset_effective))?;
     let main = crate::gateway::commands::chat_pick(&state, Some(&preset));
-    if !ready(app, &state, main.model.provider) {
+    if !ready(app, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
     let meter = Meter::new(&state.paths.root, crate::agent::budget(&state));
-    Ok((build(app, &state, main)?, meter))
+    Ok((build(app, main)?, meter))
 }
 
 /// 还没答过一回的小环（2.0.3）：系统提示和工具现估（对话提示词、工具、在不在项目里；项目层不算）
@@ -427,10 +427,10 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     })?;
     // 模型（2.0.0 第 15 期）：这段对话换过的 → 默认预设 → 「日常」（`conv.preset_effective`）
     let main = crate::gateway::commands::chat_pick(&state, Some(&conv.preset_effective));
-    if !ready(app, &state, main.model.provider) {
+    if !ready(app, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
-    let model = build(app, &state, main)?;
+    let model = build(app, main)?;
     let meter = Meter::new(&state.paths.root, crate::agent::budget(&state));
     // 项目里的对话：项目的文件夹（读过的文件记在这里）
     let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);
