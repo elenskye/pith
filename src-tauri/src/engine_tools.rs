@@ -47,6 +47,8 @@ struct Cell {
     caller: String,
     on: bool,
     locked: bool,
+    /// 为什么锁着：`pith` 让给 Pith 工具，`paid` 付费不给；没锁是 null
+    lock: Option<&'static str>,
     calls: u64,
 }
 
@@ -60,14 +62,19 @@ struct Service {
     limit: f64,
 }
 
-fn locked(tool: &ToolSwitches, caller: &str, quote_on: bool, real: bool) -> bool {
+fn lock_of(tool: &ToolSwitches, caller: &str, quote_on: bool, real: bool) -> Option<&'static str> {
     // Pomelo 自己管花钱；Pith 和代调的各家都要先报价。
     match caller {
-        "pomelo" => false,
-        _ if tool.name == engines::MATHPIX && !quote_on => true,
-        "pith" => !engines::pith_offers(&tool.name, &tool.cost, real, quote_on),
-        _ => !engines::can_bill(&tool.name, &tool.cost, real),
+        "pomelo" => None,
+        _ if tool.name == engines::MATHPIX && !quote_on => Some("paid"),
+        "pith" if engines::PITH_OWNED.contains(&tool.name.as_str()) => Some("pith"),
+        "pith" => (!engines::pith_offers(&tool.name, &tool.cost, real, quote_on)).then_some("paid"),
+        _ => (!engines::external_offers(&tool.name, &tool.cost, real, quote_on)).then_some("paid"),
     }
+}
+
+fn locked(tool: &ToolSwitches, caller: &str, quote_on: bool, real: bool) -> bool {
+    lock_of(tool, caller, quote_on, real).is_some()
 }
 
 fn merge(
@@ -116,7 +123,8 @@ fn merge(
                     .as_ref()
                     .and_then(|q| q.get(&caller.id))
                     .is_some_and(|q| q.on);
-                let locked = locked(&tool, &caller.id, quote_on, real);
+                let lock = lock_of(&tool, &caller.id, quote_on, real);
+                let locked = lock.is_some();
                 let calls = stats
                     .and_then(|s| s.callers.get(&caller.id))
                     .map_or(0, |w| w.last_30d.calls);
@@ -124,6 +132,7 @@ fn merge(
                     caller: caller.id.clone(),
                     on: switch.on && !locked,
                     locked,
+                    lock,
                     calls,
                 }
             })
@@ -307,6 +316,7 @@ mod tests {
         let tools = [
             ("ppt", "ppt_read"),
             ("web", "web_fetch"),
+            ("web", "web_tavily"),
             ("txt", "txt_read"),
             ("excel", "excel_read"),
             ("pdf", "pdf_mathpix"),
@@ -324,6 +334,12 @@ mod tests {
                     service: "Mathpix".into(),
                     unit: "page".into(),
                     usd_per_unit: 0.005,
+                }
+            } else if name == "web_fetch" || name == "web_tavily" {
+                Cost::Metered {
+                    service: "tavily".into(),
+                    unit: "credit".into(),
+                    usd_per_unit: 0.008,
                 }
             } else {
                 Cost::Free
@@ -413,6 +429,19 @@ mod tests {
         // 模拟时 Pith 代调不了花钱的：外部 Agent 那格也锁住；不花钱的照开关
         assert!(paid.cells[1].locked && !paid.cells[1].on);
         assert!(!web.cells[1].locked && web.cells[1].on);
+        // 锁的原因：Pith 列让给 Pith 工具；外部各家的 web_fetch 只本机抓、不锁；web_tavily 付费锁住
+        assert_eq!(web.cells[0].lock, Some("pith"));
+        assert_eq!(web.cells[1].lock, None);
+        assert_eq!(paid.cells[0].lock, Some("paid"));
+        assert_eq!(paid.cells[1].lock, Some("paid"));
+        let tavily = &matrix.groups[4].tools[1];
+        assert_eq!(tavily.name, "web_tavily");
+        assert!(tavily.cells[0].locked && !tavily.cells[0].on && tavily.cells[0].lock == Some("paid"));
+        assert!(tavily.cells[1].locked && !tavily.cells[1].on && tavily.cells[1].lock == Some("paid"));
+        let wire = serde_json::to_value(&matrix).unwrap();
+        assert_eq!(wire["groups"][4]["tools"][0]["cells"][0]["lock"], "pith");
+        assert!(wire["groups"][4]["tools"][0]["cells"][1]["lock"].is_null());
+        assert_eq!(wire["groups"][4]["tools"][1]["cells"][1]["lock"], "paid");
         assert!(paid.paid);
         assert_eq!(paid.cells[0].calls, 0);
         assert_eq!((paid.cells[1].caller.as_str(), paid.cells[1].calls), ("claude", 7));

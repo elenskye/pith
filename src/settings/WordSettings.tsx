@@ -61,7 +61,19 @@ export function WordSettingsSection() {
 
   return (
     <>
-      <p className="set-h3">Word</p>
+      <div className="set-head is-h3">
+        <p className="set-h3">Word</p>
+        <div className="set-head-acts">
+          <button className="pith-button pith-button--s pith-sweep" onClick={() => install.mutate()} disabled={busy || !s}>
+            {install.isPending ? "在安装" : !installed ? "安装到 Word" : inst?.upToDate && !otherDir && !moved ? "重新安装" : "更新"}
+          </button>
+          {installed && (
+            <button className="pith-button pith-button--s pith-button--quiet" onClick={askUninstall} disabled={busy}>
+              {uninstall.isPending ? "在卸载" : "卸载"}
+            </button>
+          )}
+        </div>
+      </div>
       {status.isLoading && (
         <p className="st-empty">
           <LoaderCircle size={14} className="st-spin" />
@@ -104,16 +116,6 @@ export function WordSettingsSection() {
           )}
         </div>
       )}
-      <div className="st-bar">
-        <button className="pith-button pith-button--s pith-sweep" onClick={() => install.mutate()} disabled={busy || !s}>
-          {install.isPending ? "在安装" : !installed ? "安装到 Word" : inst?.upToDate && !otherDir && !moved ? "重新安装" : "更新"}
-        </button>
-        {installed && (
-          <button className="pith-button pith-button--s pith-button--quiet" onClick={askUninstall} disabled={busy}>
-            {uninstall.isPending ? "在卸载" : "卸载"}
-          </button>
-        )}
-      </div>
       {inst?.manualTemplate && (
         <div className="st-done is-warn">
           <h4>模板待放入</h4>

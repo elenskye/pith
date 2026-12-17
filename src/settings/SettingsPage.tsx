@@ -126,8 +126,8 @@ export function SettingsPage({ section, onRestored }: { section: SettingsSection
 
       {section === "backup" && (
         <>
-          <p className="set-h3">备份</p>
-          <div className="st-bar">
+          <div className="set-head is-h3">
+            <p className="set-h3">备份</p>
             <button className="pith-button pith-button--s pith-sweep" onClick={() => backupNow.mutate()} disabled={backupNow.isPending}>
               {backupNow.isPending ? "在备份" : "现在备份"}
             </button>
@@ -197,10 +197,10 @@ export function NotesLogSection() {
           const Icon = row.kind === "chat" ? MessageSquare : row.kind === "skill" ? Sparkles : FileText;
           return (
             <div key={row.id} className="st-item" title={row.path}>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <Icon size={14} className="shrink-0 text-[var(--color-text-4)]" aria-hidden="true" />
-                <div className="min-w-0">
-                  <b className="block truncate"><span className={row.undone || row.deleted ? "text-[var(--color-text-4)]" : undefined}>{row.title}</span></b>
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  <b className="min-w-0 truncate"><span className={row.undone || row.deleted ? "text-[var(--color-text-4)]" : undefined}>{row.title}</span></b>
                   <span className="st-sub">{row.client} · {formatTime(row.at)}{row.deleted && " · 已删除"}</span>
                 </div>
               </div>

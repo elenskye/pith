@@ -125,6 +125,58 @@ fn mathpix_requires_the_callers_quote_switch() {
     }
 }
 
+/// 外部各家的 web_fetch 只在本机抓：清单里没有 via、depth；via 不是 local 的不调引擎
+#[test]
+fn external_web_fetch_is_local_only() {
+    let (_dir, state) = fixture("engine-web-fetch-local", Mode::Off);
+    let ledger = state.paths.root.to_str().map(str::to_owned);
+    let Some(catalog) = engines::installed_for_tests(false, ledger.clone()) else {
+        return;
+    };
+    let engine = catalog.engine.unwrap();
+    engine.set_caller("claude", "web_fetch", true, ledger.as_deref()).unwrap();
+    let catalogs = Catalogs {
+        real: false,
+        ledger: ledger.clone(),
+        switches: None,
+        cache: Mutex::default(),
+    };
+    let loaded = catalogs.load(Family::Claude).unwrap();
+    let spec = loaded
+        .tools
+        .iter()
+        .find(|t| t.name == "web_fetch")
+        .expect("外部各家有 web_fetch");
+    let properties = spec.params["properties"].as_object().unwrap();
+    assert!(!properties.contains_key("via"));
+    assert!(!properties.contains_key("depth"));
+    assert!(spec.description.contains("只在本机抓"), "{}", spec.description);
+    let schema = listing(spec);
+    assert!(schema["inputSchema"]["properties"].get("via").is_none());
+    assert!(schema["inputSchema"]["properties"].get("depth").is_none());
+
+    let ctx = Ctx::outside(&state, Client::new("Claude"), Origin::Local);
+    for via in ["tavily", "parallel", "deepseek", "auto"] {
+        let error = catalogs
+            .call(
+                "web_fetch",
+                &json!({"url": "ftp://news.example.com/a.txt", "via": via, "depth": "advanced"}),
+                &ctx,
+            )
+            .unwrap_err();
+        assert_eq!(error, "这里只能本机抓（via: local）。", "{via}");
+    }
+    // via: local 照常交给引擎；depth 已拿掉，不按参数校验拒绝
+    let error = catalogs
+        .call(
+            "web_fetch",
+            &json!({"url": "ftp://news.example.com/a.txt", "via": "local", "depth": "huge"}),
+            &ctx,
+        )
+        .unwrap_err();
+    assert!(error.contains("http(s)"), "{error}");
+}
+
 #[test]
 fn mathpix_attachments_are_saved_as_files() {
     let dir = temp_dir("engine-mathpix-files");

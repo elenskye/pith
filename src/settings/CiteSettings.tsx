@@ -37,8 +37,8 @@ export function CiteStylesSection() {
 
   return (
     <>
-      <p className="set-h3">引文样式</p>
-      <div className="st-bar">
+      <div className="set-head is-h3">
+        <p className="set-h3">引文样式</p>
         <button className="pith-button pith-button--s pith-sweep" onClick={() => importStyle.mutate()} disabled={importStyle.isPending}>
           {importStyle.isPending ? "在导入" : "导入 .csl…"}
         </button>
@@ -177,14 +177,26 @@ export function ZoteroConvertSection() {
 
   return (
     <>
-      <p className="set-h3">转换 Zotero 文档</p>
-      {!path ? (
-        <div className="st-bar">
+      <div className="set-head is-h3">
+        <p className="set-h3">转换 Zotero 文档</p>
+        {!path ? (
           <button className="pith-button pith-button--s" onClick={choose}>
             选文档…
           </button>
-        </div>
-      ) : (
+        ) : (
+          preview.data &&
+          !convert.data && (
+            <button
+              className="pith-button pith-button--s pith-sweep"
+              onClick={() => convert.mutate(path)}
+              disabled={convert.isPending || (preview.data.found.codes.length === 0 && !preview.data.found.bibliography)}
+            >
+              {convert.isPending ? "在转换" : "转换"}
+            </button>
+          )
+        )}
+      </div>
+      {path && (
         <>
           <div className="st-rows">
             <div className="st-row">
@@ -202,17 +214,6 @@ export function ZoteroConvertSection() {
             {preview.data && !convert.data && <Preview p={preview.data} />}
           </div>
           {preview.error && <p className="st-err selectable">{String(preview.error)}</p>}
-          {preview.data && !convert.data && (
-            <div className="st-bar">
-              <button
-                className="pith-button pith-button--s pith-sweep"
-                onClick={() => convert.mutate(path)}
-                disabled={convert.isPending || (preview.data.found.codes.length === 0 && !preview.data.found.bibliography)}
-              >
-                {convert.isPending ? "在转换" : "转换"}
-              </button>
-            </div>
-          )}
           {convert.data && <Result out={convert.data.out} r={convert.data.report} onReveal={() => reveal.mutate(convert.data.out)} />}
           {(convert.error || reveal.error) && <p className="st-err selectable">{String(convert.error ?? reveal.error)}</p>}
         </>

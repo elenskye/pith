@@ -262,7 +262,7 @@ function ConvThread({ uid }: { uid: string }) {
         {card && (isChangeCard(card) ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />)}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
         {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} onStop={running ? stop : undefined} project={project} current={uid} />}
-        <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => void setPreset(homePick(id, fallback)), onReset: () => void setPreset(null) }} running={running} />
+        <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => void setPreset(homePick(id, fallback)), onReset: () => void setPreset(null) }} project={{ value: projectUid }} running={running} />
       </div>
       <SidePanel uid={uid} wide={!!c.skill} screen={screenEl} dock={dockEl} />
     </div>

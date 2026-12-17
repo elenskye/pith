@@ -42,6 +42,7 @@
 .imp-issues { max-height: 15rem; }
 .imp-issues li b { font: 400 var(--text-item)/1.45 var(--font-serif); color: var(--color-text); }
 .imp-issues li .st-tag { margin-left: 6px; }
+.imp-issues li .st-sub { display: inline; margin: 0 0 0 var(--space-2); }
 .imp-hint { margin-top: 8px; font-size: var(--text-small); line-height: 1.6; color: var(--color-text-4); }
 
 /* 勾选项 */

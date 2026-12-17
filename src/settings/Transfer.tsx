@@ -128,14 +128,16 @@ export function ExportSection({ exportsDir, onRestored }: { exportsDir: string |
 
   return (
     <>
-      <p className="set-h3">整库导出</p>
-      <div className="st-bar">
-        <button className="pith-button pith-button--s pith-sweep" onClick={doExport} disabled={busy !== null}>
-          导出到…
-        </button>
-        <button className="pith-button pith-button--s pith-button--quiet" onClick={pickRestore} disabled={busy !== null}>
-          恢复…
-        </button>
+      <div className="set-head is-h3">
+        <p className="set-h3">整库导出</p>
+        <div className="set-head-acts">
+          <button className="pith-button pith-button--s pith-sweep" onClick={doExport} disabled={busy !== null}>
+            导出到…
+          </button>
+          <button className="pith-button pith-button--s pith-button--quiet" onClick={pickRestore} disabled={busy !== null}>
+            恢复…
+          </button>
+        </div>
       </div>
       {busy && (
         <p className="st-wait">

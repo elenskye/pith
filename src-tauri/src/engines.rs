@@ -5,7 +5,9 @@
 //! - **给哪些**：先看引擎给 Pith 的开关，再套 App 的规矩。清单按引擎分组。**出新文件**的只给项目里的
 //!   主对话（2.0.0 第 6 期）：交回的文件 Pith 写进项目（默认换掉原文件，`save_as` 另存；原文件不在项目里的存进主文件夹），
 //!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。`web_search`、`web_papers`、`web_fetch`、`web_find` 让给 Pith 的 `pith_web_*`。
+//!   外部各家（不是 Pith、不是 Pomelo）有 `web_fetch`，但只许本机抓（[`LOCAL_ONLY`]）：清单里去掉 `via`、`depth`，`via` 不是 `local` 的拒掉。
 //!   Pith 这一家给哪些只在 [`pith_offers`] 一处算：对话、MCP 列 Pith 这一家、「引擎工具」页都调它。
+//!   外部各家给哪些只在 [`external_offers`] 一处算：MCP 列外部各家、「引擎工具」页都调它。
 //!   花钱的只给 Pith 会算钱的那一个（`pdf_mathpix`，过月上限），只在正式版给；引擎以后出的别的花钱工具
 //!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
 //!   提示词里也不提它们（`has`）。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。
@@ -39,7 +41,9 @@ pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
 pub(crate) const MAX_SIDE: u64 = 1568;
 /// 让给 `pith_web_search`、`pith_web_fetch`、`pith_web_find` 的引擎工具（`web_papers` 是 `pith_web_search` 的 academic）
-const PITH_OWNED: [&str; 4] = ["web_fetch", "web_find", "web_search", "web_papers"];
+pub(crate) const PITH_OWNED: [&str; 4] = ["web_fetch", "web_find", "web_search", "web_papers"];
+/// 外部各家可以用但只许本机抓的引擎工具（去掉付费代取的参数，`via` 只能是 `local`）
+pub(crate) const LOCAL_ONLY: [&str; 1] = ["web_fetch"];
 pub(crate) const MATHPIX: &str = "pdf_mathpix";
 pub(crate) const MATHPIX_QUOTE: &str = "pdf_mathpix_quote";
 /// Pith 会算钱（先报价、过月上限）的花钱工具；别的花钱工具不给
@@ -79,6 +83,12 @@ pub(crate) fn can_bill(name: &str, cost: &Cost, real: bool) -> bool {
 /// 让给 `pith_web_*` 的不给，花钱的只给会算钱的（正式版），Mathpix 要有报价工具。`quote_on`：清单里有 `pdf_mathpix_quote`
 pub fn pith_offers(name: &str, cost: &Cost, real: bool, quote_on: bool) -> bool {
     !PITH_OWNED.contains(&name) && can_bill(name, cost, real) && (name != MATHPIX || quote_on)
+}
+
+/// 外部各家（不是 Pith、不是 Pomelo）能用哪个引擎工具：花钱的只给会算钱的（Mathpix 要有报价工具）；
+/// 只在本机抓的（[`LOCAL_ONLY`]）照样给，调用时只许 `via: local`。`quote_on`：清单里有 `pdf_mathpix_quote`
+pub(crate) fn external_offers(name: &str, cost: &Cost, real: bool, quote_on: bool) -> bool {
+    LOCAL_ONLY.contains(&name) || ((name != MATHPIX || quote_on) && can_bill(name, cost, real))
 }
 
 const PDF_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（pith_library_search、pith_library_item 给的）；Sources 里的本机 PDF 写 FILE-3（pith_search 给的）。";
@@ -759,6 +769,7 @@ mod tests {
     #[test]
     fn app_rules_keep_pith_names_and_allow_only_billable_paid_tools() {
         let paid = Cost::Metered { service: "Mathpix".into(), unit: "page".into(), usd_per_unit: 0.005 };
+        let tavily = Cost::Metered { service: "tavily".into(), unit: "credit".into(), usd_per_unit: 0.008 };
         for real in [false, true] {
             assert!(!pith_offers("web_fetch", &Cost::Free, real, true));
             assert!(!pith_offers("web_find", &Cost::Free, real, true));
@@ -769,6 +780,11 @@ mod tests {
             assert!(!pith_offers("pdf_mathpix", &paid, real, false), "没有报价工具不给 Mathpix");
             assert!(!pith_offers("web_search", &paid, real, true));
             assert!(!pith_offers("web_papers", &paid, real, true));
+            assert!(external_offers("web_fetch", &tavily, real, true), "外部各家有本机抓的 web_fetch");
+            assert!(!external_offers("web_tavily", &tavily, real, true));
+            assert!(!external_offers("web_search", &tavily, real, true));
+            assert_eq!(external_offers("pdf_mathpix", &paid, real, true), real);
+            assert!(!external_offers("pdf_mathpix", &paid, real, false), "没有报价工具不给 Mathpix");
         }
     }
 

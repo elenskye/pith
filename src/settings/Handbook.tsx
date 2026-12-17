@@ -8,6 +8,7 @@ import { useModelStatus, useSet } from "@/settings/ApiSettings";
 import { useNav } from "@/app/nav";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
+import { SaveTick } from "@/shared/SaveTick";
 import { VIEW, layout, type NodeKey } from "@/settings/handbookMap";
 import { toolIcon } from "@/settings/tools";
 import "@/styles/st-agent.css";
@@ -80,6 +81,11 @@ export function Handbook() {
     );
   if (hb.error || !hb.data) return <p className="st-err st-pre selectable">{String(hb.error ?? "")}</p>;
   const h = hb.data;
+  const promptChanged = draft !== null && draft !== (chatPrompt.data ?? "");
+  const saveDraft = () => {
+    if (draft === null || !promptChanged || savePrompt.isPending) return;
+    savePrompt.mutate(draft);
+  };
   return (
     <>
       <div className="hb-box">
@@ -106,25 +112,48 @@ export function Handbook() {
           <Rounds />
         </div>
       </div>
-      <p className="set-h3">怎么做事</p>
+      <div className="set-head is-h3">
+        <p className="set-h3">怎么做事</p>
+        {draft === null && chatPrompt.data !== undefined && (
+          <button className="pith-button pith-button--s pith-button--quiet" onClick={() => setDraft(chatPrompt.data ?? null)}>
+            改
+          </button>
+        )}
+      </div>
       {chatPrompt.error && <p className="st-err st-pre selectable">{String(chatPrompt.error)}</p>}
       {draft !== null ? (
-        <div className="space-y-3" onKeyDown={(e) => {
-          if (e.key !== "Escape") return;
-          e.stopPropagation();
-          if (!savePrompt.isPending) setDraft(null);
-        }}>
-          <textarea className="pith-field" aria-label="怎么做事" autoFocus value={draft} readOnly={savePrompt.isPending} onChange={(e) => setDraft(e.target.value)} />
+        <div
+          className="space-y-3 tick-field"
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.stopPropagation();
+            if (!savePrompt.isPending) setDraft(null);
+          }}
+        >
+          <textarea
+            className="pith-field"
+            aria-label="怎么做事"
+            autoFocus
+            value={draft}
+            readOnly={savePrompt.isPending}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                saveDraft();
+              }
+            }}
+          />
+          <SaveTick show={promptChanged} onClick={saveDraft} pending={savePrompt.isPending} />
           <div className="flex gap-2 pt-2">
-            <button className="pith-button pith-sweep" disabled={savePrompt.isPending} onClick={() => savePrompt.mutate(draft)}>存好</button>
-            <button className="mdl-x" disabled={savePrompt.isPending} onClick={() => setDraft(null)} aria-label="不改"><X size={16} /></button>
+            <button className="mdl-x" disabled={savePrompt.isPending} onClick={() => setDraft(null)} aria-label="不改">
+              <X size={16} />
+            </button>
           </div>
         </div>
-      ) : chatPrompt.data !== undefined && (
-        <>
-          <p className="chat-prompt selectable whitespace-pre-wrap">{chatPrompt.data}</p>
-          <button className="pith-button pith-button--quiet mt-5" onClick={() => setDraft(chatPrompt.data ?? null)}>改</button>
-        </>
+      ) : (
+        chatPrompt.data !== undefined && <p className="chat-prompt selectable whitespace-pre-wrap">{chatPrompt.data}</p>
       )}
     </>
   );
@@ -141,7 +170,19 @@ function RoundsEdit({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus
   const run = useSet(onStatus);
   const [editing, setEditing] = useState(false);
   const [n, setN] = useState(String(s.rounds));
+  const [busy, setBusy] = useState(false);
   useEffect(() => setN(String(s.rounds)), [s.rounds]);
+  const v = clampTo(n, s.roundsRange, true);
+  const changed = v !== null && v !== s.rounds;
+  const save = async () => {
+    if (busy) return;
+    const v = clampTo(n, s.roundsRange, true);
+    if (v === null || v === s.rounds) return setEditing(false);
+    setBusy(true);
+    const ok = await run(() => api.modelRoundsSet(v));
+    setBusy(false);
+    if (ok) setEditing(false);
+  };
   return (
     <div className="st-row">
       <span className="st-k">每回轮数</span>
@@ -152,17 +193,13 @@ function RoundsEdit({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus
             noValidate
             onSubmit={(e) => {
               e.preventDefault();
-              const v = clampTo(n, s.roundsRange, true);
-              if (v === null || v === s.rounds) return setEditing(false);
-              void run(() => api.modelRoundsSet(v)).then((done) => done && setEditing(false));
+              void save();
             }}
             onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
           >
             <input className="pith-field pith-field--s st-num num" type="number" min={s.roundsRange[0]} max={s.roundsRange[1]} step={1} value={n} onChange={(e) => setN(e.target.value)} aria-label="每回轮数" autoFocus />
             <span className="st-sm">轮</span>
-            <button className="pith-link" type="submit">
-              存好
-            </button>
+            <SaveTick show={changed} onClick={() => void save()} pending={busy} />
             <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
               <X size={16} />
             </button>

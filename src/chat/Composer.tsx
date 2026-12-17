@@ -1,5 +1,4 @@
 // 输入框：/ 点名技能或用命令（/init 起项目，2.0.0），@ 点名以前的对话（2.0.0 第 11 期；打字筛）。等回答时字段里是「在想……」。
-// 项目里的对话：字段里头一个是项目的小标签（文件夹不在了是虚的）。
 // Enter 发送，Shift+Enter 换行。打 / 或 @ 作为第一个字也会弹出对应的单子。
 // 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
 import { useEffect, useRef, useState } from "react";
@@ -43,7 +42,6 @@ export function Composer({
   onTyping,
   onStop,
   project,
-  onLeaveProject,
   current,
 }: {
   placeholder: string;
@@ -54,10 +52,8 @@ export function Composer({
   onTyping?: (typing: boolean) => void;
   /** 正在回答时给一个「停」 */
   onStop?: () => void;
-  /** 这段对话（或要开的新对话）属于的项目：字段里一个小标签；在项目里没有 /init */
+  /** 这段对话（或要开的新对话）属于的项目：在项目里没有 /init（项目本身显示在输入框下面一行，chat/ProjectPicker） */
   project?: Project | null;
-  /** 新对话：去掉项目的小标签（开成没有项目的） */
-  onLeaveProject?: () => void;
   /** 这段对话自己（@ 单子里不列它） */
   current?: string;
 }) {
@@ -107,6 +103,7 @@ export function Composer({
   useEffect(() => {
     if (!draft) return;
     if (typeof draft.text === "string") setText(draft.text);
+    if (draft.command) setCommand(draft.command);
     nav.compose(null);
     requestAnimationFrame(() => ref.current?.focus());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -233,16 +230,6 @@ export function Composer({
           </span>
         ) : (
           <>
-            {project && (
-              <span className={`pith-chip is-project ${project.missing ? "is-missing" : ""}`} title={project.root}>
-                {project.name}
-                {onLeaveProject && (
-                  <button className="chip-x" onClick={onLeaveProject} aria-label="去掉">
-                    <X size={11} strokeWidth={2} />
-                  </button>
-                )}
-              </span>
-            )}
             {command && (
               <span className="pith-chip is-skill">
                 {COMMANDS.find((c) => c.id === command)?.cmd ?? `/${command}`}

@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type ChatContext, type UsageSummary } from "@/shared/ipc";
 import { PresetPicker } from "@/chat/PresetPicker";
+import { ProjectPicker } from "@/chat/ProjectPicker";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { useNav } from "@/app/nav";
 import { money } from "@/shared/format";
@@ -57,8 +58,11 @@ const POP_W = 310;
 /** 输入框下面的预设：显示哪个、换过没有（chat/preset 的 presetShown）、换、跟回默认 */
 export type PresetLine = { value: string; overridden: boolean; onPick: (id: string) => void; onReset: () => void };
 
+/** 预设右边的项目（chat/ProjectPicker）：首页给 onPick、onNew，对话里只给 value */
+export type ProjectLine = { value: string | null; onPick?: (uid: string | null) => void; onNew?: () => void };
+
 /** conversation 空着是首页：小环照当前选用的预设估 */
-export function UsageLine({ conversation, below, preset, running }: { conversation?: string | null; below?: boolean; preset: PresetLine; running?: boolean }) {
+export function UsageLine({ conversation, below, preset, project, running }: { conversation?: string | null; below?: boolean; preset: PresetLine; project?: ProjectLine; running?: boolean }) {
   const nav = useNav();
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
   const usage = useQuery({ queryKey: ["usage", conversation ?? null], queryFn: () => api.usageSummary(conversation), staleTime: 5_000 });
@@ -78,6 +82,7 @@ export function UsageLine({ conversation, below, preset, running }: { conversati
       <span className="use-preset">
         {preset.overridden && <button className="prs-follow" onClick={preset.onReset} aria-label="跟回默认" title="跟回默认" />}
         <PresetPicker status={s} value={preset.value} onPick={(id) => id !== preset.value && preset.onPick(id)} variant="line" />
+        {project && <ProjectPicker {...project} />}
       </span>
       <ContextRing conversation={conversation ?? null} preset={preset.value || null} running={!!running} below={!!below} />
       <button ref={spend} className={`use-spend ${open ? "is-open" : ""}`} onClick={() => setOpen(!open)} aria-label="本月用量" aria-expanded={open}>

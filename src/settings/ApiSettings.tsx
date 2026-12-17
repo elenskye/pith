@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiKeyWhich, type ModelKeyView, type ModelStatus } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { ScrollList } from "@/shared/ScrollList";
+import { SaveTick } from "@/shared/SaveTick";
 
 // 钥匙串是常态，不写；只标两种少见的
 const PLACE: Record<string, string> = { keychain: "", memory: "临时", file: "文件" };
@@ -68,9 +69,12 @@ function KeyRow({ which, label, has, place, cny, off, onStatus }: { which: ApiKe
   const [editing, setEditing] = useState(!has);
   const [key, setKey] = useState("");
   const [appKey, setAppKey] = useState("");
+  const [saving, setSaving] = useState(false);
   useEffect(() => setEditing(!has), [has]);
   const fromFile = place === "file";
   const save = async () => {
+    if (!key.trim() || saving) return;
+    setSaving(true);
     try {
       onStatus(await api.modelKeySet(which, key, which === "mathpix" ? appKey : undefined));
       setKey("");
@@ -79,6 +83,8 @@ function KeyRow({ which, label, has, place, cny, off, onStatus }: { which: ApiKe
       setEditing(false);
     } catch (e) {
       notify(String(e), "error");
+    } finally {
+      setSaving(false);
     }
   };
   const clear = async () => {
@@ -127,9 +133,7 @@ function KeyRow({ which, label, has, place, cny, off, onStatus }: { which: ApiKe
         >
           <input className="pith-field selectable" type="password" placeholder={which === "mathpix" ? "app_id" : "密钥"} value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" autoFocus={has} />
           {which === "mathpix" && <input className="pith-field selectable" type="password" placeholder="app_key" value={appKey} onChange={(e) => setAppKey(e.target.value)} autoComplete="off" />}
-          <button className="pith-button pith-sweep" type="submit" disabled={!key.trim()}>
-            存好
-          </button>
+          <SaveTick show={!!key.trim()} onClick={() => void save()} pending={saving} />
           {has && (
             <button className="mdl-x" type="button" onClick={back} aria-label="不换">
               <X size={16} />

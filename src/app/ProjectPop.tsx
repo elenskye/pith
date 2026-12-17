@@ -9,7 +9,7 @@ import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { tilde, TONES } from "@/app/nav";
 
 /** 类型的圆点颜色：Work 金、Research 绯红，往后的轮着用；没定类型是空心 */
-const kindTone = (kinds: ProjectKind[], id: string | null) => {
+export const kindTone = (kinds: ProjectKind[], id: string | null) => {
   const i = kinds.findIndex((k) => k.id === id);
   return i < 0 ? null : TONES[i % TONES.length];
 };

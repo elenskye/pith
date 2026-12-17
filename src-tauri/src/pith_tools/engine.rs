@@ -112,11 +112,12 @@ impl Catalogs {
         let quote_on = manifest.get(engines::MATHPIX_QUOTE).is_some();
         for t in manifest.tools {
             let spec = t.spec;
+            let local_only = engines::LOCAL_ONLY.contains(&spec.name.as_str());
             let allowed = if family == Family::Pith {
                 engines::pith_offers(&spec.name, &spec.cost, self.real, quote_on)
                     && spec.effects.writes == Writes::None
             } else {
-                (spec.name != engines::MATHPIX || quote_on) && engines::can_bill(&spec.name, &spec.cost, self.real)
+                engines::external_offers(&spec.name, &spec.cost, self.real, quote_on)
             };
             let mut change = Override::default();
             if allowed {
@@ -132,6 +133,9 @@ impl Catalogs {
                 if let Some(note) = note {
                     description.push(' ');
                     description.push_str(note);
+                }
+                if local_only {
+                    description.push_str(" 这里只在本机抓，不走付费来源。");
                 }
                 if spec.name == "pdf_read" {
                     let mut defaults = engines::obj(json!({ "images": false }));
@@ -164,6 +168,20 @@ impl Catalogs {
                     .overrides
                     .get(&s.name)
                     .is_some_and(|change| !change.disabled)
+            })
+            .map(|mut spec| {
+                if engines::LOCAL_ONLY.contains(&spec.name.as_str()) {
+                    // 覆盖不能删参数：只在本机抓的工具在 Pith 这边去掉付费代取的 via、depth
+                    if let Some(props) = spec.params.get_mut("properties").and_then(Value::as_object_mut) {
+                        for key in ["via", "depth"] {
+                            props.remove(key);
+                        }
+                    }
+                    if let Some(required) = spec.params.get_mut("required").and_then(Value::as_array_mut) {
+                        required.retain(|v| !matches!(v.as_str(), Some("via" | "depth")));
+                    }
+                }
+                spec
             })
             .collect();
         Ok(Catalog {
@@ -206,10 +224,22 @@ impl Catalogs {
                 },
             );
         };
-        let paid = matches!(spec.cost, Cost::Metered { .. });
+        let local_only = engines::LOCAL_ONLY.contains(&name);
+        let paid = matches!(spec.cost, Cost::Metered { .. }) && !local_only;
         let writes = spec.effects.writes != Writes::None;
         let mathpix = name == engines::MATHPIX;
         let mut input = args.clone();
+        if local_only {
+            // 只在本机抓：via 不是 local 的直接拒，不调引擎；depth 是付费代取用的，拿掉
+            if let Some(via) = input.get("via")
+                && via != "local"
+            {
+                return Err("这里只能本机抓（via: local）。".into());
+            }
+            if let Some(o) = input.as_object_mut() {
+                o.remove("depth");
+            }
+        }
         let studio = ctx.state.studio();
         let cloud = ctx.origin == Origin::Cloud;
         let root = project::roots::real(&studio.root);
@@ -400,7 +430,7 @@ pub(super) fn listing(spec: &ToolSpec) -> Value {
         "name": spec.name, "title": spec.title, "description": spec.description,
         "inputSchema": params,
         "annotations": {
-            "readOnlyHint": save.is_none() && !matches!(spec.cost, Cost::Metered { .. }),
+            "readOnlyHint": save.is_none() && (!matches!(spec.cost, Cost::Metered { .. }) || engines::LOCAL_ONLY.contains(&spec.name.as_str())),
             "openWorldHint": spec.effects.network,
             "destructiveHint": spec.confirm == Confirm::Always,
         }

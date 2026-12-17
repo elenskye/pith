@@ -1,6 +1,6 @@
 // 外框的状态：在哪一屏、哪段对话、设置的哪一页……几屏之间互相跳都经过这里（App.tsx 提供）。
 import { createContext, useContext } from "react";
-import type { LocalGraph, PassageAt, SkillId } from "@/shared/ipc";
+import type { ChatCommand, LocalGraph, PassageAt, SkillId } from "@/shared/ipc";
 
 export type Screen = "chat" | "mai" | "map" | "lib" | "set";
 
@@ -38,7 +38,8 @@ export const SET_PAGES: SetPage[] = [
 export const setPageOf = (s: SetSection): SetPage => SET_PAGES.find((p) => p.parts.some(([id]) => id === s)) ?? SET_PAGES[0];
 
 /** 等着填进输入框的（⌘K 选的提示词）：下一个输入框拿走 */
-export type Draft = { text?: string };
+/** command：填进输入框的命令（项目选择器的「＋」填 /init） */
+export type Draft = { text?: string; command?: ChatCommand };
 
 /** 从别处跳进文献库：看某一条、待确认的补全 */
 export type LibRequest = { kind: "item"; id: number } | { kind: "review" };

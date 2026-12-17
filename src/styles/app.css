@@ -104,7 +104,6 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .chip-x { display: inline-grid; place-items: center; margin-left: 4px; color: var(--color-text-4); }
 .chip-x:hover { color: var(--color-text); }
 .pith-chip.is-skill { background: var(--color-accent); color: var(--color-on-accent); }
-.pith-chip.is-project { background: transparent; box-shadow: inset 0 0 0 1.2px var(--color-line-2); color: var(--color-text-2); }
 /* 不在了的（文件夹、项目）：淡、划掉 */
 .pith-chip.is-missing, .br-pj.is-missing, .prj-path.is-missing, .prj-folder.is-missing > .num { opacity: .55; text-decoration: line-through; }
 .pith-chip.is-missing { text-decoration-thickness: 1px; }
@@ -502,6 +501,12 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .set-h2-page.has-seg { margin-bottom: 20px; }
 .set-seg { display: flex; width: max-content; margin-bottom: 34px; }
 .set-h3 { margin: 34px 0 12px; font: 700 var(--text-tiny)/1 var(--font-sans); letter-spacing: .12em; color: var(--color-text-4); }
+/* 块的标题行：标题在左、动作按钮在右（3.4.2） */
+.set-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.set-head > .set-h3, .set-head > .set-block-title { margin: 0; }
+.set-head.is-h3 { margin: 34px 0 12px; }
+.set-head.is-block { margin-bottom: 14px; }
+.set-head-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2) var(--space-3); }
 .set-block { padding-top: 26px; margin-top: 30px; border-top: 1px solid var(--color-line); }
 .set-block:first-of-type { margin-top: 0; padding-top: 0; border-top: 0; }
 /* 前面还有别的内容（不是 section）的那一块：照常留间距和分隔线 */
@@ -766,6 +771,9 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .pith-tool-label { display: inline-flex; align-items: center; gap: var(--space-1); }
 .pith-tool-name, .pith-tool-calls { display: block; color: var(--color-text-4); font: 400 var(--text-tiny)/1.5 var(--font-mono); }
 .pith-tool-cell { display: grid; grid-template-rows: var(--space-6) auto; justify-items: center; align-items: center; gap: var(--space-1); }
+.pith-tool-lock { display: grid; place-items: center; width: var(--space-6); height: var(--space-6); padding: 0; color: var(--color-text-4); }
+.pith-tool-lock-btn { border-radius: var(--radius-s); transition: color .2s; }
+.pith-tool-lock-btn:hover { color: var(--color-accent-text); }
 .pith-tool-levels { display: grid; grid-template-columns: repeat(3, var(--space-6)); justify-content: center; font-size: var(--text-tiny); }
 .pith-tool-levels button { display: grid; place-items: center; aspect-ratio: 1; border-radius: var(--radius-s); }
 .pith-tool-levels button::after { content: ""; width: var(--space-3); aspect-ratio: 1; border-radius: 50%; border: 1px solid var(--color-line-2); }
@@ -951,6 +959,8 @@ ol.pith-list { list-style: decimal; }
 .st-k { font-size: var(--text-ui); line-height: 1.5; color: var(--color-text-3); }
 .st-v { min-width: 0; font: 400 var(--text-item)/1.5 var(--font-serif); color: var(--color-text); overflow-wrap: anywhere; }
 .st-v small, .st-sub { display: block; margin-top: 3px; font: 400 var(--text-small)/1.55 var(--font-sans); color: var(--color-text-4); }
+/* 行里的小字（版本、状态、地址）放在值的右边（3.4.2）：正常一行，窄了折行 */
+.st-v small { display: inline; margin: 0 0 0 var(--space-2); }
 .st-v .pith-field, .st-v .pith-select--field { max-width: 420px; }
 .st-v .st-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .st-act { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 6px 16px; font-size: var(--text-ui); white-space: nowrap; color: var(--color-text-4); }
@@ -975,7 +985,7 @@ ol.pith-list { list-style: decimal; }
 .st-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 18px; padding: 11px 0; border-bottom: 1px solid var(--color-line); border-radius: 0; transition: background-color .18s var(--out), box-shadow .18s var(--out); }
 .st-item:hover { background: var(--color-tint); box-shadow: -10px 0 0 var(--color-tint), 10px 0 0 var(--color-tint); }
 .st-item b { font: 400 var(--text-item)/1.4 var(--font-serif); color: var(--color-text); }
-.st-item .st-sub { margin-top: 2px; }
+.st-item .st-sub { display: inline; margin: 0 0 0 var(--space-2); }
 .st-item .st-act { opacity: 0; transition: opacity .18s var(--out); }
 .st-item:hover .st-act, .st-item:focus-within .st-act, .st-item.is-on .st-act { opacity: 1; }
 .st-item.is-on b { color: var(--color-accent-text); }
@@ -998,6 +1008,38 @@ ol.pith-list { list-style: decimal; }
 /* 一行里有开关：整行按中线对齐（开关没有字，按基线排会比名字低） */
 .st-row:has(.sk-switch) { align-items: center; }
 .st-row .st-v:has(> .sk-switch:only-child) { display: flex; align-items: center; }
+
+/* ---------- 设置页小件（3.4.2）：存的 √、说明图标、数字框、大文本框里的 √ ---------- */
+/* 存的 √：小圆按钮，改过才出现；进、出走淡入淡出 */
+.save-tick { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--color-accent-text); transition: background .2s, color .2s; animation: save-tick-in .18s var(--out) both; }
+.save-tick:hover:not(:disabled) { background: var(--color-tint); }
+.save-tick:disabled { opacity: .4; }
+.save-tick.is-out { animation: save-tick-out .14s ease-in both; pointer-events: none; }
+@keyframes save-tick-in { from { opacity: 0; } }
+@keyframes save-tick-out { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .save-tick, .save-tick.is-out { animation: none; } }
+/* 大文本框（技能正文、怎么做事）：√ 放在右上角里侧，文字让开 */
+.tick-field { position: relative; }
+.tick-field > textarea.pith-field { padding-right: calc(var(--space-7) - var(--space-2)); }
+.tick-field > .save-tick { position: absolute; top: var(--space-2); right: var(--space-2); }
+
+/* 说明的小信息图标：名字右边一枚，悬停 / 聚焦出小浮层 */
+.info-tip { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: var(--space-1); padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--color-text-4); vertical-align: -4px; transition: color .2s, background .2s; }
+.info-tip:hover, .info-tip:focus-visible { color: var(--color-text-2); }
+.info-tip:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: 2px; }
+.info-tip-pop { position: fixed; z-index: 80; max-width: calc(var(--space-7) * 6); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); font: 400 var(--text-small)/1.5 var(--font-sans); color: var(--color-text-2); overflow-wrap: anywhere; pointer-events: none; animation: info-tip-in .16s var(--out) both; }
+.info-tip-pop.is-out { animation: info-tip-out .12s ease-in both; }
+@keyframes info-tip-in { from { opacity: 0; } }
+@keyframes info-tip-out { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .info-tip, .info-tip-pop, .info-tip-pop.is-out { animation: none; transition: none; } }
+
+/* 数字框：去掉上下按钮，字左对齐，宽按内容给（约 7 个字宽） */
+.pith-field[type="number"] { appearance: textfield; -moz-appearance: textfield; width: calc(7ch + var(--space-5)); text-align: left; font-variant-numeric: tabular-nums; }
+.pith-field[type="number"]::-webkit-inner-spin-button, .pith-field[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
+.mdl .pith-field[type="number"] { width: calc(7ch + var(--space-5)); }
+/* 预设里挂在标题右边的「＋ 新增…」：用 .prs-add 的样子，去掉原来在列表底下的上边距 */
+.set-head-add { margin: 0; padding: 0; }
+.set-head-add:hover:not(:disabled) { transform: translateX(2px); }
 
 /* ---------- ASK 卡（2.0.0 第 5 期）：从输入框那里升起来、替掉输入框 ---------- */
 .ask-panel { position: relative; padding: 12px 14px 14px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-l); background: var(--color-raised); box-shadow: var(--shadow-lg); transform-origin: 50% 100%; animation: ask-up .38s var(--out) both; }

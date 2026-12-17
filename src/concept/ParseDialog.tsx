@@ -10,6 +10,7 @@ import { Modal } from "@/shared/ui";
 import { Badge, Notice } from "@/shared/parts";
 import { money } from "@/shared/format";
 import { Select } from "@/shared/controls";
+import { SaveTick } from "@/shared/SaveTick";
 
 const KIND: Record<string, string> = { book: "篇", chapter: "章", section: "节", part: "正文", container: "", guide: "导读", notes: "注释", matter: "前后附" };
 
@@ -210,10 +211,14 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
         <>
           <Preview p={preview} onNumbering={(n) => void renumber(n)} original={original} onOriginal={setOriginal} />
           <div className="dialog-foot flex justify-end gap-2 t-small">
-            <button onClick={() => void (preview.existing ? reparse() : save())} disabled={busy} className="pith-button pith-button--s pith-sweep">
-              {busy && <LoaderCircle size={13} className="st-spin" />}
-              {preview.existing ? "重新解析" : "存好"}
-            </button>
+            {preview.existing ? (
+              <button onClick={() => void reparse()} disabled={busy} className="pith-button pith-button--s pith-sweep">
+                {busy && <LoaderCircle size={13} className="st-spin" />}
+                重新解析
+              </button>
+            ) : (
+              <SaveTick show onClick={() => void save()} pending={busy} />
+            )}
           </div>
         </>
       )}

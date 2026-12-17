@@ -5,6 +5,7 @@ import { LoaderCircle, Plus, Trash2, X } from "lucide-react";
 import { api, type Handbook as HandbookData, type HandbookSkill } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
+import { SaveTick } from "@/shared/SaveTick";
 import { DEFAULT_SYMBOL, Mark, SYMBOLS, skillMark } from "@/shared/marks";
 import { tidySkillName } from "@/settings/handbookMap";
 import "@/styles/st-agent.css";
@@ -279,14 +280,16 @@ function IconPick({ value, onPick }: { value: string; onPick: (icon: string) => 
 function SkillEditor({ body, onSave, ready = true, focus = true }: { body: string; onSave: (b: string) => Promise<boolean>; ready?: boolean; focus?: boolean }) {
   const [draft, setDraft] = useState(body);
   const [busy, setBusy] = useState(false);
-  const blocked = busy || draft === body || !draft.trim() || !ready;
+  const canSave = draft !== body && draft.trim().length > 0 && ready;
+  const blocked = busy || !canSave;
   const save = async () => {
+    if (blocked) return;
     setBusy(true);
     await onSave(draft);
     setBusy(false);
   };
   return (
-    <div className="hb-editing skl-editing">
+    <div className="hb-editing skl-editing tick-field">
       <textarea
         className="pith-field hb-area is-mono"
         value={draft}
@@ -294,9 +297,7 @@ function SkillEditor({ body, onSave, ready = true, focus = true }: { body: strin
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && !blocked && (e.preventDefault(), void save())}
       />
-      <button className="pith-button pith-sweep" onClick={() => void save()} disabled={blocked}>
-        存好
-      </button>
+      <SaveTick show={canSave} onClick={() => void save()} pending={busy} />
     </div>
   );
 }

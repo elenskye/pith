@@ -10,6 +10,7 @@ import { clampTo, localMinute, money } from "@/shared/format";
 import { UsageRing, DayBars } from "@/chat/Usage";
 import { useModelStatus } from "@/settings/ApiSettings";
 import { ScrollList } from "@/shared/ScrollList";
+import { SaveTick } from "@/shared/SaveTick";
 
 // 还在用的：chat 对话（含子代理，子代理不单独记）、compact 压缩对话、chat_web 对话里的联网搜索与付费取页后备、
 // intake 智能导入的付费搜索和模型（kb_import 是更早的名字）、pdf_mathpix Mathpix 识别（引擎账本里 Pith 的那几行）、
@@ -50,16 +51,23 @@ function Spend({ s, onBudget }: { s: ModelStatus; onBudget: () => void }) {
   const u = usage.data!;
   const [editing, setEditing] = useState(false);
   const [budget, setBudget] = useState(String(s.budgetUsd));
+  const [saving, setSaving] = useState(false);
   useEffect(() => setBudget(String(s.budgetUsd)), [s.budgetUsd]);
+  const n = clampTo(budget, s.budgetRange);
+  const changed = n !== null && n !== s.budgetUsd;
   const save = async () => {
+    if (saving) return;
     const n = clampTo(budget, s.budgetRange);
     if (n === null || n === s.budgetUsd) return setEditing(false);
+    setSaving(true);
     try {
       await api.agentBudgetSet(n);
       setEditing(false);
       onBudget();
     } catch (e) {
       notify(String(e), "error");
+    } finally {
+      setSaving(false);
     }
   };
   const total = Math.max(u.spentUsd, 0.0001);
@@ -82,9 +90,7 @@ function Spend({ s, onBudget }: { s: ModelStatus; onBudget: () => void }) {
             >
               上限 $
               <input className="pith-field num" type="number" min={s.budgetRange[0]} max={s.budgetRange[1]} step="any" value={budget} onChange={(e) => setBudget(e.target.value)} autoFocus />
-              <button className="pith-link" type="submit">
-                存好
-              </button>
+              <SaveTick show={changed} onClick={() => void save()} pending={saving} />
               <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
                 <X size={16} />
               </button>

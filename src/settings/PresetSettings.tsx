@@ -14,6 +14,7 @@ import { ScrollList } from "@/shared/ScrollList";
 import { EFFORT, PresetPicker, effortLabel, pricePair, thinkOf } from "@/chat/PresetPicker";
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
 import { clampTo } from "@/shared/format";
+import { SaveTick } from "@/shared/SaveTick";
 
 const CHINESE: ModelProvider[] = ["aliyun", "stepfun", "kimi", "deepseek"];
 /** 新加一个模型时，照接口先填好思考和强度（照各家文档的写法，能改） */
@@ -37,6 +38,25 @@ export const tokensK = (n: number) => {
 };
 const sym = (c: ModelCurrency) => (c === "cny" ? "¥" : "$");
 const num = (n: number) => String(Number(n.toFixed(4)));
+/** 模型、预设编辑区有没有改过：照保存时收拾过的样子比 */
+const defKey = (x: ModelDef) =>
+  JSON.stringify({
+    provider: x.provider,
+    apiModel: x.apiModel.trim(),
+    label: x.label.trim(),
+    context: x.context,
+    maxOutput: x.maxOutput,
+    thinking: x.thinking,
+    efforts: x.thinking === "never" ? [] : x.efforts,
+    defaultEffort: x.thinking === "never" ? null : x.defaultEffort,
+    vision: x.vision,
+    currency: x.currency,
+    input: x.input,
+    output: x.output,
+    cacheRead: x.cacheRead,
+    above: x.above ? [x.above.tokens, x.above.input, x.above.output, x.above.cacheRead] : null,
+  });
+const presetKey = (x: Preset) => JSON.stringify({ name: x.name.trim(), model: x.model, think: x.think, effort: x.effort, note: x.note.trim() });
 
 function blankDef(provider: ModelProvider = "openrouter"): ModelDef {
   const d = DEFAULTS[provider];
@@ -51,9 +71,7 @@ export function PresetSettings() {
   return (
     <div className="mdl prs">
       {s.mock && <p className="mock-tag">模拟</p>}
-      <p className="set-h3">模型</p>
       <Models s={s} onStatus={put} />
-      <p className="set-h3">预设</p>
       <Presets s={s} onStatus={put} />
       <p className="set-h3">用在哪</p>
       <Slots s={s} onStatus={put} />
@@ -67,19 +85,21 @@ function Models({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) =>
   const [open, setOpen] = useState<string | null>(null);
   return (
     <div className="prs-list">
+      <div className="set-head is-h3">
+        <p className="set-h3">模型</p>
+        {open !== "+" && (
+          <button className="prs-add set-head-add" onClick={() => setOpen("+")}>
+            ＋ 新增模型
+          </button>
+        )}
+      </div>
       <Rate s={s} onStatus={onStatus} />
       <ScrollList label="模型">
         {s.models.map((m) => (
           <ModelRow key={m.id} s={s} m={m} open={open === m.id} onOpen={(o) => setOpen(o ? m.id : null)} onStatus={onStatus} />
         ))}
       </ScrollList>
-      {open === "+" ? (
-        <ModelEditor s={s} old={null} start={blankDef()} onDone={() => setOpen(null)} onStatus={onStatus} />
-      ) : (
-        <button className="prs-add" onClick={() => setOpen("+")}>
-          ＋ 新增模型
-        </button>
-      )}
+      {open === "+" && <ModelEditor s={s} old={null} start={blankDef()} onDone={() => setOpen(null)} onStatus={onStatus} />}
     </div>
   );
 }
@@ -88,6 +108,18 @@ function Rate({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => v
   const run = useSet(onStatus);
   const [editing, setEditing] = useState(false);
   const [v, setV] = useState(String(s.cnyPerUsd));
+  const [saving, setSaving] = useState(false);
+  const n = clampTo(v, s.rateRange);
+  const changed = n !== null && n !== s.cnyPerUsd;
+  const save = async () => {
+    if (saving) return;
+    const n = clampTo(v, s.rateRange);
+    if (n === null || n === s.cnyPerUsd) return setEditing(false);
+    setSaving(true);
+    const ok = await run(() => api.modelRateSet(n));
+    setSaving(false);
+    if (ok) setEditing(false);
+  };
   return (
     <div className="prs-rate">
       <span className="num">$1 = ¥</span>
@@ -97,16 +129,12 @@ function Rate({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => v
           noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            const n = clampTo(v, s.rateRange);
-            if (n === null || n === s.cnyPerUsd) return setEditing(false);
-            void run(() => api.modelRateSet(n)).then((ok) => ok && setEditing(false));
+            void save();
           }}
           onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
         >
           <input className="pith-field num" type="number" min={s.rateRange[0]} max={s.rateRange[1]} step="any" value={v} onChange={(e) => setV(e.target.value)} autoFocus />
-          <button className="pith-link" type="submit">
-            存好
-          </button>
+          <SaveTick show={changed} onClick={() => void save()} pending={saving} />
           <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
             <X size={16} />
           </button>
@@ -158,7 +186,10 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
   const run = useSet(onStatus);
   const { confirm } = useUi();
   const [d, setD] = useState<ModelDef>(start);
+  const [saving, setSaving] = useState(false);
   const set = (p: Partial<ModelDef>) => setD((x) => ({ ...x, ...p }));
+  const dirty = defKey(d) !== defKey(start);
+  const savable = !!d.apiModel.trim();
   const chooseProvider = (provider: ModelProvider) => {
     // 新加的：照接口换上默认的思考、强度和币种；改已有的只换接口和币种
     const def = DEFAULTS[provider];
@@ -172,8 +203,12 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
   // step="any"、表单 noValidate：浏览器的步长校验会悄悄拦下提交（1,000,000 不是 1024 的倍数），数对不对由 Rust 查
   const numIn = (v: number, on: (n: number) => void) => <input className="pith-field num" type="number" min={0} step="any" value={Number.isFinite(v) ? v : ""} onChange={(e) => on(Number(e.target.value))} />;
   const save = async () => {
+    if (!savable || saving) return;
+    setSaving(true);
     const def: ModelDef = { ...d, apiModel: d.apiModel.trim(), label: d.label.trim(), efforts: d.thinking === "never" ? [] : d.efforts, defaultEffort: d.thinking === "never" ? null : d.defaultEffort };
-    if (await run(() => api.modelDefSave(def, old))) onDone();
+    const ok = await run(() => api.modelDefSave(def, old));
+    setSaving(false);
+    if (ok) onDone();
   };
   const remove = async () => {
     if (!old) return;
@@ -293,18 +328,18 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
         )}
       </div>
       <div className="prs-act">
-        <button className="pith-button pith-sweep" type="submit" disabled={!d.apiModel.trim()}>
-          存好
-        </button>
         <button className="mdl-x" type="button" onClick={onDone} aria-label="不改">
           <X size={16} />
         </button>
-        {old && (
-          <button className="pith-link prs-del" type="button" onClick={() => void remove()} disabled={users.length > 0}>
-            删掉
-          </button>
-        )}
-        {users.length > 0 && <em>在用：{users.join("、")}</em>}
+        <span className="ml-auto flex flex-wrap items-center gap-3">
+          {old && (
+            <button className="pith-link prs-del" type="button" onClick={() => void remove()} disabled={users.length > 0}>
+              删掉
+            </button>
+          )}
+          {users.length > 0 && <em>在用：{users.join("、")}</em>}
+          <SaveTick show={dirty && savable} onClick={() => void save()} pending={saving} />
+        </span>
       </div>
     </form>
   );
@@ -320,18 +355,20 @@ function Presets({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) =
   const first = s.models[0];
   return (
     <div className="prs-list">
+      <div className="set-head is-h3">
+        <p className="set-h3">预设</p>
+        {open !== "+" && (
+          <button className="prs-add set-head-add" onClick={() => setOpen("+")} disabled={!first}>
+            ＋ 新增预设
+          </button>
+        )}
+      </div>
       <ScrollList label="预设">
         {s.presets.map((p) => (
           <PresetRow key={p.id} s={s} p={p} open={open === p.id} onOpen={(o) => setOpen(o ? p.id : null)} onStatus={onStatus} />
         ))}
       </ScrollList>
-      {open === "+" ? (
-        <PresetEditor s={s} start={{ id: "", name: "", model: first?.id ?? "", think: true, effort: null, note: "" }} onDone={() => setOpen(null)} onStatus={onStatus} />
-      ) : (
-        <button className="prs-add" onClick={() => setOpen("+")} disabled={!first}>
-          ＋ 新增预设
-        </button>
-      )}
+      {open === "+" && <PresetEditor s={s} start={{ id: "", name: "", model: first?.id ?? "", think: true, effort: null, note: "" }} onDone={() => setOpen(null)} onStatus={onStatus} />}
     </div>
   );
 }
@@ -370,14 +407,21 @@ function PresetEditor({ s, start, onDone, onStatus }: { s: ModelStatus; start: P
   const run = useSet(onStatus);
   const { confirm } = useUi();
   const [p, setP] = useState<Preset>({ id: start.id, name: start.name, model: start.model, think: start.think, effort: start.effort, note: start.note });
+  const [saving, setSaving] = useState(false);
   const m = s.models.find((x) => x.id === p.model)?.def;
   const set = (x: Partial<Preset>) => setP((o) => ({ ...o, ...x }));
+  const dirty = presetKey(p) !== presetKey(start);
+  const savable = !!p.name.trim() && !!p.model;
   const pickModel = (id: string) => {
     const d = s.models.find((x) => x.id === id)?.def;
     set({ model: id, think: d?.thinking === "always" ? true : p.think, effort: d && p.effort && d.efforts.includes(p.effort) ? p.effort : (d?.defaultEffort ?? null) });
   };
   const save = async () => {
-    if (await run(() => api.modelPresetSave({ ...p, name: p.name.trim(), note: p.note.trim() }))) onDone();
+    if (!savable || saving) return;
+    setSaving(true);
+    const ok = await run(() => api.modelPresetSave({ ...p, name: p.name.trim(), note: p.note.trim() }));
+    setSaving(false);
+    if (ok) onDone();
   };
   const remove = async () => {
     if (!(await confirm({ title: `删掉预设「${p.name}」？`, confirm: "删掉", danger: true }))) return;
@@ -392,7 +436,14 @@ function PresetEditor({ s, start, onDone, onStatus }: { s: ModelStatus; start: P
         e.preventDefault();
         void save();
       }}
-      onKeyDown={(e) => e.key === "Escape" && onDone()}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") return onDone();
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          if (e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          void save();
+        }
+      }}
     >
       <label className="prs-f">
         <span>名字</span>
@@ -437,17 +488,17 @@ function PresetEditor({ s, start, onDone, onStatus }: { s: ModelStatus; start: P
         <textarea className="pith-field" rows={2} maxLength={200} value={p.note} onChange={(e) => set({ note: e.target.value })} />
       </label>
       <div className="prs-act">
-        <button className="pith-button pith-sweep" type="submit" disabled={!p.name.trim() || !p.model}>
-          存好
-        </button>
         <button className="mdl-x" type="button" onClick={onDone} aria-label="不改">
           <X size={16} />
         </button>
-        {p.id && (
-          <button className="pith-link prs-del" type="button" onClick={() => void remove()}>
-            删掉
-          </button>
-        )}
+        <span className="ml-auto flex flex-wrap items-center gap-3">
+          {p.id && (
+            <button className="pith-link prs-del" type="button" onClick={() => void remove()}>
+              删掉
+            </button>
+          )}
+          <SaveTick show={dirty && savable} onClick={() => void save()} pending={saving} />
+        </span>
       </div>
     </form>
   );

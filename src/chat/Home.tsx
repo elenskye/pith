@@ -9,16 +9,17 @@ import { Composer, type Ask } from "@/chat/Composer";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
 
-/** project：在这个项目里开新对话（对话历史组头的「＋」）；第一句发出去这段对话就属于它 */
+/** project：在这个项目里开新对话（对话历史组头的「＋」）；输入框下面的项目选择器也能换（3.4.2）。第一句发出去这段对话就属于它 */
 export function Home({ project }: { project?: string } = {}) {
   const nav = useNav();
-  const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList, enabled: !!project });
-  const p = project ? projects.data?.find((x) => x.uid === project) : undefined;
-  // 项目不在了（移除了）：回到没有项目的首页，不然这一页一直没有输入框
-  const gone = !!project && !!projects.data && !p;
+  const [picked, setPicked] = useState<string | null>(project ?? null);
+  useEffect(() => setPicked(project ?? null), [project]);
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList });
+  const p = picked ? projects.data?.find((x) => x.uid === picked) : undefined;
+  // 选的项目不在了（移除了）：回到没有项目
+  const gone = !!picked && !!projects.data && !p;
   useEffect(() => {
-    if (gone) nav.openChat(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (gone) setPicked(null);
   }, [gone]);
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -37,7 +38,7 @@ export function Home({ project }: { project?: string } = {}) {
   const send = async (a: Ask) => {
     setBusy(true);
     try {
-      const chat = await api.chatStart(a.text, project ?? null, a.command, a.refs, override);
+      const chat = await api.chatStart(a.text, p?.uid ?? null, a.command, a.refs, override);
       qc.setQueryData(["chat", chat.uid], chat);
       void qc.invalidateQueries({ queryKey: ["chats"] });
       nav.openChat({ kind: "chat", uid: chat.uid });
@@ -59,8 +60,17 @@ export function Home({ project }: { project?: string } = {}) {
         <Leaf />
       </div>
       <div className="composer-wrap">
-        <Composer placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} onLeaveProject={p ? () => nav.openChat(null) : undefined} />
-        <UsageLine below preset={{ ...shown, onPick: (id) => setOverride(homePick(id, fallback)), onReset: () => setOverride(null) }} />
+        <Composer placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} />
+        <UsageLine
+          below
+          preset={{ ...shown, onPick: (id) => setOverride(homePick(id, fallback)), onReset: () => setOverride(null) }}
+          project={{
+            value: p?.uid ?? null,
+            onPick: setPicked,
+            // 起新项目：/init 只在没有项目时有，先去掉选的项目
+            onNew: () => (setPicked(null), nav.compose({ command: "init" })),
+          }}
+        />
       </div>
     </div>
   );

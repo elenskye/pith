@@ -9,6 +9,10 @@ import { api, type McpRemoteView, type OutsideFamily, type PermLevel, type PithT
 const KEY = ["pithToolsMatrix"];
 const REMOTE = ["mcpRemoteView"];
 const ASKS = ["mcpRemoteAsks"];
+/** 展开的分组记在这个键下（引擎工具页跳过来时展开「联网」） */
+export const PITH_TOOLS_OPEN = "set.pithTools.open";
+/** 「联网」那一类的标题（`pith_tools/access.rs` 的 GROUPS） */
+export const WEB_TOOLS_GROUP = "联网";
 const FAMILY: Record<OutsideFamily, string> = {
   claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini", agy: "AGY", muse: "Muse", other: "其他",
 };
@@ -44,7 +48,7 @@ export function useOpenGroups(key: string) {
 
 export function PithToolsPage() {
   const qc = useQueryClient();
-  const [open, toggle] = useOpenGroups("set.pithTools.open");
+  const [open, toggle] = useOpenGroups(PITH_TOOLS_OPEN);
   const set = useMutation({
     mutationFn: (args: Parameters<typeof api.pithToolsSet>) => api.pithToolsSet(...args),
     onMutate: () => qc.cancelQueries({ queryKey: KEY }),

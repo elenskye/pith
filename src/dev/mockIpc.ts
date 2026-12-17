@@ -589,14 +589,20 @@ const engineGroups: EngineToolsMatrix["groups"] = ([
   ["web", "联网", [["web_search", "搜网页", 6], ["web_papers", "搜论文", 2], ["web_extract", "读网页", 24], ["web_fetch", "取网页", 11], ["web_find", "在网页找字", 3]]],
 ] as const).map<EngineToolsMatrix["groups"][number]>(([engine, title, tools]) => ({
   engine, title,
-  tools: tools.map(([name, title, calls]) => ({
-    name, title, paid: name === "pdf_mathpix" || name === "web_search" || name === "web_papers",
-    cells: engineCallers.map(({ id }, i) => {
-      const locked = id === "pith" && (name === "web_fetch" || name === "web_find" || name === "web_search" || name === "web_papers");
-      const on = !locked && (id === "pith" ? engine !== "web" : name !== "pdf_mathpix");
-      return { caller: id, on, locked, calls: Math.floor(calls / (i + 1)) };
-    }),
-  })),
+  tools: tools.map(([name, title, calls]) => {
+    const paid = name === "pdf_mathpix" || name === "web_search" || name === "web_papers";
+    return {
+      name, title, paid,
+      cells: engineCallers.map(({ id }, i) => {
+        const lock: "pith" | "paid" | null = id === "pith" && (name === "web_fetch" || name === "web_find" || name === "web_search" || name === "web_papers")
+          ? "pith"
+          : id !== "pith" && id !== "pomelo" && paid ? "paid" : null;
+        const locked = lock !== null;
+        const on = !locked && (id === "pith" ? engine !== "web" : name !== "pdf_mathpix");
+        return { caller: id, on, locked, lock, calls: Math.floor(calls / (i + 1)) };
+      }),
+    };
+  }),
 }));
 const engineToolsMatrix = (): EngineToolsMatrix => ({
   callers: engineCallers,

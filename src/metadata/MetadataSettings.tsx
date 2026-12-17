@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type MetadataSettingsPatch } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
+import { SaveTick } from "@/shared/SaveTick";
 import { useMetadata } from "./MetadataProvider";
 import "@/styles/st-word.css";
 
@@ -14,6 +15,7 @@ export function MetadataSettingsSection() {
   const s = useQuery({ queryKey: ["metadataSettings"], queryFn: api.metadataSettingsGet }).data;
   const status = useQuery({ queryKey: ["lookupStatus"], queryFn: api.metadataStatus }).data;
   const [email, setEmail] = useState("");
+  const [savingEmail, setSavingEmail] = useState(false);
   useEffect(() => setEmail(s?.email ?? ""), [s?.email]);
 
   const save = async (patch: MetadataSettingsPatch) => {
@@ -24,6 +26,13 @@ export function MetadataSettingsSection() {
       ui.notify(String(e), "error");
     }
     qc.invalidateQueries({ queryKey: ["metadataSettings"] });
+  };
+  const emailChanged = email.trim() !== (s?.email ?? "");
+  const saveEmail = async () => {
+    if (!emailChanged || savingEmail) return;
+    setSavingEmail(true);
+    await save({ email });
+    setSavingEmail(false);
   };
   const all = async () => {
     if (!(await ensureConsent())) return;
@@ -37,7 +46,13 @@ export function MetadataSettingsSection() {
   };
 
   return (
-    <>
+    <div className="st">
+      <div className="set-head is-block">
+        <h3 className="set-block-title">联网补全</h3>
+        <button className="pith-button pith-button--s pith-sweep" onClick={() => void all()} disabled={s?.enabled === false || status?.running}>
+          {status?.running ? `${status.done} / ${status.total}` : "全部补全"}
+        </button>
+      </div>
       <div className="st-rows">
         <div className="st-row">
           <span className="st-k">联网</span>
@@ -56,20 +71,24 @@ export function MetadataSettingsSection() {
         <div className="st-row">
           <span className="st-k">联系邮箱</span>
           <span className="st-v">
-            <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="可留空" className="pith-field pith-field--s selectable" />
+            <input
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void saveEmail();
+                }
+              }}
+              placeholder="可留空"
+              className="pith-field pith-field--s selectable"
+            />
           </span>
           <span className="st-act">
-            <button className="pith-link" onClick={() => void save({ email })} disabled={email.trim() === (s?.email ?? "")}>
-              存好
-            </button>
+            <SaveTick show={emailChanged} onClick={() => void saveEmail()} pending={savingEmail} />
           </span>
         </div>
       </div>
-      <div className="st-bar">
-        <button className="pith-button pith-button--s pith-sweep" onClick={() => void all()} disabled={s?.enabled === false || status?.running}>
-          {status?.running ? `${status.done} / ${status.total}` : "全部补全"}
-        </button>
-      </div>
-    </>
+    </div>
   );
 }

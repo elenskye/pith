@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Coins, RotateCcw } from "lucide-react";
-import { Alert, GroupToggle, useOpenGroups } from "@/settings/PithToolsPage";
+import { Coins, CornerDownRight, Lock, RotateCcw } from "lucide-react";
+import { useNav } from "@/app/nav";
+import { Alert, GroupToggle, PITH_TOOLS_OPEN, WEB_TOOLS_GROUP, useOpenGroups } from "@/settings/PithToolsPage";
 import { Switch } from "@/shared/controls";
 import { api } from "@/shared/ipc";
 
@@ -8,7 +9,13 @@ const KEY = ["engineToolsMatrix"];
 
 export function EngineToolsPage() {
   const qc = useQueryClient();
+  const nav = useNav();
   const [open, toggle] = useOpenGroups("set.engineTools.open");
+  const [pithOpen, togglePith] = useOpenGroups(PITH_TOOLS_OPEN);
+  const openPithWeb = () => {
+    if (!pithOpen.includes(WEB_TOOLS_GROUP)) togglePith(WEB_TOOLS_GROUP);
+    nav.openSettings("pith-tools");
+  };
   const update = useMutation({
     mutationFn: (args: Parameters<typeof api.engineToolsSet> | null) =>
       args ? api.engineToolsSet(...args) : api.engineToolsReset(),
@@ -67,15 +74,24 @@ export function EngineToolsPage() {
                   <GroupToggle title={group.title} count={group.tools.length} open={open.includes(group.engine)} onToggle={() => toggle(group.engine)} />
                 </th>
                 {callers.map(({ id, name }, i) => {
-                  const cells = group.tools.map((tool) => tool.cells[i]).filter((cell) => !cell.locked);
+                  const all = group.tools.map((tool) => tool.cells[i]);
+                  const cells = all.filter((cell) => !cell.locked);
+                  // 整组都锁着、原因一样：组头也画那个图形，不画灰开关
+                  const lock = cells.length === 0 && all.length > 0 && all.every((cell) => cell.lock === all[0].lock) ? all[0].lock : null;
                   return (
                     <td key={id}>
-                      <Switch
-                        label={`${name} · ${group.title}`}
-                        on={cells.length > 0 && cells.every((cell) => cell.on)}
-                        onChange={(on) => update.mutate([id, group.engine, on])}
-                        disabled={update.isPending || cells.length === 0}
-                      />
+                      {lock ? (
+                        <div className="pith-tool-cell">
+                          <LockMark lock={lock} onGo={openPithWeb} />
+                        </div>
+                      ) : (
+                        <Switch
+                          label={`${name} · ${group.title}`}
+                          on={cells.length > 0 && cells.every((cell) => cell.on)}
+                          onChange={(on) => update.mutate([id, group.engine, on])}
+                          disabled={update.isPending || cells.length === 0}
+                        />
+                      )}
                     </td>
                   );
                 })}
@@ -92,12 +108,16 @@ export function EngineToolsPage() {
                   {tool.cells.map((cell, i) => (
                     <td key={cell.caller}>
                       <div className="pith-tool-cell">
-                        <Switch
-                          label={`${callers[i].name} · ${tool.title}`}
-                          on={cell.on}
-                          onChange={(on) => update.mutate([cell.caller, tool.name, on])}
-                          disabled={update.isPending || cell.locked}
-                        />
+                        {cell.lock ? (
+                          <LockMark lock={cell.lock} onGo={openPithWeb} />
+                        ) : (
+                          <Switch
+                            label={`${callers[i].name} · ${tool.title}`}
+                            on={cell.on}
+                            onChange={(on) => update.mutate([cell.caller, tool.name, on])}
+                            disabled={update.isPending || cell.locked}
+                          />
+                        )}
                         <span className="pith-tool-calls num">{cell.calls > 0 ? cell.calls : ""}</span>
                       </div>
                     </td>
@@ -109,5 +129,18 @@ export function EngineToolsPage() {
         </table>
       </div>
     </>
+  );
+}
+
+/** 锁着的格子：让给 Pith 工具的是一个小箭头（点了去 Pith 工具的「联网」组），付费不给的是一把小锁 */
+function LockMark({ lock, onGo }: { lock: "pith" | "paid"; onGo: () => void }) {
+  return lock === "pith" ? (
+    <button type="button" className="pith-tool-lock pith-tool-lock-btn" aria-label="用 Pith 工具" title="用 Pith 工具" onClick={onGo}>
+      <CornerDownRight size={14} aria-hidden="true" />
+    </button>
+  ) : (
+    <span className="pith-tool-lock" role="img" aria-label="付费" title="付费">
+      <Lock size={13} aria-hidden="true" />
+    </span>
   );
 }

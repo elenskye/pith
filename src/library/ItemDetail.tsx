@@ -16,6 +16,7 @@ import {
 } from "@/shared/ipc";
 import { EditableText, TagInput, useMutate, useUi } from "@/shared/ui";
 import { Select } from "@/shared/controls";
+import { SaveTick } from "@/shared/SaveTick";
 import { Mark } from "@/shared/marks";
 import { useRead } from "@/reader/useRead";
 import { MetadataBox } from "@/metadata/MetadataBox";
@@ -280,16 +281,25 @@ type Draft = { role: string; single: boolean; family: string; given: string; lit
 /** 作者多于这个数时折叠（有的论文几十位作者，会占满详情栏） */
 const AUTHORS_SHOWN = 10;
 
+const draftFrom = (d: ItemDetail): Draft[] =>
+  d.creators.length > 0
+    ? d.creators.map((c) => ({ role: c.role, single: c.literal !== null, family: c.family ?? "", given: c.given ?? "", literal: c.literal ?? "" }))
+    : [{ role: "author", single: false, family: "", given: "", literal: "" }];
+const sameDrafts = (a: Draft[], b: Draft[]) =>
+  a.length === b.length && a.every((r, i) => r.role === b[i].role && r.single === b[i].single && r.family === b[i].family && r.given === b[i].given && r.literal === b[i].literal);
+
 function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boolean }) {
   const mutate = useMutate();
   const [rows, setRows] = useState<Draft[] | null>(null);
+  const [base, setBase] = useState<Draft[]>([]);
+  const [busy, setBusy] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const start = () =>
-    setRows(
-      d.creators.length > 0
-        ? d.creators.map((c) => ({ role: c.role, single: c.literal !== null, family: c.family ?? "", given: c.given ?? "", literal: c.literal ?? "" }))
-        : [{ role: "author", single: false, family: "", given: "", literal: "" }],
-    );
+  const start = () => {
+    const init = draftFrom(d);
+    setBase(init);
+    setRows(init.map((r) => ({ ...r })));
+  };
+  const dirty = rows !== null && !sameDrafts(rows, base);
   if (!rows) {
     return (
       <div className="pd-creators">
@@ -325,13 +335,24 @@ function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boolean }) {
     setRows(next);
   };
   const save = async () => {
+    if (!rows || busy) return;
     const creators: CreatorInput[] = rows.map((r) => (r.single ? { role: r.role, literal: r.literal } : { role: r.role, family: r.family, given: r.given }));
-    if ((await mutate(() => api.itemsUpdate(d.id, { creators }))) !== undefined) setRows(null);
+    setBusy(true);
+    const r = await mutate(() => api.itemsUpdate(d.id, { creators }));
+    setBusy(false);
+    if (r !== undefined) setRows(null);
   };
   const roles = Array.from(new Set([...ROLE_OPTIONS, ...rows.map((r) => r.role)]));
   const input = "selectable pith-field pith-field--s";
-  // Esc 不改了（下拉框开着时 Esc 只收下拉框）
-  const onKey = (e: React.KeyboardEvent) => e.key === "Escape" && !(e.target as HTMLElement).closest(".pith-menu") && setRows(null);
+  // Esc 不改了（下拉框开着时 Esc 只收下拉框）；输入框回车存
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      if (!(e.target as HTMLElement).closest(".pith-menu")) setRows(null);
+    } else if (e.key === "Enter" && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      if (dirty && !busy) void save();
+    }
+  };
   return (
     <div className="pd-box pd-crows" onKeyDown={onKey}>
       {rows.map((r, i) => (
@@ -373,9 +394,7 @@ function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boolean }) {
           ＋ 添加作者
         </button>
         <span className="flex-1" />
-        <button onClick={save} className="pith-button pith-button--s">
-          存好
-        </button>
+        <SaveTick show={dirty} onClick={() => void save()} pending={busy} />
         <button onClick={() => setRows(null)} className="pd-icon" aria-label="不改了">
           <X size={16} />
         </button>

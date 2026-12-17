@@ -6,10 +6,10 @@
 .st .st-dim { color: var(--color-text-4); }
 .st .st-pre { white-space: pre-wrap; }
 
-/* 一行里的字段：数字框窄而右对齐 */
-.st .pith-field.st-num { flex: none; width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
+/* 一行里的字段：数字框窄，字左对齐（3.4.2） */
+.st .pith-field.st-num { flex: none; width: calc(7ch + var(--space-5)); text-align: left; font-variant-numeric: tabular-nums; }
 .st .pith-field:disabled { opacity: .5; }
-.st .st-v :is(.st-inline, .seg, .pith-field, .pith-select) + small { margin-top: 8px; }
+.st .st-v :is(.st-inline, .seg, .pith-field, .pith-select) + small { display: inline; margin: 0 0 0 var(--space-2); }
 
 .st .seg.is-dim { opacity: .5; }
 

@@ -1,0 +1,18 @@
+/* 输入框下面一行、预设右边的项目（chat/ProjectPicker，3.4.2）：和预设同一个样子（pith-select 的一行字） */
+.pjk-pick { margin-left: 2px; font-size: var(--text-ui); }
+.pjk-pick .pith-select-v { display: inline-flex; align-items: center; gap: 7px; }
+.pjk-pick.is-none { color: var(--color-text-4); }
+.pjk-pick .is-missing { opacity: .55; text-decoration: line-through; text-decoration-thickness: 1px; }
+
+/* 单子：一行是名字，右边一个齿轮（悬停、选中那行才显出来） */
+.pjk-menu { padding: 6px; }
+.pjk-row { position: relative; }
+.pjk-row .pith-menu-item { padding-right: 40px; }
+.pjk-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font: 400 var(--text-item)/1.35 var(--font-serif); color: var(--color-text); }
+.pjk-name.is-missing { opacity: .55; text-decoration: line-through; text-decoration-thickness: 1px; }
+.pjk-row .is-none > span { color: var(--color-text-3); }
+.pjk-row .is-new .pjk-name { color: var(--color-accent-text); }
+.pjk-gear { position: absolute; top: 50%; right: 6px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-s); color: var(--color-text-4); opacity: 0; transform: translateY(-50%); transition: opacity .18s var(--out), color .2s, background .2s; }
+.pjk-row:hover .pjk-gear, .pjk-row:has(.is-active) .pjk-gear, .pjk-gear:focus-visible { opacity: 1; }
+.pjk-gear:hover { background: var(--color-line); color: var(--color-text); }
+@media (prefers-reduced-motion: reduce) { .pjk-gear { transition: none; } }

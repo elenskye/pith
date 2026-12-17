@@ -659,7 +659,7 @@ export type EngineToolsMatrix = {
       name: string;
       title: string;
       paid: boolean;
-      cells: { caller: EngineCaller; on: boolean; locked: boolean; calls: number }[];
+      cells: { caller: EngineCaller; on: boolean; locked: boolean; lock: "pith" | "paid" | null; calls: number }[];
     }[];
   }[];
   services: { title: string; engine: string; service: string; spent: number; limit: number }[];
