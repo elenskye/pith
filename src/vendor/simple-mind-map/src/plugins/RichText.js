@@ -345,7 +345,12 @@ class RichText {
   updateTextEditNode() {
     if (!this.node) return
     const g = this.node._textData.node
+    // Pith：刚进编辑、还没重排时原文字是藏着的（display:none），量出来全是 0，编辑框会跳到窗口左上角：先显示再量
+    const hidden = !!this.mindMap.opt.pith && !g.visible()
+    if (hidden) g.show()
     const rect = g.node.getBoundingClientRect()
+    if (hidden) g.hide()
+    if (this.mindMap.opt.pith && !rect.width && !rect.height) return
     const originWidth = g.attr('data-width')
     const originHeight = g.attr('data-height')
     this.textEditNode.style.minWidth =

@@ -18,11 +18,12 @@
 | --- | --- |
 | `main.tsx`、`styles/` | 入口。`?mock` 装假后端；`?window=picker` 是 Word 插入引文的搜索窗。样式先引 `vendor/pith/pith.css` 再把 shadcn 变量指过去 |
 | `app/` | 外框：顶栏、侧栏、对话历史、⌘K、`nav.tsx`（哪一屏、哪段对话、设置各页的名字和顺序 `SET_PAGES`；`openMap` 进导图页开某张）、`flush.ts`（退出前要存的登记处，见[窗口](#窗口和开机自启)） |
-| `chat/` | 对话：输入框（`/` `@`）、回答、ASK 卡、改库卡、浮出栏、页边注 |
+| `chat/` | 对话：输入框（`/` `@`）、回答（状态行连着同名格并格带次数、反方多模型分轮标模型名）、ASK 卡、改库卡、浮出栏、页边注；页头阶段标记（`pith-row`）悬停演生长动效 |
+| `aside/` | 一次性的 AI 侧栏与小窗共用零件：`AsideChat.tsx`（对话记录、输入框、轮询）、`ReaderAi.tsx`（阅读器 AI 侧栏）、`refs.ts`（引用解析、选中字与可见段计算） |
 | `mai/` | 脉页（`MaiScreen.tsx`、画布 `GraphView.ts` / `paint.ts`、力 `sim.ts` + `quadtree.ts`）和对话页右栏的局部脉（`LocalMai.tsx`） |
 | `tmap/` | 思维导图页：`MapScreen.tsx`（换图、右键、导入清单）、`MapFormat.tsx`（格式栏）、`MapSources.tsx`（挂原文弹窗）、`MapAi.tsx` + `ai.ts`（AI 小窗、初始化面板，见[导图 AI 小窗](#思维导图)）；`editor.ts`（`MapEditor`：会话、选中、改树、提交文字、撤销栈，包一层 simple-mind-map，库在 `vendor/simple-mind-map/`），拆出的 `renderTree.ts`（主题色、布局参数、渲染树、编号签、重排动画）、`annotations.ts`（概要、外框、联系线）、`camera.ts`（看全、缩放、坐标、镜头动画）、`gestures.ts`（指针、滚轮、键盘、拖放和放下避让）；`layout.ts`（自动平衡分界、放下避让的纯几何）、`ops.ts`（不碰画布的小规矩）、`refs.ts`（拉入段落的首句）；`xmind.ts`（XMind `content.json` 来回转）、`source.ts` + `save.ts`（读存、存盘时机、冲突稿） |
 | `source/`、`library/` | 原文面板（`SourcePanel.tsx`，`nav.openSource(material, passage?)` 打开）、引用和 Markdown 表格的小工具；文献库（含入库的行） |
-| `reader/` | 阅读器（单独打包，第一次阅读才加载） |
+| `reader/` | PDF 阅读器（单独打包，第一次阅读才加载；接了 `aside/ReaderAi`） |
 | `concept/` | 读书的页（`Book.tsx`、`Reader.tsx`）和解析成文本的弹窗 |
 | `settings/` | 设置各页、说明书、技能墙。工具开关在 `EngineToolsPage.tsx` 和 `PithToolsPage.tsx` |
 | `cite/`、`picker/` | 引文排版（citeproc-js，CSL 来源见 `cite/SOURCES.md`）；Word 插入引文的搜索窗 |
@@ -41,6 +42,7 @@
 | `studio_watch.rs`、`studio_index.rs` | Studio 文件监听、原件扫描调度、Markdown 的词索引、笔记向量和线的原样写法 |
 | `graph.rs` | 脉：现算点和线（`graph_get`）、一段对话的局部脉（`graph_local`） |
 | `activate.rs` | 激活：一句话找脉上相关的点（Pith 对话和 `pith_activate` 共用），见[激活](#激活) |
+| `aside.rs` | 导图小窗与阅读器 AI 侧栏共用的内存房间（`Rooms`，同时只开一间）、回合执行、数据块与确认改到首页 |
 | `maps/` | 思维导图，见[思维导图](#思维导图)：`mod.rs` 存取（列表、读、建、存、改名、删、收图片、路径检查）；`package.rs` `.xmind` 导入导出；`xmind8.rs` XMind 8 老图转成 `content.json`；`outline.rs` 导出 `.mm`、OPML、Markdown；`sources.rs` 挂原文（候选、只在挂的几本里找、编号归哪本）；`ai.rs` AI 小窗；`agent.rs` 给 Agent 读改（`markdown.rs` 画布 ↔ 带编号的 Markdown 合并、`patch.rs` 改动单、`tree.rs` 找主题和结构校验、`ojson.rs` 保序 JSON） |
 | `gateway/` | 模型网关：四种线协议、预设、价格、密钥、记账、`mock` |
 | `harness/` | Agent 循环、固定工具（`tools/table.rs`）、权限（`perms`）、ASK 卡、计算、子代理（`delegate.rs`）、对峙 Hook（`confront.rs`）、`brain`（模拟模型） |
@@ -54,7 +56,7 @@
 | `pith_tools/` | Pith 工具清单与分发，`mcp.rs` 本机入口、`remote/` 云端入口、`access.rs` 开关与次数、`engine.rs` 转出引擎工具 |
 | `plugins.rs`、`prompts.rs` | Studio 技能；提示词库 |
 | `library.rs`、`edit.rs`、`edit/`、`fields.rs`、`dedup.rs`、`search.rs`、`text.rs` | 文献库查询、写操作和 ⌘Z、字段规则、去重、搜索索引 |
-| `reader.rs`、`reader/`、`protocol.rs` | 标注和阅读位置；`rl-file://` 协议 |
+| `reader.rs`、`reader/`、`protocol.rs` | 标注和阅读位置、阅读器 AI 侧栏（`reader/ai.rs`）；`rl-file://` 协议 |
 | `import/`、`metadata/` | 导入、文献入库队列（`import/intake/`）、盯文件夹、联网补全 |
 | `backup.rs`、`transfer.rs`、`transfer/` | 快照备份；整库导出、恢复 |
 | `concept/` | 文本层的 App 一侧：存取、重新解析、命令（名字沿用 `concept`） |
@@ -91,14 +93,14 @@
 
 - `studio.rs` 统一解析 Studio 位置，启动和换位置时补骨架。外部对话的 `AGY/`、`Other/` 按需创建。启动和恢复后由 `project::init::adopt` 认回项目。
 - 文献原件经 `originals::file` 读取，写入经 `stage` 和 `place`。网页和本机文件的原件走 `sources.rs`。命名、去重与找回规则见[数据决定](decisions/data.md#原件)。
-- `notes::commit_files` 统一提交笔记、对话摘要和 MCP 技能写入。拿 `notes::WriteGuard` 后拍快照（`require_undo` 的写拍不成就不写），旧版复制进 `.pith/.write-<日志号>/`；原地改的新内容写在同目录的隐藏临时文件里、一次 `rename` 盖上去（正本没有不在的一刻），新建、改名的经暂存换入；失败用暂存的旧版换回。提交后记日志、更新索引。写到一半崩溃留下的暂存（`.pith/.write-*`、同目录的 `.write-*.pith-write.tmp`）放了一天以上的，下次往那个目录写时、启动时清（`notes::clear_stale_writes`）。写锁用进程内的 `notes::WRITING` 和跨进程的 `flock`，磁盘位置见[数据结构](schema.md#studio)。日志撤回（`notes::log_undo`）前逐级查这一回每个文件所在的文件夹，哪一级换成了软链接就不撤。
+- `notes::commit_files` 统一提交笔记、对话摘要和 MCP 技能写入。拿 `notes::WriteGuard` 后拍快照（`require_undo` 的写拍不成就不写），旧版复制进 `.pith/.write-<日志号>/` 并先记 `origins.json`（`old-N` 对应原位）；原地改的新内容写在同目录的隐藏临时文件里、一次 `rename` 盖上去（正本没有不在的一刻），新建、改名的经暂存换入；失败用暂存的旧版换回。提交后记日志、更新索引。写到一半崩溃留下的暂存（`.pith/.write-*`、同目录的 `.write-*.pith-write.tmp`）放了一天以上的，下次往那个目录写时、启动时清（`notes::clear_stale_writes`）：先核对原件，认得原位、父目录是实际目录、原位空着且日志未记成才用硬链接无覆盖放回，认不出或不能确认的保留不动。写锁用进程内的 `notes::WRITING` 和跨进程的 `flock`，磁盘位置见[数据结构](schema.md#studio)。日志撤回（`notes::log_undo`）前逐级查这一回每个文件所在的文件夹，哪一级换成了软链接就不撤。
 - `studio_watch.rs` 用 `notify` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听一层。事件按 `studio_index::TREES`（`Notes/`、`Chats/`、`Skills/`、`Reports/`、`Maps/`）交给索引，`Library/` 交原件扫描；`Sources/` 先 `sources::relocate` 认回挪过、改过名（含只改大小写）的原件，认回的新位置并进这一批，再 `kb::layer::sync_paths` 只同步动过的路径（大小写对不上的路径当不存在；`Sources/Web/search/` 下查不到网页记录的孤儿快照跳过、文件留着）；认回没扫完这一批留着重试，不往下同步：第 n 次失败后隔 1.25 秒 × 2^(n−1)、最长 5 分钟，等的时候新事件只并进这一批、不提前，成功一次或换了 Studio 归零（`studio_watch::sources_retry`）；每领一份前看停止。原文同步成功发 `source-layer-synced`：叫醒 PDF 读字和向量后台，前端让 `["graph"]` 缓存作废；入库文件夹叫醒队列。节流、补扫和锁竞争见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
 - `studio_index.rs` 收 `Notes/`、`Chats/` 的 Markdown、`SKILL.md`、`Reports/**/*.md` 和 `Maps/<名>/content.json`（`Maps/` 下的 `.md`、包里别的文件不收，顶层单个 `Maps/<名>.json` 作兼容入口照收；只取 `title`、`text`、`content`、`labels` 的字，原文编号只从真主题的 `pith.refs` 读（`maps::sources::topic_refs`）、写成 `[P12]`，题名是导图的名字），每份记下线的原样写法（`studio_links`）。按词找（`pith_search`、`studio_search`）只找笔记、对话、技能；报告和导图供脉和激活用。词索引沿用 `search.rs` 的分词，向量只给笔记的 `claim`、`answers`，服务未就绪时先建词索引，30 秒后再补向量。增量扫描收一个范围前先逐段核对大小写（`studio_index::exact_case`）：只改了大小写的旧拼法当已经不在、旧行删掉（只差 Unicode 归一的不算）。查相似笔记取余弦相似度至少 0.75 的前 5 篇，向量不可用时按词取前 3 篇；没有编号的笔记交回路径（`Notes/…md`），合并的 `drop` 也认这个路径。
 - 监听发现外部改动才另记日志。同进程以 30 秒内的写入记录去重，跨进程以日志最近 60 秒的路径与内容哈希去重。`Chats/Pith/` 的导出由 `chat/export.rs` 在后台写，不计外部改动。
 
 ## 脉
 
-- `graph.rs`（命令 `graph_get`）每次现算、不存，读 `search.studio_files`、`search.studio_links`、原文层和 `item_openalex`。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`（顶层一项）；原文属于文献库条目的按条目 `item:<uid>`，`Sources/` 的网页、文件 `source:<材料 uid>`。技能不是点。每个点带 `created`（建立时间：笔记、对话取 `studio_files.created`，报告、导图取文件夹里最早的一份，原文取进原文层的时间），给按时间重放。`graph_local { uid }` 给对话页右栏：中间是这段对话（还没写进 `Chats/Pith/` 就照对话现拼），亮着的是它引过的原文（看着的这一支回答里的 `cites`）加上脉上和它直接连着的点，灰的是每个亮点最大的两个邻居、一共最多十个。
+- `graph.rs`（命令 `graph_get`）每次现算、不存，读 `search.studio_files`、`search.studio_links`、原文层和 `item_openalex`。回收站里的条目和永久删掉附件留下的 `attachment_gone` 材料不出现在脉上，条目从回收站恢复后回来。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`（顶层一项）；原文属于文献库条目的按条目 `item:<uid>`，`Sources/` 的网页、文件 `source:<材料 uid>`。技能不是点。每个点带 `created`（建立时间：笔记、对话取 `studio_files.created`，报告、导图取文件夹里最早的一份，原文取进原文层的时间），给按时间重放。`graph_local { uid }` 给对话页右栏：中间是这段对话（还没写进 `Chats/Pith/` 就照对话现拼），亮着的是它引过的原文（看着的这一支回答里的 `cites`）加上脉上和它直接连着的点，灰的是每个亮点最大的两个邻居、一共最多十个。
 - 线：`link` 双链认笔记编号、文件名（不带 `.md`）、带路径的写法，文件名重了笔记优先；`cite` 把 `[P]`、`[W]` 编号经段落、网页块找到材料再找到点（正文、头部 `sources`、导图 JSON 里的字）；`wrote` 是对话头部 `notes` 写出的笔记；`paper` 是论文间引用（文献库条目经 OpenAlex 记下的 `referenced_works`，两头都在脉上时连 A → B，不为库外论文造点，画法同 `cite`）。
 - 大小 = 编辑次数 + 被几个点连过来（同一个点只算一次）。编辑次数：笔记取头部 `edits`（至少 1）；报告、导图数 `.pith/log.jsonl` 里碰过那个文件夹的记录（撤回不算，至少 1；导图编辑器自动存盘，同一张图同一个小时里的存算一次）；原文、对话是 1。
 
@@ -115,7 +117,7 @@
 ### 激活
 
 - `activate.rs`：一句话进来，四路候选——笔记向量、Studio 词索引（笔记、对话、报告、导图；先整句取最多 24 条文件命中，不够再按词补（`studio_index::query_kinds_loose`），整句的排前面；同一张导图、同一份报告合并后至多 12 个点）、原文段落向量、原文段落按词——各取至多 12 个，按名次融合（RRF，k = 60）取前 16 个送本机重排（低于 0.05 的丢掉），默认交回 8 个点。`mode`、`reranked` 照实报。
-- 时间：先取按词结果。本机服务探测、向量各批及超长重试、重排各批、可选的脉图查询和激活内的应用库锁共用一个绝对截止时间（`activate::BUDGET`，4 秒）。`LocalModels::ready_until` 只探测已开着的服务，两次探测合计最多 2 秒。每条 HTTP 请求按当时的余量设超时；向量来不及就用按词结果，重排来不及就留融合顺序。到点停止等被占用的应用库锁，按词查询仍可立即拿空闲锁；还在跑的 SQLite 查询到点打断（`activate::bounded` 用 `interrupt`，按词那步至少给 1 秒），这一步算来不及；调用方取 Studio 位置时的库锁和同步读文件仍可跑完。冲突稿（带 `.pith-conflict.json` 的导图）不进按词结果，也不当邻居。
+- 时间：先取按词结果。本机服务探测、向量各批及超长重试、重排各批、可选的脉图查询、取 Studio 位置（`activate::studio_until`）和激活内的应用库锁共用一个绝对截止时间（`activate::BUDGET`，4 秒）。`LocalModels::ready_until` 只探测已开着的服务，两次探测合计最多 2 秒。每条 HTTP 请求按当时的余量设超时；向量来不及就用按词结果，重排来不及就留融合顺序。到点停止等被占用的应用库锁，按词查询仍可立即拿空闲锁；还在跑的 SQLite 查询到点打断（`activate::bounded` 用 `interrupt`，按词那步至少给 1 秒），这一步算来不及；取 Studio 到点时，对话里放弃并记日志，MCP 的 `pith_activate` 报 `locked`；只有同步读文件仍可跑完。冲突稿（带 `.pith-conflict.json` 的导图）不进按词结果，也不当邻居。
 - 排序分三档：正常的、`as_of` 过期的（标「截至 …，可能已经过时」）、被别的笔记 `supersedes` 的（标「已被 … 推翻」）。沿每条取代关系补齐所有后继，遇到已经收过的就跳过；补来的也按自身档位排，标 `via: supersedes`。日期格式见[数据结构](schema.md#约定)，年补到年底、年月补到月底，早于今天往前 12 个月算过期（2 月 29 日往前一年取 2 月 28 日）。
 - 截到上限（`limit` 取 1–20）：先按顺序收前两档；被推翻的等至少一篇取代者已经留下才收。收到没有进展时找放得下的取代环，整圈留下再接着收。
 - 交回的点怎么读：笔记给编号，对话给路径，报告给命中那一章的路径，导图给导图名，原文给 `P` 编号。MCP 版末行提示笔记、对话、报告用 `pith_read`，导图用 `pith_map_read`（`map` 填导图名），原文编号用 `pith_read_source`。
@@ -136,14 +138,14 @@
 - 复制（`map_duplicate`）：校验传入的正本，在 `Maps/.duplicate-<26 位 UID>.pith-map.tmp` 里写正本、按相对路径复制原图的 `resources/`。资源沿用导入的大小和条目上限，逐层检查实际目录、文件，遇软链接或复制失败就清理暂存。复制与导入共用 `publish`，一次 `rename` 放入 `Maps/<名>/`，记 `create` 日志并更新索引，日志写失败就移回暂存。拍不成快照也能建图，拍成后可撤回整张图。
 - 导出：`.xmind` 把文件夹装回去；`manifest.json` 用 `ojson` 找到顶层 `file-entries` 补多出的图（没有这个键就在顶层加，别的字节不动），Pith 里新建的图新写 `metadata.json`、`manifest.json`。先写进排他创建、带 uid 的同目录临时文件，成了再 `rename`，失败只清这次的。`.mm`、OPML、Markdown 只导当前那张画布（序号越界报错）：字、备注、链接、标记、标签，画得出来的概要主题当作被概括范围所在父主题的子项排在后面；联系线、外框、样式、图不出。
 - Agent（`agent.rs`）：`pith_map_read` 交回 `rev`，由实际导图路径、正本戳、画布下标和 id 签出（正文第一行写明改的时候放进参数 `rev`）。卷能打开的大小写、Unicode 归一别名都按实际目录项取路径。`pith_map_edit` 改已有的图必须带，在写锁里核对，对不上交回 `stale`；`pith_map_patch` 的 `rev` 可选，带了就核对；`create` 不用带，收 `palette`（`ink` / `branches`）写进画布的 `pith.palette`。`pith_map_edit` 的 `sources`（3.4.0 第 6 期）给这张画布挂原文：只收 `sources::candidates` 里有的 key（和界面「挂原文」同一份），有空白、非字符串或不认得的 key 就整份退回；追加在已挂的后面、不重复，新建时挂在第一张画布；`pith_map_search` 不带 `q` 或 `map` 可列能挂的原文（可按题名筛选，100 本一页，给了 `map` 就标挂没挂）。Markdown 合并认主题编号（id 开头 6 位起、撞了加长）：没写编号的行是新主题，没出现的编号连子主题删掉，行首行尾的空白不算改动；不认得的字段、样式、位置、图片、标记原样带着；写锁里读正本、合并、整份写回，日志记是哪家客户端，没变不写。Markdown 的字面转义：`\`、`[`、`<`、`^` 处处转义，行首的 `#`、`-`、`>` 转义，换行写 `<br>`；新主题可以自起 `^名字`，同一份稿里的概要、外框、联系线引用它；富文本标题字没变就不动 `attributedTitle`。改动单的值查白名单（尺寸收数或「数字 + px / pt」，线宽可为 0、字号要大于 0；数字字重转成字符串再查；类名、结构名查枚举，收真图里有的 `handdrawn-*`），标题、备注、标签、联系线标题 4000 字封顶，整单 500 条、1 MiB。挪、删附着主题时，概要、外框的范围缩到剩下还在的主题，一个都不剩才删（连同指向被删概要的联系线）。改动单不设画布的布局选项。
-- 导图 AI 小窗（`maps/ai.rs`，3.4.0 第 6 期；为什么见[导图决定](decisions/map.md#导图里的-ai)）：
-  - 每次开窗以随机 `session` 调 `map_ai_open`，绑定导图和画布。所有小窗命令带该标识。发话只认打开的这一间且一次只答一句。关房立即清给模型的 `history`、给界面的 `shown` 和实时 `live`，同时取消在跑的回合。⌘Q 或菜单退出时和首页共用收尾时限，等模型与搜索用量记账。红点关闭只隐藏窗口。
-  - `map_ai_send` 记下就返回，后台线程跑 `run_turn` → `harness::run_main`（用途 `map_ai`，无对峙 Hook），界面每 300 毫秒轮询 `map_ai_live`，`map_ai_stop` 置停止标记。初始化校验四种类型，把书名、导图名、画布名和范围放进转义过的 JSON 数据块。点评这一回不给写工具。
-  - 模型用设置里的「导图」，空着或不能用就退回「对话」。`MapEnv` 给共享工具传入本回范围。两件写工具按实际目录项和画布 id 校验，带本回读出的 `rev` 进写锁复核身份、版本和取消状态。读原文只收这张画布挂的材料，对照译文也查归属。搜索、读取 Studio 内容限 `Notes/`，技能经 `pith_skills`。
-  - 联网搜索同批串行过月上限、付费门槛和记账，按 `map_ai` 记。过门槛时交回工具错误，状态行提示「要确认 · 到首页」。搜索词、命中和 `[W..]` 只留小窗内存，不写快照和原文层。
+- 导图 AI 小窗（`maps/ai.rs`，3.4.0 第 6 期；小窗共用零件在 `aside.rs`：房间 `Rooms`、回合 `spawn`、数据块 `data_block`、确认改到首页 `confirm_elsewhere`；为什么见[导图决定](decisions/map.md#导图里的-ai)）：
+  - 每次开窗以随机 `session` 调 `map_ai_open`，绑定导图和画布（和阅读器侧栏共用 `aside::Rooms`，同时只开一间，关房错误码 `AI_SESSION_CLOSED`）。所有小窗命令带该标识。发话只认打开的这一间且一次只答一句。`map_ai_clear` 先叫停这一间，再拿 `notes::WRITING` 等已在写的落盘并记完戳，最后清 `history`、`shown` 和 `live` 并交回全部戳。⌘Q 或菜单退出时和首页共用收尾时限，等模型与搜索用量记账。红点关闭只隐藏窗口。
+  - `map_ai_send` 记下就返回，后台线程跑 `run_turn` → `harness::run_main`（用途 `map_ai`，无对峙 Hook），界面每 300 毫秒轮询 `map_ai_live`，`map_ai_stop` 置停止标记。初始化校验四种类型，把书名、导图名、画布名和范围放进转义过的 JSON 数据块，界面气泡只显示种类和范围（`init_shown`）。点评这一回不给写工具。
+  - 模型用设置里的「导图」，空着或不能用就退回「对话」。`MapEnv` 给共享工具传入本回范围。两件写工具按实际目录项和画布 id 校验，带本回读出的 `rev` 进写锁复核身份、版本和取消状态，写图前去掉画布上本来没有的 `W..` 编号（画布上已有的照留）。`pith_map_search` 在小窗里只认眼前这张画布、`q` 必填（不列全库）。读原文只收这张画布挂的材料，对照译文也查归属。搜索、读取 Studio 内容限 `Notes/`，技能经 `pith_skills`。
+  - 联网搜索同批串行过月上限、付费门槛和记账，按 `map_ai` 记。过门槛时交回工具错误，状态行提示「要确认 · 到首页」。搜索结果不存快照、不进原文层，只在这一窗按 `1.`、`2.` 顺着编号，不编 `[W..]`（要留出处写网址进备注）。
   - 工具箱 `Toolbox::for_map`：`calculate` 加 `MAP_TOOLS`（导图四件、`pith_read_source`、`pith_web_search`、`pith_search`、`pith_read`、`pith_skills`）里 Pith 这一家开着的；没有引擎工具和对话自留的其他工具，`delegated` 为真（写工具只给 Auto，`calculate` 不编号，问不了站主）。
   - 系统提示（`ai::system`）给画布位置、工具清单和规矩，另一块用站主在设置 › Agent「怎么做事」写的那段。书名和初始化范围只进初始化数据块，范围用来选材。
-  - 前端（`MapAi.tsx`、`ai.ts`）：⌘J 或 AI 按钮开合。位置大小和固定开关记在 `localStorage`。发之前提交正在改的字并存盘，回来核对会话和编辑器。小窗轮询、`studio-changed`、回到前台都可触发查戳。
+  - 前端（`MapAi.tsx`、`ai.ts`，对话页共用 `src/aside/`）：⌘J 或 AI 按钮开合。位置大小和固定开关记在 `localStorage`。发之前提交正在改的字并存盘，回来核对会话和编辑器。小窗轮询、`studio-changed`、回到前台都可触发查戳。镜头「看全」和 `reveal`（`camera.ts`）让开格式栏和 AI 小窗（`.m-ai`，取旁边剩下最大的一块，剩不到三分之一不让）。
   - 撤销一步：后端在写锁内把写成功的正本戳登记进 `live.writes`，回合结束也带回；前端读到磁盘版后按戳归入唯一回合，只有命中的版本走 `MapEditor.adopt`。同回连续写算一步，字段面板推迟重读时保留待接收的戳。外部版本走 `load`；本地也改过时先另存冲突稿。
 - 前端存盘（`save.ts`、`source.ts`）：停手 3 秒存（正在原位改字时先不带没提交的字），换图、离开、失焦、隐藏、关窗口、导出、退出前先提交再存；写和查在一把锁里排队；撤销栈 100 步。窗口回到前台或收到 `studio-changed` 时查戳，字段小窗开着就推后，已经发出的读取回来也先不换图，关窗后补查。打开和安静重读用和快照一样的序列化作基线，版本戳取后端的值。
 - 冲突：戳不符时本地无改动就重读，有改动就用 `map_duplicate` 建「<原名> 冲突稿」（原名截到 76 字，资源地址沿用），等待期间再改用 `map_save` 更新同一份正本，然后换磁盘版并报冲突稿的名字。冲突稿文件夹里放隐藏标记 `.pith-conflict.json`（`{"from": 原图名}`，`maps::CONFLICT_MARK`，不进索引、导出 `.xmind` 不带）：冲突稿不进激活（脉页、导图列表照常有它）；存冲突稿时先从原图的 `resources/` 补正本里引用、自己没有的图（只补平铺的图片文件、20 MiB 以内，补不上只记日志，`maps::fill_images`）；改名就去掉标记，当成留下的正常导图。老的冲突稿没有标记。显式存盘在排队前记下冲突状态和次数，排队时已有或遇到冲突就回 `false`，依赖存盘的切图、导出、删除等停下，闲时存盘继续。
@@ -187,10 +189,10 @@
 ## 模型网关
 
 - Agent 循环经 `gateway::meter::send` 按最坏情况查月上限，再调用 `Model::send`（`HttpModel` 或模拟）。用量按 `gateway::catalog` 的价目记账，OpenRouter 回报实际费用时用回报值。
-- 月上限只有 `agent::usage::fits` 一处查，对话（含子代理）、导图小窗、联网搜索和付费取页后备、智能导入的付费搜索和模型那一步、引擎按次计费的工具、估价都调它，到了就不发（花钱卡也不放行）；回答以「月上限」结束、后面跟原因。账本是 `agent/usage.jsonl` 加引擎共用账本里 Pith 自己的 Mathpix 行；引擎账本里 Tavily 那份 3.4.0 起不读（各 App 共用，Pith 不用 Tavily 了）。
-- 占额（`Ledger::reserve_as`）：在同一把锁里查月上限（已花 + 正在路上的 + 这一次最坏）、算同一用途最近 24 小时已花加正在路上的（给 `perms::Spend` 判门槛），再占上；等确认、联网都在锁外。占的额由 `Hold` 在结束、出错、取消时放掉。正在路上的只在本进程里记，本机 MCP（另一个进程）和 App 之间不互相看见。
+- 月上限只有 `agent::usage::fits` 一处查，对话（含子代理）、导图小窗、阅读器侧栏、联网搜索和付费取页后备、智能导入的付费搜索和模型那一步、引擎按次计费的工具、估价都调它，到了就不发（花钱卡也不放行）；回答以「月上限」结束、后面跟原因。账本是 `agent/usage.jsonl` 加引擎共用账本里 Pith 自己的 Mathpix 行；引擎账本里 Tavily 那份 3.4.0 起不读（各 App 共用，Pith 不用 Tavily 了）。
+- 占额（`Ledger::reserve_as`）：正在路上的占额记在 `agent/usage-held.jsonl`，读已花、读各进程在途、判月上限（已花 + 在途 + 这一次最坏）、算同一用途最近 24 小时已花加在途（给 `perms::Spend` 判门槛）和占额都在 `agent/usage.lock` 的排他文件锁里（同进程线程先过进程内互斥锁）；等确认、联网都在锁外。占的额由 `Hold` 在结束、出错、取消时放掉；放回拿不到锁就记进进程内待补放清单，下次拿锁写回成功后再清。拿锁时收回已退出进程（`kill(pid, 0)`）和占了 6 小时以上的记录；拿不到锁（等 5 秒）、读不了写不进或文件损坏时付费调用先停（损坏文件在锁里留可读行重建）。联网花钱卡同意后在锁里复核这笔占额是否仍在，已过期则按当下报价、月份和预算重新占（报价上涨则要求重新确认）。
 - 账本写不进：这一笔留在进程里（回答照样留下，底部标「$x 没记上账」），同一本账之后的付费调用先停（报「用量账本写不进……付费调用先停」），能写了先补记再放行。没记上的只在内存里，App 退出就丢（引擎自己记的共用账本里还有一份）。
-- 预设包含模型、思考档和说明。「用在哪」给对话、导入文献库、子代理的简单、重活、审查和导图（3.4.0 第 6 期）各选一个预设（`model.slots`）。升级时给缺的子代理格补推荐值；「导图」不推荐、空着，空着或模型没密钥时退回「对话」格（`Setup::map_pick`）。
+- 预设包含模型、思考档和说明。「用在哪」给对话、导入文献库、子代理的简单、重活、审查、导图（3.4.0 第 6 期）和阅读（3.4.0 第 8 期）各选一个预设（`model.slots`）。升级时给缺的子代理格补推荐值；「导图」和「阅读」不推荐、空着，空着或模型没密钥时退回「对话」格（`Setup::map_pick`、`Setup::reader_pick`）。删掉正在用的预设不拦截：占用的格子清空并照没设时退回（推荐还在用推荐，否则对话、导入退回日常或首个，导图、阅读、子代理清空，运行时跟对话）。
 - `gateway::presets::choose` 依次取这段对话换过的预设、「对话」格（`Slot::Chat`）、「日常」、清单上第一份。空的和已删的预设跳过，清单为空时用内置推荐。
 - 私有数据（思考签名、密文）只回放给同一来源（同一家、同一个模型），换了就丢；Anthropic 只看是不是同一家，换 Claude 模型照发。
 - **思考块绑着前文**：Claude 5 系的签名记着前面全部内容，前文变了再发就报错。`harness/bind.rs` 每次发之前和上一次比，从第一处不同起拿掉后面 Anthropic 的思考块。任何改发出去前文的地方（`clear`、`images::cap`）都走它。
@@ -205,42 +207,47 @@
 - 发给模型的对话只往后追加（`sent` + `transcript`）；`sent`、`transcript` 不给前端。Markdown 导出写当前分支，头部 `model` 取最后一条回答记下的 `apiModel`（服务报的模型编号；老回答只有显示名的，模型清单能唯一对上才补），`notes` 收这一支主模型和子代理存成的笔记编号，只留 Studio 里还在的。
 - 同一批工具：只读的并行，会改东西的照模型写的顺序，ASK 卡最后过闸门等站主。
 - **一支对话**：消息有 `parent_id`，`conversations.leaf_id` 是看着的那一支的末尾；`history()` 只走这一支。重答在站主那句下加一版；那一回改了文件且能撤销的，自动先撤销。
-- **引用编号整段对话连着编**（`chat::numbers`）：模型写 `[P123]`（原文）、`[W12]`（网页）、`[C1]`（计算），存的时候照这一支的表换成 `[n]` 写死。老对话第一次读时 `numbers::backfill` 重排，核对不上的整条不动。页边注的「原文」点开原文面板（`kb_passage_where` 找到材料）。
-- **证据账**（`chat::evidence`）：存回答时扫 `transcript`，记「真读到过」的编号和原话。只有工具真交回那一段原文才算（`evidence::delivered`）；正文里本来带的编号交回前换成全角（`kb::cite::defang`）。右栏、`@` 旧对话只认看着的这一支（`evidence::on_branch`）。
+- **引用编号整段对话连着编**（`chat::numbers`）：模型写 `[P123]`（原文）、`[W12]`（网页）、`[C1]`（计算），方括号里逗号、顿号、分号、斜线（`[P12/P13]`）都认作分隔（`kb::cite::SEPS`），存的时候照这一支的表换成 `[n]` 写死。老对话第一次读时 `numbers::backfill` 重排，核对不上的整条不动。页边注的「原文」点开原文面板（`kb_passage_where` 找到材料）。
+- **证据账**（`chat::evidence`）：存回答时扫 `transcript`，记「真读到过」的编号和原话；`cited_in` 也扫 auditor 反方意见里引的编号（worker 摘要不算）。只有工具真交回那一段原文才算（`evidence::delivered`）；正文里本来带的编号交回前换成全角（`kb::cite::defang`）。右栏、`@` 旧对话只认看着的这一支（`evidence::on_branch`）。
 - **压缩**（`chat::compact`）：到模型上下文 80% 先压，留最后两回，较早的交给这段对话的模型写摘要，存进 `chat_summaries` 后不再变（缓存稳）；原消息不改。反复压由 `compact::due` 控制。
-- **一回之内收起旧结果**（`harness/clear.rs`）：只改要发的那份，`transcript` 原样。
+- **一回之内收起旧结果**（`harness/clear.rs`）：只改要发的那份，`transcript` 原样。兜底 `clear::cap`：单份工具结果超过价格台阶 1/4（最近几次也算）就截到该长度并标「截了」，截法确定、前缀不变。
 - **ASK 卡**（`harness/ask.rs`）：参数照 Claude Code 的 AskUserQuestion。先把这一回存下再等站主；卡有随机号，答的时候核对，对不上回 `CARD_GONE`。回答线程收尾靠 drop guard，panic 也不把对话卡死。
+- **状态行**（`src/chat/Status.tsx`）：首页、导图小窗和阅读器侧栏共用；连着同名（同图标、同字）的几格并成一格并标次数，隔着子代理组的不并，子代理组内同样并。
 
-**子代理**。对话自留工具 `delegate` 按角色选预设，缺预设或密钥时退回当前对话的预设。子代理用同一个 `harness::run_into`（不带对峙 Hook）、`ChatEnv`、月上限、取消标志和轮数设置。子代理到了月上限交回「结束：未完成：<原因>」，主循环接着发也停在月上限。同批最多四个并行，主工具的写入按原顺序单独执行。子代理从任务和固定底座开始，交回摘要、实际产出、读到的原文编号和用量。主对话存交回结果，用量计入本回答和对话账，状态行按子代理分组。
+**子代理**。对话自留工具 `delegate` 按角色选预设，缺预设或密钥时退回当前对话的预设。子代理模型建不起来，或在任何工具结果产生以前报 `Auth` / `Busy` / `BadRequest` 时，换当前对话的模型重试一次（状态行标「退回对话 · <模型>」，费用、token 与步骤合并）；已有工具结果时不再换模型重跑，原样交回保留已落盘的改动和产出；月上限（`Budget`）和断网（`Network`）不重试。子代理用同一个 `harness::run_into`（不带对峙 Hook）、`ChatEnv`、月上限、取消标志和轮数设置。子代理到了月上限交回「结束：未完成：<原因>」，主循环接着发也停在月上限。同批最多四个并行，主工具的写入按原顺序单独执行。子代理从任务和固定底座开始，交回摘要、实际产出、读到的原文编号和用量。主对话存交回结果，用量计入本回答和对话账，状态行按子代理分组。
 
-**导图小窗**（3.4.0 第 6 期）。不进库地跑一段同样的 `harness::run_main`（不带对峙 Hook），工具箱、环境和不存的做法见[思维导图](#思维导图)「导图 AI 小窗」。
+**导图小窗与阅读器 AI 侧栏**（`aside.rs`、`maps/ai.rs`、`reader/ai.rs`）。两者共用 `aside::Rooms`（不进库、不写 `Chats/Pith/`、不进脉，同时只开一间，关房码 `AI_SESSION_CLOSED`），都跑 `harness::run_main`（不带对峙 Hook），付费搜索过门槛交回 `map_search_confirmation`、状态行标「要确认 · 到首页」。导图小窗见[思维导图](#思维导图)「导图 AI 小窗」。阅读器 AI 侧栏命令为 `reader_ai_open`、`reader_ai_send`、`reader_ai_live`、`reader_ai_stop`、`reader_ai_clear`（`reader/ai.rs`）：
+- 每句后附 `<reading>` JSON 块（`reading_block`：`source`、`at`、`selection` 最多 2000 字、`passages` 书从可见首段到章末、PDF 当前物理页最多 6000 字、`more`；书的首页给最多 80 章目录）。
+- `ReaderEnv` 包一层 `ChatEnv`，笔记只读（`pith_search` 强制 `kinds: ["note"]` 且拒空词，`pith_read` 只认笔记编号或 `Notes/` 路径），`pith_read_source` 不限哪份原文。
+- 工具箱 `Toolbox::for_reader`：`calculate` 加 `READER_TOOLS`（`pith_read_source`、`pith_search`、`pith_read`、`pith_web_search`、`pith_web_fetch`、`pith_web_find`、`pith_skills`）里 Pith 开着的，再按非写工具兜底，`delegated: true`。模型取「阅读」格，退回「对话」时状态行首格标「阅读 · 退回对话」。用途 `reader_ai`（模型与联网搜索都记此项，`pith_web_search` 走内存序号不存快照，`pith_web_fetch` 照工具原样存 `Sources/Web/`）。
+- 前端在 `src/aside/`，接在读书页（`ChatScreen.tsx` 的 `BookThread`，可见段发话时现算）和 PDF 阅读器（`reader/Reader.tsx`，带物理页）；宽度记 `localStorage`（`pith.reader.ai.width`）；引眼前这份原文的编号就地跳转点亮，引别的原文在阅读器上浮出原文面板（`source.over`）。
 
 **对峙 Hook**（`harness/confront.rs`，3.4.0 第 4 期；为什么见[决定](decisions/agent.md#对峙-hook)）。只在首页对话的主循环（`harness::run_main`，`chat::run` 照设置键 `agent.confront` 传开关，没写算开，`agent::confront_in` 一处读、`agent_confront_set` 写）。
 - 开关开着时系统提示多一条（`prompt::system_chat`）：回复是结论时第一行只写 `[结论]`（全角 `【结论】` 也认），写结论前先派 auditor，一回最多两轮。
-- 记号：流式输出由 `confront::Head` 攒住开头几个字，是记号就去掉（连同后面的换行）；`harness::answer_text`、导出（`chat/export.rs`）也去掉；开关关着照样去掉；`transcript` 里留原样。
-- 退回：一轮没有工具调用、标了结论、工具箱里有 `delegate`、这一回还没有成功交回的 auditor：发 `Event::Reset`、状态行加「退回：先对峙」（`cite`），往对话追加一条程序的话（`confront::NUDGE`，user 消息），接着循环。一回最多退回两次。注定白退的不退、直接放行：这一轮或下一轮是最后一轮（不许调工具）、这一回派的 auditor 被月上限挡过（交回「未完成」）。没对峙就放行的（退回满了、上面两种）`Outcome::unconfronted` 记一笔（存进 body，接着开的一回和停下那一回的并起来，界面不显示）。退回之前写的不算回答：`answer_text` 连「一段都没有就取最后一条有字的」那一步也只看最后一次退回以后的，退回以后没写出新回答就停了（月上限、停、出错、停在 ASK 卡上先存），正文是空的。
+- 记号：流式输出由 `confront::Head` 攒住开头几个字，是记号就去掉（连同后面的换行）；`harness::answer_text`、导出（`chat/export.rs`）也去掉；开关关着时开头的 `[结论]` 照样去掉（中途开关不乱、导出和重算一致）；`transcript` 里留原样。
+- 退回：一轮没有工具调用、标了结论、工具箱里有 `delegate`、这一回还没有成功交回的 auditor：发 `Event::Reset`、状态行加「退回：先对峙」（`cite`），往对话追加一条程序的话（`confront::NUDGE`，user 消息），接着循环。一回最多退回两次。注定白退的不退、直接放行：这一轮或下一轮是最后一轮（不许调工具）、这一回派的 auditor 没跑成（结束为 `Error` 或 `Budget`，含鉴权、额度、断网、月上限；开关开着时在它的结果后接 `confront::failed`「不用再派」那句，续答由 `confront::tally` 从存下的对话恢复，不再退回）。没对峙就放行的（退回满了、上面两种）`Outcome::unconfronted` 记一笔（存进 body，接着开的一回和停下那一回的并起来，界面不显示）。退回之前写的不算回答：`answer_text` 连「一段都没有就取最后一条有字的」那一步也只看最后一次退回以后的，退回以后没写出新回答就停了（月上限、停、出错、停在 ASK 卡上先存），正文是空的。
 - 两轮：一回里 auditor 成功交回（「结束」是做完、到轮数上限、打转收尾）最多两次，再派的那次 `delegate` 不跑、回「这一回已经对峙两轮了」（worker、member 照旧）。「这一回」从站主最后那句话算起，程序退回的那条不算站主的话；ASK 卡答了接着开的一回从存下的对话里数（`confront::tally`）。
-- 反方意见：每次 auditor 成功交回，摘要（开头的 `[结论]` 去掉）、模型（接口名和在模型清单里的显示名）、第几轮收进 `Outcome::rebuttals`，存进回答 body 的 `rebuttals`（编号和正文一起换成 `[n]`，`body::cite_text`；旧回答没有这一项）。实时那份：`delegate::run` 交回时就经 sink 发 `Event::Rebuttal`（`chat_live` 的 `rebuttals`），不等同一批别的工具；主循环用 `confront::Release` 接住、轮数照派的先后接着这一回已有的编（同一批里先派的 auditor 还没交回，后派的先交回也等它），和存下的、照对话重算的一样。接着开的一回：实时那份和存下的都照停下那一回的对话加上补上的那一批结果重算（`confront::rebuttals_in`；和 ASK 卡同一批的 auditor 结果在补上的那一批里）。界面在正文下面单独一块「反方 · auditor · 模型」，几轮时每轮前标数字；最新那条回答的块尾「再来一轮」发一句「再和 auditor 对峙一轮」（新的一回）。导出写在那条回答后面（`### 反方 · auditor · 模型`；正文空、只有反方的回答照样写）。
-- 开关关着：不加那一条、不退回、不限 auditor 次数；反方块照样显示。
+- 反方意见：每次 auditor 成功交回，摘要（开头的 `[结论]` 去掉）、模型（接口名和在模型清单里的显示名）、第几轮收进 `Outcome::rebuttals`，存进回答 body 的 `rebuttals`（编号和正文一起换成 `[n]`，`body::cite_text`；旧回答没有这一项）。实时那份：`delegate::run` 交回时就经 sink 发 `Event::Rebuttal`（`chat_live` 的 `rebuttals`），不等同一批别的工具；主循环用 `confront::Release` 接住、轮数照派的先后接着这一回已有的编（同一批里先派的 auditor 还没交回，后派的先交回也等它），和存下的、照对话重算的一样。接着开的一回：实时那份和存下的都照停下那一回的对话加上补上的那一批结果重算（`confront::rebuttals_in`；和 ASK 卡同一批的 auditor 结果在补上的那一批里）。界面在正文下面单独一块「反方 · auditor · 模型」（几轮模型不同时块头不写模型名，每轮上方各自标模型名），几轮时每轮前标数字；最新那条回答的块尾「再来一轮」发一句「再和 auditor 对峙一轮」（新的一回）。导出写在那条回答后面（`### 反方 · auditor · 模型`；正文空、只有反方的回答照样写）。
+- 开关关着：不加那一条、不退回、不限 auditor 次数；反方块照样显示，开头的 `[结论]` 照样去掉。
 
 ## 工具权限
 
 - 设置 › Pith 工具的第一列是 Pith。只读项用开关；写工具在 `harness/perms.rs` 取 Never、Ask、Auto，底部「对话」组含换预设和起项目。外部各列用开关，按家保存在 `tool_access`。
-- 对话权限存于 `agent.permissions`。Never 从工具箱移除，Ask 按确认的内容执行，能撤的默认 Auto，不能撤的默认 Ask。已有的旧工具名读成新名，保存时清掉退役键。能撤的 Studio 写入用对应的日志记录撤销，文献库和预设沿用各自的撤销。排版等工具的只读动作直接执行。卡出来以后站主把这件工具改成 Never 或关掉，再点同意也不执行（`perms::settle` 作废这张卡）。
-- 子代理和导图小窗的写工具由 `harness/perms.rs` 筛到 Auto。项目内的文件写入沿用快照和项目的笔，遇到要站主确认的操作交回主模型（导图小窗里请站主到首页对话里做）。
+- 对话权限存于 `agent.permissions`。Never 从工具箱移除，Ask 按确认的内容执行，能撤的默认 Auto（含 `pith_report_typeset`），不能撤的默认 Ask。已有的旧工具名读成新名，保存时清掉退役键。能撤的 Studio 写入用对应的日志记录撤销，文献库和预设沿用各自的撤销；交给界面时，已在文献库用 ⌘Z 撤掉的改库行自动显示为已撤（`chat::perms::show_undone_steps`），⌘⇧Z 重做后恢复。排版等工具的只读动作直接执行。卡出来以后站主把这件工具改成 Never 或关掉，再点同意也不执行（`perms::settle` 作废这张卡）：确认时现读当前权限设置（文献库、换预设在写事务内复核），项目写回卡与 Word 逐段卡改用当前引擎清单复核（Word 提交前再核一次）。
+- 子代理、导图小窗的写工具由 `harness/perms.rs` 筛到 Auto（阅读器侧栏不给写工具）。项目内的文件写入沿用快照和项目的笔，遇到要站主确认的操作交回主模型（导图小窗和阅读器侧栏请站主到首页对话里做）。
 - 花钱的确认由 `perms::Spend` 判定：一次超过 $3、算不出费用、同类 24 小时累计（连正在路上的，见[模型网关](#模型网关)的占额）超过 $20 时先问。月上限不问、直接不调（占额那一步就挡下）。MCP 代调另走[引擎的报价和放行规则](decisions/engine.md)。
 
 ## 技能
 
 - 唯一名录是 `Studio/Skills/<名字>/SKILL.md`。设置 › 技能提供新建、改、删、撤销和「自己用」。关掉「自己用」后仍可用 `/技能名` 点名，旧对话的命令原样保留。编辑旧对话里用过已经没有的 `/名字`（3.4.0 以前的 `/format:*`、退役的项目技能）重答时，给模型一句这个命令没了（排版的指去 `/pith-format`），不静默丢掉（`chat::body` 的 `gone_command`）。
-- 内置技能两种：`pith-thesis`、`pith-survey` 带原生报告模板，由 `reports/templates.rs` 在启动、列模板、排版前核对，和内置的不一样就恢复成内置的、设成只读（0444）；其余（`pith-curate`、`pith-scripts`、`pith-format`、`pith-maps`、`pith-review`）由 `chat::handbook::seed_skills` 逐个 Studio 种（记在设置键 `skills_seeded`），站主改过的不覆盖、删掉的不再种。学校排版的三步在 `pith-format`，删这个技能时保留同目录的 `规范/`。新项目模板只建项目骨架。
+- 内置技能两种：`pith-thesis`、`pith-survey` 带原生报告模板，由 `reports/templates.rs` 在启动、列模板、排版前核对，和内置的不一样就恢复成内置的、设成只读（0444）；其余（`pith-curate`、`pith-scripts`、`pith-format`、`pith-maps`、`pith-review`）由 `chat::handbook::seed_skills` 逐个 Studio 种一次（按内容 SHA-256 记在设置键 `skills_seeded`），站主没改过（等于种入时或以前任一版内置内容）的启动时跟着内置换新版（3.3.0 只读 `pith-format` 先放开写权限再换），改过或删掉的不动。学校排版的三步在 `pith-format`，删这个技能时保留同目录的 `规范/`。新项目模板只建项目骨架。
 
 ## 项目和快照
 
 - **路径一律先规范化**（`project/roots.rs`）：拒 `/`、家目录、数据目录、`~/Zotero`、`~/Pith`、`~/Pith Dev`、`~/Library`、点文件夹等，Studio 里照 Studio 的规矩（`SEALED` 那几个、Studio 本身、`Projects/` 本身不行）；禁区名单只有 `roots::off_limits` 一份，文献入库也从它取；解软链接只用 `roots::real`。软链接指到项目外的不读。
 - 项目模板是文件（`defaults/init/<类型>/`，`build.rs` 编进 App）。`init::create` 只往空文件夹或新文件夹写骨架，有东西的一个文件不加。默认位置 `<Studio>/Projects`。
-- 项目文件工具只在项目里的主对话给。读都先 `canonicalize`、必须在项目文件夹里。改文件只有引擎工具交回新文件这一条路（`project/write.rs` 的 `resolve_write`、`place`、`commit`）：只写能改的文件夹、不写 `.git`、一批全写或全不写；同一项目同一时刻只一段对话能改（`project/workers.rs` 的「笔」，拿不到就排队）。
-- **快照和撤销**（`project/undo.rs`）：每个能改的文件夹一个 bare 影子仓库在 `数据目录/snapshots/`；什么算不拍只有 `undo::ignored` 一处；撤销不删新建的文件，只挪回或挪进 `trash/`。超过 30 天由 `sweep.rs` 清掉，撤不了会明说。Studio 的快照同一套，放 `snapshots/studio/`。
+- 项目文件工具只在项目里的主对话给。读都先 `canonicalize`、必须在项目文件夹里。改文件只有引擎工具交回新文件这一条路（`project/write.rs` 的 `resolve_write`、`place`、`commit`）：只写能改的文件夹、不写 `.git`、一批全写或全不写；确认前记下已有目标，确认后再核原先空着的目标路径，发现已有文件就整批不写，新建目标以不覆盖的硬链接提交；同一项目同一时刻只一段对话能改（`project/workers.rs` 的「笔」，拿不到就排队）。
+- **快照和撤销**（`project/undo.rs`）：每个能改的文件夹一个 bare 影子仓库在 `数据目录/snapshots/`；什么算不拍只有 `undo::ignored` 一处，是否被快照盖住按实际拍下的「之前」快照核对（`Pre::covers`）；撤销不删新建的文件，只挪回或挪进 `trash/`。超过 30 天由 `sweep.rs` 清掉，撤不了会明说。Studio 的快照同一套，放 `snapshots/studio/`。`undo_round`（`project/act.rs`、`chat::store::last_step`）找最近一条还有未撤改动的回答，先撤项目文件那一回，再倒序撤同一回答里 Pith 工具写进 Studio 的改动；日志已轮转掉的标 `undoable: false`，整回只剩过期日志时继续撤更早的一回。
 
 ## 命令行工具
 
@@ -267,7 +274,7 @@
 - 暂缺（状态 `missing`）：读的时候文件不在或不是这份内容，一小时后再排；`Sources/` 里的文件回来（同步看到它没变或刚认回）马上再排（`store::missing_back`）。本机 PDF 读完字没切成块的，下次 `layer::sync` 开头补切，写事务里先核对材料仍指向同一份 PDF SHA，再写段落和切块记录。
 - 文献库 PDF 失去附件时只清 `attachment_id`，段落、物理页码留着（`kb::pdf::detach_attachment`）。
 - 页图给能看图的模型（`gateway::images`）：存成文件，对话只记 SHA-256；一次请求最多带最近 16 张；看不了图的模型没有这些参数。
-- 联网只在 Rust 里：做法以 `web/mod.rs` 开头为准。`pith_web_search` 调 engine-web 的 `web_search`（中文自动走 DeepSeek、后备百度千帆，别的走 Parallel）和 `web_papers`（OpenAlex 论文），首页和 MCP 的结果存快照进 `Sources/Web/search/` 并进原文层，每条一个 `[W..]` 编号，结果里的网址记入 `SeenUrls` 供 `pith_web_fetch` 取全文。对话里的 `pith_web_fetch` 只取这一支出现过的网址（守 robots.txt，不取本机和内网），真接口模式下走 `via: "auto"`，本机取不到时自动换 Parallel Extract / DeepSeek Fetch；模拟模式只走本机与合成接口。按次付费调用在真接口模式下过 Pith 月上限和 `perms::Spend`，`usage` 与 `extra_usage` 记入 Pith 用量账（`chat_web`）并同步写引擎共用账本；密钥给 `parallel`、`qianfan`、`openalex`、`deepseek`，不给 Tavily。取回的页存进 `Sources/Web/`，段落进原文层。
+- 联网只在 Rust 里：做法以 `web/mod.rs` 开头为准。`pith_web_search` 调 engine-web 的 `web_search`（中文自动走 DeepSeek、后备百度千帆，别的走 Parallel）和 `web_papers`（OpenAlex 论文），首页和 MCP 的结果存快照进 `Sources/Web/search/` 并进原文层，每条一个 `[W..]` 编号，结果里的网址记入 `SeenUrls` 供 `pith_web_fetch` 取全文；导图小窗和阅读器侧栏的搜索不存快照、不编 `[W..]`，只在这一窗按序号参考。对话里的 `pith_web_fetch` 只取这一支出现过的网址（守 robots.txt，不取本机和内网），真接口模式下走 `via: "auto"`，本机取不到时自动换 Parallel Extract / DeepSeek Fetch；模拟模式只走本机与合成接口。按次付费调用在真接口模式下过 Pith 月上限和 `perms::Spend`，`usage` 与 `extra_usage` 记入 Pith 用量账（`chat_web`）并同步写引擎共用账本；密钥给 `parallel`、`qianfan`、`openalex`、`deepseek`，不给 Tavily。取回的页存进 `Sources/Web/`，段落进原文层。
 - 联网的钱：月上限到了不调（卡也不放行）；每次调用记了账的钱（失败的也算）放在 `ToolOut.cost_usd`，并进这一回的 `Outcome.cost_usd` 和 `delegate` 交回的用量，回答底部的用量连它；账本写不进照[模型网关](#模型网关)那条。论文的时限（天、周、月、年）一律按出版年份：从「今天往前 1 / 7 / 31 / 366 天」那天所在的年份起算（年初搜最近一月也带上去年的）。Pith 调 `web_search` 一律 `depth: fast`。
 - 联网补全：只发标识和题名；没打开时 Rust 拒绝联网；后台一次一条，读库、联网、写库分开拿锁。打开补全且填了 OpenAlex 密钥时，有 DOI 的条目查完 doi.org 后再经 `engine-web` 的 `openalex::Client` 免费按 DOI 取单篇（带联系邮箱 `mailto`，调用记入引擎账本），补空字段、冲突进待确认并存下 `item_openalex`（OpenAlex 编号与参考文献）；App 启动、填密钥和打开补全时在后台把已有 DOI 缺记录的条目排进队列补旧，不在后台花钱。
 
@@ -280,7 +287,7 @@
 
 ## 文献库、入库、备份
 
-- 文献库 ⌘Z（`edit/undo.rs`）：改数据的命令走 `edit/commands.rs` 的 `undoable`，在 SQLite session 里跑，changeset 压进 `AppState.history`（最多 100 步，只在本次打开期间）。任何冲突整步不做并清空这一摞；放完查外键，多出悬空行也整步回滚。不记 `settings`、`field_sources`、`reader_states` 等；永久删除、导入、整库恢复不可撤。
+- 文献库 ⌘Z（`edit/undo.rs`）：改数据的命令走 `edit/commands.rs` 的 `undoable`，在 `BEGIN IMMEDIATE` 写事务和 SQLite session 里跑，changeset 压进 `AppState.history`（最多 100 步，只在本次打开期间）。本机 MCP（`open_for_tools`，`AppState.apart` 为真）改库时在同一个写事务里记进 `library_steps`（最多 100 行，超过 7 天 App 启动时清）；App 压步、撤销、重做（`step_back`）都在同一个写事务里按 `id` 收取并删掉 `library_steps` 再应用撤销/重做，提交后才更新内存栈（提示带调用方家族名如「Claude · 改条目」，认不出的写「MCP」）。数据冲突只丢弃冲突的这一步，保留栈里其余步；放完查外键，多出悬空行也回滚；数据库读写或提交失败则整笔回滚，原栈和 `library_steps` 都保留。按号撤销（`revert_step`）也在写事务里保护，只撤指定步、把后来 MCP 的步留给 ⌘Z 收。不记 `settings`、`field_sources`、`reader_states`、`library_steps` 等；永久删除、导入、整库恢复不可撤（恢复时 `library_steps` 一起清空）。
 - 字段来源高低：站主 > 查到的 = 导入的 > 模型 > PDF 属性；站主改过或清空过的谁都不换（`field_sources`、`edit::By`）。
 - 文献入库（`import/intake/`）由后台线程跑队列，每步写回状态，重开可续。联网和读模型在库锁外。一次打开首次写库前备 `before-intake`。App 外壳 `App.tsx` 监听 `intake-changed`、`library-changed`，在任何一屏都更新入库和文献列表的查询缓存。
 - 入库一行六步（细节在 `import/intake/mod.rs` 开头）：**recognize**（读原件：DOI、arXiv、ISBN，PDF 属性的题名作者，前两页的字）→ **dedup** → **lookup**（有编号查 doi.org / arXiv / Open Library，没编号有可信题名查 Crossref；有 DOI 加 OpenAlex 单篇；不花钱）→ **search**（还缺题名、作者、年份才做：先 OpenAlex 按题名搜，照 Crossref 按题名同一个标准认上的当查到的，只在第 1 页开头对得上的当候选给模型；认不上再付费联网搜 `web::search::plain_hits`（只给 PDF），结果存进这一行的 `found.web`）→ **model**（还缺才调：「导入文献库」那一格照查到的各层、搜到的结果、第一页补齐、规范，查到的编号和来源的值不让改）→ **write**（字段先后 `user` > `lookup` = `import` > `model` > `file`）。联网补全关着时 lookup、search 都跳过。
@@ -288,14 +295,15 @@
 - 不收的地方（`intake::forbidden`）：`roots::off_limits`、当前数据目录、Studio 的 `SEALED` 那几个，挪了地方的数据目录按里面的标志认。这些地方不让收也不让盯。
 - 导入：先预览不写库；导入时先 `before-import` 备份，一个事务写入并核对，失败回滚并撤掉这次放进 `Library/` 的文件。
 - 升级和备份保留见[数据决定](decisions/data.md#migration-和设置键)。
-- 恢复：来源在锁外先升到最新版本并核对；锁里停联网补全、库代号加一、清撤销记录和入库运行状态、做「恢复前」备份、整库复制、重建索引，导出里的原件放回 Studio（不覆盖不同的）。主库打不开时原文件挪进备份目录再恢复，失败挪回。
+- 恢复：来源在锁外先升到最新版本并核对；锁里停联网补全、库代号加一、清撤销记录（内存那一摞和 `library_steps`）和入库运行状态、做「恢复前」备份、整库复制、重建索引，导出里的原件放回 Studio（不覆盖不同的）。主库打不开时原文件挪进备份目录再恢复，失败挪回。
 - 导出目录、恢复的保留项见[整库导出和恢复](decisions/data.md#整库导出和恢复)。
 
 ## 报告
 
 - `reports/mod.rs` 的 `typeset`：读大纲（YAML 头、章节链接、`- 目录`），各章过一遍检查（`layout.rs`：引用、图片、标题层级、链接），有问题整个退回；照模板交 engine-word 生成正文，毕业论文的封面和声明由 `pith_word::report::front` 拼在前面，页眉页脚的域由 `fields` 先算好；格式备注（`style_notes.rs`）套进模板副本或排完改那一段，再用引擎核对保真。
-- 版号取文件夹里的 `.docx`、`.pith/pristine/` 和 `record.json` 三处的最大号加一（站主删了最新那份 Word 也不复用旧号），硬链接落地不覆盖；`.pith/pristine/` 存原样副本，`.pith/record.json` 记文件和内容指纹、模板、各章 Markdown 的哈希和段号范围（`record.rs`）。排版前按锁文件 → 文件指纹 → 内容指纹 → 读回过的指纹判定站主改没改过。
-- 读回（`readback.rs`）调引擎 `word_readback`，改动按段号范围标到章。原生模板由 `templates.rs` 在启动、列模板、排版前核对并恢复只读；派生模板的元数据在 `.dotx` 的自定义属性里。
+- 版号取文件夹里的 `.docx`、`.pith/pristine/`、`record.json` 的记录与 `retired` 四处的最大号加一（站主删了或撤销过的版号都不复用），硬链接落地不覆盖（含 `sync_all`）；`.pith/pristine/` 存原样副本，`.pith/record.json` 记文件和内容指纹、模板、各章 Markdown 的哈希和段号范围（`record.rs`）。排版前按锁文件 → 文件指纹 → 内容指纹 → 读回过的指纹判定站主改没改过；最新一版没有自己留底、更低版本有时借最近低版的留底比对（首次认定时固定进 `pristine_from`）；最新一版文件哈希对不上且打不开按站主改过退回。
+- 排版记一条 Studio 日志（`reports::log_typeset`，不拍快照），撤销（`reports::undo_typeset`）用不等待的 `try_take` 拿报告锁避免与写章互锁：Word 未开且与留底 SHA-256 一致才移进废纸篓并删留底和记录（仍被另存稿 `pristine_from` 引用的留底与章段记录保留），版号记入 `retired` 不再用。
+- 读回（`readback.rs`）调引擎 `word_readback`，改动按段号范围标到章（第一章前面含大纲 YAML 2 字以上值的标 `大纲.md`）。原生模板由 `templates.rs` 在启动、列模板、排版前核对并恢复只读；派生模板的元数据在 `.dotx` 的自定义属性里。
 - 给碰不到本机文件的 Agent：`pith_report_write` 一次写 `Reports/<名>/` 里的一份 Markdown，照笔记的写法加锁、原子写、记日志可撤。为什么这样做见[报告决定](decisions/report.md)。
 
 ## Word

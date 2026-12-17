@@ -5,7 +5,7 @@
 - 阅读器套件 `@elenskye/engine-pdf-web` 是 Pith 自己存的一份（Pomelo 另存一份，引擎里不留）：源码在 `src/vendor/engine-pdf-web/source/`，`package.json` 用 `link:` 指它；改了跑 `scripts/engine-web.sh --build`。
 - PDFium 静态库不进 Git：`scripts/pdfium.sh` 把 agent-engine 的 `local/pdf/pdfium/` APFS 克隆（`cp -c`）到 `src-tauri/vendor/pdfium/`，不软链、不跨仓库指路径。
 - 引擎开关存 `<账本底>/engine/callers.json`，引擎工具次数以引擎的调用日志为准。引擎给的清单再经过 Pith 的许可筛选。详见[引擎接线](../architecture.md#引擎)。
-- Pith 经 MCP 代调的付费工具只有 Mathpix。须启用真实接口，并开该家 `pdf_mathpix` 和 `pdf_mathpix_quote` 两格。Pith 先走引擎报价，触发引擎确认门槛（单次超过 $3、该服务各 App 近 24 小时加上本次超过 $20 或无法报价）时请站主在 App 里自行操作，还须通过 Pith 月上限。支付用 Pith 的 Mathpix 密钥，账记在「Pith」名下。付费搜索留到 3.4.0 决定。另存规则见 [MCP 转出](agent.md#引擎工具的开关和转出)。
+- Pith 经 MCP 代调的付费工具只有 Mathpix。须启用真实接口，并开该家 `pdf_mathpix` 和 `pdf_mathpix_quote` 两格。Pith 先走引擎报价，触发引擎确认门槛（单次超过 $3、该服务各 App 近 24 小时加上本次超过 $20 或无法报价）时请站主在 App 里自行操作，还须通过 Pith 月上限。支付用 Pith 的 Mathpix 密钥，账记在「Pith」名下。联网搜索不走引擎的 `web_*`：对话和外部客户端都用 Pith 自己的 `pith_web_search`（外部客户端默认关、按家开，见[联网](agent.md)）。另存规则见 [MCP 转出](agent.md#引擎工具的开关和转出)。
 - 脚本里找旁边的仓库一律用相对路径（`../agent-engine`，可用环境变量覆盖），不写死绝对路径。
 - Word 的排版、读 Word 都用 engine-word；学校规范的提炼和计划（`format/extract.rs`、`planner.rs`）、引文、宏、模板（`crates/pith-word`）留在 Pith。
 - 学校规范排版的能力见 [Word](word.md#学校规范排版)。

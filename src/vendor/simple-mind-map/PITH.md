@@ -17,7 +17,7 @@
 - `src/core/render/node/nodeLayout.js` 支持 Pith 的最小框尺寸、文字内边距和垂直对齐，原文编号紧跟标题。`src/core/render/node/Shape.js` 限制圆角半径并支持胶囊。`src/core/render/node/Style.js` 给 Pith 节点图标传递主题文字色；标签文字用传入的颜色（原来写死白色）。
 - `src/core/render/node/nodeGeneralization.js` 让 Pith 概要节点沿用传入 UID。`src/layouts/Base.js` 在概要的 UID 顺序改变时更新实例，避免撤销或删除后沿用旧概要的 UID。
 - `src/plugins/RichText.js` 移除 Snow CSS 导入。Pith 使用无边框无底的 Quill 编辑层，接入画布缩放、失焦提交、Esc 取消、Enter 提交、Tab 加子主题及输入法事件。向 Pith 编辑器交回标题和结束方式，由编辑器记录历史。保留 Quill 的编辑快捷键和原位编辑逻辑。
-- `src/core/render/Render.js` 在 Pith 模式同步测量输入中的文字，随渲染更新编辑框位置。`index.js` 销毁时清理待执行的渲染定时器。
+- `src/core/render/Render.js` 在 Pith 模式同步测量输入中的文字，随渲染更新编辑框位置。`src/plugins/RichText.js` 的 `updateTextEditNode` 在原文字藏着时先显示再量，量不到就不挪。`index.js` 销毁时清理待执行的渲染定时器。
 - 没用到的插件和工具不带：`src/plugins/` 只留 `RichText`（联系线、外框、拖动、键盘、搜索、框选、触摸由 Pith 的编辑器自己做），`src/utils/` 去掉 `AutoMove`、`simulateCSSBackgroundInCanvas`。
 - `src/constants/defaultOptions.js` 去掉已删插件独用的默认配置，库内仍读取的保留。
 - `src/layouts/Pith.js` 的组织图竖列为概要留出高度；思维导图量分支时跳过独立定位的后代。

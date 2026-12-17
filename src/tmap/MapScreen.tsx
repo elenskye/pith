@@ -76,12 +76,12 @@ export default function MapScreen() {
   })) ?? [];
   const hasBooks = !!books.length;
 
-  // 编辑器先建好、格式栏后挂上：换了编辑器或开合格式栏后按新的可见区域再看全一次（刚打开的不带动效）
+  // 编辑器先建好、格式栏后挂上：换了编辑器、开合格式栏或 AI 小窗后按新的可见区域再看全一次（刚打开的不带动效）
   const fitted = useRef<MapEditor | undefined>(undefined);
   useLayoutEffect(() => {
     map?.fitIfUnmoved(fitted.current === map);
     fitted.current = map;
-  }, [side, map]);
+  }, [side, map, aiOpen]);
 
   useEffect(() => {
     if (!map) return;

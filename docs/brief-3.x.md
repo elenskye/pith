@@ -21,7 +21,7 @@
 - **不写代码**：Pith 自己的 Agent 和经 MCP 出去的工具都不提供写文件、跑命令这类编码能力。
 - 被去掉功能的旧数据都是测试数据：不导出、不迁移，直接删（第十二节）。
 
-## 一、数据和 Studio
+## 一、数据和 Studio（已并）
 
 **做**
 - **数据库**只放：文献库条目、设置、用量和账本、Pith 对话进行时的过程数据（分支、引用账、压缩摘要）。能重建的索引（搜索、PDF 的字、向量）当缓存。
@@ -121,7 +121,7 @@
 - 花钱工具对新连上的外部 Agent 默认关闭。
 - 每次调用在面板上计数，花钱的记进账本。
 
-## 四、本机服务
+## 四、本机服务（已并）
 
 **做**
 - Pith 接两个本机服务：**向量**和**重排**。激活、按意思搜原文、找相近笔记都用它们，不花钱。
@@ -403,7 +403,7 @@ WonderLab、学术研究放到 3.x 之后，这一轮不碰。
 - **3.0.0、3.1.0**：已改（`CLAUDE.md` 的定位、规则 4、常驻；`docs/decisions/product.md`；需求、架构、数据结构和 data、kb-chat、agent、project 的决定）。
 - **3.2.0**：更新 `docs/requirements.md`、`docs/architecture.md`、`docs/schema.md` 和 `docs/decisions/` 的 kb-chat、agent、map；规则的改动进 `CLAUDE.md`。
 - **3.3.0**：建报告的决定（`docs/decisions/` 下新一份），`/format` 做成插件后改 `docs/decisions/word.md`。
-- **3.4.0**：首页对话、子代理、联网搜索改 agent、kb-chat 的决定。
+- **3.3.0、3.4.0**：已改（2026-12-17 第 8 期收尾：需求、架构、数据结构和 agent、kb-chat、library、map、report、project、data、engine 的决定）。3.x 到此做完，各模块的节都标了「已并」，现状以长期文档为准。
 - 引擎那边的文档跟 `../agent-engine/ROADMAP.md`，Pomelo 的接线跟 Pomelo 自己的路线图。
 
 ## 十八、来源

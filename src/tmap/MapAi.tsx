@@ -173,6 +173,10 @@ export function MapAi({ map, name, sheetId, books, selection, canvas, save, docs
     return () => observer.disconnect();
   }, []);
 
+  // 小窗摆好位置后，镜头没动过的图让到它旁边（关掉时由导图页再看全一次）
+  const placed = !!box;
+  useLayoutEffect(() => { if (placed) map.fitIfUnmoved(); }, [placed, map]);
+
   // 对话只在内存里：小窗关了（换图、换画布时也重开一个）就清掉
   useLayoutEffect(() => {
     const id = newId();
