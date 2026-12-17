@@ -230,7 +230,7 @@ fn a_chat_search_hit_enters_the_ledger_and_brings_its_page_image() {
         .with_db(|c| {
             let mut turn = Turn::load(c, &conv, None)?;
             let cites = turn.cites(c, &o.text)?;
-            let body = run::reply_body(&o, spec.label, &cites);
+            let body = run::reply_body(&o, spec.label, &cites, &[]);
             let msg = run::save_reply(c, &conv, store::ASSISTANT, None, &body, NOW)?;
             evidence::record_message(c, &conv, msg, &|_| false, NOW)?;
             evidence::list(c, &conv)

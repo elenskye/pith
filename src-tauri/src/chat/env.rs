@@ -242,10 +242,12 @@ impl ChatEnv<'_> {
             // 号照这一支的表接着编（2.0.3）：先存过的那一条不算（整条重写）
             let mut turn = super::numbers::Turn::load(c, &g.conv, *message)?;
             let cites = turn.cites(c, &super::body::cite_text(&o))?;
+            let kept = turn.kept();
             let mut body = reply_body(
                 &o,
                 &g.label,
                 &cites,
+                &kept,
             );
             if let Some(r) = &undo {
                 body["undo"] = json!(r);
@@ -575,6 +577,10 @@ impl Env for ChatEnv<'_> {
 
     fn pith(&self, name: &str, input: &Value, interactive: bool, api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         self.pith_in(name, input, interactive, api_model, None)
+    }
+
+    fn format_plan_thesis(&self, plan: &str) -> Option<String> {
+        crate::format::store::load_plan(&self.state.paths.root, plan).ok().map(|p| p.thesis_name).filter(|name| !name.trim().is_empty())
     }
 
     fn pith_images(&self, name: &str, data: &Value, interactive: bool) -> (Vec<crate::gateway::images::Image>, String) {

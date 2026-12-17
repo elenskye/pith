@@ -247,8 +247,10 @@ pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<boo
         all.push_str(&r.text);
     }
     let cites = turn.cites(c, &all)?;
-    let text = cite::number_cites(&half.view.text, &cites);
-    let rebuttals: Vec<harness::confront::Rebuttal> = half.view.rebuttals.iter().map(|r| harness::confront::Rebuttal { text: cite::number_cites(&r.text, &cites), ..r.clone() }).collect();
+    let kept = turn.kept();
+    let numbered = |text: &str| cite::number_cites(&cite::escape_bare(text, &kept), &cites);
+    let text = numbered(&half.view.text);
+    let rebuttals: Vec<harness::confront::Rebuttal> = half.view.rebuttals.iter().map(|r| harness::confront::Rebuttal { text: numbered(&r.text), ..r.clone() }).collect();
     let mut body = json!({
         "steps": half.view.steps,
         "paragraphs": paragraphs(&text),

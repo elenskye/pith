@@ -103,3 +103,26 @@ export function segments(text: string): Seg[] {
   return out;
 }
 
+const REF = String.raw`(?<!\\)\[\d+\]`;
+const WRAPPED = new RegExp(String.raw`[（(]\s*((?:${REF}[\s,，、;；]*)*${REF})\s*[）)]`, "g");
+const SPACE_BEFORE = new RegExp(String.raw`(?<=\S)[ \t ]+(${REF})`, "g");
+const SPACE_AFTER = new RegExp(String.raw`(${REF})[ \t ]+(?=[⺀-鿿　-〿＀-￯])`, "g");
+
+/** 编号贴着字画（只动怎么画，不动存下的字）：外面只包着一对括号的不画括号（模型爱写「（[2]）」，上标外面再套括号是多余的）；
+ *  编号前面的空格不画；后面紧跟汉字、全角标点的空格也不画。行内代码里的不动；`\[2]` 不是编号（见 plainRefs） */
+export function tidyRefs(text: string): string {
+  return text
+    .split(/(`[^`]+`)/g)
+    .map((part, i) =>
+      i % 2
+        ? part
+        : part
+            .replace(WRAPPED, (_, refs: string) => refs.replace(/[\s,，、;；]+/g, ""))
+            .replace(SPACE_BEFORE, "$1")
+            .replace(SPACE_AFTER, "$1"),
+    )
+    .join("");
+}
+
+/** 模型自己写的方括号数字（论文的参考文献号之类，不是引用；存的时候前面加了反斜杠，Rust `cite::escape_bare`）照字面画 */
+export const plainRefs = (text: string) => text.replace(/\\(\[\d+\])/g, "$1");

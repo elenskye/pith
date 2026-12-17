@@ -236,10 +236,13 @@ pub fn show_calcs(body: &mut Value, calcs: &super::calcs::Calcs) {
 /// 一回的结果 → 消息的 body（前端照它画：状态行、段落、页边注、问题卡；`transcript` 只给下一回用）。
 /// `cites` 是回答里的段落编号查出来的页边注（`numbers::Turn::cites`，号是整段对话连着编的）：正文里的 [P123] 换成 [n]；
 /// 反方意见（3.4.0 第 4 期）里的编号也照 `cites` 换（`cites` 要用 [`cite_text`] 查：正文和反方一起）
-pub fn reply_body(o: &Outcome, model_label: &str, cites: &[Cite]) -> Value {
-    let text = cite::number_cites(&o.text, cites);
+/// `kept` 是站主这一回照界面上的号写过的（`numbers::Turn::kept`）：模型照写的这几个号是编号；模型自己写的别的
+/// 光秃秃的 `[n]`（论文的参考文献号之类）存成 `\[n]`，界面照字面画（3.4.0 正式版验收：以前画成上标，点开是不相干的一段）
+pub fn reply_body(o: &Outcome, model_label: &str, cites: &[Cite], kept: &[usize]) -> Value {
+    let numbered = |text: &str| cite::number_cites(&cite::escape_bare(text, kept), cites);
+    let text = numbered(&o.text);
     let paragraphs = paragraphs(&text);
-    let rebuttals: Vec<Rebuttal> = o.rebuttals.iter().map(|r| Rebuttal { text: cite::number_cites(&r.text, cites), ..r.clone() }).collect();
+    let rebuttals: Vec<Rebuttal> = o.rebuttals.iter().map(|r| Rebuttal { text: numbered(&r.text), ..r.clone() }).collect();
     let mut body = json!({
         "steps": o.steps,
         "paragraphs": paragraphs,

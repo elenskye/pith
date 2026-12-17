@@ -22,6 +22,10 @@ pub trait Env: Send + Sync {
     fn pith(&self, name: &str, _input: &Value, _interactive: bool, _api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         Err(crate::pith_tools::ToolError { kind: "not_found".into(), message: format!("这里用不了 {name}。"), hint: String::new(), retry: false, details: None })
     }
+    /// 排版计划的编号对着的论文文件名（「应用排版」的确认卡上写它，不写编号）；读不到给 None
+    fn format_plan_thesis(&self, _plan: &str) -> Option<String> {
+        None
+    }
     /// 对话里给能看图的模型附的图（`pith_search` 命中 PDF 的那几页、段落旁边的图；`pith_web_fetch` 读到的那几段旁边的图）：
     /// （图, 接在结果后面的一句）
     fn pith_images(&self, _name: &str, _data: &Value, _interactive: bool) -> (Vec<Image>, String) {

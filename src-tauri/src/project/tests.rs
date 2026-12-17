@@ -375,7 +375,7 @@ fn init_command_runs_through_the_loop() {
         };
         let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
         let o = harness::run(&ctx, &prompt::system_for(&instructions, &toolbox, &[], None), &toolbox, history, "chat");
-        let body = run::reply_body(&o, spec.label, &[]);
+        let body = run::reply_body(&o, spec.label, &[], &[]);
         chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
         o
     };
@@ -637,7 +637,7 @@ fn an_engine_write_is_undone_through_the_loop() {
     assert!(o.text.contains("撤销了那一回改的 2 个文件"), "{}", o.text);
     assert_eq!(std::fs::read(root.join("报告.docx")).unwrap(), b"old");
     assert!(!root.join("附录.pdf").exists());
-    let mut body = run::reply_body(&o, spec.label, &[]);
+    let mut body = run::reply_body(&o, spec.label, &[], &[]);
     let undone = env.fresh_round().expect("撤销本身记成这一回的改动");
     body["undo"] = serde_json::json!(undone);
     chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();

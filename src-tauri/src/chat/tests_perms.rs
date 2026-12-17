@@ -168,7 +168,7 @@ const TIDY: &str = "把这几篇打上『就业』放进新集合";
 
 /// 存成这段对话里的一条回答（`chat_change_undo` 从这里找那一行）
 fn save(fx: &Fx, o: &Outcome) {
-    fx.state.with_db(|c| store::add_message(c, &fx.conv, "pith", &run::reply_body(o, "模拟", &[]), NOW).map(|_| ())).unwrap();
+    fx.state.with_db(|c| store::add_message(c, &fx.conv, "pith", &run::reply_body(o, "模拟", &[], &[]), NOW).map(|_| ())).unwrap();
 }
 
 #[test]
@@ -613,7 +613,7 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     asked.card.tool = "library_tag".into(); // 升级前存的卡。
     assert_eq!(asked.card.kind, "change");
     assert!(fx.items.iter().all(|i| tags(&fx.state, *i).is_empty()), "停在卡上：库没改");
-    let body = run::reply_body(&o, "模拟", &[]);
+    let body = run::reply_body(&o, "模拟", &[], &[]);
     let message = fx.state.with_db(|c| store::add_message_id(c, &fx.conv, "pith", &body, NOW)).unwrap();
     let results = vec![Part::ToolResult { call_id: asked.call_id.clone(), output: harness::ask::PLACEHOLDER.into(), is_error: false, images: Vec::new() }];
     let pending = store::Pending { message, call_id: asked.call_id.clone(), card: serde_json::to_value(&asked.card).unwrap(), results: serde_json::to_value(&results).unwrap() };

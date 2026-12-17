@@ -3,12 +3,12 @@
 import { Fragment } from "react";
 import { api } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
-import { paragraphsOf, segments, type Seg } from "@/chat/markdown";
+import { paragraphsOf, plainRefs, segments, tidyRefs, type Seg } from "@/chat/markdown";
 
-/** 一行里的 **加粗**、*斜体*、`代码`、[n] 编号、[文字](网址)（网址在系统浏览器里打开） */
+/** 一行里的 **加粗**、*斜体*、`代码`、[n] 编号、[文字](网址)（网址在系统浏览器里打开）；`\[n]` 是模型自己写的方括号数字，照字面画 */
 function Inline({ text, open, onRef }: { text: string; open: number | null; onRef: (n: number, at?: HTMLElement) => void }) {
   const nav = useNav();
-  const parts = text.split(/(`[^`]+`|\[\d+\]|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|(?<![*\w])\*[^*\s][^*]*\*(?![*\w]))/g);
+  const parts = tidyRefs(text).split(/(`[^`]+`|\\\[\d+\]|\[\d+\]|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|(?<![*\w])\*[^*\s][^*]*\*(?![*\w]))/g);
   // 编号后面紧跟的句读（。，、」等）和编号拴在一起，不让标点单独掉到下一行
   const tail: Record<number, string> = {};
   parts.forEach((p, i) => {
@@ -24,13 +24,13 @@ function Inline({ text, open, onRef }: { text: string; open: number | null; onRe
         if (link)
           return (
             <a key={i} className="pith-inline-link" href={link[2]} onClick={(e) => (e.preventDefault(), void api.openUrl(link[2]).catch((err) => nav.say(String(err))))}>
-              {link[1]}
+              {plainRefs(link[1])}
             </a>
           );
         const code = /^`([^`]+)`$/.exec(p);
         if (code) return <code key={i} className="pith-code">{code[1]}</code>;
         const em = /^\*([^*]+)\*$/.exec(p);
-        if (em) return <em key={i}>{em[1]}</em>;
+        if (em) return <em key={i}>{plainRefs(em[1])}</em>;
         const ref = /^\[(\d+)\]$/.exec(p);
         if (ref) {
           const n = Number(ref[1]);
@@ -49,8 +49,8 @@ function Inline({ text, open, onRef }: { text: string; open: number | null; onRe
           );
         }
         const bold = /^\*\*([^*]+)\*\*$/.exec(p);
-        if (bold) return <strong key={i}>{bold[1]}</strong>;
-        return <Fragment key={i}>{p}</Fragment>;
+        if (bold) return <strong key={i}>{plainRefs(bold[1])}</strong>;
+        return <Fragment key={i}>{plainRefs(p)}</Fragment>;
       })}
     </>
   );

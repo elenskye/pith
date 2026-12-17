@@ -187,7 +187,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
     let o = harness::run(&ctx, &prompt::system(&instructions), &Toolbox::main(), past, "chat");
     let cites = state.with_db(|c| cite::cites(c, &cite::handles(&o.text))).unwrap();
     let unresolved = cite::handles(&o.text).len() - cites.len();
-    let body = run::reply_body(&o, main.model.label, &cites);
+    let body = run::reply_body(&o, main.model.label, &cites, &[]);
     state.with_db(|c| store::add_message(c, &uid, "pith", &body, &crate::text::now_iso())).unwrap();
     println!(
         "  结束：{:?}{}；{:.0} 秒；${:.4}（输入 {}，输出 {}，缓存读 {}，缓存写 {}）；实际模型 {}",

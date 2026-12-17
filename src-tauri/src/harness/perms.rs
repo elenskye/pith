@@ -297,6 +297,8 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
                 .and_then(|(head, _)| crate::notes::markdown::yaml(head).ok())
                 .and_then(|fields| fields["claim"].as_str().map(str::to_string)),
             "pith_report_write" => Some(format!("{}/{}", input["folder"].as_str().unwrap(), input["file"].as_str().unwrap())),
+            // 卡上写要排的那份论文，不写计划的编号
+            "pith_format_apply" => input["plan"].as_str().and_then(|id| ctx.env.format_plan_thesis(id.trim())),
             _ => None,
         }.unwrap_or_else(|| {
             ["name", "map", "id", "keep", "new", "title", "folder", "plan", "thesis"]

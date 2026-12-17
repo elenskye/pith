@@ -30,13 +30,18 @@ fn said(text: &str) -> Vec<Message> {
     vec![Message { role: Who::Assistant, parts: vec![Part::Text { text: text.into() }] }]
 }
 
+/// 这一支最后一条消息的 id
+fn b_id(c: &Connection, uid: &str) -> i64 {
+    store::get(c, uid).unwrap().messages.last().unwrap().id
+}
+
 /// 照 App 的路子存一条回答：这一支的表、查库给号、换好正文
 fn answer(c: &Connection, uid: &str, text: &str) -> Value {
     let conv = store::get(c, uid).unwrap();
     let mut turn = Turn::of(&conv.messages, None);
     let cites = turn.cites(c, text).unwrap();
     let o = Outcome { text: text.into(), turns: said(text), ..Default::default() };
-    let body = run::reply_body(&o, "模拟", &cites);
+    let body = run::reply_body(&o, "模拟", &cites, &turn.kept());
     run::save_reply(c, uid, "pith", None, &body, NOW).unwrap();
     body
 }
@@ -137,7 +142,7 @@ fn rebuttals_share_the_numbers_with_the_answer() {
     let live = turn.live_all(&[&text, &rebuttal], &[]);
     let mut turn = Turn::load(&c, &uid, None).unwrap();
     let cites = turn.cites(&c, &all).unwrap();
-    let body = run::reply_body(&o, "模拟", &cites);
+    let body = run::reply_body(&o, "模拟", &cites, &[]);
     assert_eq!(self::text(&body), "推荐 A [2]，旧的 [1]。");
     assert_eq!(body["rebuttals"][0]["text"], "样本太小 [3]，又见 [2]。", "反方里的号照 cites 换");
     assert_eq!(ns(&body), [(format!("P{}", p[1]), 2), (format!("P{}", p[0]), 1), (format!("P{}", p[2]), 3)], "只在反方里出现的号也在 cites 里");
@@ -172,12 +177,15 @@ fn a_bare_number_is_drawn_only_when_the_user_just_used_it() {
     // 站主这一句写了 [3]：模型照写的 [3] 画成那一段，新的接着编
     ask(&c, &uid, "展开 [3]");
     let b = answer(&c, &uid, &format!("你说的 [3] 讲水运，另见 [P{}]。论文自己的 [7] 不动。", p[3]));
-    assert_eq!(text(&b), "你说的 [3] 讲水运，另见 [4]。论文自己的 [7] 不动。", "程序不改模型的话");
+    // 模型自己写的 [7] 不是编号：存成 \[7]，界面照字面画成 [7]（不然和换好的号分不出来，会画成上标）
+    assert_eq!(text(&b), "你说的 [3] 讲水运，另见 [4]。论文自己的 \\[7] 不动。");
+    let live = Turn::of(&store::get(&c, &uid).unwrap().messages, Some(b_id(&c, &uid))).live(&format!("你说的 [3] 讲水运，另见 [P{}]。论文自己的 [7] 不动。", p[3]), &[]);
+    assert_eq!(live, text(&b), "正在写时和存下的一样");
     assert_eq!(ns(&b), [(format!("P{}", p[2]), 3), (format!("P{}", p[3]), 4)]);
     // 站主这一句没写：光秃秃的 [2] 原样，不当成那一段
     ask(&c, &uid, "接着说");
     let d = answer(&c, &uid, "文献 [2] 说过。");
-    assert_eq!(text(&d), "文献 [2] 说过。");
+    assert_eq!(text(&d), "文献 \\[2] 说过。", "这个号在表里也不当成那一段");
     assert!(ns(&d).is_empty());
 }
 
@@ -193,7 +201,7 @@ fn the_summary_shown_to_people_uses_the_branch_numbers() {
 fn old_body(c: &Connection, raw: &str) -> Value {
     let cites = cite::cites(c, &cite::handles(raw)).unwrap();
     let o = Outcome { text: raw.into(), turns: said(raw), ..Default::default() };
-    let mut b = run::reply_body(&o, "模拟", &cites);
+    let mut b = run::reply_body(&o, "模拟", &cites, &[]);
     for x in b["cites"].as_array_mut().unwrap() {
         x.as_object_mut().unwrap().remove("handle");
     }
@@ -235,6 +243,14 @@ fn old_conversations_are_renumbered_once_and_odd_ones_are_left_alone() {
     store::delete(&c, &uid).unwrap();
     let left: i64 = c.query_row("SELECT COUNT(*) FROM settings WHERE key = ?1", [numbers::mark_key(&uid)], |r| r.get(0)).unwrap();
     assert_eq!(left, 0);
+}
+
+#[test]
+fn bare_numbers_the_model_wrote_itself_are_escaped() {
+    // 不是站主这一回写过的号：前面加反斜杠；已经加过的、链接、代码里的、编号（[P7]）、紧挨在字母后面的不动
+    assert_eq!(cite::escape_bare("即番茄[2]」，见 [3] 和 [12]。", &[3]), "即番茄\\[2]」，见 [3] 和 \\[12]。");
+    assert_eq!(cite::escape_bare("\\[2] [P7] a[1] `x [4]` [5](https://a.b)", &[]), "\\[2] [P7] a[1] `x [4]` [5](https://a.b)");
+    assert_eq!(cite::escape_bare("没有方括号", &[]), "没有方括号");
 }
 
 #[test]

@@ -692,12 +692,12 @@ fn save_answer(
     let round = env.undo.as_ref().and_then(|u| u.finish());
     drop(env);
     // 号照这一支的表接着编（2.0.3）
-    let (cites, mut calcs) = state.with_db(|c| {
+    let (cites, kept, mut calcs) = state.with_db(|c| {
         let mut turn = super::numbers::Turn::load(c, conv_uid, message)?;
-        Ok((turn.cites(c, &super::body::cite_text(&outcome))?, super::calcs::saved_calcs(c, conv_uid)?))
+        Ok((turn.cites(c, &super::body::cite_text(&outcome))?, turn.kept(), super::calcs::saved_calcs(c, conv_uid)?))
     })?;
     calcs.extend(super::calcs::seen_in(&outcome.turns).calcs);
-    let mut body = reply_body(&outcome, main.model.label, &cites);
+    let mut body = reply_body(&outcome, main.model.label, &cites, &kept);
     super::body::show_calcs(&mut body, &calcs);
     if let Some(r) = round {
         body["undo"] = json!(r);

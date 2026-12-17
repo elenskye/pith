@@ -436,6 +436,25 @@ fn merged(spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
     out
 }
 
+/// 模型自己写的光秃秃的 `[n]`（论文的参考文献号之类，不是引用）前面加一个反斜杠：界面照字面画、不当编号
+/// （不加的话和换好的 `[n]` 分不出来，会画成上标、点开是不相干的那一段）。`keep` 里的号不动：站主这一回照界面上的号
+/// 写过的（`chat::numbers::Turn::aliases`）。要在换号（[`number_by`]）之前做；后面跟着 `(` 的是链接，不动
+pub fn escape_bare(text: &str, keep: &[usize]) -> String {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut last = 0;
+    for (s, e, n) in bare_groups(text) {
+        if keep.contains(&n) || (s > 0 && b[s - 1] == b'\\') || b.get(e) == Some(&b'(') {
+            continue;
+        }
+        out.push_str(&text[last..s]);
+        out.push('\\');
+        last = s;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 /// 文字里光秃秃的 `[n]`（站主照界面上的号写的），按出现的顺序、不重复
 pub fn bare(text: &str) -> Vec<usize> {
     let mut out = Vec::new();

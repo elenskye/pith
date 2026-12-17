@@ -360,7 +360,7 @@ fn only_delivered_child_quotes_enter_the_parent_evidence_ledger() {
         &uid,
         "pith",
         None,
-        &run::reply_body(&out, "模拟", &[]),
+        &run::reply_body(&out, "模拟", &[], &[]),
         NOW,
     )
     .unwrap();
@@ -577,7 +577,7 @@ fn main_loop_sends_nothing_once_the_month_is_spent() {
     assert!(out.note.as_deref().is_some_and(|n| n.contains("月上限")), "{:?}", out.note);
     assert!(main.0.requests().is_empty(), "一个请求都不发");
     assert_eq!(out.cost_usd, 0.0);
-    let body = run::reply_body(&out, "模拟", &[]);
+    let body = run::reply_body(&out, "模拟", &[], &[]);
     assert_eq!(body["ending"], "budget");
     assert!(body["note"].as_str().unwrap().contains("月上限"));
 }

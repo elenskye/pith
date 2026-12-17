@@ -144,7 +144,7 @@ fn a_conclusion_without_auditor_is_sent_back_and_passes_after_one_round() {
     assert!(out.turns[0].text().starts_with("[结论]"));
     assert!(out.turns.last().unwrap().text().starts_with("【结论】"));
     // 存下的回答：正文没有记号，反方单独一块
-    let body = run::reply_body(&out, "模拟", &[]);
+    let body = run::reply_body(&out, "模拟", &[], &[]);
     assert_eq!(body["paragraphs"], json!(["推荐 A，但样本小 [P12]。"]));
     assert_eq!(body["rebuttals"][0]["text"], "反方：样本太小 [P12]。");
     assert_eq!(body["rebuttals"][0]["round"], 1);
@@ -234,7 +234,7 @@ fn after_two_retreats_the_third_conclusion_goes_through() {
     assert_eq!(out.ending, Ending::Done);
     assert_eq!(out.text, "三稿。", "退回之前写的不算回答");
     assert_eq!(shown(&events), "三稿。");
-    assert_eq!(run::reply_body(&out, "模拟", &[])["unconfronted"], true);
+    assert_eq!(run::reply_body(&out, "模拟", &[], &[])["unconfronted"], true);
 
     // 最后一轮（不许调工具）不退回
     let main = MockModel::scripted(catalog::model(MAIN).unwrap(), vec![Turn::text("[结论]\n收尾。")]);
@@ -355,7 +355,7 @@ fn a_draft_sent_back_never_becomes_the_answer() {
     assert_eq!(out.rebuttals.len(), 1);
     assert_eq!(out.text, "", "退回前的草稿不算回答");
     assert_eq!(shown(&events), out.text);
-    assert_eq!(run::reply_body(&out, "模拟", &[])["paragraphs"], json!([]));
+    assert_eq!(run::reply_body(&out, "模拟", &[], &[])["paragraphs"], json!([]));
 
     // 点了停（auditor 跑着的时候）
     let stop = Arc::new(AtomicBool::new(false));

@@ -74,3 +74,18 @@ test("a fence may carry an info string with spaces or Chinese; the same rule as 
   assert.deepEqual(paragraphsOf(nested), ["```md\n```python", "剩下的"]);
   assert.deepEqual(segments(paragraphsOf(nested)[0]), [{ kind: "code", lang: "md", lines: [] }]);
 });
+
+test("reference marks hug the text: wrapping brackets and stray spaces are not drawn", async () => {
+  const { tidyRefs, plainRefs } = await import("./markdown.ts");
+  // 模型爱把编号再套一层括号：上标外面的括号不画，里面的顿号、空格也去掉
+  assert.equal(tidyRefs("在一家重要的银行工作（[2]），后来试用（[3]、[4]）。"), "在一家重要的银行工作[2]，后来试用[3][4]。");
+  assert.equal(tidyRefs("see the page ([5]) and ( [6], [7] )."), "see the page[5] and[6][7].");
+  // 括号里还有别的字：括号留着
+  assert.equal(tidyRefs("（见 [2]）"), "（见[2]）");
+  // 前面的空格不画；后面紧跟汉字的空格也不画，跟着英文的留着
+  assert.equal(tidyRefs("需要再查一次 [2] 原文。"), "需要再查一次[2]原文。");
+  assert.equal(tidyRefs("as Smith says [1] in the book"), "as Smith says[1] in the book");
+  // 行内代码、模型自己写的方括号数字（存的时候加了反斜杠）不动
+  assert.equal(tidyRefs("`a ([1])` 和 （\\[2]） 和 第 3 段的 \\[1] 来源"), "`a ([1])` 和 （\\[2]） 和 第 3 段的 \\[1] 来源");
+  assert.equal(plainRefs("即番茄\\[2]」和 \\[12]"), "即番茄[2]」和 [12]");
+});

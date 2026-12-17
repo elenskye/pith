@@ -55,7 +55,7 @@ fn answer(env: &RefEnv, uid: &str, q: &str, refs: &[refs::Ref]) -> (harness::Out
     let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: Some(uid), env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     let o = harness::run(&ctx, &prompt::system(&instructions), &Toolbox::main(), run::history(&conv), "chat");
     let cites = crate::kb::cite::cites(&env.db.0.lock().unwrap(), &crate::kb::cite::handles(&o.text)).unwrap();
-    let body = run::reply_body(&o, spec.label, &cites);
+    let body = run::reply_body(&o, spec.label, &cites, &[]);
     run::save_reply(&env.db.0.lock().unwrap(), uid, "pith", None, &body, NOW).unwrap();
     (o, events.into_inner().unwrap())
 }

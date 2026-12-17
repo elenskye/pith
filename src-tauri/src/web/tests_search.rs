@@ -345,7 +345,7 @@ fn chat_round_with_web_search_replaces_w_handles_and_records_evidence() {
         .with_db(|c| {
             let mut turn = Turn::load(c, &conv, None)?;
             let cites = turn.cites(c, &o.text)?;
-            let body = run::reply_body(&o, spec.label, &cites);
+            let body = run::reply_body(&o, spec.label, &cites, &[]);
             let msg_id = run::save_reply(c, &conv, chat_store::ASSISTANT, None, &body, now)?;
             evidence::record_message(c, &conv, msg_id, &|_| false, now)?;
             Ok((body, evidence::list(c, &conv)?))

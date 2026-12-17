@@ -1079,16 +1079,17 @@ ol.pith-list { list-style: decimal; }
 
 /* 任务清单（2.0.0 第 11 期）：状态行上面，一项一行；空圈 → 呼吸的实心点 → 勾，做完的字淡下去 */
 .plan { display: flex; flex-direction: column; gap: 5px; margin: 4px 0 12px; padding: 0; list-style: none; font-size: var(--text-ui); color: var(--color-text-2); }
-.plan-item { display: flex; align-items: baseline; gap: 9px; min-width: 0; transition: color .3s; }
+/* 圆点和字居中对齐：照基线对的话，空圈、带小点的、带勾的各有各的基线，高低不齐 */
+.plan-item { display: flex; align-items: center; gap: 9px; min-width: 0; transition: color .3s; }
 .plan-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.plan-mark { position: relative; flex: none; display: inline-grid; place-items: center; width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1.3px var(--color-line-2); transform: translateY(1px); transition: background .3s, box-shadow .3s; }
+.plan-mark { position: relative; flex: none; display: inline-grid; place-items: center; width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1.3px var(--color-line-2); transition: background .3s, box-shadow .3s; }
 .plan-item.is-in_progress .plan-mark { box-shadow: inset 0 0 0 1.3px var(--color-accent); }
 .plan-item.is-in_progress .plan-mark::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
 .plan.is-live .plan-item.is-in_progress .plan-mark::after { animation: dot-pulse 1.2s ease-in-out infinite; }
 .plan-item.is-in_progress > span { color: var(--color-text); }
 .plan-item.is-completed { color: var(--color-text-4); }
 .plan-item.is-completed .plan-mark { background: var(--color-accent); box-shadow: none; color: var(--color-on-accent); animation: plan-tick .35s var(--spring) both; }
-@keyframes plan-tick { from { transform: translateY(1px) scale(.4); } to { transform: translateY(1px) scale(1); } }
+@keyframes plan-tick { from { transform: scale(.4); } to { transform: scale(1); } }
 @media (prefers-reduced-motion: reduce) { .plan-item.is-completed .plan-mark, .plan.is-live .plan-item.is-in_progress .plan-mark::after { animation: none; } }
 .br-run { width: 6px; height: 6px; border-radius: 50%; }
 @keyframes dot-pulse { 50% { opacity: .35; } }

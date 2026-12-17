@@ -1251,7 +1251,8 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-core"
-version = "1.5.0"
+version = "1.5.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1267,7 +1268,8 @@ dependencies = [
 
 [[package]]
 name = "engine-excel"
-version = "1.5.0"
+version = "1.5.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
 dependencies = [
  "calamine",
  "encoding_rs",
@@ -1282,7 +1284,8 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "1.5.0"
+version = "1.5.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
 dependencies = [
  "engine-core",
  "log",
@@ -1305,7 +1308,8 @@ dependencies = [
 
 [[package]]
 name = "engine-txt"
-version = "1.5.0"
+version = "1.5.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
 dependencies = [
  "encoding_rs",
  "engine-core",
@@ -1317,7 +1321,8 @@ dependencies = [
 
 [[package]]
 name = "engine-web"
-version = "1.5.0"
+version = "1.5.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
 dependencies = [
  "chardetng",
  "dom_query",
@@ -1335,7 +1340,8 @@ dependencies = [
 
 [[package]]
 name = "engine-word"
-version = "1.5.0"
+version = "1.5.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
 dependencies = [
  "engine-core",
  "engine-pdf",
@@ -3540,7 +3546,7 @@ checksum = "ad78bf43dcf80e8f950c92b84f938a0fc7590b7f6866fbcbeca781609c115590"
 
 [[package]]
 name = "pith"
-version = "3.3.0"
+version = "3.4.0"
 dependencies = [
  "biblatex",
  "block2",

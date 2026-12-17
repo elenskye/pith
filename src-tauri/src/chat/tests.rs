@@ -167,7 +167,7 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
         assert!(o.text.contains("模拟回答"));
         turns.push(o.turns.clone());
         let cites = crate::kb::cite::cites(&env.0.lock().unwrap(), &crate::kb::cite::handles(&o.text)).unwrap();
-        let body = run::reply_body(&o, spec.label, &cites);
+        let body = run::reply_body(&o, spec.label, &cites, &[]);
         store::add_message(&env.0.lock().unwrap(), &uid, store::ASSISTANT, &body, NOW).unwrap();
         assert!(o.steps.iter().any(|s| s.agent == "search" && s.text.starts_with("在原文和 Studio 里找")), "{:?}", o.steps);
         if n == 0 {
@@ -201,7 +201,7 @@ fn reply_body_has_paragraphs_cards_and_the_transcript() {
         cost_usd: 0.012,
         ..Default::default()
     };
-    let b = run::reply_body(&o, "Claude Sonnet 5.5", &[]);
+    let b = run::reply_body(&o, "Claude Sonnet 5.5", &[], &[]);
     assert_eq!(b["paragraphs"], json!(["第一段。", "第二段 **要点**。"]));
     assert_eq!(b["asks"][0]["card"]["questions"][0]["options"][0]["label"], "斯密");
     assert_eq!(b["waiting"], true);
@@ -282,7 +282,7 @@ pub(super) fn waiting_conv(c: &Connection) -> (String, crate::gateway::Message) 
         text: "先问一句。".into(),
         ..Default::default()
     };
-    let id = store::add_message_id(c, &uid, "pith", &run::reply_body(&o, "模拟", &[]), NOW).unwrap();
+    let id = store::add_message_id(c, &uid, "pith", &run::reply_body(&o, "模拟", &[], &[]), NOW).unwrap();
     store::pending_put(c, &uid, &store::Pending { message: id, call_id: "a1".into(), card: serde_json::to_value(&card).unwrap(), results: serde_json::to_value(&results).unwrap() }, NOW).unwrap();
     (uid, call)
 }

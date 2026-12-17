@@ -5,7 +5,8 @@
 //! - 号在存的时候写死在 body 里（`cites[].n`、`cites[].handle` 和换好的正文），以后打开不重算；表就从存下的 `cites` 拼。
 //!   回答都进表。
 //! - 站主照界面上的号写 `[3]`：发给模型的那一句末尾附一句它是哪一段（`alias_note`）；模型回答里光秃秃的 `[3]`
-//!   只有站主这一回那句写过、且在表里时才当成那一段画（`Turn::aliases`），别的原样留着（可能是论文自己的参考文献号）。
+//!   只有站主这一回那句写过、且在表里时才当成那一段画（`Turn::aliases`），别的不是编号（可能是论文自己的参考文献号）：
+//!   存成 `\[3]`，界面照字面画（`cite::escape_bare`）。
 //! - 老对话（2.0.3 以前，每条各自从 1 编）：第一次打开时照新规矩重排一遍（`backfill`），重排前先核对能原样还原出存下的
 //!   正文，核不上的那条不动、它的号照样占着，后面接着往下编（不撞）。设置里记一笔，只做一次。
 
@@ -97,6 +98,11 @@ impl Turn {
         cite::cites_in(c, &cite::handles(&cite::with_aliases(text, &self.aliases)), &mut self.table)
     }
 
+    /// 站主这一回照界面上的号写过的那几个号：模型照写的是编号，别的光秃秃的 `[n]` 不是（`cite::escape_bare`）
+    pub fn kept(&self) -> Vec<usize> {
+        self.aliases.iter().map(|(n, _)| *n).collect()
+    }
+
     /// 正在写的正文换成 [n]（和存下时一样：查过库里没有的不给号）
     #[cfg(test)]
     pub fn live(&self, text: &str, gone: &[Handle]) -> String {
@@ -113,7 +119,8 @@ impl Turn {
                 }
             }
         }
-        texts.iter().map(|text| cite::number_by(text, |h| if gone.contains(&h) { None } else { t.get(h) })).collect()
+        let kept = self.kept();
+        texts.iter().map(|text| cite::number_by(&cite::escape_bare(text, &kept), |h| if gone.contains(&h) { None } else { t.get(h) })).collect()
     }
 }
 
