@@ -102,9 +102,8 @@ agent-engine 带入的第三方依赖见它的 `THIRD_PARTY.md`。PDFium 静态�
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| Google Cloud SDK（`Studio/CLI/gcloud/`） | 设置 › 命令行工具装官方包，版本读 `google-cloud-sdk/VERSION` | Apache-2.0 | Vertex AI 令牌；Pith 只调 `gcloud`，不随 App 分发 | https://cloud.google.com/sdk |
 | cloudflared | 本机 Homebrew 安装，Pith 不钉版本 | Apache-2.0 | 正式版云端 MCP 的 Cloudflare 命名隧道 | https://github.com/cloudflare/cloudflared |
-| Codex CLI（`Studio/CLI/codex/`） | 设置 › 命令行工具用 `npm` 装 `@openai/codex` 最新版 | Apache-2.0 | 站主自己在终端里用；Pith 只装和更新，不运行、不随 App 分发 | https://github.com/openai/codex |
+| Codex CLI（`Studio/CLI/codex/`） | 设置 › 工具 › 命令行工具用 `npm` 装 `@openai/codex` 最新版 | Apache-2.0 | 站主自己在终端里用；Pith 只装和更新，不运行、不随 App 分发 | https://github.com/openai/codex |
 
 ## 参考但未引入
 

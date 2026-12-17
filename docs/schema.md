@@ -40,7 +40,7 @@
 | `Skills/<名字>/SKILL.md` | 站主的技能，平铺 |
 | `Projects/` | 新建项目的默认位置；项目根的 `.pith/project.json` 记着项目 `uid` |
 | `LLM/` | 本机服务（向量、重排）的模型、清单、`llmctl.sh`，归站主，Pith 只读 |
-| `CLI/` | 命令行工具：`gcloud/`、`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
+| `CLI/` | 命令行工具：`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
 | `Notes/` | Markdown 笔记，见[写法](decisions/data.md#笔记) |
 | `Reports/<名>/` | 报告，一个文件夹一份（文件见下面[报告的文件](#报告的文件)）。进 Studio 索引，供脉和激活用；普通的 Studio 搜索（`pith_search`、⌘K）不找它 |
 | `Maps/<名>/` | 思维导图，一张一个文件夹（字段详见下面[导图正本](#导图正本)）。进 Studio 索引的只有 `Maps/<名>/content.json`（文件夹里别的文件、`.md` 都不算），外加顶层单个 `Maps/<名>.json` 作兼容入口；只取 `title`、`text`、`content`、`labels` 的字，真主题的 `pith.refs` 写成 `[P12]` 成线；供脉和激活用，普通的 Studio 搜索不找它 |
@@ -87,9 +87,9 @@
 主库第 40 版共 52 张应用表（不算 SQLite 自己的 `sqlite_*`，`db.rs` 的测试数着）；整库导出剔掉过程表 `import_queue`、`library_steps`，是 50 张。
 
 - 文献库：`items`、`item_fields`、`creators`、`item_relations`、`collections`、`collection_items`、`collection_attachments`、`collection_notes`、`tags`、`item_tags`、`attachment_tags`、`note_tags`、`annotation_tags`、`files`、`attachments`、`notes`、`annotations`、`reader_states`、`duplicate_dismissals`、`signatures`
-- 本机 MCP 的撤销步：`library_steps`（`id`、`label` 撤销提示的字、`forward` 正向 changeset、`refs` 要更新检索的文档、`caller` 调用方、`at`）。本机 MCP 改库时和改动同一个写事务记一行，App 压步、撤销、重做前按 `id` 收进内存那一摞并删行（见[文献库 ⌘Z](architecture.md#文献库入库备份)）
+- 本机 MCP 的撤销步：`library_steps`（`id`、`label`、`forward` 正向 changeset、`refs`、`caller`、`at`），收法见[文献库 ⌘Z](architecture.md#文献库入库备份)
 - 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`item_openalex`、`library_watch`、`import_queue`、`field_sources`、`settings`
-- Pith 工具：`tool_access` 按家族和工具保存开关，缺行时：Pith 自己那一列都开（写工具的档另存设置键 `agent.permissions`）；外部各家免费工具开，计费的 `pith_web_search` 关，另有 7 件关（`access.rs` 的 `OPT_IN`：`pith_map_patch` 和改文献库的 `pith_library_update`、`_tag`、`_collect`、`_merge`、`_trash`、`_complete`）。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。引擎工具的存放位置见[引擎决定](decisions/engine.md)。
+- Pith 工具：`tool_access` 按家族和工具保存开关（缺行时的默认见[架构](architecture.md#pith-工具与-mcp)，Pith 写工具的档另存设置键 `agent.permissions`）；`tool_calls` 同一维度的累计调用次数和最近调用时间；`tool_clients` 按家族存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。引擎工具的开关存在引擎那边（[引擎决定](decisions/engine.md)）。
 - 对话：`conversations`、`messages`、`chat_asks`、`chat_evidence`、`chat_summaries`、`prompts`
 - 原文层：`knowledge_bases`、`kb_materials`、`passages`、`kb_files`、`kb_images`、`web_pages`、`web_blocks`、`web_images`
 - 文本层（书）：`concept_texts`、`concept_units`、`concept_paragraphs`、`concept_alignments`、`concept_aligned_pairs`
@@ -127,13 +127,9 @@
 - 文本层：重新解析保持 `concept_texts` 的 id、uid 不变，换掉 `units` / `paragraphs`、重算对齐。对齐是派生的：`concept_alignments.algorithm` 比 App 旧就用两份文本重算。`concept_aligned_pairs` 一对多、多对一写成多行。
 - 对话：`messages.parent_id`（0 = 一支的开头，NULL = 老消息按位置接前一条）+ `variant` 表示重答的分支，`conversations.leaf_id` 是正在看的那一支，`history()` 只走这一支。`messages.author` 给站主消息记 `you`，给助手回答记 `pith`。`conversations.skill`、`ref_uid` 两列只有旧对话有值，新对话不写；`ref_uid` 不再读。body 是 JSON，加字段不改表。`chat_evidence` 是派生的（回答存下时从 `transcript` 记）；表里是所有支的，「这一支读过的」从这一支的 `transcript` 现扫。压缩（`chat_summaries`）不改原消息，摘要块存下后不再变。
 - 项目：删项目只删记录，文件夹一个字不动；`<项目根>/.pith/project.json` 记着项目 `uid`，启动时扫 Studio 认回来（`docs/decisions/project.md`）。
-- 回答 body 里不改表的项：`undo`（一回改了哪些文件）、`plan`、`refs`、`cites`、`rebuttals`（auditor 的反方意见，3.4.0 第 4 期）、`unconfronted` 等，形状在对应代码里。
+- 回答 body 里不改表的项：`undo`（一回改了哪些文件）、`plan`、`refs`、`cites`、`rebuttals`（auditor 的反方意见）、`unconfronted` 等，形状在对应代码里。
 - 入库：`import_queue` 是过程数据，整库导出不带，恢复后是空的；`library_watch.since` 恢复时改成恢复的时刻。
 - `library_steps` 也是过程数据：整库导出不带，恢复时清空（备份里带着的行在整库复制前清掉）；最多留 100 行，超过 7 天的 App 启动时清。
 - 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读），如 `metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`。退役设置的处理见[数据决定](decisions/data.md#migration-和设置键)。
-- `0022` 重建 `passages`，`0032` 删旧事实调查的表和列。从第 33 版以前升级会经过 `0033`，删 13 张废弃表并清空研究数据。升至当前版本保留 `settings`（除 `chat_numbers:*`，对话配置按下一条迁移）、`prompts`、`signatures`，磁盘上的用户文件原地保留。`0034`、`0035` 增加 Studio 原件路径和大小相关列，`0036` 增加 [Pith 工具表](#表的地图52-张)（表数见那一节开头）。
-- `0037_drop_roles.sql` 把 `roles` 中 `uid = 'pith'` 的提示词原文迁到 `chat.prompt`，清掉原有的 `model.slots.chat` 字段，再写入该行的非空预设。删 `roles` 表及四列（`conversations.role_uid`、`projects.preset`、`projects.suggest_handoff`、`web_pages.via`）。升级验证见[测试](testing.md#升级测试每次加-migration-都靠它)。
-- `0038_source_layer.sql` 把知识库并成原文层（站主定）：退役的材料不单独另存，37 → 38 照常先做升级前的数据库备份（`before-v38`）。删 `kind` 是 answer、note、excerpt、concept、report、wonder 的材料和 `source_kind = 'conversation'` 的（段落、图随材料级联删）；材料都并到 id 最小的库，别的库删掉，剩下那个改名「原文」；删表 `kb_members`、`kb_folders`，删列 `conversations.kbs`、`projects.kbs`、`kb_materials.stage`，删设置 `kb.v11`、`kb.inbox`。原文的段落编号不变。
-- `0039_openalex.sql` 新增 `item_openalex` 表及 `item_openalex_work` 部分索引（按 `openalex_id` 查），38 → 39 先做 `before-v39` 备份。
-- `0040_library_steps.sql` 新增 `library_steps` 表（本机 MCP 的撤销步，见[表的地图](#表的地图52-张)），39 → 40 先做 `before-v40` 备份。
+- 改数据、删东西的 migration 各有升级测试（[测试](testing.md#升级测试每次加-migration-都靠它)）：`0022` 重建 `passages`（编号不变）；`0032` 删旧事实调查的表和列；`0033` 清库（删 13 张废弃表、清空研究数据，只留 `settings`（除 `chat_numbers:*`，对话配置迁进新键）、`prompts`、`signatures`，磁盘上的用户文件原地留）；`0037` 把 `roles` 里 `pith` 那行的提示词和预设迁到 `chat.prompt`、`model.slots`，删 `roles` 表和四列；`0038` 知识库并成原文层（删退役的材料和 `kb_members`、`kb_folders` 等，原文的段落编号不变）。升级前自动备份，标签是 `before-v<要升到的第一版>`（跨过第 33 版的记 `before-v33`，`db.rs`）。
 - 备份是主库文件的副本。整库导出 `library.json` 是应用表的逐行转储（剔掉过程表 `import_queue`、`library_steps` 和 SQLite 内部表，50 张），格式随导出时的版本；选 JSON 的原因见[数据决定](decisions/data.md#整库导出和恢复)。Word 引文数据存在 Word 文档自己的数据部件里，主库只提供 `items.uid` 与 CSL-JSON 导出。

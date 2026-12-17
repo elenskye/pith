@@ -9,7 +9,7 @@
 
 ## 约定
 
-- **临时目录**：用 `PITH_DATA_DIR` 指向测试目录，Studio 用其中的 `Studio/`，永久删除进其中的 `Trash/`。正式路径的保护见[数据决定](decisions/data.md#两个根)。命令行工具测试用临时家目录和假的下载、`npm`、`gcloud` 执行器。
+- **临时目录**：用 `PITH_DATA_DIR` 指向测试目录，Studio 用其中的 `Studio/`，永久删除进其中的 `Trash/`。正式路径的保护见[数据决定](decisions/data.md#两个根)。命令行工具测试用临时家目录和假的 `npm` 执行器。
 - **合成数据**：Zotero 合成夹具（`zotero_import::fixture`）、`transfer::tests::rich_library`（夹具导入加 App 会产生的各类数据，新增表或功能时往里补）、联网用虚构的「示例市」（`src-tauri/fixtures/web/`）。临时目录用 `db::tests::temp_dir`，内存库用 `db::tests::memory_db`。
 - **不联网、不花钱**：测试、开发版、用 `PITH_DATA_DIR` 另指数据目录的打包版里，模型、网页和 Mathpix 使用模拟接口，不碰钥匙串。单测的本机向量和重排走模拟，开发版的空 `LLM/` 会关闭本机服务。HTTP 用本地假服务器回放。真窗口里由 `PITH_REAL_MODEL=1` 切到真接口，密钥从 `PITH_API_KEY_FILE`（每行 `名字=密钥`，密钥在 `~/Documents/Sandbox/personal-api-key/`，不打印）或界面里填；手动驱动直接造真客户端，各自的做法看它的文件头注释。
 - **模拟模型**：开发版（`harness/brain.rs`）和 `?mock`（`src/dev/mockChat.ts`）里，话里带特定词走固定的一串工具（`/init`、「撤销……」、「打上标签放进新集合」、「补全」、带网址的问题等），触发词和流程看这两个文件。改了工具或流程，两边一起改。
@@ -68,7 +68,7 @@ Word 端到端：用 `prepare_e2e_library` 备好临时数据目录，`PITH_DATA
 
 ## MCP 和 Studio
 
-- 先用测试目录打开一次 GUI 建库。从脚本客户端连接 `PITH_DATA_DIR=<测试目录> <pith路径> --mcp`，在标准输入逐行发 JSON-RPC。发 `initialize`（带 `clientInfo.name`）、`notifications/initialized`、`tools/list`（外部各家默认列出 26 件 Pith 工具：34 件里去掉花钱的 `pith_web_search` 和默认关的 7 件，`pith_map_patch`、改文献库的六件；在设置 › Pith 工具给那家打开一件就多一件），再用 `tools/call` 存笔记和对话摘要。用该家开关重复列工具和调用，退出 GUI 后再试本机入口。也可直接让客户端运行 Studio 里的 `pith-mcp`。
+- 先用测试目录打开一次 GUI 建库。从脚本客户端连接 `PITH_DATA_DIR=<测试目录> <pith路径> --mcp`，在标准输入逐行发 JSON-RPC。发 `initialize`（带 `clientInfo.name`）、`notifications/initialized`、`tools/list`（外部各家默认的件数见[架构](architecture.md#pith-工具与-mcp)；在设置 › 工具 › Pith 工具给那家打开一件就多一件），再用 `tools/call` 存笔记和对话摘要。用该家开关重复列工具和调用，退出 GUI 后再试本机入口。也可直接让客户端运行 Studio 里的 `pith-mcp`。
 - 用同一测试目录启动 `PITH_DATA_DIR=<测试目录> <pith路径> --mcp-http 127.0.0.1:<端口>`。用脚本客户端在本机走 OAuth 发现、登记、授权和换令牌，回调设在 `127.0.0.1`。试用口自动同意配对。带 Bearer 令牌向 `/mcp` 发 `initialize`，后续请求带返回的 `Mcp-Session-Id`，再试列工具、读原文和存摘要。试用口不需要隧道。
 - 在测试 Studio 中添加、改名和删除笔记或对话文件，用 ⌘K 查索引。在盯着的入库文件夹里放入夹具，从别的屏回文献库看列表更新。要验真向量和相似笔记，给 GUI 和 MCP 进程设 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<带模型清单和 llmctl.sh 的 LLM 目录>`。
 
@@ -88,3 +88,5 @@ open -n --env PITH_DATA_DIR=<临时目录> "target/debug/bundle/macos/Pith Check
 ```
 
 用完删掉 `Pith Check.app`。
+
+脉页的帧数：开发版 `?mock&graph=3000&perf`，页角出帧数，`window.__maiPerf.frames` 有每帧的模拟、绘制毫秒。

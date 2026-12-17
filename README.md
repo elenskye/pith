@@ -35,9 +35,8 @@ pnpm app:install  # 装正式版，数据在 ~/Pith/，Studio 在 ~/Documents/St
 | --- | --- |
 | `CLAUDE.md` | Agent 的工作规则（开工前读、硬边界、工程约定、版本与 Git） |
 | `HANDOFF.md` | 现在的状态：上一轮做了什么、测试、等站主的、下一步 |
-| `ROADMAP.md` | 版本计划、用户验收清单 |
+| `ROADMAP.md` | 现在在哪、接下来、每版怎么做、用户验收清单 |
 | `docs/requirements.md` | 站主定的需求：要什么、不要什么 |
-| `docs/brief-3.x.md` | 3.x 的开发简报（站主给的范围和验收）；已落地的结论进长期文档 |
 | [`docs/decisions/`](docs/decisions/README.md) | 仍然管用的规则和取舍，按主题分 |
 | `docs/architecture.md` | 代码怎么分、模块之间怎么接 |
 | `docs/schema.md` | 数据目录、Studio、数据库表与设置键 |

@@ -10,3 +10,4 @@
 - Word 的排版、读 Word 都用 engine-word；学校规范的提炼和计划（`format/extract.rs`、`planner.rs`）、引文、宏、模板（`crates/pith-word`）留在 Pith。
 - 学校规范排版的能力见 [Word](word.md#学校规范排版)。
 - 原文层读 Word 用 engine-word 的 `outline`（段落、大纲级别），不用 `Document::read`：换了会改分块、全部重切。
+- 会触发本机识别的引擎调用（`pdf_ocr`、`pdf_read`、`pdf_find`、`pdf_searchable`、`pdf_redact`；`pdf_read` 写明 `ocr:false` 的除外）在 Pith 进程里排队、一次只跑一个：新装或重启后第一次识别要等系统编译模型（约 40 秒），这时并发的第二个会直接失败。只排进程内，App 和本机 MCP 两个进程同时冷启动仍可能撞。
