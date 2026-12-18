@@ -221,7 +221,7 @@
 
 ## 文献库、入库、备份
 
-- 文献库 ⌘Z（`edit/undo.rs`）：改数据的命令在 `BEGIN IMMEDIATE` 写事务和 SQLite session 里跑，changeset 压进 `AppState.history`（最多 100 步，只在本次打开期间）。本机 MCP 改库时在同一个写事务里记进 `library_steps`；App 压步、撤销、重做都先在同一个写事务里按 `id` 收进内存栈。冲突只丢冲突的这一步；放完查外键；读写失败整笔回滚。不记 `settings`、`field_sources`、`reader_states`、`library_steps` 等；永久删除、导入、整库恢复不可撤。
+- 文献库 ⌘Z（`edit/undo.rs`）：改数据的命令在 `BEGIN IMMEDIATE` 写事务和 SQLite session 里跑，changeset 压进 `AppState.history`（最多 100 步，只在本次打开期间）。本机 MCP 改库时在同一个写事务里记进 `library_steps`；App 压步、撤销、重做都先在同一个写事务里按 `id` 收进内存栈。冲突只丢冲突的这一步（这一步改过的列和记下的对不上才算；只有 `updated_at` 对不上照放，放完把这几行的修改时间记成现在）；放完查外键；读写失败整笔回滚。不记 `settings`、`field_sources`、`reader_states`、`library_steps` 等；永久删除、导入、整库恢复不可撤。
 - 字段来源高低：站主 > 查到的 = 导入的 > 模型 > PDF 属性；站主改过或清空过的谁都不换（`field_sources`、`edit::By`）。
 - 文献入库（`import/intake/`，细节在 `mod.rs` 开头）：后台队列，每步写回状态、重开可续，联网和调模型在库锁外，一次打开首次写库前备 `before-intake`。六步：recognize → dedup → lookup（免费）→ search（还缺才做：OpenAlex 按题名，再付费联网搜、只给 PDF）→ model（还缺才调，查到的编号和来源的值不让改）→ write。付费的两步调前在月上限里占额，过门槛这一行停在「要你看」；后台只读内存里已有的密钥，钥匙串没读完时这一行先等。
 - 不收的地方（`intake::forbidden`）：`roots::off_limits`、当前数据目录、Studio 的 `SEALED`。

@@ -5,15 +5,18 @@
 //! 整库恢复时清空。永久删除、清空回收站不记（它们删文件，照旧先问）。
 //!
 //! 放回去时数据和记下的对不上（比如联网补全、永久删除）就只丢掉冲突的一步，其余仍可尝试撤销。
+//! 只有修改时间（`updated_at`）对不上不算（3.4.3）：别处动过同一条的别的字段也会刷新它；这一步改的列没人动过就照放，放完把修改时间记成现在。
 //! 搜索索引在 `search.db`（不在 session 里）：每一步记下它动过的文档，撤销、重做以后照着更新。
 //!
 //! 本机 MCP 是另一个进程（3.4.0 第 8 期）：它改库的每一步和改动在同一个写事务里记进 `library_steps`（[`stash`]），
 //! App 压步、撤销、重做之前按先后收进这一摞、删掉那几行（[`unstash`]、[`History::absorb`]）。最多留 100 行，超过 7 天的启动时清掉。
 
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 use rusqlite::Connection;
-use rusqlite::session::{ConflictAction, ConflictType, Session, invert_strm};
+use rusqlite::session::{ChangesetItem, ConflictAction, ConflictType, Session, invert_strm};
+use rusqlite::types::ValueRef;
 use serde::Serialize;
 
 use crate::common::{Tx, err};
@@ -226,7 +229,13 @@ fn write_without_fk<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, 
 fn apply(c: &Connection, changeset: &[u8]) -> Result<(), String> {
     let before = dangling(c)?;
     let tx = Tx::begin(c)?;
-    apply_rows(c, changeset)?;
+    let stamps = stamps(c)?;
+    let restamp = apply_rows(c, changeset, &stamps)?;
+    let now = crate::text::now_iso();
+    for (table, id) in restamp {
+        let key = &stamps[&table].key_name;
+        c.execute(&format!("UPDATE \"{table}\" SET updated_at = ?1 WHERE \"{key}\" = ?2"), rusqlite::params![now, id]).map_err(err)?;
+    }
     // 不记的那几张挂在条目下的（字段的来源、入库的队列）：条目撤没了就跟着清掉，不算悬空
     c.execute_batch(
             "DELETE FROM field_sources WHERE item_id NOT IN (SELECT id FROM items);
@@ -240,20 +249,74 @@ fn apply(c: &Connection, changeset: &[u8]) -> Result<(), String> {
     tx.commit()
 }
 
-fn apply_rows(c: &Connection, mut changeset: &[u8]) -> Result<(), String> {
+/// 带修改时间的表：`updated_at` 是第几列、整数主键是第几列和它的名字
+struct Stamp {
+    column: usize,
+    key: usize,
+    key_name: String,
+}
+type Stamps = Arc<HashMap<String, Stamp>>;
+
+fn stamps(c: &Connection) -> Result<Stamps, String> {
+    let mut st = c
+        .prepare(
+            "SELECT m.name, u.cid, k.cid, k.name FROM sqlite_master m
+             JOIN pragma_table_info(m.name) u ON u.name = 'updated_at'
+             JOIN pragma_table_info(m.name) k ON k.pk = 1 AND upper(k.type) = 'INTEGER'
+             WHERE m.type = 'table' AND NOT EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE pk > 1)",
+        )
+        .map_err(err)?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, Stamp { column: r.get::<_, i64>(1)? as usize, key: r.get::<_, i64>(2)? as usize, key_name: r.get(3)? })))
+        .map_err(err)?;
+    Ok(Arc::new(rows.collect::<Result<_, _>>().map_err(err)?))
+}
+
+/// 这一行和记下的只差修改时间：交回（表, 主键）。这一步改的别的列有一处对不上就是 None
+fn only_stamp_differs(item: &ChangesetItem, stamps: &Stamps) -> Option<(String, i64)> {
+    let op = item.op().ok()?;
+    let stamp = stamps.get(op.table_name())?;
+    let mut differs = false;
+    for col in 0..op.number_of_columns() as usize {
+        // UPDATE 里没改的列没有旧值，不比
+        let Ok(old) = item.old_value(col) else { continue };
+        if old != item.conflict(col).ok()? {
+            if col != stamp.column {
+                return None;
+            }
+            differs = true;
+        }
+    }
+    match item.conflict(stamp.key).ok()? {
+        ValueRef::Integer(id) if differs => Some((op.table_name().to_string(), id)),
+        _ => None,
+    }
+}
+
+/// 放一份 changeset；交回只差修改时间、照放了的行（调用方把它们的修改时间记成现在）
+fn apply_rows(c: &Connection, mut changeset: &[u8], stamps: &Stamps) -> Result<Vec<(String, i64)>, String> {
     let conflict = Arc::new(AtomicBool::new(false));
     let reported = conflict.clone();
-    c.apply_strm(&mut changeset, None::<fn(&str) -> bool>, move |_: ConflictType, _| {
+    let restamp = Arc::new(Mutex::new(Vec::new()));
+    let (seen, known) = (restamp.clone(), stamps.clone());
+    c.apply_strm(&mut changeset, None::<fn(&str) -> bool>, move |kind: ConflictType, item: ChangesetItem| {
+        if matches!(kind, ConflictType::SQLITE_CHANGESET_DATA)
+            && let Some(row) = only_stamp_differs(&item, &known)
+        {
+            seen.lock().unwrap_or_else(|e| e.into_inner()).push(row);
+            return ConflictAction::SQLITE_CHANGESET_REPLACE;
+        }
         reported.store(true, Ordering::Relaxed);
         ConflictAction::SQLITE_CHANGESET_ABORT
-    }).map_err(|e| if conflict.load(Ordering::Relaxed) { CHANGED.into() } else { err(e) })
+    }).map_err(|e| if conflict.load(Ordering::Relaxed) { CHANGED.into() } else { err(e) })?;
+    Ok(std::mem::take(&mut *restamp.lock().unwrap_or_else(|e| e.into_inner())))
 }
 
 /// 这份 changeset 现在能不能整份放上（只试，不留下）
 fn fits(c: &Connection, changeset: &[u8]) -> Result<bool, String> {
     let _tx = Tx::begin(c)?;
-    match apply_rows(c, changeset) {
-        Ok(()) => Ok(true),
+    match apply_rows(c, changeset, &stamps(c)?) {
+        Ok(_) => Ok(true),
         Err(e) if e == CHANGED => Ok(false),
         Err(e) => Err(e),
     }
@@ -443,6 +506,8 @@ mod tests {
         let a = edit::item_create(&c, "book", None).unwrap();
         let patch = |t: &str| serde_json::from_value::<edit::ItemPatch>(serde_json::json!({ "fields": { "title": t } })).unwrap();
         step(&c, &mut h, "改条目", |c| edit::item_update(c, a, &patch("甲")).map(|_| ()));
+        // 两步不落在同一毫秒：条目的修改时间不一样
+        std::thread::sleep(std::time::Duration::from_millis(3));
         step(&c, &mut h, "批量改", |c| edit::items_set_field(c, &[a], "date", "1776").map(|_| ()));
         // 别处（联网补全）又改了同一条的同一个字段
         c.execute("UPDATE item_fields SET value = '1777' WHERE item_id = ?1 AND field = 'date'", [a]).unwrap();
@@ -451,6 +516,52 @@ mod tests {
         assert_eq!(date, "1777", "整步不做");
         assert_eq!(title(&c, a), "甲");
         assert_eq!(undo(&c, &mut h).unwrap().label.as_deref(), Some("改条目"), "更早的步仍可撤");
+    }
+
+    /// 别处（没记下的写入）动过同一条的别的字段：只有修改时间对不上，这一步照撤、照重做，修改时间记成现在
+    #[test]
+    fn another_field_changed_elsewhere_does_not_block_undo() {
+        let c = crate::db::tests::memory_db();
+        let mut h = History::default();
+        let a = edit::item_create(&c, "book", None).unwrap();
+        let patch = |field: &str, v: &str| serde_json::from_value::<edit::ItemPatch>(serde_json::json!({ "fields": { field: v } })).unwrap();
+        let stamp = |c: &Connection| c.query_row("SELECT updated_at FROM items WHERE id = ?1", [a], |r| r.get::<_, String>(0)).unwrap();
+        let abstract_of = |c: &Connection| c.query_row("SELECT abstract FROM items WHERE id = ?1", [a], |r| r.get::<_, Option<String>>(0)).unwrap().unwrap_or_default();
+        edit::item_update(&c, a, &patch("title", "旧题名")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        step(&c, &mut h, "改题名", |c| edit::item_update(c, a, &patch("title", "新题名")).map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        edit::item_update(&c, a, &patch("abstractNote", "补全填的摘要")).unwrap();
+        let filled = stamp(&c);
+
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        assert_eq!(undo(&c, &mut h).unwrap().label.as_deref(), Some("改题名"));
+        assert_eq!(title(&c, a), "旧题名");
+        assert_eq!(n(&c, "SELECT count(*) FROM items WHERE title = '旧题名'"), 1, "条目表上的题名列跟着回去");
+        assert_eq!(abstract_of(&c), "补全填的摘要", "别处填的字段留着");
+        assert!(stamp(&c) > filled, "修改时间记成现在，不退回改题名之前");
+
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let undone = stamp(&c);
+        assert_eq!(redo(&c, &mut h).unwrap().label.as_deref(), Some("改题名"));
+        assert_eq!(title(&c, a), "新题名");
+        assert_eq!(abstract_of(&c), "补全填的摘要");
+        assert!(stamp(&c) > undone);
+    }
+
+    /// 别处改了这一步改过的那一列：照旧整步不做
+    #[test]
+    fn the_same_column_changed_elsewhere_still_blocks_undo() {
+        let c = crate::db::tests::memory_db();
+        let mut h = History::default();
+        let a = edit::item_create(&c, "book", None).unwrap();
+        let patch = |t: &str| serde_json::from_value::<edit::ItemPatch>(serde_json::json!({ "fields": { "title": t } })).unwrap();
+        step(&c, &mut h, "改题名", |c| edit::item_update(c, a, &patch("新题名")).map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        edit::item_update(&c, a, &patch("别处改的题名")).unwrap();
+        assert!(undo(&c, &mut h).is_err());
+        assert_eq!(title(&c, a), "别处改的题名");
+        assert_eq!(n(&c, "SELECT count(*) FROM items WHERE title = '别处改的题名'"), 1);
     }
 
     /// 没记下的写入在这一步的行下面挂了东西：撤掉会留下悬空的行，整步不做（审核 7–9 期二.24 的三个例子）

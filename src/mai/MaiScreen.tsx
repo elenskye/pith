@@ -149,7 +149,11 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
               <input className="pith-check" type="checkbox" checked={adj.arrows} onChange={(e) => adjust({ arrows: e.target.checked })} />
               箭头
             </label>
-            {Object.entries(displaySliders).map(([k, label]) => slider(k as keyof typeof displaySliders, label))}
+            <label className="mai-check">
+              <input className="pith-check" type="checkbox" checked={adj.names} onChange={(e) => adjust({ names: e.target.checked })} />
+              名字
+            </label>
+            {Object.entries(displaySliders).map(([k, label]) => (adj.names || k !== "textFade") && slider(k as keyof typeof displaySliders, label))}
           </section>
           <section className="pith-panel-grp">
             <h3 className="pith-panel-grp-h">力</h3>

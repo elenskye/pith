@@ -10,13 +10,30 @@ export const KINDS = {
 export const EDGE_NAMES = { link: "双链", cite: "原文编号", wrote: "写出笔记", paper: "论文引用" } satisfies Record<GraphEdge["kind"], string>;
 
 export type MaiNode = GraphNode & {
-  index: number; r0: number; z0: number; rank: number; searchTitle: string;
+  index: number; r0: number; z0: number; rank: number; searchTitle: string; short: string;
   x: number; y: number; vx: number; vy: number; fx: number | null; fy: number | null;
   z: number; ink: number; label: number; emphasis: boolean; popAt: number;
   sx: number; sy: number; sr: number; opacity: number; blur: number; color: number;
 };
 export type MaiEdge = { a: MaiNode; b: MaiNode; kind: GraphEdge["kind"]; ink: number };
 export type Neighbor = { node: MaiNode; edge: MaiEdge };
+
+/** 图上的名字最多占 12 个汉字宽（西文、数字算半个），多的收成「…」；悬停时画全名 */
+export function shortTitle(title: string, limit = 24) {
+  const wide = (char: string) => (char.codePointAt(0)! > 0x2e7f ? 2 : 1);
+  const chars = Array.from(title);
+  let width = 0;
+  for (const char of chars) width += wide(char);
+  if (width <= limit) return title;
+  let kept = "";
+  width = 0;
+  for (const char of chars) {
+    width += wide(char);
+    if (width > limit - 1) break;
+    kept += char;
+  }
+  return kept.trimEnd() + "…";
+}
 
 function radius(node: GraphNode) {
   return node.kind === "chat" ? 4 : 3 + 1.55 * Math.sqrt(node.edits + node.cited);
@@ -33,7 +50,7 @@ export function graphData(graph: Graph) {
     const angle = index * Math.PI * (3 - Math.sqrt(5));
     const distance = 10 * Math.sqrt(.5 + index);
     return {
-      ...node, index, r0: radius(node), z0: 0, rank: 0, searchTitle: node.title.toLowerCase(),
+      ...node, index, r0: radius(node), z0: 0, rank: 0, searchTitle: node.title.toLowerCase(), short: shortTitle(node.title),
       x: distance * Math.cos(angle), y: distance * Math.sin(angle), vx: 0, vy: 0, fx: null, fy: null,
       z: 0, ink: 0, label: 0, emphasis: false, popAt: -Infinity,
       sx: 0, sy: 0, sr: 0, opacity: 0, blur: 0, color: 0,

@@ -238,7 +238,7 @@ export class Painter {
     taken.clear();
     const CELL = 48;
     for (const n of named) {
-      const label = this.label(n.title, n.emphasis);
+      const label = this.label(n === hover ? n.title : n.short, n.emphasis);
       const scale = fontSize * (n === hover ? 1.1 : 1) / 14;
       const w = label.width * scale, h = label.height * scale;
       const x = n.sx - w / 2, y = n.sy + n.sr + 3 - 3 * scale;

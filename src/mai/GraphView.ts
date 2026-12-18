@@ -12,11 +12,11 @@ export const GRAPH_STALE_TIME = 5 * 60_000;
 type Group = { id: number; query: string; color: number };
 export type Adjustment = Forces & {
   search: string; kinds: Record<GraphKind, boolean>; orphans: boolean;
-  byKind: boolean; groups: Group[]; arrows: boolean; textFade: number; linkWidth: number;
+  byKind: boolean; groups: Group[]; arrows: boolean; names: boolean; textFade: number; linkWidth: number;
 };
 export const DEFAULT_ADJUSTMENT: Adjustment = {
   ...DEFAULT_FORCES, search: "", kinds: { note: true, source: true, report: true, chat: true, map: true },
-  orphans: true, byKind: false, groups: [], arrows: false, textFade: .5, linkWidth: .5,
+  orphans: true, byKind: false, groups: [], arrows: false, names: true, textFade: .5, linkWidth: .5,
 };
 
 type Point = { x: number; y: number };
@@ -580,7 +580,9 @@ export class GraphView {
     for (const n of this.visible.nodes) {
       const focus = this.focus.get(n) ?? 0;
       const ink = n === this.selected || n === this.focusCenter ? 1 : this.lightFocus ? focus : 0;
-      const target = active ? (focus ? 1 : 0) : n.z0 === 0 ? Math.max(zoomA, .92) : n.z0 === .5 ? zoomA : 0;
+      // 名字关掉时只留悬停或选中的那一个点的
+      const target = !this.adjustment.names ? Number(n === this.focusCenter)
+        : active ? (focus ? 1 : 0) : n.z0 === 0 ? Math.max(zoomA, .92) : n.z0 === .5 ? zoomA : 0;
       n.ink = advance(n.ink, ink, inkStep);
       n.z = advance(n.z, active ? (focus ? 0 : 1) : n.z0, depthStep);
       n.label = advance(n.label, target, labelStep, .01);

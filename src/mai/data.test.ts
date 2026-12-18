@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GraphNode } from "../shared/ipc.ts";
-import { EDGE_NAMES, graphData, keepLight, lightAnimation, replayOrder, visibleGraph } from "./data.ts";
+import { EDGE_NAMES, graphData, keepLight, lightAnimation, replayOrder, shortTitle, visibleGraph } from "./data.ts";
 import { sleepOffset } from "./timing.ts";
 
 const node = (key: string, props: Partial<GraphNode> = {}): GraphNode => ({
@@ -108,4 +108,14 @@ test("paper citation edges preserve direction, label, and source-to-source adjac
   const visible = visibleGraph(graph, kinds, "", false, Infinity, null, 1);
   assert.equal(visible.edges.length, 1);
   assert.equal(visible.edges[0].kind, "paper");
+});
+
+test("names on the graph are cut to twelve Han characters' width", () => {
+  assert.equal(shortTitle("Random Forests"), "Random Forests");
+  assert.equal(shortTitle("一二三四五六七八九十一二"), "一二三四五六七八九十一二");
+  assert.equal(shortTitle("一二三四五六七八九十一二三"), "一二三四五六七八九十一…");
+  assert.equal(shortTitle("A Unified Approach to Interpreting Model Predictions"), "A Unified Approach to I…");
+  assert.equal(shortTitle("Health and Political Ef ficacy"), "Health and Political Ef…");
+  assert.equal(shortTitle("脉 and 12 mixed 字符的名字很长很长"), "脉 and 12 mixed 字符的…");
+  assert.equal(graphData({ nodes: [node("a", { title: "Machine Learning Methods for Wicked Problems" })], edges: [] }).nodes[0].short, "Machine Learning Method…");
 });
