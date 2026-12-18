@@ -335,7 +335,7 @@ mod tests {
         let handoff = json!({ "摘要": "反方：样本太小 [P2]。", "原文": ["[P2] 样本只有十户"], "结束": "做完", "用量": { "模型": "neon" } });
         let turns = vec![
             Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "a".into(), name: "delegate".into(), input: json!({ "role": "auditor", "task": "审", "title": "审" }), signature: None }] },
-            Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "a".into(), output: format!("{handoff:#}"), is_error: false, images: vec![] }] },
+            Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "a".into(), output: format!("{handoff:#}"), is_error: false, loaded: Vec::new(), images: vec![] }] },
             Message { role: Role::Assistant, parts: vec![Part::Text { text: "推荐 A [P1]。".into() }] },
         ];
         let cited = super::cited_in(&turns);

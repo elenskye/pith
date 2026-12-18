@@ -1,6 +1,7 @@
 {
   "name": "pith_library_item",
   "title": "看条目",
+  "summary": "按条目号查看详细题录及附件",
   "description": "看文献库里一个条目的详情：作者、日期、出处、DOI、ISBN、语言、标签、摘要、附件和笔记的数目、PDF 的编号。id 是 pith_library_search 给的条目号。",
   "params": {
     "type": "object",

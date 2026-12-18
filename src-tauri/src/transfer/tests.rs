@@ -92,7 +92,7 @@ fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
     let reply = |text: &str| {
         let turns = vec![
             Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "k".into(), name: "kb_search".into(), input: json!({ "query": "分工" }), signature: None }] },
-            Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "k".into(), output: format!("[P{p}] 第一段，讲熟练。"), is_error: false, images: vec![] }] },
+            Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "k".into(), output: format!("[P{p}] 第一段，讲熟练。"), is_error: false, loaded: Vec::new(), images: vec![] }] },
             Message { role: Who::Assistant, parts: vec![Part::Text { text: format!("{text} [P{p}]") }] },
         ];
         json!({ "paragraphs": [format!("{text} [P{p}]")], "transcript": turns })

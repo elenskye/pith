@@ -270,7 +270,7 @@ mod tests {
         std::fs::write(s.notes().join("无关笔记.md"), "---\nid: n-20261125-0005\n---\n正文").unwrap();
         use crate::gateway::Role;
         let call = |id: &str, name: &str| Part::ToolCall { call_id: id.into(), name: name.into(), input: json!({}), signature: None };
-        let result = |id: &str, text: &str, is_error| Part::ToolResult { call_id: id.into(), output: text.into(), is_error, images: vec![] };
+        let result = |id: &str, text: &str, is_error| Part::ToolResult { call_id: id.into(), output: text.into(), is_error, loaded: Vec::new(), images: vec![] };
         answer["transcript"] = json!([
             Message { role: Role::Assistant, parts: vec![call("a", "pith_save_note"), call("b", "pith_save_note"), call("c", "pith_save_note"), call("d", "pith_read"), call("e", "delegate")] },
             Message { role: Role::User, parts: vec![
@@ -346,7 +346,7 @@ mod tests {
         body["transcript"] = json!([
             Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "child".into(), name: "delegate".into(), input: json!({}), signature: None }] },
             Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "child".into(),
-                output: json!({"产出": [format!("{} · {}", saved.id, saved.path)]}).to_string(), is_error: false, images: vec![] }] },
+                output: json!({"产出": [format!("{} · {}", saved.id, saved.path)]}).to_string(), is_error: false, loaded: Vec::new(), images: vec![] }] },
         ]);
         body["changes"] = json!([Row { id: "change-1".into(), tool: "pith_save_note".into(), undoable: true,
             undo: json!({"kind": "studio", "entry": saved.log_id}), ..Default::default() }]);

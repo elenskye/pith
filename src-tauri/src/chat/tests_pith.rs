@@ -35,7 +35,7 @@ fn mcp_names(state: &AppState, client: Client) -> Vec<String> {
 
 /// 不在项目里的对话给模型的（App 里一样：照 Pith 这一家的开关）
 fn chat_names(state: &AppState) -> Vec<String> {
-    Toolbox::for_chat(false).with_pith(run::pith_on(state)).with_perms(&perms::load(state)).tools().into_iter().map(|t| t.name).collect()
+    Toolbox::for_chat(false).with_pith(run::pith_on(state)).with_perms(&perms::load(state)).with_all_loaded().tools().into_iter().map(|t| t.name).collect()
 }
 
 /// 对话的清单去掉对话自留的那几件
@@ -46,7 +46,7 @@ fn shared(names: Vec<String>) -> Vec<String> {
 #[test]
 fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
     let (_dir, state) = app("pith-same-list");
-    let pith = |names: Vec<String>| names.into_iter().filter(|n| n.starts_with("pith_")).collect::<Vec<_>>();
+    let pith = |names: Vec<String>| names.into_iter().filter(|n| n.starts_with("pith_")).collect::<std::collections::BTreeSet<_>>();
     let chat = shared(chat_names(&state));
     let listed = mcp_names(&state, Client::pith());
     assert_eq!(pith(chat.clone()), pith(listed), "Pith 自有工具：同一份、同一个顺序");
@@ -92,7 +92,7 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
     let real = crate::agent::use_real_model();
     if let Some(engine) = crate::engines::installed_for_tests(real, crate::engines::ledger_of(&state.paths.root, real)) {
         let toolbox = Toolbox::for_chat_with(std::sync::Arc::new(engine), false)
-            .with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+            .with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
         let set = |names: Vec<String>| names.into_iter().collect::<std::collections::BTreeSet<_>>();
         let from_chat = set(shared(toolbox.tools().into_iter().map(|t| t.name).collect()));
         assert_eq!(from_chat, set(mcp_names(&state, Client::pith())), "同一份引擎清单下也一致");
@@ -104,22 +104,26 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
 #[test]
 fn the_request_and_mcp_carry_the_same_pith_tools_and_params() {
     let (_dir, state) = app("pith-same-specs");
-    let toolbox = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+    let toolbox = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
     let catalogs = Catalogs::new(&state);
     let mut client = Client::pith();
     let list = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
     let listed: Vec<&Value> = list["tools"].as_array().unwrap().iter().filter(|t| t["name"].as_str().unwrap().starts_with("pith_")).collect();
     for vision in [true, false] {
         let sent: Vec<_> = toolbox.specs_for(vision).into_iter().filter(|s| s.name.starts_with("pith_")).collect();
-        let names = |v: Vec<&str>| v.join(",");
-        assert_eq!(names(sent.iter().map(|s| s.name.as_str()).collect()), names(listed.iter().map(|t| t["name"].as_str().unwrap()).collect()), "同一份、同一个顺序");
-        for (s, l) in sent.iter().zip(&listed) {
-            assert_eq!(s.description, l["description"].as_str().unwrap(), "{}", s.name);
-            let mut want = l["inputSchema"].clone();
+        assert_eq!(sent.len(), listed.len());
+        for s in &sent {
+            let l = listed.iter().find(|l| l["name"] == s.name).unwrap();
+            let raw = crate::pith_tools::spec(&s.name).unwrap();
+            let detail = if crate::harness::tools::CORE_PITH.contains(&s.name.as_str()) { engine_core::tool::Detail::Brief } else { engine_core::tool::Detail::Full };
+            assert_eq!(s.description, raw.render(detail).description);
+            let mut want = raw.render(detail).params;
+            assert_eq!(l["description"], raw.render(engine_core::tool::Detail::Full).description);
             let filled = want["properties"].as_object_mut().is_some_and(|p| p.remove("model").is_some());
             if filled && let Some(required) = want["required"].as_array_mut() {
                 required.retain(|r| r != "model");
             }
+            engine_core::overrides::slim_params(&mut want);
             assert_eq!(s.input_schema, want, "{}", s.name);
         }
     }
@@ -152,7 +156,7 @@ fn conversation_supplies_the_exact_model_to_studio_writes() {
     assert!(logs.iter().all(|r| r.entry.model == model), "{logs:?}");
 
     access::set(&state, "pith", "pith_save_chat", Setting::Permission(Level::Auto)).unwrap();
-    let toolbox = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+    let toolbox = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
     let inside = toolbox.specs();
     let mut client = Client::new("claude-ai");
     let catalogs = Catalogs::new(&state);
@@ -218,7 +222,7 @@ fn a_chat_search_hit_enters_the_ledger_and_brings_its_page_image() {
     let meter = Meter::new(&state.paths.root, 30.0);
     let sink = |_: harness::Event| {};
     let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    let tb = Toolbox::for_chat(false).with_pith(run::pith_on(&state));
+    let tb = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_all_loaded();
     let history = vec![Message { role: Role::User, parts: vec![Part::Text { text: "山谷".into() }] }];
     let o = harness::run(&ctx, &prompt::system(""), &tb, history, "chat");
     assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
@@ -277,7 +281,7 @@ fn permissions_saved_under_old_names_read_as_the_new_ones() {
     assert_eq!(saved.get("pith_library_tag"), Some(&Level::Auto), "新旧都有的以新名为准");
     assert!(!saved.contains_key("library_update") && !saved.contains_key("library_tag"));
     // 对话里看不到
-    let tb = Toolbox::for_chat(false).with_perms(&saved);
+    let tb = Toolbox::for_chat(false).with_perms(&saved).with_all_loaded();
     assert!(!tb.tools().iter().any(|t| t.name == "pith_library_update"));
     assert!(tb.tools().iter().any(|t| t.name == "pith_library_tag"));
     // 改一档：存成新名，旧名不留
@@ -323,7 +327,7 @@ fn studio_writes_record_the_model_the_service_reported() {
         let meter = Meter::new(&state.paths.root, 30.0);
         let sink = |_: harness::Event| {};
         let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-        let tb = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+        let tb = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
         let o = harness::run(&ctx, &prompt::system(""), &tb, vec![Message::user("存")], "chat");
         let cards = env.cards.lock().unwrap().clone();
         (o, cards)
@@ -346,7 +350,7 @@ fn studio_writes_record_the_model_the_service_reported() {
     let meter = Meter::new(&state.paths.root, 30.0);
     let sink = |_: harness::Event| {};
     let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    let tb = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state));
+    let tb = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
     let card = cards.last().unwrap();
     let a = Answer { kind: "change".into(), checked: card.changes.iter().map(|i| i.id.clone()).collect(), ..Default::default() };
     let (text, error, _) = harness::perms::settle(&ctx, &tb, card, &a);

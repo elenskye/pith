@@ -30,6 +30,8 @@ struct Task {
     role: Role,
     task: String,
     title: String,
+    #[serde(default)]
+    tools: Vec<String>,
 }
 
 pub(super) fn run(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &str) -> ToolOut {
@@ -92,13 +94,16 @@ fn run_child(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &st
         Event::Change(c) => (ctx.sink)(Event::Change(c)),
         _ => {}
     };
-    let system = [SystemBlock {
-        text: format!(
-            "你是 Pith 的子代理（{role}）。只做这项任务，做完就停。不能再派子代理、不能问站主。需要站主确认的改动别做，写进建议。最后一条回复写摘要，交代结论、依据的编号、没解决的事和产出路径（笔记、文件）。\n{}",
-            prompt::SOURCE_RULE,
-        ),
-        cache: true,
-    }];
+    let mut text = format!(
+        "你是 Pith 的子代理（{role}）。只做这项任务，做完就停。不能再派子代理、不能问站主。需要站主确认的改动别做，写进建议。最后一条回复写摘要，交代结论、依据的编号、没解决的事和产出路径（笔记、文件）。\n{}\n{}\n{}",
+        prompt::SOURCE_RULE, prompt::LOAD_RULE, prompt::FILE_RULE,
+    );
+    if toolbox.in_project() {
+        text.push('\n');
+        text.push_str(prompt::WRITE_RULE);
+    }
+    let system = [SystemBlock { text, cache: true }];
+    let ignored = std::cell::RefCell::new(Vec::new());
     let attempt = |model: &dyn Model, effort: Option<&str>| {
         let child = Ctx {
             model,
@@ -110,11 +115,13 @@ fn run_child(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &st
             model: model.spec().api_model.into(),
             ..Default::default()
         };
+        let mut child_toolbox = toolbox.for_delegate().with_vision(model.spec().vision());
+        *ignored.borrow_mut() = child_toolbox.preload(&task.tools);
         if catch_unwind(AssertUnwindSafe(|| {
             super::run_into(
                 &child,
                 &system,
-                &toolbox.for_delegate(),
+                &child_toolbox,
                 vec![Message::user(task.task.trim())],
                 purpose,
                 &mut out,
@@ -185,13 +192,16 @@ fn run_child(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &st
         }
         .to_string(),
     };
-    let output = json!({
+    let mut output = json!({
         "摘要": summary,
         "产出": out.artifacts,
         evidence::DELEGATE_QUOTES: evidence::delegate_quotes(&out.turns),
         "用量": { "模型": out.model, "轮数": out.rounds, "美元": out.cost_usd, "tokens": out.tokens },
         "结束": reason,
     });
+    if !ignored.borrow().is_empty() {
+        output["未预带的工具"] = json!(*ignored.borrow());
+    }
     ToolOut {
         output: format!("{output:#}"),
         delegated: Some(Box::new(out)),

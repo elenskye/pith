@@ -52,7 +52,7 @@ fn history_replays_what_was_sent_and_the_transcripts() {
     // Pith 的一回：问了一张问题卡（停在工具结果上）
     let turns = vec![
         Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "c1".into(), name: "ask_user".into(), input: json!({ "question": "哪一个？" }), signature: None }] },
-        Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "问题卡已经给站主了。".into(), is_error: false, images: vec![] }] },
+        Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "问题卡已经给站主了。".into(), is_error: false, loaded: Vec::new(), images: vec![] }] },
     ];
     store::add_message(&c, &uid, "pith", &json!({ "paragraphs": [], "transcript": turns }), NOW).unwrap();
     // 1.0.x 的演示回答不进
@@ -267,8 +267,8 @@ pub(super) fn waiting_conv(c: &Connection) -> (String, crate::gateway::Message) 
         ],
     };
     let results = vec![
-        Part::ToolResult { call_id: "a1".into(), output: crate::harness::ask::PLACEHOLDER.into(), is_error: false, images: vec![] },
-        Part::ToolResult { call_id: "c1".into(), output: "1+1 = 2".into(), is_error: false, images: vec![] },
+        Part::ToolResult { call_id: "a1".into(), output: crate::harness::ask::PLACEHOLDER.into(), is_error: false, loaded: Vec::new(), images: vec![] },
+        Part::ToolResult { call_id: "c1".into(), output: "1+1 = 2".into(), is_error: false, loaded: Vec::new(), images: vec![] },
     ];
     let uid = store::create(c, "分工", NOW).unwrap();
     store::add_message(c, &uid, "you", &json!({ "text": "分工", "sent": "（今天是 2026-12-03。）\n\n分工" }), NOW).unwrap();

@@ -1,6 +1,7 @@
 {
   "name": "pith_web_crawl",
   "title": "爬一个网站",
+  "summary": "从已知网址批量获取站内网页正文",
   "description": "从已出现的网址爬同一网站，存 Tavily 返回的各页正文快照，给 [W..] 编号。",
   "details": "适合读一组网页。按 limit 报价，默认 10 页约 3 点（每点 $0.008）；instructions 和 advanced 分别提高地图、取正文点数。引擎返回 Markdown，可能截短；要完整页用 pith_web_fetch 传网址重取。守 robots.txt。花费过 Pith 月上限和花钱门槛，超过门槛要站主确认；外部客户端问不了站主时请在 Pith 里做。引用有编号的结果时写编号。",
   "params": {

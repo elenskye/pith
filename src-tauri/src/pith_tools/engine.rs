@@ -19,8 +19,8 @@ use crate::agent::secret::{ApiKey, Secret};
 use crate::engines::{self, CALL_TIMEOUT, MAX_IMAGES, MAX_SIDE, SAVE_AS};
 use crate::{AppState, Studio, agent, common::err, gateway, project, studio_index};
 
-const WRITE_NOTE: &str = "新文件存到 save_as（绝对路径或 Studio 相对路径，不能是已有文件）。不填就存进 Studio/Projects/Pith 引擎/。原文件不动。";
-const MATHPIX_NOTE: &str =
+pub(super) const WRITE_NOTE: &str = "新文件存到 save_as（绝对路径或 Studio 相对路径，不能是已有文件）。不填就存进 Studio/Projects/Pith 引擎/。原文件不动。";
+pub(super) const MATHPIX_NOTE: &str =
     "识别附件存到 save_as 指定的已有文件夹（绝对路径或 Studio 相对路径）。不填就存进 Studio/Projects/Pith 引擎/。";
 const CLOUD_PATH: &str = "云端只能用 Studio 里的文件。";
 
@@ -121,19 +121,8 @@ impl Catalogs {
             };
             let mut change = Override::default();
             if allowed {
-                let note = save_note(&spec);
                 let mut description = spec.description;
                 let props = &spec.params["properties"];
-                if engines::file_fields(&spec.name)
-                    .iter()
-                    .any(|key| props.get(key).is_some())
-                {
-                    description.push_str(" 本机可用绝对路径或 Studio 相对路径，云端只认 Studio 里的文件。");
-                }
-                if let Some(note) = note {
-                    description.push(' ');
-                    description.push_str(note);
-                }
                 if local_only {
                     description.push_str(" 这里只在本机抓，不走付费来源。");
                 }
@@ -423,9 +412,10 @@ impl Catalogs {
 pub(super) fn listing(spec: &ToolSpec) -> Value {
     let mut params = spec.params.clone();
     let save = save_note(spec);
-    if let Some(note) = save {
-        params["properties"][SAVE_AS] = json!({"type":"string", "description":note});
+    if save.is_some() {
+        params["properties"][SAVE_AS] = json!({"type":"string", "description":if spec.name == engines::MATHPIX { "附件另存文件夹" } else { "新文件另存路径" }});
     }
+    engine_core::overrides::slim_params(&mut params);
     json!({
         "name": spec.name, "title": spec.title, "description": spec.description,
         "inputSchema": params,

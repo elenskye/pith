@@ -595,7 +595,10 @@ fn run_harness(
     let mut settled_row = None;
     let patched: Option<Resume> = match resume {
         Some(r) if r.asked.card.kind == harness::perms::CHANGE => r.asked.answer.as_ref().map(|a| {
-            let (text, is_err, row) = harness::perms::settle(&ctx, toolbox, &r.asked.card, a);
+            // 已经发出的卡（含旧版本的卡）照当前许可结算，仍复核站主的开关。
+            let mut card_tools = toolbox.clone().with_vision(main.model.vision());
+            card_tools.preload(&[harness::perms::canonical(&r.asked.card.tool).to_string()]);
+            let (text, is_err, row) = harness::perms::settle(&ctx, &card_tools, &r.asked.card, a);
             if let Some(row) = &row {
                 sink(Event::Change(row.clone()));
             }
@@ -617,7 +620,7 @@ fn run_harness(
     // 对峙 Hook 的开关（设置 › Agent）：关着时系统提示不加那一条、循环不退回、不限 auditor 次数
     let confront = crate::agent::confront(state);
     let system = prompt::system_chat(instructions, toolbox, general, layer.as_deref(), confront);
-    let specs = toolbox.specs_for(main.model.vision());
+    let mut restored = toolbox.clone().with_vision(main.model.vision());
     let window = crate::harness::clear::window_for(main.model);
     // 以前几回的页图从文件读回来（对话里只记了 SHA-256）；接着开的一回先补上那一批结果
     let past_of = |conv: &Conversation| {
@@ -629,6 +632,8 @@ fn run_harness(
         past
     };
     let mut past = past_of(conv);
+    restored.restore(&past);
+    let mut specs = restored.specs_for(main.model.vision());
     // 压缩（2.0.0 第 10 期）：这一回的输入到窗口的八成，先把较早的回合换成摘要（和发请求同一个估法）。
     // 压过的：对话比上次压完又长了一截才再压（第 13 期，`compact::due`）
     let mut early: Vec<Step> = Vec::new();
@@ -643,6 +648,9 @@ fn run_harness(
             Ok(Some(_)) => {
                 let fresh = state.with_db(|c| store::get(c, conv_uid))?;
                 past = past_of(&fresh);
+                restored = toolbox.clone().with_vision(main.model.vision());
+                restored.restore(&past);
+                specs = restored.specs_for(main.model.vision());
                 // 压完还在门槛上（最近几回本身就大）：说一声，下一回不再压，等对话再长一截
                 if compact::over(compact::estimate(&system, &specs, &sendable(&past, main.model.vision())), window) {
                     let s = Step::new("think", "压过仍长");
@@ -668,6 +676,9 @@ fn run_harness(
     }
     if let (Some(r), Some(old)) = (resume, old.as_ref()) {
         outcome = resumed(old, r, outcome, toolbox);
+    }
+    if !outcome.tool_specs.is_empty() {
+        specs.clone_from(&outcome.tool_specs);
     }
     Ok((outcome, system, specs, window))
 }

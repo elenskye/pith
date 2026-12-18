@@ -269,7 +269,7 @@ fn a_resumed_round_counts_auditors_from_the_saved_turns() {
     let history = vec![
         Message::user("A 和 B 选哪个？"),
         Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "a".into(), name: "delegate".into(), input: task("auditor", "一"), signature: None }] },
-        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "a".into(), output: format!("{:#}", done("第一轮")), is_error: false, images: vec![] }] },
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "a".into(), output: format!("{:#}", done("第一轮")), is_error: false, loaded: Vec::new(), images: vec![] }] },
     ];
     let env = ChildEnv::new(|_, _| Turn::text("第二轮"));
     let main = MockModel::scripted(catalog::model(MAIN).unwrap(), vec![Turn::call("delegate", task("auditor", "二")), Turn::call("delegate", task("auditor", "三")), Turn::text("[结论]\n推荐 A。")]);
@@ -297,8 +297,8 @@ fn a_resumed_round_counts_auditors_from_the_saved_turns() {
         "steps": [], "asks": [], "unconfronted": true,
     });
     let results = Message { role: Role::User, parts: vec![
-        Part::ToolResult { call_id: "a".into(), output: format!("{:#}", done("第一轮")), is_error: false, images: vec![] },
-        Part::ToolResult { call_id: "q".into(), output: "站主选了 A".into(), is_error: false, images: vec![] },
+        Part::ToolResult { call_id: "a".into(), output: format!("{:#}", done("第一轮")), is_error: false, loaded: Vec::new(), images: vec![] },
+        Part::ToolResult { call_id: "q".into(), output: "站主选了 A".into(), is_error: false, loaded: Vec::new(), images: vec![] },
     ] };
     let r = run::Resume { message: 1, results: results.clone(), asked: ask_card };
     let mut history = vec![Message::user("A 和 B 选哪个？")];

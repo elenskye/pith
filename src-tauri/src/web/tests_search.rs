@@ -789,7 +789,7 @@ fn academic_doi_url_and_cross_conversation_reuse_survive_restart() {
 
     let turns = vec![
         Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "c1".into(), name: "web_search".into(), input: json!({ "query": "示例市国民经济公报" }), signature: None }] },
-        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: zh_b.text.clone(), is_error: false, images: vec![] }] },
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: zh_b.text.clone(), is_error: false, loaded: Vec::new(), images: vec![] }] },
         Message { role: Role::Assistant, parts: vec![Part::Text { text: "已查到公报。".into() }] },
     ];
     let body = json!({ "paragraphs": ["已查到公报。"], "transcript": turns });
@@ -928,7 +928,7 @@ fn mapped_urls_are_restored_from_the_saved_tool_result() {
     let target = data["urls"][0].as_str().unwrap();
     let turns = vec![
         Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "map".into(), name: "pith_web_map".into(), input: json!({"url": url}), signature: None }] },
-        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "map".into(), output, is_error: false, images: vec![] }] },
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "map".into(), output, is_error: false, loaded: Vec::new(), images: vec![] }] },
     ];
     let body = json!({"paragraphs": [], "transcript": turns});
     state.with_db(|c| run::save_reply(c, &conv, chat_store::ASSISTANT, None, &body, &now)).unwrap();

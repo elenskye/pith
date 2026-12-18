@@ -21,6 +21,13 @@ pub const PROJECT: &str = "project";
 pub static TOOLS: &[Tool] = &[
     Tool {
         group: "basic",
+        name: "load_tools",
+        description: "按名加载工具，下一轮可调用；重复加载无副作用。",
+        schema: || json!({"type":"object","properties":{"names":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":8}},"required":["names"]}),
+        read_only: true,
+    },
+    Tool {
+        group: "basic",
         name: "calculate",
         description: "精确计算一个算式（加减乘除、括号、百分数如 12%、整数次方 ^）。凡是要算的数都用它，不要心算。结果开头是这次计算的编号（C1、C2……，这段对话里接着编），报告里引这个数写 [C1]。",
         schema: || json!({ "type": "object", "properties": { "expression": { "type": "string", "description": "算式，例如 (1234 - 1000) / 1000 * 100" } }, "required": ["expression"] }),
@@ -40,7 +47,8 @@ pub static TOOLS: &[Tool] = &[
         schema: || json!({ "type": "object", "properties": {
             "role": { "type": "string", "enum": ["worker", "member", "auditor"] },
             "task": { "type": "string", "description": "完整的任务说明" },
-            "title": { "type": "string", "description": "几个字的标题" }
+            "title": { "type": "string", "description": "几个字的标题" },
+            "tools": { "type": "array", "items": {"type":"string"}, "description": "预先给子代理带上的按需工具" }
         }, "required": ["role", "task", "title"] }),
         read_only: false,
     },

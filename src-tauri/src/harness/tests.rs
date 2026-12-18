@@ -106,7 +106,7 @@ fn go(model: &MockModel, meter: &Meter, limits: Limits, cancel: bool, question: 
         sink: &sink,
         limits,
     };
-    let out = run(&ctx, &system(), &Toolbox::main(), vec![Message::user(question)], "chat");
+    let out = run(&ctx, &system(), &Toolbox::main().with_all_loaded(), vec![Message::user(question)], "chat");
     Run { out, events: events.into_inner().unwrap() }
 }
 
@@ -191,7 +191,7 @@ fn go_env(model: &MockModel, env: &dyn Env, history: Vec<Message>) -> Outcome {
     let cancel = AtomicBool::new(false);
     let meter = meter("harness-ask");
     let ctx = Ctx { model, effort: None, meter: &meter, conversation: Some("conv-1"), env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    run(&ctx, &system(), &Toolbox::main(), history, "chat")
+    run(&ctx, &system(), &Toolbox::main().with_all_loaded(), history, "chat")
 }
 
 fn card_input() -> serde_json::Value {
@@ -286,7 +286,7 @@ fn at_most_five_asks_a_turn() {
 fn the_count_carries_over_when_a_turn_resumes_and_others_cannot_ask() {
     // 接着开的一回：对话里站主那句以后已经问了 5 次
     let call = |i: usize| Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: format!("a{i}"), name: "ask_user".into(), input: card_input(), signature: None }] };
-    let res = |i: usize| Message { role: Role::User, parts: vec![Part::ToolResult { call_id: format!("a{i}"), output: "站主回答了：…".into(), is_error: false, images: vec![] }] };
+    let res = |i: usize| Message { role: Role::User, parts: vec![Part::ToolResult { call_id: format!("a{i}"), output: "站主回答了：…".into(), is_error: false, loaded: Vec::new(), images: vec![] }] };
     let mut history = vec![Message::user("分工")];
     for i in 0..5 {
         history.push(call(i));
@@ -482,7 +482,7 @@ fn go_in(env: &dyn Env, model: &MockModel, meter: &Meter, question: &str) -> Out
     let sink = |_e: Event| {};
     let cancel = AtomicBool::new(false);
     let ctx = Ctx { model, effort: None, meter, conversation: None, env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    run(&ctx, &system(), &Toolbox::main(), vec![Message::user(question)], "chat")
+    run(&ctx, &system(), &Toolbox::main().with_all_loaded(), vec![Message::user(question)], "chat")
 }
 
 /// 一批里照写的顺序：改东西的调用前面的只读调用先跑完，后面的后跑（以前改东西的总是抢在同一批所有只读的前面）
@@ -516,7 +516,7 @@ fn page_images_reach_vision_models_only() {
     let sink = |e: Event| events.lock().unwrap().push(e);
     let cancel = AtomicBool::new(false);
     let ctx = Ctx { model: &ds, effort: None, meter: &meter, conversation: None, env: &FakeEnv, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    run(&ctx, &system(), &Toolbox::main(), ctx_hist, "chat");
+    run(&ctx, &system(), &Toolbox::main().with_all_loaded(), ctx_hist, "chat");
     let req = &ds.requests()[0];
     assert!(!req.tools.iter().any(|t| t.name == "pdf_render"));
     let Part::ToolResult { images, output, .. } = &req.messages[2].parts[0] else { panic!() };
@@ -562,7 +562,7 @@ fn live_page_images() {
         let cancel = AtomicBool::new(false);
         let ctx = Ctx { model: &model, effort: spec.default_effort, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
         let q = "调 pdf_render 看 PDF-1 的第 1 页，把那一页正文的前六个英文词原样抄给我。只能从页图里看。";
-        let out = run(&ctx, &system(), &Toolbox::main(), vec![Message::user(q)], "chat");
+        let out = run(&ctx, &system(), &Toolbox::main().with_all_loaded(), vec![Message::user(q)], "chat");
         let said = out.text.to_lowercase();
         let seen = words.iter().filter(|w| said.contains(w.as_str())).count();
         println!("{id}：{:?}{}，${:.4}，对上 {seen}/{} 个词：{}", out.ending, out.note.as_deref().map(|n| format!("（{n}）")).unwrap_or_default(), out.cost_usd, words.len(), out.text.chars().take(160).collect::<String>());
@@ -570,3 +570,110 @@ fn live_page_images() {
     }
 }
 
+
+#[test]
+fn load_tools_appends_in_call_order_and_restores_only_explicit_successes() {
+    let tb = Toolbox::main();
+    let initial = tb.specs();
+    let m = MockModel::scripted(spec(), vec![
+        Turn::calls(vec![
+            ("load_tools", json!({"names":["txt_read","not_a_tool","pdf_render"]})),
+            ("pdf_render", json!({"file":"PDF-3","page":5})),
+            ("pith_library_tag", json!({"items":[1],"add":["x"]})),
+        ]),
+        Turn::call("load_tools", json!({"names":["pdf_render","txt_read"]})),
+        Turn::call("pdf_render", json!({"file":"PDF-3","page":5})),
+        Turn::text("好了"),
+    ]);
+    let meter = meter("load-tools");
+    let ctx = Ctx {model:&m, effort:None, meter:&meter, conversation:None, env:&FakeEnv, cancel:&AtomicBool::new(false), sink:&|_|{}, limits:Limits::default()};
+    let out = run(&ctx, &system(), &tb, vec![Message::user("加载")], "chat");
+    let req = m.requests();
+    assert_eq!(req[0].tools, initial);
+    assert_eq!(&req[1].tools[..initial.len()], &initial);
+    assert_eq!(req[1].tools[initial.len()..].iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["txt_read","pdf_render","pith_library_tag"]);
+    assert_eq!(req[1].tools, req[2].tools);
+    assert!(matches!(&out.turns[1].parts[0], Part::ToolResult {loaded, output, ..} if loaded == &["txt_read","pdf_render"] && output.contains("不认识：not_a_tool")));
+    for i in [1, 2] {
+        assert!(matches!(&out.turns[1].parts[i], Part::ToolResult {loaded, output, images, ..} if loaded.len() == 1 && output.contains("重新调用") && images.is_empty()));
+    }
+    assert!(out.asks.is_empty());
+    assert!(out.changes.is_empty());
+    assert!(matches!(&out.turns[5].parts[0], Part::ToolResult {images, ..} if images.len() == 1));
+    let mut restored = tb.clone();
+    let serialized = serde_json::to_string(&out.turns).unwrap();
+    restored.restore(&serde_json::from_str::<Vec<Message>>(&serialized).unwrap());
+    assert_eq!(restored.specs(), req[2].tools);
+    let mut compacted = tb.clone();
+    // 压缩后的历史没有前一批记录，只保留摘要与重复加载的记录。
+    compacted.restore(&[Message::user("摘要提过 pith_library_tag"), out.turns[2].clone(), out.turns[3].clone()]);
+    assert!(compacted.has("pdf_render") && compacted.has("txt_read") && !compacted.has("pith_library_tag"));
+    let mut denied = tb.with_perms(&[("pith_library_tag".into(), perms::Level::Never)].into());
+    denied.restore(&out.turns);
+    assert!(!denied.has("pith_library_tag"));
+    assert!(!denied.specs().iter().find(|t| t.name == "load_tools").unwrap().description.contains("pith_library_tag："));
+    // Never 权限的工具不能被 load_tools 加载，也不能直接误调触发加载
+    let m_denied = MockModel::scripted(spec(), vec![
+        Turn::calls(vec![
+            ("load_tools", json!({"names": ["pith_library_tag"]})),
+            ("pith_library_tag", json!({"items": [1], "add": ["x"]})),
+        ]),
+        Turn::text("结束"),
+    ]);
+    let meter_d = self::meter("load-denied");
+    let ctx_d = Ctx { model: &m_denied, effort: None, meter: &meter_d, conversation: None, env: &FakeEnv, cancel: &AtomicBool::new(false), sink: &|_| {}, limits: Limits::default() };
+    let out_d = run(&ctx_d, &system(), &denied, vec![Message::user("试权限")], "chat");
+    assert!(matches!(&out_d.turns[1].parts[0], Part::ToolResult { is_error: true, loaded, output, .. } if loaded.is_empty() && output.contains("不认识：pith_library_tag")));
+    assert!(matches!(&out_d.turns[1].parts[1], Part::ToolResult { is_error: true, loaded, output, .. } if loaded.is_empty() && output.contains("没有叫 pith_library_tag 的工具")));
+    assert!(!m_denied.requests()[1].tools.iter().any(|t| t.name == "pith_library_tag"));
+}
+
+#[test]
+fn load_tools_respects_context_budget_and_consecutive_round_limit() {
+    // 1) 上下文剩余空间不足时拒绝加载，工具箱与 transcript 都不记录
+    let tb = Toolbox::main();
+    let initial = tb.specs();
+    let window = clear::window_for(spec());
+    // 构造足够大的系统提示，使当前请求本身接近窗口上限，再加载重工具就会超出窗口
+    let big_system = vec![SystemBlock { text: "中".repeat(window.saturating_sub(500) as usize), cache: true }];
+    let m = MockModel::scripted(spec(), vec![
+        Turn::call("load_tools", json!({"names": ["pith_format_spec"]})),
+        Turn::text("空间不够，直接答"),
+    ]);
+    let meter_b = meter("load-budget");
+    let ctx = Ctx { model: &m, effort: None, meter: &meter_b, conversation: None, env: &FakeEnv, cancel: &AtomicBool::new(false), sink: &|_| {}, limits: Limits::default() };
+    let out = run(&ctx, &big_system, &tb, vec![Message::user("加载")], "chat");
+    assert!(matches!(&out.turns[1].parts[0], Part::ToolResult { is_error: true, loaded, output, .. } if loaded.is_empty() && output.contains("上下文剩余空间不足")));
+    assert_eq!(m.requests()[1].tools, initial);
+
+    // 2) 连续 3 轮纯 load_tools：前 2 轮不扣轮数，第 3 轮附提醒并计入轮数
+    let m2 = MockModel::scripted(spec(), vec![
+        Turn::call("load_tools", json!({"names": ["txt_read"]})),
+        Turn::call("load_tools", json!({"names": ["txt_find"]})),
+        Turn::call("load_tools", json!({"names": ["pdf_outline"]})),
+        Turn::text("收到提醒"),
+    ]);
+    let meter_r = meter("load-rounds");
+    // rounds = 1：若前 2 轮也扣轮数，第 2 轮就进 no_tools 了；前 2 轮免费，第 3 轮才扣满 1 轮，第 4 轮进 no_tools 收尾
+    let ctx2 = Ctx { model: &m2, effort: None, meter: &meter_r, conversation: None, env: &FakeEnv, cancel: &AtomicBool::new(false), sink: &|_| {}, limits: Limits { rounds: 1, parallel: 4 } };
+    let out2 = run(&ctx2, &system(), &tb, vec![Message::user("连续加载")], "chat");
+    let reqs = m2.requests();
+    assert!(!reqs[0].no_tools && !reqs[1].no_tools && !reqs[2].no_tools && reqs[3].no_tools);
+    assert!(matches!(&out2.turns[1].parts[0], Part::ToolResult { output, .. } if !output.contains("先用已加载的工具")));
+    assert!(matches!(&out2.turns[3].parts[0], Part::ToolResult { output, .. } if !output.contains("先用已加载的工具")));
+    assert!(matches!(&out2.turns[5].parts[0], Part::ToolResult { output, .. } if output.contains("先用已加载的工具")));
+    assert_eq!(out2.ending, Ending::Limit);
+}
+
+#[test]
+fn child_preload_is_filtered_and_small_windows_have_no_loader() {
+    let tb = Toolbox::main().with_perms(&[("pith_library_tag".into(), perms::Level::Ask)].into());
+    let mut child = tb.for_delegate().with_vision(false);
+    let ignored = child.preload(&["txt_read".into(), "pith_library_tag".into(), "pdf_render".into(), "ask_user".into(), "pdf_edit".into()]);
+    assert_eq!(ignored, ["pith_library_tag", "pdf_render", "ask_user", "pdf_edit"]);
+    assert!(child.has("txt_read") && child.has("load_tools"));
+    let tools = crate::pith_tools::access::defaults(crate::pith_tools::Family::Pith);
+    for tb in [Toolbox::for_map(tools.clone(), &perms::Saved::new(), true), Toolbox::for_map(tools.clone(), &perms::Saved::new(), false), Toolbox::for_reader(tools, &perms::Saved::new())] {
+        assert!(!tb.has("load_tools"));
+    }
+}

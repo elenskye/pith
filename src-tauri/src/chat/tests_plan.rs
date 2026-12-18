@@ -93,7 +93,7 @@ fn old_conversation(c: &Connection, p: i64) -> String {
     store::add_message(c, &uid, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？", "sent": "x" }), NOW).unwrap();
     let turns = vec![
         Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "k".into(), name: "pith_search".into(), input: json!({ "q": "分工" }), signature: None }] },
-        Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "k".into(), output: format!("[P{p}] 分工受市场范围的限制"), is_error: false, images: vec![] }] },
+        Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "k".into(), output: format!("[P{p}] 分工受市场范围的限制"), is_error: false, loaded: Vec::new(), images: vec![] }] },
         Message { role: Who::Assistant, parts: vec![Part::Text { text: format!("因为市场小就养不起专做一行的人 [P{p}]。") }] },
     ];
     let body = json!({ "paragraphs": ["因为市场小就养不起专做一行的人 [1]。"], "transcript": turns, "delivery": { "kind": "note", "title": "市场范围", "desc": "一句话", "body": "市场越大，分工越细。" } });

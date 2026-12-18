@@ -1251,8 +1251,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-core"
-version = "1.5.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
+version = "1.5.2"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1268,8 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "engine-excel"
-version = "1.5.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
+version = "1.5.2"
 dependencies = [
  "calamine",
  "encoding_rs",
@@ -1284,8 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "1.5.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
+version = "1.5.2"
 dependencies = [
  "engine-core",
  "log",
@@ -1308,8 +1305,7 @@ dependencies = [
 
 [[package]]
 name = "engine-txt"
-version = "1.5.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
+version = "1.5.2"
 dependencies = [
  "encoding_rs",
  "engine-core",
@@ -1321,8 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "engine-web"
-version = "1.5.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
+version = "1.5.2"
 dependencies = [
  "chardetng",
  "dom_query",
@@ -1340,8 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "engine-word"
-version = "1.5.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.5.1#4145e97095c4ad2fb37e98adec30786542a41db3"
+version = "1.5.2"
 dependencies = [
  "engine-core",
  "engine-pdf",
@@ -3442,7 +3436,7 @@ dependencies = [
  "console_log",
  "itertools",
  "js-sys",
- "libloading 0.8.9",
+ "libloading 0.7.4",
  "log",
  "maybe-owned",
  "once_cell",
@@ -3546,7 +3540,7 @@ checksum = "ad78bf43dcf80e8f950c92b84f938a0fc7590b7f6866fbcbeca781609c115590"
 
 [[package]]
 name = "pith"
-version = "3.4.3"
+version = "3.4.4"
 dependencies = [
  "biblatex",
  "block2",
@@ -5066,7 +5060,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

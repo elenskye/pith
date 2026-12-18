@@ -281,7 +281,7 @@ fn child_cannot_delegate_or_ask_and_only_sees_auto_writes() {
         ("pith_library_collect".into(), Level::Never),
     ]
     .into();
-    let toolbox = Toolbox::main().with_perms(&saved);
+    let toolbox = Toolbox::main().with_perms(&saved).with_all_loaded();
     assert!(toolbox.has("ask_user") && toolbox.has("pith_library_tag"));
     let ctx = Ctx {
         model: &main,
@@ -831,7 +831,7 @@ fn child_spend_confirm_explains_subagent_cannot_ask_owner() {
     let main = MockModel::scripted(
         catalog::model(MAIN).unwrap(),
         vec![
-            Turn::call("delegate", task("worker", "补全条目")),
+            Turn::call("delegate", json!({"role":"worker","task":"补全条目","title":"补全条目","tools":["pith_library_complete"]})),
             Turn::text("收到建议"),
         ],
     );
@@ -989,4 +989,53 @@ fn delegate_reports_truncated_json_input() {
     let out = go(&ctx, &Toolbox::main());
     let (text, err) = result(&out.turns[1], 0);
     assert!(err && text.contains("参数不是完整的 JSON（可能被截断）"), "{text}");
+}
+
+#[test]
+fn delegate_preloads_allowed_tools_reports_ignored_and_inherits_file_rules() {
+    let dir = temp_dir("delegate-preload");
+    let meter = Meter::new(&dir, 0.0);
+    let env = EnvWith(|_| -> Result<Option<Selected>, String> {
+        let brain: Brain = Box::new(|req| {
+            let sys = &req.system[0].text;
+            assert!(sys.contains(harness::prompt::FILE_RULE), "子代理系统提示含文件编号规矩");
+            assert!(sys.contains(harness::prompt::WRITE_RULE), "项目子代理系统提示含写回规矩");
+            let names: Vec<_> = req.tools.iter().map(|t| t.name.as_str()).collect();
+            assert!(names.contains(&"load_tools") && names.contains(&"txt_read"), "预带工具进首轮清单：{names:?}");
+            assert!(!names.contains(&"ask_user") && !names.contains(&"pith_library_tag"), "不允许的未预带：{names:?}");
+            Turn::text("已核对预带")
+        });
+        Ok(Some((
+            Box::new(MockModel::with_brain(catalog::model(CHILD).unwrap(), brain)),
+            None,
+        )))
+    });
+    let saved: harness::perms::Saved = [("pith_library_tag".into(), Level::Ask)].into();
+    let toolbox = Toolbox::for_chat(true).with_perms(&saved);
+    let main = MockModel::scripted(
+        catalog::model(MAIN).unwrap(),
+        vec![
+            Turn::call("delegate", json!({
+                "role": "worker",
+                "task": "读文件",
+                "title": "预带测试",
+                "tools": ["txt_read", "ask_user", "pith_library_tag", "ask_user"]
+            })),
+            Turn::text("收到"),
+        ],
+    );
+    let ctx = Ctx {
+        model: &main,
+        effort: None,
+        meter: &meter,
+        conversation: Some(CONV),
+        env: &env,
+        cancel: &AtomicBool::new(false),
+        sink: &|_| {},
+        limits: Limits::default(),
+    };
+    let out = go(&ctx, &toolbox);
+    let data = handoff(&out, 0);
+    assert_eq!(data["摘要"], "已核对预带");
+    assert_eq!(data["未预带的工具"], json!(["ask_user", "pith_library_tag"]));
 }

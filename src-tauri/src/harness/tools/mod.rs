@@ -19,6 +19,7 @@ use table::PROJECT;
 
 #[derive(Default)]
 pub struct ToolOut {
+    pub loaded: Vec<String>,
     pub output: String,
     pub is_error: bool,
     pub step: Option<Step>,
@@ -69,10 +70,20 @@ pub struct Toolbox {
     /// 写的工具的档（2.0.0 第 14 期）：没写的取默认；Never 的从给模型的清单里滤掉
     saved: perms::Saved,
     pub(super) delegated: bool,
+    vision: bool,
+    loaded: Vec<String>,
 }
 
 /// Pith 自有工具的清单（engine-core 的格式）
 pub use engine_core::tool::ToolSpec as PithSpec;
+
+/// 首页对话和子代理常驻的 Pith 工具。
+pub const CORE_PITH: [&str; 11] = [
+    "pith_search", "pith_read", "pith_read_source", "pith_library_search",
+    "pith_library_item", "pith_citation", "pith_skills", "pith_web_search",
+    "pith_web_fetch", "pith_web_find", "pith_save_note",
+];
+const CORE_ENGINE: [&str; 4] = ["pdf_read", "pdf_find", "word_read", "excel_read"];
 
 /// 导图 AI 小窗能用的 Pith 自有工具（站主 12-16 定）：导图的四件、读挂的原文、联网搜索（花钱）、笔记只读、读技能
 pub const MAP_TOOLS: [&str; 9] = [
@@ -151,6 +162,8 @@ impl Toolbox {
             project: in_project,
             saved: perms::Saved::new(),
             delegated: false,
+            vision: true,
+            loaded: Vec::new(),
         }
     }
 
@@ -183,6 +196,8 @@ impl Toolbox {
             project: false,
             saved: saved.clone(),
             delegated: true,
+            vision: true,
+            loaded: Vec::new(),
         }
     }
 
@@ -200,6 +215,8 @@ impl Toolbox {
             project: false,
             saved: saved.clone(),
             delegated: true,
+            vision: true,
+            loaded: Vec::new(),
         }
     }
 
@@ -207,6 +224,7 @@ impl Toolbox {
         let mut toolbox = self.clone();
         toolbox.names.retain(|n| !matches!(*n, "delegate" | "ask_user" | "chat_preset" | "project_init" | "update_plan" | "undo_round"));
         toolbox.delegated = true;
+        toolbox.loaded.clear();
         toolbox
     }
 
@@ -214,7 +232,7 @@ impl Toolbox {
         perms::offered(&self.saved, name, self.delegated)
     }
 
-    fn pith_tools(&self) -> impl Iterator<Item = &'static PithSpec> + '_ {
+    fn allowed_pith(&self) -> impl Iterator<Item = &'static PithSpec> + '_ {
         self.pith.iter().copied().filter(|s| self.permitted(&s.name))
     }
 
@@ -239,20 +257,86 @@ impl Toolbox {
     }
 
     /// 引擎工具：和上面的重名的让给上面的（一次请求里工具名不能重）
-    fn engine_tools(&self) -> impl Iterator<Item = &crate::engines::Tool> + '_ {
+    fn allowed_engine(&self) -> impl Iterator<Item = &crate::engines::Tool> + '_ {
         self.engine
             .tools
             .iter()
-            .filter(|t| !t.writes || self.project)
+            .filter(|t| (!t.writes || self.project) && crate::engines::Catalog::offered(t, self.vision))
             .filter(|t| !TOOLS.iter().any(|f| f.name == t.name()) && crate::pith_tools::spec(t.name()).is_none())
     }
 
-    /// 全部（顺序固定：对话自己的、Pith 自有的、引擎的）
+    pub fn with_vision(mut self, vision: bool) -> Self {
+        self.vision = vision;
+        self
+    }
+
+    pub fn in_project(&self) -> bool {
+        self.project
+    }
+
+    fn loading(&self) -> bool {
+        self.names.contains(&"load_tools")
+    }
+
+    fn core(&self, name: &str) -> bool {
+        !self.loading() || CORE_PITH.contains(&name) || CORE_ENGINE.contains(&name)
+    }
+
+    fn active(&self, name: &str) -> bool {
+        self.core(name) || self.loaded.iter().any(|n| n == name)
+    }
+
+    fn pith_tools(&self) -> impl Iterator<Item = &'static PithSpec> + '_ {
+        self.allowed_pith().filter(|s| self.active(&s.name))
+    }
+
+    fn engine_tools(&self) -> impl Iterator<Item = &crate::engines::Tool> + '_ {
+        self.allowed_engine().filter(|t| self.active(t.name()))
+    }
+
+    fn directory(&self) -> Vec<(&str, &PithSpec)> {
+        if !self.loading() {
+            return Vec::new();
+        }
+        self.allowed_pith().filter(|s| !self.core(&s.name)).map(|s| ("pith", s))
+            .chain(self.allowed_engine().filter(|t| !self.core(t.name())).map(|t| (t.engine.as_str(), &t.spec)))
+            .collect()
+    }
+
+    /// 只认当前场合允许的按需工具，按首次点名顺序追加。
+    pub fn preload(&mut self, names: &[String]) -> Vec<String> {
+        let directory: Vec<String> = self.directory().iter().map(|(_, s)| s.name.clone()).collect();
+        let mut ignored = Vec::new();
+        for name in names {
+            if directory.contains(name) {
+                if !self.loaded.contains(name) {
+                    self.loaded.push(name.clone());
+                }
+            } else if !self.has(name) && !ignored.contains(name) {
+                ignored.push(name.clone());
+            }
+        }
+        ignored
+    }
+
+    pub fn restore(&mut self, history: &[crate::gateway::Message]) {
+        for part in history.iter().flat_map(|m| &m.parts) {
+            if let crate::gateway::Part::ToolResult { loaded, .. } = part && !loaded.is_empty() {
+                self.preload(loaded);
+            }
+        }
+    }
+
+    /// 全部实际可调用的工具，已加载的按首次加载顺序追加。
     pub fn tools(&self) -> Vec<Listed> {
         let fixed = self.fixed().map(|t| Listed { group: t.group.into(), name: t.name.into() });
-        let pith = self.pith_tools().map(|s| Listed { group: "pith".into(), name: s.name.clone() });
-        let engine = self.engine_tools().map(|t| Listed { group: t.engine.clone(), name: t.name().into() });
-        fixed.chain(pith).chain(engine).collect()
+        let pith = self.pith_tools().filter(|s| self.core(&s.name)).map(|s| Listed { group: "pith".into(), name: s.name.clone() });
+        let engine = self.engine_tools().filter(|t| self.core(t.name())).map(|t| Listed { group: t.engine.clone(), name: t.name().into() });
+        let directory = self.directory();
+        let loaded = self.loaded.iter().filter_map(|name| {
+            directory.iter().find(|(_, s)| &s.name == name).map(|(group, _)| Listed {group: (*group).into(), name: name.clone()})
+        });
+        fixed.chain(pith).chain(engine).chain(loaded).collect()
     }
 
     #[cfg(test)]
@@ -260,24 +344,53 @@ impl Toolbox {
         self.specs_for(true)
     }
 
-    /// 给这个模型的工具：看不了图的没有 `pdf_render`，`pdf_read` 只给字。Pith 自有工具给长版说明。
     pub fn specs_for(&self, vision: bool) -> Vec<ToolSpec> {
-        let fixed = self.fixed().map(|t| ToolSpec { name: t.name.into(), description: t.description.into(), input_schema: (t.schema)() });
-        let pith = self.pith_tools().map(|s| {
-            let mut r = s.render(engine_core::tool::Detail::Full);
-            if let Some(properties) = r.params["properties"].as_object_mut()
-                && properties.remove("model").is_some()
-                && let Some(required) = r.params["required"].as_array_mut()
-            {
-                required.retain(|p| p != "model");
+        if self.vision != vision {
+            return self.clone().with_vision(vision).specs_for(vision);
+        }
+        self.tools().into_iter().map(|listed| {
+            let name = listed.name;
+            if let Some(t) = self.fixed().find(|t| t.name == name) {
+                let mut description = t.description.to_string();
+                if name == "load_tools" {
+                    let directory = self.directory();
+                    let mut groups = Vec::new();
+                    for (group, _) in &directory {
+                        if !groups.contains(group) {
+                            groups.push(*group);
+                        }
+                    }
+                    for group in groups {
+                        let title = if group == "pith" { "Pith" } else { crate::engine_tools::engine_title(group) };
+                        description.push_str(&format!("\n{title}\n{}", engine_core::tool::index(directory.iter().filter(|(g, _)| *g == group).map(|(_, s)| *s))));
+                    }
+                }
+                return ToolSpec { name, description, input_schema: (t.schema)() };
             }
-            ToolSpec { name: r.name, description: r.description, input_schema: r.params }
-        });
-        let engine = self.engine_tools().filter(|t| crate::engines::Catalog::offered(t, vision)).map(|t| {
+            if let Some(s) = self.pith(&name) {
+                let detail = if self.loading() && self.core(&name) { engine_core::tool::Detail::Brief } else { engine_core::tool::Detail::Full };
+                let mut r = s.render(detail);
+                if let Some(properties) = r.params["properties"].as_object_mut()
+                    && properties.remove("model").is_some()
+                    && let Some(required) = r.params["required"].as_array_mut()
+                {
+                    required.retain(|p| p != "model");
+                }
+                engine_core::overrides::slim_params(&mut r.params);
+                return ToolSpec { name, description: r.description, input_schema: r.params };
+            }
+            let t = self.engine_tools().find(|t| t.name() == name).expect("工具箱中的引擎工具");
             let (description, input_schema) = self.engine.for_model(t, vision);
-            ToolSpec { name: t.name().into(), description, input_schema }
-        });
-        fixed.chain(pith).chain(engine).collect()
+            ToolSpec { name, description, input_schema }
+        }).collect()
+    }
+
+    /// 测试其他功能时预带所需工具，仍走同一份权限筛选。
+    #[cfg(test)]
+    pub fn with_all_loaded(mut self) -> Self {
+        let names: Vec<_> = self.directory().iter().map(|(_, s)| s.name.clone()).collect();
+        self.preload(&names);
+        self
     }
 
     /// 查、读、算这类（只读的）工具，和改东西的：跟着它写的文字是过程话。
@@ -288,6 +401,7 @@ impl Toolbox {
         matches!(name, "kb_search" | "kb_read" | "library_search" | "library_item" | "web_search" | "web_fetch" | "web_find" | "load_skill")
             || perms::canonical(name) != name
             || RETIRED.contains(&name)
+            || self.directory().iter().any(|(_, s)| s.name == name)
             || (name != "update_plan" && self.read_only(name).unwrap_or(false))
             || self.level(name).is_some()
             || self.pith(name).is_some()

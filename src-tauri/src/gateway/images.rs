@@ -168,7 +168,7 @@ mod tests {
 
     fn result(n: usize) -> Message {
         let images = (0..n).map(|i| Image { media_type: "image/jpeg".into(), sha256: format!("s{i}"), label: format!("第 {i} 页"), data: Some(Arc::new(vec![1, 2, 3])) }).collect();
-        Message { role: super::super::Role::User, parts: vec![Part::ToolResult { call_id: "c".into(), output: "字".into(), is_error: false, images }] }
+        Message { role: super::super::Role::User, parts: vec![Part::ToolResult { call_id: "c".into(), output: "字".into(), is_error: false, loaded: Vec::new(), images }] }
     }
 
     #[test]
@@ -225,7 +225,7 @@ mod tests {
         assert!(!json.contains("data"), "图的数据不进 JSON");
         let back: Image = serde_json::from_str(&json).unwrap();
         let gone = Image { sha256: "0".repeat(64), ..back.clone() };
-        let mut ms = vec![Message { role: super::super::Role::User, parts: vec![Part::ToolResult { call_id: "c".into(), output: "字".into(), is_error: false, images: vec![back, gone] }] }];
+        let mut ms = vec![Message { role: super::super::Role::User, parts: vec![Part::ToolResult { call_id: "c".into(), output: "字".into(), is_error: false, loaded: Vec::new(), images: vec![back, gone] }] }];
         hydrate(&mut ms, &dir);
         let Part::ToolResult { output, images, .. } = &ms[0].parts[0] else { panic!() };
         assert_eq!(images.len(), 1);

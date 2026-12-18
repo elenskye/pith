@@ -103,7 +103,9 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             hello["serverInfo"],
             json!({"name":"pith","title":"Pith","version":env!("CARGO_PKG_VERSION")})
         );
-        assert_eq!(hello["instructions"], INSTRUCTIONS);
+        assert_eq!(hello["instructions"], super::instructions());
+        let instr = hello["instructions"].as_str().unwrap();
+        assert!(instr.contains("本机可用绝对路径或 Studio 相对路径") && instr.contains("save_as"));
         for enabled in [false, true] {
             access::set(&gui, "claude", "pith_save_note", access::Setting::Switch(enabled)).unwrap();
             assert_eq!(receive(), json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));

@@ -1,7 +1,8 @@
 {
   "name": "pith_web_find",
   "title": "在网页里找",
-  "description": "在一个网页里找一个词或一句话，交回每处的位置、编号 [W12] 和前后文。简繁、全角半角、大小写不影响；整句找不到时按词找并标出。",
+  "summary": "在指定网页中定位词句及上下文",
+  "description": "在网页找词句，返回位置和 [W12] 等编号。Pith 对话只用本段出现过的网址；没取过会先取。读命中处上下文用 pith_web_fetch 同一网址，from 填该段编号。整句未命中时按词找。",
   "details": "网址的规矩和 pith_web_fetch 一样（没取回过会先取回）。要读命中处前后的原文：pith_web_fetch 同一个网址、from 写那一段的编号。",
   "params": {
     "type": "object",

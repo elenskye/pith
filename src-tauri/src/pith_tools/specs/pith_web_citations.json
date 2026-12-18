@@ -1,6 +1,7 @@
 {
   "name": "pith_web_citations",
   "title": "查引用关系",
+  "summary": "查指定论文引用了谁或被谁引用",
   "description": "查一篇论文引了谁或被谁引，结果每篇一个 [W..] 编号。",
   "details": "OpenAlex 每页约 $0.0001。direction 选方向，page 翻页；被引数可能含预印本及撤稿。花费过 Pith 月上限和花钱门槛，超过门槛要站主确认；外部客户端问不了站主时请在 Pith 里做。引用有编号的结果时写编号。",
   "params": {

@@ -1,6 +1,7 @@
 {
   "name": "pith_map_search",
   "title": "在导图挂的原文里找",
+  "summary": "在导图挂着的原文中找依据",
   "description": "只在一张画布挂着的原文（文献库条目、Sources 里的网页和文件）里找段落，交回原文编号，可写进主题行尾的 [P12]；不带 q 列出能挂的原文和 key。",
   "details": "本机按意思加按词找，不花钱。带 q 找段落要给 map。没挂原文或找不到时交回空列表和原因 reason。读全文用 pith_read_source。不带 q 时列所有能挂的原文，每页 100 本，title 可按书名筛选，offset 翻页；给了 map 时标这张画布挂没挂。把 key 放进 pith_map_edit 的 sources 挂原文。",
   "params": {

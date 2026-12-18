@@ -18,6 +18,10 @@ use crate::{AppState, Studio, common::err, paths};
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_chat、pith_save_skill 把笔记、对话摘要和技能存进 Studio；写法在各工具的说明里，整理脉、Scripts 的规矩用 pith_skills 读。存笔记后看返回的 similar，是同一件事就合并（pith_merge_notes），推翻旧的就标取代（pith_supersede）。引原文先用 pith_read_source 核对，带上 P 号、页码和段落号。";
 
+pub(crate) fn instructions() -> String {
+    format!("{INSTRUCTIONS}\n引擎工具的文件参数：本机可用绝对路径或 Studio 相对路径，云端只认 Studio 里的文件。\n{}\n{}", engine::WRITE_NOTE, engine::MATHPIX_NOTE)
+}
+
 pub fn mcp_main() {
     serve(
         io::stdin().lock(),
@@ -244,7 +248,7 @@ pub(crate) fn request(
                 "protocolVersion": version,
                 "capabilities": {"tools":{"listChanged": origin == Origin::Local}},
                 "serverInfo": {"name":"pith","title":"Pith","version":env!("CARGO_PKG_VERSION")},
-                "instructions": INSTRUCTIONS
+                "instructions": instructions()
             }))
         }
         "notifications/initialized" | "notifications/cancelled" | "ping" => Ok(json!({})),

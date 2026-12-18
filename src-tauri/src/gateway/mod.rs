@@ -184,6 +184,9 @@ pub enum Part {
         output: String,
         #[serde(default)]
         is_error: bool,
+        /// 本次成功加载的工具（仅用于 transcript 恢复）
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        loaded: Vec<String>,
         /// 页图（1.2.0 第 3 期）：只给能看图的模型；存的是 SHA-256，数据另存成文件（`images`）
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<images::Image>,

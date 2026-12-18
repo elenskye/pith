@@ -113,7 +113,7 @@ pub fn apply(messages: &mut [Message], upto: usize) -> usize {
             continue;
         }
         for p in &mut m.parts {
-            if let Part::ToolResult { call_id, output, is_error, images } = p {
+            if let Part::ToolResult { call_id, output, is_error, images, .. } = p {
                 let name = names.get(call_id).map(String::as_str).unwrap_or("");
                 if clearable(name, output, *is_error, images.len()) {
                     *output = placeholder(name, output);
@@ -196,7 +196,7 @@ mod tests {
         Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: id.into(), name: name.into(), input: json!({}), signature: None }] }
     }
     fn result(id: &str, output: &str) -> Message {
-        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: id.into(), output: output.into(), is_error: false, images: Vec::new() }] }
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: id.into(), output: output.into(), is_error: false, loaded: Vec::new(), images: Vec::new() }] }
     }
     fn chars(m: &[Message]) -> u64 {
         m.iter().flat_map(|m| &m.parts).map(|p| if let Part::ToolResult { output, .. } = p { output.chars().count() as u64 } else { 10 }).sum()

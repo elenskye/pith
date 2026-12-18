@@ -1,6 +1,7 @@
 {
   "name": "pith_web_map",
   "title": "列出网站里的网址",
+  "summary": "列出网站内链接供挑选页面",
   "description": "从已出现的网址列同一网站内的网址，挑选后用 pith_web_fetch 读。",
   "details": "只列网址，不读正文。Tavily 每 10 个网址 1 点（每点 $0.008），instructions 翻倍，默认 50 个网址约 5 点。守 robots.txt。花费过 Pith 月上限和花钱门槛，超过门槛要站主确认；外部客户端问不了站主时请在 Pith 里做。",
   "params": {

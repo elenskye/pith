@@ -68,7 +68,7 @@ fn user_parts(m: &Message, names: &HashMap<String, String>) -> Vec<Value> {
     let (mut results, mut texts) = (Vec::new(), Vec::new());
     for part in &m.parts {
         match part {
-            Part::ToolResult { call_id, output, is_error, images } => {
+            Part::ToolResult { call_id, output, is_error, images, .. } => {
                 let response = if *is_error { json!({ "error": output }) } else { json!({ "output": output }) };
                 let mut r = json!({ "name": names.get(call_id).cloned().unwrap_or_default(), "response": response });
                 if !call_id.starts_with(MADE_UP_ID) {

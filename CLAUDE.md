@@ -75,6 +75,7 @@
 - 样式：Tailwind v4 + CSS 变量（shadcn 命名），不引入组件库，图标 Lucide。颜色、字、间距只从变量取，组件里不写死；变量的值来自 Visual Atelier 的 `pith` 方案（规则 9）。
 - 界面语言：App、报告、文档全中文；Word 里的选项卡、按钮、宏对话框一律英文。
 - 引入第三方依赖登记 `THIRD_PARTY.md`（名称、版本、许可证、用途、链接）。
+- 新工具、改工具照引擎的 `docs/tool-spec.md`（`../agent-engine/docs/tool-spec.md`），各场合预算在 `harness` 的预算测试里（`src-tauri/src/harness/snapshots.rs`）。
 
 ## 规则 6：文档与代码风格
 

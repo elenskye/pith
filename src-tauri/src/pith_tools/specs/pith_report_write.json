@@ -1,6 +1,7 @@
 {
   "name": "pith_report_write",
   "title": "写报告稿件",
+  "summary": "写入或覆盖报告的 Markdown 章节稿",
   "description": "写入或覆盖报告里的一份 Markdown。文件夹不存在时新建。",
   "details": "每次写一份全文，可写大纲.md、参考文献.md 或一章稿件。写入记进 Studio 日志，可撤回。",
   "params": {

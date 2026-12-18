@@ -1,6 +1,7 @@
 {
   "name": "pith_web_paper",
   "title": "取论文信息",
+  "summary": "已知 DOI 等编号时查论文题录",
   "description": "按 DOI、OpenAlex 编号或 PMID 查论文信息，每篇存快照并给 [W..] 编号。",
   "details": "单篇免费，批量列表每组约 $0.0001。摘要可能缺失；有缓存 PDF 可用 pith_web_paper_pdf，开放获取网址用 pith_web_fetch。花费过 Pith 月上限和花钱门槛，超过门槛要站主确认；外部客户端问不了站主时请在 Pith 里做。引用有编号的结果时写编号。",
   "params": {

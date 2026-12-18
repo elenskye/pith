@@ -596,9 +596,10 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
     let err = call("txt_read", serde_json::json!({ "file": "FILE-999" })).unwrap_err();
     assert!(err.contains("没有 FILE-999"), "{err}");
     assert!(call("txt_read", serde_json::json!({ "file": "/etc/hosts" })).is_err());
-    // 说明里写着怎么写 file；工具在「文件」一组
-    let toolbox = crate::harness::tools::Toolbox::main();
-    assert!(toolbox.specs().iter().find(|t| t.name == "txt_read").unwrap().description.contains("FILE-3"));
+    // 文件编号规矩已挪进系统提示词；工具在「文件」一组
+    let toolbox = crate::harness::tools::Toolbox::main().with_all_loaded();
+    assert!(crate::harness::prompt::FILE_RULE.contains("FILE-3"));
+    assert!(toolbox.specs().iter().any(|t| t.name == "txt_read"));
     assert_eq!(toolbox.tools().iter().filter(|t| t.group == "txt").count(), 4);
 }
 

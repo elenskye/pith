@@ -56,7 +56,7 @@ mod tests {
         Message { role: Role::Assistant, parts: vec![Part::Reasoning { text: "想".into(), opaque: Some(opaque) }, Part::ToolCall { call_id: id.into(), name: "kb_read".into(), input: json!({}), signature: None }] }
     }
     fn result(id: &str, out: &str) -> Message {
-        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: id.into(), output: out.into(), is_error: false, images: Vec::new() }] }
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: id.into(), output: out.into(), is_error: false, loaded: Vec::new(), images: Vec::new() }] }
     }
     fn thinks(m: &Message) -> bool {
         m.parts.iter().any(|p| matches!(p, Part::Reasoning { .. }))

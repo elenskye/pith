@@ -20,7 +20,7 @@ fn call(id: &str, name: &str, input: Value) -> Message {
 }
 
 fn result(id: &str, output: &str) -> Message {
-    Message { role: Who::User, parts: vec![Part::ToolResult { call_id: id.into(), output: output.into(), is_error: false, images: vec![] }] }
+    Message { role: Who::User, parts: vec![Part::ToolResult { call_id: id.into(), output: output.into(), is_error: false, loaded: Vec::new(), images: vec![] }] }
 }
 
 fn said(text: &str) -> Message {
@@ -343,7 +343,7 @@ fn reply_with_pages(c: &Connection, uid: &str, from: usize, n: usize) {
     let img = |i: usize| crate::gateway::images::Image { media_type: "image/png".into(), sha256: format!("{i:064}"), label: format!("第 {i} 页"), data: None };
     let turns = vec![
         call("r", "pdf_render", json!({ "pages": "1" })),
-        Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "r".into(), output: "页图".into(), is_error: false, images: (from..from + n).map(img).collect() }] },
+        Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "r".into(), output: "页图".into(), is_error: false, loaded: Vec::new(), images: (from..from + n).map(img).collect() }] },
         said("看过了。"),
     ];
     run::save_reply(c, uid, "pith", None, &json!({ "paragraphs": ["看过了。"], "transcript": turns, "steps": [] }), NOW).unwrap();

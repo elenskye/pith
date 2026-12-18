@@ -11,7 +11,7 @@
 //!   花钱的只给 Pith 会算钱的那一个（`pdf_mathpix`，过月上限），只在正式版给；引擎以后出的别的花钱工具
 //!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
 //!   提示词里也不提它们（`has`）。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。
-//! - **Pith 改的**（交给引擎的覆盖，`overrides`）：有 `file` 参数的说明后面写 Pith 里怎么写文件（`PDF-12`、`FILE-3`）；
+//! - **Pith 改的**（交给引擎的覆盖，`overrides`）：文件编号和写回规矩在系统提示词里；
 //!   `pdf_read` 默认不附页图、扫描页本机识别、页图上限 `MAX_IMAGES` 张；看不了图的模型没有只出页图的（[`PAGE_IMAGES`]），`pdf_read` 只给字。
 //!   `word_edit`、`word_comment`、`word_compare` 写进文件的作者默认是 Pith（`pdf::app_name`；`word_revise` 的作者是筛选，不碰）。
 //! - **文件**：模型写编号，Pith 换成真路径再交给引擎，只把这几个路径放进 `read`；结果里的路径换回编号。
@@ -91,9 +91,6 @@ pub(crate) fn external_offers(name: &str, cost: &Cost, real: bool, quote_on: boo
     LOCAL_ONLY.contains(&name) || ((name != MATHPIX || quote_on) && can_bill(name, cost, real))
 }
 
-const PDF_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（pith_library_search、pith_library_item 给的）；Sources 里的本机 PDF 写 FILE-3（pith_search 给的）。";
-const FILE_NOTE: &str = "file 写 Sources 里本机文件的编号，如 FILE-3（pith_search、pith_read_source 给的）。";
-
 /// 一次工具调用交回的：给模型看的文字、页图、出的新文件
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
@@ -123,7 +120,6 @@ pub struct Output {
 pub const SAVE_AS: &str = "save_as";
 /// 只出页图的工具：看不了图的模型不给
 const PAGE_IMAGES: [&str; 3] = ["pdf_render", "excel_pages", "word_pages"];
-const WRITE_NOTE: &str = "交回的文件 Pith 直接写进项目：默认换掉原文件（file 写项目里的相对路径），save_as 写项目里的另一个相对路径就另存；原文件不在项目里（文献库、Sources 的）的存进主文件夹。改了能撤销这一回。Word 里正开着的那份，Pith 先把逐段改动给站主看，他点头才写。";
 
 /// 给模型的一个引擎工具
 #[derive(Clone, Debug)]
@@ -173,31 +169,14 @@ impl Catalog {
                 continue;
             }
             let mut change = Override::default();
-            if s.params.pointer("/properties/file").is_some()
-                || s.params.pointer("/properties/files").is_some()
-            {
-                let note = if t.engine == "pdf" {
-                    PDF_NOTE
-                } else {
-                    FILE_NOTE
-                };
-                change.description = Some(format!("{} {note}", s.description));
-            }
-            if s.effects.writes != Writes::None {
-                let base = change
-                    .description
-                    .take()
-                    .unwrap_or_else(|| s.description.clone());
-                change.description = Some(format!("{base} {WRITE_NOTE}"));
-            }
             match s.name.as_str() {
                 "pdf_read" => {
-                    change.description = Some(format!("按原文件物理页读取文字（扫描页在本机识别成字）。要看图、表、公式、扫描页原来的样子：images=true 附页图（一次最多 {MAX_IMAGES} 张），或用 pdf_render 看一页。要精确找一句话用 pdf_find。{PDF_NOTE}"));
+                    change.description = Some(format!("按原文件物理页读取文字（扫描页在本机识别成字）。要看图、表、公式、扫描页原来的样子：images=true 附页图（一次最多 {MAX_IMAGES} 张），或用 pdf_render 看一页。要精确找一句话用 pdf_find。"));
                     change.defaults = Some(obj(json!({ "images": false, "max_images": MAX_IMAGES, "ocr": true, "format": "jpeg", "max_side": MAX_SIDE })));
                     change.limits = Some(obj(json!({ "max_images": { "maximum": MAX_IMAGES }, "max_side": { "maximum": MAX_SIDE } })));
                 }
                 "pdf_render" => {
-                    change.description = Some(format!("看一页 PDF 原来的样子（页图）：图表、公式、版面、扫描页。page 是物理页码（pith_search、pith_library_search 给的「物理第 N 页」）。{PDF_NOTE}"));
+                    change.description = Some("看一页 PDF 原来的样子（页图）：图表、公式、版面、扫描页。page 是物理页码（pith_search、pith_library_search 给的「物理第 N 页」）。".into());
                     change.defaults = Some(obj(json!({ "format": "jpeg", "max_side": MAX_SIDE })));
                     change.limits = Some(obj(json!({ "max_side": { "maximum": MAX_SIDE } })));
                 }
@@ -246,13 +225,15 @@ impl Catalog {
                     props.remove(k);
                 }
             }
-            return (format!("按原文件物理页读取文字（扫描页在本机识别成字；这个模型看不了图，不附页图）。要精确找一句话用 pdf_find。{PDF_NOTE}"), params);
+            overrides::slim_params(&mut params);
+            return ("按原文件物理页读取文字（扫描页在本机识别成字；这个模型看不了图，不附页图）。要精确找一句话用 pdf_find。".into(), params);
         }
         if t.writes
             && let Some(props) = params.get_mut("properties").and_then(Value::as_object_mut)
         {
-            props.insert(SAVE_AS.into(), json!({ "type": "string", "description": "另存到项目里的这个相对路径（不写：换掉原文件；没有原文件的存进主文件夹）" }));
+            props.insert(SAVE_AS.into(), json!({ "type": "string", "description": "另存的项目相对路径" }));
         }
+        overrides::slim_params(&mut params);
         (t.spec.description.clone(), params)
     }
 
@@ -749,7 +730,7 @@ mod tests {
         assert_eq!(names(false), ["pdf_info", MATHPIX_QUOTE, "word_edit", "web_extract", "ppt_read"]);
         let c = Catalog::from_manifest(None, &m, false).unwrap();
         let w = c.get("word_edit").unwrap();
-        assert!(w.writes && !w.read_only && w.spec.description.contains("写进项目"));
+        assert!(w.writes && !w.read_only && !w.spec.description.contains("写进项目"));
         assert!(
             c.for_model(w, true)
                 .1
@@ -864,7 +845,7 @@ mod tests {
         let c = Catalog::from_manifest(None, &m, true).unwrap();
         assert_eq!(c.tools.len(), 2);
         assert!(!c.overrides.contains_key("pdf_read"));
-        assert!(c.get("txt_read").unwrap().spec.description.contains("FILE-3"));
+        assert_eq!(c.get("txt_read").unwrap().spec.description, "说明");
     }
 
     #[test]

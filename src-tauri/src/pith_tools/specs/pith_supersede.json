@@ -1,6 +1,7 @@
 {
   "name": "pith_supersede",
   "title": "标记取代",
+  "summary": "将新笔记标为取代已过时的旧笔记",
   "description": "把新笔记标成取代旧笔记。两篇都保留，正文照旧。",
   "details": "在新笔记的头部写 supersedes，记一次修改。两篇必须已经存在，编号也必须不同。仍可在日志里撤回关系。",
   "params": {

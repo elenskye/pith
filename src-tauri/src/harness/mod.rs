@@ -170,6 +170,8 @@ pub struct Ctx<'a> {
 pub struct Outcome {
     /// 这一回新加的消息（模型的、工具结果），原样存下来，下一回接在后面
     pub turns: Vec<Message>,
+    /// 最后一轮实际发出的工具定义（占用显示）。
+    pub tool_specs: Vec<crate::gateway::ToolSpec>,
     /// 给站主看的回答（最后一条模型消息的文字）
     pub text: String,
     pub steps: Vec<Step>,
@@ -236,8 +238,12 @@ pub fn run_main(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: V
 }
 
 pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Message>, purpose: &str, out: &mut Outcome, hook: bool) {
-    let specs = toolbox.specs_for(ctx.model.spec().vision());
+    let vision = ctx.model.spec().vision();
+    let mut toolbox = toolbox.clone().with_vision(vision);
+    toolbox.restore(&history);
     let mut msgs = history;
+    let mut free_loads = 0;
+    let mut loading_rounds = 0;
     // 对峙 Hook：这一回到现在成功交回的 auditor、退回过几次（接着开的一回从存下的对话里数）
     // 这一回派的 auditor 没跑成过（月上限、鉴权、额度、断网……）：这一条结论按没对峙成放行，不再退回
     let (mut audits, mut retreats, mut audit_failed) = confront::tally(&msgs);
@@ -263,7 +269,9 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             out.ending = Ending::Stopped;
             break;
         }
-        let last = out.rounds >= ctx.limits.rounds || wrap_up;
+        let last = out.rounds.saturating_sub(free_loads) >= ctx.limits.rounds || wrap_up;
+        let specs = toolbox.specs_for(vision);
+        out.tool_specs.clone_from(&specs);
         // 页图：能看图的模型只带最近的几张，看不了图的都去掉（只改要发的这一份）
         let mut messages = msgs.clone();
         if ctx.model.spec().vision() {
@@ -366,7 +374,7 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             // 工具箱里没有 delegate（系统提示也没加那一条）：本来就对峙不了，不管
             if hook && toolbox.has("delegate") && out.ending == Ending::Done && audits == 0 && confront::marked(&reply.message.text()) {
                 // 不退回：下一轮就是最后一轮（不许调工具，退回了也派不成）、退回满了、这一回 auditor 没跑成过
-                if !last && out.rounds < ctx.limits.rounds && retreats < confront::MAX_RETREATS && !audit_failed {
+                if !last && out.rounds.saturating_sub(free_loads) < ctx.limits.rounds && retreats < confront::MAX_RETREATS && !audit_failed {
                     retreats += 1;
                     (ctx.sink)(Event::Reset);
                     step(out, Step::new("cite", confront::STEP));
@@ -429,7 +437,7 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             }
             e => (ctx.sink)(e),
         };
-        let results: Vec<ToolOut> = match refuse {
+        let mut results: Vec<ToolOut> = match refuse {
             Some(why) => calls.iter().map(|_| ToolOut::error(why)).collect(),
             None => {
                 let tools = Ctx { sink: &relay, ..*ctx };
@@ -437,6 +445,49 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
                 blocked.iter().map(|b| if *b { ToolOut::error(confront::TOO_MANY) } else { ran.next().unwrap_or_else(|| ToolOut::error("工具没有执行。")) }).collect()
             }
         };
+        // 整批按发出请求时的工具箱执行；在模型给出的顺序上验预算、追加加载。
+        // 估算下一轮时，把这批实际结果也算进去，再照现有的收起旧结果机制让位。
+        let mut next_messages = msgs.clone();
+        next_messages.push(Message { role: Role::User, parts: calls.iter().zip(&results).map(|((id, _, _), r)| Part::ToolResult {
+            call_id: id.clone(), output: r.output.clone(), is_error: r.is_error, loaded: Vec::new(), images: r.images.clone(),
+        }).collect() });
+        for result in &mut results {
+            if result.loaded.is_empty() {
+                continue;
+            }
+            if result.loaded.iter().all(|n| toolbox.has(n)) {
+                continue;
+            }
+            let mut next = toolbox.clone();
+            next.preload(&result.loaded);
+            let mut request = Request { system: system.to_vec(), tools: next.specs_for(vision), ..Default::default() };
+            let fixed = request.input_estimate();
+            request.messages = next_messages.clone();
+            if vision {
+                crate::gateway::images::cap(&mut request.messages, crate::gateway::images::MAX_PER_REQUEST);
+            } else {
+                crate::gateway::images::strip(&mut request.messages);
+            }
+            let next_mark = clear::advance(&request.messages, mark, step_at.saturating_sub(fixed), &|m| Request { messages: m.to_vec(), ..Default::default() }.input_estimate());
+            clear::apply(&mut request.messages, next_mark.upto);
+            clear::cap(&mut request.messages, step_at);
+            if request.input_estimate().saturating_add(1024) > clear::window_for(ctx.model.spec()) {
+                *result = ToolOut::error("上下文剩余空间不足，无法加载这些工具。请先用已有工具，或收尾后再继续。");
+            } else {
+                toolbox = next;
+            }
+        }
+        let pure_load = refuse.is_none() && calls.iter().all(|(_, name, _)| name == "load_tools");
+        if pure_load {
+            loading_rounds += 1;
+            if loading_rounds < 3 {
+                free_loads += 1;
+            } else if let Some(result) = results.last_mut() {
+                result.output.push_str("\n先用已加载的工具。");
+            }
+        } else {
+            loading_rounds = 0;
+        }
         let (late, fresh) = release.finish();
         for r in late {
             (ctx.sink)(Event::Rebuttal(r));
@@ -490,7 +541,7 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
                 (ctx.sink)(Event::Change(c.clone()));
                 out.changes.push(c);
             }
-            parts.push(Part::ToolResult { call_id, output: r.output, is_error: r.is_error, images: std::mem::take(&mut r.images) });
+            parts.push(Part::ToolResult { call_id, output: r.output, is_error: r.is_error, loaded: r.loaded, images: std::mem::take(&mut r.images) });
         }
         // 闸门：等站主回答，等的时候不发请求
         let mut retired = false;
@@ -526,7 +577,7 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             match reply {
                 // 改库卡：只做勾了的，照卡上存的那一份做（不再问模型）
                 ask::Reply::Answered(a) if change => {
-                    let (text, error, row) = perms::settle(ctx, toolbox, &card, &a);
+                    let (text, error, row) = perms::settle(ctx, &toolbox, &card, &a);
                     set(&mut parts, text, error);
                     if let Some(row) = row {
                         (ctx.sink)(Event::Change(row.clone()));
@@ -569,7 +620,7 @@ pub(crate) fn run_into(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, his
             break;
         }
     }
-    out.text = answer_text(&out.turns, toolbox);
+    out.text = answer_text(&out.turns, &toolbox);
     if matches!(out.ending, Ending::Done | Ending::Limit | Ending::Looping | Ending::Asked) && !out.text.trim().is_empty() {
         step(out, Step::new("write", "写好了"));
     }
@@ -613,3 +664,6 @@ pub fn kept_text(turns: &[Message], toolbox: &Toolbox) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod snapshots;

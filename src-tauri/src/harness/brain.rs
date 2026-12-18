@@ -273,6 +273,22 @@ pub fn brain() -> Brain {
         if req.no_tools {
             return Turn::text("（模拟）先写到这里。");
         }
+        // 开发模型也走一次真实的加载流程：文献整理和补全按需给工具。
+        if let Some(loader) = req.tools.iter().find(|t| t.name == "load_tools") {
+            let needed: Vec<&str> = if q.contains("补全") {
+                vec!["pith_library_complete"]
+            } else if q.contains("打上") {
+                if q.contains("集合") { vec!["pith_library_tag", "pith_library_collect"] } else { vec!["pith_library_tag"] }
+            } else {
+                Vec::new()
+            };
+            let names: Vec<_> = needed.into_iter().filter(|name| {
+                !req.tools.iter().any(|t| t.name == *name) && loader.description.lines().any(|l| l.starts_with(&format!("{name}：")))
+            }).collect();
+            if !names.is_empty() && !done.iter().any(|(n, _)| n == "load_tools") {
+                return Turn::call("load_tools", json!({"names": names}));
+            }
+        }
         if let Some(t) = map_turn(req, &q, &done)
             .or_else(|| reader_turn(req, &done))
             .or_else(|| init_turn(req, &done))

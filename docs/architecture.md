@@ -127,7 +127,7 @@
 - 默认开关（`access.rs`）：Pith 自己那一列都开（写工具另按权限档），默认 38 件，`pith_save_chat` 关；外部各家免费的开，六件计费联网工具和 `OPT_IN` 七件（`pith_map_patch`、六件改文献库）关，默认 26 件。设置页按 `GROUPS` 六类分组。
 - `pith_search`、`pith_activate` 不含 `Projects/`。`pith_read` 超过 8 MB 的退回、让用 `txt_read` 分段读。`pith_read_source` 按物理页码或段落位置，限长时交回 `next_passage` 接着读。
 - 本机 MCP：同一个可执行文件加 `--mcp`，标准输入输出逐行 JSON-RPC。GUI 启动、换 Studio 时写 `Studio/CLI/bin/pith-mcp` 启动脚本（带非空的 `PITH_DATA_DIR`）。工具进程只打开现有库，缺库或待升级时请先开 App；不升级数据库。每 5 秒看工具列表变了就发 `notifications/tools/list_changed`。
-- 引擎工具另由 `pith_tools/engine.rs` 调 `engine`，按家缓存清单，`callers.json` 或 `engine` 二进制变了就清缓存。调用与路径规则见[引擎工具转出](decisions/agent.md#引擎工具的开关和转出)。
+- 引擎工具另由 `pith_tools/engine.rs` 调 `engine`，按家缓存清单，`callers.json` 或 `engine` 二进制变了就清缓存。外部 MCP 保持全量清单、Pith 自有工具照旧长版，引擎工具 `inputSchema` 过 `slim_params`，共用路径与另存说明写在 MCP `initialize` 的 `instructions` 里。调用与路径规则见[引擎工具转出](decisions/agent.md#引擎工具的开关和转出)。
 
 ### 云端 MCP
 
@@ -138,7 +138,7 @@
 ## 引擎
 
 - 程序自己调用的引擎编译进 App（包与 feature 见 [THIRD_PARTY.md](../THIRD_PARTY.md#引擎agent-engine)）。`src-tauri`、`crates/concept-engine`、`crates/pith-word` 钉同一个 agent-engine tag；开发中改引擎时在根 `Cargo.toml` 加 `[patch]` 指本机（`CLAUDE.md` 规则 10）。
-- 模型用的工具走 `engines.rs` 的 `engine` 子进程（最低 1.3.0），`engine call … --context -` 交 App、调用方、允许读的文件、密钥、账本底和覆盖项。对话的 `PDF-12`、`FILE-3` 和项目路径经 `engines::resolve` 换成真实路径；临时附件的路径在交回模型前换成编号；只出页图的工具只给能看图的模型。
+- 模型用的工具走 `engines.rs` 的 `engine` 子进程（最低 1.3.0，1.5.2 起支持 `summary`、`index`、`slim_params`），`engine call … --context -` 交 App、调用方、允许读的文件、密钥、账本底和覆盖项。对话的 `PDF-12`、`FILE-3` 和项目路径经 `engines::resolve` 换成真实路径；临时附件的路径在交回模型前换成编号；只出页图的工具只给能看图的模型。导出给模型时过 `overrides::slim_params`，文件编号与写回规矩改在 `harness/prompt.rs` 写一次。
 - 出新文件的工具只给项目主对话。对话和 MCP 的 Pith 家不给引擎的 `web_search`、`web_papers`、`web_fetch`、`web_find`、`web_paper`、`web_citations`、`web_paper_pdf`、`web_crawl`、`web_map`（由 `pith_web_*` 代替，`engines::PITH_OWNED`）。付费放行见[引擎决定](decisions/engine.md)。
 - `engine_tools.rs` 经 `engine callers` 读写开关、经 `engine usage` 读次数和花费，改开关后清对话的清单缓存。整组开关一格一格改，中途 `engine` 报错就把这一轮改过的倒序改回去、交回原来那条错（`switch_all`）。
 - 真调走共用引擎账本，Pith 在月上限里汇入自己的账；模拟时账本底设为数据目录。
@@ -157,8 +157,8 @@
 ## Agent 循环和对话
 
 - 一回回答在后台线程跑（`chat::run`），界面轮询 `chat_live`，`chat_stop` 停。同一段对话同时只答一句（`Runs::claim` 先占位再存站主那句）。工具接口是 `harness::tools::Env`：App 里是 `chat::env::ChatEnv`（不碰 Tauri，真实验收也用它）。
-- 对话自留十三件：`ask_user`、`update_plan`、`calculate`、`conversation_read`、`chat_preset`、`project_init`、`delegate`，项目里加 `list_directory`、`read_file`、`find_files`、`search_text`、`read_notebook`、`undo_round`（项目对话省去 `project_init`）。
-- 发给模型的对话只往后追加（`sent` + `transcript`，不给前端）。同一批工具：只读的并行，会改东西的照模型写的顺序，ASK 卡最后过闸门。
+- 对话自留十四件：`load_tools`、`ask_user`、`update_plan`、`calculate`、`conversation_read`、`chat_preset`、`project_init`、`delegate`，项目里加 `list_directory`、`read_file`、`find_files`、`search_text`、`read_notebook`、`undo_round`（项目对话省去 `project_init`）。首页对话与子代理采用核心常驻（固定工具 + 11 件 Pith 短版 + 4 件引擎读工具）+ `load_tools` 按需加载（加载状态进 `Toolbox`，每轮重建清单并在加载前核对上下文预算，跨回从窗口内 `transcript` 恢复）。
+- 发给模型的对话只往后追加（`sent` + `transcript`，不给前端）。同一批工具照请求发出时的工具箱判断：只读的并行，会改东西的照模型写的顺序，ASK 卡最后过闸门；批结束后按模型顺序追加加载项。
 - **一支对话**：消息有 `parent_id`，`conversations.leaf_id` 是看着的那一支的末尾。重答在站主那句下加一版；那一回改了文件且能撤的，先自动撤。
 - **引用编号整段对话连着编**（`chat::numbers`）：模型写 `[P123]`、`[W12]`、`[C1]`，存的时候照这一支的表换成 `[n]` 写死；方括号里逗号、顿号、分号、斜线都认作分隔（`kb::cite::SEPS`）。模型自己写的光秃秃的 `[2]` 存成 `\[2]`（`cite::escape_bare`）。
 - **证据账**（`chat::evidence`）：存回答时扫 `transcript`，只有工具真交回那一段原文才算；auditor 反方意见里引的也算。右栏、`@` 旧对话只认看着的这一支。
@@ -166,7 +166,7 @@
 - **ASK 卡**（`harness/ask.rs`）：先存这一回再等站主；卡有随机号，对不上回 `CARD_GONE`。回答线程收尾靠 drop guard。
 - **状态行**（`src/chat/Status.tsx`）：首页、导图小窗、阅读器侧栏共用；连着同名的几格并成一格标次数。
 
-**子代理**（`harness/delegate.rs`）：按角色选预设，缺预设或密钥退回当前对话的。还没有任何工具结果时报 `Auth` / `Busy` / `BadRequest` 或模型建不起来，换当前对话的模型重试一次；月上限、断网不重试。同批最多四个并行，主工具的写入按原顺序单独执行。子代理用同一个 `harness::run_into`（不带对峙 Hook），交回摘要、产出、读到的原文编号和用量。
+**子代理**（`harness/delegate.rs`）：按角色选预设，缺预设或密钥退回当前对话的。还没有任何工具结果时报 `Auth` / `Busy` / `BadRequest` 或模型建不起来，换当前对话的模型重试一次；月上限、断网不重试。子代理继承核心常驻工具并自带按权限过滤后的 `load_tools`，`delegate` 可经 `tools` 预带允许范围内的按需工具（换模型重试时重算，不在允许范围内的忽略并注明），系统提示一并带入文件编号与项目写回规矩。同批最多四个并行，主工具的写入按原顺序单独执行。子代理用同一个 `harness::run_into`（不带对峙 Hook），交回摘要、产出、读到的原文编号和用量。
 
 **阅读器 AI 侧栏**（`reader/ai.rs`）：和导图小窗共用房间。每句后附 `<reading>` JSON 块（选中的字、书从可见首段到章末或 PDF 当前物理页，各有字数上限）。`ReaderEnv` 包一层 `ChatEnv`，笔记只读，`pith_read_source` 不限哪份原文；工具箱 `Toolbox::for_reader` 不给写工具。用途 `reader_ai`；搜索结果不存快照，`pith_web_fetch` 照常存 `Sources/Web/`。
 

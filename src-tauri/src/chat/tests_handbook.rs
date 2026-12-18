@@ -294,7 +294,7 @@ fn retired_plugin_setting_is_ignored() {
     for value in [r#"["format","web","pdf"]"#, "旧的坏值"] {
         state.with_db(|c| crate::metadata::put_setting(c, "agent.plugins.off", Some(value))).unwrap();
         let toolbox = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&super::perms::load(&state));
-        assert!(toolbox.has("pith_web_fetch") && toolbox.has("pith_format_spec") && toolbox.has("pdf_read"));
+        assert!(toolbox.has("pith_web_fetch") && toolbox.specs().iter().any(|s| s.name == "load_tools" && s.description.contains("pith_format_spec：")) && toolbox.has("pdf_read"));
         assert_eq!(book(&state), before);
     }
 }

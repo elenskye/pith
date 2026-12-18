@@ -146,7 +146,7 @@ fn assistant_blocks(m: &Message, target: &Origin, thoughts: bool) -> Vec<Value> 
             Part::Text { text } if !text.is_empty() => out.push(json!({ "type": "text", "text": text })),
             Part::Text { .. } => {}
             Part::ToolCall { call_id, name, input, .. } => out.push(json!({ "type": "tool_use", "id": call_id, "name": name, "input": input })),
-            Part::ToolResult { call_id, output, is_error, images } => out.push(tool_result(call_id, output, *is_error, images)),
+            Part::ToolResult { call_id, output, is_error, images, .. } => out.push(tool_result(call_id, output, *is_error, images)),
             Part::Native { opaque } => {
                 if let Some(d) = ours(opaque, target) {
                     out.push(d.clone());
@@ -178,7 +178,7 @@ fn user_blocks(m: &Message) -> Vec<Value> {
     let mut texts = Vec::new();
     for part in &m.parts {
         match part {
-            Part::ToolResult { call_id, output, is_error, images } => results.push(tool_result(call_id, output, *is_error, images)),
+            Part::ToolResult { call_id, output, is_error, images, .. } => results.push(tool_result(call_id, output, *is_error, images)),
             Part::Text { text } if !text.is_empty() => texts.push(json!({ "type": "text", "text": text })),
             _ => {}
         }

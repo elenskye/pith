@@ -1,7 +1,8 @@
 {
   "name": "pith_library_search",
   "title": "搜文献库",
-  "description": "在文献库里找条目（题名、作者、标签、摘要、笔记、PDF 里的字），交回条目号、PDF 的编号（如 PDF-12）和 PDF 里命中的页。查原文段落用 pith_search。",
+  "summary": "按作者题名标签或全文找文献条目",
+  "description": "在文献库里找条目（题名、作者、标签、摘要、笔记、PDF 里的字），交回条目号、PDF 编号及命中的物理页码。q 为空列最近条目；查原文段落用 pith_search。",
   "details": "q 空着列出最近的条目。英文文献用英文词。详情用 pith_library_item，CSL-JSON 或简短题录用 pith_citation（交条目号）。PDF 用 pdf_read、pdf_find 读，页码写物理页码。",
   "params": {
     "type": "object",

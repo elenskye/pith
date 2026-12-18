@@ -644,7 +644,7 @@ function libraryReply(c: Chat, text: string): Turn | null {
   const LABEL = { pith_library_tag: "加标签", pith_library_collect: "放进集合" } as const;
   const said = (tool: (typeof tools)[number], ch: ChatChange | null, n: number) =>
     !ch ? (tool === "pith_library_tag" ? `这几篇已经有「${name}」了。` : `这几篇已经在「${name}」里了。`) : tool === "pith_library_tag" ? `这 ${n} 篇打上了「${name}」。` : `放进了集合「${name}」。`;
-  const THINK: ChatStep[] = [{ agent: "think", text: "想了想" }];
+  const THINK: ChatStep[] = [{ agent: "think", text: "想了想" }, ...tools.filter(tool => levelOf(tool) !== "never").map(tool => ({ agent: "search" as const, text: `取工具 ${tool}` }))];
   /** 从第 k 个工具接着走；steps、changes、notes 是到这里为止的；first：这一回的头一段（答了卡接着写的不再「想了想」） */
   const go = (k: number, steps: ChatStep[], changes: ChatChange[], notes: string[], first = true): Turn => {
     for (; k < tools.length; k++) {
@@ -730,7 +730,7 @@ function completeWrite(conv: string, fixes: ReturnType<typeof completeFixes>): C
 function completeReply(c: Chat, text: string): Turn | null {
   if (!text.includes("补全")) return null;
   const fixes = completeFixes();
-  const THINK: ChatStep[] = [{ agent: "think", text: "想了想" }];
+  const THINK: ChatStep[] = [{ agent: "think", text: "想了想" }, ...(levelOf("pith_library_complete") !== "never" ? [{ agent: "search" as const, text: "取工具 pith_library_complete" }] : [])];
   const WRITE: ChatStep = { agent: "write", text: "写好了" };
   const n = new Set(fixes.map((f) => f.item)).size;
   if (!fixes.length) return scripted([...THINK, { agent: "lib", text: "查这批的缺项：都齐了" }, WRITE], ["这批条目的核心字段都齐了。（模拟）"], {});

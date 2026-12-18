@@ -600,7 +600,7 @@ fn an_engine_write_is_undone_through_the_loop() {
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sink = |_e: harness::Event| {};
-    let toolbox = Toolbox::for_chat(true);
+    let toolbox = Toolbox::for_chat(true).with_all_loaded();
     let layer = super::context::system_block(&p, &Templates::builtin().kinds());
     // 一回：引擎交回改好的 报告.docx 和一份新的 附录.pdf
     {

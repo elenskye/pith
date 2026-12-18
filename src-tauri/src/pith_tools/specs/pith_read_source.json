@@ -1,7 +1,8 @@
 {
   "name": "pith_read_source",
   "title": "读原文",
-  "description": "按 P 段落编号读上下文或读到章末，也可按材料编号翻章。返回段落位置和有记录的物理 PDF 页码。",
+  "summary": "读原文段落的上下文或整章",
+  "description": "按 P 段落编号读上下文或章末，按材料编号翻章。整章未读完时，下次用 next_passage 作 passage，并设 scope=chapter。返回段落位置和物理 PDF 页码。",
   "details": "给 passage 或 material。用 material 和 chapter 从章首读，仅给 material 则返回目录或短材料全文。passage 配合 scope=chapter 会从该段读到章末。整章限长时返回 next_passage，把它填进下次的 passage，scope 用 chapter。",
   "params": {
     "type": "object",

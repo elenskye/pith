@@ -424,10 +424,10 @@ fn chat_tool_mathpix_checks_the_monthly_cap_first() {
 
 #[test]
 fn pdf_tools_are_listed_with_the_engines_descriptions() {
-    let main = crate::harness::tools::Toolbox::main().specs();
+    let main = crate::harness::tools::Toolbox::main().with_all_loaded().specs();
     for name in ["pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_ocr", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote", "pdf_mathpix"] {
         let t = main.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("缺 {name}"));
-        assert!(!t.description.is_empty() && t.description.contains("PDF-12"), "{name}：{}", t.description);
+        assert!(!t.description.is_empty(), "{name}：{}", t.description);
         assert_eq!(t.input_schema["type"], "object");
     }
     // 改文件、出新文件的不给
@@ -438,12 +438,12 @@ fn pdf_tools_are_listed_with_the_engines_descriptions() {
     assert_eq!(read.input_schema["properties"]["max_images"]["maximum"], crate::engines::MAX_IMAGES);
     assert_eq!(read.input_schema["properties"]["images"]["default"], false, "页图要时才给");
     // 看不了图的模型（DeepSeek）：没有 pdf_render，pdf_read 没有图的参数
-    let text_only = crate::harness::tools::Toolbox::main().specs_for(false);
+    let text_only = crate::harness::tools::Toolbox::main().with_all_loaded().specs_for(false);
     assert!(!text_only.iter().any(|t| t.name == "pdf_render"));
     let read = text_only.iter().find(|t| t.name == "pdf_read").unwrap();
     assert!(read.input_schema["properties"].get("images").is_none() && read.description.contains("看不了图"));
     // txt_* 的说明写 FILE-3
-    assert!(main.iter().find(|t| t.name == "txt_read").unwrap().description.contains("FILE-3"));
+    assert!(crate::harness::prompt::FILE_RULE.contains("FILE-3"));
 }
 
 /// 真实 Zotero 副本导入临时库，后台读完全部 PDF，再搜几句（只打印数字和命中的页，不打印正文）。手动跑：

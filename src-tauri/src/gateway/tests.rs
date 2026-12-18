@@ -35,7 +35,7 @@ fn history(o: &Origin) -> Vec<Message> {
                 Part::ToolCall { call_id: "c1".into(), name: "library_search".into(), input: json!({ "query": "division of labour" }), signature: Some(Opaque { origin: o.clone(), data: json!({ "thoughtSignature": "TS-CALL" }) }) },
             ],
         },
-        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "找到 2 条".into(), is_error: false, images: vec![] }] },
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "找到 2 条".into(), is_error: false, loaded: Vec::new(), images: vec![] }] },
         Message::user("再说具体一点"),
     ]
 }
@@ -712,7 +712,7 @@ fn live_presets() {
             continue;
         }
         req.messages.push(reply.message.clone());
-        req.messages.push(Message { role: Role::User, parts: calls.iter().map(|(id, input)| Part::ToolResult { call_id: id.clone(), output: format!("{}", input["a"].as_i64().unwrap_or(0) + input["b"].as_i64().unwrap_or(0)), is_error: false, images: vec![] }).collect() });
+        req.messages.push(Message { role: Role::User, parts: calls.iter().map(|(id, input)| Part::ToolResult { call_id: id.clone(), output: format!("{}", input["a"].as_i64().unwrap_or(0) + input["b"].as_i64().unwrap_or(0)), is_error: false, loaded: Vec::new(), images: vec![] }).collect() });
         match meter::send(&model, &m, &u, &req, &mut |_| {}, &cancel) {
             Ok((r2, c2)) => {
                 total += c2;

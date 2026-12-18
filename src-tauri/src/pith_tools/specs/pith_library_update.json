@@ -1,6 +1,7 @@
 {
   "name": "pith_library_update",
   "title": "改条目",
+  "summary": "手动批量修改指定条目的题录字段",
   "description": "改文献库里条目的字段，一次可以改几条。changes 每项写条目号、字段名、新值（空字符串是删掉这个字段）。",
   "details": "field 用 Zotero 的字段名：title、date、container（期刊或书名）、DOI、ISBN、abstractNote、language、url、volume、issue、pages、publisher、place、extra；itemType 是改类型。\n在 Pith 的对话里照站主设的权限：直接改（回答里留一行，能撤销），或先给站主一张改库卡、勾了哪几项改哪几项。外部客户端先核对再直接改，站主能在 Pith 里 ⌘Z 撤销。试不过（条目不在、字段不认）会说原因，什么都不改。",
   "params": {

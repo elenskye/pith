@@ -1,7 +1,8 @@
 {
   "name": "pith_citation",
   "title": "拿题录",
-  "description": "按文献库条目编号取 CSL-JSON 或简短题录。正式参考文献的样式由 Word 处理。",
+  "summary": "按条目号取题录供参考文献或引文使用",
+  "description": "按文献库条目编号取 CSL-JSON 或简短题录。部分缺失时仍交回找到的条目，缺的列在 missing；全缺则报错。正式参考文献样式由 Word 处理。",
   "details": "最多给 50 个编号。部分找不到时仍交回能找到的条目，缺的列在 missing；全找不到时报错。",
   "params": {
     "type": "object",

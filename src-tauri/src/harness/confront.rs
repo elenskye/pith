@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn tally_counts_auditors_and_retreats_since_the_owner_spoke() {
         let call = |id: &str, role: &str| Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: id.into(), name: "delegate".into(), input: json!({ "role": role, "task": "t", "title": "t" }), signature: None }] };
-        let result = |id: &str, out: Value| Message { role: Role::User, parts: vec![Part::ToolResult { call_id: id.into(), output: format!("{out:#}"), is_error: false, images: vec![] }] };
+        let result = |id: &str, out: Value| Message { role: Role::User, parts: vec![Part::ToolResult { call_id: id.into(), output: format!("{out:#}"), is_error: false, loaded: Vec::new(), images: vec![] }] };
         let done = json!({ "摘要": "反方：样本太小。", "结束": "做完", "用量": { "模型": "neon" } });
         let msgs = vec![
             Message::user("上一问"),

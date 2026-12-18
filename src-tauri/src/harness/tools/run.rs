@@ -65,6 +65,21 @@ impl Toolbox {
         // 下一个计算的编号（用到才数）
         let mut calc_next: Option<u32> = None;
         for (i, (_, name, input)) in calls.iter().enumerate() {
+            if ctx.cancel.load(Ordering::SeqCst) {
+                results[i] = Some(ToolOut::error("已停止，工具没有执行。"));
+                continue;
+            }
+            if name == "load_tools" && self.has(name) {
+                results[i] = Some(self.request_load(input));
+                continue;
+            }
+            if !self.has(name) && self.directory().iter().any(|(_, s)| s.name == *name) {
+                results[i] = Some(ToolOut {
+                    loaded: vec![name.clone()],
+                    ..ToolOut::ok("这个工具刚加载，照它的参数重新调用。", Step::new("search", format!("取工具 {name}")))
+                });
+                continue;
+            }
             match self.read_only(name) {
                 Some(true) if !(purpose == crate::agent::usage::PURPOSE_MAP_AI && name == "pith_web_search") => {
                     flush_delegates(&mut delegates, &mut results);
@@ -98,6 +113,49 @@ impl Toolbox {
         flush_reads(&mut reads, &mut results);
         flush_delegates(&mut delegates, &mut results);
         results.into_iter().map(|r| r.unwrap_or_else(|| ToolOut::error("工具没有执行。"))).collect()
+    }
+
+    fn request_load(&self, input: &Value) -> ToolOut {
+        if let Some(raw) = input.get(BAD_INPUT_KEY) {
+            return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
+        }
+        let Some(names) = input.get("names").and_then(Value::as_array).filter(|n| (1..=8).contains(&n.len()) && n.iter().all(Value::is_string)) else {
+            return ToolOut::error("names 要写 1–8 个工具名。");
+        };
+        let directory = self.directory();
+        let mut loaded = Vec::new();
+        let mut unknown = Vec::new();
+        for name in names.iter().filter_map(Value::as_str) {
+            if directory.iter().any(|(_, s)| s.name == name) {
+                if !loaded.iter().any(|n| n == name) {
+                    loaded.push(name.to_string());
+                }
+            } else if self.has(name) {
+                // 常驻工具已经可用。
+                continue;
+            } else {
+                let mut similar: Vec<_> = directory.iter().map(|(_, s)| s.name.as_str()).collect();
+                let parts: Vec<_> = name.split('_').filter(|p| !p.is_empty()).collect();
+                similar.sort_by_key(|s| {
+                    let prefix = s.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count();
+                    let overlap = parts.iter().filter(|p| s.contains(**p)).count();
+                    std::cmp::Reverse((overlap, prefix))
+                });
+                let picked: Vec<_> = similar.into_iter().take(3).collect();
+                if picked.is_empty() {
+                    unknown.push(name.to_string());
+                } else {
+                    unknown.push(format!("{name}（相近：{}）", picked.join("、")));
+                }
+            }
+        }
+        let mut output = if loaded.is_empty() { "没有新增加载项。".to_string() } else { format!("已加载：{}", loaded.join("、")) };
+        if !unknown.is_empty() {
+            output.push_str(&format!("\n不认识：{}", unknown.join("、")));
+        }
+        // 过程行只写几个字（规则 0）：一件写名字，几件写件数
+        let step = (!loaded.is_empty()).then(|| Step::new("search", if loaded.len() == 1 { format!("取工具 {}", loaded[0]) } else { format!("取工具 {} 件", loaded.len()) }));
+        ToolOut { is_error: loaded.is_empty() && !unknown.is_empty(), output, loaded, step, ..Default::default() }
     }
 
     /// 跑一个，数这一次联网记了多少账（[`ToolOut::cost_usd`]）

@@ -144,7 +144,7 @@ pub(super) fn go(env: &dyn Env, toolbox: &Toolbox, brain: Brain, q: &str) -> (Ou
 
 pub(super) fn toolbox(saved: &[(&str, Level)]) -> Toolbox {
     let saved: Saved = saved.iter().map(|(n, l)| (n.to_string(), *l)).collect();
-    Toolbox::for_chat(false).with_perms(&saved)
+    Toolbox::for_chat(false).with_perms(&saved).with_all_loaded()
 }
 
 fn tags(state: &AppState, id: i64) -> Vec<String> {
@@ -363,7 +363,7 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
             for retired in ["retired_tool", "kb_place", "kb_add", "kb_stage", "deliver"] {
                 assert!(!saved.contains_key(retired));
             }
-            let tb = Toolbox::for_chat(false).with_perms(&saved);
+            let tb = Toolbox::for_chat(false).with_perms(&saved).with_all_loaded();
             assert!(!tb.has("pith_library_tag"));
             assert_eq!(tb.level("pith_library_collect"), Some(Level::Auto));
             assert_eq!(tb.level("project_init"), Some(Level::Ask));
@@ -592,7 +592,7 @@ fn every_write_goes_through_the_one_permission_check() {
     // 每个由权限管的工具在 `run_one` 里都没有自己的分支（只能走 `perms::call`）
     let tools = &files.iter().find(|(n, _)| n == "src/harness/tools/run.rs").unwrap().1;
     assert!(tools.contains("fn run_one("), "run_one 不在 harness/tools/run.rs 里了");
-    for t in Toolbox::for_chat(true).tools().into_iter().filter(|t| harness::perms::managed(&t.name).is_some()) {
+    for t in Toolbox::for_chat(true).with_all_loaded().tools().into_iter().filter(|t| harness::perms::managed(&t.name).is_some()) {
         assert!(!tools[..tools.find("fn pith_step(").unwrap()].contains(&format!("\"{}\" =>", t.name)), "{}", t.name);
         assert!(!harness::perms::label(&t.name).is_empty(), "{}", t.name);
     }
@@ -615,7 +615,7 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     assert!(fx.items.iter().all(|i| tags(&fx.state, *i).is_empty()), "停在卡上：库没改");
     let body = run::reply_body(&o, "模拟", &[], &[]);
     let message = fx.state.with_db(|c| store::add_message_id(c, &fx.conv, "pith", &body, NOW)).unwrap();
-    let results = vec![Part::ToolResult { call_id: asked.call_id.clone(), output: harness::ask::PLACEHOLDER.into(), is_error: false, images: Vec::new() }];
+    let results = vec![Part::ToolResult { call_id: asked.call_id.clone(), output: harness::ask::PLACEHOLDER.into(), is_error: false, loaded: Vec::new(), images: Vec::new() }];
     let pending = store::Pending { message, call_id: asked.call_id.clone(), card: serde_json::to_value(&asked.card).unwrap(), results: serde_json::to_value(&results).unwrap() };
     let a = Answer { kind: "change".into(), checked: vec!["1".into(), "3".into()], ..Default::default() };
     let r = run::resume_of(&pending, Some(a.clone())).unwrap();
@@ -798,7 +798,7 @@ fn a_resumed_run_that_fails_before_the_card_says_nothing_was_done() {
     let a = Answer { kind: "change".into(), checked: vec!["1".into()], ..Default::default() };
     let r = run::Resume {
         message: 1,
-        results: Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "站主勾了 1 项。".into(), is_error: false, images: Vec::new() }] },
+        results: Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "站主勾了 1 项。".into(), is_error: false, loaded: Vec::new(), images: Vec::new() }] },
         asked: harness::Asked { card, call_id: "c1".into(), answer: Some(a), retired: false },
     };
     let out = |r: &run::Resume| match &r.results.parts[0] {
