@@ -121,7 +121,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         let tools = reply["result"]["tools"].as_array().unwrap();
         // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）、花钱的联网搜、改文献库的六个（3.4.0 第 2 期）
         assert_eq!(tools.iter().filter(is_pith).count(), 26);
-        let hidden = |name: &str| name == "pith_map_patch" || name == "pith_web_search" || crate::pith_tools::LIBRARY_WRITES.contains(&name);
+        let hidden = |name: &str| name == "pith_map_patch" || crate::pith_tools::spec(name).is_some_and(access::paid) || crate::pith_tools::LIBRARY_WRITES.contains(&name);
         assert!(!tools.iter().any(|t| hidden(t["name"].as_str().unwrap())));
         let shown = manifest().iter().filter(|s| !hidden(&s.name));
         for (tool, spec) in tools.iter().filter(is_pith).zip(shown) {
@@ -729,4 +729,19 @@ fn wrapper_replaces_a_symlink_instead_of_writing_through_it() {
     assert_eq!(meta.permissions().mode() & 0o777, 0o755);
     assert_eq!(fs::read(&path).unwrap(), script);
     assert_eq!(fs::read(&outside).unwrap(), script);
+}
+
+#[test]
+fn new_paid_web_tools_are_listed_for_pith_only_by_default() {
+    let (_dir, state) = fixture("mcp-web-defaults", Mode::Off);
+    let catalogs = engine::Catalogs::new(&state);
+    for family in Family::ALL {
+        let mut client = Client::new(family.slug());
+        client.family = family;
+        let list = request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+        let tools = list["tools"].as_array().unwrap();
+        for name in ["pith_web_paper", "pith_web_citations", "pith_web_paper_pdf", "pith_web_crawl", "pith_web_map"] {
+            assert_eq!(tools.iter().any(|t| t["name"] == name), family == Family::Pith, "{family:?}: {name}");
+        }
+    }
 }

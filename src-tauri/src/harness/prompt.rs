@@ -65,6 +65,15 @@ fn app_rules(toolbox: &Toolbox, confront: bool) -> String {
         lines.push(PDF_RULE.into());
     }
     lines.push(WEB.into());
+    for (tool, rule) in [
+        ("pith_web_paper", "- 已知 DOI 或 OpenAlex 编号时用 pith_web_paper 查题录。"),
+        ("pith_web_citations", "- 查论文的引用关系用 pith_web_citations。"),
+        ("pith_web_paper_pdf", "- 有 OpenAlex 缓存 PDF 时用 pith_web_paper_pdf，接着读用 pith_web_fetch 的 from。"),
+        ("pith_web_crawl", "- 读一个网站的多页用 pith_web_crawl，只在已出现的网址起爬。"),
+        ("pith_web_map", "- 先列站内网址用 pith_web_map，再挑页取读。"),
+    ] {
+        if toolbox.has(tool) { lines.push(rule.into()); }
+    }
     if toolbox.has("project_init") {
         lines.push(INIT_RULE.into());
     }

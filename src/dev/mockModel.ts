@@ -94,6 +94,7 @@ const status = (): ModelStatus => ({
     { which: "parallel", label: "Parallel", has: keys.has("parallel"), place: "memory" },
     { which: "qianfan", label: "百度千帆", has: keys.has("qianfan"), place: "memory" },
     { which: "openalex", label: "OpenAlex", has: keys.has("openalex"), place: "memory" },
+    { which: "tavily", label: "Tavily", has: keys.has("tavily"), place: "memory" },
   ],
   engine: { version: "1.0.0", tools: 31 },
   models: defs.map((d): ModelItemView => ({ id: idOf(d), label: d.label || d.apiModel, def: d, ready: true, presets: presets.filter((p) => p.model === idOf(d)).map((p) => p.name) })),
@@ -176,6 +177,7 @@ function summary(conversation: string | null): UsageSummary {
     ["parallel", "Parallel"],
     ["qianfan", "百度千帆"],
     ["openalex", "OpenAlex"],
+    ["tavily", "Tavily"],
   ]);
   const input = real.reduce((a, c) => a + c.tokens.input, 0);
   const read = real.reduce((a, c) => a + c.tokens.cacheRead, 0);

@@ -56,3 +56,6 @@
 
 /* 对峙开关、每回轮数：两行 .st-row（3.4.1 统一成设置里一行一项的样子） */
 .hb-knobs { margin-top: var(--space-6); }
+
+/* 对话提示词（3.4.3）：一个大输入框，跟着内容长高；改了自己存，没有「改」「存好」 */
+.pith-field.hb-prompt { display: block; width: 100%; min-height: calc(var(--space-7) * 3); margin-top: var(--space-5); padding: var(--space-4) var(--space-5); font: 400 var(--text-body)/1.85 var(--font-serif); field-sizing: content; resize: none; }

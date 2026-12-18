@@ -11,6 +11,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use rusqlite::Connection;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -42,6 +43,14 @@ pub struct MapInfo {
     /// 第一张画布中心主题的字
     pub title: String,
     pub modified: String,
+}
+
+/// 导图库用的列表项，Agent 的 MapInfo 及其序列化照旧。
+#[derive(Debug, Serialize)]
+pub struct MapLibraryInfo {
+    #[serde(flatten)]
+    info: MapInfo,
+    sheets: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -217,6 +226,10 @@ fn root_title(v: &ojson::Json) -> String {
 }
 
 pub fn list(studio: &Studio) -> Result<Vec<MapInfo>, String> {
+    Ok(list_entries(studio)?.into_iter().map(|item| item.info).collect())
+}
+
+fn list_entries(studio: &Studio) -> Result<Vec<MapLibraryInfo>, String> {
     let mut out = Vec::new();
     maps_root(studio)?;
     let entries = match fs::read_dir(dir(studio)) {
@@ -238,20 +251,62 @@ pub fn list(studio: &Studio) -> Result<Vec<MapInfo>, String> {
         if !meta.is_file() {
             continue;
         }
-        let title = read(studio, &name)
+        let content = read(studio, &name)
             .ok()
-            .and_then(|doc| ojson::Json::parse(&doc.content).ok())
-            .map(|v| root_title(&v))
+            .and_then(|doc| ojson::Json::parse(&doc.content).ok());
+        let title = content.as_ref().map(root_title).unwrap_or_default();
+        let sheets = content
+            .as_ref()
+            .and_then(ojson::Json::as_arr)
+            .map(|sheets| sheets.iter().map(|sheet| {
+                sheet.get("title").and_then(ojson::Json::as_str).unwrap_or_default().to_string()
+            }).collect())
             .unwrap_or_default();
         let modified = meta.modified().map(crate::text::iso_of).unwrap_or_default();
-        out.push(MapInfo {
-            name,
-            title,
-            modified,
+        out.push(MapLibraryInfo {
+            info: MapInfo { name, title, modified },
+            sheets,
         });
     }
-    out.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.name.cmp(&b.name)));
+    out.sort_by(|a, b| b.info.modified.cmp(&a.info.modified).then(a.info.name.cmp(&b.info.name)));
     Ok(out)
+}
+
+const ORDER_KEY: &str = "maps.order";
+
+fn stored_order(c: &Connection) -> Result<Vec<String>, String> {
+    Ok(crate::metadata::setting(c, ORDER_KEY)?
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default())
+}
+
+fn write_order(c: &Connection, names: &[String]) -> Result<(), String> {
+    let json = serde_json::to_string(names).map_err(|e| e.to_string())?;
+    crate::metadata::put_setting(c, ORDER_KEY, Some(&json))
+}
+
+fn library_list(c: &Connection, studio: &Studio) -> Result<Vec<MapLibraryInfo>, String> {
+    let order = stored_order(c)?;
+    let mut maps = list_entries(studio)?;
+    // 稳定排序：不在手动顺序里的排最前，沿用改动时间倒序。
+    maps.sort_by_key(|item| order.iter().position(|name| name == &item.info.name));
+    Ok(maps)
+}
+
+fn set_order(c: &Connection, studio: &Studio, mut names: Vec<String>) -> Result<(), String> {
+    let maps = list(studio)?;
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|name| maps.iter().any(|item| &item.name == name) && seen.insert(name.clone()));
+    write_order(c, &names)
+}
+
+fn rename_order(c: &Connection, name: &str, next: &str) -> Result<(), String> {
+    let mut order = stored_order(c)?;
+    if let Some(at) = order.iter().position(|item| item == name) {
+        order[at] = next.to_string();
+        write_order(c, &order)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -561,8 +616,15 @@ fn image_path(studio: &Studio, name: &str, file: &str) -> Option<(PathBuf, Strin
 // ---- 命令 ----
 
 #[tauri::command(async)]
-pub fn maps_list(state: tauri::State<crate::AppState>) -> Result<Vec<MapInfo>, String> {
-    list(&state.studio())
+pub fn maps_list(state: tauri::State<crate::AppState>) -> Result<Vec<MapLibraryInfo>, String> {
+    let studio = state.studio();
+    state.with_db(|c| library_list(c, &studio))
+}
+
+#[tauri::command(async)]
+pub fn maps_order_set(state: tauri::State<crate::AppState>, names: Vec<String>) -> Result<(), String> {
+    let studio = state.studio();
+    state.with_db(|c| set_order(c, &studio, names))
 }
 
 #[tauri::command(async)]
@@ -605,12 +667,22 @@ pub fn map_rename(
     name: String,
     to: String,
 ) -> Result<String, String> {
-    rename(&state.paths.root, &state.studio(), &name, &to)
+    let next = rename(&state.paths.root, &state.studio(), &name, &to)?;
+    state.with_db(|c| rename_order(c, &name, &next))?;
+    Ok(next)
 }
 
 #[tauri::command(async)]
 pub fn map_delete(state: tauri::State<crate::AppState>, name: String) -> Result<(), String> {
-    remove(&state.paths.root, &state.studio(), &name)
+    remove(&state.paths.root, &state.studio(), &name)?;
+    state.with_db(|c| {
+        let mut order = stored_order(c)?;
+        if order.contains(&name) {
+            order.retain(|item| item != &name);
+            write_order(c, &order)?;
+        }
+        Ok(())
+    })
 }
 
 /// 图：本机文件（`path`）或粘贴来的（`data` 是 base64，带 `ext`）

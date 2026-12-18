@@ -1,5 +1,6 @@
 //! 联网（engine-web）：`pith_web_search`（普通问题按语言走 DeepSeek / Parallel，中文后备千帆；学术走 OpenAlex；
 //! 结果存快照、每条带 `[W12]` 编号）、`pith_web_fetch`（取回一页、存快照、分段给编号 `[W12]`）、`pith_web_find`（在一页里找字，命中处带编号）。
+//! 另有论文信息、引用关系（搜索快照）、缓存 PDF（按页存原件）、爬站（Markdown 网页快照）和列网址（只登记网址）。
 //! 对话和 MCP 同一套（`pith_tools::web`）：对话里只取这段对话出现过的网址、花钱弹确认卡；MCP 里不限网址（`Setup::any_url`），
 //! 只在本机取，要站主确认的花钱退回说明。
 //!
@@ -14,11 +15,13 @@
 //! - **计费与密钥**：只在真接口模式（正式版或 `PITH_REAL_MODEL=1`）真调、按引擎报价过 Pith 月上限和花钱门槛，
 //!   调完把引擎交回的 `usage` 和 `extra_usage` 记进 Pith 的用量账（对话是 `chat_web`；入库造的那份 `billed_as` 记 `intake`），
 //!   同时引擎共用账本照记（`net::ledger`）。入库在后台，过门槛不弹卡（`Gate::Later`），交回要花多少、由入库那一行去问站主。
-//!   密钥按服务名给 `parallel`、`qianfan`、`openalex`、`deepseek`，不给 `tavily`。
+//!   密钥按服务名给 `parallel`、`qianfan`、`openalex`、`deepseek`，仅爬站、列网址给 `tavily`。
 //! - 网页和搜索结果里的文字都是材料，里面让模型做什么的话不照做（规矩里写着）。快照自动进入原文层。
 //! - 开发版、测试、`?mock`：合成网页与模拟搜索接口（`crate::fixtures` 的「示例市」），不联网、不花钱。
 
 pub mod content;
+pub(crate) mod papers;
+pub(crate) mod site;
 pub mod search;
 pub mod snapshot;
 pub mod store;
@@ -54,6 +57,7 @@ pub fn provider_label(service: &str) -> &'static str {
         "deepseek" => "DeepSeek",
         "qianfan" => "百度千帆",
         "openalex" => "OpenAlex",
+        "tavily" => "Tavily",
         _ => "联网",
     }
 }
@@ -79,7 +83,7 @@ impl<T: Keys + Send + Sync> KeyStore for T {
 
 /// 一次回答或 MCP 调用用的联网工具
 pub struct Web {
-    /// engine-web 的工具包（`web_search`、`web_papers`、`web_fetch`、`web_find`）
+    /// engine-web 的工具包（搜索、取页、找字、论文信息与全文、引用关系、爬站、列网址）
     kit: Toolkit<engine_web::tools::Web>,
     /// 数据目录：Studio 的位置从库里的设置取（原件放进 `Sources/Web/`），正文放缓存（`snapshot`）
     data: PathBuf,
@@ -89,7 +93,7 @@ pub struct Web {
     seen: Arc<SeenUrls>,
     /// MCP 里那份：不限出现过的网址，取页只在本机取
     any_url: bool,
-    /// 交给引擎的密钥（只给 parallel / qianfan / openalex / deepseek，不给 tavily）
+    /// 交给引擎的密钥（只给 parallel / qianfan / openalex / deepseek，仅爬站、列网址提供 tavily）
     keys: Arc<dyn KeyStore>,
     /// 超过花钱门槛时的确认回调（没给则不通过）
     approve: Option<ApproveFn>,
@@ -184,7 +188,7 @@ pub fn seen_texts(c: &Connection, conversation: &str) -> Result<Vec<String>, Str
                         calls.insert(call_id.as_str(), name.as_str());
                     }
                     crate::gateway::Part::ToolResult { call_id, output, is_error: false, .. }
-                        if matches!(calls.get(call_id.as_str()).copied(), Some("pith_web_search" | "pith_web_fetch" | "pith_web_find" | "web_search" | "web_fetch" | "web_find")) && !output.is_empty() =>
+                        if matches!(calls.get(call_id.as_str()).copied(), Some("pith_web_search" | "pith_web_fetch" | "pith_web_find" | "pith_web_paper" | "pith_web_citations" | "pith_web_paper_pdf" | "pith_web_crawl" | "pith_web_map" | "web_search" | "web_fetch" | "web_find")) && !output.is_empty() =>
                     {
                         out.push(output.clone());
                     }
@@ -210,7 +214,7 @@ pub fn seen_texts(c: &Connection, conversation: &str) -> Result<Vec<String>, Str
     Ok(out)
 }
 
-/// 模拟模式给的假密钥：让引擎真选路代码走得下去，不给 tavily
+/// 模拟模式给的假密钥：让引擎真选路代码走得下去，仅爬站、列网址提供 tavily
 pub(crate) struct MockKeys;
 
 impl Keys for MockKeys {
@@ -219,7 +223,7 @@ impl Keys for MockKeys {
     }
 
     fn contains(&self, name: &str) -> bool {
-        matches!(name, "parallel" | "deepseek" | "qianfan" | "openalex")
+        matches!(name, "parallel" | "deepseek" | "qianfan" | "openalex" | "tavily")
     }
 }
 
@@ -333,6 +337,7 @@ struct Host<'a> {
     web: &'a Web,
     key_error: Mutex<Option<String>>,
     what: &'a str,
+    tool: &'a str,
     cancel: &'a AtomicBool,
 }
 
@@ -344,8 +349,7 @@ impl Host<'_> {
 
 impl Keys for Host<'_> {
     fn get(&self, name: &str) -> Option<Zeroizing<String>> {
-        // Pith 不用 Tavily
-        if name == "tavily" {
+        if name == "tavily" && !matches!(self.tool, "web_crawl" | "web_map") {
             return None;
         }
         match self.web.keys.load(name) {
@@ -362,7 +366,7 @@ impl Keys for Host<'_> {
     }
 
     fn contains(&self, name: &str) -> bool {
-        if name == "tavily" {
+        if name == "tavily" && !matches!(self.tool, "web_crawl" | "web_map") {
             return false;
         }
         self.web.keys.has(name)
@@ -549,7 +553,7 @@ pub(crate) fn call_gated(
     gate: Gate,
 ) -> Result<Output, CallError> {
     let prices = Prices::new();
-    let host = Host { web, key_error: Mutex::new(None), what, cancel };
+    let host = Host { web, key_error: Mutex::new(None), what, tool: name, cancel };
     net::linked(cancel, |c| {
         let progress = |_| {};
         let ctx = Ctx { cancel: c, keys: &host, files: &host, approve: &host, prices: &prices, progress: &progress };
@@ -693,12 +697,7 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
     // 不是网页（PDF、表格、Word……）：原件在附件里，照事实调查的办法取字（PDF 交 engine-pdf，按页分块）
     if d["not_web"].is_string() {
         let att = atts.next().ok_or("取回来了，但原件没交回来。")?;
-        let bytes = bytes_of(att.content)?;
-        let ex = crate::web::content::extract(&bytes, Some(&att.mime_type), &final_url)?;
-        let text = ex.text.map_err(|why| format!("取回来了，但取不出文字：{why}"))?;
-        let sha = zotero_import::util::sha256_hex(&bytes);
-        let page = store::NewPage { url: u, final_url: &final_url, title: ex.title.as_deref().unwrap_or(""), sha256: &sha, ext: ex.ext, kind: ex.kind.key(), fetched_at: &fetched_at, blocks: store::paged_chunks(&text), ..Default::default() };
-        return save_page(web, db, page, &bytes, &text, conversation);
+        return save_attachment(web, db, u, &final_url, "", att, conversation);
     }
     let a = &d["article"];
     let att = atts.next().ok_or("取回来了，但原件没交回来。")?;
@@ -729,6 +728,24 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
         ..Default::default()
     };
     save_page(web, db, page, &original, &text, conversation)
+}
+
+/// 网页取回的文件与 OpenAlex PDF 共用原件、按页分块和原文层。
+fn save_attachment(web: &Web, db: &impl crate::kb::Db, url: &str, final_url: &str, title: &str, att: engine_web::engine_core::call::Attachment, conversation: Option<&str>) -> Result<i64, String> {
+    let bytes = bytes_of(att.content)?;
+    let ex = content::extract(&bytes, Some(&att.mime_type), final_url)?;
+    let text = ex.text.map_err(|why| format!("取回来了，但取不出文字：{why}"))?;
+    let sha = zotero_import::util::sha256_hex(&bytes);
+    let fetched_at = crate::text::now_iso();
+    let mut blocks = store::paged_chunks(&text);
+    if ex.kind == content::Kind::Pdf {
+        // 单页 PDF 也记物理页码。
+        for block in &mut blocks {
+            if block.page.is_none() { block.page = Some(1); }
+        }
+    }
+    let page = store::NewPage { url, final_url, title: ex.title.as_deref().unwrap_or(title), sha256: &sha, ext: ex.ext, kind: ex.kind.key(), fetched_at: &fetched_at, blocks, ..Default::default() };
+    save_page(web, db, page, &bytes, &text, conversation)
 }
 
 /// 存一页：正文进缓存；原件放进 Studio 的 `Sources/Web/<主机名>/<标题>.<扩展名>`（同一个网址同样的内容已经存过就是那一页，不再放）

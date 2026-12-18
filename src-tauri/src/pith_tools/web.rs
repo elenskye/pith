@@ -1,4 +1,4 @@
-//! 联网：`pith_web_search`、`pith_web_fetch`、`pith_web_find`，核心在 `crate::web`。
+//! 联网：搜索、取页、找字、论文信息、引用关系、论文 PDF、爬站、列网址，核心在 `crate::web`。
 //! 对话里用对话那份（只取这段对话出现过的网址、花钱弹卡，`Host::web`）；MCP 里每次造一份不限网址的，
 //! 取页只在本机取，花钱照 Pith 的门槛和月上限、记在 Pith 名下，要站主确认的不调、退回一句请站主在 Pith 里做。
 
@@ -122,4 +122,33 @@ pub(super) fn find(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         data: json!({ "site": out.site, "hits": out.hits, "total": out.total, "truncated": out.truncated }),
         text: out.text,
     })
+}
+
+pub(super) fn paper(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let (data, text) = with_web(ctx, |web| core::papers::lookup(web, ctx.state, "web_paper", args, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
+    backfill(ctx);
+    Ok(Out { data, text })
+}
+
+pub(super) fn citations(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let (data, text) = with_web(ctx, |web| core::papers::lookup(web, ctx.state, "web_citations", args, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
+    backfill(ctx);
+    Ok(Out { data, text })
+}
+
+pub(super) fn paper_pdf(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let (data, text) = with_web(ctx, |web| core::papers::pdf(web, ctx.state, args, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
+    backfill(ctx);
+    Ok(Out { data, text })
+}
+
+pub(super) fn crawl(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let (data, text) = with_web(ctx, |web| core::site::crawl(web, ctx.state, args, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
+    backfill(ctx);
+    Ok(Out { data, text })
+}
+
+pub(super) fn map(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let (data, text) = with_web(ctx, |web| core::site::map(web, ctx.state, args, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
+    Ok(Out { data, text })
 }

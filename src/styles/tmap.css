@@ -65,6 +65,14 @@
   --tm-action-size: 30px;
   --tm-fit-side: 0px;
   --tm-panel-bottom: calc(var(--space-7) + var(--space-5));
+  --tm-panel-top: var(--space-2);
+  --tm-panel-right: var(--space-3);
+  --tm-panel-padding-top: var(--space-3);
+  --tm-panel-padding-inline: var(--space-4);
+  --tm-panel-tab-height: calc(var(--space-6) + var(--space-1));
+  --tm-toolbar-size: var(--space-6);
+  /* 四个图标的中线对齐格式栏首行页签的中线。 */
+  --tm-toolbar-top: calc(var(--tm-panel-top) + var(--tm-border-width) + var(--tm-panel-padding-top) + (var(--tm-panel-tab-height) - var(--tm-toolbar-size)) / 2);
   --tm-annotation-dash: 4 3;
   --tm-relationship-dash: 5 4;
   --tm-relationship-hit: 12px;
@@ -107,6 +115,8 @@
 .tm-prefix-root { --marker-ink: var(--color-page); --marker-paper: var(--color-text); }
 .tm-root-dot { flex: none; width: var(--tm-root-dot); height: var(--tm-root-dot); margin-left: calc(-1 * (var(--tm-root-dot) + var(--tm-content-gap))); margin-right: var(--tm-root-leading); border-radius: var(--radius-pill); background: var(--color-coral); }
 .tm-ring { fill: none; stroke: var(--color-accent); stroke-width: var(--tm-ring-width); }
+/* 改字的时候不画选中框和调宽的把手（3.4.3）：框会跟着字一格一格跳，挡着看字 */
+.tm-canvas.smm-text-editing :is(.tm-ring, .tm-width-handle) { display: none; }
 .tm-drop .smm-node-shape { stroke: var(--color-accent); stroke-width: var(--tm-ring-width); }
 .tm-drag-topic { opacity: .65; pointer-events: none; }
 .tm-canvas.tm-dragging, .tm-canvas.tm-dragging svg, .tm-canvas.tm-dragging .smm-node { cursor: grabbing !important; }
@@ -130,57 +140,50 @@
 .tm-picker {
   position: absolute;
   z-index: 3;
-  inset: var(--tm-edge-block) auto auto var(--tm-edge-inset);
+  inset: var(--tm-toolbar-top) auto auto var(--tm-edge-inset);
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   max-width: calc(100% - max(var(--tm-fit-side), var(--space-6)) - var(--tm-edge-inset) - var(--space-3));
 }
-.tm-picker .pith-select, .tm-picker .tm-rename { min-width: 0; max-width: 360px; }
-.tm-picker .pith-button { flex: none; }
-.tm-picker .pith-tag-add.is-btn { position: static; flex: none; }
-.tm-picker .pith-tag-add > svg { width: var(--tm-mark-size); height: var(--tm-mark-size); }
-.tm-picker .pith-tag-add:focus-visible { outline: var(--tm-ring-width) solid var(--color-accent); outline-offset: var(--tm-ref-inset); }
+.tm-picker .pith-iconbtn, .tm-side-btn {
+  flex: none;
+  width: var(--tm-toolbar-size);
+  height: var(--tm-toolbar-size);
+}
+.tm-picker .pith-iconbtn > :is(svg, .mark), .tm-side-btn > .mark {
+  width: calc(var(--space-4) + var(--space-1));
+  height: calc(var(--space-4) + var(--space-1));
+}
+.tm-picker .pith-iconbtn::before, .tm-side-btn::before { display: none; }
 .tm-source-chips { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); min-width: 0; }
 .tm-source-chips .pith-tag.is-col { max-width: 100%; height: 26px; padding: 0 var(--space-2) 0 var(--space-1); }
 .tm-source-chips .pith-tag > span { overflow: hidden; text-overflow: ellipsis; }
-.m-chips { max-width: 100%; max-height: 56px; overflow: auto; scrollbar-width: thin; }
+.m-chips { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.m-chips .pith-tag { flex: none; }
 .m-chips .pith-tag:not(.is-on) { background: var(--color-page); }
 .tm-panel-sources { gap: var(--space-1); margin-bottom: var(--space-2); }
-.tm-pick-short { display: none; }
-.tm-rename {
-  display: block;
-  width: auto;
-  max-width: 100%;
-  min-height: 34px;
-  padding-inline: var(--space-3);
-  outline: none;
-  border: 0;
-  border-radius: var(--radius-s);
-  background: var(--color-page);
-  color: var(--color-text);
-  font: 400 var(--text-ui)/1.4 var(--font-sans);
-  caret-color: var(--color-accent);
-}
 .tm-side-btn {
   position: absolute;
   z-index: 5;
-  top: var(--tm-edge-block);
+  top: var(--tm-toolbar-top);
   right: var(--tm-edge-inset);
-  width: var(--space-6);
-  height: var(--space-6);
-  background: var(--color-raised);
-  box-shadow: inset 0 0 0 1px var(--color-line);
 }
-.tm-side-btn .mark { width: var(--space-5); height: var(--space-5); }
+/* 按钮的右缘和格式栏内容的右缘齐（侧栏外边距 + 边框 + 内边距）。 */
+.tm-side-open .tm-side-btn { right: calc(var(--tm-panel-right) + var(--tm-border-width) + var(--tm-panel-padding-inline)); }
 .tm-panel {
   position: absolute;
   z-index: 4;
-  inset: calc(var(--tm-edge-block) - var(--space-1)) var(--space-3) var(--tm-panel-bottom) auto;
+  inset: var(--tm-panel-top) var(--tm-panel-right) var(--tm-panel-bottom) auto;
+  padding: var(--tm-panel-padding-top) var(--tm-panel-padding-inline) var(--space-4);
   max-width: calc(100% - 2 * var(--tm-edge-inset));
   scrollbar-width: thin;
   overscroll-behavior: contain;
+}
+.tm-panel > .pith-seg {
+  --pith-seg-padding: var(--space-1);
+  --pith-seg-height: calc(var(--tm-panel-tab-height) - 2 * var(--pith-seg-padding));
+  margin-top: 0;
 }
 .tm-panel fieldset { min-inline-size: 0; }
 .tm-panel :is(button:disabled, fieldset:disabled button) { opacity: .45; }
@@ -241,14 +244,97 @@
   pointer-events: none;
 }
 .tm-empty .tm-structs { grid-template-columns: repeat(4, minmax(0, 1fr)); width: min(100%, 520px); pointer-events: auto; }
+/* 导图库：页头沿用文献库，空库仍在页中间选结构。 */
+.tm-library { background: var(--color-page); }
+.tm-library .page-count { color: var(--color-coral); }
+/* 名字和页标题左缘对齐：拖动的把手挂在左边留白里（滚动区往左让出这一条，免得被裁掉）。 */
+.tm-library-scroll {
+  --tm-library-gutter: calc(var(--space-6) + var(--space-1));
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  margin: var(--space-5) 0 0 calc(-1 * var(--tm-library-gutter));
+  padding-left: var(--tm-library-gutter);
+}
+.tm-library-list { position: relative; border-top: 1px solid var(--color-line); }
+.tm-library-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto repeat(2, var(--space-6));
+  align-items: center;
+  column-gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-line);
+  cursor: pointer;
+}
+.tm-library-list:has(.is-dragging) .tm-library-row { transition: transform .2s var(--out); }
+.tm-library-list .tm-library-row.is-dragging {
+  z-index: 1;
+  background: var(--color-raised);
+  box-shadow: var(--shadow-lg);
+  transition: none;
+  cursor: grabbing;
+}
+.tm-library-name {
+  min-width: 0;
+  font: 500 var(--text-lead)/var(--leading-head) var(--font-serif);
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-library-input {
+  width: 100%;
+  outline: none;
+  box-shadow: inset 0 -1px var(--color-accent);
+  color: var(--color-text);
+  background: transparent;
+  caret-color: var(--color-accent);
+}
+.tm-library-time { color: var(--color-text-4); font-size: var(--text-small); white-space: nowrap; }
+.tm-library-tool {
+  width: var(--space-6);
+  height: var(--space-6);
+  opacity: 0;
+  transition: opacity .18s var(--out), color .2s;
+}
+.tm-library-tool > svg { width: var(--space-4); height: var(--space-4); }
+.tm-library-row:is(:hover, :focus-within, .is-dragging) .tm-library-tool { opacity: 1; }
+.tm-library-grip {
+  position: absolute;
+  top: var(--space-3);
+  left: calc(-1 * var(--tm-library-gutter));
+  height: calc(var(--text-lead) * var(--leading-head));
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.is-dragging .tm-library-grip { cursor: grabbing; }
+.tm-library-sheets {
+  grid-column: 1 / -1;
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  padding: var(--space-2) 0 0 var(--space-4);
+}
+.tm-library-sheets > button {
+  max-width: 100%;
+  min-height: var(--space-5);
+  font: 400 var(--text-body)/var(--leading-head) var(--font-serif);
+  color: var(--color-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-library-sheets > button:hover { color: var(--color-text); }
+
 .tm-actions { position: absolute; right: var(--tm-edge-inset); bottom: var(--tm-edge-block); display: flex; gap: var(--tm-gap-y); }
 .tm-actions .pith-button { background: var(--color-page); }
 .tm-actions .pith-button:hover { background: var(--color-tint); }
 .tm-actions .tm-square { min-width: var(--tm-action-size); padding: 0; justify-content: center; }
 .tm-menu { max-height: min(420px, calc(100dvh - var(--tm-menu-inset) * 2)); }
 .tm-menu .pith-menu-item { align-items: center; }
-.tm-map-list .tm-sheet-item { padding-inline-start: var(--space-6); }
-.tm-map-list :is(.pith-menu-group, .pith-menu-item > span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tm-menu .pith-menu-item:not(:disabled):is(:hover, :focus-visible) { background: var(--color-tint); color: var(--color-text); outline: none; }
 .tm-menu .mark { display: inline-flex; width: var(--tm-mark-size); height: var(--tm-mark-size); flex: none; }
 .tm-menu .mark svg { width: 100%; height: 100%; }
@@ -319,7 +405,6 @@
 .tm-import-table tbody th { font-weight: 400; }
 .tm-import-table .tm-import-missing { color: var(--color-second); font-weight: 700; }
 /* 导图 AI 小窗（3.4.0 第 6 期）：页签栏能拖，四边和右下角能缩放；位置大小记在 localStorage */
-.tm-ai-btn { right: calc(var(--tm-edge-inset) + var(--space-6) + var(--space-2)); }
 .tm-ai-btn[aria-expanded="true"] { color: var(--color-text); }
 .m-ai {
   position: absolute;
@@ -353,7 +438,7 @@
 .m-ai-edge.is-e { right: 0; }
 .m-ai-edge.is-w { left: 0; }
 .m-ai-edge.is-se { right: 0; bottom: 0; width: var(--space-3); height: var(--space-3); cursor: nwse-resize; }
-.tm-empty .tm-init-btn { pointer-events: auto; transform: translate(calc(var(--tm-fit-side) / -2), calc(var(--space-7) + var(--space-3))); }
+.tm-empty .tm-init-btn { position: absolute; pointer-events: auto; transform: translate(-50%, var(--space-3)); }
 .m-init {
   position: absolute;
   z-index: 6;
@@ -378,13 +463,13 @@
 
 @media (max-width: 820px) {
   .tm-stage { --tm-edge-inset: var(--space-3); --tm-edge-block: var(--space-3); --tm-fit-side: 0px; }
-  .tm-pick-name { display: none; }
-  .tm-pick-short { display: inline; }
   .m-chips { display: none; }
   .m-find { --tm-find-bottom: min(108px, 30%); top: auto; bottom: var(--tm-find-bottom); max-height: calc(100% - var(--tm-find-bottom) - var(--tm-menu-inset)); }
   .tm-empty .tm-structs { grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(100%, 320px); }
-  .tm-panel { top: calc(var(--space-6) + var(--space-5)); }
+  .tm-library-time { display: none; }
+  .tm-library-row { grid-template-columns: minmax(0, 1fr) repeat(2, var(--space-6)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .tm-menu, .tm-field { animation: none; }
+  .tm-library-list:has(.is-dragging) .tm-library-row, .tm-library-tool { transition: none; }
 }

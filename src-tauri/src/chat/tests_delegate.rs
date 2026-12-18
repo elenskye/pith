@@ -498,7 +498,8 @@ fn a_worker_switches_models_only_before_it_has_tool_results() {
 #[test]
 fn child_charges_share_the_month_limit_and_are_summed_into_the_reply() {
     let dir = temp_dir("delegate-budget");
-    let meter = Meter::new(&dir, 1.0);
+    // 上限留出子代理第一步的预估（跟着工具清单长，现在约 $0.46）：主 0.55 + 预估发得出去，花到 1.0 后再加预估就过线
+    let meter = Meter::new(&dir, 1.3);
     let env = EnvWith(|_| -> Result<Option<Selected>, String> {
         Ok(Some((
             Box::new(BilledMock(

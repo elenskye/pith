@@ -253,6 +253,11 @@ fn pith_step(name: &str, input: &Value, data: &Value) -> (&'static str, String) 
             let site = data["site"].as_str().unwrap_or_default();
             ("web", if s("from").is_empty() { format!("取回了 {site} 的网页") } else { format!("接着读 {site} 的网页") })
         }
+        "pith_web_paper" => ("web", "取题录".into()),
+        "pith_web_citations" => ("web", "查引用".into()),
+        "pith_web_paper_pdf" => ("web", "取论文全文".into()),
+        "pith_web_crawl" => ("web", "爬站".into()),
+        "pith_web_map" => ("web", "列网址".into()),
         "pith_web_find" => ("search", format!("在 {} 的网页里找「{}」", data["site"].as_str().unwrap_or_default(), short(&s("query"), 20))),
         "pith_skills" if s("name").is_empty() => ("lib", "看了技能名录".into()),
         "pith_skills" => ("read", format!("读了技能 {}", short(&s("name"), 30))),

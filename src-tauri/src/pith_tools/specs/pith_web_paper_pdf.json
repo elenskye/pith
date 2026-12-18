@@ -1,0 +1,163 @@
+{
+  "name": "pith_web_paper_pdf",
+  "title": "取论文全文",
+  "description": "取 OpenAlex 缓存的开放获取 PDF，按页存原件和原文，交回带 [W..] 的段落。",
+  "details": "一篇约 $0.01；没有缓存 PDF 时可试开放获取网址。花费过 Pith 月上限和花钱门槛，超过门槛要站主确认；外部客户端问不了站主时请在 Pith 里做。引用有编号的结果时写编号。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "DOI、OpenAlex 编号（W…）或 pmid:…"
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "result": "前几段及续读编号，用 pith_web_fetch 的 from 接着读。",
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "联网调用失败。",
+      "hint": "照原因处理：要站主确认的请站主在 Pith 里做；缺密钥请在设置 › API 接口填。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "metered",
+    "service": "openalex",
+    "unit": "usd",
+    "usd_per_unit": 1.0
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "id": "W4390000001"
+      },
+      "expect": {
+        "contains": "[W"
+      }
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "work": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "OpenAlex 编号，如 W2741809807"
+          },
+          "doi": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "institutions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "year": {
+            "type": "integer"
+          },
+          "venue": {
+            "type": "string"
+          },
+          "volume": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "string"
+          },
+          "abstract": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "cited_by": {
+            "type": "integer"
+          },
+          "references": {
+            "type": "integer"
+          },
+          "oa_url": {
+            "type": "string"
+          },
+          "has_pdf": {
+            "type": "boolean"
+          },
+          "pmid": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ]
+      },
+      "page": {
+        "type": "integer"
+      },
+      "blocks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "provider": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "work"
+    ]
+  }
+}

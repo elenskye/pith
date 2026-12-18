@@ -10,6 +10,7 @@ import { modelHandlers } from "./mockModel";
 import { intakeHandlers, intakeLib } from "./mockIntake";
 import { sampleImage, sampleImagePath, sampleSheet } from "@/tmap/sample";
 import { newId, newSheet, type XmindSheet } from "@/tmap/xmind";
+import { mergeOrder } from "@/tmap/library";
 import type {
   Annotation,
   AnnotationPatch,
@@ -97,6 +98,7 @@ const mockMaps = new Map([
   [sampleSheet.title, { content: JSON.stringify([mockSampleSheet]), stamp: "1", modified: new Date(Date.now() - 60000).toISOString() }],
   ["空白导图", { content: JSON.stringify([newSheet("right")]), stamp: "1", modified: new Date(Date.now() - 120000).toISOString() }],
 ]);
+let mockMapOrder: string[] = [];
 // 导图小窗的对话：导图名 + 画布 id 一段，只在内存里
 // 导图小窗、阅读器侧栏同时只开一间（reader 是侧栏开在哪一份原文）
 const mockAiRooms = new Map<string, MapAiView & { map: string; sheetId: string; reader?: string }>();
@@ -586,17 +588,18 @@ const engineGroups: EngineToolsMatrix["groups"] = ([
   ["txt", "文件", [["txt_read", "读文字文件", 36], ["txt_find", "找文字", 8], ["txt_edit", "改文字文件", 4]]],
   ["word", "Word", [["word_read", "读 Word", 12], ["word_edit", "改 Word", 1]]],
   ["excel", "表格", [["excel_read", "读表格", 9], ["excel_edit", "改表格", 0]]],
-  ["web", "联网", [["web_search", "搜网页", 6], ["web_papers", "搜论文", 2], ["web_extract", "读网页", 24], ["web_fetch", "取网页", 11], ["web_find", "在网页找字", 3]]],
+  ["web", "联网", [["web_search", "搜网页", 6], ["web_papers", "搜论文", 2], ["web_extract", "读网页", 24], ["web_fetch", "取网页", 11], ["web_find", "在网页找字", 3], ["web_paper", "取论文信息", 0], ["web_citations", "查引用关系", 0], ["web_paper_pdf", "取论文全文", 0], ["web_crawl", "爬网站", 0], ["web_map", "列网址", 0], ["web_tavily", "Tavily 搜索", 0]]],
 ] as const).map<EngineToolsMatrix["groups"][number]>(([engine, title, tools]) => ({
   engine, title,
   tools: tools.map(([name, title, calls]) => {
-    const paid = name === "pdf_mathpix" || name === "web_search" || name === "web_papers";
+    const owned = ["web_fetch", "web_find", "web_search", "web_papers", "web_paper", "web_citations", "web_paper_pdf", "web_crawl", "web_map"].includes(name);
+    const paid = name === "pdf_mathpix" || name === "web_tavily" || (owned && name !== "web_fetch" && name !== "web_find");
     return {
       name, title, paid,
       cells: engineCallers.map(({ id }, i) => {
-        const lock: "pith" | "paid" | null = id === "pith" && (name === "web_fetch" || name === "web_find" || name === "web_search" || name === "web_papers")
+        const lock: "pith" | "paid" | null = id === "pith" && owned
           ? "pith"
-          : id !== "pith" && id !== "pomelo" && paid ? "paid" : null;
+          : id !== "pomelo" && paid && (id !== "pith" || name === "web_tavily") ? "paid" : null;
         const locked = lock !== null;
         const on = !locked && (id === "pith" ? engine !== "web" : name !== "pdf_mathpix");
         return { caller: id, on, locked, lock, calls: Math.floor(calls / (i + 1)) };
@@ -746,9 +749,11 @@ function mockLocal(uid: string): LocalGraph {
 }
 
 const handlers: Record<string, (a: Args) => unknown> = {
-  maps_list: () => [...mockMaps].map(([name, { content, modified }]) => ({
-    name, modified, title: (JSON.parse(content) as XmindSheet[])[0].rootTopic.title,
-  })).sort((a, b) => b.modified.localeCompare(a.modified)),
+  maps_list: () => mergeOrder([...mockMaps].map(([name, { content, modified }]) => {
+    const sheets = JSON.parse(content) as XmindSheet[];
+    return { name, modified, title: sheets[0].rootTopic.title, sheets: sheets.map((sheet) => sheet.title) };
+  }), mockMapOrder),
+  maps_order_set: ({ names }) => { mockMapOrder = [...new Set(names as string[])].filter((name) => mockMaps.has(name)); },
   map_read: ({ name }) => {
     const doc = mockMaps.get(String(name));
     if (!doc) throw "这张导图不在了。";
@@ -804,12 +809,16 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (mockMaps.has(next)) throw "已经有这个名字的导图。";
     mockMaps.delete(String(name));
     mockMaps.set(next, doc);
+    mockMapOrder = mockMapOrder.map((item) => item === name ? next : item);
     for (const [key, image] of [...mockMapImages]) {
       if (key.startsWith(`${name}/`)) mockMapImages.set(`${next}${key.slice(String(name).length)}`, image);
     }
     return next;
   },
-  map_delete: ({ name }) => { mockMaps.delete(String(name)); },
+  map_delete: ({ name }) => {
+    mockMaps.delete(String(name));
+    mockMapOrder = mockMapOrder.filter((item) => item !== name);
+  },
   map_source_candidates: () => mockMapSources.map(({ passages: _, ...source }) => source),
   map_source_search: ({ sources, query, limit = 8 }) => {
     const scope = new Set(sources as string[]);

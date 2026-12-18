@@ -2,7 +2,6 @@
 // 月上限、最近的几笔（「每回轮数」3.4.0 第 8 期挪到设置 › Agent）。所有模型、转换接口合计一个月上限；
 // 发之前按最坏情况估、超了不发，人民币按「模型预设」里的汇率折美元。1.3.5 规则 0：这些说明不上界面。
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ModelStatus, type UsageCall } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
@@ -16,7 +15,7 @@ import { SaveTick } from "@/shared/SaveTick";
 // intake 智能导入的付费搜索和模型（kb_import 是更早的名字）、pdf_mathpix Mathpix 识别（引擎账本里 Pith 的那几行）、
 // map_ai 导图页的 AI 小窗（模型和它的联网搜索，3.4.0 第 6 期）、reader_ai 阅读器的 AI 侧栏（同上，第 8 期）。
 // 以前的账照旧列出：extract / plan 是旧排版（标「排版」）；其余统一标「以前」：chat_subagent 是 3.0.0 以前的子代理，research* 是事实调查和 Claude 的网页搜索、抓取，
-// concept* 是概念研究和 OpenAI 的网页搜索，web_tavily 是 Tavily（3.4.0 起 Pith 不用、也不再读引擎账本里那份）。
+// concept* 是概念研究和 OpenAI 的网页搜索，web_tavily 是旧 Tavily 搜索用途；爬站、列网址记 chat_web。
 const PURPOSE: Record<string, string> = { chat: "对话", compact: "对话", chat_web: "联网", extract: "排版", plan: "排版", intake: "导入文献库", kb_import: "导入文献库", pdf_mathpix: "识别", map_ai: "导图", reader_ai: "阅读" };
 const PAST = ["chat_subagent", "web_tavily"];
 const purpose = (p: string) => PURPOSE[p] ?? (PAST.includes(p) || p.startsWith("research") || p.startsWith("concept") ? "以前" : p);
@@ -49,20 +48,16 @@ function Spend({ s, onBudget }: { s: ModelStatus; onBudget: () => void }) {
   const { notify } = useUi();
   const usage = useQuery({ queryKey: ["usage", null], queryFn: () => api.usageSummary(null) });
   const u = usage.data!;
-  const [editing, setEditing] = useState(false);
   const [budget, setBudget] = useState(String(s.budgetUsd));
   const [saving, setSaving] = useState(false);
   useEffect(() => setBudget(String(s.budgetUsd)), [s.budgetUsd]);
   const n = clampTo(budget, s.budgetRange);
   const changed = n !== null && n !== s.budgetUsd;
   const save = async () => {
-    if (saving) return;
-    const n = clampTo(budget, s.budgetRange);
-    if (n === null || n === s.budgetUsd) return setEditing(false);
+    if (saving || n === null || !changed) return;
     setSaving(true);
     try {
       await api.agentBudgetSet(n);
-      setEditing(false);
       onBudget();
     } catch (e) {
       notify(String(e), "error");
@@ -78,33 +73,19 @@ function Spend({ s, onBudget }: { s: ModelStatus; onBudget: () => void }) {
         <p className="set-k">{u.month.replace("-", " 年 ")} 月</p>
         <p className="mdl-big num">{money(u.spentUsd)}</p>
         <p className="mdl-of">
-          {editing ? (
-            <form
-              className="mdl-budget"
-              noValidate
-              onSubmit={(e) => {
-                e.preventDefault();
-                void save();
-              }}
-              onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
-            >
-              上限 $
-              <input className="pith-field num" type="number" min={s.budgetRange[0]} max={s.budgetRange[1]} step="any" value={budget} onChange={(e) => setBudget(e.target.value)} autoFocus />
-              <SaveTick show={changed} onClick={() => void save()} pending={saving} />
-              <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
-                <X size={16} />
-              </button>
-            </form>
-          ) : (
-            <>
-              <span className="num">
-                上限 {money(u.budgetUsd)} · 剩 {money(Math.max(0, u.budgetUsd - u.spentUsd))}
-              </span>
-              <button className="pith-link" onClick={() => setEditing(true)}>
-                改
-              </button>
-            </>
-          )}
+          <form
+            className="mdl-budget"
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
+            上限 $
+            <input className="pith-field pith-field--s num" type="number" min={s.budgetRange[0]} max={s.budgetRange[1]} step="any" value={budget} onChange={(e) => setBudget(e.target.value)} onBlur={() => !changed && setBudget(String(s.budgetUsd))} aria-label="月上限" />
+            <SaveTick show={changed} onClick={() => void save()} pending={saving} />
+          </form>
+          <span className="num">剩 {money(Math.max(0, u.budgetUsd - u.spentUsd))}</span>
         </p>
         {u.ledgerError && <p className="mdl-warn selectable">{u.ledgerError}</p>}
       </div>

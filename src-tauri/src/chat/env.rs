@@ -742,7 +742,7 @@ impl crate::pith_tools::Host for ChatHost<'_, '_> {
     }
 }
 
-/// App 里交给 engine-web 的密钥：parallel / qianfan / openalex / deepseek，走 `gateway::keys`，不给 tavily
+/// App 里交给 engine-web 的密钥：parallel / qianfan / openalex / deepseek / tavily，走 `gateway::keys`；Host 按工具限制 Tavily
 struct AppKeys(AppHandle);
 
 impl AppKeys {

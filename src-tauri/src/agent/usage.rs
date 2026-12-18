@@ -9,7 +9,7 @@
 //!
 //! 1.2.0 起 Mathpix 交给 engine-pdf：钱记在引擎所有 App 共用的账本（agent-engine `CLAUDE.md`「五」「花钱的规矩」），Pith 不另记；
 //! `Ledger::all` 把那里 Pith 自己名字的行（`pdf::app_name`）一起读进来，月上限、用量圈照样算到。
-//! 引擎账本里 Tavily 那份不读（3.4.0 第 4 期）：Pith 3.4.0 起不用 Tavily，那本账是各 App 共用的，读进来会把别家的花费算进 Pith 的月上限。
+//! 引擎账本里 Tavily 那份不读：爬站、列网址的花费和其他联网工具一样已经记在 Pith 账中。
 //! 账本文件本身不删、不改。
 
 use std::io::Write;

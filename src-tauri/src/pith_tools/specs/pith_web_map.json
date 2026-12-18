@@ -1,0 +1,111 @@
+{
+  "name": "pith_web_map",
+  "title": "列出网站里的网址",
+  "description": "从已出现的网址列同一网站内的网址，挑选后用 pith_web_fetch 读。",
+  "details": "只列网址，不读正文。Tavily 每 10 个网址 1 点（每点 $0.008），instructions 翻倍，默认 50 个网址约 5 点。守 robots.txt。花费过 Pith 月上限和花钱门槛，超过门槛要站主确认；外部客户端问不了站主时请在 Pith 里做。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "起点网址（完整的 http(s) 网址）"
+      },
+      "max_depth": {
+        "type": "integer",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 3,
+        "description": "从起点往下找几层"
+      },
+      "limit": {
+        "type": "integer",
+        "default": 50,
+        "minimum": 1,
+        "maximum": 200,
+        "description": "最多几个网址（点数按它报价）"
+      },
+      "instructions": {
+        "type": "string",
+        "description": "用一句话说要哪些页（点数翻倍）"
+      },
+      "select_paths": {
+        "type": "array",
+        "maxItems": 10,
+        "items": {
+          "type": "string"
+        },
+        "description": "只要这些路径（正则），如 [\"/blog/.*\"]"
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "result": "网址清单，不存快照、不编号。",
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "联网调用失败。",
+      "hint": "照原因处理：要站主确认的请站主在 Pith 里做；缺密钥请在设置 › API 接口填。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "metered",
+    "service": "tavily",
+    "unit": "credit",
+    "usd_per_unit": 0.008
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "url": "https://fixture.example.invalid/"
+      },
+      "expect": {
+        "contains": "https://"
+      }
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string"
+      },
+      "count": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "urls": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "url",
+      "count",
+      "urls"
+    ]
+  }
+}

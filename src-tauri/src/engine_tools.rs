@@ -317,6 +317,11 @@ mod tests {
             ("ppt", "ppt_read"),
             ("web", "web_fetch"),
             ("web", "web_tavily"),
+            ("web", "web_paper"),
+            ("web", "web_citations"),
+            ("web", "web_paper_pdf"),
+            ("web", "web_crawl"),
+            ("web", "web_map"),
             ("txt", "txt_read"),
             ("excel", "excel_read"),
             ("pdf", "pdf_mathpix"),
@@ -335,7 +340,7 @@ mod tests {
                     unit: "page".into(),
                     usd_per_unit: 0.005,
                 }
-            } else if name == "web_fetch" || name == "web_tavily" {
+            } else if engine == "web" {
                 Cost::Metered {
                     service: "tavily".into(),
                     unit: "credit".into(),
@@ -438,6 +443,11 @@ mod tests {
         assert_eq!(tavily.name, "web_tavily");
         assert!(tavily.cells[0].locked && !tavily.cells[0].on && tavily.cells[0].lock == Some("paid"));
         assert!(tavily.cells[1].locked && !tavily.cells[1].on && tavily.cells[1].lock == Some("paid"));
+        for name in ["web_paper", "web_citations", "web_paper_pdf", "web_crawl", "web_map"] {
+            let tool = matrix.groups[4].tools.iter().find(|tool| tool.name == name).unwrap();
+            assert_eq!(tool.cells[0].lock, Some("pith"));
+            assert_eq!(tool.cells[1].lock, Some("paid"));
+        }
         let wire = serde_json::to_value(&matrix).unwrap();
         assert_eq!(wire["groups"][4]["tools"][0]["cells"][0]["lock"], "pith");
         assert!(wire["groups"][4]["tools"][0]["cells"][1]["lock"].is_null());

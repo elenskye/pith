@@ -37,7 +37,7 @@ pub(crate) fn key_saved_setting(which: ApiKey) -> &'static str {
         // v0.4 概念研究存的两把，设置键沿用
         ApiKey::Openai => "concept.key_saved.openai",
         ApiKey::Mathpix => "concept.key_saved.mathpix",
-        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex => saved_setting(which),
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily => saved_setting(which),
     }
 }
 
@@ -46,7 +46,7 @@ pub(crate) fn secret_of<'a>(which: ApiKey, agent: &'a AgentState, key_state: &'a
         ApiKey::Anthropic => agent.secret(),
         ApiKey::Deepseek => &key_state.deepseek,
         ApiKey::Openai | ApiKey::Mathpix => openai_or_mathpix(which),
-        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex => gateway_secret(which),
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily => gateway_secret(which),
     }
 }
 
@@ -73,11 +73,13 @@ pub fn gateway_secret(which: ApiKey) -> &'static Secret {
     static KIMI: OnceLock<Secret> = OnceLock::new();
     static PARALLEL: OnceLock<Secret> = OnceLock::new();
     static QIANFAN: OnceLock<Secret> = OnceLock::new();
+    static TAVILY: OnceLock<Secret> = OnceLock::new();
     static OPENALEX: OnceLock<Secret> = OnceLock::new();
     let cell = match which {
         ApiKey::Parallel => &PARALLEL,
         ApiKey::Qianfan => &QIANFAN,
         ApiKey::Openalex => &OPENALEX,
+        ApiKey::Tavily => &TAVILY,
         ApiKey::Meta => &META,
         ApiKey::Aliyun => &ALIYUN,
         ApiKey::Stepfun => &STEPFUN,
@@ -99,6 +101,7 @@ pub fn saved_setting(which: ApiKey) -> &'static str {
         ApiKey::Parallel => "web.key_saved.parallel",
         ApiKey::Qianfan => "web.key_saved.qianfan",
         ApiKey::Openalex => "web.key_saved.openalex",
+        ApiKey::Tavily => "web.key_saved.tavily",
         _ => "model.key_saved.google",
     }
 }

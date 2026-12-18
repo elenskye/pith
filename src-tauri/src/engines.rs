@@ -4,7 +4,7 @@
 //!
 //! - **给哪些**：先看引擎给 Pith 的开关，再套 App 的规矩。清单按引擎分组。**出新文件**的只给项目里的
 //!   主对话（2.0.0 第 6 期）：交回的文件 Pith 写进项目（默认换掉原文件，`save_as` 另存；原文件不在项目里的存进主文件夹），
-//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。`web_search`、`web_papers`、`web_fetch`、`web_find` 让给 Pith 的 `pith_web_*`。
+//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。搜索、取页、找字、论文信息与全文、引用关系、爬站和列网址让给 Pith 的 `pith_web_*`。
 //!   外部各家（不是 Pith、不是 Pomelo）有 `web_fetch`，但只许本机抓（[`LOCAL_ONLY`]）：清单里去掉 `via`、`depth`，`via` 不是 `local` 的拒掉。
 //!   Pith 这一家给哪些只在 [`pith_offers`] 一处算：对话、MCP 列 Pith 这一家、「引擎工具」页都调它。
 //!   外部各家给哪些只在 [`external_offers`] 一处算：MCP 列外部各家、「引擎工具」页都调它。
@@ -40,8 +40,8 @@ pub const MIN_VERSION: &str = "1.3.0";
 pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
 pub(crate) const MAX_SIDE: u64 = 1568;
-/// 让给 `pith_web_search`、`pith_web_fetch`、`pith_web_find` 的引擎工具（`web_papers` 是 `pith_web_search` 的 academic）
-pub(crate) const PITH_OWNED: [&str; 4] = ["web_fetch", "web_find", "web_search", "web_papers"];
+/// 让给 `pith_web_*` 的引擎工具（`web_papers` 是 `pith_web_search` 的 academic）
+pub(crate) const PITH_OWNED: [&str; 9] = ["web_fetch", "web_find", "web_search", "web_papers", "web_paper", "web_citations", "web_paper_pdf", "web_crawl", "web_map"];
 /// 外部各家可以用但只许本机抓的引擎工具（去掉付费代取的参数，`via` 只能是 `local`）
 pub(crate) const LOCAL_ONLY: [&str; 1] = ["web_fetch"];
 pub(crate) const MATHPIX: &str = "pdf_mathpix";
@@ -780,6 +780,11 @@ mod tests {
             assert!(!pith_offers("pdf_mathpix", &paid, real, false), "没有报价工具不给 Mathpix");
             assert!(!pith_offers("web_search", &paid, real, true));
             assert!(!pith_offers("web_papers", &paid, real, true));
+            for name in ["web_paper", "web_citations", "web_paper_pdf", "web_crawl", "web_map"] {
+                assert!(!pith_offers(name, &paid, real, true));
+                assert!(!external_offers(name, &paid, real, true));
+            }
+            assert!(!pith_offers("web_tavily", &tavily, real, true));
             assert!(external_offers("web_fetch", &tavily, real, true), "外部各家有本机抓的 web_fetch");
             assert!(!external_offers("web_tavily", &tavily, real, true));
             assert!(!external_offers("web_search", &tavily, real, true));

@@ -1024,7 +1024,9 @@ ol.pith-list { list-style: decimal; }
 .tick-field > .save-tick { position: absolute; top: var(--space-2); right: var(--space-2); }
 
 /* 说明的小信息图标：名字右边一枚，悬停 / 聚焦出小浮层 */
-.info-tip { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: var(--space-1); padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--color-text-4); vertical-align: -4px; transition: color .2s, background .2s; }
+/* 和旁边的字中线对齐（3.4.3）：带图标的名字排成一行 flex，不靠 vertical-align 估 */
+:is(.st-k, .set-h3, .set-block-title, label):has(> .info-tip) { display: inline-flex; align-items: center; }
+.info-tip { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; margin-left: var(--space-1); padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--color-text-4); vertical-align: middle; transition: color .2s, background .2s; }
 .info-tip:hover, .info-tip:focus-visible { color: var(--color-text-2); }
 .info-tip:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: 2px; }
 .info-tip-pop { position: fixed; z-index: 80; max-width: calc(var(--space-7) * 6); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); font: 400 var(--text-small)/1.5 var(--font-sans); color: var(--color-text-2); overflow-wrap: anywhere; pointer-events: none; animation: info-tip-in .16s var(--out) both; }

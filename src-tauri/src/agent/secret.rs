@@ -40,6 +40,7 @@ pub enum ApiKey {
     Parallel,
     Qianfan,
     Openalex,
+    Tavily,
 }
 
 impl ApiKey {
@@ -59,6 +60,7 @@ impl ApiKey {
             ApiKey::Parallel => "parallel-api-key",
             ApiKey::Qianfan => "qianfan-api-key",
             ApiKey::Openalex => "openalex-api-key",
+            ApiKey::Tavily => "tavily-api-key",
         }
     }
 
@@ -77,6 +79,7 @@ impl ApiKey {
             ApiKey::Parallel => "Parallel",
             ApiKey::Qianfan => "百度千帆",
             ApiKey::Openalex => "OpenAlex",
+            ApiKey::Tavily => "Tavily",
         }
     }
 
@@ -96,13 +99,14 @@ impl ApiKey {
             ApiKey::Parallel => &["parallel"],
             ApiKey::Qianfan => &["qianfan", "baidu", "appbuilder"],
             ApiKey::Openalex => &["openalex"],
+            ApiKey::Tavily => &["tavily"],
         }
     }
 
-    pub const ALL: [ApiKey; 13] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Parallel, ApiKey::Qianfan, ApiKey::Openalex];
+    pub const ALL: [ApiKey; 14] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Parallel, ApiKey::Qianfan, ApiKey::Openalex, ApiKey::Tavily];
 
-    /// 联网用的三把（「设置 › API 接口」最下面一组，和 Mathpix 一样不属于哪个模型接口）
-    pub const WEB: [ApiKey; 3] = [ApiKey::Parallel, ApiKey::Qianfan, ApiKey::Openalex];
+    /// 联网用的四把（「设置 › API 接口」最下面一组，和 Mathpix 一样不属于哪个模型接口）
+    pub const WEB: [ApiKey; 4] = [ApiKey::Parallel, ApiKey::Qianfan, ApiKey::Openalex, ApiKey::Tavily];
 
     /// 交给 engine-web 时的服务名（`Keys::get` 按它要）
     pub fn service(self) -> &'static str {
@@ -110,6 +114,7 @@ impl ApiKey {
             ApiKey::Parallel => "parallel",
             ApiKey::Qianfan => "qianfan",
             ApiKey::Openalex => "openalex",
+            ApiKey::Tavily => "tavily",
             ApiKey::Deepseek => "deepseek",
             ApiKey::Mathpix => "mathpix",
             _ => self.account().trim_end_matches("-api-key"),
@@ -118,7 +123,7 @@ impl ApiKey {
 
     /// 1.3.4 新加的四把：形状不固定（或和 DeepSeek 一样是 sk- 开头），密钥文件里必须写名字
     fn named_only(self) -> bool {
-        matches!(self, ApiKey::Openai | ApiKey::Mathpix | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex)
+        matches!(self, ApiKey::Openai | ApiKey::Mathpix | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily)
     }
 
     /// 形状对不对（不联网）。DeepSeek 的也以 sk- 开头，所以要排除 Anthropic 的 sk-ant-；
@@ -135,7 +140,7 @@ impl ApiKey {
             // 百度千帆：bce-v3/ALTAK-…/…
             return k.starts_with("bce-v3/") && (16..=400).contains(&len) && k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
         }
-        if matches!(self, ApiKey::Parallel | ApiKey::Openalex) {
+        if matches!(self, ApiKey::Parallel | ApiKey::Openalex | ApiKey::Tavily) {
             return (12..=400).contains(&len) && k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
         }
         if self == ApiKey::Google {
@@ -157,7 +162,7 @@ impl ApiKey {
                 ApiKey::Aliyun | ApiKey::Kimi => k.starts_with("sk-") && !k.starts_with("sk-ant-") && !k.starts_with("sk-or-") && (20..=400).contains(&len),
                 ApiKey::Meta | ApiKey::Stepfun => (16..=400).contains(&len),
                 ApiKey::Google => false,
-                ApiKey::Mathpix | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex => false,
+                ApiKey::Mathpix | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily => false,
             }
     }
 
@@ -180,6 +185,7 @@ impl ApiKey {
             ApiKey::Openrouter => "这看起来不是 OpenRouter 的 API Key（应以 sk-or- 开头）。到 openrouter.ai/keys 复制完整的一串。",
             ApiKey::Parallel => "这看起来不是 Parallel 的 API Key。到 platform.parallel.ai 的 API Keys 里复制完整的一串。",
             ApiKey::Qianfan => "这看起来不是百度千帆的 API Key（应以 bce-v3/ 开头）。到 console.bce.baidu.com/qianfan 的 API Key 里复制完整的一串。",
+            ApiKey::Tavily => "这看起来不是 Tavily 的 API Key。请复制完整的一串。",
             ApiKey::Openalex => "这看起来不是 OpenAlex 的 API Key。到 openalex.org 的账户设置里复制完整的一串。",
         }
         .into())

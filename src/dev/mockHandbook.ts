@@ -39,6 +39,11 @@ const PITH_TOOLS = [
   ["pith_web_search", "联网搜", 0],
   ["pith_web_fetch", "取网页", 0],
   ["pith_web_find", "在网页里找", 0],
+  ["pith_web_paper", "取论文信息", 0],
+  ["pith_web_citations", "查引用关系", 0],
+  ["pith_web_paper_pdf", "取论文全文", 0],
+  ["pith_web_crawl", "爬网站", 0],
+  ["pith_web_map", "列网址", 0],
   ["pith_library_update", "改条目", 0],
   ["pith_library_tag", "加减标签", 0],
   ["pith_library_collect", "放进集合", 0],
@@ -53,11 +58,12 @@ const LIBRARY_WRITES = new Set(["pith_library_update", "pith_library_tag", "pith
 const AUTO = new Set([...LIBRARY_WRITES, "chat_preset", "pith_save_note", "pith_save_skill", "pith_save_chat", "pith_merge_notes", "pith_supersede", "pith_map_edit", "pith_map_patch", "pith_report_write"]);
 const ASK_ONLY = new Set(["project_init", "pith_format_spec", "pith_format_plan", "pith_format_apply", "pith_report_typeset", "pith_report_templates"]);
 
+const PAID = new Set(["pith_web_search", "pith_web_paper", "pith_web_citations", "pith_web_paper_pdf", "pith_web_crawl", "pith_web_map"]);
 const tools: PithToolRow[] = PITH_TOOLS.map(([name, title, calls]) => ({
-  name, title, paid: name === "pith_web_search",
+  name, title, paid: PAID.has(name),
   cells: pithToolFamilies.map(({ slug: family }) => ({
     family,
-    enabled: family === "pith" ? name !== "pith_save_chat" : name !== "pith_web_search" && name !== "pith_map_patch" && !LIBRARY_WRITES.has(name),
+    enabled: family === "pith" ? name !== "pith_save_chat" : !PAID.has(name) && name !== "pith_map_patch" && !LIBRARY_WRITES.has(name),
     calls: family === "claude" ? calls : 0,
     ...(family === "pith" && (AUTO.has(name) || ASK_ONLY.has(name)) ? {
       level: name === "pith_save_chat" ? "never" : AUTO.has(name) ? "auto" : "ask",

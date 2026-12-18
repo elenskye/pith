@@ -1,11 +1,12 @@
 // 设置 › Agent：研究循环、对峙 Hook 的开关（3.4.0 第 4 期，默认开）和每回轮数、对话提示词。
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, FileText, LoaderCircle, X, type LucideIcon } from "lucide-react";
+import { BookOpen, FileText, LoaderCircle, type LucideIcon } from "lucide-react";
 import { api, type Handbook as HandbookData, type HandbookStation, type LoopUse, type ModelStatus } from "@/shared/ipc";
 import { clampTo } from "@/shared/format";
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
 import { useNav } from "@/app/nav";
+import { onFlush } from "@/app/flush";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
 import { SaveTick } from "@/shared/SaveTick";
@@ -26,17 +27,6 @@ export function Handbook() {
   const hb = useQuery({ queryKey: ["agentHandbook"], queryFn: api.agentHandbook, staleTime: 0 });
   const qc = useQueryClient();
   const ui = useUi();
-  const chatPrompt = useQuery({ queryKey: ["chatPrompt"], queryFn: api.chatPromptGet });
-  const [draft, setDraft] = useState<string | null>(null);
-  const savePrompt = useMutation({
-    mutationFn: api.chatPromptSet,
-    onSuccess: (saved) => {
-      qc.setQueryData(["chatPrompt"], saved);
-      void qc.invalidateQueries({ queryKey: ["chatContext"] });
-      setDraft(null);
-    },
-    onError: (e) => ui.notify(String(e), "error"),
-  });
   // 对峙：标了「结论」没派过 auditor 的退回（关了照样显示反方意见）
   const confront = useMutation({
     mutationFn: api.agentConfrontSet,
@@ -81,11 +71,6 @@ export function Handbook() {
     );
   if (hb.error || !hb.data) return <p className="st-err st-pre selectable">{String(hb.error ?? "")}</p>;
   const h = hb.data;
-  const promptChanged = draft !== null && draft !== (chatPrompt.data ?? "");
-  const saveDraft = () => {
-    if (draft === null || !promptChanged || savePrompt.isPending) return;
-    savePrompt.mutate(draft);
-  };
   return (
     <>
       <div className="hb-box">
@@ -112,49 +97,7 @@ export function Handbook() {
           <Rounds />
         </div>
       </div>
-      <div className="set-head is-h3">
-        <p className="set-h3">怎么做事</p>
-        {draft === null && chatPrompt.data !== undefined && (
-          <button className="pith-button pith-button--s pith-button--quiet" onClick={() => setDraft(chatPrompt.data ?? null)}>
-            改
-          </button>
-        )}
-      </div>
-      {chatPrompt.error && <p className="st-err st-pre selectable">{String(chatPrompt.error)}</p>}
-      {draft !== null ? (
-        <div
-          className="space-y-3 tick-field"
-          onKeyDown={(e) => {
-            if (e.key !== "Escape") return;
-            e.stopPropagation();
-            if (!savePrompt.isPending) setDraft(null);
-          }}
-        >
-          <textarea
-            className="pith-field"
-            aria-label="怎么做事"
-            autoFocus
-            value={draft}
-            readOnly={savePrompt.isPending}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                saveDraft();
-              }
-            }}
-          />
-          <SaveTick show={promptChanged} onClick={saveDraft} pending={savePrompt.isPending} />
-          <div className="flex gap-2 pt-2">
-            <button className="mdl-x" disabled={savePrompt.isPending} onClick={() => setDraft(null)} aria-label="不改">
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-      ) : (
-        chatPrompt.data !== undefined && <p className="chat-prompt selectable whitespace-pre-wrap">{chatPrompt.data}</p>
-      )}
+      <PromptBox />
     </>
   );
 }
@@ -168,54 +111,100 @@ function Rounds() {
 
 function RoundsEdit({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
   const run = useSet(onStatus);
-  const [editing, setEditing] = useState(false);
   const [n, setN] = useState(String(s.rounds));
   const [busy, setBusy] = useState(false);
   useEffect(() => setN(String(s.rounds)), [s.rounds]);
   const v = clampTo(n, s.roundsRange, true);
   const changed = v !== null && v !== s.rounds;
   const save = async () => {
-    if (busy) return;
-    const v = clampTo(n, s.roundsRange, true);
-    if (v === null || v === s.rounds) return setEditing(false);
+    if (busy || v === null || !changed) return;
     setBusy(true);
-    const ok = await run(() => api.modelRoundsSet(v));
+    await run(() => api.modelRoundsSet(v));
     setBusy(false);
-    if (ok) setEditing(false);
   };
   return (
     <div className="st-row">
       <span className="st-k">每回轮数</span>
-      {editing ? (
-        <span className="st-v">
-          <form
-            className="st-inline"
-            noValidate
-            onSubmit={(e) => {
-              e.preventDefault();
-              void save();
-            }}
-            onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
-          >
-            <input className="pith-field pith-field--s st-num num" type="number" min={s.roundsRange[0]} max={s.roundsRange[1]} step={1} value={n} onChange={(e) => setN(e.target.value)} aria-label="每回轮数" autoFocus />
-            <span className="st-sm">轮</span>
-            <SaveTick show={changed} onClick={() => void save()} pending={busy} />
-            <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
-              <X size={16} />
-            </button>
-          </form>
-        </span>
-      ) : (
-        <span className="st-v num">{s.rounds} 轮</span>
-      )}
-      <span className="st-act">
-        {!editing && (
-          <button className="pith-link" onClick={() => setEditing(true)}>
-            改
-          </button>
-        )}
-      </span>
+      <div className="st-v">
+        <form
+          className="st-inline"
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <input className="pith-field pith-field--s st-num" type="number" min={s.roundsRange[0]} max={s.roundsRange[1]} step={1} value={n} onChange={(e) => setN(e.target.value)} onBlur={() => !changed && setN(String(s.rounds))} aria-label="每回轮数" />
+          <span className="st-sm">轮</span>
+          <SaveTick show={changed} onClick={() => void save()} pending={busy} />
+        </form>
+      </div>
     </div>
+  );
+}
+
+// ---------- 对话提示词（3.4.3）：一个大输入框，改了自己存（停手一会儿、离开这个框、离开这一页、退出前） ----------
+
+const PROMPT_IDLE = 800;
+
+function PromptBox() {
+  const qc = useQueryClient();
+  const ui = useUi();
+  const saved = useQuery({ queryKey: ["chatPrompt"], queryFn: api.chatPromptGet });
+  // 正在改的字；null 是没在改，显示存着的
+  const [draft, setDraft] = useState<string | null>(null);
+  const now = useRef({ draft, saved: saved.data, writing: null as Promise<boolean> | null });
+  now.current.draft = draft;
+  now.current.saved = saved.data;
+  // 存：一次只写一份，写的时候又改了就接着再写
+  const flush = useRef(async () => true);
+  flush.current = async () => {
+    while (now.current.writing) await now.current.writing;
+    const { draft, saved } = now.current;
+    if (draft === null || draft === saved) return true;
+    const writing = api.chatPromptSet(draft).then(
+      (kept) => {
+        qc.setQueryData(["chatPrompt"], kept);
+        now.current.saved = kept;
+        void qc.invalidateQueries({ queryKey: ["chatContext"] });
+        return true;
+      },
+      (e) => {
+        ui.notify(String(e), "error");
+        return false;
+      },
+    );
+    now.current.writing = writing;
+    const ok = await writing;
+    now.current.writing = null;
+    return ok;
+  };
+  useEffect(() => {
+    if (draft === null) return;
+    const t = setTimeout(() => void flush.current(), PROMPT_IDLE);
+    return () => clearTimeout(t);
+  }, [draft]);
+  useEffect(() => {
+    const stop = onFlush(() => flush.current());
+    return () => {
+      stop();
+      void flush.current();
+    };
+  }, []);
+  if (saved.error) return <p className="st-err st-pre selectable">{String(saved.error)}</p>;
+  if (saved.data === undefined) return null;
+  return (
+    <textarea
+      className="pith-field hb-prompt"
+      aria-label="对话提示词"
+      spellCheck={false}
+      value={draft ?? saved.data}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={(e) => {
+        const left = e.currentTarget.value;
+        void flush.current().then((ok) => ok && setDraft((d) => (d === left ? null : d)));
+      }}
+    />
   );
 }
 

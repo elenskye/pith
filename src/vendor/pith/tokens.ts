@@ -242,7 +242,7 @@ export const tokens = {
       },
       "glyph-grow": {
         "tier": "calm",
-        "label": "脉、思维导图、格式侧栏和五种结构各自长出来",
+        "label": "脉、思维导图、格式侧栏和八种结构各自长出来",
         "personality": "grow",
         "trigger": "悬停、键盘聚焦或加 .is-hover",
         "maxMs": 600,

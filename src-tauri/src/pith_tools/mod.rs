@@ -172,6 +172,31 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         web::find,
     ),
     (
+        "pith_web_paper",
+        include_str!("specs/pith_web_paper.json"),
+        web::paper,
+    ),
+    (
+        "pith_web_citations",
+        include_str!("specs/pith_web_citations.json"),
+        web::citations,
+    ),
+    (
+        "pith_web_paper_pdf",
+        include_str!("specs/pith_web_paper_pdf.json"),
+        web::paper_pdf,
+    ),
+    (
+        "pith_web_crawl",
+        include_str!("specs/pith_web_crawl.json"),
+        web::crawl,
+    ),
+    (
+        "pith_web_map",
+        include_str!("specs/pith_web_map.json"),
+        web::map,
+    ),
+    (
         "pith_library_update",
         include_str!("specs/pith_library_update.json"),
         library_write::update,

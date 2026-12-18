@@ -6,8 +6,9 @@ import { onFlush } from "@/app/flush";
 import { api, type ImportRow, type MapDoc, type MapExportFormat, type MapInfo } from "@/shared/ipc";
 import { MapEditor, type MapContext, type TopicSelection } from "./editor";
 import { setCamera } from "./camera";
+import { mergeOrder } from "./library";
 import { MapSave, type SaveReason } from "./save";
-import { newSheet, parseSheets, prepareSheet, replaceSheet, sheetIndex, toXmind, type Point, type Structure, type XmindSheet } from "./xmind";
+import { newSheet, parseSheets, prepareSheet, replaceSheet, sheetIndex, toXmind, type Point, type Structure } from "./xmind";
 
 const lastMapKey = "pith.map.last";
 /** 别的页点名要开的图（App.tsx 的 openMap 写）：只用一次，打不开就照旧开上次那张 */
@@ -28,7 +29,6 @@ async function settleLeftover() {
 }
 onFlush(settleLeftover);
 
-type MapEntry = MapInfo & { sheets?: string[] };
 type MapLocation = { name: string; sheet: number };
 type Camera = MapLocation & { sheetId?: string; x: number; y: number; scale: number };
 type Place = { sheet?: number; id?: string; camera?: Camera };
@@ -42,11 +42,12 @@ export function useMapDocument(
   onContext: (hit: MapContext, at: Point, canvas: Point) => void,
   onPassage: (ref: string, signal: AbortSignal) => void,
 ) {
-  const [maps, setMaps] = useState<MapEntry[]>([]);
-  const [current, setCurrent] = useState<(MapLocation & { sheets: string[] }) | null>(null);
+  const [maps, setMaps] = useState<MapInfo[]>([]);
+  const [current, setCurrent] = useState<MapLocation | null>(null);
   const name = current?.name ?? "";
   const [selection, setSelection] = useState<TopicSelection[]>([]);
   const [busy, setBusy] = useState(true);
+  const [ready, setReady] = useState(false);
   const active = useRef<Session>(null);
   const lifetime = useRef<AbortController>(null);
   const editNewRoot = useRef(false);
@@ -68,22 +69,12 @@ export function useMapDocument(
     setSelection([]);
     const session: MapLocation & { sheetId?: string } = { name: doc.name, sheet: index, sheetId: sheets[index].id };
     const showLocation = () => {
-      const titles = sheets.map((item) => item.title);
-      setCurrent({ name: session.name, sheet: session.sheet, sheets: titles });
-      setMaps((list) => list.map((item) => item.name === session.name ? { ...item, sheets: titles } : item));
+      setCurrent({ name: session.name, sheet: session.sheet });
       localStorage.setItem(lastMapKey, JSON.stringify({ name: session.name, sheet: session.sheet, id: session.sheetId }));
     };
     const saver = new MapSave(baseline, doc.stamp, {
       snapshot: (draft) => JSON.stringify(replaceSheet(sheets, session.sheet, map.sheet(draft))),
-      async write(content, base) {
-        const stamp = await api.mapSave(session.name, content, base);
-        if (!signal.aborted) {
-          const info = { name: session.name, title: (JSON.parse(content) as XmindSheet[])[0].rootTopic.title,
-            modified: new Date().toISOString(), sheets: sheets.map((item) => item.title) };
-          setMaps((list) => [info, ...list.filter((item) => item.name !== session.name)]);
-        }
-        return stamp;
-      },
+      write: (content, base) => api.mapSave(session.name, content, base),
       read: () => api.mapRead(session.name),
       show(latest, round) {
         const next = parseSheets(latest.content);
@@ -99,8 +90,6 @@ export function useMapDocument(
       async keep(content, copy) {
         if (copy) return { ...copy, stamp: await api.mapSave(copy.name, content, copy.stamp) };
         const doc = await api.mapDuplicate(session.name, `${[...session.name].slice(0, 76).join("")} 冲突稿`, content);
-        const title = (JSON.parse(content) as XmindSheet[])[0].rootTopic.title ?? "";
-        if (!signal.aborted) setMaps((list) => [{ name: doc.name, title, modified: new Date().toISOString() }, ...list]);
         return { name: doc.name, stamp: doc.stamp };
       },
       say: (message) => events.current.say(message),
@@ -163,13 +152,11 @@ export function useMapDocument(
           events.current.say(String(error));
         }
       }
-      const first = list.find((item) => item.name === remembered?.name) ?? list[0];
-      if (first) {
-        const place = first.name === remembered?.name ? { ...remembered, camera: lastCamera } : {};
-        show(await api.mapRead(first.name), signal, place);
-      }
+      const last = list.find((item) => item.name === remembered?.name);
+      if (last) show(await api.mapRead(last.name), signal, { ...remembered, camera: lastCamera });
+      else localStorage.removeItem(lastMapKey);
     })().catch((error) => { if (!signal.aborted) events.current.say(String(error)); })
-      .finally(() => { if (!signal.aborted) setBusy(false); });
+      .finally(() => { if (!signal.aborted) { setReady(true); setBusy(false); } });
 
     const flush = (reason: SaveReason) => {
       const session = active.current;
@@ -238,16 +225,26 @@ export function useMapDocument(
     });
   }
 
-  const openFirst = async (rows: ImportRow[], signal: AbortSignal) => {
+  async function refreshList(signal: AbortSignal) {
     const list = await api.mapsList();
+    if (!signal.aborted) setMaps(list);
+  }
+
+  /** 已提交文字并存盘，释放编辑器，重新读导图库。 */
+  async function showLibrary(signal: AbortSignal) {
+    localStorage.removeItem(lastMapKey);
+    lastCamera = undefined;
     if (signal.aborted) return;
-    setMaps(list);
-    const first = rows.find((row) => row.name && !row.error)?.name;
-    if (first) show(await api.mapRead(first), signal);
-  };
+    active.current?.save.close();
+    active.current?.editor.destroy();
+    active.current = null;
+    setCurrent(null);
+    setSelection([]);
+    await refreshList(signal);
+  }
 
   return {
-    maps, name, current, selection, busy, active,
+    maps, name, current, selection, busy, ready, active,
     /** 导图 AI 要读图之前：正在改的字提交、没存的改动先存（AI 读到的是站主眼前这一版）。存不成交回 false */
     async settleForAi(editor: MapEditor, name: string, sheetId: string) {
       const session = active.current;
@@ -257,40 +254,20 @@ export function useMapDocument(
       await session.save.check();
       if (active.current === session && session.name === name && session.sheetId === sheetId && !transition.current) return session.sheet;
     },
-    refreshList() {
-      const signal = lifetime.current?.signal;
-      if (!signal) return;
-      void api.mapsList().then(async (list) => {
-        if (signal.aborted) return;
-        const known = new Map(maps.map((item) => [item.name, item]));
-        const entries: MapEntry[] = list.map((item) => {
-          const cached = known.get(item.name);
-          return cached?.modified === item.modified ? { ...item, sheets: cached.sheets } : item;
-        });
-        setMaps(entries);
-        const titles = await Promise.allSettled(entries.filter((item) => !item.sheets).map(async (item) => {
-          const doc = await api.mapRead(item.name);
-          return { ...item, sheets: (JSON.parse(doc.content) as XmindSheet[]).map((sheet) => sheet.title) };
-        }));
-        if (signal.aborted) return;
-        const loaded = new Map(titles.flatMap((result) => result.status === "fulfilled" ? [[result.value.name, result.value] as const] : []));
-        setMaps((list) => list.map((item) => {
-          const update = loaded.get(item.name);
-          return !item.sheets && update?.modified === item.modified ? update : item;
-        }));
-      }).catch((error) => { if (!signal.aborted) events.current.say(String(error)); });
+    back() {
+      changeDocument(showLibrary);
     },
     open(next: string, sheet = 0) {
       if (next !== name || sheet !== current?.sheet) changeDocument(async (signal) => show(await api.mapRead(next), signal, { sheet }));
     },
-    /** 导入：成了自动打开第一张，再把清单交出去 */
+    /** 导入后留在库里，刷新列表并交回清单。 */
     importMaps(done: (rows: ImportRow[]) => void) {
       changeDocument(async (signal) => {
         const paths = await api.mapPickImport();
         if (!paths?.length || signal.aborted) return;
         const rows = await api.mapImport(paths);
         if (signal.aborted) return;
-        try { await openFirst(rows, signal); } finally { if (!signal.aborted) done(rows); }
+        try { await refreshList(signal); } finally { if (!signal.aborted) done(rows); }
       });
     },
     exportMap(format: MapExportFormat) {
@@ -308,39 +285,33 @@ export function useMapDocument(
         const sheet = newSheet(structure);
         const doc = await api.mapCreate("未命名导图", JSON.stringify([sheet]));
         if (signal.aborted) return;
-        setMaps((list) => [{ name: doc.name, title: sheet.rootTopic.title, modified: new Date().toISOString(), sheets: [sheet.title] }, ...list]);
         show(doc, signal, {}, true);
       });
     },
-    rename(to: string) {
-      const session = active.current;
-      if (!session || !to.trim() || to.trim() === name) return;
+    rename(from: string, to: string) {
+      if (to.trim() === from) return;
       changeDocument(async (signal) => {
-        const next = await api.mapRename(name, to);
-        localStorage.setItem(lastMapKey, JSON.stringify({ name: next, sheet: session.sheet, id: session.sheetId }));
-        if (signal.aborted) return;
-        session.name = next;
-        setCurrent((location) => location && { ...location, name: next });
-        setMaps((list) => list.map((item) => item.name === name ? { ...item, name: next } : item));
-        session.editor.refreshImages();
+        await api.mapRename(from, to);
+        await refreshList(signal);
       });
     },
-    remove() {
-      if (!name) return;
+    order(names: string[]) {
       changeDocument(async (signal) => {
-        await api.mapDelete(name);
-        localStorage.removeItem(lastMapKey);
-        if (signal.aborted) return;
-        active.current?.save.close();
-        active.current?.editor.destroy();
-        active.current = null;
-        setCurrent(null);
-        setSelection([]);
-        const at = maps.findIndex((item) => item.name === name);
-        const list = maps.filter((item) => item.name !== name);
-        setMaps(list);
-        const next = list[at] ?? list.at(-1);
-        if (next) show(await api.mapRead(next.name), signal);
+        setMaps(mergeOrder(maps, names));
+        try { await api.mapsOrderSet(names); }
+        catch (error) {
+          if (!signal.aborted) setMaps(maps);
+          throw error;
+        }
+        await refreshList(signal);
+      });
+    },
+    remove(target = name) {
+      if (!target) return;
+      changeDocument(async (signal) => {
+        await api.mapDelete(target);
+        if (active.current?.name === target) await showLibrary(signal);
+        else await refreshList(signal);
       });
     },
   };

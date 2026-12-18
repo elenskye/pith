@@ -107,7 +107,7 @@ test("挂原文加号沿用导图图标尺寸变量", () => {
   const screen = readFileSync(new URL("MapScreen.tsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../styles/tmap.css", import.meta.url), "utf8");
   assert.match(screen, /aria-label="挂原文"[^>]*><Plus\s*\/>/);
-  assert.match(styles, /\.tm-picker \.pith-tag-add > svg \{ width: var\(--tm-mark-size\); height: var\(--tm-mark-size\);/);
+  assert.match(styles, /\.tm-picker \.pith-iconbtn > :is\(svg, \.mark\), \.tm-side-btn > \.mark \{\s*width: calc\(var\(--space-4\) \+ var\(--space-1\)\);\s*height: calc\(var\(--space-4\) \+ var\(--space-1\)\);/);
 });
 
 test("导图内部函数收回导出，库保留仍被读取的插件相关配置", () => {

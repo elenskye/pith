@@ -106,7 +106,7 @@
 - **全部权限**（2026-11-27 用户定）：本仓库的会话对 Atelier 有全部权限：Atelier 本体（`bench/`、共用的 `tooling/`、`skills/`、`docs/`、根目录的规则和配置）和 Pith 负责的那块（`schemes/pith/`、`schemes/pith-wonder-*/`、`canvases/pith-*/`、`tooling/pith/`）都能直接编辑、优化、更新，照那边的规矩提交、打 tag，不用问、不用另开会话。Pith 开发、使用中发现 Atelier 的工具、Skill、流程不顺，就在那边改，记进它的 `CHANGELOG.md`。只有两件先问：改别的项目的方案（Pomelo、Vermilion、Peck 留下的）；给 Atelier 加新功能（修小毛病、改顺手的直接做）。细则见 Atelier `CLAUDE.md`「几个会话怎么分」。
 - **同步只单向**：已发版本（tag `pith-v<版本>`）照 Atelier 的 `docs/adoption.md` 复制进本仓库 `src/vendor/pith/`，带 `VERSION`、`SHA256SUMS`，不手改。要改回 Atelier 改、再发版。每次同步要用户在对话里说一声。
 - **计划分开**：Pith 的视觉写在本仓库 `ROADMAP.md`，Atelier 自己的计划写在它的 `ROADMAP.md`。
-- **同步进来的是哪一版**看 `src/vendor/pith/VERSION`，接法在它的 `DESIGN.md` 第 9 节。
+- **同步进来的是哪一版**看 `src/vendor/pith/VERSION`，接法在它的 `DESIGN.md` 第 8 节。
 
 ## 规则 10：改用到的引擎（2026-11-27 用户定；2.0.0 起是 agent-engine）
 

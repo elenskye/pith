@@ -58,9 +58,9 @@
 
 ## 联网
 
-- 可搜可读：`pith_web_search` 搜网页（`kind=web`，中文自动走 DeepSeek、后备百度千帆，别的走 Parallel）和论文（`kind=academic`，OpenAlex，时限只按出版年份）；`pith_web_fetch` 只取站主给的、搜索结果或这段对话里出现过的网址，真接口模式下用 `via: "auto"`，本机取不到时由 engine-web 自动换 Parallel Extract / DeepSeek Fetch；模拟模式只走本机和合成接口；`pith_web_find` 在取回的页里找原话。引擎同名的 `web_*` 不给对话（Pith 自己的这几件代替）。
-- engine-web 守 robots.txt、同一站点至少隔 1.5 秒、自己跟跳转且每一跳都查不是本机和内网；真接口模式下付费搜索和付费取页后备先过 Pith 月上限（到了就不调，确认也不放行）和 `perms::Spend`，调完把 `usage` 与 `extra_usage` 记入 Pith 用量账（`chat_web`）与引擎共用账本。Pith 不给 Tavily 密钥。
-- 只走 engine-web 一条路：各家模型自带的搜索、「联网搜索」那格预设都拿掉了，换模型不换搜索，钱照同一本账记、结果照同一种快照和编号存。Pith 不用 Tavily（engine-web 里的 `web_tavily` 只给 Pomelo），不用 Parallel `turbo`。
+- 可搜可读：`pith_web_search` 搜网页（`kind=web`，中文自动走 DeepSeek、后备百度千帆，别的走 Parallel）和论文（`kind=academic`，OpenAlex，时限只按出版年份）；`pith_web_fetch` 只取站主给的、搜索结果或这段对话里出现过的网址，真接口模式下用 `via: "auto"`，本机取不到时由 engine-web 自动换 Parallel Extract / DeepSeek Fetch；模拟模式只走本机和合成接口；`pith_web_find` 在取回的页里找原话。另有论文题录、引用关系、缓存 PDF、爬站和列网址五件。引擎同名的 `web_*` 不给对话（Pith 自己的这几件代替）。
+- engine-web 守 robots.txt、同一站点至少隔 1.5 秒、自己跟跳转且每一跳都查不是本机和内网；真接口模式下计费联网调用先过 Pith 月上限（到了就不调，确认也不放行）和 `perms::Spend`，调完把 `usage` 与 `extra_usage` 记入 Pith 用量账（`chat_web`）与引擎共用账本。Tavily 密钥只交给爬站、列网址。
+- 只走 engine-web 一条路：各家模型自带的搜索、「联网搜索」那格预设都拿掉了，换模型不换搜索，钱照同一本账记、结果照同一种快照和编号存。Pith 只有爬网站、列网址用 Tavily（`web_tavily` 搜索只给 Pomelo），不用 Parallel `turbo`。
 - 搜索结果和取回的网页存进 `Sources/Web/`（搜索在 `Sources/Web/search/`，同内容只存一份、只读），分好的段存进 `web_pages`/`web_blocks`，块 id 就是 `[W12]`；存下就进原文层。
 
 ## 没做的、已知的

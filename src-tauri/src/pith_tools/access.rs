@@ -15,7 +15,7 @@ pub(crate) fn paid(spec: &ToolSpec) -> bool {
 }
 
 /// 外部各家默认关着、站主在设置里打开才给的工具：改导图的改动单（3.2.0 第 8 期，外部 Agent 默认只拿 Markdown 那个）、
-/// 改文献库的六个（3.4.0 第 2 期）。花钱的（`pith_web_search`）也默认关着，见 [`enabled`]
+/// 改文献库的六个（3.4.0 第 2 期）。计费联网工具也默认关着，见 [`enabled`]
 const OPT_IN: [&str; 7] = [
     "pith_map_patch",
     "pith_library_update",

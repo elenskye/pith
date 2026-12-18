@@ -288,6 +288,6 @@ fn a_long_round_clears_old_tool_results_past_the_price_step_and_keeps_the_transc
     // 存下的 transcript 原样：每份结果都是全文
     let full = o.turns.iter().flat_map(|m| &m.parts).filter(|p| matches!(p, Part::ToolResult { output, .. } if output.chars().count() > 8_000)).count();
     assert_eq!(full, 30);
-    // 3.4.0 第 2 期起工具清单长了（Pith 自有工具全给），离台阶近一点，多清一两次
-    assert!(cleared <= 8, "成批清、不每轮清：{cleared}");
+    // 3.4.0 第 2 期起工具清单长了（Pith 自有工具全给），3.4.3 又加五件联网工具，离台阶近一点，多清两三次
+    assert!(cleared <= 10, "成批清、不每轮清：{cleared}");
 }

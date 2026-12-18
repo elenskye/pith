@@ -708,7 +708,7 @@ export type LocalStatus = {
 
 /** 九个接口。中国的几家（aliyun、stepfun、kimi、deepseek）走中国站、按人民币计价 */
 export type ModelProvider = "anthropic" | "openai" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "deepseek" | "openrouter";
-export type ApiKeyWhich = "anthropic" | "deepseek" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "openrouter" | "parallel" | "qianfan" | "openalex";
+export type ApiKeyWhich = "anthropic" | "deepseek" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "openrouter" | "parallel" | "qianfan" | "openalex" | "tavily";
 /** always 一直想（只能调强度）；switch 能关；never 不想 */
 export type ModelThinking = "always" | "switch" | "never";
 export type ModelCurrency = "usd" | "cny";
@@ -1112,7 +1112,7 @@ export type GraphEdge = { from: string; to: string; kind: "link" | "cite" | "wro
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type LocalGraph = Graph & { center: string; lit: string[] };
 
-export type MapInfo = { name: string; title: string; modified: string };
+export type MapInfo = { name: string; title: string; modified: string; sheets: string[] };
 export type MapDoc = { name: string; content: string; stamp: string };
 export type MapImageInput = { path: string } | { data: string; ext: string };
 export type MapSource = { key: string; title: string; group: "library" | "sources" };
@@ -1136,6 +1136,7 @@ export const api = {
   graphGet: () => invoke<Graph>("graph_get"),
   graphLocal: (uid: string) => invoke<LocalGraph>("graph_local", { uid }),
   mapsList: () => invoke<MapInfo[]>("maps_list"),
+  mapsOrderSet: (names: string[]) => invoke<void>("maps_order_set", { names }),
   mapRead: (name: string) => invoke<MapDoc>("map_read", { name }),
   mapCreate: (name: string, content: string) => invoke<MapDoc>("map_create", { name, content }),
   mapDuplicate: (from: string, name: string, content: string) => invoke<MapDoc>("map_duplicate", { from, name, content }),

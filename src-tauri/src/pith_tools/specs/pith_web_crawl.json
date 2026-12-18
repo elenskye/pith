@@ -1,0 +1,153 @@
+{
+  "name": "pith_web_crawl",
+  "title": "爬一个网站",
+  "description": "从已出现的网址爬同一网站，存 Tavily 返回的各页正文快照，给 [W..] 编号。",
+  "details": "适合读一组网页。按 limit 报价，默认 10 页约 3 点（每点 $0.008）；instructions 和 advanced 分别提高地图、取正文点数。引擎返回 Markdown，可能截短；要完整页用 pith_web_fetch 传网址重取。守 robots.txt。花费过 Pith 月上限和花钱门槛，超过门槛要站主确认；外部客户端问不了站主时请在 Pith 里做。引用有编号的结果时写编号。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "起点网址（完整的 http(s) 网址）"
+      },
+      "max_depth": {
+        "type": "integer",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 3,
+        "description": "从起点往下爬几层"
+      },
+      "limit": {
+        "type": "integer",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 50,
+        "description": "最多几页（点数按它报价）"
+      },
+      "instructions": {
+        "type": "string",
+        "description": "用一句话说要哪些页，如「只要 API 参考」（点数里地图那部分翻倍）"
+      },
+      "select_paths": {
+        "type": "array",
+        "maxItems": 10,
+        "items": {
+          "type": "string"
+        },
+        "description": "只要这些路径（正则），如 [\"/docs/.*\"]"
+      },
+      "extract_depth": {
+        "type": "string",
+        "enum": [
+          "basic",
+          "advanced"
+        ],
+        "default": "basic",
+        "description": "取正文的深度：advanced 更全，取正文那部分点数翻倍"
+      },
+      "max_chars": {
+        "type": "integer",
+        "default": 20000,
+        "minimum": 2000,
+        "maximum": 100000,
+        "description": "这一次一共最多交回多少字（平分给每页）"
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "result": "每页标题、网址、开头段落和续读编号。",
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "联网调用失败。",
+      "hint": "照原因处理：要站主确认的请站主在 Pith 里做；缺密钥请在设置 › API 接口填。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "metered",
+    "service": "tavily",
+    "unit": "credit",
+    "usd_per_unit": 0.008
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "url": "https://fixture.example.invalid/"
+      },
+      "expect": {
+        "contains": "[W"
+      }
+    }
+  ],
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "pages": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "integer"
+            },
+            "url": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "clipped": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "count": {
+        "type": "integer"
+      },
+      "blocks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "urls": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "provider": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "pages",
+      "count",
+      "blocks",
+      "urls"
+    ]
+  }
+}

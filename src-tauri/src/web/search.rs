@@ -155,7 +155,7 @@ fn search_web(
         items.push(HitItem { primary_url: url, block_text, md_entry });
     }
 
-    finalize(web, db, q, Kind::Web, &source, fallback_from.as_deref(), None, items, urls, conversation)
+    finalize(web, db, q, Kind::Web, "搜索", &source, fallback_from.as_deref(), None, items, urls, conversation)
 }
 
 fn search_academic(
@@ -175,13 +175,17 @@ fn search_academic(
         payload["year_from"] = json!(year_from);
     }
     let out = call_metered(web, db, "web_papers", &payload, "论文搜索", conversation, cancel).map_err(CallError::message)?;
-    let source = "openalex".to_string();
-    let total = out.data["total"].as_u64();
-    let works = out.data["works"].as_array().cloned().unwrap_or_default();
+    academic_results(web, db, q, "论文搜索", &out.data, conversation)
+}
+
+/// 论文搜索、题录和引用关系共用的快照、编号及网址登记。
+pub(super) fn academic_results(web: &Web, db: &impl crate::kb::Db, q: &str, prefix: &str, data: &serde_json::Value, conversation: Option<&str>) -> Result<SearchOut, String> {
+    let total = data["total"].as_u64();
+    let works = data["works"].as_array().map(Vec::as_slice).unwrap_or_default();
 
     let mut items = Vec::with_capacity(works.len());
     let mut urls = Vec::new();
-    for work in &works {
+    for work in works {
         let id = work["id"].as_str().unwrap_or("").trim();
         let title = collapse(work["title"].as_str().unwrap_or(""));
         if title.is_empty() && id.is_empty() {
@@ -258,6 +262,9 @@ fn search_academic(
             meta.push(format!("OpenAlex {id}"));
         }
 
+        if work["has_pdf"] == true {
+            meta.push("有缓存 PDF".into());
+        }
         let display_title = if title.is_empty() { id } else { &title };
         let mut lines = vec![format!("《{display_title}》")];
         if !meta.is_empty() {
@@ -292,7 +299,7 @@ fn search_academic(
         items.push(HitItem { primary_url, block_text, md_entry });
     }
 
-    finalize(web, db, q, Kind::Academic, &source, None, total, items, urls, conversation)
+    finalize(web, db, q, Kind::Academic, prefix, "openalex", None, total, items, urls, conversation)
 }
 
 /// 引擎 `web_search` 交回的一条（网址空的不要）
@@ -391,6 +398,7 @@ fn finalize(
     db: &impl crate::kb::Db,
     q: &str,
     kind: Kind,
+    prefix: &str,
     source: &str,
     fallback_from: Option<&str>,
     total: Option<u64>,
@@ -399,10 +407,11 @@ fn finalize(
     conversation: Option<&str>,
 ) -> Result<SearchOut, String> {
     let label = provider_label(source);
-    let prefix = if kind == Kind::Academic { "论文搜索" } else { "搜索" };
     if items.is_empty() {
         let note = fallback_from.map(|w| format!("（{w}）")).unwrap_or_default();
-        let hint = if kind == Kind::Academic {
+        let hint = if prefix == "取论文信息" || prefix == "查引用关系" {
+            "核对论文编号或查询条件。"
+        } else if kind == Kind::Academic {
             "换个英文关键词或精简条件再试。"
         } else {
             "换个说法、少几个词，或去掉 domains、recency 再试。"

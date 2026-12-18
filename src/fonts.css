@@ -3,7 +3,7 @@
  * - Lato：界面的字，300 / 400 / 700。
  * - Newsreader：读的字，可变字重 200–800、带光学尺寸（opsz），「字会长」要 430、640 这样的中间字重。
  *   @fontsource-variable/newsreader 把字族叫「Newsreader Variable」，pith.css 的字体栈写的是「Newsreader」，所以这里用同一批文件再登记一次。
- * 中文先用系统字体（宋体、苹方），见 DESIGN.md 第 8 节。
+ * 中文先用系统字体（宋体、苹方），见 DESIGN.md 第 3 节。
  */
 @import "@fontsource/lato/300.css";
 @import "@fontsource/lato/400.css";

@@ -658,6 +658,7 @@ pub fn run() {
             graph::graph_get,
             graph::graph_local,
             maps::maps_list,
+            maps::maps_order_set,
             maps::map_read,
             maps::map_create,
             maps::map_duplicate,

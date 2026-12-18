@@ -853,3 +853,89 @@ fn an_orphan_search_snapshot_is_not_taken_as_a_local_file() {
     assert_eq!(taken, 0);
     assert!(studio.abs(&rel).unwrap().exists(), "文件留着");
 }
+
+#[test]
+fn tavily_key_is_scoped_to_crawl_and_map_even_with_real_keys() {
+    struct OnlyTavily;
+    impl Keys for OnlyTavily {
+        fn contains(&self, name: &str) -> bool { name == "tavily" }
+        fn get(&self, name: &str) -> Option<Zeroizing<String>> {
+            self.contains(name).then(|| Zeroizing::new("mock-tavily".into()))
+        }
+    }
+    let (_dir, state, ..) = library_with_books("web-tavily-scope");
+    let cancel = AtomicBool::new(false);
+    let seen = Arc::new(SeenUrls::new());
+    let url = "https://fixture.example.invalid/";
+    seen.add(url);
+    let web = mock_real(&state.paths.root, seen, Arc::new(net::Fixtures { round: 1 }), Arc::new(OnlyTavily), None);
+    for tool in ["web_search", "web_fetch", "web_tavily", "web_paper", "web_crawl", "web_map"] {
+        let host = Host { web: &web, key_error: Mutex::new(None), tool, what: tool, cancel: &cancel };
+        let allowed = matches!(tool, "web_crawl" | "web_map");
+        assert_eq!(host.contains("tavily"), allowed);
+        assert_eq!(host.get("tavily").is_some(), allowed);
+    }
+    let error = search(&web, &state, &SearchArgs { query: "english economic policy".into(), ..Default::default() }, None, &cancel).unwrap_err();
+    assert!(error.contains("密钥"), "{error}");
+    let (mapped, _) = site::map(&web, &state, &json!({"url": url}), None, &cancel).unwrap();
+    let target = mapped["urls"][0].as_str().unwrap();
+    assert!(web.seen.contains(target));
+    assert!(fetch(&web, &state, target, None, FetchArgs::default(), &cancel).is_ok());
+    let (crawled, text) = site::crawl(&web, &state, &json!({"url": url}), None, &cancel).unwrap();
+    assert_eq!(crawled["count"], 2);
+    assert!(text.contains("[W"));
+    let entries = crate::agent::usage::Ledger::new(&state.paths.root).all().unwrap();
+    assert_eq!(entries.iter().filter(|c| c.provider == "tavily" && c.purpose == crate::agent::usage::PURPOSE_CHAT_WEB).count(), 2);
+    assert!(entries.iter().any(|c| c.provider == "tavily" && (c.cost_usd - 0.016).abs() < 1e-9));
+}
+
+#[test]
+fn new_web_tools_obey_budget_and_confirm_gate() {
+    let (_dir, state, ..) = library_with_books("web-new-budget");
+    let cancel = AtomicBool::new(false);
+    let seen = Arc::new(SeenUrls::new());
+    let url = "https://fixture.example.invalid/";
+    seen.add(url);
+    let web = mock_real(&state.paths.root, seen, Arc::new(net::Fixtures { round: 1 }), Arc::new(MockKeys), None);
+    state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("20"))).unwrap();
+    let ledger = crate::agent::usage::Ledger::new(&state.paths.root);
+    ledger.append(&crate::agent::usage::Call {
+        at: crate::text::now_iso(), purpose: crate::agent::usage::PURPOSE_CHAT_WEB.into(), provider: "parallel".into(),
+        kind: crate::agent::usage::KIND_SEARCH.into(), searches: 1, model: "parallel/search".into(),
+        tokens: Default::default(), cost_usd: 20.0, estimated: false, mock: false, note: None, request_id: None, conversation: None,
+    }).unwrap();
+    let error = papers::pdf(&web, &state, &json!({"id": "W4390000001"}), None, &cancel).unwrap_err();
+    assert!(error.contains("月度上限"), "{error}");
+    state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("30"))).unwrap();
+    let error = site::crawl(&web, &state, &json!({"url": url}), None, &cancel).unwrap_err();
+    assert!(error.contains("要站主确认"), "{error}");
+    assert_eq!(ledger.all().unwrap().len(), 1);
+}
+
+#[test]
+fn mapped_urls_are_restored_from_the_saved_tool_result() {
+    use crate::chat::{run, store as chat_store};
+    use crate::gateway::{Message, Part, Role};
+
+    let (_dir, state, ..) = library_with_books("web-map-restart");
+    let now = crate::text::now_iso();
+    let conv = state.with_db(|c| chat_store::create(c, "列网址", &now)).unwrap();
+    let mut setup = mk_setup(&state.paths.root, false, Some(&conv));
+    let url = "https://fixture.example.invalid/";
+    setup.seen.push(url.into());
+    let web = kit(&setup);
+    let (data, output) = site::map(&web, &state, &json!({"url": url}), Some(&conv), &AtomicBool::new(false)).unwrap();
+    let target = data["urls"][0].as_str().unwrap();
+    let turns = vec![
+        Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "map".into(), name: "pith_web_map".into(), input: json!({"url": url}), signature: None }] },
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "map".into(), output, is_error: false, images: vec![] }] },
+    ];
+    let body = json!({"paragraphs": [], "transcript": turns});
+    state.with_db(|c| run::save_reply(c, &conv, chat_store::ASSISTANT, None, &body, &now)).unwrap();
+
+    let mut restored = mk_setup(&state.paths.root, false, None);
+    restored.seen = state.with_db(|c| seen_texts(c, &conv)).unwrap();
+    let reopened = kit(&restored);
+    assert!(reopened.seen.contains(target));
+    assert!(fetch(&reopened, &state, target, Some(&conv), FetchArgs::default(), &AtomicBool::new(false)).is_ok());
+}

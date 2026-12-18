@@ -279,8 +279,13 @@ class RichText {
     this.textEditNode.style.top = rect.top + 'px'
     this.textEditNode.style.display = 'block'
     this.textEditNode.style.maxWidth = textAutoWrapWidth + paddingX * 2 + 'px'
-    this.textEditNode.style.transform = `scale(${scaleX}, ${scaleY})`
-    this.textEditNode.style.transformOrigin = 'left top'
+    if (this.mindMap.opt.pith) {
+      this.pithMaxWidth = textAutoWrapWidth
+      this.pithScaleEdit(originWidth, originHeight)
+    } else {
+      this.textEditNode.style.transform = `scale(${scaleX}, ${scaleY})`
+      this.textEditNode.style.transformOrigin = 'left top'
+    }
     // 节点文本内容
     let nodeText = node.getData('text')
     if (typeof transformRichTextOnEnterEdit === 'function') {
@@ -339,6 +344,19 @@ class RichText {
   // 设置quill编辑器容器的最小高度
   setQuillContainerMinHeight(minHeight) {
     this.quill.root.style.minHeight = minHeight + 'px'
+    if (this.mindMap.opt.pith) this.quill.root.style.zoom = this.mindMap.view.scale
+  }
+
+  // Pith：编辑层跟着画布缩放，但不用 transform。WebKit 把 position: fixed 的这一层按 1 倍画好再放大，字是糊的；
+  // 改成正文那层（.ql-editor）用 zoom 按放大后的字号重新排，外层的宽高自己乘上比例（Pith 的外层没有内边距）
+  pithScaleEdit(originWidth, originHeight) {
+    const scale = this.mindMap.view.scale
+    const style = this.textEditNode.style
+    style.transform = 'none'
+    style.minWidth = originWidth * scale + 'px'
+    style.minHeight = originHeight * scale + 'px'
+    style.maxWidth = this.pithMaxWidth * scale + 'px'
+    if (this.quill) this.quill.root.style.zoom = scale
   }
 
   // 更新文本编辑框的大小和位置
@@ -358,7 +376,7 @@ class RichText {
     this.textEditNode.style.minHeight = originHeight + 'px'
     this.textEditNode.style.left = rect.left + 'px'
     this.textEditNode.style.top = rect.top + 'px'
-    if (this.mindMap.opt.pith) this.textEditNode.style.transform = `scale(${this.mindMap.view.scale})`
+    if (this.mindMap.opt.pith) this.pithScaleEdit(originWidth, originHeight)
     this.setQuillContainerMinHeight(originHeight)
   }
 
@@ -655,6 +673,8 @@ class RichText {
   // 设置文本编辑框是否处于显示状态
   setIsShowTextEdit(val) {
     this.showTextEdit = val
+    // Pith：改字的时候给画布挂个类，样式里藏掉选中框
+    if (this.mindMap.opt.pith) this.mindMap.el.classList.toggle('smm-text-editing', !!val)
     if (val) {
       this.mindMap.keyCommand.stopCheckInSvg()
     } else {

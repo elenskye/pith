@@ -1369,3 +1369,40 @@ fn tools_only_use_local_services() {
         }
     }
 }
+
+#[test]
+fn new_web_tools_keep_snapshots_and_numbered_results() {
+    let (_dir, state) = fixture("web-tools-new", Mode::Off);
+    let ctx = context(&state);
+    for (tool, args, kind) in [
+        ("pith_web_paper", json!({"ids": ["W4390000001"]}), "search"),
+        ("pith_web_citations", json!({"id": "W4390000001", "max_results": 1}), "search"),
+        ("pith_web_paper_pdf", json!({"id": "W4390000001"}), "pdf"),
+        ("pith_web_crawl", json!({"url": "https://fixture.example.invalid/"}), "markdown"),
+    ] {
+        let out = call(tool, &args, &ctx).unwrap();
+        let handles = crate::kb::cite::leading(&out.text);
+        assert!(!handles.is_empty(), "{tool}: {}", out.text);
+        for h in handles {
+            let crate::kb::cite::Handle::W(id) = h else { panic!("{h}") };
+            let (block, page) = state.with_db(|c| crate::web::store::block(c, id)).unwrap().unwrap();
+            assert_eq!(page.kind, kind, "{tool}");
+            assert!(state.studio().abs(page.path.as_deref().unwrap()).unwrap().is_file());
+            if kind == "pdf" { assert!(block.page.is_some()); }
+            if kind != "search" {
+                let continued = call("pith_web_fetch", &json!({"url": page.final_url, "from": format!("W{id}")}), &ctx).unwrap();
+                assert!(continued.text.contains(&format!("[W{id}]")), "{}", continued.text);
+            }
+        }
+        if tool == "pith_web_citations" {
+            assert_eq!(out.data["next_page"], 2);
+            assert!(out.text.contains("page 改为 2"));
+        }
+    }
+    let before = state.with_db(|c| c.query_row("SELECT count(*) FROM web_pages", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap();
+    let mapped = call("pith_web_map", &json!({"url": "https://fixture.example.invalid/"}), &ctx).unwrap();
+    assert_eq!(mapped.data["count"], 2);
+    assert!(crate::kb::cite::leading(&mapped.text).is_empty());
+    let after = state.with_db(|c| c.query_row("SELECT count(*) FROM web_pages", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap();
+    assert_eq!(before, after);
+}

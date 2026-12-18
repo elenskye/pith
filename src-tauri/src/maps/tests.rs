@@ -63,6 +63,50 @@ fn setup(name: &str) -> (crate::db::tests::TempDir, PathBuf, Studio) {
 }
 
 #[test]
+fn library_order_merges_new_maps_and_preserves_agent_list() {
+    let (_tmp, data, studio) = setup("maps-library-order");
+    let c = crate::db::tests::memory_db();
+    let two_sheets = format!("[{},{}]", &SHEET[1..SHEET.len() - 1], SHEET[1..SHEET.len() - 1].replace("s1", "s2").replace("画布 1", "第二章"));
+    for (name, content, seconds) in [
+        ("甲", SHEET, 100),
+        ("乙", &two_sheets, 400),
+        ("新图", SHEET, 300),
+        ("另一张新图", SHEET, 200),
+    ] {
+        create(&data, &studio, name, content).unwrap();
+        OpenOptions::new().write(true).open(dir(&studio).join(name).join(CONTENT)).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)).unwrap();
+    }
+    set_order(&c, &studio, vec!["甲".into(), "不存在".into(), "乙".into(), "甲".into()]).unwrap();
+    assert_eq!(stored_order(&c).unwrap(), ["甲", "乙"]);
+    let ordered = library_list(&c, &studio).unwrap();
+    assert_eq!(ordered.iter().map(|item| item.info.name.as_str()).collect::<Vec<_>>(), ["新图", "另一张新图", "甲", "乙"]);
+    assert_eq!(ordered[3].sheets, ["画布 1", "第二章"]);
+    let agent = list(&studio).unwrap();
+    assert_eq!(agent.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["乙", "新图", "另一张新图", "甲"]);
+    assert!(serde_json::to_value(&agent[0]).unwrap().get("sheets").is_none());
+    assert_eq!(serde_json::to_value(&ordered[3]).unwrap()["sheets"], serde_json::json!(["画布 1", "第二章"]));
+}
+
+#[test]
+fn library_order_follows_rename_and_skips_missing_maps() {
+    let (_tmp, data, studio) = setup("maps-library-rename");
+    let c = crate::db::tests::memory_db();
+    for name in ["甲", "乙"] {
+        create(&data, &studio, name, SHEET).unwrap();
+    }
+    set_order(&c, &studio, vec!["乙".into(), "甲".into()]).unwrap();
+    let next = rename(&data, &studio, "乙", "丙").unwrap();
+    rename_order(&c, "乙", &next).unwrap();
+    assert_eq!(stored_order(&c).unwrap(), ["丙", "甲"]);
+    assert_eq!(library_list(&c, &studio).unwrap()[0].info.name, "丙");
+    fs::rename(dir(&studio).join("丙"), data.join("丙")).unwrap();
+    assert_eq!(library_list(&c, &studio).unwrap()[0].info.name, "甲");
+    set_order(&c, &studio, vec!["丙".into(), "甲".into()]).unwrap();
+    assert_eq!(stored_order(&c).unwrap(), ["甲"]);
+}
+
+#[test]
 fn create_save_keeps_text_and_rejects_bad_or_stale() {
     let (_tmp, data, studio) = setup("maps-save");
     let a = create(&data, &studio, "国富论", SHEET).unwrap();

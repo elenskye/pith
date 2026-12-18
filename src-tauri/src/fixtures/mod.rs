@@ -159,7 +159,7 @@ pub fn api(url: &str, body: Option<&[u8]>) -> Option<ApiRaw> {
             }),
             Vec::new(),
         )),
-        ("api.openalex.org", "/works") => {
+        ("api.openalex.org", path) if path == "/works" || path.starts_with("/works/") => {
             let per_page: usize = query
                 .split('&')
                 .find_map(|kv| kv.strip_prefix("per_page=").and_then(|v| v.parse().ok()))
@@ -186,7 +186,8 @@ pub fn api(url: &str, body: Option<&[u8]>) -> Option<ApiRaw> {
                     "cited_by_count": 38,
                     "referenced_works_count": 46,
                     "open_access": { "oa_url": "https://fixture.example.invalid/survey/youth-survey-2024.pdf" },
-                    "has_content": { "pdf": false },
+                    "has_content": { "pdf": true },
+                    "content_urls": { "pdf": "https://content.openalex.org/works/W4390000001.pdf" },
                     "primary_topic": { "display_name": "Labour Market Statistics" }
                 }),
                 json!({
@@ -233,6 +234,17 @@ pub fn api(url: &str, body: Option<&[u8]>) -> Option<ApiRaw> {
                     "primary_topic": { "display_name": "Higher Education and Employment" }
                 }),
             ];
+            if let Some(id) = path.strip_prefix("/works/") {
+                let id = crate::protocol::decoded(id);
+                let found = works.into_iter().find(|w| {
+                    w["id"].as_str().is_some_and(|u| u.ends_with(&format!("/{id}")))
+                        || w["doi"].as_str().is_some_and(|u| id.strip_prefix("doi:").is_some_and(|d| u.strip_prefix("https://doi.org/") == Some(d)))
+                });
+                return Some(match found {
+                    Some(work) => json_ok(work, vec![("x-ratelimit-cost-usd", "0")]),
+                    None => ApiRaw { status: 404, content_type: "application/json", headers: vec![], body: b"{}".to_vec() },
+                });
+            }
             let total = works.len();
             works.truncate(per_page);
             Some(json_ok(
@@ -240,8 +252,20 @@ pub fn api(url: &str, body: Option<&[u8]>) -> Option<ApiRaw> {
                     "meta": { "count": total },
                     "results": works
                 }),
-                vec![("x-ratelimit-cost-usd", "0.001")],
+                vec![("x-ratelimit-cost-usd", if query.contains("filter=") { "0.0001" } else { "0.001" })],
             ))
+        }
+        ("content.openalex.org", "/works/W4390000001.pdf") => Some(ApiRaw {
+            status: 200, content_type: "application/pdf", headers: vec![("x-ratelimit-cost-usd", "0.01")], body: survey_pdf(),
+        }),
+        ("api.tavily.com", "/crawl" | "/map") => {
+            let request: serde_json::Value = serde_json::from_slice(body.unwrap_or_default()).ok()?;
+            let mut urls = vec!["https://fixture.example.invalid/stats/bulletin-2024.html", "https://fixture.example.invalid/stats/sample-city-2024.html"];
+            urls.truncate(request["limit"].as_u64().unwrap_or(10) as usize);
+            let results = if path == "/crawl" {
+                json!(urls.iter().map(|url| json!({"url": url, "raw_content": "# 示例市统计简报\n\n示例市城镇调查失业率为 5.1%。\n\n新增就业人数稳步增长。"})).collect::<Vec<_>>())
+            } else { json!(urls) };
+            Some(json_ok(json!({"results": results, "usage": {"credits": if path == "/crawl" { 2 } else { 1 }}, "request_id": "mock-tavily"}), vec![]))
         }
         _ => None,
     }

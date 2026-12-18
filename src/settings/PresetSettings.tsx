@@ -4,7 +4,7 @@
 // - 预设：一个模型 + 想不想、想多深 + 一句说明（适合干什么）。选的时候看得见说明和价，不用记哪个模型适合哪个。
 // - 用在哪：对话、导入文献库、三档子代理各选一个预设。
 // 大留白、少按钮：每一行只露「改」，点开在原地改，「存好」就收起；Esc 或 × 不改了（规则 0：不写说明）。
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { useNav } from "@/app/nav";
 import { api, EFFORTS, type ModelCurrency, type ModelDef, type ModelItemView, type ModelProvider, type ModelStatus, type ModelThinking, type Preset, type PresetView } from "@/shared/ipc";
@@ -106,48 +106,30 @@ function Models({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) =>
 
 function Rate({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
   const run = useSet(onStatus);
-  const [editing, setEditing] = useState(false);
   const [v, setV] = useState(String(s.cnyPerUsd));
   const [saving, setSaving] = useState(false);
+  useEffect(() => setV(String(s.cnyPerUsd)), [s.cnyPerUsd]);
   const n = clampTo(v, s.rateRange);
   const changed = n !== null && n !== s.cnyPerUsd;
   const save = async () => {
-    if (saving) return;
-    const n = clampTo(v, s.rateRange);
-    if (n === null || n === s.cnyPerUsd) return setEditing(false);
+    if (saving || n === null || !changed) return;
     setSaving(true);
-    const ok = await run(() => api.modelRateSet(n));
+    await run(() => api.modelRateSet(n));
     setSaving(false);
-    if (ok) setEditing(false);
   };
   return (
-    <div className="prs-rate">
+    <form
+      className="prs-rate mdl-budget"
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
       <span className="num">$1 = ¥</span>
-      {editing ? (
-        <form
-          className="mdl-budget"
-          noValidate
-          onSubmit={(e) => {
-            e.preventDefault();
-            void save();
-          }}
-          onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
-        >
-          <input className="pith-field num" type="number" min={s.rateRange[0]} max={s.rateRange[1]} step="any" value={v} onChange={(e) => setV(e.target.value)} autoFocus />
-          <SaveTick show={changed} onClick={() => void save()} pending={saving} />
-          <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
-            <X size={16} />
-          </button>
-        </form>
-      ) : (
-        <>
-          <b className="num">{s.cnyPerUsd}</b>
-          <button className="pith-link" onClick={() => (setV(String(s.cnyPerUsd)), setEditing(true))}>
-            改
-          </button>
-        </>
-      )}
-    </div>
+      <input className="pith-field pith-field--s num" type="number" min={s.rateRange[0]} max={s.rateRange[1]} step="any" value={v} onChange={(e) => setV(e.target.value)} onBlur={() => !changed && setV(String(s.cnyPerUsd))} aria-label="汇率" />
+      <SaveTick show={changed} onClick={() => void save()} pending={saving} />
+    </form>
   );
 }
 

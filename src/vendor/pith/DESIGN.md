@@ -31,7 +31,7 @@ Pith（站主的 macOS 研究工作台）的视觉基线：花园笔记 × 铅�
   - `item` 15（行高 `--leading-item` 1.6，只有一行的列表项 1.35）：读的字里次一级的（衬线）：列表项和行的名字、面板里的字段值、页边注和面板里的段落、回答里的表格、页边注的原文。无衬线的控件字还是 `ui`。
   - `head` 19（行高 `--leading-head` 1.3）：小标题（衬线 500–600）：卡片和交付卡的标题（字重跟着生长阶段）、设置里一块的标题、报告的二级标题、问题卡的问题、问候下面那句以外的副标题。
   - 并档：调节栏组名用 `label` 10.5，其余尺寸按字号阶。14 的控件字 → `ui`，14 的衬线段落 → `item`；16 的读的段落 → `body`、16 的列表项 → `item`；18–21 → `head`；22、26 → `lead`；30、34 → `title`；50 以上的大数字和首字下沉 → `display`；10 → `tiny`。
-- 四个都是 OFL，登记在 `docs/licensing.md`；画布和 Design System 从 Google Fonts 取。App 打包时 Newsreader、Lato 整个带上；中文两个太大，先用系统字体后备，要带再子集（待定，第 8 节）。
+- 四个都是 OFL，登记在 `docs/licensing.md`；画布和 Design System 从 Google Fonts 取。App 打包时 Newsreader、Lato 整个带上；中文两个太大，不随 App 打包：Pith 里用系统字体（宋体 Songti SC、苹方 PingFang SC），照 Pith 的做法定（2026-12-18）。
 - **字会长**：卡片、交付卡的标题字重跟着生长阶段走（发芽 300、生长 430、常青 640），打开首页时问候的字重从细长到粗。界面不写阶段的名字。
 
 ## 4. 图形语言：铅字 × 数字花园
@@ -51,12 +51,12 @@ Pith（站主的 macOS 研究工作台）的视觉基线：花园笔记 × 铅�
 - **文献库**（站主 11-25 改）：页头下两栏。第一栏左边是范围（全部、未分类、文件缺失、可能重复、待确认的补全、回收站），右边是类型（`Select`）和搜索；第二栏只放集合，一栏左右滑（`Strip`），有子集合的点开、子集合从一根小枝上接在后面。标签是一棵树（`TagTree`），没有按钮，两指往右滑从左边长出来、往左滑收起，页面往右让出一栏。表格点一行右边滑出面板，能改元信息（字段是小字的名、衬线的值，就地改；标签、集合是 `Tag`；附件一行一个、后面几个小按钮）。导入不在文献库，在 设置 › 导入。
 - **知识库卡片** `pith-kcard`：暂不用（3.2.0 起 Pith 不用）。对话里的交付卡 `pith-deliver` 继续用。
 - **设置**：导航是常驻的枝桠，每次进设置长一遍，十三页（角色、项目、旧流程、Agent、插件、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库、数据、外观）。
-- **控件**（1.1.0）：下拉框不用系统的（macOS 弹原生菜单），用 `Select` 和它的列表 `pith-menu`，右键菜单、「新建」也用这个列表；勾选框、单选框 `Check`；输入框、搜索、就地改的字 `Field`；弹窗、提示条 `Dialog`。选模型这种「先一家、再一项」用两层的 `Pick`（1.4.0，待批）。设置 › 插件的卡片墙 `Tile`（带小卡 `pith-chip`）、工具影响的小记号 `Effect`、挑图标 `GlyphPick`、技能的流程图 `Flow`（1.8.0，从 Pith 2.0.0 回补，待批）。弹出层（列表、`Pick`、输入框的 `/@#` 单子、用量）都是同一套定位：贴着按钮，放不下翻过去，按内容定宽、收在窗口里，高出来的自己滚。
+- **控件**（1.1.0）：下拉框不用系统的（macOS 弹原生菜单），用 `Select` 和它的列表 `pith-menu`，右键菜单、「新建」也用这个列表；勾选框、单选框 `Check`；输入框、搜索、就地改的字 `Field`；弹窗、提示条 `Dialog`。选模型这种「先一家、再一项」用两层的 `Pick`（1.4.0，待批）。弹出层（列表、`Pick`、输入框的 `/@#` 单子、用量）都是同一套定位：贴着按钮，放不下翻过去，按内容定宽、收在窗口里，高出来的自己滚。
 
 ## 6. 标志与图标
 
 - **Logo · 蕨芽**（站主 11-24）：茎往上长，顶上卷成一个蕨芽，卷起来的那一圈就是 P 的碗，卷心一颗珊瑚色的果。顶栏 30px，配 Newsreader 500 的「Pith」字标；最小 16px。文件：`marks/logo/pith.svg`；会长的那一版 `marks/logo/pith-grow.svg`（只在动效里用）。
-- **App 图标**：墨色圆角方、纸色的蕨芽、珊瑚色的果（纸与海的颜色），`marks/logo/app-icon.svg`，导出 16–1024 的 PNG。
+- **App 图标**：墨色圆角方、纸色的蕨芽、珊瑚色的果（纸与海的颜色），`marks/logo/app-icon.svg`，导出 16–1024 的 PNG。两套配色共用这一个，雾与赭不另做（2026-12-18 定）。
 - **顶栏**：脉、思维导图、文献库、设置。文献库是三本书，中间夹一片叶书签。设置是轮生，六片叶围着一个环，环心是髓。原知识库图标 `icons/kb` 是三片互生的叶，顶上一颗芽，暂不用（3.2.0 起 Pith 不用）。
 - **脉** `icons/mai`：一个中心点连出三根线，线头是两颗墨点和一颗珊瑚点（12-14 批准）。
 - **思维导图** `icons/tmap`：实心圆分出两根弯枝，枝头是一只圆角框和一颗珊瑚点（12-14 批准）。
@@ -114,21 +114,14 @@ Pith（站主的 macOS 研究工作台）的视觉基线：花园笔记 × 铅�
 **开发要注意**：
 
 - Agent 图标跟着工具调用的事件换，不要按时间假装；那一步做完图标停住、字变淡。
-- 文献库、设置的悬停比一般的长，刚演过的那个一两秒内不重演，鼠标离开时回到静态。
+- 文献库、设置的悬停比一般的长；每次鼠标进来都演一遍，不记冷却（照 Pith 的做法定，2026-12-18），鼠标离开时回到静态。
 - Logo 的生长用三个 SVG 遮罩，同一页上有几个 Logo 时遮罩的 id 不能重；App 图标、小尺寸用不动的那一版。
 - 洇开的圈里露出的是底下真的新样子，拍不到（画布盖在上面），所以它不扭；App 让整页跟着 SWELL 的节奏轻轻漾（合成层的位移和缩放，不重排），圈里就不是静的（Pith 1.2.0 第 6 期）。
 - 整页水面在 App 里这样做（1.2.0）：原生拍一张旧样子（WKWebView `takeSnapshot`，约 50 毫秒，第一次约 0.3 秒，所以外观页、⌘K 打开时先空拍一张预热），WebGL 着色器扭；波纹那层 SVG 压在画布上，扭的半径和它同一套数。提亮、压暗只能很轻（±2.5%，奶油纸一提就白）；洇开的边要窄（约 56px）、毛一点，软边太宽，扭过的旧字和底下的新字会叠出重影。
 - 换配色别动整页的 DOM：整页的 SVG 滤镜（水面扭曲）在 WebKit 里每帧约 100 毫秒；十四个颜色变量各自 `transition`（`.pith-smooth`）每帧要重算整页的样式，文献库 1500 行时有好几帧 150–280 毫秒（Pith 1.0.3 在 WKWebView 里量的）。用 View Transitions：样式只算一次，洇开是截图上的遮罩。`.pith-smooth` 只留给小页面和导出动图。
 - 减弱动态效果时每个零件停在最后的样子（Agent 图标停在一帧看得懂的样子），脉的各圈同时点亮，重放不播。
 
-## 8. 待确认
-
-- 中文字体要不要随 App 打包（Noto Serif SC、Noto Sans SC 整个很大，要带就做子集或按需下载）。
-- 雾与赭要不要自己的 App 图标（现在只有纸与海那一个）。
-- 顶栏悬停「一两秒内不重演」的具体时长，开发时手感定。
-- 要不要一个「危险」色（删除、报错）：现在 Pith 里 shadcn 的 `destructive` 借 `color-second`（第 9 节），纸与海的绯红够醒目，雾与赭的靛蓝就不像了。
-
-## 9. 在 Pith 里怎么接（2026-11-25 定）
+## 8. 在 Pith 里怎么接（2026-11-25 定）
 
 同步进 Pith 的 `src/vendor/pith/`（`sync.json`），Pith 的 `src/index.css` 先引 `pith.css`，再把 shadcn 命名的变量指过来；组件只用 shadcn 的名字（`bg-muted`、`text-primary`……），值都从 `--color-*` 来，不写死。
 
@@ -143,11 +136,11 @@ Pith（站主的 macOS 研究工作台）的视觉基线：花园笔记 × 铅�
 | `muted-foreground` | `color-text-3` | 在 tint 上比 `color-text-4` 还深，过 Lc 60 |
 | `primary` / `primary-foreground` | `color-accent` / `color-on-accent` | |
 | `accent` / `accent-foreground` | `color-tint` / `color-text` | shadcn 的 accent 是悬停、选中的淡底，**不是** Pith 的强调色 `color-accent` |
-| `destructive` | `color-second` | 方案没有危险色（第 8 节） |
+| `destructive` | `color-second` | 方案不设危险色，删除、报错借第二色（2026-12-18 定） |
 | `ring` | `color-accent` | |
 
 - **名字撞了一个**：`--color-accent` 在 `pith.css` 里是海蓝，Tailwind 的 `bg-accent` 是 shadcn 的淡底。Pith 的 `@theme inline` 让 `bg-accent` 直接取 `var(--accent)`，不经过 `--color-accent`，所以两边不打架；手写 CSS 要强调色就写 `var(--color-accent)`。
-- **控件**（1.1.0）：`Select`（`pith-select` + `pith-menu`）、`Pick`（1.4.0）、`Check`、`Field`、`Strip`、`Tag`、`Dialog`、`TagTree`、`Tile`、`Effect`、`GlyphPick`、`Flow`（1.8.0）是 `bundle.css` 里的类，Pith 照 `components/<名字>/README.md` 的写法用；下拉框的键盘、定位（`useAnchoredPop`，所有弹出层一套）、退场在 Pith 的 `src/shared/controls.tsx`。设置页的块（一行一项、说明、做完的小卡，`.st-*`）是 Pith 自己的版面，写在它的 `app.css`。
+- **控件**（1.1.0）：`Select`（`pith-select` + `pith-menu`）、`Pick`（1.4.0）、`Check`、`Field`、`Strip`、`Tag`、`Dialog`、`TagTree` 是 `bundle.css` 里的类，Pith 照 `components/<名字>/README.md` 的写法用；下拉框的键盘、定位（`useAnchoredPop`，所有弹出层一套）、退场在 Pith 的 `src/shared/controls.tsx`。设置页的块（一行一项、说明、做完的小卡，`.st-*`）是 Pith 自己的版面，写在它的 `app.css`。
 - **字**：`pith.css` 的 `--font-sans`、`--font-serif`、`--font-mono` 不在 layer 里，压过 Tailwind 默认主题里同名的变量，`font-sans`、`font-serif` 就是 Lato、Newsreader 那两栈。Lato、Newsreader 随 App 打包（字体不经过同步，Pith 自己装 `@fontsource` 的包）；中文照第 3 节先用系统字体。
 - **明暗**：`pith.css` 看根上的 `data-theme`。Pith 现在跟着系统写 `data-theme`，Tailwind 的 `dark:` 也改成看它；以后设置 › 外观能选亮、暗、配色，改这一处就行。
 - App 原来用的琥珀、翠绿（提示、完成）还是 Tailwind 的色板，等界面照 Pith 重做时一起换。

@@ -136,7 +136,7 @@ pub(crate) fn delegate_quotes(turns: &[Message]) -> Vec<String> {
     let mut quotes = Vec::new();
     for (name, _, output) in tool_results(turns) {
         // 只有这些工具会在实际交回的原文前加 P/W 编号。项目文件和旧对话也可能原样含有这种字样。
-        if !matches!(name, "pith_search" | "pith_read_source" | "pith_web_search" | "pith_web_fetch" | "pith_web_find") {
+        if !matches!(name, "pith_search" | "pith_read_source" | "pith_web_search" | "pith_web_fetch" | "pith_web_find" | "pith_web_paper" | "pith_web_citations" | "pith_web_paper_pdf" | "pith_web_crawl") {
             continue;
         }
         let mut lines = output.lines().peekable();

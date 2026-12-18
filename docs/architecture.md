@@ -113,7 +113,9 @@
 - 导出：`.xmind` 把文件夹装回去，`manifest.json` 只补多出的图、别的字节不动；`.mm`、OPML、Markdown 只导当前画布。
 - Agent 读改（`maps/agent.rs`）：`pith_map_read` 交回 `rev`；`pith_map_edit` 改已有的图必须带，在写锁里核对，对不上交回 `stale`；`pith_map_patch` 的 `rev` 可选。Markdown 合并认主题编号（id 开头 6 位起）：没写编号的行是新主题，没出现的编号连子主题删掉，认不得的字段、样式、位置原样带着；字面转义见 `maps/markdown.rs` 开头。`pith_map_edit` 的 `sources` 只收和界面「挂原文」同一份候选。改动单的值查白名单、整单 500 条 / 1 MiB 封顶，不设画布的布局选项。
 - 布局选项在 vendor 的 `layouts/Pith.js` 排，平衡分界和放下避让的几何在 `tmap/layout.ts`；关自动平衡时按屏上左右重排一级分支，存成 `unbalanced` 加 `right-number`，和开关并进同一步撤销。
-- 前端存盘：停手 3 秒存，换图、离开、失焦、隐藏、关窗口、导出、退出前先提交正在改的字再存；写和查在一把锁里排队；撤销栈 100 步。窗口回前台或收到 `studio-changed` 时查戳，字段小窗开着就推后。
+- 导图页有导图库和编辑器两个视图，共用 `useMapDocument`。回库先提交文字、flush，销毁编辑器、清掉 `pith.map.last`、重新 `maps_list`；进页优先 `pith.map.request`，再读上次打开的记录。
+- `maps_list` 交回画布标题列表；手动顺序存设置表的 `maps.order`（图名 JSON 数组），`maps_order_set` 存顺序并滤掉不存在的名字，改名同步更新。新图按改动时间倒序排在手动顺序之前。Agent 的列表接口照旧。
+- 前端存盘：停手 3 秒存，换图、回库、离开、失焦、隐藏、关窗口、导出、退出前先提交正在改的字再存；写和查在一把锁里排队；撤销栈 100 步。窗口回前台或收到 `studio-changed` 时查戳，字段小窗开着就推后。
 - 冲突：戳不符时本地没改就重读，改了就用复制建「<原名> 冲突稿」（带隐藏标记 `.pith-conflict.json`，不进索引、不进激活、导出不带，改名时去掉；存时从原图补缺的图），再换磁盘版。显式存盘遇到冲突回 `false`，依赖它的切图、导出、删除停下。
 - 换图、切画布、离页一开始就作废编辑信号，迟到的回写丢掉；离页先提交文字、定住快照再销毁编辑器。
 - **AI 小窗**（`maps/ai.rs`）：每次开窗以随机 `session` 绑定导图和画布（和阅读器侧栏共用 `aside::Rooms`，同时只开一间，关房错误码 `AI_SESSION_CLOSED`）。发话后台跑 `harness::run_main`（用途 `map_ai`，无对峙 Hook），界面轮询。清对话先叫停、等已在写的落盘再清。工具箱 `Toolbox::for_map` 只给 Pith 这一家开着的导图四件、读原文、联网搜索、笔记只读、读技能和 `calculate`，写工具只给 Auto；两件写工具带本回读出的 `rev` 进写锁复核，写图前去掉画布上本来没有的 `W..` 编号。联网搜索不存快照、不编 `[W..]`，过门槛交回工具错误、状态行「要确认 · 到首页」。
@@ -121,8 +123,8 @@
 
 ## Pith 工具与 MCP
 
-- 两个 MCP 口共用 `pith_tools::mcp::request`。清单正本是 `pith_tools/specs/`（按 agent-engine 的 `ToolSpec` 校验参数、补默认值），现在 34 件；Pith 工具自身不调语言模型。对话直接调 Rust，和 MCP 共用清单与实现。
-- 默认开关（`access.rs`）：Pith 自己那一列都开（写工具另按权限档），默认 33 件，`pith_save_chat` 关；外部各家免费的开，计费的 `pith_web_search` 和 `OPT_IN` 七件（`pith_map_patch`、六件改文献库）关，默认 26 件。设置页按 `GROUPS` 六类分组。
+- 两个 MCP 口共用 `pith_tools::mcp::request`。清单正本是 `pith_tools/specs/`（按 agent-engine 的 `ToolSpec` 校验参数、补默认值），现在 39 件；Pith 工具自身不调语言模型。对话直接调 Rust，和 MCP 共用清单与实现。
+- 默认开关（`access.rs`）：Pith 自己那一列都开（写工具另按权限档），默认 38 件，`pith_save_chat` 关；外部各家免费的开，六件计费联网工具和 `OPT_IN` 七件（`pith_map_patch`、六件改文献库）关，默认 26 件。设置页按 `GROUPS` 六类分组。
 - `pith_search`、`pith_activate` 不含 `Projects/`。`pith_read` 超过 8 MB 的退回、让用 `txt_read` 分段读。`pith_read_source` 按物理页码或段落位置，限长时交回 `next_passage` 接着读。
 - 本机 MCP：同一个可执行文件加 `--mcp`，标准输入输出逐行 JSON-RPC。GUI 启动、换 Studio 时写 `Studio/CLI/bin/pith-mcp` 启动脚本（带非空的 `PITH_DATA_DIR`）。工具进程只打开现有库，缺库或待升级时请先开 App；不升级数据库。每 5 秒看工具列表变了就发 `notifications/tools/list_changed`。
 - 引擎工具另由 `pith_tools/engine.rs` 调 `engine`，按家缓存清单，`callers.json` 或 `engine` 二进制变了就清缓存。调用与路径规则见[引擎工具转出](decisions/agent.md#引擎工具的开关和转出)。
@@ -137,7 +139,7 @@
 
 - 程序自己调用的引擎编译进 App（包与 feature 见 [THIRD_PARTY.md](../THIRD_PARTY.md#引擎agent-engine)）。`src-tauri`、`crates/concept-engine`、`crates/pith-word` 钉同一个 agent-engine tag；开发中改引擎时在根 `Cargo.toml` 加 `[patch]` 指本机（`CLAUDE.md` 规则 10）。
 - 模型用的工具走 `engines.rs` 的 `engine` 子进程（最低 1.3.0），`engine call … --context -` 交 App、调用方、允许读的文件、密钥、账本底和覆盖项。对话的 `PDF-12`、`FILE-3` 和项目路径经 `engines::resolve` 换成真实路径；临时附件的路径在交回模型前换成编号；只出页图的工具只给能看图的模型。
-- 出新文件的工具只给项目主对话。对话和 MCP 的 Pith 家不给引擎的 `web_search`、`web_papers`、`web_fetch`、`web_find`（由 `pith_web_*` 代替，`engines::PITH_OWNED`）。付费放行见[引擎决定](decisions/engine.md)。
+- 出新文件的工具只给项目主对话。对话和 MCP 的 Pith 家不给引擎的 `web_search`、`web_papers`、`web_fetch`、`web_find`、`web_paper`、`web_citations`、`web_paper_pdf`、`web_crawl`、`web_map`（由 `pith_web_*` 代替，`engines::PITH_OWNED`）。付费放行见[引擎决定](decisions/engine.md)。
 - `engine_tools.rs` 经 `engine callers` 读写开关、经 `engine usage` 读次数和花费，改开关后清对话的清单缓存。整组开关一格一格改，中途 `engine` 报错就把这一轮改过的倒序改回去、交回原来那条错（`switch_all`）。
 - 真调走共用引擎账本，Pith 在月上限里汇入自己的账；模拟时账本底设为数据目录。
 
@@ -145,7 +147,7 @@
 
 - 九家接口（`gateway::Provider`），四种线协议：Anthropic Messages、OpenAI Responses（OpenAI、Meta）、Chat Completions（DeepSeek、阿里云、阶跃、Kimi、OpenRouter）、Gemini。
 - Agent 循环经 `gateway::meter::send` 按最坏情况查月上限，再调 `Model::send`。用量按 `gateway::catalog` 的价目记账，OpenRouter 回报实际费用时用回报值；人民币计价的按 `model.cny_per_usd` 折美元。
-- 月上限只有 `agent::usage::fits` 一处查：对话（含子代理）、导图小窗、阅读器侧栏、联网、入库的付费搜索和模型、引擎按次计费的工具、估价都调它，到了就不发（花钱卡也不放行）。账本是 `agent/usage.jsonl` 加引擎共用账本里 Pith 自己的 Mathpix 行（Tavily 那份不读）。
+- 月上限只有 `agent::usage::fits` 一处查：对话（含子代理）、导图小窗、阅读器侧栏、联网、入库的付费搜索和模型、引擎按次计费的工具、估价都调它，到了就不发（花钱卡也不放行）。账本是 `agent/usage.jsonl` 加引擎共用账本里 Pith 自己的 Mathpix 行（联网已在 Pith 账中记过）。
 - 占额（`Ledger::reserve_as`）：正在路上的占额记在 `agent/usage-held.jsonl`，读写都在 `agent/usage.lock` 的排他文件锁里，App 和本机 MCP 合起来算；等确认、联网都在锁外。`Hold` 结束、出错、取消时放掉；收回已退出进程和占了 6 小时以上的；拿不到锁（5 秒）、读写不了或文件损坏时付费调用先停。联网花钱卡同意后在锁里复核占额，过期了按当下重新占。
 - 账本写不进：这一笔留在进程里（回答底部标「$x 没记上账」），同一本账之后的付费调用先停，能写了先补记再放行。
 - 预设 = 模型 + 思考档 + 说明。「用在哪」（`model.slots`）给对话、导入文献库、子代理三档、导图、阅读各选一个；「导图」「阅读」空着或没密钥时退回「对话」。删掉正在用的预设不拦，格子清空照没设时退回。`presets::choose` 依次取这段对话换过的、「对话」格、「日常」、清单第一份。
@@ -208,7 +210,7 @@
 - 本机 PDF 用 `FILE-n`，文献库 PDF 用 `PDF-n`（附件号）。块不跨页，页码一律物理页码（从 1 起），页标签另给。
 - PDF 后台读字（`pdf::index`）逐页存、可续，扫描页本机识别。同一路径换了内容：读前、读后各核一次 SHA-256，对不上记「暂缺」、不切块；旧段落切自哪份内容记在 `kb_files.meta.cut`，对不上不开文件。暂缺的一小时后再排，`Sources/` 里的文件回来马上再排。
 - 页图给能看图的模型（`gateway::images`）：存成文件，对话只记 SHA-256；一次请求最多带最近 16 张。
-- 联网只在 Rust 里，做法以 `web/mod.rs` 开头为准。`pith_web_search` 调 engine-web 的 `web_search`（中文 DeepSeek、后备千帆，别的 Parallel）和 `web_papers`（OpenAlex），首页和 MCP 的结果存快照进 `Sources/Web/search/`、进原文层、每条一个 `[W..]`；网址记入 `SeenUrls` 供 `pith_web_fetch` 取（只取这一支出现过的，守 robots.txt，不取本机和内网；真接口用 `via: "auto"`，本机取不到时换付费后备）。Pith 调 `web_search` 一律 `depth: fast`；论文的时限按出版年份。按次付费的过月上限和 `perms::Spend`，记入 Pith 用量账（`chat_web`）并同步写引擎账本，钱进这一回的 `Outcome.cost_usd`。
+- 联网只在 Rust 里，做法以 `web/mod.rs` 开头为准。`pith_web_search` 调 engine-web 的 `web_search`（中文 DeepSeek、后备千帆，别的 Parallel）和 `web_papers`（OpenAlex），首页和 MCP 的结果存快照进 `Sources/Web/search/`、进原文层、每条一个 `[W..]`；网址记入 `SeenUrls` 供 `pith_web_fetch` 取（只取这一支出现过的，守 robots.txt，不取本机和内网；真接口用 `via: "auto"`，本机取不到时换付费后备）。Pith 调 `web_search` 一律 `depth: fast`；论文的时限按出版年份。三件 OpenAlex 工具取题录、引用关系和缓存 PDF，条目沿用搜索快照，PDF 原件按页切块；Tavily 只用于爬站及列网址，爬站存引擎返回的 Markdown 快照（可能截短），列网址只登记 SeenUrls。按次付费的过月上限和 `perms::Spend`，记入 Pith 用量账（`chat_web`）并同步写引擎账本，钱进这一回的 `Outcome.cost_usd`。
 - 联网补全：只发标识和题名；没打开时 Rust 拒绝联网；读库、联网、写库分开拿锁。填了 OpenAlex 密钥时有 DOI 的条目另经 engine-web 免费取单篇，存 `item_openalex`；启动、填密钥、打开补全时后台把缺记录的排进队列补旧，不在后台花钱。
 
 ## 本机服务
