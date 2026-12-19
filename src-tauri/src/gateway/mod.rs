@@ -165,6 +165,7 @@ pub enum Part {
     Text {
         text: String,
     },
+    Image { image: images::Image },
     /// 思考（摘要）。`opaque` 是回放要的私有数据
     Reasoning {
         text: String,
@@ -252,6 +253,7 @@ impl Request {
                 Part::Text { text } | Part::Reasoning { text, .. } => est(text),
                 Part::ToolCall { input, .. } => est(&input.to_string()) + 8,
                 Part::ToolResult { output, images, .. } => est(output) + 8 + images.len() as u64 * images::TOKENS_PER_IMAGE,
+                Part::Image { .. } => images::TOKENS_PER_IMAGE,
                 Part::Native { opaque } => est(&opaque.data.to_string()) / 2,
             })
             .sum();

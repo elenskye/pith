@@ -1,0 +1,467 @@
+//! 对话附件只记路径；图片另外留一份给模型看的图。
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use tauri::State;
+use tauri_plugin_opener::OpenerExt;
+
+use super::refs::Ref;
+use crate::project::roots::Fence;
+use crate::{AppHandle, AppState};
+
+pub fn kind(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "pdf" => "pdf",
+        "doc" | "docx" | "docm" | "dot" | "dotx" | "dotm" | "odt" | "pages" => "word",
+        "xls" | "xlsx" | "xlsm" | "xlsb" | "xltx" | "ods" | "numbers" | "csv" | "tsv" => "excel",
+        "html" | "htm" | "xhtml" => "web",
+        "txt" | "text" | "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdwn" | "epub" | "srt" | "vtt" | "rtf"
+        | "log" | "json" | "jsonl" | "xml" | "yaml" | "yml" | "toml" | "ini" | "sql" | "rs" | "py" | "js" | "jsx" | "ts" | "tsx" | "ipynb"
+        | "java" | "kt" | "c" | "cpp" | "cxx" | "cc" | "h" | "hpp" | "cs" | "go" | "swift" | "m" | "mm" | "sh" | "zsh" | "ps1" | "bat" | "rb" | "r" | "php" | "lua" | "pl" | "css" | "tex" => "txt",
+        e if crate::kb::images::EXTENSIONS.contains(&e) => "image",
+        _ => return None,
+    })
+}
+
+pub fn check(fence: &Fence, path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("拿不到本机文件路径。".into());
+    }
+    let path = path.canonicalize().map_err(|_| format!("找不到「{}」了。", path.file_name().unwrap_or_default().to_string_lossy()))?;
+    fence.check_file(&path)?;
+    if !path.is_file() {
+        return Err("只能附文件。".into());
+    }
+    kind(&path).ok_or("这种文件还不能读。")?;
+    Ok(path)
+}
+
+#[derive(Serialize)]
+pub struct File {
+    path: String,
+    title: String,
+    image: bool,
+}
+
+#[derive(Serialize)]
+pub struct Dropped {
+    files: Vec<File>,
+    errors: Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+fn pasteboard_paths(board: &objc2_app_kit::NSPasteboard) -> Vec<PathBuf> {
+    use objc2_app_kit::NSPasteboardTypeFileURL;
+    use objc2_foundation::NSURL;
+    board.pasteboardItems().into_iter().flat_map(|items| {
+        items.iter().filter_map(|item| {
+            let text = item.stringForType(unsafe { NSPasteboardTypeFileURL })?;
+            let url = NSURL::URLWithString(&text)?;
+            if !url.isFileURL() { return None; }
+            Some(PathBuf::from(url.path()?.to_string()))
+        }).collect::<Vec<_>>()
+    }).collect()
+}
+
+/// 网页给的名字和剪贴板里的路径是不是同一个：中文、重音的写法（NFC / NFD）两边可能不同
+#[cfg(target_os = "macos")]
+fn same_name(a: &str, b: &str) -> bool {
+    use objc2_foundation::NSString;
+    let norm = |s: &str| NSString::from_str(s).precomposedStringWithCanonicalMapping().to_string();
+    a == b || norm(a) == norm(b)
+}
+
+#[tauri::command]
+pub fn chat_attach_drop(window: crate::WebviewWindow, state: State<AppState>, names: Vec<String>) -> Result<Dropped, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardNameDrag};
+        let board = NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag });
+        let mut paths = pasteboard_paths(&board);
+        let fence = state.with_db(|c| Ok(crate::project::fence(c, &state.paths.root)))?;
+        let mut result = Dropped { files: Vec::new(), errors: Vec::new() };
+        for name in names {
+            let Some(i) = paths.iter().position(|p| p.file_name().is_some_and(|n| same_name(&n.to_string_lossy(), &name))) else {
+                result.errors.push("拿不到本机文件路径。".into());
+                continue;
+            };
+            match check(&fence, &paths.remove(i)) {
+                Ok(path) => result.files.push(File { title: path.file_name().unwrap().to_string_lossy().into_owned(),
+                    image: kind(&path) == Some("image"), path: path.to_string_lossy().into_owned() }),
+                Err(e) => result.errors.push(e),
+            }
+        }
+        // 从 Finder 拖完窗口还在后面，自己到前面来：接着打字、点发送不用先点一下激活
+        let _ = window.set_focus();
+        Ok(result)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, state, names);
+        Err("这个系统还不支持拖入附件。".into())
+    }
+}
+
+#[tauri::command]
+pub fn chat_attach_exists(state: State<AppState>, paths: Vec<String>) -> Result<Vec<bool>, String> {
+    let fence = state.with_db(|c| Ok(crate::project::fence(c, &state.paths.root)))?;
+    Ok(paths.iter().map(|p| check(&fence, Path::new(p)).is_ok()).collect())
+}
+
+#[tauri::command]
+pub fn chat_attach_open(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    let fence = state.with_db(|c| Ok(crate::project::fence(c, &state.paths.root)))?;
+    let path = check(&fence, Path::new(&path))?;
+    app.opener().open_path(path.to_string_lossy().into_owned(), None::<&str>).map_err(|_| "打不开附件。".into())
+}
+
+pub async fn prepare_refs(state: &AppState, refs: Option<Vec<Ref>>) -> Result<Vec<Ref>, String> {
+    let mut refs = refs.unwrap_or_default();
+    if !refs.iter().any(|r| r.kind == "file") {
+        return Ok(refs);
+    }
+    let fence = state.with_db(|c| Ok(crate::project::fence(c, &state.paths.root)))?;
+    let images = state.paths.chat_images.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        prepare(&fence, &images, &mut refs)?;
+        Ok(refs)
+    }).await.map_err(|_| "附件准备失败。".to_string())?
+}
+
+pub fn prepare(fence: &Fence, images: &Path, refs: &mut [Ref]) -> Result<(), String> {
+    if refs.iter().filter(|r| r.kind == "file").count() > 10 {
+        return Err("一句最多附 10 个文件。".into());
+    }
+    for r in refs.iter_mut().filter(|r| r.kind == "file") {
+        let path = check(fence, Path::new(r.path.as_deref().unwrap_or("")))?;
+        r.uid.clear();
+        r.title = path.file_name().unwrap().to_string_lossy().into_owned();
+        r.path = Some(path.to_string_lossy().into_owned());
+        r.image = None;
+    }
+    let pictures = refs.iter_mut().filter(|r| r.kind == "file" && r.path.as_deref().and_then(|p| kind(Path::new(p))) == Some("image")).collect::<Vec<_>>();
+    if pictures.len() > 8 {
+        return Err("一句最多附 8 张图片。".into());
+    }
+    for r in pictures {
+        let path = Path::new(r.path.as_deref().unwrap());
+        let (bytes, media) = match crate::web::shrink_checked(path).map_err(|e| { eprintln!("附件图片缩不了：{e}"); "图片缩不了。" })? {
+            Some(b) => (b, "image/jpeg"),
+            None => {
+                let bytes = std::fs::read(path).map_err(|_| "读不了图片。")?;
+                let (mut bytes, mut ext) = crate::kb::images::usable(&bytes).map_err(|_| "图片转不了。")?;
+                // Word、Excel 插图只认 PNG、JPEG、GIF。WebP 的缩图也存成 JPEG。
+                if ext == "webp" {
+                    bytes = crate::kb::images::to_jpeg(&bytes).map_err(|_| "图片转不了。")?;
+                    ext = "jpg";
+                }
+                let media = match ext { "png" => "image/png", "gif" => "image/gif", _ => "image/jpeg" };
+                (bytes, media)
+            }
+        };
+        if bytes.len() > 3_500_000 { return Err("图片太大，缩不了。".into()); }
+        r.image = Some(crate::gateway::images::save(images, bytes, media, "").map_err(|_| "存不了附件图片。")?);
+    }
+    Ok(())
+}
+
+pub fn tools(refs: &[Ref]) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in refs.iter().filter(|r| r.kind == "file") {
+        let Some(k) = r.path.as_deref().and_then(|p| kind(Path::new(p))) else { continue };
+        if k == "image" { continue; }
+        let actions: &[&str] = if k == "web" { &["extract"] } else { &["read", "find"] };
+        for action in actions {
+            let name = format!("{k}_{action}");
+            if !out.contains(&name) { out.push(name); }
+        }
+    }
+    out
+}
+
+pub fn note(refs: &[Ref], image_sent: impl Fn(&Ref) -> bool) -> Option<String> {
+    let list: Vec<_> = refs.iter().filter(|r| r.kind == "file").map(|r| {
+        let k = r.path.as_deref().and_then(|p| kind(Path::new(p))).unwrap_or("txt");
+        let how = if k == "image" {
+            if image_sent(r) { "图片在后面。".into() } else { "图片已不再发，要看请站主重新拖入。".into() }
+        } else if k == "web" { format!("HTML 文档，用 web_extract，file 写 {}。", r.uid) } else { format!("{k} 文档，用 {k}_read，file 写 {}。", r.uid) };
+        format!("{}「{}」（{how}）", r.uid, r.title)
+    }).collect();
+    (!list.is_empty()).then(|| format!("（站主附了：{}）", list.join("、")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::{body, compact, refs, run, store};
+    use crate::db::tests::{memory_db, temp_dir};
+    use crate::engines::{Caller, Scope};
+    use crate::gateway::{Part, images};
+    use crate::paths::DataPaths;
+    use serde_json::json;
+
+    fn file_ref(path: &Path) -> Ref {
+        Ref { kind: "file".into(), uid: String::new(), title: path.file_name().unwrap().to_string_lossy().into_owned(),
+            path: Some(path.to_string_lossy().into_owned()), image: None }
+    }
+
+    #[test]
+    fn attachment_fence_checks_real_files_again() {
+        let dir = temp_dir("attach-fence");
+        let home = dir.join("home");
+        let data = home.join("custom-data");
+        let studio = data.join("Studio");
+        let fence = Fence::new(&home, &data, &studio);
+        for (rel, allowed) in [
+            ("Zotero/a.txt", false), ("Pith/a.txt", false), ("Pith Dev/a.txt", false),
+            ("custom-data/a.txt", false), ("Library/Application Support/a.txt", false),
+            ("Library/Mobile Documents/Cloud/a.txt", true), ("Library/CloudStorage/Cloud/a.txt", true),
+            (".config/a.txt", false), ("custom-data/Studio/Notes/a.txt", true),
+            ("Documents/a.txt", true), ("Documents/a.nonsense", false), ("Documents/a.pptx", false),
+        ] {
+            let p = home.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "文字").unwrap();
+            assert_eq!(check(&fence, &p).is_ok(), allowed, "{rel}");
+        }
+        assert!(check(&fence, &home.join("Documents")).is_err());
+        #[cfg(unix)]
+        {
+            let link = home.join("Documents/link.txt");
+            std::os::unix::fs::symlink(home.join("Zotero/a.txt"), &link).unwrap();
+            assert!(check(&fence, &link).is_err());
+            let p = check(&fence, &home.join("Documents/a.txt")).unwrap();
+            std::fs::remove_file(&p).unwrap();
+            std::os::unix::fs::symlink(home.join("Zotero/a.txt"), &p).unwrap();
+            assert!(check(&fence, &p).is_err());
+        }
+    }
+
+    #[test]
+    fn attachment_numbers_follow_branch_and_retries_and_survive_compaction() {
+        let dir = temp_dir("attach-branch");
+        let db = std::sync::Mutex::new(memory_db());
+        let uid = {
+            let c = db.lock().unwrap();
+            let uid = store::create(&c, "附件", "t").unwrap();
+            let a = file_ref(&dir.join("a.txt"));
+            let b = file_ref(&dir.join("b.pdf"));
+            let mut pic = file_ref(&dir.join("image.png"));
+            pic.image = Some(images::save(&dir, vec![1, 2, 3], "image/png", "").unwrap());
+            for (i, files) in [vec![a.clone()], vec![a, b, pic]].into_iter().enumerate() {
+                let conv = store::get(&c, &uid).unwrap();
+                let you = body::you_body_with(&c, &dir, &conv, "读附件", "2026-12-19", None, None, &files).unwrap();
+                assert_eq!(you["refs"][0]["uid"], "ATT-1");
+                if i == 1 {
+                    assert_eq!(you["refs"][1]["uid"], "ATT-2");
+                    assert_eq!(you["refs"][2]["uid"], "ATT-3");
+                }
+                store::add_message(&c, &uid, "you", &you, "t").unwrap();
+                store::add_message(&c, &uid, "pith", &json!({"paragraphs":["读好"]}), "t").unwrap();
+            }
+            uid
+        };
+        let (first, second, saved) = {
+            let c = db.lock().unwrap();
+            let conv = store::get(&c, &uid).unwrap();
+            let second = conv.messages[2].clone();
+            let (block, _) = compact::block(&c, "摘要", &conv.messages, &super::super::evidence::app_reads).unwrap();
+            assert!(block.contains("ATT-1") && block.contains("ATT-2"));
+            assert!(refs::named(&conv).is_empty());
+            assert!(refs::read(&c, &conv, "ATT-1").is_err());
+            (conv.messages[0].clone(), second.position, second.body)
+        };
+        let ask = run::Retry { position: second, text: "读附件".into(), command: None, env: None,
+            refs: serde_json::from_value(saved["refs"].clone()).unwrap() };
+        run::retry_in(&db, &dir, &uid, &ask, "2026-12-20", "t", || {}).unwrap();
+        {
+            let c = db.lock().unwrap();
+            let conv = store::get(&c, &uid).unwrap();
+            assert_eq!(conv.messages.last().unwrap().body, saved);
+        }
+        let position = store::get(&db.lock().unwrap(), &uid).unwrap().messages.last().unwrap().position;
+        run::retry_in(&db, &dir, &uid, &run::Retry { position, text: "再读一次".into(), ..ask }, "2026-12-20", "t", || {}).unwrap();
+        let c = db.lock().unwrap();
+        let conv = store::get(&c, &uid).unwrap();
+        assert_eq!(conv.messages.last().unwrap().body["refs"], saved["refs"]);
+        store::add_variant(&c, &uid, first.position, "另一支", &json!({"text":"另一支"}), "t").unwrap();
+        let conv = store::get(&c, &uid).unwrap();
+        assert!(refs::attachments(&conv.messages).is_empty());
+        let ref_c = file_ref(&dir.join("c.txt"));
+        assert_eq!(refs::numbered(&conv, &[ref_c])[0].uid, "ATT-1");
+        assert!(crate::engines::resolve(&c, &DataPaths::new(dir.join("data")), &Scope::default(), "ATT-2").is_err());
+    }
+
+    #[test]
+    fn attachment_engine_reads_current_text_and_csv_and_reports_deleted() {
+        let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else { return };
+        let dir = temp_dir("attach-engine");
+        let paths = DataPaths::new(dir.join("data"));
+        let txt = dir.join("words.txt");
+        let csv = dir.join("table.csv");
+        std::fs::write(&txt, "最初文字").unwrap();
+        std::fs::write(&csv, "word,value\naccess,42\n").unwrap();
+        let c = std::sync::Mutex::new(memory_db());
+        let mut refs = [file_ref(&txt), file_ref(&csv)];
+        let fence = Fence::new(&dir, &paths.root, &paths.root.join("Studio"));
+        prepare(&fence, &paths.chat_images, &mut refs).unwrap();
+        refs[0].uid = "ATT-1".into();
+        refs[1].uid = "ATT-2".into();
+        let scope = Scope { attachments: refs.to_vec(), ..Default::default() };
+        let caller = Caller { catalog: std::sync::Arc::new(catalog),
+            resolve: Box::new(|id| crate::engines::resolve(&c.lock().unwrap(), &paths, &scope, id)),
+            mathpix: Box::new(|| None), meter: None, images: paths.chat_images.clone(), ledger: Some("off".into()) };
+        std::fs::write(&txt, "修改后的文字").unwrap();
+        let out = caller.call("txt_read", &json!({"file":"att-1"}), false, &|| false, None).unwrap();
+        assert!(out.text.contains("修改后的文字") && !out.text.contains("最初文字"));
+        let out = caller.call("excel_read", &json!({"file":"ATT-2"}), false, &|| false, None).unwrap();
+        assert!(out.text.contains("42"), "{}", out.text);
+        let project = dir.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let files = crate::project::read::Files::new(vec![(project.canonicalize().unwrap(), true)]);
+        let before = std::fs::read(&txt).unwrap();
+        let edited = caller.call("txt_edit", &json!({"file":"ATT-1","edits":[{"old":"修改后的文字","new":"新稿"}]}), false, &|| false, None).unwrap();
+        crate::project::write::place(&files, &edited.outputs, edited.source.as_deref(), edited.save_as.as_deref(), &|_| Ok(())).unwrap();
+        assert_eq!(std::fs::read(&txt).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(project.join("words.txt")).unwrap().trim(), "新稿");
+        std::fs::remove_file(&txt).unwrap();
+        let e = caller.call("txt_read", &json!({"file":"ATT-1"}), false, &|| false, None).unwrap_err();
+        assert!(e.contains("words.txt") && e.contains("重新拖"));
+    }
+
+    #[test]
+    fn attachment_external_project_source_is_never_overwritten() {
+        let dir = temp_dir("attach-project");
+        let root = dir.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let source = dir.join("original.txt");
+        std::fs::write(&source, b"original").unwrap();
+        let source = source.canonicalize().unwrap();
+        let files = crate::project::read::Files::new(vec![(root.canonicalize().unwrap(), true)]);
+        let outputs = [crate::engines::Output { filename: "original.txt".into(), mime_type: "text/plain".into(), bytes: b"changed".to_vec() }];
+        assert!(super::super::opened::target(&files, Some(&source), None).is_none());
+        assert!(super::super::opened::target(&files, Some(&source), source.to_str()).is_none());
+        assert!(crate::project::write::place(&files, &outputs, Some(&source), source.to_str(), &|_| Ok(())).is_err());
+        use crate::project::undo;
+        let data = dir.join("data");
+        let rec = undo::git_for_tests().then(|| undo::Recorder::new(&data, "attach-project", vec![files.root.clone()]));
+        crate::project::write::place(&files, &outputs, Some(&source), None, &|_| {
+            if let Some(rec) = &rec { rec.ensure(); }
+            Ok(())
+        }).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), b"original");
+        assert_eq!(std::fs::read(root.join("original.txt")).unwrap(), b"changed");
+        if let Some(rec) = rec {
+            assert_eq!(undo::undo(&data, &rec.finish().unwrap(), false).unwrap(), undo::Undone::Done(1));
+            assert!(!root.join("original.txt").exists());
+            assert_eq!(std::fs::read(&source).unwrap(), b"original");
+        }
+    }
+
+    #[test]
+    fn attachment_image_history_hydrates_caps_strips_and_sweeps() {
+        let dir = temp_dir("attach-images");
+        let c = memory_db();
+        let uid = store::create(&c, "图", "t").unwrap();
+        let mut r = file_ref(&dir.join("pic.png"));
+        r.image = Some(images::save(&dir, vec![1, 2, 3], "image/png", "").unwrap());
+        let conv = store::get(&c, &uid).unwrap();
+        let you = body::you_body_with(&c, &dir, &conv, "看图", "2026-12-19", None, None, &[r]).unwrap();
+        store::add_message(&c, &uid, "you", &you, "t").unwrap();
+        let conv = store::get(&c, &uid).unwrap();
+        let mut history = body::history(&conv);
+        images::hydrate(&mut history, &dir);
+        let Part::Image { image } = &history[0].parts[1] else { panic!() };
+        assert_eq!(image.data.as_deref(), Some(&vec![1, 2, 3]));
+        assert_eq!(image.label, "附件 ATT-1「pic.png」");
+        let (block, _) = compact::block(&c, "摘要", &conv.messages, &super::super::evidence::app_reads).unwrap();
+        assert!(block.contains("ATT-1") && block.contains("重新拖入"));
+        let mut mixed = history.clone();
+        mixed.push(crate::gateway::Message { role: crate::gateway::Role::User, parts: vec![Part::ToolResult {
+            call_id: "c".into(), output: "页图".into(), is_error: false, loaded: vec![], images: vec![image.clone()],
+        }] });
+        images::cap(&mut mixed, 1);
+        assert!(matches!(&mixed[0].parts[1], Part::Text { text } if text.contains("没再发")));
+        images::strip(&mut history);
+        assert!(matches!(&history[0].parts[1], Part::Text { text } if text.contains("看不了")));
+        assert_eq!(images::sweep_older(&c, &dir, std::time::Duration::ZERO).unwrap(), 0);
+        store::delete(&c, &uid).unwrap();
+        assert_eq!(images::sweep_older(&c, &dir, std::time::Duration::ZERO).unwrap(), 1);
+    }
+
+    #[test]
+    fn attachment_image_slots_can_use_the_converted_copy() {
+        let dir = temp_dir("attach-image-slots");
+        let paths = DataPaths::new(dir.join("data"));
+        let source = dir.join("image.heic");
+        std::fs::write(&source, "原图".as_bytes()).unwrap();
+        let mut r = file_ref(&source);
+        r.uid = "ATT-1".into();
+        let image = images::save(&paths.chat_images, vec![1, 2, 3], "image/jpeg", "附件 ATT-1").unwrap();
+        let saved = images::file(&paths.chat_images, &image.sha256, &image.media_type);
+        r.image = Some(image);
+        let scope = Scope { attachments: vec![r], ..Default::default() };
+        let c = memory_db();
+        for (tool, mut input) in [
+            ("word_image", json!({"ops":[{"src":"ATT-1"}]})),
+            ("excel_image", json!({"add":[{"path":"att-1"}]})),
+            ("word_create", json!({"doc":{"type":"picture","src":"ATT-1"}})),
+        ] {
+            let slots = crate::engines::file_slots(tool, &mut input);
+            assert_eq!(slots.len(), 1);
+            assert_eq!(crate::engines::resolve(&c, &paths, &scope, slots[0].as_str().unwrap()).unwrap(), saved);
+        }
+        std::fs::remove_file(source).unwrap();
+        assert!(crate::engines::resolve(&c, &paths, &scope, "att-1").is_err());
+    }
+
+    #[test]
+    fn attachment_limits_are_enforced_before_preparing_images() {
+        let dir = temp_dir("attach-limits");
+        let fence = Fence::new(&dir, &dir.join("data"), &dir.join("studio"));
+        let path = dir.join("pic.png");
+        std::fs::write(&path, "不需要真的图片").unwrap();
+        let mut too_many = vec![file_ref(&path); 11];
+        assert!(prepare(&fence, &dir.join("images"), &mut too_many).unwrap_err().contains("10"));
+        let mut too_many = vec![file_ref(&path); 9];
+        assert!(prepare(&fence, &dir.join("images"), &mut too_many).unwrap_err().contains("8"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attachment_prepares_and_keeps_a_scaled_image() {
+        // 2000×2 的纯黑 RGB PNG。
+        let png = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x07\xd0\x00\x00\x00\x02\x08\x02\x00\x00\x00\x8f\x0b\xd0\x84\x00\x00\x00\x23\x49\x44\x41\x54\x78\x9c\xed\xc1\x31\x01\x00\x00\x00\xc2\xa0\xf5\x4f\x6d\x0d\x0f\xa0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xe0\xc1\x00\x2e\xe2\x00\x01\x06\xfa\x0a\xfc\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+        let dir = temp_dir("attach-shrink");
+        let path = dir.join("pic.png");
+        std::fs::write(&path, png).unwrap();
+        let fence = Fence::new(&dir, &dir.join("data"), &dir.join("studio"));
+        let images = dir.join("chat-images");
+        let mut refs = [file_ref(&path)];
+        prepare(&fence, &images, &mut refs).unwrap();
+        let image = refs[0].image.as_ref().unwrap();
+        assert_eq!(image.media_type, "image/jpeg");
+        let saved = images.join(format!("{}.jpg", image.sha256));
+        let dims = std::process::Command::new("/usr/bin/sips").args(["-g", "pixelWidth"]).arg(&saved).output().unwrap();
+        assert!(String::from_utf8_lossy(&dims.stdout).contains("1568"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(saved.is_file());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attachment_named_pasteboard_returns_file_url() {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
+        use objc2_foundation::{NSString, NSURL};
+        let name = NSString::from_str(&format!("pith-attach-test-{}", std::process::id()));
+        let board = NSPasteboard::pasteboardWithName(&name);
+        board.clearContents();
+        let path = "/tmp/合成 附件.txt";
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        assert!(board.setString_forType(&url.absoluteString().unwrap(), unsafe { NSPasteboardTypeFileURL }));
+        assert_eq!(pasteboard_paths(&board), vec![PathBuf::from(path)]);
+        assert!(same_name("re\u{301}sume\u{301}.txt", "r\u{e9}sum\u{e9}.txt") && !same_name("a.txt", "b.txt"));
+        board.clearContents();
+    }
+}

@@ -222,7 +222,7 @@ const confrontReply: ChatBody = {
 
 const chats: Chat[] = [
   { uid: "c-wn", title: Q, skill: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
-    { position: 1, author: "you", body: { text: Q }, createdAt: ago(0.02) },
+    { position: 1, author: "you", body: { refs: [{ kind: "file", uid: "ATT-1", title: "已移走的笔记.txt", path: "/Users/mock/missing/已移走的笔记.txt" }], text: Q }, createdAt: ago(0.02) },
     { position: 2, author: "pith", body: firstReply, createdAt: ago(0.01) },
   ] },
   // 对峙 Hook（3.4.0 第 4 期）：标了结论先被退回，派 auditor 对峙两轮，回答下面单独一块「反方」（截图看）
@@ -353,9 +353,16 @@ function planReply(text: string): Turn | null {
 
 /** @ 了以前的对话（2.0.0 第 11 期）：先读那一段，再接着说 */
 function refReply(refs: ChatRef[]): Turn | null {
-  const r = refs[0];
+  const r = refs.find((r) => r.kind === "file") ?? refs[0];
   if (!r) return null;
-  const gone = r.kind === "chat" ? !chats.some((c) => c.uid === r.uid) : false;
+  if (r.kind === "file") {
+    const files = refs.filter((x) => x.kind === "file");
+    return scripted(
+      [...files.map((x) => ({ agent: "read", text: `读了 ${x.title}` })), { agent: "write", text: "写好了" }],
+      [`已经读了附件${files.map((x) => `「${x.title}」`).join("、")}，这是文件中的内容摘要。`], {},
+    );
+  }
+  const gone = !chats.some((c) => c.uid === r.uid);
   if (gone) return plain(`「${r.title}」那段对话已经删了，读不到。`);
   const old = chats.find((c) => c.uid === r.uid);
   const first = old?.messages.find((m) => m.author === "you")?.body.text ?? r.title;
@@ -886,6 +893,9 @@ const effective = (c: Chat) => ((c.presetEffective = c.preset && hasPreset(c.pre
 const find = (u: unknown) => effective(chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })());
 const say = (c: Chat, text: string, command: string | null = null, refs: ChatRef[] = []) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
+  const earlier = c.messages.flatMap((m) => m.body.refs ?? []).filter((r) => r.kind === "file");
+  let next = Math.max(0, ...earlier.map((r) => Number(r.uid.slice(4)))) + 1;
+  refs = refs.map((r) => r.kind === "file" ? { ...r, uid: earlier.find((a) => a.path === r.path)?.uid ?? `ATT-${next++}` } : r);
   c.messages.push({ position: nextPos(c), author: "you", body: { text, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
   const { beats, body, after, ask }: Turn = refReply(refs) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? workReply(c, text) ?? spendReply(text) ?? reply(text);
   sims.set(c.uid, { conv: c.uid, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
@@ -983,7 +993,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     g.versions[g.shown] = c.messages.slice(k);
     const old = c.messages[k];
     c.messages = c.messages.slice(0, k);
-    say(c, String(text ?? "").trim() || old.body.text || "", old.body.command ?? null);
+    say(c, String(text ?? "").trim() || old.body.text || "", old.body.command ?? null, old.body.refs ?? []);
     g.versions.push(c.messages.slice(k));
     g.shown = g.versions.length - 1;
     fs.set(k, g);

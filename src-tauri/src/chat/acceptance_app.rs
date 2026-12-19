@@ -233,7 +233,7 @@ impl Driver {
 
     fn start(&self, text: &str, project: Option<&str>, command: Option<&str>) -> String {
         println!("\n  > {}{text}", command.map(|c| format!("/{c} ")).unwrap_or_default());
-        let conv = ok("开对话", super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), project.map(str::to_string), command.map(str::to_string), None, None));
+        let conv = ok("开对话", tauri::async_runtime::block_on(super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), project.map(str::to_string), command.map(str::to_string), None, None)));
         self.scene.borrow_mut().convs.push(conv.uid.clone());
         self.settle(&conv.uid);
         conv.uid
@@ -246,7 +246,7 @@ impl Driver {
         // 上一回刚收尾、位置还没放开：等一下再发
         let mut tries = 0;
         loop {
-            match super::commands::chat_send(self.h(), self.state(), self.app.state(), conv.into(), text.into(), command.map(str::to_string), None) {
+            match tauri::async_runtime::block_on(super::commands::chat_send(self.h(), self.state(), self.app.state(), conv.into(), text.into(), command.map(str::to_string), None)) {
                 Ok(_) => break,
                 Err(e) if e == super::run::BUSY && tries < 20 => {
                     tries += 1;

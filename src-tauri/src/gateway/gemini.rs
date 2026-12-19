@@ -83,6 +83,12 @@ fn user_parts(m: &Message, names: &HashMap<String, String>) -> Vec<Value> {
                     }
                 }
             }
+            Part::Image { image } => {
+                if let Some(d) = image.base64() {
+                    texts.push(json!({"text": format!("（{}）", image.label)}));
+                    texts.push(json!({"inlineData": {"mimeType": image.media_type, "data": d}}));
+                }
+            }
             Part::Text { text } if !text.is_empty() => texts.push(json!({ "text": text })),
             _ => {}
         }

@@ -115,7 +115,7 @@ fn only_named_conversations_can_be_read_and_their_citations_still_open() {
     assert!(refs::read(&c, &store::get(&c, &me).unwrap(), &old).unwrap_err().contains("只能读站主"));
 
     // 点名了：站主的原话、最后的回答（原来的编号）、证据账
-    let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into() };
+    let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into(), path: None, image: None };
     let conv = store::get(&c, &me).unwrap();
     let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着上次的说", "2026-12-05", None, None, std::slice::from_ref(&named)).unwrap();
     assert!(you["sent"].as_str().unwrap().contains(&format!("uid: {old}")) && you["refs"][0]["uid"] == old.as_str());
@@ -148,7 +148,7 @@ fn a_named_conversation_lists_only_the_evidence_of_the_branch_it_shows() {
     run::save_reply(&c, &old, "pith", None, &json!({ "paragraphs": ["没读原文的回答"] }), NOW).unwrap();
     assert!(evidence::list(&c, &old).unwrap().iter().any(|e| e.key == format!("P{p}")), "库里的账还记着那一支读的");
     let me = store::create(&c, "接着聊", NOW).unwrap();
-    let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into() };
+    let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into(), path: None, image: None };
     let conv = store::get(&c, &me).unwrap();
     let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着上次的说", "2026-12-05", None, None, std::slice::from_ref(&named)).unwrap();
     store::add_message(&c, &me, "you", &you, NOW).unwrap();
@@ -177,7 +177,7 @@ fn a_project_conversation_reads_another_projects_conversation_read_only() {
     let projects_of = |c: &Connection| (projects::of_conversation(c, &old).unwrap().map(|p| p.uid), projects::of_conversation(c, &me).unwrap().map(|p| p.uid), projects::list(c).unwrap().len());
     let (before, owners) = (rows(&c), projects_of(&c));
 
-    let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into() };
+    let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into(), path: None, image: None };
     let conv = store::get(&c, &me).unwrap();
     let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着那边的说", "2026-12-05", None, Some("（项目的环境）"), std::slice::from_ref(&named)).unwrap();
     store::add_message(&c, &me, "you", &you, NOW).unwrap();
@@ -195,7 +195,7 @@ fn the_dev_brain_reads_the_named_conversation_with_the_tool() {
     let old = old_conversation(&c, p);
     let me = store::create(&c, "接着聊", NOW).unwrap();
     let env = RefEnv { db: DbEnv(Mutex::new(c)), me: me.clone() };
-    let named = refs::Ref { kind: "chat".into(), uid: old, title: "斯密为什么说分工受市场范围限制".into() };
+    let named = refs::Ref { kind: "chat".into(), uid: old, title: "斯密为什么说分工受市场范围限制".into(), path: None, image: None };
     let (o, _) = answer(&env, &me, "接着上次的说", &[named]);
     assert!(o.steps.iter().any(|s| s.agent == "read" && s.text.starts_with("读了以前的「斯密")), "{:?}", o.steps);
     assert!(o.text.contains("读了那一段") && o.text.contains(&format!("[P{p}]")), "{}", o.text);

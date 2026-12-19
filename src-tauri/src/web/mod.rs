@@ -1028,25 +1028,31 @@ pub fn for_model(web: &Web, im: &store::Image, label: &str) -> Option<Image> {
     crate::gateway::images::save(&web.images_dir, bytes, media_type, label).ok()
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn shrink(path: &Path) -> Option<Vec<u8>> {
-    let dims = std::process::Command::new("/usr/bin/sips").args(["-g", "pixelWidth", "-g", "pixelHeight"]).arg(path).output().ok()?;
+    shrink_checked(path).ok().flatten()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn shrink_checked(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let dims = std::process::Command::new("/usr/bin/sips").args(["-g", "pixelWidth", "-g", "pixelHeight"]).arg(path).output().map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&dims.stdout);
-    let side = text.lines().filter_map(|l| l.split(':').nth(1)?.trim().parse::<u32>().ok()).max()?;
+    let side = text.lines().filter_map(|l| l.split(':').nth(1)?.trim().parse::<u32>().ok()).max().ok_or("读不了图片大小。")?;
     let big = std::fs::metadata(path).map(|m| m.len() > 3_500_000).unwrap_or(false);
     if side <= 1568 && !big {
-        return None;
+        return Ok(None);
     }
-    let out = std::env::temp_dir().join(format!("pith-web-image-{}.jpg", crate::common::new_uid().ok()?));
-    let ok = std::process::Command::new("/usr/bin/sips").args(["-Z", "1568", "-s", "format", "jpeg", "-s", "formatOptions", "80"]).arg(path).arg("--out").arg(&out).output().ok()?.status.success();
-    let bytes = ok.then(|| std::fs::read(&out).ok()).flatten();
+    let out = std::env::temp_dir().join(format!("pith-web-image-{}.jpg", crate::common::new_uid()?));
+    let result = std::process::Command::new("/usr/bin/sips").args(["-Z", "1568", "-s", "format", "jpeg", "-s", "formatOptions", "80"]).arg(path).arg("--out").arg(&out).output();
+    let bytes = result.map_err(|e| e.to_string()).and_then(|o| {
+        if o.status.success() { std::fs::read(&out).map_err(|e| e.to_string()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()) }
+    });
     let _ = std::fs::remove_file(&out);
-    bytes
+    bytes.map(Some)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn shrink(_: &Path) -> Option<Vec<u8>> {
-    None
+pub(crate) fn shrink_checked(_: &Path) -> Result<Option<Vec<u8>>, String> {
+    Err("这个系统还不能缩图。".into())
 }
 
 /// `pith_web_find` 交回的：给模型看的文字、网站，和每处的结构（编号、位置、前后文）

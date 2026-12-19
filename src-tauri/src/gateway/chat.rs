@@ -112,6 +112,8 @@ pub fn encode(req: &Request, spec: &ModelSpec, origin: &Origin) -> Value {
 }
 
 fn user_messages(m: &Message, messages: &mut Vec<Value>) {
+    let attached = m.parts.iter().any(|p| matches!(p, Part::Image { .. }));
+    let mut content = Vec::new();
     let mut texts = Vec::new();
     let mut pics: Vec<Value> = Vec::new();
     for part in &m.parts {
@@ -126,12 +128,22 @@ fn user_messages(m: &Message, messages: &mut Vec<Value>) {
                     }
                 }
             }
+            Part::Image { image } => {
+                if let Some(d) = image.base64() {
+                    content.push(json!({"type": "text", "text": format!("（{}）", image.label)}));
+                    content.push(json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{d}", image.media_type)}}));
+                }
+            }
+            Part::Text { text } if attached && !text.is_empty() => content.push(json!({"type": "text", "text": text})),
             Part::Text { text } if !text.is_empty() => texts.push(text.as_str()),
             _ => {}
         }
     }
     if !pics.is_empty() {
         messages.push(json!({ "role": "user", "content": pics }));
+    }
+    if !content.is_empty() {
+        messages.push(json!({"role": "user", "content": content}));
     }
     if !texts.is_empty() {
         messages.push(json!({ "role": "user", "content": texts.join("\n\n") }));

@@ -125,6 +125,13 @@ fn render(conv: &Conversation, studio: &Studio) -> Result<String, String> {
             if !text.is_empty() {
                 out.push_str(&format!("\n## 你\n\n{text}\n"));
             }
+            let attachments = super::refs::of_message(m);
+            if attachments.iter().any(|r| r.kind == "file") {
+                out.push('\n');
+                for r in attachments.iter().filter(|r| r.kind == "file") {
+                    out.push_str(&format!("- 附件：{}\n", r.title));
+                }
+            }
             continue;
         }
         let text = answer_text(&m.body);

@@ -227,6 +227,9 @@ pub fn block(c: &rusqlite::Connection, text: &str, ms: &[store::Message], reads:
             out.push_str(&format!("{}. {t}\n", i + 1));
         }
     }
+    if let Some(note) = super::attach::note(&super::refs::attachments(ms), |_| false) {
+        out.push_str(&format!("\n## 附件\n{note}\n"));
+    }
     // ASK 的回答
     let asks: Vec<String> = ms
         .iter()

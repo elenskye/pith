@@ -147,6 +147,7 @@ fn assistant_blocks(m: &Message, target: &Origin, thoughts: bool) -> Vec<Value> 
             Part::Text { .. } => {}
             Part::ToolCall { call_id, name, input, .. } => out.push(json!({ "type": "tool_use", "id": call_id, "name": name, "input": input })),
             Part::ToolResult { call_id, output, is_error, images, .. } => out.push(tool_result(call_id, output, *is_error, images)),
+            Part::Image { .. } => {}
             Part::Native { opaque } => {
                 if let Some(d) = ours(opaque, target) {
                     out.push(d.clone());
@@ -179,6 +180,12 @@ fn user_blocks(m: &Message) -> Vec<Value> {
     for part in &m.parts {
         match part {
             Part::ToolResult { call_id, output, is_error, images, .. } => results.push(tool_result(call_id, output, *is_error, images)),
+            Part::Image { image } => {
+                if let Some(d) = image.base64() {
+                    texts.push(json!({"type": "text", "text": format!("（{}）", image.label)}));
+                    texts.push(json!({"type": "image", "source": {"type": "base64", "media_type": image.media_type, "data": d}}));
+                }
+            }
             Part::Text { text } if !text.is_empty() => texts.push(json!({ "type": "text", "text": text })),
             _ => {}
         }

@@ -6,6 +6,7 @@
 //! - `export`：每回答完一回把对话写成 Markdown（Studio 的 `Chats/Pith/`，3.0.0）。
 //! - `handbook`：Agent 说明书（2.0.0 第 15 期）：研究循环、工具和技能，都从真的清单取。
 
+pub mod attach;
 mod body;
 pub mod calcs;
 pub mod changes;

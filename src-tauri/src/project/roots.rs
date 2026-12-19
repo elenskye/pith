@@ -115,18 +115,35 @@ impl Fence {
         if inside(path, &self.home) {
             return Err("这个文件夹包着家目录，不能当项目。".into());
         }
+        self.check_location(path, false)?;
+        for (name, other) in taken {
+            let other = Path::new(other);
+            if other == path {
+                return Err(format!("这个文件夹已经是项目「{name}」的了。"));
+            }
+            if inside(other, path) || inside(path, other) {
+                return Err(format!("和项目「{name}」的文件夹套在一起了。"));
+            }
+        }
+        Ok(())
+    }
+    pub fn check_file(&self, path: &Path) -> Result<(), String> {
+        self.check_location(path, true).map_err(|_| "这个位置的文件不能附进对话。".into())
+    }
+
+    fn check_location(&self, path: &Path, file: bool) -> Result<(), String> {
         if let Some(s) = self.sealed.iter().find(|s| inside(s, path)) {
             let name = s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             return Err(format!("Studio 的 {name} 放原件、模型或命令行工具，不能当项目。"));
         }
-        if path == self.studio.join("Projects") {
+        if !file && path == self.studio.join("Projects") {
             return Err("Studio 的 Projects 是放项目的地方：在里面建一个文件夹。".into());
         }
         let in_studio = inside(&self.studio, path) && path != self.studio;
-        if !in_studio && (inside(&self.data, path) || inside(path, &self.data)) {
+        if !in_studio && (inside(&self.data, path) || (!file && inside(path, &self.data))) {
             return Err("Pith 的数据目录不能当项目，也不能和它套在一起。".into());
         }
-        if inside(path, &self.studio) {
+        if !file && inside(path, &self.studio) {
             return Err("Studio 和包着它的文件夹不能当项目：在 Studio 里面选一个文件夹。".into());
         }
         if !in_studio && let Ok(rel) = path.strip_prefix(&self.home) {
@@ -140,7 +157,7 @@ impl Fence {
             if first.starts_with('.') {
                 return Err(format!("~/{first} 是藏起来的文件夹（放设置、密钥的地方），它和它里面的都不能当项目。"));
             }
-            if parts.len() == 1 && matches!(first, "Documents" | "Desktop" | "Downloads") {
+            if !file && parts.len() == 1 && matches!(first, "Documents" | "Desktop" | "Downloads") {
                 return Err(format!("不能把整个 ~/{first} 当项目：在里面建一个文件夹。"));
             }
         }
@@ -149,21 +166,13 @@ impl Fence {
             if in_studio && inside(p, &self.studio) {
                 continue;
             }
-            if inside(p, path) || inside(path, p) {
+            if inside(p, path) || (!file && inside(path, p)) {
                 return Err(format!("{what}不能当项目，也不能和它套在一起。"));
-            }
-        }
-        for (name, other) in taken {
-            let other = Path::new(other);
-            if other == path {
-                return Err(format!("这个文件夹已经是项目「{name}」的了。"));
-            }
-            if inside(other, path) || inside(path, other) {
-                return Err(format!("和项目「{name}」的文件夹套在一起了。"));
             }
         }
         Ok(())
     }
+
 }
 
 #[cfg(test)]

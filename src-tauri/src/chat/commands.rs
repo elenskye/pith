@@ -55,7 +55,7 @@ pub fn chat_get(state: State<AppState>, runs: State<Runs>, uid: String) -> Resul
 
 /// 重答（2.0.0 第 10 期）：站主那一句（`position`）另起一版再答，`text` 给了就是改过的那一句；旧的几版留着。
 /// 项目里的：那一版的回答是最近一回改了文件的，先撤销再重答（撤不了就不撤）
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_retry(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, position: i64, text: Option<String>) -> Result<Conversation, String> {
     run::retire(&app, &uid)?;
     let (you, replies, project) = state.with_db(|c| {
@@ -153,7 +153,8 @@ pub fn chat_running(runs: State<Runs>) -> Vec<String> {
 /// preset：发第一句前在首页换过的预设（2.0.0 第 15 期），成了这段对话换过的；没给就用对话默认预设（NULL）
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>, preset: Option<String>) -> Result<Conversation, String> {
+pub async fn chat_start(app: AppHandle, state: State<'_, AppState>, runs: State<'_, Runs>, text: String, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>, preset: Option<String>) -> Result<Conversation, String> {
+    let refs = super::attach::prepare_refs(&state, refs).await?;
     let env = match project.as_deref().filter(|p| !p.is_empty()) {
         Some(p) => env_of(state.with_db(|c| crate::project::store::find(c, p))?),
         None => None,
@@ -165,7 +166,7 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
         if let Some(p) = project.as_deref().filter(|p| !p.is_empty()) {
             crate::project::store::set_conversation(c, &uid, Some(p))?;
         }
-        say(c, &state.paths.root, &uid, &text, command.as_deref(), env.as_deref(), refs.as_deref().unwrap_or_default())?;
+        say(c, &state.paths.root, &uid, &text, command.as_deref(), env.as_deref(), &refs)?;
         tx.commit()?;
         Ok(uid)
     })?;
@@ -178,14 +179,15 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
 /// 接着问
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>) -> Result<Conversation, String> {
+pub async fn chat_send(app: AppHandle, state: State<'_, AppState>, runs: State<'_, Runs>, uid: String, text: String, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>) -> Result<Conversation, String> {
+    let refs = super::attach::prepare_refs(&state, refs).await?;
     // 等着的 ASK 卡：站主没回答、直接说了别的，收掉
     run::retire(&app, &uid)?;
     let env = env_of(state.with_db(|c| crate::project::store::of_conversation(c, &uid))?);
     // 先占位，占不到就照旧说「还在回答」、这一句不存
     let claim = runs.claim(&uid)?;
     let said = state.with_db(|c| {
-        say(c, &state.paths.root, &uid, &text, command.as_deref(), env.as_deref(), refs.as_deref().unwrap_or_default())
+        say(c, &state.paths.root, &uid, &text, command.as_deref(), env.as_deref(), &refs)
     });
     if let Err(e) = said {
         runs.release(&uid, &claim);

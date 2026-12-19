@@ -21,7 +21,7 @@
 //!   账记在引擎的共用账本，Pith 的用量从那里读（`agent::usage::Ledger`）。模拟时只记调用次数。
 //! - **页图**存成文件（`gateway::images`），对话里只记 SHA-256。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -605,6 +605,7 @@ fn page_of(filename: &str) -> Option<u32> {
 #[derive(Clone, Default)]
 pub struct Scope {
     pub files: Option<Arc<crate::project::read::Files>>,
+    pub attachments: Vec<crate::chat::refs::Ref>,
 }
 
 /// App 里：模型写的编号 → 能给引擎读的路径。`PDF-12`：文献库里的 PDF；`FILE-3`：知识库里存进来的本机文件；
@@ -615,6 +616,25 @@ pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope:
         format!("file 要写文献库里 PDF 的编号（如 PDF-12，pith_library_search 给的），或者 Sources 里本机文件的编号（如 FILE-3，pith_search 给的）{project}。")
     };
     let s = id.trim();
+    if s.to_ascii_uppercase().starts_with("ATT-") {
+        let r = scope.attachments.iter().find(|r| r.uid.eq_ignore_ascii_case(s)).ok_or("这段对话没有这个附件。")?;
+        let path = Path::new(r.path.as_deref().unwrap_or(""));
+        let fence = crate::project::fence(c, &paths.root);
+        if path.canonicalize().is_err() {
+            return Err(format!("附件「{}」找不到了，可能挪了或删了，请站主重新拖进来。", r.title));
+        }
+        let path = crate::chat::attach::check(&fence, path).map_err(|e| format!("附件「{}」读不了。{e}", r.title))?;
+        if let Some(image) = &r.image
+            && path.extension().is_some_and(|e| matches!(e.to_string_lossy().to_ascii_lowercase().as_str(), "heic" | "heif" | "tif" | "tiff" | "webp"))
+        {
+            let snapshot = crate::gateway::images::file(&paths.chat_images, &image.sha256, &image.media_type);
+            if !snapshot.is_file() {
+                return Err(format!("附件「{}」的图片找不到了，请站主重新拖进来。", r.title));
+            }
+            return Ok(snapshot);
+        }
+        return Ok(path);
+    }
     if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))
         && let Ok(n) = n.trim().parse::<i64>()
         && n > 0

@@ -1484,6 +1484,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
   // 解析成文本、读书（mockBook.ts）
   ...bookHandlers,
   // 对话和原文层（mockChat.ts）
+  chat_attach_drop: ({ names }) => ({
+    files: (names as string[]).map((title) => ({ path: `/Users/mock/Downloads/${title}`, title, image: /\.(png|jpe?g|gif|webp|heic|heif|tiff?)$/i.test(title) })),
+    errors: [],
+  }),
+  chat_attach_exists: ({ paths }) => (paths as string[]).map((p) => !p.includes("/missing/")),
+  chat_attach_open: () => null,
   ...chatHandlers,
   // 项目（mockProject.ts）
   ...projectHandlers,

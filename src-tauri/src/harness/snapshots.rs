@@ -19,6 +19,17 @@ fn tool_snapshots_and_budgets() {
     let Some(engine) = crate::engines::installed_for_tests(true, Some("off".into())) else { return };
     let engine = Arc::new(engine);
     let normal = Toolbox::for_chat_with(engine.clone(), false);
+    let mut attached = normal.clone();
+    let refs: Vec<_> = ["a.txt", "b.pdf", "c.docx", "d.xlsx"].into_iter().map(|title| crate::chat::refs::Ref {
+        kind: "file".into(), uid: String::new(), title: title.into(), path: Some(format!("/tmp/{title}")), image: None,
+    }).collect();
+    attached.preload(&crate::chat::attach::tools(&refs));
+    let attached_specs = definitions(attached.specs());
+    let attached_tokens: usize = attached_specs.iter().map(weight).sum();
+    assert!(attached_specs.len() <= 28 && attached_tokens <= 10_000, "附件预带超预算：{} / {attached_tokens}", attached_specs.len());
+    for name in ["txt_read", "txt_find", "pdf_read", "pdf_find", "word_read", "word_find", "excel_read", "excel_find"] {
+        assert!(attached_specs.iter().any(|s| s["name"] == name), "{name}");
+    }
     let project = Toolbox::for_chat_with(engine, true);
     let dir = crate::db::tests::temp_dir("tool-snapshots");
     let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));

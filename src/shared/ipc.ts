@@ -944,7 +944,8 @@ export type SourceGroup = { source: string; cites: ChatCite[] };
 /** 任务清单的一项（2.0.0 第 11 期，update_plan）：同时只有一项 in_progress */
 export type ChatPlanItem = { content: string; status: "pending" | "in_progress" | "completed" };
 /** @ 点名的以前的一段对话（2.0.0 第 11 期） */
-export type ChatRef = { kind: "chat"; uid: string; title: string };
+export type ChatRef = { kind: "chat"; uid: string; title: string } | { kind: "file"; uid: string; title: string; path: string; image?: { mediaType: string; sha256: string; label: string } };
+export type DroppedFile = { path: string; title: string; image: boolean };
 /** 正在回答的那一回（轮询 chat_live） */
 /** into：这一回接着写进的那条消息的位置（停在 ASK 卡上先存过的），对话里不再单画它 */
 export type ChatLive = { run: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; plan?: ChatPlanItem[]; changes?: ChatChange[]; into?: number | null; rebuttals?: ChatRebuttal[] };
@@ -1177,6 +1178,9 @@ export const api = {
   chatRunning: () => invoke<string[]>("chat_running"),
   /** Pith 在后台回答（running，轮询 chatLive） */
   /** preset：首页发第一句前在输入框下面换过的（这段对话的覆盖）；null 用对话默认预设 */
+  chatAttachDrop: (names: string[]) => invoke<{ files: DroppedFile[]; errors: string[] }>("chat_attach_drop", { names }),
+  chatAttachExists: (paths: string[]) => invoke<boolean[]>("chat_attach_exists", { paths }),
+  chatAttachOpen: (path: string) => invoke<void>("chat_attach_open", { path }),
   chatStart: (text: string, project: string | null = null, command: ChatCommand | null = null, refs: ChatRef[] = [], preset: string | null = null) =>
     invoke<Chat>("chat_start", { text, project, command, refs, preset }),
   /** 输入框下面换预设（2.0.0 第 15 期）：只这段对话；null 跟回默认预设 */

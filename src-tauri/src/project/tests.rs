@@ -420,7 +420,7 @@ fn engine_files_resolve_inside_the_project_only() {
     std::fs::write(w.home.join("外面.pdf"), "x").unwrap();
     std::os::unix::fs::symlink(w.home.join("外面.pdf"), root.join("docs/link.pdf")).unwrap();
     let paths = crate::paths::DataPaths::new(w.data.clone());
-    let scope = crate::engines::Scope { files: Some(std::sync::Arc::new(Files::of(&p).unwrap())) };
+    let scope = crate::engines::Scope { files: Some(std::sync::Arc::new(Files::of(&p).unwrap())), ..Default::default() };
     let got = crate::engines::resolve(&w.c, &paths, &scope, "docs/报告.docx").unwrap();
     assert_eq!(got, root.canonicalize().unwrap().join("docs/报告.docx"));
     for bad in ["../外面.pdf", "docs/link.pdf", w.home.join("外面.pdf").to_str().unwrap(), "docs"] {

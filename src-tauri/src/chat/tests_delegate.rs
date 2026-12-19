@@ -1039,3 +1039,38 @@ fn delegate_preloads_allowed_tools_reports_ignored_and_inherits_file_rules() {
     assert_eq!(data["摘要"], "已核对预带");
     assert_eq!(data["未预带的工具"], json!(["ask_user", "pith_library_tag"]));
 }
+
+#[test]
+fn attachment_delegate_gets_file_note_and_preloaded_tools() {
+    struct AttachmentEnv;
+    impl Env for AttachmentEnv {
+        fn attachments(&self) -> (Vec<super::refs::Ref>, Vec<crate::gateway::images::Image>) {
+            let r = super::refs::Ref { kind: "file".into(), uid: "ATT-1".into(), title: "notes.txt".into(),
+                path: Some("/tmp/notes.txt".into()), image: None };
+            let image = crate::gateway::images::Image { media_type: "image/png".into(), sha256: "x".into(), label: "附件 ATT-2「chart.png」".into(), data: Some(Arc::new(vec![1, 2, 3])) };
+            let pic = super::refs::Ref { kind: "file".into(), uid: "ATT-2".into(), title: "chart.png".into(),
+                path: Some("/tmp/chart.png".into()), image: Some(image.clone()) };
+            (vec![r, pic], vec![image])
+        }
+        fn delegate_model(&self, _: Slot) -> Result<Option<Selected>, String> {
+            let brain: Brain = Box::new(|req| {
+                assert!(req.messages[0].text().contains("ATT-1「notes.txt」"));
+                assert!(req.tools.iter().any(|t| t.name == "txt_read"));
+                assert!(req.tools.iter().any(|t| t.name == "txt_find"));
+                assert!(req.messages[0].parts.iter().any(|p| matches!(p, Part::Image { image } if image.label.contains("ATT-2") && image.data.is_some())));
+                Turn::text("读到了附件说明")
+            });
+            Ok(Some((Box::new(MockModel::with_brain(catalog::model("anthropic/claude-sonnet-5-5").unwrap(), brain)), None)))
+        }
+    }
+    let dir = temp_dir("attachment-delegate");
+    let meter = Meter::new(&dir, 0.0);
+    let main = MockModel::scripted(catalog::model(MAIN).unwrap(), vec![
+        Turn::call("delegate", task("worker", "读附件")),
+        Turn::text("收到"),
+    ]);
+    let ctx = Ctx { model: &main, effort: None, meter: &meter, conversation: Some(CONV), env: &AttachmentEnv,
+        cancel: &AtomicBool::new(false), sink: &|_| {}, limits: Limits::default() };
+    let out = go(&ctx, &Toolbox::for_chat(false));
+    assert_eq!(handoff(&out, 0)["摘要"], "读到了附件说明");
+}

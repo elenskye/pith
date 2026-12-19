@@ -31,6 +31,9 @@ pub fn history(conv: &Conversation) -> Vec<Message> {
                 Some(last) if last.role == Who::User => last.parts.push(Part::Text { text: text.into() }),
                 _ => out.push(Message::user(text)),
             }
+            if let Some(last) = out.last_mut() {
+                last.parts.extend(refs::of_message(m).into_iter().filter_map(|r| r.image.map(|image| Part::Image { image })));
+            }
         } else if let Some(turns) = m.body.get("transcript").and_then(|t| serde_json::from_value::<Vec<Message>>(t.clone()).ok()) {
             for t in turns {
                 match (out.last_mut(), t.role) {
@@ -127,12 +130,13 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
     }
     let command = command.or(skill.as_ref().map(|s| s.name.as_str()));
     // `@` 点名的以前的对话（2.0.0 第 11 期）
-    let refs = refs::clean(refs);
+    let refs = refs::numbered(conv, refs);
     let note = match (refs::note(&refs), note) {
         (Some(r), Some(n)) => Some(format!("{r}\n{n}")),
         (r, n) => r.or(n),
     };
-    let mut sent = prompt::user_text(text, today, env.as_deref(), note.as_deref());
+    let note = [super::attach::note(&refs, |_| true), note].into_iter().flatten().collect::<Vec<_>>().join("\n");
+    let mut sent = prompt::user_text(text, today, env.as_deref(), (!note.is_empty()).then_some(note.as_str()));
     // 站主照界面上的号写的 [3]（2.0.3）：附一句它是哪一段原文（表照这一支到现在的）
     if let Some(a) = super::numbers::alias_note(text, &super::numbers::of_conversation(conv)) {
         sent.push_str(&format!("\n\n{a}"));

@@ -17,6 +17,15 @@ pub trait Env: Send + Sync {
         Ok(None)
     }
 
+    /// 当前对话的附件及仍在上下文中的图片。
+    fn attachments(&self) -> (Vec<crate::chat::refs::Ref>, Vec<Image>) {
+        Default::default()
+    }
+
+    fn attachment_title(&self, _id: &str) -> Option<String> {
+        None
+    }
+
     /// Pith 自有工具（3.4.0 第 2 期，`pith_tools`）：和 MCP 同一条路，App 里带上这段对话（`pith_tools::Ctx` 的 `conversation`、`host`）。
     /// 改文献库的写工具走 `change_plan`、`change_apply`
     fn pith(&self, name: &str, _input: &Value, _interactive: bool, _api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {

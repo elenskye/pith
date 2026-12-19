@@ -748,3 +748,28 @@ fn error_text_from_the_service_hides_keys_before_it_is_cut() {
     assert!(s.starts_with("invalid key") && !s.contains('\t'));
     assert_eq!(super::short("a  b\n c", 2), "a …");
 }
+
+#[test]
+fn attachment_images_encode_in_all_four_protocols() {
+    use crate::gateway::images::Image;
+    let cases = [
+        ("anthropic/claude-sonnet-5-5", "source"),
+        ("openai/gpt-6.2-sol", "input_image"),
+        ("deepseek/deepseek-flash", "image_url"),
+        ("google/gemini-3.8-flash", "inlineData"),
+    ];
+    for (id, image_key) in cases {
+        let mut req = request(&origin(id));
+        let original = body(id, &req);
+        let before = req.input_estimate();
+        req.messages.last_mut().unwrap().parts.push(Part::Image { image: Image {
+            media_type: "image/png".into(), sha256: "x".into(), label: "附件 ATT-2「x.png」".into(),
+            data: Some(Arc::new(vec![1, 2, 3])),
+        } });
+        assert_eq!(req.input_estimate(), before + images::TOKENS_PER_IMAGE);
+        let encoded = body(id, &req).to_string();
+        assert!(encoded.contains(image_key) && encoded.contains("AQID") && encoded.contains("附件 ATT-2「x.png」"), "{id}: {encoded}");
+        req.messages.last_mut().unwrap().parts.pop();
+        assert_eq!(body(id, &req).to_string(), original.to_string());
+    }
+}

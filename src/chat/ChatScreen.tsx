@@ -9,7 +9,7 @@ import { Home } from "@/chat/Home";
 import { Composer, type Ask } from "@/chat/Composer";
 import { AskPanel } from "@/chat/AskPanel";
 import { ChangePanel } from "@/chat/ChangePanel";
-import { CompactMark, LiveReply, Reply, YouLine } from "@/chat/Reply";
+import { CompactMark, LiveReply, Refs, Reply, YouLine } from "@/chat/Reply";
 import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
@@ -227,6 +227,8 @@ function ConvThread({ uid }: { uid: string }) {
               </>
             }
           />
+          {/* 第一句并进了标题：它的小标签画在标题下面 */}
+          {offset > 0 && !!c.messages[0].body.refs?.length && <div className="art-refs"><Refs refs={c.messages[0].body.refs} /></div>}
           {rest.map((m, i) => {
             // 正在接着写进这一条（ASK 卡答了以后；刚答、还没问到 chatLive 的那一拍，停在卡上的最后一条也算）：
             // 只画下面正在答的那一回，不各显示一份

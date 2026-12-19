@@ -4,11 +4,12 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { LayoutGrid, MessageCircle, Plus, X } from "lucide-react";
+import { FileImage, FileSpreadsheet, FileText, FileType, LayoutGrid, MessageCircle, Plus, X } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project } from "@/shared/ipc";
 import { Agent, Mark, skillMark } from "@/shared/marks";
 import { useNav } from "@/app/nav";
+import { fileDrag, mergeAttachments, refAlive } from "./attachments";
 
 export type Ask = { text: string; command: ChatCommand | null; refs: ChatRef[] };
 
@@ -17,13 +18,28 @@ function refOf(s: ChatSummary): ChatRef {
   return { kind: "chat", uid: s.uid, title: s.title };
 }
 
-/** 点名的那一段还在不在（删了的小标签画成虚线） */
-export function refAlive(r: ChatRef, list: ChatSummary[] | undefined): boolean {
-  return !list || list.some((s) => s.uid === r.uid);
+/** 附件的原件还在不在，切回窗口时重新查。 */
+export function useAttachmentStatus(refs: ChatRef[]) {
+  const paths = refs.flatMap((r) => r.kind === "file" ? [r.path] : []);
+  const files = useQuery({ queryKey: ["chatAttachments", paths], queryFn: () => api.chatAttachExists(paths), enabled: paths.length > 0, refetchOnMount: "always" });
+  const { refetch } = files;
+  useEffect(() => {
+    if (!paths.length) return;
+    const refresh = () => { void refetch(); };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [refetch, paths.length]);
+  return { paths, exists: files.data };
 }
 
 /** 小标签上的图形 */
-export function RefMark() {
+export function RefMark({ item }: { item?: ChatRef }) {
+  if (item?.kind === "file") {
+    const ext = item.title.split(".").pop()?.toLowerCase() ?? "";
+    const Icon = /^(png|jpe?g|gif|webp|heic|heif|tiff?)$/.test(ext) ? FileImage
+      : /^(xlsx?|xlsm|xlsb|xltx|csv|tsv|ods|numbers)$/.test(ext) ? FileSpreadsheet : ext === "pdf" ? FileType : FileText;
+    return <Icon size={12} strokeWidth={1.8} />;
+  }
   return <MessageCircle size={12} strokeWidth={1.8} />;
 }
 
@@ -68,6 +84,32 @@ export function Composer({
   const fileOf = (name: string | null) => files.find((f) => f.name === name);
   // @ 点名的以前的对话（2.0.0 第 11 期）；atFrom：@ 单子开着时，从字段的第几个字起是筛的字
   const [refs, setRefs] = useState<ChatRef[]>([]);
+  const { paths, exists } = useAttachmentStatus(refs);
+  const latestRefs = useRef(refs);
+  latestRefs.current = refs;
+  const [dragging, setDragging] = useState(false);
+  const [dropping, setDropping] = useState(false);
+  const locked = useRef(false);
+  locked.current = !!busy;
+  const dropFiles = async (e: React.DragEvent) => {
+    if (!fileDrag(e.dataTransfer.types)) return;
+    e.preventDefault();
+    setDragging(false);
+    if (busy || dropping) return;
+    const names = Array.from(e.dataTransfer.files, (f) => f.name);
+    if (!names.length) { nav.say("拿不到本机文件路径。"); return; }
+    setDropping(true);
+    try {
+      const result = await api.chatAttachDrop(names);
+      if (locked.current) return;
+      const merged = mergeAttachments(latestRefs.current, result.files);
+      setRefs(merged.refs);
+      const reason = result.errors[0] ?? merged.error;
+      if (reason) nav.say(reason);
+      ref.current?.focus();
+    } catch (err) { nav.say(String(err)); }
+    finally { setDropping(false); }
+  };
   const [atFrom, setAtFrom] = useState<number | null>(null);
   const [menu, setMenu] = useState<Menu>(null);
   const [active, setActive] = useState(0);
@@ -152,7 +194,7 @@ export function Composer({
 
   const send = () => {
     const t = text.trim();
-    if (busy || (!t && !command)) return;
+    if (busy || dropping || (!t && !command)) return;
     const was = { text, command, refs };
     const cmd = command;
     setMenu(null);
@@ -218,10 +260,18 @@ export function Composer({
     ref.current?.focus();
   };
   const show = menu ?? shown;
-  const ready = !busy && (text.trim().length > 0 || !!command);
+  const ready = !busy && !dropping && (text.trim().length > 0 || !!command);
 
   return (
-    <div className="pith-composer" ref={wrap}>
+    <div className={`pith-composer ${dragging && !busy ? "is-dragging-file" : ""}`} ref={wrap}
+      onDragOver={(e) => {
+        if (!fileDrag(e.dataTransfer.types)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = busy ? "none" : "copy";
+        setDragging(!busy);
+      }}
+      onDragLeave={(e) => { if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setDragging(false); }}
+      onDrop={(e) => void dropFiles(e)}>
       <div className="pith-composer-field" onClick={() => ref.current?.focus()}>
         {busy ? (
           <span className="pith-thinking">
@@ -239,8 +289,8 @@ export function Composer({
               </span>
             )}
             {refs.map((r) => (
-              <span key={r.uid} className={`pith-chip is-ref ${refAlive(r, chats.data) ? "" : "is-missing"}`} title={r.title}>
-                <RefMark />
+              <span key={r.uid} className={`pith-chip is-ref ${refAlive(r, chats.data, paths, exists) ? "" : "is-missing"}`} title={r.title}>
+                <RefMark item={r} />
                 <span className="ref-t">{r.title}</span>
                 <button className="chip-x" onClick={() => setRefs((x) => x.filter((y) => y.uid !== r.uid))} aria-label="去掉">
                   <X size={11} strokeWidth={2} />

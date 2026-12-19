@@ -421,6 +421,33 @@ impl ChatEnv<'_> {
 }
 
 impl Env for ChatEnv<'_> {
+    fn attachments(&self) -> (Vec<super::refs::Ref>, Vec<crate::gateway::images::Image>) {
+        let Some(uid) = self.conversation.as_deref() else { return Default::default() };
+        let Ok(conv) = self.state.with_db(|c| super::store::get(c, uid)) else { return Default::default() };
+        let refs = super::refs::attachments(&conv.messages);
+        if refs.is_empty() {
+            return Default::default();
+        }
+        let from = conv.summaries.last().and_then(|s| conv.messages.iter().position(|m| m.id == s.upto_id)).map_or(0, |i| i + 1);
+        let parts = conv.messages[from..].iter().flat_map(super::refs::of_message).filter_map(|r| {
+            r.image.map(|image| crate::gateway::Part::Image { image })
+        }).collect();
+        let mut messages = [crate::gateway::Message { role: crate::gateway::Role::User, parts }];
+        crate::gateway::images::hydrate(&mut messages, &self.state.paths.chat_images);
+        crate::gateway::images::cap(&mut messages, crate::gateway::images::MAX_PER_REQUEST);
+        let images = messages.into_iter().flat_map(|m| m.parts).filter_map(|p| {
+            if let crate::gateway::Part::Image { image } = p { Some(image) } else { None }
+        }).collect();
+        (refs, images)
+    }
+
+    fn attachment_title(&self, id: &str) -> Option<String> {
+        if !id.to_ascii_uppercase().starts_with("ATT-") { return None; }
+        let uid = self.conversation.as_deref()?;
+        let conv = self.state.with_db(|c| super::store::get(c, uid)).ok()?;
+        super::refs::attachments(&conv.messages).into_iter().find(|r| r.uid.eq_ignore_ascii_case(id)).map(|r| r.title)
+    }
+
     fn delegate_model(&self, slot: crate::gateway::presets::Slot) -> Result<Option<harness::delegate::Selected>, String> {
         let Some(app) = self.app else { return Ok(None) };
         crate::gateway::commands::delegate_model(app, self.state, slot)

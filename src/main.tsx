@@ -7,6 +7,7 @@ import { startRenderer } from "@/cite/renderer";
 import { PickerApp } from "@/picker/Picker";
 import { startLook } from "@/shared/theme";
 import "./index.css";
+import { fileDrag } from "@/chat/attachments";
 
 // 配色和明暗（vendor/pith 的 data-palette、data-theme），主窗口和搜索窗都要
 startLook();
@@ -23,6 +24,12 @@ if (import.meta.env.DEV && params.has("mock")) {
   startRenderer().catch((e) => console.error("引文排版器没有启动", e));
 }
 
+// 系统文件拖到输入框外也不能把 WKWebView 导航走。
+for (const event of ["dragover", "drop"]) {
+  window.addEventListener(event, (e) => {
+    if (fileDrag((e as DragEvent).dataTransfer?.types ?? [])) e.preventDefault();
+  }, true);
+}
 installPlainInputs();
 if (!import.meta.env.DEV) installContextMenuGuard();
 

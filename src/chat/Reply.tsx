@@ -7,7 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 import { FoldVertical, Pencil, Square, Swords } from "lucide-react";
 import { api, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatRebuttal, type ChatRef, type ChatStep, type ChatSummaryMark } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
-import { RefMark, refAlive } from "@/chat/Composer";
+import { RefMark, useAttachmentStatus } from "@/chat/Composer";
+import { refAlive } from "@/chat/attachments";
 import { money } from "@/shared/format";
 import { paragraphsOf } from "@/chat/markdown";
 import { Block } from "@/chat/MarkdownView";
@@ -60,23 +61,24 @@ export function YouLine({ body, onEdit }: { body: ChatBody; onEdit?: (text: stri
   );
 }
 
-/** 站主那句 @ 点名的以前的（2.0.0 第 11 期）：小标签，点了打开那一段；删了的画成虚线、点不了 */
-function Refs({ refs }: { refs: ChatRef[] }) {
+/** 站主那句 @ 点名的以前的、拖进来的附件：小标签，点了打开；删了、原件没了的画成虚线、点不了 */
+export function Refs({ refs }: { refs: ChatRef[] }) {
   const nav = useNav();
   const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: refs.length > 0 });
+  const { paths, exists } = useAttachmentStatus(refs);
   return (
     <>
       {refs.map((x) => {
-        const alive = refAlive(x, chats.data);
+        const alive = refAlive(x, chats.data, paths, exists);
         return (
           <button
             key={x.uid}
             className={`pith-chip is-ref ${alive ? "" : "is-missing"}`}
             disabled={!alive}
             title={x.title}
-            onClick={() => nav.openChat({ kind: "chat", uid: x.uid })}
+            onClick={() => x.kind === "file" ? void api.chatAttachOpen(x.path).catch((e) => nav.say(String(e))) : nav.openChat({ kind: "chat", uid: x.uid })}
           >
-            <RefMark />
+            <RefMark item={x} />
             <span className="ref-t">{x.title}</span>
           </button>
         );

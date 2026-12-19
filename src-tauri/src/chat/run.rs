@@ -434,11 +434,17 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     let meter = Meter::new(&state.paths.root, crate::agent::budget(&state));
     // 项目里的对话：项目的文件夹（读过的文件记在这里）
     let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);
-    let scope = crate::engines::Scope { files: files.clone() };
+    let scope = crate::engines::Scope { files: files.clone(), attachments: refs::attachments(&conv.messages) };
     // 项目里的对话多一块项目层，工具箱里没有 project_init。
-    let toolbox = Toolbox::for_chat(project.is_some())
+    let mut toolbox = Toolbox::for_chat(project.is_some())
         .with_pith(pith_on(&state))
         .with_perms(&super::perms::load(&state));
+    if !scope.attachments.is_empty() {
+        for m in &conv.messages {
+            toolbox.preload(&super::attach::tools(&refs::of_message(m)));
+            toolbox.restore(&super::evidence::turns_of(&m.body));
+        }
+    }
     // 编号表（2.0.3）：这一支到现在的（接着写的那一条不算，它会整条重写）。接着开的一回：先把停下那一回的步骤、
     // 写出来的字、改的库摆上，界面上从头到尾只有一条（不再和存下的那半条各显示一份）
     if let Ok(mut v) = view.lock() {

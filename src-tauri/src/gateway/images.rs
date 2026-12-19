@@ -43,8 +43,11 @@ pub fn save(dir: &Path, bytes: Vec<u8>, media_type: &str, label: &str) -> Result
     let path = file(dir, &sha, media_type);
     if !path.exists() {
         std::fs::create_dir_all(dir).map_err(|e| format!("存不了页图：{e}"))?;
-        let tmp = path.with_extension("part");
-        std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("存不了页图：{e}"))?;
+        let tmp = path.with_extension(format!("{}.part", crate::common::new_uid()?));
+        if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("存不了页图：{e}"));
+        }
     }
     Ok(Image { media_type: media_type.into(), sha256: sha, label: label.into(), data: Some(Arc::new(bytes)) })
 }
@@ -70,7 +73,9 @@ pub(crate) fn sweep_older(c: &rusqlite::Connection, dir: &Path, age: std::time::
     for e in entries.flatten() {
         let path = e.path();
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-        if stem.len() != 64 || !stem.bytes().all(|b| b.is_ascii_hexdigit()) || used.contains(stem) {
+        let partial = path.extension().is_some_and(|e| e == "part");
+        let stem = if partial { stem.split('.').next().unwrap_or(stem) } else { stem };
+        if stem.len() != 64 || !stem.bytes().all(|b| b.is_ascii_hexdigit()) || (!partial && used.contains(stem)) {
             continue;
         }
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|d| d >= age);
@@ -81,7 +86,7 @@ pub(crate) fn sweep_older(c: &rusqlite::Connection, dir: &Path, age: std::time::
     Ok(n)
 }
 
-fn file(dir: &Path, sha: &str, media_type: &str) -> PathBuf {
+pub(crate) fn file(dir: &Path, sha: &str, media_type: &str) -> PathBuf {
     let ext = if media_type == "image/png" { "png" } else { "jpg" };
     dir.join(format!("{sha}.{ext}"))
 }
@@ -90,6 +95,15 @@ fn file(dir: &Path, sha: &str, media_type: &str) -> PathBuf {
 pub fn hydrate(messages: &mut [Message], dir: &Path) {
     for m in messages {
         for p in &mut m.parts {
+            if let Part::Image { image } = p {
+                if image.data.is_none() {
+                    match std::fs::read(file(dir, &image.sha256, &image.media_type)) {
+                        Ok(b) => image.data = Some(Arc::new(b)),
+                        Err(_) => *p = Part::Text { text: format!("（{}的图片文件不在了，请站主重新拖入。）", image.label) },
+                    }
+                }
+                continue;
+            }
             let Part::ToolResult { output, images, .. } = p else { continue };
             let mut lost = Vec::new();
             images.retain_mut(|img| {
@@ -119,6 +133,13 @@ pub fn cap(messages: &mut [Message], max: usize) {
     let mut seen = 0;
     for m in messages.iter_mut().rev() {
         for p in m.parts.iter_mut().rev() {
+            if let Part::Image { image } = p {
+                if seen >= max {
+                    *p = Part::Text { text: format!("（{}的图片对话长了没再发，要看请站主重新拖入。）", image.label) };
+                }
+                seen += 1;
+                continue;
+            }
             let Part::ToolResult { output, images, .. } = p else { continue };
             if images.is_empty() {
                 continue;
@@ -137,6 +158,10 @@ pub fn cap(messages: &mut [Message], max: usize) {
 pub fn strip(messages: &mut [Message]) {
     for m in messages {
         for p in &mut m.parts {
+            if let Part::Image { image } = p {
+                *p = Part::Text { text: format!("（{}有一张这个模型看不了的图。）", image.label) };
+                continue;
+            }
             let Part::ToolResult { output, images, .. } = p else { continue };
             if images.is_empty() {
                 continue;

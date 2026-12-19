@@ -11,14 +11,18 @@ use serde_json::Value;
 
 use super::{evidence, store};
 
-/// 点名的一段
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// 点名的对话或附件
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ref {
-    /// `chat`：一段对话（对话的 uid）
+    /// `chat`：以前的对话；`file`：附件（ATT-n）
     pub kind: String,
     pub uid: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<crate::gateway::images::Image>,
 }
 
 /// 读到的最多几个字（太长截尾，说明截了）
@@ -26,31 +30,64 @@ pub const MAX_CHARS: usize = 24_000;
 /// 一张交付卡的正文最多几个字（3.2.0 起不再出交付卡，以前的照样读得到）
 const CARD_CHARS: usize = 3_000;
 
-/// 认得的（只有对话）；空的、重复的去掉
+/// 空的、重复的引用去掉
 pub fn clean(refs: &[Ref]) -> Vec<Ref> {
     let mut out: Vec<Ref> = Vec::new();
     for r in refs {
-        let uid = r.uid.trim();
-        if uid.is_empty() || r.kind != "chat" || out.iter().any(|x| x.uid == uid) {
+        if r.kind == "file" {
+            match out.iter_mut().find(|x| x.kind == "file" && x.path == r.path) {
+                // 同一份又拖了一次：编号照第一次的，图用后来存的那张
+                Some(x) if r.image.is_some() => x.image = r.image.clone(),
+                Some(_) => {}
+                None if r.path.is_some() => out.push(r.clone()),
+                None => {}
+            }
             continue;
         }
-        out.push(Ref { kind: r.kind.clone(), uid: uid.into(), title: r.title.trim().chars().take(60).collect() });
+        let uid = r.uid.trim();
+        if uid.is_empty() || r.kind != "chat" || out.iter().any(|x| x.kind == "chat" && x.uid == uid) {
+            continue;
+        }
+        out.push(Ref { kind: r.kind.clone(), uid: uid.into(), title: r.title.trim().chars().take(60).collect(), path: None, image: None });
     }
     out
 }
 
 /// 发给模型的那一份开头加的一句
 pub fn note(refs: &[Ref]) -> Option<String> {
-    (!refs.is_empty()).then(|| {
-        let list = refs.iter().map(|r| format!("对话「{}」（uid: {}）", r.title, r.uid)).collect::<Vec<_>>().join("、");
+    refs.iter().any(|r| r.kind == "chat").then(|| {
+        let list = refs.iter().filter(|r| r.kind == "chat").map(|r| format!("对话「{}」（uid: {}）", r.title, r.uid)).collect::<Vec<_>>().join("、");
         format!("（站主在这一句里引用了以前的：{list}。要用到就用 conversation_read 读。）")
     })
 }
 
 /// 这段对话（看着的这一支）上站主点名过的
 pub fn named(conv: &store::Conversation) -> Vec<Ref> {
-    let all: Vec<Ref> = conv.messages.iter().filter(|m| m.author == "you").filter_map(|m| m.body.get("refs")).filter_map(|r| serde_json::from_value::<Vec<Ref>>(r.clone()).ok()).flatten().collect();
-    clean(&all)
+    clean(&conv.messages.iter().flat_map(of_message).filter(|r| r.kind == "chat").collect::<Vec<_>>())
+}
+
+pub fn of_message(m: &store::Message) -> Vec<Ref> {
+    if m.author != "you" { return Vec::new(); }
+    m.body.get("refs").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default()
+}
+
+pub fn attachments(ms: &[store::Message]) -> Vec<Ref> {
+    clean(&ms.iter().flat_map(of_message).filter(|r| r.kind == "file").collect::<Vec<_>>())
+}
+
+pub fn numbered(conv: &store::Conversation, refs: &[Ref]) -> Vec<Ref> {
+    let mut old = attachments(&conv.messages);
+    let mut refs = clean(refs);
+    for r in refs.iter_mut().filter(|r| r.kind == "file") {
+        if r.uid.is_empty() {
+            r.uid = old.iter().find(|a| a.path == r.path).map(|a| a.uid.clone()).unwrap_or_else(|| format!("ATT-{}", old.len() + 1));
+        }
+        if let Some(image) = &mut r.image {
+            image.label = format!("附件 {}「{}」", r.uid, r.title);
+        }
+        if !old.iter().any(|a| a.path == r.path) { old.push(r.clone()); }
+    }
+    refs
 }
 
 /// 读一段：先看是不是点名过的

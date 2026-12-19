@@ -73,6 +73,12 @@ fn user_items(m: &Message, input: &mut Vec<Value>) {
                 let out = if pics.is_empty() { json!(output) } else { Value::Array(std::iter::once(json!({ "type": "input_text", "text": output })).chain(pics).collect()) };
                 input.push(json!({ "type": "function_call_output", "call_id": call_id, "output": out }))
             }
+            Part::Image { image } => {
+                if let Some(d) = image.base64() {
+                    texts.push(json!({"type": "input_text", "text": format!("（{}）", image.label)}));
+                    texts.push(json!({"type": "input_image", "image_url": format!("data:{};base64,{d}", image.media_type), "detail": "high"}));
+                }
+            }
             Part::Text { text } if !text.is_empty() => texts.push(json!({ "type": "input_text", "text": text })),
             _ => {}
         }

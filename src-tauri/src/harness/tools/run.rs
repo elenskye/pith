@@ -235,7 +235,13 @@ impl Toolbox {
             }
             n if self.engine_tools().any(|t| t.name() == n) => {
                 let writer = self.engine_tools().any(|t| t.name() == n && t.writes);
-                let (kind, what) = engine_step(n, input, writer);
+                let mut shown = input.clone();
+                for slot in crate::engines::file_slots(n, &mut shown) {
+                    if let Some(title) = slot.as_str().and_then(|id| ctx.env.attachment_title(id)) {
+                        *slot = serde_json::json!(title);
+                    }
+                }
+                let (kind, what) = engine_step(n, &shown, writer);
                 match ctx.env.engine(n, input, ctx.model.spec().vision(), !self.delegated) {
                     Ok(said) => ToolOut { artifacts: said.artifacts, ..ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images) },
                     Err(e) => ToolOut::error(e),

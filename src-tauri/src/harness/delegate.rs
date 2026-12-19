@@ -103,6 +103,12 @@ fn run_child(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &st
         text.push_str(prompt::WRITE_RULE);
     }
     let system = [SystemBlock { text, cache: true }];
+    let (attachments, images) = ctx.env.attachments();
+    let mut task_message = Message::user(task.task.trim());
+    if let Some(note) = crate::chat::attach::note(&attachments, |r| r.image.as_ref().is_some_and(|i| images.iter().any(|j| j.label == i.label))) {
+        task_message = Message::user(format!("{note}\n\n{}", task.task.trim()));
+    }
+    task_message.parts.extend(images.into_iter().map(|image| Part::Image { image }));
     let ignored = std::cell::RefCell::new(Vec::new());
     let attempt = |model: &dyn Model, effort: Option<&str>| {
         let child = Ctx {
@@ -116,13 +122,14 @@ fn run_child(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &st
             ..Default::default()
         };
         let mut child_toolbox = toolbox.for_delegate().with_vision(model.spec().vision());
+        child_toolbox.preload(&crate::chat::attach::tools(&attachments));
         *ignored.borrow_mut() = child_toolbox.preload(&task.tools);
         if catch_unwind(AssertUnwindSafe(|| {
             super::run_into(
                 &child,
                 &system,
                 &child_toolbox,
-                vec![Message::user(task.task.trim())],
+                vec![task_message.clone()],
                 purpose,
                 &mut out,
                 // 对峙 Hook 不管子代理

@@ -97,7 +97,8 @@ pub fn send(model: &dyn Model, meter: &Meter, u: &Use, req: &Request, on: &mut d
                         _ => 0,
                     })
                     .sum();
-                (Tokens { input: req.input_estimate(), output: chars * 3 / 2 + 200, ..Default::default() }, Some(note.map_or("接口没报用量，按估计记".to_string(), |n| format!("{n}；接口没报用量，按估计记"))))
+                let pictures = reply.message.parts.iter().filter(|p| matches!(p, super::Part::Image { .. })).count() as u64;
+                (Tokens { input: req.input_estimate(), output: chars * 3 / 2 + 200 + pictures * super::images::TOKENS_PER_IMAGE, ..Default::default() }, Some(note.map_or("接口没报用量，按估计记".to_string(), |n| format!("{n}；接口没报用量，按估计记"))))
             } else {
                 (reply.tokens, note)
             };
