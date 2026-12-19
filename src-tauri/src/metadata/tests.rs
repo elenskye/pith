@@ -945,7 +945,7 @@ fn real_network_samples() {
 }
 
 /// 真实 Zotero 副本：导入到临时目录，再像「导入后自动补全」那样联网查一遍。只打印汇总数字（不打印标题、作者、DOI）。
-/// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy RL_CONTACT_EMAIL=… cargo test -p pith real_copy_lookup -- --ignored --nocapture`
+/// `ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy RL_CONTACT_EMAIL=… cargo test -p pith real_copy_lookup -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn real_copy_lookup() {

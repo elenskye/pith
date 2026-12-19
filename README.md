@@ -6,7 +6,7 @@ Pith 是 macOS 上的研究工作台，也是站主各家 AI 客户端的中枢�
 
 ```bash
 pnpm install
-pnpm app:dev      # 开发版，数据在 ~/Pith Dev/，Studio 在 ~/Pith Dev/Studio/，模拟接口
+pnpm app:dev      # 开发版，数据在 ~/Documents/Sandbox/Pith Dev/，Studio 在 ~/Documents/Sandbox/Pith Dev/Studio/，模拟接口
 pnpm check        # 检查流程和引擎路径见 docs/testing.md
 pnpm app:install  # 装正式版，数据在 ~/Pith/，Studio 在 ~/Documents/Studio/，密钥在钥匙串
 ```

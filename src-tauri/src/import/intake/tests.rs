@@ -914,8 +914,8 @@ fn zotero_and_pith_data_folders_are_never_walked_into() {
     std::fs::create_dir_all(old.join("attachments").join("ab")).unwrap();
     std::fs::write(old.join("library.db"), b"x").unwrap();
     std::fs::write(old.join("attachments").join("ab").join("p.pdf"), b"%PDF").unwrap();
-    // ~/Pith、~/Pith Dev：不管现在的数据目录指到哪
-    for d in ["Pith", "Pith Dev"] {
+    // ~/Pith、~/Documents/Sandbox/Pith Dev：不管现在的数据目录指到哪
+    for d in ["Pith", "Documents/Sandbox/Pith Dev"] {
         std::fs::create_dir_all(e.home.join(d).join("exports")).unwrap();
         std::fs::write(e.home.join(d).join("exports").join("x.pdf"), b"%PDF").unwrap();
     }
@@ -927,7 +927,7 @@ fn zotero_and_pith_data_folders_are_never_walked_into() {
     // 往上一层（整个主目录）也一样
     assert_eq!(labels(&e.home), ["mine.pdf"]);
     // 直接选里面的、选链接、选 ~/Pith：拒
-    for p in [z.join("storage"), drop.join("zlink"), old.join("attachments"), e.home.join("Pith"), e.home.join("Pith Dev").join("exports").join("x.pdf")] {
+    for p in [z.join("storage"), drop.join("zlink"), old.join("attachments"), e.home.join("Pith"), e.home.join("Documents/Sandbox/Pith Dev").join("exports").join("x.pdf")] {
         assert!(jobs_of_paths(&[p.display().to_string()], &e.home, &data, &st).is_err(), "{}", p.display());
     }
     // Studio 里：放原件、模型、命令行工具的不收，别的能收（开发版的 Studio 在数据目录里面）

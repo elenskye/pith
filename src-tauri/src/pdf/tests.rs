@@ -150,12 +150,12 @@ fn fetched_pdf_blocks_remember_their_page() {
     assert!(crate::web::store::paged_chunks("没有换页符").iter().all(|b| b.page.is_none()));
 }
 
-/// 真实副本里的 PDF 一份份读一遍（`~/ResearchLab-test`，只读）：每份几页、文字页 / 扫描页 / 空白页、耗时。手动跑：
+/// 真实副本里的 PDF 一份份读一遍（`~/Documents/Sandbox/zotero-copy`，只读）：每份几页、文字页 / 扫描页 / 空白页、耗时。手动跑：
 /// `cargo test -p pith -- --ignored real_copy_pdfs --nocapture`
 #[test]
 #[ignore]
 fn real_copy_pdfs() {
-    let root = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("ResearchLab-test");
+    let root = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("Documents/Sandbox/zotero-copy");
     let mut files = Vec::new();
     let mut stack = vec![root];
     while let Some(d) = stack.pop() {
@@ -447,7 +447,7 @@ fn pdf_tools_are_listed_with_the_engines_descriptions() {
 }
 
 /// 真实 Zotero 副本导入临时库，后台读完全部 PDF，再搜几句（只打印数字和命中的页，不打印正文）。手动跑：
-/// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p pith -- --ignored real_copy_background_reading --nocapture`
+/// `ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy cargo test -p pith -- --ignored real_copy_background_reading --nocapture`
 #[test]
 #[ignore]
 fn real_copy_background_reading() {

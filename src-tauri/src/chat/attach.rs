@@ -214,7 +214,7 @@ mod tests {
         let studio = data.join("Studio");
         let fence = Fence::new(&home, &data, &studio);
         for (rel, allowed) in [
-            ("Zotero/a.txt", false), ("Pith/a.txt", false), ("Pith Dev/a.txt", false),
+            ("Zotero/a.txt", false), ("Pith/a.txt", false), ("Documents/Sandbox/Pith Dev/a.txt", false),
             ("custom-data/a.txt", false), ("Library/Application Support/a.txt", false),
             ("Library/Mobile Documents/Cloud/a.txt", true), ("Library/CloudStorage/Cloud/a.txt", true),
             (".config/a.txt", false), ("custom-data/Studio/Notes/a.txt", true),

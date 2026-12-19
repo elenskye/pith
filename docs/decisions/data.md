@@ -59,7 +59,7 @@
 
 - 整库导出格式标识 `research-lab-library`（`formatVersion` 另计）。
 - Word 里的旧命名空间 `urn:research-lab:citations:v1`、旧 tag `rl:cite:`（照读，刷新时换成新名）。
-- `rl-file://` 协议名；文献合并关联值 `researchlab:item:<uid>`；测试临时目录前缀 `researchlab-test-`；Zotero 副本目录 `~/ResearchLab-test/`。
+- `rl-file://` 协议名；文献合并关联值 `researchlab:item:<uid>`；测试临时目录前缀 `researchlab-test-`。
 - 文本层沿用的 `concept` 名字：包 `concept-engine`、表 `concept_texts` 等、命令 `concept_*`；包名 `research-engine`。
 
 ## 整库导出和恢复

@@ -52,8 +52,7 @@ fn fenced(root: &Path) -> PathBuf {
     std::fs::create_dir_all(root).unwrap();
     let real = root.canonicalize().unwrap();
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();
-    for no in ["Zotero", "Pith", "Pith Dev", "Documents/Studio"] {
-        let p = home.join(no);
+    for p in [home.join("Zotero"), home.join("Pith"), crate::paths::dev_data_dir(&home), home.join("Documents/Studio")] {
         let p = p.canonicalize().unwrap_or(p);
         assert!(!real.starts_with(&p), "PITH_ACCEPT_DIR 不能在 {} 里", p.display());
     }

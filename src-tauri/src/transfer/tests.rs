@@ -1001,7 +1001,7 @@ fn backups_are_checked_before_restore() {
 }
 
 /// 真实副本（只读）：导入到临时目录 → 整库导出（含自检）→ 恢复到另一个临时库 → 每张表逐行一致、文件都在。只打印汇总数字。
-/// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p pith real_copy_export -- --ignored --nocapture`
+/// `ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy cargo test -p pith real_copy_export -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn real_copy_export() {

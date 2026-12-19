@@ -599,7 +599,7 @@ fn bench_rebuild_5000() {
 
 /// 真实 Zotero 副本：导入到临时目录，分别建方案 1（unicode61 + 二元组）与方案 2（trigram + 短词 LIKE）索引，
 /// 用从库里自动取的查询词比较召回与耗时。默认忽略；**只打印聚合数字**，不打印查询词、标题、作者：
-/// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p pith real_copy_tokenizers -- --ignored --nocapture`
+/// `ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy cargo test -p pith real_copy_tokenizers -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn real_copy_tokenizers() {

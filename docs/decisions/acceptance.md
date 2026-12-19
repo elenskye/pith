@@ -10,7 +10,7 @@
 - 驱动里不当失败的：自动压缩过后手动压缩报「没有可以压的回合」。
 - 正式数据和正式 Studio 只看不改：升库、后台读 PDF、搜索、阅读器、换配色再换回；不存东西、不问模型。站主让在正式版里走完整验收时：只经 App 自己的界面，建的东西都用「验收」开头，走完删掉自己建的（文献进回收站不清空），改过的设置换回去，给站主一张删了什么、留了什么的清单。
 - 云端 MCP 用脚本当客户端走真域名（登记 → 授权页 → 窗口里点「允许」→ 换令牌 → 列工具 → 存一篇「验收」笔记 → 断开 → 旧令牌 401 → 设置 › 数据 › 日志里撤回）：Cloudflare 对 Python-urllib 默认的 User-Agent 回 403（`error code: 1010`），脚本要带普通的 User-Agent；先点「连接」，在 120 秒内登记并发起授权，再照界面配对（各个时限见[云端 MCP 架构](../architecture.md#云端-mcp)）。
-- 开发版和测试只在临时目录和 `~/Pith Dev/Studio/` 里建，不碰 `~/Documents/Studio/`（正式 Studio）；开发会话自己可以直接编辑它（`CLAUDE.md` 规则 4），验收时不拿它当测试场地。测试和调试构建不碰系统废纸篓。`~/Documents` 下 Forge 是仓库、Studio 是正式 Studio、Sandbox 是测试材料和 API Key。
+- 开发版和测试只在临时目录和 `~/Documents/Sandbox/Pith Dev/Studio/` 里建，不碰 `~/Documents/Studio/`（正式 Studio）；开发会话自己可以直接编辑它（`CLAUDE.md` 规则 4），验收时不拿它当测试场地。测试和调试构建不碰系统废纸篓。`~/Documents` 下 Forge 是仓库、Studio 是正式 Studio、Sandbox 是测试材料和 API Key。
 
 ## 正式版
 

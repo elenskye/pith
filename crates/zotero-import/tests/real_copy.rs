@@ -1,5 +1,5 @@
 //! 真实 Zotero 库副本上的测试。默认忽略；需要设置环境变量：
-//!   ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p zotero-import -- --ignored
+//!   ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy cargo test -p zotero-import -- --ignored
 //! 只读：测试前后核对数据库文件哈希不变。
 
 mod common;

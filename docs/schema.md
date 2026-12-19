@@ -6,7 +6,7 @@
 
 两个根：数据目录放库、派生数据和缓存；Studio 放站主的文件。
 
-- 数据目录：正式版 `~/Pith/`，调试构建 `~/Pith Dev/`，`PITH_DATA_DIR` 可覆盖（`src-tauri/src/paths.rs`）。
+- 数据目录：正式版 `~/Pith/`，调试构建 `~/Documents/Sandbox/Pith Dev/`，`PITH_DATA_DIR` 可覆盖（`src-tauri/src/paths.rs`）。
 - Studio：设置 `studio.home`；没设时正式版（发布构建、数据目录是 `~/Pith`）是 `~/Documents/Studio`，其余默认 `<数据目录>/Studio`（`src-tauri/src/studio.rs`）。正式目录的限制见[数据决定](decisions/data.md#两个根)。
 
 ### 数据目录

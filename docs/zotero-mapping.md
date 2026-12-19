@@ -6,12 +6,12 @@
 
 ## 要一份副本（给站主）
 
-Agent 不碰 `~/Zotero/`，只用副本（放 `~/ResearchLab-test/zotero-copy/`，不进 Git）。步骤：
+Agent 不碰 `~/Zotero/`，只用副本（放 `~/Documents/Sandbox/zotero-copy/`，不进 Git）。步骤：
 
 1. 完全退出 Zotero（⌘Q）；运行时数据库被独占锁定，复制会不完整。
-2. `mkdir -p ~/ResearchLab-test/zotero-copy`
-3. `sqlite3 -readonly ~/Zotero/zotero.sqlite ".backup '$HOME/ResearchLab-test/zotero-copy/zotero.sqlite'"`
-4. `rsync -a ~/Zotero/storage/ ~/ResearchLab-test/zotero-copy/storage/`
+2. `mkdir -p "$HOME/Documents/Sandbox/zotero-copy"`
+3. `sqlite3 -readonly "$HOME/Zotero/zotero.sqlite" ".backup '$HOME/Documents/Sandbox/zotero-copy/zotero.sqlite'"`
+4. `rsync -a "$HOME/Zotero/storage/" "$HOME/Documents/Sandbox/zotero-copy/storage/"`
 5. 之后可重开 Zotero；副本是快照，要刷新就重做。`styles/`、`translators/` 不用复制。
 
 链接文件（Linked File）不在 `storage/`，导入时报「找不到」，不报错。真实副本的测试：`ZOTERO_COPY_DIR=<副本> cargo test -p zotero-import -- --ignored`。命令行 `zotero-probe read <目录> --out <目录> [--base-dir <目录>]`。

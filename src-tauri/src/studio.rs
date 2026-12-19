@@ -115,7 +115,7 @@ fn touches_real(p: &Path) -> bool {
 
 /// 这是正式版：发布构建，数据目录是 `~/Pith`（没用 `PITH_DATA_DIR` 换到别处）
 pub fn official(data: &Path) -> bool {
-    !crate::paths::is_dev() && data == crate::project::home().join(crate::paths::data_dir_name())
+    !crate::paths::is_dev() && data == crate::paths::data_dir(&crate::project::home())
 }
 
 /// 没设位置时的 Studio

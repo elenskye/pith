@@ -10,7 +10,7 @@ let seq = 0;
 const uid = () => `pj${++seq}`;
 
 const HOME = "/Users/mock";
-const DEFAULT_HOME = `${HOME}/Pith Dev/Studio/Projects`;
+const DEFAULT_HOME = `${HOME}/Documents/Sandbox/Pith Dev/Studio/Projects`;
 
 export const KINDS: ProjectKind[] = [
   { id: "work", name: "Work", line: "出文档", questions: [{ key: "stack", ask: "交什么", default: "Word 或 PDF" }, { key: "check", ask: "谁看、怎么算好", default: "站主看过" }, { key: "boundaries", ask: "有什么不能碰", default: "没有" }] },
@@ -48,7 +48,7 @@ const normalize = (raw: string) => {
 /** 和 Rust 的 roots::Fence 一样的几条 */
 function check(path: string, except?: string) {
   if (path === "/" || HOME.startsWith(path)) throw path === HOME ? "不能是家目录。" : "不能是 / 或家目录的上层。";
-  const data = `${HOME}/Pith Dev`;
+  const data = `${HOME}/Documents/Sandbox/Pith Dev`;
   if ((inside(path, data) || inside(data, path)) && !path.startsWith(`${data}/Studio/`)) throw "不能放在 Pith 的数据目录里。";
   if (inside(path, `${HOME}/Zotero`)) throw "不能是 ~/Zotero。";
   for (const p of projects) {

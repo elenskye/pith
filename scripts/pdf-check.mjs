@@ -1,5 +1,5 @@
 // PDF 兼容性自检：用 App 里同一个 pdf.js 打开某个目录下的全部 PDF，只打印汇总数字（不打印标题、文件名、正文）。
-// 用法：node scripts/pdf-check.mjs ~/ResearchLab-test/zotero-copy/storage
+// 用法：node scripts/pdf-check.mjs ~/Documents/Sandbox/zotero-copy/storage
 // 只读；PDF 里的脚本不运行（pdf.js 不启用脚本）。Node 里用 pdf.js 的 legacy 构建（官方建议），解析逻辑与 App 相同。
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";

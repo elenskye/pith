@@ -247,7 +247,7 @@ const tagId = (name: string) => {
   return tagIds.get(name)!;
 };
 const backups: BackupInfo[] = [{ fileName: "library-20261108-090000-daily.db", label: "daily", createdAt: "2026-11-08 09:00:00", size: 286720 }];
-const info: AppInfo = { appVersion: "0.3.0", isDev: true, dataDir: "/Users/mock/Pith Dev", studioDir: "/Users/mock/Pith Dev/Studio", schemaVersion: 7, latestSchema: 7, startupError: null };
+const info: AppInfo = { appVersion: "0.3.0", isDev: true, dataDir: "/Users/mock/Documents/Sandbox/Pith Dev", studioDir: "/Users/mock/Documents/Sandbox/Pith Dev/Studio", schemaVersion: 7, latestSchema: 7, startupError: null };
 
 // ---- 联网补全（模拟：不联网，按条目编一份「查到的记录」；规则的来源是 Rust） ----
 const mSettings: MetadataSettings = { enabled: null, auto: true, email: null };
@@ -1507,14 +1507,14 @@ const handlers: Record<string, (a: Args) => unknown> = {
     // 文献库「＋ 新建 › 入库文件…」（2.0.0 第 17 期）
     if (o.multiple && o.title === "入库的文件") return ["/Users/mock/Downloads/Lindqvist 2021 - Open data.pdf", "/Users/mock/Downloads/refs.bib"];
     if (o.directory) {
-      if (o.title?.includes("整库导出的文件夹")) return "/Users/mock/Pith Dev/exports/Pith 导出 20261109-130000";
-      if (o.title?.includes("导出到")) return "/Users/mock/Pith Dev/exports";
+      if (o.title?.includes("整库导出的文件夹")) return "/Users/mock/Documents/Sandbox/Pith Dev/exports/Pith 导出 20261109-130000";
+      if (o.title?.includes("导出到")) return "/Users/mock/Documents/Sandbox/Pith Dev/exports";
       // 项目（2.0.0 第 2 期）：挂一个、换主文件夹
       if (o.title === "挂一个文件夹") return "/Users/mock/Documents/Sandbox/survey-2026";
       if (o.title === "主文件夹") return `/Users/mock/Archive/${String(o.defaultPath ?? "project").split("/").pop()}`;
       // 设置 › 文献库：盯着的文件夹（2.0.0 第 17 期）
       if (o.title === "盯着的文件夹") return "/Users/mock/Desktop/待读";
-      return o.title?.includes("根目录") ? "/Users/mock/Documents/papers" : "/Users/mock/ResearchLab-test/zotero-copy";
+      return o.title?.includes("根目录") ? "/Users/mock/Documents/papers" : "/Users/mock/Documents/Sandbox/zotero-copy";
     }
     if ((o.filters as { extensions: string[] }[] | undefined)?.some((f) => f.extensions.includes("pdf"))) return "/Users/mock/Downloads/插入的样本.pdf";
     return o.filters ? "/Users/mock/Downloads/refs.bib" : "/Users/mock/Downloads/新下载的论文.pdf";
@@ -1526,7 +1526,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
 let wordInstalledAt: string | null = null;
 
 function wordStatus() {
-  const dataDir = "/Users/mock/Pith Dev";
+  const dataDir = "/Users/mock/Documents/Sandbox/Pith Dev";
   return {
     install: {
       record: wordInstalledAt ? { version: "0.2.0", hash: "mock", template: "/Users/mock/Library/Group Containers/UBF8T346G9.Office/User Content.localized/Startup.localized/Word/Pith.dotm", installedAt: wordInstalledAt } : null,

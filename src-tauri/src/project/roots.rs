@@ -4,7 +4,7 @@
 //! 路径都先规范化（`normalize`：展开 `~`、跟着符号链接走到真身），再比。
 //!
 //! Studio（`studio`）里面照 Studio 的规矩：Studio 本身、`Projects/` 本身不行，放原件、模型、命令行工具的
-//! `Library/`、`Sources/`、`LLM/`、`CLI/` 和它们里面不行，别的都可以（开发版、测试的 Studio 在数据目录下：`~/Pith Dev/Studio/`）。
+//! `Library/`、`Sources/`、`LLM/`、`CLI/` 和它们里面不行，别的都可以（开发版、测试的 Studio 在数据目录下：`~/Documents/Sandbox/Pith Dev/Studio/`）。
 
 use std::path::{Component, Path, PathBuf};
 
@@ -68,7 +68,7 @@ pub const ZOTERO: &str = "Zotero 的文献库";
 /// 谁都不能碰的地方（规则 4；项目的文件夹、入库都从这一份取）：Zotero、正式版和开发版的数据目录（名字, 真身）。
 /// 现在用的数据目录各处另算（开发版的项目默认就建在它下面的 `Studio/`）
 pub fn off_limits(home: &Path) -> Vec<(&'static str, PathBuf)> {
-    vec![(ZOTERO, real(&home.join("Zotero"))), ("Pith 的数据目录", real(&home.join("Pith"))), ("Pith 开发版的数据目录", real(&home.join("Pith Dev")))]
+    vec![(ZOTERO, real(&home.join("Zotero"))), ("Pith 的数据目录", real(&home.join("Pith"))), ("Pith 开发版的数据目录", real(&crate::paths::dev_data_dir(home)))]
 }
 
 /// `path` 在 `folder` 里面（或就是它）：按路径的每一段比
@@ -222,6 +222,7 @@ mod tests {
         assert!(official.check(&home.join("Documents/Studio/Projects/a"), &none).is_ok());
         assert!(official.check(&home.join("Documents/Studio/Library"), &none).is_err());
         assert!(official.check(&home.join("Documents/Studio"), &none).is_err(), "Studio 本身不行");
+        assert!(official.check(&crate::paths::dev_data_dir(&home).join("exports"), &none).is_err(), "开发版的数据目录");
         assert!(official.check(&home.join("Documents"), &none).is_err(), "包着 Studio 的也不行");
         assert!(f.check(&home.join("Zotero"), &none).is_err());
         assert!(f.check(&home.join("Zotero/storage"), &none).is_err());

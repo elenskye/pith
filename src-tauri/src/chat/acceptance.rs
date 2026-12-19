@@ -346,7 +346,7 @@ fn check_marks(state: &AppState, cites: &[cite::Cite]) -> (usize, usize) {
 
 /// ```bash
 /// PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/runs/1.2.0/data \
-/// ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy PITH_EXTRA_PDFS=<扫描件,扫描件> \
+/// ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy PITH_EXTRA_PDFS=<扫描件,扫描件> \
 /// PITH_ROUNDS=zh_trust,zh_follow,… cargo test -p pith real_pdf_acceptance -- --ignored --nocapture
 /// ```
 /// `PITH_ROUNDS` 空着只建库（导入、读字、同步原文、补向量），不花钱

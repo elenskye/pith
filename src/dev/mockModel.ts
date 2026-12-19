@@ -278,7 +278,7 @@ export const modelHandlers: Record<string, (a: Args) => unknown> = {
 
 /** 设置 › 命令行工具：Codex 没装；点「安装」「更新」走一段假进度再装好 */
 function cliHandlers(): Record<string, (a: Args) => unknown> {
-  const cli = "~/Pith Dev/Studio/CLI";
+  const cli = "/Users/mock/Documents/Sandbox/Pith Dev/Studio/CLI";
   const tools: CliToolView[] = [
     { id: "codex", name: "Codex", installed: false, version: null, dir: `${cli}/codex`, login: false, running: false, progress: null, error: null },
   ];

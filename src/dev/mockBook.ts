@@ -262,5 +262,5 @@ export const bookHandlers: Record<string, (a: Args) => unknown> = {
       aligned: !!ua,
     };
   },
-  local_status: (): LocalStatus => ({ mode: "mock", dir: "~/Pith Dev/Studio/LLM", embedding: { key: "mock-embedding", id: "mock/embedding", name: "模拟向量模型", context: 8192, dimension: 256, query: null, task: null, candidates: null, documentTokens: null, queryTokens: null }, rerank: { key: "mock-rerank", id: "mock/rerank", name: "模拟重排模型", context: 8192, dimension: null, query: null, task: null, candidates: null, documentTokens: null, queryTokens: null }, embeddingRunning: true, rerankRunning: true, issue: null }),
+  local_status: (): LocalStatus => ({ mode: "mock", dir: "/Users/mock/Documents/Sandbox/Pith Dev/Studio/LLM", embedding: { key: "mock-embedding", id: "mock/embedding", name: "模拟向量模型", context: 8192, dimension: 256, query: null, task: null, candidates: null, documentTokens: null, queryTokens: null }, rerank: { key: "mock-rerank", id: "mock/rerank", name: "模拟重排模型", context: 8192, dimension: null, query: null, task: null, candidates: null, documentTokens: null, queryTokens: null }, embeddingRunning: true, rerankRunning: true, issue: null }),
 };

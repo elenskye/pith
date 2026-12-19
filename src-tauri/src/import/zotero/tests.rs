@@ -406,7 +406,7 @@ fn rewrite_attachment_keys() {
 }
 
 /// 真实 Zotero 库副本导入到临时数据目录（只读副本，前后哈希不变）。默认忽略：
-/// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p pith real_copy -- --ignored --nocapture`
+/// `ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy cargo test -p pith real_copy -- --ignored --nocapture`
 /// 只打印聚合数字，不打印标题、作者、文件名。
 #[test]
 #[ignore]

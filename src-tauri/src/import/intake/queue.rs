@@ -89,7 +89,7 @@ pub fn ext_of(name: &str) -> String {
     Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
-/// 不让收的地方（CLAUDE.md 规则 4）：`~/Zotero` 和它里面的、`~/Pith`（正式数据目录，不管现在用哪个）、`~/Pith Dev`、
+/// 不让收的地方（CLAUDE.md 规则 4）：`~/Zotero` 和它里面的、`~/Pith`（正式数据目录，不管现在用哪个）、`~/Documents/Sandbox/Pith Dev`、
 /// 现在的数据目录；挪到别处的也认：往上哪一层里有 `zotero.sqlite`（Zotero 数据目录）、有 `library.db` 加 `backups/` 或 `attachments/`（Pith 数据目录）。
 /// Studio 里面的照 Studio 的规矩：`Library/`、`Sources/`、`LLM/`、`CLI/` 不收，别的能收（开发版的 Studio 在数据目录里面）。
 /// 符号链接解开以后再判

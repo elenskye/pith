@@ -465,7 +465,7 @@ mod tests {
     }
 
     /// 真实副本的每条文献都能换成 CSL-JSON；只打印聚合数字。默认忽略：
-    /// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p pith real_copy_csl -- --ignored --nocapture`
+    /// `ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy cargo test -p pith real_copy_csl -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn real_copy_csl() {
@@ -494,7 +494,7 @@ mod tests {
 
     /// 真实论文里的 Zotero 引文换成 Pith 引文（Word 外），用真实的排版器（Node 里跑 src/cite），逐处与 Zotero 原来显示的比；
     /// 再切换成 APA 刷新一次，两份结果都独立核对。只打印聚合数字与前几处不同；输出写到 `local/samples/real-thesis/out/`。默认忽略：
-    /// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p pith real_thesis_zotero -- --ignored --nocapture`
+    /// `ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy cargo test -p pith real_thesis_zotero -- --ignored --nocapture`
     /// （论文默认 `local/samples/real-thesis/src/毕业论文_终稿.docx`，可用 `PITH_THESIS=<路径>` 换）
     #[test]
     #[ignore]
@@ -576,7 +576,7 @@ mod tests {
 
     /// 准备端到端验收用的数据目录：把真实副本导入 `PITH_E2E_DIR`（必须是不存在或空的目录），留着不删。
     /// 然后 `PITH_DATA_DIR=<同一目录>` 启动 Pith。默认忽略：
-    /// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy PITH_E2E_DIR=<目录> cargo test -p pith prepare_e2e_library -- --ignored --nocapture`
+    /// `ZOTERO_COPY_DIR=~/Documents/Sandbox/zotero-copy PITH_E2E_DIR=<目录> cargo test -p pith prepare_e2e_library -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn prepare_e2e_library() {

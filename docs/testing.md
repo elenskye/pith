@@ -48,7 +48,7 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 | `maps::tests::real_xmind_round_trip` | 站主的真图（`local/samples/xmind/`，不进 Git，只读）：导入再导出每个文件逐字节一样，每张画布转成 Markdown 再原样交回不变；不要环境变量 |
 | `activate::tests::real_activation_time` | 真本机服务下激活的用时；要 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>` |
 
-共同的环境变量：`PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`（数据目录，放 `local/runs/<版本>/data`，别用正式目录）、`PITH_LOCAL_MODELS=real` 加 `PITH_LLM_DIR=<Studio 的 LLM 文件夹>`（用真本机服务；开发版的 Studio 里 `LLM/` 是空的，不设就是关的）、`ZOTERO_COPY_DIR`（`~/ResearchLab-test/` 的副本）。账本落在 `PITH_ACCEPT_DIR`，超上限拒绝。其余只在 `#[ignore]` 测试里读的变量（如各驱动的场景、轮次、样本路径）写在那个测试的文档注释里，以代码为准。
+共同的环境变量：`PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`（数据目录，放 `local/runs/<版本>/data`，别用正式目录）、`PITH_LOCAL_MODELS=real` 加 `PITH_LLM_DIR=<Studio 的 LLM 文件夹>`（用真本机服务；开发版的 Studio 里 `LLM/` 是空的，不设就是关的）、`ZOTERO_COPY_DIR`（`~/Documents/Sandbox/zotero-copy/` 的副本）。账本落在 `PITH_ACCEPT_DIR`，超上限拒绝。其余只在 `#[ignore]` 测试里读的变量（如各驱动的场景、轮次、样本路径）写在那个测试的文档注释里，以代码为准。
 
 预算各驱动不一样（以代码为准）：
 

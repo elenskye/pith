@@ -33,6 +33,10 @@
 
 没有替掉旧流程。输入框原来只认点名旧对话的 `ChatRef`，现在和文件共用一种 `refs`，旧消息照读。
 
+## 顺带：开发数据挪进 Sandbox（2026-12-19，站主定）
+
+家目录里只留正式的 `~/Pith` 和 `~/Zotero`。开发版的数据目录 `~/Pith Dev/` 挪到 `~/Documents/Sandbox/Pith Dev/`，Zotero 副本挪到 `~/Documents/Sandbox/zotero-copy/`；代码（`src-tauri/src/paths.rs` 的 `data_dir`）、测试、脚本、文档跟着改，正式版的目录不变。`pnpm check` 过（Rust 1154 过、0 败、34 条 ignore）。
+
 ## 留给审核看的
 
 - **真模型没跑**：要真模型、真图各走一遍（附 PDF 问第几页写了什么、附截图问图里是什么、附一份后改掉再问一次、委派子代理读附件）。图片进 Anthropic、OpenAI、Gemini、DeepSeek 这几种接口的写法只有测试守着。

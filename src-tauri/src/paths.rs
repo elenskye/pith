@@ -1,4 +1,4 @@
-//! 数据目录。正式版用 ~/Pith/；调试构建（tauri dev、cargo test）用 ~/Pith Dev/，
+//! 数据目录。正式版用 ~/Pith/；调试构建（tauri dev、cargo test）用 ~/Documents/Sandbox/Pith Dev/，
 //! 开发期间绝不碰正式目录。环境变量 PITH_DATA_DIR 可覆盖位置（临时运行、测量）。
 //! 3.0.0 起只放库、派生数据、备份、导出和缓存；站主的文件（文献原件等）在 Studio（`studio`）。
 
@@ -10,8 +10,12 @@ pub fn is_dev() -> bool {
     cfg!(debug_assertions)
 }
 
-pub fn data_dir_name() -> &'static str {
-    if is_dev() { "Pith Dev" } else { "Pith" }
+pub fn data_dir(home: &Path) -> PathBuf {
+    if is_dev() { dev_data_dir(home) } else { home.join("Pith") }
+}
+
+pub fn dev_data_dir(home: &Path) -> PathBuf {
+    home.join("Documents/Sandbox/Pith Dev")
 }
 
 /// 开发版不碰正式数据（`CLAUDE.md` 规则 4）：数据目录落在 `~/Pith`、`~/Zotero`、正式 Studio 里的不开。
@@ -34,7 +38,7 @@ fn refuse_sealed(dev: bool, home: &Path, root: &Path) -> Result<(), String> {
 
 /// `home` = 用户主目录。
 pub fn resolve_root(home: &Path, env_override: Option<PathBuf>) -> PathBuf {
-    env_override.filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| home.join(data_dir_name()))
+    env_override.filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| data_dir(home))
 }
 
 #[derive(Debug, Clone)]
@@ -89,11 +93,10 @@ mod tests {
 
     #[test]
     fn debug_builds_use_dev_dir() {
-        assert_eq!(data_dir_name(), "Pith Dev");
         let home = Path::new("/Users/x");
-        assert_eq!(resolve_root(home, None), PathBuf::from("/Users/x/Pith Dev"));
+        assert_eq!(resolve_root(home, None), PathBuf::from("/Users/x/Documents/Sandbox/Pith Dev"));
         assert_eq!(resolve_root(home, Some("/tmp/rl".into())), PathBuf::from("/tmp/rl"));
-        assert_eq!(resolve_root(home, Some("".into())), PathBuf::from("/Users/x/Pith Dev"));
+        assert_eq!(resolve_root(home, Some("".into())), PathBuf::from("/Users/x/Documents/Sandbox/Pith Dev"));
     }
 
     #[test]
@@ -103,7 +106,7 @@ mod tests {
             assert!(refuse_sealed(true, home, Path::new(sealed)).is_err(), "{sealed}");
             assert!(refuse_sealed(false, home, Path::new(sealed)).is_ok(), "正式版照常用 {sealed}");
         }
-        for fine in ["/Users/x/Pith Dev", "/tmp/rl", "/Users/x/Documents/Sandbox/pith"] {
+        for fine in ["/Users/x/Documents/Sandbox/Pith Dev", "/tmp/rl", "/Users/x/Documents/Sandbox/pith"] {
             assert!(refuse_sealed(true, home, Path::new(fine)).is_ok(), "{fine}");
         }
     }
