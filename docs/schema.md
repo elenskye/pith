@@ -42,8 +42,8 @@
 | `LLM/` | 本机服务（向量、重排）的模型、清单、`llmctl.sh`，归站主，Pith 只读 |
 | `CLI/` | 命令行工具：`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
 | `Notes/` | Markdown 笔记，见[写法](decisions/data.md#笔记) |
-| `Decks/<名>/` | 演示文稿，一个文件夹一份（文件见下面[演示文稿的文件](#演示文稿的文件)）。只有受控层能写；这一版还不进 Studio 索引 |
-| `Reports/<名>/` | 报告，一个文件夹一份（文件见下面[报告的文件](#报告的文件)）。进 Studio 索引，供脉和激活用；普通的 Studio 搜索（`pith_search`、⌘K）不找它 |
+| `Decks/<名>/` | 演示文稿，一个文件夹一份（文件见下面[演示文稿的文件](#演示文稿的文件)）。只有受控层能写。进 Studio 索引：两份 `.md` 和版号最大的那份 .pptx |
+| `Reports/<名>/` | 报告，一个文件夹一份（文件见下面[报告的文件](#报告的文件)）。进 Studio 索引 |
 | `Maps/<名>/` | 思维导图，一张一个文件夹（字段详见下面[导图正本](#导图正本)）。进 Studio 索引的只有 `Maps/<名>/content.json`（文件夹里别的文件、`.md` 都不算），外加顶层单个 `Maps/<名>.json` 作兼容入口；只取 `title`、`text`、`content`、`labels` 的字，真主题的 `pith.refs` 写成 `[P12]` 成线；供脉和激活用，普通的 Studio 搜索不找它 |
 | `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
 | `.pith/write.lock` | GUI 和 MCP 进程共用的 Studio 写锁 |
@@ -99,8 +99,9 @@
 | `.pith/record.json` | 见下；坏了或缺键时另存成 `record-<编号>.bad`，草稿挪到 `draft-<编号>.bad/` |
 
 `record.json`：
-- `versions[]` 每版一条：`version`、`file`、`pristine_sha`（拿来比的原样）、`published_sha`（交稿时的，只有撤稿用）、`missed_base`（交稿断在半路时底稿又变了的那一版，读回那一版以后去掉）、`same_as`（引擎判过内容一样的另存件的 SHA-256）、`fingerprint`（只存着，不拿来判）、`template`、`base`（底稿是哪一版）、`revision`（由第几次修订交的）、`published_at`、`read_back`（读回过的那份的 SHA-256）、`reading`（读回的进度：`original_sha`、`user_sha`、`next` 是「节 → 游标」）、`pristine_from`（借的哪份留底）、`adopted`（没有留底、收下当原样的）、`draft`（由它交的草稿，撤稿时还回去，留最近 5 版的）。
+- `versions[]` 每版一条：`version`、`file`、`pristine_sha`（拿来比的原样）、`published_sha`（交稿时的，只有撤稿用）、`missed_base`（交稿断在半路时底稿又变了的那一版，读回那一版以后去掉）、`same_as`（引擎判过内容一样的另存件的 SHA-256）、`fingerprint`（只存着，不拿来判）、`template`、`base`（底稿是哪一版）、`revision`（由第几次修订交的）、`published_at`、`read_back`（读回过的那份的 SHA-256）、`reading`（读回的进度：`original_sha`、`user_sha`、`next` 是「节 → 游标」）、`pristine_from`（借的哪份留底）、`adopted`（没有留底、收下当原样的）、`draft`（由它交的草稿，撤稿时还回去，留最近 5 版的）、`entry`（交稿那条日志的编号，撤稿时核对）。
 - `draft`：`current` 和 `undo[]`，每步是 `revision`、`sha`、`template`、`base`（`version`、`sha`、`copy`）、`entry`（日志编号）。
+- `name`（稿名，和文件夹名对不上就是站主改过名）、`rename_log`（改名还没记下的那条日志）、`renaming`（正在从哪个名改到哪个名，断了先接着改完）、`previous_names`（以前的名字，后到的旧名文件照它补改）、`index_from`（索引还没跟上的旧名）。
 - `retired`（撤掉的最大版号）、`revisions`（修订号的高水位）、`discarded[]`（丢掉的草稿，最近 5 份）、`pending`（提交到一半的日志条目和旧状态，下次拿到锁时补完或退回）。
 
 每份稿的锁是 `.pith/locks/deck-<稿名 SHA-256 前 16 位>.lock`（Studio 的 `.pith/`，`flock`）；日志的 `kind` 是 `deck`。
@@ -144,7 +145,7 @@
 - `metadata_lookups.changes`（JSON）每处改动：`kind` = fill / conflict，`state` = applied / pending / accepted / ignored / undone / kept。一条文献有几条记录时，详情和「待确认」视图（`metadata::latest`、`REVIEW_IDS`）用还算数的那条：doi.org / Open Library 那条只被之后同类的盖掉，OpenAlex 补旧插的那条被之后任何一条盖掉，挤不掉原来还待确认的；doi.org 那条还有待确认的字段，OpenAlex 不在这几处另起待确认。联网回来时站主已改了 DOI、条目进了回收站，查到的不写（`still_asked`）。设置键 `metadata.enabled`（没有 = 还没问过）、`metadata.auto`、`metadata.email`。`item_openalex` 存条目按 DOI 从 OpenAlex 取到的规范化 DOI（发请求时问的那个；脉画论文引用线只用和条目现在的规范化 DOI 对得上的记录）、`openalex_id`（`W…`，OpenAlex 未收录时为空，防止补旧重复查）、`refs`（JSON 数组：`referenced_works` 的 `W…` 列表）与 `fetched_at`，删条目时外键级联删除，⌘Z 不记它。
 - 字段来源 `field_sources.source` 优先级：站主（`user`）> 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。⌘Z 不记 `field_sources`、`import_queue`、`library_watch`、`library_steps`。
 - 原文层：只有一层，`knowledge_bases` 只留一行「原文」，`kb_materials.kb_id` 都指它（`kb::layer::home`）；材料没有暂存、没有「进哪个库」。`passages` 的编号 `AUTOINCREMENT`、永不重用（`kb_fts` 的 rowid、`kb_vecs` 都按它）。同一来源只有一份，`(source_kind, source_ref)` 去重在代码里做，没有外键。`source_kind`：`web_page`、`file`、`attachment`、`attachment_gone`（附件永久删掉以后，种过它的材料改成这个，块和物理页码留着、不再跟任何附件走，`kb::pdf::detach_attachment`）、`concept_text` 等，`source_ref` 指回原来的东西（页 id、`kb_files.id`、附件 id、文本 uid）。原件没了标 `kb_files.missing_at`，材料和段落留着。本机 PDF 的 `kb_files.meta.cut` 记段落切自哪份内容（SHA-256），和 `sha256` 不一样时旧段落不开原文件，等新内容读完重切。`passages.attachment_id` 不挂外键：附件删了块还在、物理页码照给，只是点不回阅读器。`kb_materials.chunking`：0 按空行切，1 引擎切。
-- Studio 索引（`search.db`，`studio_index.rs`）：`studio_files` 一份文件一行，`kind` 是 note / chat / skill / report / map；笔记头部的 `edits`、`as_of`、`supersedes`（多个用换行连起来）提成列；`created` 是建立时间（头部 `created` / `started` / `saved` / `date`，都没有就用文件的修改时间，脉按时间重放用）。`studio_links(path, kind, target)` 记线的原样写法（`wiki` 双链、`cite` 原文编号、`note` 对话写出的笔记），脉现算时才解析成点。`studio_fts` 三个索引栏：题名（笔记连同头部 `answers`）、结论（`## 结论` / `## Conclusion` 下面那节，中英小标题同一栏，`markdown::section_key`；小标题、围栏的认法和笔记校验同一套 `markdown::structure`，缩进超过 3 格的是代码）、正文，权重 8 : 4 : 1，另有不进索引的 `raw`（原样正文，取片段用）。`studio_vecs` 主键 `(path, slot)`：`slot` 是 `claim` 或 `answers`，笔记的 `claim` 一个向量、整组 `answers` 合成一个向量，分开存。报告和导图进这几张表，供脉和激活；`pith_search`、⌘K 只找笔记、对话、技能。
+- Studio 索引（`search.db`，`studio_index.rs`）：`studio_files` 一份文件一行，`kind` 是 note / chat / skill / report / map / deck；.pptx 不读内容，`hash` 由大小和修改时间算，`created` 取最早一版的；笔记头部的 `edits`、`as_of`、`supersedes`（多个用换行连起来）提成列；`created` 是建立时间（头部 `created` / `started` / `saved` / `date`，都没有就用文件的修改时间，脉按时间重放用）。`studio_links(path, kind, target)` 记线的原样写法（`wiki` 双链、`cite` 原文编号、`note` 对话写出的笔记），脉现算时才解析成点。`studio_fts` 三个索引栏：题名（笔记连同头部 `answers`）、结论（`## 结论` / `## Conclusion` 下面那节，中英小标题同一栏，`markdown::section_key`；小标题、围栏的认法和笔记校验同一套 `markdown::structure`，缩进超过 3 格的是代码）、正文，权重 8 : 4 : 1，另有不进索引的 `raw`（原样正文，取片段用）。`studio_vecs` 主键 `(path, slot)`：`slot` 是 `claim` 或 `answers`，笔记的 `claim` 一个向量、整组 `answers` 合成一个向量，分开存。报告、演示的题名栏是文件夹名加标题。导图进这几张表，只供脉和激活；`pith_search`、⌘K 找其余五种。`studio_content(version)` 是 Studio 这几张表的内容版本（`CONTENT_VERSION`，现在 1），单独记：写法变了只把 Studio 重扫一遍，不清原文的词索引和向量（重算要很久）；整遍扫完才写版本，没扫完下次再来。
 - 笔记头部 `as_of` 的过期判断只认 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`，年份 1000–9999，月日照历法校验。写坏的按没填处理。见[激活](architecture.md#激活)。
 - 联网网页：同一网址同样内容只存一页（`(final_url, sha256)`）；块 id 就是回答里的 `[W12]`；`web_blocks.key` 是 engine-web 的段落编号，重抓内容变了是新的一页、同一段 `key` 不变。
 - 文本层：重新解析保持 `concept_texts` 的 id、uid 不变，换掉 `units` / `paragraphs`、重算对齐。对齐是派生的：`concept_alignments.algorithm` 比 App 旧就用两份文本重算。`concept_aligned_pairs` 一对多、多对一写成多行。

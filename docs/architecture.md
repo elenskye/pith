@@ -85,8 +85,8 @@
 - `studio.rs` 统一解析 Studio 位置，启动和换位置时补骨架；启动和恢复后认回项目。
 - 文献原件经 `originals` 读写，网页和本机文件的原件走 `sources.rs`。命名、去重与找回规则见[数据决定](decisions/data.md#原件)。
 - **Studio 写入一律经 `notes::commit_files`**（笔记、对话摘要、MCP 技能、导图、报告章节）：拿写锁（进程内 `notes::WRITING` 加跨进程 `flock`）、拍快照（`require_undo` 的写拍不成就不写）、原地替换用同目录临时文件一次 `rename`（正本没有不在的一刻）、失败换回旧版、记日志、更新索引。写到一半崩溃留下的暂存，一天以后在下次写那个目录和启动时清，认不出原位的不动。日志撤回前查每一级文件夹没换成软链接。
-- `studio_watch.rs` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听。`Notes/`、`Chats/`、`Skills/`、`Reports/`、`Maps/` 交索引，`Library/` 交原件扫描；`Sources/` 先认回挪过、改过名的原件，再只同步动过的路径进原文层；认回失败这批留着重试（指数退避，最长 5 分钟），不往下同步。原文同步完发 `source-layer-synced`。节流、补扫见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
-- `studio_index.rs` 收 `Notes/`、`Chats/` 的 Markdown、`SKILL.md`、`Reports/**/*.md` 和 `Maps/<名>/content.json`。按词找（`pith_search`、⌘K）只找笔记、对话、技能；报告和导图只供脉和激活。向量只给笔记的 `claim`、`answers`，服务没就绪时先建词索引、稍后补向量。只改了大小写的旧拼法当已经不在。
+- `studio_watch.rs` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听。`Notes/`、`Chats/`、`Skills/`、`Reports/`、`Maps/`、`Decks/` 交索引（`Decks/` 按稿归并，写索引前先 `decks::recover`），`Library/` 交原件扫描；`Sources/` 先认回挪过、改过名的原件，再只同步动过的路径进原文层；认回失败这批留着重试（指数退避，最长 5 分钟），不往下同步。原文同步完发 `source-layer-synced`。节流、补扫见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
+- `studio_index.rs` 收 `Notes/`、`Chats/` 的 Markdown、`SKILL.md`、`Reports/**/*.md`、`Maps/<名>/content.json`，和 `Decks/<名>/` 的两份 `.md` 加最新一版 .pptx（只记名字和时间，不读内容）。按词找（`pith_search`、⌘K）找笔记、对话、技能、报告、演示，报告和演示归并到点；导图只供脉和激活。向量只给笔记的 `claim`、`answers`，服务没就绪时先建词索引、稍后补向量。只改了大小写的旧拼法当已经不在。
 - 外部改动才另记日志：同进程 30 秒内自己的写入、跨进程日志最近 60 秒同路径同内容的去重。`Chats/Pith/` 的导出不计外部改动。
 
 ## 脉
@@ -124,7 +124,7 @@
 
 ## Pith 工具与 MCP
 
-- 两个 MCP 口共用 `pith_tools::mcp::request`。清单正本是 `pith_tools/specs/`（按 agent-engine 的 `ToolSpec` 校验参数、补默认值），现在 43 件；Pith 工具自身不调语言模型。对话直接调 Rust，和 MCP 共用清单与实现。
+- 两个 MCP 口共用 `pith_tools::mcp::request`。清单正本是 `pith_tools/specs/`（按 agent-engine 的 `ToolSpec` 校验参数、补默认值），现在 44 件；Pith 工具自身不调语言模型。对话直接调 Rust，和 MCP 共用清单与实现。
 - 默认开关（`access.rs`）：Pith 自己那一列都开（写工具另按权限档），默认 38 件，`pith_save_chat` 关；外部各家免费的开，六件计费联网工具和 `OPT_IN` 七件（`pith_map_patch`、六件改文献库）关，默认 26 件。设置页按 `GROUPS` 六类分组。
 - `pith_search`、`pith_activate` 不含 `Projects/`。`pith_read` 超过 8 MB 的退回、让用 `txt_read` 分段读。`pith_read_source` 按物理页码或段落位置，限长时交回 `next_passage` 接着读。
 - 本机 MCP：同一个可执行文件加 `--mcp`，标准输入输出逐行 JSON-RPC。GUI 启动、换 Studio 时写 `Studio/CLI/bin/pith-mcp` 启动脚本（带非空的 `PITH_DATA_DIR`）。工具进程只打开现有库，缺库或待升级时请先开 App；不升级数据库。每 5 秒看工具列表变了就发 `notifications/tools/list_changed`。
@@ -236,9 +236,11 @@
 
 ## 演示文稿
 
-- 对话里的 `ppt_*` 经 `engines::resolve` 认 `Decks/` 的引用；写工具解析出的真身在 `Decks/` 里，或 `ppt_create` 带 `deck`，就进 `decks::draft::write`：拿稿锁、过闸门、备好输入、调引擎、落修订、记日志都在里面。入口不认识对话（`ChatEnv`），别的调用方只要给一个「怎么调引擎」的闭包。
+- 对话里的 `ppt_*` 经 `engines::resolve` 认 `Decks/` 的引用；写工具解析出的真身在 `Decks/` 里，或 `ppt_create` 带 `deck`，就进 `decks::draft::write`：拿稿锁、过闸门、备好输入、调引擎、落修订、记日志都在里面。入口不认识对话（`ChatEnv`），别的调用方只要给一个「怎么调引擎」的闭包：对话从 `chat/env.rs` 进，本机和云端 MCP 从 `pith_tools/engine.rs` 进，交回的文字里私有路径换回引用，`.pith/` 一律不让读。
+- 普通对话给的写工具是 `decks::WRITES` 四件，没有 `save_as`；读回要单独调的判断两边共用 `decks::after_readback`。
 - `gate.rs` 是唯一的判断，`record.rs` 管记录、`pending` 的提交和恢复，`publish.rs` 交稿和撤稿，`readback.rs` 在进程里调引擎的读回。规矩见[演示文稿的决定](decisions/deck.md)，文件见[数据结构](schema.md#演示文稿的文件)。
-- 锁序：稿锁 → Studio 写锁。`log_undo` 已拿着写锁，稿锁只试一次，拿不到就请站主等一下再撤。
+- 锁序：稿锁 → Studio 写锁。`log_undo` 先拿稿锁（等一秒）再拿写锁；盯盘先 `recover`（拿不到稿锁就留给正在写的那个）再拿写锁更新索引；提交以后的索引在稿锁里补一次写锁。
+- `search.db` 的 Studio 内容版本旧了，App 由盯盘扫一遍，本机 MCP 进程没有盯盘线程，打开时自己扫。`record::load` 真的补完了交稿或改名，就当场同步索引，不等盯盘；索引没写成只记一行，不挡着稿子。
 
 ## Word
 

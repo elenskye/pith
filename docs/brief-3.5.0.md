@@ -1,6 +1,6 @@
 # 3.5.0 简报：演示文稿（Decks）和对话附件
 
-来源：站主 2026-12-18 的简报（Smart PPT）、12-19 对话里定的几条、Codex Astra High 的一轮审核（12-19，意见已并进来）。引擎那一半（`ppt_*` 九件工具、读回、指纹、内置母版）在 `../agent-engine/docs/plans/ppt.md`，先读它。**第 1 期（2026-12-19）、第 2、3 期（2026-12-20）做完了**，第 3 期为什么这样做在 `docs/decisions/deck.md`，后面的还是计划；做完并进 `docs/requirements.md`、`docs/architecture.md`、`docs/decisions/`，本文件删掉。
+来源：站主 2026-12-18 的简报（Smart PPT）、12-19 对话里定的几条、Codex Astra High 的一轮审核（12-19，意见已并进来）。引擎那一半（`ppt_*` 九件工具、读回、指纹、内置母版）在 `../agent-engine/docs/plans/ppt.md`，先读它。**第 1 期（2026-12-19）、第 2、3 期（2026-12-20）、第 4、5 期（2026-12-21）做完了**，第 3 期起为什么这样做在 `docs/decisions/deck.md`，只剩第 6 期收尾；做完并进 `docs/requirements.md`、`docs/architecture.md`、`docs/decisions/`，本文件删掉。
 
 ## 一句话
 
