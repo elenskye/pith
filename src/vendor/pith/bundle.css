@@ -399,6 +399,7 @@ textarea.pith-field { height: auto; min-height: 140px; padding: 10px 12px; resiz
   --color-chart-3: #99f7da;
   --color-chart-4: #fb9bb9;
   --color-chart-5: #f1cbfe;
+  --color-chart-6: #ccf0a0;
   --color-chart-grid: #2d3239;
   --color-chart-axis: #b6bdc7;
   --color-app-ink: #22272e;
@@ -430,6 +431,7 @@ textarea.pith-field { height: auto; min-height: 140px; padding: 10px 12px; resiz
   --color-chart-3: #1a8279;
   --color-chart-4: #7f1e30;
   --color-chart-5: #8455be;
+  --color-chart-6: #5f774c;
   --color-chart-grid: #dde1e6;
   --color-chart-axis: #58606b;
   --color-app-ink: #22272e;
