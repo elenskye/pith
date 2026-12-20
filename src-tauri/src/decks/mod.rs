@@ -24,6 +24,8 @@ use unicode_normalization::UnicodeNormalization;
 use crate::Studio;
 
 pub(crate) const WRITES: &[&str] = &["ppt_create", "ppt_edit", "ppt_object", "ppt_chart"];
+/// 引擎回话里说文件去处的那句；受控草稿的去处由 Pith 定，接上草稿引用前去掉
+pub(crate) const ENGINE_SAVED: &str = "文件在附件里，存到哪由用户定。";
 pub(crate) const READBACK_ALONE: &str = "读回单独调，看完结果再改。";
 
 pub(crate) fn after_readback(name: &str, input: &Value, writes_draft: bool) -> bool {

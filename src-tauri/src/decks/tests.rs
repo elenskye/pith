@@ -1218,3 +1218,32 @@ fn startup_recovers_interrupted_publish_before_indexing() {
     recover(&studio, "Decks");
     assert_eq!(fs::metadata(&record_path).unwrap().modified().unwrap(), before);
 }
+
+#[test]
+fn finder_rename_is_logged_once() {
+    let data = temp_dir("deck-rename-log");
+    let studio = setup(&data);
+    let c = crate::studio_index::open(&data).unwrap();
+    first(&data, &studio, &make("原稿", 1));
+    let old = studio.decks().join(NAME);
+    fs::write(old.join("大纲.md"), "# 大纲\n\n讲三点\n").unwrap();
+    let scan = || {
+        recover(&studio, "Decks");
+        let _guard = notes::WriteGuard::take(&studio).unwrap();
+        crate::studio_index::sync(&c, &studio, &["Decks".into()], true, false).unwrap();
+    };
+    scan();
+    let before = notes::log::entries(&studio).unwrap().len();
+    let dir = studio.decks().join("新稿名");
+    fs::rename(&old, &dir).unwrap();
+    scan();
+    scan();
+    let added: Vec<_> = notes::log::entries(&studio).unwrap().into_iter().map(|e| (e.action, e.path)).collect();
+    assert_eq!(added.len(), before + 1, "{added:?}");
+    assert_eq!(added.iter().filter(|(a, _)| a == "rename").count(), 1);
+    // 字真的变了照旧记
+    fs::write(dir.join("大纲.md"), "# 大纲\n\n讲四点\n").unwrap();
+    scan();
+    let last: Vec<_> = notes::log::entries(&studio).unwrap().into_iter().filter(|e| e.action == "external" && e.path == "Decks/新稿名/大纲.md").collect();
+    assert_eq!(last.len(), 1);
+}

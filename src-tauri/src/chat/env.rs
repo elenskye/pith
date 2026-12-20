@@ -635,6 +635,7 @@ impl Env for ChatEnv<'_> {
             let mut said = said.unwrap();
             let deck = decks::split_ref(&drafted.reference).map_err(|e| e.to_string())?.0;
             let base = drafted.base.map_or("无底稿".into(), |v| format!("底稿 v{v}"));
+            said.text = said.text.replace(decks::ENGINE_SAVED, "");
             said.text.push_str(&format!("\n\n草稿引用：`{}`（{base}）。接着用这个引用读、改，做完用 pith_deck_publish 交稿。", drafted.reference));
             for note in drafted.notices { said.text.push_str(&format!("\n{note}")); }
             said.data["draft"] = json!(drafted.reference);

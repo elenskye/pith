@@ -249,6 +249,8 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_files WHERE root <> ?1", [&root]).map_err(err)?;
     }
     let mut entries = Vec::new();
+    // 整个稿文件夹改了名：大纲、设计说明的字没变，不另记（改名由稿的记录自己记一条）
+    let file_of = |rel: &str| rel.rsplit('/').next().unwrap_or_default().to_string();
     for (rel, (path, meta)) in files {
         // 原地保存到一半、或刚改名的文件，交给下一次事件。
         let ppt = is_ppt(&rel);
@@ -340,6 +342,9 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         }
         if external && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, Some(hash)) {
             let title = title.to_string();
+            if kind == "deck" && old.iter().any(|(p, b)| b.kind == "deck" && b.hash == hash && file_of(p) == file_of(&rel) && !studio.root.join(p).exists()) {
+                continue;
+            }
             entries.push((kind.to_string(), rel, title, note.map(str::to_string), Some(hash)));
         }
     }
@@ -349,6 +354,13 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_files WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         if external && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, None) {
+            // 新名字那份已经写进索引（这一遍写的，或别的进程先认了改名）
+            if before.kind == "deck" && tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM search.studio_files WHERE root = ?1 AND kind = 'deck' AND hash = ?2 AND path LIKE 'Decks/%/' || ?3)",
+                params![root, before.hash, file_of(&rel)], |r| r.get(0),
+            ).map_err(err)? {
+                continue;
+            }
             entries.push((before.kind, rel, before.title, before.note, None));
         }
     }

@@ -302,6 +302,7 @@ impl Catalogs {
             };
             let (mut text, mut data) = result.ok_or("引擎没有结果。")?;
             if let Some(d) = drafted {
+                text = text.replace(decks::ENGINE_SAVED, "");
                 text.push_str(&format!("\n\n草稿引用：`{}`。接着用最新引用读、改，做完用 pith_deck_publish 交稿。", d.reference));
                 for note in d.notices { text.push_str(&format!("\n{note}")); }
                 data["draft"] = json!(d.reference);

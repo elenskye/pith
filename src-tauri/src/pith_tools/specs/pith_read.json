@@ -73,7 +73,7 @@
     {
       "kind": "rejected",
       "message": "这个文件读不了。",
-      "hint": "请照原因缩小文件后再读。",
+      "hint": "请照原因处理。",
       "retry": true
     },
     {
