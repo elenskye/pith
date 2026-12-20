@@ -76,6 +76,15 @@ pub fn inside(folder: &Path, path: &Path) -> bool {
     path.starts_with(folder)
 }
 
+/// 两边都是真身；遍历不跟软链接。
+pub(crate) fn studio_private(studio: &Path, path: &Path) -> bool {
+    path.strip_prefix(studio).is_ok_and(|rel| {
+        let mut parts = rel.iter();
+        parts.next().is_some_and(|first| first.eq_ignore_ascii_case(".pith")
+            || (first.eq_ignore_ascii_case("Decks") && parts.any(|part| part.eq_ignore_ascii_case(".pith"))))
+    })
+}
+
 /// 规矩要用的几个地方
 #[derive(Clone, Debug)]
 pub struct Fence {
@@ -133,7 +142,7 @@ impl Fence {
 
     fn check_location(&self, path: &Path, file: bool) -> Result<(), String> {
         let studio = crate::Studio::new(self.studio.clone());
-        if studio.in_decks(path) && (!file || path.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".pith"))) {
+        if studio_private(&self.studio, path) || (studio.in_decks(path) && !file) {
             return Err("Studio 的 Decks 是受保护目录。".into());
         }
         if let Some(s) = self.sealed.iter().find(|s| inside(s, path) && !(file && s.file_name().is_some_and(|n| n == "Decks"))) {

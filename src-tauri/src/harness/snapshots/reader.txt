@@ -34,7 +34,7 @@
     }
   },
   {
-    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能、报告、演示里找。原文按意思和词找、重排过，每段开头是编号 [P123]。\n\n原文段落按意思（本机向量）和词找，本机服务不在时只按词，结果里说一声。按相关性取 limit 条。q 空着列出原文层里的材料。\n引用原文写段落编号，如 [P123]。Markdown 用 pith_read，PPT 用 ppt_read，原文段落用 pith_read_source 看上下文、整章、对照译文。找文献库条目用 pith_library_search。",
+    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能、报告、演示里找。原文按意思和词找、重排过，每段开头是编号 [P123]。\n\n原文段落按意思（本机向量）和词找，本机服务不在时只按词，结果里说一声。Studio 和原文两路各按相关度排，轮着取 limit 条。q 空着列出原文层里的材料。\n引用原文写段落编号，如 [P123]。Markdown 用 pith_read，PPT 用 ppt_read，原文段落用 pith_read_source 看上下文、整章、对照译文。找文献库条目用 pith_library_search。",
     "name": "pith_search",
     "parameters": {
       "properties": {

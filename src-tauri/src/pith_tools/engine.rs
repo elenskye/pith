@@ -545,7 +545,7 @@ fn file_path(studio: &Studio, raw: &str, new_file: bool) -> Result<PathBuf, Stri
 pub(super) fn input_file(studio: &Studio, home: &Path, raw: &str, cloud: bool) -> Result<(PathBuf, String), String> {
     let raw = raw.trim();
     if Path::new(raw).iter().any(|p| p.eq_ignore_ascii_case(".pith")) { return Err("不能读受保护目录。".into()); }
-    if let Some(found) = crate::decks::locate(studio, raw) {
+    if let Some(found) = crate::decks::locate(studio, raw, true) {
         let found = found.map_err(|e| e.to_string())?;
         return Ok((found.path, found.reference));
     }
@@ -554,7 +554,7 @@ pub(super) fn input_file(studio: &Studio, home: &Path, raw: &str, cloud: bool) -
         else if Path::new(raw).is_absolute() { PathBuf::from(raw) }
         else { studio.root.join(raw) };
     let given = if given.components().any(|c| c == std::path::Component::ParentDir) { project::roots::real(&given) } else { given };
-    if let Some(found) = crate::decks::locate(studio, &given.to_string_lossy()) {
+    if let Some(found) = crate::decks::locate(studio, &given.to_string_lossy(), true) {
         let found = found.map_err(|e| e.to_string())?;
         return Ok((found.path, found.reference));
     }
@@ -563,7 +563,7 @@ pub(super) fn input_file(studio: &Studio, home: &Path, raw: &str, cloud: bool) -
     if inside && !path.starts_with(project::roots::real(&studio.root)) {
         return Err(if cloud { CLOUD_PATH.into() } else { "路径指到了 Studio 外。".into() });
     }
-    if let Some(found) = crate::decks::locate(studio, &path.to_string_lossy()) {
+    if let Some(found) = crate::decks::locate(studio, &path.to_string_lossy(), true) {
         let found = found.map_err(|e| e.to_string())?;
         return Ok((found.path, found.reference));
     }

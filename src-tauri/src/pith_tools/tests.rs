@@ -1470,3 +1470,60 @@ fn folder_hits_are_grouped_before_limits_and_readable() {
         assert_eq!(found[0]["tool"], "pith_read");
     }
 }
+
+#[test]
+fn deck_style_snapshot_conflict_preserves_owner_content() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let (_dir, state) = fixture("deck-style-conflict", Mode::Off);
+    let ctx = context(&state);
+    let studio = state.studio();
+    for (args, target) in [
+        (json!({"action":"prefer","text":"模型偏好","model":MODEL}), studio.skills().join("pith-ppt/偏好.md")),
+        (json!({"action":"derive","file":"Skills/pith-ppt/templates/Pith 默认.pptx","name":"派生","model":MODEL}),
+            studio.skills().join("pith-ppt/templates/派生.pptx")),
+    ] {
+        let target2 = target.clone();
+        crate::project::undo::BEFORE_CAPTURE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || fs::write(target2, "站主保存").unwrap()));
+        });
+        let before = crate::notes::log::entries(&studio).unwrap().len();
+        assert!(call("pith_deck_style", &args, &ctx).is_err());
+        assert_eq!(fs::read_to_string(target).unwrap(), "站主保存");
+        assert_eq!(crate::notes::log::entries(&studio).unwrap().len(), before);
+    }
+}
+
+#[test]
+fn source_only_search_does_not_query_studio() {
+    let (_dir, state) = fixture("source-only-no-studio", Mode::Off);
+    state.with_db(|c| c.execute_batch("DROP TABLE search.studio_fts").map_err(crate::common::err)).unwrap();
+    let ctx = context(&state);
+    assert!(call("pith_search", &json!({"q":"抽样","kinds":["source"]}), &ctx).is_ok());
+}
+
+#[test]
+fn deck_style_and_import_reject_nonregular_project_source() {
+    struct ProjectSource(std::path::PathBuf);
+    impl Host for ProjectSource {
+        fn web(&self) -> &crate::web::Web { unreachable!() }
+        fn cancel(&self) -> &std::sync::atomic::AtomicBool {
+            static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            &NEVER
+        }
+        fn resolve(&self, _: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
+            Ok((self.0.clone(), None))
+        }
+    }
+    let (dir, state) = fixture("deck-special-source", Mode::Off);
+    let pipe = dir.join("来源.pptx");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let host = ProjectSource(pipe);
+    let mut ctx = context(&state);
+    ctx.host = Some(&host);
+    for (tool, args) in [
+        ("pith_deck_style", json!({"action":"derive","file":"来源.pptx","name":"派生","model":MODEL})),
+        ("pith_deck_publish", json!({"action":"import","file":"来源.pptx","deck":"导入","model":MODEL})),
+    ] {
+        assert!(call(tool, &args, &ctx).unwrap_err().message.contains("普通文件"));
+    }
+}

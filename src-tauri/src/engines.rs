@@ -715,10 +715,10 @@ pub struct Scope {
 pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope: &Scope, id: &str) -> Result<PathBuf, String> {
     if Path::new(id.trim()).iter().any(|p| p.eq_ignore_ascii_case(".pith")) { return Err("不能读受保护目录。".into()); }
     if let Some(studio) = &scope.decks && id.trim().starts_with("Decks/") {
-        return crate::decks::locate(studio, id.trim()).unwrap().map(|l| l.path).map_err(|e| e.to_string());
+        return crate::decks::locate(studio, id.trim(), false).unwrap().map(|l| l.path).map_err(|e| e.to_string());
     }
     let path = resolve_other(c, paths, scope, id)?;
-    if let Some(studio) = &scope.decks && let Some(found) = crate::decks::locate(studio, &path.to_string_lossy()) {
+    if let Some(studio) = &scope.decks && let Some(found) = crate::decks::locate(studio, &path.to_string_lossy(), false) {
         let located = found.map_err(|e| e.to_string())?;
         if let crate::decks::Kind::Version(_) = located.kind { return Ok(located.path); }
         return Err("草稿只能用 Decks/ 下的草稿引用。".into());
@@ -773,7 +773,7 @@ fn resolve_other(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scop
         let given = if let Some(rest) = s.strip_prefix("~/") { Some(crate::project::home().join(rest)) }
             else if path.is_absolute() { Some(path.to_owned()) }
             else { scope.files.as_ref().map(|f| f.root.join(path)) };
-        if let Some(given) = given && let Some(found) = crate::decks::locate(studio, &given.to_string_lossy()) {
+        if let Some(given) = given && let Some(found) = crate::decks::locate(studio, &given.to_string_lossy(), false) {
             return found.map(|l| l.path).map_err(|e| e.to_string());
         }
     }

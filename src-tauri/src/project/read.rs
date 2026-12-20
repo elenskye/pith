@@ -36,13 +36,14 @@ impl Files {
     /// 主文件夹不在了：说一句（挂的文件夹不在了的跳过）
     pub fn of(p: &Project, studio: Option<crate::Studio>) -> Result<Files, String> {
         let root = Path::new(&p.root).canonicalize().map_err(|_| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
-        if studio.as_ref().is_some_and(|s| s.in_decks(&root)) { return Err("Decks 是受保护目录。".into()); }
+        let fence = studio.as_ref().map(|s| super::roots::Fence::new(&super::home(), s.data.as_deref().unwrap_or(&s.root), &s.root));
+        if let Some(fence) = &fence { fence.check(&root, &[])?; }
         let mut folders = vec![(root.clone(), true)];
         folders.extend(p.folders.iter().filter_map(|f| {
             Path::new(&f.path)
                 .canonicalize()
                 .ok()
-                .filter(|x| studio.as_ref().is_none_or(|s| !s.in_decks(x)))
+                .filter(|x| fence.as_ref().is_none_or(|f| f.check(x, &[]).is_ok()))
                 .map(|x| (x, f.writable))
         }));
         let mut files = Files::new(folders);
@@ -73,7 +74,7 @@ impl Files {
             if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) }
         };
         let real = given.canonicalize().map_err(|_| format!("{raw} 不存在。"))?;
-        if !self.inside(&real) {
+        if !self.inside(&real) || self.studio.as_ref().is_some_and(|s| super::roots::studio_private(&super::roots::real(&s.root), &real)) {
             return Err(format!("{raw} 不在这个项目的文件夹里，读不了。"));
         }
         Ok(real)
@@ -120,9 +121,12 @@ fn u64_arg(input: &Value, k: &str) -> Option<u64> {
 
 /// 遍历：守 .gitignore（没有 git 也照读；只看 `base` 往下的，不看上面几层文件夹里的：项目外面的规则不算数）、
 /// 带藏起来的文件、不进 `.git`、不跟软链接
-pub fn walker(base: &Path, depth: Option<usize>) -> ignore::WalkBuilder {
+fn walker(f: &Files, base: &Path, depth: Option<usize>) -> ignore::WalkBuilder {
     let mut w = ignore::WalkBuilder::new(base);
-    w.hidden(false).require_git(false).git_global(false).parents(false).max_depth(depth).filter_entry(|e| e.file_name() != ".git").sort_by_file_name(|a, b| a.cmp(b));
+    let studio = f.studio.as_ref().map(|s| super::roots::real(&s.root));
+    w.hidden(false).require_git(false).git_global(false).parents(false).max_depth(depth)
+        .filter_entry(move |e| e.file_name() != ".git" && studio.as_ref().is_none_or(|s| !super::roots::studio_private(s, e.path())))
+        .sort_by_file_name(|a, b| a.cmp(b));
     w
 }
 
@@ -134,7 +138,7 @@ pub fn list_directory(f: &Files, input: &Value) -> Result<String, String> {
     let depth = u64_arg(input, "depth").unwrap_or(1).clamp(1, 3) as usize;
     let mut lines = Vec::new();
     let mut more = 0usize;
-    for entry in walker(&dir, Some(depth)).build().flatten() {
+    for entry in walker(f, &dir, Some(depth)).build().flatten() {
         if entry.depth() == 0 {
             continue;
         }
@@ -291,7 +295,7 @@ pub fn find_files(f: &Files, input: &Value) -> Result<String, String> {
     let base = f.resolve(str_arg(input, "path").unwrap_or("."))?;
     let glob = glob_of(pattern)?;
     let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
-    for entry in walker(&base, None).build().flatten() {
+    for entry in walker(f, &base, None).build().flatten() {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
@@ -377,7 +381,7 @@ pub fn search_text(f: &Files, input: &Value) -> Result<String, String> {
     let mut results: Vec<String> = Vec::new();
     let (mut files_hit, mut total, mut more) = (0usize, 0usize, false);
     let stop_at = offset.saturating_add(max);
-    let targets: Vec<PathBuf> = if base.is_file() { vec![base.clone()] } else { walker(&base, None).build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).collect() };
+    let targets: Vec<PathBuf> = if base.is_file() { vec![base.clone()] } else { walker(f, &base, None).build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).collect() };
     for path in targets {
         if let Some(g) = &glob {
             let rel = path.strip_prefix(&base).unwrap_or(&path);
@@ -482,6 +486,34 @@ mod tests {
         assert_eq!(Files::of(&p, Some(studio.clone())).unwrap().folders.len(), 1);
         p.root = link.to_string_lossy().into();
         assert!(Files::of(&p, Some(studio)).is_err());
+    }
+
+    #[test]
+    fn studio_move_rechecks_project_and_hides_internal_files() {
+        let (dir, mut files, _) = project("reopened-studio");
+        let studio = crate::Studio::new(files.root.join("Studio"));
+        std::fs::create_dir_all(studio.decks().join("A/.pith")).unwrap();
+        std::fs::create_dir_all(studio.root.join(".pith")).unwrap();
+        for rel in [".pith/secret.txt", "Decks/A/.pith/secret.txt"] {
+            std::fs::write(studio.root.join(rel), "秘密").unwrap();
+        }
+        let mut p = Project {
+            uid: "p".into(), name: "测试".into(), slug: "p".into(), kind: None,
+            root: files.root.to_string_lossy().into(), initialized: false, folders: vec![],
+            missing: false, created_at: String::new(), updated_at: String::new(),
+        };
+        assert!(Files::of(&p, Some(studio.clone())).is_err());
+        let safe = dir.join("safe");
+        std::fs::create_dir(&safe).unwrap();
+        p.root = safe.to_string_lossy().into_owned();
+        p.folders.push(super::super::store::Folder { path: files.root.to_string_lossy().into_owned(), writable: true, missing: false });
+        assert_eq!(Files::of(&p, Some(studio.clone())).unwrap().folders.len(), 1);
+        files.studio = Some(studio.clone());
+        for rel in ["Studio/.pith/secret.txt", "Studio/Decks/A/.pith/secret.txt"] {
+            assert!(read_file(&files, &serde_json::json!({"path": rel})).is_err());
+        }
+        assert!(!list_directory(&files, &serde_json::json!({"depth": 3})).unwrap().contains(".pith"));
+        assert!(!search_text(&files, &serde_json::json!({"pattern":"秘密"})).unwrap().contains("secret.txt"));
     }
 
     #[test]

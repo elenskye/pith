@@ -929,9 +929,18 @@ fn write_log(data: &Path, rounds: &[Round]) -> Result<(), String> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_CAPTURE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+}
+
 impl StudioWrite {
     /// 写完了：拍「之后」，交回快照；日志由调用方记。
     pub(crate) fn capture(&self) -> Option<Round> {
+        #[cfg(test)]
+        BEFORE_CAPTURE.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() { hook(); }
+        });
         let after = self.shadow.tree("after").ok()?;
         let changes = self.shadow.round_changes(&self.before, &after, self.at).unwrap_or_default();
         if changes.is_empty() {
@@ -943,6 +952,14 @@ impl StudioWrite {
             files: changes,
             undone: false,
         })
+    }
+
+    /// 核对实际拍下的字节，免得把站主同时保存的内容记成本次改动。
+    pub(crate) fn captured_bytes(&self, round: &Round, path: &str, expected: &[u8]) -> bool {
+        let Some(folder) = round.folders.first() else { return false };
+        let Some(blob) = self.shadow.blob_at(&folder.after, path) else { return false };
+        self.shadow.git().args(["cat-file", "blob", &blob]).output()
+            .is_ok_and(|out| out.status.success() && out.stdout == expected)
     }
 
     /// 写完了：拍「之后」并记进文件夹的撤回记录。

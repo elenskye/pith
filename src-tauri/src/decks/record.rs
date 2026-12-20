@@ -17,6 +17,12 @@ pub(super) struct Record {
     pub name: Option<String>,
     #[serde(default)]
     pub rename_log: Option<LogEntry>,
+    #[serde(default)]
+    pub renaming: Option<(String, String)>,
+    #[serde(default)]
+    pub previous_names: Vec<String>,
+    #[serde(default)]
+    pub index_from: Vec<String>,
     pub versions: Vec<Version>,
     pub retired: u64,
     pub revisions: u64,
@@ -143,7 +149,9 @@ fn validate(record: &Record, name: &str) -> Result<(), Rejected> {
     let valid_version = |s: &str| leaf(s) && version_number(name, s).is_some();
     let drafts = record.draft.iter().chain(record.versions.iter().filter_map(|v| v.draft.as_ref()))
         .chain(record.discarded.iter().map(|(_, d)| d));
-    if !valid_name(name) || record.name.as_ref().is_some_and(|n| normalized(n) != normalized(name))
+    if !valid_name(name) || record.previous_names.iter().chain(&record.index_from).any(|n| !valid_name(n))
+        || record.renaming.as_ref().is_some_and(|(from, to)| from != name || !valid_name(to))
+        || record.name.as_ref().is_some_and(|n| normalized(n) != normalized(name))
         || record.versions.iter().any(|v| !valid_version(&v.file) || version_number(name, &v.file) != Some(v.version)
         || v.pristine_from.as_deref().is_some_and(|f| !valid_version(f)))
         || drafts.flat_map(|d| std::iter::once(&d.current).chain(&d.undo)).any(|s| {
@@ -236,6 +244,9 @@ pub(super) fn stored_name(studio: &Studio, dir: &Path, record: Option<&Record>) 
 fn renamed_record(record: &mut Record, dir: &Path, old: &str, name: &str) -> Result<(), Rejected> {
     let renamed = |file: &str| version_number(old, file).map_or_else(|| file.to_string(), |v| format!("{name}-v{v}.pptx"));
     record.name = Some(name.into());
+    if !record.previous_names.iter().any(|n| n == old) { record.previous_names.push(old.into()); }
+    if !record.index_from.iter().any(|n| n == old) { record.index_from.push(old.into()); }
+    record.renaming = None;
     for v in &mut record.versions {
         v.file = renamed(&v.file);
         v.pristine_from = v.pristine_from.as_deref().map(renamed);
@@ -308,6 +319,7 @@ fn rename(dir: &Path, record: &mut Record, old: &str, name: &str) -> Result<(), 
         }
     }
     record.name = Some(old.into());
+    record.renaming = Some((old.into(), name.into()));
     save(dir, record)?;
     #[cfg(test)]
     super::tests::hook("before_rename_files")?;
@@ -336,7 +348,8 @@ fn rename(dir: &Path, record: &mut Record, old: &str, name: &str) -> Result<(), 
     Ok(())
 }
 
-pub(super) fn load(studio: &Studio, dir: &Path, name: &str, mut log: Option<&mut File>) -> Result<(Record, Vec<String>), Rejected> {
+pub(super) fn load(studio: &Studio, dir: &Path, name: &str, mut log: Option<&mut File>, writing: bool) -> Result<(Record, Vec<String>), Rejected> {
+    if !valid_name(name) { return Err(Rejected::Invalid); }
     let pith = dir.join(".pith");
     let mut notices = Vec::new();
     // 只有 JSON 坏了才移走；软链接或 I/O 错误直接退回。
@@ -353,7 +366,7 @@ pub(super) fn load(studio: &Studio, dir: &Path, name: &str, mut log: Option<&mut
             }
             r
         }
-        Err(Rejected::Failed(m)) if m.starts_with("草稿记录坏了：") => {
+        Err(Rejected::Failed(m)) if m.starts_with("草稿记录坏了：") && (writing || m != "草稿记录坏了：记录不在。") => {
             let id = crate::common::new_uid().map_err(Rejected::Failed)?;
             let mut r = Record::default();
             for (v, file) in versions(&pith.join("pristine"), stored)? {
@@ -379,20 +392,52 @@ pub(super) fn load(studio: &Studio, dir: &Path, name: &str, mut log: Option<&mut
     };
     loop {
         if let Some(entry) = record.rename_log.take() {
+            let _guard = if log.is_none() { Some(WriteGuard::take(studio).map_err(Rejected::Failed)?) } else { None };
             if let Some(log) = log.as_deref_mut() { append_once(studio, log, &entry)?; }
-            else {
-                let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
-                append_once(studio, &mut notes::log::open(studio).map_err(Rejected::Failed)?, &entry)?;
-            }
+            else { append_once(studio, &mut notes::log::open(studio).map_err(Rejected::Failed)?, &entry)?; }
             #[cfg(test)]
             super::tests::hook("after_rename_log")?;
             save(dir, &record)?;
+        }
+        if let Some((from, to)) = record.renaming.clone() {
+            rename(dir, &mut record, &from, &to)?;
+            continue;
         }
         let old = record.name.as_deref().unwrap_or(stored).to_string();
         if old.nfc().eq(name.nfc()) { break; }
         rename(dir, &mut record, &old, name)?;
     }
     record.name = Some(name.into());
+    let mut late = BTreeMap::new();
+    for old in &record.previous_names {
+        if normalized(old) == normalized(name) { continue; }
+        for (version, file) in versions(dir, old)? {
+            if record.get(version).is_some() && late.insert(version, file).is_some() {
+                return Err(Rejected::Conflict(format!("有多个 v{version} 的迟到文件，请站主留一个。")));
+            }
+        }
+    }
+    let mut recovered = false;
+    for (version, file) in late {
+        let source = dir.join(file);
+        let target = if let Some((_, file)) = version_file(dir, name, Some(version))? {
+            let target = dir.join(file);
+            let a = source.symlink_metadata()?;
+            let b = target.symlink_metadata()?;
+            if a.dev() != b.dev() || a.ino() != b.ino() { continue; }
+            target
+        } else {
+            let target = dir.join(format!("{name}-v{version}.pptx"));
+            if crate::chat::opened::open_in_office(&source) { return Err(Rejected::Locked(version)); }
+            fs::hard_link(&source, &target)?;
+            target
+        };
+        let a = source.symlink_metadata()?;
+        let b = target.symlink_metadata()?;
+        if a.dev() != b.dev() || a.ino() != b.ino() { return Err(Rejected::Conflict(format!("改名时已有 v{version}。"))); }
+        fs::remove_file(source)?;
+        recovered = true;
+    }
     // 坏记录恢复后的提醒也给后续调用。
     if real_dir(&pith, false)? {
         for e in fs::read_dir(&pith)? {
@@ -404,15 +449,16 @@ pub(super) fn load(studio: &Studio, dir: &Path, name: &str, mut log: Option<&mut
                     let item = item?;
                     let file = item.file_name().to_string_lossy().into_owned();
                     let target = dir.join(&file);
-                    if item.file_type()?.is_file() && record.versions.iter().any(|v| v.file == file)
-                        && target.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)
+                    let Some(version) = version_number(name, &file) else { continue };
+                    if item.file_type()?.is_file() && record.get(version).is_some_and(|v| v.file == file)
+                        && version_file(dir, name, Some(version))?.is_none()
                     {
                         fs::hard_link(item.path(), &target)?;
                         fs::remove_file(item.path())?;
                         restored = true;
                     }
                 }
-                if restored { let _ = fs::remove_dir(e.path()); }
+                if restored { recovered = true; let _ = fs::remove_dir(e.path()); }
             }
             if file.starts_with("draft-") && file.ends_with(".bad") && e.file_type()?.is_dir() {
                 let notice = format!("草稿记录坏了，草稿存在 Decks/{name}/.pith/{file}");
@@ -429,19 +475,19 @@ pub(super) fn load(studio: &Studio, dir: &Path, name: &str, mut log: Option<&mut
             "draft" | "discard" => true,
             "publish" => {
                 let version = pending.publish.and_then(|v| record.get(v)).ok_or(Rejected::Invalid)?;
-                match dir.join(&version.file).symlink_metadata() {
+                let target = version_file(dir, name, Some(version.version))?.map(|(_, file)| dir.join(file)).unwrap_or_else(|| dir.join(&version.file));
+                match target.symlink_metadata() {
                     Ok(m) if m.is_file() => {
                         let base = pending.before.draft.as_ref().and_then(|d| d.current.base.as_ref());
                         if let Some(base) = base {
                             let observed = pending.base_sha.as_deref().unwrap_or(&base.sha);
-                            let current = versions(dir, name)?.into_iter().find(|(v, _)| *v == base.version);
+                            let current = version_file(dir, name, Some(base.version))?;
                             let unchanged = match current {
                                 Some((_, file)) => read_file(&dir.join(file))?.is_some_and(|b| sha(&b) == observed),
                                 None => false,
                             };
                             if !unchanged {
                                 let expected = version.published_sha.as_deref().unwrap_or(&version.pristine_sha);
-                                let target = dir.join(&version.file);
                                 let stage = pending.stage.as_ref().map(|s| pith.join(s));
                                 let edited = sha(&read_file(&target)?.ok_or(Rejected::Missing)?) != expected;
                                 if edited || super::publish::reclaim(&target, &pith, &pending.entry.id, stage.as_deref(), expected)? {
@@ -465,13 +511,21 @@ pub(super) fn load(studio: &Studio, dir: &Path, name: &str, mut log: Option<&mut
             _ => return Err(Rejected::Invalid),
         };
         if forward {
-            if let Some(log) = log { append_once(studio, log, &pending.entry)?; }
-            else {
-                let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
-                append_once(studio, &mut notes::log::open(studio).map_err(Rejected::Failed)?, &pending.entry)?;
+            let _guard = if log.is_none() { Some(WriteGuard::take(studio).map_err(Rejected::Failed)?) } else { None };
+            if let Some(log) = log.as_deref_mut() { append_once(studio, log, &pending.entry)?; }
+            else { append_once(studio, &mut notes::log::open(studio).map_err(Rejected::Failed)?, &pending.entry)?; }
+            if let Some(data) = &studio.data {
+                for (path, hash) in &pending.entry.hashes { crate::studio_watch::wrote(studio, path, *hash); }
+                // 索引是派生的，没写完不挡着稿子
+                if record.index_from.is_empty()
+                    && let Err(e) = crate::studio_index::open(data).and_then(|c| crate::studio_index::sync(&c, studio, &[format!("Decks/{name}")], true, false))
+                {
+                    eprintln!("演示稿索引没写完：{e}");
+                }
             }
         } else {
             record = rollback(dir, &record, &pending, false)?;
+            recovered = true;
         }
         save(dir, &record)?;
         if let Some(stage) = pending.stage { let _ = fs::remove_file(pith.join(stage)); }
@@ -497,6 +551,18 @@ pub(super) fn load(studio: &Studio, dir: &Path, name: &str, mut log: Option<&mut
     for version in &record.versions {
         if let Some(base) = version.missed_base {
             notices.push(format!("v{} 交出去时 v{base} 又变过，没并进来，先读回 v{base} 核对", version.version));
+        }
+    }
+    if (recovered || !record.index_from.is_empty()) && let Some(data) = &studio.data {
+        let _guard = if log.is_none() { Some(WriteGuard::take(studio).map_err(Rejected::Failed)?) } else { None };
+        let scope = if record.index_from.is_empty() { format!("Decks/{name}") } else { "Decks".into() };
+        match crate::studio_index::open(data).and_then(|c| crate::studio_index::sync(&c, studio, &[scope], true, false)) {
+            Ok(()) if !record.index_from.is_empty() => {
+                record.index_from.clear();
+                save(dir, &record)?;
+            }
+            Ok(()) => {}
+            Err(e) => eprintln!("演示稿索引没写完：{e}"),
         }
     }
     Ok((record, notices))
@@ -587,16 +653,21 @@ pub(super) fn commit(
     // 已记日志，下次恢复负责清标记。
     #[cfg(test)]
     if super::tests::hook("after_log").is_err() { return Ok(()); }
-    if save(dir, &next).is_ok() {
-        if let Some(stage) = &pending.stage { let _ = fs::remove_file(dir.join(".pith").join(stage)); }
-        if let Err(e) = cleanup(dir, &next) { eprintln!("清不了多余草稿：{e}"); }
-    }
     let indexed = (|| {
         let _guard = if text { None } else { Some(WriteGuard::take(studio)?) };
+        for (path, hash) in &pending.entry.hashes { crate::studio_watch::wrote(studio, path, *hash); }
         let c = crate::studio_index::open(data)?;
-        crate::studio_index::sync(&c, studio, &[crate::graph::studio_key("deck", &pending.entry.path)], false, false)
+        crate::studio_index::sync(&c, studio, &[crate::graph::studio_key("deck", &pending.entry.path)], true, false)
     })();
-    if let Err(e) = indexed { eprintln!("演示稿索引没写完：{e}"); }
+    match indexed {
+        Ok(()) => {
+            if save(dir, &next).is_ok() {
+                if let Some(stage) = &pending.stage { let _ = fs::remove_file(dir.join(".pith").join(stage)); }
+                if let Err(e) = cleanup(dir, &next) { eprintln!("清不了多余草稿：{e}"); }
+            }
+        }
+        Err(e) => eprintln!("演示稿索引没写完：{e}"),
+    }
     Ok(())
 }
 
@@ -628,8 +699,14 @@ pub(crate) fn undo(data: &Path, studio: &Studio, entry: &LogEntry, log: &mut Fil
 
 fn undo_inner(data: &Path, studio: &Studio, entry: &LogEntry, log: &mut File) -> Result<Undone, Rejected> {
     let (name, file) = split_ref(&entry.path)?;
-    let (name, dir) = folder(studio, name, false)?;
-    let (mut record, _) = load(studio, &dir, &name, Some(log))?;
+    let (name, dir, _) = folder(studio, name, false)?;
+    if entry.action == "publish" {
+        let version = version_number(&name, file).ok_or(Rejected::Invalid)?;
+        if load_raw(&dir)?.is_none_or(|r| r.get(version).is_some_and(|v| v.entry.as_deref() != Some(entry.id.as_str()))) {
+            return Err(Rejected::Conflict("这一版已经不是当时交的那份。".into()));
+        }
+    }
+    let (mut record, _) = load(studio, &dir, &name, Some(log), true)?;
     match entry.action.as_str() {
         "create" | "update" => {
             let entries = notes::log::entries(studio).map_err(Rejected::Failed)?;
@@ -645,16 +722,18 @@ fn undo_inner(data: &Path, studio: &Studio, entry: &LogEntry, log: &mut File) ->
             super::text::undo(&dir, file, entry)?;
         }
         "draft" => {
+            let files = versions(&dir, &name)?;
+            let exists = |v: &Version| files.iter().any(|(n, _)| *n == v.version);
             let contains = |d: &Draft| d.current.entry == entry.id || d.undo.iter().any(|s| s.entry == entry.id);
             if let Some(d) = record.draft.as_mut().filter(|d| contains(d)) {
                 if d.current.entry != entry.id { return Err(Rejected::Conflict("草稿后来又改过".into())); }
                 if let Some(previous) = d.undo.pop() { d.current = previous; }
                 else { record.draft = None; }
-            } else if let Some(v) = record.versions.iter().find(|v| v.draft.as_ref().is_some_and(contains) && dir.join(&v.file).exists()) {
+            } else if let Some(v) = record.versions.iter().find(|v| v.draft.as_ref().is_some_and(contains) && exists(v)) {
                 return Err(Rejected::Conflict(format!("先撤掉 v{}", v.version)));
             } else if record.discarded.iter().any(|(_, d)| contains(d)) {
                 return Err(Rejected::Conflict("先撤掉丢草稿的改动。".into()));
-            } else if let Some(v) = record.versions.iter().find(|v| v.revision >= draft_number(file) && dir.join(&v.file).exists()) {
+            } else if let Some(v) = record.versions.iter().find(|v| v.revision >= draft_number(file) && exists(v)) {
                 // 后面又交过一版，这段草稿的步骤已经不留了
                 return Err(Rejected::Conflict(format!("先撤掉 v{}", v.version)));
             }

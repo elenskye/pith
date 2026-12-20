@@ -50,7 +50,7 @@ pub(super) fn publish(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         if crate::chat::opened::open_in_office(&path) {
             return Err(Failure::Rejected("请先在 PowerPoint 里保存并关掉来源文件。".into()));
         }
-        let bytes = std::fs::read(path).map_err(|e| Failure::Rejected(e.to_string()))?;
+        let bytes = decks::read_file(&path).map_err(rejected)?.ok_or_else(|| rejected(Rejected::Missing))?;
         let deck = args["deck"].as_str().ok_or_else(|| Failure::Invalid("缺少 deck。".into()))?;
         let result = crate::net::linked(ctx.cancel(), |cancel| decks::publish::import(&ctx.state.paths.root, &studio, who, deck, &bytes, cancel)).map_err(rejected)?;
         return Ok(Out { text: format!("已导入 `{}`。", result.reference),
@@ -100,6 +100,7 @@ fn source(ctx: &Ctx<'_>, studio: &crate::Studio, raw: &str) -> Result<std::path:
     } else {
         super::engine::input_file(studio, &crate::project::home(), raw, ctx.origin == super::Origin::Cloud).map(|(p, _)| p)
     }.map_err(Failure::Rejected)?;
+    if !path.is_file() { return Err(Failure::Rejected("来源须为普通文件。".into())); }
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pptx")) {
         return Err(Failure::Rejected("只收 .pptx 文件。".into()));
     }
@@ -127,6 +128,19 @@ pub(super) fn style(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     decks::templates::ensure(&studio).map_err(Failure::Rejected)?;
     let dir = studio.root.join(decks::templates::FOLDER);
     let pref = studio.skills().join("pith-ppt/偏好.md");
+    let derived = if args["action"] == "derive" {
+        let input = source(ctx, &studio, args["file"].as_str().unwrap_or_default())?;
+        let bytes = decks::read_file(&input).map_err(rejected)?.ok_or_else(|| rejected(Rejected::Missing))?;
+        crate::net::linked(ctx.cancel(), |cancel| {
+            let doc = engine_ppt::Document::open(bytes.as_slice(), &engine_ppt::Open { cancel: Some(cancel.clone()), ..Default::default() })
+                .map_err(|e| Failure::Rejected(e.to_string()))?;
+            if doc.format() != engine_ppt::Format::Pptx || engine_ppt::template::info(&doc).layouts.is_empty() {
+                return Err(Failure::Rejected("来源须是有版式的 .pptx。".into()));
+            }
+            Ok(())
+        })?;
+        Some(bytes)
+    } else { None };
     let _guard = if args["action"] == "list" { None } else { Some(notes::WriteGuard::take(&studio).map_err(Failure::Rejected)?) };
     let old = match pref.symlink_metadata() {
         Ok(m) if m.is_file() => Some(fs::read_to_string(&pref).map_err(|e| Failure::Rejected(e.to_string()))?),
@@ -163,31 +177,35 @@ pub(super) fn style(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let mut entry = LogEntry { id: id.clone(), at: crate::text::now_iso(), action: if args["action"] == "derive" || old.is_none() { "create" } else { "update" }.into(),
         kind: "skill".into(), path: rel.clone(), title: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         client: ctx.client.name.clone(), model, note: None, deleted: false, round: None, undoes: None, hashes: Default::default() };
-    if args["action"] == "derive" {
-        let input = source(ctx, &studio, args["file"].as_str().unwrap_or_default())?;
-        let bytes = fs::read(input).map_err(|e| Failure::Rejected(e.to_string()))?;
-        let doc = engine_ppt::Document::open(bytes.as_slice(), &engine_ppt::Open::default()).map_err(|e| Failure::Rejected(e.to_string()))?;
-        if doc.format() != engine_ppt::Format::Pptx || engine_ppt::template::info(&doc).layouts.is_empty() {
-            return Err(Failure::Rejected("来源须是有版式的 .pptx。".into()));
-        }
+    if let Some(bytes) = derived {
         let shot = crate::project::undo::before_write(&ctx.state.paths.root, &studio, &studio.skills()).map_err(Failure::Rejected)?
             .ok_or_else(|| Failure::Rejected("没有可用的文件快照。".into()))?;
         let mut journal = notes::log::open(&studio).map_err(Failure::Rejected)?;
-        let mut file = fs::File::create_new(&path).map_err(|e| Failure::Rejected(e.to_string()))?;
+        let stage = dir.join(format!(".derive-{id}.pith-write.tmp"));
+        let mut file = fs::File::create_new(&stage).map_err(|e| Failure::Rejected(e.to_string()))?;
+        let mut linked = false;
         let result = (|| {
-            file.write_all(&bytes).map_err(|e| e.to_string())?;
+            file.write_all(&bytes).and_then(|()| file.sync_all()).map_err(|e| e.to_string())?;
+            fs::hard_link(&stage, &path).map_err(|e| e.to_string())?;
+            linked = true;
             entry.round = shot.capture().filter(|r| r.files.len() == 1 && r.files[0].path == rel.trim_start_matches("Skills/"));
-            if entry.round.is_none() { return Err("这次改动没拍进快照。".into()); }
+            let round = entry.round.as_ref().ok_or("这次改动没拍进快照。")?;
+            if !shot.captured_bytes(round, rel.trim_start_matches("Skills/"), &bytes) {
+                return Err("母版已被修改，请先核对。".into());
+            }
             notes::log::append(&mut journal, &entry)
         })();
         if let Err(e) = result {
             use std::os::unix::fs::MetadataExt;
-            if let (Ok(created), Ok(current)) = (file.metadata(), path.symlink_metadata())
-                && created.ino() == current.ino() && created.dev() == current.dev() {
+            if linked && let (Ok(created), Ok(current)) = (file.metadata(), path.symlink_metadata())
+                && created.ino() == current.ino() && created.dev() == current.dev()
+                && decks::read_file(&path).is_ok_and(|b| b.as_deref() == Some(bytes.as_slice())) {
                 let _ = fs::remove_file(&path);
             }
+            let _ = fs::remove_file(&stage);
             return Err(Failure::Rejected(e));
         }
+        let _ = fs::remove_file(&stage);
     } else {
         let before = old.as_deref().unwrap_or_default();
         let text = args["text"].as_str().unwrap_or_default();

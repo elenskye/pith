@@ -257,7 +257,7 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
                     crate::studio_watch::wrote(studio, rel, hash);
                 }
             }
-            if let Err(e) = crate::studio_index::open(data).and_then(|c| crate::studio_index::sync(&c, studio, &paths, false, false)) {
+            if let Err(e) = crate::studio_index::open(data).and_then(|c| crate::studio_index::sync(&c, studio, &paths, entry.kind == "deck", false)) {
                 eprintln!("撤回后的文件没建好索引：{e}");
             }
             append(&mut log, &reverted).map(|()| true).map_err(|e| format!("文件已撤回，{e}"))

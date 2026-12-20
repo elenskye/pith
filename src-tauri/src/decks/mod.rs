@@ -85,7 +85,7 @@ pub(crate) fn normalized(name: &str) -> String {
 }
 
 fn valid_name(name: &str) -> bool {
-    !name.trim().is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', '\0'])
+    !name.trim().is_empty() && !name.starts_with('.') && !name.starts_with("~$") && !name.contains(['/', '\\', '\0'])
         && !name.strip_prefix("草稿-r").is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -113,28 +113,32 @@ fn real_dir(path: &Path, create: bool) -> Result<bool, Rejected> {
 
 pub(crate) fn name_arg(raw: &str) -> Result<&str, Rejected> {
     let name = raw.strip_prefix("Decks/").unwrap_or(raw);
+    if name.starts_with("~$") { return Err(Rejected::Refused("稿名不能以 ~$ 开头，请改名。".into())); }
     if !valid_name(name) { return Err(Rejected::Invalid); }
     Ok(name)
 }
 
-fn folder(studio: &Studio, name: &str, create: bool) -> Result<(String, PathBuf), Rejected> {
+fn folder(studio: &Studio, name: &str, create: bool) -> Result<(String, PathBuf, bool), Rejected> {
     if !valid_name(name) || !real_dir(&studio.root, false)? { return Err(Rejected::Invalid); }
     let root = studio.decks();
     if !real_dir(&root, create)? { return Err(Rejected::Missing); }
     let key = normalized(name);
     let entries = fs::read_dir(&root)?.collect::<io::Result<Vec<_>>>()?;
     let mut matches = entries.into_iter().filter(|e| normalized(&e.file_name().to_string_lossy()) == key);
-    let actual = match matches.next() {
-        Some(e) => {
-            if matches.next().is_some() || !e.file_type()?.is_dir() { return Err(Rejected::Invalid); }
-            e.file_name().into_string().map_err(|_| Rejected::Invalid)?
-        }
-        None if create => name.into(),
-        None => return Err(Rejected::Missing),
-    };
-    let dir = root.join(&actual);
-    if !real_dir(&dir, create)? { return Err(Rejected::Missing); }
-    Ok((actual, dir))
+    if let Some(e) = matches.next() {
+        if matches.next().is_some() || !e.file_type()?.is_dir() { return Err(Rejected::Invalid); }
+        let actual = e.file_name().into_string().map_err(|_| Rejected::Invalid)?;
+        let dir = root.join(&actual);
+        if !real_dir(&dir, false)? { return Err(Rejected::Missing); }
+        return Ok((actual, dir, false));
+    }
+    if !create { return Err(Rejected::Missing); }
+    let dir = root.join(name);
+    match fs::create_dir(&dir) {
+        Ok(()) => Ok((name.into(), dir, true)),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => folder(studio, name, false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub(crate) struct DeckGuard { _file: File }
@@ -167,7 +171,7 @@ impl DeckGuard {
 
 fn sha(bytes: &[u8]) -> String { crate::format::planner::sha256(bytes) }
 
-fn read_file(path: &Path) -> Result<Option<Vec<u8>>, Rejected> {
+pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, Rejected> {
     let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -235,6 +239,10 @@ fn versions(dir: &Path, name: &str) -> Result<Vec<(u64, String)>, Rejected> {
     Ok(found)
 }
 
+fn version_file(dir: &Path, name: &str, version: Option<u64>) -> Result<Option<(u64, String)>, Rejected> {
+    Ok(versions(dir, name)?.into_iter().rev().find(|(v, _)| version.is_none_or(|n| *v == n)))
+}
+
 fn stale(name: &str, draft: Option<&record::Draft>) -> Rejected {
     Rejected::Stale(match draft {
         Some(d) => format!("草稿已经改到 r{}，用 `{}`。", d.current.revision, canonical_ref(name, Kind::Draft(d.current.revision))),
@@ -255,8 +263,8 @@ pub(crate) fn split_ref(raw: &str) -> Result<(&str, &str), Rejected> {
     Ok((name, file))
 }
 
-/// 普通引擎读取只解析引用，不拿稿锁。
-pub(crate) fn locate(studio: &Studio, raw: &str) -> Option<Result<Located, Rejected>> {
+/// 读取时也补完未完成的提交和改名。
+pub(crate) fn locate(studio: &Studio, raw: &str, recover: bool) -> Option<Result<Located, Rejected>> {
     let path = Path::new(raw);
     let real;
     let raw = if raw.starts_with("Decks/") { raw } else if path.is_absolute() {
@@ -276,21 +284,30 @@ pub(crate) fn locate(studio: &Studio, raw: &str) -> Option<Result<Located, Rejec
         // 真路径不能用虚引用，也不能指进内部目录。
         if rel.components().count() != 2 || !real.is_file() { return Some(Err(Rejected::Invalid)); }
         let Some(rel) = rel.to_str() else { return Some(Err(Rejected::Invalid)); };
-        return Some(locate_ref(studio, &format!("Decks/{rel}"), false));
+        return Some(locate_ref(studio, &format!("Decks/{rel}"), false, recover));
     } else { return None; };
-    Some(locate_ref(studio, raw, true))
+    Some(locate_ref(studio, raw, true, recover))
 }
 
-fn locate_ref(studio: &Studio, raw: &str, virtual_ok: bool) -> Result<Located, Rejected> {
+fn locate_ref(studio: &Studio, raw: &str, virtual_ok: bool, recover: bool) -> Result<Located, Rejected> {
     let (name, file) = split_ref(raw)?;
-    let (name, dir) = folder(studio, name, false)?;
+    let (name, dir, _) = folder(studio, name, false)?;
     let draft = draft_number(file).filter(|_| virtual_ok);
     // 记录坏了不挡着读已交的版本。
-    let record = match record::load_raw(&dir) {
+    let mut record = match record::load_raw(&dir) {
         Err(Rejected::Failed(_)) if draft.is_none() => None,
         record => record?,
     };
-    if record::stored_name(studio, &dir, record.as_ref())?.is_some_and(|old| !old.nfc().eq(name.nfc())) {
+    let renamed = record::stored_name(studio, &dir, record.as_ref())?.is_some_and(|old| !old.nfc().eq(name.nfc()));
+    let needs_recovery = renamed || record.as_ref().is_some_and(|r|
+        r.pending.is_some() || r.renaming.is_some() || r.rename_log.is_some() || !r.index_from.is_empty());
+    let missing = if recover && !needs_recovery && let Some(v) = version_number(&name, file) {
+        record.as_ref().is_some_and(|r| r.get(v).is_some()) && version_file(&dir, &name, Some(v))?.is_none()
+    } else { false };
+    if recover && (needs_recovery || missing) {
+        let _guard = DeckGuard::take(studio, &name, Some(&Cancel::default()))?;
+        record = Some(record::load(studio, &dir, &name, None, false)?.0);
+    } else if renamed {
         return Err(Rejected::Refused("这份稿的文件夹改过名，先用 pith_decks 看一眼。".into()));
     }
     if let Some(r) = draft {
@@ -302,7 +319,7 @@ fn locate_ref(studio: &Studio, raw: &str, virtual_ok: bool) -> Result<Located, R
         return Ok(Located { kind: Kind::Draft(r), path, reference: canonical_ref(&name, Kind::Draft(r)) });
     }
     let v = version_number(&name, file).ok_or(Rejected::Invalid)?;
-    let (_, file) = versions(&dir, &name)?.into_iter().find(|(n, _)| *n == v).ok_or(Rejected::Missing)?;
+    let (_, file) = version_file(&dir, &name, Some(v))?.ok_or(Rejected::Missing)?;
     Ok(Located { kind: Kind::Version(v), path: dir.join(&file), reference: format!("Decks/{name}/{file}") })
 }
 
@@ -312,11 +329,16 @@ pub(crate) fn list(studio: &Studio, cancel: &Cancel) -> Result<Vec<Value>, Rejec
     for e in fs::read_dir(studio.decks())? {
         let e = e?;
         let name = e.file_name().to_string_lossy().into_owned();
-        if !valid_name(&name) || !e.file_type()?.is_dir() { continue; }
+        if !e.file_type()?.is_dir() { continue; }
+        if name.starts_with("~$") {
+            result.push(json!({"name":name,"latest":null,"draft":null,"notices":["稿名不能以 ~$ 开头，请改名。"]}));
+            continue;
+        }
+        if !valid_name(&name) { continue; }
         let item = (|| {
             let _guard = DeckGuard::take(studio, &name, Some(cancel))?;
-            let (name, dir) = folder(studio, &name, false)?;
-            let (record, notices) = record::load(studio, &dir, &name, None)?;
+            let (name, dir, _) = folder(studio, &name, false)?;
+            let (record, notices) = record::load(studio, &dir, &name, None, false)?;
             let latest = versions(&dir, &name)?.last().map(|(v, _)| *v);
             if latest.is_none() && record.draft.is_none()
                 && !dir.join("大纲.md").exists() && !dir.join("设计说明.md").exists()
@@ -339,8 +361,8 @@ pub(crate) fn list(studio: &Studio, cancel: &Cancel) -> Result<Vec<Value>, Rejec
 pub(crate) fn status(studio: &Studio, deck: &str, cancel: &Cancel) -> Result<Value, Rejected> {
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
-    let (name, dir) = folder(studio, name, false)?;
-    let (record, notices) = record::load(studio, &dir, &name, None)?;
+    let (name, dir, _) = folder(studio, name, false)?;
+    let (record, notices) = record::load(studio, &dir, &name, None, false)?;
     let files = versions(&dir, &name)?;
     let latest = if let Some((v, file)) = files.last() {
         let state = gate::status(&dir, &name, &record, *v, file, cancel)?;
@@ -359,6 +381,10 @@ pub(crate) fn status(studio: &Studio, deck: &str, cancel: &Cancel) -> Result<Val
         "大纲.md": markdown("大纲.md")?, "设计说明.md": markdown("设计说明.md")?}))
 }
 
+pub(crate) fn index_rename_sources(dir: &Path) -> Vec<String> {
+    record::load_raw(dir).ok().flatten().map(|r| r.index_from).unwrap_or_default()
+}
+
 /// 扫描和打开前补完交稿及改名。忙着的稿留给正在写的进程。
 pub(crate) fn recover(studio: &Studio, scope: &str) {
     if scope == "Decks" {
@@ -373,18 +399,27 @@ pub(crate) fn recover(studio: &Studio, scope: &str) {
         return;
     }
     let Some(name) = scope.strip_prefix("Decks/").and_then(|s| s.split('/').next()) else { return };
-    let Ok((name, dir)) = folder(studio, name, false) else { return };
+    if name.starts_with("~$") {
+        eprintln!("稿名不能以 ~$ 开头，请改名。");
+        return;
+    }
+    let Ok((name, dir, _)) = folder(studio, name, false) else { return };
     let Ok(_guard) = DeckGuard::take(studio, &name, None) else { return };
-    if let Err(e) = record::load(studio, &dir, &name, None) {
+    if let Err(e) = record::load(studio, &dir, &name, None, false) {
         eprintln!("演示稿恢复失败：{e}");
     }
 }
 
-pub(crate) fn latest(studio: &Studio, path: &str) -> Option<PathBuf> {
-    let name = name_arg(path).ok()?;
-    let (name, dir) = folder(studio, name, false).ok()?;
-    recover(studio, &format!("Decks/{name}"));
-    versions(&dir, &name).ok()?.last().map(|(_, file)| dir.join(file))
+pub(crate) fn latest(studio: &Studio, path: &str) -> Result<Option<PathBuf>, Rejected> {
+    let name = name_arg(path)?;
+    let (name, dir, _) = match folder(studio, name, false) {
+        Ok(found) => found,
+        Err(Rejected::Missing) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let _guard = DeckGuard::take(studio, &name, None)?;
+    record::load(studio, &dir, &name, None, false)?;
+    Ok(version_file(&dir, &name, None)?.map(|(_, file)| dir.join(file)))
 }
 
 #[tauri::command]
@@ -393,7 +428,7 @@ pub(crate) fn decks_open_latest(
 ) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let studio = state.studio();
-    let target = latest(&studio, &path).or_else(|| {
+    let target = latest(&studio, &path).map_err(|e| e.to_string())?.or_else(|| {
         let file = file.as_deref()?;
         if crate::studio_index::kind(file) != Some("deck") || crate::studio_index::is_ppt(file)
             || crate::graph::studio_key("deck", file) != path { return None; }

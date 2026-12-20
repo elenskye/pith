@@ -25,11 +25,13 @@ pub const SEALED: [&str; 5] = ["Library", "Sources", "LLM", "CLI", "Decks"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Studio {
     pub root: PathBuf,
+    /// 已打开的数据目录；独立文件操作没有索引库。
+    pub(crate) data: Option<PathBuf>,
 }
 
 impl Studio {
     pub fn new(root: PathBuf) -> Self {
-        Studio { root }
+        Studio { root, data: None }
     }
 
     /// 文献原件：`Library/<条目号>/<文件名>`（`originals`）
@@ -182,7 +184,7 @@ pub fn resolve(c: &Connection, data: &Path) -> Studio {
         Some(p) if official(data) || !touches_real(&p) => p,
         _ => default_root(data),
     };
-    Studio::new(root)
+    Studio { root, data: Some(data.to_path_buf()) }
 }
 
 /// 启动时（数据库打开以后）、整库恢复以后：删掉旧设置，补骨架，把 Studio 里的项目认回来（`project::init::adopt`）。尽力而为
@@ -261,7 +263,7 @@ pub fn set_home(c: &Connection, data: &Path, raw: Option<&str>) -> Result<Studio
         }
     }
     let value = path.as_ref().map(|p| p.to_string_lossy().into_owned());
-    let s = Studio::new(path.unwrap_or_else(|| default_root(data)));
+    let s = Studio { root: path.unwrap_or_else(|| default_root(data)), data: Some(data.to_path_buf()) };
     s.ensure()?;
     crate::metadata::put_setting(c, HOME_KEY, value.as_deref())?;
     adopt_projects(c, data, &s);

@@ -33,15 +33,13 @@ pub(crate) fn run(studio: &Studio, deck: &str, args: &ReadbackArgs, cancel: &Can
     if args.version == Some(0) || args.limit == Some(0) { return Err(Rejected::Invalid); }
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
-    let (name, dir) = folder(studio, name, false)?;
-    let (mut record, mut notices) = record::load(studio, &dir, &name, None)?;
-    let files = versions(&dir, &name)?;
-    let (version, file) = files.iter().rev().find(|(v, _)| args.version.is_none_or(|n| n == *v)).ok_or(Rejected::Missing)?;
-    let version = *version;
-    let path = dir.join(file);
+    let (name, dir, _) = folder(studio, name, false)?;
+    let (mut record, mut notices) = record::load(studio, &dir, &name, None, false)?;
+    let (version, file) = version_file(&dir, &name, args.version)?.ok_or(Rejected::Missing)?;
+    let path = dir.join(&file);
     let user = read_file(&path)?.ok_or(Rejected::Missing)?;
     let user_sha = sha(&user);
-    let (original, original_notices) = gate::original(&dir, &name, &mut record, (version, file), &user, cancel, true)?;
+    let (original, original_notices) = gate::original(&dir, &name, &mut record, (version, &file), &user, cancel, true)?;
     notices.extend(original_notices);
     let original_sha = sha(&original);
     if let Some(v) = record.get_mut(version)

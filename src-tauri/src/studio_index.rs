@@ -37,6 +37,15 @@ CREATE TABLE search.studio_vecs (
     PRIMARY KEY (path, slot)
 );";
 
+const CONTENT_VERSION: i64 = 1;
+
+pub(crate) fn content_outdated(c: &Connection) -> Result<bool, String> {
+    let exists: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM search.sqlite_master WHERE name = 'studio_content')", [], |r| r.get(0)).map_err(err)?;
+    if !exists { return Ok(true); }
+    let version: i64 = c.query_row("SELECT version FROM search.studio_content", [], |r| r.get(0)).map_err(err)?;
+    Ok(version < CONTENT_VERSION)
+}
+
 pub(crate) const TREES: [&str; 6] = ["Notes", "Chats", "Skills", "Reports", "Maps", "Decks"];
 /// 3.2.0 做激活时重新量。
 const SIMILAR_MIN: f32 = 0.75;
@@ -182,6 +191,7 @@ struct Indexed {
 
 /// 调用方持有笔记写锁。范围可以是文件，也可以是目录（含已经删掉的）。
 pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external: bool, reset: bool) -> Result<(), String> {
+    let upgrade = reset && TREES.iter().all(|tree| scopes.iter().any(|s| s == tree)) && content_outdated(c)?;
     let root = studio.root.to_string_lossy();
     let mut files = BTreeMap::new();
     // 去掉已经包含在上一级里的事件路径。
@@ -249,8 +259,24 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_files WHERE root <> ?1", [&root]).map_err(err)?;
     }
     let mut entries = Vec::new();
-    // 整个稿文件夹改了名：大纲、设计说明的字没变，不另记（改名由稿的记录自己记一条）
-    let file_of = |rel: &str| rel.rsplit('/').next().unwrap_or_default().to_string();
+    // 只认记录里的旧稿名，并且旧路径消失、新路径此前未入索引。
+    let mut renamed = HashMap::new();
+    if external {
+        for (rel, (path, _)) in &files {
+            let Ok((name, file)) = crate::decks::split_ref(rel) else { continue };
+            if is_ppt(rel) || old.contains_key(rel) { continue; }
+            let Some(parent) = path.parent() else { continue };
+            for previous in crate::decks::index_rename_sources(parent) {
+                if previous == name { continue; }
+                let from = format!("Decks/{previous}/{file}");
+                if old.contains_key(&from) && !files.contains_key(&from) && (!exact_case(studio, &from, &mut names).map_err(err)? || !studio.root.join(&from).exists()) {
+                    renamed.insert(rel.clone(), from);
+                    break;
+                }
+            }
+        }
+    }
+    let mut renamed_old = std::collections::HashSet::new();
     for (rel, (path, meta)) in files {
         // 原地保存到一半、或刚改名的文件，交给下一次事件。
         let ppt = is_ppt(&rel);
@@ -264,7 +290,9 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         let size = meta.len() as i64;
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_nanos().to_string()).unwrap_or_default();
         let hash = if ppt { sig(&format!("{size}:{mtime}")) } else { sig(&text) };
-        if let Some(before) = old.remove(&rel).filter(|row| row.hash == hash) {
+        let previous = old.remove(&rel);
+        let unchanged = previous.as_ref().is_some_and(|row| row.hash == hash);
+        if !upgrade && let Some(before) = previous.filter(|row| row.hash == hash) {
             if (before.size, before.mtime) != (size, mtime.clone()) {
                 tx.execute("UPDATE search.studio_files SET size = ?2, mtime = ?3 WHERE rowid = ?1", params![before.rowid, size, mtime]).map_err(err)?;
             }
@@ -340,10 +368,11 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             tx.execute("DELETE FROM search.studio_vecs WHERE path = ?1 AND ((slot = 'claim' AND sig <> ?2) OR (slot = 'answers' AND sig <> ?3))",
                 params![rel, sig(claim), sig(&answers)]).map_err(err)?;
         }
-        if external && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, Some(hash)) {
+        if external && !unchanged && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, Some(hash)) {
             let title = title.to_string();
-            if kind == "deck" && old.iter().any(|(p, b)| b.kind == "deck" && b.hash == hash && file_of(p) == file_of(&rel) && !studio.root.join(p).exists()) {
-                continue;
+            if let Some(from) = renamed.get(&rel) {
+                renamed_old.insert(from.clone());
+                if old.get(from).is_some_and(|b| b.hash == hash) { continue; }
             }
             entries.push((kind.to_string(), rel, title, note.map(str::to_string), Some(hash)));
         }
@@ -354,15 +383,13 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_files WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         if external && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, None) {
-            // 新名字那份已经写进索引（这一遍写的，或别的进程先认了改名）
-            if before.kind == "deck" && tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM search.studio_files WHERE root = ?1 AND kind = 'deck' AND hash = ?2 AND path LIKE 'Decks/%/' || ?3)",
-                params![root, before.hash, file_of(&rel)], |r| r.get(0),
-            ).map_err(err)? {
-                continue;
-            }
+            if renamed_old.contains(&rel) { continue; }
             entries.push((before.kind, rel, before.title, before.note, None));
         }
+    }
+    if upgrade {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS search.studio_content (version INTEGER NOT NULL); DELETE FROM search.studio_content;").map_err(err)?;
+        tx.execute("INSERT INTO search.studio_content VALUES (?1)", [CONTENT_VERSION]).map_err(err)?;
     }
     tx.commit()?;
     if !entries.is_empty() {
@@ -612,7 +639,7 @@ fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Opt
         if !seen.insert(key.clone()) { continue; }
         let title: String = r.get(2).map_err(err)?;
         let snippet = summary(r.get(4).map_err(err)?, &title).map_err(err)?;
-        let title = if matches!(kind.as_str(), "report" | "deck") && key != path {
+        let title = if matches!(kind.as_str(), "report" | "deck" | "map") && key != path {
             key.split_once('/').map_or(key.as_str(), |(_, n)| n).to_string()
         } else { title };
         let tool = if is_ppt(&path) { "ppt_read" } else { "pith_read" };

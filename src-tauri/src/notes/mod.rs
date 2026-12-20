@@ -621,6 +621,13 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         if require_undo && entry.round.is_none() {
             return Err("这次改动没拍进快照。".into());
         }
+        if let (Some(shot), Some(round)) = (&shot, &entry.round)
+            && writes.iter().any(|w| w.expected.is_some() && w.text.as_ref().is_some_and(|text|
+                w.target.strip_prefix(dir).ok().and_then(|path| path.to_str())
+                    .is_none_or(|path| !shot.captured_bytes(round, path, text.as_bytes()))))
+        {
+            return Err("偏好已被修改，请先读最新原文。".into());
+        }
         log::append(&mut journal, &entry)
     });
     for new in adjacent.values() {

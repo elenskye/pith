@@ -11,8 +11,8 @@ pub(crate) fn write(
     if !valid(file) { return Err(Rejected::Invalid); }
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
-    let (name, dir) = folder(studio, name, true)?;
-    let (record, _) = record::load(studio, &dir, &name, None)?;
+    let (name, dir, _) = folder(studio, name, true)?;
+    let (record, _) = record::load(studio, &dir, &name, None, true)?;
     let target = dir.join(file);
     let old = read_file(&target)?;
     let path = format!("Decks/{name}/{file}");

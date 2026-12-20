@@ -17,11 +17,11 @@ pub(crate) struct Drafted {
 }
 
 /// 没起成草稿时不留空文件夹；有东西的文件夹删不掉，不受影响。
-struct Empty(PathBuf);
+struct Empty(Vec<PathBuf>);
 
 impl Drop for Empty {
     fn drop(&mut self) {
-        for path in [self.0.join(".pith/draft"), self.0.join(".pith"), self.0.clone()] {
+        for path in self.0.iter().rev() {
             let _ = fs::remove_dir(path);
         }
     }
@@ -37,7 +37,7 @@ pub(crate) fn write(
     };
     let resolved;
     let raw = if !create && !raw.starts_with("Decks/") {
-        resolved = locate(studio, raw).ok_or(Rejected::Invalid)??;
+        resolved = locate(studio, raw, true).ok_or(Rejected::Invalid)??;
         resolved.reference.as_str()
     } else { raw };
     let (name, file) = if raw.strip_prefix("Decks/").is_some_and(|s| s.contains('/')) {
@@ -45,12 +45,13 @@ pub(crate) fn write(
         (name, Some(file))
     } else if create { (name_arg(raw)?, None) } else { return Err(Rejected::Invalid); };
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
-    let (name, dir) = folder(studio, name, create && file.is_none())?;
-    let _empty = Empty(dir.clone());
-    let (mut record, mut notices) = record::load(studio, &dir, &name, None)?;
+    let (name, dir, created) = folder(studio, name, create && file.is_none())?;
+    let mut empty = Empty(if created { vec![dir.clone()] } else { Vec::new() });
+    let (mut record, mut notices) = record::load(studio, &dir, &name, None, !preview)?;
     let files = versions(&dir, &name)?;
     let revision = record::next_revision(&dir, &record)?;
     let current = record.draft.clone();
+    let current_revision = current.as_ref().map_or(0, |d| d.current.revision);
     let mut base = current.as_ref().and_then(|d| d.current.base.clone());
     let mut base_bytes = None;
     let mut template = template.to_string();
@@ -76,6 +77,9 @@ pub(crate) fn write(
         } else {
             let v = version_number(&name, file).ok_or(Rejected::Invalid)?;
             if let Some(d) = &current {
+                if let Some((latest, _)) = files.last() && *latest != v {
+                    return Err(gate::newer(*latest, d.current.revision));
+                }
                 let bottom = d.current.base.as_ref().map_or("无底稿".into(), |b| format!("底稿 v{}", b.version));
                 return Err(Rejected::Refused(format!("有没交的草稿 r{}（{bottom}）。接着改用它；要丢掉它从 v{v} 重来，先 `pith_deck_publish` 写 `action: discard`。", d.current.revision)));
             }
@@ -90,11 +94,17 @@ pub(crate) fn write(
     let observed = if base_bytes.is_some() {
         base.as_ref().map(|b| b.sha.clone())
     } else {
-        gate::check(&dir, &name, &record, base.as_ref(), revision, (None, None), cancel)?
+        gate::check(&dir, &name, &record, base.as_ref(), current_revision, (None, None), cancel)?
     };
     #[cfg(test)]
     super::tests::hook("after_gate")?;
-    let draft_dir = record::internal(&dir, "draft", true)?;
+    for path in [dir.join(".pith"), dir.join(".pith/draft")] {
+        if !real_dir(&path, false)? {
+            fs::create_dir(&path)?;
+            empty.0.push(path);
+        }
+    }
+    let draft_dir = record::internal(&dir, "draft", false)?;
     let temp = input.as_deref().map(|b| stage(&draft_dir, b, "pptx", 0o600)).transpose()?;
     let result = engine(temp.as_deref());
     if let Some(p) = temp { let _ = fs::remove_file(p); }
@@ -102,7 +112,7 @@ pub(crate) fn write(
     if cancel.is_cancelled() { return Err(Rejected::Failed("已取消。".into())); }
     if preview || bytes.is_empty() { return Err(Rejected::NoOutput); }
     gate::document(&bytes, cancel)?;
-    gate::check(&dir, &name, &record, base.as_ref(), revision, (observed.as_deref(), None), cancel)?;
+    gate::check(&dir, &name, &record, base.as_ref(), current_revision, (observed.as_deref(), None), cancel)?;
     let mut entry = record::entry(&dir, &name, &format!("草稿-r{revision}.pptx"), "draft", who)?;
     let merge = current.as_ref().is_some_and(|d| who.merge == Some(d.current.entry.as_str()));
     if merge { entry.id = current.as_ref().unwrap().current.entry.clone(); }
@@ -133,8 +143,8 @@ pub(crate) fn discard(data: &Path, studio: &Studio, who: Who<'_>, reference: &st
     let (name, file) = split_ref(reference)?;
     let r = draft_number(file).ok_or(Rejected::Invalid)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
-    let (name, dir) = folder(studio, name, false)?;
-    let (record, _) = record::load(studio, &dir, &name, None)?;
+    let (name, dir, _) = folder(studio, name, false)?;
+    let (record, _) = record::load(studio, &dir, &name, None, true)?;
     let d = record.draft.as_ref().filter(|d| d.current.revision == r).ok_or_else(|| stale(&name, record.draft.as_ref()))?;
     let entry = record::entry(&dir, &name, &format!("草稿-r{r}.pptx"), "discard", who)?;
     let mut next = record.clone();

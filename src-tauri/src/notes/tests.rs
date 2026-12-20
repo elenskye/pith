@@ -16,14 +16,8 @@ fn studio_write_lock_serializes_independent_file_descriptors() {
     flock(&second, libc::LOCK_EX | libc::LOCK_NB).unwrap();
     assert!(WriteGuard::try_take(&studio).unwrap().is_none());
     drop(second);
-    // 进程内的那把锁是全局的，别的测试正写着时等一等
-    let free = (0..500).any(|_| {
-        WriteGuard::try_take(&studio).unwrap().is_some() || {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            false
-        }
-    });
-    assert!(free);
+    // 进程内的那把锁是全局的，别的测试正写着时排队等
+    WriteGuard::take(&studio).unwrap();
 }
 
 fn note(claim: &str, body: &str) -> String {

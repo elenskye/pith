@@ -81,18 +81,18 @@ fn lifecycle_readback_and_conflict() {
     let later = change(&original, "又改", 1);
     fs::write(&target, &later).unwrap();
     assert!(matches!(publish(&data, &studio, &d.reference), Err(Rejected::Conflict(_))));
-    assert!(locate(&studio, &d.reference).unwrap().is_ok());
+    assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
     readback(&studio, None).unwrap();
     let discard = draft::discard(&data, &studio, WHO, &d.reference, &Cancel::default()).unwrap();
     assert!(notes::log_undo(&data, &studio, &discard).unwrap());
-    assert!(locate(&studio, &d.reference).unwrap().is_ok());
+    assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
     draft::discard(&data, &studio, WHO, &d.reference, &Cancel::default()).unwrap();
     let d = revise(&data, &studio, &v1.reference, WHO).unwrap();
     let v2 = publish(&data, &studio, &d.reference).unwrap();
     assert_eq!(fs::read(&target).unwrap(), later);
     assert_eq!(fs::read(studio.decks().join(NAME).join(".pith/pristine/演示-v1.pptx")).unwrap(), original);
     assert!(notes::log_undo(&data, &studio, &v2.entry).unwrap());
-    assert!(locate(&studio, &d.reference).unwrap().is_ok());
+    assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
     assert_eq!(publish(&data, &studio, &d.reference).unwrap().version, 3);
 }
 
@@ -106,25 +106,25 @@ fn targets_and_references() {
     assert!(matches!(create(&data, &studio, "CAFE\u{301}", &bytes, WHO), Err(Rejected::Stale(_))));
     let b = create(&data, &studio, &a.reference, &bytes, WHO).unwrap();
     assert!(matches!(revise(&data, &studio, &a.reference, WHO), Err(Rejected::Stale(_))));
-    let l = locate(&studio, "Decks/CAFE\u{301}/草稿-r2.pptx").unwrap().unwrap();
+    let l = locate(&studio, "Decks/CAFE\u{301}/草稿-r2.pptx", false).unwrap().unwrap();
     assert_eq!(l.reference, b.reference);
     assert_eq!(l.kind, Kind::Draft(2));
-    assert!(locate(&studio, l.path.to_str().unwrap()).unwrap().is_err());
+    assert!(locate(&studio, l.path.to_str().unwrap(), false).unwrap().is_err());
     let v = publish(&data, &studio, &b.reference).unwrap();
     assert!(matches!(create(&data, &studio, "café", &bytes, WHO), Err(Rejected::Refused(_))));
     let path = studio.root.join(&v.reference);
     let alias = data.join("alias.pptx");
     std::os::unix::fs::symlink(&path, &alias).unwrap();
-    assert_eq!(locate(&studio, alias.to_str().unwrap()).unwrap().unwrap().reference, v.reference);
-    assert_eq!(locate(&studio, path.to_str().unwrap()).unwrap().unwrap().kind, Kind::Version(1));
+    assert_eq!(locate(&studio, alias.to_str().unwrap(), false).unwrap().unwrap().reference, v.reference);
+    assert_eq!(locate(&studio, path.to_str().unwrap(), false).unwrap().unwrap().kind, Kind::Version(1));
     let d = revise(&data, &studio, path.to_str().unwrap(), WHO).unwrap();
     assert!(matches!(revise(&data, &studio, &v.reference, WHO), Err(Rejected::Refused(_))));
     assert!(matches!(create(&data, &studio, &d.reference, &bytes, WHO), Err(Rejected::Refused(_))));
     fs::remove_file(path).unwrap();
     assert!(matches!(create(&data, &studio, "Café", &bytes, WHO), Err(Rejected::Refused(_))));
-    assert!(locate(&studio, "ATT-1").is_none());
-    assert!(locate(&studio, "Decks/Café/.pith/draft/r3.pptx").unwrap().is_err());
-    assert!(locate(&studio, "Decks/Café/anything.pptx").unwrap().is_err());
+    assert!(locate(&studio, "ATT-1", false).is_none());
+    assert!(locate(&studio, "Decks/Café/.pith/draft/r3.pptx", false).unwrap().is_err());
+    assert!(locate(&studio, "Decks/Café/anything.pptx", false).unwrap().is_err());
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn merging_and_ordered_undo() {
     let d = revise(&data, &studio, &c.reference, WHO).unwrap();
     assert!(notes::log_undo(&data, &studio, &a.entry).is_err());
     assert!(notes::log_undo(&data, &studio, &d.entry).unwrap());
-    assert!(locate(&studio, &c.reference).unwrap().is_ok());
+    assert!(locate(&studio, &c.reference, false).unwrap().is_ok());
     let v = publish(&data, &studio, &c.reference).unwrap();
     assert!(notes::log_undo(&data, &studio, &a.entry).unwrap_err().contains("先撤掉"));
     let from_v = revise(&data, &studio, &v.reference, merge).unwrap();
@@ -255,7 +255,7 @@ fn races_and_commit_failure() {
             Ok(())
         }, || publish(&data, &studio, &d.reference));
         assert!(result.is_err(), "{point}");
-        assert!(locate(&studio, &d.reference).unwrap().is_ok());
+        assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
         assert_eq!(versions(&studio.decks().join(NAME), NAME).unwrap().len(), 1);
         fs::write(&path, &bytes).unwrap();
     }
@@ -461,7 +461,7 @@ fn pending_discard_and_text() {
     for _ in 0..2 { status(&studio, NAME, &Cancel::default()).unwrap(); }
     assert_eq!(notes::log::entries(&studio).unwrap().len(), 2);
     assert!(notes::log_undo(&data, &studio, &entry.id).unwrap());
-    assert!(locate(&studio, &d.reference).unwrap().is_ok());
+    assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
 
     for (file, applied) in [("大纲.md", false), ("设计说明.md", true)] {
         let old = record::load_raw(&dir).unwrap().unwrap();
@@ -533,7 +533,7 @@ fn real_engine_lifecycle() {
     }).unwrap();
     let v2 = publish(&data, &studio, &d.reference).unwrap();
     assert!(notes::log_undo(&data, &studio, &v2.entry).unwrap());
-    assert!(locate(&studio, &d.reference).unwrap().is_ok());
+    assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
 }
 
 #[test]
@@ -572,7 +572,7 @@ fn recover_publish_before_log_and_symlink_folders() {
     fs::write(dir.join("演示-v1.pptx"), change(&bytes, "站主", 1)).unwrap();
     for _ in 0..2 { status(&studio, NAME, &Cancel::default()).unwrap(); }
     assert_eq!(notes::log::entries(&studio).unwrap().iter().filter(|e| e.id == entry.id).count(), 1);
-    assert!(locate(&studio, &d.reference).unwrap().is_err());
+    assert!(locate(&studio, &d.reference, false).unwrap().is_err());
     assert!(matches!(revise(&data, &studio, &canonical_ref(NAME, Kind::Version(1)), WHO), Err(Rejected::Edited(1))));
     let outside = data.join("outside");
     fs::create_dir(&outside).unwrap();
@@ -603,7 +603,7 @@ fn no_output_and_private_input() {
     assert!(output.is_err());
     assert!(!input.into_inner().unwrap().exists());
     assert_eq!(notes::log::entries(&studio).unwrap().len(), 1);
-    assert!(locate(&studio, &d.reference).unwrap().is_ok());
+    assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
 }
 
 #[test]
@@ -683,7 +683,7 @@ fn failed_publish_keeps_changed_product_and_pristine() {
     let rec = record::load_raw(&dir).unwrap().unwrap();
     assert!(rec.pending.is_none() && rec.get(1).is_none() && rec.draft.is_some());
     assert_eq!(status(&studio, NAME, &Cancel::default()).unwrap()["latest"]["state"], "站主改过没读回");
-    assert!(locate(&studio, &d.reference).unwrap().is_ok());
+    assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
 }
 
 #[test]
@@ -741,7 +741,7 @@ fn recover_publish_rechecks_base_and_warns_if_product_changed() {
             }
         } else {
             assert!(!target.exists());
-            assert!(locate(&studio, &d.reference).unwrap().is_ok());
+            assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
         }
         if remove_base { assert!(!base.exists()); }
         else { assert_eq!(fs::read(base).unwrap(), changed); }
@@ -760,7 +760,7 @@ fn undo_two_publishes_restores_previous_draft() {
     for id in [&v2.entry, &d.entry, &v1.entry, &b.entry] {
         assert!(notes::log_undo(&data, &studio, id).unwrap());
     }
-    assert!(locate(&studio, &a.reference).unwrap().is_ok());
+    assert!(locate(&studio, &a.reference, false).unwrap().is_ok());
     let mut d = a;
     for _ in 0..6 {
         let v = publish(&data, &studio, &d.reference).unwrap();
@@ -899,7 +899,7 @@ fn import_new_only_and_failed_import_leaves_no_folder() {
     }
     let d = create(&data, &studio, NAME, &bytes, WHO).unwrap();
     assert!(publish::import(&data, &studio, WHO, NAME, &bytes, &Cancel::default()).is_err());
-    assert!(locate(&studio, &d.reference).unwrap().is_ok());
+    assert!(locate(&studio, &d.reference, false).unwrap().is_ok());
     text::write(&data, &studio, WHO, "只有大纲", "大纲.md", "大纲", None, &Cancel::default()).unwrap();
     let v = publish::import(&data, &studio, WHO, "只有大纲", &bytes, &Cancel::default()).unwrap();
     assert_eq!(v.version, 1);
@@ -995,7 +995,7 @@ fn rename_recovers_at_every_hook() {
         let dir = studio.decks().join("新稿名");
         fs::rename(&old, &dir).unwrap();
         let draft_ref = canonical_ref("新稿名", Kind::Draft(d.revision));
-        assert!(matches!(locate(&studio, &draft_ref).unwrap(), Err(Rejected::Refused(m)) if m.contains("改过名")));
+        assert!(matches!(locate(&studio, &draft_ref, false).unwrap(), Err(Rejected::Refused(m)) if m.contains("改过名")));
         let result = with_hook(move |at| {
             if at == point { return Err(Rejected::Failed("模拟断电".into())); }
             Ok(())
@@ -1012,7 +1012,7 @@ fn rename_recovers_at_every_hook() {
         assert!(!dir.join("演示-v1.pptx").exists());
         assert!(!dir.join(".pith/pristine/演示-v1.pptx").exists());
         assert_eq!(notes::log::entries(&studio).unwrap().iter().filter(|e| e.action == "rename" && e.round.is_none()).count(), 1);
-        assert!(locate(&studio, &draft_ref).unwrap().is_ok());
+        assert!(locate(&studio, &draft_ref, false).unwrap().is_ok());
         assert_eq!(publish(&data, &studio, &draft_ref).unwrap().version, 2);
     }
 }
@@ -1065,7 +1065,7 @@ fn rename_only_draft_and_pending_publish() {
     let r = status(&studio, "只有草稿", &Cancel::default()).unwrap();
     let reference = canonical_ref("只有草稿", Kind::Draft(d.revision));
     assert_eq!(r["draft"]["reference"], reference);
-    assert!(locate(&studio, &reference).unwrap().is_ok());
+    assert!(locate(&studio, &reference, false).unwrap().is_ok());
     let crashed = with_hook(|at| {
         if at == "after_link" { panic!("断电"); }
         Ok(())
@@ -1082,7 +1082,7 @@ fn rename_only_draft_and_pending_publish() {
     assert_eq!(Path::new(&round.folders[0].root), new);
     assert_eq!(round.files[0].path, "待记日志-v1.pptx");
     assert!(notes::log_undo(&data, &studio, &entry.id).unwrap());
-    assert!(locate(&studio, &canonical_ref("待记日志", Kind::Draft(d.revision))).unwrap().is_ok());
+    assert!(locate(&studio, &canonical_ref("待记日志", Kind::Draft(d.revision)), false).unwrap().is_ok());
 }
 
 #[test]
@@ -1129,7 +1129,7 @@ fn deck_index_lifecycle_without_app() {
     assert!(graph().node(key).is_none());
     let v1 = publish(data, &studio, &draft.reference).unwrap();
     assert_eq!(graph().node(key).unwrap().kind, "deck");
-    assert_eq!(latest(&studio, key), Some(studio.root.join(&v1.reference)));
+    assert_eq!(latest(&studio, key).unwrap(), Some(studio.root.join(&v1.reference)));
     let hits = query(deck);
     assert_eq!(hits.len(), 1);
     assert_eq!((hits[0].key.as_str(), hits[0].path.as_str(), hits[0].tool), (key, v1.reference.as_str(), "ppt_read"));
@@ -1145,7 +1145,7 @@ fn deck_index_lifecycle_without_app() {
     let d = revise(data, &studio, &v1.reference, WHO).unwrap();
     let v2 = publish(data, &studio, &d.reference).unwrap();
     assert_eq!(query(deck)[0].path, v2.reference);
-    assert_eq!(latest(&studio, key), Some(studio.root.join(&v2.reference)));
+    assert_eq!(latest(&studio, key).unwrap(), Some(studio.root.join(&v2.reference)));
     assert!(notes::log_undo(data, &studio, &v2.entry).unwrap());
     assert_eq!(query(deck)[0].path, v1.reference);
 
@@ -1160,11 +1160,11 @@ fn deck_index_lifecycle_without_app() {
     };
     sync(&format!("{key}/{deck}-v10.pptx"));
     assert_eq!(query(deck)[0].path, format!("{key}/{deck}-v10.pptx"));
-    assert_eq!(latest(&studio, key), Some(dir.join(format!("{deck}-v10.pptx"))));
+    assert_eq!(latest(&studio, key).unwrap(), Some(dir.join(format!("{deck}-v10.pptx"))));
     fs::remove_file(dir.join(format!("{deck}-v10.pptx"))).unwrap();
     sync(&format!("{key}/{deck}-v10.pptx"));
     assert_eq!(query(deck)[0].path, format!("{key}/{deck}-v9.pptx"));
-    assert_eq!(latest(&studio, key), Some(dir.join(format!("{deck}-v9.pptx"))));
+    assert_eq!(latest(&studio, key).unwrap(), Some(dir.join(format!("{deck}-v9.pptx"))));
     let edited = change(&fs::read(studio.root.join(&v1.reference)).unwrap(), "站主改稿", 1);
     fs::write(dir.join(format!("{deck}-v9.pptx")), &edited).unwrap();
     sync(&format!("{key}/{deck}-v9.pptx"));
@@ -1174,7 +1174,7 @@ fn deck_index_lifecycle_without_app() {
     sync("Decks");
     assert!(graph().node(key).is_none());
     assert!(graph().node(new).is_some());
-    assert_eq!(latest(&studio, new), Some(studio.root.join(format!("{new}/新的汇报-v9.pptx"))));
+    assert_eq!(latest(&studio, new).unwrap(), Some(studio.root.join(format!("{new}/新的汇报-v9.pptx"))));
     assert!(query(deck).is_empty());
     assert_eq!(query("新的汇报").len(), 1);
     let md = studio.root.join(format!("{new}/设计说明.md"));
@@ -1185,7 +1185,7 @@ fn deck_index_lifecycle_without_app() {
     fs::remove_dir_all(studio.root.join(new)).unwrap();
     sync("Decks");
     assert!(graph().node(new).is_none());
-    assert!(latest(&studio, new).is_none());
+    assert!(latest(&studio, new).unwrap().is_none());
     let external: Vec<_> = notes::log::entries(&studio).unwrap().into_iter().filter(|e| e.kind == "deck" && e.action == "external").collect();
     assert_eq!(external.len(), 2);
     assert!(external.iter().all(|e| e.path.ends_with("设计说明.md")));
@@ -1222,7 +1222,8 @@ fn startup_recovers_interrupted_publish_before_indexing() {
 #[test]
 fn finder_rename_is_logged_once() {
     let data = temp_dir("deck-rename-log");
-    let studio = setup(&data);
+    let mut studio = setup(&data);
+    studio.data = Some(data.to_path_buf());
     let c = crate::studio_index::open(&data).unwrap();
     first(&data, &studio, &make("原稿", 1));
     let old = studio.decks().join(NAME);
@@ -1246,4 +1247,230 @@ fn finder_rename_is_logged_once() {
     scan();
     let last: Vec<_> = notes::log::entries(&studio).unwrap().into_iter().filter(|e| e.action == "external" && e.path == "Decks/新稿名/大纲.md").collect();
     assert_eq!(last.len(), 1);
+}
+
+#[test]
+fn rename_interrupted_then_renamed_again() {
+    for name in ["第三稿", NAME] {
+        let data = temp_dir("deck-rename-again");
+        let studio = setup(&data);
+        let bytes = make("原稿", 1);
+        first(&data, &studio, &bytes);
+        let middle = studio.decks().join("中间稿");
+        fs::rename(studio.decks().join(NAME), &middle).unwrap();
+        assert!(with_hook(|at| {
+            if at == "after_rename_file" { return Err(Rejected::Failed("断电".into())); }
+            Ok(())
+        }, || status(&studio, "中间稿", &Cancel::default())).is_err());
+        let dir = studio.decks().join(name);
+        fs::rename(middle, &dir).unwrap();
+        assert_eq!(status(&studio, name, &Cancel::default()).unwrap()["latest"]["version"], 1);
+        for parent in [dir.clone(), dir.join(".pith/pristine")] {
+            assert_eq!(fs::read(parent.join(format!("{name}-v1.pptx"))).unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+fn equivalent_version_filename_keeps_original() {
+    let data = temp_dir("deck-equivalent-version");
+    let studio = setup(&data);
+    let bytes = make("原稿", 1);
+    let v = first(&data, &studio, &bytes);
+    let dir = studio.decks().join(NAME);
+    let target = dir.join("演示-v01.pptx");
+    fs::rename(studio.root.join(&v.reference), &target).unwrap();
+    let edited = change(&bytes, "站主", 1);
+    fs::write(&target, &edited).unwrap();
+    assert!(matches!(revise(&data, &studio, &v.reference, WHO), Err(Rejected::Edited(1))));
+    assert_eq!(readback(&studio, None).unwrap().data["same_content"], false);
+    assert!(notes::log_undo(&data, &studio, &v.entry).is_err());
+    assert_eq!(fs::read(&target).unwrap(), edited);
+    assert_eq!(fs::read(dir.join(".pith/pristine/演示-v1.pptx")).unwrap(), bytes);
+    fs::remove_file(&target).unwrap();
+    assert!(notes::log_undo(&data, &studio, &v.entry).is_err());
+    assert_eq!(fs::read(dir.join(".pith/pristine/演示-v1.pptx")).unwrap(), bytes);
+    fs::write(&target, &bytes).unwrap();
+    assert!(notes::log_undo(&data, &studio, &v.entry).unwrap());
+    assert!(!target.exists());
+}
+
+#[test]
+fn undo_requires_publish_entry() {
+    let data = temp_dir("deck-missing-entry");
+    let studio = setup(&data);
+    let bytes = make("原稿", 1);
+    let v = first(&data, &studio, &bytes);
+    let dir = studio.decks().join(NAME);
+    let mut r = record::load_raw(&dir).unwrap().unwrap();
+    r.get_mut(1).unwrap().entry = None;
+    record::save(&dir, &r).unwrap();
+    let saved = fs::read(dir.join(".pith/record.json")).unwrap();
+    assert!(notes::log_undo(&data, &studio, &v.entry).is_err());
+    assert_eq!(fs::read(dir.join(".pith/record.json")).unwrap(), saved);
+    assert_eq!(fs::read(studio.root.join(v.reference)).unwrap(), bytes);
+    assert_eq!(fs::read(dir.join(".pith/pristine/演示-v1.pptx")).unwrap(), bytes);
+}
+
+#[test]
+fn office_prefix_is_not_a_deck_name() {
+    let data = temp_dir("deck-office-prefix");
+    let studio = setup(&data);
+    let bytes = make("原稿", 1);
+    assert!(create(&data, &studio, "~$稿", &bytes, WHO).is_err());
+    first(&data, &studio, &bytes);
+    let dir = studio.decks().join("~$稿");
+    fs::rename(studio.decks().join(NAME), &dir).unwrap();
+    let saved = fs::read(dir.join(".pith/record.json")).unwrap();
+    recover(&studio, "Decks");
+    assert_eq!(fs::read(dir.join(".pith/record.json")).unwrap(), saved);
+    assert_eq!(fs::read(dir.join("演示-v1.pptx")).unwrap(), bytes);
+    assert!(!list(&studio, &Cancel::default()).unwrap()[0]["notices"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn rename_accepts_late_product_and_waits_for_record() {
+    let data = temp_dir("deck-late-copy");
+    let studio = setup(&data);
+    let bytes = make("原稿", 1);
+    first(&data, &studio, &bytes);
+    let dir = studio.decks().join("新稿");
+    fs::rename(studio.decks().join(NAME), &dir).unwrap();
+    fs::remove_file(dir.join("演示-v1.pptx")).unwrap();
+    status(&studio, "新稿", &Cancel::default()).unwrap();
+    fs::write(dir.join("演示-v1.pptx"), &bytes).unwrap();
+    recover(&studio, "Decks");
+    assert_eq!(fs::read(dir.join("新稿-v1.pptx")).unwrap(), bytes);
+    let draft = create(&data, &studio, "复制", &bytes, WHO).unwrap();
+    let copy = studio.decks().join("复制");
+    let record = fs::read(copy.join(".pith/record.json")).unwrap();
+    fs::remove_file(copy.join(".pith/record.json")).unwrap();
+    recover(&studio, "Decks");
+    assert!(!copy.join(".pith/record.json").exists());
+    fs::write(copy.join(".pith/record.json"), record).unwrap();
+    assert!(locate(&studio, &draft.reference, false).unwrap().is_ok());
+}
+
+#[test]
+fn preview_preserves_existing_empty_directories() {
+    let data = temp_dir("deck-empty-owned");
+    let studio = setup(&data);
+    let dir = studio.decks().join(NAME).join(".pith/draft");
+    fs::create_dir_all(&dir).unwrap();
+    assert!(draft::write(&data, &studio, WHO, Target::Create { deck: NAME, template: "" },
+        &Cancel::default(), true, |_| Ok(Vec::new())).is_err());
+    assert!(dir.is_dir());
+}
+
+#[test]
+fn newer_version_conflict_names_latest() {
+    let data = temp_dir("deck-newer-conflict");
+    let studio = setup(&data);
+    let bytes = make("原稿", 1);
+    let v = first(&data, &studio, &bytes);
+    let d = revise(&data, &studio, &v.reference, WHO).unwrap();
+    fs::write(studio.decks().join(NAME).join("演示-v2.pptx"), bytes).unwrap();
+    let err = publish(&data, &studio, &d.reference).unwrap_err().to_string();
+    assert!(err.contains("最新") && err.contains("v2"), "{err}");
+    let err = revise(&data, &studio, &d.reference, WHO).unwrap_err().to_string();
+    assert!(err.contains("草稿 r2") && err.contains("最新是 v2"), "{err}");
+}
+
+#[test]
+fn mcp_recovers_and_indexes_without_watcher() {
+    use crate::{AppState, paths::DataPaths, pith_tools::{Client, Origin, engine::Catalogs, mcp}};
+    let dir = temp_dir("deck-mcp-recover");
+    let paths = DataPaths::new(dir.join("data"));
+    drop(AppState::init(paths.clone()));
+    let state = AppState::open_for_tools(paths).unwrap();
+    let studio = state.studio();
+    first(&state.paths.root, &studio, &make("原稿", 1));
+    fs::rename(studio.decks().join(NAME), studio.decks().join("新题名")).unwrap();
+    let catalogs = Catalogs::new(&state);
+    let call = |name, args| {
+        let mut client = Client::new("Claude-AI");
+        mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/call",
+            &json!({"name":name,"arguments":args}), None).unwrap()
+    };
+    assert_eq!(call("pith_decks", json!({"deck":"新题名"}))["isError"], false);
+    let hits = call("pith_search", json!({"q":"新题名","kinds":["deck"]}));
+    assert_eq!(hits["structuredContent"]["hits"][0]["path"], "Decks/新题名/新题名-v1.pptx", "{hits}");
+    assert_eq!(call("pith_search", json!({"q":NAME,"kinds":["deck"]}))["structuredContent"]["hits"], json!([]));
+    let mut previous = "新题名";
+    for (next, tool, args) in [
+        ("读引用", "ppt_read", json!({"file":"Decks/读引用/读引用-v1.pptx","pages":"1"})),
+        ("写正文", "pith_deck_write", json!({"deck":"写正文","file":"大纲.md","markdown":"大纲","model":"test"})),
+        ("读回", "pith_deck_readback", json!({"deck":"读回"})),
+        ("起草", "ppt_edit", json!({"file":"Decks/起草/起草-v1.pptx","edits":[{"action":"replace_text","expect":"原稿0","text":"改稿"}]})),
+        ("交稿", "pith_deck_publish", json!({"draft":"Decks/交稿/草稿-r2.pptx","model":"test"})),
+    ] {
+        fs::rename(studio.decks().join(previous), studio.decks().join(next)).unwrap();
+        let result = call(tool, args);
+        assert_eq!(result["isError"], false, "{tool}: {result}");
+        let hits = call("pith_search", json!({"q":next,"kinds":["deck"]}));
+        assert_eq!(hits["structuredContent"]["hits"][0]["key"], format!("Decks/{next}"), "{hits}");
+        assert_eq!(call("pith_search", json!({"q":previous,"kinds":["deck"]}))["structuredContent"]["hits"], json!([]));
+        previous = next;
+    }
+    let draft = create(&state.paths.root, &studio, "断电交稿", &make("原稿", 1), WHO).unwrap();
+    let result = with_hook(|at| {
+        if at == "after_log" { return Err(Rejected::Failed("断电".into())); }
+        Ok(())
+    }, || publish(&state.paths.root, &studio, &draft.reference)).unwrap();
+    let status = call("pith_decks", json!({"deck":"断电交稿"}));
+    assert_eq!(status["structuredContent"]["latest"]["version"], 1, "{status}");
+    let hits = call("pith_search", json!({"q":"断电交稿","kinds":["deck"]}));
+    assert_eq!(hits["structuredContent"]["hits"][0]["path"], result.reference, "{hits}");
+}
+
+#[test]
+fn latest_reports_duplicate_versions_even_with_markdown() {
+    let data = temp_dir("deck-latest-conflict");
+    let studio = setup(&data);
+    let bytes = make("原稿", 1);
+    first(&data, &studio, &bytes);
+    let dir = studio.decks().join(NAME);
+    fs::write(dir.join("大纲.md"), "大纲").unwrap();
+    fs::write(dir.join("演示-v01.pptx"), bytes).unwrap();
+    assert!(latest(&studio, NAME).unwrap_err().to_string().contains("多个 v1"));
+}
+
+#[test]
+fn commit_logs_only_other_external_text_changes() {
+    let data = temp_dir("deck-external");
+    let studio = setup(&data);
+    let bytes = make("原稿", 1);
+    let v = first(&data, &studio, &bytes);
+    let (_, _, _) = text::write(&data, &studio, WHO, NAME, "大纲.md", "原大纲", None, &Cancel::default()).unwrap();
+    let dir = studio.decks().join(NAME);
+    fs::write(dir.join("大纲.md"), "站主大纲").unwrap();
+    revise(&data, &studio, &v.reference, WHO).unwrap();
+    let (_, _, _) = text::write(&data, &studio, WHO, NAME, "设计说明.md", "模型说明", None, &Cancel::default()).unwrap();
+    let c = crate::studio_index::open(&data).unwrap();
+    let scan = || crate::studio_index::sync(&c, &studio, &["Decks".into()], true, false).unwrap();
+    scan();
+    let other = studio.decks().join("独立稿");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("大纲.md"), "站主大纲").unwrap();
+    scan();
+    fs::remove_file(other.join("大纲.md")).unwrap();
+    scan();
+    let entries = notes::log::entries(&studio).unwrap();
+    let external: Vec<_> = entries.iter().filter(|e| e.action == "external").map(|e| (e.path.as_str(), e.deleted)).collect();
+    assert_eq!(external, [("Decks/演示/大纲.md", false), ("Decks/独立稿/大纲.md", false), ("Decks/独立稿/大纲.md", true)]);
+}
+
+#[test]
+fn interrupted_publish_undo_finishes_on_retry() {
+    let data = temp_dir("deck-undo-resume");
+    let studio = setup(&data);
+    let bytes = make("原稿", 1);
+    let v = first(&data, &studio, &bytes);
+    let dir = studio.decks().join(NAME);
+    assert!(with_hook(|at| if at == "after_undo_save" { Err(Rejected::Failed("崩溃".into())) } else { Ok(()) },
+        || notes::log_undo(&data, &studio, &v.entry)).is_err());
+    assert!(!dir.join("演示-v1.pptx").exists());
+    assert!(notes::log_undo(&data, &studio, &v.entry).unwrap());
+    assert!(!dir.join(format!(".pith/out-{}", v.entry)).exists());
+    assert!(!notes::log_undo(&data, &studio, &v.entry).unwrap());
 }

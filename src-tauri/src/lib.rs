@@ -166,7 +166,7 @@ impl AppState {
             return Err(db::newer_version(version, latest));
         }
         db::configure(&conn)?;
-        if attach_search(&conn, &paths) {
+        if attach_search(&conn, &paths) || studio_index::content_outdated(&conn).unwrap_or(false) {
             // 本机 MCP 没有盯盘线程，升级重建索引时自己扫一遍。
             let studio = studio::resolve(&conn, &paths.root);
             decks::recover(&studio, "Decks");

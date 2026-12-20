@@ -910,9 +910,13 @@ fn studio_folder_titles_are_rebuilt_after_version_six() {
     let chapter = studio.root.join("Reports/独特报告名/01.md");
     std::fs::create_dir_all(chapter.parent().unwrap()).unwrap();
     std::fs::write(&chapter, "# 引言\n正文").unwrap();
+    std::fs::write(studio.notes().join("保留向量.md"), "---\nclaim: 保留\n---\n正文").unwrap();
     app.with_db(|c| {
-        crate::studio_index::sync(c, &studio, &["Reports".into()], false, true)?;
-        c.execute_batch("UPDATE search.studio_fts SET title = '引言'; PRAGMA search.user_version = 6;").map_err(err)?;
+        crate::studio_index::sync(c, &studio, &["Reports".into(), "Notes".into()], false, true)?;
+        c.execute_batch("INSERT INTO search.kb_fts(rowid, body) VALUES (999, '原文');
+            INSERT INTO search.kb_vecs VALUES (999, 'test', 1, X'00000000');
+            UPDATE search.studio_fts SET title = '引言' WHERE rowid IN (SELECT rowid FROM search.studio_files WHERE kind = 'report'); PRAGMA search.user_version = 6;").map_err(err)?;
+        c.execute("INSERT INTO search.studio_vecs VALUES ('Notes/保留向量.md', 'claim', 'test', ?1, X'00000000')", [crate::kb::index::sig("保留")]).map_err(err)?;
         assert!(crate::studio_index::query(c, &studio, "独特报告名", 18)?.is_empty());
         Ok(())
     }).unwrap();
@@ -920,4 +924,35 @@ fn studio_folder_titles_are_rebuilt_after_version_six() {
     let mcp = crate::AppState::open_for_tools(paths).unwrap();
     let hits = mcp.with_db(|c| crate::studio_index::query(c, &studio, "独特报告名", 18)).unwrap();
     assert_eq!(hits[0].path, "Reports/独特报告名/01.md");
+    mcp.with_db(|c| {
+        for table in ["kb_fts", "kb_vecs", "studio_vecs"] {
+            let count: i64 = c.query_row(&format!("SELECT count(*) FROM search.{table}"), [], |r| r.get(0)).map_err(err)?;
+            assert_eq!(count, 1, "{table}");
+        }
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn studio_content_upgrade_retries_failed_scan() {
+    let dir = temp_dir("search-studio-upgrade-failure");
+    let paths = crate::paths::DataPaths::new(dir.join("data"));
+    let app = crate::AppState::init(paths.clone());
+    let studio = app.studio();
+    let chapter = studio.root.join("Reports/独特报告名/01.md");
+    std::fs::create_dir_all(chapter.parent().unwrap()).unwrap();
+    std::fs::write(&chapter, "# 引言\n正文").unwrap();
+    // 读不了的一份只跳过，不挡着别的
+    std::fs::write(studio.root.join("Reports/独特报告名/02.md"), [0xff]).unwrap();
+    drop(app);
+    use std::os::unix::fs::PermissionsExt;
+    let reports = studio.root.join("Reports");
+    std::fs::set_permissions(&reports, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mcp = crate::AppState::open_for_tools(paths.clone()).unwrap();
+    std::fs::set_permissions(&reports, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(mcp.with_db(|c| crate::studio_index::content_outdated(c)).unwrap());
+    drop(mcp);
+    let mcp = crate::AppState::open_for_tools(paths).unwrap();
+    assert!(!mcp.with_db(|c| crate::studio_index::content_outdated(c)).unwrap());
+    assert_eq!(mcp.with_db(|c| crate::studio_index::query(c, &studio, "独特报告名", 18)).unwrap()[0].path, "Reports/独特报告名/01.md");
 }

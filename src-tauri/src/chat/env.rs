@@ -156,10 +156,10 @@ impl ChatEnv<'_> {
         let Some(file) = input["file"].as_str().map(str::trim) else { return Ok(None); };
         let caller = self.engine.get_or_init(|| (self.make_engine)());
         let found = if file.starts_with("Decks/") {
-            crate::decks::locate(studio, file)
+            crate::decks::locate(studio, file, true)
         } else {
             let path = (caller.resolve)(file)?;
-            crate::decks::locate(studio, &path.to_string_lossy())
+            crate::decks::locate(studio, &path.to_string_lossy(), true)
         };
         found.map(|l| l.map(|l| l.reference).map_err(|e| e.to_string())).transpose()
     }

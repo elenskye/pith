@@ -35,13 +35,18 @@ fn lower_pristine(dir: &Path, pristine: &Path, name: &str, record: &Record, vers
 
 /// 先找自己的留底，再找固定借用或最近的低版留底。
 pub(super) fn original(
-    dir: &Path, name: &str, record: &mut Record, version_file: (u64, &str),
+    dir: &Path, name: &str, record: &mut Record, product: (u64, &str),
     bytes: &[u8], cancel: &Cancel, persist: bool,
 ) -> Result<(Vec<u8>, Vec<String>), Rejected> {
-    let (version, file) = version_file;
+    let (version, file) = product;
     let pristine = record::internal(dir, "pristine", persist)?;
     let known = record.get(version).cloned();
-    let own = read_file(&pristine.join(file))?;
+    let found = version_file(&pristine, name, Some(version))?.map(|(_, file)| file);
+    let file = known.as_ref().map(|v| v.file.clone()).or_else(|| found.clone()).unwrap_or_else(|| file.to_string());
+    let own = read_file(&pristine.join(&file))?;
+    if own.is_none() && found.is_some() {
+        return Err(Rejected::Conflict(format!("v{version} 的留底文件名已变，请站主核对。")));
+    }
     let lower = if own.is_some() { None } else if let Some(f) = known.as_ref().and_then(|v| v.pristine_from.clone()) {
         Some(f)
     } else {
@@ -55,7 +60,7 @@ pub(super) fn original(
         if let Some(v) = record.get_mut(version) {
             if !v.fingerprint.starts_with("ppt1:") { v.fingerprint = fingerprint(&original, cancel)?; }
             if v.adopted { notices.push(format!("v{version} 没有留底，比不出站主改过什么，先告诉站主")); }
-        } else { record.upsert(Version::from_bytes(version, file, &original, cancel)?); }
+        } else { record.upsert(Version::from_bytes(version, &file, &original, cancel)?); }
         return Ok((original, notices));
     }
     if let Some(lower) = lower {
@@ -80,10 +85,10 @@ pub(super) fn original(
                     v.reading = None;
                     v
                 }
-                None => Version::from_bytes(version, file, &original, cancel)?,
+                None => Version::from_bytes(version, &file, &original, cancel)?,
             };
             if !v.fingerprint.starts_with("ppt1:") { v.fingerprint = fingerprint(&original, cancel)?; }
-            v.file = file.into();
+            v.file = file.clone();
             v.pristine_from = Some(lower);
             record.upsert(v);
             return Ok((original, notices));
@@ -103,32 +108,31 @@ pub(super) fn original(
                     v.reading = None;
                     v
                 }
-                None => Version::from_bytes(version, file, bytes, cancel)?,
+                None => Version::from_bytes(version, &file, bytes, cancel)?,
             };
             v.adopted = true;
             v
         }
     };
-    v.file = file.into();
+    v.file = file.clone();
     if v.pristine_from.is_some() { v.adopted = true; }
     v.pristine_from = None;
     if v.adopted && notices.is_empty() {
         notices.push(format!("v{version} 没有留底，比不出站主改过什么，先告诉站主"));
     }
-    if persist { atomic(&pristine.join(file), bytes)?; }
+    if persist { atomic(&pristine.join(&file), bytes)?; }
     record.upsert(v);
     Ok((bytes.to_vec(), notices))
 }
 
 pub(super) fn base(dir: &Path, name: &str, record: &mut Record, version: u64, cancel: &Cancel, persist: bool) -> Result<Input, Rejected> {
-    let files = versions(dir, name)?;
-    let (latest, file) = files.last().ok_or_else(|| missing(version))?;
-    if *latest != version { return Err(Rejected::Refused(format!("最新是 v{latest}，照它改。"))); }
-    let path = dir.join(file);
+    let (latest, file) = version_file(dir, name, None)?.ok_or_else(|| missing(version))?;
+    if latest != version { return Err(Rejected::Refused(format!("最新是 v{latest}，照它改。"))); }
+    let path = dir.join(&file);
     if crate::chat::opened::open_in_office(&path) { return Err(Rejected::Locked(version)); }
     let bytes = read_file(&path)?.ok_or_else(|| missing(version))?;
     let hash = sha(&bytes);
-    let (original, mut notices) = match original(dir, name, record, (version, file), &bytes, cancel, persist) {
+    let (original, mut notices) = match original(dir, name, record, (version, &file), &bytes, cancel, persist) {
         Err(Rejected::Refused(_)) if !cancel.is_cancelled() => return Err(Rejected::Edited(version)),
         result => result?,
     };
@@ -141,7 +145,7 @@ pub(super) fn base(dir: &Path, name: &str, record: &mut Record, version: u64, ca
     let allowed = allowed || v.same_as.as_ref() == Some(&hash);
     if persist { record::save(dir, record)?; }
     if !allowed { return Err(Rejected::Edited(version)); }
-    if let Some(missing) = record.versions.iter().map(|v| v.version).max().filter(|v| v > latest) {
+    if let Some(missing) = record.versions.iter().map(|v| v.version).max().filter(|v| *v > latest) {
         notices.push(format!("v{missing} 不在了，这次照 v{latest} 改"));
     }
     Ok(Input { bytes, sha: hash, notices })
@@ -152,7 +156,19 @@ pub(super) fn missing(v: u64) -> Rejected {
 }
 
 pub(super) fn conflict(base: u64, rev: u64) -> Rejected {
-    Rejected::Conflict(format!("起草以后 v{base} 又变了，草稿 r{rev} 留着。先读回 v{base}，丢掉草稿，以 v{base} 为底把这几处重做。"))
+    Rejected::Conflict(if rev == 0 {
+        format!("起草时 v{base} 又变了，先读回 v{base}，再照它改。")
+    } else {
+        format!("起草以后 v{base} 又变了，草稿 r{rev} 留着。先读回 v{base}，看现有草稿，丢掉草稿，以 v{base} 为底把这几处重做。")
+    })
+}
+
+pub(super) fn newer(latest: u64, rev: u64) -> Rejected {
+    Rejected::Conflict(if rev == 0 {
+        format!("最新是 v{latest}，先读回 v{latest}（如有改动），再照它改，或另起一份新稿。")
+    } else {
+        format!("最新是 v{latest}，草稿 r{rev} 留着。先读回 v{latest}（如有改动），看最新版和现有草稿，丢掉草稿，以 v{latest} 为底把这几处重做。")
+    })
 }
 
 /// 返回本次核对的文件 SHA；交稿临界区只比 SHA、版本和锁文件。
@@ -162,16 +178,21 @@ pub(super) fn check(
 ) -> Result<Option<String>, Rejected> {
     let files: Vec<_> = versions(dir, name)?.into_iter().filter(|(v, _)| Some(*v) != expected.1).collect();
     let Some(base) = base else {
-        if !files.is_empty() || !record.versions.is_empty() {
+        if let Some((latest, _)) = files.last() {
+            return Err(newer(*latest, rev));
+        }
+        if !record.versions.is_empty() {
             return Err(Rejected::Conflict(if rev == 0 { "已有的稿在草稿上改，或换个名字。".into() }
                 else { format!("已有版本，草稿 r{rev} 留着。") }));
         }
         return Ok(None);
     };
+    if let Some((latest, _)) = files.last() && *latest > base.version {
+        return Err(newer(*latest, rev));
+    }
     let (_, file) = files.iter().find(|(v, _)| *v == base.version).ok_or_else(|| missing(base.version))?;
     let path = dir.join(file);
     if crate::chat::opened::open_in_office(&path) { return Err(Rejected::Locked(base.version)); }
-    if files.last().map(|(v, _)| *v) != Some(base.version) { return Err(conflict(base.version, rev)); }
     let bytes = read_file(&path)?.ok_or_else(|| missing(base.version))?;
     let hash = sha(&bytes);
     if let Some(expected) = expected.0 {
@@ -193,7 +214,9 @@ pub(super) fn status(dir: &Path, name: &str, record: &Record, version: u64, file
     let known = record.get(version);
     if known.is_some_and(|v| v.read_back.as_deref() == Some(&hash)) { return Ok("读回过"); }
     let pristine = record::internal(dir, "pristine", false)?;
-    let original = if let Some(bytes) = read_file(&pristine.join(file))? {
+    let found = version_file(&pristine, name, Some(version))?.map(|(_, file)| file);
+    let own = known.map(|v| v.file.as_str()).or(found.as_deref()).unwrap_or(file);
+    let original = if let Some(bytes) = read_file(&pristine.join(own))? {
         Some(bytes)
     } else {
         let lower = if let Some(f) = known.and_then(|v| v.pristine_from.clone()) {

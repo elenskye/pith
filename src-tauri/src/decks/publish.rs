@@ -15,8 +15,8 @@ pub(crate) fn run(data: &Path, studio: &Studio, who: Who<'_>, reference: &str, c
     let (name, file) = split_ref(reference)?;
     let rev = draft_number(file).ok_or(Rejected::Invalid)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
-    let (name, dir) = folder(studio, name, false)?;
-    let (record, _) = record::load(studio, &dir, &name, None)?;
+    let (name, dir, _) = folder(studio, name, false)?;
+    let (record, _) = record::load(studio, &dir, &name, None, true)?;
     let draft = record.draft.as_ref().filter(|d| d.current.revision == rev)
         .ok_or_else(|| stale(&name, record.draft.as_ref()))?;
     let bytes = checked(&record::draft_path(&dir, rev), &draft.current.sha)?;
@@ -26,14 +26,9 @@ pub(crate) fn run(data: &Path, studio: &Studio, who: Who<'_>, reference: &str, c
 pub(crate) fn import(data: &Path, studio: &Studio, who: Who<'_>, deck: &str, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
-    let existed = match folder(studio, name, false) {
-        Ok(_) => true,
-        Err(Rejected::Missing) => false,
-        Err(e) => return Err(e),
-    };
-    let (name, dir) = folder(studio, name, true)?;
+    let (name, dir, created) = folder(studio, name, true)?;
     let result = (|| {
-        let (record, _) = record::load(studio, &dir, &name, None)?;
+        let (record, _) = record::load(studio, &dir, &name, None, true)?;
         if !versions(&dir, &name)?.is_empty() || !record.versions.is_empty() || record.draft.is_some() {
             return Err(Rejected::Refused("已有的稿在草稿上改，或换个名字。".into()));
         }
@@ -41,7 +36,7 @@ pub(crate) fn import(data: &Path, studio: &Studio, who: Who<'_>, deck: &str, byt
         record::save(&dir, &record)?;
         commit(data, studio, who, &dir, &name, record, bytes, cancel)
     })();
-    if result.is_err() && !existed && fs::read_dir(&dir)?.all(|e| e.is_ok_and(|e| e.file_name() == ".pith")) {
+    if result.is_err() && created && fs::read_dir(&dir)?.all(|e| e.is_ok_and(|e| e.file_name() == ".pith")) {
         let _ = fs::remove_dir_all(dir.join(".pith"));
         let _ = fs::remove_dir(&dir);
     }
@@ -142,26 +137,27 @@ pub(super) fn reclaim(target: &Path, pith: &Path, id: &str, stage: Option<&Path>
 pub(super) fn undo(data: &Path, dir: &Path, name: &str, record: &mut Record, entry: &LogEntry) -> Result<(), Rejected> {
     let file = entry.path.rsplit('/').next().ok_or(Rejected::Invalid)?;
     let version = version_number(name, file).ok_or(Rejected::Invalid)?;
-    let target = dir.join(file);
     let out_dir = dir.join(".pith").join(format!("out-{}", entry.id));
-    let out = out_dir.join(file);
+    let found = version_file(dir, name, Some(version))?;
     let Some(v) = record.get(version).cloned() else {
-        if real_dir(&out_dir, false)? && out.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            crate::originals::Trash::for_data(data).put(&out).map_err(Rejected::Failed)?;
-        }
-        if !record.versions.iter().any(|v| v.pristine_from.as_deref() == Some(file)) {
-            let pristine = record::internal(dir, "pristine", false)?.join(file);
-            if pristine.symlink_metadata().is_ok_and(|m| m.is_file()) && !target.exists() { fs::remove_file(pristine)?; }
+        if found.is_some() || record.retired < version { return Err(Rejected::Conflict("这一版已经不是当时交的那份。".into())); }
+        // 上次撤到一半：记录已经去掉，只差把这条日志挪出来的成品收进回收站
+        if real_dir(&out_dir, false)? {
+            for left in fs::read_dir(&out_dir)? { crate::originals::Trash::for_data(data).put(&left?.path()).map_err(Rejected::Failed)?; }
+            let _ = fs::remove_dir(out_dir);
         }
         return Ok(());
     };
-    if v.entry.as_deref().is_some_and(|id| id != entry.id) {
+    let target = dir.join(found.ok_or(Rejected::Missing)?.1);
+    if v.entry.as_deref() != Some(entry.id.as_str()) {
         return Err(Rejected::Conflict("这一版已经不是当时交的那份。".into()));
     }
     if crate::chat::opened::open_in_office(&target) { return Err(Rejected::Locked(version)); }
     if record.draft.as_ref().is_some_and(|d| d.current.base.as_ref().is_some_and(|b| b.version == version)) {
         return Err(Rejected::Conflict("先撤草稿。".into()));
     }
+    let file = v.file.as_str();
+    let out = out_dir.join(file);
     let expected = match &v.published_sha {
         Some(hash) => hash,
         None if !v.adopted && v.pristine_from.is_none()
@@ -170,16 +166,13 @@ pub(super) fn undo(data: &Path, dir: &Path, name: &str, record: &mut Record, ent
         None => return Err(Rejected::Conflict(format!("v{version} 的原样找不到了，撤不了，文件没动。"))),
     };
     let latest = versions(dir, name)?.last().is_none_or(|(v, _)| *v <= version);
-    if let Ok(meta) = target.symlink_metadata() {
-        if !meta.is_file() { return Err(Rejected::Invalid); }
-        real_dir(&out_dir, true)?;
-        if out.symlink_metadata().is_ok() { return Err(Rejected::Conflict("撤稿时已有同名文件。".into())); }
-        fs::rename(&target, &out)?;
-    }
-    real_dir(&out_dir, false)?;
+    if !target.symlink_metadata()?.is_file() { return Err(Rejected::Invalid); }
+    real_dir(&out_dir, true)?;
+    if out.symlink_metadata().is_ok() { return Err(Rejected::Conflict("撤稿时已有同名文件。".into())); }
+    fs::rename(&target, &out)?;
     #[cfg(test)]
     super::tests::hook("after_move")?;
-    if let Some(bytes) = read_file(&out)? && sha(&bytes) != *expected {
+    if sha(&read_file(&out)?.ok_or(Rejected::Missing)?) != *expected {
         if target.symlink_metadata().is_ok() { return Err(Rejected::Conflict(format!("v{version} 后来又改过，原文件已保留。"))); }
         fs::hard_link(&out, &target)?;
         fs::remove_file(&out)?;
@@ -189,6 +182,8 @@ pub(super) fn undo(data: &Path, dir: &Path, name: &str, record: &mut Record, ent
     record.retired = record.retired.max(version);
     if latest && record.draft.is_none() { record.draft = v.draft; }
     record::save(dir, record)?;
+    #[cfg(test)]
+    super::tests::hook("after_undo_save")?;
     if out.symlink_metadata().is_ok_and(|m| m.is_file()) { crate::originals::Trash::for_data(data).put(&out).map_err(Rejected::Failed)?; }
     let _ = fs::remove_dir(out_dir);
     if !record.versions.iter().any(|v| v.pristine_from.as_deref() == Some(file)) {

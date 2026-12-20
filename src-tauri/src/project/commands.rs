@@ -102,6 +102,9 @@ pub fn project_folder_remove(state: State<AppState>, uid: String, path: String) 
 #[tauri::command]
 pub fn project_folder_set(state: State<AppState>, uid: String, path: String, writable: bool) -> Result<Project, String> {
     state.with_db(|c| {
+        let f = fence(c, &state.paths.root);
+        let p = roots::normalize(&path, &f.home)?;
+        f.check(&p, &[])?;
         store::folder_set(c, &uid, &path, writable, &now_iso())?;
         store::get(c, &uid)
     })

@@ -311,16 +311,13 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             }
         }
         for hit in hits {
-            let key = graph::studio_key(&hit.kind, &hit.path);
-            if cands.contains_key(&key) {
-                continue;
-            }
+            let key = hit.key;
             let kind = kind_of(&hit.kind);
             // 冲突稿和原图差不多，不给（脉页上照旧）
             if kind == "map" && crate::maps::conflict_of(studio, &map_name(&hit.path)).is_some() {
                 continue;
             }
-            let title = if matches!(kind, "report" | "map" | "deck") { key.split_once('/').map_or(key.clone(), |(_, n)| n.to_string()) } else { hit.title.clone() };
+            let title = hit.title;
             let target = studio_target(kind, &hit.path, hit.note.as_deref());
             let rrf = 1.0 / (K + cands.len() as f64 + 1.0);
             cands.insert(key, Cand { kind, title, target, snippet: hit.snippet, locator: None, rrf });

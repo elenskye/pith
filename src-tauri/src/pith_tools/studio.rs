@@ -585,7 +585,9 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         kinds.iter().filter_map(Value::as_str).collect()
     };
     // Studio 各类共用一个词索引，归并到点以后按相关性取。
-    let studio_hits = ctx.state.with_db(|c| studio_index::query_kinds(c, &studio, q, limit, &wanted))?;
+    let studio_hits = if wanted.iter().all(|k| *k == "source") { Vec::new() } else {
+        ctx.state.with_db(|c| studio_index::query_kinds(c, &studio, q, limit, &wanted))?
+    };
     let mut studio_entries = studio_hits.into_iter().map(|hit| {
         let target = hit.note.as_deref().filter(|id| notes::id_parts(id).is_some()).unwrap_or(&hit.path);
         (
