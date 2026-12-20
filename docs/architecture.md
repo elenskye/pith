@@ -124,7 +124,7 @@
 
 ## Pith 工具与 MCP
 
-- 两个 MCP 口共用 `pith_tools::mcp::request`。清单正本是 `pith_tools/specs/`（按 agent-engine 的 `ToolSpec` 校验参数、补默认值），现在 39 件；Pith 工具自身不调语言模型。对话直接调 Rust，和 MCP 共用清单与实现。
+- 两个 MCP 口共用 `pith_tools::mcp::request`。清单正本是 `pith_tools/specs/`（按 agent-engine 的 `ToolSpec` 校验参数、补默认值），现在 43 件；Pith 工具自身不调语言模型。对话直接调 Rust，和 MCP 共用清单与实现。
 - 默认开关（`access.rs`）：Pith 自己那一列都开（写工具另按权限档），默认 38 件，`pith_save_chat` 关；外部各家免费的开，六件计费联网工具和 `OPT_IN` 七件（`pith_map_patch`、六件改文献库）关，默认 26 件。设置页按 `GROUPS` 六类分组。
 - `pith_search`、`pith_activate` 不含 `Projects/`。`pith_read` 超过 8 MB 的退回、让用 `txt_read` 分段读。`pith_read_source` 按物理页码或段落位置，限长时交回 `next_passage` 接着读。
 - 本机 MCP：同一个可执行文件加 `--mcp`，标准输入输出逐行 JSON-RPC。GUI 启动、换 Studio 时写 `Studio/CLI/bin/pith-mcp` 启动脚本（带非空的 `PITH_DATA_DIR`）。工具进程只打开现有库，缺库或待升级时请先开 App；不升级数据库。每 5 秒看工具列表变了就发 `notifications/tools/list_changed`。
