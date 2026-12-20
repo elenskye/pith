@@ -83,7 +83,7 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
         assert!(!chat.iter().any(|n| n == tool));
     }
     assert!(chat.iter().any(|n| n == "pith_save_chat"));
-    assert_eq!(pith(shared(chat)), pith(ordinary(mcp_names(&state, Client::pith()))));
+    assert_eq!(pith(shared(chat)), pith(mcp_names(&state, Client::pith())));
     let outside = mcp_names(&state, Client::new("Claude"));
     for tool in ["pith_web_search", "pith_library_update", "pith_library_trash"] {
         assert!(!outside.iter().any(|n| n == tool), "{tool}");
@@ -97,8 +97,9 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
         let toolbox = Toolbox::for_chat_with(std::sync::Arc::new(engine), false)
             .with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
         let set = |names: Vec<String>| names.into_iter().collect::<std::collections::BTreeSet<_>>();
-        let from_chat = set(shared(toolbox.tools().into_iter().map(|t| t.name).collect()));
-        assert_eq!(from_chat, set(ordinary(mcp_names(&state, Client::pith()))), "同一份引擎清单下也一致");
+        // 写演示稿的四件只在对话里给，MCP 的 Pith 这一家不写文件
+        let from_chat = set(shared(toolbox.tools().into_iter().map(|t| t.name).filter(|n| !crate::decks::WRITES.contains(&n.as_str())).collect()));
+        assert_eq!(from_chat, set(mcp_names(&state, Client::pith())), "同一份引擎清单下也一致");
     }
 }
 
