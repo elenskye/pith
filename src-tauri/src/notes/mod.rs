@@ -533,6 +533,10 @@ pub(crate) fn clear_stale_writes(studio: &Studio, dirs: &[&Path]) {
 
 /// 调用方持有写锁。一回内写文件、记日志、同步索引；写或记日志失败时恢复原文件。
 pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], mut entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
+    for change in writes {
+        studio.check_decks_write(&change.target)?;
+        if let Some(old) = &change.old { studio.check_decks_write(old)?; }
+    }
     let parents: Vec<&Path> = writes.iter().filter_map(|w| w.target.parent()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     clear_stale_writes(studio, &parents);
     let mut hashes = BTreeMap::new();

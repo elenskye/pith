@@ -348,7 +348,7 @@ impl ChatEnv<'_> {
                     return Err(harness::perms::disabled(name));
                 }
                 // Word 里还开着：先不写，等站主关了再点
-                if opened::open_in_word(open) {
+                if opened::open_in_office(open) {
                     card.title = opened::CLOSE_FIRST.into();
                     // 再出的卡保住站主勾过的
                     card.checked = checked.clone();
@@ -552,11 +552,16 @@ impl Env for ChatEnv<'_> {
         // Word 正开着的那份（规则 4）：先给站主看改动卡，点头才写（`super::opened`）
         let word = caller.catalog.get(name).is_some_and(|t| t.engine == "word");
         let preview = input.get("check_only").and_then(Value::as_bool) == Some(true);
-        let open = self.files.as_deref().filter(|_| writes && word && !preview).and_then(|f| {
+        let ppt = caller.catalog.get(name).is_some_and(|t| t.engine == "ppt");
+        let target = self.files.as_deref().filter(|_| writes && (word || ppt) && !preview).and_then(|f| {
             let source = input.get("file").and_then(Value::as_str).and_then(|id| (caller.resolve)(id.trim()).ok());
             let save_as = input.get(crate::engines::SAVE_AS).and_then(Value::as_str);
-            super::opened::target(f, source.as_deref(), save_as).filter(|p| super::opened::open_in_word(p))
+            super::opened::target(f, source.as_deref(), save_as)
         });
+        let open = target.as_ref().filter(|p| (!ppt || p.is_file()) && super::opened::open_in_office(p));
+        if ppt && let Some(path) = open {
+            return Err(super::opened::ppt_locked(path));
+        }
         if open.is_some() && !interactive {
             return Err("这份文件在 Word 里开着，这一步要站主确认，子代理做不了；写进交回的建议，由主模型来问。".into());
         }
@@ -568,8 +573,11 @@ impl Env for ChatEnv<'_> {
             self.hold()?;
             Some(write)
         } else { None };
+        if ppt && let Some(path) = target.as_ref().filter(|p| p.is_file() && super::opened::open_in_office(p)) {
+            return Err(super::opened::ppt_locked(path));
+        }
         if let (Some(f), Some(open)) = (self.files.as_deref(), open) {
-            return self.engine_shown(caller, f, name, input, vision, &open);
+            return self.engine_shown(caller, f, name, input, vision, open);
         }
         let mut said = caller.call(name, input, vision, &stop, confirm)?;
         if let Some(f) = self.files.as_deref().filter(|_| writes && !said.outputs.is_empty()) {
@@ -586,7 +594,16 @@ impl Env for ChatEnv<'_> {
                 &said.outputs,
                 said.source.as_deref(),
                 said.save_as.as_deref(),
-                &|replaced| self.before_write(f, replaced, name, interactive),
+                &|replaced| {
+                    if ppt && let Some(path) = replaced.iter().find(|p| super::opened::open_in_office(p)) {
+                        return Err(super::opened::ppt_locked(path));
+                    }
+                    self.before_write(f, replaced, name, interactive)?;
+                    if ppt && let Some(path) = replaced.iter().find(|p| super::opened::open_in_office(p)) {
+                        return Err(super::opened::ppt_locked(path));
+                    }
+                    Ok(())
+                },
             )?;
             if !placed.is_empty() {
                 said.text = format!("{}\n\n{}", said.text.trim_end(), self.noted(placed));
@@ -943,6 +960,115 @@ mod tests {
             .unwrap_err();
         assert!(open_err.contains("在 Word 里开着") && open_err.contains("这一步要站主确认") && open_err.contains("子代理做不了") && open_err.contains("由主模型来问"), "{open_err}");
         assert!(env.pen.lock().unwrap().is_none(), "Word 拒写不能占住项目 Pen");
+    }
+
+    #[test]
+    fn ppt_project_create_edit_lock_and_undo() {
+        use std::os::unix::fs::PermissionsExt;
+        if !crate::project::undo::git_for_tests() { return; }
+        let Some(mut catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else { return };
+        let dir = crate::db::tests::temp_dir("env-ppt");
+        let root = dir.canonicalize().unwrap();
+        let state = AppState::init(crate::paths::DataPaths::new(root.join("data")));
+        let studio = state.studio();
+        let proj = studio.projects().join("汇报");
+        std::fs::create_dir(&proj).unwrap();
+        let path = proj.join("汇报.pptx");
+        let lock = proj.join("~$报.pptx");
+        let late = root.join("late");
+        let real_engine = catalog.engine.as_ref().unwrap().program.clone();
+        let wrapper = root.join("engine");
+        std::fs::write(&wrapper, format!(r#"#!/bin/sh
+'{}' "$@"
+status=$?
+if [ "$2" = "ppt_edit" ] && [ -e '{}' ]; then
+  touch '{}'
+fi
+exit "$status"
+"#, real_engine.display(), late.display(), lock.display())).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        catalog.engine = Some(engine_core::runtime::Engine::at(&wrapper));
+        let catalog = Arc::new(catalog);
+        let cancel = AtomicBool::new(false);
+        let mut files = crate::project::read::Files::new(vec![(proj.clone(), true)]);
+        files.studio = Some(studio.clone());
+        let files = Arc::new(files);
+        let scope = crate::engines::Scope { files: Some(files.clone()), ..Default::default() };
+        let mut env = ChatEnv {
+            state: &state, app: None, conversation: None, cancel: &cancel,
+            backfill: Box::new(|| {}), make_web: Box::new(|_| panic!("不该调 web")),
+            web: std::sync::OnceLock::new(), silent_web: std::sync::OnceLock::new(),
+            make_engine: Box::new(|| crate::engines::Caller {
+                catalog: catalog.clone(),
+                resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, id))),
+                mathpix: Box::new(|| None), meter: None, images: root.join("images"), ledger: Some("off".into()),
+            }),
+            engine: std::sync::OnceLock::new(), project: None, files: Some(files.clone()), gate: None,
+            undo: Some(crate::project::undo::Recorder::new(&state.paths.root, "ppt-project", vec![proj.clone()])),
+            pen: Mutex::new(None), file_write: Mutex::new(()), title: "测试".into(),
+        };
+        let create = json!({"template":"Skills/pith-ppt/templates/Pith 默认.pptx","name":"汇报.pptx","pages":[{"layout":"封面","fill":[{"slot":"标题","text":"原稿"}]}]});
+        let out = env.engine("ppt_create", &create, false, false).unwrap();
+        assert_eq!(out.artifacts, ["汇报.pptx"]);
+        let original = std::fs::read(&path).unwrap();
+        assert!(env.undo.as_ref().unwrap().finish().is_some());
+        env.undo = Some(crate::project::undo::Recorder::new(&state.paths.root, "ppt-project", vec![proj.clone()]));
+        let edit = json!({"file":"汇报.pptx","edits":[{"action":"replace_text","expect":"原稿","text":"新稿"}]});
+        std::fs::write(&lock, b"lock").unwrap();
+        assert!(env.engine("ppt_edit", &edit, false, false).unwrap_err().contains("PowerPoint"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let mut save = create.clone();
+        save["save_as"] = json!("汇报.pptx");
+        assert!(env.engine("ppt_create", &save, false, false).unwrap_err().contains("PowerPoint"));
+        let mut preview = edit.clone();
+        preview["check_only"] = json!(true);
+        env.engine("ppt_edit", &preview, false, false).unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::write(&late, b"").unwrap();
+        assert!(env.engine("ppt_edit", &edit, false, false).unwrap_err().contains("PowerPoint"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::remove_file(&late).unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        let out = env.engine("ppt_edit", &edit, false, false).unwrap();
+        assert_eq!(out.artifacts, ["汇报.pptx"]);
+        assert_ne!(std::fs::read(&path).unwrap(), original);
+        let out = env.engine("ppt_read", &json!({"file":"汇报.pptx","pages":"1","images":true}), false, false).unwrap();
+        assert!(out.text.contains("新稿") && out.images.is_empty(), "{}", out.text);
+        let out = env.engine("ppt_pages", &json!({"file":"汇报.pptx","show":["images","overview"]}), false, false).unwrap();
+        assert!(out.images.is_empty(), "不能看图的模型只做体检");
+        let round = env.undo.as_ref().unwrap().finish().unwrap();
+        assert_eq!(crate::project::undo::undo(&state.paths.root, &round, false).unwrap(), crate::project::undo::Undone::Done(1));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let deck = studio.decks().join("汇报");
+        std::fs::create_dir(&deck).unwrap();
+        std::os::unix::fs::symlink(&deck, proj.join("link")).unwrap();
+        for save in [deck.join("new.pptx").to_string_lossy().into_owned(), "link/new.pptx".into(), "../../Decks/汇报/new.pptx".into()] {
+            let mut args = create.clone();
+            args["save_as"] = json!(save);
+            assert!(env.engine("ppt_create", &args, false, false).is_err());
+        }
+        assert_eq!(std::fs::read_dir(&deck).unwrap().count(), 0);
+        let final_deck = deck.join("汇报-v1.pptx");
+        std::fs::write(&final_deck, &original).unwrap();
+        let attached = crate::engines::Scope {
+            files: None,
+            attachments: vec![crate::chat::refs::Ref { kind: "file".into(), uid: "ATT-1".into(), title: "汇报-v1.pptx".into(), path: Some(final_deck.to_string_lossy().into_owned()), image: None }],
+        };
+        let readonly = crate::engines::Caller {
+            catalog: catalog.clone(), resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &attached, id))),
+            mathpix: Box::new(|| None), meter: None, images: root.join("images"), ledger: Some("off".into()),
+        };
+        for (tool, args) in [
+            ("ppt_read", json!({"file":"ATT-1","pages":"1"})),
+            ("ppt_find", json!({"file":"ATT-1","query":"原稿"})),
+            ("ppt_pages", json!({"file":"ATT-1","show":["check"]})),
+            ("ppt_template_info", json!({"file":"Skills/pith-ppt/templates/Pith 默认.pptx"})),
+        ] {
+            readonly.call(tool, &args, false, &|| false, None).unwrap();
+        }
+        env.files = None;
+        assert!(env.engine("ppt_create", &create, false, false).unwrap_err().contains("只在项目"));
+        assert!(!Toolbox::for_chat_with(catalog.clone(), false).with_all_loaded().has("ppt_create"));
     }
 
     /// 引擎写回之前看快照盖不盖得住要换掉的那份：被忽略的、没有记录器（没 git）的盖不住，

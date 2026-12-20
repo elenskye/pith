@@ -358,7 +358,7 @@ pub fn adopt(c: &Connection, fence: &Fence, studio: &crate::studio::Studio, now:
     }
     let mut out = Vec::new();
     for dir in dirs {
-        if studio.sealed().iter().any(|s| dir.starts_with(s)) {
+        if studio.in_decks(&dir) || studio.sealed().iter().any(|s| dir.starts_with(s)) {
             continue;
         }
         let Some(uid) = read_marker(&dir) else { continue };

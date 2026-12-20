@@ -30,7 +30,23 @@ fn tool_snapshots_and_budgets() {
     for name in ["txt_read", "txt_find", "pdf_read", "pdf_find", "word_read", "word_find", "excel_read", "excel_find"] {
         assert!(attached_specs.iter().any(|s| s["name"] == name), "{name}");
     }
-    let project = Toolbox::for_chat_with(engine, true);
+    let mut ppt = normal.clone();
+    let refs = [crate::chat::refs::Ref { kind: "file".into(), uid: String::new(), title: "a.pptx".into(), path: Some("/tmp/a.pptx".into()), image: None }];
+    ppt.preload(&crate::chat::attach::tools(&refs));
+    let ppt_specs = definitions(ppt.specs());
+    let ppt_tokens: usize = ppt_specs.iter().map(weight).sum();
+    assert!(ppt_specs.len() <= 26 && ppt_tokens <= 8500, "PPT 附件预带超预算：{} / {ppt_tokens}", ppt_specs.len());
+    for name in ["ppt_read", "ppt_find"] {
+        assert!(ppt_specs.iter().any(|s| s["name"] == name), "{name}");
+    }
+    let project = Toolbox::for_chat_with(engine.clone(), true);
+    let mut loaded = project.clone();
+    let names: Vec<_> = engine.tools.iter().filter(|tool| tool.engine == "ppt").map(|tool| tool.name().to_string()).collect();
+    assert_eq!(names.len(), 9);
+    assert!(loaded.preload(&names).is_empty());
+    let loaded_specs = definitions(loaded.specs());
+    assert!(names.iter().all(|n| loaded_specs.iter().any(|s| s["name"] == *n)));
+    eprintln!("PPT 预带：{} 件 / {ppt_tokens} token", ppt_specs.len());
     let dir = crate::db::tests::temp_dir("tool-snapshots");
     let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
     let catalogs = Catalogs::new(&state);
@@ -48,6 +64,7 @@ fn tool_snapshots_and_budgets() {
         ("map_review", definitions(Toolbox::for_map(pith.clone(), &saved, false).specs()), 0, 0),
         ("reader", definitions(Toolbox::for_reader(pith, &saved).specs()), 0, 0),
         ("mcp_claude", outside, 0, 0),
+        ("project_ppt_loaded", loaded_specs, 0, 0),
     ];
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/harness/snapshots");
     let write = std::env::var_os("PITH_SNAPSHOT_WRITE").is_some();

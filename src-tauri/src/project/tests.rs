@@ -195,7 +195,7 @@ fn projects_in_studio_come_back_after_the_library_is_cleared() {
     let a = init::create(&w.c, &w.fence, &w.home, &t, &req(&studio.join("读书会"), "国富论读书会", "wn", Some("research")), NOW).unwrap();
     let b = init::create(&w.c, &w.fence, &w.home, &t, &req(&studio.join("Projects/thesis"), "毕业论文", "thesis", Some("research")), NOW).unwrap();
     // 不该认的：Library 里、往深一层的（复制一份 .pith 进去）
-    for odd in ["Library/9/假的", "读书会/子文件夹/再深"] {
+    for odd in ["Library/9/假的", "Decks", "Decks/假稿", "读书会/子文件夹/再深"] {
         std::fs::create_dir_all(studio.join(odd)).unwrap();
         std::fs::create_dir_all(studio.join(odd).join(".pith")).unwrap();
         std::fs::write(studio.join(odd).join(".pith/project.json"), serde_json::json!({ "uid": crate::common::new_uid().unwrap() }).to_string()).unwrap();
@@ -821,9 +821,9 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     let source = (caller.resolve)(&id).unwrap();
     let target = opened::target(&files, Some(&source), None).unwrap();
     assert_eq!(target, doc);
-    assert!(!opened::open_in_word(&target));
+    assert!(!opened::open_in_office(&target));
     std::fs::write(other.join("~$文终稿.docx"), b"lock").unwrap();
-    assert!(opened::open_in_word(&target));
+    assert!(opened::open_in_office(&target));
     let input = serde_json::json!({ "file": id, "edits": [{ "para": 2, "starts_with": "第一段", "text": "改过的第一段。" }, { "para": 3, "starts_with": "第二段", "text": "改过的第二段。" }] });
     let mut look = input.clone();
     look["check_only"] = serde_json::json!(true);

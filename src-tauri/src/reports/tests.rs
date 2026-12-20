@@ -493,7 +493,7 @@ fn reports_keep_pristine_copies_and_complete_records_across_versions() {
         assert_eq!(entry.version, v);
         assert_eq!(entry.file, format!("{NAME}-v{v}.docx"));
         assert_eq!(entry.sha256.len(), 64);
-        assert!(entry.fingerprint.starts_with("wfp2:"), "{}", entry.fingerprint);
+        assert!(entry.fingerprint.starts_with(record::FINGERPRINT_PREFIX), "{}", entry.fingerprint);
         assert_eq!(entry.template, TEMPLATE);
         assert_eq!(entry.base, None);
         assert_eq!(entry.base_version, None);
@@ -539,6 +539,10 @@ fn reports_allow_resave_and_update_file_hash() {
     assert_ne!(new_sha, orig_sha);
     fs::write(&path, &resaved).unwrap();
 
+    let mut rec = record::load(&dir).unwrap().unwrap();
+    rec.get_mut(1).unwrap().fingerprint = "wfp2:old".into();
+    record::save_record(&dir, &rec).unwrap();
+
     // 排版放行并更新 v1 记录里的 sha256
     let v2 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
     assert_eq!(v2.version, 2);
@@ -564,6 +568,21 @@ fn reports_reject_edited_text_and_readback_maps_chapters_and_allows_next_typeset
     // 站主改第二章里的一个字
     let edited = edit_para_text(&orig, ch2_para, "这是第二章", "这是第二章的修改正文。", false);
     fs::write(&v1_path, &edited).unwrap();
+
+    let mut rec = record::load(&dir).unwrap().unwrap();
+    let entry = rec.get_mut(1).unwrap();
+    entry.fingerprint = "wfp2:old".into();
+    entry.read_back = Some(engine_word::readback::fingerprint(&Document::open(&edited).unwrap(), &Cancel::new()).unwrap().value);
+    entry.reading = Some(record::Reading {
+        original_sha: record::sha256_hex(&orig),
+        user_sha: record::sha256_hex(&edited),
+        next: Vec::new(),
+    });
+    record::save_record(&dir, &rec).unwrap();
+    let migrated = record::load(&dir).unwrap().unwrap();
+    assert!(migrated.get(1).unwrap().read_back.is_none());
+    assert!(migrated.get(1).unwrap().reading.is_none());
+    assert!(migrated.get(1).unwrap().fingerprint.starts_with(record::FINGERPRINT_PREFIX));
 
     // 排版退回 Edited(1)
     assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));

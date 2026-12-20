@@ -16,10 +16,14 @@
     }
   },
   {
-    "description": "列出 Studio 技能（name 留空），或按名读技能全文及附属文件名。\n\n不填 name 就列出名字、标题和简介。填 name 会交回完整 SKILL.md，附最多 50 个同目录下其他文件的相对路径。",
+    "description": "列出 Studio 技能（name 留空），或按名读技能全文及附属文件名，file 读取附属文字文件。\n\n不填 name 就列出名字、标题和简介。填 name 会交回完整 SKILL.md，附最多 50 个同目录下其他文件的相对路径。file 与 name 同用，读取清单里的 .md 或 .txt。",
     "name": "pith_skills",
     "parameters": {
       "properties": {
+        "file": {
+          "description": "附属 .md 或 .txt 的相对路径，须同时写 name",
+          "type": "string"
+        },
         "name": {
           "description": "要读的技能名，省略时列出可用技能",
           "type": "string"

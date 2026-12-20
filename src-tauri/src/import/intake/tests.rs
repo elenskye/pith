@@ -931,11 +931,11 @@ fn zotero_and_pith_data_folders_are_never_walked_into() {
         assert!(jobs_of_paths(&[p.display().to_string()], &e.home, &data, &st).is_err(), "{}", p.display());
     }
     // Studio 里：放原件、模型、命令行工具的不收，别的能收（开发版的 Studio 在数据目录里面）
-    for d in ["Library/12", "Sources/Web", "LLM", "CLI", "Notes"] {
+    for d in ["Library/12", "Sources/Web", "LLM", "CLI", "Decks/汇报", "Notes"] {
         std::fs::create_dir_all(st.root.join(d)).unwrap();
         std::fs::write(st.root.join(d).join(format!("{}.pdf", d.replace('/', "-"))), b"%PDF").unwrap();
     }
-    for d in ["Library", "Library/12", "Sources", "LLM", "CLI"] {
+    for d in ["Library", "Library/12", "Sources", "LLM", "CLI", "Decks", "Decks/汇报"] {
         assert!(jobs_of_paths(&[st.root.join(d).display().to_string()], &e.home, &data, &st).is_err(), "{d}");
     }
     assert_eq!(labels(&st.root.join("Notes")), ["Notes.pdf"]);

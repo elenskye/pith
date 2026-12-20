@@ -13,6 +13,7 @@ pub(crate) fn engine_title(engine: &str) -> &str {
         "txt" => "文件",
         "word" => "Word",
         "excel" => "表格",
+        "ppt" => "PPT",
         "web" => "网页",
         _ => engine,
     }
@@ -84,7 +85,7 @@ fn merge(
     editing: bool,
 ) -> Result<Matrix, String> {
     let usage = if editing { usage.ok() } else { Some(usage?) };
-    let order = ["pdf", "txt", "word", "excel", "web"];
+    let order = ["pdf", "txt", "word", "excel", "ppt", "web"];
     report.tools.sort_by(|a, b| {
         let rank = |engine: &str| {
             order
@@ -411,7 +412,7 @@ mod tests {
                 .iter()
                 .map(|g| g.engine.as_str())
                 .collect::<Vec<_>>(),
-            ["pdf", "txt", "word", "excel", "web", "ppt"]
+            ["pdf", "txt", "word", "excel", "ppt", "web"]
         );
         assert_eq!(
             matrix.groups[1].title,
@@ -427,7 +428,8 @@ mod tests {
         );
         assert_eq!(matrix.groups[0].tools[1].name, "pdf_read");
         let paid = &matrix.groups[0].tools[0];
-        let web = &matrix.groups[4].tools[0];
+        assert_eq!(matrix.groups[4].title, "PPT");
+        let web = &matrix.groups[5].tools[0];
         for cells in [&paid.cells, &web.cells] {
             assert!(cells[0].locked && !cells[0].on);
         }
@@ -439,19 +441,19 @@ mod tests {
         assert_eq!(web.cells[1].lock, None);
         assert_eq!(paid.cells[0].lock, Some("paid"));
         assert_eq!(paid.cells[1].lock, Some("paid"));
-        let tavily = &matrix.groups[4].tools[1];
+        let tavily = &matrix.groups[5].tools[1];
         assert_eq!(tavily.name, "web_tavily");
         assert!(tavily.cells[0].locked && !tavily.cells[0].on && tavily.cells[0].lock == Some("paid"));
         assert!(tavily.cells[1].locked && !tavily.cells[1].on && tavily.cells[1].lock == Some("paid"));
         for name in ["web_paper", "web_citations", "web_paper_pdf", "web_crawl", "web_map"] {
-            let tool = matrix.groups[4].tools.iter().find(|tool| tool.name == name).unwrap();
+            let tool = matrix.groups[5].tools.iter().find(|tool| tool.name == name).unwrap();
             assert_eq!(tool.cells[0].lock, Some("pith"));
             assert_eq!(tool.cells[1].lock, Some("paid"));
         }
         let wire = serde_json::to_value(&matrix).unwrap();
-        assert_eq!(wire["groups"][4]["tools"][0]["cells"][0]["lock"], "pith");
-        assert!(wire["groups"][4]["tools"][0]["cells"][1]["lock"].is_null());
-        assert_eq!(wire["groups"][4]["tools"][1]["cells"][1]["lock"], "paid");
+        assert_eq!(wire["groups"][5]["tools"][0]["cells"][0]["lock"], "pith");
+        assert!(wire["groups"][5]["tools"][0]["cells"][1]["lock"].is_null());
+        assert_eq!(wire["groups"][5]["tools"][1]["cells"][1]["lock"], "paid");
         assert!(paid.paid);
         assert_eq!(paid.cells[0].calls, 0);
         assert_eq!((paid.cells[1].caller.as_str(), paid.cells[1].calls), ("claude", 7));

@@ -141,6 +141,9 @@ impl Catalogs {
                     change.defaults = Some(defaults);
                     change.limits = Some(limits);
                 }
+                if spec.name == "ppt_pages" {
+                    change = engines::ppt_pages_override();
+                }
                 change.description = Some(description);
             } else {
                 change.disabled = true;
@@ -233,7 +236,7 @@ impl Catalogs {
         let cloud = ctx.origin == Origin::Cloud;
         let root = project::roots::real(&studio.root);
         let home = project::home();
-        for slot in file_slots(name, &mut input) {
+        for slot in engines::file_slots(name, &mut input) {
             let raw = slot.as_str().ok_or("文件参数须为路径。")?;
             let inside = cloud || !(Path::new(raw).is_absolute() || raw == "~" || raw.starts_with("~/"));
             let path = file_path(&studio, raw, false)?;
@@ -350,7 +353,7 @@ impl Catalogs {
         options.yes = !paid && spec.confirm == Confirm::Always;
         let stop = ctx.cancel();
         let _ocr = engines::ocr_turn(name, &input, &|| stop.load(std::sync::atomic::Ordering::Relaxed))?;
-        let done = match catalog.engine.call(name, &input, &context, &options)? {
+        let done = match engines::retry_denied(paid, || catalog.engine.call(name, &input, &context, &options))? {
             Called::Done(done) => done,
             Called::Failed(e) => return Err(failed(e)),
             Called::Quote { quote, .. } => {
@@ -366,6 +369,7 @@ impl Catalogs {
         }
         let mut attachments = Vec::new();
         if let Some((target, exact)) = target.filter(|_| !done.attachments.is_empty()) {
+            check_save_path(&home, &root, &project::roots::real(&target), cloud)?;
             if exact && done.attachments.len() > 1 {
                 return Err("这次交回了多个文件，请省略 save_as。".into());
             }
@@ -448,16 +452,6 @@ fn ask_owner(usd: Option<f64>) -> String {
     format!("这一次{amount}超过花钱的门槛，要站主在 Pith 里自己做。")
 }
 
-fn file_slots<'a>(name: &str, input: &'a mut Value) -> Vec<&'a mut Value> {
-    if name == "word_readback" {
-        // 读回有两份 Word；两条路径都要进引擎的读文件清单。
-        return input.as_object_mut().into_iter().flatten()
-            .filter_map(|(key, value)| matches!(key.as_str(), "file" | "original").then_some(value))
-            .collect();
-    }
-    engines::file_slots(name, input)
-}
-
 fn file_path(studio: &Studio, raw: &str, new_file: bool) -> Result<PathBuf, String> {
     if raw == "~" {
         return Ok(project::home());
@@ -501,6 +495,7 @@ fn sealed(official: bool, home: &Path, path: &Path, saving: bool) -> Result<(), 
 
 fn check_save_path(home: &Path, root: &Path, path: &Path, cloud: bool) -> Result<(), String> {
     check_path(home, path, true)?;
+    Studio::new(root.to_path_buf()).check_decks_write(path)?;
     let Ok(relative) = path.strip_prefix(root) else {
         return if cloud {
             Err(CLOUD_PATH.into())
@@ -513,7 +508,7 @@ fn check_save_path(home: &Path, root: &Path, path: &Path, cloud: bool) -> Result
         .next()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    let sealed = ["Library", "Chats", "Notes", "Maps", "LLM", "CLI", "Skills"];
+    let sealed = ["Library", "Chats", "Notes", "Maps", "LLM", "CLI", "Skills", "Decks"];
     if sealed.iter().any(|name| {
         top.eq_ignore_ascii_case(name) || path.starts_with(project::roots::real(&root.join(name)))
     }) || relative

@@ -4,7 +4,7 @@
 //! 路径都先规范化（`normalize`：展开 `~`、跟着符号链接走到真身），再比。
 //!
 //! Studio（`studio`）里面照 Studio 的规矩：Studio 本身、`Projects/` 本身不行，放原件、模型、命令行工具的
-//! `Library/`、`Sources/`、`LLM/`、`CLI/` 和它们里面不行，别的都可以（开发版、测试的 Studio 在数据目录下：`~/Documents/Sandbox/Pith Dev/Studio/`）。
+//! `Library/`、`Sources/`、`LLM/`、`CLI/`、`Decks/` 和它们里面不行，别的都可以（开发版、测试的 Studio 在数据目录下：`~/Documents/Sandbox/Pith Dev/Studio/`）。
 
 use std::path::{Component, Path, PathBuf};
 
@@ -84,7 +84,7 @@ pub struct Fence {
     pub data: PathBuf,
     /// Studio（里面可以放项目，`sealed` 除外）
     pub studio: PathBuf,
-    /// Studio 里不能当项目的：`Library/`、`Sources/`、`LLM/`、`CLI/`
+    /// Studio 里不能当项目的：`Library/`、`Sources/`、`LLM/`、`CLI/`、`Decks/`
     pub sealed: Vec<PathBuf>,
     /// 别的不能碰的：Zotero、正式版和开发版的数据目录（名字, 路径）
     pub off_limits: Vec<(&'static str, PathBuf)>,
@@ -132,9 +132,13 @@ impl Fence {
     }
 
     fn check_location(&self, path: &Path, file: bool) -> Result<(), String> {
-        if let Some(s) = self.sealed.iter().find(|s| inside(s, path)) {
+        let studio = crate::Studio::new(self.studio.clone());
+        if studio.in_decks(path) && (!file || path.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".pith"))) {
+            return Err("Studio 的 Decks 是受保护目录。".into());
+        }
+        if let Some(s) = self.sealed.iter().find(|s| inside(s, path) && !(file && s.file_name().is_some_and(|n| n == "Decks"))) {
             let name = s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            return Err(format!("Studio 的 {name} 放原件、模型或命令行工具，不能当项目。"));
+            return Err(format!("Studio 的 {name} 是受保护目录，不能当项目。"));
         }
         if !file && path == self.studio.join("Projects") {
             return Err("Studio 的 Projects 是放项目的地方：在里面建一个文件夹。".into());
@@ -214,7 +218,7 @@ mod tests {
         assert!(f.check(&data.join("Studio/demo"), &none).is_ok(), "Studio 里面可以");
         assert!(f.check(&data.join("Studio/Projects/demo"), &none).is_ok(), "Studio/Projects 里面可以");
         assert!(f.check(&data.join("Studio/Projects"), &none).is_err(), "Projects 本身不行");
-        for sealed in ["Library", "Library/12", "Sources/Web", "LLM", "CLI/codex"] {
+        for sealed in ["Library", "Library/12", "Sources/Web", "LLM", "CLI/codex", "Decks", "decks/稿"] {
             assert!(f.check(&data.join("Studio").join(sealed), &none).unwrap_err().contains("Studio 的"), "{sealed}");
         }
         // 正式版的 Studio 在 ~/Documents 下：同样的规矩

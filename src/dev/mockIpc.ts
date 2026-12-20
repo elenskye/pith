@@ -588,6 +588,7 @@ const engineGroups: EngineToolsMatrix["groups"] = ([
   ["txt", "文件", [["txt_read", "读文字文件", 36], ["txt_find", "找文字", 8], ["txt_edit", "改文字文件", 4]]],
   ["word", "Word", [["word_read", "读 Word", 12], ["word_edit", "改 Word", 1]]],
   ["excel", "表格", [["excel_read", "读表格", 9], ["excel_edit", "改表格", 0]]],
+  ["ppt", "PPT", [["ppt_read", "读文稿", 3], ["ppt_pages", "看页图", 1], ["ppt_create", "建文稿", 0]]],
   ["web", "联网", [["web_search", "搜网页", 6], ["web_papers", "搜论文", 2], ["web_extract", "读网页", 24], ["web_fetch", "取网页", 11], ["web_find", "在网页找字", 3], ["web_paper", "取论文信息", 0], ["web_citations", "查引用关系", 0], ["web_paper_pdf", "取论文全文", 0], ["web_crawl", "爬网站", 0], ["web_map", "列网址", 0], ["web_tavily", "Tavily 搜索", 0]]],
 ] as const).map<EngineToolsMatrix["groups"][number]>(([engine, title, tools]) => ({
   engine, title,

@@ -423,7 +423,7 @@ pub(crate) fn undo_typeset(data: &Path, studio: &Studio, entry: &notes::LogEntry
     let Some(_guard) = ReportGuard::try_take(studio).map_err(|_| "报告锁拿不到。")? else {
         return Err("正在排版或读回，等一下再撤。".into());
     };
-    if crate::chat::opened::open_in_word(&dir.join(file)) {
+    if crate::chat::opened::open_in_office(&dir.join(file)) {
         return Err(format!("先在 Word 里关掉 v{version}。"));
     }
     Ok(if record::retire(data, &dir, file, version)? {

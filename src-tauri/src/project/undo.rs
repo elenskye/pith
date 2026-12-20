@@ -891,7 +891,7 @@ pub struct StudioWrite {
 
 /// 这个文件夹能不能拍：在 Studio 里，不是原件、本机模型、命令行工具（`studio::SEALED`）
 fn snappable(studio: &crate::studio::Studio, folder: &Path) -> bool {
-    folder.starts_with(&studio.root) && folder != studio.root && !studio.sealed().into_iter().any(|o| folder.starts_with(&o))
+    folder.starts_with(&studio.root) && folder != studio.root && !studio.in_decks(folder) && !studio.sealed().into_iter().any(|o| folder.starts_with(&o))
 }
 
 /// Pith 改 Studio 下一个文件夹里的文件之前拍一份（不挡着写：机器上没有 git 交回 None，拍不成交回错，调用方记一句照样写）

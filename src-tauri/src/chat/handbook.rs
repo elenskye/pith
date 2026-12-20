@@ -259,7 +259,7 @@ fn on_disk(class: &Path, name: &str) -> Result<OnDisk, String> {
         Ok(m) if m.is_file() => std::fs::read(&file).map(|b| OnDisk::File(crate::format::planner::sha256(&b))).map_err(crate::common::err),
         Ok(_) => Ok(OnDisk::Other),
         // pith-format 的文件夹里还放着排版规范，只看 SKILL.md
-        Err(e) if e.kind() == ErrorKind::NotFound && name == crate::format::store::SKILL_FOLDER => Ok(OnDisk::Missing),
+        Err(e) if e.kind() == ErrorKind::NotFound && matches!(name, crate::format::store::SKILL_FOLDER | "pith-ppt") => Ok(OnDisk::Missing),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(OnDisk::Other),
         Err(e) => Err(crate::common::err(e)),
     }
@@ -314,6 +314,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
             include_str!("../pith_tools/skills/pith-scripts.md"),
         ),
         ("pith-format", include_str!("../pith_tools/skills/pith-format.md")),
+        ("pith-ppt", include_str!("../pith_tools/skills/pith-ppt.md")),
         ("pith-maps", include_str!("../pith_tools/skills/pith-maps.md")),
         (
             "pith-review",
@@ -335,7 +336,9 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
             Ok((seed_action(name, &builtin, seeded_entry(seeded, key), &disk), disk))
         }).collect()
     };
-    if plan(&read_seeded()?)?.iter().all(|(a, _)| *a == Seed::Keep) {
+    let pref_key = format!("{}|pith-ppt/偏好.md", studio.root.display());
+    let existing = read_seeded()?;
+    if existing.contains(&pref_key) && plan(&existing)?.iter().all(|(a, _)| *a == Seed::Keep) {
         return Ok(());
     }
     let _guard = crate::notes::WriteGuard::take(studio)?;
@@ -376,6 +379,21 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
         });
         let value = serde_json::to_string(&seeded).map_err(crate::common::err)?;
         crate::metadata::put_setting(c, KEY, Some(&value))?;
+    }
+    if !seeded.contains(&pref_key) {
+        let dir = class.join("pith-ppt");
+        if dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            use std::io::Write;
+            let file = dir.join("偏好.md");
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {
+                Ok(mut file) => file.write_all(include_bytes!("../pith_tools/skills/pith-ppt-preferences.md")).map_err(crate::common::err)?,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(crate::common::err(e)),
+            }
+            seeded.push(pref_key);
+            let value = serde_json::to_string(&seeded).map_err(crate::common::err)?;
+            crate::metadata::put_setting(c, KEY, Some(&value))?;
+        }
     }
     Ok(())
 }
@@ -427,7 +445,7 @@ fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String)
         }
         None if skills::valid_name(name) => {
             let existing = class.join(name);
-            let existing = if name == crate::format::store::SKILL_FOLDER { existing.join("SKILL.md") } else { existing };
+            let existing = if matches!(name, crate::format::store::SKILL_FOLDER | "pith-ppt") { existing.join("SKILL.md") } else { existing };
             if existing.symlink_metadata().is_ok() {
                 return Err(format!("已经有一份叫「{name}」的技能。"));
             }
@@ -571,7 +589,7 @@ pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
         skills::set_auto_in(c, &s.name, true)?;
         let gone = snapped(&state.paths.root, &studio, || {
             // 排版规范也存在这层目录，只删技能正文。
-            if dir.file_name().is_some_and(|name| name == crate::format::store::SKILL_FOLDER) {
+            if dir.file_name().is_some_and(|name| name == crate::format::store::SKILL_FOLDER || name == "pith-ppt") {
                 std::fs::remove_file(&file)
             } else if dir.is_symlink() {
                 std::fs::remove_file(dir)

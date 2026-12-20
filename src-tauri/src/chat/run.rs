@@ -433,7 +433,10 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     let model = build(app, main)?;
     let meter = Meter::new(&state.paths.root, crate::agent::budget(&state));
     // 项目里的对话：项目的文件夹（读过的文件记在这里）
-    let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);
+    let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(|mut f| {
+        f.studio = Some(state.studio());
+        Arc::new(f)
+    });
     let scope = crate::engines::Scope { files: files.clone(), attachments: refs::attachments(&conv.messages) };
     // 项目里的对话多一块项目层，工具箱里没有 project_init。
     let mut toolbox = Toolbox::for_chat(project.is_some())

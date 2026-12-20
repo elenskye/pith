@@ -1,7 +1,7 @@
 //! Word 正开着的那份（规则 4，站主 2026-12-09 定）：同目录有 Word 的锁文件（`~$` 开头）的 .docx，改之前给站主看；
 //! 别的 .docx（项目里的、挂进来的文件夹里的）模型直接改，「撤销这一回」能撤。
 //!
-//! - **哪份算开着**：[`open_in_word`]，只看锁文件（Word 开着一份就在同目录放一个 `~$` 开头、名字去掉前一两个字的隐藏文件）。
+//! - **哪份算开着**：[`open_in_office`]，只看锁文件（Word 开着一份就在同目录放一个 `~$` 开头、名字去掉前一两个字的隐藏文件）。
 //! - **给看**：Word 的写工具先带 `check_only: true` 调一次，引擎交回的逐段对照（`data.items`）做成改库卡（[`card`]，
 //!   和权限「先问」的那张同一个样子）；站主勾了才真写，真写照旧拍快照（回答下面「撤销这一回」）。
 //! - **能勾掉几项**：每段带着它属于请求里的哪一项（`op`、`index`，引擎 `engines/word/docs/toolkit.md`「确认卡片」）时逐项勾，
@@ -20,9 +20,9 @@ use crate::harness::perms::{CHANGE, ChangeItem};
 /// 点了确认、Word 还开着这份时卡的标题
 pub const CLOSE_FIRST: &str = "先关 Word";
 
-/// Word 正开着这份：同目录有它的锁文件。锁文件名是 `~$` 加原名去掉开头一两个字（名字短的不去），这里认「`~$` + 原名的一截结尾，
+/// Word 或 PowerPoint 正开着这份：同目录有它的锁文件。锁文件名是 `~$` 加原名去掉开头一两个字（名字短的不去），这里认「`~$` + 原名的一截结尾，
 /// 最多少两个字」
-pub fn open_in_word(path: &Path) -> bool {
+pub fn open_in_office(path: &Path) -> bool {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return false };
     if name.starts_with("~$") {
         return false;
@@ -36,7 +36,11 @@ pub fn open_in_word(path: &Path) -> bool {
     })
 }
 
-/// 这次写工具会换掉的那份（只看 Word 的写工具）：`save_as` 写了是另存的那份，没写是原文件（在能改的地方才会被换掉）
+pub fn ppt_locked(path: &Path) -> String {
+    format!("先在 PowerPoint 里保存并关掉「{}」。", path.file_name().unwrap_or_default().to_string_lossy())
+}
+
+/// 这次写工具会换掉的那份（Office 写工具）：`save_as` 写了是另存的那份，没写是原文件（在能改的地方才会被换掉）
 pub fn target(f: &crate::project::read::Files, source: Option<&Path>, save_as: Option<&str>) -> Option<std::path::PathBuf> {
     match save_as.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => f.resolve_write(raw).ok(),
@@ -179,13 +183,13 @@ mod tests {
         std::fs::write(dir.join("~$终稿第三版.docx"), b"x").unwrap();
         std::fs::write(dir.join("~$abc.docx"), b"x").unwrap();
         std::fs::write(dir.join("~$cument1.docx"), b"x").unwrap();
-        assert!(open_in_word(&dir.join("论文终稿第三版.docx")));
-        assert!(open_in_word(&dir.join("abc.docx")));
-        assert!(open_in_word(&dir.join("Document1.docx")));
-        assert!(!open_in_word(&dir.join("别的.docx")));
-        assert!(!open_in_word(&dir.join("~$abc.docx")));
+        assert!(open_in_office(&dir.join("论文终稿第三版.docx")));
+        assert!(open_in_office(&dir.join("abc.docx")));
+        assert!(open_in_office(&dir.join("Document1.docx")));
+        assert!(!open_in_office(&dir.join("别的.docx")));
+        assert!(!open_in_office(&dir.join("~$abc.docx")));
         std::fs::remove_file(dir.join("~$终稿第三版.docx")).unwrap();
-        assert!(!open_in_word(&dir.join("论文终稿第三版.docx")));
+        assert!(!open_in_office(&dir.join("论文终稿第三版.docx")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileImage, FileSpreadsheet, FileText, FileType, LayoutGrid, MessageCircle, Plus, X } from "lucide-react";
+import { FileImage, FileSpreadsheet, FileText, FileType, LayoutGrid, MessageCircle, Presentation, Plus, X } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project } from "@/shared/ipc";
 import { Agent, Mark, skillMark } from "@/shared/marks";
@@ -37,7 +37,7 @@ export function RefMark({ item }: { item?: ChatRef }) {
   if (item?.kind === "file") {
     const ext = item.title.split(".").pop()?.toLowerCase() ?? "";
     const Icon = /^(png|jpe?g|gif|webp|heic|heif|tiff?)$/.test(ext) ? FileImage
-      : /^(xlsx?|xlsm|xlsb|xltx|csv|tsv|ods|numbers)$/.test(ext) ? FileSpreadsheet : ext === "pdf" ? FileType : FileText;
+      : /^(xlsx?|xlsm|xlsb|xltx|csv|tsv|ods|numbers)$/.test(ext) ? FileSpreadsheet : /^(pptx|pptm|potx|ppsx|ppt|key)$/.test(ext) ? Presentation : ext === "pdf" ? FileType : FileText;
     return <Icon size={12} strokeWidth={1.8} />;
   }
   return <MessageCircle size={12} strokeWidth={1.8} />;

@@ -91,13 +91,16 @@ pub fn ext_of(name: &str) -> String {
 
 /// 不让收的地方（CLAUDE.md 规则 4）：`~/Zotero` 和它里面的、`~/Pith`（正式数据目录，不管现在用哪个）、`~/Documents/Sandbox/Pith Dev`、
 /// 现在的数据目录；挪到别处的也认：往上哪一层里有 `zotero.sqlite`（Zotero 数据目录）、有 `library.db` 加 `backups/` 或 `attachments/`（Pith 数据目录）。
-/// Studio 里面的照 Studio 的规矩：`Library/`、`Sources/`、`LLM/`、`CLI/` 不收，别的能收（开发版的 Studio 在数据目录里面）。
+/// Studio 里面的照 Studio 的规矩：`Library/`、`Sources/`、`LLM/`、`CLI/`、`Decks/` 不收，别的能收（开发版的 Studio 在数据目录里面）。
 /// 符号链接解开以后再判
 pub fn forbidden(path: &Path, home: &Path, data: &Path, studio: &crate::studio::Studio) -> Option<String> {
     use crate::project::roots;
     let real = roots::real(path);
     const ZOTERO: &str = "Zotero 的文献库不收。";
     const PITH: &str = "Pith 自己的数据文件夹不收。";
+    if studio.in_decks(&real) {
+        return Some("Studio 的 Decks 是受保护目录。".into());
+    }
     if real.starts_with(roots::real(&studio.root)) {
         return studio.sealed().iter().any(|s| real.starts_with(roots::real(s))).then(|| "Studio 里放原件、模型、命令行工具的文件夹不收。".into());
     }

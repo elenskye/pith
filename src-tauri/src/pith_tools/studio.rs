@@ -86,6 +86,11 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     use crate::skills::valid_name;
 
     let name = args["name"].as_str();
+    let requested = args["file"].as_str();
+    if requested.is_some_and(|f| name.is_none() || f.split('/').any(|p| p.is_empty() || p.starts_with('.') || p.contains('\\'))
+        || !Path::new(f).extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("txt"))) {
+        return Err(Failure::Invalid("请填写技能名及附属文字文件的相对路径。".into()));
+    }
     if name.is_some_and(|name| !valid_name(name)) {
         return Err(Failure::Invalid(
             "技能名限 64 个小写字母、数字或连字符".into(),
@@ -98,6 +103,9 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         Vec::new()
     };
     let studio = ctx.state.studio();
+    if name == Some("pith-ppt") {
+        crate::decks::templates::ensure(&studio)?;
+    }
     let _guard = notes::WRITING
         .lock()
         .map_err(|_| "Studio 暂不能读，请重开 Pith。".to_string())?;
@@ -147,17 +155,26 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                         if !entry.file_type()?.is_file() || entry.path() == file {
                             return None;
                         }
-                        Some(
-                            entry
-                                .path()
-                                .strip_prefix(&dir)
-                                .ok()?
-                                .to_string_lossy()
-                                .into_owned(),
-                        )
+                        let rel = entry.path().strip_prefix(&dir).ok()?;
+                        if rel.iter().any(|p| p.to_string_lossy().starts_with('.')) { return None; }
+                        Some(rel.to_string_lossy().into_owned())
                     })
                     .take(50)
                     .collect::<Vec<_>>();
+                if let Some(requested) = requested {
+                    if !files.iter().any(|f| f == requested) {
+                        return Err(Failure::Missing);
+                    }
+                    let rel = format!("Skills/{folder}/{requested}");
+                    let (file, _) = studio_index::current(&studio, &rel).map_err(err)?
+                        .filter(|(_, m)| m.is_file() && m.len() <= SKILL_MAX).ok_or(Failure::Missing)?;
+                    let mut content = String::new();
+                    fs::File::open(file).and_then(|f| f.take(SKILL_MAX + 1).read_to_string(&mut content)).map_err(err)?;
+                    if content.len() as u64 > SKILL_MAX {
+                        return Err(Failure::Invalid("文件太长。".into()));
+                    }
+                    return Ok(Out { text: content.clone(), data: json!({"name":skill.name, "file":requested, "path":rel, "content":content}) });
+                }
                 let mut text = content.clone();
                 for file in &files {
                     text.push_str(&format!("\n- `{file}`"));

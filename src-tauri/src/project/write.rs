@@ -61,6 +61,13 @@ impl Files {
             }
         };
         let full = rest.iter().rev().fold(real, |acc, n| acc.join(n));
+        if let Some(studio) = &self.studio {
+            studio.check_decks_write(&full)?;
+            let templates = studio.root.join(crate::decks::templates::FOLDER);
+            if full.starts_with(crate::project::roots::real(&templates)) {
+                return Err("PPT 母版只读。".into());
+            }
+        }
         let Some((folder, writable)) = self
             .folders
             .iter()
@@ -224,6 +231,11 @@ thread_local! {
 
 /// 一起写：先全部写成临时文件，再一个个改名；改名中途失败就把已经换掉的写回原样（原来没有的删掉）
 pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>) -> Result<(), String> {
+    for (path, _, _) in &files {
+        if f.resolve_write(&path.to_string_lossy())? != *path {
+            return Err(format!("{} 的位置已变。", f.rel(path)));
+        }
+    }
     let mut temps: Vec<PathBuf> = Vec::new();
     let cleanup = |temps: &[PathBuf]| {
         for t in temps {
@@ -371,6 +383,23 @@ mod tests {
                 f.resolve_write("out/x.txt").unwrap_err().contains("不在"),
                 "软链接指出去的不认"
             );
+        }
+    }
+
+    #[test]
+    fn sealed_decks_and_templates_cannot_be_project_targets() {
+        let dir = crate::db::tests::temp_dir("project-decks");
+        let studio = crate::Studio::new(dir.canonicalize().unwrap().join("Studio"));
+        studio.ensure().unwrap();
+        let main = studio.projects().join("项目");
+        std::fs::create_dir(&main).unwrap();
+        let templates = studio.root.join(crate::decks::templates::FOLDER);
+        std::fs::create_dir_all(&templates).unwrap();
+        let mut files = Files::new(vec![(main.clone(), true), (studio.decks(), true), (templates.clone(), true)]);
+        files.studio = Some(studio.clone());
+        std::os::unix::fs::symlink(studio.decks(), main.join("link")).unwrap();
+        for path in [studio.decks().join("稿.pptx"), main.join("link/稿.pptx"), main.join("../../Decks/稿.pptx"), templates.join("稿.pptx")] {
+            assert!(files.resolve_write(&path.to_string_lossy()).is_err(), "{}", path.display());
         }
     }
 

@@ -15,6 +15,7 @@ pub fn kind(path: &Path) -> Option<&'static str> {
         "pdf" => "pdf",
         "doc" | "docx" | "docm" | "dot" | "dotx" | "dotm" | "odt" | "pages" => "word",
         "xls" | "xlsx" | "xlsm" | "xlsb" | "xltx" | "ods" | "numbers" | "csv" | "tsv" => "excel",
+        "pptx" | "pptm" | "potx" | "ppsx" | "ppt" | "key" => "ppt",
         "html" | "htm" | "xhtml" => "web",
         "txt" | "text" | "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdwn" | "epub" | "srt" | "vtt" | "rtf"
         | "log" | "json" | "jsonl" | "xml" | "yaml" | "yml" | "toml" | "ini" | "sql" | "rs" | "py" | "js" | "jsx" | "ts" | "tsx" | "ipynb"
@@ -218,7 +219,7 @@ mod tests {
             ("custom-data/a.txt", false), ("Library/Application Support/a.txt", false),
             ("Library/Mobile Documents/Cloud/a.txt", true), ("Library/CloudStorage/Cloud/a.txt", true),
             (".config/a.txt", false), ("custom-data/Studio/Notes/a.txt", true),
-            ("Documents/a.txt", true), ("Documents/a.nonsense", false), ("Documents/a.pptx", false),
+            ("Documents/a.txt", true), ("Documents/a.nonsense", false), ("Documents/a.pptx", true),
         ] {
             let p = home.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -236,6 +237,30 @@ mod tests {
             std::os::unix::fs::symlink(home.join("Zotero/a.txt"), &p).unwrap();
             assert!(check(&fence, &p).is_err());
         }
+    }
+
+    #[test]
+    fn ppt_attachment_formats_and_decks() {
+        let dir = crate::db::tests::temp_dir("attach-ppt");
+        let root = dir.canonicalize().unwrap();
+        let studio = root.join("Studio");
+        let deck = studio.join("Decks/汇报");
+        std::fs::create_dir_all(deck.join(".pith")).unwrap();
+        let fence = Fence::new(&root, &root.join("data"), &studio);
+        let mut refs = Vec::new();
+        for ext in ["pptx", "pptm", "potx", "ppsx", "ppt", "key"] {
+            let path = deck.join(format!("汇报-v1.{ext}"));
+            std::fs::write(&path, b"ppt").unwrap();
+            assert_eq!(kind(&check(&fence, &path).unwrap()), Some("ppt"));
+            refs.push(file_ref(&path));
+        }
+        assert_eq!(tools(&refs), ["ppt_read", "ppt_find"]);
+        std::fs::create_dir(deck.join("包.key")).unwrap();
+        assert!(check(&fence, &deck.join("包.key")).is_err());
+        let hidden = deck.join(".pith/draft.pptx");
+        std::fs::write(&hidden, b"draft").unwrap();
+        assert!(check(&fence, &hidden).is_err());
+        assert!(fence.check(&deck, &[]).is_err());
     }
 
     #[test]

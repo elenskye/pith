@@ -241,6 +241,9 @@ impl Toolbox {
                         *slot = serde_json::json!(title);
                     }
                 }
+                if n == "ppt_pages" && !ctx.model.spec().vision() {
+                    shown["show"] = serde_json::json!(["check"]);
+                }
                 let (kind, what) = engine_step(n, &shown, writer);
                 match ctx.env.engine(n, input, ctx.model.spec().vision(), !self.delegated) {
                     Ok(said) => ToolOut { artifacts: said.artifacts, ..ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images) },
@@ -324,6 +327,7 @@ fn pith_step(name: &str, input: &Value, data: &Value) -> (&'static str, String) 
         "pith_web_map" => ("web", "列网址".into()),
         "pith_web_find" => ("search", format!("在 {} 的网页里找「{}」", data["site"].as_str().unwrap_or_default(), short(&s("query"), 20))),
         "pith_skills" if s("name").is_empty() => ("lib", "看了技能名录".into()),
+        "pith_skills" if !s("file").is_empty() => ("read", format!("读了 {} 的 {}", short(&s("name"), 30), short(&s("file"), 30))),
         "pith_skills" => ("read", format!("读了技能 {}", short(&s("name"), 30))),
         "pith_read" => ("read", format!("读了 {}", short(&s("target"), 40))),
         "pith_format_spec" | "pith_format_plan" | "pith_format_apply" => format_step(name, input),
@@ -384,6 +388,7 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
         // `what: []` 只数页数，不出文件
         "word_update" if input.get("what").and_then(Value::as_array).is_some_and(|a| a.is_empty()) => ("lib", format!("数了 {file} 的页数")),
         "word_fill" if preview => ("lib", format!("预览了照 {file} 填的样子")),
+        "ppt_create" if preview => ("lib", "预览了新文稿".into()),
         _ if preview => ("lib", format!("预览了对 {file} 的修改")),
         "pdf_split" => ("write", format!("从 {file}{pages}拆出了新文件")),
         "word_edit" if input.get("track").and_then(Value::as_bool) == Some(true) => ("write", format!("改了 {file}（修订）")),
@@ -409,6 +414,7 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
         }
         "word_ref" => ("write", format!("改了 {file} 的题注和引用")),
         "word_fill" => ("write", format!("照 {file} 填了新文件")),
+        "ppt_chart" => ("write", format!("改了 {file} 的图表")),
         _ if writer && file.is_empty() => {
             let name = [s("name"), s(crate::engines::SAVE_AS)].into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| "新文件".into());
             ("write", format!("建了 {}", short(&name, 40)))
@@ -418,10 +424,21 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
         "pdf_render" => ("read", format!("看了 {file}{pages}的页图")),
         "excel_pages" => ("read", format!("看了 {file} 打印出来的样子")),
         "excel_calc" => ("read", format!("让 Excel 算了 {file} 的公式")),
+        "ppt_read" => ("read", format!("读了 {file}{}", word_pages.trim_end())),
+        "ppt_template_info" if file.is_empty() => ("read", "看了自带模板".into()),
+        "ppt_template_info" => ("read", format!("看了模板 {file}")),
+        "ppt_pages" => {
+            let show = input["show"].as_array();
+            let how = [("images", "页图"), ("overview", "总览"), ("check", "体检")].into_iter()
+                .filter(|(key, _)| show.map_or(*key != "overview", |a| a.iter().any(|v| v.as_str() == Some(key))))
+                .map(|(_, label)| label).collect::<Vec<_>>().join(" / ");
+            ("read", format!("看了 {file} 的{how}"))
+        }
+        "ppt_readback" => ("read", format!("读回了 {file}")),
         "word_pages" => ("read", format!("看了 {file}{word_pages}的页图")),
         "word_math" => ("read", format!("读了 {file} 的公式")),
         "word_check" => ("lib", format!("检查了 {file}")),
-        "pdf_find" | "txt_find" | "word_find" | "excel_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
+        "pdf_find" | "txt_find" | "word_find" | "excel_find" | "ppt_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
         "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
         "pdf_ocr" => ("read", format!("在本机识别了 {file}{pages}")),
         "pdf_mathpix_quote" => ("lib", format!("问了 {file}{pages} 用 Mathpix 要多少钱")),
@@ -475,6 +492,11 @@ mod tests {
     #[test]
     fn engine_writers_say_what_they_changed() {
         let step = |n: &str, input: serde_json::Value, writer: bool| engine_step(n, &input, writer);
+        assert_eq!(step("ppt_read", json!({"file":"汇报.pptx","pages":"2-4"}), false), ("read", "读了 汇报.pptx 第 2-4 页".into()));
+        assert_eq!(step("ppt_find", json!({"file":"汇报.pptx","query":"结论"}), false), ("search", "在 汇报.pptx 里找「结论」".into()));
+        assert_eq!(step("ppt_pages", json!({"file":"汇报.pptx","show":["check"]}), false), ("read", "看了 汇报.pptx 的体检".into()));
+        assert_eq!(step("ppt_template_info", json!({}), false), ("read", "看了自带模板".into()));
+        assert_eq!(step("ppt_chart", json!({"file":"汇报.pptx"}), true), ("write", "改了 汇报.pptx 的图表".into()));
         assert_eq!(step("excel_edit", json!({ "file": "data/a.xlsx", "changes": [] }), true), ("write", "改了 data/a.xlsx".into()));
         assert_eq!(step("excel_edit", json!({ "file": "a.xlsx", "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
         assert_eq!(step("excel_create", json!({ "name": "简报.xlsx", "sheets": [] }), true), ("write", "建了 简报.xlsx".into()));

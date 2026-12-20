@@ -222,7 +222,7 @@ const confrontReply: ChatBody = {
 
 const chats: Chat[] = [
   { uid: "c-wn", title: Q, skill: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
-    { position: 1, author: "you", body: { refs: [{ kind: "file", uid: "ATT-1", title: "已移走的笔记.txt", path: "/Users/mock/missing/已移走的笔记.txt" }], text: Q }, createdAt: ago(0.02) },
+    { position: 1, author: "you", body: { refs: [{ kind: "file", uid: "ATT-1", title: "已移走的笔记.txt", path: "/Users/mock/missing/已移走的笔记.txt" }, { kind: "file", uid: "ATT-2", title: "研究汇报.pptx", path: "/Users/mock/Documents/研究汇报.pptx" }], text: Q }, createdAt: ago(0.02) },
     { position: 2, author: "pith", body: firstReply, createdAt: ago(0.01) },
   ] },
   // 对峙 Hook（3.4.0 第 4 期）：标了结论先被退回，派 auditor 对峙两轮，回答下面单独一块「反方」（截图看）

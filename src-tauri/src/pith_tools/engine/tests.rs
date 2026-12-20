@@ -33,6 +33,8 @@ fn reads_and_saves_respect_real_paths_and_studio_zones() {
         "LLM",
         "CLI",
         "Skills",
+        "Decks",
+        "decks",
         "Projects/p/.pith",
     ] {
         for cloud in [false, true] {
@@ -40,6 +42,11 @@ fn reads_and_saves_respect_real_paths_and_studio_zones() {
                 check_save_path(&home, &root, &root.join(folder).join("new.txt"), cloud).is_err()
             );
         }
+    }
+    fs::create_dir_all(root.join("Decks/汇报")).unwrap();
+    std::os::unix::fs::symlink(root.join("Decks"), home.join("deck-link")).unwrap();
+    for cloud in [false, true] {
+        assert!(check_save_path(&home, &root, &home.join("deck-link/汇报/new.pptx"), cloud).is_err());
     }
     assert!(check_save_path(&home, &root, &root.join("Scripts/new.txt"), false).is_ok());
     assert!(check_save_path(&home, &root, &root.join("Scripts/new.txt"), true).is_err());
@@ -67,7 +74,7 @@ fn resolves_studio_relative_engine_file_slots_and_save_as() {
         ("txt_edit", json!({"file":"Projects/a.txt"}), 1),
     ] {
         let mut args = args;
-        let slots = file_slots(tool, &mut args);
+        let slots = engines::file_slots(tool, &mut args);
         assert_eq!(slots.len(), expected, "{tool}");
         for slot in slots {
             let raw = slot.as_str().unwrap();
@@ -233,4 +240,35 @@ fn catalog_stamp_sees_same_second_switch_edits_and_a_new_engine() {
     fs::remove_file(&bin).unwrap();
     assert_eq!(stamp(Some(&switches), Some(&bin)).engine, None);
     assert_eq!(stamp(None, None), Stamp::default());
+}
+
+
+#[test]
+fn ppt_mcp_readback_and_check() {
+    if std::env::var_os("PITH_SKIP_ENGINE_TESTS").is_some() { return; }
+    let (_dir, state) = fixture("mcp-ppt", Mode::Off);
+    let catalogs = Catalogs::new(&state);
+    let studio = state.studio();
+    let ctx = Ctx::outside(&state, Client::new("Claude"), Origin::Local);
+    let c = catalogs.get(Family::Claude).unwrap();
+    let pages = c.tools.iter().find(|s| s.name == "ppt_pages").unwrap();
+    assert_eq!(pages.params["properties"]["limit"]["default"], 4);
+    assert_eq!(pages.params["properties"]["limit"]["maximum"], 4);
+    assert_eq!(pages.params["properties"]["max_side"]["maximum"], MAX_SIDE);
+    let out = catalogs.call("ppt_create", &json!({"template":"Skills/pith-ppt/templates/Pith 默认.pptx","name":"汇报.pptx","pages":[{"layout":"封面","fill":[{"slot":"标题","text":"原稿"}]}],"save_as":"Projects/汇报.pptx"}), &ctx).unwrap();
+    assert!(out["content"][0]["text"].as_str().unwrap().contains("汇报.pptx"));
+    let args = json!({"file":"Projects/汇报.pptx","show":["check"]});
+    for origin in [Origin::Local, Origin::Cloud] {
+        let ctx = Ctx::outside(&state, Client::new("Claude"), origin);
+        let out = catalogs.call("ppt_pages", &args, &ctx).unwrap();
+        assert_eq!(out["structuredContent"]["pages_total"], 1);
+        let out = catalogs.call("ppt_readback", &json!({"file":"Projects/汇报.pptx","original":"Projects/汇报.pptx"}), &ctx).unwrap();
+        assert_eq!(out["structuredContent"]["same_content"], true);
+        let mut create = json!({"name":"x","pages":[{"layout":"封面","fill":[{"slot":"标题","text":"x"}]}]});
+        for save in ["Decks/x.pptx", studio.decks().join("x.pptx").to_str().unwrap()] {
+            create["save_as"] = json!(save);
+            assert!(catalogs.call("ppt_create", &create, &ctx).is_err());
+        }
+        assert!(!studio.decks().join("x.pptx").exists());
+    }
 }

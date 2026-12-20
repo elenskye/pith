@@ -463,6 +463,7 @@ fn report_readback_tool_handles_edited_locked_and_continuation() {
     assert_eq!(blocked.kind, "edited");
 
     let next = page1.data["next"][0].clone();
+    assert_eq!(next["files"].as_str().unwrap().len(), 16);
     let changed = engine_word::edit::apply(&engine_word::Document::open(&edited).unwrap(), &[
         engine_word::edit::Edit {
             place: engine_word::edit::In::Body, note: None, id: None, section: None, kind: None,
@@ -1071,7 +1072,7 @@ fn skills_list_and_read_only_real_files() {
     let skills = call("pith_skills", &json!({}), &ctx).unwrap();
     let list = skills.data["skills"].as_array().unwrap();
     // 原生报告模板的两个技能与原生排版技能启动时就种好了
-    assert_eq!(list.len(), 8);
+    assert_eq!(list.len(), 9);
     assert_eq!(list[0]["name"], "pith-curate");
     assert_eq!(list[0]["title"], "整理脉");
     assert!(
@@ -1083,11 +1084,12 @@ fn skills_list_and_read_only_real_files() {
     assert_eq!(list[0]["path"], "Skills/pith-curate/SKILL.md");
     assert_eq!(list[1]["name"], "pith-format");
     assert_eq!(list[2]["name"], "pith-maps");
-    assert_eq!(list[3]["name"], "pith-review");
-    assert_eq!(list[4]["name"], "pith-scripts");
-    assert_eq!(list[5]["name"], "pith-survey");
-    assert_eq!(list[6]["name"], "pith-thesis");
-    assert_eq!(list[7]["name"], "z-at-limit");
+    assert_eq!(list[3]["name"], "pith-ppt");
+    assert_eq!(list[4]["name"], "pith-review");
+    assert_eq!(list[5]["name"], "pith-scripts");
+    assert_eq!(list[6]["name"], "pith-survey");
+    assert_eq!(list[7]["name"], "pith-thesis");
+    assert_eq!(list[8]["name"], "z-at-limit");
     for item in list {
         let read = call("pith_skills", &json!({"name":item["name"]}), &ctx).unwrap();
         assert_eq!(read.data["path"], item["path"]);
@@ -1119,6 +1121,16 @@ fn skills_list_and_read_only_real_files() {
         );
     }
 
+    let pref = call("pith_skills", &json!({"name":"pith-ppt","file":"偏好.md"}), &ctx).unwrap();
+    assert_eq!(pref.data["content"], include_str!("skills/pith-ppt-preferences.md"));
+    let read = call("pith_skills", &json!({"name":"pith-curate","file":"references/outline.md"}), &ctx).unwrap();
+    assert_eq!(read.data["content"], "提纲");
+    fs::write(folder.join(".hidden.md"), "hidden").unwrap();
+    fs::write(folder.join("large.txt"), "x".repeat(crate::skills::SKILL_MAX as usize + 1)).unwrap();
+    for file in ["../pith-format/SKILL.md", "/tmp/test.md", "linked.md", ".hidden.md", "large.txt", "SKILL.md"] {
+        assert!(call("pith_skills", &json!({"name":"pith-curate","file":file}), &ctx).is_err(), "{file}");
+    }
+    assert!(call("pith_skills", &json!({"file":"偏好.md"}), &ctx).is_err());
     let moved = dir.join("skills");
     fs::rename(&root, &moved).unwrap();
     symlink(moved, root).unwrap();

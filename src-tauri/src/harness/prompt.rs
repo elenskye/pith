@@ -12,7 +12,7 @@ use super::tools::Toolbox;
 
 pub(crate) const LOAD_RULE: &str = "- 没列出的工具在 load_tools 的目录里，用前先加载。";
 pub(crate) const FILE_RULE: &str = "- 引擎工具的 file、files 等文件参数写工具给的编号：文献库 PDF 如 PDF-12，Sources 本机文件如 FILE-3。项目文件写相对路径，挂的文件夹写完整路径。引用 PDF 的话写清哪篇、第几页（有印刷页码写印刷页码）。";
-pub(crate) const WRITE_RULE: &str = "- 引擎交回的文件直接写进项目，默认换掉原文件；save_as 写项目相对路径可另存。原文件不在项目里的、新建的存进主文件夹。可在日志撤销这一回。Word 正开着的那份先把逐段改动给站主看，点头才写；问不了站主时不写。";
+pub(crate) const WRITE_RULE: &str = "- 引擎交回的文件直接写进项目，默认换掉原文件；save_as 写项目相对路径可另存。原文件不在项目里的、新建的存进主文件夹。可在日志撤销这一回。Word 正开着的那份先把逐段改动给站主看，点头才写；问不了站主时不写。PowerPoint 正开着的那份先保存关闭再改。";
 
 const APP_HEAD: &str = "你在 Pith 里工作。Pith 是站主电脑上的研究工作台：文献库（条目、PDF、标注）、原文（文献库 PDF、解析好的书、Sources/ 里的网页和文件）、对话。站主是研究生 / 研究者，文献以英文为主，和你说中文。
 

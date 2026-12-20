@@ -913,6 +913,11 @@ fn applying_never_follows_links_in_output_or_numbered_originals() {
     assert!(tools::resolve_original(&studio, thesis.clone(), &[studio.library()]).is_err());
 
     let nested = studio.projects().join("排版");
+    fs::create_dir_all(studio.decks()).unwrap();
+    symlink(studio.decks(), &nested).unwrap();
+    assert!(tools::apply_plan(&apply, &ctx).unwrap_err().to_string().contains("Decks"));
+    assert_eq!(fs::read_dir(studio.decks()).unwrap().count(), 0);
+    fs::remove_file(&nested).unwrap();
     symlink(&outside, &nested).unwrap();
     assert!(tools::apply_plan(&apply, &ctx).unwrap_err().to_string().contains("输出目录"));
     fs::remove_file(&nested).unwrap();

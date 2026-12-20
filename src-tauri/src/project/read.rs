@@ -29,6 +29,7 @@ pub struct Files {
     pub root: PathBuf,
     /// （真身, 能不能改）；第一个是主文件夹
     pub folders: Vec<(PathBuf, bool)>,
+    pub(crate) studio: Option<crate::Studio>,
 }
 
 impl Files {
@@ -48,7 +49,7 @@ impl Files {
     /// 已经是真身的文件夹（第一个是主文件夹）
     pub fn new(folders: Vec<(PathBuf, bool)>) -> Files {
         let root = folders.first().map(|f| f.0.clone()).unwrap_or_default();
-        Files { root, folders }
+        Files { root, folders, studio: None }
     }
 
     /// 在项目的哪个文件夹里（真身）

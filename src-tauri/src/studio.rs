@@ -16,11 +16,11 @@ pub const HOME_KEY: &str = "studio.home";
 const RETIRED: [&str; 3] = ["project.home", "model.vertex.project", "model.vertex.location"];
 
 /// 骨架：启动时、换位置时确保在
-pub const SKELETON: [&str; 16] =
-    ["Library", "Sources", "Notes", "Reports", "Maps", "Chats", "Chats/Claude", "Chats/ChatGPT", "Chats/Gemini", "Chats/Muse", "Chats/Pith", "Skills", "Scripts", "CLI", "Projects", "LLM"];
+pub const SKELETON: [&str; 17] =
+    ["Library", "Sources", "Notes", "Reports", "Decks", "Maps", "Chats", "Chats/Claude", "Chats/ChatGPT", "Chats/Gemini", "Chats/Muse", "Chats/Pith", "Skills", "Scripts", "CLI", "Projects", "LLM"];
 
-/// 原件、本机模型、命令行工具：不能当项目文件夹，也不能当入库来源盯着
-pub const SEALED: [&str; 4] = ["Library", "Sources", "LLM", "CLI"];
+/// 受保护目录：不能当项目文件夹，也不能当入库来源盯着
+pub const SEALED: [&str; 5] = ["Library", "Sources", "LLM", "CLI", "Decks"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Studio {
@@ -44,9 +44,25 @@ impl Studio {
     pub fn notes(&self) -> PathBuf {
         self.root.join("Notes")
     }
+    /// 封住交稿目录，包括大小写别名和指进去的软链接。
+    pub(crate) fn in_decks(&self, path: &Path) -> bool {
+        let real = crate::project::roots::real(path);
+        let root = crate::project::roots::real(&self.root);
+        real.starts_with(crate::project::roots::real(&self.decks()))
+            || real.strip_prefix(root).ok().and_then(|p| p.iter().next()).is_some_and(|n| n.eq_ignore_ascii_case("Decks"))
+    }
+
+    pub(crate) fn check_decks_write(&self, path: &Path) -> Result<(), String> {
+        if self.in_decks(path) { Err("Decks 是受保护目录。".into()) } else { Ok(()) }
+    }
+
     /// 站主的技能
     pub fn skills(&self) -> PathBuf {
         self.root.join("Skills")
+    }
+    /// 演示文稿
+    pub fn decks(&self) -> PathBuf {
+        self.root.join("Decks")
     }
     /// 新建项目默认放这里
     pub fn projects(&self) -> PathBuf {
@@ -96,6 +112,37 @@ impl Studio {
         }
         Ok(())
     }
+}
+
+/// 核对内置文件，原子换回只读的那份。
+pub(crate) fn ensure_readonly(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::fs::{self, OpenOptions, Permissions};
+    use std::io::{self, ErrorKind, Read, Write};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {
+            let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
+            let mut old = Vec::new();
+            file.read_to_end(&mut old)?;
+            if old == bytes && meta.permissions().mode() & 0o777 == 0o444 {
+                return Ok(());
+            }
+        }
+        Ok(_) => return Err(io::Error::other("原生模板和技能请用实际文件。")),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let id = crate::common::new_uid().map_err(io::Error::other)?;
+    let temp = path.parent().unwrap().join(format!(".native-{id}.tmp"));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    if let Err(error) = file.write_all(bytes)
+        .and_then(|()| file.set_permissions(Permissions::from_mode(0o444)))
+        .and_then(|()| fs::rename(&temp, path))
+    {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// 正式的 Studio（`~/Documents/Studio`）。非正式版永远不解析到它
@@ -175,6 +222,9 @@ pub fn seed_skills(c: &Connection, data: &Path) {
     let s = resolve(c, data);
     if let Err(e) = crate::chat::handbook::seed_skills(c, &s) {
         eprintln!("Studio 技能没种好：{e}");
+    }
+    if let Err(e) = crate::decks::templates::ensure(&s) {
+        eprintln!("PPT 母版没种好：{e}");
     }
 }
 
@@ -408,6 +458,45 @@ mod tests {
     }
 
     #[test]
+    fn ppt_seed_and_template_are_independent() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("studio-ppt-seed");
+        let data = dir.join("data");
+        let c = memory_db();
+        on_startup(&c, &data);
+        seed_skills(&c, &data);
+        let studio = resolve(&c, &data);
+        let pref = studio.skills().join("pith-ppt/偏好.md");
+        let template = studio.skills().join("pith-ppt/templates/Pith 默认.pptx");
+        assert_eq!(std::fs::read(&pref).unwrap(), include_bytes!("pith_tools/skills/pith-ppt-preferences.md"));
+        assert_eq!(std::fs::read(&template).unwrap(), engine_ppt::template::builtin());
+        assert_eq!(template.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+        let custom = template.with_file_name("自己的.potx");
+        std::fs::write(&custom, b"custom").unwrap();
+        std::fs::set_permissions(&template, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&template, b"changed").unwrap();
+        std::fs::write(&pref, "我的偏好").unwrap();
+        seed_skills(&c, &data);
+        assert_eq!(std::fs::read_to_string(&pref).unwrap(), "我的偏好");
+        assert_eq!(std::fs::read(&template).unwrap(), engine_ppt::template::builtin());
+        assert_eq!(template.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+        assert_eq!(std::fs::read(&custom).unwrap(), b"custom");
+        std::fs::remove_file(&template).unwrap();
+        std::fs::remove_file(&pref).unwrap();
+        seed_skills(&c, &data);
+        assert!(template.is_file() && !pref.exists());
+        assert!(crate::project::undo::before_write(&data, &studio, &studio.decks()).is_err());
+        assert!(studio.check_decks_write(&studio.root.join("decks/新稿.pptx")).is_err());
+        let rel = "Skills/pith-ppt/templates/自己的.potx";
+        assert_eq!(crate::decks::templates::resolve(&studio, rel).unwrap(), custom);
+        let link = template.with_file_name("link.pptx");
+        std::os::unix::fs::symlink(&custom, &link).unwrap();
+        for raw in ["Skills/pith-ppt/templates/link.pptx", "Skills/pith-ppt/templates/../SKILL.md", "Skills/pith-ppt/templates/a/b.pptx"] {
+            assert!(crate::decks::templates::resolve(&studio, raw).is_err());
+        }
+    }
+
+    #[test]
     fn startup_seeds_skills_once_per_studio() {
         let dir = temp_dir("studio-seed-skills");
         let data = dir.join("data");
@@ -428,7 +517,7 @@ mod tests {
         }
         let mut names: Vec<_> = crate::skills::user_skills(&first.skills()).into_iter().map(|skill| skill.name).collect();
         names.sort();
-        assert_eq!(names, ["pith-curate", "pith-format", "pith-maps", "pith-review", "pith-scripts"]);
+        assert_eq!(names, ["pith-curate", "pith-format", "pith-maps", "pith-ppt", "pith-review", "pith-scripts"]);
 
         let removed = first.skills().join("pith-curate");
         std::fs::remove_dir_all(&removed).unwrap();

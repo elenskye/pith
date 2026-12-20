@@ -33,6 +33,7 @@ mod net;
 pub mod notes;
 mod pith_tools;
 mod reports;
+mod decks;
 mod originals;
 mod paths;
 mod pdf;

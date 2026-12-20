@@ -154,8 +154,24 @@ pub(super) fn load(dir: &Path) -> Result<Option<Record>, Rejected> {
     }
     let bytes = fs::read(&path).map_err(|_| Rejected::Failed("读不了报告记录。".into()))?;
     // 记录截断时，用仍在的留底恢复各版核对；坏的那份先另存一份，下次发布会覆盖它
-    match serde_json::from_slice(&bytes) {
-        Ok(record) => Ok(Some(record)),
+    match serde_json::from_slice::<Record>(&bytes) {
+        Ok(mut record) => {
+            for entry in &mut record.versions {
+                if entry.fingerprint.starts_with(FINGERPRINT_PREFIX) {
+                    continue;
+                }
+                let file = entry.pristine_from.as_deref().unwrap_or(&entry.file);
+                if file.contains(['/', '\\']) || file == "." || file == ".." {
+                    continue;
+                }
+                if let Some(bytes) = read_pristine(dir, file)? {
+                    entry.fingerprint = fingerprint(&bytes, &Cancel::default())?;
+                    entry.read_back = None;
+                    entry.reading = None;
+                }
+            }
+            Ok(Some(record))
+        },
         Err(_) => {
             let _ = fs::write(path.with_extension("json.bad"), &bytes);
             Ok(None)
@@ -259,6 +275,8 @@ impl VersionRecord {
     }
 }
 
+pub(super) const FINGERPRINT_PREFIX: &str = "wfp3:";
+
 fn fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<String, Rejected> {
     let doc = Document::open(bytes)
         .map_err(|e| Rejected::Failed(format!("读不了报告 Word：{e}")))?;
@@ -338,7 +356,7 @@ pub(super) fn check_before_typeset(
     let Some((version, path)) = newest(dir, name)? else {
         return Ok(());
     };
-    if crate::chat::opened::open_in_word(&path) {
+    if crate::chat::opened::open_in_office(&path) {
         return Err(Rejected::Locked(version));
     }
     let filename = path.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;

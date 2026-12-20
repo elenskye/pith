@@ -35,7 +35,7 @@ use crate::gateway::images::Image;
 use crate::gateway::port_meter::Meter;
 
 /// 要的 `engine` 最低版本
-pub const MIN_VERSION: &str = "1.3.0";
+pub const MIN_VERSION: &str = "1.6.0";
 /// `pdf_read` 一次最多附几张页图（1.3.2 起 8 张）
 pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
@@ -175,6 +175,7 @@ impl Catalog {
                     change.defaults = Some(obj(json!({ "images": false, "max_images": MAX_IMAGES, "ocr": true, "format": "jpeg", "max_side": MAX_SIDE })));
                     change.limits = Some(obj(json!({ "max_images": { "maximum": MAX_IMAGES }, "max_side": { "maximum": MAX_SIDE } })));
                 }
+                "ppt_pages" => change = ppt_pages_override(),
                 "pdf_render" => {
                     change.description = Some("看一页 PDF 原来的样子（页图）：图表、公式、版面、扫描页。page 是物理页码（pith_search、pith_library_search 给的「物理第 N 页」）。".into());
                     change.defaults = Some(obj(json!({ "format": "jpeg", "max_side": MAX_SIDE })));
@@ -228,6 +229,20 @@ impl Catalog {
             overrides::slim_params(&mut params);
             return ("按原文件物理页读取文字（扫描页在本机识别成字；这个模型看不了图，不附页图）。要精确找一句话用 pdf_find。".into(), params);
         }
+        if !vision && matches!(t.name(), "ppt_read" | "ppt_pages") {
+            let props = params["properties"].as_object_mut().unwrap();
+            let description = if t.name() == "ppt_pages" {
+                for k in ["show", "limit", "max_side", "format"] {
+                    props.remove(k);
+                }
+                "只做体检：装不下、出界、重叠、空占位符、缺字体、低对比度。"
+            } else {
+                props.remove("images");
+                "读取演示文稿的文字、元素、表格、图表、备注和批注，不附图。"
+            };
+            overrides::slim_params(&mut params);
+            return (description.into(), params);
+        }
         if t.writes
             && let Some(props) = params.get_mut("properties").and_then(Value::as_object_mut)
         {
@@ -243,6 +258,20 @@ impl Catalog {
     }
 }
 
+
+/// 付费预占撞上别的进程时，再调一次取报价。
+pub(crate) fn retry_denied(paid: bool, mut call: impl FnMut() -> Result<Called, String>) -> Result<Called, String> {
+    let first = call()?;
+    if paid && matches!(&first, Called::Failed(e) if e.kind == "denied") { call() } else { Ok(first) }
+}
+
+pub(crate) fn ppt_pages_override() -> Override {
+    Override {
+        defaults: Some(obj(json!({"limit": 4, "max_side": MAX_SIDE}))),
+        limits: Some(obj(json!({"limit": {"maximum": 4}, "max_side": {"maximum": MAX_SIDE}}))),
+        ..Default::default()
+    }
+}
 
 pub(crate) fn obj(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
@@ -374,6 +403,13 @@ impl Caller<'_> {
             o.insert("images".into(), json!(false));
             o.insert("max_images".into(), json!(0));
         }
+        if !vision {
+            match name {
+                "ppt_pages" => input["show"] = json!(["check"]),
+                "ppt_read" => input["images"] = json!(false),
+                _ => {}
+            }
+        }
         // 编号换成真路径，只放行这几个
         let mut files: Vec<(String, PathBuf)> = Vec::new();
         for id in file_slots(name, &mut input) {
@@ -444,7 +480,7 @@ impl Caller<'_> {
         let _ocr = ocr_turn(name, &input, cancelled)?;
         // 起不来、输出读不懂的错里可能带真路径：也换回编号
         let run = |yes: bool| engine.call(name, &input, &context, &Options { yes, cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files));
-        let done = match run(yes)? {
+        let done = match retry_denied(matches!(tool.spec.cost, Cost::Metered { .. }), || run(yes))? {
             Called::Done(d) => d,
             Called::Failed(e) => return Err(said(&e, &files)),
             Called::Quote { why, .. } => {
@@ -481,7 +517,16 @@ impl Caller<'_> {
             match a.mime_type.as_str() {
                 m @ ("image/jpeg" | "image/png") if vision => {
                     let bytes = std::fs::read(&a.path).map_err(|e| format!("页图读不了：{e}"))?;
-                    let page = page_of(a.filename()).map(|n| format!("{label} 第 {n} 页")).unwrap_or_else(|| label.clone());
+                    let ppt_image = (name == "ppt_pages").then(|| done.data["images"].as_array().into_iter().flatten()
+                        .find(|v| v["attachment"].as_str() == Some(a.filename()))).flatten();
+                    let page = if ppt_image.is_some_and(|v| v.get("pages").is_some())
+                        || (ppt_image.is_none() && name == "ppt_pages" && a.filename().contains("-总览-"))
+                    {
+                        format!("{label} 总览")
+                    } else {
+                        ppt_image.and_then(|v| v["page"].as_u64()).and_then(|n| u32::try_from(n).ok())
+                            .or_else(|| page_of(name, a.filename())).map(|n| format!("{label} 第 {n} 页")).unwrap_or_else(|| label.clone())
+                    };
                     images.push(crate::gateway::images::save(&self.images, bytes, m, &page)?);
                 }
                 // 一页太长时引擎把全文放在附件里：接在后面给模型
@@ -519,6 +564,9 @@ pub(crate) fn file_fields(name: &str) -> &'static [&'static str] {
     match name {
         "pdf_edit" => &["file", "files", "sources"],
         "word_create" => &["template", "doc"],
+        "ppt_create" => &["template", "pages"],
+        "ppt_object" => &["file", "edits"],
+        "ppt_readback" | "word_readback" => &["file", "original"],
         "word_compare" => &["old", "new"],
         "excel_image" => &["file", "files", "add", "replace"],
         "word_image" => &["file", "files", "ops"],
@@ -538,6 +586,20 @@ pub(crate) fn file_slots<'v>(name: &str, input: &'v mut Value) -> Vec<&'v mut Va
         let field = match k {
             "add" | "replace" => "path",
             "ops" => "src",
+            "pages" => {
+                for page in v.as_array_mut().into_iter().flatten() {
+                    for object in page.get_mut("objects").and_then(Value::as_array_mut).into_iter().flatten() {
+                        if let Some(src) = object.pointer_mut("/picture/src") { extra.push(src); }
+                    }
+                }
+                continue;
+            }
+            "edits" => {
+                for item in v.as_array_mut().into_iter().flatten() {
+                    if let Some(src) = item.pointer_mut("/object/picture/src") { extra.push(src); }
+                }
+                continue;
+            }
             "doc" => {
                 pictures(v, &mut extra);
                 continue;
@@ -597,7 +659,11 @@ fn said(e: &ToolError, files: &[(String, PathBuf)]) -> String {
 }
 
 /// 引擎的附件名「page-12.jpg」里的页码
-fn page_of(filename: &str) -> Option<u32> {
+fn page_of(tool: &str, filename: &str) -> Option<u32> {
+    if tool == "ppt_pages" {
+        if filename.contains("-总览-") { return None; }
+        return filename.rsplit_once('.')?.0.rsplit_once('-')?.1.parse().ok();
+    }
     filename.strip_prefix("page-")?.split(['.', '-']).next()?.parse().ok()
 }
 
@@ -647,6 +713,9 @@ pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope:
     {
         return crate::pdf::tools::library_pdf(c, paths, n);
     }
+    if s.starts_with("Skills/pith-ppt/templates/") {
+        return crate::decks::templates::resolve(&crate::studio::resolve(c, &paths.root), s);
+    }
     match &scope.files {
         Some(f) => {
             let real = f.resolve(s)?;
@@ -678,7 +747,7 @@ pub fn built_in_manifest() -> Manifest {
     use engine_core::runtime::RemoteSpec;
     let mut tools = Vec::new();
     let pdf = engine_pdf::tools::toolkit_with_mathpix(Default::default());
-    for (engine, specs) in [("pdf", pdf.manifest().to_vec()), ("txt", engine_txt::tools::manifest().to_vec())] {
+    for (engine, specs) in [("pdf", pdf.manifest().to_vec()), ("txt", engine_txt::tools::manifest().to_vec()), ("ppt", engine_ppt::tools::manifest())] {
         tools.extend(specs.into_iter().map(|spec| RemoteSpec { spec, engine: engine.into() }));
     }
     Manifest { version: engine_core::VERSION.into(), features: Map::new(), tools, skipped: Vec::new() }
@@ -835,6 +904,29 @@ mod tests {
     }
 
     #[test]
+    fn ppt_file_slots_and_vision() {
+        let slots = |name: &str, mut v: Value| file_slots(name, &mut v).into_iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
+        assert_eq!(slots("ppt_create", json!({"template":"a.potx","pages":[{"objects":[{"picture":{"src":"a.png"}},{"picture":{"src":"b.jpg"}}]}]})), ["a.potx","a.png","b.jpg"]);
+        assert_eq!(slots("ppt_object", json!({"file":"a.pptx","edits":[{"object":{"picture":{"src":"c.png"}}}]})), ["a.pptx","c.png"]);
+        for name in ["ppt_readback", "word_readback"] {
+            assert_eq!(slots(name, json!({"file":"a","original":"b"})), ["a","b"]);
+        }
+        let c = Catalog::from_manifest(None, &built_in_manifest(), true).unwrap();
+        let pages = c.get("ppt_pages").unwrap();
+        assert!(Catalog::offered(pages, false));
+        assert_eq!(pages.spec.params["properties"]["limit"]["default"], 4);
+        assert_eq!(pages.spec.params["properties"]["limit"]["maximum"], 4);
+        assert_eq!(pages.spec.params["properties"]["max_side"]["maximum"], MAX_SIDE);
+        let (description, params) = c.for_model(pages, false);
+        assert!(description.starts_with("只做体检"));
+        for k in ["show", "limit", "max_side", "format"] { assert!(params["properties"].get(k).is_none()); }
+        assert!(c.for_model(c.get("ppt_read").unwrap(), false).1["properties"].get("images").is_none());
+        assert_eq!(page_of("ppt_pages", "报告-2026-12.jpg"), Some(12));
+        assert_eq!(page_of("ppt_pages", "报告-总览-1-12.jpg"), None);
+        assert_eq!(page_of("pdf_render", "page-12.jpg"), Some(12));
+    }
+
+    #[test]
     fn word_writers_sign_as_pith_and_page_images_need_vision() {
         let m = Manifest {
             version: "9.9.9".into(),
@@ -894,6 +986,50 @@ mod tests {
 
         let denied = caller.call("pdf_redact", &json!({ "file": "a.pdf" }), false, &|| false, Some(&|_| false)).unwrap_err();
         assert!(denied.contains("站主没让做 pdf_redact"), "{denied}");
+    }
+
+    #[test]
+    fn paid_denied_retries_once_and_asks() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::db::tests::temp_dir("engine-denied");
+        let bin = dir.join("engine");
+        let counter = dir.join("calls");
+        let script = format!(r#"#!/bin/sh
+cat >/dev/null
+if [ "$2" = "pdf_mathpix_quote" ]; then
+  echo '{{"text":"","data":{{"usd":0.01,"ask":false}}}}'
+elif [ ! -e '{}' ]; then
+  touch '{}'
+  echo '{{"error":{{"kind":"denied","message":"余量不足","hint":"","retry":false}}}}'
+  exit 1
+else
+  if [ -e '{}' ]; then
+    echo '{{"error":{{"kind":"denied","message":"仍然不足","hint":"","retry":false}}}}'
+    exit 1
+  fi
+  echo '{{"why":"余额变化"}}'
+  exit 3
+fi
+"#, counter.display(), counter.display(), dir.join("again").display());
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let catalog = Catalog::from_manifest(Some(Engine::at(&bin)), &built_in_manifest(), true).unwrap();
+        let path = dir.join("a.pdf");
+        std::fs::write(&path, b"%PDF").unwrap();
+        let caller = Caller {
+            catalog: Arc::new(catalog), resolve: Box::new(move |_| Ok(path.clone())),
+            mathpix: Box::new(|| Some("a:b".into())), meter: None, images: dir.join("images"), ledger: Some("off".into()),
+        };
+        let asked = std::cell::Cell::new(0);
+        let error = caller.call(MATHPIX, &json!({"file":"PDF-1","pages":[1]}), false, &|| false, Some(&|_| {
+            asked.set(asked.get() + 1); false
+        })).unwrap_err();
+        assert_eq!(asked.get(), 1);
+        assert!(error.contains("没答应"), "{error}");
+        std::fs::remove_file(&counter).unwrap();
+        std::fs::write(dir.join("again"), b"").unwrap();
+        let error = caller.call(MATHPIX, &json!({"file":"PDF-1","pages":[1]}), false, &|| false, None).unwrap_err();
+        assert!(error.contains("仍然不足"), "{error}");
     }
 
     /// 本机识别排队：两路同时调 `pdf_ocr`（假的 `engine`，记下每次起止），一个完了另一个才起；

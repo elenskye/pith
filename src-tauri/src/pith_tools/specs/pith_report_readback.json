@@ -18,7 +18,8 @@
             "type": "string",
             "enum": ["text", "format", "uniform", "styles", "page", "comments", "revisions"]
           },
-          "offset": { "type": "integer", "minimum": 0, "description": "该节已读取的条数" }
+          "offset": { "type": "integer", "minimum": 0, "description": "该节已读取的条数" },
+          "files": { "type": "string", "description": "两份文件的摘要，原样传回" }
         },
         "required": ["section", "offset"]
       }
@@ -52,7 +53,8 @@
               "type": "string",
               "enum": ["text", "format", "uniform", "styles", "page", "comments", "revisions"]
             },
-            "offset": { "type": "integer", "minimum": 0 }
+            "offset": { "type": "integer", "minimum": 0 },
+            "files": { "type": "string" }
           },
           "required": ["section", "offset"]
         }

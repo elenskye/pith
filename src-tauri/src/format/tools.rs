@@ -637,6 +637,7 @@ pub fn apply_plan(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
         return Err(ToolErr::Rejected("规范改过了，重新出计划。".into()));
     }
     let out = out_dir(ctx, &thesis_path);
+    ctx.studio.check_decks_write(&out).map_err(ToolErr::Rejected)?;
     (ctx.check_write)(&out.join("排版副本.docx"))?;
     let bytes = std::fs::read(&thesis_path).map_err(|e| ToolErr::Rejected(format!("读不了论文：{e}")))?;
     if planner::sha256(&bytes) != saved_plan.thesis_sha256 {
