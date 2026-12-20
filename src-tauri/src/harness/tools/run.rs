@@ -66,10 +66,10 @@ impl Toolbox {
         let mut calc_next: Option<u32> = None;
         let readback = calls.iter().any(|(_, name, _)| matches!(name.as_str(), "pith_deck_readback" | "pith_report_readback"));
         for (i, (_, name, input)) in calls.iter().enumerate() {
-            if readback && (matches!(name.as_str(), "pith_deck_publish" | "pith_report_typeset" | "delegate")
-                || ctx.env.deck_target(name, input).is_ok_and(|target| target.is_some()))
+            if readback && crate::decks::after_readback(name, input,
+                ctx.env.deck_target(name, input).is_ok_and(|target| target.is_some()))
             {
-                results[i] = Some(ToolOut::error("读回单独调，看完结果再改。"));
+                results[i] = Some(ToolOut::error(crate::decks::READBACK_ALONE));
                 continue;
             }
             if ctx.cancel.load(Ordering::SeqCst) {
@@ -342,6 +342,7 @@ fn pith_step(name: &str, input: &Value, data: &Value) -> (&'static str, String) 
         "pith_skills" => ("read", format!("读了技能 {}", short(&s("name"), 30))),
         "pith_decks" => ("lib", if s("deck").is_empty() { "看了演示稿目录".into() } else { format!("看了演示稿 {}", s("deck")) }),
         "pith_deck_readback" => ("read", format!("读回了 {}", s("deck"))),
+        "pith_deck_style" => ("read", "看了演示样式".into()),
         "pith_read" => ("read", format!("读了 {}", short(&s("target"), 40))),
         "pith_format_spec" | "pith_format_plan" | "pith_format_apply" => format_step(name, input),
         _ => {

@@ -679,15 +679,15 @@ fn child_preload_is_filtered_and_small_windows_have_no_loader() {
 }
 
 #[test]
-fn deck_tools_follow_project_and_delegate_permissions() {
+fn deck_tools_follow_chat_and_delegate_permissions() {
     use super::perms::{Level, Saved};
-    for name in ["pith_deck_write", "pith_deck_publish"] {
+    for name in ["pith_deck_write", "pith_deck_publish", "pith_deck_style"] {
         for (level, main, delegated) in [(Level::Never, false, false), (Level::Ask, true, false), (Level::Auto, true, true)] {
             let saved = Saved::from([(name.into(), level)]);
             let project = Toolbox::for_chat(true).with_perms(&saved).with_all_loaded();
             assert_eq!(project.has(name), main);
             assert_eq!(project.for_delegate().with_all_loaded().has(name), delegated);
-            assert!(!Toolbox::for_chat(false).with_perms(&saved).with_all_loaded().has(name));
+            assert_eq!(Toolbox::for_chat(false).with_perms(&saved).with_all_loaded().has(name), main);
         }
     }
 }

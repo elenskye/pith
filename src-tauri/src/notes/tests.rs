@@ -326,7 +326,7 @@ fn new_and_renamed_notes_preserve_an_occupied_target() {
                 note: None, title: "新名".into(), client: "pith".into(), model: String::new(),
                 deleted: false, round: None, undoes: None, hashes: BTreeMap::new(),
             };
-            let writes = [Write { old, target: target.clone(), text: Some("要写的新内容".into()) }];
+            let writes = [Write { expected: None, old, target: target.clone(), text: Some("要写的新内容".into()) }];
             assert!(commit_files(&dir, &studio, &studio.notes(), &writes, entry, true).unwrap_err().contains("已存在"));
         }
     }

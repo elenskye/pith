@@ -640,7 +640,7 @@ fn manifest(dir: &Path) -> Result<Vec<StudioFile>, String> {
     let bytes = std::fs::read(&at).map_err(|e| format!("读不了 {FILES_JSON}：{e}"))?;
     let list: Vec<StudioFile> = serde_json::from_slice(&bytes).map_err(|e| format!("{FILES_JSON} 读不懂：{e}"))?;
     let probe = Studio::new(PathBuf::from("/"));
-    if list.iter().any(|f| probe.abs(&f.path).is_none() || f.sha256.len() != 64 || !f.sha256.bytes().all(|b| b.is_ascii_hexdigit())) {
+    if list.iter().any(|f| probe.abs(&f.path).is_none() || f.path.split('/').next().is_some_and(|s| s.eq_ignore_ascii_case("Decks")) || f.path.split('/').any(|s| s.starts_with('.')) || f.sha256.len() != 64 || !f.sha256.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(format!("{FILES_JSON} 里的路径不对"));
     }
     Ok(list)

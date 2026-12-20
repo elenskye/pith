@@ -225,7 +225,7 @@ const chats: Chat[] = [
     { position: 1, author: "you", body: { refs: [{ kind: "file", uid: "ATT-1", title: "已移走的笔记.txt", path: "/Users/mock/missing/已移走的笔记.txt" }, { kind: "file", uid: "ATT-2", title: "研究汇报.pptx", path: "/Users/mock/Documents/研究汇报.pptx" }], text: Q }, createdAt: ago(0.02) },
     { position: 2, author: "pith", body: firstReply, createdAt: ago(0.01) },
   ] },
-  { uid: "c-deck", title: "研究汇报", skill: null, project: "pj-wn", stage: 0, createdAt: ago(1), updatedAt: ago(0.1), running: false, preset: null, presetEffective: "", messages: [
+  { uid: "c-deck", title: "研究汇报", skill: null, project: null, stage: 0, createdAt: ago(1), updatedAt: ago(0.1), running: false, preset: null, presetEffective: "", messages: [
     { position: 1, author: "you", body: { text: "把研究做成汇报 PPT。" }, createdAt: ago(0.12) },
     { position: 2, author: "pith", body: { paragraphs: ["已交稿，Decks/研究汇报/研究汇报-v1.pptx，共 6 页。"], ending: "done",
       steps: [{ agent: "write", text: "改草稿 · 研究汇报" }, { agent: "save", text: "交稿 · 研究汇报" }],

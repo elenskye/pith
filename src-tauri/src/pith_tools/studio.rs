@@ -501,6 +501,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             &studio,
             &dir,
             &[Write {
+                expected: None,
                 old: old.cloned(),
                 target,
                 text: Some(markdown),

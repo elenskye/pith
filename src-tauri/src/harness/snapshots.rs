@@ -44,8 +44,17 @@ fn tool_snapshots_and_budgets() {
     let names: Vec<_> = engine.tools.iter().filter(|tool| tool.engine == "ppt").map(|tool| tool.name().to_string()).collect();
     assert_eq!(names.len(), 9);
     assert!(loaded.preload(&names).is_empty());
-    let decks = ["pith_decks", "pith_deck_write", "pith_deck_readback", "pith_deck_publish"].map(str::to_string);
+    let decks = ["pith_decks", "pith_deck_write", "pith_deck_readback", "pith_deck_publish", "pith_deck_style"].map(str::to_string);
     assert!(loaded.preload(&decks).is_empty());
+    let mut normal_loaded = normal.clone();
+    assert!(normal_loaded.preload(&names).is_empty());
+    assert!(normal_loaded.preload(&decks).is_empty());
+    for spec in normal_loaded.specs().iter().filter(|s| crate::decks::WRITES.contains(&s.name.as_str())) {
+        assert!(spec.input_schema["properties"].get("save_as").is_none());
+        if spec.name == "ppt_create" {
+            assert!(spec.input_schema["required"].as_array().unwrap().contains(&json!("deck")));
+        }
+    }
     let loaded_specs = definitions(loaded.specs());
     assert!(names.iter().chain(decks.iter()).all(|n| loaded_specs.iter().any(|s| s["name"] == *n)));
     for spec in loaded_specs.iter().filter(|s| decks.iter().any(|n| s["name"] == *n)) {
@@ -112,7 +121,7 @@ fn tool_snapshots_and_budgets() {
 #[test]
 fn all_pith_tools_have_summaries() {
     let specs = crate::pith_tools::manifest();
-    assert_eq!(specs.len(), 43);
+    assert_eq!(specs.len(), 44);
     for spec in specs {
         assert!(spec.summary.as_ref().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 30 && !s.contains('\n')), "{}", spec.name);
     }

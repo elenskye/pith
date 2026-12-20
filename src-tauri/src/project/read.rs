@@ -34,16 +34,20 @@ pub struct Files {
 
 impl Files {
     /// 主文件夹不在了：说一句（挂的文件夹不在了的跳过）
-    pub fn of(p: &Project) -> Result<Files, String> {
+    pub fn of(p: &Project, studio: Option<crate::Studio>) -> Result<Files, String> {
         let root = Path::new(&p.root).canonicalize().map_err(|_| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
+        if studio.as_ref().is_some_and(|s| s.in_decks(&root)) { return Err("Decks 是受保护目录。".into()); }
         let mut folders = vec![(root.clone(), true)];
         folders.extend(p.folders.iter().filter_map(|f| {
             Path::new(&f.path)
                 .canonicalize()
                 .ok()
+                .filter(|x| studio.as_ref().is_none_or(|s| !s.in_decks(x)))
                 .map(|x| (x, f.writable))
         }));
-        Ok(Files::new(folders))
+        let mut files = Files::new(folders);
+        files.studio = studio;
+        Ok(files)
     }
 
     /// 已经是真身的文件夹（第一个是主文件夹）
@@ -459,7 +463,25 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
         };
-        (dir, Files::of(&p).unwrap(), outside)
+        (dir, Files::of(&p, None).unwrap(), outside)
+    }
+
+    #[test]
+    fn reopened_project_skips_deck_roots() {
+        let (dir, files, _) = project("reopened-deck");
+        let studio = crate::Studio::new(dir.join("Studio"));
+        studio.ensure().unwrap();
+        let link = dir.join("moved-project");
+        std::os::unix::fs::symlink(studio.decks(), &link).unwrap();
+        let mut p = Project {
+            uid: "p".into(), name: "测试".into(), slug: "p".into(), kind: None,
+            root: files.root.to_string_lossy().into(), initialized: false,
+            folders: vec![super::super::store::Folder { path: link.to_string_lossy().into(), writable: true, missing: false }],
+            missing: false, created_at: String::new(), updated_at: String::new(),
+        };
+        assert_eq!(Files::of(&p, Some(studio.clone())).unwrap().folders.len(), 1);
+        p.root = link.to_string_lossy().into();
+        assert!(Files::of(&p, Some(studio)).is_err());
     }
 
     #[test]

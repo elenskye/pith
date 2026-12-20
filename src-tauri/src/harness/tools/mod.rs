@@ -233,8 +233,7 @@ impl Toolbox {
     }
 
     fn allowed_pith(&self) -> impl Iterator<Item = &'static PithSpec> + '_ {
-        self.pith.iter().copied().filter(|s| self.permitted(&s.name)
-            && (self.project || !matches!(s.name.as_str(), "pith_deck_write" | "pith_deck_publish")))
+        self.pith.iter().copied().filter(|s| self.permitted(&s.name))
     }
 
     /// 写的工具现在的档（工具箱里没有它、不是权限管的：None）
@@ -262,7 +261,7 @@ impl Toolbox {
         self.engine
             .tools
             .iter()
-            .filter(|t| (!t.writes || self.project) && crate::engines::Catalog::offered(t, self.vision))
+            .filter(|t| (!t.writes || self.project || crate::decks::WRITES.contains(&t.name())) && crate::engines::Catalog::offered(t, self.vision))
             .filter(|t| !TOOLS.iter().any(|f| f.name == t.name()) && crate::pith_tools::spec(t.name()).is_none())
     }
 
@@ -381,9 +380,22 @@ impl Toolbox {
                 return ToolSpec { name, description: r.description, input_schema: r.params };
             }
             let t = self.engine_tools().find(|t| t.name() == name).expect("工具箱中的引擎工具");
-            let (description, mut input_schema) = self.engine.for_model(t, vision);
-            if self.project && name == "ppt_create" {
+            let (mut description, mut input_schema) = self.engine.for_model(t, vision);
+            if crate::decks::WRITES.contains(&name.as_str()) {
+                description.push_str(if name == "ppt_create" {
+                    " deck 写稿名建草稿，用 pith_deck_publish 交稿。"
+                } else if self.project {
+                    " file 写最新稿件引用即可改草稿。"
+                } else {
+                    " file 写最新稿件引用；外部 PPT 先用 pith_deck_publish 导入。"
+                });
+                if !self.project {
+                    input_schema["properties"].as_object_mut().unwrap().remove("save_as");
+                }
+            }
+            if name == "ppt_create" {
                 input_schema["properties"]["deck"] = serde_json::json!({"type":"string","description":"Decks 稿名或草稿引用"});
+                if !self.project { input_schema["required"].as_array_mut().unwrap().push(serde_json::json!("deck")); }
             }
             ToolSpec { name, description, input_schema }
         }).collect()

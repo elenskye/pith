@@ -23,6 +23,14 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::Studio;
 
+pub(crate) const WRITES: &[&str] = &["ppt_create", "ppt_edit", "ppt_object", "ppt_chart"];
+pub(crate) const READBACK_ALONE: &str = "读回单独调，看完结果再改。";
+
+pub(crate) fn after_readback(name: &str, input: &Value, writes_draft: bool) -> bool {
+    writes_draft || matches!(name, "pith_deck_publish" | "pith_deck_write" | "pith_report_typeset" | "delegate")
+        || (name == "pith_deck_style" && matches!(input["action"].as_str(), Some("derive" | "prefer")))
+}
+
 #[derive(Debug)]
 pub(crate) enum Rejected {
     NoOutput,
@@ -171,7 +179,7 @@ fn read_file(path: &Path) -> Result<Option<Vec<u8>>, Rejected> {
 
 fn checked(path: &Path, expected: &str) -> Result<Vec<u8>, Rejected> {
     let bytes = read_file(path)?.ok_or(Rejected::Missing)?;
-    if sha(&bytes) != expected { return Err(Rejected::Failed(format!("{} 的留底或草稿已变。", path.display()))); }
+    if sha(&bytes) != expected { return Err(Rejected::Failed("留底或草稿已变，先用 pith_decks 查看。".into())); }
     Ok(bytes)
 }
 
@@ -201,7 +209,7 @@ fn version_number(name: &str, file: &str) -> Option<u64> {
     number(&stem, &format!("{}-v", normalized(name)))
 }
 
-fn draft_number(file: &str) -> Option<u64> { number(file.strip_suffix(".pptx")?, "草稿-r") }
+pub(crate) fn draft_number(file: &str) -> Option<u64> { number(file.strip_suffix(".pptx")?, "草稿-r") }
 
 fn versions(dir: &Path, name: &str) -> Result<Vec<(u64, String)>, Rejected> {
     let mut found = Vec::new();
@@ -273,8 +281,17 @@ pub(crate) fn locate(studio: &Studio, raw: &str) -> Option<Result<Located, Rejec
 fn locate_ref(studio: &Studio, raw: &str, virtual_ok: bool) -> Result<Located, Rejected> {
     let (name, file) = split_ref(raw)?;
     let (name, dir) = folder(studio, name, false)?;
-    if virtual_ok && let Some(r) = draft_number(file) {
-        let record = record::load_raw(&dir)?.unwrap_or_default();
+    let draft = draft_number(file).filter(|_| virtual_ok);
+    // 记录坏了不挡着读已交的版本。
+    let record = match record::load_raw(&dir) {
+        Err(Rejected::Failed(_)) if draft.is_none() => None,
+        record => record?,
+    };
+    if record::stored_name(studio, &dir, record.as_ref())?.is_some_and(|old| !old.nfc().eq(name.nfc())) {
+        return Err(Rejected::Refused("这份稿的文件夹改过名，先用 pith_decks 看一眼。".into()));
+    }
+    if let Some(r) = draft {
+        let record = record.unwrap_or_default();
         let d = record.draft.as_ref().filter(|d| d.current.revision == r)
             .ok_or_else(|| stale(&name, record.draft.as_ref()))?;
         let path = record::draft_path(&dir, r);
@@ -293,11 +310,25 @@ pub(crate) fn list(studio: &Studio, cancel: &Cancel) -> Result<Vec<Value>, Rejec
         let e = e?;
         let name = e.file_name().to_string_lossy().into_owned();
         if !valid_name(&name) || !e.file_type()?.is_dir() { continue; }
-        let _guard = DeckGuard::take(studio, &name, Some(cancel))?;
-        let (name, dir) = folder(studio, &name, false)?;
-        let (record, notices) = record::load(studio, &dir, &name, None)?;
-        result.push(json!({"name": name, "latest": versions(&dir, &name)?.last().map(|(v, _)| *v),
-            "draft": record.draft.as_ref().map(|d| canonical_ref(&name, Kind::Draft(d.current.revision))), "notices": notices}));
+        let item = (|| {
+            let _guard = DeckGuard::take(studio, &name, Some(cancel))?;
+            let (name, dir) = folder(studio, &name, false)?;
+            let (record, notices) = record::load(studio, &dir, &name, None)?;
+            let latest = versions(&dir, &name)?.last().map(|(v, _)| *v);
+            if latest.is_none() && record.draft.is_none()
+                && !dir.join("大纲.md").exists() && !dir.join("设计说明.md").exists()
+            {
+                return Ok(None);
+            }
+            Ok::<_, Rejected>(Some(json!({"name": name, "latest": latest,
+                "draft": record.draft.as_ref().map(|d| canonical_ref(&name, Kind::Draft(d.current.revision))), "notices": notices})))
+        })();
+        match item {
+            Ok(Some(item)) => result.push(item),
+            Ok(None) => (),
+            Err(e) if cancel.is_cancelled() => return Err(e),
+            Err(e) => result.push(json!({"name": name, "latest": null, "draft": null, "notices": [e.to_string()]})),
+        }
     }
     Ok(result)
 }
@@ -312,8 +343,12 @@ pub(crate) fn status(studio: &Studio, deck: &str, cancel: &Cancel) -> Result<Val
         let state = gate::status(&dir, &name, &record, *v, file, cancel)?;
         Some(json!({"version": v, "reference": format!("Decks/{name}/{file}"), "state": state}))
     } else { None };
-    let markdown = |file| -> Result<Option<String>, Rejected> {
-        read_file(&dir.join(file))?.map(|b| String::from_utf8(b).map_err(|_| Rejected::Invalid)).transpose()
+    let markdown = |file| -> Result<Option<Value>, Rejected> {
+        read_file(&dir.join(file))?.map(|b| {
+            let rev = sha(&b)[..12].to_string();
+            let text = String::from_utf8(b).map_err(|_| Rejected::Invalid)?;
+            Ok(json!({"rev": rev, "text": text}))
+        }).transpose()
     };
     Ok(json!({"name": name, "versions": files, "latest": latest, "notices": notices,
         "draft": record.draft.as_ref().map(|d| json!({"reference": canonical_ref(&name, Kind::Draft(d.current.revision)),

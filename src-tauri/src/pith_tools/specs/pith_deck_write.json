@@ -22,6 +22,10 @@
         "type": "string",
         "description": "Markdown 全文"
       },
+      "rev": {
+        "type": "string",
+        "description": "已有正文必填，取 pith_decks 返回的 rev"
+      },
       "model": {
         "type": "string",
         "description": "官方模型编号"
@@ -34,16 +38,20 @@
       "model"
     ]
   },
-  "result": "文件路径。",
+  "result": "文件路径和新 rev。",
   "result_schema": {
     "type": "object",
     "properties": {
       "path": {
         "type": "string"
+      },
+      "rev": {
+        "type": "string"
       }
     },
     "required": [
-      "path"
+      "path",
+      "rev"
     ]
   },
   "errors": [
@@ -79,9 +87,10 @@
         "model": "gpt-6.2-sol"
       },
       "expect": {
-        "error": "rejected"
+        "data": {
+          "path": "Decks/汇报/大纲.md"
+        }
       }
     }
-  ],
-  "details": "这一期只在项目对话里写。"
+  ]
 }

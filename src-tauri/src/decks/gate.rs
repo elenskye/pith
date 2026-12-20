@@ -26,6 +26,13 @@ pub(super) struct Input {
     pub notices: Vec<String>,
 }
 
+fn lower_pristine(dir: &Path, pristine: &Path, name: &str, record: &Record, version: u64) -> Result<Option<String>, Rejected> {
+    let files = versions(dir, name)?;
+    Ok(versions(pristine, name)?.into_iter().rev()
+        .find(|(v, _)| *v < version && (record.get(*v).is_some() || files.iter().any(|(n, _)| n == v)))
+        .map(|(_, f)| f))
+}
+
 /// 先找自己的留底，再找固定借用或最近的低版留底。
 pub(super) fn original(
     dir: &Path, name: &str, record: &mut Record, version_file: (u64, &str),
@@ -38,7 +45,7 @@ pub(super) fn original(
     let lower = if own.is_some() { None } else if let Some(f) = known.as_ref().and_then(|v| v.pristine_from.clone()) {
         Some(f)
     } else {
-        versions(&pristine, name)?.into_iter().rev().find(|(v, _)| *v < version).map(|(_, f)| f)
+        lower_pristine(dir, &pristine, name, record, version)?
     };
     let mut notices = Vec::new();
     if let Some(original) = own {
@@ -121,7 +128,7 @@ pub(super) fn base(dir: &Path, name: &str, record: &mut Record, version: u64, ca
     if crate::chat::opened::open_in_office(&path) { return Err(Rejected::Locked(version)); }
     let bytes = read_file(&path)?.ok_or_else(|| missing(version))?;
     let hash = sha(&bytes);
-    let (original, notices) = match original(dir, name, record, (version, file), &bytes, cancel, persist) {
+    let (original, mut notices) = match original(dir, name, record, (version, file), &bytes, cancel, persist) {
         Err(Rejected::Refused(_)) if !cancel.is_cancelled() => return Err(Rejected::Edited(version)),
         result => result?,
     };
@@ -134,6 +141,9 @@ pub(super) fn base(dir: &Path, name: &str, record: &mut Record, version: u64, ca
     let allowed = allowed || v.same_as.as_ref() == Some(&hash);
     if persist { record::save(dir, record)?; }
     if !allowed { return Err(Rejected::Edited(version)); }
+    if let Some(missing) = record.versions.iter().map(|v| v.version).max().filter(|v| v > latest) {
+        notices.push(format!("v{missing} 不在了，这次照 v{latest} 改"));
+    }
     Ok(Input { bytes, sha: hash, notices })
 }
 
@@ -153,7 +163,8 @@ pub(super) fn check(
     let files: Vec<_> = versions(dir, name)?.into_iter().filter(|(v, _)| Some(*v) != expected.1).collect();
     let Some(base) = base else {
         if !files.is_empty() || !record.versions.is_empty() {
-            return Err(Rejected::Conflict(format!("已有版本，草稿 r{rev} 留着。")));
+            return Err(Rejected::Conflict(if rev == 0 { "已有的稿在草稿上改，或换个名字。".into() }
+                else { format!("已有版本，草稿 r{rev} 留着。") }));
         }
         return Ok(None);
     };
@@ -188,7 +199,7 @@ pub(super) fn status(dir: &Path, name: &str, record: &Record, version: u64, file
         let lower = if let Some(f) = known.and_then(|v| v.pristine_from.clone()) {
             Some(f)
         } else {
-            versions(&pristine, name)?.into_iter().rev().find(|(v, _)| *v < version).map(|(_, f)| f)
+            lower_pristine(dir, &pristine, name, record, version)?
         };
         match lower {
             Some(f) if !f.contains(['/', '\\']) => read_file(&pristine.join(f))?,

@@ -528,7 +528,7 @@
     }
   },
   {
-    "description": "写入演示稿的大纲或设计说明全文，可撤回。\n\n这一期只在项目对话里写。",
+    "description": "写入演示稿的大纲或设计说明全文，可撤回。",
     "name": "pith_deck_write",
     "parameters": {
       "properties": {
@@ -551,6 +551,10 @@
         "model": {
           "description": "官方模型编号",
           "type": "string"
+        },
+        "rev": {
+          "description": "已有正文必填，取 pith_decks 返回的 rev",
+          "type": "string"
         }
       },
       "required": [
@@ -563,7 +567,7 @@
     }
   },
   {
-    "description": "与留底比较站主稿。各节 data.next 为空才算读完；续取时把其中一个游标原样传给 after。\n\n没读全的位置在 incomplete 中，先告诉站主。",
+    "description": "单独调用，与留底比较站主稿。各节 data.next 为空才算读完；续取时把其中一个游标原样传给 after。\n\n没读全的位置在 incomplete 中，先告诉站主。",
     "name": "pith_deck_readback",
     "parameters": {
       "properties": {
@@ -595,7 +599,7 @@
     }
   },
   {
-    "description": "交出最新修订为新版本，或丢掉草稿；都能撤回。\n\n这一期只在项目对话里交稿。",
+    "description": "交最新草稿出新版或丢弃；import 只将已有 .pptx 导入新稿首版。已有稿须在草稿上改。",
     "name": "pith_deck_publish",
     "parameters": {
       "properties": {
@@ -603,12 +607,21 @@
           "default": "publish",
           "enum": [
             "publish",
-            "discard"
+            "discard",
+            "import"
           ],
+          "type": "string"
+        },
+        "deck": {
+          "description": "import 的新稿名",
           "type": "string"
         },
         "draft": {
           "description": "最新草稿引用",
+          "type": "string"
+        },
+        "file": {
+          "description": "import 的来源 .pptx",
           "type": "string"
         },
         "model": {
@@ -617,7 +630,47 @@
         }
       },
       "required": [
-        "draft",
+        "model"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "列母版及偏好。先问站主再 derive 或 prefer；派生母版只新建，偏好可追加或按原文替换。",
+    "name": "pith_deck_style",
+    "parameters": {
+      "properties": {
+        "action": {
+          "default": "list",
+          "enum": [
+            "list",
+            "derive",
+            "prefer"
+          ],
+          "type": "string"
+        },
+        "file": {
+          "description": "derive 来源 .pptx 或草稿引用",
+          "type": "string"
+        },
+        "model": {
+          "description": "官方模型编号",
+          "type": "string"
+        },
+        "name": {
+          "description": "derive 新母版名",
+          "type": "string"
+        },
+        "old": {
+          "description": "prefer 要替换的唯一原文，省略则追加",
+          "type": "string"
+        },
+        "text": {
+          "description": "prefer 新内容",
+          "type": "string"
+        }
+      },
+      "required": [
         "model"
       ],
       "type": "object"
@@ -6982,7 +7035,7 @@
     }
   },
   {
-    "description": "照模板生成新的 .pptx：逐页写版式、各占位符的字、表格、图片、形状和备注，交回新文件和体检结果。先用 ppt_template_info 看版式；图表做好以后用 ppt_chart 加，再改用 ppt_edit、ppt_object。",
+    "description": "照模板生成新的 .pptx：逐页写版式、各占位符的字、表格、图片、形状和备注，交回新文件和体检结果。先用 ppt_template_info 看版式；图表做好以后用 ppt_chart 加，再改用 ppt_edit、ppt_object。 deck 写稿名建草稿，不带 save_as；用 pith_deck_publish 交稿。",
     "name": "ppt_create",
     "parameters": {
       "properties": {
@@ -6990,6 +7043,10 @@
           "default": false,
           "description": "只预览：照样生成并核对，不交文件",
           "type": "boolean"
+        },
+        "deck": {
+          "description": "Decks 稿名或草稿引用",
+          "type": "string"
         },
         "name": {
           "description": "交回的文件名",
@@ -7194,7 +7251,7 @@
     }
   },
   {
-    "description": "改 .pptx 的页和已有的文字：加页、删页、挪页、复制页、换版式、隐藏，换一段字、一个格子、一句原话，改备注。站主调过的格式原样留着，交回新文件。表格增减行、图片、形状用 ppt_object，图表用 ppt_chart。",
+    "description": "改 .pptx 的页和已有的文字：加页、删页、挪页、复制页、换版式、隐藏，换一段字、一个格子、一句原话，改备注。站主调过的格式原样留着，交回新文件。表格增减行、图片、形状用 ppt_object，图表用 ppt_chart。 file 写最新 Decks 引用改草稿，不带 save_as。",
     "name": "ppt_edit",
     "parameters": {
       "properties": {
@@ -7308,7 +7365,7 @@
     }
   },
   {
-    "description": "在 .pptx 里加、改、换、删表格、图片、形状、文本框，或改其他元素的位置、名字、层叠、替代文字。只改字用 ppt_edit。",
+    "description": "在 .pptx 里加、改、换、删表格、图片、形状、文本框，或改其他元素的位置、名字、层叠、替代文字。只改字用 ppt_edit。 file 写最新 Decks 引用改草稿，不带 save_as。",
     "name": "ppt_object",
     "parameters": {
       "properties": {
@@ -7511,7 +7568,7 @@
     }
   },
   {
-    "description": "加、改、换 .pptx 原生图表（含组合图），可编辑数据。挪、删图表用 ppt_object。",
+    "description": "加、改、换 .pptx 原生图表（含组合图），可编辑数据。挪、删图表用 ppt_object。 file 写最新 Decks 引用改草稿，不带 save_as。",
     "name": "ppt_chart",
     "parameters": {
       "properties": {

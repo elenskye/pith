@@ -415,6 +415,7 @@ fn write_by(
     let target = folder(studio, name)?.join(CONTENT);
     checked(studio, &format!("Maps/{name}/{CONTENT}"), false).map_err(|e| e.to_string())?;
     let writes = [notes::Write {
+        expected: None,
         old: existing.then(|| target.clone()),
         target,
         text: Some(content.to_string()),

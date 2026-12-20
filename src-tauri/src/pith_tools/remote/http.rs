@@ -298,6 +298,7 @@ impl Http {
             Value::Array(messages) => messages.as_slice(),
             _ => std::slice::from_ref(&parsed),
         };
+        let readback = messages.iter().any(|m| m["method"] == "tools/call" && m["params"]["name"] == "pith_deck_readback");
         // 无 id 的会话共享无状态分派，调用身份每次都取自令牌。
         let mut initialized = false;
         let mut responses = Vec::new();
@@ -327,6 +328,11 @@ impl Http {
                         continue;
                     }
                     let params = &message["params"];
+                    let name = params["name"].as_str().unwrap_or("");
+                    if readback && method == "tools/call" && crate::decks::after_readback(name, &params["arguments"], crate::decks::WRITES.contains(&name)) {
+                        responses.push(json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":crate::decks::READBACK_ALONE}],"isError":true}}));
+                        continue;
+                    }
                     let result = mcp::request(
                         state,
                         &self.catalogs,

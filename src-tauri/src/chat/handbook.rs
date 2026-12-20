@@ -505,7 +505,7 @@ pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &
         action: if old.is_some() { "update" } else { "save" }.into(), kind: "skill".into(), path: path.clone(),
         note: None, title: name.into(), client: client.into(), model: model.into(), deleted: false, round: None, undoes: None, hashes: Default::default() };
     let log_id = entry.id.clone();
-    notes::commit_files(data, studio, &studio.skills(), &[Write { old, target, text: Some(text) }], entry, true)?;
+    notes::commit_files(data, studio, &studio.skills(), &[Write { expected: None, old, target, text: Some(text) }], entry, true)?;
     Ok((path, Some(log_id)))
 }
 

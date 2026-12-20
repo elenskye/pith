@@ -20,26 +20,59 @@ pub(crate) fn run(_data: &Path, studio: &Studio, who: Who<'_>, reference: &str, 
     let draft = record.draft.as_ref().filter(|d| d.current.revision == rev)
         .ok_or_else(|| stale(&name, record.draft.as_ref()))?;
     let bytes = checked(&record::draft_path(&dir, rev), &draft.current.sha)?;
-    let version = record::next_version(&dir, &name, &record)?;
+    commit(studio, who, &dir, &name, record, &bytes, cancel)
+}
+
+pub(crate) fn import(_data: &Path, studio: &Studio, who: Who<'_>, deck: &str, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
+    let name = name_arg(deck)?;
+    let _guard = DeckGuard::take(studio, name, Some(cancel))?;
+    let existed = match folder(studio, name, false) {
+        Ok(_) => true,
+        Err(Rejected::Missing) => false,
+        Err(e) => return Err(e),
+    };
+    let (name, dir) = folder(studio, name, true)?;
+    let result = (|| {
+        let (record, _) = record::load(studio, &dir, &name, None)?;
+        if !versions(&dir, &name)?.is_empty() || !record.versions.is_empty() || record.draft.is_some() {
+            return Err(Rejected::Refused("已有的稿在草稿上改，或换个名字。".into()));
+        }
+        // 先存空记录，孤儿留底只占版号。
+        record::save(&dir, &record)?;
+        commit(studio, who, &dir, &name, record, bytes, cancel)
+    })();
+    if result.is_err() && !existed && fs::read_dir(&dir)?.all(|e| e.is_ok_and(|e| e.file_name() == ".pith")) {
+        let _ = fs::remove_dir_all(dir.join(".pith"));
+        let _ = fs::remove_dir(&dir);
+    }
+    result
+}
+
+fn commit(studio: &Studio, who: Who<'_>, dir: &Path, name: &str, record: Record, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
+    let version = record::next_version(dir, name, &record)?;
     let file = format!("{name}-v{version}.pptx");
-    let mut v = Version::from_bytes(version, &file, &bytes, cancel)?;
+    let mut v = Version::from_bytes(version, &file, bytes, cancel)?;
+    let entry = record::entry(dir, name, &file, "publish", who)?;
+    v.entry = Some(entry.id.clone());
     v.published_sha = Some(v.pristine_sha.clone());
-    v.template = draft.current.template.clone();
-    v.base = draft.current.base.as_ref().map(|b| b.version);
-    v.revision = Some(rev);
     v.published_at = crate::text::now_iso();
-    v.draft = Some(draft.clone());
-    let base = draft.current.base.as_ref();
-    let observed = gate::check(&dir, &name, &record, base, rev, (None, None), cancel)?;
-    let entry = record::entry(&dir, &name, &file, "publish", who)?;
+    let base = record.draft.as_ref().and_then(|d| d.current.base.as_ref());
+    let rev = record.draft.as_ref().map_or(0, |d| d.current.revision);
+    if let Some(draft) = &record.draft {
+        v.template = draft.current.template.clone();
+        v.base = base.map(|b| b.version);
+        v.revision = Some(rev);
+        v.draft = Some(draft.clone());
+    }
+    let observed = gate::check(dir, name, &record, base, rev, (None, None), cancel)?;
     let id = entry.id.clone();
     #[cfg(test)]
     super::tests::hook("before_files")?;
-    let pristine = record::internal(&dir, "pristine", true)?.join(&file);
+    let pristine = record::internal(dir, "pristine", true)?.join(&file);
     let pith = dir.join(".pith");
-    let stage = stage(&pith, &bytes, "tmp", 0o644)?;
+    let stage = stage(&pith, bytes, "tmp", 0o644)?;
     let target = dir.join(&file);
-    let backup = match super::stage(pristine.parent().unwrap(), &bytes, "tmp", 0o644) {
+    let backup = match super::stage(pristine.parent().unwrap(), bytes, "tmp", 0o644) {
         Ok(path) => path,
         Err(e) => { let _ = fs::remove_file(stage); return Err(e); }
     };
@@ -49,6 +82,8 @@ pub(crate) fn run(_data: &Path, studio: &Studio, who: Who<'_>, reference: &str, 
         let _ = fs::remove_file(stage);
         return Err(Rejected::Failed(format!("存不了留底：{e}")));
     }
+    #[cfg(test)]
+    super::tests::hook("after_pristine")?;
     let mut next = record.clone();
     next.upsert(v);
     for v in next.versions.iter_mut().rev().filter(|v| v.draft.is_some()).skip(5) { v.draft = None; }
@@ -56,23 +91,23 @@ pub(crate) fn run(_data: &Path, studio: &Studio, who: Who<'_>, reference: &str, 
     let pending = Pending { entry, before: Box::new(record.clone()), publish: Some(version),
         stage: Some(stage.file_name().unwrap().to_string_lossy().into_owned()), base_sha: observed.clone() };
     let linked = std::cell::Cell::new(false);
-    let result = record::commit(studio, &dir, next, pending, || {
+    let result = record::commit(studio, dir, next, pending, || {
         if cancel.is_cancelled() { return Err(Rejected::Failed("已取消。".into())); }
         #[cfg(test)]
         super::tests::hook("before_link")?;
-        gate::check(&dir, &name, &record, base, rev, (observed.as_deref(), None), cancel)?;
+        gate::check(dir, name, &record, base, rev, (observed.as_deref(), None), cancel)?;
         fs::hard_link(&stage, &target).map_err(|e| Rejected::Failed(format!("交不了稿（需要文件系统支持硬链接，且同名文件不能已存在）：{e}")))?;
         linked.set(true);
         #[cfg(test)]
         super::tests::hook("after_link")?;
-        gate::check(&dir, &name, &record, base, rev, (observed.as_deref(), Some(version)), cancel)?;
+        gate::check(dir, name, &record, base, rev, (observed.as_deref(), Some(version)), cancel)?;
         Ok(())
     }, || {
         if !linked.get() { return Ok(false); }
-        reclaim(&target, &pith, &id, Some(&stage), &sha(&bytes))
+        reclaim(&target, &pith, &id, Some(&stage), &sha(bytes))
     });
     result?;
-    Ok(Published { reference: canonical_ref(&name, Kind::Version(version)), version, entry: id })
+    Ok(Published { reference: canonical_ref(name, Kind::Version(version)), version, entry: id })
 }
 
 // 挪走再核对，站主保存过的成品放回原名。
@@ -119,6 +154,9 @@ pub(super) fn undo(data: &Path, dir: &Path, name: &str, record: &mut Record, ent
         }
         return Ok(());
     };
+    if v.entry.as_deref().is_some_and(|id| id != entry.id) {
+        return Err(Rejected::Conflict("这一版已经不是当时交的那份。".into()));
+    }
     if crate::chat::opened::open_in_office(&target) { return Err(Rejected::Locked(version)); }
     if record.draft.as_ref().is_some_and(|d| d.current.base.as_ref().is_some_and(|b| b.version == version)) {
         return Err(Rejected::Conflict("先撤草稿。".into()));
@@ -141,7 +179,7 @@ pub(super) fn undo(data: &Path, dir: &Path, name: &str, record: &mut Record, ent
     #[cfg(test)]
     super::tests::hook("after_move")?;
     if let Some(bytes) = read_file(&out)? && sha(&bytes) != *expected {
-        if target.symlink_metadata().is_ok() { return Err(Rejected::Conflict(format!("v{version} 后来又改过，原文件在 {}。", out.display()))); }
+        if target.symlink_metadata().is_ok() { return Err(Rejected::Conflict(format!("v{version} 后来又改过，原文件已保留。"))); }
         fs::hard_link(&out, &target)?;
         fs::remove_file(&out)?;
         return Err(Rejected::Conflict(format!("v{version} 后来又改过。")));

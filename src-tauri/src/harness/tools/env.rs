@@ -48,6 +48,9 @@ pub trait Env: Send + Sync {
     fn deck_target(&self, _name: &str, _input: &Value) -> Result<Option<String>, String> {
         Ok(None)
     }
+    fn deck_source_name(&self, raw: &str) -> Option<String> {
+        std::path::Path::new(raw).file_name()?.to_str().map(str::to_string)
+    }
     /// 起项目（2.0.0 第 2 期，`crate::project::init`）：交回给模型看的一句；这段对话从此属于这个项目
     fn project_init(&self, _req: &crate::project::init::Request) -> Result<String, String> {
         Err("这里起不了项目。".into())

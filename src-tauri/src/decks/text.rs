@@ -5,8 +5,8 @@ use super::{record::{self, Pending}, *};
 fn valid(file: &str) -> bool { matches!(file, "大纲.md" | "设计说明.md") }
 
 pub(crate) fn write(
-    _data: &Path, studio: &Studio, who: Who<'_>, deck: &str, file: &str, markdown: &str, cancel: &Cancel,
-) -> Result<(String, Option<String>), Rejected> {
+    studio: &Studio, who: Who<'_>, deck: &str, file: &str, markdown: &str, rev: Option<&str>, cancel: &Cancel,
+) -> Result<(String, String, Option<String>), Rejected> {
     if !valid(file) { return Err(Rejected::Invalid); }
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
@@ -15,7 +15,14 @@ pub(crate) fn write(
     let target = dir.join(file);
     let old = read_file(&target)?;
     let path = format!("Decks/{name}/{file}");
-    if old.as_deref() == Some(markdown.as_bytes()) { return Ok((path, None)); }
+    if let Some(bytes) = &old {
+        let current = sha(bytes);
+        if rev != Some(&current[..12]) {
+            return Err(Rejected::Conflict(format!("正文已在，当前 rev 为 {}，先用 pith_decks 看最新的。", &current[..12])));
+        }
+    }
+    let new_rev = sha(markdown.as_bytes())[..12].to_string();
+    if old.as_deref() == Some(markdown.as_bytes()) { return Ok((path, new_rev, None)); }
     let mut entry = record::entry(&dir, &name, file, if old.is_some() { "update" } else { "create" }, who)?;
     entry.hashes.insert(path.clone(), Some(crate::kb::index::sig(markdown)));
     let id = entry.id.clone();
@@ -25,7 +32,11 @@ pub(crate) fn write(
     let applied = std::cell::Cell::new(false);
     record::commit(studio, &dir, record.clone(), Pending { entry, before: Box::new(record), publish: None, stage: None, base_sha: None },
         || {
-            if read_file(&target)? != old { return Err(Rejected::Conflict("正文后来又改过。".into())); }
+            let current = read_file(&target)?;
+            if current != old {
+                let rev = current.as_ref().map(|bytes| sha(bytes)[..12].to_string());
+                return Err(Rejected::Conflict(format!("正文后来又改过，当前 rev 为 {}，先用 pith_decks 看最新的。", rev.as_deref().unwrap_or("无"))));
+            }
             atomic(&target, markdown.as_bytes())?;
             applied.set(true);
             Ok(())
@@ -38,7 +49,7 @@ pub(crate) fn write(
             }
             Ok(false)
         })?;
-    Ok((path, Some(id)))
+    Ok((path, new_rev, Some(id)))
 }
 
 pub(super) fn undo(dir: &Path, file: &str, entry: &LogEntry) -> Result<(), Rejected> {

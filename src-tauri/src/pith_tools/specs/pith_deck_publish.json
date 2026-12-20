@@ -1,8 +1,8 @@
 {
   "name": "pith_deck_publish",
   "title": "交稿",
-  "summary": "交草稿出新版或丢掉草稿",
-  "description": "交出最新修订为新版本，或丢掉草稿；都能撤回。",
+  "summary": "交草稿、丢草稿或导入新稿",
+  "description": "交最新草稿出新版或丢弃；import 只将已有 .pptx 导入新稿首版。已有稿须在草稿上改。",
   "params": {
     "type": "object",
     "properties": {
@@ -14,17 +14,25 @@
         "type": "string",
         "enum": [
           "publish",
-          "discard"
+          "discard",
+          "import"
         ],
         "default": "publish"
       },
       "model": {
         "type": "string",
         "description": "官方模型编号"
+      },
+      "deck": {
+        "type": "string",
+        "description": "import 的新稿名"
+      },
+      "file": {
+        "type": "string",
+        "description": "import 的来源 .pptx"
       }
     },
     "required": [
-      "draft",
       "model"
     ]
   },
@@ -77,6 +85,5 @@
         "error": "rejected"
       }
     }
-  ],
-  "details": "这一期只在项目对话里交稿。"
+  ]
 }

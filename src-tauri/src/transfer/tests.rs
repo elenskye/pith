@@ -1044,3 +1044,14 @@ fn real_copy_export() {
     assert_eq!(same, before.len());
     assert_eq!(report.missing_files, 0);
 }
+
+
+#[test]
+fn manifest_refuses_decks_and_hidden_paths() {
+    let dir = crate::db::tests::temp_dir("transfer-deck-manifest");
+    for path in ["Decks/稿/稿-v1.pptx", "decks/稿/稿-v1.pptx", "Sources/.pith/稿.pptx", ".pith/稿.pptx"] {
+        let files = vec![StudioFile { path: path.into(), sha256: "a".repeat(64), size: 1 }];
+        std::fs::write(dir.join(FILES_JSON), serde_json::to_vec(&files).unwrap()).unwrap();
+        assert!(manifest(&dir).is_err(), "{path}");
+    }
+}

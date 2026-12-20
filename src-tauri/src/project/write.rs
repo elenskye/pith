@@ -64,8 +64,11 @@ impl Files {
         if let Some(studio) = &self.studio {
             studio.check_decks_write(&full)?;
             let templates = studio.root.join(crate::decks::templates::FOLDER);
-            if full.starts_with(crate::project::roots::real(&templates)) {
-                return Err("PPT 母版只读。".into());
+            let preference = studio.skills().join("pith-ppt/偏好.md");
+            let preference = crate::project::roots::real(&preference);
+            if full.starts_with(crate::project::roots::real(&templates)) || full == preference
+                || (full.parent() == preference.parent() && full.file_name().is_some_and(|n| n.eq_ignore_ascii_case("偏好.md"))) {
+                return Err("PPT 母版和偏好由 pith_deck_style 管理。".into());
             }
         }
         let Some((folder, writable)) = self
@@ -395,10 +398,10 @@ mod tests {
         std::fs::create_dir(&main).unwrap();
         let templates = studio.root.join(crate::decks::templates::FOLDER);
         std::fs::create_dir_all(&templates).unwrap();
-        let mut files = Files::new(vec![(main.clone(), true), (studio.decks(), true), (templates.clone(), true)]);
+        let mut files = Files::new(vec![(main.clone(), true), (studio.decks(), true), (templates.clone(), true), (studio.skills(), true)]);
         files.studio = Some(studio.clone());
         std::os::unix::fs::symlink(studio.decks(), main.join("link")).unwrap();
-        for path in [studio.decks().join("稿.pptx"), main.join("link/稿.pptx"), main.join("../../Decks/稿.pptx"), templates.join("稿.pptx")] {
+        for path in [studio.decks().join("稿.pptx"), main.join("link/稿.pptx"), main.join("../../Decks/稿.pptx"), templates.join("稿.pptx"), studio.skills().join("pith-ppt/偏好.md")] {
             assert!(files.resolve_write(&path.to_string_lossy()).is_err(), "{}", path.display());
         }
     }

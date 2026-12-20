@@ -85,7 +85,7 @@ pub fn managed(name: &str) -> Option<Undo> {
         "pith_save_note" | "pith_save_skill" | "pith_save_chat" | "pith_merge_notes"
         | "pith_supersede" | "pith_map_edit" | "pith_map_patch" | "pith_report_write"
         // 排版只新建一版 Word，记 Studio 日志；Word 没动过才撤得掉（`reports::undo_typeset`）
-        | "pith_report_typeset" | "deck_draft" | "pith_deck_write" | "pith_deck_publish" => Some(Undo::Studio),
+        | "pith_report_typeset" | "deck_draft" | "pith_deck_write" | "pith_deck_publish" | "pith_deck_style" => Some(Undo::Studio),
         n => crate::pith_tools::spec(n).filter(|s| crate::pith_tools::access::writes(s)).map(|_| Undo::None),
     }
 }
@@ -113,7 +113,7 @@ pub(super) fn reads_only(name: &str, input: &Value) -> bool {
     match name {
         "pith_format_spec" => matches!(action, Some("list" | "get" | "read")),
         "pith_format_plan" => action == Some("read"),
-        "pith_report_templates" => matches!(action, None | Some("list")),
+        "pith_report_templates" | "pith_deck_style" => matches!(action, None | Some("list")),
         _ => false,
     }
 }
@@ -298,7 +298,8 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
                 .and_then(|(head, _)| crate::notes::markdown::yaml(head).ok())
                 .and_then(|fields| fields["claim"].as_str().map(str::to_string)),
             "pith_deck_write" => Some(input["deck"].as_str().unwrap().trim_start_matches("Decks/").into()),
-            "pith_deck_publish" => crate::decks::split_ref(input["draft"].as_str().unwrap()).ok().map(|(name, _)| name.into()),
+            "pith_deck_publish" if input["action"] == "import" => input["deck"].as_str().map(str::to_string),
+            "pith_deck_publish" => input["draft"].as_str().and_then(|s| crate::decks::split_ref(s).ok()).map(|(name, _)| name.into()),
             "pith_report_write" => Some(format!("{}/{}", input["folder"].as_str().unwrap(), input["file"].as_str().unwrap())),
             // 卡上写要排的那份论文，不写计划的编号
             "pith_format_apply" => input["plan"].as_str().and_then(|id| ctx.env.format_plan_thesis(id.trim())),
@@ -308,6 +309,7 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
                 .into_iter().find_map(|key| input[key].as_str()).unwrap_or_else(|| label(name)).into()
         });
         let field = match (name, input["action"].as_str()) {
+            ("pith_deck_publish", Some("import")) => "导入",
             ("pith_deck_publish", Some("discard")) => "丢草稿",
             ("pith_deck_publish", _) => "交稿",
             ("pith_deck_write", _) if input["file"] == "大纲.md" => "写大纲",
@@ -322,8 +324,16 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
             },
         };
         let title = if matches!(name, "pith_deck_write" | "pith_deck_publish") { format!("{field} · {target}") } else { label(name).into() };
+        let after = if name == "pith_deck_publish" && input["action"] == "import" {
+            let Some(source) = ctx.env.deck_source_name(input["file"].as_str().unwrap_or_default()) else {
+                return ToolOut::error("来源须为可读的外部 .pptx 文件。");
+            };
+            Some(source)
+        } else { None };
         Ok(Plan { tool: name.into(), title, items: vec![ChangeItem {
-            id: "1".into(), target: short(&target, 80), field: field.into(), op: input.clone(), ..Default::default()
+            id: "1".into(), target: short(&target, 80), field: field.into(), op: input.clone(),
+            after,
+            ..Default::default()
         }], spend: None })
     } else {
         ctx.env.change_plan(name, input)

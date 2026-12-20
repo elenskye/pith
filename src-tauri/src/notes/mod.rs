@@ -276,6 +276,8 @@ pub(crate) struct Write {
     pub(crate) old: Option<PathBuf>,
     pub(crate) target: PathBuf,
     pub(crate) text: Option<String>,
+    /// Some 时核对原文，新增是 Some(None)，并且只撤本次写入。
+    pub(crate) expected: Option<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -361,7 +363,7 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
         .filter(|number| seen.insert(number.clone())).collect();
     let header = Header { id: &id, claim, answers: &draft.answers, as_of, confidence: draft.confidence.trim(), sources,
         supersedes, client, model, created: &created, updated: &updated, edits };
-    let mut writes = vec![Write { old: old.clone(), target: target.clone(), text: Some(header.render(&draft.body)) }];
+    let mut writes = vec![Write { expected: None, old: old.clone(), target: target.clone(), text: Some(header.render(&draft.body)) }];
     let mut changed = Vec::new();
 
     let renamed = old.as_ref().filter(|p| **p != target).and_then(|p| p.file_stem()).and_then(|s| s.to_str());
@@ -406,11 +408,11 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
                 text = markdown::replace_head(&fields, &text[offset..])?;
             }
             changed.push(studio.rel(&other.path).ok_or("笔记位置不在 Studio。")?);
-            writes.push(Write { old: Some(other.path.clone()), target: other.path.clone(), text: Some(text) });
+            writes.push(Write { expected: None, old: Some(other.path.clone()), target: other.path.clone(), text: Some(text) });
         }
     }
     if let Some(dropped) = dropped {
-        writes.push(Write { old: Some(dropped.path.clone()), target: dropped.path.clone(), text: None });
+        writes.push(Write { expected: None, old: Some(dropped.path.clone()), target: dropped.path.clone(), text: None });
     }
 
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
@@ -457,7 +459,7 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     let path = studio.rel(&note.path).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),
         path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, round: None, undoes: None, hashes: Default::default() };
-    let writes = [Write { old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?) }];
+    let writes = [Write { expected: None, old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?) }];
     let log_id = entry.id.clone();
     commit_files(data, studio, &studio.notes(), &writes, entry, true)?;
     Ok((path, log_id))
@@ -584,6 +586,9 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         }
         for (i, change) in writes.iter().enumerate() {
             if let Some(new) = adjacent.get(&i) {
+                if let Some(Some(expected)) = &change.expected && (!change.target.symlink_metadata().is_ok_and(|m| m.is_file()) || fs::read_to_string(&change.target).as_ref().ok() != Some(expected)) {
+                    return Err(std::io::Error::other("偏好已被修改，请先读最新原文。"));
+                }
                 fs::rename(new, &change.target)?;
                 applied += 1;
                 continue;
@@ -626,6 +631,9 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
     if done.is_err() {
         let mut restored = true;
         for (i, change) in writes.iter().enumerate().rev() {
+            if change.expected.is_some() && i < applied && (!change.target.symlink_metadata().is_ok_and(|m| m.is_file()) || fs::read_to_string(&change.target).ok().as_ref() != change.text.as_ref()) {
+                continue;
+            }
             if i < applied && change.text.is_some() && change.old.as_ref() != Some(&change.target) && let Err(e) = fs::remove_file(&change.target) {
                 eprintln!("文件没恢复到写入前 {}：{e}", change.target.display());
                 restored = false;

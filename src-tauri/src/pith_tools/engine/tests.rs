@@ -265,10 +265,123 @@ fn ppt_mcp_readback_and_check() {
         let out = catalogs.call("ppt_readback", &json!({"file":"Projects/汇报.pptx","original":"Projects/汇报.pptx"}), &ctx).unwrap();
         assert_eq!(out["structuredContent"]["same_content"], true);
         let mut create = json!({"name":"x","pages":[{"layout":"封面","fill":[{"slot":"标题","text":"x"}]}]});
-        for save in ["Decks/x.pptx", studio.decks().join("x.pptx").to_str().unwrap()] {
+        for save in ["Decks/x.pptx", "decks/x.pptx", "Projects/../Decks/x.pptx", studio.decks().join("x.pptx").to_str().unwrap()] {
             create["save_as"] = json!(save);
             assert!(catalogs.call("ppt_create", &create, &ctx).is_err());
         }
         assert!(!studio.decks().join("x.pptx").exists());
+
+        let deck = if origin == Origin::Local { "本机稿" } else { "云端稿" };
+        let call = |name: &str, args: Value| {
+            let mut client = ctx.client.clone();
+            crate::pith_tools::mcp::request(&state, &catalogs, origin, &mut client, "tools/call", &json!({"name":name,"arguments":args}), None).unwrap()
+        };
+        let draft = |r| format!("Decks/{deck}/草稿-r{r}.pptx");
+        let edit = |file: &str, before, after| json!({"file":file,"edits":[{"action":"replace_text","expect":before,"text":after}]});
+        let publish = |r| call("pith_deck_publish", json!({"draft":draft(r),"model":"test"}));
+        let mut create = json!({"deck":deck,"name":"汇报.pptx","pages":[{"layout":"封面","fill":[{"slot":"标题","text":"原稿"}]}]});
+        let first = call("ppt_create", create.clone());
+        assert_eq!(first["structuredContent"]["draft"], draft(1), "{first}");
+        for tool in ["ppt_read", "ppt_find", "ppt_pages"] {
+            let args = match tool {
+                "ppt_find" => json!({"file":draft(1),"query":"原稿"}),
+                "ppt_pages" => json!({"file":draft(1),"show":["check"]}),
+                _ => json!({"file":draft(1),"pages":"1"}),
+            };
+            let out = call(tool, args);
+            assert_eq!(out["isError"], false, "{out}");
+            assert!(!out.to_string().contains(".pith"), "{out}");
+        }
+        for raw in [
+            format!("Decks/{deck}/.pith/draft/r1.pptx"),
+            studio.decks().join(format!("{deck}/.pith/draft/r1.pptx")).to_string_lossy().into_owned(),
+        ] {
+            assert_eq!(call("ppt_read", json!({"file":raw,"pages":"1"}))["isError"], true);
+        }
+        if crate::project::undo::git_for_tests() {
+            let style = format!("{deck}母版");
+            let derive = json!({"action":"derive","file":draft(1),"name":style,"model":"test"});
+            let out = call("pith_deck_style", derive.clone());
+            assert_eq!(out["isError"], false, "{out}");
+            assert_eq!(call("pith_deck_style", derive)["isError"], true);
+            let log = crate::notes::log::entries(&studio).unwrap().pop().unwrap();
+            assert_eq!(log.kind, "skill");
+            assert!(crate::notes::log_undo(&state.paths.root, &studio, &log.id).unwrap());
+            assert!(!studio.skills().join(format!("pith-ppt/templates/{style}.pptx")).exists());
+            let pref = studio.skills().join("pith-ppt/偏好.md");
+            let before = fs::read_to_string(&pref).unwrap();
+            let out = call("pith_deck_style", json!({"action":"prefer","text":"每页一个结论","model":"test"}));
+            assert_eq!(out["isError"], false, "{out}");
+            assert!(fs::read_to_string(&pref).unwrap().contains("每页一个结论"));
+            let log = crate::notes::log::entries(&studio).unwrap().pop().unwrap();
+            assert!(crate::notes::log_undo(&state.paths.root, &studio, &log.id).unwrap());
+            assert_eq!(fs::read_to_string(&pref).unwrap(), before);
+            assert_eq!(call("pith_deck_style", json!({"action":"prefer","old":"没有这句","text":"改过","model":"test"}))["isError"], true);
+            assert_eq!(call("pith_deck_style", json!({"model":"test"}))["isError"], false);
+        }
+        let out = call("pith_deck_write", json!({"deck":deck,"file":"大纲.md","markdown":"# 汇报","model":"test"}));
+        assert_eq!(out["isError"], false, "{out}");
+        let rev = out["structuredContent"]["rev"].clone();
+        assert_eq!(call("pith_deck_write", json!({"deck":deck,"file":"大纲.md","markdown":"# 新大纲","rev":rev,"model":"test"}))["isError"], false);
+        create["save_as"] = json!("Projects/另存.pptx");
+        assert_eq!(call("ppt_create", create)["isError"], true);
+        assert_eq!(publish(1)["structuredContent"]["version"], 1);
+        let v1 = studio.decks().join(format!("{deck}/{deck}-v1.pptx"));
+        let original = fs::read(&v1).unwrap();
+        let edit_source = call("ppt_edit", json!({"file":"Projects/汇报.pptx","edits":[{"action":"replace_text","expect":"原稿","text":"站主改过"}],"save_as":format!("Projects/{deck}.pptx")}));
+        assert_eq!(edit_source["isError"], false, "{edit_source}");
+        let changed = fs::read(studio.projects().join(format!("{deck}.pptx"))).unwrap();
+        fs::write(&v1, &changed).unwrap();
+        let alias = studio.projects().join(format!("{deck}-alias.pptx"));
+        std::os::unix::fs::symlink(&v1, &alias).unwrap();
+        let alias_dir = studio.projects().join(format!("{deck}-dir"));
+        std::os::unix::fs::symlink(v1.parent().unwrap(), &alias_dir).unwrap();
+        let blocked = call("ppt_create", json!({"name":"x","pages":[{"layout":"封面"}],"save_as":alias_dir.join("bypass.pptx")}));
+        assert_eq!(blocked["isError"], true);
+        let relative = format!("~/Studio/Decks/{deck}/{deck}-v1.pptx");
+        let synthetic_home = studio.root.parent().unwrap();
+        let (path, label) = input_file(&studio, synthetic_home, &relative, true).unwrap();
+        assert_eq!(path, v1);
+        assert_eq!(label, format!("Decks/{deck}/{deck}-v1.pptx"));
+        for raw in [v1.to_str().unwrap(), alias.to_str().unwrap()] {
+            let blocked = call("ppt_edit", edit(raw, "站主改过", "修改"));
+            assert!(blocked.to_string().contains("先用 pith_deck_readback"), "{blocked}");
+        }
+        let read = json!({"deck":deck});
+        let ledger = engines::ledger_of(&state.paths.root, crate::agent::use_real_model());
+        c.engine.set_caller("claude", "ppt_readback", false, ledger.as_deref()).unwrap();
+        assert_eq!(call("pith_deck_readback", read.clone())["isError"], true);
+        c.engine.set_caller("claude", "ppt_readback", true, ledger.as_deref()).unwrap();
+        let out = call("pith_deck_readback", read);
+        assert_eq!(out["isError"], false, "{out}");
+        let second = call("ppt_edit", edit(alias.to_str().unwrap(), "站主改过", "修改"));
+        assert_eq!(second["structuredContent"]["draft"], draft(2), "{second}");
+        assert!(!second.to_string().contains(".pith"), "{second}");
+        // 两家同时使用同一个修订，只有一份改动被接纳。
+        let results = std::thread::scope(|s| {
+            let a = s.spawn(|| call("ppt_edit", edit(&draft(2), "修改", "新稿A")));
+            let b = s.spawn(|| {
+                let other = Ctx::outside(&state, Client::new("Codex"), origin);
+                catalogs.call("ppt_edit", &edit(&draft(2), "修改", "新稿B"), &other)
+            });
+            (a.join().unwrap()["isError"] == false, b.join().unwrap().is_ok())
+        });
+        assert_ne!(results.0, results.1);
+        assert_eq!(call("ppt_edit", edit(&draft(2), "修改", "旧稿"))["isError"], true);
+        let out = publish(3);
+        assert_eq!(out["structuredContent"]["version"], 2, "{out}");
+        assert_eq!(fs::read(&v1).unwrap(), changed);
+        assert_eq!(fs::read(studio.decks().join(format!("{deck}/.pith/pristine/{deck}-v1.pptx"))).unwrap(), original);
+        let log = crate::notes::log::entries(&studio).unwrap().into_iter().rev().find(|e| e.kind == "deck" && e.action == "publish").unwrap();
+        assert!(crate::notes::log_undo(&state.paths.root, &studio, &log.id).unwrap());
+        assert!(!studio.decks().join(format!("{deck}/{deck}-v2.pptx")).exists());
+        let imported = format!("{deck}导入");
+        let args = json!({"action":"import","deck":imported,"file":"Projects/汇报.pptx","model":"test"});
+        let out = call("pith_deck_publish", args.clone());
+        assert_eq!(out["structuredContent"]["version"], 1, "{out}");
+        assert_eq!(call("pith_deck_publish", args)["isError"], true);
+        let out = call("pith_deck_publish", json!({"action":"import","deck":format!("{deck}另稿"),"file":v1,"model":"test"}));
+        assert_eq!(out["isError"], true);
+
     }
 }

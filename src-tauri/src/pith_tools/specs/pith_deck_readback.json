@@ -2,7 +2,7 @@
   "name": "pith_deck_readback",
   "title": "读回演示稿",
   "summary": "读回站主改过的演示稿",
-  "description": "与留底比较站主稿。各节 data.next 为空才算读完；续取时把其中一个游标原样传给 after。",
+  "description": "单独调用，与留底比较站主稿。各节 data.next 为空才算读完；续取时把其中一个游标原样传给 after。",
   "params": {
     "type": "object",
     "properties": {

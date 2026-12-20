@@ -560,6 +560,7 @@ impl Caller<'_> {
             text = text.replace(name, reference);
             data["name"] = json!(reference);
         }
+        restore_ids(&mut data, &files);
         let source = input
             .get("file")
             .and_then(Value::as_str)
@@ -666,12 +667,25 @@ fn pictures<'v>(v: &'v mut Value, out: &mut Vec<&'v mut Value>) {
 }
 
 /// 结果里的真路径换回模型写的编号
-fn back_to_ids(text: &str, files: &[(String, PathBuf)]) -> String {
+pub(crate) fn back_to_ids(text: &str, files: &[(String, PathBuf)]) -> String {
     let mut t = text.to_string();
     for (id, path) in files {
         t = t.replace(&*path.to_string_lossy(), id);
+        if path.iter().any(|p| p == ".pith") && let Some(name) = path.file_name().and_then(|n| n.to_str()) && name.starts_with(".pith-") {
+            t = t.replace(name, id);
+            if let Some(stem) = path.file_stem().and_then(|n| n.to_str()) { t = t.replace(stem, id); }
+        }
     }
     t
+}
+
+pub(crate) fn restore_ids(value: &mut Value, files: &[(String, PathBuf)]) {
+    match value {
+        Value::String(s) => *s = back_to_ids(s, files),
+        Value::Array(items) => items.iter_mut().for_each(|v| restore_ids(v, files)),
+        Value::Object(items) => items.values_mut().for_each(|v| restore_ids(v, files)),
+        _ => {}
+    }
 }
 
 fn said(e: &ToolError, files: &[(String, PathBuf)]) -> String {
@@ -699,6 +713,7 @@ pub struct Scope {
 /// App 里：模型写的编号 → 能给引擎读的路径。`PDF-12`：文献库里的 PDF；`FILE-3`：知识库里存进来的本机文件；
 /// 项目里的对话另认项目里的路径（相对主文件夹，挂的文件夹写完整路径；走不出项目的文件夹）
 pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope: &Scope, id: &str) -> Result<PathBuf, String> {
+    if Path::new(id.trim()).iter().any(|p| p.eq_ignore_ascii_case(".pith")) { return Err("不能读受保护目录。".into()); }
     if let Some(studio) = &scope.decks && id.trim().starts_with("Decks/") {
         return crate::decks::locate(studio, id.trim()).unwrap().map(|l| l.path).map_err(|e| e.to_string());
     }
@@ -708,6 +723,7 @@ pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope:
         if let crate::decks::Kind::Version(_) = located.kind { return Ok(located.path); }
         return Err("草稿只能用 Decks/ 下的草稿引用。".into());
     }
+    if path.iter().any(|p| p.eq_ignore_ascii_case(".pith")) { return Err("不能读受保护目录。".into()); }
     Ok(path)
 }
 
@@ -754,7 +770,8 @@ fn resolve_other(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scop
     }
     if let Some(studio) = &scope.decks {
         let path = Path::new(s);
-        let given = if path.is_absolute() { Some(path.to_owned()) }
+        let given = if let Some(rest) = s.strip_prefix("~/") { Some(crate::project::home().join(rest)) }
+            else if path.is_absolute() { Some(path.to_owned()) }
             else { scope.files.as_ref().map(|f| f.root.join(path)) };
         if let Some(given) = given && let Some(found) = crate::decks::locate(studio, &given.to_string_lossy()) {
             return found.map(|l| l.path).map_err(|e| e.to_string());

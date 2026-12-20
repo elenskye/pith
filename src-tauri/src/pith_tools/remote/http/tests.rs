@@ -331,6 +331,14 @@ fn http_pair_list_write_refresh_and_disconnect() {
     assert_eq!(written["result"]["structuredContent"]["path"], "Reports/试写/01-绪论.md", "{written}");
     assert_eq!(std::fs::read_to_string(state.studio().root.join("Reports/试写/01-绪论.md")).unwrap(), "# 云端报告");
 
+    let readback = rpc("tools/call", json!({"name":"pith_deck_readback","arguments":{"deck":"不存在"}}));
+    let mut write = rpc("tools/call", json!({"name":"pith_deck_write","arguments":{"deck":"批量稿","file":"大纲.md","markdown":"# 不写","model":"test"}}));
+    write["id"] = json!(2);
+    let batch = request("POST", "/mcp", &session_headers, &json!([write, readback]).to_string()).json();
+    assert_eq!(batch[0]["result"]["isError"], true);
+    assert!(batch[0].to_string().contains(crate::decks::READBACK_ALONE));
+    assert!(!state.studio().decks().join("批量稿").exists());
+
     let (_, other) = login("https://chatgpt.com/callback");
     let other_bearer = format!("Bearer {}", other["access_token"].as_str().unwrap());
     assert_eq!(

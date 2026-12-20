@@ -49,11 +49,7 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
     let pith = |names: Vec<String>| names.into_iter().filter(|n| n.starts_with("pith_")).collect::<std::collections::BTreeSet<_>>();
     let chat = shared(chat_names(&state));
     let listed = mcp_names(&state, Client::pith());
-    for name in ["pith_deck_write", "pith_deck_publish"] {
-        assert!(listed.iter().any(|n| n == name) && !chat.iter().any(|n| n == name));
-    }
-    let ordinary = |names: Vec<String>| names.into_iter().filter(|n| !matches!(n.as_str(), "pith_deck_write" | "pith_deck_publish")).collect::<Vec<_>>();
-    assert_eq!(pith(chat.clone()), pith(ordinary(listed)), "Pith 自有工具：同一份、同一个顺序");
+    assert_eq!(pith(chat.clone()), pith(listed), "Pith 自有工具：同一份、同一个顺序");
     for (tool, on) in [("pith_save_chat", false), ("pith_web_search", true), ("pith_library_update", true), ("pith_skills", true)] {
         assert_eq!(chat.iter().any(|n| n == tool), on, "{tool}");
     }

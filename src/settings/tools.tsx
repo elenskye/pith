@@ -7,6 +7,7 @@ const TOOL_ICONS: [RegExp, LucideIcon][] = [
   [/^pith_map_/, Map],
   [/^pith_(?:report|format)_/, FileType],
   [/^pith_deck_publish$/, Save],
+  [/^pith_deck_style$/, SlidersHorizontal],
   [/^pith_deck_write$|^deck_draft$/, FilePen],
   [/^pith_deck|^ppt_/, Presentation],
   [/^pith_(?:save_note|merge_notes|supersede)$/, NotebookPen],

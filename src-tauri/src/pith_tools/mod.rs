@@ -138,6 +138,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         decks::publish,
     ),
     (
+        "pith_deck_style",
+        include_str!("specs/pith_deck_style.json"),
+        decks::style,
+    ),
+    (
         "pith_report_write",
         include_str!("specs/pith_report_write.json"),
         reports::write,
@@ -312,7 +317,9 @@ impl<'a> Ctx<'a> {
 pub(crate) trait Host: Sync {
     /// 当前调用工具的模型编号，来自预设。
     fn api_model(&self) -> Option<&str> { None }
-    fn project_decks(&self) -> bool { false }
+    fn deck_file(&self, raw: &str) -> Result<PathBuf, String> {
+        self.resolve(raw).map(|(p, _)| p).map_err(|_| "找不到文件。".into())
+    }
     /// 这段对话的联网工具（第一次用到时才造）
     fn web(&self) -> &crate::web::Web;
     fn cancel(&self) -> &AtomicBool;
@@ -522,10 +529,12 @@ fn prepared(spec: &ToolSpec, args: &Value, api_model: Option<&str>) -> Result<Va
     } else {
         args
     };
-    spec.prepare_args(args).map_err(|error| match error {
+    let args = spec.prepare_args(args).map_err(|error| match error {
         SpecError::InvalidSpec { detail, .. } => Failure::Invalid(detail),
         other => Failure::Failed(other.to_string()),
-    })
+    })?;
+    decks::validate(&spec.name, &args)?;
+    Ok(args)
 }
 
 pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolError> {

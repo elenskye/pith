@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
 
 use engine_core::Cancel;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,10 @@ use super::*;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Record {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub rename_log: Option<LogEntry>,
     pub versions: Vec<Version>,
     pub retired: u64,
     pub revisions: u64,
@@ -26,6 +31,8 @@ pub(super) struct Record {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Version {
     pub version: u64,
+    #[serde(default)]
+    pub entry: Option<String>,
     pub file: String,
     pub pristine_sha: String,
     pub published_sha: Option<String>,
@@ -93,7 +100,7 @@ impl Record {
 
 impl Version {
     pub fn from_bytes(version: u64, file: &str, bytes: &[u8], cancel: &Cancel) -> Result<Self, Rejected> {
-        Ok(Self { version, file: file.into(), pristine_sha: sha(bytes), published_sha: None, missed_base: None, same_as: None,
+        Ok(Self { version, entry: None, file: file.into(), pristine_sha: sha(bytes), published_sha: None, missed_base: None, same_as: None,
             fingerprint: gate::fingerprint(bytes, cancel)?, template: String::new(), base: None, revision: None,
             published_at: String::new(), read_back: None, reading: None, pristine_from: None, adopted: false, draft: None })
     }
@@ -120,9 +127,13 @@ pub(super) fn load_raw(dir: &Path) -> Result<Option<Record>, Rejected> {
         return Err(Rejected::Failed("草稿记录坏了：记录不在。".into()));
     }
     bytes.map(|bytes| {
-        let record: Record = serde_json::from_slice(&bytes).map_err(|e| Rejected::Failed(format!("草稿记录坏了：{e}")))?;
+        let mut record: Record = serde_json::from_slice(&bytes).map_err(|e| Rejected::Failed(format!("草稿记录坏了：{e}")))?;
         let name = dir.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;
-        validate(&record, name)?;
+        if record.name.is_none() {
+            record.name = record.versions.first().and_then(|v| version_name(&v.file)).map(str::to_string)
+                .or_else(|| record.pending.as_ref().and_then(|p| split_ref(&p.entry.path).ok()).map(|(n, _)| n.to_string()));
+        }
+        validate(&record, record.name.as_deref().unwrap_or(name))?;
         Ok(record)
     }).transpose()
 }
@@ -132,7 +143,8 @@ fn validate(record: &Record, name: &str) -> Result<(), Rejected> {
     let valid_version = |s: &str| leaf(s) && version_number(name, s).is_some();
     let drafts = record.draft.iter().chain(record.versions.iter().filter_map(|v| v.draft.as_ref()))
         .chain(record.discarded.iter().map(|(_, d)| d));
-    if record.versions.iter().any(|v| !valid_version(&v.file) || version_number(name, &v.file) != Some(v.version)
+    if !valid_name(name) || record.name.as_ref().is_some_and(|n| normalized(n) != normalized(name))
+        || record.versions.iter().any(|v| !valid_version(&v.file) || version_number(name, &v.file) != Some(v.version)
         || v.pristine_from.as_deref().is_some_and(|f| !valid_version(f)))
         || drafts.flat_map(|d| std::iter::once(&d.current).chain(&d.undo)).any(|s| {
             !leaf(&s.entry) || s.base.as_ref().is_some_and(|b| !leaf(&b.copy)
@@ -140,6 +152,11 @@ fn validate(record: &Record, name: &str) -> Result<(), Rejected> {
         })
     {
         return Err(Rejected::Failed("草稿记录坏了：文件路径有误。".into()));
+    }
+    if record.rename_log.as_ref().is_some_and(|e| !leaf(&e.id) || e.kind != "deck" || e.action != "rename"
+        || e.path != format!("Decks/{name}") || e.round.is_some())
+    {
+        return Err(Rejected::Failed("草稿记录坏了：改名记录有误。".into()));
     }
     if let Some(p) = &record.pending {
         if p.before.pending.is_some() || !leaf(&p.entry.id)
@@ -185,15 +202,152 @@ pub(super) fn next_version(dir: &Path, name: &str, record: &Record) -> Result<u6
     max.max(record.retired).checked_add(1).ok_or(Rejected::Invalid)
 }
 
-pub(super) fn load(studio: &Studio, dir: &Path, name: &str, log: Option<&mut File>) -> Result<(Record, Vec<String>), Rejected> {
+fn version_name(file: &str) -> Option<&str> {
+    let (stem, _) = file.rsplit_once('.')?;
+    let (name, _) = stem.rsplit_once('-')?;
+    (valid_name(name) && version_number(name, file).is_some()).then_some(name)
+}
+
+pub(super) fn stored_name(studio: &Studio, dir: &Path, record: Option<&Record>) -> Result<Option<String>, Rejected> {
+    if let Some(name) = record.and_then(|r| r.name.clone()) { return Ok(Some(name)); }
+    let pristine = internal(dir, "pristine", false)?;
+    let mut old: Option<String> = None;
+    if real_dir(&pristine, false)? {
+        for e in fs::read_dir(pristine)? {
+            let file = e?.file_name();
+            if let Some(name) = file.to_str().and_then(version_name) {
+                if old.as_ref().is_some_and(|n| normalized(n) != normalized(name)) {
+                    return Err(Rejected::Conflict("留底里有不同稿名，请站主核对。".into()));
+                }
+                old = Some(name.into());
+            }
+        }
+    }
+    if old.is_some() { return Ok(old); }
+    // 旧格式的纯草稿只有日志知道稿名。
+    if let Some(draft) = record.and_then(|r| r.draft.as_ref().or_else(|| r.discarded.last().map(|(_, d)| d))) {
+        let entries = notes::log::entries(studio).map_err(Rejected::Failed)?;
+        return Ok(entries.iter().rev().find(|e| e.id == draft.current.entry && e.kind == "deck")
+            .and_then(|e| split_ref(&e.path).ok()).map(|(n, _)| n.to_string()));
+    }
+    Ok(None)
+}
+
+fn renamed_record(record: &mut Record, dir: &Path, old: &str, name: &str) -> Result<(), Rejected> {
+    let renamed = |file: &str| version_number(old, file).map_or_else(|| file.to_string(), |v| format!("{name}-v{v}.pptx"));
+    record.name = Some(name.into());
+    for v in &mut record.versions {
+        v.file = renamed(&v.file);
+        v.pristine_from = v.pristine_from.as_deref().map(renamed);
+    }
+    if let Some(pending) = &mut record.pending {
+        let (_, file) = split_ref(&pending.entry.path)?;
+        let path = format!("Decks/{name}/{}", renamed(file));
+        if let Some(hash) = pending.entry.hashes.remove(&pending.entry.path) {
+            pending.entry.hashes.insert(path.clone(), hash);
+        }
+        pending.entry.path = path;
+        pending.entry.title = name.into();
+        if let Some(round) = &mut pending.entry.round {
+            for folder in &mut round.folders { folder.root = dir.to_string_lossy().into_owned(); }
+            for change in &mut round.files { change.path = renamed(&change.path); }
+        }
+        renamed_record(&mut pending.before, dir, old, name)?;
+    }
+    Ok(())
+}
+
+fn rename(dir: &Path, record: &mut Record, old: &str, name: &str) -> Result<(), Rejected> {
+    let mut moves = Vec::new();
+    let mut parents = vec![dir.to_path_buf(), internal(dir, "pristine", false)?];
+    let pith = dir.join(".pith");
+    if real_dir(&pith, false)? {
+        for e in fs::read_dir(pith)? {
+            let e = e?;
+            if e.file_type()?.is_dir() && e.file_name().to_string_lossy().starts_with("out-") {
+                parents.push(e.path());
+            }
+        }
+    }
+    for parent in parents {
+        if !real_dir(&parent, false)? { continue; }
+        let files = fs::read_dir(&parent)?.collect::<io::Result<Vec<_>>>()?;
+        let mut destinations = HashSet::new();
+        for e in &files {
+            let file = e.file_name().to_string_lossy().into_owned();
+            let previous = version_number(old, &file);
+            let current = version_number(name, &file);
+            let Some(v) = previous.or(current) else { continue; };
+            let source = e.path();
+            let target_file = format!("{name}-v{v}.pptx");
+            let target = parent.join(&target_file);
+            if !e.file_type()?.is_file() { return Err(Rejected::Invalid); }
+            if crate::chat::opened::open_in_office(&source)
+                || crate::chat::opened::open_in_office(&parent.join(format!("{old}-v{v}.pptx")))
+            {
+                return Err(Rejected::Refused("先在 PowerPoint 里保存并关掉这份稿，再接着。".into()));
+            }
+            if file.nfc().eq(target_file.nfc()) { continue; }
+            if previous.is_none() {
+                if files.iter().any(|e| version_number(old, &e.file_name().to_string_lossy()) == Some(v)) {
+                    return Err(Rejected::Conflict(format!("改名时已有 v{v}。")));
+                }
+                continue;
+            }
+            if !destinations.insert(v) { return Err(Rejected::Conflict(format!("改名时已有 v{v}。"))); }
+            let meta = source.symlink_metadata()?;
+            let exists = match target.symlink_metadata() {
+                Ok(other) if other.is_file() && meta.ino() == other.ino() && meta.dev() == other.dev() => true,
+                Ok(_) => return Err(Rejected::Conflict(format!("改名时已有同名文件 {}。", target.file_name().unwrap_or_default().to_string_lossy()))),
+                Err(e) if e.kind() == ErrorKind::NotFound => false,
+                Err(e) => return Err(e.into()),
+            };
+            // 大小写改名时，同一个目录项可能有两个拼法。
+            let alias = exists && !files.iter().any(|e| e.file_name().to_string_lossy().nfc().eq(target_file.nfc()));
+            moves.push((source, target, exists, alias));
+        }
+    }
+    record.name = Some(old.into());
+    save(dir, record)?;
+    #[cfg(test)]
+    super::tests::hook("before_rename_files")?;
+    for (source, target, exists, alias) in moves {
+        if !exists { fs::hard_link(&source, &target)?; }
+        #[cfg(test)]
+        super::tests::hook("after_rename_link")?;
+        let a = source.symlink_metadata()?;
+        let b = target.symlink_metadata()?;
+        if !a.is_file() || !b.is_file() || a.ino() != b.ino() || a.dev() != b.dev() {
+            return Err(Rejected::Conflict(format!("改名时已有同名文件 {}。", target.file_name().unwrap_or_default().to_string_lossy())));
+        }
+        if alias { fs::rename(&source, &target)?; }
+        else { fs::remove_file(&source)?; }
+        #[cfg(test)]
+        super::tests::hook("after_rename_file")?;
+    }
+    renamed_record(record, dir, old, name)?;
+    let mut entry = entry(dir, name, "", "rename", Who { client: "Pith", model: "", merge: None })?;
+    entry.path = format!("Decks/{name}");
+    entry.round = None;
+    record.rename_log = Some(entry);
+    save(dir, record)?;
+    #[cfg(test)]
+    super::tests::hook("after_rename_record")?;
+    Ok(())
+}
+
+pub(super) fn load(studio: &Studio, dir: &Path, name: &str, mut log: Option<&mut File>) -> Result<(Record, Vec<String>), Rejected> {
     let pith = dir.join(".pith");
     let mut notices = Vec::new();
     // 只有 JSON 坏了才移走；软链接或 I/O 错误直接退回。
-    let mut record = match load_raw(dir) {
+    let raw = load_raw(dir);
+    let old = stored_name(studio, dir, raw.as_ref().ok().and_then(|r| r.as_ref()))?;
+    let stored = old.as_deref().unwrap_or(name);
+    let mut record = match raw {
         Ok(Some(record)) => record,
         Ok(None) => {
             let mut r = Record::default();
-            for (v, file) in versions(&internal(dir, "pristine", false)?, name)? {
+            for (v, file) in versions(&internal(dir, "pristine", false)?, stored)? {
                 let bytes = read_file(&pith.join("pristine").join(&file))?.ok_or(Rejected::Missing)?;
                 r.upsert(Version::from_bytes(v, &file, &bytes, &Cancel::default())?);
             }
@@ -202,7 +356,7 @@ pub(super) fn load(studio: &Studio, dir: &Path, name: &str, log: Option<&mut Fil
         Err(Rejected::Failed(m)) if m.starts_with("草稿记录坏了：") => {
             let id = crate::common::new_uid().map_err(Rejected::Failed)?;
             let mut r = Record::default();
-            for (v, file) in versions(&pith.join("pristine"), name)? {
+            for (v, file) in versions(&pith.join("pristine"), stored)? {
                 let bytes = read_file(&pith.join("pristine").join(&file))?.ok_or(Rejected::Missing)?;
                 r.upsert(Version::from_bytes(v, &file, &bytes, &Cancel::default())?);
             }
@@ -217,11 +371,28 @@ pub(super) fn load(studio: &Studio, dir: &Path, name: &str, log: Option<&mut Fil
             if pith.join("record.json").symlink_metadata().is_ok() {
                 fs::rename(pith.join("record.json"), pith.join(format!("record-{id}.bad")))?;
             }
+            r.name = Some(stored.into());
             save(dir, &r)?;
             r
         }
         Err(e) => return Err(e),
     };
+    loop {
+        if let Some(entry) = record.rename_log.take() {
+            if let Some(log) = log.as_deref_mut() { append_once(studio, log, &entry)?; }
+            else {
+                let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
+                append_once(studio, &mut notes::log::open(studio).map_err(Rejected::Failed)?, &entry)?;
+            }
+            #[cfg(test)]
+            super::tests::hook("after_rename_log")?;
+            save(dir, &record)?;
+        }
+        let old = record.name.as_deref().unwrap_or(stored).to_string();
+        if old.nfc().eq(name.nfc()) { break; }
+        rename(dir, &mut record, &old, name)?;
+    }
+    record.name = Some(name.into());
     // 坏记录恢复后的提醒也给后续调用。
     if real_dir(&pith, false)? {
         for e in fs::read_dir(&pith)? {
@@ -306,6 +477,17 @@ pub(super) fn load(studio: &Studio, dir: &Path, name: &str, log: Option<&mut Fil
         if let Some(stage) = pending.stage { let _ = fs::remove_file(pith.join(stage)); }
         cleanup(dir, &record)?;
     }
+    for parent in [pith.clone(), internal(dir, "pristine", false)?] {
+        if real_dir(&parent, false)? {
+            for e in fs::read_dir(parent)? {
+                let e = e?;
+                let file = e.file_name();
+                if e.file_type()?.is_file() && file.to_str().is_some_and(|f| f.starts_with(".pith-") && f.ends_with(".tmp")) {
+                    fs::remove_file(e.path())?;
+                }
+            }
+        }
+    }
     let max = revision_max(&internal(dir, "draft", false)?)?;
     if max > record.revisions {
         record.revisions = max;
@@ -363,6 +545,8 @@ pub(super) fn commit(
     apply: impl FnOnce() -> Result<(), Rejected>, revert: impl FnOnce() -> Result<bool, Rejected>,
 ) -> Result<(), Rejected> {
     next.pending = Some(pending.clone());
+    let text = matches!(pending.entry.action.as_str(), "create" | "update");
+    let _text_guard = if text { Some(WriteGuard::take(studio).map_err(Rejected::Failed)?) } else { None };
     let mut stored = false;
     let result = (|| {
         #[cfg(test)]
@@ -374,7 +558,7 @@ pub(super) fn commit(
         apply()?;
         #[cfg(test)]
         super::tests::hook("before_log")?;
-        let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
+        let _guard = if text { None } else { Some(WriteGuard::take(studio).map_err(Rejected::Failed)?) };
         append_once(studio, &mut notes::log::open(studio).map_err(Rejected::Failed)?, &pending.entry)
     })();
     if let Err(e) = result {

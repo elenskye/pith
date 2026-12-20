@@ -236,26 +236,77 @@ impl Catalogs {
         let cloud = ctx.origin == Origin::Cloud;
         let root = project::roots::real(&studio.root);
         let home = project::home();
-        for slot in engines::file_slots(name, &mut input) {
+        let mut aliases = Vec::new();
+        if name != "ppt_create" && crate::decks::WRITES.contains(&name) && input["file"].as_str().is_none() {
+            return Err("文件参数须为路径。".into());
+        }
+        let mut deck = if name == "ppt_create" {
+            input.as_object_mut().and_then(|o| o.remove("deck"))
+                .map(|v| v.as_str().map(str::to_string).ok_or("deck 要写稿名。")).transpose()?
+        } else { None };
+        for (i, slot) in engines::file_slots(name, &mut input).into_iter().enumerate() {
             let raw = slot.as_str().ok_or("文件参数须为路径。")?;
-            let inside = cloud || !(Path::new(raw).is_absolute() || raw == "~" || raw.starts_with("~/"));
-            let path = file_path(&studio, raw, false)?;
-            let path = path.canonicalize().map_err(|_| {
-                if cloud {
-                    CLOUD_PATH.into()
-                } else {
-                    format!("找不到文件：{}。", path.display())
+            let (path, label) = input_file(&studio, &home, raw, cloud)?;
+            if studio.in_decks(&path) {
+                if i == 0 && name != "ppt_create" && crate::decks::WRITES.contains(&name) {
+                    deck = Some(label);
+                    continue;
                 }
-            })?;
-            check_path(&home, &path, false)?;
-            if inside && !path.starts_with(&root) {
-                return Err(if cloud { CLOUD_PATH.into() } else { "路径指到了 Studio 外。".into() });
-            }
-            if !path.is_file() {
-                return Err(format!("找不到文件：{}。", path.display()));
+                aliases.push((label, path.clone()));
             }
             *slot = path.to_string_lossy().into_owned().into();
             context.read.push(path);
+        }
+        if deck.is_some() && input.get(SAVE_AS).is_some() {
+            return Err("受控演示草稿不能用 save_as，做完用 pith_deck_publish 交稿。".into());
+        }
+        if let Some(reference) = deck {
+            use crate::decks::{self, Who, draft::Target};
+            let target = if name == "ppt_create" {
+                Target::Create { deck: &reference, template: args["template"].as_str().unwrap_or("Pith 默认") }
+            } else { Target::Edit { file: &reference } };
+            let preview = input["check_only"] == true;
+            let mut result = None;
+            let drafted = crate::net::linked(ctx.cancel(), |cancel| decks::draft::write(
+                &ctx.state.paths.root, &studio, Who { client: &ctx.client.name, model: "", merge: None },
+                target, cancel, preview, |file| {
+                    if let Some(path) = file {
+                        input["file"] = json!(path);
+                        context.read.push(path.to_owned());
+                        aliases.push((reference.clone(), path.to_owned()));
+                    }
+                    let clean = |s: &str| engines::back_to_ids(s, &aliases);
+                    let done = match catalog.engine.call(name, &input, &context, &options).map_err(|e| clean(&e))? {
+                        Called::Done(done) => done,
+                        Called::Failed(e) => return Err(clean(&failed(e))),
+                        Called::Quote { .. } => return Err("引擎需要确认。".into()),
+                    };
+                    let mut text = clean(&done.text);
+                    let mut data = done.data;
+                    engines::restore_ids(&mut data, &aliases);
+                    if file.is_some() && args["name"].as_str().is_none_or(|n| n.trim().is_empty()) {
+                        if let Some(n) = data["name"].as_str() { text = text.replace(n, &reference); }
+                        data["name"] = json!(reference);
+                    }
+                    let bytes = if preview || done.attachments.is_empty() { Vec::new() }
+                        else if done.attachments.len() == 1 && done.attachments[0].filename().ends_with(".pptx") {
+                            fs::read(&done.attachments[0].path).map_err(err)?
+                        } else { return Err("引擎须交回一份 .pptx。".into()); };
+                    result = Some((text, data));
+                    Ok(bytes)
+                }));
+            let drafted = match drafted {
+                Ok(d) => Some(d),
+                Err(decks::Rejected::NoOutput) if preview && result.is_some() => None,
+                Err(e) => return Err(engines::back_to_ids(&e.to_string(), &aliases)),
+            };
+            let (mut text, mut data) = result.ok_or("引擎没有结果。")?;
+            if let Some(d) = drafted {
+                text.push_str(&format!("\n\n草稿引用：`{}`。接着用最新引用读、改，做完用 pith_deck_publish 交稿。", d.reference));
+                for note in d.notices { text.push_str(&format!("\n{note}")); }
+                data["draft"] = json!(d.reference);
+            }
+            return Ok(json!({"content":[{"type":"text","text":text}],"structuredContent":data,"isError":false}));
         }
 
         let save_as = if writes || mathpix {
@@ -353,9 +404,9 @@ impl Catalogs {
         options.yes = !paid && spec.confirm == Confirm::Always;
         let stop = ctx.cancel();
         let _ocr = engines::ocr_turn(name, &input, &|| stop.load(std::sync::atomic::Ordering::Relaxed))?;
-        let done = match engines::retry_denied(paid, || catalog.engine.call(name, &input, &context, &options))? {
+        let done = match engines::retry_denied(paid, || catalog.engine.call(name, &input, &context, &options)).map_err(|e| engines::back_to_ids(&e, &aliases))? {
             Called::Done(done) => done,
-            Called::Failed(e) => return Err(failed(e)),
+            Called::Failed(e) => return Err(engines::back_to_ids(&failed(e), &aliases)),
             Called::Quote { quote, .. } => {
                 return Err(ask_owner(quote.map(|q| q.usd).or(estimated)));
             }
@@ -409,7 +460,9 @@ impl Catalogs {
         }
         let mut content = vec![json!({"type":"text", "text":text})];
         content.extend(attachments);
-        Ok(json!({"content":content, "structuredContent":done.data, "isError":false}))
+        let mut result = json!({"content":content, "structuredContent":done.data, "isError":false});
+        engines::restore_ids(&mut result, &aliases);
+        Ok(result)
     }
 }
 
@@ -419,9 +472,16 @@ pub(super) fn listing(spec: &ToolSpec) -> Value {
     if save.is_some() {
         params["properties"][SAVE_AS] = json!({"type":"string", "description":if spec.name == engines::MATHPIX { "附件另存文件夹" } else { "新文件另存路径" }});
     }
+    let mut description = spec.description.clone();
+    if crate::decks::WRITES.contains(&spec.name.as_str()) {
+        description.push_str(if spec.name == "ppt_create" { " deck 写稿名建草稿，不带 save_as；用 pith_deck_publish 交稿。" } else { " file 写最新 Decks 引用改草稿，不带 save_as。" });
+    }
+    if spec.name == "ppt_create" {
+        params["properties"]["deck"] = json!({"type":"string","description":"Decks 稿名或草稿引用"});
+    }
     engine_core::overrides::slim_params(&mut params);
     json!({
-        "name": spec.name, "title": spec.title, "description": spec.description,
+        "name": spec.name, "title": spec.title, "description": description,
         "inputSchema": params,
         "annotations": {
             "readOnlyHint": save.is_none() && (!matches!(spec.cost, Cost::Metered { .. }) || engines::LOCAL_ONLY.contains(&spec.name.as_str())),
@@ -478,6 +538,38 @@ fn file_path(studio: &Studio, raw: &str, new_file: bool) -> Result<PathBuf, Stri
         return Err("找不到 Studio 路径，不能用软链接。".into());
     }
     Ok(path)
+}
+
+/// 文件引用先过稿件，再按真实路径检查权限。
+pub(super) fn input_file(studio: &Studio, home: &Path, raw: &str, cloud: bool) -> Result<(PathBuf, String), String> {
+    let raw = raw.trim();
+    if Path::new(raw).iter().any(|p| p.eq_ignore_ascii_case(".pith")) { return Err("不能读受保护目录。".into()); }
+    if let Some(found) = crate::decks::locate(studio, raw) {
+        let found = found.map_err(|e| e.to_string())?;
+        return Ok((found.path, found.reference));
+    }
+    let inside = cloud || !(Path::new(raw).is_absolute() || raw == "~" || raw.starts_with("~/"));
+    let given = if let Some(rest) = raw.strip_prefix("~/") { home.join(rest) }
+        else if Path::new(raw).is_absolute() { PathBuf::from(raw) }
+        else { studio.root.join(raw) };
+    let given = if given.components().any(|c| c == std::path::Component::ParentDir) { project::roots::real(&given) } else { given };
+    if let Some(found) = crate::decks::locate(studio, &given.to_string_lossy()) {
+        let found = found.map_err(|e| e.to_string())?;
+        return Ok((found.path, found.reference));
+    }
+    let path = file_path(studio, raw, false)?.canonicalize().map_err(|_| "找不到文件。")?;
+    check_path(home, &path, false)?;
+    if inside && !path.starts_with(project::roots::real(&studio.root)) {
+        return Err(if cloud { CLOUD_PATH.into() } else { "路径指到了 Studio 外。".into() });
+    }
+    if let Some(found) = crate::decks::locate(studio, &path.to_string_lossy()) {
+        let found = found.map_err(|e| e.to_string())?;
+        return Ok((found.path, found.reference));
+    }
+    if path.iter().any(|p| p.eq_ignore_ascii_case(".pith")) || !path.is_file() {
+        return Err("找不到可读文件。".into());
+    }
+    Ok((path, raw.into()))
 }
 
 /// `~/Pith` 谁都不给；`~/Zotero` 只给正式版读、谁都不能往里存；非正式版连正式的 Studio 也不碰（规则 4）。
