@@ -1122,6 +1122,7 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
         undo: None,
         pen: Mutex::new(None),
         file_write: Default::default(),
+        deck_entries: Default::default(),
         title: String::new(),
     };
     let reqs = json!([

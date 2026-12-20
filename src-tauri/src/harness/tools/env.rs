@@ -41,8 +41,12 @@ pub trait Env: Send + Sync {
         (Vec::new(), String::new())
     }
     /// 引擎工具（2.0.0 起走 `engine` 命令）：交回给模型看的文字和页图（`vision` 才给图）
-    fn engine(&self, name: &str, _input: &Value, _vision: bool, _interactive: bool) -> Result<Said, String> {
+    fn engine(&self, name: &str, _input: &Value, _vision: bool, _interactive: bool, _model: &str) -> Result<Said, String> {
         Err(format!("这里用不了 {name}。"))
+    }
+    /// 受控演示工具的稿名或引用。
+    fn deck_target(&self, _name: &str, _input: &Value) -> Result<Option<String>, String> {
+        Ok(None)
     }
     /// 起项目（2.0.0 第 2 期，`crate::project::init`）：交回给模型看的一句；这段对话从此属于这个项目
     fn project_init(&self, _req: &crate::project::init::Request) -> Result<String, String> {

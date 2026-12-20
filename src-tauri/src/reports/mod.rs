@@ -360,7 +360,7 @@ fn typeset_inner(
     let entry = record::VersionRecord {
         version,
         file: filename.clone(),
-        sha256: record::sha256_hex(&bytes),
+        sha256: record::sha256_hex(&bytes), same_as: None,
         fingerprint,
         template: template_name.to_string(),
         base: props.get("PithBase").cloned(),

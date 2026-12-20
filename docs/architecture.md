@@ -52,6 +52,7 @@
 | `reader.rs`、`reader/`、`protocol.rs` | 标注和阅读位置、阅读器 AI 侧栏；`rl-file://` 协议 |
 | `import/`、`metadata/` | 导入、文献入库队列、盯文件夹、联网补全 |
 | `backup.rs`、`transfer/` | 快照备份；整库导出、恢复 |
+| `decks/` | 演示文稿的受控层：内置母版、草稿、闸门、读回、交稿、记录和恢复 |
 | `concept/`、`reports/`、`word/`、`format/` | 文本层（书）；报告；Word 集成；学校规范排版 |
 | `agent/` | 全 App 共用的用量账本、月上限（`usage`）和钥匙串（`secret`） |
 | `cli_tools.rs`、`window.rs`、`autostart.rs`、`snapshot.rs` | 命令行工具；窗口、菜单栏和退出；开机自启；换配色的网页截图 |
@@ -138,7 +139,7 @@
 ## 引擎
 
 - 程序自己调用的引擎编译进 App（包与 feature 见 [THIRD_PARTY.md](../THIRD_PARTY.md#引擎agent-engine)）。`src-tauri`、`crates/concept-engine`、`crates/pith-word` 钉同一个 agent-engine tag；开发中改引擎时在根 `Cargo.toml` 加 `[patch]` 指本机（`CLAUDE.md` 规则 10）。
-- 模型用的工具走 `engines.rs` 的 `engine` 子进程（最低 1.3.0，1.5.2 起支持 `summary`、`index`、`slim_params`），`engine call … --context -` 交 App、调用方、允许读的文件、密钥、账本底和覆盖项。对话的 `PDF-12`、`FILE-3` 和项目路径经 `engines::resolve` 换成真实路径；临时附件的路径在交回模型前换成编号；只出页图的工具只给能看图的模型。导出给模型时过 `overrides::slim_params`，文件编号与写回规矩改在 `harness/prompt.rs` 写一次。
+- 模型用的工具走 `engines.rs` 的 `engine` 子进程（最低 1.6.0，低于它不用，报「太旧」），`engine call … --context -` 交 App、调用方、允许读的文件、密钥、账本底和覆盖项。对话的 `PDF-12`、`FILE-3` 和项目路径经 `engines::resolve` 换成真实路径；临时附件的路径在交回模型前换成编号；只出页图的工具只给能看图的模型。导出给模型时过 `overrides::slim_params`，文件编号与写回规矩改在 `harness/prompt.rs` 写一次。
 - 出新文件的工具只给项目主对话。对话和 MCP 的 Pith 家不给引擎的 `web_search`、`web_papers`、`web_fetch`、`web_find`、`web_paper`、`web_citations`、`web_paper_pdf`、`web_crawl`、`web_map`（由 `pith_web_*` 代替，`engines::PITH_OWNED`）。付费放行见[引擎决定](decisions/engine.md)。
 - `engine_tools.rs` 经 `engine callers` 读写开关、经 `engine usage` 读次数和花费，改开关后清对话的清单缓存。整组开关一格一格改，中途 `engine` 报错就把这一轮改过的倒序改回去、交回原来那条错（`switch_all`）。
 - 真调走共用引擎账本，Pith 在月上限里汇入自己的账；模拟时账本底设为数据目录。
@@ -232,6 +233,12 @@
 
 - `reports/mod.rs` 的 `typeset`：读大纲，各章过检查（`layout.rs`），有问题整个退回；照模板交 engine-word 生成正文，毕业论文的封面和声明由 `pith_word::report::front` 拼在前面，页眉页脚的域先算好（`fields`）；格式备注（`style_notes.rs`）套进模板副本或排完改那一段，再用引擎核对保真。
 - 版号、留底、指纹、读回、撤销排版的规矩见[报告决定](decisions/report.md)；记录文件的字段见[数据结构](schema.md#报告的文件)。排版、读回在 `.pith/reports.lock` 上排队；撤销排版用不等待的 `try_take` 拿报告锁，避免与写章互锁。
+
+## 演示文稿
+
+- 对话里的 `ppt_*` 经 `engines::resolve` 认 `Decks/` 的引用；写工具解析出的真身在 `Decks/` 里，或 `ppt_create` 带 `deck`，就进 `decks::draft::write`：拿稿锁、过闸门、备好输入、调引擎、落修订、记日志都在里面。入口不认识对话（`ChatEnv`），别的调用方只要给一个「怎么调引擎」的闭包。
+- `gate.rs` 是唯一的判断，`record.rs` 管记录、`pending` 的提交和恢复，`publish.rs` 交稿和撤稿，`readback.rs` 在进程里调引擎的读回。规矩见[演示文稿的决定](decisions/deck.md)，文件见[数据结构](schema.md#演示文稿的文件)。
+- 锁序：稿锁 → Studio 写锁。`log_undo` 已拿着写锁，稿锁只试一次，拿不到就请站主等一下再撤。
 
 ## Word
 

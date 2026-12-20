@@ -102,14 +102,24 @@ fn undo_round(a: &Act) -> Result<Said, String> {
             artifacts.extend(names.into_iter().map(|path| format!("撤销 · {path}")));
         }
         let mut done = 0;
-        let mut failed = Vec::new();
-        for change in step.studio.iter().rev() {
-            match (a.undo_change)(change) {
-                Ok(()) => done += 1,
-                Err(e) if e == crate::notes::log::MISSING_LOG => expired += 1,
-                Err(e) => failed.push(e),
+        let mut pending: Vec<_> = step.studio.iter().rev().collect();
+        let failed = loop {
+            let mut failed = Vec::new();
+            let mut retry = Vec::new();
+            let before = done;
+            for change in pending {
+                match (a.undo_change)(change) {
+                    Ok(()) => done += 1,
+                    Err(e) if e == crate::notes::log::MISSING_LOG => expired += 1,
+                    Err(e) => {
+                        retry.push(change);
+                        failed.push(e);
+                    }
+                }
             }
-        }
+            if retry.is_empty() || done == before { break failed; }
+            pending = retry;
+        };
         if done > 0 {
             said.push(format!("撤了那一回 Pith 工具写进 Studio 的 {done} 步。"));
         }

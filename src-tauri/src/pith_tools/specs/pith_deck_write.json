@@ -1,0 +1,87 @@
+{
+  "name": "pith_deck_write",
+  "title": "写演示稿件",
+  "summary": "存演示稿大纲或设计说明",
+  "description": "写入演示稿的大纲或设计说明全文，可撤回。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "deck": {
+        "type": "string",
+        "description": "稿名或 Decks/<名>"
+      },
+      "file": {
+        "type": "string",
+        "description": "稿件",
+        "enum": [
+          "大纲.md",
+          "设计说明.md"
+        ]
+      },
+      "markdown": {
+        "type": "string",
+        "description": "Markdown 全文"
+      },
+      "model": {
+        "type": "string",
+        "description": "官方模型编号"
+      }
+    },
+    "required": [
+      "deck",
+      "file",
+      "markdown",
+      "model"
+    ]
+  },
+  "result": "文件路径。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "path"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "参数不合规。",
+      "hint": "请核对稿名或引用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "演示稿暂时无法处理。",
+      "hint": "请按原因处理。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "deck": "汇报",
+        "file": "大纲.md",
+        "markdown": "# 大纲",
+        "model": "gpt-6.2-sol"
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    }
+  ],
+  "details": "这一期只在项目对话里写。"
+}

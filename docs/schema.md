@@ -42,6 +42,7 @@
 | `LLM/` | 本机服务（向量、重排）的模型、清单、`llmctl.sh`，归站主，Pith 只读 |
 | `CLI/` | 命令行工具：`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
 | `Notes/` | Markdown 笔记，见[写法](decisions/data.md#笔记) |
+| `Decks/<名>/` | 演示文稿，一个文件夹一份（文件见下面[演示文稿的文件](#演示文稿的文件)）。只有受控层能写；这一版还不进 Studio 索引 |
 | `Reports/<名>/` | 报告，一个文件夹一份（文件见下面[报告的文件](#报告的文件)）。进 Studio 索引，供脉和激活用；普通的 Studio 搜索（`pith_search`、⌘K）不找它 |
 | `Maps/<名>/` | 思维导图，一张一个文件夹（字段详见下面[导图正本](#导图正本)）。进 Studio 索引的只有 `Maps/<名>/content.json`（文件夹里别的文件、`.md` 都不算），外加顶层单个 `Maps/<名>.json` 作兼容入口；只取 `title`、`text`、`content`、`labels` 的字，真主题的 `pith.refs` 写成 `[P12]` 成线；供脉和激活用，普通的 Studio 搜索不找它 |
 | `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
@@ -80,7 +81,29 @@
 | `.pith/pristine/<名>-vN.docx` | 这一版刚排出来的原样副本（真复制，不硬链接） |
 | `.pith/record.json` | 每版一条，在 `versions[]` 里，见下 |
 
-`record.json` 的一条：`version`、`file`（docx 文件名）、`sha256`、`fingerprint`（内容指纹，引擎 `readback::fingerprint`）、`template`、`base` / `base_version`（派生模板的来源）、`chapters`（章文件名 → Markdown 的 SHA-256）、`chapter_ranges`（`{file, start, end}`，各章在 Word 里的段号范围）、`typeset_at`、`read_back`（读回过的那份 Word 的内容指纹；排版前 Word 的指纹等于它，就当改动已经读回、可以排新版）、`reading`（分批读回的进度：`original_sha`、`user_sha`、`next`，读完去掉）、`pristine_from`（另存稿：这一版没有自己的留底，第一次认定时记下借的是哪份留底，之后读回都用它）。`versions[]` 里可以有没有留底的一版（站主另存的 vN+1，读回时照借来的留底建出这一条）。顶层 `retired`：撤销过的排版里最大的版号（没有就不写），算新版号时算进去，号不再用。排版、读回在 Studio 的 `.pith/reports.lock`（`flock`）上排队，不占笔记写锁。
+`record.json` 的一条：`version`、`file`（docx 文件名）、`sha256`、`same_as`（引擎比过、内容一样的另存件的 SHA-256）、`fingerprint`（内容指纹，引擎 `readback::fingerprint`）、`template`、`base` / `base_version`（派生模板的来源）、`chapters`（章文件名 → Markdown 的 SHA-256）、`chapter_ranges`（`{file, start, end}`，各章在 Word 里的段号范围）、`typeset_at`、`read_back`（读回过的那份 Word 的 SHA-256；排版前 Word 的 SHA-256 等于它，就当改动已经读回、可以排新版。旧记录里 `wfp` 开头的值不认，再读一次）、`reading`（分批读回的进度：`original_sha`、`user_sha`、`next`，读完去掉）、`pristine_from`（另存稿：这一版没有自己的留底，第一次认定时记下借的是哪份留底，之后读回都用它）。`versions[]` 里可以有没有留底的一版（站主另存的 vN+1，读回时照借来的留底建出这一条）。顶层 `retired`：撤销过的排版里最大的版号（没有就不写），算新版号时算进去，号不再用。排版、读回在 Studio 的 `.pith/reports.lock`（`flock`）上排队，不占笔记写锁。
+
+### 演示文稿的文件
+
+`Decks/<名>/` 一份稿一个文件夹（`decks/`，为什么这样存见[演示文稿的决定](decisions/deck.md)）：
+
+| 路径 | 放什么 |
+| --- | --- |
+| `大纲.md`、`设计说明.md` | Agent 写的大纲和这份稿的设计规矩 |
+| `<名>-vN.pptx` | 交出来的第 N 版，站主在 PowerPoint 里改的就是它 |
+| `.pith/pristine/<名>-vN.pptx` | 这一版刚交出来的原样副本 |
+| `.pith/draft/r<N>.pptx` | 草稿第 N 次修订；给模型的名字是 `Decks/<名>/草稿-r<N>.pptx` |
+| `.pith/draft/base-r<N>.pptx` | 以 rN 起草时底稿的副本 |
+| `.pith/text/<日志编号>` | 写 `.md` 之前的原文，撤销用 |
+| `.pith/out-<日志编号>/` | 撤交稿时临时挪出来的成品，核对完就没了 |
+| `.pith/record.json` | 见下；坏了或缺键时另存成 `record-<编号>.bad`，草稿挪到 `draft-<编号>.bad/` |
+
+`record.json`：
+- `versions[]` 每版一条：`version`、`file`、`pristine_sha`（拿来比的原样）、`published_sha`（交稿时的，只有撤稿用）、`missed_base`（交稿断在半路时底稿又变了的那一版，读回那一版以后去掉）、`same_as`（引擎判过内容一样的另存件的 SHA-256）、`fingerprint`（只存着，不拿来判）、`template`、`base`（底稿是哪一版）、`revision`（由第几次修订交的）、`published_at`、`read_back`（读回过的那份的 SHA-256）、`reading`（读回的进度：`original_sha`、`user_sha`、`next` 是「节 → 游标」）、`pristine_from`（借的哪份留底）、`adopted`（没有留底、收下当原样的）、`draft`（由它交的草稿，撤稿时还回去，留最近 5 版的）。
+- `draft`：`current` 和 `undo[]`，每步是 `revision`、`sha`、`template`、`base`（`version`、`sha`、`copy`）、`entry`（日志编号）。
+- `retired`（撤掉的最大版号）、`revisions`（修订号的高水位）、`discarded[]`（丢掉的草稿，最近 5 份）、`pending`（提交到一半的日志条目和旧状态，下次拿到锁时补完或退回）。
+
+每份稿的锁是 `.pith/locks/deck-<稿名 SHA-256 前 16 位>.lock`（Studio 的 `.pith/`，`flock`）；日志的 `kind` 是 `deck`。
 
 ## 表的地图（52 张）
 

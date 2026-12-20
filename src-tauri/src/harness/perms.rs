@@ -80,12 +80,12 @@ pub fn managed(name: &str) -> Option<Undo> {
         "chat_preset" => Some(Undo::Chat),
         "project_init" => Some(Undo::None),
         // 只读 Word 改动；内部留底更新仍按清单的写入工具串行。
-        "pith_report_readback" => None,
+        "pith_report_readback" | "pith_deck_readback" => None,
         n if crate::pith_tools::LIBRARY_WRITES.contains(&n) => Some(Undo::Library),
         "pith_save_note" | "pith_save_skill" | "pith_save_chat" | "pith_merge_notes"
         | "pith_supersede" | "pith_map_edit" | "pith_map_patch" | "pith_report_write"
         // 排版只新建一版 Word，记 Studio 日志；Word 没动过才撤得掉（`reports::undo_typeset`）
-        | "pith_report_typeset" => Some(Undo::Studio),
+        | "pith_report_typeset" | "deck_draft" | "pith_deck_write" | "pith_deck_publish" => Some(Undo::Studio),
         n => crate::pith_tools::spec(n).filter(|s| crate::pith_tools::access::writes(s)).map(|_| Undo::None),
     }
 }
@@ -128,6 +128,7 @@ pub fn label(name: &str) -> &'static str {
         "pith_library_trash" => "移进回收站",
         "pith_library_complete" => "补全条目",
         "chat_preset" => "换预设",
+        "deck_draft" => "改演示草稿",
         "undo_round" => "撤销这一回",
         "project_init" => "起项目",
         "pith_format_spec" => "排版规范",
@@ -296,6 +297,8 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
                 .and_then(|md| crate::notes::markdown::split_head(md).ok())
                 .and_then(|(head, _)| crate::notes::markdown::yaml(head).ok())
                 .and_then(|fields| fields["claim"].as_str().map(str::to_string)),
+            "pith_deck_write" => Some(input["deck"].as_str().unwrap().trim_start_matches("Decks/").into()),
+            "pith_deck_publish" => crate::decks::split_ref(input["draft"].as_str().unwrap()).ok().map(|(name, _)| name.into()),
             "pith_report_write" => Some(format!("{}/{}", input["folder"].as_str().unwrap(), input["file"].as_str().unwrap())),
             // 卡上写要排的那份论文，不写计划的编号
             "pith_format_apply" => input["plan"].as_str().and_then(|id| ctx.env.format_plan_thesis(id.trim())),
@@ -304,15 +307,22 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
             ["name", "map", "id", "keep", "new", "title", "folder", "plan", "thesis"]
                 .into_iter().find_map(|key| input[key].as_str()).unwrap_or_else(|| label(name)).into()
         });
-        let field = match input["action"].as_str() {
-            Some("save") => "保存",
-            Some("set") => "修改",
-            Some("delete") => "删除",
-            Some("plan") => "生成计划",
-            Some("derive") => "派生模板",
-            _ => label(name),
+        let field = match (name, input["action"].as_str()) {
+            ("pith_deck_publish", Some("discard")) => "丢草稿",
+            ("pith_deck_publish", _) => "交稿",
+            ("pith_deck_write", _) if input["file"] == "大纲.md" => "写大纲",
+            ("pith_deck_write", _) => "写设计说明",
+            (_, action) => match action {
+                Some("save") => "保存",
+                Some("set") => "修改",
+                Some("delete") => "删除",
+                Some("plan") => "生成计划",
+                Some("derive") => "派生模板",
+                _ => label(name),
+            },
         };
-        Ok(Plan { tool: name.into(), title: label(name).into(), items: vec![ChangeItem {
+        let title = if matches!(name, "pith_deck_write" | "pith_deck_publish") { format!("{field} · {target}") } else { label(name).into() };
+        Ok(Plan { tool: name.into(), title, items: vec![ChangeItem {
             id: "1".into(), target: short(&target, 80), field: field.into(), op: input.clone(), ..Default::default()
         }], spend: None })
     } else {
@@ -388,7 +398,7 @@ fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Res
                 artifacts.extend(paths.iter().filter_map(Value::as_str).map(str::to_string));
             }
         }
-        let row = Row { id, tool: name.into(), summary: label(name).into(), undoable: !undo.is_null(), undo, undone: false };
+        let row = Row { id, tool: name.into(), summary: if matches!(name, "pith_deck_write" | "pith_deck_publish") { plan.title.clone() } else { label(name).into() }, undoable: !undo.is_null(), undo, undone: false };
         return Ok((out.text, Some(row), artifacts));
     }
     let Applied { row, said, artifacts, .. } = ctx.env.change_apply(plan, checked)?;

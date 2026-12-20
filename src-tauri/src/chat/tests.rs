@@ -502,6 +502,7 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
         undo: None,
         pen: std::sync::Mutex::new(None),
         file_write: Default::default(),
+        deck_entries: Default::default(),
         title: String::new(),
     };
     let mut card = AskCard::parse(&json!({ "questions": [{ "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密", "description": "" }, { "label": "Stigler", "description": "" }] }] })).unwrap();

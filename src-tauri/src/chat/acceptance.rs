@@ -168,6 +168,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
         undo: None,
         pen: std::sync::Mutex::new(None),
         file_write: Default::default(),
+        deck_entries: Default::default(),
         title: String::new(),
     };
     let sink = |e: Event| {

@@ -1,0 +1,106 @@
+{
+  "name": "pith_deck_readback",
+  "title": "读回演示稿",
+  "summary": "读回站主改过的演示稿",
+  "description": "与留底比较站主稿。各节 data.next 为空才算读完；续取时把其中一个游标原样传给 after。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "deck": {
+        "type": "string",
+        "description": "稿名或 Decks/<名>"
+      },
+      "version": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "版本号，默认最新"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "description": "每节最多几条",
+        "default": 100
+      },
+      "after": {
+        "type": "string",
+        "description": "data.next 中的游标"
+      }
+    },
+    "required": [
+      "deck"
+    ]
+  },
+  "result": "差异清单和未读完的游标。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "version": {
+        "type": "integer"
+      },
+      "file": {
+        "type": "string"
+      },
+      "next": {
+        "type": "object"
+      },
+      "sections": {
+        "type": "object"
+      },
+      "counts": {
+        "type": "object"
+      },
+      "incomplete": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "same_content": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "version",
+      "file",
+      "next",
+      "incomplete",
+      "same_content"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "参数不合规。",
+      "hint": "请核对稿名或引用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "演示稿暂时无法处理。",
+      "hint": "请按原因处理。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "deck": "汇报"
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    }
+  ],
+  "details": "没读全的位置在 incomplete 中，先告诉站主。"
+}

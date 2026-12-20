@@ -131,7 +131,7 @@ fn group_of(name: &str) -> usize {
         n if CHAT.contains(&n) => 1,
         n if n.starts_with("pith_library_") || n == "pith_citation" => 2,
         n if n.starts_with("pith_map_") => 3,
-        n if n.starts_with("pith_report_") || n.starts_with("pith_format_") => 4,
+        n if n.starts_with("pith_report_") || n.starts_with("pith_format_") || n.starts_with("pith_deck") || n == "deck_draft" => 4,
         n if n.starts_with("pith_web_") => 5,
         _ => 0,
     }
@@ -218,8 +218,8 @@ fn matrix(c: &Connection, data: &std::path::Path) -> Result<Matrix, String> {
         paid: paid(spec),
         cells: kinds.iter().map(|&family| cell(family, &spec.name, Some(spec))).collect(),
     });
-    // 只有 Pith 自己的对话里有的两样，排在「对话和技能」后面
-    let chat = ["chat_preset", "project_init"].into_iter().map(|name| ToolRow {
+    // 只有 Pith 自己的对话里有的三样，排在「对话和技能」后面
+    let chat = ["chat_preset", "project_init", "deck_draft"].into_iter().map(|name| ToolRow {
         name,
         title: perms::label(name),
         paid: false,

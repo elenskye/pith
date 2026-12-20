@@ -3602,6 +3602,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tiny_http",
+ "unicode-normalization",
  "ureq",
  "yaml-rust2",
  "zeroize",

@@ -1,0 +1,82 @@
+{
+  "name": "pith_deck_publish",
+  "title": "交稿",
+  "summary": "交草稿出新版或丢掉草稿",
+  "description": "交出最新修订为新版本，或丢掉草稿；都能撤回。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "draft": {
+        "type": "string",
+        "description": "最新草稿引用"
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "publish",
+          "discard"
+        ],
+        "default": "publish"
+      },
+      "model": {
+        "type": "string",
+        "description": "官方模型编号"
+      }
+    },
+    "required": [
+      "draft",
+      "model"
+    ]
+  },
+  "result": "成品引用或丢稿结果。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string"
+      },
+      "version": {
+        "type": "integer"
+      },
+      "draft": {
+        "type": "string"
+      }
+    }
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "参数不合规。",
+      "hint": "请核对稿名或引用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "演示稿暂时无法处理。",
+      "hint": "请按原因处理。",
+      "retry": true
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "draft": "Decks/汇报/草稿-r1.pptx",
+        "model": "gpt-6.2-sol"
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    }
+  ],
+  "details": "这一期只在项目对话里交稿。"
+}

@@ -292,7 +292,8 @@ pub(crate) fn request(
                 .with_db(|c| access::allow_call(c, client.family, tool))
                 .map_err(db_error)?;
             if !allowed {
-                return Ok(tool_error("这家客户端的工具开关已关闭。".into()));
+                let message = if name == "pith_deck_readback" { "pith_deck_readback 已关闭。" } else { "这家客户端的工具开关已关闭。" };
+                return Ok(tool_error(message.into()));
             }
             Ok(match call(&tool.name, args, &ctx) {
                 Ok(out) => json!({

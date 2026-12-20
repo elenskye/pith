@@ -269,16 +269,18 @@ pub(crate) fn run(
         }
     }
 
-    let following: Vec<Cursor> = serde_json::from_value(out.data["next"].clone()).unwrap_or_default();
+    let following: Vec<Cursor> = serde_json::from_value(out.data["next"].clone())
+        .map_err(|_| Rejected::Failed("读回的 data.next 格式有误。".into()))?;
     next.extend(following);
     out.data["next"] = json!(next);
     out.data["truncated"] = json!(!next.is_empty());
     if next.is_empty() {
         entry.reading = None;
         if out.data["same_content"] == true {
+            entry.same_as = Some(user_sha.clone());
             entry.sha256 = user_sha;
         } else {
-            entry.read_back = out.data["fingerprint"]["file"].as_str().map(str::to_string);
+            entry.read_back = Some(user_sha);
         }
     } else {
         entry.reading = Some(record::Reading { original_sha, user_sha, next });

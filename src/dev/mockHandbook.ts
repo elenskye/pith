@@ -28,6 +28,10 @@ const PITH_TOOLS = [
   ["pith_map_read", "读导图", 0],
   ["pith_map_edit", "改导图", 0],
   ["pith_map_patch", "改导图节点", 0],
+  ["pith_decks", "演示稿", 0],
+  ["pith_deck_write", "写演示稿件", 0],
+  ["pith_deck_readback", "读回演示稿", 0],
+  ["pith_deck_publish", "交稿", 0],
   ["pith_report_write", "写报告", 0],
   ["pith_report_readback", "读回报告", 0],
   ["pith_report_typeset", "排版报告", 0],
@@ -52,10 +56,10 @@ const PITH_TOOLS = [
   ["pith_library_complete", "补全条目", 0],
 ] as const;
 
-const CHAT_WRITES = [["chat_preset", "换预设"], ["project_init", "起项目"]] as const;
+const CHAT_WRITES = [["chat_preset", "换预设"], ["project_init", "起项目"], ["deck_draft", "改演示草稿"]] as const;
 const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_read"];
 const LIBRARY_WRITES = new Set(["pith_library_update", "pith_library_tag", "pith_library_collect", "pith_library_merge", "pith_library_trash", "pith_library_complete"]);
-const AUTO = new Set([...LIBRARY_WRITES, "chat_preset", "pith_save_note", "pith_save_skill", "pith_save_chat", "pith_merge_notes", "pith_supersede", "pith_map_edit", "pith_map_patch", "pith_report_write"]);
+const AUTO = new Set([...LIBRARY_WRITES, "chat_preset", "pith_save_note", "pith_save_skill", "pith_save_chat", "pith_merge_notes", "pith_supersede", "pith_map_edit", "pith_map_patch", "pith_report_write", "deck_draft", "pith_deck_write", "pith_deck_publish"]);
 const ASK_ONLY = new Set(["project_init", "pith_format_spec", "pith_format_plan", "pith_format_apply", "pith_report_typeset", "pith_report_templates"]);
 
 const PAID = new Set(["pith_web_search", "pith_web_paper", "pith_web_citations", "pith_web_paper_pdf", "pith_web_crawl", "pith_web_map"]);
@@ -82,7 +86,7 @@ const groupOf = (name: string) =>
   CHAT_GROUP.includes(name) ? 1
   : name.startsWith("pith_library_") || name === "pith_citation" ? 2
   : name.startsWith("pith_map_") ? 3
-  : name.startsWith("pith_report_") || name.startsWith("pith_format_") ? 4
+  : name.startsWith("pith_report_") || name.startsWith("pith_format_") || name.startsWith("pith_deck") || name === "deck_draft" ? 4
   : name.startsWith("pith_web_") ? 5
   : 0;
 

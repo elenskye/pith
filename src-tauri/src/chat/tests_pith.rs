@@ -49,7 +49,11 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
     let pith = |names: Vec<String>| names.into_iter().filter(|n| n.starts_with("pith_")).collect::<std::collections::BTreeSet<_>>();
     let chat = shared(chat_names(&state));
     let listed = mcp_names(&state, Client::pith());
-    assert_eq!(pith(chat.clone()), pith(listed), "Pith 自有工具：同一份、同一个顺序");
+    for name in ["pith_deck_write", "pith_deck_publish"] {
+        assert!(listed.iter().any(|n| n == name) && !chat.iter().any(|n| n == name));
+    }
+    let ordinary = |names: Vec<String>| names.into_iter().filter(|n| !matches!(n.as_str(), "pith_deck_write" | "pith_deck_publish")).collect::<Vec<_>>();
+    assert_eq!(pith(chat.clone()), pith(ordinary(listed)), "Pith 自有工具：同一份、同一个顺序");
     for (tool, on) in [("pith_save_chat", false), ("pith_web_search", true), ("pith_library_update", true), ("pith_skills", true)] {
         assert_eq!(chat.iter().any(|n| n == tool), on, "{tool}");
     }
@@ -59,12 +63,15 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
     let titles: Vec<_> = view["groups"].as_array().unwrap().iter().map(|g| g["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网"]);
     let rows: Vec<&serde_json::Value> = view["groups"].as_array().unwrap().iter().flat_map(|g| g["tools"].as_array().unwrap()).collect();
-    assert_eq!(rows.len(), crate::pith_tools::manifest().len() + 2, "每个工具都归了类");
+    assert_eq!(rows.len(), crate::pith_tools::manifest().len() + 3, "每个工具都归了类");
     let init = view["groups"][1]["tools"].as_array().unwrap().last().unwrap();
     assert_eq!(init["name"], "project_init");
     assert_eq!(init["cells"].as_array().unwrap().len(), 1);
     assert_eq!(init["cells"][0]["level"], "ask");
     assert_eq!(init["cells"][0]["auto"], false);
+    let draft = rows.iter().find(|row| row["name"] == "deck_draft").unwrap();
+    assert_eq!(draft["cells"].as_array().unwrap().len(), 1);
+    assert_eq!(draft["cells"][0]["level"], "auto");
     let readback = view["groups"][4]["tools"].as_array().unwrap().iter().find(|row| row["name"] == "pith_report_readback").unwrap();
     assert_eq!(readback["cells"][0]["enabled"], true);
     assert!(readback["cells"][0]["level"].is_null(), "{readback}");
@@ -80,7 +87,7 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
         assert!(!chat.iter().any(|n| n == tool));
     }
     assert!(chat.iter().any(|n| n == "pith_save_chat"));
-    assert_eq!(pith(shared(chat)), pith(mcp_names(&state, Client::pith())));
+    assert_eq!(pith(shared(chat)), pith(ordinary(mcp_names(&state, Client::pith()))));
     let outside = mcp_names(&state, Client::new("Claude"));
     for tool in ["pith_web_search", "pith_library_update", "pith_library_trash"] {
         assert!(!outside.iter().any(|n| n == tool), "{tool}");
@@ -95,7 +102,7 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
             .with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
         let set = |names: Vec<String>| names.into_iter().collect::<std::collections::BTreeSet<_>>();
         let from_chat = set(shared(toolbox.tools().into_iter().map(|t| t.name).collect()));
-        assert_eq!(from_chat, set(mcp_names(&state, Client::pith())), "同一份引擎清单下也一致");
+        assert_eq!(from_chat, set(ordinary(mcp_names(&state, Client::pith()))), "同一份引擎清单下也一致");
     }
 }
 
@@ -104,7 +111,7 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
 #[test]
 fn the_request_and_mcp_carry_the_same_pith_tools_and_params() {
     let (_dir, state) = app("pith-same-specs");
-    let toolbox = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
+    let toolbox = Toolbox::for_chat(true).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
     let catalogs = Catalogs::new(&state);
     let mut client = Client::pith();
     let list = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();

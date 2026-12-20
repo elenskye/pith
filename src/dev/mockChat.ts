@@ -225,6 +225,13 @@ const chats: Chat[] = [
     { position: 1, author: "you", body: { refs: [{ kind: "file", uid: "ATT-1", title: "已移走的笔记.txt", path: "/Users/mock/missing/已移走的笔记.txt" }, { kind: "file", uid: "ATT-2", title: "研究汇报.pptx", path: "/Users/mock/Documents/研究汇报.pptx" }], text: Q }, createdAt: ago(0.02) },
     { position: 2, author: "pith", body: firstReply, createdAt: ago(0.01) },
   ] },
+  { uid: "c-deck", title: "研究汇报", skill: null, project: "pj-wn", stage: 0, createdAt: ago(1), updatedAt: ago(0.1), running: false, preset: null, presetEffective: "", messages: [
+    { position: 1, author: "you", body: { text: "把研究做成汇报 PPT。" }, createdAt: ago(0.12) },
+    { position: 2, author: "pith", body: { paragraphs: ["已交稿，Decks/研究汇报/研究汇报-v1.pptx，共 6 页。"], ending: "done",
+      steps: [{ agent: "write", text: "改草稿 · 研究汇报" }, { agent: "save", text: "交稿 · 研究汇报" }],
+      changes: [{ id: "chg-deck-draft", tool: "deck_draft", summary: "改草稿 · 研究汇报", undoable: true, undone: false },
+        { id: "chg-deck-publish", tool: "pith_deck_publish", summary: "交稿 · 研究汇报", undoable: true, undone: false }] }, createdAt: ago(0.1) },
+  ] },
   // 对峙 Hook（3.4.0 第 4 期）：标了结论先被退回，派 auditor 对峙两轮，回答下面单独一块「反方」（截图看）
   { uid: "c-confront", title: CONFRONT_Q, skill: null, project: null, stage: 0, createdAt: ago(0.5), updatedAt: ago(0.4), running: false, preset: null, presetEffective: "", messages: [
     { position: 1, author: "you", body: { text: CONFRONT_Q }, createdAt: ago(0.5) },
@@ -600,6 +607,11 @@ export const lib = {
 
 /** 做过的写：撤销回答里那一行用 */
 const changeLog = new Map<string, { conv: string; change: ChatChange; step: object; undo: () => void }>();
+for (const change of chats.find((c) => c.uid === "c-deck")!.messages[1].body.changes ?? []) {
+  changeLog.set(change.id, { conv: "c-deck", change, step: {}, undo: () => {
+    if (change.tool === "deck_draft" && !changeLog.get("chg-deck-publish")?.change.undone) throw "先撤掉 v1";
+  } });
+}
 const itemTarget = (id: number) => ({ kind: "item" as const, id });
 
 /** 写一次（一次调用算 ⌘Z 的一步）：tag 给这几条加标签；collect 放进集合（没有就新建） */

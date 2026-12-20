@@ -10,6 +10,7 @@ mod maps;
 pub(crate) mod mcp;
 pub(crate) mod remote;
 mod reports;
+mod decks;
 mod studio;
 #[cfg(test)]
 pub(crate) use studio::source_entry;
@@ -115,6 +116,26 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         "pith_map_search",
         include_str!("specs/pith_map_search.json"),
         maps::search,
+    ),
+    (
+        "pith_decks",
+        include_str!("specs/pith_decks.json"),
+        decks::list,
+    ),
+    (
+        "pith_deck_write",
+        include_str!("specs/pith_deck_write.json"),
+        decks::write,
+    ),
+    (
+        "pith_deck_readback",
+        include_str!("specs/pith_deck_readback.json"),
+        decks::readback,
+    ),
+    (
+        "pith_deck_publish",
+        include_str!("specs/pith_deck_publish.json"),
+        decks::publish,
     ),
     (
         "pith_report_write",
@@ -291,6 +312,7 @@ impl<'a> Ctx<'a> {
 pub(crate) trait Host: Sync {
     /// 当前调用工具的模型编号，来自预设。
     fn api_model(&self) -> Option<&str> { None }
+    fn project_decks(&self) -> bool { false }
     /// 这段对话的联网工具（第一次用到时才造）
     fn web(&self) -> &crate::web::Web;
     fn cancel(&self) -> &AtomicBool;

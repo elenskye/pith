@@ -106,6 +106,7 @@ pub struct Said {
     pub save_as: Option<String>,
     /// 引擎交回的结构化数据（Word 写工具的逐段对照 `items` 在这里）
     pub data: Value,
+    pub change: Option<crate::harness::perms::Row>,
 }
 
 /// 出新文件的工具交回的一份
@@ -372,6 +373,10 @@ impl Caller<'_> {
     /// 调一个工具，交回给模型看的文字和页图。`vision`：这个模型能不能看图
     /// `confirm`：引擎说要先问站主的花钱或危险操作，弹一张「允许 / 不要」的 ASK 卡；`None` 表示无交互（子代理）
     pub fn call(&self, name: &str, input: &Value, vision: bool, cancelled: &(dyn Fn() -> bool + Sync), confirm: Option<&dyn Fn(&crate::harness::AskCard) -> bool>) -> Result<Said, String> {
+        self.call_with_file(name, input, vision, cancelled, confirm, None)
+    }
+
+    pub(crate) fn call_with_file(&self, name: &str, input: &Value, vision: bool, cancelled: &(dyn Fn() -> bool + Sync), confirm: Option<&dyn Fn(&crate::harness::AskCard) -> bool>, private: Option<(&str, &Path)>) -> Result<Said, String> {
         let Some(tool) = self.catalog.get(name) else {
             return Err(match &self.catalog.problem {
                 Some(why) => format!("没有叫 {name} 的工具（{why}）。"),
@@ -383,6 +388,7 @@ impl Caller<'_> {
             return Err(if name == "pdf_render" { "这个模型看不了图，没有 pdf_render。用 pdf_read 读字。".into() } else { format!("这个模型看不了图，没有 {name}。") });
         }
         let mut input = input.clone();
+        if name == "ppt_create" && let Some(o) = input.as_object_mut() { o.remove("deck"); }
         let save_as = if tool.writes {
             input
                 .as_object_mut()
@@ -412,11 +418,18 @@ impl Caller<'_> {
         }
         // 编号换成真路径，只放行这几个
         let mut files: Vec<(String, PathBuf)> = Vec::new();
+        if let Some((reference, path)) = private {
+            input.as_object_mut().ok_or("参数须是对象。")?.remove("file");
+            files.push((reference.into(), path.to_owned()));
+        }
         for id in file_slots(name, &mut input) {
             let Some(s) = id.as_str().map(str::trim).map(str::to_string) else { continue };
             let path = (self.resolve)(&s)?;
             *id = json!(path.to_string_lossy());
             files.push((s, path));
+        }
+        if let Some((_, path)) = private {
+            input["file"] = json!(path.to_string_lossy());
         }
         let mut context = Context {
             app: Some(crate::pdf::app_name().into()),
@@ -540,6 +553,13 @@ impl Caller<'_> {
         if let Some(next) = &done.next {
             text.push_str(&format!("\n\n（没读完：接着读把这些参数加进去再调一次 {name}：{}）", back_to_ids(&next.to_string(), &files)));
         }
+        let mut data = done.data;
+        if let Some((reference, _)) = private && input["name"].as_str().is_none_or(|name| name.trim().is_empty())
+            && let Some(name) = data["name"].as_str()
+        {
+            text = text.replace(name, reference);
+            data["name"] = json!(reference);
+        }
         let source = input
             .get("file")
             .and_then(Value::as_str)
@@ -552,7 +572,8 @@ impl Caller<'_> {
             outputs,
             source,
             save_as,
-            data: done.data,
+            data,
+            change: None,
         })
     }
 }
@@ -672,16 +693,31 @@ fn page_of(tool: &str, filename: &str) -> Option<u32> {
 pub struct Scope {
     pub files: Option<Arc<crate::project::read::Files>>,
     pub attachments: Vec<crate::chat::refs::Ref>,
+    pub decks: Option<crate::Studio>,
 }
 
 /// App 里：模型写的编号 → 能给引擎读的路径。`PDF-12`：文献库里的 PDF；`FILE-3`：知识库里存进来的本机文件；
 /// 项目里的对话另认项目里的路径（相对主文件夹，挂的文件夹写完整路径；走不出项目的文件夹）
 pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope: &Scope, id: &str) -> Result<PathBuf, String> {
+    if let Some(studio) = &scope.decks && id.trim().starts_with("Decks/") {
+        return crate::decks::locate(studio, id.trim()).unwrap().map(|l| l.path).map_err(|e| e.to_string());
+    }
+    let path = resolve_other(c, paths, scope, id)?;
+    if let Some(studio) = &scope.decks && let Some(found) = crate::decks::locate(studio, &path.to_string_lossy()) {
+        let located = found.map_err(|e| e.to_string())?;
+        if let crate::decks::Kind::Version(_) = located.kind { return Ok(located.path); }
+        return Err("草稿只能用 Decks/ 下的草稿引用。".into());
+    }
+    Ok(path)
+}
+
+fn resolve_other(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope: &Scope, id: &str) -> Result<PathBuf, String> {
     let bad = || {
         let project = if scope.files.is_some() { "，或者项目里的文件（相对主文件夹的路径）" } else { "" };
         format!("file 要写文献库里 PDF 的编号（如 PDF-12，pith_library_search 给的），或者 Sources 里本机文件的编号（如 FILE-3，pith_search 给的）{project}。")
     };
     let s = id.trim();
+    if s.starts_with("Decks/") { return Err(bad()); }
     if s.to_ascii_uppercase().starts_with("ATT-") {
         let r = scope.attachments.iter().find(|r| r.uid.eq_ignore_ascii_case(s)).ok_or("这段对话没有这个附件。")?;
         let path = Path::new(r.path.as_deref().unwrap_or(""));
@@ -715,6 +751,14 @@ pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope:
     }
     if s.starts_with("Skills/pith-ppt/templates/") {
         return crate::decks::templates::resolve(&crate::studio::resolve(c, &paths.root), s);
+    }
+    if let Some(studio) = &scope.decks {
+        let path = Path::new(s);
+        let given = if path.is_absolute() { Some(path.to_owned()) }
+            else { scope.files.as_ref().map(|f| f.root.join(path)) };
+        if let Some(given) = given && let Some(found) = crate::decks::locate(studio, &given.to_string_lossy()) {
+            return found.map(|l| l.path).map_err(|e| e.to_string());
+        }
     }
     match &scope.files {
         Some(f) => {

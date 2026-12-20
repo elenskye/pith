@@ -64,6 +64,7 @@ pub(super) fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBo
         undo: None,
         pen: Mutex::new(None),
         file_write: Default::default(),
+        deck_entries: Default::default(),
         title: String::new(),
     }
 }

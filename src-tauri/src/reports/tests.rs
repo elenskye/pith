@@ -548,6 +548,7 @@ fn reports_allow_resave_and_update_file_hash() {
     assert_eq!(v2.version, 2);
     let rec = record::load(&dir).unwrap().unwrap();
     assert_eq!(rec.get(1).unwrap().sha256, new_sha);
+    assert_eq!(rec.get(1).unwrap().same_as.as_deref(), Some(new_sha.as_str()));
 }
 
 #[test]
@@ -1429,4 +1430,62 @@ fn reports_number_citations_in_captions_and_reject_wiki_links_there() {
     assert!(out.notices.is_empty(), "{:?}", out.notices);
     let text = Document::open(&fs::read(studio.root.join(out.path)).unwrap()).unwrap().text().unwrap();
     assert!(text.contains("图一 取样[1]"), "{text}");
+}
+
+#[test]
+fn reports_gate_detects_table_width_and_picture_size() {
+    let (_tmp, studio, dir) = fixture("reports-layout-gate");
+    fs::create_dir(dir.join("images")).unwrap();
+    fs::write(dir.join("images/a.png"), engine_word::samples::png_image(400, 200, None)).unwrap();
+    fs::write(dir.join("01.md"), "# 章节\n\n| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |\n\n![图片](images/a.png)").unwrap();
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let path = studio.root.join(v1.path);
+    let original = fs::read(&path).unwrap();
+    let digits = regex::Regex::new(r#"\d+"#).unwrap();
+    for pattern in [r#"<w:gridCol w:w="\d+""#, r#"<wp:extent cx="\d+""#] {
+        let mut pkg = Package::read(&original).unwrap();
+        let xml = pkg.get_str("word/document.xml").unwrap();
+        let re = regex::Regex::new(pattern).unwrap();
+        let found = re.find(&xml).unwrap();
+        let changed = digits.replace(found.as_str(), "123456");
+        let modified = xml.replacen(found.as_str(), &changed, 1);
+        pkg.set("word/document.xml", modified.into_bytes());
+        let edited = pkg.write().unwrap();
+        fs::write(&path, &edited).unwrap();
+        // 旧记录把站主改过的文件误记成原样。
+        let mut rec = record::load(&dir).unwrap().unwrap();
+        rec.get_mut(1).unwrap().sha256 = record::sha256_hex(&edited);
+        record::save_record(&dir, &rec).unwrap();
+        assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))), "{pattern}");
+        assert!(!record::retire(&_tmp, &dir, path.file_name().unwrap().to_str().unwrap(), 1).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), edited);
+    }
+}
+
+#[test]
+fn reports_gate_waits_for_twenty_one_changes_and_remembers_file_sha() {
+    let (_tmp, studio, dir) = fixture("reports-readback-21");
+    let text = (1..=21).map(|n| format!("第 {n} 段原文。")).collect::<Vec<_>>().join("\n\n");
+    fs::write(dir.join("01.md"), format!("# 抽样\n\n{text}")).unwrap();
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let path = studio.root.join(v1.path);
+    let mut pkg = Package::read(&fs::read(&path).unwrap()).unwrap();
+    let xml = pkg.get_str("word/document.xml").unwrap().replace("段原文。", "段修订。");
+    pkg.set("word/document.xml", xml.into_bytes());
+    let edited = pkg.write().unwrap();
+    fs::write(&path, &edited).unwrap();
+    // 已有旧指纹的记录也要重新读回。
+    let mut rec = record::load(&dir).unwrap().unwrap();
+    rec.get_mut(1).unwrap().read_back = Some(engine_word::readback::fingerprint(&Document::open(&edited).unwrap(), &Cancel::new()).unwrap().value);
+    record::save_record(&dir, &rec).unwrap();
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
+    let mut out = readback::run(&studio, NAME, &readback::ReadbackArgs { limit: Some(20), ..Default::default() }, &Cancel::new()).unwrap();
+    assert_eq!(out.data["text"].as_array().unwrap().len(), 20);
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
+    while let Some(after) = out.data["next"].as_array().unwrap().first().cloned() {
+        out = readback::run(&studio, NAME, &readback::ReadbackArgs { limit: Some(20), after: Some(after), ..Default::default() }, &Cancel::new()).unwrap();
+    }
+    let rec = record::load(&dir).unwrap().unwrap();
+    assert_eq!(rec.get(1).unwrap().read_back, Some(record::sha256_hex(&edited)));
+    assert_eq!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().version, 2);
 }

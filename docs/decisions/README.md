@@ -12,6 +12,7 @@
 | `project.md` | 项目（`/init` 新建、对话历史里管理）、改文件和撤销、Studio 的快照、挂文件夹、不调 Coding CLI、命令行工具页 |
 | `map.md` | 思维导图：编辑器用 simple-mind-map、正本是 XMind 的 JSON、存法和冲突、`.xmind` 导入导出、手动位置、按画布挂原文、Agent 读改导图、什么时候存、导图里的 AI（对话不存、单独一格预设、工具范围、撤销一步） |
 | `report.md` | 报告：按章存稿、排版只收文件夹和模板名、引用和编号、退回不出坏稿、版本另存、原生和派生模板、封面怎么拼 |
+| `deck.md` | 演示文稿：`Decks/` 封起来、草稿和引用、闸门和读回、交稿、两种撤销 |
 | `word.md` | Word 引文、Word 的底子、宏和安装、学校规范排版 |
 | `visual.md` | 视觉的规矩、换配色的水面、WebKit 的坑 |
 | `engine.md` | agent-engine 接入、工具开关、Mathpix 报价和付费边界 |

@@ -65,6 +65,7 @@ pub fn chat_env<'a>(
         undo: None,
         pen: Mutex::new(None),
         file_write: Mutex::new(()),
+        deck_entries: Default::default(),
         title: String::new(),
     }
 }

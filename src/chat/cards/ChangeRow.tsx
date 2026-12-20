@@ -52,7 +52,7 @@ function ChangeRow({ change, conv }: { change: ChatChange; conv: string }) {
   const nav = useNav();
   const qc = useQueryClient();
   const [working, setWorking] = useState(false);
-  const Icon = ICON[change.tool] ?? toolIcon(change.tool);
+  const Icon = change.tool === "pith_deck_publish" && change.summary.startsWith("丢草稿") ? Trash2 : (ICON[change.tool] ?? toolIcon(change.tool));
   const undo = async () => {
     setWorking(true);
     try {

@@ -107,7 +107,7 @@ pub(crate) fn open(studio: &Studio) -> Result<File, String> {
     {
         eprintln!("Studio 日志没换成新的一份：{e}");
     }
-    OpenOptions::new().create(true).append(true).custom_flags(libc::O_NOFOLLOW).open(path)
+    OpenOptions::new().create(true).read(true).append(true).custom_flags(libc::O_NOFOLLOW).open(path)
         .map_err(|e| format!("打不开 Studio 日志：{e}"))
 }
 
@@ -115,7 +115,13 @@ pub(crate) fn append(file: &mut File, entry: &LogEntry) -> Result<(), String> {
     let mut line = serde_json::to_vec(entry).map_err(|e| format!("记不下 Studio 日志：{e}"))?;
     line.push(b'\n');
     let len = file.metadata().map_err(|e| format!("读不了 Studio 日志：{e}"))?.len();
-    file.write_all(&line).map_err(|e| {
+    use std::os::unix::fs::FileExt;
+    if len > 0 {
+        let mut last = [0];
+        file.read_exact_at(&mut last, len - 1).map_err(|e| format!("读不了 Studio 日志：{e}"))?;
+        if last[0] != b'\n' { line.insert(0, b'\n'); }
+    }
+    file.write_all(&line).and_then(|_| file.sync_all()).map_err(|e| {
         if let Err(cleanup) = file.set_len(len) {
             eprintln!("Studio 日志末行没清掉：{cleanup}");
         }
@@ -172,6 +178,13 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
         ("note", Some(("Notes", _))) => "Notes",
         ("skill", Some(("Skills", _))) => "Skills",
         ("map", Some(("Maps", _))) => "Maps",
+        ("deck", Some(("Decks", _))) => {
+            let (folder, _) = entry.path.rsplit_once('/').ok_or("演示稿日志的位置有误。")?;
+            if folder == "Decks" || folder["Decks/".len()..].contains('/') {
+                return Err("演示稿日志的位置有误。".into());
+            }
+            folder
+        }
         ("report", Some(("Reports", _))) => {
             let (folder, _) = entry.path.rsplit_once('/').ok_or("报告日志的位置有误。")?;
             if folder == "Reports" || folder["Reports/".len()..].contains('/') {
@@ -207,6 +220,8 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
     };
     let undone = if entry.kind == "map" && entry.action == "import" {
         crate::maps::package::undo_import(data, studio, entry, round)?
+    } else if entry.kind == "deck" {
+        crate::decks::undo(data, studio, entry, &mut log)?
     } else if entry.kind == "report" && entry.action == "typeset" {
         crate::reports::undo_typeset(data, studio, entry)?
     } else {

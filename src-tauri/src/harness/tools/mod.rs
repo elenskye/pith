@@ -233,7 +233,8 @@ impl Toolbox {
     }
 
     fn allowed_pith(&self) -> impl Iterator<Item = &'static PithSpec> + '_ {
-        self.pith.iter().copied().filter(|s| self.permitted(&s.name))
+        self.pith.iter().copied().filter(|s| self.permitted(&s.name)
+            && (self.project || !matches!(s.name.as_str(), "pith_deck_write" | "pith_deck_publish")))
     }
 
     /// 写的工具现在的档（工具箱里没有它、不是权限管的：None）
@@ -380,7 +381,10 @@ impl Toolbox {
                 return ToolSpec { name, description: r.description, input_schema: r.params };
             }
             let t = self.engine_tools().find(|t| t.name() == name).expect("工具箱中的引擎工具");
-            let (description, input_schema) = self.engine.for_model(t, vision);
+            let (description, mut input_schema) = self.engine.for_model(t, vision);
+            if self.project && name == "ppt_create" {
+                input_schema["properties"]["deck"] = serde_json::json!({"type":"string","description":"Decks 稿名或草稿引用"});
+            }
             ToolSpec { name, description, input_schema }
         }).collect()
     }

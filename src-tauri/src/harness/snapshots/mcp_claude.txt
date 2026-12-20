@@ -514,6 +514,116 @@
     }
   },
   {
+    "description": "列出演示稿；指定 deck 查看版本、草稿、底稿、大纲和设计说明。",
+    "name": "pith_decks",
+    "parameters": {
+      "properties": {
+        "deck": {
+          "description": "稿名或 Decks/<名>",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "description": "写入演示稿的大纲或设计说明全文，可撤回。\n\n这一期只在项目对话里写。",
+    "name": "pith_deck_write",
+    "parameters": {
+      "properties": {
+        "deck": {
+          "description": "稿名或 Decks/<名>",
+          "type": "string"
+        },
+        "file": {
+          "description": "稿件",
+          "enum": [
+            "大纲.md",
+            "设计说明.md"
+          ],
+          "type": "string"
+        },
+        "markdown": {
+          "description": "Markdown 全文",
+          "type": "string"
+        },
+        "model": {
+          "description": "官方模型编号",
+          "type": "string"
+        }
+      },
+      "required": [
+        "deck",
+        "file",
+        "markdown",
+        "model"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "与留底比较站主稿。各节 data.next 为空才算读完；续取时把其中一个游标原样传给 after。\n\n没读全的位置在 incomplete 中，先告诉站主。",
+    "name": "pith_deck_readback",
+    "parameters": {
+      "properties": {
+        "after": {
+          "description": "data.next 中的游标",
+          "type": "string"
+        },
+        "deck": {
+          "description": "稿名或 Decks/<名>",
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "description": "每节最多几条",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "version": {
+          "description": "版本号，默认最新",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deck"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "交出最新修订为新版本，或丢掉草稿；都能撤回。\n\n这一期只在项目对话里交稿。",
+    "name": "pith_deck_publish",
+    "parameters": {
+      "properties": {
+        "action": {
+          "default": "publish",
+          "enum": [
+            "publish",
+            "discard"
+          ],
+          "type": "string"
+        },
+        "draft": {
+          "description": "最新草稿引用",
+          "type": "string"
+        },
+        "model": {
+          "description": "官方模型编号",
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft",
+        "model"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "description": "写入或覆盖报告里的一份 Markdown。文件夹不存在时新建。\n\n每次写一份全文，可写大纲.md、参考文献.md 或一章稿件。写入记进 Studio 日志，可撤回。",
     "name": "pith_report_write",
     "parameters": {
@@ -566,7 +676,7 @@
     }
   },
   {
-    "description": "站主改过排出的 Word 报告后，与留底原样副本比较，列出文字（含章节对应）、格式、样式、页面、批注、修订和全文统一候选。\n\n用 Reports/<报告名>/.pith/pristine/ 里的原样副本和外面站主稿比较，完全由程序完成、不调模型。version 省略时读回最新一版。这一版没有留底（站主另存为的）时跟更低最近一版的留底比，data.compared_with 是那一版的版本号。Word 正开着该版时照常读磁盘上的内容。有修订先在内存接受再比较，修订单独列出。正文和表格改动会标上章节 Markdown 文件名（chapter），第一章前面标题、封面里来自大纲 YAML 的改动标 大纲.md。新增段按相邻段定位，章界不明时标出。批注当修改意见、不当正文；标出「全文统一」候选时问站主存派生模板还是只记本篇格式备注。各节全部读完才记下站主稿的内容指纹，之后内容未再改动即可重排。续取时沿用 version，把最新 data.next 里的一条原样传给 after，直到 next 为空。稿件在续取期间变动时，从头读回。",
+    "description": "站主改过排出的 Word 报告后，与留底原样副本比较，列出文字（含章节对应）、格式、样式、页面、批注、修订和全文统一候选。\n\n用 Reports/<报告名>/.pith/pristine/ 里的原样副本和外面站主稿比较，完全由程序完成、不调模型。version 省略时读回最新一版。这一版没有留底（站主另存为的）时跟更低最近一版的留底比，data.compared_with 是那一版的版本号。Word 正开着该版时照常读磁盘上的内容。有修订先在内存接受再比较，修订单独列出。正文和表格改动会标上章节 Markdown 文件名（chapter），第一章前面标题、封面里来自大纲 YAML 的改动标 大纲.md。新增段按相邻段定位，章界不明时标出。批注当修改意见、不当正文；标出「全文统一」候选时问站主存派生模板还是只记本篇格式备注。各节全部读完才记下站主稿的文件 SHA-256，之后内容未再改动即可重排。续取时沿用 version，把最新 data.next 里的一条原样传给 after，直到 next 为空。稿件在续取期间变动时，从头读回。",
     "name": "pith_report_readback",
     "parameters": {
       "properties": {

@@ -64,7 +64,14 @@ impl Toolbox {
         };
         // 下一个计算的编号（用到才数）
         let mut calc_next: Option<u32> = None;
+        let readback = calls.iter().any(|(_, name, _)| matches!(name.as_str(), "pith_deck_readback" | "pith_report_readback"));
         for (i, (_, name, input)) in calls.iter().enumerate() {
+            if readback && (matches!(name.as_str(), "pith_deck_publish" | "pith_report_typeset" | "delegate")
+                || ctx.env.deck_target(name, input).is_ok_and(|target| target.is_some()))
+            {
+                results[i] = Some(ToolOut::error("读回单独调，看完结果再改。"));
+                continue;
+            }
             if ctx.cancel.load(Ordering::SeqCst) {
                 results[i] = Some(ToolOut::error("已停止，工具没有执行。"));
                 continue;
@@ -245,8 +252,12 @@ impl Toolbox {
                     shown["show"] = serde_json::json!(["check"]);
                 }
                 let (kind, what) = engine_step(n, &shown, writer);
-                match ctx.env.engine(n, input, ctx.model.spec().vision(), !self.delegated) {
-                    Ok(said) => ToolOut { artifacts: said.artifacts, ..ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images) },
+                match ctx.env.engine(n, input, ctx.model.spec().vision(), !self.delegated, &crate::harness::writer_model(ctx)) {
+                    Ok(said) => {
+                        let what = said.data["draft"].as_str().and_then(|reference| crate::decks::split_ref(reference).ok())
+                            .map_or(what, |(deck, _)| format!("改草稿 · {deck}"));
+                        ToolOut { artifacts: said.artifacts, change: said.change, ..ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images) }
+                    }
                     Err(e) => ToolOut::error(e),
                 }
             }
@@ -329,6 +340,8 @@ fn pith_step(name: &str, input: &Value, data: &Value) -> (&'static str, String) 
         "pith_skills" if s("name").is_empty() => ("lib", "看了技能名录".into()),
         "pith_skills" if !s("file").is_empty() => ("read", format!("读了 {} 的 {}", short(&s("name"), 30), short(&s("file"), 30))),
         "pith_skills" => ("read", format!("读了技能 {}", short(&s("name"), 30))),
+        "pith_decks" => ("lib", if s("deck").is_empty() { "看了演示稿目录".into() } else { format!("看了演示稿 {}", s("deck")) }),
+        "pith_deck_readback" => ("read", format!("读回了 {}", s("deck"))),
         "pith_read" => ("read", format!("读了 {}", short(&s("target"), 40))),
         "pith_format_spec" | "pith_format_plan" | "pith_format_apply" => format_step(name, input),
         _ => {

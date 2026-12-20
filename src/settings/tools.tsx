@@ -1,11 +1,14 @@
 // 工具的小图标（说明书和改动行共用）：照名字的前缀挑一个 Lucide。
-import { BookOpen, Calculator, FilePen, FileText, FileType, FolderSearch, Globe, Map, NotebookPen, Save, Library, ListChecks, MessageCircleQuestionMark, Quote, Sheet, SlidersHorizontal, Sparkles, Terminal, Wrench, type LucideIcon } from "lucide-react";
+import { BookOpen, Calculator, FilePen, FileText, FileType, FolderSearch, Globe, Map, NotebookPen, Presentation, Save, Library, ListChecks, MessageCircleQuestionMark, Quote, Sheet, SlidersHorizontal, Sparkles, Terminal, Wrench, type LucideIcon } from "lucide-react";
 
 const TOOL_ICONS: [RegExp, LucideIcon][] = [
   [/^(?:pith_)?library_|zotero|^pith_citation$/, Library],
   [/^(?:kb_(?:search|read)|pith_(?:search|read|read_source|activate))$/, BookOpen],
   [/^pith_map_/, Map],
   [/^pith_(?:report|format)_/, FileType],
+  [/^pith_deck_publish$/, Save],
+  [/^pith_deck_write$|^deck_draft$/, FilePen],
+  [/^pith_deck|^ppt_/, Presentation],
   [/^pith_(?:save_note|merge_notes|supersede)$/, NotebookPen],
   [/^pith_save_chat$/, Save],
   [/^(?:pith_)?web_|search/, Globe],

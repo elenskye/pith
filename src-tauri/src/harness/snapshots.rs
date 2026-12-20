@@ -44,8 +44,13 @@ fn tool_snapshots_and_budgets() {
     let names: Vec<_> = engine.tools.iter().filter(|tool| tool.engine == "ppt").map(|tool| tool.name().to_string()).collect();
     assert_eq!(names.len(), 9);
     assert!(loaded.preload(&names).is_empty());
+    let decks = ["pith_decks", "pith_deck_write", "pith_deck_readback", "pith_deck_publish"].map(str::to_string);
+    assert!(loaded.preload(&decks).is_empty());
     let loaded_specs = definitions(loaded.specs());
-    assert!(names.iter().all(|n| loaded_specs.iter().any(|s| s["name"] == *n)));
+    assert!(names.iter().chain(decks.iter()).all(|n| loaded_specs.iter().any(|s| s["name"] == *n)));
+    for spec in loaded_specs.iter().filter(|s| decks.iter().any(|n| s["name"] == *n)) {
+        assert!(weight(spec) <= 1000, "{} 单件超预算", spec["name"]);
+    }
     eprintln!("PPT 预带：{} 件 / {ppt_tokens} token", ppt_specs.len());
     let dir = crate::db::tests::temp_dir("tool-snapshots");
     let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
@@ -107,7 +112,7 @@ fn tool_snapshots_and_budgets() {
 #[test]
 fn all_pith_tools_have_summaries() {
     let specs = crate::pith_tools::manifest();
-    assert_eq!(specs.len(), 39);
+    assert_eq!(specs.len(), 43);
     for spec in specs {
         assert!(spec.summary.as_ref().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 30 && !s.contains('\n')), "{}", spec.name);
     }

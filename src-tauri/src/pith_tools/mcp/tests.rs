@@ -75,7 +75,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .filter(is_pith)
                 .count(),
             // 3.4.0 第 2 期：外部默认多 pith_library_item、pith_web_fetch、pith_web_find（搜和改文献库的默认关）
-            26
+            30
         );
         assert_eq!(
             request(&mut client, "tools/call", json!({"name":"pith_search","arguments":{"q":"抽样"}}))["result"]["isError"],
@@ -122,7 +122,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
         // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）、花钱的联网搜、改文献库的六个（3.4.0 第 2 期）
-        assert_eq!(tools.iter().filter(is_pith).count(), 26);
+        assert_eq!(tools.iter().filter(is_pith).count(), 30);
         let hidden = |name: &str| name == "pith_map_patch" || crate::pith_tools::spec(name).is_some_and(access::paid) || crate::pith_tools::LIBRARY_WRITES.contains(&name);
         assert!(!tools.iter().any(|t| hidden(t["name"].as_str().unwrap())));
         let shown = manifest().iter().filter(|s| !hidden(&s.name));
@@ -142,6 +142,9 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                     "pith_merge_notes",
                     "pith_supersede",
                     "pith_map_edit",
+                    "pith_deck_write",
+                    "pith_deck_readback",
+                    "pith_deck_publish",
                     "pith_report_write",
                     "pith_report_typeset",
                     "pith_report_readback",
@@ -164,7 +167,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .examples
                 .iter()
                 .find(|example| example.expect.error.is_none())
-                .unwrap();
+                .unwrap_or(&spec.examples[0]);
             let mut args = example.args.clone();
             if args["rev"] == "<从 pith_map_read 复制的 rev>" {
                 let read = request(&mut client, "tools/call", json!({"name":"pith_map_read","arguments":{"map":args["map"]}}));
@@ -176,6 +179,10 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 json!({"name":spec.name,"arguments":args}),
             );
             let result = &reply["result"];
+            if example.expect.error.is_some() {
+                assert_eq!(result["isError"], true, "{}: {reply}", spec.name);
+                continue;
+            }
             assert_eq!(result["isError"], false, "{}: {reply}", spec.name);
             assert!(
                 result["structuredContent"].is_object(),
@@ -203,7 +210,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         gui.with_db(|c| {
             // pith_map_read 多调了一次：给 pith_map_edit 的样例取 rev
             let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = CASE tool WHEN 'pith_map_read' THEN 2 ELSE 1 END AND last_at IS NOT NULL";
-            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 26);
+            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 30);
             Ok(())
         }).unwrap();
 
@@ -269,7 +276,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         let list = request(&mut client, "tools/list", json!({}));
         let list = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.iter().filter(is_pith).count(), 25);
+        assert_eq!(list.iter().filter(is_pith).count(), 29);
         assert!(list.iter().all(|tool| tool["name"] != "pith_save_note"));
         let off = request(
             &mut client,

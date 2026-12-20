@@ -82,6 +82,7 @@ pub struct ChatEnv<'a> {
     pub pen: Mutex<Option<crate::project::workers::Pen>>,
     /// 同一回的并行子代理共用一支笔，项目文件仍逐次写回。
     pub file_write: Mutex<()>,
+    pub deck_entries: Mutex<std::collections::HashMap<String, String>>,
     /// 这段对话的标题（别的对话等笔时写在状态行上）
     pub title: String,
 }
@@ -146,6 +147,24 @@ fn decide_card(view: &Arc<Mutex<LiveView>>, signal: &Slot, card: &AskCard, cance
 }
 
 impl ChatEnv<'_> {
+    fn deck_target_in(&self, studio: &crate::Studio, name: &str, input: &Value) -> Result<Option<String>, String> {
+        if self.files.is_none() { return Ok(None); }
+        if name == "ppt_create" {
+            return input.get("deck").map(|d| d.as_str().map(str::to_string)
+                .ok_or("deck 要写稿名或草稿引用。".to_string())).transpose();
+        }
+        if !matches!(name, "ppt_edit" | "ppt_object" | "ppt_chart") { return Ok(None); }
+        let Some(file) = input["file"].as_str().map(str::trim) else { return Ok(None); };
+        let caller = self.engine.get_or_init(|| (self.make_engine)());
+        let found = if file.starts_with("Decks/") {
+            crate::decks::locate(studio, file)
+        } else {
+            let path = (caller.resolve)(file)?;
+            crate::decks::locate(studio, &path.to_string_lossy())
+        };
+        found.map(|l| l.map(|l| l.reference).map_err(|e| e.to_string())).transpose()
+    }
+
     fn web(&self, interactive: bool) -> &crate::web::Web {
         let web = if interactive { &self.web } else { &self.silent_web };
         web.get_or_init(|| (self.make_web)(interactive))
@@ -539,7 +558,11 @@ impl Env for ChatEnv<'_> {
         })
     }
 
-    fn engine(&self, name: &str, input: &Value, vision: bool, interactive: bool) -> Result<crate::engines::Said, String> {
+    fn deck_target(&self, name: &str, input: &Value) -> Result<Option<String>, String> {
+        self.deck_target_in(&self.state.studio(), name, input)
+    }
+
+    fn engine(&self, name: &str, input: &Value, vision: bool, interactive: bool, model: &str) -> Result<crate::engines::Said, String> {
         let stop = || self.cancel.load(std::sync::atomic::Ordering::SeqCst);
         let ask = |card: &AskCard| self.confirm(card) && crate::engines::has(name);
         let confirm: Option<&dyn Fn(&AskCard) -> bool> = interactive.then_some(&ask);
@@ -548,6 +571,73 @@ impl Env for ChatEnv<'_> {
         let writes = caller.catalog.get(name).is_some_and(|t| t.writes);
         if writes && self.files.is_none() {
             return Err(format!("{name} 会出新文件，只在项目里的对话用。"));
+        }
+        let studio = writes.then(|| self.state.studio());
+        if let Some(studio) = studio && let Some(reference) = self.deck_target_in(&studio, name, input)? {
+            use crate::decks::{self, draft::Target, Who, Rejected};
+            use harness::perms::{self, Undo, Level, Row, ChangeItem, Plan};
+            if input.get(crate::engines::SAVE_AS).is_some() {
+                return Err("受控演示草稿不能用 save_as，做完用 pith_deck_publish 交稿。".into());
+            }
+            let preview = input["check_only"] == true;
+            let deck = if reference.starts_with("Decks/") && reference[6..].contains('/') {
+                decks::split_ref(&reference).map_err(|e| e.to_string())?.0
+            } else { decks::name_arg(&reference).map_err(|e| e.to_string())? };
+            let level = perms::level_of(&super::perms::load(self.state), "deck_draft", Undo::Studio);
+            if level == Level::Never { return Err("站主关了「改演示草稿」。".into()); }
+            if !preview {
+                match level {
+                    Level::Ask if !interactive => return Err("改演示草稿要站主确认，子代理做不了；由主模型来问。".into()),
+                    Level::Ask => {
+                        let card = Plan { tool: "deck_draft".into(), title: format!("改草稿 · {deck}"),
+                            items: vec![ChangeItem { id: "1".into(), target: deck.into(), field: "改草稿".into(), ..Default::default() }],
+                            ..Default::default() }.card();
+                        if !self.gate.as_ref().and_then(|g| g.decide(&card, self.cancel))
+                            .is_some_and(|a| !a.skipped && a.checked.iter().any(|id| id == "1")) {
+                            return Err("站主没要这次的改动，草稿没改。".into());
+                        }
+                        if !self.change_enabled("deck_draft")? { return Err(perms::disabled("deck_draft")); }
+                    }
+                    Level::Auto | Level::Never => {}
+                }
+            }
+            let key = decks::normalized(deck);
+            let merge = held(&self.deck_entries).get(&key).cloned();
+            if self.state.studio() != studio { return Err("Studio 换了位置，重新来一次。".into()); }
+            let target = if name == "ppt_create" {
+                Target::Create { deck: &reference, template: input["template"].as_str().unwrap_or("Pith 默认") }
+            } else { Target::Edit { file: &reference } };
+            let mut said = None;
+            let drafted = crate::net::linked(self.cancel, |cancel| decks::draft::write(
+                &self.state.paths.root, &studio, Who { client: "pith", model, merge: merge.as_deref() },
+                target, cancel, preview, |file| {
+                    let mut out = caller.call_with_file(name, input, vision, &stop, confirm, file.map(|p| (reference.as_str(), p)))?;
+                    let bytes = if preview || out.outputs.is_empty() { Vec::new() }
+                        else if out.outputs.len() == 1 && out.outputs[0].filename.ends_with(".pptx") {
+                            out.outputs.pop().unwrap().bytes
+                        } else { return Err("引擎须交回一份 .pptx。".into()); };
+                    out.outputs.clear();
+                    out.source = None;
+                    said = Some(out);
+                    Ok(bytes)
+                }));
+            let drafted = match drafted {
+                Ok(d) => d,
+                Err(Rejected::NoOutput) if said.is_some() && preview => return Ok(said.unwrap()),
+                Err(e) => return Err(e.to_string()),
+            };
+            let mut said = said.unwrap();
+            let deck = decks::split_ref(&drafted.reference).map_err(|e| e.to_string())?.0;
+            let base = drafted.base.map_or("无底稿".into(), |v| format!("底稿 v{v}"));
+            said.text.push_str(&format!("\n\n草稿引用：`{}`（{base}）。接着用这个引用读、改，做完用 pith_deck_publish 交稿。", drafted.reference));
+            for note in drafted.notices { said.text.push_str(&format!("\n{note}")); }
+            said.data["draft"] = json!(drafted.reference);
+            held(&self.deck_entries).insert(key, drafted.entry.clone());
+            if drafted.new_entry {
+                said.change = Some(Row { id: drafted.entry.clone(), tool: "deck_draft".into(), summary: format!("改草稿 · {deck}"),
+                    undoable: true, undo: json!({"kind":"studio","entry":drafted.entry}), ..Default::default() });
+            }
+            return Ok(said);
         }
         // Word 正开着的那份（规则 4）：先给站主看改动卡，点头才写（`super::opened`）
         let word = caller.catalog.get(name).is_some_and(|t| t.engine == "word");
@@ -745,6 +835,7 @@ struct ChatHost<'a, 'b> {
 }
 
 impl crate::pith_tools::Host for ChatHost<'_, '_> {
+    fn project_decks(&self) -> bool { self.env.files.is_some() }
     fn api_model(&self) -> Option<&str> {
         Some(self.api_model)
     }
@@ -941,6 +1032,7 @@ mod tests {
             undo: None,
             pen: Mutex::new(None),
             file_write: Mutex::new(()),
+            deck_entries: Default::default(),
             title: "测试".into(),
         };
 
@@ -949,14 +1041,14 @@ mod tests {
 
         // 1. check_only 预览：不加 file_write，不拿 Pen（无真实 engine 二进制会在 caller.call 报「没有 engine」）。
         let preview_err = env
-            .engine("word_edit", &json!({ "file": "论文.docx", "check_only": true }), false, false)
+            .engine("word_edit", &json!({ "file": "论文.docx", "check_only": true }), false, false, "test")
             .unwrap_err();
         assert_eq!(preview_err, "没有 engine。");
         assert!(env.pen.lock().unwrap().is_none(), "预览不能占住项目 Pen");
 
         // 2. 子代理写 Word 正开着的文件：先拒写，不加 file_write，不拿 Pen，且文案统一。
         let open_err = env
-            .engine("word_edit", &json!({ "file": "论文.docx" }), false, false)
+            .engine("word_edit", &json!({ "file": "论文.docx" }), false, false, "test")
             .unwrap_err();
         assert!(open_err.contains("在 Word 里开着") && open_err.contains("这一步要站主确认") && open_err.contains("子代理做不了") && open_err.contains("由主模型来问"), "{open_err}");
         assert!(env.pen.lock().unwrap().is_none(), "Word 拒写不能占住项目 Pen");
@@ -1005,36 +1097,37 @@ exit "$status"
             }),
             engine: std::sync::OnceLock::new(), project: None, files: Some(files.clone()), gate: None,
             undo: Some(crate::project::undo::Recorder::new(&state.paths.root, "ppt-project", vec![proj.clone()])),
-            pen: Mutex::new(None), file_write: Mutex::new(()), title: "测试".into(),
+            pen: Mutex::new(None), file_write: Mutex::new(()),
+            deck_entries: Default::default(), title: "测试".into(),
         };
         let create = json!({"template":"Skills/pith-ppt/templates/Pith 默认.pptx","name":"汇报.pptx","pages":[{"layout":"封面","fill":[{"slot":"标题","text":"原稿"}]}]});
-        let out = env.engine("ppt_create", &create, false, false).unwrap();
+        let out = env.engine("ppt_create", &create, false, false, "test").unwrap();
         assert_eq!(out.artifacts, ["汇报.pptx"]);
         let original = std::fs::read(&path).unwrap();
         assert!(env.undo.as_ref().unwrap().finish().is_some());
         env.undo = Some(crate::project::undo::Recorder::new(&state.paths.root, "ppt-project", vec![proj.clone()]));
         let edit = json!({"file":"汇报.pptx","edits":[{"action":"replace_text","expect":"原稿","text":"新稿"}]});
         std::fs::write(&lock, b"lock").unwrap();
-        assert!(env.engine("ppt_edit", &edit, false, false).unwrap_err().contains("PowerPoint"));
+        assert!(env.engine("ppt_edit", &edit, false, false, "test").unwrap_err().contains("PowerPoint"));
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let mut save = create.clone();
         save["save_as"] = json!("汇报.pptx");
-        assert!(env.engine("ppt_create", &save, false, false).unwrap_err().contains("PowerPoint"));
+        assert!(env.engine("ppt_create", &save, false, false, "test").unwrap_err().contains("PowerPoint"));
         let mut preview = edit.clone();
         preview["check_only"] = json!(true);
-        env.engine("ppt_edit", &preview, false, false).unwrap();
+        env.engine("ppt_edit", &preview, false, false, "test").unwrap();
         std::fs::remove_file(&lock).unwrap();
         std::fs::write(&late, b"").unwrap();
-        assert!(env.engine("ppt_edit", &edit, false, false).unwrap_err().contains("PowerPoint"));
+        assert!(env.engine("ppt_edit", &edit, false, false, "test").unwrap_err().contains("PowerPoint"));
         assert_eq!(std::fs::read(&path).unwrap(), original);
         std::fs::remove_file(&late).unwrap();
         std::fs::remove_file(&lock).unwrap();
-        let out = env.engine("ppt_edit", &edit, false, false).unwrap();
+        let out = env.engine("ppt_edit", &edit, false, false, "test").unwrap();
         assert_eq!(out.artifacts, ["汇报.pptx"]);
         assert_ne!(std::fs::read(&path).unwrap(), original);
-        let out = env.engine("ppt_read", &json!({"file":"汇报.pptx","pages":"1","images":true}), false, false).unwrap();
+        let out = env.engine("ppt_read", &json!({"file":"汇报.pptx","pages":"1","images":true}), false, false, "test").unwrap();
         assert!(out.text.contains("新稿") && out.images.is_empty(), "{}", out.text);
-        let out = env.engine("ppt_pages", &json!({"file":"汇报.pptx","show":["images","overview"]}), false, false).unwrap();
+        let out = env.engine("ppt_pages", &json!({"file":"汇报.pptx","show":["images","overview"]}), false, false, "test").unwrap();
         assert!(out.images.is_empty(), "不能看图的模型只做体检");
         let round = env.undo.as_ref().unwrap().finish().unwrap();
         assert_eq!(crate::project::undo::undo(&state.paths.root, &round, false).unwrap(), crate::project::undo::Undone::Done(1));
@@ -1045,13 +1138,14 @@ exit "$status"
         for save in [deck.join("new.pptx").to_string_lossy().into_owned(), "link/new.pptx".into(), "../../Decks/汇报/new.pptx".into()] {
             let mut args = create.clone();
             args["save_as"] = json!(save);
-            assert!(env.engine("ppt_create", &args, false, false).is_err());
+            assert!(env.engine("ppt_create", &args, false, false, "test").is_err());
         }
         assert_eq!(std::fs::read_dir(&deck).unwrap().count(), 0);
         let final_deck = deck.join("汇报-v1.pptx");
         std::fs::write(&final_deck, &original).unwrap();
         let attached = crate::engines::Scope {
             files: None,
+            decks: None,
             attachments: vec![crate::chat::refs::Ref { kind: "file".into(), uid: "ATT-1".into(), title: "汇报-v1.pptx".into(), path: Some(final_deck.to_string_lossy().into_owned()), image: None }],
         };
         let readonly = crate::engines::Caller {
@@ -1067,8 +1161,205 @@ exit "$status"
             readonly.call(tool, &args, false, &|| false, None).unwrap();
         }
         env.files = None;
-        assert!(env.engine("ppt_create", &create, false, false).unwrap_err().contains("只在项目"));
+        assert!(env.engine("ppt_create", &create, false, false, "test").unwrap_err().contains("只在项目"));
         assert!(!Toolbox::for_chat_with(catalog.clone(), false).with_all_loaded().has("ppt_create"));
+    }
+
+    #[test]
+    fn controlled_deck_through_chat_and_tools() {
+        use harness::perms::{Level, Row};
+        let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else { return };
+        let catalog = Arc::new(catalog);
+        let dir = crate::db::tests::temp_dir("env-deck");
+        let state = AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+        let studio = state.studio();
+        let project = studio.projects().join("测试");
+        std::fs::create_dir(&project).unwrap();
+        let version = studio.decks().join("Cafe/Cafe-v1.pptx");
+        let files = Arc::new(crate::project::read::Files::new(vec![(project.clone(), true)]));
+        let scope = crate::engines::Scope {
+            files: Some(files.clone()), decks: Some(studio.clone()),
+            attachments: vec![crate::chat::refs::Ref { kind: "file".into(), uid: "ATT-1".into(), title: "Cafe-v1.pptx".into(),
+                path: Some(version.to_string_lossy().into_owned()), image: None }],
+        };
+        let cancel = AtomicBool::new(false);
+        let toolbox = Toolbox::for_chat_with(catalog.clone(), true).with_all_loaded();
+        let mut env = ChatEnv {
+            state: &state, app: None, conversation: None, cancel: &cancel,
+            backfill: Box::new(|| {}), make_web: Box::new(|_| panic!("不该调 web")),
+            web: Default::default(), silent_web: Default::default(),
+            make_engine: Box::new(|| crate::engines::Caller {
+                catalog: catalog.clone(), resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, id))),
+                mathpix: Box::new(|| None), meter: None, images: dir.join("images"), ledger: Some("off".into()),
+            }),
+            engine: Default::default(), project: None, files: Some(files), gate: None, undo: None,
+            pen: Default::default(), file_write: Default::default(), deck_entries: Default::default(), title: "测试".into(),
+        };
+        let create = json!({"deck":"Cafe","template":"Skills/pith-ppt/templates/Pith 默认.pptx","name":"汇报.pptx","pages":[{"layout":"封面","fill":[{"slot":"标题","text":"原稿"}]}]});
+        let set = |tool: &str, level| state.with_db(|c| super::super::perms::set_in(c, tool, level)).unwrap();
+        let run = |env: &ChatEnv<'_>, name, args: &Value| env.engine(name, args, false, false, "test");
+        let tool = |env: &ChatEnv<'_>, name, args: &Value| env.pith(name, args, false, "test").unwrap();
+        let mut preview = create.clone();
+        preview["check_only"] = json!(true);
+        let out = run(&env, "ppt_create", &preview).unwrap();
+        assert!(out.text.contains("预览") && out.change.is_none());
+        assert!(!studio.decks().join("Cafe").exists());
+        set("deck_draft", Level::Never);
+        assert!(run(&env, "ppt_create", &create).unwrap_err().contains("关了"));
+        set("deck_draft", Level::Ask);
+        assert!(run(&env, "ppt_create", &create).unwrap_err().contains("子代理"));
+        let view = Arc::new(Mutex::new(LiveView::default()));
+        let signal = Arc::new(Mutex::new(None));
+        env.gate = Some(ChatGate { conv: "deck".into(), view: view.clone(), signal: signal.clone(),
+            message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox });
+        let other = crate::Studio::new(dir.join("other"));
+        other.ensure().unwrap();
+        let switched = std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..300 {
+                    if held(&view).ask.is_some() {
+                        state.with_db(|c| crate::metadata::put_setting(c, crate::studio::HOME_KEY, other.root.to_str())).unwrap();
+                        *held(&signal) = Some(Signal::Answer(Answer { checked: vec!["1".into()], ..Default::default() }));
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                cancel.store(true, Ordering::SeqCst);
+            });
+            env.engine("ppt_create", &create, false, true, "test")
+        });
+        state.with_db(|c| crate::metadata::put_setting(c, crate::studio::HOME_KEY, None)).unwrap();
+        assert!(switched.unwrap_err().contains("Studio 换了位置，重新来一次。"));
+        assert!(!other.decks().join("Cafe").exists());
+        let first = std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..300 {
+                    if let Some(card) = held(&view).ask.as_ref() {
+                        assert_eq!(card.tool, "deck_draft");
+                        assert_eq!(card.changes[0].target, "Cafe");
+                        *held(&signal) = Some(Signal::Answer(Answer { checked: vec!["1".into()], ..Default::default() }));
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                cancel.store(true, Ordering::SeqCst);
+                panic!("没等到改草稿卡");
+            });
+            env.engine("ppt_create", &create, false, true, "test").unwrap().change.unwrap()
+        });
+        set("deck_draft", Level::Auto);
+        assert_eq!(first.summary, "改草稿 · Cafe");
+        let draft = |r| format!("Decks/Cafe/草稿-r{r}.pptx");
+        let edit = |file: &str, before, after| json!({"file":file,"edits":[{"action":"replace_text","expect":before,"text":after}]});
+        let mut look = edit(&draft(1), "原稿", "预览");
+        look["name"] = json!(" ");
+        look["check_only"] = json!(true);
+        let preview = run(&env, "ppt_edit", &look).unwrap();
+        assert!(preview.change.is_none());
+        assert_eq!(preview.data["name"], draft(1));
+        let second = run(&env, "ppt_edit", &edit("Decks/cafe/草稿-r1.pptx", "原稿", "二稿")).unwrap();
+        assert!(second.text.contains(&draft(2)) && second.change.is_none());
+        let third = run(&env, "ppt_edit", &edit(&draft(2), "二稿", "三稿")).unwrap();
+        assert!(third.text.contains(&draft(3)) && third.change.is_none());
+        assert_eq!(crate::notes::log::entries(&studio).unwrap().len(), 1);
+        assert!(run(&env, "ppt_read", &json!({"file":draft(2),"pages":"1"})).is_err());
+        for (name, args) in [("ppt_read", json!({"file":draft(3),"pages":"1"})),
+            ("ppt_find", json!({"file":draft(3),"query":"三稿"})), ("ppt_pages", json!({"file":draft(3),"show":["check"]}))] {
+            run(&env, name, &args).unwrap();
+        }
+        let private = studio.decks().join("Cafe/.pith/draft/r3.pptx");
+        assert!(run(&env, "ppt_read", &json!({"file":private,"pages":"1"})).is_err());
+        assert!(env.pen.lock().unwrap().is_none());
+
+        let model = crate::gateway::mock::MockModel::scripted(crate::gateway::catalog::model("anthropic/claude-sonnet-5-5").unwrap(), vec![]);
+        let meter = crate::gateway::meter::Meter::new(&dir, 10.0);
+        let ctx = harness::Ctx { model: &model, effort: None, meter: &meter, conversation: None, env: &env,
+            cancel: &cancel, sink: &|_| {}, limits: Default::default() };
+        let one = |name: &str, args: Value, level| {
+            set(name, level);
+            let box_ = Toolbox::for_chat_with(catalog.clone(), true).with_perms(&super::super::perms::load(&state)).with_all_loaded();
+            box_.run_all(&ctx, &[("1".into(), name.into(), args)], &[], "chat").remove(0)
+        };
+        let outline = json!({"deck":"Cafe","file":"大纲.md","markdown":"# 汇报"});
+        assert!(one("pith_deck_write", outline.clone(), Level::Never).is_error);
+        let ask = one("pith_deck_write", outline.clone(), Level::Ask).ask.unwrap();
+        assert_eq!(ask.title, "写大纲 · Cafe");
+        let (_, done, row) = harness::perms::settle(&ctx, &toolbox, &ask, &Answer { checked: vec!["1".into()], ..Default::default() });
+        assert!(!done && row.is_some());
+        let design = one("pith_deck_write", json!({"deck":"Cafe","file":"设计说明.md","markdown":"# 母版"}), Level::Auto);
+        assert_eq!(design.change.unwrap().summary, "写设计说明 · Cafe");
+        let publish = json!({"draft":draft(3)});
+        assert!(one("pith_deck_publish", publish.clone(), Level::Never).is_error);
+        let ask = one("pith_deck_publish", publish.clone(), Level::Ask).ask.unwrap();
+        assert_eq!(ask.title, "交稿 · Cafe");
+        let (_, done, row) = harness::perms::settle(&ctx, &toolbox, &ask, &Answer { checked: vec!["1".into()], ..Default::default() });
+        assert!(!done);
+        let publish_id = row.unwrap().undo["entry"].as_str().unwrap().to_string();
+        set("pith_deck_publish", Level::Auto);
+        assert!(version.is_file());
+        let original = std::fs::read(&version).unwrap();
+        let alias = project.join("另名.pptx");
+        std::os::unix::fs::symlink(&version, &alias).unwrap();
+        for file in ["ATT-1", version.to_str().unwrap(), "另名.pptx", "Decks/CAFE/cafe-v1.pptx"] {
+            let path = state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, file)).unwrap();
+            assert_eq!(path.canonicalize().unwrap(), version.canonicalize().unwrap());
+        }
+        let change = edit("ATT-1", "三稿", "站主改过");
+        // 模拟站主保存成品，绕开宿主写回但仍用真引擎生成修改字节。
+        let caller = env.engine.get().unwrap();
+        let changed = caller.call("ppt_edit", &change, false, &|| false, None).unwrap().outputs.remove(0).bytes;
+        std::fs::write(&version, &changed).unwrap();
+        assert!(run(&env, "ppt_edit", &edit("ATT-1", "站主改过", "四稿")).unwrap_err().contains("先用 pith_deck_readback"));
+        let read = json!({"deck":"Cafe"});
+        let ledger = crate::engines::ledger_of(&state.paths.root, crate::agent::use_real_model());
+        let engine = catalog.engine.as_ref().unwrap();
+        engine.set_caller("claude", "ppt_readback", false, ledger.as_deref()).unwrap();
+        let outside = crate::pith_tools::Ctx::outside(&state, crate::pith_tools::Client::new("Claude"), crate::pith_tools::Origin::Local);
+        assert!(crate::pith_tools::call("pith_deck_readback", &read, &outside).unwrap_err().message.contains("ppt_readback"));
+        engine.set_caller("claude", "ppt_readback", true, ledger.as_deref()).unwrap();
+        state.with_db(|c| c.execute("INSERT INTO tool_access (family, tool, enabled) VALUES ('pith', 'pith_deck_readback', 0)", []).map(|_| ()).map_err(crate::common::err)).unwrap();
+        assert!(env.pith("pith_deck_readback", &read, false, "test").unwrap_err().message.contains("pith_deck_readback"));
+        state.with_db(|c| c.execute("UPDATE tool_access SET enabled = 1 WHERE family = 'pith' AND tool = 'pith_deck_readback'", []).map(|_| ()).map_err(crate::common::err)).unwrap();
+        set("pith_report_typeset", Level::Ask);
+        let batch_box = Toolbox::for_chat_with(catalog.clone(), true).with_perms(&super::super::perms::load(&state)).with_all_loaded();
+        let batch = batch_box.run_all(&ctx, &[
+            ("t".into(), "pith_report_typeset".into(), json!({"folder":"报告","template":"模板"})),
+            ("r".into(), "pith_deck_readback".into(), read.clone()),
+            ("w".into(), "ppt_edit".into(), edit("ATT-1", "站主改过", "四稿")),
+            ("d".into(), "delegate".into(), json!({"task":"改演示稿"})),
+        ], &[], "chat");
+        assert!(!batch[1].is_error, "{}", batch[1].output);
+        for i in [0, 2, 3] { assert!(batch[i].is_error && batch[i].ask.is_none() && batch[i].output.contains("读回单独调")); }
+        let fourth = run(&env, "ppt_edit", &edit("ATT-1", "站主改过", "四稿")).unwrap().change.unwrap();
+        let batch = toolbox.run_all(&ctx, &[
+            ("r".into(), "pith_report_readback".into(), json!({"folder":"不存在"})),
+            ("w".into(), "pith_deck_publish".into(), json!({"draft":draft(4)})),
+        ], &[], "chat");
+        assert!(batch[1].is_error && batch[1].output.contains("读回单独调"));
+        assert_ne!(fourth.id, first.id);
+        assert_eq!(std::fs::read(&version).unwrap(), changed);
+        // 起草后站主再改，交稿须先读回再丢稿。
+        std::fs::write(&version, &original).unwrap();
+        assert!(env.pith("pith_deck_publish", &json!({"draft":draft(4)}), false, "test").is_err());
+        tool(&env, "pith_deck_readback", &read);
+        let discarded = tool(&env, "pith_deck_publish", &json!({"draft":draft(4),"action":"discard"}));
+        let discarded_id = discarded.data["log_id"].as_str().unwrap();
+        assert!(crate::notes::log_undo(&state.paths.root, &studio, discarded_id).unwrap());
+        let discarded = tool(&env, "pith_deck_publish", &json!({"draft":draft(4),"action":"discard"}));
+        let fifth = run(&env, "ppt_edit", &edit("另名.pptx", "三稿", "五稿")).unwrap().change.unwrap();
+        let second = tool(&env, "pith_deck_publish", &json!({"draft":draft(5)}));
+        assert_eq!(second.data["version"], 2);
+        assert_eq!(tool(&env, "pith_decks", &read).data["latest"]["version"], 2);
+        // 依次撤去这几步，恢复第一版草稿。
+        for id in [second.data["log_id"].as_str().unwrap(), fifth.undo["entry"].as_str().unwrap(),
+            discarded.data["log_id"].as_str().unwrap(), fourth.undo["entry"].as_str().unwrap(), &publish_id] {
+            assert!(crate::notes::log_undo(&state.paths.root, &studio, id).unwrap());
+        }
+        let Row { undo, .. } = first;
+        assert!(crate::notes::log_undo(&state.paths.root, &studio, undo["entry"].as_str().unwrap()).unwrap());
+        assert!(tool(&env, "pith_decks", &read).data["draft"].is_null());
+        assert!(env.pen.lock().unwrap().is_none());
+        assert_eq!(std::fs::read_dir(&project).unwrap().count(), 1);
     }
 
     /// 引擎写回之前看快照盖不盖得住要换掉的那份：被忽略的、没有记录器（没 git）的盖不住，
@@ -1106,6 +1397,7 @@ exit "$status"
             undo: Some(crate::project::undo::Recorder::new(&root.join("data"), "p-uncovered", vec![proj_dir.clone()])),
             pen: Mutex::new(None),
             file_write: Mutex::new(()),
+            deck_entries: Default::default(),
             title: "测试".into(),
         };
         let (plain, ignored) = (proj_dir.join("a.txt"), proj_dir.join("out/r.txt"));

@@ -103,6 +103,7 @@ fn chat_env<'a>(state: &'a AppState, cancel: &'a AtomicBool, room: &'a Room) -> 
         undo: None,
         pen: Mutex::new(None),
         file_write: Mutex::new(()),
+        deck_entries: Default::default(),
         title: String::new(),
     }
 }

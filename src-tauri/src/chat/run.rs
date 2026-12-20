@@ -437,7 +437,7 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
         f.studio = Some(state.studio());
         Arc::new(f)
     });
-    let scope = crate::engines::Scope { files: files.clone(), attachments: refs::attachments(&conv.messages) };
+    let scope = crate::engines::Scope { files: files.clone(), attachments: refs::attachments(&conv.messages), decks: project.as_ref().map(|_| state.studio()) };
     // 项目里的对话多一块项目层，工具箱里没有 project_init。
     let mut toolbox = Toolbox::for_chat(project.is_some())
         .with_pith(pith_on(&state))
@@ -535,6 +535,7 @@ fn chat_env<'a>(
         undo,
         pen: Mutex::new(None),
         file_write: Mutex::new(()),
+        deck_entries: Default::default(),
         title: conv.title.clone(),
     };
     (env, general, layer)

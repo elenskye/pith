@@ -17,7 +17,7 @@ use crate::gateway::{GateError, Message, Part, SystemBlock};
 struct FakeEnv;
 
 impl Env for FakeEnv {
-    fn engine(&self, name: &str, input: &serde_json::Value, vision: bool, _interactive: bool) -> Result<crate::harness::tools::Said, String> {
+    fn engine(&self, name: &str, input: &serde_json::Value, vision: bool, _interactive: bool, _model: &str) -> Result<crate::harness::tools::Said, String> {
         let page = input.get("page").and_then(serde_json::Value::as_i64).unwrap_or(1);
         let images = if vision && name == "pdf_render" {
             vec![crate::gateway::images::Image { media_type: "image/jpeg".into(), sha256: format!("p{page}"), label: format!("PDF-3 第 {page} 页"), data: Some(std::sync::Arc::new(vec![1, 2, 3])) }]
@@ -533,7 +533,7 @@ fn live_page_images() {
     use engine_pdf::samples::Sample;
     struct PageEnv(Vec<u8>);
     impl Env for PageEnv {
-        fn engine(&self, name: &str, _input: &serde_json::Value, vision: bool, _interactive: bool) -> Result<crate::harness::tools::Said, String> {
+        fn engine(&self, name: &str, _input: &serde_json::Value, vision: bool, _interactive: bool, _model: &str) -> Result<crate::harness::tools::Said, String> {
             if name != "pdf_render" || !vision {
                 return Err("这里只有 pdf_render。".into());
             }
@@ -675,5 +675,19 @@ fn child_preload_is_filtered_and_small_windows_have_no_loader() {
     let tools = crate::pith_tools::access::defaults(crate::pith_tools::Family::Pith);
     for tb in [Toolbox::for_map(tools.clone(), &perms::Saved::new(), true), Toolbox::for_map(tools.clone(), &perms::Saved::new(), false), Toolbox::for_reader(tools, &perms::Saved::new())] {
         assert!(!tb.has("load_tools"));
+    }
+}
+
+#[test]
+fn deck_tools_follow_project_and_delegate_permissions() {
+    use super::perms::{Level, Saved};
+    for name in ["pith_deck_write", "pith_deck_publish"] {
+        for (level, main, delegated) in [(Level::Never, false, false), (Level::Ask, true, false), (Level::Auto, true, true)] {
+            let saved = Saved::from([(name.into(), level)]);
+            let project = Toolbox::for_chat(true).with_perms(&saved).with_all_loaded();
+            assert_eq!(project.has(name), main);
+            assert_eq!(project.for_delegate().with_all_loaded().has(name), delegated);
+            assert!(!Toolbox::for_chat(false).with_perms(&saved).with_all_loaded().has(name));
+        }
     }
 }

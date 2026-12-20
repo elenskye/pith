@@ -40,6 +40,7 @@ pub(super) struct VersionRecord {
     pub(super) version: u64,
     pub(super) file: String,
     pub(super) sha256: String,
+    pub(super) same_as: Option<String>,
     pub(super) fingerprint: String,
     pub(super) template: String,
     pub(super) base: Option<String>,
@@ -266,7 +267,7 @@ pub(super) fn publish(
 impl VersionRecord {
     pub(super) fn recover(version: u64, file: &str, pristine: &[u8], cancel: &Cancel) -> Result<Self, Rejected> {
         Ok(Self {
-            version, file: file.into(), sha256: sha256_hex(pristine),
+            version, file: file.into(), sha256: sha256_hex(pristine), same_as: None,
             fingerprint: fingerprint(pristine, cancel)?,
             template: String::new(), base: None, base_version: None,
             chapters: BTreeMap::new(), chapter_ranges: Vec::new(), typeset_at: String::new(),
@@ -286,16 +287,6 @@ fn fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<String, Rejected> {
         } else {
             "算不出报告内容指纹。".into()
         }))
-}
-
-/// 打不开的稿（WPS 另存、Strict Open XML、坏了）交回 `None`
-fn content_fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<Option<String>, Rejected> {
-    let Ok(doc) = Document::open(bytes) else { return Ok(None) };
-    match readback::fingerprint(&doc, cancel) {
-        Ok(fp) => Ok(Some(fp.value)),
-        Err(_) if cancel.is_cancelled() => Err(Rejected::Failed("排版已取消。".into())),
-        Err(_) => Ok(None),
-    }
 }
 
 /// 比 `version` 低的最近一份留底：（版本号, 文件名）
@@ -342,6 +333,7 @@ pub(super) fn borrowed(
     entry.version = version;
     entry.file = filename.into();
     entry.sha256 = sha256_hex(&bytes);
+    entry.same_as = None;
     // 旧记录没有留底文件名。只在基准一致时保留读回状态，章节段号从同一份留底取。
     let previous = known.filter(|old| old.fingerprint == entry.fingerprint);
     entry.read_back = previous.and_then(|old| old.read_back.clone());
@@ -360,35 +352,47 @@ pub(super) fn check_before_typeset(
         return Err(Rejected::Locked(version));
     }
     let filename = path.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;
-    if !record.get(version).is_some_and(|entry| entry.file == filename) {
-        let entry = match read_pristine(dir, filename)? {
-            Some(pristine) => VersionRecord::recover(version, filename, &pristine, cancel)?,
-            // 不是 Pith 排的这一版跟更低那一版的留底比：内容一样放行，不一样先读回
-            None => match borrowed(dir, name, version, filename, record, cancel)? {
-                Some((entry, _, _)) => entry,
-                None => return Ok(()),
-            },
-        };
-        record.upsert(entry);
-    }
+    let own = read_pristine(dir, filename)?;
+    let known = record.get(version).is_some_and(|entry| entry.file == filename);
+    let original = match own {
+        Some(pristine) => {
+            if !known {
+                record.upsert(VersionRecord::recover(version, filename, &pristine, cancel)?);
+            }
+            Some(pristine)
+        }
+        None => match borrowed(dir, name, version, filename, record, cancel)? {
+            Some((entry, bytes, _)) => {
+                record.upsert(entry);
+                Some(bytes)
+            }
+            None if !known => return Ok(()),
+            None => None,
+        },
+    };
     let entry = record.get_mut(version).unwrap();
     let bytes = fs::read(&path)
         .map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?;
     let file_sha = sha256_hex(&bytes);
-    if file_sha == entry.sha256 {
+    if original.as_ref().is_some_and(|b| sha256_hex(b) == file_sha)
+        || original.is_none() && file_sha == entry.sha256
+        || entry.same_as.as_ref() == Some(&file_sha)
+    {
         return Ok(());
     }
-    // 打不开也按改过退回：读回会说清是什么原因
-    let Some(fp) = content_fingerprint(&bytes, cancel)? else {
-        return Err(Rejected::Edited(version));
-    };
-    if fp == entry.fingerprint {
+    if entry.read_back.as_deref() == Some(file_sha.as_str()) {
+        return Ok(());
+    }
+    // 指纹不含列宽、图片尺寸等排版改动，用读回结果逐项判断。
+    if let Some(original) = original
+        && let (Ok(original), Ok(file)) = (Document::open(&original), Document::open(&bytes))
+        && readback::run(&original, &file, &Default::default(), cancel).is_ok_and(|r| r.same_content)
+    {
+        entry.same_as = Some(file_sha.clone());
         entry.sha256 = file_sha;
         return Ok(());
     }
-    if entry.read_back.as_deref() == Some(fp.as_str()) {
-        return Ok(());
-    }
+    if cancel.is_cancelled() { return Err(Rejected::Failed("排版已取消。".into())); }
     Err(Rejected::Edited(version))
 }
 

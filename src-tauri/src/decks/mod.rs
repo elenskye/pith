@@ -1,1 +1,322 @@
+//! 演示稿的受控草稿、交稿和读回。
 pub(crate) mod templates;
+pub(crate) mod draft;
+pub(crate) mod publish;
+pub(crate) mod readback;
+pub(crate) mod text;
+mod gate;
+mod record;
+pub(crate) use record::undo;
+
+#[cfg(test)]
+mod tests;
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use engine_core::Cancel;
+use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
+
+use crate::Studio;
+
+#[derive(Debug)]
+pub(crate) enum Rejected {
+    NoOutput,
+    Invalid,
+    Missing,
+    Edited(u64),
+    Locked(u64),
+    Stale(String),
+    Conflict(String),
+    Refused(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoOutput => f.write_str("没有生成演示文稿。"),
+            Self::Invalid => f.write_str("稿名、引用或参数有误。"),
+            Self::Missing => f.write_str("找不到这份稿或版本。"),
+            Self::Edited(v) => write!(f, "v{v} 站主改过，先用 pith_deck_readback 读回。"),
+            Self::Locked(v) => write!(f, "先在 PowerPoint 里保存并关掉 v{v}。"),
+            Self::Stale(m) | Self::Conflict(m) | Self::Refused(m) | Self::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+impl From<io::Error> for Rejected {
+    fn from(e: io::Error) -> Self { Self::Failed(e.to_string()) }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Who<'a> {
+    pub(crate) client: &'a str,
+    pub(crate) model: &'a str,
+    pub(crate) merge: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind { Draft(u64), Version(u64) }
+
+#[derive(Debug)]
+pub(crate) struct Located {
+    pub(crate) kind: Kind,
+    pub(crate) path: PathBuf,
+    pub(crate) reference: String,
+}
+
+pub(crate) fn normalized(name: &str) -> String {
+    name.nfc().flat_map(char::to_uppercase).flat_map(char::to_lowercase).nfc().collect()
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', '\0'])
+        && !name.strip_prefix("草稿-r").is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn number(s: &str, prefix: &str) -> Option<u64> {
+    let digits = s.strip_prefix(prefix)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    digits.parse::<u64>().ok().filter(|n| *n > 0)
+}
+
+fn real_dir(path: &Path, create: bool) -> Result<bool, Rejected> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_dir() => Ok(true),
+        Ok(_) => Err(Rejected::Invalid),
+        Err(e) if e.kind() == ErrorKind::NotFound && create => {
+            match fs::create_dir(path) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => real_dir(path, false),
+                Err(e) => Err(e.into()),
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(crate) fn name_arg(raw: &str) -> Result<&str, Rejected> {
+    let name = raw.strip_prefix("Decks/").unwrap_or(raw);
+    if !valid_name(name) { return Err(Rejected::Invalid); }
+    Ok(name)
+}
+
+fn folder(studio: &Studio, name: &str, create: bool) -> Result<(String, PathBuf), Rejected> {
+    if !valid_name(name) || !real_dir(&studio.root, false)? { return Err(Rejected::Invalid); }
+    let root = studio.decks();
+    if !real_dir(&root, create)? { return Err(Rejected::Missing); }
+    let key = normalized(name);
+    let entries = fs::read_dir(&root)?.collect::<io::Result<Vec<_>>>()?;
+    let mut matches = entries.into_iter().filter(|e| normalized(&e.file_name().to_string_lossy()) == key);
+    let actual = match matches.next() {
+        Some(e) => {
+            if matches.next().is_some() || !e.file_type()?.is_dir() { return Err(Rejected::Invalid); }
+            e.file_name().into_string().map_err(|_| Rejected::Invalid)?
+        }
+        None if create => name.into(),
+        None => return Err(Rejected::Missing),
+    };
+    let dir = root.join(&actual);
+    if !real_dir(&dir, create)? { return Err(Rejected::Missing); }
+    Ok((actual, dir))
+}
+
+struct DeckGuard { _file: File }
+
+impl DeckGuard {
+    fn take(studio: &Studio, name: &str, cancel: Option<&Cancel>) -> Result<Self, Rejected> {
+        if !valid_name(name) || !real_dir(&studio.root, false)? { return Err(Rejected::Invalid); }
+        let pith = studio.root.join(".pith");
+        real_dir(&pith, true)?;
+        let locks = pith.join("locks");
+        real_dir(&locks, true)?;
+        let hash = sha(normalized(name).as_bytes());
+        let file = OpenOptions::new().create(true).truncate(false).write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(locks.join(format!("deck-{}.lock", &hash[..16])))?;
+        if !file.metadata()?.is_file() { return Err(Rejected::Invalid); }
+        loop {
+            if cancel.is_some_and(Cancel::is_cancelled) { return Err(Rejected::Failed("已取消。".into())); }
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Self { _file: file });
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() == ErrorKind::Interrupted { continue; }
+            if e.kind() != ErrorKind::WouldBlock { return Err(e.into()); }
+            if cancel.is_none() { return Err(Rejected::Refused("正在改这份稿，等一下再撤".into())); }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+fn sha(bytes: &[u8]) -> String { crate::format::planner::sha256(bytes) }
+
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>, Rejected> {
+    let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if !file.metadata()?.is_file() { return Err(Rejected::Invalid); }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn checked(path: &Path, expected: &str) -> Result<Vec<u8>, Rejected> {
+    let bytes = read_file(path)?.ok_or(Rejected::Missing)?;
+    if sha(&bytes) != expected { return Err(Rejected::Failed(format!("{} 的留底或草稿已变。", path.display()))); }
+    Ok(bytes)
+}
+
+fn stage(dir: &Path, bytes: &[u8], suffix: &str, mode: u32) -> Result<PathBuf, Rejected> {
+    let path = dir.join(format!(".pith-{}.{suffix}", crate::common::new_uid().map_err(Rejected::Failed)?));
+    let mut file = OpenOptions::new().create_new(true).write(true).mode(mode).open(&path)?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(&path);
+        return Err(e.into());
+    }
+    Ok(path)
+}
+
+fn atomic(path: &Path, bytes: &[u8]) -> Result<(), Rejected> {
+    let tmp = stage(path.parent().ok_or(Rejected::Invalid)?, bytes, "tmp", 0o644)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+fn version_number(name: &str, file: &str) -> Option<u64> {
+    let (stem, ext) = file.rsplit_once('.')?;
+    if !ext.eq_ignore_ascii_case("pptx") { return None; }
+    let stem = normalized(stem);
+    number(&stem, &format!("{}-v", normalized(name)))
+}
+
+fn draft_number(file: &str) -> Option<u64> { number(file.strip_suffix(".pptx")?, "草稿-r") }
+
+fn versions(dir: &Path, name: &str) -> Result<Vec<(u64, String)>, Rejected> {
+    let mut found = Vec::new();
+    if real_dir(dir, false)? {
+        for e in fs::read_dir(dir)? {
+            let e = e?;
+            let file = e.file_name().to_string_lossy().into_owned();
+            if let Some(v) = version_number(name, &file) {
+                if !e.file_type()?.is_file() { return Err(Rejected::Invalid); }
+                found.push((v, file));
+            }
+        }
+    }
+    found.sort();
+    for pair in found.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            return Err(Rejected::Refused(format!("有多个 v{} 的文件，请站主留一个。", pair[0].0)));
+        }
+    }
+    Ok(found)
+}
+
+fn stale(name: &str, draft: Option<&record::Draft>) -> Rejected {
+    Rejected::Stale(match draft {
+        Some(d) => format!("草稿已经改到 r{}，用 `{}`。", d.current.revision, canonical_ref(name, Kind::Draft(d.current.revision))),
+        None => "这份草稿已经不在了。".into(),
+    })
+}
+
+pub(crate) fn canonical_ref(name: &str, kind: Kind) -> String {
+    match kind {
+        Kind::Draft(r) => format!("Decks/{name}/草稿-r{r}.pptx"),
+        Kind::Version(v) => format!("Decks/{name}/{name}-v{v}.pptx"),
+    }
+}
+
+pub(crate) fn split_ref(raw: &str) -> Result<(&str, &str), Rejected> {
+    let (name, file) = raw.strip_prefix("Decks/").ok_or(Rejected::Invalid)?.split_once('/').ok_or(Rejected::Invalid)?;
+    if !valid_name(name) || file.contains(['/', '\\', '\0']) { return Err(Rejected::Invalid); }
+    Ok((name, file))
+}
+
+/// 普通引擎读取只解析引用，不拿稿锁。
+pub(crate) fn locate(studio: &Studio, raw: &str) -> Option<Result<Located, Rejected>> {
+    let path = Path::new(raw);
+    let real;
+    let raw = if raw.starts_with("Decks/") { raw } else if path.is_absolute() {
+        if !studio.in_decks(path) && !path.starts_with(studio.decks()) { return None; }
+        if let Ok(rel) = path.strip_prefix(studio.decks()) {
+            if rel.components().count() != 2 || rel.iter().any(|p| p.to_string_lossy().starts_with('.')) {
+                return Some(Err(Rejected::Invalid));
+            }
+            if let Some(parent) = path.parent() && !parent.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return Some(Err(Rejected::Invalid));
+            }
+            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) { return Some(Err(Rejected::Invalid)); }
+        }
+        real = crate::project::roots::real(path);
+        let root = crate::project::roots::real(&studio.decks());
+        let Ok(rel) = real.strip_prefix(&root) else { return Some(Err(Rejected::Invalid)); };
+        // 真路径不能用虚引用，也不能指进内部目录。
+        if rel.components().count() != 2 || !real.is_file() { return Some(Err(Rejected::Invalid)); }
+        let Some(rel) = rel.to_str() else { return Some(Err(Rejected::Invalid)); };
+        return Some(locate_ref(studio, &format!("Decks/{rel}"), false));
+    } else { return None; };
+    Some(locate_ref(studio, raw, true))
+}
+
+fn locate_ref(studio: &Studio, raw: &str, virtual_ok: bool) -> Result<Located, Rejected> {
+    let (name, file) = split_ref(raw)?;
+    let (name, dir) = folder(studio, name, false)?;
+    if virtual_ok && let Some(r) = draft_number(file) {
+        let record = record::load_raw(&dir)?.unwrap_or_default();
+        let d = record.draft.as_ref().filter(|d| d.current.revision == r)
+            .ok_or_else(|| stale(&name, record.draft.as_ref()))?;
+        let path = record::draft_path(&dir, r);
+        checked(&path, &d.current.sha)?;
+        return Ok(Located { kind: Kind::Draft(r), path, reference: canonical_ref(&name, Kind::Draft(r)) });
+    }
+    let v = version_number(&name, file).ok_or(Rejected::Invalid)?;
+    let (_, file) = versions(&dir, &name)?.into_iter().find(|(n, _)| *n == v).ok_or(Rejected::Missing)?;
+    Ok(Located { kind: Kind::Version(v), path: dir.join(&file), reference: format!("Decks/{name}/{file}") })
+}
+
+pub(crate) fn list(studio: &Studio, cancel: &Cancel) -> Result<Vec<Value>, Rejected> {
+    let mut result = Vec::new();
+    if !real_dir(&studio.decks(), false)? { return Ok(result); }
+    for e in fs::read_dir(studio.decks())? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !valid_name(&name) || !e.file_type()?.is_dir() { continue; }
+        let _guard = DeckGuard::take(studio, &name, Some(cancel))?;
+        let (name, dir) = folder(studio, &name, false)?;
+        let (record, notices) = record::load(studio, &dir, &name, None)?;
+        result.push(json!({"name": name, "latest": versions(&dir, &name)?.last().map(|(v, _)| *v),
+            "draft": record.draft.as_ref().map(|d| canonical_ref(&name, Kind::Draft(d.current.revision))), "notices": notices}));
+    }
+    Ok(result)
+}
+
+pub(crate) fn status(studio: &Studio, deck: &str, cancel: &Cancel) -> Result<Value, Rejected> {
+    let name = name_arg(deck)?;
+    let _guard = DeckGuard::take(studio, name, Some(cancel))?;
+    let (name, dir) = folder(studio, name, false)?;
+    let (record, notices) = record::load(studio, &dir, &name, None)?;
+    let files = versions(&dir, &name)?;
+    let latest = if let Some((v, file)) = files.last() {
+        let state = gate::status(&dir, &name, &record, *v, file, cancel)?;
+        Some(json!({"version": v, "reference": format!("Decks/{name}/{file}"), "state": state}))
+    } else { None };
+    let markdown = |file| -> Result<Option<String>, Rejected> {
+        read_file(&dir.join(file))?.map(|b| String::from_utf8(b).map_err(|_| Rejected::Invalid)).transpose()
+    };
+    Ok(json!({"name": name, "versions": files, "latest": latest, "notices": notices,
+        "draft": record.draft.as_ref().map(|d| json!({"reference": canonical_ref(&name, Kind::Draft(d.current.revision)),
+            "revision": d.current.revision, "base": d.current.base.as_ref().map(|b| b.version)})),
+        "大纲.md": markdown("大纲.md")?, "设计说明.md": markdown("设计说明.md")?}))
+}
