@@ -78,6 +78,7 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
         if (uid) { nav.openChat({ kind: "chat", uid }); return; }
       }
       if (n.kind === "report") await api.reportsOpenLatest(n.key);
+      else if (n.kind === "deck") await api.decksOpenLatest(n.key);
       else await api.studioOpenFile(n.key);
     } catch (error) {
       if (current()) nav.say(String(error));
@@ -129,7 +130,7 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
                 {adj.groups.map((group) => (
                   <li key={group.id}>
                     <button className="mai-swatch" aria-label="换颜色" style={{ backgroundColor: chart(group.color) }} onClick={() => adjust({
-                      groups: adj.groups.map((g) => g.id === group.id ? { ...g, color: g.color % 5 + 1 } : g),
+                      groups: adj.groups.map((g) => g.id === group.id ? { ...g, color: g.color % 6 + 1 } : g),
                     })} />
                     <input className="mai-input" placeholder="关键词" aria-label="分组的搜索词" value={group.query} onChange={(e) => adjust({
                       groups: adj.groups.map((g) => g.id === group.id ? { ...g, query: e.target.value } : g),
@@ -139,8 +140,8 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
                 ))}
               </ul>
             )}
-            <button className="pith-button pith-button--quiet pith-button--s" disabled={adj.groups.length >= 5} onClick={() => adjust({
-              groups: [...adj.groups, { id: groupId.current++, query: "", color: adj.groups.length % 5 + 1 }],
+            <button className="pith-button pith-button--quiet pith-button--s" disabled={adj.groups.length >= 6} onClick={() => adjust({
+              groups: [...adj.groups, { id: groupId.current++, query: "", color: adj.groups.length % 6 + 1 }],
             })}>新分组</button>
           </section>
           <section className="pith-panel-grp">
@@ -207,7 +208,7 @@ function MaiCard({ state, view, open }: { state: GraphStatus; view: GraphView; o
   const n = state.selected!;
   const kind = KINDS[n.kind];
   const neighbors = state.neighbors;
-  const canOpen = n.kind === "note" || n.kind === "chat" || n.kind === "map" || n.kind === "report" || (n.kind === "source" && (n.material || n.item != null));
+  const canOpen = n.kind === "note" || n.kind === "chat" || n.kind === "map" || n.kind === "report" || n.kind === "deck" || (n.kind === "source" && (n.material || n.item != null));
   return (
     <section className="mai-card" aria-label={n.title}>
       <div className="mai-card-head">

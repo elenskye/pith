@@ -900,3 +900,24 @@ fn real_copy_tokenizers() {
         );
     }
 }
+
+#[test]
+fn studio_folder_titles_are_rebuilt_after_version_six() {
+    let dir = temp_dir("search-studio-v6");
+    let paths = crate::paths::DataPaths::new(dir.join("data"));
+    let app = crate::AppState::init(paths.clone());
+    let studio = app.studio();
+    let chapter = studio.root.join("Reports/独特报告名/01.md");
+    std::fs::create_dir_all(chapter.parent().unwrap()).unwrap();
+    std::fs::write(&chapter, "# 引言\n正文").unwrap();
+    app.with_db(|c| {
+        crate::studio_index::sync(c, &studio, &["Reports".into()], false, true)?;
+        c.execute_batch("UPDATE search.studio_fts SET title = '引言'; PRAGMA search.user_version = 6;").map_err(err)?;
+        assert!(crate::studio_index::query(c, &studio, "独特报告名", 18)?.is_empty());
+        Ok(())
+    }).unwrap();
+    drop(app);
+    let mcp = crate::AppState::open_for_tools(paths).unwrap();
+    let hits = mcp.with_db(|c| crate::studio_index::query(c, &studio, "独特报告名", 18)).unwrap();
+    assert_eq!(hits[0].path, "Reports/独特报告名/01.md");
+}

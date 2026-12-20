@@ -151,7 +151,7 @@ fn five_kinds_of_nodes_three_kinds_of_lines_and_sizes() {
 }
 
 #[test]
-fn reports_and_maps_feed_the_graph_but_not_word_search() {
+fn reports_feed_word_search_alongside_notes() {
     let dir = temp_dir("graph-search");
     let studio = Studio::new(dir.join("Studio"));
     let c = memory_db();
@@ -159,7 +159,7 @@ fn reports_and_maps_feed_the_graph_but_not_word_search() {
     put(&studio, "Notes/x.md", "---\nid: n-20261214-0009\nclaim: 搬运工\n---\n搬运工。\n");
     crate::studio_index::sync(&c, &studio, &crate::studio_index::TREES.map(str::to_string), false, false).unwrap();
     let hits = crate::studio_index::query(&c, &studio, "搬运工", 10).unwrap();
-    assert_eq!(hits.iter().map(|h| h.kind.as_str()).collect::<Vec<_>>(), ["note"]);
+    assert_eq!(hits.iter().map(|h| h.kind.as_str()).collect::<Vec<_>>(), ["note", "report"]);
     assert_eq!(crate::studio_index::query_kind(&c, &studio, "搬运工", 10, Some("report")).unwrap().len(), 1);
 }
 

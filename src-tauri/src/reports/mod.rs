@@ -540,10 +540,16 @@ pub(crate) fn latest(studio: &Studio, folder: &str) -> Option<PathBuf> {
 
 #[tauri::command]
 pub(crate) fn reports_open_latest(
-    app: crate::AppHandle, state: tauri::State<'_, crate::AppState>, path: String,
+    app: crate::AppHandle, state: tauri::State<'_, crate::AppState>, path: String, file: Option<String>,
 ) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let file = latest(&state.studio(), &path).ok_or("还没排过。")?;
+    let studio = state.studio();
+    let file = latest(&studio, &path).or_else(|| {
+        let file = file.as_deref()?;
+        if crate::studio_index::kind(file) != Some("report")
+            || crate::graph::studio_key("report", file) != path { return None; }
+        crate::studio_index::current(&studio, file).ok()?.filter(|(_, m)| m.is_file()).map(|(p, _)| p)
+    }).ok_or("还没排过。")?;
     app.opener().open_path(file.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|_| "打不开报告 Word。".into())
 }

@@ -397,7 +397,7 @@
     }
   },
   {
-    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能里找。原文按意思和词找、重排过，每段开头是编号 [P123]。",
+    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能、报告、演示里找。原文按意思和词找、重排过，每段开头是编号 [P123]。",
     "name": "pith_search",
     "parameters": {
       "properties": {
@@ -406,6 +406,8 @@
             "note",
             "chat",
             "skill",
+            "report",
+            "deck",
             "source"
           ],
           "description": "要找的内容类别，默认全选",
@@ -414,11 +416,13 @@
               "note",
               "chat",
               "skill",
+              "report",
+              "deck",
               "source"
             ],
             "type": "string"
           },
-          "maxItems": 4,
+          "maxItems": 6,
           "type": "array"
         },
         "limit": {
@@ -440,7 +444,7 @@
     }
   },
   {
-    "description": "按编号或 Studio 相对路径读笔记、对话、报告、项目文本或技能。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。",
+    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本或技能。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。",
     "name": "pith_read",
     "parameters": {
       "properties": {

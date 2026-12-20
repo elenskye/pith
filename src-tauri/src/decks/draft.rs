@@ -28,7 +28,7 @@ impl Drop for Empty {
 }
 
 pub(crate) fn write(
-    _data: &Path, studio: &Studio, who: Who<'_>, target: Target<'_>, cancel: &Cancel, preview: bool,
+    data: &Path, studio: &Studio, who: Who<'_>, target: Target<'_>, cancel: &Cancel, preview: bool,
     engine: impl FnOnce(Option<&Path>) -> Result<Vec<u8>, String>,
 ) -> Result<Drafted, Rejected> {
     let (raw, create, template) = match target {
@@ -123,13 +123,13 @@ pub(crate) fn write(
         return Err(e);
     }
     let id = entry.id.clone();
-    record::commit(studio, &dir, next, Pending { entry, before: Box::new(record), publish: None, stage: None, base_sha: None },
+    record::commit(data, studio, &dir, next, Pending { entry, before: Box::new(record), publish: None, stage: None, base_sha: None },
         || Ok(()), || Ok(false))?;
     Ok(Drafted { reference: canonical_ref(&name, Kind::Draft(revision)), revision,
         base: base.map(|b| b.version), entry: id, new_entry: !merge, notices })
 }
 
-pub(crate) fn discard(studio: &Studio, who: Who<'_>, reference: &str, cancel: &Cancel) -> Result<String, Rejected> {
+pub(crate) fn discard(data: &Path, studio: &Studio, who: Who<'_>, reference: &str, cancel: &Cancel) -> Result<String, Rejected> {
     let (name, file) = split_ref(reference)?;
     let r = draft_number(file).ok_or(Rejected::Invalid)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
@@ -142,7 +142,7 @@ pub(crate) fn discard(studio: &Studio, who: Who<'_>, reference: &str, cancel: &C
     if next.discarded.len() > 5 { next.discarded.remove(0); }
     next.draft = None;
     let id = entry.id.clone();
-    record::commit(studio, &dir, next, Pending { entry, before: Box::new(record), publish: None, stage: None, base_sha: None },
+    record::commit(data, studio, &dir, next, Pending { entry, before: Box::new(record), publish: None, stage: None, base_sha: None },
         || Ok(()), || Ok(false))?;
     Ok(id)
 }

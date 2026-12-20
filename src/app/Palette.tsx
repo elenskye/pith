@@ -14,7 +14,7 @@ import { useNav, skillName, when, SET_PAGES } from "@/app/nav";
 
 type Row = { g: string; k: string; n: string; r?: string; s?: string; found?: boolean; run: (e?: { x: number; y: number }) => void; edit?: () => void };
 
-const STUDIO_GROUPS = { note: "笔记", chat: "对话", skill: "技能" } as const;
+const STUDIO_GROUPS = { note: "笔记", chat: "对话", skill: "技能", report: "报告", deck: "演示" } as const;
 
 export function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { mounted, leaving } = usePresence(open, 180);
@@ -71,7 +71,11 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
         run: close(() => {
           const chat = own(r.path);
           if (chat) nav.openChat({ kind: "chat", uid: chat.uid });
-          else void api.studioOpenFile(r.path).catch((e) => nav.say(String(e)));
+          else {
+            const opened = r.kind === "report" ? api.reportsOpenLatest(r.key, r.path)
+              : r.kind === "deck" ? api.decksOpenLatest(r.key, r.path) : api.studioOpenFile(r.path);
+            void opened.catch((e) => nav.say(String(e)));
+          }
         }),
       }));
     const all: Row[] = [
@@ -87,6 +91,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
       })),
       ...files.filter((r) => r.g === STUDIO_GROUPS.chat),
       ...files.filter((r) => r.g === STUDIO_GROUPS.skill),
+      ...files.filter((r) => r.g === STUDIO_GROUPS.report || r.g === STUDIO_GROUPS.deck),
       ...(prompts.data ?? []).map((p) => ({
         g: "提示词",
         k: "提示词",

@@ -638,15 +638,17 @@ const notesLog: NotesLogRow[] = [
 ];
 
 const studioHits: StudioHit[] = [
-  { kind: "note", path: "Notes/抽样误差的估计.md", title: "抽样误差的估计", snippet: "抽样分布的标准差可以估计抽样误差。" },
-  { kind: "chat", path: "Chats/Claude/抽样设计讨论.md", title: "抽样设计讨论", snippet: "怎样比较分层抽样和简单随机抽样？" },
-  { kind: "skill", path: "Skills/抽样分析/SKILL.md", title: "抽样分析", snippet: "先核对样本覆盖率，再算置信区间。" },
+  { kind: "deck", key: "Decks/研究汇报", path: "Decks/研究汇报/研究汇报-v1.pptx", tool: "ppt_read", title: "研究汇报", snippet: "研究汇报" },
+  { kind: "report", key: "Reports/分工与市场", path: "Reports/分工与市场/引言.md", tool: "pith_read", title: "分工与市场", snippet: "分工受市场范围限制。" },
+  { kind: "note", path: "Notes/抽样误差的估计.md", key: "Notes/抽样误差的估计.md", tool: "pith_read", title: "抽样误差的估计", snippet: "抽样分布的标准差可以估计抽样误差。" },
+  { kind: "chat", path: "Chats/Claude/抽样设计讨论.md", key: "Chats/Claude/抽样设计讨论.md", tool: "pith_read", title: "抽样设计讨论", snippet: "怎样比较分层抽样和简单随机抽样？" },
+  { kind: "skill", path: "Skills/抽样分析/SKILL.md", key: "Skills/抽样分析/SKILL.md", tool: "pith_read", title: "抽样分析", snippet: "先核对样本覆盖率，再算置信区间。" },
 ];
 
 // 合成有团、有孤点的全图，?mock&graph=3000 可量大图。
 const graphSize = Math.max(24, Math.min(20_000, Math.floor(Number(new URLSearchParams(location.search).get("graph")) || 111)));
-const graphKinds: GraphKind[] = ["note", "source", "report", "chat", "map"];
-const graphLabels = { note: "笔记", source: "原文", report: "报告", chat: "对话", map: "导图" };
+const graphKinds: GraphKind[] = ["note", "source", "report", "chat", "map", "deck"];
+const graphLabels = { note: "笔记", source: "原文", report: "报告", chat: "对话", map: "导图", deck: "演示" };
 let mockGraph: Graph | undefined;
 
 function buildMockGraph(): Graph {
@@ -672,13 +674,14 @@ function buildMockGraph(): Graph {
     { ...create("item:mock-4", "source", "现代产业组织引论", 7), item: 4 },
     create("Reports/分工与市场", "report", "分工与市场", 18),
     create("Maps/读《国富论》", "map", "读《国富论》", 23),
+    create("Decks/研究汇报", "deck", "研究汇报", 24),
     ...chats.slice(0, 5).map((c) => ({ ...create(`chat:${c.uid}`, "chat", c.title, 20), created: c.createdAt })),
   ];
   for (let i = nodes.length; i < graphSize; i++) {
     const kind = random() < .55 ? "note" : graphKinds[Math.floor(random() * graphKinds.length)];
     const title = `${graphLabels[kind]} ${i + 1}`;
     const key = kind === "note" ? `Notes/${title}.md` : kind === "chat" ? `Chats/Claude/${title}.md`
-      : kind === "report" ? `Reports/${title}` : kind === "map" ? `Maps/${title}` : `source:mock-${i + 1}`;
+      : kind === "report" ? `Reports/${title}` : kind === "map" ? `Maps/${title}` : kind === "deck" ? `Decks/${title}` : `source:mock-${i + 1}`;
     nodes.push(create(key, kind, title, i));
   }
   const edges: GraphEdge[] = [];
@@ -1057,6 +1060,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   studio_open_file: () => null,
   reports_open_latest: () => null,
+  decks_open_latest: () => null,
   notes_log: ({ limit }) => notesLog.slice(0, Number(limit ?? 100)),
   notes_log_undo: ({ entry }) => {
     const row = notesLog.find((row) => row.id === entry);

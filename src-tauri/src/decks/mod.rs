@@ -135,10 +135,10 @@ fn folder(studio: &Studio, name: &str, create: bool) -> Result<(String, PathBuf)
     Ok((actual, dir))
 }
 
-struct DeckGuard { _file: File }
+pub(crate) struct DeckGuard { _file: File }
 
 impl DeckGuard {
-    fn take(studio: &Studio, name: &str, cancel: Option<&Cancel>) -> Result<Self, Rejected> {
+    pub(crate) fn take(studio: &Studio, name: &str, cancel: Option<&Cancel>) -> Result<Self, Rejected> {
         if !valid_name(name) || !real_dir(&studio.root, false)? { return Err(Rejected::Invalid); }
         let pith = studio.root.join(".pith");
         real_dir(&pith, true)?;
@@ -202,7 +202,8 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<(), Rejected> {
     Ok(())
 }
 
-fn version_number(name: &str, file: &str) -> Option<u64> {
+pub(crate) fn version_number(name: &str, file: &str) -> Option<u64> {
+    if file.starts_with("~$") { return None; }
     let (stem, ext) = file.rsplit_once('.')?;
     if !ext.eq_ignore_ascii_case("pptx") { return None; }
     let stem = normalized(stem);
@@ -354,4 +355,48 @@ pub(crate) fn status(studio: &Studio, deck: &str, cancel: &Cancel) -> Result<Val
         "draft": record.draft.as_ref().map(|d| json!({"reference": canonical_ref(&name, Kind::Draft(d.current.revision)),
             "revision": d.current.revision, "base": d.current.base.as_ref().map(|b| b.version)})),
         "大纲.md": markdown("大纲.md")?, "设计说明.md": markdown("设计说明.md")?}))
+}
+
+/// 扫描和打开前补完交稿及改名。忙着的稿留给正在写的进程。
+pub(crate) fn recover(studio: &Studio, scope: &str) {
+    if scope == "Decks" {
+        if !real_dir(&studio.decks(), false).unwrap_or(false) { return; }
+        if let Ok(entries) = fs::read_dir(studio.decks()) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    recover(studio, &format!("Decks/{}", entry.file_name().to_string_lossy()));
+                }
+            }
+        }
+        return;
+    }
+    let Some(name) = scope.strip_prefix("Decks/").and_then(|s| s.split('/').next()) else { return };
+    let Ok((name, dir)) = folder(studio, name, false) else { return };
+    let Ok(_guard) = DeckGuard::take(studio, &name, None) else { return };
+    if let Err(e) = record::load(studio, &dir, &name, None) {
+        eprintln!("演示稿恢复失败：{e}");
+    }
+}
+
+pub(crate) fn latest(studio: &Studio, path: &str) -> Option<PathBuf> {
+    let name = name_arg(path).ok()?;
+    let (name, dir) = folder(studio, name, false).ok()?;
+    recover(studio, &format!("Decks/{name}"));
+    versions(&dir, &name).ok()?.last().map(|(_, file)| dir.join(file))
+}
+
+#[tauri::command]
+pub(crate) fn decks_open_latest(
+    app: crate::AppHandle, state: tauri::State<'_, crate::AppState>, path: String, file: Option<String>,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let studio = state.studio();
+    let target = latest(&studio, &path).or_else(|| {
+        let file = file.as_deref()?;
+        if crate::studio_index::kind(file) != Some("deck") || crate::studio_index::is_ppt(file)
+            || crate::graph::studio_key("deck", file) != path { return None; }
+        crate::studio_index::current(&studio, file).ok()?.filter(|(_, m)| m.is_file()).map(|(p, _)| p)
+    }).ok_or("还没交过稿。")?;
+    app.opener().open_path(target.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|_| "打不开演示稿。".into())
 }

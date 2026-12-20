@@ -919,7 +919,7 @@ export type ChatContext = { window: number; system: number; tools: number; summa
 /** 一回改的文件（kind：create 新建 / modify 改 / delete 删；主文件夹里是相对路径）；undone：撤销过了 */
 export type ChatUndo = { project: string; files: { path: string; kind: "create" | "modify" | "delete" }[]; undone?: boolean };
 
-export type StudioHit = { kind: "note" | "chat" | "skill"; path: string; title: string; snippet: string };
+export type StudioHit = { kind: "note" | "chat" | "skill" | "report" | "deck"; key: string; tool: "pith_read" | "ppt_read"; path: string; title: string; snippet: string };
 
 export type NotesLogRow = {
   id: string;
@@ -1097,7 +1097,7 @@ export type WatchFolder = { id: number; path: string; enabled: boolean; missing:
 
 export type KbIndexStatus = { total: number; done: number; running: boolean; error: string | null; model: string | null; issue: string | null; materials: number };
 
-export type GraphKind = "note" | "source" | "report" | "chat" | "map";
+export type GraphKind = "note" | "source" | "report" | "chat" | "map" | "deck";
 export type GraphNode = {
   key: string;
   kind: GraphKind;
@@ -1257,7 +1257,8 @@ export const api = {
   studioReveal: () => invoke<void>("studio_reveal"),
   studioSearch: (q: string, limit?: number) => invoke<StudioHit[]>("studio_search", { q, limit: limit ?? null }),
   studioOpenFile: (path: string) => invoke<void>("studio_open_file", { path }),
-  reportsOpenLatest: (path: string) => invoke<void>("reports_open_latest", { path }),
+  reportsOpenLatest: (path: string, file?: string) => invoke<void>("reports_open_latest", { path, file: file ?? null }),
+  decksOpenLatest: (path: string, file?: string) => invoke<void>("decks_open_latest", { path, file: file ?? null }),
   notesLog: (limit?: number) => invoke<NotesLogRow[]>("notes_log", { limit: limit ?? null }),
   notesLogUndo: (entry: string) => invoke<void>("notes_log_undo", { entry }),
   overview: () => invoke<Overview>("library_overview"),

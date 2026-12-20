@@ -17,7 +17,7 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let model = ctx.model(args);
     let who = Who { client: &ctx.client.name, model: &model, merge: None };
     let (path, rev, log) = crate::net::linked(ctx.cancel(), |cancel| decks::text::write(
-        &ctx.state.studio(), who, args["deck"].as_str().unwrap(),
+        &ctx.state.paths.root, &ctx.state.studio(), who, args["deck"].as_str().unwrap(),
         args["file"].as_str().unwrap(), args["markdown"].as_str().unwrap(), args["rev"].as_str(), cancel,
     )).map_err(rejected)?;
     Ok(Out { text: format!("已存 `{path}`（rev: {rev}）。"), data: json!({"path":path,"rev":rev}) }.with_log(ctx, log))
@@ -58,7 +58,7 @@ pub(super) fn publish(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }
     let reference = args["draft"].as_str().ok_or_else(|| Failure::Invalid("缺少 draft。".into()))?;
     if args["action"] == "discard" {
-        let log = crate::net::linked(ctx.cancel(), |cancel| decks::draft::discard(&studio, who, reference, cancel)).map_err(rejected)?;
+        let log = crate::net::linked(ctx.cancel(), |cancel| decks::draft::discard(&ctx.state.paths.root, &studio, who, reference, cancel)).map_err(rejected)?;
         return Ok(Out { text: format!("已丢掉草稿 `{reference}`。"), data: json!({"draft":reference}) }.with_log(ctx, Some(log)));
     }
     let result = crate::net::linked(ctx.cancel(), |cancel| decks::publish::run(&ctx.state.paths.root, &studio, who, reference, cancel)).map_err(rejected)?;

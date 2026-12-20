@@ -520,6 +520,11 @@ function aliasReply(c: Chat, text: string): Turn | null {
 
 /** 这一问的回答：先查原文，再写；问题里有「还是」就给一张问题卡。 */
 function reply(q: string): Turn {
+  if (q.includes("研究汇报")) return scripted([
+    { agent: "search", text: "激活脉 · 研究汇报" },
+    { agent: "read", text: "读取研究汇报-v1.pptx" },
+    { agent: "write", text: "写好了" },
+  ], ["找到了「研究汇报」，最新一版是 Decks/研究汇报/研究汇报-v1.pptx，共 6 页。"], {});
   const query = q.replace(/[？?。，,！!]/g, "").slice(0, 16);
   const found = [byKey("I.iii.1"), byKey("I.i.3")];
   const hits = materials.filter((x) => x.item != null && [...q].some((ch) => ch.trim() && x.title.includes(ch)));

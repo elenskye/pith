@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// 表结构或文档内容的规则变了就加 1：打开时版本不同，整个 search 库清空重建
-const SEARCH_VERSION: i64 = 6;
+const SEARCH_VERSION: i64 = 7;
 
 const CREATE: &str = "CREATE VIRTUAL TABLE search.docs USING fts5(title, creators, tags, abstract, notes, other, tokenize = 'unicode61 remove_diacritics 2')";
 
@@ -96,10 +96,10 @@ fn from_rowid(rowid: i64) -> Option<DocRef> {
 
 /// 把 `path` 以 `search` 名 ATTACH 到连接上；版本不对就清空重建表结构（内容要再 `rebuild`）。
 /// 文件坏了（不是数据库、结构损坏）就删掉重来：里面只有派生数据。别的失败（被锁住、没有权限）照常报错，不删文件。
-pub fn attach(c: &Connection, path: &Path) -> Result<(), String> {
+pub fn attach(c: &Connection, path: &Path) -> Result<bool, String> {
     let p = path.to_str().ok_or("搜索索引的路径含有无法识别的字符")?;
     match open_at(c, p) {
-        Ok(()) => Ok(()),
+        Ok(rebuilt) => Ok(rebuilt),
         Err(first) if is_broken(p) => {
             detach(c);
             for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -125,10 +125,10 @@ fn is_broken(path: &str) -> bool {
 /// 测试用：ATTACH 一个内存库。
 #[cfg(test)]
 pub fn attach_memory(c: &Connection) -> Result<(), String> {
-    open_at(c, ":memory:")
+    open_at(c, ":memory:").map(|_| ())
 }
 
-fn open_at(c: &Connection, target: &str) -> Result<(), String> {
+fn open_at(c: &Connection, target: &str) -> Result<bool, String> {
     detach(c); // 重复调用：先断开旧的
     c.execute("ATTACH DATABASE ?1 AS search", [target]).map_err(err)?;
     c.execute_batch("PRAGMA search.journal_mode = WAL; PRAGMA search.synchronous = NORMAL;").map_err(err)?;
@@ -148,13 +148,13 @@ fn detach(c: &Connection) {
 }
 
 /// 版本不对、或表不在：清空 search 库，按现在的结构建表、写版本号。
-fn prepare(c: &Connection) -> Result<(), String> {
+fn prepare(c: &Connection) -> Result<bool, String> {
     let version: i64 = c.query_row("PRAGMA search.user_version", [], |r| r.get(0)).map_err(err)?;
     let tables: i64 = c.query_row(
         "SELECT count(*) FROM search.sqlite_master WHERE name IN ('docs', 'studio_files', 'studio_fts', 'studio_vecs', 'studio_links')", [], |r| r.get(0),
     ).map_err(err)?;
     if version == SEARCH_VERSION && tables == 5 {
-        return Ok(());
+        return Ok(false);
     }
     let tx = Tx::begin(c)?;
     // 先删虚表（连带它的影子表），再删剩下的
@@ -172,7 +172,8 @@ fn prepare(c: &Connection) -> Result<(), String> {
     }
     let studio = crate::studio_index::CREATE;
     tx.execute_batch(&format!("{CREATE}; {studio} PRAGMA search.user_version = {SEARCH_VERSION};")).map_err(err)?;
-    tx.commit()
+    tx.commit()?;
+    Ok(true)
 }
 
 // ---------- 写入 ----------

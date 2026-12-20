@@ -98,11 +98,17 @@ pub struct AppState {
 }
 
 /// 搜索索引是派生数据：挂不上或重建失败都不挡启动，搜索时再报错
-fn attach_search(conn: &Connection, paths: &DataPaths) {
-    match search::attach(conn, &paths.search_db).and_then(|_| search::ensure_fresh(conn)) {
-        Ok(true) => eprintln!("搜索索引已重建"),
-        Ok(false) => {}
-        Err(e) => eprintln!("搜索索引不可用：{e}"),
+fn attach_search(conn: &Connection, paths: &DataPaths) -> bool {
+    match search::attach(conn, &paths.search_db) {
+        Ok(rebuilt) => {
+            match search::ensure_fresh(conn) {
+                Ok(true) => eprintln!("搜索索引已重建"),
+                Ok(false) => {}
+                Err(e) => eprintln!("搜索索引不可用：{e}"),
+            }
+            rebuilt
+        }
+        Err(e) => { eprintln!("搜索索引不可用：{e}"); false }
     }
 }
 
@@ -160,7 +166,15 @@ impl AppState {
             return Err(db::newer_version(version, latest));
         }
         db::configure(&conn)?;
-        attach_search(&conn, &paths);
+        if attach_search(&conn, &paths) {
+            // 本机 MCP 没有盯盘线程，升级重建索引时自己扫一遍。
+            let studio = studio::resolve(&conn, &paths.root);
+            decks::recover(&studio, "Decks");
+            let result = notes::WriteGuard::take(&studio).and_then(|_guard| {
+                studio_index::sync(&conn, &studio, &studio_index::TREES.map(str::to_string), false, true)
+            });
+            if let Err(e) = result { eprintln!("Studio 索引没写完：{e}"); }
+        }
         pdf::attach(&conn, &paths);
         Ok(Self { apart: true, ..Self::with_connection(paths, Ok(conn)) })
     }
@@ -685,6 +699,7 @@ pub fn run() {
             reader::ai::reader_ai_clear,
             studio_index::studio_open_file,
             reports::reports_open_latest,
+            decks::decks_open_latest,
             cli_tools::cli_status,
             cli_tools::cli_install,
             cli_tools::cli_path_set,

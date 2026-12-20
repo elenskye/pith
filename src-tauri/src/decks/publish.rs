@@ -11,7 +11,7 @@ pub(crate) struct Published {
     pub(crate) entry: String,
 }
 
-pub(crate) fn run(_data: &Path, studio: &Studio, who: Who<'_>, reference: &str, cancel: &Cancel) -> Result<Published, Rejected> {
+pub(crate) fn run(data: &Path, studio: &Studio, who: Who<'_>, reference: &str, cancel: &Cancel) -> Result<Published, Rejected> {
     let (name, file) = split_ref(reference)?;
     let rev = draft_number(file).ok_or(Rejected::Invalid)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
@@ -20,10 +20,10 @@ pub(crate) fn run(_data: &Path, studio: &Studio, who: Who<'_>, reference: &str, 
     let draft = record.draft.as_ref().filter(|d| d.current.revision == rev)
         .ok_or_else(|| stale(&name, record.draft.as_ref()))?;
     let bytes = checked(&record::draft_path(&dir, rev), &draft.current.sha)?;
-    commit(studio, who, &dir, &name, record, &bytes, cancel)
+    commit(data, studio, who, &dir, &name, record, &bytes, cancel)
 }
 
-pub(crate) fn import(_data: &Path, studio: &Studio, who: Who<'_>, deck: &str, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
+pub(crate) fn import(data: &Path, studio: &Studio, who: Who<'_>, deck: &str, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
     let existed = match folder(studio, name, false) {
@@ -39,7 +39,7 @@ pub(crate) fn import(_data: &Path, studio: &Studio, who: Who<'_>, deck: &str, by
         }
         // 先存空记录，孤儿留底只占版号。
         record::save(&dir, &record)?;
-        commit(studio, who, &dir, &name, record, bytes, cancel)
+        commit(data, studio, who, &dir, &name, record, bytes, cancel)
     })();
     if result.is_err() && !existed && fs::read_dir(&dir)?.all(|e| e.is_ok_and(|e| e.file_name() == ".pith")) {
         let _ = fs::remove_dir_all(dir.join(".pith"));
@@ -48,7 +48,8 @@ pub(crate) fn import(_data: &Path, studio: &Studio, who: Who<'_>, deck: &str, by
     result
 }
 
-fn commit(studio: &Studio, who: Who<'_>, dir: &Path, name: &str, record: Record, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
+#[allow(clippy::too_many_arguments)]
+fn commit(data: &Path, studio: &Studio, who: Who<'_>, dir: &Path, name: &str, record: Record, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
     let version = record::next_version(dir, name, &record)?;
     let file = format!("{name}-v{version}.pptx");
     let mut v = Version::from_bytes(version, &file, bytes, cancel)?;
@@ -91,7 +92,7 @@ fn commit(studio: &Studio, who: Who<'_>, dir: &Path, name: &str, record: Record,
     let pending = Pending { entry, before: Box::new(record.clone()), publish: Some(version),
         stage: Some(stage.file_name().unwrap().to_string_lossy().into_owned()), base_sha: observed.clone() };
     let linked = std::cell::Cell::new(false);
-    let result = record::commit(studio, dir, next, pending, || {
+    let result = record::commit(data, studio, dir, next, pending, || {
         if cancel.is_cancelled() { return Err(Rejected::Failed("已取消。".into())); }
         #[cfg(test)]
         super::tests::hook("before_link")?;

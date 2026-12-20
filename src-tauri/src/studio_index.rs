@@ -1,5 +1,5 @@
 //! Studio 的派生索引：按词找 Markdown，只给笔记存本机向量；记下每份文件里写的线（双链、原文编号、对话写出的笔记），
-//! 脉（`graph`）照它现算。报告、导图也进这里（给脉用），按词找时只找笔记、对话、技能。
+//! 脉（`graph`）照它现算。报告、导图、演示也进这里。
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -37,7 +37,7 @@ CREATE TABLE search.studio_vecs (
     PRIMARY KEY (path, slot)
 );";
 
-pub(crate) const TREES: [&str; 5] = ["Notes", "Chats", "Skills", "Reports", "Maps"];
+pub(crate) const TREES: [&str; 6] = ["Notes", "Chats", "Skills", "Reports", "Maps", "Decks"];
 /// 3.2.0 做激活时重新量。
 const SIMILAR_MIN: f32 = 0.75;
 
@@ -52,13 +52,22 @@ pub(crate) fn visible(rel: &str) -> bool {
     rel.split('/').all(|s| !s.starts_with('.') && !s.contains('\\'))
 }
 
+pub(crate) fn is_ppt(rel: &str) -> bool {
+    Path::new(rel).extension().is_some_and(|e| e.eq_ignore_ascii_case("pptx"))
+}
+
 pub(crate) fn kind(rel: &str) -> Option<&'static str> {
+    if !visible(rel) { return None; }
     let (tree, _) = rel.split_once('/')?;
     let path = Path::new(rel);
     match tree {
         "Notes" | "Chats" if path.extension()?.eq_ignore_ascii_case("md") => Some(if tree == "Notes" { "note" } else { "chat" }),
         "Skills" if path.file_name()?.eq("SKILL.md") => Some("skill"),
         "Reports" if path.extension()?.eq_ignore_ascii_case("md") => Some("report"),
+        "Decks" if rel.matches('/').count() == 2 => {
+            let (name, file) = crate::decks::split_ref(rel).ok()?;
+            (!file.starts_with("~$") && (matches!(file, "大纲.md" | "设计说明.md") || crate::decks::version_number(name, file).is_some())).then_some("deck")
+        }
         // 导图：只认 `Maps/<名>/content.json`（包里 XMind 的 metadata、manifest 和别的文件、说明都不算）；
         // 顶层单个 `Maps/<名>.json` 是早先的写法，照旧认
         "Maps" if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))
@@ -176,7 +185,9 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
     let root = studio.root.to_string_lossy();
     let mut files = BTreeMap::new();
     // 去掉已经包含在上一级里的事件路径。
-    let mut scopes = scopes.to_vec();
+    let mut scopes: Vec<_> = scopes.iter().map(|scope| {
+        if scope.starts_with("Decks/") { crate::graph::studio_key("deck", scope) } else { scope.clone() }
+    }).collect();
     scopes.sort_unstable();
     let mut parents: Vec<String> = Vec::new();
     let mut names = HashMap::new();
@@ -189,6 +200,30 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             parents.push(scope);
         }
     }
+    // 每份稿的成品只收数字版号最大的一份，建立时间取最早的一版。
+    let mut latest = HashMap::new();
+    let mut born: HashMap<String, std::time::SystemTime> = HashMap::new();
+    for (rel, (_, meta)) in &files {
+        if let Ok((name, file)) = crate::decks::split_ref(rel)
+            && let Some(v) = crate::decks::version_number(name, file)
+        {
+            let candidate = (v, rel.clone());
+            if let Ok(at) = meta.created().or_else(|_| meta.modified()) {
+                born.entry(name.to_string()).and_modify(|t| *t = at.min(*t)).or_insert(at);
+            }
+            latest.entry(name.to_string()).and_modify(|n: &mut (u64, String)| {
+                if candidate > *n { *n = candidate.clone(); }
+            }).or_insert(candidate);
+        }
+    }
+    files.retain(|rel, _| {
+        if let Ok((name, file)) = crate::decks::split_ref(rel)
+            && let Some(v) = crate::decks::version_number(name, file)
+        {
+            return latest.get(name).is_some_and(|(version, path)| *version == v && path == rel);
+        }
+        true
+    });
     let mut old = BTreeMap::new();
     {
         let mut st = c.prepare(
@@ -216,13 +251,17 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
     let mut entries = Vec::new();
     for (rel, (path, meta)) in files {
         // 原地保存到一半、或刚改名的文件，交给下一次事件。
-        let Ok(text) = fs::read_to_string(path) else {
-            old.remove(&rel);
-            continue;
+        let ppt = is_ppt(&rel);
+        let text = if ppt { String::new() } else {
+            let Ok(text) = fs::read_to_string(path) else {
+                old.remove(&rel);
+                continue;
+            };
+            text
         };
-        let hash = sig(&text);
         let size = meta.len() as i64;
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_nanos().to_string()).unwrap_or_default();
+        let hash = if ppt { sig(&format!("{size}:{mtime}")) } else { sig(&text) };
         if let Some(before) = old.remove(&rel).filter(|row| row.hash == hash) {
             if (before.size, before.mtime) != (size, mtime.clone()) {
                 tx.execute("UPDATE search.studio_files SET size = ?2, mtime = ?3 WHERE rowid = ?1", params![before.rowid, size, mtime]).map_err(err)?;
@@ -246,6 +285,8 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         let title = match kind {
             "note" => field("claim"),
             "chat" | "report" => field("title").or_else(|| heading(body)),
+            "deck" if ppt => path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            "deck" => field("title").or_else(|| heading(body)),
             // 导图文件夹里的正本用导图名（文件夹名）
             "map" if json && path.file_name().is_some_and(|f| f == crate::maps::CONTENT) => path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
             "map" if json => None,
@@ -266,14 +307,14 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             (0, None, String::new())
         };
         // 建立时间（脉按时间重放用）：头部的 created / started / saved，没写就用修改时间
-        let created = ["created", "started", "saved", "date"].iter().find_map(|k| scalar(&fields[*k])).unwrap_or_else(|| meta.modified().map(crate::text::iso_of).unwrap_or_default());
+        let created = if ppt { crate::decks::split_ref(&rel).ok().and_then(|(name, _)| born.get(name)).map(|t| crate::text::iso_of(*t)).unwrap_or_default() } else { ["created", "started", "saved", "date"].iter().find_map(|k| scalar(&fields[*k])).unwrap_or_else(|| meta.modified().map(crate::text::iso_of).unwrap_or_default()) };
         let rowid: i64 = tx.query_row(
             "INSERT INTO search.studio_files (path, root, kind, title, size, mtime, hash, note, claim, answers, edits, as_of, supersedes, created)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(path) DO UPDATE SET root = excluded.root, kind = excluded.kind, title = excluded.title,
                  size = excluded.size, mtime = excluded.mtime, hash = excluded.hash, note = excluded.note,
                  claim = excluded.claim, answers = excluded.answers, edits = excluded.edits, as_of = excluded.as_of,
-                 supersedes = excluded.supersedes, created = excluded.created RETURNING rowid",
+                 supersedes = excluded.supersedes, created = CASE WHEN excluded.kind = 'deck' AND lower(excluded.path) LIKE '%.pptx' THEN MIN(studio_files.created, excluded.created) ELSE excluded.created END RETURNING rowid",
             params![rel, root, kind, title, size, mtime, hash, note, claim, answers, edits, as_of, supersedes, created], |r| r.get(0),
         ).map_err(err)?;
         tx.execute("DELETE FROM search.studio_links WHERE path = ?1", [&rel]).map_err(err)?;
@@ -286,13 +327,18 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [rowid]).map_err(err)?;
         // 按词找：笔记能回答的问题和题名同一栏（问题对问题），「结论 / Conclusion」一栏比正文重
         let conclusion = if kind == "note" { section(body, "conclusion") } else { String::new() };
+        let indexed_title = if matches!(kind, "report" | "deck") {
+            let folder = crate::graph::studio_key(kind, &rel);
+            let name = folder.split_once('/').map_or(folder.as_str(), |(_, n)| n);
+            if title == name { title.to_string() } else { format!("{name}\n{title}") }
+        } else { format!("{title}\n{answers}") };
         tx.execute("INSERT INTO search.studio_fts (rowid, title, conclusion, body, raw) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![rowid, index_text(&format!("{title}\n{answers}")), index_text(&conclusion), index_text(body), body]).map_err(err)?;
+            params![rowid, index_text(&indexed_title), index_text(&conclusion), index_text(body), body]).map_err(err)?;
         if kind == "note" {
             tx.execute("DELETE FROM search.studio_vecs WHERE path = ?1 AND ((slot = 'claim' AND sig <> ?2) OR (slot = 'answers' AND sig <> ?3))",
                 params![rel, sig(claim), sig(&answers)]).map_err(err)?;
         }
-        if external && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, Some(hash)) {
+        if external && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, Some(hash)) {
             let title = title.to_string();
             entries.push((kind.to_string(), rel, title, note.map(str::to_string), Some(hash)));
         }
@@ -302,7 +348,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_links WHERE path = ?1", [&rel]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_files WHERE rowid = ?1", [before.rowid]).map_err(err)?;
-        if external && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, None) {
+        if external && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, None) {
             entries.push((before.kind, rel, before.title, before.note, None));
         }
     }
@@ -491,6 +537,8 @@ fn store_vectors(c: &Connection, studio: &Studio, model: &ServiceModel, slots: &
 pub(crate) struct Hit {
     pub(crate) kind: String,
     pub(crate) path: String,
+    pub(crate) key: String,
+    pub(crate) tool: &'static str,
     pub(crate) title: String,
     pub(crate) snippet: String,
     #[serde(skip)]
@@ -508,23 +556,26 @@ fn snippet_text(text: &str) -> String {
 fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Option<(&str, &str)>, kinds: &[&str]) -> Result<Vec<Hit>, String> {
     let kinds = serde_json::to_string(kinds).map_err(err)?;
     let mut st = c.prepare(
-        "SELECT f.kind, f.path, f.title, snippet(studio_fts, 2, char(1), char(2), '…', 16), s.raw, f.note
+        "SELECT f.kind, f.path, f.title, f.note, f.rowid
            FROM search.studio_fts s JOIN search.studio_files f ON f.rowid = s.rowid
           WHERE f.root = ?1 AND studio_fts MATCH ?2 AND
-                (?4 IS NULL OR (f.path <> ?4 AND (f.note IS NULL OR f.note <> ?5))) AND
-                f.kind IN (SELECT value FROM json_each(?6))
+                (?3 IS NULL OR (f.path <> ?3 AND (f.note IS NULL OR f.note <> ?4))) AND
+                f.kind IN (SELECT value FROM json_each(?5))
           ORDER BY CASE WHEN f.kind = 'note' AND f.rowid IN
                 (SELECT rowid FROM search.studio_fts WHERE studio_fts MATCH 'title : (' || ?2 || ')')
-                THEN 0 ELSE 1 END, bm25(studio_fts, 8, 4, 1), f.path LIMIT ?3",
+                THEN 0 ELSE 1 END, bm25(studio_fts, 8, 4, 1), f.path",
     ).map_err(err)?;
     let (exclude, id) = note.unzip();
-    st.query_map(params![studio.root.to_string_lossy(), query, limit as i64, exclude, id, kinds], |r| {
-        let excerpt: String = r.get(3)?;
-        let title: String = r.get(2)?;
+    let mut rows = st.query(params![studio.root.to_string_lossy(), query, exclude, id, kinds]).map_err(err)?;
+    let mut excerpt = c.prepare(
+        "SELECT snippet(studio_fts, 2, char(1), char(2), '…', 16), raw FROM search.studio_fts WHERE studio_fts MATCH ?1 AND rowid = ?2",
+    ).map_err(err)?;
+    let mut summary = |rowid: i64, title: &str| excerpt.query_row(params![query, rowid], |r| {
+        let excerpt: String = r.get(0)?;
         let matched = excerpt.split_once('\x01').and_then(|(_, tail)| tail.split_once('\x02'))
             .and_then(|(hit, _)| hit.split_whitespace().next());
-        let snippet = if let Some(term) = matched {
-            let raw: String = r.get(4)?;
+        Ok(if let Some(term) = matched {
+            let raw: String = r.get(1)?;
             let raw = snippet_text(&raw);
             let offset = raw.find(term).or_else(|| {
                 let half: String = raw.chars().map(crate::text::halfwidth).collect();
@@ -536,21 +587,37 @@ fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Opt
             format!("{}{snippet}{}", if start > 0 { "…" } else { "" },
                 if start + snippet.len() < raw.len() { "…" } else { "" })
         } else {
-            snippet_text(&title)
-        };
-        Ok(Hit { kind: r.get(0)?, path: r.get(1)?, title, snippet, note: r.get(5)? })
-    }).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+            snippet_text(title)
+        })
+    });
+    // 先归并到点再取摘要：命中多的时候，排在后面的不用算
+    let mut seen = std::collections::HashSet::new();
+    let mut hits = Vec::new();
+    while hits.len() < limit && let Some(r) = rows.next().map_err(err)? {
+        let kind: String = r.get(0).map_err(err)?;
+        let path: String = r.get(1).map_err(err)?;
+        let key = crate::graph::studio_key(&kind, &path);
+        if !seen.insert(key.clone()) { continue; }
+        let title: String = r.get(2).map_err(err)?;
+        let snippet = summary(r.get(4).map_err(err)?, &title).map_err(err)?;
+        let title = if matches!(kind.as_str(), "report" | "deck") && key != path {
+            key.split_once('/').map_or(key.as_str(), |(_, n)| n).to_string()
+        } else { title };
+        let tool = if is_ppt(&path) { "ppt_read" } else { "pith_read" };
+        hits.push(Hit { kind, path, key, tool, title, snippet, note: r.get(3).map_err(err)? });
+    }
+    Ok(hits)
 }
 
 pub(crate) fn query(c: &Connection, studio: &Studio, q: &str, limit: usize) -> Result<Vec<Hit>, String> {
     query_kind(c, studio, q, limit, None)
 }
 
-/// 按词找哪几种：不给就是笔记、对话、技能（报告、导图只给脉和激活）
+/// 按词找哪几种：不给就是 ⌘K 的种类（导图只给脉和激活）
 pub(crate) fn query_kind(c: &Connection, studio: &Studio, q: &str, limit: usize, kind: Option<&str>) -> Result<Vec<Hit>, String> {
     match kind {
         Some(k) => query_kinds(c, studio, q, limit, &[k]),
-        None => query_kinds(c, studio, q, limit, &["note", "chat", "skill"]),
+        None => query_kinds(c, studio, q, limit, &["note", "chat", "skill", "report", "deck"]),
     }
 }
 

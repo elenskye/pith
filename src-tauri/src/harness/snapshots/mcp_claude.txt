@@ -110,7 +110,7 @@
     }
   },
   {
-    "description": "给一个问题或一句话，按意思和词从站主的脉里找最相关的笔记、原文、对话、报告和导图，再带上它们在脉上连着的点。开始回答一个问题前先用它，看站主以前积累过什么。\n\n本机找，不花钱，最多几秒。能回答这个问题的笔记排在前面；事实截至时间（as_of）早于一年前的往后排并标出来，用前要重查；被新笔记推翻的排到最后，同时带出推翻它的那篇（放不下推翻它的那篇时旧的也不给）。每个点的 target 是怎么读它：笔记给编号、对话给路径、报告给命中的那一章的路径，都用 pith_read 读；导图给导图名，用 pith_map_read 读（map 填它）；原文编号（P123）用 pith_read_source 读。只要按词搜某个词用 pith_search。",
+    "description": "给一个问题或一句话，按意思和词从站主的脉里找最相关的笔记、原文、对话、报告、导图和演示，再带上它们在脉上连着的点。开始回答一个问题前先用它，看站主以前积累过什么。\n\n本机找，不花钱，最多几秒。能回答这个问题的笔记排在前面；事实截至时间（as_of）早于一年前的往后排并标出来，用前要重查；被新笔记推翻的排到最后，同时带出推翻它的那篇（放不下推翻它的那篇时旧的也不给）。每个点的 target 是怎么读它：笔记给编号、对话给路径、报告和演示给命中的文件路径，Markdown 用 pith_read，PPT 用 ppt_read；导图给导图名，用 pith_map_read 读（map 填它）；原文编号（P123）用 pith_read_source 读。只要按词搜某个词用 pith_search。",
     "name": "pith_activate",
     "parameters": {
       "properties": {
@@ -133,7 +133,7 @@
     }
   },
   {
-    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能里找。原文按意思和词找、重排过，每段开头是编号 [P123]。\n\n原文段落按意思（本机向量）和词找，本机服务不在时只按词，结果里说一声。总数受 limit 限制，各类轮流取命中，再按类列出。q 空着列出原文层里的材料。\n引用原文写段落编号，如 [P123]。笔记、对话和技能用 pith_read 读，原文段落用 pith_read_source 看上下文、整章、对照译文。找文献库条目用 pith_library_search。",
+    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能、报告、演示里找。原文按意思和词找、重排过，每段开头是编号 [P123]。\n\n原文段落按意思（本机向量）和词找，本机服务不在时只按词，结果里说一声。按相关性取 limit 条。q 空着列出原文层里的材料。\n引用原文写段落编号，如 [P123]。Markdown 用 pith_read，PPT 用 ppt_read，原文段落用 pith_read_source 看上下文、整章、对照译文。找文献库条目用 pith_library_search。",
     "name": "pith_search",
     "parameters": {
       "properties": {
@@ -142,6 +142,8 @@
             "note",
             "chat",
             "skill",
+            "report",
+            "deck",
             "source"
           ],
           "description": "要找的内容类别，默认全选",
@@ -150,11 +152,13 @@
               "note",
               "chat",
               "skill",
+              "report",
+              "deck",
               "source"
             ],
             "type": "string"
           },
-          "maxItems": 4,
+          "maxItems": 6,
           "type": "array"
         },
         "limit": {
@@ -176,7 +180,7 @@
     }
   },
   {
-    "description": "按编号或 Studio 相对路径读笔记、对话、报告、项目文本或技能。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
+    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本或技能。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
     "name": "pith_read",
     "parameters": {
       "properties": {

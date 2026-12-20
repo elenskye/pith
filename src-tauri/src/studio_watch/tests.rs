@@ -90,6 +90,17 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     fs::remove_file(studio.root.join(second)).unwrap();
     wait_for(|| query("唯一检索词").is_empty());
 
+    // 交稿后 Finder 只改文件夹名，盯盘自动改成品名并清旧点。
+    let spec = serde_json::from_value(serde_json::json!({"name":"测试", "pages":[{"layout":"仅标题","fill":[{"slot":"标题","text":"演示"}]}]})).unwrap();
+    let ppt = engine_ppt::edit::create(engine_ppt::template::builtin(), &spec, &|_| Err("无图片".into()),
+        engine_ppt::Limits::default(), &engine_core::Cancel::default()).unwrap();
+    crate::decks::publish::import(data, &studio, crate::decks::Who { client: "Pith", model: "", merge: None },
+        "更名前的演示", &ppt.bytes, &engine_core::Cancel::default()).unwrap();
+    wait_for(|| query("更名前的演示").len() == 1);
+    fs::rename(studio.decks().join("更名前的演示"), studio.decks().join("改名后的演示")).unwrap();
+    wait_for(|| query("更名前的演示").is_empty() && query("改名后的演示").len() == 1);
+    assert!(studio.decks().join("改名后的演示/改名后的演示-v1.pptx").is_file());
+
     let moved = state.with_db(|c| crate::studio::set_home(c, data, dir.join("New Studio").to_str())).unwrap();
     state.studio_watch.refresh();
     wait_for(|| query("统计口径").is_empty());
@@ -98,6 +109,8 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
 
     state.studio_watch.stop();
     let log = notes::log_list(&studio, 30).unwrap();
+    assert_eq!(log.iter().filter(|r| r.entry.kind == "deck").map(|r| r.entry.action.as_str()).collect::<Vec<_>>(), ["rename", "publish"]);
+    let log: Vec<_> = log.into_iter().filter(|r| r.entry.kind != "deck").collect();
     assert_eq!(log.len(), 4, "{log:?}");
     assert_eq!(log.iter().map(|row| row.entry.action.as_str()).collect::<Vec<_>>(), ["external", "external", "external", "save"]);
     assert!(log[0].entry.deleted);
@@ -345,9 +358,11 @@ fn report_and_map_events_are_queued() {
     let event = Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
         .add_path(root.join("Reports/调查/01.md"))
         .add_path(root.join("Maps/偏差/content.json"))
+        .add_path(root.join("Decks/改名后的稿"))
         .add_path(root.join("Sources/Files/a.md"))
         .add_path(root.join("Projects/草稿.md"));
     assert!(!dispatch(event, &root, &HashSet::new(), &mut pending));
-    assert_eq!(pending.keys().copied().collect::<Vec<_>>(), ["Maps", "Reports", "Sources"]);
+    assert_eq!(pending.keys().copied().collect::<Vec<_>>(), ["Decks", "Maps", "Reports", "Sources"]);
     assert!(pending["Maps"].paths.contains("Maps/偏差/content.json"));
+    assert!(pending["Decks"].paths.contains("Decks"));
 }

@@ -161,6 +161,21 @@ pub(crate) const MISSING_LOG: &str = "找不到这条 Studio 日志。";
 
 /// 撤回成功为 true，先前已经撤回为 false。
 pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, String> {
+    // 稿锁先于 Studio 写锁；拿到后再核对日志是否已经撤过。
+    let _deck = if let Some(entry) = read(studio)?.into_iter().rev().find(|e| e.id == entry_id && e.kind == "deck") {
+        let (name, _) = crate::decks::split_ref(&entry.path).map_err(|e| e.to_string())?;
+        // 盯盘恢复时会握一下稿锁，等它一秒
+        let mut tries = 0;
+        Some(loop {
+            match crate::decks::DeckGuard::take(studio, name, None) {
+                Err(crate::decks::Rejected::Refused(_)) if tries < 40 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                guard => break guard.map_err(|e| e.to_string())?,
+            }
+        })
+    } else { None };
     let _guard = WriteGuard::take(studio)?;
     let entries = read(studio)?;
     let mut later = entries.iter().rev();
@@ -173,6 +188,7 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
             return Ok(false);
         }
     };
+    if entry.kind == "deck" && _deck.is_none() { return Err(MISSING_LOG.into()); }
     let round = entry.round.as_ref().ok_or("这条日志没有快照，撤不了。")?;
     let tree = match (entry.kind.as_str(), entry.path.split_once('/')) {
         ("note", Some(("Notes", _))) => "Notes",

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GraphNode } from "../shared/ipc.ts";
-import { EDGE_NAMES, graphData, keepLight, lightAnimation, replayOrder, shortTitle, visibleGraph } from "./data.ts";
+import { KINDS, EDGE_NAMES, graphData, keepLight, lightAnimation, replayOrder, shortTitle, visibleGraph } from "./data.ts";
 import { sleepOffset } from "./timing.ts";
 
 const node = (key: string, props: Partial<GraphNode> = {}): GraphNode => ({
@@ -31,7 +31,7 @@ test("replay sorts dates chronologically, preserves ties, and puts unknown dates
   ];
   assert.deepEqual(replayOrder(nodes), ["first", "z", "a", "unknown"]);
   const graph = graphData({ nodes, edges: [{ from: "first", to: "z", kind: "link" }] });
-  const kinds = { note: true, chat: true, map: true, report: true, source: true };
+  const kinds = { note: true, chat: true, map: true, deck: true, report: true, source: true };
   assert.equal(visibleGraph(graph, kinds, "", true, 1, null, 1).edges.length, 0);
   assert.equal(visibleGraph(graph, kinds, "", true, 2, null, 1).edges.length, 1);
 });
@@ -41,7 +41,7 @@ test("local views ignore text and orphan filters, while respecting kinds and rep
     nodes: [node("a"), node("b", { kind: "source" }), node("c"), node("d", { title: "d 独立" })],
     edges: [{ from: "a", to: "b", kind: "cite" }, { from: "b", to: "c", kind: "link" }],
   });
-  const kinds = { note: true, chat: true, map: true, report: true, source: true };
+  const kinds = { note: true, chat: true, map: true, deck: true, report: true, source: true };
   const keys = (visible: ReturnType<typeof visibleGraph>) => visible.nodes.map((n) => n.key);
   assert.deepEqual(keys(visibleGraph(graph, kinds, "原文", true, Infinity, null, 1)), ["b"]);
   assert.deepEqual(keys(visibleGraph(graph, kinds, "原文", false, Infinity, null, 1)), []);
@@ -84,7 +84,7 @@ test("refresh keeps a light by key: still-visible hits stay, a vanished center f
     nodes: [node("a"), node("b"), node("c", { kind: "source" })],
     edges: [{ from: "a", to: "b", kind: "link" }, { from: "b", to: "c", kind: "cite" }],
   });
-  const kinds = { note: true, chat: true, map: true, report: true, source: false };
+  const kinds = { note: true, chat: true, map: true, deck: true, report: true, source: false };
   const { adj } = visibleGraph(graph, kinds, "", true, Infinity, null, 1);
   const kept = keepLight("a", ["a", "c", "gone", "b", "a"], graph.byKey, adj);
   assert.equal(kept?.center.key, "a");
@@ -104,7 +104,7 @@ test("paper citation edges preserve direction, label, and source-to-source adjac
   assert.equal(graph.edges[0].a.key, "item:a");
   assert.equal(graph.edges[0].b.key, "item:b");
   assert.deepEqual(graph.adj.get(graph.byKey.get("item:b")!)?.map((n) => [n.node.key, n.edge.kind]), [["item:a", "paper"]]);
-  const kinds = { note: true, chat: true, map: true, report: true, source: true };
+  const kinds = { note: true, chat: true, map: true, deck: true, report: true, source: true };
   const visible = visibleGraph(graph, kinds, "", false, Infinity, null, 1);
   assert.equal(visible.edges.length, 1);
   assert.equal(visible.edges[0].kind, "paper");
@@ -118,4 +118,12 @@ test("names on the graph are cut to twelve Han characters' width", () => {
   assert.equal(shortTitle("Health and Political Ef ficacy"), "Health and Political Ef…");
   assert.equal(shortTitle("脉 and 12 mixed 字符的名字很长很长"), "脉 and 12 mixed 字符的…");
   assert.equal(graphData({ nodes: [node("a", { title: "Machine Learning Methods for Wicked Problems" })], edges: [] }).nodes[0].short, "Machine Learning Method…");
+});
+
+test("演示是第六种点，可以按种类搜索和筛选", () => {
+  const graph = graphData({ nodes: [node("Decks/研究汇报", { kind: "deck", title: "研究汇报" })], edges: [] });
+  const kinds = { note: true, chat: true, map: true, deck: true, report: true, source: true };
+  assert.deepEqual(KINDS.deck, { name: "演示", color: 6 });
+  assert.equal(visibleGraph(graph, kinds, "演示", true, Infinity, null, 1).nodes.length, 1);
+  assert.equal(visibleGraph(graph, { ...kinds, deck: false }, "", true, Infinity, null, 1).nodes.length, 0);
 });

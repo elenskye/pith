@@ -313,6 +313,8 @@ fn the_block_stays_within_its_budget() {
         .map(|i| Hit {
             key: format!("Notes/{i}.md"),
             kind: "note",
+            tool: "pith_read",
+            path: None,
             title: format!("第 {i} 条"),
             target: format!("n-20261214-{i:04}"),
             snippet: long.clone(),

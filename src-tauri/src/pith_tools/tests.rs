@@ -1418,3 +1418,55 @@ fn new_web_tools_keep_snapshots_and_numbered_results() {
     let after = state.with_db(|c| c.query_row("SELECT count(*) FROM web_pages", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap();
     assert_eq!(before, after);
 }
+
+#[test]
+fn folder_hits_are_grouped_before_limits_and_readable() {
+    let (_dir, state) = fixture("pith-deck-search", Mode::Off);
+    let studio = state.studio();
+    for (path, body) in [
+        ("Decks/研究汇报/大纲.md", "# 内容\n共同主题 研究材料 特有大纲 [[Notes/原笔记]]"),
+        ("Decks/研究汇报/设计说明.md", "# 标题\n共同主题 研究材料"),
+        ("Reports/研究报告/01.md", "# 绪论\n共同主题 研究材料"),
+        ("Reports/研究报告/02.md", "# 结论\n共同主题 研究材料"),
+        ("Notes/原笔记.md", "# 原笔记\n[[研究汇报]] [[Decks/研究汇报]] [[Decks/研究汇报/设计说明.md]]"),
+        ("Notes/普通.md", "# 普通\n研究汇报"),
+        ("Notes/通名.md", "# 通名\n[[大纲]] [[设计说明]]"),
+    ] {
+        let file = studio.root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, body).unwrap();
+    }
+    // 多章节报告不能挤掉另一份稿的候选。
+    for i in 3..35 {
+        fs::write(studio.root.join(format!("Reports/研究报告/{i}.md")), "# 共同主题\n共同主题 研究材料").unwrap();
+    }
+    state.with_db(|c| studio_index::sync(c, &studio, &studio_index::TREES.map(str::to_string), false, true)).unwrap();
+    let query = |q, limit| state.with_db(|c| studio_index::query(c, &studio, q, limit)).unwrap();
+    let hits = query("共同主题", 18);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(query("研究报告", 18)[0].title, "研究报告");
+    let ctx = context(&state);
+    let search = |q: &str, limit| call("pith_search", &json!({"q":q,"limit":limit}), &ctx).unwrap();
+    let hits = search("共同主题", 2).data["hits"].as_array().unwrap().clone();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().any(|h| h["key"] == "Decks/研究汇报"));
+    assert!(hits.iter().any(|h| h["key"] == "Reports/研究报告"));
+    let hit = &search("研究汇报", 1).data["hits"][0];
+    assert_eq!(hit["kind"], "deck");
+    assert_eq!(hit["tool"], "pith_read");
+    let hit = &search("特有大纲", 1).data["hits"][0];
+    assert_eq!(hit["path"], "Decks/研究汇报/大纲.md");
+    assert!(call("pith_read", &json!({"target":hit["path"]}), &ctx).unwrap().text.contains("特有大纲"));
+    let graph = state.with_db(|c| crate::graph::build(c, &studio)).unwrap();
+    assert!(graph.edges.iter().any(|e| e.from == "Decks/研究汇报" && e.to == "Notes/原笔记.md"));
+    assert!(graph.edges.iter().any(|e| e.from == "Notes/原笔记.md" && e.to == "Decks/研究汇报"));
+    assert!(!graph.edges.iter().any(|e| e.from == "Notes/通名.md" && e.to == "Decks/研究汇报"));
+    let found = call("pith_activate", &json!({"q":"共同主题","limit":10}), &ctx).unwrap();
+    let hits = found.data["hits"].as_array().unwrap();
+    for key in ["Decks/研究汇报", "Reports/研究报告"] {
+        let found: Vec<_> = hits.iter().filter(|h| h["key"] == key).collect();
+        assert_eq!(found.len(), 1, "{hits:?}");
+        assert!(found[0]["target"].as_str().unwrap().ends_with(".md"));
+        assert_eq!(found[0]["tool"], "pith_read");
+    }
+}

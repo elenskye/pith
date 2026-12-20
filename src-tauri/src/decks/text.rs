@@ -4,8 +4,9 @@ use super::{record::{self, Pending}, *};
 
 fn valid(file: &str) -> bool { matches!(file, "大纲.md" | "设计说明.md") }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write(
-    studio: &Studio, who: Who<'_>, deck: &str, file: &str, markdown: &str, rev: Option<&str>, cancel: &Cancel,
+    data: &Path, studio: &Studio, who: Who<'_>, deck: &str, file: &str, markdown: &str, rev: Option<&str>, cancel: &Cancel,
 ) -> Result<(String, String, Option<String>), Rejected> {
     if !valid(file) { return Err(Rejected::Invalid); }
     let name = name_arg(deck)?;
@@ -30,7 +31,7 @@ pub(crate) fn write(
         atomic(&record::internal(&dir, "text", true)?.join(&id), bytes)?;
     }
     let applied = std::cell::Cell::new(false);
-    record::commit(studio, &dir, record.clone(), Pending { entry, before: Box::new(record), publish: None, stage: None, base_sha: None },
+    record::commit(data, studio, &dir, record.clone(), Pending { entry, before: Box::new(record), publish: None, stage: None, base_sha: None },
         || {
             let current = read_file(&target)?;
             if current != old {

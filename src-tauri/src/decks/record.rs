@@ -541,7 +541,7 @@ fn rollback(dir: &Path, record: &Record, pending: &Pending, keep_pristine: bool)
 
 /// 成品或正文的落盘由调用方负责，失败时先收回本次落的文件。
 pub(super) fn commit(
-    studio: &Studio, dir: &Path, mut next: Record, pending: Pending,
+    data: &Path, studio: &Studio, dir: &Path, mut next: Record, pending: Pending,
     apply: impl FnOnce() -> Result<(), Rejected>, revert: impl FnOnce() -> Result<bool, Rejected>,
 ) -> Result<(), Rejected> {
     next.pending = Some(pending.clone());
@@ -591,6 +591,12 @@ pub(super) fn commit(
         if let Some(stage) = &pending.stage { let _ = fs::remove_file(dir.join(".pith").join(stage)); }
         if let Err(e) = cleanup(dir, &next) { eprintln!("清不了多余草稿：{e}"); }
     }
+    let indexed = (|| {
+        let _guard = if text { None } else { Some(WriteGuard::take(studio)?) };
+        let c = crate::studio_index::open(data)?;
+        crate::studio_index::sync(&c, studio, &[crate::graph::studio_key("deck", &pending.entry.path)], false, false)
+    })();
+    if let Err(e) = indexed { eprintln!("演示稿索引没写完：{e}"); }
     Ok(())
 }
 
@@ -622,7 +628,6 @@ pub(crate) fn undo(data: &Path, studio: &Studio, entry: &LogEntry, log: &mut Fil
 
 fn undo_inner(data: &Path, studio: &Studio, entry: &LogEntry, log: &mut File) -> Result<Undone, Rejected> {
     let (name, file) = split_ref(&entry.path)?;
-    let _guard = DeckGuard::take(studio, name, None)?;
     let (name, dir) = folder(studio, name, false)?;
     let (mut record, _) = load(studio, &dir, &name, Some(log))?;
     match entry.action.as_str() {

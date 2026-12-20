@@ -581,100 +581,90 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     // 原文：按意思和词找、重排（本机服务不在时只按词，`note` 说一声），和原来对话里的找原文是同一套
     let mut source_note = None;
     let mut mode = "keyword";
-    let mut groups = Vec::new();
-    for (kind, label) in [
-        ("note", "笔记"),
-        ("chat", "对话"),
-        ("skill", "技能"),
-        ("source", "原文"),
-    ] {
-        let wanted = if ctx.map.is_some() { kind == "note" } else { kinds.iter().any(|value| value == kind) };
-        if !wanted {
-            continue;
-        }
-        let entries: Vec<(String, Value, Option<retrieve::Hit>)> = if kind == "source" {
-            let found = retrieve::search(ctx.state, &ctx.state.local, q, limit)?;
-            if found.note.is_some()
-                && let Some(host) = ctx.host
-            {
-                host.backfill();
-            }
-            source_note = found.note.clone();
-            mode = found.mode;
-            found.hits.into_iter().map(source_entry).collect()
-        } else {
-            ctx.state.with_db(|c| studio_index::query_kind(c, &studio, q, limit, Some(kind)))?
-                .into_iter().map(|hit| {
-                    let target = hit.note.as_deref().filter(|id| notes::id_parts(id).is_some()).unwrap_or(&hit.path);
-                    (
-                        format!("- `{target}` · {}\n  {}\n", hit.title, crate::kb::cite::defang(&hit.snippet)),
-                        json!({ "kind": kind, "target": target, "path": hit.path, "title": hit.title, "snippet": hit.snippet }),
-                        None,
-                    )
-                }).collect()
-        };
-        groups.push((
-            kind,
-            label,
-            if kind == "source" {
-                "pith_read_source"
-            } else {
-                "pith_read"
-            },
-            entries,
-        ));
-    }
+    let wanted: Vec<&str> = if ctx.map.is_some() { vec!["note"] } else {
+        kinds.iter().filter_map(Value::as_str).collect()
+    };
+    // Studio 各类共用一个词索引，归并到点以后按相关性取。
+    let studio_hits = ctx.state.with_db(|c| studio_index::query_kinds(c, &studio, q, limit, &wanted))?;
+    let mut studio_entries = studio_hits.into_iter().map(|hit| {
+        let target = hit.note.as_deref().filter(|id| notes::id_parts(id).is_some()).unwrap_or(&hit.path);
+        (
+            format!("- `{target}` · {}\n  {}\n", hit.title, crate::kb::cite::defang(&hit.snippet)),
+            json!({ "kind": hit.kind, "key": hit.key, "target": target, "path": hit.path, "tool": hit.tool, "title": hit.title, "snippet": hit.snippet }),
+            None,
+        )
+    }).enumerate().peekable();
+    let mut source_entries = if wanted.contains(&"source") {
+        let found = retrieve::search(ctx.state, &ctx.state.local, q, limit)?;
+        if found.note.is_some() && let Some(host) = ctx.host { host.backfill(); }
+        source_note = found.note.clone();
+        mode = found.mode;
+        found.hits
+    } else { Vec::new() }.into_iter().map(source_entry).enumerate().peekable();
 
-    // 各类先各取一条，再按各自的相关顺序补满。
-    let mut counts = vec![0; groups.len()];
-    let mut left = limit;
-    for rank in 0..limit {
-        for ((_, _, _, entries), count) in groups.iter().zip(&mut counts) {
-            if left > 0 && rank < entries.len() {
-                *count += 1;
-                left -= 1;
-            }
-        }
+    // 原文和 Studio 的分数尺度不同：两路按名次轮着取，同名次的看查询词在题名、摘要里命中多少。
+    let words: Vec<_> = q.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let relevance = |entry: &Value| {
+        let title = entry["title"].as_str().unwrap_or("").to_lowercase();
+        let snippet = entry["snippet"].as_str().unwrap_or("").to_lowercase();
+        words.iter().map(|w| 2 * usize::from(title.contains(w)) + usize::from(snippet.contains(w))).sum::<usize>()
+    };
+    let mut entries = Vec::new();
+    while entries.len() < limit {
+        let next = match (studio_entries.peek(), source_entries.peek()) {
+            (Some((a_rank, a)), Some((b_rank, b)))
+                if (std::cmp::Reverse(b_rank), relevance(&b.1)) > (std::cmp::Reverse(a_rank), relevance(&a.1)) => source_entries.next(),
+            (Some(_), _) => studio_entries.next(),
+            (_, Some(_)) => source_entries.next(),
+            _ => break,
+        };
+        entries.push(next.unwrap().1);
     }
+    // 取好以后同一类归到一起，类按最靠前的那条排
+    let group = |entry: &Value| (entry["kind"].clone(), entry["tool"].clone());
+    let mut order = Vec::new();
+    for (_, entry, _) in &entries {
+        if !order.contains(&group(entry)) { order.push(group(entry)); }
+    }
+    entries.sort_by_key(|(_, entry, _)| order.iter().position(|g| *g == group(entry)));
     let mut text = String::new();
     let mut hits = Vec::new();
     // 原文命中出自文献库 PDF 的哪几页（附件, 物理页码；对话里给能看图的模型附页图），段落旁边的图
     let mut pages: Vec<(i64, i64)> = Vec::new();
     let mut shown_passages = Vec::new();
-    for ((kind, label, tool, entries), count) in groups.into_iter().zip(counts) {
-        if count == 0 {
-            if kind == "source"
-                && let Some(n) = &source_note
+    let mut last = None;
+    for (line, entry, hit) in entries {
+        let kind = entry["kind"].as_str().unwrap_or_default();
+        let (label, tool) = match kind {
+            "source" => ("原文", "pith_read_source"),
+            "note" => ("笔记", "pith_read"),
+            "chat" => ("对话", "pith_read"),
+            "skill" => ("技能", "pith_read"),
+            "report" => ("报告", "pith_read"),
+            _ => ("演示", if entry["tool"] == "ppt_read" { "ppt_read" } else { "pith_read" }),
+        };
+        if last != Some((label, tool)) {
+            if !text.is_empty() { text.push('\n'); }
+            text.push_str(&format!("## {label}（用 {tool}）\n\n"));
+            if kind == "source" && let Some(n) = &source_note { text.push_str(&format!("（{n}）\n\n")); }
+            last = Some((label, tool));
+        }
+        text.push_str(&line);
+        if let Some(h) = hit {
+            text.push('\n');
+            if let (Some(a), Some(p)) = (h.passage.attachment, h.passage.pdf_page)
+                && !pages.contains(&(a, p))
             {
-                text.push_str(&format!("## {label}\n\n（{n}）\n\n"));
+                pages.push((a, p));
             }
-            continue;
+            shown_passages.push(h.passage.id);
         }
-        text.push_str(&format!("## {label}（用 {tool}）\n\n"));
-        if kind == "source"
-            && let Some(n) = &source_note
-        {
-            text.push_str(&format!("（{n}）\n\n"));
-        }
-        for (line, entry, hit) in entries.into_iter().take(count) {
-            text.push_str(&line);
-            if kind == "source" {
-                text.push('\n');
-            }
-            if let Some(h) = hit {
-                if let (Some(a), Some(p)) = (h.passage.attachment, h.passage.pdf_page)
-                    && !pages.contains(&(a, p))
-                {
-                    pages.push((a, p));
-                }
-                shown_passages.push(h.passage.id);
-            }
-            hits.push(entry);
-        }
-        if kind == "source" {
-            text.push_str(retrieve::CITE_HINT.trim_start());
-        }
-        text.push('\n');
+        hits.push(entry);
+    }
+    if !shown_passages.is_empty() {
+        text.push_str(retrieve::CITE_HINT.trim_start());
+    } else if !hits.is_empty() && let Some(n) = &source_note {
+        text.push_str(&format!("\n## 原文\n\n（{n}）\n"));
     }
     if hits.is_empty() {
         text = match &source_note {
@@ -732,6 +722,9 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     };
     if ctx.map.is_some() && studio_index::kind(&path) != Some("note") {
         return Err(Failure::Rejected("导图小窗只读 Notes/ 里的笔记。".into()));
+    }
+    if studio_index::is_ppt(&path) {
+        return Err(Failure::Rejected("用 ppt_read。".into()));
     }
     if !studio_index::visible(&path)
         || studio.abs(&path).is_none()

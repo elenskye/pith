@@ -116,7 +116,12 @@ fn dispatch(event: Event, root: &Path, intake: &HashSet<PathBuf>, pending: &mut 
         let Some(rel) = rel.to_str().filter(|p| studio_index::visible(p)) else { continue };
         let head = rel.split('/').next().unwrap_or_default();
         if let Some(class) = studio_index::TREES.into_iter().chain(["Library", "Sources"]).find(|p| *p == head) {
-            queue(pending, class, rel, now);
+            if class == "Decks" {
+                let scope = if rel.matches('/').count() <= 1 { "Decks".into() } else { crate::graph::studio_key("deck", rel) };
+                queue(pending, class, &scope, now);
+            } else {
+                queue(pending, class, rel, now);
+            }
         }
     }
     false
@@ -258,6 +263,12 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     }
                 }
                 _ => {
+                    if state.studio() != studio { continue; }
+                    if work.paths.contains("Decks") {
+                        crate::decks::recover(&studio, "Decks");
+                    } else if class == "Decks" {
+                        for scope in &work.paths { crate::decks::recover(&studio, scope); }
+                    }
                     let _guard = match notes::WriteGuard::try_take(&studio) {
                         Ok(Some(guard)) => guard,
                         Ok(None) => {

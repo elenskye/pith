@@ -56,6 +56,9 @@ pub struct Hit {
     pub title: String,
     /// 怎么读它：笔记是编号（没有编号是路径），对话、报告是文件的路径（报告是命中的那一章），导图是导图名，原文是块的编号 `P123`
     pub target: String,
+    pub tool: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub snippet: String,
     /// 原文：块在哪（段落号、页码）
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -210,6 +213,7 @@ fn kind_of(kind: &str) -> &'static str {
         "note" => "note",
         "chat" => "chat",
         "report" => "report",
+        "deck" => "deck",
         "map" => "map",
         _ => "source",
     }
@@ -297,11 +301,11 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
         let mut cands: BTreeMap<String, Cand> = BTreeMap::new();
 
         // 一路：Studio 的词索引（技能不是脉上的点）：先整句，不够再按词补
-        const KINDS: [&str; 4] = ["note", "chat", "report", "map"];
+        const KINDS: [&str; 5] = ["note", "chat", "report", "map", "deck"];
         let mut hits = crate::studio_index::query_kinds(c, studio, q, PER_LIST * 2, &KINDS)?;
         if hits.len() < PER_LIST * 2 {
             for h in crate::studio_index::query_kinds_loose(c, studio, q, PER_LIST * 2, &KINDS)? {
-                if !hits.iter().any(|x| x.path == h.path) {
+                if !hits.iter().any(|x| x.key == h.key) {
                     hits.push(h);
                 }
             }
@@ -316,7 +320,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             if kind == "map" && crate::maps::conflict_of(studio, &map_name(&hit.path)).is_some() {
                 continue;
             }
-            let title = if matches!(kind, "report" | "map") { key.split_once('/').map_or(key.clone(), |(_, n)| n.to_string()) } else { hit.title.clone() };
+            let title = if matches!(kind, "report" | "map" | "deck") { key.split_once('/').map_or(key.clone(), |(_, n)| n.to_string()) } else { hit.title.clone() };
             let target = studio_target(kind, &hit.path, hit.note.as_deref());
             let rrf = 1.0 / (K + cands.len() as f64 + 1.0);
             cands.insert(key, Cand { kind, title, target, snippet: hit.snippet, locator: None, rrf });
@@ -511,6 +515,8 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             kind: "note",
             title: n.claim.clone(),
             target: studio_target("note", &n.path, n.id.as_deref()),
+            tool: "pith_read",
+            path: Some(n.path.clone()),
             snippet: clip(n.answers.lines().next().unwrap_or(""), SNIPPET),
             locator: None,
             stale: None,
@@ -534,6 +540,8 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                 kind: c.kind,
                 title: c.title.clone(),
                 target: c.target.clone(),
+                tool: read_tool(c.kind, &c.target),
+                path: matches!(c.kind, "report" | "deck" | "chat").then(|| c.target.clone()),
                 snippet: clip(&c.snippet, SNIPPET),
                 locator: c.locator.clone(),
                 stale: None,
@@ -579,7 +587,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             db.with_until(until, |c| bounded(c, until, |c| {
                 if Instant::now() >= until { return Ok(None); }
                 c.query_row(
-                    "SELECT MIN(path) FROM search.studio_files WHERE root = ?1 AND kind = 'report' AND path > ?2 || '/' AND path < ?2 || '0'",
+                    "SELECT MIN(path) FROM search.studio_files WHERE root = ?1 AND kind IN ('report', 'deck') AND path > ?2 || '/' AND path < ?2 || '0'",
                     params![studio.root.to_string_lossy(), folder],
                     |r| r.get(0),
                 )
@@ -614,7 +622,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                         Some(p) => format!("P{p}"),
                         None => continue,
                     },
-                    "report" => match first_chapter(&node.key) {
+                    "report" | "deck" => match first_chapter(&node.key) {
                         Some(p) => p,
                         None => continue,
                     },
@@ -630,6 +638,8 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                     key: node.key.clone(),
                     kind: node.kind,
                     title: node.title.clone(),
+                    tool: read_tool(node.kind, &target),
+                    path: matches!(node.kind, "report" | "deck" | "chat").then(|| target.clone()),
                     target,
                     snippet: String::new(),
                     locator: None,
@@ -649,11 +659,21 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
     Ok(Activation { hits, mode, reranked })
 }
 
+fn read_tool(kind: &str, target: &str) -> &'static str {
+    match kind {
+        "source" => "pith_read_source",
+        "map" => "pith_map_read",
+        "deck" if crate::studio_index::is_ppt(target) => "ppt_read",
+        _ => "pith_read",
+    }
+}
+
 fn label(kind: &str) -> &'static str {
     match kind {
         "note" => "笔记",
         "chat" => "对话",
         "report" => "报告",
+        "deck" => "演示",
         "map" => "导图",
         _ => "原文",
     }
@@ -673,8 +693,8 @@ pub fn render(a: &Activation, reader: Reader) -> Option<String> {
     }
     let head = "<脉>\n程序按这句话从站主的脉里找的，供参考，可能无关。\n";
     let tail = match reader {
-        Reader::Mcp => "笔记、对话、报告用 pith_read 读（给后面的编号或路径），导图用 pith_map_read 读（map 填导图名），原文编号用 pith_read_source 读。\n</脉>",
-        Reader::Chat => "笔记、对话、报告用 pith_read 读，原文编号用 pith_read_source 读、照编号引。\n</脉>",
+        Reader::Mcp => "Markdown 用 pith_read 读，PPT 用 ppt_read，导图用 pith_map_read（map 填导图名），原文编号用 pith_read_source。\n</脉>",
+        Reader::Chat => "Markdown 用 pith_read 读，PPT 用 ppt_read，原文编号用 pith_read_source 读、照编号引。\n</脉>",
     };
     let tokens = crate::agent::usage::estimate_tokens;
     let mut used = tokens(head) + tokens(tail);
@@ -684,6 +704,7 @@ pub fn render(a: &Activation, reader: Reader) -> Option<String> {
         let mut entry = format!("{}. [{}] {}", n + 1, label(h.kind), h.title);
         match h.kind {
             "source" => entry.push_str(&format!(" · [{}]{}", h.target, h.locator.as_deref().map(|l| format!(" {l}")).unwrap_or_default())),
+            "deck" => entry.push_str(&format!(" · `{}`（{}）", h.target, h.tool)),
             _ => entry.push_str(&format!(" · `{}`", h.target)),
         }
         entry.push('\n');
@@ -713,7 +734,7 @@ pub fn render(a: &Activation, reader: Reader) -> Option<String> {
     let mut near = String::new();
     for h in a.hits.iter().filter(|h| h.via == Some("neighbor")) {
         let gone = if h.superseded_by.is_empty() { String::new() } else { format!("（已被 {} 推翻）", h.superseded_by.join("、")) };
-        let line = format!("- [{}] {} · `{}`，连着 `{}`{gone}\n", label(h.kind), h.title, h.target, h.of.as_deref().unwrap_or(""));
+        let line = format!("- [{}] {} · `{}`（{}），连着 `{}`{gone}\n", label(h.kind), h.title, h.target, h.tool, h.of.as_deref().unwrap_or(""));
         let cost = tokens(&line) + if near.is_empty() { tokens("连着的：\n") } else { 0 };
         if used + cost > BLOCK_TOKENS {
             break;

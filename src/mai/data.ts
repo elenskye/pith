@@ -6,6 +6,7 @@ export const KINDS = {
   report: { name: "报告", color: 3 },
   chat: { name: "对话", color: 4 },
   map: { name: "导图", color: 5 },
+  deck: { name: "演示", color: 6 },
 } satisfies Record<GraphKind, { name: string; color: number }>;
 export const EDGE_NAMES = { link: "双链", cite: "原文编号", wrote: "写出笔记", paper: "论文引用" } satisfies Record<GraphEdge["kind"], string>;
 
