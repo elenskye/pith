@@ -72,14 +72,21 @@ fn kb_pdf(state: &AppState, file: i64) -> Result<(files::FileRow, std::path::Pat
 #[tauri::command(async)]
 pub fn kb_file_reader(state: State<AppState>, file: i64) -> Result<crate::reader::ReaderDoc, String> {
     let (f, _, title) = kb_pdf(&state, file)?;
+    let reading = state.with_db(|c| crate::reader::local_state(c, &f.sha256))?;
     Ok(crate::reader::ReaderDoc {
         id: f.id,
         title: title.unwrap_or(f.name),
         parent: None,
         size: Some(f.bytes),
         readonly: Some("Sources 里的 PDF 为只读。".into()),
-        state: None,
+        state: reading,
+        file_sha256: Some(f.sha256),
     })
+}
+
+#[tauri::command(async)]
+pub fn kb_file_save_state(state: State<AppState>, sha256: String, reading: serde_json::Value) -> Result<(), String> {
+    state.with_db(|c| crate::reader::local_save_state(c, &sha256, &reading))
 }
 
 /// 阅读器里查找（照文献库的 PDF：后台读好的字先挑页，引擎的 find）

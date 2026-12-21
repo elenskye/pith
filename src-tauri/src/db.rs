@@ -53,6 +53,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 38, name: "source_layer", sql: include_str!("../migrations/0038_source_layer.sql") },
     Migration { version: 39, name: "openalex", sql: include_str!("../migrations/0039_openalex.sql") },
     Migration { version: 40, name: "library_steps", sql: include_str!("../migrations/0040_library_steps.sql") },
+    Migration { version: 41, name: "local_reader_states", sql: include_str!("../migrations/0041_local_reader_states.sql") },
 ];
 
 /// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和旧角色设置；它的升级前备份永不自动删（`backup`）
@@ -217,6 +218,7 @@ pub mod tests {
             "item_openalex",
             // 3.4.0 本机 MCP 的撤销步（0040）
             "library_steps",
+            "local_reader_states",
         ] {
             assert!(names.contains(&t), "缺表 {t}");
         }
@@ -225,7 +227,7 @@ pub mod tests {
         for gone in ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks", "roles", "kb_members", "kb_folders"] {
             assert!(!names.contains(&gone), "{gone} 应该删了");
         }
-        assert_eq!(names.len(), 52);
+        assert_eq!(names.len(), 53);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);
@@ -437,6 +439,25 @@ pub mod tests {
         assert_eq!(user_version(&snap).unwrap(), 39);
         let has: i64 = snap.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'library_steps'", [], |r| r.get(0)).unwrap();
         assert_eq!(has, 0);
+    }
+
+    #[test]
+    fn v40_local_reader_states_upgrade() {
+        let dir = temp_dir("v40-reader-states");
+        let backups = dir.join("backups");
+        let mut c = open(&dir.join("library.db")).unwrap();
+        migrate(&mut c, &MIGRATIONS[..40], &backups).unwrap();
+        c.execute_batch("INSERT INTO files (sha256, size, ext, created_at) VALUES ('pdf', 100, 'pdf', 't');
+            INSERT INTO attachments (id, uid, kind, sha256, created_at, updated_at) VALUES (1, 'A1', 'stored', 'pdf', 't', 't');").unwrap();
+        let reading = serde_json::json!({"pageIndex": 2, "scale": "page-width"});
+        crate::reader::reader_save_state(&c, 1, &reading).unwrap();
+        assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), latest());
+        assert!(backup::list(&backups).unwrap().iter().any(|b| b.label == "before-v41"));
+        assert_eq!(crate::reader::reader_get(&c, 1).unwrap().state, Some(reading.clone()));
+        let sha256 = "aa".repeat(32);
+        assert!(crate::reader::local_state(&c, &sha256).unwrap().is_none());
+        crate::reader::local_save_state(&c, &sha256, &reading).unwrap();
+        assert_eq!(crate::reader::local_state(&c, &sha256).unwrap(), Some(reading));
     }
 
     /// 真实的升级路径：第 1 版库里已有数据 → 升到清库之前那一版，数据不丢、先做 before-v2 备份、新列为空。

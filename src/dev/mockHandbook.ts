@@ -1,6 +1,8 @@
 // ?mock 的 Pith 工具矩阵、说明书和 Studio 技能。
 import type { Handbook, HandbookSkill, HandbookStation, PermLevel, PithToolRow, PithToolsMatrix, SkillFile } from "@/shared/ipc";
 
+import { recordSkill } from "./mockStudioLog.ts";
+
 export const pithToolFamilies: PithToolsMatrix["families"] = [
   { slug: "pith", label: "Pith", seen: false, client: null },
   { slug: "claude", label: "Claude", seen: true, client: "Claude-AI" },
@@ -155,8 +157,20 @@ export function skillFiles(): SkillFile[] {
   return skills.map(({ name, title, description, icon }) => ({ name, title, description, icon, path: `${name}/SKILL.md` }));
 }
 
-const shots: HandbookSkill[][] = [];
-const shoot = () => shots.push(structuredClone(skills));
+function logSkill(before: HandbookSkill | undefined, after: HandbookSkill | undefined) {
+  const name = (after ?? before)!.name;
+  const previous = before && { ...before };
+  const saved = after && { ...after };
+  if (JSON.stringify(previous) === JSON.stringify(saved)) return;
+  recordSkill(name, previous ? saved ? "update" : "delete" : "save", () => {
+    const i = skills.findIndex((s) => s.name === name);
+    if (JSON.stringify(skills[i]) !== JSON.stringify(saved)) throw new Error(`后来又改过：${name}/SKILL.md`);
+    if (previous) {
+      if (i < 0) skills.push(previous);
+      else skills[i] = previous;
+    } else skills.splice(i, 1);
+  });
+}
 
 export const handbookHandlers: Record<string, (a: Record<string, unknown>) => unknown> = {
   skill_auto: ({ name, auto }) => {
@@ -169,21 +183,16 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     const s = skills.find((x) => x.name === name);
     if (!s) throw "这份技能不在了。";
     if (!s.editable) throw "原生模板的技能改不了。";
-    shoot();
+    const before = { ...s };
     s.icon = String(icon ?? "");
+    logSkill(before, s);
     return handbook();
-  },
-  skills_undo: () => {
-    const last = shots.pop();
-    if (!last) throw "没有能撤销的。";
-    skills.splice(0, skills.length, ...last);
-    return { done: true, count: 1, changed: [] };
   },
   skill_delete: ({ name }) => {
     const i = skills.findIndex((s) => s.name === name);
     if (i < 0) throw "这份技能不在了。";
     if (!skills[i].editable) throw "原生模板的技能改不了。";
-    shoot();
+    logSkill(skills[i], undefined);
     skills.splice(i, 1);
     manual.delete(String(name));
     return handbook();
@@ -198,16 +207,16 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
       if (skills.some((s) => s.name === n)) throw `已经有一份叫「${n}」的技能。`;
       const text = String(body);
       if (!text.trim()) throw "技能是空的。";
-      shoot();
       const description = text.split(/\n\s*\n/).map((x) => x.trim()).find((x) => x && !x.startsWith("#"))?.replace(/\s+/g, " ") ?? "";
       skills.push({ name: n, title: n, editable: true, icon: icon ? String(icon) : "", auto: true, description, body: text.trim() });
+      logSkill(undefined, skills.at(-1));
       return;
     }
     const s = skills.find((x) => x.name === name);
     if (!s) throw "这份技能不在了。";
     if (!s.editable) throw "原生模板的技能改不了。";
     if (!String(body).trim()) throw "技能是空的。";
-    shoot();
+    const before = { ...s };
     // 和后端一样：正文不带头；带了 `---` 头就当整份，描述照头里的
     const text = String(body);
     const head = /^---\n([\s\S]*?)\n---\n?/.exec(text);
@@ -215,5 +224,6 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     const d = head && /^description: (.*)$/m.exec(head[1])?.[1]?.trim();
     if (d) s.description = d;
     if (typeof icon === "string") s.icon = icon;
+    logSkill(before, s);
   },
 };

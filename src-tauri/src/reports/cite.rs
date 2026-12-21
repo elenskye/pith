@@ -30,6 +30,9 @@ impl<'a> Bibliography<'a> {
         // 有段落或列表项、却一条都没认出来（写成了普通编号列表）：退回，不悄悄排出一份没有参考文献的 Word
         let mut content = None;
         for (i, (event, span)) in events.iter().enumerate() {
+            if matches!(event, Event::Start(Tag::Image { .. })) {
+                problems.push(Problem::new(REFERENCES, line_at(md, span.start), "image", "参考文献用著录文字，不插图片。"));
+            }
             if matches!(event, Event::Start(Tag::Paragraph | Tag::Item)) {
                 content.get_or_insert(span.start);
             }
@@ -137,13 +140,13 @@ impl<'a> Bibliography<'a> {
         }
     }
 
-    pub(super) fn finish(self, warnings: &mut Vec<String>) -> (Vec<Block>, Vec<String>) {
+    pub(super) fn finish(self, title: &str, warnings: &mut Vec<String>) -> (Vec<Block>, Vec<String>) {
         let mut blocks = Vec::new();
         let mut notices = Vec::new();
         if self.entries.is_empty() {
             return (blocks, notices);
         }
-        blocks.push(Block::Heading { level: 1, inlines: vec![Inline::text("参考文献")], bookmark: None });
+        blocks.push(Block::Heading { level: 1, inlines: vec![Inline::text(title)], bookmark: None });
         let mut entries = self.entries;
         entries.sort_by_key(|(key, _)| match self.numbers[key] {
             0 => usize::MAX,

@@ -95,6 +95,33 @@ fn reading_position_is_kept_in_zotero_shape() {
 }
 
 #[test]
+fn local_reader_states_keep_only_recent_files_across_reopen() {
+    let dir = crate::db::tests::temp_dir("local-reader-states");
+    let path = dir.join("library.db");
+    let mut c = crate::db::open(&path).unwrap();
+    crate::db::migrate(&mut c, crate::db::MIGRATIONS, &dir.join("backups")).unwrap();
+    c.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+         INSERT INTO local_reader_states (sha256, state, updated_at)
+         SELECT printf('%064x', i), '{\"pageIndex\":0}', '2000-01-01T00:00:00.000Z' FROM n",
+        [LOCAL_STATE_LIMIT],
+    ).unwrap();
+    let first = format!("{:064x}", 1);
+    let second = format!("{:064x}", 2);
+    let newest = format!("{:064x}", LOCAL_STATE_LIMIT + 1);
+    let reading = json!({"pageIndex": 4, "scale": "page-width"});
+    local_save_state(&c, &first, &reading).unwrap();
+    local_save_state(&c, &newest, &json!({"pageIndex": 1, "scale": 2})).unwrap();
+    assert!(local_save_state(&c, &first, &json!({"scale": 1})).is_err());
+    drop(c);
+    let c = crate::db::open(&path).unwrap();
+    assert_eq!(local_state(&c, &first).unwrap(), Some(reading));
+    assert!(local_state(&c, &second).unwrap().is_none());
+    assert_eq!(local_state(&c, &newest).unwrap(), Some(json!({"pageIndex": 1, "scale": 2.0})));
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM local_reader_states", [], |r| r.get::<_, i64>(0)).unwrap(), LOCAL_STATE_LIMIT);
+}
+
+#[test]
 fn rects_merge_into_lines() {
     // 第一行三段（span 之间有小空隙，有一段重复）、第二行两段、上下颠倒的矩形、太小的、超出页面的
     let raw = [

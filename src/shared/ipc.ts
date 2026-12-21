@@ -286,7 +286,7 @@ export type DeleteReport = { records: number; filesRemoved: number; backupFile: 
 export type ReadingState = { pageIndex: number; scale?: number | string; top?: number; left?: number; rotation?: number };
 
 /** readonly：不为空 = 只能看不能加标注，值是原因 */
-export type ReaderDoc = { id: number; title: string; parent: Parent | null; size: number | null; readonly: string | null; state: ReadingState | null };
+export type ReaderDoc = { id: number; title: string; parent: Parent | null; size: number | null; readonly: string | null; state: ReadingState | null; fileSha256: string | null };
 
 /** 位置与 Zotero 同格式：PDF 坐标（pt，原点左下），rects 每个 [x1, y1, x2, y2]；ink 为 paths（每笔 [x, y, x, y, …]）、width；
  *  文本框（text）多 fontSize；形状（shape，Pith 自己的）多 shape、width，直线和箭头多 points [x1, y1, x2, y2] */
@@ -924,7 +924,7 @@ export type StudioHit = { kind: "note" | "chat" | "skill" | "report" | "deck"; k
 export type NotesLogRow = {
   id: string;
   at: string;
-  action: "save" | "update" | "undo" | "external";
+  action: "save" | "update" | "delete" | "undo" | "external";
   kind: string;
   path: string;
   note?: string;
@@ -1238,6 +1238,7 @@ export const api = {
   /** 用系统默认的程序打开原文件（原路径不可用时打开保留的副本） */
   kbOpenFile: (material: string) => invoke<void>("kb_open_file", { material }),
   kbFileReader: (file: number) => invoke<ReaderDoc>("kb_file_reader", { file }),
+  kbFileSaveState: (sha256: string, reading: ReadingState) => invoke<void>("kb_file_save_state", { sha256, reading }),
   kbFileFind: (file: number, query: string) => invoke<ReaderFound>("kb_file_find", { file, query }),
   kbFilePdfAnnotations: (file: number, page: number) => invoke<ReadAnnotation[]>("kb_file_pdf_annotations", { file, page }),
   kbFileOpen: (file: number) => invoke<void>("kb_file_open", { file }),
@@ -1259,7 +1260,7 @@ export const api = {
   studioOpenFile: (path: string) => invoke<void>("studio_open_file", { path }),
   reportsOpenLatest: (path: string, file?: string) => invoke<void>("reports_open_latest", { path, file: file ?? null }),
   decksOpenLatest: (path: string, file?: string) => invoke<void>("decks_open_latest", { path, file: file ?? null }),
-  notesLog: (limit?: number) => invoke<NotesLogRow[]>("notes_log", { limit: limit ?? null }),
+  notesLog: (limit?: number, undoKind?: string) => invoke<NotesLogRow[]>("notes_log", { limit: limit ?? null, undoKind: undoKind ?? null }),
   notesLogUndo: (entry: string) => invoke<void>("notes_log_undo", { entry }),
   overview: () => invoke<Overview>("library_overview"),
   itemsList: (query: ListQuery) => invoke<ListRow[]>("items_list", { query }),
@@ -1409,8 +1410,6 @@ export const api = {
   skillCreate: (name: string, body: string, icon?: string) => invoke<void>("skill_save", { name, body, create: true, icon: icon || null }),
   /** 删站主的一个技能，交回整本说明书 */
   skillDelete: (name: string) => invoke<Handbook>("skill_delete", { name }),
-  /** 撤销 Studio 的 Skills/ 里最近一回存、删（之后又被改过的先交回来，force 才照样撤销） */
-  skillsUndo: (force: boolean) => invoke<UndoReply>("skills_undo", { force }),
   /** 只换站主的一个技能的图标（空的拿掉），正文不动；交回整本说明书 */
   skillIcon: (name: string, icon: string) => invoke<Handbook>("skill_icon", { name, icon }),
   /** 站主的一个技能「自己决定用」开、关 */

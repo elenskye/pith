@@ -63,22 +63,22 @@ fn studio_skills_include_the_seeded_format_workflow() {
         assert!(format.body.contains(tool));
     }
     assert!(hb.skills.iter().all(|s| !s.name.contains(':')));
-    handbook::save_user(&data, &st, "write-skill", "我自己的做法：先列提纲。").unwrap();
+    handbook::save_user(&data, &st, "write-skill", "我自己的做法：先列提纲。", None).unwrap();
     // 不能借着改换名字；带 --- 头的整份写
-    assert!(handbook::save_user(&data, &st, "write-skill", "---\nname: other\n---\n\n正文").unwrap_err().contains("名字不能改"));
-    handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: 新的一句话\n---\n\n新正文").unwrap();
+    assert!(handbook::save_user(&data, &st, "write-skill", "---\nname: other\n---\n\n正文", None).unwrap_err().contains("名字不能改"));
+    handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: 新的一句话\n---\n\n新正文", None).unwrap();
     let s = crate::skills::user_skills(&skills).into_iter().find(|s| s.name == "write-skill").unwrap();
     assert_eq!((s.description.as_str(), s.body.as_str()), ("新的一句话", "新正文"));
     // 空正文不存（只有头的整份也一样）
-    assert_eq!(handbook::save_user(&data, &st, "write-skill", "  \n").unwrap_err(), "技能是空的。");
-    assert_eq!(handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: x\n---\n").unwrap_err(), "技能是空的。");
+    assert_eq!(handbook::save_user(&data, &st, "write-skill", "  \n", None).unwrap_err(), "技能是空的。");
+    assert_eq!(handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: x\n---\n", None).unwrap_err(), "技能是空的。");
     // 新建一份：名字照规矩；同名的文件夹已经在了（里面那份读不出名字）不盖
-    handbook::save_user(&data, &st, "fresh-one", "新的做法").unwrap();
+    handbook::save_user(&data, &st, "fresh-one", "新的做法", None).unwrap();
     assert!(crate::skills::user_skills(&skills).iter().any(|s| s.name == "fresh-one" && s.body == "新的做法"));
     let class = skills.clone();
     std::fs::create_dir_all(class.join("odd")).unwrap();
     std::fs::write(class.join("odd/SKILL.md"), "---\nname: someone-else\n---\n\n别人的\n").unwrap();
-    assert!(handbook::save_user(&data, &st, "odd", "盖掉").unwrap_err().contains("已经有"));
+    assert!(handbook::save_user(&data, &st, "odd", "盖掉", None).unwrap_err().contains("已经有"));
     assert_eq!(std::fs::read_to_string(class.join("odd/SKILL.md")).unwrap(), "---\nname: someone-else\n---\n\n别人的\n");
 }
 
@@ -90,13 +90,14 @@ fn deleting_the_format_skill_keeps_saved_specs_and_can_be_undone() {
     let specs = folder.join("规范");
     std::fs::create_dir_all(&specs).unwrap();
     std::fs::write(specs.join("示例.json"), "{}").unwrap();
-    handbook::save_user(&state.paths.root, &studio, "pith-format", "自己定的排版流程。").unwrap();
+    handbook::save_user(&state.paths.root, &studio, "pith-format", "自己定的排版流程。", None).unwrap();
     handbook::delete_user(&state, "pith-format").unwrap();
     assert!(!folder.join("SKILL.md").exists());
     assert_eq!(std::fs::read_to_string(specs.join("示例.json")).unwrap(), "{}");
     state.with_db(|c| handbook::seed_skills(c, &studio)).unwrap();
     assert!(!folder.join("SKILL.md").exists());
-    crate::project::undo::undo_last(&state.paths.root, None, &studio.skills(), false).unwrap();
+    let row = crate::notes::log::latest_undoable(&studio, "skill").unwrap().unwrap();
+    assert!(crate::notes::log_undo(&state.paths.root, &studio, &row.entry.id).unwrap());
     assert!(std::fs::read_to_string(folder.join("SKILL.md")).unwrap().contains("自己定的排版流程。"));
 }
 
@@ -370,7 +371,7 @@ fn your_skill_keeps_the_icon_you_pick() {
     assert_eq!(book(&state).skills.iter().find(|s| s.name == "tidy").unwrap().icon, "scale");
     // 换一个：只一行 icon；改正文图标留着；拿掉
     handbook::set_icon(&data, &st, "tidy", "pen").unwrap();
-    handbook::save_user(&data, &st, "tidy", "# 整理\n\n新的做法。").unwrap();
+    handbook::save_user(&data, &st, "tidy", "# 整理\n\n新的做法。", None).unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
     assert_eq!(text.matches("icon:").count(), 1);
     assert!(text.contains("icon: pen") && text.contains("新的做法"), "{text}");
@@ -405,38 +406,121 @@ fn the_handbook_has_no_tool_list() {
     assert!(v.get("plugins").is_none() && v.get("tools").is_none() && v["skills"][0].get("icon").is_some() && v["skills"][0].get("auto").is_some());
 }
 
-/// Studio 的 Skills/：存、删技能之前拍快照，能撤销（3.0.0）；放原件的、Chats/Pith/ 不拍
+/// 设置页和 Agent 共用日志；两个入口可以交替撤回，冲突时都拒绝。
 #[test]
 fn skill_saves_and_deletes_can_be_undone() {
-    use crate::project::undo::{self, Undone};
-    if !crate::project::undo::available() {
-        return;
-    }
+    use crate::notes::{log, log_list, log_undo};
+    use crate::pith_tools::{call, Client, Ctx, Origin};
+    use serde_json::json;
+    if !crate::project::undo::git_for_tests() { return; }
     let (_dir, state) = app("hb-skill-undo");
-    let data = state.paths.root.clone();
-    let st = state.paths.studio();
-    let skills = st.skills();
-    let made = handbook::create_user(&data, &st, "tidy", "# 整理\n\n第一版。", Some("scale")).unwrap();
+    let data = &state.paths.root;
+    let st = state.studio();
+    let latest = || log::latest_undoable(&st, "skill").unwrap().unwrap().entry.id;
+    let file = st.skills().join("tidy/SKILL.md");
+    let read = || std::fs::read_to_string(&file).unwrap();
+
+    // 旧记录不参与撤回；没有 SQL migration。
+    let old = data.join("snapshots/studio/rounds.json");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "[]").unwrap();
+    assert!(log::latest_undoable(&st, "skill").unwrap().is_none());
+
+    let made = handbook::create_user(data, &st, "tidy", "第一版。", Some("scale")).unwrap();
     assert_eq!(made.icon, "scale");
-    handbook::save_user(&data, &st, "tidy", "# 整理\n\n第二版。").unwrap();
-    let file = skills.join("tidy/SKILL.md");
-    // 撤销改的那一回：回到第一版
-    assert_eq!(undo::undo_last(&data, None, &skills, false).unwrap(), Undone::Done(1));
-    let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("第一版") && text.contains("icon: scale"));
-    // 删了再撤销：回来了
+    let created = latest();
+    let first = read();
+    let old_round = log_list(&st, 1).unwrap().pop().unwrap().entry.round.unwrap();
+    let legacy = serde_json::to_string(&[old_round]).unwrap();
+    std::fs::write(&old, &legacy).unwrap();
+    handbook::save_user(data, &st, "tidy", "第二版。", None).unwrap();
+    let edited = latest();
+    let rows = log_list(&st, 100).unwrap();
+    assert_eq!(rows[0].entry.id, edited);
+    assert_eq!(rows[0].entry.client, "pith");
+    assert_eq!(rows[0].entry.action, "update");
+    assert!(log_undo(data, &st, &edited).unwrap(), "数据撤回撤设置页的改动");
+    assert_eq!(read(), first);
+    assert_eq!(latest(), created);
+    assert!(!log_undo(data, &st, &edited).unwrap());
+
+    let ctx = Ctx::outside(&state, Client::new("claude-ai"), Origin::Local);
+    call("pith_deck_style", &json!({"action":"prefer", "text":"演示稿偏好", "model":"test"}), &ctx).unwrap();
+    let prefs = log_list(&st, 1).unwrap().pop().unwrap();
+    assert!(prefs.can_undo && prefs.entry.path.ends_with("偏好.md"));
+    assert_eq!(latest(), created, "演示稿偏好不在技能墙撤");
+
+    call("pith_save_skill", &json!({"name":"tidy", "body":"---\nname: tidy\n---\nAgent 的做法。"}), &ctx).unwrap();
+    let agent = latest();
+    assert!(read().contains("Agent 的做法"));
+    assert!(log_undo(data, &st, &agent).unwrap(), "设置页撤 Agent 的改动");
+    assert!(!log_undo(data, &st, &agent).unwrap());
+    assert_eq!(read(), first);
+
+    handbook::set_icon(data, &st, "tidy", "pen").unwrap();
+    let icon = latest();
+    assert!(read().contains("icon: pen"));
+    assert!(log_undo(data, &st, &icon).unwrap());
+    assert_eq!(read(), first);
+    let attached = file.with_file_name("example.bin");
+    std::fs::write(&attached, [0xff, 0x00]).unwrap();
     handbook::delete_user(&state, "tidy").unwrap();
-    assert!(!file.exists());
-    assert_eq!(undo::undo_last(&data, None, &skills, false).unwrap(), Undone::Done(1));
-    assert!(std::fs::read_to_string(&file).unwrap().contains("第一版"));
-    // 撤销新建的那一回：文件挪进数据目录里的 trash，不进废纸篓
-    assert_eq!(undo::undo_last(&data, None, &skills, false).unwrap(), Undone::Done(1));
-    assert!(!file.exists());
-    assert!(undo::undo_last(&data, None, &skills, false).is_err(), "没有能撤销的了");
-    // 不拍的地方
-    for off in [st.library(), st.sources(), st.root.clone()] {
-        assert!(undo::before_write(&data, &st, &off).is_err(), "{}", off.display());
+    let deleted = latest();
+    assert!(!file.exists() && !attached.exists());
+    assert!(log_undo(data, &st, &deleted).unwrap());
+    assert_eq!(read(), first);
+    assert_eq!(std::fs::read(&attached).unwrap(), [0xff, 0x00]);
+
+    handbook::save_user(data, &st, "tidy", "第三版。", None).unwrap();
+    let third = latest();
+    let third_text = read();
+    assert!(log_undo(data, &st, &created).unwrap_err().contains("后来又改过"));
+    std::fs::write(&file, "外面又改过了。").unwrap();
+    assert!(log_undo(data, &st, &third).unwrap_err().contains("后来又改过"));
+    assert_eq!(read(), "外面又改过了。");
+    assert_eq!(latest(), third);
+    let rows = log_list(&st, 100).unwrap();
+    for id in [edited, agent, icon, deleted] {
+        assert!(rows.iter().any(|r| r.entry.id == id && r.undone && !r.can_undo));
     }
+    // 外部把正文恢复到这回的结果后，可依次撤第三版和新建；旧记录不复活。
+    std::fs::remove_file(&attached).unwrap();
+    std::fs::write(&file, third_text).unwrap();
+    assert!(log_undo(data, &st, &third).unwrap());
+    assert!(log_undo(data, &st, &created).unwrap());
+    assert!(!file.exists());
+    assert!(log::latest_undoable(&st, "skill").unwrap().is_none());
+    handbook::create_user(data, &st, "tidy", "重新建。", None).unwrap();
+    assert!(read().contains("重新建"));
+    assert_eq!(std::fs::read_to_string(old).unwrap(), legacy);
+    for off in [st.library(), st.sources(), st.root.clone()] {
+        assert!(crate::project::undo::before_write(data, &st, &off).is_err());
+    }
+}
+
+#[test]
+fn skill_writes_refuse_an_incomplete_snapshot() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let (_dir, state) = app("hb-skill-snapshot");
+    let data = &state.paths.root;
+    let st = state.studio();
+    handbook::create_user(data, &st, "tidy", "正文", None).unwrap();
+    let file = st.skills().join("tidy/SKILL.md");
+    let before = crate::notes::log_list(&st, 100).unwrap().len();
+    let target = file.clone();
+    crate::project::undo::BEFORE_CAPTURE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || std::fs::write(target, "站主刚存的正文").unwrap()));
+    });
+    assert!(handbook::save_user(data, &st, "tidy", "Pith 改的正文", None).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "站主刚存的正文");
+    assert_eq!(crate::notes::log_list(&st, 100).unwrap().len(), before);
+
+    let ignored = file.with_file_name(".DS_Store");
+    std::fs::write(&ignored, "快照不拍").unwrap();
+    assert!(handbook::delete_user(&state, "tidy").is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "站主刚存的正文");
+    assert_eq!(std::fs::read_to_string(ignored).unwrap(), "快照不拍");
+    assert_eq!(crate::notes::log_list(&st, 100).unwrap().len(), before);
 }
 
 /// Skills 链到 Decks：设置里新建、改、删技能都不往里写，快照拒了也不接着写
@@ -451,6 +535,6 @@ fn skills_linked_into_decks_are_not_written() {
     let _ = std::fs::remove_dir_all(st.skills());
     std::os::unix::fs::symlink(&deck, st.skills()).unwrap();
     assert!(handbook::create_user(&data, &st, "tidy", "正文", None).unwrap_err().contains("Decks"));
-    assert!(handbook::save_user(&data, &st, "tidy", "正文").is_err());
+    assert!(handbook::save_user(&data, &st, "tidy", "正文", None).is_err());
     assert_eq!(std::fs::read_dir(&deck).unwrap().count(), 0);
 }

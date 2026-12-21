@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { studioLogHandlers } from "./mockStudioLog.ts";
 import { handbook, handbookHandlers, levelOf, pithToolsMatrix, setPithTool, skillFiles } from "./mockHandbook.ts";
 
 test("Pith permissions and external switches share the tools page", () => {
@@ -72,8 +73,18 @@ test("the skill wall and slash menu use Studio skills", () => {
   assert.ok(skillFiles().some(({ name }) => name === "trial"));
   handbookHandlers.skill_delete({ name: "trial" });
   assert.ok(!skillFiles().some(({ name }) => name === "trial"));
-  handbookHandlers.skills_undo({});
+  const deleted = studioLogHandlers.notes_log({})[0];
+  assert.equal(deleted.kind, "skill");
+  assert.equal(deleted.action, "delete");
+  studioLogHandlers.notes_log_undo({ entry: deleted.id });
   assert.ok(skillFiles().some(({ name }) => name === "trial"));
-  handbookHandlers.skills_undo({});
+  assert.ok(studioLogHandlers.notes_log({}).find((row) => row.id === deleted.id)?.undone);
+  const created = studioLogHandlers.notes_log({ undoKind: "skill" })[0];
+  assert.equal(created.action, "save");
+  handbookHandlers.skill_save({ name: "trial", body: "修改" });
+  assert.throws(() => studioLogHandlers.notes_log_undo({ entry: created.id }), /后来又改过/);
+  studioLogHandlers.notes_log_undo({ entry: studioLogHandlers.notes_log({ undoKind: "skill" })[0].id });
+  studioLogHandlers.notes_log_undo({ entry: created.id });
   assert.ok(!skillFiles().some(({ name }) => name === "trial"));
+  assert.deepEqual(studioLogHandlers.notes_log({ undoKind: "skill" }), []);
 });

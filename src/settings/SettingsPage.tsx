@@ -183,7 +183,11 @@ export function NotesLogSection() {
   const log = useQuery({ queryKey: ["notesLog"], queryFn: () => api.notesLog() });
   const undo = useMutation({
     mutationFn: api.notesLogUndo,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["notesLog"] }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ["notesLog"] }),
+      qc.invalidateQueries({ queryKey: ["agentHandbook"] }),
+      qc.invalidateQueries({ queryKey: ["chatSkills"] }),
+    ]),
     onError: (e) => notify(String(e), "error"),
   });
   const rows = log.data?.filter((row) => row.action !== "undo") ?? [];

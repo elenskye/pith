@@ -110,7 +110,11 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     state.studio_watch.stop();
     let log = notes::log_list(&studio, 30).unwrap();
     assert_eq!(log.iter().filter(|r| r.entry.kind == "deck").map(|r| r.entry.action.as_str()).collect::<Vec<_>>(), ["rename", "publish"]);
-    let log: Vec<_> = log.into_iter().filter(|r| r.entry.kind != "deck").collect();
+    let skill = log.iter().filter(|r| r.entry.kind == "skill").collect::<Vec<_>>();
+    assert_eq!(skill.len(), 1);
+    assert_eq!(skill[0].entry.action, "save");
+    assert!(skill[0].can_undo);
+    let log: Vec<_> = log.into_iter().filter(|r| !matches!(r.entry.kind.as_str(), "deck" | "skill")).collect();
     assert_eq!(log.len(), 4, "{log:?}");
     assert_eq!(log.iter().map(|row| row.entry.action.as_str()).collect::<Vec<_>>(), ["external", "external", "external", "save"]);
     assert!(log[0].entry.deleted);

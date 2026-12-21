@@ -59,6 +59,9 @@ pub(crate) fn rich_library(name: &str) -> Lib {
          INSERT INTO tags (name) VALUES ('没人用的标签');"
     ))
     .unwrap();
+    // 本机 PDF 已被挪走，读到哪仍在最近阅读记录里。
+    let sha: String = one(&c, &format!("SELECT sha256 FROM attachments WHERE id = {pdf}"));
+    crate::reader::local_save_state(&c, &sha, &serde_json::json!({"pageIndex": 1, "scale": "page-fit"})).unwrap();
     // v0.4：两份文本（英文连到这本书、中文对齐）、一次整章分析、一次反方（有来源）
     crate::concept::tests::sample(&c, &paths.backups, id);
     // 对话、提示词和知识库
@@ -223,7 +226,7 @@ fn exercise(c: &Connection) {
 #[test]
 fn the_sample_fills_the_newer_tables() {
     let lib = rich_library("tr-sample-rows");
-    for t in ["chat_evidence", "chat_summaries", "prompts", "signatures", "library_watch", "field_sources", "projects", "kb_files", "concept_texts", "item_openalex"] {
+    for t in ["chat_evidence", "chat_summaries", "prompts", "signatures", "library_watch", "field_sources", "projects", "kb_files", "concept_texts", "item_openalex", "local_reader_states"] {
         assert!(one::<i64>(&lib.c, &format!("SELECT COUNT(*) FROM {t}")) > 0, "{t} 是空的");
     }
     assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM web_pages WHERE kind = 'search'") > 0, "搜索快照是空的");

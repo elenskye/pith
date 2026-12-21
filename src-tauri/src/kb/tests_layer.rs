@@ -300,6 +300,54 @@ fn local_file(state: &AppState) -> super::files::FileRow {
         .unwrap()
 }
 
+#[test]
+fn local_pdf_reading_position_survives_move_and_content_identity() {
+    use serde_json::json;
+    use tauri::Manager;
+
+    let (_dir, state, _, attachment) = crate::pdf::tests::library_with("layer-reader-position", "Reader", Sample::TextEn);
+    let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+    app.manage(state);
+    let state = app.state::<AppState>();
+    let rel = local_pdf(&state, Sample::TextZh);
+    sync(&state);
+    let f = local_file(&state);
+    let doc = super::commands::kb_file_reader(app.state(), f.id).unwrap();
+    assert!(doc.state.is_none() && doc.readonly.is_some());
+    assert_eq!(doc.file_sha256.as_deref(), Some(f.sha256.as_str()));
+    let raw = json!({"pageIndex": 2, "scale": 1.5, "top": 612.456, "left": -8, "rotation": 0, "junk": true});
+    let saved = json!({"pageIndex": 2, "scale": 1.5, "top": 612.46, "left": -8.0, "rotation": 0});
+    super::commands::kb_file_save_state(app.state(), doc.file_sha256.unwrap(), raw).unwrap();
+    assert_eq!(super::commands::kb_file_reader(app.state(), f.id).unwrap().state, Some(saved.clone()));
+    assert!(state.with_db(|c| crate::reader::reader_get(c, attachment)).unwrap().state.is_none());
+
+    let studio = state.studio();
+    let moved = "Sources/Files/项目/改名.pdf";
+    let path = studio.root.join(moved);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::rename(studio.root.join(&rel), &path).unwrap();
+    watch_batch(&state, &[&rel, moved]);
+    assert_eq!(local_file(&state).copy_path.as_deref(), Some(moved));
+    assert_eq!(super::commands::kb_file_reader(app.state(), f.id).unwrap().state, Some(saved.clone()));
+
+    // 同样的内容另有文件编号时仍认得；原位换内容则另起位置。
+    std::fs::copy(&path, studio.root.join(&rel)).unwrap();
+    watch_batch(&state, &[&rel]);
+    let copy = state.with_db(|c| super::files::at_path(c, &studio.root.join(&rel).to_string_lossy(), &rel)).unwrap().unwrap();
+    assert_ne!(copy.id, f.id);
+    assert_eq!(super::commands::kb_file_reader(app.state(), copy.id).unwrap().state, Some(saved.clone()));
+    std::fs::write(&path, Sample::TwoColumnEn.generate().unwrap()).unwrap();
+    watch_batch(&state, &[moved]);
+    let changed = super::commands::kb_file_reader(app.state(), f.id).unwrap();
+    assert_ne!(changed.file_sha256.as_deref(), Some(f.sha256.as_str()));
+    assert!(changed.state.is_none());
+    // 旧阅读器关上时仍按它打开的内容存。
+    let later = json!({"pageIndex": 1, "scale": "page-fit"});
+    super::commands::kb_file_save_state(app.state(), f.sha256, later.clone()).unwrap();
+    assert!(super::commands::kb_file_reader(app.state(), f.id).unwrap().state.is_none());
+    assert_eq!(super::commands::kb_file_reader(app.state(), copy.id).unwrap().state, Some(later));
+}
+
 fn local_todo(state: &AppState) -> crate::pdf::store::Todo {
     loop {
         let t = state.with_db(|c| crate::pdf::store::next(c)).unwrap().expect("还有要读的");

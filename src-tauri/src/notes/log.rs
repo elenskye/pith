@@ -152,6 +152,15 @@ pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
     Ok(rows)
 }
 
+/// 设置里的快捷撤回，从同一份日志找最近仍能撤回的一条。
+pub(crate) fn latest_undoable(studio: &Studio, kind: &str) -> Result<Option<LogRow>, String> {
+    Ok(log_list(studio, usize::MAX)?.into_iter().find(|row| {
+        row.entry.kind == kind && row.can_undo
+            // 技能墙只撤技能正本的改动，演示稿偏好、母版仍在数据撤回。
+            && (kind != "skill" || crate::studio_index::kind(&row.entry.path) == Some("skill"))
+    }))
+}
+
 /// `root` 下 `rel` 所在的各级文件夹里有软链接（不在的那几级不算）
 fn linked_dir(root: &Path, rel: &str) -> bool {
     let full = root.join(rel);

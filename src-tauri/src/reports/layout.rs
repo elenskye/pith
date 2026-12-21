@@ -199,14 +199,15 @@ fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTree
 fn toc_item(events: &[(Event<'_>, Range<usize>)]) -> bool {
     let (start, loose) = if matches!(events.first(), Some((Event::Start(Tag::Paragraph), _))) { (1, true) } else { (0, false) };
     let mut text = String::new();
+    let is_toc = |text: &str| matches!(text.trim().to_ascii_lowercase().as_str(), "目录" | "contents" | "table of contents");
     for (i, (event, _)) in events.iter().enumerate().skip(start) {
         match event {
             Event::Text(t) => text.push_str(t),
             Event::Start(Tag::Emphasis | Tag::Strong) | Event::End(TagEnd::Emphasis | TagEnd::Strong) => {}
             Event::End(TagEnd::Paragraph) if loose => {
-                return text.trim() == "目录" && matches!(events.get(i + 1), Some((Event::End(TagEnd::Item), _)));
+                return is_toc(&text) && matches!(events.get(i + 1), Some((Event::End(TagEnd::Item), _)));
             }
-            Event::End(TagEnd::Item) if !loose => return text.trim() == "目录",
+            Event::End(TagEnd::Item) if !loose => return is_toc(&text),
             _ => return false,
         }
     }
@@ -261,6 +262,7 @@ pub(super) fn manuscript(
         chapter_hashes.insert(REFERENCES.into(), sha256_hex(md.as_bytes()));
     }
     let mut bib = Bibliography::read(refs_md.as_deref(), problems);
+    let english = props.get("PithLang").is_some_and(|s| s == "en");
     let sup = props.get("PithCite").is_some_and(|s| s == "sup");
     let mut warnings = Vec::new();
     let mut section_blocks: Vec<(Option<String>, Vec<Block>)> = Vec::new();
@@ -276,7 +278,7 @@ pub(super) fn manuscript(
                 }
                 Err(_) => problems.push(Problem::new(&file, 0, "layout", "读不了章节 Markdown。")),
             }
-            Section::Toc => section_blocks.push((None, vec![Block::Toc { title: None }])),
+            Section::Toc => section_blocks.push((None, vec![Block::Toc { title: english.then(|| "Contents".into()) }])),
             Section::References => {
                 refs_slot = Some(section_blocks.len());
                 section_blocks.push((Some(REFERENCES.into()), Vec::new()));
@@ -284,7 +286,7 @@ pub(super) fn manuscript(
         }
     }
     let citations = bib.count;
-    let (references, notices) = bib.finish(&mut warnings);
+    let (references, notices) = bib.finish(if english { "References" } else { "参考文献" }, &mut warnings);
     if let Some(slot) = refs_slot {
         section_blocks[slot].1 = references;
     } else if !references.is_empty() {

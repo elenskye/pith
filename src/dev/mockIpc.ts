@@ -3,6 +3,7 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { bookHandlers, mockBookSources } from "./mockBook";
+import { studioLogHandlers } from "./mockStudioLog";
 import { pithToolFamilies, pithToolsMatrix, setConfront, setPithTool } from "./mockHandbook";
 import { chatHandlers, lib, mockMapMaterials, mockReaderMaterial, mockReaderPassage } from "./mockChat";
 import { projectHandlers } from "./mockProject";
@@ -46,7 +47,6 @@ import type {
   MetadataSettingsPatch,
   NewAnnotation,
   NoteDetail,
-  NotesLogRow,
   StudioHit,
   ReadingState,
   CopyRequest,
@@ -618,25 +618,6 @@ const engineToolsMatrix = (): EngineToolsMatrix => ({
   warning: null, problem: null,
 });
 
-const savedNote: NotesLogRow = {
-  id: "log-1", at: "2026-12-13T15:30+08:00", action: "save", kind: "note",
-  title: "青年失业率的口径变化", path: "Notes/青年失业率的口径变化.md", note: "n-20261213-0001",
-  client: "claude-desktop", model: "claude-opus-5-5", can_undo: true, undone: false,
-  round: { project: "studio", files: [{ path: "青年失业率的口径变化.md", kind: "create" }], folders: [] },
-};
-const updatedNote: NotesLogRow = {
-  ...savedNote, id: "log-3", at: "2026-12-13T16:02+08:00", action: "update",
-  title: "2023 年青年失业率的口径变化", path: "Notes/2023 年青年失业率的口径变化.md",
-  client: "pith", can_undo: false, undone: true,
-};
-const notesLog: NotesLogRow[] = [
-  { ...updatedNote, id: "log-4", at: "2026-12-13T16:05+08:00", action: "undo", round: undefined, undoes: updatedNote.id, undone: false },
-  updatedNote,
-  { ...savedNote, id: "log-2", at: "2026-12-13T15:42+08:00", title: "抽样误差的估计", path: "Notes/抽样误差的估计.md",
-    note: "n-20261213-0002", client: "codex", model: "gpt-6.2-sol", round: undefined, can_undo: false },
-  savedNote,
-];
-
 const studioHits: StudioHit[] = [
   { kind: "deck", key: "Decks/研究汇报", path: "Decks/研究汇报/研究汇报-v1.pptx", tool: "ppt_read", title: "研究汇报", snippet: "研究汇报" },
   { kind: "report", key: "Reports/分工与市场", path: "Reports/分工与市场/引言.md", tool: "pith_read", title: "分工与市场", snippet: "分工受市场范围限制。" },
@@ -1061,15 +1042,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   studio_open_file: () => null,
   reports_open_latest: () => null,
   decks_open_latest: () => null,
-  notes_log: ({ limit }) => notesLog.slice(0, Number(limit ?? 100)),
-  notes_log_undo: ({ entry }) => {
-    const row = notesLog.find((row) => row.id === entry);
-    if (!row?.can_undo) throw new Error("这条日志撤不了。");
-    row.can_undo = false;
-    row.undone = true;
-    notesLog.unshift({ ...row, id: `log-${notesLog.length + 1}`, action: "undo", at: now(), round: undefined, undoes: row.id, undone: false });
-    return null;
-  },
+  ...studioLogHandlers,
   library_overview: () => ({
     items: items.filter((i) => !i.deletedAt).length,
     trash: [...items, ...atts, ...notes, ...colls].filter((x) => x.deletedAt).length,
@@ -1268,7 +1241,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (!readable(a)) fail("这个附件不是 PDF，App 里还不能阅读；请用「打开」交给系统程序");
     const parent = a.itemId ? findItem(a.itemId) : null;
     const readonly = a.deletedAt ? "这个附件在回收站里，只能阅读；恢复后才能加标注" : parent?.deletedAt ? "所属文献在回收站里，只能阅读；恢复后才能加标注" : null;
-    return { id: a.id, title: a.title || "PDF", parent: parent ? { kind: "item", id: parent.id, title: parent.fields.title ?? null } : null, size: a.size, readonly, state: readerStates.get(a.id) ?? null };
+    return { id: a.id, title: a.title || "PDF", parent: parent ? { kind: "item", id: parent.id, title: parent.fields.title ?? null } : null, size: a.size, readonly, state: readerStates.get(a.id) ?? null, fileSha256: null };
   },
   reader_save_state: ({ id, reading }) => void readerStates.set(id as number, reading as ReadingState),
   annotations_list: ({ attachmentId }) =>

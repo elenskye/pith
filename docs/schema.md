@@ -1,6 +1,6 @@
 # 数据库结构
 
-列、类型、索引、外键以 `src-tauri/migrations/*.sql` 为准，当前库是第 40 版。这里记录数据位置、表的地图、约定和不变量。migration 的规矩见 `CLAUDE.md` 规则 5，为什么这样存见 `docs/decisions/data.md`。
+列、类型、索引、外键以 `src-tauri/migrations/*.sql` 为准，当前库是第 41 版。这里记录数据位置、表的地图、约定和不变量。migration 的规矩见 `CLAUDE.md` 规则 5，为什么这样存见 `docs/decisions/data.md`。
 
 ## 数据放哪
 
@@ -19,7 +19,7 @@
 | `cache/text/<前2位>/<sha256>.txt` | 从网页、本机文件原件抽出来的正文，能从原件重抽 | 不带 |
 | `chat-images/` | 给模型看的页图，按 SHA-256 存 | 不带（能从 PDF 重画） |
 | `backups/`、`exports/` | 自动备份、整库导出 | 不进表 |
-| `snapshots/<项目 uid>/…`、`snapshots/studio/` | 项目和 Studio 的影子 git 仓库；Studio 的记录在 `snapshots/studio/rounds.json` | 不带 |
+| `snapshots/<项目 uid>/…`、`snapshots/studio/` | 项目和 Studio 的影子 git 仓库；Studio 的撤回记录在 Studio 的 `.pith/log.jsonl` | 不带 |
 | `agent/usage.jsonl` | 用量账本（不在库里：恢复旧备份不抹掉花过的钱） | 不带 |
 | `agent/usage-held.jsonl`、`agent/usage.lock` | 各进程正在路上的占额（每行一笔：进程号、进程内编号、金额、用途、时间）和它的排他文件锁，App 和本机 MCP 共用，见[模型网关](architecture.md#模型网关) | 不带 |
 | `format/plans/` | 学校规范排版（`pith_format_plan`）的计划（规范在 Studio `Skills/pith-format/规范/`） | 不带 |
@@ -27,6 +27,8 @@
 | `mcp-tunnel.pid` | 正式版云端 MCP 的 `cloudflared` 进程号 | 不带 |
 | `service.json` | Word 本机服务的端口和令牌，0600 | 不带 |
 | `Trash/` | 只在非正式版：永久删除的原件放这里（正式版进系统废纸篓） | 不带 |
+
+旧数据目录若有 `snapshots/studio/rounds.json`，原文件留存，不参与新的日志读取和撤回；无法可靠地把重叠的技能快照追溯成 Studio 日志。影子仓库及现有 Studio 日志照常使用，无需数据库迁移。
 
 ### Studio
 
@@ -47,7 +49,7 @@
 | `Maps/<名>/` | 思维导图，一张一个文件夹（字段详见下面[导图正本](#导图正本)）。进 Studio 索引的只有 `Maps/<名>/content.json`（文件夹里别的文件、`.md` 都不算），外加顶层单个 `Maps/<名>.json` 作兼容入口；只取 `title`、`text`、`content`、`labels` 的字，真主题的 `pith.refs` 写成 `[P12]` 成线；供脉和激活用，普通的 Studio 搜索不找它 |
 | `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
 | `.pith/write.lock` | GUI 和 MCP 进程共用的 Studio 写锁 |
-| `.pith/log.jsonl` | Studio 写入及撤回日志。每行一项操作，路径对应内容哈希，删除用 `null`。超过 4 MiB 时下次写之前换成 `log.1.jsonl`（旧的只留这一份，读的时候接在前面） |
+| `.pith/log.jsonl` | Studio 写入及撤回日志（含设置和 Agent 的技能写入，`kind: skill`）。每行一项操作，路径对应内容哈希，删除用 `null`。超过 4 MiB 时下次写之前换成 `log.1.jsonl`（旧的只留这一份，读的时候接在前面） |
 | `.pith/reports.lock` | 报告排版、读回共用的锁（`flock`），见[报告的文件](#报告的文件) |
 | `.pith/ids.json` | 笔记和对话摘要的每日序号，见[编号规则](decisions/data.md#笔记和对话摘要编号) |
 
@@ -106,11 +108,12 @@
 
 每份稿的锁是 `.pith/locks/deck-<稿名 SHA-256 前 16 位>.lock`（Studio 的 `.pith/`，`flock`）；日志的 `kind` 是 `deck`。
 
-## 表的地图（52 张）
+## 表的地图（53 张）
 
-主库第 40 版共 52 张应用表（不算 SQLite 自己的 `sqlite_*`，`db.rs` 的测试数着）；整库导出剔掉过程表 `import_queue`、`library_steps`，是 50 张。
+主库第 41 版共 53 张应用表（不算 SQLite 自己的 `sqlite_*`，`db.rs` 的测试数着）；整库导出剔掉过程表 `import_queue`、`library_steps`，是 51 张。
 
 - 文献库：`items`、`item_fields`、`creators`、`item_relations`、`collections`、`collection_items`、`collection_attachments`、`collection_notes`、`tags`、`item_tags`、`attachment_tags`、`note_tags`、`annotation_tags`、`files`、`attachments`、`notes`、`annotations`、`reader_states`、`duplicate_dismissals`、`signatures`
+- 本机 PDF 阅读位置：`local_reader_states`（SHA-256 主键、`state`、`updated_at`）
 - 本机 MCP 的撤销步：`library_steps`（`id`、`label`、`forward` 正向 changeset、`refs`、`caller`、`at`），收法见[文献库 ⌘Z](architecture.md#文献库入库备份)
 - 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`item_openalex`、`library_watch`、`import_queue`、`field_sources`、`settings`
 - Pith 工具：`tool_access` 按家族和工具保存开关（缺行时的默认见[架构](architecture.md#pith-工具与-mcp)，Pith 写工具的档另存设置键 `agent.permissions`）；`tool_calls` 同一维度的累计调用次数和最近调用时间；`tool_clients` 按家族存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。引擎工具的开关存在引擎那边（[引擎决定](decisions/engine.md)）。
@@ -142,6 +145,7 @@
 - 非 Zotero 来源的字段映射成 Zotero 的名字；映射不到的以「格式:原名」进 `item_fields`（`bibtex:howpublished`、`ris:M3`、`csl:genre`）。`source_meta`（JSON，items、collections、attachments、notes、annotations 都有）装来源里没有对应列的原始数据（Zotero 的 `libraryID`、`version`、`relations`、附件的 `linkMode` 等；BibTeX/RIS/CSL 的 `raw`、`warnings`），增量导入靠它。
 - 附件 `kind`：`stored` / `linked_file`（已复制进 `Library/`，`original_path` 记原位置）/ `linked_url`（无文件）/ `embedded_image`（`note_id` 指向笔记）；`status`：`ok` / `missing`（文件缺失时 `sha256` 为空，条目照常导入；`Library/` 里找不到的也标 `missing`，回来了变回 `ok`）。`auto_name` 是程序上次起的文件名。`files` 表只用来按内容去重。
 - 标注位置和 Zotero 同格式（`position` JSON，PDF 坐标 pt），迁移不转换；App 新建的标注 `source_key`、`import_run_id` 为空。Pith 自己的种类是 `shape`（`rects` 一个外框，加 `shape` = rectangle / ellipse / line / arrow、`width`，直线和箭头另有 `points`）。
+- 阅读位置：`reader_states` 以附件号记，附件永久删除时级联删除；`local_reader_states` 以 `kb_files.sha256` 记，保存时淘汰到最近 1000 份。两表的 `state` 都是 Zotero 格式 JSON（`pageIndex`、`scale`、`top`、`left`、`rotation`），都随库备份、导出和恢复，⌘Z 不记。
 - `metadata_lookups.changes`（JSON）每处改动：`kind` = fill / conflict，`state` = applied / pending / accepted / ignored / undone / kept。一条文献有几条记录时，详情和「待确认」视图（`metadata::latest`、`REVIEW_IDS`）用还算数的那条：doi.org / Open Library 那条只被之后同类的盖掉，OpenAlex 补旧插的那条被之后任何一条盖掉，挤不掉原来还待确认的；doi.org 那条还有待确认的字段，OpenAlex 不在这几处另起待确认。联网回来时站主已改了 DOI、条目进了回收站，查到的不写（`still_asked`）。设置键 `metadata.enabled`（没有 = 还没问过）、`metadata.auto`、`metadata.email`。`item_openalex` 存条目按 DOI 从 OpenAlex 取到的规范化 DOI（发请求时问的那个；脉画论文引用线只用和条目现在的规范化 DOI 对得上的记录）、`openalex_id`（`W…`，OpenAlex 未收录时为空，防止补旧重复查）、`refs`（JSON 数组：`referenced_works` 的 `W…` 列表）与 `fetched_at`，删条目时外键级联删除，⌘Z 不记它。
 - 字段来源 `field_sources.source` 优先级：站主（`user`）> 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。⌘Z 不记 `field_sources`、`import_queue`、`library_watch`、`library_steps`。
 - 原文层：只有一层，`knowledge_bases` 只留一行「原文」，`kb_materials.kb_id` 都指它（`kb::layer::home`）；材料没有暂存、没有「进哪个库」。`passages` 的编号 `AUTOINCREMENT`、永不重用（`kb_fts` 的 rowid、`kb_vecs` 都按它）。同一来源只有一份，`(source_kind, source_ref)` 去重在代码里做，没有外键。`source_kind`：`web_page`、`file`、`attachment`、`attachment_gone`（附件永久删掉以后，种过它的材料改成这个，块和物理页码留着、不再跟任何附件走，`kb::pdf::detach_attachment`）、`concept_text` 等，`source_ref` 指回原来的东西（页 id、`kb_files.id`、附件 id、文本 uid）。原件没了标 `kb_files.missing_at`，材料和段落留着。本机 PDF 的 `kb_files.meta.cut` 记段落切自哪份内容（SHA-256），和 `sha256` 不一样时旧段落不开原文件，等新内容读完重切。`passages.attachment_id` 不挂外键：附件删了块还在、物理页码照给，只是点不回阅读器。`kb_materials.chunking`：0 按空行切，1 引擎切。
@@ -156,4 +160,4 @@
 - `library_steps` 也是过程数据：整库导出不带，恢复时清空（备份里带着的行在整库复制前清掉）；最多留 100 行，超过 7 天的 App 启动时清。
 - 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读），如 `metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`。退役设置的处理见[数据决定](decisions/data.md#migration-和设置键)。
 - 改数据、删东西的 migration 各有升级测试（[测试](testing.md#升级测试每次加-migration-都靠它)）：`0022` 重建 `passages`（编号不变）；`0032` 删旧事实调查的表和列；`0033` 清库（删 13 张废弃表、清空研究数据，只留 `settings`（除 `chat_numbers:*`，对话配置迁进新键）、`prompts`、`signatures`，磁盘上的用户文件原地留）；`0037` 把 `roles` 里 `pith` 那行的提示词和预设迁到 `chat.prompt`、`model.slots`，删 `roles` 表和四列；`0038` 知识库并成原文层（删退役的材料和 `kb_members`、`kb_folders` 等，原文的段落编号不变）。升级前自动备份，标签是 `before-v<要升到的第一版>`（跨过第 33 版的记 `before-v33`，`db.rs`）。
-- 备份是主库文件的副本。整库导出 `library.json` 是应用表的逐行转储（剔掉过程表 `import_queue`、`library_steps` 和 SQLite 内部表，50 张），格式随导出时的版本；选 JSON 的原因见[数据决定](decisions/data.md#整库导出和恢复)。Word 引文数据存在 Word 文档自己的数据部件里，主库只提供 `items.uid` 与 CSL-JSON 导出。
+- 备份是主库文件的副本。整库导出 `library.json` 是应用表的逐行转储（剔掉过程表 `import_queue`、`library_steps` 和 SQLite 内部表，51 张），格式随导出时的版本；选 JSON 的原因见[数据决定](decisions/data.md#整库导出和恢复)。Word 引文数据存在 Word 文档自己的数据部件里，主库只提供 `items.uid` 与 CSL-JSON 导出。

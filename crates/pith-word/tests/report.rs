@@ -49,6 +49,42 @@ fn native_templates_are_deterministic_and_readable() {
 }
 
 #[test]
+fn english_template_uses_western_layout() {
+    let bytes = native("英文报告").unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let pkg = doc.package();
+    let styles_xml = pkg.get_str("word/styles.xml").unwrap();
+    let styles = roxmltree::Document::parse(&styles_xml).unwrap();
+    let style = |id| styles.descendants().find(|n| n.has_tag_name((NS_W, "style")) && n.attribute((NS_W, "styleId")) == Some(id)).unwrap();
+    let prop = |id, tag, attr| style(id).descendants().find(|n| n.has_tag_name((NS_W, tag))).unwrap().attribute((NS_W, attr));
+    for fonts in styles.descendants().filter(|n| n.has_tag_name((NS_W, "rFonts"))) {
+        for attr in ["ascii", "hAnsi", "cs"] {
+            assert_eq!(fonts.attribute((NS_W, attr)), Some("Times New Roman"));
+        }
+        assert_eq!(fonts.attribute((NS_W, "eastAsia")), Some("宋体"));
+    }
+    assert_eq!(prop("Normal", "ind", "firstLine"), Some("0"));
+    assert_eq!(prop("Normal", "spacing", "after"), Some("160"));
+    assert_eq!(prop("Normal", "jc", "val"), Some("left"));
+    assert_eq!(prop("TOC2", "ind", "left"), Some("360"));
+    assert_eq!(prop("TOC3", "ind", "left"), Some("720"));
+    assert_eq!(prop("Quote", "ind", "left"), Some("360"));
+    assert_eq!(prop("Quote", "ind", "right"), Some("360"));
+    assert!(!styles_xml.contains("Chars"));
+    for id in ["Title", "Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "Heading6", "TOCHeading"] {
+        assert!(style(id).descendants().any(|n| n.has_tag_name((NS_W, "b"))), "{id}");
+    }
+    let settings = pkg.get_str("word/settings.xml").unwrap();
+    for forbidden in ["useFELayout", "compressPunctuation", "balanceSingleByteDoubleByteWidth"] {
+        assert!(!settings.contains(forbidden), "{forbidden}");
+    }
+    assert!(pkg.get_str(doc.main_part()).unwrap().contains(r#"<w:docGrid w:type="default"/>"#));
+    assert!(pkg.get_str("word/header1.xml").unwrap().contains(" STYLEREF &quot;Title&quot; "));
+    assert_eq!(prop("Header", "jc", "val"), Some("right"));
+    assert_eq!(prop("Footer", "jc", "val"), Some("center"));
+}
+
+#[test]
 fn prepending_front_copies_media_and_links_and_moves_bookmarks() {
     let with_picture = |label: &str, png: Vec<u8>| {
         let mut doc = neutral::from_markdown(&format!("{label} [链接](https://example.com/?a=1&b=2)"), &[]);
@@ -203,6 +239,10 @@ fn native_templates_match_ooxml_element_order_and_parts() {
             assert_eq!(prop.attribute("fmtid"), Some("{D5CDD505-2E9C-101B-9397-08002B2CF9AE}"));
             pids.push(prop.attribute("pid").unwrap().parse::<u32>().unwrap());
         }
-        assert_eq!(pids, [2, 3, 4, 5]);
+        if name == "英文报告" {
+            assert_eq!(pids, [2, 3, 4, 5, 6]);
+        } else {
+            assert_eq!(pids, [2, 3, 4, 5]);
+        }
     }
 }

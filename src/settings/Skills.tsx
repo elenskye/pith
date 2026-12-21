@@ -1,6 +1,7 @@
 // 设置 › 技能：Studio 技能墙。
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { listen } from "@tauri-apps/api/event";
 import { LoaderCircle, Plus, Trash2, X } from "lucide-react";
 import { api, type Handbook as HandbookData, type HandbookSkill } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
@@ -13,19 +14,25 @@ import "@/styles/st-skills.css";
 
 function useRefresh() {
   const qc = useQueryClient();
-  return async (hb?: HandbookData) => {
+  return useCallback(async (hb?: HandbookData) => {
     if (hb) qc.setQueryData(["agentHandbook"], hb);
     else await qc.invalidateQueries({ queryKey: ["agentHandbook"] });
     void qc.invalidateQueries({ queryKey: ["chatSkills"] });
-  };
+    await qc.invalidateQueries({ queryKey: ["notesLog"] });
+  }, [qc]);
 }
 
 export function Skills() {
   const hb = useQuery({ queryKey: ["agentHandbook"], queryFn: api.agentHandbook, staleTime: 0 });
   const [open, setOpenRaw] = useState<{ kind: "skill"; name: string } | { kind: "new" } | null>(null);
-  const [undo, setUndo] = useState(false);
+  const refresh = useRefresh();
+  const log = useQuery({ queryKey: ["notesLog", "skill"], queryFn: () => api.notesLog(undefined, "skill") });
+  const entry = log.data?.[0];
+  useEffect(() => {
+    const off = listen("studio-changed", () => void refresh());
+    return () => { void off.then((unlisten) => unlisten()).catch(() => {}); };
+  }, [refresh]);
   const close = () => setOpenRaw(null);
-  const changed = () => setUndo(true);
 
   if (hb.isLoading) return <p className="st-empty"><LoaderCircle size={14} className="st-spin" /></p>;
   if (hb.error || !hb.data) return <p className="st-err st-pre selectable">{String(hb.error ?? "")}</p>;
@@ -34,20 +41,20 @@ export function Skills() {
 
   return (
     <>
-      {undo && <div className="skl-bar"><SkillsUndo onDone={() => setUndo(false)} /></div>}
+      {entry && <div className="skl-bar"><SkillsUndo entry={entry.id} what={`${entry.title} · ${new Date(entry.at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`} /></div>}
       <div className="skl-wall">
         {skills.map((s, i) => (
-          <button key={s.name} className="skl-card pith-lift pith-ink" style={{ "--i": i } as React.CSSProperties} onClick={() => { setUndo(false); setOpenRaw({ kind: "skill", name: s.name }); }}>
+          <button key={s.name} className="skl-card pith-lift pith-ink" style={{ "--i": i } as React.CSSProperties} onClick={() => { setOpenRaw({ kind: "skill", name: s.name }); }}>
             <Mark path={skillMark(s)} className="skl-ic" />
             <SkillName s={s} />
           </button>
         ))}
-        <button className="skl-card skl-new pith-ink" style={{ "--i": skills.length } as React.CSSProperties} onClick={() => { setUndo(false); setOpenRaw({ kind: "new" }); }} aria-label="新建技能" title="新建技能">
+        <button className="skl-card skl-new pith-ink" style={{ "--i": skills.length } as React.CSSProperties} onClick={() => { setOpenRaw({ kind: "new" }); }} aria-label="新建技能" title="新建技能">
           <Plus size={20} strokeWidth={1.6} />
         </button>
       </div>
-      {selected && <SkillDialog s={selected} onClose={close} onChanged={changed} />}
-      {open?.kind === "new" && <NewSkillDialog onClose={close} onChanged={changed} />}
+      {selected && <SkillDialog s={selected} onClose={close} />}
+      {open?.kind === "new" && <NewSkillDialog onClose={close} />}
     </>
   );
 }
@@ -63,41 +70,25 @@ function SkillName({ s }: { s: HandbookSkill }) {
   );
 }
 
-/** 撤回上一回站主的技能的改动；之后又被改过的先列出来，再点一次才照样撤销（和对话里改文件的那一行一样） */
-function SkillsUndo({ onDone }: { onDone: () => void }) {
+/** 撤回 Studio 日志里最近一回技能改动（设置页改的、Agent 存的都在这一条上）；`what` 是悬停时看的技能名和时间 */
+function SkillsUndo({ entry, what }: { entry: string; what: string }) {
   const { notify } = useUi();
   const refresh = useRefresh();
-  const [changed, setChanged] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const go = async (force: boolean) => {
+  const go = async () => {
     setBusy(true);
     try {
-      const r = await api.skillsUndo(force);
-      if (r.done) {
-        await refresh();
-        onDone();
-      } else setChanged(r.changed);
+      await api.notesLogUndo(entry);
+      await refresh();
     } catch (e) {
       notify(String(e), "error");
+      await refresh();
     } finally {
       setBusy(false);
     }
   };
-  return changed ? (
-    <span className="undo-ask skl-undo" onKeyDown={(e) => e.key === "Escape" && setChanged(null)}>
-      <span className="num">
-        {changed.slice(0, 4).join("、")}
-        {changed.length > 4 ? ` … ${changed.length}` : ""} 改过
-      </span>
-      <button autoFocus className="pith-link act" onClick={() => void go(true)} disabled={busy}>
-        照样撤销
-      </button>
-      <button className="pith-link icon-link" onClick={() => setChanged(null)} disabled={busy} aria-label="不撤销">
-        <X size={13} />
-      </button>
-    </span>
-  ) : (
-    <button className="pith-link skl-undo" onClick={() => void go(false)} disabled={busy}>
+  return (
+    <button className="pith-link skl-undo" title={what} onClick={() => void go()} disabled={busy}>
       撤销
     </button>
   );
@@ -133,7 +124,7 @@ function Shell({ head, children, onClose, wide }: { head: React.ReactNode; child
   );
 }
 
-function SkillDialog({ s, onClose, onChanged }: { s: HandbookSkill; onClose: () => void; onChanged: () => void }) {
+function SkillDialog({ s, onClose }: { s: HandbookSkill; onClose: () => void }) {
   const qc = useQueryClient();
   const ui = useUi();
   const refresh = useRefresh();
@@ -143,7 +134,6 @@ function SkillDialog({ s, onClose, onChanged }: { s: HandbookSkill; onClose: () 
       await api.skillSave(s.name, body);
       await refresh();
       onClose();
-      onChanged();
       return true;
     } catch (e) {
       fail(e);
@@ -173,7 +163,6 @@ function SkillDialog({ s, onClose, onChanged }: { s: HandbookSkill; onClose: () 
     try {
       await refresh(await api.skillDelete(s.name));
       onClose();
-      onChanged();
     } catch (e) {
       fail(e);
     }
@@ -214,7 +203,7 @@ function SkillDialog({ s, onClose, onChanged }: { s: HandbookSkill; onClose: () 
 }
 
 /** 「＋」：名字、图标、正文；存好就关，新卡出现在墙上 */
-function NewSkillDialog({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+function NewSkillDialog({ onClose }: { onClose: () => void }) {
   const { notify } = useUi();
   const refresh = useRefresh();
   const [name, setName] = useState("");
@@ -224,7 +213,6 @@ function NewSkillDialog({ onClose, onChanged }: { onClose: () => void; onChanged
       await api.skillCreate(name, body, icon);
       await refresh();
       onClose();
-      onChanged();
       return true;
     } catch (e) {
       notify(String(e), "error");

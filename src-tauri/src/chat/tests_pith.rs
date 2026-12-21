@@ -159,6 +159,11 @@ fn conversation_supplies_the_exact_model_to_studio_writes() {
     assert_eq!(logs.len(), 7);
     assert!(logs.iter().all(|r| r.entry.model == model), "{logs:?}");
 
+    let skill = crate::notes::log::latest_undoable(&studio, "skill").unwrap().unwrap();
+    assert_eq!(skill.entry.model, model);
+    assert!(crate::notes::log_undo(&state.paths.root, &studio, &skill.entry.id).unwrap());
+    assert!(!studio.skills().join("sample-test/SKILL.md").exists());
+
     access::set(&state, "pith", "pith_save_chat", Setting::Permission(Level::Auto)).unwrap();
     let toolbox = Toolbox::for_chat(false).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
     let inside = toolbox.specs();

@@ -712,7 +712,7 @@
     }
   },
   {
-    "description": "章节稿写齐、已选好 Word 模板时，检查报告并排出一个新的 Word 版本。\n\n稿件放在 Studio/Reports/<报告名>/，一章一个 Markdown。可在大纲.md 的 YAML 头用 title 或「题目」指定标题、用「格式」列表写本篇样式级或单段格式备注，正文用 [章名](01-绪论.md) 指定章节顺序，用单独的列表项「目录」插入目录；没有章节链接时按文件名自然排序。参考文献.md 每条以 [@key] 开头，可用段落或列表；正文写 [@key]、[@a; @b] 或 [@key, 12]。参考文献可链接到大纲中指定的位置，否则放在文末。图片放 images/，用单独一段 ![图题](images/a.png)，支持 PNG、JPEG、GIF。模板从 Studio/Skills 的技能文件夹中按 .dotx 文件名查找，template 传不带扩展名的模板名。排版前会核对最新一版是否被站主改过或正在 Word 中打开；改过、打不开，或最新一版不是 Pith 排的（站主另存为更高版号）且内容和上一版不同，都退回并提示先调 pith_report_readback。有问题时一次交回全部文件、行号和原因。用已有模板排版，不自行设计样式，不改 Markdown，不覆盖旧版。",
+    "description": "章节稿写齐、已选好 Word 模板时，检查报告并排出一个新的 Word 版本。\n\n稿件放在 Studio/Reports/<报告名>/，一章一个 Markdown。可在大纲.md 的 YAML 头用 title 或「题目」指定标题、用「格式」列表写本篇样式级或单段格式备注，正文用 [章名](01-绪论.md) 指定章节顺序，用单独的列表项「目录」、Contents 或 Table of Contents 插入目录，标题随模板语言；没有章节链接时按文件名自然排序。参考文献.md 每条以 [@key] 开头，可用段落或列表；正文写 [@key]、[@a; @b] 或 [@key, 12]。参考文献可链接到大纲中指定的位置，否则放在文末。图片放 images/，用单独一段 ![图题](images/a.png)，支持 PNG、JPEG、GIF。模板从 Studio/Skills 的技能文件夹及其 templates/ 下按 .dotx 文件名查找，template 传不带扩展名的模板名。排版前会核对最新一版是否被站主改过或正在 Word 中打开；改过、打不开，或最新一版不是 Pith 排的（站主另存为更高版号）且内容和上一版不同，都退回并提示先调 pith_report_readback。有问题时一次交回全部文件、行号和原因。用已有模板排版，不自行设计样式，不改 Markdown，不覆盖旧版。",
     "name": "pith_report_typeset",
     "parameters": {
       "properties": {
@@ -792,7 +792,7 @@
     }
   },
   {
-    "description": "列出报告模板和过期的派生模板，或登记一份派生模板。\n\n原生模板「毕业论文」「事实调研」只读。要派生，先复制原生模板到 Studio（如 Projects/ 下），用引擎的 word_style 等 Word 工具在副本上改好页面和样式，再用 derive 登记。source 是 .docx 或 .dotx 相对 Studio 的路径。名字以「<原生模板名>-」开头，横杠后要有名字，最多 60 字，不含斜杠和控制字符。同名模板不能覆盖。",
+    "description": "列出报告模板和过期的派生模板，或登记一份派生模板。\n\n原生模板「毕业论文」「事实调研」「英文报告」只读。要派生，先复制原生模板到 Studio（如 Projects/ 下），用引擎的 word_style 等 Word 工具在副本上改好页面和样式，再用 derive 登记。source 是 .docx 或 .dotx 相对 Studio 的路径。名字以「<原生模板名>-」开头，横杠后要有名字，最多 60 字，不含斜杠和控制字符。同名模板不能覆盖。",
     "name": "pith_report_templates",
     "parameters": {
       "properties": {

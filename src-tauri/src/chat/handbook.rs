@@ -9,7 +9,7 @@ use tauri::State;
 use crate::AppState;
 use crate::harness::tools::TOOLS;
 use crate::skills::{self, Skill};
-use crate::project::undo;
+use crate::notes::{self, EditError, LogEntry, Write};
 use crate::studio::Studio;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -151,31 +151,12 @@ fn compose(old: &str, name: &str, body: &str) -> String {
     format!("{head}\n{}\n", b.trim())
 }
 
-/// 改站主的技能之前拍一份 `Skills/`（能撤，`undo::before_write`），改完记下这一回。拍不成不挡着改
-fn snapped<T>(data: &Path, studio: &Studio, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    studio.check_decks_write(&studio.skills())?;
-    let shot = undo::before_write(data, studio, &studio.skills()).unwrap_or_else(|e| {
-        eprintln!("技能没拍成快照：{e}");
-        None
-    });
-    let out = f();
-    if let Some(s) = shot {
-        s.finish();
-    }
-    out
-}
-
 fn is_native_skill(folder: &str) -> bool {
     crate::reports::templates::native_skill(folder)
 }
 
-/// 写一份站主的技能（Studio 的 `Skills/<文件夹>/SKILL.md`）：不写软链接，不写到文件夹外面；先写临时文件再改名
-fn write_user(studio: &Studio, folder: &str, text: &str) -> Result<(), String> {
-    write_user_if(studio, folder, text, || Ok(true)).map(|_| ())
-}
-
-/// 同 [`write_user`]；新内容写好放在旁边以后、换过去之前问一次 `still`，交回 `false` 就不换（交回 `Ok(false)`）
-fn write_user_if(studio: &Studio, folder: &str, text: &str, still: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+/// 启动时种入内置资源，换之前再核对磁盘。
+fn write_seed_if(studio: &Studio, folder: &str, text: &str, still: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
     if is_native_skill(folder) {
         return Err("原生模板的技能改不了。".into());
     }
@@ -368,7 +349,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
                     let absent = || class.join(name).join("SKILL.md").symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
                     Ok(on_disk(&class, name)? == seen || (seen == OnDisk::Missing && absent()))
                 };
-                if !write_user_if(studio, name, content, still)? {
+                if !write_seed_if(studio, name, content, still)? {
                     continue;
                 }
                 Some(crate::format::planner::sha256(content.as_bytes()))
@@ -420,16 +401,15 @@ fn new_head(name: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: \"{quoted}\"\n---\n")
 }
 
-/// 改站主的技能：有就换正文（`---` 头照旧），没有就新建一份（技能名；同名的文件夹已经在了不盖）
-pub fn save_user(data: &Path, studio: &Studio, name: &str, body: &str) -> Result<(), String> {
-    let _guard = crate::notes::WriteGuard::take(studio)?;
-    save_user_inner(data, studio, name, body)
-}
-
-// 调用方持有写锁，查找旧技能和写回一起进行。
-fn save_user_inner(data: &Path, studio: &Studio, name: &str, body: &str) -> Result<(), String> {
-    let (folder, text) = user_edit(studio, name, body)?;
-    snapped(data, studio, || write_user(studio, &folder, &text))
+/// 改站主的技能：有就换正文（`---` 头照旧），没有就新建一份（同名的文件夹已经在了不盖）
+pub fn save_user(data: &Path, studio: &Studio, name: &str, body: &str, icon: Option<&str>) -> Result<(), String> {
+    let _guard = notes::WriteGuard::take(studio)?;
+    let (folder, mut text) = user_edit(studio, name, body)?;
+    if let Some(icon) = icon {
+        text = with_icon(&text, icon)?;
+        check(&text, name.trim())?;
+    }
+    commit_skill(data, studio, name.trim(), &folder, Some(text), "pith", "").map(|_| ())
 }
 
 fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String), String> {
@@ -443,12 +423,15 @@ fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String)
             let rel = s.path.ok_or("找不到这份技能的文件。")?;
             let file = class.join(&rel);
             let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
+            skill_target(studio, &folder)?;
             (folder, std::fs::read_to_string(&file).map_err(|e| format!("读不了：{e}"))?)
         }
         None if skills::valid_name(name) => {
-            let existing = class.join(name);
-            let existing = if matches!(name, crate::format::store::SKILL_FOLDER | "pith-ppt") { existing.join("SKILL.md") } else { existing };
-            if existing.symlink_metadata().is_ok() {
+            let existing = skill_target(studio, name)?;
+            let dir = existing.parent().unwrap();
+            if existing.symlink_metadata().is_ok() || (!matches!(name, crate::format::store::SKILL_FOLDER | "pith-ppt")
+                && dir.symlink_metadata().is_ok() && std::fs::read_dir(dir).map_err(crate::common::err)?.next().is_some())
+            {
                 return Err(format!("已经有一份叫「{name}」的技能。"));
             }
             (name.to_string(), new_head(name, body))
@@ -460,55 +443,96 @@ fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String)
     Ok((folder, text))
 }
 
-/// 工具保存走同一套技能校验，快照和日志一起记。
-pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &str, client: &str, model: &str) -> Result<(String, Option<String>), crate::notes::EditError> {
-    use crate::notes::{self, EditError, LogEntry, Write};
-    use crate::studio_index::current;
+/// 技能写入只认实际目录和文件，连同技能所在目录一起核对。
+fn skill_target(studio: &Studio, folder: &str) -> Result<std::path::PathBuf, String> {
+    let class = studio.skills();
+    studio.check_decks_write(&class.join(folder))?;
+    if !class.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("技能目录请用实际文件夹。".into());
+    }
+    if is_native_skill(folder) {
+        return Err("原生模板的技能改不了。".into());
+    }
+    let rel = format!("Skills/{folder}/SKILL.md");
+    let path = studio.abs(&rel).filter(|_| crate::studio_index::visible(&rel) && !folder.contains('/')).ok_or("技能位置有误。")?;
+    for (p, dir) in [(path.parent().unwrap(), true), (path.as_path(), false)] {
+        match p.symlink_metadata() {
+            Ok(m) if if dir { m.is_dir() } else { m.is_file() } => {}
+            Ok(_) => return Err("请把技能放在实际文件夹和文件里。".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(crate::common::err(e)),
+        }
+    }
+    Ok(path)
+}
 
+/// 调用方持有 Studio 写锁；设置和工具的技能改动共用同一条日志。
+fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, text: Option<String>, client: &str, model: &str) -> Result<(String, Option<String>), String> {
+    let target = skill_target(studio, folder)?;
+    let path = studio.rel(&target).ok_or("技能位置有误。")?;
+    let old = match std::fs::read_to_string(&target) {
+        Ok(old) => Some(old),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(crate::common::err(e)),
+    };
+    let deleted = text.is_none();
+    if deleted && old.is_none() {
+        return Err("这份技能不在了。".into());
+    }
+    if old == text {
+        return Ok((path, None));
+    }
+    let entry = LogEntry { id: crate::common::new_uid()?, at: crate::text::now_iso(),
+        action: if deleted { "delete" } else if old.is_some() { "update" } else { "save" }.into(), kind: "skill".into(), path: path.clone(),
+        note: None, title: name.into(), client: client.into(), model: model.into(), deleted, round: None, undoes: None, hashes: Default::default() };
+    let log_id = entry.id.clone();
+    let mut writes = vec![Write { expected: (!deleted).then(|| old.clone()), old: old.map(|_| target.clone()), target: target.clone(), text }];
+    let mut dirs = Vec::new();
+    if deleted {
+        let dir = target.parent().unwrap();
+        if matches!(folder, crate::format::store::SKILL_FOLDER | "pith-ppt") {
+            dirs.push(dir.to_path_buf());
+        } else {
+            // 技能的附属文件也要拍进同一回；拍不成就不删。
+            for item in ignore::WalkBuilder::new(dir).standard_filters(false).build() {
+                let item = item.map_err(crate::common::err)?;
+                let p = item.into_path();
+                if p == target { continue; }
+                let meta = p.symlink_metadata().map_err(crate::common::err)?;
+                if meta.is_dir() {
+                    dirs.push(p);
+                } else if meta.is_file() {
+                    writes.push(Write { expected: None, old: Some(p.clone()), target: p, text: None });
+                } else {
+                    return Err("附属材料请用实际文件。".into());
+                }
+            }
+        }
+    }
+    notes::commit_files(data, studio, &studio.skills(), &writes, entry, true)?;
+    if deleted {
+        dirs.sort_unstable_by(|a, b| b.cmp(a));
+        for dir in dirs {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    Ok((path, Some(log_id)))
+}
+
+/// 工具保存额外要求完整的 YAML 头。
+pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &str, client: &str, model: &str) -> Result<(String, Option<String>), EditError> {
     let (head, _) = notes::markdown::split_head(body).map_err(EditError::Rejected)?;
     let fields = notes::markdown::yaml(head).map_err(EditError::Rejected)?;
     if fields["name"].as_str() != Some(name) {
         return Err(EditError::Rejected("SKILL.md 的 YAML 头部须填写相同的 name。".into()));
     }
     let _guard = notes::WriteGuard::take(studio)?;
-    if !current(studio, "Skills").map_err(crate::common::err)?.is_some_and(|(_, m)| m.is_dir()) {
-        return Err("技能目录请用实际文件夹。".into());
-    }
-    let folder = format!("Skills/{name}");
-    let requested = format!("{folder}/SKILL.md");
-    let validate_location = |folder: &str, path: &str| {
-        // 缺文件可以新建，软链接或同名的其他文件拒绝写入。
-        for rel in [folder, path] {
-            let abs = studio.abs(rel).filter(|_| crate::studio_index::visible(rel)).ok_or("技能位置有误。")?;
-            match std::fs::symlink_metadata(abs) {
-                Ok(m) if if rel == folder { m.is_dir() } else { m.is_file() } => {}
-                Ok(_) => return Err(EditError::Rejected("请把技能放在实际文件夹和文件里。".into())),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(crate::common::err(e).into()),
-            }
-        }
-        Ok(())
-    };
-    validate_location(&folder, &requested)?;
+    skill_target(studio, name).map_err(EditError::Rejected)?;
     let (folder, text) = user_edit(studio, name, body).map_err(|reason| {
         if reason.starts_with("读不了：") { EditError::Failed(reason) } else { EditError::Rejected(reason) }
     })?;
-    let folder = format!("Skills/{folder}");
-    let path = format!("{folder}/SKILL.md");
-    validate_location(&folder, &path)?;
-    let target = studio.abs(&path).ok_or("技能位置有误。")?;
-    let old = match std::fs::read_to_string(&target) {
-        Ok(old) if old == text => return Ok((path, None)),
-        Ok(_) => Some(target.clone()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(crate::common::err(e).into()),
-    };
-    let entry = LogEntry { id: crate::common::new_uid()?, at: crate::text::now_iso(),
-        action: if old.is_some() { "update" } else { "save" }.into(), kind: "skill".into(), path: path.clone(),
-        note: None, title: name.into(), client: client.into(), model: model.into(), deleted: false, round: None, undoes: None, hashes: Default::default() };
-    let log_id = entry.id.clone();
-    notes::commit_files(data, studio, &studio.skills(), &[Write { expected: None, old, target, text: Some(text) }], entry, true)?;
-    Ok((path, Some(log_id)))
+    skill_target(studio, &folder).map_err(EditError::Rejected)?;
+    Ok(commit_skill(data, studio, name, &folder, Some(text), client, model)?)
 }
 
 /// 新建一份站主的技能（说明书里的「＋」）：技能名整理（小写、空格和 `_` 换成 `-`）再校验；
@@ -525,8 +549,9 @@ pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str, icon: O
     let (folder, mut text) = user_edit(studio, &name, body)?;
     if let Some(icon) = icon {
         text = with_icon(&text, icon)?;
+        check(&text, &name)?;
     }
-    snapped(data, studio, || write_user(studio, &folder, &text))?;
+    commit_skill(data, studio, &name, &folder, Some(text), "pith", "")?;
     skills::user_skills(&studio.skills()).iter().find(|s| s.name == name).map(|s| skill_card(s, &[])).ok_or_else(|| "存了，但读不回来。".into())
 }
 
@@ -540,13 +565,14 @@ pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<
     let rel = s.path.ok_or("找不到这份技能的文件。")?;
     let file = studio.skills().join(&rel);
     let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
+    skill_target(studio, &folder)?;
     let old = std::fs::read_to_string(&file).map_err(|e| format!("读不了：{e}"))?;
     let text = with_icon(&old, icon)?;
     if text == old {
         return Ok(());
     }
     check(&text, &s.name)?;
-    snapped(data, studio, || write_user(studio, &folder, &text))
+    commit_skill(data, studio, &s.name, &folder, Some(text), "pith", "").map(|_| ())
 }
 
 fn with_icon(old: &str, icon: &str) -> Result<String, String> {
@@ -570,7 +596,7 @@ fn with_icon(old: &str, icon: &str) -> Result<String, String> {
     Ok(format!("{}\n{}", lines.join("\n"), if head.is_empty() { format!("\n{rest}") } else { rest.to_string() }))
 }
 
-/// 删站主的一个技能，保留 pith-format 下面的规范。取掉「自己用」的设置。
+/// 删站主的一个技能，保留排版规范和演示稿偏好。取掉「自己用」的设置。
 pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
     if is_native_skill(name.trim()) {
         return Err("原生模板的技能改不了。".into());
@@ -585,21 +611,12 @@ pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
     if dir.parent() != Some(class.as_path()) {
         return Err("位置不对。".into());
     }
-    studio.check_decks_write(&file)?;
-    // 设置先拿掉（拿不掉就什么都不删）；文件删不了再把设置放回去，两边都和删之前一样
+    let folder = dir.file_name().and_then(|name| name.to_str()).ok_or("位置不对。")?;
+    // 设置先拿掉（拿不掉就什么都不删）；文件删不了再把设置放回去。
     state.with_db(|c| {
         let manual = skills::manual_in(c).contains(&s.name);
         skills::set_auto_in(c, &s.name, true)?;
-        let gone = snapped(&state.paths.root, &studio, || {
-            // 排版规范也存在这层目录，只删技能正文。
-            if dir.file_name().is_some_and(|name| name == crate::format::store::SKILL_FOLDER || name == "pith-ppt") {
-                std::fs::remove_file(&file)
-            } else if dir.is_symlink() {
-                std::fs::remove_file(dir)
-            } else {
-                std::fs::remove_dir_all(dir)
-            }.map_err(crate::common::err)
-        });
+        let gone = commit_skill(&state.paths.root, &studio, &s.name, folder, None, "pith", "");
         if let Err(e) = gone {
             if manual {
                 let _ = skills::set_auto_in(c, &s.name, false);
@@ -624,8 +641,7 @@ pub fn skill_save(state: State<AppState>, name: String, body: String, create: Op
     if create == Some(true) {
         create_user(data, &studio, &name, &body, icon.as_deref()).map(|_| ())
     } else {
-        save_user(data, &studio, &name, &body)?;
-        icon.as_deref().map_or(Ok(()), |i| set_icon(data, &studio, &name, i))
+        save_user(data, &studio, &name, &body, icon.as_deref())
     }
 }
 
@@ -641,17 +657,6 @@ pub fn skill_icon(state: State<AppState>, name: String, icon: String) -> Result<
 pub fn skill_delete(state: State<AppState>, name: String) -> Result<Handbook, String> {
     delete_user(&state, &name)?;
     build(&state)
-}
-
-/// 撤销最近一回站主的技能的改动（存、删、换图标；Studio 的 `Skills/` 改之前拍过快照）。之后又被改过的交回来问站主，`force` 才照样撤销
-#[tauri::command(async)]
-pub fn skills_undo(state: State<AppState>, force: bool) -> Result<crate::project::commands::UndoReply, String> {
-    let studio = state.studio();
-    let _guard = crate::notes::WriteGuard::take(&studio)?;
-    Ok(match undo::undo_last(&state.paths.root, Some(&studio), &studio.skills(), force)? {
-        undo::Undone::Conflict(changed) => crate::project::commands::UndoReply { done: false, count: 0, changed },
-        undo::Undone::Done(count) => crate::project::commands::UndoReply { done: true, count, changed: Vec::new() },
-    })
 }
 
 /// 站主的一个技能「自己决定用」开、关

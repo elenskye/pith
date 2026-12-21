@@ -492,7 +492,11 @@ fn report_templates_tools_list_derive_and_reject_native_skill_writes() {
     let listed = call("pith_report_templates", &json!({}), &ctx).unwrap();
     let native = pith_word::report::templates::NATIVE[0].2;
     assert!(listed.text.contains(&format!("| 毕业论文 | 原生 | {native} |")), "{}", listed.text);
-    assert_eq!(listed.data["templates"].as_array().unwrap().len(), 2);
+    assert_eq!(listed.data["templates"].as_array().unwrap().len(), 3);
+    assert!(listed.text.contains("| 英文报告 | 原生 | 1 |"), "{}", listed.text);
+    let survey = call("pith_skills", &json!({"name": "pith-survey"}), &ctx).unwrap();
+    assert!(survey.data["content"].as_str().unwrap().contains("## 英文报告"));
+    assert!(survey.data["files"].as_array().unwrap().contains(&json!("英文报告.dotx")));
     let source = studio.projects().join("论文.dotx");
     fs::copy(studio.skills().join("pith-thesis/毕业论文.dotx"), &source).unwrap();
     let out = call("pith_report_templates", &json!({
@@ -506,7 +510,7 @@ fn report_templates_tools_list_derive_and_reject_native_skill_writes() {
         let error = call("pith_save_skill", &json!({"name": native_skill, "body": body}), &ctx).unwrap_err();
         assert_eq!(error.kind, "rejected");
         assert_eq!(error.message, "原生模板的技能改不了。");
-        assert_eq!(crate::chat::handbook::save_user(&state.paths.root, &studio, native_skill, &body).unwrap_err(), error.message);
+        assert_eq!(crate::chat::handbook::save_user(&state.paths.root, &studio, native_skill, &body, None).unwrap_err(), error.message);
         assert_eq!(crate::chat::handbook::set_icon(&state.paths.root, &studio, native_skill, "book").unwrap_err(), error.message);
         assert_eq!(crate::chat::handbook::delete_user(&state, native_skill).unwrap_err(), error.message);
     }

@@ -3,7 +3,7 @@
   "title": "报告模板",
   "summary": "列出报告模板或登记新派生模板",
   "description": "列出报告模板和过期的派生模板，或登记一份派生模板。",
-  "details": "原生模板「毕业论文」「事实调研」只读。要派生，先复制原生模板到 Studio（如 Projects/ 下），用引擎的 word_style 等 Word 工具在副本上改好页面和样式，再用 derive 登记。source 是 .docx 或 .dotx 相对 Studio 的路径。名字以「<原生模板名>-」开头，横杠后要有名字，最多 60 字，不含斜杠和控制字符。同名模板不能覆盖。",
+  "details": "原生模板「毕业论文」「事实调研」「英文报告」只读。要派生，先复制原生模板到 Studio（如 Projects/ 下），用引擎的 word_style 等 Word 工具在副本上改好页面和样式，再用 derive 登记。source 是 .docx 或 .dotx 相对 Studio 的路径。名字以「<原生模板名>-」开头，横杠后要有名字，最多 60 字，不含斜杠和控制字符。同名模板不能覆盖。",
   "params": {
     "type": "object",
     "properties": {

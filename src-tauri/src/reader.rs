@@ -41,6 +41,8 @@ pub struct ReaderDoc {
     pub readonly: Option<String>,
     /// 上次读到哪（Zotero 阅读状态同格式），没有为 None
     pub state: Option<Value>,
+    /// 本机 PDF 打开时的内容编号，存阅读位置用
+    pub file_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -211,6 +213,7 @@ pub fn reader_get(c: &Connection, id: i64) -> Result<ReaderDoc, String> {
         size,
         readonly: trash_reason(c, id)?,
         state: state.and_then(|s| serde_json::from_str(&s).ok()),
+        file_sha256: None,
     })
 }
 
@@ -259,6 +262,31 @@ pub fn reader_save_state(c: &Connection, id: i64, state: &Value) -> Result<(), S
     )
     .map_err(err)?;
     Ok(())
+}
+
+pub fn local_state(c: &Connection, sha256: &str) -> Result<Option<Value>, String> {
+    let state: Option<String> = c.query_row("SELECT state FROM local_reader_states WHERE sha256 = ?1", [sha256], |r| r.get(0)).optional().map_err(err)?;
+    Ok(state.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+const LOCAL_STATE_LIMIT: i64 = 1000;
+
+/// 按打开时的内容记位置，只留最近读过的 1000 份。
+pub fn local_save_state(c: &Connection, sha256: &str, state: &Value) -> Result<(), String> {
+    let state = clean_state(state)?;
+    let tx = Tx::begin(c)?;
+    tx.execute(
+        "INSERT INTO local_reader_states (sha256, state, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (sha256) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
+        params![sha256, state.to_string(), text::now_iso()],
+    ).map_err(err)?;
+    tx.execute(
+        "DELETE FROM local_reader_states WHERE sha256 IN (
+           SELECT sha256 FROM local_reader_states WHERE sha256 <> ?1 ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?2
+         )",
+        params![sha256, LOCAL_STATE_LIMIT - 1],
+    ).map_err(err)?;
+    tx.commit()
 }
 
 // ---------------- 标注 ----------------

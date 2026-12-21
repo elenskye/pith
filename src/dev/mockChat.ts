@@ -3,7 +3,7 @@ import { KINDS, createProject, onRemoved, projects } from "./mockProject";
 import { handbook, handbookHandlers, levelOf, skillFiles } from "./mockHandbook";
 import { chatPreset, hasPreset, presetWindow } from "./mockModel";
 import { mockBookPosition, mockBookSources, mockBookSummary } from "./mockBook";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind, MapHit, MapSource, PassageAt } from "@/shared/ipc";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind, MapHit, MapSource, PassageAt, ReadingState } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -122,6 +122,7 @@ const FILE_ROWS: Record<string, { name: string; format: string; path: string }> 
   "4": { name: "efficacy.pdf", format: "pdf", path: "/Users/mock/Documents/读书/efficacy.pdf" },
   "6": { name: "岗位与薪资.xlsx", format: "table", path: "/Users/mock/Documents/数据/岗位与薪资.xlsx" },
 };
+const localReaderStates = new Map<string, ReadingState>();
 /** 文件原文里段落后面的图（模拟：读书报告第二节后面一张） */
 const FILE_IMAGES: Record<string, Record<string, { kind: "kb" | "web"; id: number; caption: string }[]>> = { "1": { "8004": [{ kind: "kb", id: 2, caption: "图 1 水运和市场的范围（合成）" }] } };
 for (const x of materials) if (x.sourceKind === "file" && x.sourceRef) x.passages = FILE_PASSAGES[x.sourceRef]?.filter((p) => p.role === "body").length ?? 0;
@@ -1229,11 +1230,15 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   kb_file_info: ({ material }) => {
     const x = materials.find((y) => y.uid === material);
     const row = x?.sourceKind === "file" ? FILE_ROWS[x.sourceRef ?? ""] : undefined;
-    return row ? { id: Number(x!.sourceRef), path: row.path, name: row.name, format: row.format, sha256: "0".repeat(64), ext: row.name.split(".").pop() ?? "", bytes: 24_576, modified: ago(9), meta: {}, missingAt: x!.missing ?? null, attachmentId: null } : null;
+    return row ? { id: Number(x!.sourceRef), path: row.path, name: row.name, format: row.format, sha256: String(x!.sourceRef).padStart(64, "0"), ext: row.name.split(".").pop() ?? "", bytes: 24_576, modified: ago(9), meta: {}, missingAt: x!.missing ?? null, attachmentId: null } : null;
   },
   kb_open_file: () => undefined,
   // 阅读器只看本机 PDF
-  kb_file_reader: ({ file }) => ({ id: file, title: FILE_ROWS[String(file)]?.name ?? "PDF", parent: null, size: 812_400, readonly: "本机 PDF · 只读", state: null }),
+  kb_file_reader: ({ file }) => {
+    const fileSha256 = String(file).padStart(64, "0");
+    return { id: file, title: FILE_ROWS[String(file)]?.name ?? "PDF", parent: null, size: 812_400, readonly: "本机 PDF · 只读", state: localReaderStates.get(fileSha256) ?? null, fileSha256 };
+  },
+  kb_file_save_state: ({ sha256, reading }) => void localReaderStates.set(sha256 as string, reading as ReadingState),
   kb_file_find: () => ({ hits: [], total: 0, truncated: false }),
   kb_file_pdf_annotations: () => [],
   kb_file_open: () => undefined,

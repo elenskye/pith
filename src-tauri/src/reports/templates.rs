@@ -79,8 +79,7 @@ fn paths(studio: &Studio) -> io::Result<Vec<PathBuf>> {
             continue;
         }
         for file in fs::read_dir(dir.path())? {
-            let file = file?;
-            let path = file.path();
+            let path = file?.path();
             if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dotx")) {
                 paths.push(path);
             }
@@ -254,7 +253,7 @@ pub(crate) fn derive(studio: &Studio, base: &str, name: &str, source: &Path) -> 
     for (key, value) in [
         ("PithBase", base), ("PithBaseVersion", base_version.as_str()),
         ("PithCite", &defaults["PithCite"]), ("PithTitle", &defaults["PithTitle"]),
-    ] {
+    ].into_iter().chain(defaults.get("PithLang").map(|lang| ("PithLang", lang.as_str()))) {
         if props.root.els().any(|el| el.attr("name") == Some(key)) {
             continue;
         }

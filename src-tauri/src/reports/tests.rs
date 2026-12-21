@@ -253,7 +253,8 @@ fn reports_restore_native_templates_and_leave_other_files() {
     templates::ensure_native(&studio).unwrap();
     let skills = studio.skills();
     for (name, folder, _) in templates::NATIVE {
-        let path = skills.join(folder).join(format!("{name}.dotx"));
+        let dir = skills.join(folder);
+        let path = dir.join(format!("{name}.dotx"));
         assert_eq!(fs::read(&path).unwrap(), pith_word::report::templates::native(name).unwrap());
         for file in [path, skills.join(folder).join("SKILL.md")] {
             assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o444);
@@ -284,6 +285,101 @@ fn reports_restore_native_templates_and_leave_other_files() {
     assert!(templates::ensure_native(&studio).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "外部文件");
     assert!(skill.symlink_metadata().unwrap().is_symlink());
+}
+
+#[test]
+fn reports_english_native_and_derived_typeset_and_readback() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_tmp, studio, dir) = fixture("reports-english");
+    let skill = studio.skills().join("pith-survey");
+    fs::create_dir(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "旧版原生技能").unwrap();
+    fs::set_permissions(skill.join("SKILL.md"), fs::Permissions::from_mode(0o444)).unwrap();
+    templates::ensure_native(&studio).unwrap();
+    assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), include_str!("../pith_tools/skills/pith-survey.md"));
+    let native = skill.join("英文报告.dotx");
+    let props = templates::template_props(&fs::read(&native).unwrap());
+    assert_eq!(props["PithLang"], "en");
+    assert_eq!(props["PithCite"], "plain");
+    assert_eq!(props["PithTitle"], "yes");
+    assert!(templates::list(&studio).iter().any(|t| t.name == "英文报告" && t.native && !t.broken && t.version == Some(1)));
+
+    fs::create_dir(studio.projects()).unwrap();
+    let source = Path::new("Projects/style.docx");
+    // 来源没有自定义属性时也应继承原生语言。
+    let template = create::docx(&Doc::default(), &create::Options { template: Some(fs::read(native).unwrap()), ..Default::default() }).unwrap().bytes;
+    assert!(!templates::template_props(&template).contains_key("PithLang"));
+    fs::write(studio.root.join(source), template).unwrap();
+    let derived = templates::derive(&studio, "英文报告", "英文报告-Sample", source).unwrap();
+    let derived_bytes = fs::read(studio.skills().join(&derived.folder).join("英文报告-Sample.dotx")).unwrap();
+    assert_eq!(templates::template_props(&derived_bytes)["PithLang"], "en");
+
+    let outline = "---\ntitle: Library survey\n---\n- Contents\n- [Findings](01.md)\n- [References](参考文献.md)\n";
+    fs::write(dir.join("大纲.md"), outline).unwrap();
+    fs::write(dir.join("01.md"), "# Findings\n\nResearch [@a] supports this. `sample`\n\n## Observations\n\n> A quotation.\n\n![Figure 1. Survey results](images/chart.png)\n\nTable 1. Counts\n\n| Group | Count |\n| --- | --- |\n| A | 3 |").unwrap();
+    fs::write(dir.join("参考文献.md"), "[@a] Smith, J. (2025). *Research methods*. Example Press.").unwrap();
+    fs::create_dir(dir.join("images")).unwrap();
+    fs::write(dir.join("images/chart.png"), engine_word::samples::png_image(32, 16, None)).unwrap();
+
+    for (template, marker) in [("英文报告", "Contents"), ("英文报告-Sample", "tAbLe Of CoNtEnTs"), ("事实调研", "CONTENTS")] {
+        fs::write(dir.join("大纲.md"), outline.replace("- Contents", &format!("- {marker}"))).unwrap();
+        let out = typeset(&studio, NAME, template, &Cancel::new()).unwrap();
+        assert_eq!((out.pictures, out.citations), (1, 1));
+        let path = studio.root.join(&out.path);
+        let bytes = fs::read(&path).unwrap();
+        let doc = Document::open(&bytes).unwrap();
+        let read = doc.read(&ReadOptions::ALL).unwrap();
+        let english = template != "事实调研";
+        let (toc, refs) = if english { ("Contents", "References") } else { ("目录", "参考文献") };
+        assert_eq!(read.paras[0].plain, "Library survey");
+        assert!(read.paras.iter().any(|p| p.plain == toc && p.style == "TOC Heading"));
+        let reference_heading = read.paras.iter().find(|p| p.plain == refs && p.heading == 1).unwrap();
+        assert!(read.paras.iter().any(|p| p.plain == "Research [1] supports this. sample"));
+        assert!(read.paras.iter().any(|p| p.plain == "Figure 1. Survey results"));
+        assert!(read.paras.iter().any(|p| p.plain == "[1] Smith, J. (2025). Research methods. Example Press."));
+        assert_eq!(read.tables.len(), 1);
+        let rec = record::load(&dir).unwrap().unwrap();
+        let reference_range = rec.get(out.version).unwrap().chapter_ranges.iter().find(|r| r.file == "参考文献.md").unwrap();
+        assert_eq!(reference_range.start, reference_heading.para);
+        if english {
+            let main = doc.package().get_str(doc.main_part()).unwrap();
+            assert!(main.contains(r#"name="Picture 1""#));
+            assert!(!main.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{main}");
+            let style_xml = doc.package().get_str("word/styles.xml").unwrap();
+            let tree = roxmltree::Document::parse(&style_xml).unwrap();
+            let normal = tree.descendants().find(|n| n.has_tag_name("style") && n.attribute((NS_W, "styleId")) == Some("Normal")).unwrap();
+            let ind = normal.descendants().find(|n| n.has_tag_name("ind")).unwrap();
+            assert_eq!(ind.attribute((NS_W, "firstLine")), Some("0"));
+            assert!(ind.attribute((NS_W, "firstLineChars")).is_none());
+            assert!(normal.descendants().any(|n| n.has_tag_name("spacing") && n.attribute((NS_W, "after")) == Some("160")));
+            let settings = doc.package().get_str("word/settings.xml").unwrap();
+            assert!(!settings.contains("compressPunctuation") && !settings.contains("useFELayout"));
+            let edited = edit_para_text(&bytes, reference_heading.para, "References", "Sources", false);
+            fs::write(&path, edited).unwrap();
+            let rb = readback::run(&studio, NAME, &Default::default(), &Cancel::new()).unwrap();
+            let changes = rb.data["text"].as_array().unwrap();
+            assert!(changes.iter().any(|t| t["before"] == "References" && t["chapter"] == "参考文献.md"), "{rb:?}");
+            assert!(changes.iter().any(|t| t["after"] == "Sources"), "{rb:?}");
+        }
+    }
+}
+
+#[test]
+fn reports_english_empty_toc_is_localized() {
+    let (_tmp, studio, dir) = fixture("reports-english-empty-toc");
+    fs::write(dir.join("大纲.md"), "- 目录\n- [Body](01.md)").unwrap();
+    fs::write(dir.join("01.md"), r#"A paragraph without a heading. name="图片 1""#).unwrap();
+    let out = typeset(&studio, NAME, "英文报告", &Cancel::new()).unwrap();
+    let doc = Document::open(&fs::read(studio.root.join(out.path)).unwrap()).unwrap();
+    let text = doc.text().unwrap();
+    assert!(text.contains("Contents") && text.contains("No headings"), "{text}");
+    assert!(!text.contains("没有标题"));
+    assert!(text.contains(r#"name="图片 1""#));
+    // 著录文字里的图片也不能退化成引擎的中文行内占位。
+    fs::write(dir.join("参考文献.md"), "[@a] ![Source image](image.png)").unwrap();
+    let issues = problems(&studio, "英文报告");
+    assert!(issues.iter().any(|p| p.file == "参考文献.md" && p.kind == "image"));
 }
 
 #[test]
@@ -360,7 +456,7 @@ fn reports_typeset_both_native_templates() {
     let tmp = temp_dir("reports-native");
     let studio = Studio::new(tmp.join("Studio"));
     sample_drafts(&studio, None);
-    for (name, _, _) in templates::NATIVE {
+    for name in ["毕业论文", "事实调研"] {
         let out = typeset(&studio, &format!("{name}样本"), name, &Cancel::new()).unwrap();
         let doc = Document::open(&fs::read(studio.root.join(&out.path)).unwrap()).unwrap();
         let read = doc.read(&ReadOptions::ALL).unwrap();
@@ -404,7 +500,7 @@ fn reports_export_p2_samples() {
     sample_drafts(&studio, Some("2026000123"));
     let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/tmp/p2-samples");
     fs::create_dir_all(&output).unwrap();
-    for (name, _, _) in templates::NATIVE {
+    for name in ["毕业论文", "事实调研"] {
         let report = format!("{name}样本");
         let out = typeset(&studio, &report, name, &Cancel::new()).unwrap();
         assert!(out.notices.is_empty(), "{:?}", out.notices);
@@ -837,7 +933,7 @@ end run"#;
     let tmp = temp_dir("reports-real-word-resave");
     let studio = Studio::new(tmp.join("Studio"));
     sample_drafts(&studio, Some("2026000123"));
-    for (name, _, _) in templates::NATIVE {
+    for name in ["毕业论文", "事实调研"] {
         let report_name = format!("{name}样本");
         let report = report_name.as_str();
         let v1 = typeset(&studio, report, name, &Cancel::new()).unwrap();

@@ -6,7 +6,7 @@
 // - 「导出带标注的 PDF」：库里的标注加进一份副本，存到你选的地方，再用「预览」打开。
 // - 1.2.0 第 5 期：整理页面（Organize）、填表（直接在页上填）、签名（SignatureDialog）、去掉密码，都另存成同一条文献下的
 //   新附件，存好就打开那一份；设密码另存到你选的地方。有密码的 PDF 打开时问密码，只在这次打开时记在内存里（pw）。
-// - 1.3.0 第 5 期：也能打开原文层的本机 PDF（file）：只看（不标注、不整理、不存阅读位置），引用点开照样跳页亮段。
+// - 原文层的本机 PDF（file）：只看、记阅读位置，引用点开照样跳页亮段。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -187,8 +187,12 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pending: ReadingState | null = null;
+    const fileSha256 = doc.data?.fileSha256;
     const save = () => {
-      if (pending && !kb) void api.readerSaveState(attachmentId, pending).catch(() => {});
+      if (pending) {
+        if (fileSha256) void api.kbFileSaveState(fileSha256, pending).catch(() => {});
+        else if (!kb) void api.readerSaveState(attachmentId, pending).catch(() => {});
+      }
       pending = null;
     };
     const remember = (s: ReadingState) => {

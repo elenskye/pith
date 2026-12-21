@@ -26,7 +26,7 @@ const LIMIT: usize = 100;
 /// 不是文献库的数据（界面的设置、补全的记录……），不记。字段的来源（`field_sources`）也不记：⌘Z 撤字段时它不跟着撤；
 /// 入库的队列、盯着的文件夹是过程数据（2.0.0 第 17 期）
 /// 本机 MCP 记下的步（`library_steps`）自己也不记
-const SKIP: &[&str] = &["settings", "metadata_lookups", "item_openalex", "reader_states", "field_sources", "import_queue", "library_watch", "library_steps"];
+const SKIP: &[&str] = &["settings", "metadata_lookups", "item_openalex", "reader_states", "local_reader_states", "field_sources", "import_queue", "library_watch", "library_steps"];
 
 struct Step {
     /// 这一步的号（对话里的改库行认它，2.0.0 第 14 期）

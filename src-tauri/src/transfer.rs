@@ -56,6 +56,7 @@ const LABELS: &[(&str, &str)] = &[
     ("notes", "笔记"),
     ("annotations", "标注"),
     ("reader_states", "阅读位置"),
+    ("local_reader_states", "本机 PDF 阅读位置"),
     ("signatures", "签名"),
     ("metadata_lookups", "联网补全记录"),
     ("item_openalex", "OpenAlex 记录"),

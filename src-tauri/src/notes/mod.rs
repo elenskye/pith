@@ -587,7 +587,7 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         for (i, change) in writes.iter().enumerate() {
             if let Some(new) = adjacent.get(&i) {
                 if let Some(Some(expected)) = &change.expected && (!change.target.symlink_metadata().is_ok_and(|m| m.is_file()) || fs::read_to_string(&change.target).as_ref().ok() != Some(expected)) {
-                    return Err(std::io::Error::other("偏好已被修改，请先读最新原文。"));
+                    return Err(std::io::Error::other("文件已被修改，请先读最新原文。"));
                 }
                 fs::rename(new, &change.target)?;
                 applied += 1;
@@ -626,7 +626,7 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
                 w.target.strip_prefix(dir).ok().and_then(|path| path.to_str())
                     .is_none_or(|path| !shot.captured_bytes(round, path, text.as_bytes()))))
         {
-            return Err("偏好已被修改，请先读最新原文。".into());
+            return Err("文件已被修改，请先读最新原文。".into());
         }
         log::append(&mut journal, &entry)
     });
@@ -678,8 +678,12 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
 }
 
 #[tauri::command(async)]
-pub fn notes_log(state: tauri::State<crate::AppState>, limit: Option<usize>) -> Result<Vec<LogRow>, String> {
-    log_list(&state.studio(), limit.unwrap_or(100))
+pub fn notes_log(state: tauri::State<crate::AppState>, limit: Option<usize>, undo_kind: Option<String>) -> Result<Vec<LogRow>, String> {
+    let studio = state.studio();
+    if let Some(kind) = undo_kind {
+        return Ok(log::latest_undoable(&studio, &kind)?.into_iter().collect());
+    }
+    log_list(&studio, limit.unwrap_or(100))
 }
 
 #[tauri::command(async)]

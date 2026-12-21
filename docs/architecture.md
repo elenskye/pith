@@ -6,7 +6,7 @@
 
 - 根目录是 Cargo 工作区：`src-tauri` 加 `crates/` 下四个（模块表在各自 README），输出在根 `target/`。
 - `src/`：前端（React 19 + TypeScript + Tailwind v4）。`src-tauri/`：Rust 后端，`migrations/` 顺序编号 SQL，`defaults/` 编进 App 的项目模板，`word/` Word 一侧源文件，`fixtures/` 冻结的样本库和合成夹具，`vendor/pdfium/` PDFium 静态库（不进 Git）。
-- `poc/word-addin/`：早期引文验证，独立 pnpm 包，`pnpm check` 会跑它。`local/`：本机私有，不进 Git。
+- `local/`：本机私有，不进 Git。
 
 ## 前端 `src/`
 
@@ -84,7 +84,7 @@
 
 - `studio.rs` 统一解析 Studio 位置，启动和换位置时补骨架；启动和恢复后认回项目。
 - 文献原件经 `originals` 读写，网页和本机文件的原件走 `sources.rs`。命名、去重与找回规则见[数据决定](decisions/data.md#原件)。
-- **Studio 写入一律经 `notes::commit_files`**（笔记、对话摘要、MCP 技能、导图、报告章节）：拿写锁（进程内 `notes::WRITING` 加跨进程 `flock`）、拍快照（`require_undo` 的写拍不成就不写）、原地替换用同目录临时文件一次 `rename`（正本没有不在的一刻）、失败换回旧版、记日志、更新索引。写到一半崩溃留下的暂存，一天以后在下次写那个目录和启动时清，认不出原位的不动。日志撤回前查每一级文件夹没换成软链接。
+- **Studio 写入一律经 `notes::commit_files`**（笔记、对话摘要、设置与 Agent 的技能、导图、报告章节）：拿写锁（进程内 `notes::WRITING` 加跨进程 `flock`）、拍快照（`require_undo` 的写拍不成就不写）、原地替换用同目录临时文件一次 `rename`（正本没有不在的一刻）、失败换回旧版、记日志、更新索引。写到一半崩溃留下的暂存，一天以后在下次写那个目录和启动时清，认不出原位的不动。日志撤回前查每一级文件夹没换成软链接。
 - `studio_watch.rs` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听。`Notes/`、`Chats/`、`Skills/`、`Reports/`、`Maps/`、`Decks/` 交索引（`Decks/` 按稿归并，写索引前先 `decks::recover`），`Library/` 交原件扫描；`Sources/` 先认回挪过、改过名的原件，再只同步动过的路径进原文层；认回失败这批留着重试（指数退避，最长 5 分钟），不往下同步。原文同步完发 `source-layer-synced`。节流、补扫见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
 - `studio_index.rs` 收 `Notes/`、`Chats/` 的 Markdown、`SKILL.md`、`Reports/**/*.md`、`Maps/<名>/content.json`，和 `Decks/<名>/` 的两份 `.md` 加最新一版 .pptx（只记名字和时间，不读内容）。按词找（`pith_search`、⌘K）找笔记、对话、技能、报告、演示，报告和演示归并到点；导图只供脉和激活。向量只给笔记的 `claim`、`answers`，服务没就绪时先建词索引、稍后补向量。只改了大小写的旧拼法当已经不在。
 - 外部改动才另记日志：同进程 30 秒内自己的写入、跨进程日志最近 60 秒同路径同内容的去重。`Chats/Pith/` 的导出不计外部改动。
@@ -188,7 +188,9 @@
 ## 技能
 
 - 唯一名录是 `Studio/Skills/<名字>/SKILL.md`。关掉「自己用」后仍可用 `/技能名` 点名。重答旧对话里已经没有的 `/名字` 时给模型一句这个命令没了（排版的指去 `/pith-format`），不静默丢掉（`chat::body` 的 `gone_command`）。
-- 自带技能两种：`pith-thesis`、`pith-survey` 带原生报告模板，由 `reports/templates.rs` 核对、恢复成内置的、只读（0444）；其余（`pith-curate`、`pith-scripts`、`pith-format`、`pith-maps`、`pith-review`）由 `chat::handbook::seed_skills` 每个 Studio 种一次（内容哈希记在 `skills_seeded`），站主没改过的启动时跟着内置换新版，改过、删掉的不动。删 `pith-format` 时保留同目录的 `规范/`。
+- 自带技能两种：`pith-thesis`、`pith-survey` 带三套原生报告模板（毕业论文、事实调研、英文报告），由 `reports/templates.rs` 核对、恢复成内置的、只读（0444）；其余（`pith-curate`、`pith-scripts`、`pith-format`、`pith-maps`、`pith-review`）由 `chat::handbook::seed_skills` 每个 Studio 种一次（内容哈希记在 `skills_seeded`），站主没改过的启动时跟着内置换新版，改过、删掉的不动。启动种入和原生恢复是内置资源的供应和维护，受 Studio 写锁保护，不作为站主或 Agent 的技能改动记入撤回日志：原生模板必须与程序内置版本一致，种入状态由 `skills_seeded` 管理。
+
+- 站主新建、改正文、换图标、删除和 Agent 保存技能在 `chat::handbook` 经同一入口调用 `notes::commit_files`，须拍成快照才写；同一次改动记一条 `kind: skill` 的 Studio 日志。删除技能时附属文件同回拍快照，拍不成则保留整份技能；排版规范和演示稿偏好等专用目录里的材料保留。设置技能墙的「撤销」从日志取最近未撤回且有快照的 `SKILL.md` 改动记录，经 `notes_log_undo` 撤回；数据撤回也经此命令，后来又改过的交回原因，不强制覆盖。
 
 ## 项目和快照
 
@@ -211,6 +213,7 @@
 - 检索：`kb::retrieve` 向量 16 块 + 按词 12 块轮流进候选池，一批 25 块送本机重排；译本映射回原著。向量和重排只决定给谁看哪些段落，引用照旧确定性核对；本机服务不可用时退回按词并告诉模型。向量按「模型键/维数」存 `search.db`，后台补（`kb::index::start`）。
 - 同一来源 `(source_kind, source_ref)` 只有一份；重读按编号（`anchor`）对回，没改的块 id 不变。
 - 本机 PDF 用 `FILE-n`，文献库 PDF 用 `PDF-n`（附件号）。块不跨页，页码一律物理页码（从 1 起），页标签另给。
+- 阅读器打开文献库附件走 `reader_get`（附件号），打开本机 PDF 走 `kb_file_reader`（`kb_files.id`），都交回上次阅读状态。界面共用滚动、缩放的延时保存和关闭时保存；本机 PDF 存时带打开时的内容 SHA-256，Rust 共用状态校验并清理旧记录。
 - PDF 后台读字（`pdf::index`）逐页存、可续，扫描页本机识别。同一路径换了内容：读前、读后各核一次 SHA-256，对不上记「暂缺」、不切块；旧段落切自哪份内容记在 `kb_files.meta.cut`，对不上不开文件。暂缺的一小时后再排，`Sources/` 里的文件回来马上再排。
 - 页图给能看图的模型（`gateway::images`）：存成文件，对话只记 SHA-256；一次请求最多带最近 16 张。
 - 联网只在 Rust 里，做法以 `web/mod.rs` 开头为准。`pith_web_search` 调 engine-web 的 `web_search`（中文 DeepSeek、后备千帆，别的 Parallel）和 `web_papers`（OpenAlex），首页和 MCP 的结果存快照进 `Sources/Web/search/`、进原文层、每条一个 `[W..]`；网址记入 `SeenUrls` 供 `pith_web_fetch` 取（只取这一支出现过的，守 robots.txt，不取本机和内网；真接口用 `via: "auto"`，本机取不到时换付费后备）。Pith 调 `web_search` 一律 `depth: fast`；论文的时限按出版年份。三件 OpenAlex 工具取题录、引用关系和缓存 PDF，条目沿用搜索快照，PDF 原件按页切块；Tavily 只用于爬站及列网址，爬站存引擎返回的 Markdown 快照（可能截短），列网址只登记 SeenUrls。按次付费的过月上限和 `perms::Spend`，记入 Pith 用量账（`chat_web`）并同步写引擎账本，钱进这一回的 `Outcome.cost_usd`。
@@ -233,7 +236,7 @@
 
 ## 报告
 
-- `reports/mod.rs` 的 `typeset`：读大纲，各章过检查（`layout.rs`），有问题整个退回；照模板交 engine-word 生成正文，毕业论文的封面和声明由 `pith_word::report::front` 拼在前面，页眉页脚的域先算好（`fields`）；格式备注（`style_notes.rs`）套进模板副本或排完改那一段，再用引擎核对保真。
+- `reports/mod.rs` 的 `typeset`：读大纲，各章过检查（`layout.rs`），有问题整个退回；照模板交 engine-word 生成正文（`PithLang=en` 用英文目录、参考文献和生成提示），毕业论文的封面和声明由 `pith_word::report::front` 拼在前面，页眉页脚的域先算好（`fields`）；格式备注（`style_notes.rs`）套进模板副本或排完改那一段，再用引擎核对保真。
 - 版号、留底、指纹、读回、撤销排版的规矩见[报告决定](decisions/report.md)；记录文件的字段见[数据结构](schema.md#报告的文件)。排版、读回在 `.pith/reports.lock` 上排队；撤销排版用不等待的 `try_take` 拿报告锁，避免与写章互锁。
 
 ## 演示文稿
