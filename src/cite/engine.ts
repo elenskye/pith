@@ -35,8 +35,27 @@ export type HtmlBibliography = {
 
 export type HtmlResult = { citations: Map<string, string>; bibliography: HtmlBibliography | null };
 
+/**
+ * 默认语言是中文的样式（GB/T 7714）：给 <layout> 前面补一份 locale="en" 的，
+ * 英文文献排「et al.」，中文文献照旧排「等」（文献的语言在 Rust 按内容判定）。
+ * 官方 GB/T 样式里这份布局是注释着的，内容和默认布局一样；这里照默认布局补，CSL 文件不改。
+ * 只出编号的正文引文不补（citeproc 会丢掉编号之间的分隔符）；样式自己带了分语言的布局就不动。
+ */
+export function bilingualLayouts(xml: string, lang?: string): string {
+  const base = lang ?? /<style\b[^>]*\bdefault-locale="([^"]*)"/.exec(xml)?.[1] ?? "";
+  if (!base.toLowerCase().startsWith("zh")) return xml;
+  const bare = xml.replace(/<!--[\s\S]*?-->/g, "");
+  if (/<layout\b[^>]*\blocale=/.test(bare)) return xml;
+  return bare.replace(/<layout\b([^>]*)>([\s\S]*?)<\/layout>/g, (all, attrs: string, body: string, at: number) => {
+    const inCitation = bare.lastIndexOf("<citation", at) > bare.lastIndexOf("<bibliography", at);
+    if (inCitation && body.includes('variable="citation-number"')) return all;
+    return `<layout${attrs} locale="en">${body}</layout>${all}`;
+  });
+}
+
 /** citeproc 的原始 HTML 输出 */
 export function renderHtml(input: RenderInput): HtmlResult {
+  const styleXml = bilingualLayouts(input.styleXml, input.lang);
   const sys = {
     retrieveLocale: (lang: string) => input.locales[normalizeLocale(lang)],
     retrieveItem: (id: string) => {
@@ -46,7 +65,7 @@ export function renderHtml(input: RenderInput): HtmlResult {
       return structuredClone(item);
     },
   };
-  const engine = input.lang ? new CSL.Engine(sys, input.styleXml, input.lang, true) : new CSL.Engine(sys, input.styleXml);
+  const engine = input.lang ? new CSL.Engine(sys, styleXml, input.lang, true) : new CSL.Engine(sys, styleXml);
   const cits: CslCitation[] = input.citations.map((c) => ({ citationID: c.id, citationItems: c.items.map(citeItem), properties: { noteIndex: 0 } }));
   if (!cits.length) {
     return { citations: new Map(), bibliography: { entries: [], itemIds: [], hangingIndent: false, secondFieldAlign: false, maxOffset: 0 } };

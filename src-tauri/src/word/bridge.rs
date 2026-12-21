@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pith_word::cite::plan::{DocCitation, Render, plan_refresh, referenced_items};
+use pith_word::cite::plan::{DocCitation, Issue, Render, plan_refresh, referenced_items};
 use pith_word::cite::store::{self, DocStore};
 use pith_word::cite::zotero::{self, ItemKey};
 use pith_word::cite::{CitationData, CiteItemRef, Run};
@@ -183,6 +183,8 @@ fn style_menu(host: &dyn Host, store_xml: &str) -> Result<String, String> {
 
 fn refresh(host: &dyn Host, style: &str, store_xml: &str, tags: Vec<String>, add: Option<Add>) -> Result<String, String> {
     let now = host.now();
+    // 没用过 Pith 的文档点 Refresh：不往里写数据部件，文档不算改过
+    let untouched = store_xml.trim().is_empty() && style.is_empty() && tags.is_empty() && add.is_none();
     let mut doc_store = parse_store(store_xml)?.unwrap_or_else(|| DocStore::new(styles::DEFAULT, &now));
     let known = |id: &str| host.styles().iter().any(|s| s.id == id);
     if !style.is_empty() {
@@ -217,10 +219,13 @@ fn refresh(host: &dyn Host, style: &str, store_xml: &str, tags: Vec<String>, add
     for p in &paragraphs {
         out.push(format!("E\t{}\t{}", esc(&pith_word::cite::runs_text(p)), fmt(p)));
     }
-    for i in &plan.issues {
+    // 复制粘贴来的引文换了新 ID，是照常的事，不弹
+    for i in plan.issues.iter().filter(|i| !matches!(i, Issue::Duplicate { .. })) {
         out.push(format!("N\t{}", esc(&i.en())));
     }
-    out.push(format!("S\t{}", esc(&store::serialize_bare(&plan.store))));
+    if !untouched {
+        out.push(format!("S\t{}", esc(&store::serialize_bare(&plan.store))));
+    }
     Ok(out.join("\n"))
 }
 
@@ -462,7 +467,7 @@ mod tests {
         assert!(parsed.items.contains_key("rl-item-0003") && parsed.citations.contains_key("c1"));
     }
 
-    /// 已有数据部件：0-B 旧 tag 换新、复制粘贴的重复引文给新 ID、缺数据的报告（英文）
+    /// 已有数据部件：0-B 旧 tag 换新、复制粘贴的重复引文给新 ID（不提示）、缺数据的报告（英文）
     #[test]
     fn refresh_existing_document() {
         let h = host();
@@ -474,10 +479,18 @@ mod tests {
         assert_eq!(l[1][..3], ["C", "0", "pith:cite:a"]);
         assert_eq!(l[2][..3], ["C", "1", "pith:cite:n1"]);
         let notes: Vec<&Vec<String>> = l.iter().filter(|x| x[0] == "N").collect();
-        assert_eq!(notes.len(), 2);
+        assert_eq!(notes.len(), 1, "只报缺数据的那处，换了新 ID 的不报");
         assert!(notes.iter().all(|n| n[1].is_ascii()), "Word 里的提示只用 ASCII");
         let xml = l.last().unwrap()[1].replace("\\\\", "\\");
         assert_eq!(store::parse(&xml).unwrap().style, "apa");
+    }
+
+    /// 没用过 Pith 的文档点 Refresh：不交回数据部件，文档不会因此变成改过的
+    #[test]
+    fn refresh_leaves_a_plain_document_alone() {
+        let l = lines(&handle(&host(), br#"{"cmd":"refresh","style":"","store":"","tags":[]}"#));
+        assert_eq!(l[0], ["OK"]);
+        assert!(l.iter().all(|x| x[0] != "S"), "{l:?}");
     }
 
     #[test]

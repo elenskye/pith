@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { collapseNumbers, render, renderHtml } from "./engine.ts";
+import { bilingualLayouts, collapseNumbers, render, renderHtml } from "./engine.ts";
 import { htmlToRuns } from "./runs.ts";
 import { runsSignature, runsToText } from "./runs.test-helpers.ts";
 import { STYLES } from "./styles.ts";
@@ -31,7 +31,7 @@ test("APA 7：作者-年份、同作者同年消歧、et al.、页码", () => {
   assert.deepEqual(first[1], { text: "The architecture of evidence", italic: true });
 });
 
-test("GB/T 7714-2015 顺序编码：按首次出现编号、上标、4 位作者用「等」", () => {
+test("GB/T 7714-2015 顺序编码：按首次出现编号、上标、英文 4 位作者用「et al.」", () => {
   const r = run("gbt7714-2015-numeric");
   assert.deepEqual(
     CITES.map((c) => runsSignature(htmlToRuns(r.citations.get(c.id) ?? ""))),
@@ -41,8 +41,28 @@ test("GB/T 7714-2015 顺序编码：按首次出现编号、上标、4 位作者
   assert.deepEqual(bib.itemIds, ["rl-item-0001", "rl-item-0003", "rl-item-0002", "rl-item-0005", "rl-item-0006", "rl-item-0004", "rl-item-0007"]);
   const texts = bib.entries.map((e) => runsToText(htmlToRuns(e)));
   assert.equal(texts[1], "[2]\t王晓明, 李华. 合成数据中的政治效能感测量[J]. 社会科学方法, 2020, 8(2): 15-29.");
-  assert.match(texts[6], /^\[7\]\tMOREAU C, SATO K, ABEBE H, 等\./);
+  assert.match(texts[6], /^\[7\]\tMOREAU C, SATO K, ABEBE H, et al\. /);
   assert.equal(bib.secondFieldAlign, "flush");
+});
+
+test("GB/T 7714：「等」和「et al.」按文献的语言分", () => {
+  const ad = run("gbt7714-2015-author-date");
+  assert.equal(text(ad.citations.get("c1")), "(Lindqvist et al., 2021)");
+  assert.equal(text(ad.citations.get("c2")), "(王等, 2020; Halvorsen, 2018)");
+  assert.equal(text(ad.citations.get("c4")), "(张, 2019; Moreau et al., 2023)");
+  assert.match(text(ad.bibliography!.entries[6]), /^MOREAU C, SATO K, ABEBE H, et al\., 2023\. /);
+  assert.match(text(run("gbt7714-2025-numeric").bibliography!.entries[6]), /Abebe H，et al\. /);
+  // 文献没写语言：照样式的默认语言
+  const items = library();
+  delete items["rl-item-0007"].language;
+  const plain = renderHtml({ styleXml: styleXml("gbt7714-2015-numeric"), locales: locales(), items, citations: CITES });
+  assert.match(text(plain.bibliography!.entries[6]), /ABEBE H, 等\. /);
+  // 不是中文的样式、自己带了分语言布局的样式不动
+  const apa = styleXml("apa");
+  assert.equal(bilingualLayouts(apa), apa);
+  const own = bilingualLayouts(styleXml("gbt7714-2015-numeric"));
+  assert.equal(bilingualLayouts(own), own);
+  assert.equal(own.match(/<layout\b/g)?.length, 3, "正文引文只出编号，不补；书目补一份");
 });
 
 test("同一份数据切换样式，输出随样式改变", () => {

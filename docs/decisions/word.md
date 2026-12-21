@@ -5,7 +5,7 @@
 ## 接入路线
 
 - 底座是 Word 外直接改 .docx（引用计算、排版、校验都在 Pith，能确定性刷新和核对）；主入口是 `Pith.dotm` 的宏 + 顶栏选项卡，经 AppleScriptTask 调本机 Pith 服务。
-- Office.js 加载项不启用（`poc/word-addin/` 留着）：Mac Word 忽略侧载清单，机构账号下加载项被禁。
+- 不做 Office.js 加载项：Mac Word 忽略侧载清单，机构账号下加载项被禁。
 - citeproc-js 是 CPAL / AGPL 双许可：个人用不分发没问题，将来分发要重新评估。
 
 ## 底子（engine-word）

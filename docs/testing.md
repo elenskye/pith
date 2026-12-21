@@ -2,7 +2,7 @@
 
 ## 一条命令
 
-`pnpm check`，每轮结束前必须通过。脚本以 `package.json` 的 `check`、`test:web` 为准，顺序：`target/` 达到 `PITH_TARGET_LIMIT_GB`（默认 20）GiB 就整份清理，目录里有程序在跑时跳过（`scripts/clean-build.sh --auto`）→ PDFium 就位（`scripts/pdfium.sh`）→ 核对阅读器套件没被单独改过（`scripts/engine-web.sh`）→ `tsc --noEmit` → 前端测试（`check` 里直接跑 `node --test`，和单独跑的 `pnpm test:web` 同一条：`src/**/*.test.ts` 加阅读器套件的 `tests/*.test.mjs`）→ `cargo test --workspace`（App 后端加 `crates/` 下四个 crate）→ `poc/word-addin` 的检查。另跑 `cargo clippy --workspace --all-targets`，要 0 警告。
+`pnpm check`，每轮结束前必须通过。脚本以 `package.json` 的 `check`、`test:web` 为准，顺序：`target/` 达到 `PITH_TARGET_LIMIT_GB`（默认 20）GiB 就整份清理，目录里有程序在跑时跳过（`scripts/clean-build.sh --auto`）→ PDFium 就位（`scripts/pdfium.sh`）→ 核对阅读器套件没被单独改过（`scripts/engine-web.sh`）→ `tsc --noEmit` → 前端测试（`check` 里直接跑 `node --test`，和单独跑的 `pnpm test:web` 同一条：`src/**/*.test.ts` 加阅读器套件的 `tests/*.test.mjs`）→ `cargo test --workspace`（App 后端加 `crates/` 下四个 crate）。另跑 `cargo clippy --workspace --all-targets`，要 0 警告。
 
 - **真调用引擎**：先在 agent-engine 仓库编好 release 版，运行 `ENGINE_BIN=<agent-engine>/target/release/engine pnpm check`。指定的二进制须至少与编进 Pith 的引擎同版。需要跳过真调用时设 `PITH_SKIP_ENGINE_TESTS=1`。
 - **要能用的 `git`**：快照、撤销的测试要 git；确实没有的设 `PITH_SKIP_GIT_TESTS=1`。
@@ -21,7 +21,7 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 
 1. `migrations_only_add` 检查 migration 只建表、加列、建索引。改数据或删除的例外各有升级测试（`0022` 的 `passage_ids_survive_the_rebuild`、`0032` 的 `old_research_tables_are_dropped`、`0033` 的 `old_libraries_are_reset_keeping_settings`、`0037` 的 `v36_role_settings_upgrade`、`0038` 的 `v37_source_layer_upgrade`，最后两项在 `src-tauri/src/db.rs`）。
 2. `every_old_version_upgrades_to_latest` 把合成库投影到第 1…N-1 版，再升到最新。第 33 版（`db::RESET_VERSION`）以前用 `assert_reset` 核对清库范围、保留的行和迁入新键的对话配置。第 33 版起比较保留的表和列逐行一致。两种都用 `exercise` 验证 App 能读取。
-3. `frozen_fixtures_upgrade_to_latest`：`src-tauri/fixtures/library-vN.json` 是当时的代码冻结的样本库（现在到 `library-v39.json`）。第 33 版以后的：恢复 → 升级 → 同样检查；以前的不再走恢复（3.0.0 以前的导出拒收，`exports_from_before_the_reset_are_refused`），而是当作那一版的库升上来、照第 2 条核清库。没冻的几版由第 2 条兜着。
+3. `frozen_fixtures_upgrade_to_latest`：`src-tauri/fixtures/library-vN.json` 是当时的代码冻结的样本库（现在到 `library-v40.json`）。第 33 版以后的：恢复 → 升级 → 同样检查；以前的不再走恢复（3.0.0 以前的导出拒收，`exports_from_before_the_reset_are_refused`），而是当作那一版的库升上来、照第 2 条核清库。没冻的几版由第 2 条兜着。
 4. `old_libraries_are_reset_keeping_settings`：第 20、32 版的合成库照正式版那样打开（`AppState::init`）：先有 `before-v33` 备份且里面是旧数据，留的逐行一样、别的清空，数据目录里的旧文件一个不少，之后照常入库、写原文材料、开对话。
 
 **加新 migration 之前**先冻结当前版本：`cargo test -p pith --lib transfer::tests::freeze_fixture -- --ignored --exact`，提交生成的文件（用过的不改）。忘了先冻、migration 已加上的：`PITH_FREEZE_SCHEMA=<版本>` 把合成库投影到那一版再冻（小于 33 的导出自检会拒）。往 `rich_library` 补新表的数据，升级测试才测得到。

@@ -77,18 +77,6 @@
 - pdfjs-dist 随包资源（打包进 `dist/pdfjs/`，许可证文件一并复制）：Adobe CMap（BSD-3-Clause）、Foxit 标准字体（BSD-3-Clause）、Liberation 字体（GPL-2.0 + 字体例外，只用来显示 PDF，不影响 App 许可）、openjpeg / jbig2 / qcms wasm（BSD / MIT）、ICC 配置（CC0-1.0）、自带标注图标（Apache-2.0）。不带 PDF 脚本解释器；可选依赖 `@napi-rs/canvas`（MIT）只在 Node 里装、不进 App。
 - 夹具文字：`crates/concept-engine/fixtures/wealth/` 的英文来自 Project Gutenberg #3300（公有领域），见该目录 README。
 
-## Node · poc/word-addin
-
-PoC 不分发，版本以它的 `pnpm-lock.yaml` 为准。
-
-| 名称 | 版本 | 许可证 | 用途 | 链接 |
-| --- | --- | --- | --- | --- |
-| citeproc | 2.4.63 | CPAL-1.0 OR AGPL-1.0 | 引文排版 | https://github.com/Juris-M/citeproc-js |
-| fflate / @xmldom/xmldom（开发） | 0.8.3 / 0.9.12 | MIT | 读写 .docx、XML 解析 | https://github.com/101arrowz/fflate 、https://github.com/xmldom/xmldom |
-| vite / typescript / @types/office-js / @types/node（开发） | 8.3.6 / 6.0.3 / 1.0.616 / 26.6.6 | MIT / Apache-2.0 | 构建、类型 | https://vite.dev |
-
-CSL 样式 5 个、语言文件 2 个（CC BY-SA 3.0），来源见 `poc/word-addin/public/csl/SOURCES.md`。Office.js 从 `appsforoffice.microsoft.com` 加载（微软服务条款，不打包）。
-
 ## 引擎（agent-engine）
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |

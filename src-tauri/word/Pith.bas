@@ -1,5 +1,5 @@
 Attribute VB_Name = "PithMain"
-'' Pith for Word (v0.2 W2). Installed by Pith as the global template Pith.dotm;
+'' Pith for Word. Installed by Pith as the global template Pith.dotm;
 ' do not edit (it is rebuilt from this file on every install).
 '
 ' Source is ASCII only: the Mac VBA editor reads code in a legacy code page.
@@ -12,19 +12,14 @@ Attribute VB_Name = "PithMain"
 '   inline content control, tag "pith:cite:<id>", content locked
 '   block content control, tag "pith:bibliography"
 '   custom XML part, namespace urn:pith:citations:v1 (JSON inside)
-' The Phase 0-B names (rl:cite:, rl:bibliography, urn:research-lab:citations:v1) are read too
-' and replaced on refresh.
 '
 ' Office library types (IRibbonControl, CustomXMLParts) are used through Object (late binding):
 ' the generated VBA project has no references.
 Option Explicit
 
 Private Const PITH_NS As String = "urn:pith:citations:v1"
-Private Const OLD_NS As String = "urn:research-lab:citations:v1"
 Private Const CITE_PREFIX As String = "pith:cite:"
-Private Const OLD_CITE_PREFIX As String = "rl:cite:"
 Private Const BIB_TAG As String = "pith:bibliography"
-Private Const OLD_BIB_TAG As String = "rl:bibliography"
 Private Const APP_TITLE As String = "Pith"
 
 ' ---------- ribbon ----------
@@ -74,10 +69,12 @@ End Sub
 
 Public Sub PithStyleChosen(ByVal control As Object)
     If Not HasDocument() Then Exit Sub
+    BeginUndo "Pith Style"
     If DoRefresh(control.Tag, "") Then
         On Error Resume Next
         Application.StatusBar = "Pith: citation style changed"
     End If
+    EndUndo
 End Sub
 
 ' ---------- bridge ----------
@@ -150,45 +147,96 @@ End Function
 Private Function StoreXml() As String
     Dim parts As Object
     Set parts = ActiveDocument.CustomXMLParts.SelectByNamespace(PITH_NS)
-    If parts.Count = 0 Then Set parts = ActiveDocument.CustomXMLParts.SelectByNamespace(OLD_NS)
     If parts.Count > 0 Then StoreXml = parts(1).XML
 End Function
 
-Private Sub DeleteParts(ByVal ns As String)
+Private Sub SaveStore(ByVal xml As String)
     Dim parts As Object, i As Long
-    Set parts = ActiveDocument.CustomXMLParts.SelectByNamespace(ns)
+    Set parts = ActiveDocument.CustomXMLParts.SelectByNamespace(PITH_NS)
     For i = parts.Count To 1 Step -1
         parts(i).Delete
     Next i
-End Sub
-
-Private Sub SaveStore(ByVal xml As String)
-    DeleteParts PITH_NS
-    DeleteParts OLD_NS
     ActiveDocument.CustomXMLParts.Add xml
 End Sub
 
 Private Function IsCitationTag(ByVal t As String) As Boolean
-    IsCitationTag = (Left$(t, Len(CITE_PREFIX)) = CITE_PREFIX) Or (Left$(t, Len(OLD_CITE_PREFIX)) = OLD_CITE_PREFIX)
+    IsCitationTag = (Left$(t, Len(CITE_PREFIX)) = CITE_PREFIX)
 End Function
 
 Private Function CitationIdOf(ByVal t As String) As String
-    If Left$(t, Len(CITE_PREFIX)) = CITE_PREFIX Then
-        CitationIdOf = Mid$(t, Len(CITE_PREFIX) + 1)
-    ElseIf Left$(t, Len(OLD_CITE_PREFIX)) = OLD_CITE_PREFIX Then
-        CitationIdOf = Mid$(t, Len(OLD_CITE_PREFIX) + 1)
-    End If
+    If IsCitationTag(t) Then CitationIdOf = Mid$(t, Len(CITE_PREFIX) + 1)
 End Function
 
 Private Function IsBibliographyTag(ByVal t As String) As Boolean
-    IsBibliographyTag = (t = BIB_TAG) Or (t = OLD_BIB_TAG)
+    IsBibliographyTag = (t = BIB_TAG)
 End Function
 
+' One Word undo step for everything a button does. UndoRecord is reached through Object:
+' where Word does not have it, the call fails quietly and undo stays step by step.
+Private Sub BeginUndo(ByVal title As String)
+    Dim app As Object
+    On Error Resume Next
+    Set app = Application
+    app.UndoRecord.StartCustomRecord title
+End Sub
+
+Private Sub EndUndo()
+    Dim app As Object
+    On Error Resume Next
+    Set app = Application
+    app.UndoRecord.EndCustomRecord
+End Sub
+
+Private Sub Keep(ByRef keys() As Double, ByRef ccs() As ContentControl, ByRef n As Long, ByVal cc As ContentControl, ByVal key As Double)
+    If n > UBound(keys) Then
+        ReDim Preserve keys(0 To n * 2 + 15)
+        ReDim Preserve ccs(0 To n * 2 + 15)
+    End If
+    keys(n) = key
+    Set ccs(n) = cc
+    n = n + 1
+End Sub
+
+' Citations of the notes in one story (footnotes or endnotes). A note's citations sort at the
+' position of its reference mark in the main text; shift keeps footnotes before endnotes there.
+Private Sub KeepNotes(ByVal notes As Object, ByVal shift As Double, ByRef keys() As Double, ByRef ccs() As ContentControl, ByRef n As Long)
+    Dim note As Object, cc As ContentControl
+    For Each note In notes
+        For Each cc In note.Range.ContentControls
+            If IsCitationTag(cc.Tag) Then Keep keys, ccs, n, cc, note.Reference.Start + shift + cc.Range.Start * 0.000000001
+        Next cc
+    Next note
+End Sub
+
+' Pith citations in reading order: main text, footnotes and endnotes.
 Private Function Citations() As Collection
-    Dim c As New Collection, cc As ContentControl
+    Dim c As New Collection, cc As ContentControl, keys() As Double, ccs() As ContentControl
+    Dim n As Long, i As Long, j As Long, k As Double, t As ContentControl
+    ReDim keys(0 To 15)
+    ReDim ccs(0 To 15)
     For Each cc In ActiveDocument.ContentControls
-        If IsCitationTag(cc.Tag) Then c.Add cc
+        If IsCitationTag(cc.Tag) Then
+            If cc.Range.StoryType = wdMainTextStory Then Keep keys, ccs, n, cc, cc.Range.Start
+        End If
     Next cc
+    KeepNotes ActiveDocument.Footnotes, 0.25, keys, ccs, n
+    KeepNotes ActiveDocument.Endnotes, 0.5, keys, ccs, n
+    For i = 1 To n - 1
+        k = keys(i)
+        Set t = ccs(i)
+        j = i - 1
+        Do While j >= 0
+            If keys(j) <= k Then Exit Do
+            keys(j + 1) = keys(j)
+            Set ccs(j + 1) = ccs(j)
+            j = j - 1
+        Loop
+        keys(j + 1) = k
+        Set ccs(j + 1) = t
+    Next i
+    For i = 0 To n - 1
+        c.Add ccs(i)
+    Next i
     Set Citations = c
 End Function
 
@@ -217,17 +265,19 @@ Private Function CurrentCitation() As ContentControl
 End Function
 
 ' fmt: "len:flags,len:flags" ; flags i b p(sup) d(sub) c(small caps) u
-Private Sub ApplyFormat(ByVal startPos As Long, ByVal fmt As String)
+' base: where the text starts; formatting stays in its story (main text or a note).
+Private Sub ApplyFormat(ByVal base As Range, ByVal fmt As String)
     Dim segs() As String, i As Long, p As Long, n As Long, f As String, r As Range, pos As Long
     If fmt = "" Then Exit Sub
-    pos = startPos
+    pos = base.Start
+    Set r = base.Duplicate
     segs = Split(fmt, ",")
     For i = 0 To UBound(segs)
         p = InStr(segs(i), ":")
         n = CLng(Left$(segs(i), p - 1))
         f = Mid$(segs(i), p + 1)
         If n > 0 Then
-            Set r = ActiveDocument.Range(pos, pos + n)
+            r.SetRange pos, pos + n
             r.Font.Italic = (InStr(f, "i") > 0)
             r.Font.Bold = (InStr(f, "b") > 0)
             r.Font.Superscript = (InStr(f, "p") > 0)
@@ -246,7 +296,7 @@ End Sub
 Private Sub WriteControl(cc As ContentControl, ByVal txt As String, ByVal fmt As String)
     cc.LockContents = False
     cc.Range.Text = txt
-    ApplyFormat cc.Range.Start, fmt
+    ApplyFormat cc.Range, fmt
     cc.LockContents = True
 End Sub
 
@@ -260,7 +310,7 @@ Private Sub WriteBibliography(cc As ContentControl, texts As Collection, fmts As
     cc.Range.Text = joined
     For i = 1 To texts.Count
         Set p = cc.Range.Paragraphs(i).Range
-        ApplyFormat p.Start, fmts(i)
+        ApplyFormat p, fmts(i)
         p.ParagraphFormat.LeftIndent = hang
         p.ParagraphFormat.FirstLineIndent = -hang
     Next i
@@ -337,7 +387,9 @@ End Function
 
 Public Sub PithRefresh()
     If Not HasDocument() Then Exit Sub
+    BeginUndo "Pith Refresh"
     DoRefresh "", ""
+    EndUndo
 End Sub
 
 ' Add/Edit Citation. Pith opens its citation window and waits until the user is done.
@@ -361,6 +413,7 @@ Public Sub PithAddEditCitation()
                 action = f(0)
         End Select
     Next i
+    BeginUndo "Pith Citation"
     Select Case action
         Case "P"
             If cc Is Nothing Then
@@ -375,6 +428,7 @@ Public Sub PithAddEditCitation()
                 DoRefresh "", ""
             End If
     End Select
+    EndUndo
 End Sub
 
 Private Sub InsertCitation(ByVal items As String)
@@ -411,11 +465,13 @@ End Function
 
 ' A Zotero citation field becomes a Pith citation control around the same text.
 Private Sub ZoteroToControl(ByVal fld As Field, ByVal cid As String)
-    Dim startPos As Long, n As Long, cc As ContentControl
+    Dim startPos As Long, n As Long, cc As ContentControl, r As Range
     n = fld.Result.End - fld.Result.Start
     startPos = fld.Code.Start - 1
+    Set r = fld.Code.Duplicate
     fld.Unlink
-    Set cc = ActiveDocument.ContentControls.Add(wdContentControlRichText, ActiveDocument.Range(startPos, startPos + n))
+    r.SetRange startPos, startPos + n
+    Set cc = ActiveDocument.ContentControls.Add(wdContentControlRichText, r)
     cc.Tag = CITE_PREFIX & cid
     cc.Title = APP_TITLE
     cc.LockContents = True
@@ -436,10 +492,17 @@ Private Sub ZoteroBibToControl(ByVal fld As Field)
     cc.Title = APP_TITLE
 End Sub
 
+Private Sub ZoteroFields(ByVal r As Range, flds As Collection)
+    Dim fld As Field
+    For Each fld In r.Fields
+        If InStr(1, fld.Code.Text, "ADDIN ZOTERO_ITEM", vbBinaryCompare) > 0 Then flds.Add fld
+    Next fld
+End Sub
+
 ' Convert Zotero: Pith maps each Zotero citation to a Pith citation (by Zotero item key; references
 ' not in the Pith library keep the data stored in the document), then the fields become controls.
 Public Sub PithFromZotero()
-    Dim flds As New Collection, fld As Field, bib As Field, code As String, codes As String, i As Long
+    Dim flds As New Collection, fld As Field, bib As Field, code As String, codes As String, i As Long, note As Object
     Dim lines As Variant, ok As Boolean, f() As String, ids() As String, summary As String, newStore As String, msg As String
 
     If Not HasDocument() Then Exit Sub
@@ -451,14 +514,20 @@ Public Sub PithFromZotero()
             If bib Is Nothing Then Set bib = fld
         End If
     Next fld
+    For Each note In ActiveDocument.Footnotes
+        ZoteroFields note.Range, flds
+    Next note
+    For Each note In ActiveDocument.Endnotes
+        ZoteroFields note.Range, flds
+    Next note
     If flds.Count = 0 And bib Is Nothing Then
-        MsgBox "No Zotero citations were found in the body of this document.", vbInformation, APP_TITLE
+        MsgBox "No Zotero citations were found in this document.", vbInformation, APP_TITLE
         Exit Sub
     End If
     msg = "Convert " & flds.Count & " Zotero citation(s)"
     If Not bib Is Nothing Then msg = msg & " and the Zotero bibliography"
     msg = msg & " to Pith citations?" & vbLf & vbLf & "Zotero will no longer update them. If you may need the Zotero version again, " & _
-          "save a copy of this document first. Edit > Undo can also take the change back."
+          "save a copy of this document first. Edit > Undo takes the change back."
     If MsgBox(msg, vbOKCancel + vbQuestion, APP_TITLE) <> vbOK Then Exit Sub
 
     codes = "["
@@ -483,9 +552,10 @@ Public Sub PithFromZotero()
     Next i
     If newStore = "" Then Exit Sub
 
+    BeginUndo "Pith Convert Zotero"
     On Error GoTo Failed
     Application.ScreenUpdating = False
-    ' back to front, so that converting one field does not move the ones before it
+    ' back to front, so that converting one field does not move the ones before it in its story
     For i = flds.Count To 1 Step -1
         If ids(i) <> "" Then ZoteroToControl flds(i), ids(i)
     Next i
@@ -495,31 +565,42 @@ Public Sub PithFromZotero()
     SaveStore newStore
     Application.ScreenUpdating = True
     On Error GoTo 0
-    If DoRefresh("", "") Then MsgBox summary, vbInformation, APP_TITLE
+    ok = DoRefresh("", "")
+    EndUndo
+    If ok Then MsgBox summary, vbInformation, APP_TITLE
     Exit Sub
 Failed:
     Application.ScreenUpdating = True
-    MsgBox "Pith could not convert this document: " & Err.Description, vbExclamation, APP_TITLE
+    msg = Err.Description
+    EndUndo
+    MsgBox "Pith could not convert this document: " & msg, vbExclamation, APP_TITLE
 End Sub
 
-' Inserts the bibliography as a block content control below the current paragraph.
-' Two paragraphs are added so that the control never wraps the document's last
-' paragraph mark (works at the end of a document too).
+' Inserts the bibliography as a block content control below the current paragraph of the main text.
+' The control must never wrap the document's last paragraph mark (Word reports a type mismatch),
+' so at the end of the document one more empty paragraph is left after it.
 Public Sub PithAddBibliography()
-    Dim para As Range, rng As Range, cc As ContentControl
+    Dim para As Range, rng As Range, cc As ContentControl, pos As Long
     If Not HasDocument() Then Exit Sub
     If Bibliographies().Count > 0 Then
         MsgBox "This document already has a Pith bibliography. Click Refresh to update it.", vbInformation, APP_TITLE
         Exit Sub
     End If
+    If Selection.Range.StoryType <> wdMainTextStory Then
+        MsgBox "Put the cursor in the main text, where the bibliography should go.", vbInformation, APP_TITLE
+        Exit Sub
+    End If
+    BeginUndo "Pith Bibliography"
     Set para = Selection.Paragraphs(1).Range
+    pos = para.End
+    If pos >= ActiveDocument.Content.End Then para.InsertParagraphAfter
     para.InsertParagraphAfter
-    para.InsertParagraphAfter
-    Set rng = para.Paragraphs(para.Paragraphs.Count - 1).Range
+    Set rng = ActiveDocument.Range(pos, pos).Paragraphs(1).Range
     Set cc = ActiveDocument.ContentControls.Add(wdContentControlRichText, rng)
     cc.Tag = BIB_TAG
     cc.Title = APP_TITLE
     DoRefresh "", ""
+    EndUndo
 End Sub
 
 Public Sub PithOpen()
