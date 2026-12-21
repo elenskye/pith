@@ -343,6 +343,47 @@ fn reports_native_upgrade_keeps_the_users_own_files() {
 }
 
 #[test]
+fn reports_native_ledger_decides_old_versions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_tmp, studio, _) = fixture("reports-native-ledger");
+    let dir = studio.skills().join("pith-survey");
+    fs::create_dir_all(&dir).unwrap();
+    let english = dir.join("英文报告.dotx");
+    let survey = dir.join("事实调研.dotx");
+    let readonly = |p: &Path| fs::set_permissions(p, fs::Permissions::from_mode(0o444)).unwrap();
+    // 站主自己的英文报告本来就是只读：这一版新增的路径，有不同内容的一律留
+    fs::write(&english, "站主只读的模板").unwrap();
+    readonly(&english);
+    // 没有记录的老路径只读旧版：当 Pith 的旧版换掉
+    fs::write(&survey, "3.5.0 的原生模板").unwrap();
+    readonly(&survey);
+    templates::ensure_native(&studio).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("英文报告（原来的）.dotx")).unwrap(), "站主只读的模板");
+    assert!(!dir.join("事实调研（原来的）.dotx").exists());
+    let placed: BTreeMap<String, String> = serde_json::from_slice(&fs::read(studio.root.join(".pith/placed.json")).unwrap()).unwrap();
+    for (name, folder, _) in templates::NATIVE {
+        let hex = |b: &[u8]| { use sha2::Digest; sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>() };
+        assert_eq!(placed[&format!("Skills/{folder}/{name}.dotx")], hex(&pith_word::report::templates::native(name).unwrap()));
+        assert!(placed.contains_key(&format!("Skills/{folder}/SKILL.md")));
+    }
+    // 账上记着、哈希对得上的旧版（这里伪造成可写的）：直接换，不留
+    let fake_old = b"Pith \xe6\x94\xbe\xe8\xbf\x87\xe7\x9a\x84\xe6\x97\xa7\xe7\x89\x88".to_vec();
+    let mut ledger = placed.clone();
+    { use sha2::Digest; ledger.insert("Skills/pith-survey/英文报告.dotx".into(), sha2::Sha256::digest(&fake_old).iter().map(|x| format!("{x:02x}")).collect()); }
+    fs::write(studio.root.join(".pith/placed.json"), serde_json::to_vec(&ledger).unwrap()).unwrap();
+    fs::remove_file(&english).unwrap();
+    fs::write(&english, &fake_old).unwrap();
+    templates::ensure_native(&studio).unwrap();
+    assert!(!dir.join("英文报告（原来的）2.dotx").exists());
+    assert_eq!(fs::read(&english).unwrap(), pith_word::report::templates::native("英文报告").unwrap());
+    // 账坏了不崩，照没有记录处理
+    fs::write(studio.root.join(".pith/placed.json"), "不是 JSON").unwrap();
+    templates::ensure_native(&studio).unwrap();
+    assert!(serde_json::from_slice::<BTreeMap<String, String>>(&fs::read(studio.root.join(".pith/placed.json")).unwrap()).is_ok());
+}
+
+#[test]
 fn reports_english_native_and_derived_typeset_and_readback() {
     use std::os::unix::fs::PermissionsExt;
 

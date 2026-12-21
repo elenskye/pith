@@ -533,6 +533,12 @@ pub(crate) fn clear_stale_writes(studio: &Studio, dirs: &[&Path]) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 测试用：拍完快照、动文件之前调一次（模拟外部编辑器这时存了一下）
+    pub(crate) static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+}
+
 /// 调用方持有写锁。一回内写文件、记日志、同步索引；写或记日志失败时恢复原文件。
 pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], mut entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
     for change in writes {
@@ -559,6 +565,10 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         Err(e) => { eprintln!("文件没拍成快照：{e}"); None }
         Ok(None) => None,
     };
+    #[cfg(test)]
+    AFTER_SNAPSHOT.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() { hook(); }
+    });
 
     let stage = studio.root.join(".pith").join(format!(".write-{}", entry.id));
     fs::create_dir(&stage).map_err(|e| format!("建不了文件暂存目录：{e}"))?;
@@ -627,6 +637,16 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         }
         if require_undo && entry.round.is_none() {
             return Err("这次改动没拍进快照。".into());
+        }
+        // 删掉的每一份：实际挪进暂存的字节须和改之前快照里的一样（拍完快照、挪走之前被外部改过的，撤销找不回）
+        if let (Some(shot), Some(_)) = (&shot, &entry.round)
+            && writes.iter().enumerate().any(|(i, w)| w.text.is_none() && w.old.is_some() && {
+                let path = w.target.strip_prefix(dir).ok().and_then(Path::to_str);
+                let moved = fs::read(stage.join(format!("old-{i}")));
+                !matches!((path, moved), (Some(path), Ok(bytes)) if shot.before_bytes(path, &bytes))
+            })
+        {
+            return Err("文件已被修改，请先读最新原文。".into());
         }
         if let (Some(shot), Some(round)) = (&shot, &entry.round)
             && writes.iter().any(|w| w.expected.is_some() && w.text.as_ref().is_some_and(|text|

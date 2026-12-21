@@ -58,8 +58,8 @@ pub(crate) fn ensure_native(studio: &Studio) -> Result<(), String> {
                 _ => unreachable!(),
             };
             let dotx = templates::native(name).unwrap();
-            for (path, bytes) in [(dir.join("SKILL.md"), skill.as_bytes()), (dir.join(format!("{name}.dotx")), &dotx)] {
-                crate::studio::ensure_readonly(&path, bytes)?;
+            for (file, bytes) in [("SKILL.md".to_string(), skill.as_bytes()), (format!("{name}.dotx"), &dotx)] {
+                crate::studio::ensure_readonly(studio, &format!("Skills/{folder}/{file}"), bytes)?;
             }
         }
         Ok(())

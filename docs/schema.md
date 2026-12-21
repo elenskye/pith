@@ -52,8 +52,10 @@
 | `.pith/log.jsonl` | Studio 写入及撤回日志（含设置和 Agent 的技能写入，`kind: skill`）。每行一项操作，路径对应内容哈希，删除用 `null`。技能删除记录的 `skill_manual` 为删除前是否关掉「自己用」，缺省时不改名单。超过 4 MiB 时下次写之前换成 `log.1.jsonl`（旧的只留这一份，读的时候接在前面） |
 | `.pith/reports.lock` | 报告排版、读回共用的锁（`flock`），见[报告的文件](#报告的文件) |
 | `.pith/ids.json` | 笔记和对话摘要的每日序号，见[编号规则](decisions/data.md#笔记和对话摘要编号) |
+| `.pith/placed.json` | Pith 放过的内置文件（原生模板、内置技能、默认母版）：相对路径 → 放进去那份的 SHA-256，见[模板](decisions/report.md) |
 
 导出范围见[整库导出和恢复](decisions/data.md#整库导出和恢复)。
+- 上表的固定文件夹、`Library/<条目号>/` 和它下面放资源的子文件夹逐级须是实际文件夹：哪一级是软链接就不往里建、不写、不改名、不删（`studio::real_dirs`、`real_chain`）。Studio 根自己可以是软链接。
 
 ### 导图正本
 

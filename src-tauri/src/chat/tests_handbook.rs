@@ -576,6 +576,40 @@ fn deleting_a_skill_preserves_external_saves_on_rollback() {
     }
 }
 
+/// 拍完快照、挪走之前外部改了附属文件：删除失败，改后的内容留在原处
+#[test]
+fn deleting_a_skill_refuses_files_changed_after_the_snapshot() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let (_dir, state) = app("hb-skill-delete-attached-race");
+    let data = &state.paths.root;
+    let st = state.studio();
+    handbook::create_user(data, &st, "tidy", "正文", None).unwrap();
+    let file = st.skills().join("tidy/SKILL.md");
+    let old = std::fs::read_to_string(&file).unwrap();
+    let attached = file.with_file_name("example.bin");
+    std::fs::write(&attached, [0x01, 0x02]).unwrap();
+    let before = crate::notes::log_list(&st, 100).unwrap().len();
+    let target = attached.clone();
+    crate::notes::AFTER_SNAPSHOT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || std::fs::write(target, [0xff, 0xfe, 0xfd]).unwrap()));
+    });
+    assert!(handbook::delete_user(&state, "tidy").is_err());
+    assert_eq!(std::fs::read(&attached).unwrap(), [0xff, 0xfe, 0xfd]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+    assert_eq!(crate::notes::log_list(&st, 100).unwrap().len(), before);
+    // SKILL.md 本身这时被改了也一样
+    let target = file.clone();
+    crate::notes::AFTER_SNAPSHOT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || std::fs::write(target, "外部刚存的").unwrap()));
+    });
+    assert!(handbook::delete_user(&state, "tidy").is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "外部刚存的");
+    assert_eq!(crate::notes::log_list(&st, 100).unwrap().len(), before);
+    // 没人动时照常删
+    handbook::delete_user(&state, "tidy").unwrap();
+    assert!(!file.exists() && !attached.exists());
+}
+
 /// Skills 链到 Decks：设置里新建、改、删技能都不往里写，快照拒了也不接着写
 #[test]
 fn skills_linked_into_decks_are_not_written() {

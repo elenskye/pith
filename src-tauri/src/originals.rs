@@ -215,7 +215,8 @@ pub(crate) fn remove_read_only(p: &Path) -> bool {
 /// `dir` 空了（只剩 Finder 的 `.DS_Store` 也算）就删掉，往上直到 `stop`（不含）
 pub(crate) fn remove_empty(dir: &Path, stop: &Path) {
     let mut d = dir.to_path_buf();
-    while d != stop && d.starts_with(stop) {
+    // 每一级都须是实际文件夹：链到别处的不删也不清 .DS_Store
+    while d != stop && d.starts_with(stop) && crate::studio::real_chain(stop, &d) {
         let Ok(rd) = std::fs::read_dir(&d) else { return };
         let names: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
         if names.iter().any(|n| n != ".DS_Store") {
@@ -232,18 +233,18 @@ pub(crate) fn remove_empty(dir: &Path, stop: &Path) {
 
 /// `Library/` 须是 Studio 里的实际文件夹（不是软链接）：原件都在 Studio 里，备份、整库导出才不漏
 fn real_library(studio: &Studio) -> Result<(), String> {
-    if !studio.root.is_dir() {
-        std::fs::create_dir_all(&studio.root).map_err(|e| format!("建不了 Studio：{e}"))?;
-    }
-    crate::studio::real_dir(&studio.library(), "Library")
+    crate::studio::real_dirs(&studio.root, "Library").map(drop)
 }
 
 /// 附件的条目文件夹 `Library/<条目号>`：`Library` 和它都须是实际文件夹，没有就建
 fn item_dir(studio: &Studio, folder: &str) -> Result<PathBuf, String> {
-    let dir = studio.abs(folder).filter(|d| d.parent() == Some(studio.library().as_path())).ok_or("附件的位置不对")?;
-    real_library(studio)?;
-    crate::studio::real_dir(&dir, folder)?;
-    Ok(dir)
+    studio.abs(folder).filter(|d| d.parent() == Some(studio.library().as_path())).ok_or("附件的位置不对")?;
+    crate::studio::real_dirs(&studio.root, folder)
+}
+
+/// `p` 所在的文件夹从 `Library` 起逐级都是实际文件夹：写、改名、挪走 `p` 之前查
+fn in_real_library(studio: &Studio, p: &Path) -> bool {
+    p.parent().is_some_and(|d| crate::studio::real_chain(&studio.library(), d))
 }
 
 /// 复制进 `Library/` 的临时文件，核对过哈希、设了只读，等 `place` 起名字放好。没放就丢掉（Drop 时删）
@@ -288,6 +289,9 @@ pub struct Placed {
 
 impl Placed {
     pub fn undo(&self, studio: &Studio) {
+        if !in_real_library(studio, &self.abs) {
+            return;
+        }
         remove_read_only(&self.abs);
         if let Some(d) = self.abs.parent() {
             remove_empty(d, &studio.library());
@@ -317,11 +321,16 @@ pub fn place(c: &Connection, studio: &Studio, att: i64, mut staged: Staged) -> R
 pub fn place_beside(main: &Path, rel: &str, src: &Path, sha: &str) -> Result<Option<PathBuf>, String> {
     let ok = Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_)));
     let Some(dir) = main.parent().filter(|_| ok && !rel.is_empty()) else { return Ok(None) };
+    // 主文件所在的条目文件夹和资源的各级子文件夹（`images/` 之类）都须是实际文件夹，没有的逐级建
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("条目文件夹须是实际文件夹。".into());
+    }
+    let sub = Path::new(rel).parent().and_then(Path::to_str).unwrap_or("");
+    crate::studio::real_dirs(dir, sub).map_err(|e| format!("复制不了附件的资源文件 {rel}：{e}"))?;
     let dst = dir.join(rel);
     if std::fs::symlink_metadata(&dst).is_ok() {
         return Ok(None);
     }
-    std::fs::create_dir_all(dst.parent().ok_or("位置不对")?).map_err(|e| format!("建不了文件夹：{e}"))?;
     let tmp = dst.with_file_name(format!(".incoming-{}", new_uid()?));
     let done = std::fs::copy(src, &tmp).map_err(|e| e.to_string()).and_then(|_| {
         let (got, _) = zotero_import::util::hash_file(&tmp).map_err(|e| e.to_string())?;
@@ -341,7 +350,7 @@ pub fn place_beside(main: &Path, rel: &str, src: &Path, sha: &str) -> Result<Opt
 /// 撤掉这次新放的文件（导入失败回滚时用），连同空了的条目文件夹
 pub fn undo_all(studio: &Studio, placed: &[PathBuf]) {
     let lib = studio.library();
-    for p in placed.iter().filter(|p| p.starts_with(&lib)) {
+    for p in placed.iter().filter(|p| p.starts_with(&lib) && in_real_library(studio, p)) {
         remove_read_only(p);
         if let Some(d) = p.parent() {
             remove_empty(d, &lib);
@@ -465,7 +474,7 @@ pub fn sync_one(c: &Connection, studio: &Studio, id: i64) -> Result<bool, String
     let cur_folder = studio.rel(cur_dir).unwrap_or_default();
     let move_dir = program_folder(&cur_folder) && cur_folder != want_folder;
     let ours = r.auto_name.as_deref() == Some(cur_name.as_str());
-    if !ours && !move_dir {
+    if (!ours && !move_dir) || !in_real_library(studio, &abs) {
         return Ok(false);
     }
     let dir = if move_dir {
@@ -481,6 +490,10 @@ pub fn sync_one(c: &Connection, studio: &Studio, id: i64) -> Result<bool, String
     let name = unique(&dir, &stem, &ext, Some(&abs));
     let target = dir.join(&name);
     if target == abs {
+        return Ok(false);
+    }
+    // 原位置、新位置都须逐级是 Library 里的实际文件夹（条目文件夹换成软链接的不动）
+    if !in_real_library(studio, &target) {
         return Ok(false);
     }
     // 改不成（文件被占着、权限）：不报错，下次再试
@@ -611,7 +624,7 @@ pub fn trash_gone(c: &Connection, studio: &Studio, trash: &Trash, before: &[Owne
                 _ => None,
             },
         };
-        let Some(main) = main.filter(|p| !taken.contains(p)) else { continue };
+        let Some(main) = main.filter(|p| !taken.contains(p) && in_real_library(studio, p)) else { continue };
         let dir = main.parent().map(Path::to_path_buf);
         match trash.put(&main) {
             Ok(()) => moved += 1,
@@ -621,7 +634,7 @@ pub fn trash_gone(c: &Connection, studio: &Studio, trash: &Trash, before: &[Owne
             for rel in &o.extras {
                 let ok = Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_)));
                 let p = dir.join(rel);
-                if ok && !taken.contains(&p) && p.is_file()
+                if ok && !taken.contains(&p) && in_real_library(studio, &p) && p.symlink_metadata().is_ok_and(|m| m.is_file())
                     && let Err(e) = trash.put(&p)
                 {
                     eprintln!("{e}");

@@ -1058,3 +1058,23 @@ fn manifest_refuses_decks_and_hidden_paths() {
         assert!(manifest(&dir).is_err(), "{path}");
     }
 }
+
+/// 恢复原件：路径上已有的文件夹是软链接就不放，不写到 Studio 外面
+#[test]
+fn restored_originals_never_follow_a_symlinked_folder() {
+    let dir = temp_dir("transfer-put-back-symlink");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let src = dir.join("export.pdf");
+    std::fs::write(&src, "%PDF restore").unwrap();
+    let (sha, _) = zotero_import::util::hash_file(&src).unwrap();
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, studio.library().join("7")).unwrap();
+    let f = StudioFile { path: "Library/7/a.pdf".into(), sha256: sha.clone(), size: 12 };
+    assert!(put_back(&studio, &src, &f).is_err());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    let ok = StudioFile { path: "Library/8/a.pdf".into(), sha256: sha, size: 12 };
+    assert_eq!(put_back(&studio, &src, &ok).unwrap(), Some(true));
+    assert!(studio.library().join("8").symlink_metadata().unwrap().is_dir());
+}

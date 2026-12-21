@@ -433,6 +433,28 @@ fn notes_in_reading_order_and_refresh_all_three_parts() {
 }
 
 #[test]
+fn two_store_parts_read_the_newer_and_end_up_the_same() {
+    // 宏先加新的数据部件再删旧的；旧的没删掉时两份并存，两边都要认新的那份
+    let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
+    let current = docx::read_store(&pkg).unwrap().unwrap();
+    let mut stale = current.clone();
+    stale.updated = "2000-01-01T00:00:00Z".into();
+    stale.citations.clear();
+    pkg.set("customXml/item9.xml", store::serialize(&stale).into_bytes());
+    assert_eq!(docx::read_store(&pkg).unwrap().unwrap().citations.len(), current.citations.len(), "编号大的那份更旧，不取它");
+    let (out, _) = refreshed(&pkg.write().unwrap());
+    let after = Package::read(&out).unwrap();
+    assert_eq!(after.get("customXml/item1.xml"), after.get("customXml/item9.xml"), "写回以后两份一样");
+    assert!(check::verify(&out, &fixture::lookup, &NumberedRender).unwrap().ok);
+    // 一样新时取编号大的（宏读最后一份）
+    let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
+    let mut other = current.clone();
+    other.citations.clear();
+    pkg.set("customXml/item9.xml", store::serialize(&other).into_bytes());
+    assert!(docx::read_store(&pkg).unwrap().unwrap().citations.is_empty());
+}
+
+#[test]
 fn repeated_note_references_and_orphaned_notes() {
     let mut pkg = Package::read(&notes_seed()).unwrap();
     let xml = pkg.get_str(docx::DOCUMENT).unwrap().replace(r#"<w:endnoteReference w:id="1"/>"#, r#"<w:footnoteReference w:id="2"/>"#);

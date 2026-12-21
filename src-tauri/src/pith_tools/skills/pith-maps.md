@@ -10,7 +10,7 @@ title: 画导图
 
 ## 一轮怎么走
 
-1. **先读**：改已有的导图先 `pith_map_read`，照交回的 Markdown 改。新画一张直接 `pith_map_edit`，`create: true`，`structure` 和 `palette` 照下面四类选。
+1. **先读**：改已有的导图先 `pith_map_read`，照交回的 Markdown 改，改了字的行也保留行尾的 `^编号`。新画一张直接 `pith_map_edit`，`create: true`，`structure` 和 `palette` 照下面四类选。
 2. **找依据**：画布挂了原文时，每个要点先 `pith_map_search` 找原文，把编号写在主题行尾（`- 分工提高效率 [P12]`）。一个主题最多挂两三个编号。没挂原文就不写编号，不编造。
 3. **交回整份**：改已有导图时，`pith_map_edit` 的参数带上刚读到的 `rev`，Markdown 只放画布正文。收到 `stale` 就重读，在新稿上重做。只改站主让你改的部分，其余行原样留着（连编号），删掉的行连子主题一起删。
 4. **再上样式**（有 `pith_map_patch` 时）：一张改动单把颜色、字号、结构一次改好。改动单也可带上 `rev`，短编号对应同一版画布。
@@ -24,7 +24,7 @@ title: 画导图
    - 种类：读书笔记、课程和学科大纲、历史时间线、国家和制度剖析（下面四类）里哪一类；
    - 挂哪些原文：文献库条目或 `Sources/` 里的网页和文件；
    - 范围：整本、哪几章、哪段年代（如「第 1–3 章」「1840–1911」）。
-2. **查 key、挂原文**：用 `pith_map_search` 列候选，省略 `q` 和 `map` 就能查全库，可用 `title` 按书名筛选。新图用 `pith_map_edit` 的 `create: true`、`structure`、`palette` 及只有中心主题的 Markdown 起个架子，同一次用 `sources` 挂上 key。已有图先用 `pith_map_read` 拿 `rev` 和 Markdown，再原样交回并加 `sources`。站主要的书没列出时，请他先放进文献库或 `Sources/`。
+2. **查 key、挂原文**：用 `pith_map_search` 列候选，省略 `q` 和 `map` 就能查全库，可用 `title` 按书名筛选，有 `next_offset` 就接着翻完。新图用 `pith_map_edit` 的 `create: true`、`structure`、`palette` 及只有中心主题的 Markdown 起个架子，同一次用 `sources` 挂上 key。已有图先用 `pith_map_read` 拿 `rev` 和 Markdown，再原样交回并加 `sources`。站主要的书没列出时，请他先放进文献库或 `Sources/`。
 3. **读原文**：照范围用 `pith_map_search` 找要点、`pith_read_source` 读目录和章节，记下每个要点的原文编号。
 4. **写初版**：照下面那一类的结构、配色、一级主题和模板写，事实挂原文编号；画布上已有的主题保留，在上面扩写。扩写前用 `pith_map_read` 重拿 `rev`，把它随 Markdown 交给 `pith_map_edit`。有 `pith_map_patch` 时可带 `rev` 调中心主题的 `structure`，小窗里必须给本回读到的 `rev`。缺少改动单工具时沿现有结构扩写。
 5. **收尾**：告诉站主画了几枝、挂了哪几本、范围里哪些没找到原文，等他再改。

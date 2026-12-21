@@ -12,11 +12,12 @@ export function assets() {
 }
 
 /** 从文件库取 PDF（rl-file 协议）。出错时把 Rust 给的中文原因抛出来。 */
-export async function fetchPdf(url: string) {
+export async function fetchPdf(url: string, hashed = false) {
   const r = await fetch(url);
   if (!r.ok) throw new Error((await r.text()) || `读取文件失败（${r.status}）`);
   const bytes = new Uint8Array(await r.arrayBuffer());
-  return { bytes, sha256: r.headers.get("X-Pith-Pdf-Sha256") ?? await sha256Hex(bytes) };
+  // 指纹只有本机 PDF 要（按它记阅读位置）
+  return { bytes, sha256: hashed ? r.headers.get("X-Pith-Pdf-Sha256") ?? await sha256Hex(bytes) : null };
 }
 
 /** 响应头读不到时自己算；算的是拿到手的这些字节。 */

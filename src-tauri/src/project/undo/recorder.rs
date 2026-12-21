@@ -245,6 +245,13 @@ impl StudioWrite {
         })
     }
 
+    /// 改之前那份快照里 `path` 的字节和 `actual` 一样（删文件时核对实际挪走的就是快照里记的那份）。
+    pub(crate) fn before_bytes(&self, path: &str, actual: &[u8]) -> bool {
+        let Some(blob) = self.shadow.blob_at(&self.before, path) else { return false };
+        self.shadow.git().args(["cat-file", "blob", &blob]).output()
+            .is_ok_and(|out| out.status.success() && out.stdout == actual)
+    }
+
     /// 核对实际拍下的字节，免得把站主同时保存的内容记成本次改动。
     pub(crate) fn captured_bytes(&self, round: &Round, path: &str, expected: &[u8]) -> bool {
         let Some(folder) = round.folders.first() else { return false };

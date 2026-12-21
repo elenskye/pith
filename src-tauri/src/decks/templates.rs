@@ -18,7 +18,7 @@ pub(crate) fn ensure(studio: &Studio) -> Result<(), String> {
             Err(e) => return Err(crate::common::err(e)),
         }
     }
-    crate::studio::ensure_readonly(&dir.join(BUILTIN), engine_ppt::template::builtin()).map_err(crate::common::err)
+    crate::studio::ensure_readonly(studio, &format!("{FOLDER}/{BUILTIN}"), engine_ppt::template::builtin()).map_err(crate::common::err)
 }
 
 pub(crate) fn resolve(studio: &Studio, raw: &str) -> Result<PathBuf, String> {

@@ -155,6 +155,54 @@ fn originals_never_land_behind_a_symlinked_folder() {
     assert!(empty(&elsewhere));
 }
 
+/// 已有的条目文件夹后来换成软链接：改题名不改名、永久删除不挪走，都不碰 Studio 外面的文件
+#[test]
+fn a_symlinked_item_folder_is_never_renamed_into_or_trashed() {
+    let w = world("orig-symlink-existing");
+    let backups = w.dir.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let bin = Trash::Folder(w.dir.join("Trash"));
+    let item = w.item(Some("Old Title"), Some("2020"), vec![person("Smith")]);
+    let att = w.attach(Some(item), "a.pdf", "%PDF moved out");
+    let name = w.abs(att).file_name().unwrap().to_owned();
+    let folder = w.studio.library().join(item.to_string());
+    let outside = w.dir.join("outside");
+    std::fs::rename(&folder, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &folder).unwrap();
+
+    w.set(item, Some("New Title"), None, None);
+    sync(&w.c, &w.studio, &[item]);
+    assert!(!sync_one(&w.c, &w.studio, att).unwrap());
+    assert!(outside.join(&name).is_file(), "名字没改");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+
+    edit::trash(&w.c, &[Target::item(item)]).unwrap();
+    let (report, _) = edit::delete_forever(&w.c, &backups, &w.studio, &bin, &[Target::item(item)]).unwrap();
+    assert_eq!(report.files_removed, 0);
+    assert!(outside.join(&name).is_file(), "没挪进废纸篓");
+    assert!(folder.symlink_metadata().unwrap().is_symlink());
+}
+
+/// 网页快照的资源文件：已有的子文件夹是软链接就不放，没有的逐级建成实际文件夹
+#[test]
+fn snapshot_resources_never_follow_a_symlinked_subfolder() {
+    let w = world("orig-beside-symlink");
+    let item = w.item(Some("Page"), None, vec![]);
+    let att = w.attach(Some(item), "page.html", "<html></html>");
+    let main = w.abs(att);
+    let src = w.dir.join("src/fig.png");
+    std::fs::write(&src, "png").unwrap();
+    let (sha, _) = zotero_import::util::hash_file(&src).unwrap();
+    let outside = w.dir.join("outside-images");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, main.with_file_name("images")).unwrap();
+    assert!(place_beside(&main, "images/fig.png", &src, &sha).unwrap_err().contains("实际文件夹"));
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    let placed = place_beside(&main, "assets/deep/fig.png", &src, &sha).unwrap().unwrap();
+    assert_eq!(std::fs::read(&placed).unwrap(), b"png");
+    assert!(main.with_file_name("assets").symlink_metadata().unwrap().is_dir());
+}
+
 #[test]
 fn a_title_change_renames_but_a_name_the_owner_chose_stays() {
     let w = world("orig-rename");

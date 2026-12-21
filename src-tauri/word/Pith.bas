@@ -68,9 +68,11 @@ Public Sub PithStyleMenu(ByVal control As Object, ByRef content As Variant)
 End Sub
 
 Public Sub PithStyleChosen(ByVal control As Object)
+    Dim style As String
     If Not HasDocument() Then Exit Sub
+    style = control.Tag
     BeginUndo "Pith Style"
-    If DoRefresh(control.Tag, "") Then
+    If DoRefresh(style, "") Then
         On Error Resume Next
         Application.StatusBar = "Pith: citation style changed"
     End If
@@ -163,6 +165,8 @@ Private Sub SaveStore(ByVal xml As String)
         Next i
     End If
     ActiveDocument.CustomXMLParts.Add xml
+    ' the new data is in; an old part that will not go is tried again on the next save
+    On Error Resume Next
     For i = 1 To n
         olds(i).Delete
     Next i
@@ -257,12 +261,23 @@ Private Function Citations() As Collection
     Set Citations = Kept(keys, objs, n)
 End Function
 
+' The bibliography lives in the main text only.
 Private Function Bibliographies() As Collection
     Dim c As New Collection, cc As ContentControl
     For Each cc In ActiveDocument.ContentControls
-        If IsBibliographyTag(cc.Tag) Then c.Add cc
+        If IsBibliographyTag(cc.Tag) Then
+            If cc.Range.StoryType = wdMainTextStory Then c.Add cc
+        End If
     Next cc
     Set Bibliographies = c
+End Function
+
+' Pith handles citations in the main text, footnotes and endnotes only.
+Private Function Covered(ByVal r As Range) As Boolean
+    Select Case r.StoryType
+        Case wdMainTextStory, wdFootnotesStory, wdEndnotesStory
+            Covered = True
+    End Select
 End Function
 
 ' The Pith citation at the cursor: the cursor is inside it, or the selection covers exactly one
@@ -384,15 +399,9 @@ Private Function DoRefresh(ByVal style As String, ByVal addJson As String) As Bo
     lines = BridgeLines(payload, ok)
     If Not ok Then Exit Function
 
-    Application.ScreenUpdating = False
     For i = 1 To UBound(lines)
         f = Split(lines(i), vbTab)
         Select Case f(0)
-            Case "C"
-                Set cc = ccs(CLng(f(1)) + 1)
-                If f(2) <> "" Then cc.Tag = f(2)
-                WriteControl cc, U(f(3)), f(4)
-                n = n + 1
             Case "B"
                 hang = CSng(Val(f(1)))
             Case "E"
@@ -404,11 +413,23 @@ Private Function DoRefresh(ByVal style As String, ByVal addJson As String) As Bo
                 newStore = U(f(1))
         End Select
     Next i
+    ' The data goes in first: if writing the text stops halfway, every control, also one that
+    ' already got its new tag, still finds its data, and the next refresh finishes the job.
+    If newStore <> "" Then SaveStore newStore
+    Application.ScreenUpdating = False
+    For i = 1 To UBound(lines)
+        f = Split(lines(i), vbTab)
+        If f(0) = "C" Then
+            Set cc = ccs(CLng(f(1)) + 1)
+            If f(2) <> "" Then cc.Tag = f(2)
+            WriteControl cc, U(f(3)), f(4)
+            n = n + 1
+        End If
+    Next i
     Set bibs = Bibliographies()
     For i = 1 To bibs.Count
         WriteBibliography bibs(i), texts, fmts, hang
     Next i
-    If newStore <> "" Then SaveStore newStore
     Application.ScreenUpdating = True
     If notes <> "" Then MsgBox notes, vbInformation, APP_TITLE
     DoRefresh = True
@@ -452,16 +473,14 @@ Public Sub PithAddEditCitation()
 
     If Not HasDocument() Then Exit Sub
     Set cc = CurrentCitation()
-    If cc Is Nothing Then
-        Select Case Selection.Range.StoryType
-            Case wdMainTextStory, wdFootnotesStory, wdEndnotesStory
-            Case Else
-                MsgBox "Put the cursor in the main text, a footnote or an endnote.", vbInformation, APP_TITLE
-                Exit Sub
-        End Select
-    Else
-        cid = CitationIdOf(cc.Tag)
+    ' also for a citation that is already there: one copied into a text box or a header is not
+    ' numbered, and it shares its tag with the original
+    If cc Is Nothing Then ok = Covered(Selection.Range) Else ok = Covered(cc.Range)
+    If Not ok Then
+        MsgBox "Put the cursor in the main text, a footnote or an endnote.", vbInformation, APP_TITLE
+        Exit Sub
     End If
+    If Not cc Is Nothing Then cid = CitationIdOf(cc.Tag)
     lines = BridgeLines("{""cmd"":""pick"",""edit"":" & J(cid) & ",""store"":" & J(StoreXml()) & "}", ok)
     If Not ok Then Exit Sub
     For i = 1 To UBound(lines)
@@ -488,9 +507,7 @@ Public Sub PithAddEditCitation()
                     cid = NewId()
                     cc.Tag = CITE_PREFIX & cid
                 End If
-                If Not DoRefresh("", "{""citationID"":" & J(cid) & ",""items"":" & items & "}") Then
-                    If cc.Tag <> oldTag Then cc.Tag = oldTag
-                End If
+                If Not DoRefresh("", "{""citationID"":" & J(cid) & ",""items"":" & items & "}") Then Retag cc, oldTag
             End If
         Case "D"
             If Not cc Is Nothing Then
@@ -503,14 +520,26 @@ Public Sub PithAddEditCitation()
     Exit Sub
 Failed:
     msg = Err.Description
+    ' a citation that is still there keeps its tag and stays locked
+    If Not cc Is Nothing Then
+        If oldTag <> "" Then Retag cc, oldTag
+        Relock cc
+    End If
     EndUndo
     MsgBox "Pith could not change this document: " & msg, vbExclamation, APP_TITLE
 End Sub
 
+Private Sub Retag(cc As ContentControl, ByVal t As String)
+    On Error Resume Next
+    If cc.Tag <> t Then cc.Tag = t
+End Sub
+
+' Takes a control that was just added out again; if it will not go, it is at least locked.
 Private Sub DropControl(cc As ContentControl)
     On Error Resume Next
     cc.LockContents = False
     cc.Delete True
+    cc.LockContents = True
 End Sub
 
 Private Sub InsertCitation(ByVal items As String)
@@ -651,6 +680,8 @@ Public Sub PithFromZotero()
 
     BeginUndo "Pith Convert Zotero"
     On Error GoTo Failed
+    ' the data goes in first, so a citation that was converted before a failure has its data
+    SaveStore newStore
     Application.ScreenUpdating = False
     ' back to front (reading order runs forward inside each story),
     ' so that converting one field does not move the ones before it in its story
@@ -660,7 +691,6 @@ Public Sub PithFromZotero()
     If Not bib Is Nothing Then
         If Bibliographies().Count = 0 Then ZoteroBibToControl bib
     End If
-    SaveStore newStore
     Application.ScreenUpdating = True
     ok = DoRefresh("", "")
     EndUndo
@@ -671,7 +701,7 @@ Failed:
     msg = Err.Description
     ShowScreen
     EndUndo
-    MsgBox "Pith could not convert this document: " & msg, vbExclamation, APP_TITLE
+    MsgBox "Pith could not convert this document: " & msg & vbLf & vbLf & "Edit > Undo takes back what was changed.", vbExclamation, APP_TITLE
 End Sub
 
 ' Inserts the bibliography as a block content control below the current paragraph of the main text.
@@ -698,13 +728,23 @@ Public Sub PithAddBibliography()
     Set cc = ActiveDocument.ContentControls.Add(wdContentControlRichText, rng)
     cc.Tag = BIB_TAG
     cc.Title = APP_TITLE
-    DoRefresh "", ""
+    If Not DoRefresh("", "") Then DropBibliography cc, pos
     EndUndo
     Exit Sub
 Failed:
     msg = Err.Description
+    If Not cc Is Nothing Then DropBibliography cc, pos
     EndUndo
     MsgBox "Pith could not add the bibliography here: " & msg, vbExclamation, APP_TITLE
+End Sub
+
+' Takes a bibliography that could not be filled out again, with the paragraph made for it.
+Private Sub DropBibliography(cc As ContentControl, ByVal pos As Long)
+    Dim r As Range
+    DropControl cc
+    On Error Resume Next
+    Set r = ActiveDocument.Range(pos, pos).Paragraphs(1).Range
+    If Len(r.Text) = 1 And r.End < ActiveDocument.Content.End Then r.Delete
 End Sub
 
 Public Sub PithOpen()

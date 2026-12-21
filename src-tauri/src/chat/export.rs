@@ -168,10 +168,13 @@ fn write(c: &Connection, studio: &Studio, uid: &str) -> Result<String, String> {
     let text = render(&conv, studio)?;
     let dir = studio.chats("Pith");
     studio.check_decks_write(&dir)?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 Chats/Pith：{e}"))?;
+    // Chats、Chats/Pith 逐级须是实际文件夹（不跟着软链接写到 Studio 外面）
+    crate::studio::real_dirs(&studio.root, "Chats/Pith")?;
     let want = dir.join(file_name(&conv));
     let had: Option<String> = c.query_row("SELECT path FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)?.flatten();
-    let old = had.as_deref().and_then(|r| studio.abs(r)).filter(|p| p.is_file());
+    let chats = studio.root.join("Chats");
+    let old = had.as_deref().and_then(|r| studio.abs(r))
+        .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()) && p.parent().is_some_and(|d| crate::studio::real_chain(&chats, d)));
     // 标题变了：改名（新名字被别的文件占着就留原名）
     let target = match old {
         Some(p) if p != want && std::fs::symlink_metadata(&want).is_err() && std::fs::rename(&p, &want).is_ok() => want,
@@ -264,6 +267,25 @@ mod tests {
         store::add_message(&c, &uid, store::ASSISTANT, &reply("答。", json!([])), NOW).unwrap();
         assert!(write(&c, &s, &uid).unwrap_err().contains("Decks"));
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    /// Chats 是指到 Studio 外面的软链接：不建 Chats/Pith、不写
+    #[test]
+    fn export_refuses_a_symlinked_chats_folder() {
+        let c = memory_db();
+        let dir = temp_dir("chat-export-symlink");
+        let s = Studio::new(dir.join("Studio"));
+        s.ensure().unwrap();
+        let _guard = crate::notes::WriteGuard::take(&s).unwrap();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(s.root.join("Chats")).unwrap();
+        std::os::unix::fs::symlink(&outside, s.root.join("Chats")).unwrap();
+        let uid = store::create(&c, "题目", NOW).unwrap();
+        store::add_message(&c, &uid, "you", &json!({ "text": "问" }), NOW).unwrap();
+        store::add_message(&c, &uid, store::ASSISTANT, &reply("答。", json!([])), NOW).unwrap();
+        assert!(write(&c, &s, &uid).unwrap_err().contains("实际文件夹"));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 
     #[test]

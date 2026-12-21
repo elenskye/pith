@@ -56,7 +56,7 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
     queryKey: ["reader", kb ? `kb-${file}` : attachmentId],
     queryFn: async () => {
       if (file === undefined) return { ...await api.readerGet(attachmentId), bytes: null };
-      const { bytes, sha256 } = await fetchPdf(api.kbFileUrl(file));
+      const { bytes, sha256 } = await fetchPdf(api.kbFileUrl(file), true);
       if (!sha256) throw new Error("读不了 PDF 文件");
       return { ...await api.kbFileReader(file, sha256), bytes, size: bytes.byteLength };
     },

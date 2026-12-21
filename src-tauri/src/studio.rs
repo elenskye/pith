@@ -105,14 +105,11 @@ impl Studio {
     }
 
     /// 骨架里没有的文件夹建出来；已有的、别的文件和文件夹一律不动。
-    /// 骨架里的文件夹须是实际文件夹（不认软链接）：不是的照旧建别的，最后报第一处。
+    /// 骨架里的文件夹逐级须是实际文件夹（不认软链接）：父级不是的，它下面的一概不建；别的照旧建，最后报第一处。
     pub fn ensure(&self) -> Result<(), String> {
-        if !self.root.is_dir() {
-            std::fs::create_dir_all(&self.root).map_err(|e| format!("建不了 Studio：{e}"))?;
-        }
         let mut first = None;
         for d in SKELETON {
-            if let Err(e) = real_dir(&self.root.join(d), d) {
+            if let Err(e) = real_dirs(&self.root, d) {
                 first.get_or_insert(e);
             }
         }
@@ -137,6 +134,45 @@ pub(crate) fn real_dir(path: &Path, label: &str) -> Result<(), String> {
     }
 }
 
+/// 从 `base` 往下逐级走到 `rel`（`/` 分隔）：每一级没有就建这一层，有就须是实际文件夹；交回最后一级。
+/// `base` 本身不查（Studio 根可以是软链接），没有就建
+pub(crate) fn real_dirs(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    if !base.is_dir() {
+        std::fs::create_dir_all(base).map_err(|e| format!("建不了 Studio：{e}"))?;
+    }
+    let mut dir = base.to_path_buf();
+    let mut label = String::new();
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        if matches!(part, "." | "..") {
+            return Err("位置不对。".into());
+        }
+        if !label.is_empty() {
+            label.push('/');
+        }
+        label.push_str(part);
+        dir.push(part);
+        real_dir(&dir, &label)?;
+    }
+    Ok(dir)
+}
+
+/// `dir` 在 `base` 里，从 `base`（含）到 `dir`（含）每一级都是实际文件夹。只查不建
+pub(crate) fn real_chain(base: &Path, dir: &Path) -> bool {
+    let Ok(rest) = dir.strip_prefix(base) else { return false };
+    let mut at = base.to_path_buf();
+    if !at.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    for c in rest.components() {
+        let Component::Normal(part) = c else { return false };
+        at.push(part);
+        if !at.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+    }
+    true
+}
+
 /// 同一文件夹里给要保留的文件找个不重名的名字：`主干（原来的）.扩展名`、`主干（原来的）2.扩展名`……
 fn kept_name(path: &Path, n: u32) -> PathBuf {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -145,23 +181,81 @@ fn kept_name(path: &Path, n: u32) -> PathBuf {
     path.with_file_name(format!("{stem}（原来的）{num}{ext}"))
 }
 
-/// 核对内置文件，原子换回只读的那份。
-/// 现有的文件内容不同、又不是 Pith 放的（Pith 放的一律只读 0444），先在同一文件夹里另起名字留着，再放内置的。
-pub(crate) fn ensure_readonly(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// 放过的内置文件记在这里：相对 Studio 的路径 → 放进去的字节的 SHA-256
+const PLACED: &str = ".pith/placed.json";
+
+/// 3.5.1 起才记账；之前 Pith 就以只读 0444 放过的内置文件（没有记录、仍是 0444 的当 Pith 的旧版）
+const LEGACY: [&str; 5] = [
+    "Skills/pith-survey/SKILL.md",
+    "Skills/pith-survey/事实调研.dotx",
+    "Skills/pith-thesis/SKILL.md",
+    "Skills/pith-thesis/毕业论文.dotx",
+    "Skills/pith-ppt/templates/Pith 默认.pptx",
+];
+
+fn sha_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 读账；没有、读不了、格式不对都当没有记录
+fn read_placed(studio: &Studio) -> std::collections::BTreeMap<String, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(studio.root.join(PLACED)).ok()
+        .and_then(|file| serde_json::from_reader(file).ok()).unwrap_or_default()
+}
+
+/// 记一笔（临时文件 + rename）。调用方持有 Studio 写锁
+fn record_placed(studio: &Studio, rel: &str, sha: String) -> Result<(), String> {
+    let mut placed = read_placed(studio);
+    if placed.get(rel) == Some(&sha) {
+        return Ok(());
+    }
+    placed.insert(rel.into(), sha);
+    let dir = real_dirs(&studio.root, ".pith")?;
+    let bytes = serde_json::to_vec_pretty(&placed).map_err(crate::common::err)?;
+    let tmp = dir.join(format!(".placed-{}.tmp", crate::common::new_uid()?));
+    let done = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes))
+        .and_then(|()| std::fs::rename(&tmp, studio.root.join(PLACED)));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("记不了内置文件：{e}"));
+    }
+    Ok(())
+}
+
+/// 核对内置文件 `<Studio>/<rel>`，原子换回只读的那份，并记账。调用方持有 Studio 写锁。
+/// 现有的文件内容不同时：账上记着它（或它是 3.5.1 之前的内置路径、仍是 0444）就是 Pith 放的旧版，直接换；
+/// 别的一律先在同一文件夹里另起名字留着，再放内置的。
+pub(crate) fn ensure_readonly(studio: &Studio, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::fs::{self, OpenOptions, Permissions};
     use std::io::{self, ErrorKind, Read, Write};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let path = studio.abs(rel).ok_or_else(|| io::Error::other("内置文件的位置不对。"))?;
+    let path = path.as_path();
+    let sha = sha_hex(bytes);
+    // 记不上账不挡内置文件（下次内容相同时再补）
+    let record = || {
+        if let Err(e) = record_placed(studio, rel, sha.clone()) {
+            eprintln!("{e}");
+        }
+        Ok(())
+    };
     let mut keep = false;
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => {
             let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
             let mut old = Vec::new();
             file.read_to_end(&mut old)?;
-            let ours = meta.permissions().mode() & 0o777 == 0o444;
-            if old == bytes && ours {
-                return Ok(());
+            let readonly = meta.permissions().mode() & 0o777 == 0o444;
+            if old == bytes && readonly {
+                return record();
             }
-            keep = old != bytes && !ours;
+            if old != bytes {
+                let ours = read_placed(studio).get(rel) == Some(&sha_hex(&old)) || (readonly && LEGACY.contains(&rel));
+                keep = !ours;
+            }
         }
         Ok(_) => return Err(io::Error::other("原生模板和技能请用实际文件。")),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -198,7 +292,7 @@ pub(crate) fn ensure_readonly(path: &Path, bytes: &[u8]) -> std::io::Result<()> 
         }
         return Err(error);
     }
-    Ok(())
+    record()
 }
 
 /// 正式的 Studio（`~/Documents/Studio`）。非正式版永远不解析到它
@@ -439,6 +533,51 @@ mod tests {
         assert!(s.ensure().unwrap_err().contains("Chats/Claude"));
         std::fs::remove_file(s.chats("Claude")).unwrap();
         s.ensure().unwrap();
+        // 父级（Chats）是软链接：它下面的一概不建，不跟过去
+        std::fs::remove_dir_all(s.root.join("Chats")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, s.root.join("Chats")).unwrap();
+        assert!(s.ensure().unwrap_err().contains("Chats"));
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert!(real_dirs(&s.root, "Chats/Pith").is_err());
+        assert!(!real_chain(&s.root, &s.chats("Pith")));
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    /// 记账判断内置文件是不是 Pith 放的：账坏了当没有，放完记新哈希
+    #[test]
+    fn builtin_files_are_recorded_and_a_broken_record_is_ignored() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("studio-placed");
+        let s = Studio::new(dir.join("Studio"));
+        s.ensure().unwrap();
+        let rel = "Skills/pith-x/新内置.md";
+        let path = s.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(s.root.join(".pith")).unwrap();
+        std::fs::write(s.root.join(PLACED), "{坏了").unwrap();
+        ensure_readonly(&s, rel, b"v1").unwrap();
+        assert_eq!(read_placed(&s).get(rel), Some(&sha_hex(b"v1")));
+        // 记过的旧版（只读）直接换，不留
+        ensure_readonly(&s, rel, b"v2").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"v2");
+        assert_eq!(read_placed(&s).get(rel), Some(&sha_hex(b"v2")));
+        // 记过的旧版就算权限被改成可写，也认得出是 Pith 的
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        ensure_readonly(&s, rel, b"v3").unwrap();
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        // 账上没有、又不在老路径里：只读的也留一份
+        std::fs::remove_file(s.root.join(PLACED)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&path, b"mine").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        ensure_readonly(&s, rel, b"v3").unwrap();
+        assert_eq!(std::fs::read(path.with_file_name("新内置（原来的）.md")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(&path).unwrap(), b"v3");
+        // 内容相同、只差权限：改回只读，补上记录
+        std::fs::remove_file(s.root.join(PLACED)).unwrap();
+        ensure_readonly(&s, rel, b"v3").unwrap();
+        assert_eq!(read_placed(&s).get(rel), Some(&sha_hex(b"v3")));
+        assert!(LEGACY.iter().all(|l| s.abs(l).is_some()));
     }
 
     #[test]

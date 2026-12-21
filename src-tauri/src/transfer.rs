@@ -837,12 +837,14 @@ pub struct RestoreReport {
 /// 一份原件放回 Studio：那里没有的放回去（交回 Some(true)），有且内容相同的跳过（Some(false)），有但内容不同的不覆盖（None）
 fn put_back(studio: &Studio, src: &Path, f: &StudioFile) -> Result<Option<bool>, String> {
     let dst = studio.abs(&f.path).ok_or("原件的路径不对")?;
+    // 各级文件夹（Library/<条目>/…、Sources/…）须是实际文件夹，没有的逐级建，不跟着软链接放到 Studio 外面
+    let (parent, _) = f.path.rsplit_once('/').ok_or("原件的路径不对")?;
+    let dir = crate::studio::real_dirs(&studio.root, parent)?;
     if std::fs::symlink_metadata(&dst).is_ok() {
         let same = file_size(&dst) == Some(f.size) && zotero_import::util::hash_file(&dst).is_ok_and(|(h, _)| h == f.sha256);
         return Ok(same.then_some(false));
     }
-    let dir = dst.parent().ok_or("原件的路径不对")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("建不了文件夹：{e}"))?;
+    let dir = dir.as_path();
     let tmp = dir.join(format!(".incoming-{}", new_uid()?));
     let done = std::fs::copy(src, &tmp).map_err(|e| e.to_string()).and_then(|_| {
         if !zotero_import::util::hash_file(&tmp).is_ok_and(|(h, _)| h == f.sha256) {

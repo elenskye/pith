@@ -291,14 +291,22 @@ fn set_block(sdt: &mut El, w: &str, entries: &[Vec<Run>], hanging_pt: f64) {
 
 // ---------- 数据部件 ----------
 
-fn store_part(pkg: &Package) -> Option<String> {
-    let mut names: Vec<(u32, &str)> = pkg
-        .names()
+/// 文档里的 Pith 数据部件（编号、部件名、`updated`；读不懂的 `updated` 当空）。
+fn store_parts(pkg: &Package) -> Vec<(String, u32, String)> {
+    pkg.names()
         .into_iter()
-        .filter_map(|n| n.strip_prefix("customXml/item").and_then(|r| r.strip_suffix(".xml")).and_then(|d| d.parse().ok()).map(|i| (i, n)))
-        .collect();
-    names.sort();
-    names.into_iter().map(|(_, n)| n).find(|n| pkg.get_str(n).is_ok_and(|s| store::looks_like_store(&s))).map(str::to_string)
+        .filter_map(|n| n.strip_prefix("customXml/item").and_then(|r| r.strip_suffix(".xml")).and_then(|d| d.parse::<u32>().ok()).map(|i| (i, n)))
+        .filter_map(|(i, n)| {
+            let text = pkg.get_str(n).ok().filter(|s| store::looks_like_store(s))?;
+            Some((store::parse(&text).map(|s| s.updated).unwrap_or_default(), i, n.to_string()))
+        })
+        .collect()
+}
+
+/// 有效的那一份。平常只有一份；宏先加新的再删旧的，旧的没删掉时会有两份：取 `updated` 最新的，
+/// 一样新取编号大的（宏读的是最后一份，就是它刚加的那份）。
+fn store_part(pkg: &Package) -> Option<String> {
+    store_parts(pkg).into_iter().max().map(|(_, _, name)| name)
 }
 
 pub fn read_store(pkg: &Package) -> Option<Result<DocStore, StoreError>> {
@@ -320,8 +328,12 @@ fn rels_root(pkg: &Package, path: &str) -> Result<XmlDoc, String> {
 
 fn write_store(pkg: &mut Package, store: &DocStore) -> Result<(), String> {
     let xml_bytes = store::serialize(store).into_bytes();
-    if let Some(part) = store_part(pkg) {
-        pkg.set(&part, xml_bytes);
+    // 多出来的旧部件写成同一份：不管哪边读哪一份，读到的都一样。
+    let parts = store_parts(pkg);
+    if !parts.is_empty() {
+        for (_, _, part) in parts {
+            pkg.set(&part, xml_bytes.clone());
+        }
         return Ok(());
     }
     let mut n = 1;
