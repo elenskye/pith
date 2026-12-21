@@ -72,6 +72,7 @@ pub struct Toolbox {
     pub(super) delegated: bool,
     vision: bool,
     loaded: Vec<String>,
+    core_pith: &'static [&'static str],
 }
 
 /// Pith 自有工具的清单（engine-core 的格式）
@@ -109,6 +110,23 @@ pub const READER_TOOLS: [&str; 7] = [
     "pith_web_find",
     "pith_skills",
 ];
+
+/// 小窗按需给的联网工具；PDF 全文依赖原文快照及续读编号。
+pub(crate) const ASIDE_WEB_TOOLS: [&str; 4] = ["pith_web_paper", "pith_web_citations", "pith_web_crawl", "pith_web_map"];
+
+/// 普通对话里按需给的对话工具（项目里常驻）：目录行和给模型的说明
+const ON_DEMAND: [(&str, &str, &str); 1] = [(
+    "undo_round",
+    "站主要撤销上一回写进 Studio 的改动时用",
+    "撤销这段对话里最近一回经 Pith 工具和演示草稿写进 Studio 的改动（站主说「撤销这一回」「改回去」时用）。",
+)];
+
+/// 按需加载目录里的一项：分组、名字、目录行
+struct Entry<'a> {
+    group: &'a str,
+    name: &'a str,
+    line: &'a str,
+}
 
 /// 以前版本有过、现在不给模型的查和写（旧对话里还留着它们的调用）
 const RETIRED: [&str; 12] = [
@@ -150,7 +168,7 @@ impl Toolbox {
                 if in_project {
                     t.name != "project_init"
                 } else {
-                    t.group != PROJECT
+                    t.group != PROJECT || ON_DEMAND.iter().any(|(n, ..)| *n == t.name)
                 }
             })
             .map(|t| t.name)
@@ -164,6 +182,7 @@ impl Toolbox {
             delegated: false,
             vision: true,
             loaded: Vec::new(),
+            core_pith: &CORE_PITH,
         }
     }
 
@@ -180,17 +199,17 @@ impl Toolbox {
         self
     }
 
-    /// 导图页 AI 小窗的工具箱（3.4.0 第 6 期，站主 12-16 定）：只有 `calculate` 和 [`MAP_TOOLS`] 里 Pith 这一家开着的；
-    /// 没有引擎工具、不派子代理、不问站主。写工具照子代理的规矩只给 Auto 档的（`perms::offered`），工具里也问不了站主
+    /// 导图页 AI 小窗的工具箱（3.4.0 第 6 期，站主 12-16 定）：常驻 `calculate`、`load_tools` 和 [`MAP_TOOLS`] 里 Pith 这一家开着的；
+    /// 四件联网工具按需加载。没有引擎工具、不派子代理、不问站主。写工具照子代理的规矩只给 Auto 档的（`perms::offered`），工具里也问不了站主
     /// （`delegated`：花钱过门槛等要站主确认的不做）。`writes` 为假（点评）时连 Auto 的写工具也不给
     pub fn for_map(pith: Vec<&'static PithSpec>, saved: &perms::Saved, writes: bool) -> Toolbox {
         let pith = pith
             .into_iter()
-            .filter(|s| MAP_TOOLS.contains(&s.name.as_str()))
+            .filter(|s| MAP_TOOLS.contains(&s.name.as_str()) || ASIDE_WEB_TOOLS.contains(&s.name.as_str()))
             .filter(|s| writes || !crate::pith_tools::access::writes(s))
             .collect();
         Toolbox {
-            names: vec!["calculate"],
+            names: vec!["calculate", "load_tools"],
             pith,
             engine: std::sync::Arc::new(crate::engines::Catalog::default()),
             project: false,
@@ -198,18 +217,19 @@ impl Toolbox {
             delegated: true,
             vision: true,
             loaded: Vec::new(),
+            core_pith: &MAP_TOOLS,
         }
     }
 
-    /// 原文阅读器 AI 侧栏的工具箱（3.4.0 第 8 期）：`calculate` 和 [`READER_TOOLS`] 里 Pith 这一家开着的；写工具一件不给
-    /// （清单里本来就没有，这里再按「会不会写」滤一遍兜底）。不派子代理、不问站主（`delegated`：花钱过门槛的不做）
+    /// 原文阅读器 AI 侧栏的工具箱（3.4.0 第 8 期）：常驻 `calculate`、`load_tools` 和 [`READER_TOOLS`] 里 Pith 这一家开着的；写工具一件不给
+    /// 四件联网工具按需加载，同样只读。不派子代理、不问站主（`delegated`：花钱过门槛的不做）
     pub fn for_reader(pith: Vec<&'static PithSpec>, saved: &perms::Saved) -> Toolbox {
         let pith = pith
             .into_iter()
-            .filter(|s| READER_TOOLS.contains(&s.name.as_str()) && !crate::pith_tools::access::writes(s))
+            .filter(|s| (READER_TOOLS.contains(&s.name.as_str()) || ASIDE_WEB_TOOLS.contains(&s.name.as_str())) && !crate::pith_tools::access::writes(s))
             .collect();
         Toolbox {
-            names: vec!["calculate"],
+            names: vec!["calculate", "load_tools"],
             pith,
             engine: std::sync::Arc::new(crate::engines::Catalog::default()),
             project: false,
@@ -217,6 +237,7 @@ impl Toolbox {
             delegated: true,
             vision: true,
             loaded: Vec::new(),
+            core_pith: &READER_TOOLS,
         }
     }
 
@@ -247,13 +268,24 @@ impl Toolbox {
         self.read_only(name).is_some()
     }
 
+    /// 包括尚未加载的联网工具。
+    pub(crate) fn has_web(&self) -> bool {
+        self.allowed_pith().any(|s| s.name.starts_with("pith_web_"))
+    }
+
     /// 这是一个 Pith 自有工具（在工具箱里的）
     pub fn pith(&self, name: &str) -> Option<&'static PithSpec> {
         self.pith_tools().find(|s| s.name == name)
     }
 
     fn fixed(&self) -> impl Iterator<Item = &'static Tool> + '_ {
-        TOOLS.iter().filter(|t| self.names.contains(&t.name) && self.permitted(t.name))
+        TOOLS.iter().filter(|t| self.names.contains(&t.name) && self.permitted(t.name)
+            && (!self.deferred(t.name) || self.loaded.iter().any(|n| n == t.name)))
+    }
+
+    /// 普通对话里要先加载的对话工具（[`ON_DEMAND`]）
+    fn deferred(&self, name: &str) -> bool {
+        !self.project && self.loading() && ON_DEMAND.iter().any(|(n, ..)| *n == name)
     }
 
     /// 引擎工具：和上面的重名的让给上面的（一次请求里工具名不能重）
@@ -279,7 +311,7 @@ impl Toolbox {
     }
 
     fn core(&self, name: &str) -> bool {
-        !self.loading() || CORE_PITH.contains(&name) || CORE_ENGINE.contains(&name)
+        !self.loading() || self.core_pith.contains(&name) || CORE_ENGINE.contains(&name)
     }
 
     fn active(&self, name: &str) -> bool {
@@ -294,18 +326,23 @@ impl Toolbox {
         self.allowed_engine().filter(|t| self.active(t.name()))
     }
 
-    fn directory(&self) -> Vec<(&str, &PithSpec)> {
+    fn directory(&self) -> Vec<Entry<'_>> {
         if !self.loading() {
             return Vec::new();
         }
-        self.allowed_pith().filter(|s| !self.core(&s.name)).map(|s| ("pith", s))
-            .chain(self.allowed_engine().filter(|t| !self.core(t.name())).map(|t| (t.engine.as_str(), &t.spec)))
+        let entry = |group, s: &'static PithSpec| Entry { group, name: &s.name, line: s.summary.as_deref().unwrap_or(&s.title) };
+        let fixed = ON_DEMAND.iter()
+            .filter(|(n, ..)| self.deferred(n) && self.names.contains(n) && self.permitted(n))
+            .map(|(name, line, _)| Entry { group: "basic", name, line });
+        self.allowed_pith().filter(|s| !self.core(&s.name)).map(|s| entry("pith", s))
+            .chain(self.allowed_engine().filter(|t| !self.core(t.name())).map(|t| Entry { group: t.engine.as_str(), name: t.name(), line: t.spec.summary.as_deref().unwrap_or(&t.spec.title) }))
+            .chain(fixed)
             .collect()
     }
 
     /// 只认当前场合允许的按需工具，按首次点名顺序追加。
     pub fn preload(&mut self, names: &[String]) -> Vec<String> {
-        let directory: Vec<String> = self.directory().iter().map(|(_, s)| s.name.clone()).collect();
+        let directory: Vec<String> = self.directory().iter().map(|e| e.name.to_string()).collect();
         let mut ignored = Vec::new();
         for name in names {
             if directory.contains(name) {
@@ -329,12 +366,12 @@ impl Toolbox {
 
     /// 全部实际可调用的工具，已加载的按首次加载顺序追加。
     pub fn tools(&self) -> Vec<Listed> {
-        let fixed = self.fixed().map(|t| Listed { group: t.group.into(), name: t.name.into() });
+        let fixed = self.fixed().filter(|t| !self.deferred(t.name)).map(|t| Listed { group: t.group.into(), name: t.name.into() });
         let pith = self.pith_tools().filter(|s| self.core(&s.name)).map(|s| Listed { group: "pith".into(), name: s.name.clone() });
         let engine = self.engine_tools().filter(|t| self.core(t.name())).map(|t| Listed { group: t.engine.clone(), name: t.name().into() });
         let directory = self.directory();
         let loaded = self.loaded.iter().filter_map(|name| {
-            directory.iter().find(|(_, s)| &s.name == name).map(|(group, _)| Listed {group: (*group).into(), name: name.clone()})
+            directory.iter().find(|e| e.name == name).map(|e| Listed { group: e.group.into(), name: name.clone() })
         });
         fixed.chain(pith).chain(engine).chain(loaded).collect()
     }
@@ -355,21 +392,43 @@ impl Toolbox {
                 if name == "load_tools" {
                     let directory = self.directory();
                     let mut groups = Vec::new();
-                    for (group, _) in &directory {
-                        if !groups.contains(group) {
-                            groups.push(*group);
+                    for e in &directory {
+                        if !groups.contains(&e.group) {
+                            groups.push(e.group);
                         }
                     }
                     for group in groups {
-                        let title = if group == "pith" { "Pith" } else { crate::engine_tools::engine_title(group) };
-                        description.push_str(&format!("\n{title}\n{}", engine_core::tool::index(directory.iter().filter(|(g, _)| *g == group).map(|(_, s)| *s))));
+                        let title = match group { "pith" => "Pith", "basic" => "对话", g => crate::engine_tools::engine_title(g) };
+                        let lines: Vec<String> = directory.iter().filter(|e| e.group == group).map(|e| format!("{}：{}", e.name, e.line)).collect();
+                        description.push_str(&format!("\n{title}\n{}", lines.join("\n")));
                     }
+                } else if !self.project && let Some((.., brief)) = ON_DEMAND.iter().find(|(n, ..)| *n == name) {
+                    description = brief.to_string();
                 }
                 return ToolSpec { name, description, input_schema: (t.schema)() };
             }
             if let Some(s) = self.pith(&name) {
-                let detail = if self.loading() && self.core(&name) { engine_core::tool::Detail::Brief } else { engine_core::tool::Detail::Full };
+                let aside = self.core_pith != CORE_PITH.as_slice();
+                let detail = if !aside && self.loading() && self.core(&name) { engine_core::tool::Detail::Brief } else { engine_core::tool::Detail::Full };
                 let mut r = s.render(detail);
+                if aside {
+                    let description = match name.as_str() {
+                        "pith_web_search" => Some("搜网页或论文，结果只在此处参考。"),
+                        "pith_web_paper" => Some("取 OpenAlex 论文题录及摘要。"),
+                        "pith_web_citations" => Some("查 OpenAlex 论文引用关系。"),
+                        "pith_web_crawl" => Some("从已出现的网址爬同一网站，取 Tavily 返回的各页正文。"),
+                        "pith_web_map" => Some("从已出现的网址列同一网站内的网址。"),
+                        "pith_web_fetch" => Some("取已出现的网址的正文，只在此处参考。"),
+                        "pith_web_find" => Some("在已出现的网址的正文中找字。"),
+                        _ => None,
+                    };
+                    if let Some(description) = description {
+                        r.description = description.into();
+                    }
+                    if name == "pith_web_fetch" {
+                        r.params["properties"].as_object_mut().unwrap().remove("from");
+                    }
+                }
                 if let Some(properties) = r.params["properties"].as_object_mut()
                     && properties.remove("model").is_some()
                     && let Some(required) = r.params["required"].as_array_mut()
@@ -404,7 +463,7 @@ impl Toolbox {
     /// 测试其他功能时预带所需工具，仍走同一份权限筛选。
     #[cfg(test)]
     pub fn with_all_loaded(mut self) -> Self {
-        let names: Vec<_> = self.directory().iter().map(|(_, s)| s.name.clone()).collect();
+        let names: Vec<_> = self.directory().iter().map(|e| e.name.to_string()).collect();
         self.preload(&names);
         self
     }
@@ -417,7 +476,7 @@ impl Toolbox {
         matches!(name, "kb_search" | "kb_read" | "library_search" | "library_item" | "web_search" | "web_fetch" | "web_find" | "load_skill")
             || perms::canonical(name) != name
             || RETIRED.contains(&name)
-            || self.directory().iter().any(|(_, s)| s.name == name)
+            || self.directory().iter().any(|e| e.name == name)
             || (name != "update_plan" && self.read_only(name).unwrap_or(false))
             || self.level(name).is_some()
             || self.pith(name).is_some()

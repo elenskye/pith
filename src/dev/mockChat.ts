@@ -380,8 +380,39 @@ function refReply(refs: ChatRef[]): Turn | null {
   );
 }
 
+/** 记 Studio 日志的写（和 Rust 的 `perms::managed` 里 Studio 那几件一样）：普通对话的「撤销这一回」撤它们 */
+const STUDIO_WRITES = /^(deck_draft|pith_deck_(write|publish|style)|pith_save_(note|skill|chat)|pith_merge_notes|pith_supersede|pith_map_(edit|patch)|pith_report_(write|typeset))$/;
+
+/** 普通对话说「撤销」：撤最近一条回答里写进 Studio 的几行（后写的先撤；和 `undo_round` 一样） */
+function studioUndoReply(c: Chat, text: string): Turn | null {
+  if (c.project || !/撤销/.test(text)) return null;
+  const rows = (m: ChatMessage) => (m.body.changes ?? []).filter((x) => STUDIO_WRITES.test(x.tool) && x.undoable && !x.undone);
+  const last = [...c.messages].reverse().find((m) => rows(m).length);
+  if (!last) return plain("这段对话里没有能撤销的改动。");
+  const ids = rows(last).map((x) => x.id).reverse();
+  return {
+    ...scripted(
+      [{ agent: "think", text: "想了想" }, { agent: "save", text: "撤销了上一回改的文件" }, { agent: "write", text: "写好了" }],
+      [`撤了那一回 Pith 工具写进 Studio 的 ${ids.length} 步。`],
+      {},
+    ),
+    after: () => {
+      for (const id of ids) {
+        const r = changeLog.get(id);
+        try {
+          r?.undo();
+        } catch {
+          continue;
+        }
+        if (r) r.change.undone = true;
+        last.body = { ...last.body, changes: last.body.changes?.map((x) => (x.id === id ? { ...x, undone: true } : x)) };
+      }
+    },
+  };
+}
+
 function workReply(c: Chat, text: string): Turn | null {
-  if (!c.project) return null;
+  if (!c.project) return studioUndoReply(c, text);
   if (/撤销/.test(text)) {
     const last = [...c.messages].reverse().find((m) => m.body.undo && !m.body.undo.undone);
     if (!last?.body.undo) return plain("这段对话里没有能撤销的改动。");

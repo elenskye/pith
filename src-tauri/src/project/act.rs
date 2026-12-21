@@ -147,7 +147,7 @@ fn undo_round(a: &Act) -> Result<Said, String> {
 /// 撤项目文件那一回：后来又改过的问站主。交回（撤了几个文件, 给人看的说明）
 fn undo_project(a: &Act, round: &Round) -> Result<(usize, Vec<String>), String> {
     a.recorder.ensure();
-    let (done, notes) = super::undo::undo_noting(a.data, round, false)?;
+    let (done, notes) = super::undo::undo_noting(a.data, a.files.studio.as_ref(), round, false)?;
     match done {
         Undone::Done(n) => Ok((n, notes)),
         Undone::Conflict(changed) => {
@@ -171,7 +171,7 @@ fn undo_project(a: &Act, round: &Round) -> Result<(usize, Vec<String>), String> 
             {
                 return Err(format!("站主没让撤销：{} 后来又改过。", list(&changed)));
             }
-            match super::undo::undo_noting(a.data, round, true)? {
+            match super::undo::undo_noting(a.data, a.files.studio.as_ref(), round, true)? {
                 (Undone::Done(n), more) => Ok((n, more)),
                 (Undone::Conflict(_), _) => Err("撤销没做成。".into()),
             }

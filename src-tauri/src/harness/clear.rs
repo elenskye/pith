@@ -128,6 +128,24 @@ pub fn apply(messages: &mut [Message], upto: usize) -> usize {
 
 const CUT_PREFIX: &str = "〔截了：";
 
+thread_local! {
+    static BUDGET: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// 对话里调 Pith 工具：`step` 是这次的台阶，单份结果最多留 `step / CAP_SHARE`（[`cap`]）。读回照它分页，
+/// 免得记了「读完」、模型拿到的却被截短；MCP 和别处调的没有这个上限
+pub fn within<T>(step: u64, f: impl FnOnce() -> T) -> T {
+    let prev = BUDGET.with(|b| b.replace(Some(step / CAP_SHARE).filter(|n| *n > 0)));
+    let out = f();
+    BUDGET.with(|b| b.set(prev));
+    out
+}
+
+/// 这份结果放得进这次对话的单份上限（没有上限的都放得进）
+pub fn fits(text: &str) -> bool {
+    BUDGET.with(std::cell::Cell::get).is_none_or(|max| crate::agent::usage::estimate_tokens(text) <= max)
+}
+
 /// 单份工具结果过了 `step / CAP_SHARE`（token）就截到这么长，后面标「截了」（只改要发的这一份）。交回截了几份
 pub fn cap(messages: &mut [Message], step: u64) -> usize {
     let max = step / CAP_SHARE;

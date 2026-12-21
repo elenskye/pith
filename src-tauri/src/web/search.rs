@@ -127,7 +127,7 @@ fn search_web(
     let mut items = Vec::with_capacity(raw.len());
     let mut urls = Vec::new();
     for RawHit { url, title, site, published, excerpt } in raw {
-        if web.search_numbers.is_none() { web.seen.add(&url); }
+        web.seen.add(&url);
         urls.push(url.clone());
 
         let mut head = if title.is_empty() { "（无标题）".to_string() } else { title.clone() };
@@ -195,11 +195,11 @@ pub(super) fn academic_results(web: &Web, db: &impl crate::kb::Db, q: &str, pref
         let oa_url = work["oa_url"].as_str().map(str::trim).filter(|s| !s.is_empty());
         let doi_url = doi.map(|d| if d.starts_with("http://") || d.starts_with("https://") { d.to_string() } else { format!("https://doi.org/{d}") });
         if let Some(u) = oa_url {
-            if web.search_numbers.is_none() { web.seen.add(u); }
+            web.seen.add(u);
             urls.push(u.to_string());
         }
         if let Some(u) = &doi_url {
-            if web.search_numbers.is_none() { web.seen.add(u); }
+            web.seen.add(u);
             if oa_url != Some(u.as_str()) {
                 urls.push(u.clone());
             }
@@ -208,6 +208,8 @@ pub(super) fn academic_results(web: &Web, db: &impl crate::kb::Db, q: &str, pref
             .map(str::to_string)
             .or_else(|| doi_url.clone())
             .unwrap_or_else(|| if id.is_empty() { String::new() } else { format!("https://openalex.org/{id}") });
+
+        if web.in_memory() && !primary_url.is_empty() { web.seen.add(&primary_url); }
 
         let authors: Vec<&str> = work["authors"]
             .as_array()

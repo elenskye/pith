@@ -87,6 +87,20 @@ pub(super) fn fetch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         return Err(Failure::Invalid("url 不能是空的".into()));
     }
     let state = ctx.state;
+    // 小窗里新发现的网址也能直接读，但不生成快照或续读编号。
+    if let Some(web) = ctx.host.map(|host| host.web()).filter(|web| web.in_memory()) {
+        if from.is_some() {
+            return Err(Failure::Rejected("小窗的网页没有续读编号；请给网址。".into()));
+        }
+        let out = core::fetch_output(web, state, &url, ctx.conversation, FetchArgs { fresh, render }, ctx.cancel()).map_err(Failure::Rejected)?;
+        if out.data["not_web"].is_string() {
+            return Err(Failure::Rejected("取回的是文件，要读全文请到首页对话里做。".into()));
+        }
+        return Ok(Out {
+            data: json!({"site": core::store::site(&url), "blocks": [], "images": []}),
+            text: crate::kb::cite::defang(&out.text),
+        });
+    }
     let (shown, site, page) = with_web(ctx, |web| -> Result<_, String> {
         // 接着读：就是那一页（搜索快照不能接着读）；要重抓就重抓，再在新的一版里找同一段
         let (page, from) = match from {
@@ -126,13 +140,13 @@ pub(super) fn find(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn paper(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let (data, text) = with_web(ctx, |web| core::papers::lookup(web, ctx.state, "web_paper", args, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
-    backfill(ctx);
+    if ctx.host.is_some_and(|host| !host.web().in_memory()) { backfill(ctx); }
     Ok(Out { data, text })
 }
 
 pub(super) fn citations(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let (data, text) = with_web(ctx, |web| core::papers::lookup(web, ctx.state, "web_citations", args, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
-    backfill(ctx);
+    if ctx.host.is_some_and(|host| !host.web().in_memory()) { backfill(ctx); }
     Ok(Out { data, text })
 }
 
@@ -144,7 +158,7 @@ pub(super) fn paper_pdf(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn crawl(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let (data, text) = with_web(ctx, |web| core::site::crawl(web, ctx.state, args, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
-    backfill(ctx);
+    if ctx.host.is_some_and(|host| !host.web().in_memory()) { backfill(ctx); }
     Ok(Out { data, text })
 }
 

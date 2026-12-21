@@ -666,15 +666,20 @@ fn load_tools_respects_context_budget_and_consecutive_round_limit() {
 }
 
 #[test]
-fn child_preload_is_filtered_and_small_windows_have_no_loader() {
+fn child_preload_is_filtered_and_small_windows_load_only_web_tools() {
     let tb = Toolbox::main().with_perms(&[("pith_library_tag".into(), perms::Level::Ask)].into());
     let mut child = tb.for_delegate().with_vision(false);
     let ignored = child.preload(&["txt_read".into(), "pith_library_tag".into(), "pdf_render".into(), "ask_user".into(), "pdf_edit".into()]);
     assert_eq!(ignored, ["pith_library_tag", "pdf_render", "ask_user", "pdf_edit"]);
     assert!(child.has("txt_read") && child.has("load_tools"));
     let tools = crate::pith_tools::access::defaults(crate::pith_tools::Family::Pith);
-    for tb in [Toolbox::for_map(tools.clone(), &perms::Saved::new(), true), Toolbox::for_map(tools.clone(), &perms::Saved::new(), false), Toolbox::for_reader(tools, &perms::Saved::new())] {
-        assert!(!tb.has("load_tools"));
+    for mut tb in [Toolbox::for_map(tools.clone(), &perms::Saved::new(), true), Toolbox::for_map(tools.clone(), &perms::Saved::new(), false), Toolbox::for_reader(tools, &perms::Saved::new())] {
+        assert!(tb.has("load_tools"));
+        let names = super::tools::ASIDE_WEB_TOOLS.map(str::to_string);
+        assert!(names.iter().all(|n| !tb.has(n)));
+        assert!(tb.preload(&names).is_empty());
+        assert!(names.iter().all(|n| tb.has(n)));
+        assert_eq!(tb.preload(&["pith_web_paper_pdf".into(), "txt_read".into()]), ["pith_web_paper_pdf", "txt_read"]);
     }
 }
 
@@ -690,4 +695,28 @@ fn deck_tools_follow_chat_and_delegate_permissions() {
             assert_eq!(Toolbox::for_chat(false).with_perms(&saved).with_all_loaded().has(name), main);
         }
     }
+}
+
+/// 普通对话的 `undo_round` 不常驻：在 load_tools 的目录里（「对话」一组），加载后才能调；子代理不给；项目里照旧常驻
+#[test]
+fn plain_chat_undo_round_is_on_demand() {
+    let loader = |tb: &Toolbox| tb.specs().into_iter().find(|s| s.name == "load_tools").unwrap().description;
+    let normal = Toolbox::main();
+    assert!(!normal.has("undo_round") && !normal.specs().iter().any(|s| s.name == "undo_round"));
+    assert!(loader(&normal).contains("\n对话\nundo_round："), "{}", loader(&normal));
+    assert!(normal.gathers("undo_round"));
+    let mut loaded = normal.clone();
+    assert!(loaded.preload(&["undo_round".into()]).is_empty());
+    assert!(loaded.has("undo_round"));
+    let spec = loaded.specs().into_iter().find(|s| s.name == "undo_round").unwrap();
+    assert!(spec.description.contains("Studio") && !spec.description.contains("项目"), "{}", spec.description);
+    assert!(loaded.tools().iter().any(|t| t.name == "undo_round" && t.group == "basic"));
+    assert_eq!(normal.tools().len() + 1, loaded.tools().len());
+    let mut child = loaded.for_delegate();
+    assert!(!child.has("undo_round") && !loader(&child).contains("undo_round"));
+    assert_eq!(child.preload(&["undo_round".into()]), ["undo_round"]);
+    let project = Toolbox::for_chat(true);
+    assert!(project.has("undo_round") && !loader(&project).contains("undo_round："));
+    let spec = project.specs().into_iter().find(|s| s.name == "undo_round").unwrap();
+    assert!(spec.description.contains("项目里那一回"));
 }

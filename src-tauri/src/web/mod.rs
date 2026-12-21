@@ -122,6 +122,10 @@ impl Web {
         self
     }
 
+    pub(crate) fn in_memory(&self) -> bool {
+        self.search_numbers.is_some()
+    }
+
     /// 串行弹花钱确认卡（同一回内多个并发调用依次等，不互相覆盖）
     /// 要站主确认却没有地方问（MCP）：没调用的那一句
     fn denied(&self, what: &str, why: &str) -> CallError {
@@ -666,30 +670,7 @@ pub struct FetchArgs {
 /// 下载一页（不拿数据库的锁），存起来，返回（这一页的 id）。同一个网址同样的内容只存一份
 pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option<&str>, how: FetchArgs, cancel: &AtomicBool) -> Result<i64, String> {
     let u = url.trim();
-    if !(u.starts_with("https://") || u.starts_with("http://")) {
-        return Err("只能取 http(s) 的网址。".into());
-    }
-    // MCP 里那份（不限网址）只在本机取，不走付费后备：外部 Agent 只用不花钱的
-    let via = if web.real && !web.any_url { "auto" } else { "local" };
-    let mut args = json!({ "url": u, "max_chars": 500, "via": via });
-    if how.fresh {
-        args["fresh"] = json!(true);
-    }
-    if how.render {
-        args["render"] = json!(true);
-    }
-    let out = match call_metered(web, db, "web_fetch", &args, "联网取页", conversation, cancel) {
-        Ok(out) => out,
-        // 真接口模式下因月上限或未通过付费确认被挡时，先试免费的本机抓取
-        Err(e) if web.real && e.is_spend_block() => {
-            let block_err = e.message();
-            let mut local_args = args.clone();
-            local_args["via"] = json!("local");
-            call_metered(web, db, "web_fetch", &local_args, "联网取页", conversation, cancel)
-                .map_err(|local_err| format!("{}（未尝试付费后备：{block_err}）", local_err.message()))?
-        }
-        Err(e) => return Err(e.message()),
-    };
+    let out = fetch_output(web, db, u, conversation, how, cancel)?;
     let d = &out.data;
     let final_url = d["url"].as_str().unwrap_or(u).to_string();
     let fetched_at = crate::text::now_iso();
@@ -728,6 +709,35 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
         ..Default::default()
     };
     save_page(web, db, page, &original, &text, conversation)
+}
+
+/// 取页的计费、缓存及免费后备共用一条路。
+pub(crate) fn fetch_output(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option<&str>, how: FetchArgs, cancel: &AtomicBool) -> Result<Output, String> {
+    let u = url.trim();
+    if !(u.starts_with("https://") || u.starts_with("http://")) {
+        return Err("只能取 http(s) 的网址。".into());
+    }
+    // MCP 里那份（不限网址）只在本机取，不走付费后备：外部 Agent 只用不花钱的
+    let via = if web.real && !web.any_url { "auto" } else { "local" };
+    let mut args = json!({ "url": u, "max_chars": if web.in_memory() { 12_000 } else { 500 }, "via": via });
+    if how.fresh {
+        args["fresh"] = json!(true);
+    }
+    if how.render {
+        args["render"] = json!(true);
+    }
+    match call_metered(web, db, "web_fetch", &args, "联网取页", conversation, cancel) {
+        Ok(out) => Ok(out),
+        // 真接口模式下因月上限或未通过付费确认被挡时，先试免费的本机抓取
+        Err(e) if web.real && e.is_spend_block() => {
+            let block_err = e.message();
+            let mut local_args = args.clone();
+            local_args["via"] = json!("local");
+            call_metered(web, db, "web_fetch", &local_args, "联网取页", conversation, cancel)
+                .map_err(|local_err| format!("{}（未尝试付费后备：{block_err}）", local_err.message()))
+        }
+        Err(e) => Err(e.message()),
+    }
 }
 
 /// 网页取回的文件与 OpenAlex PDF 共用原件、按页分块和原文层。
@@ -1083,6 +1093,20 @@ pub fn find_out(web: &Web, db: &impl crate::kb::Db, url: &str, query: &str, unde
     let q = query.trim();
     if q.is_empty() {
         return Err("要给找什么。".into());
+    }
+    if web.in_memory() {
+        let mut args = json!({ "url": u, "query": q, "max_hits": max_hits.clamp(1, 50) });
+        if let Some(h) = under.map(str::trim).filter(|h| !h.is_empty()) { args["under"] = json!([h]); }
+        if let Some(n) = context { args["context"] = json!(n); }
+        let out = call_metered(web, db, "web_find", &args, "网页查找", conversation, cancel).map_err(CallError::message)?;
+        let hits = out.data["hits"].as_array().cloned().unwrap_or_default();
+        return Ok(FindOut {
+            text: crate::kb::cite::defang(&out.text),
+            site: store::site(u),
+            total: out.data["total"].as_u64().unwrap_or(hits.len() as u64),
+            truncated: out.data["truncated"] == true,
+            hits,
+        });
     }
     let page = match db.with(|c| store::latest(c, u))? {
         Some(p) => p,

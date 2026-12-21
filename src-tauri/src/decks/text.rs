@@ -12,7 +12,9 @@ pub(crate) fn write(
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
     let (name, dir, _) = folder(studio, name, true)?;
+    let mut state = DeckState::new(&dir)?;
     let (record, _) = record::load(studio, &dir, &name, None, true)?;
+    state.refresh()?;
     let target = dir.join(file);
     let old = read_file(&target)?;
     let path = format!("Decks/{name}/{file}");
@@ -27,21 +29,24 @@ pub(crate) fn write(
     let mut entry = record::entry(&dir, &name, file, if old.is_some() { "update" } else { "create" }, who)?;
     entry.hashes.insert(path.clone(), Some(crate::kb::index::sig(markdown)));
     let id = entry.id.clone();
+    state.check()?;
     if let Some(bytes) = &old {
         atomic(&record::internal(&dir, "text", true)?.join(&id), bytes)?;
     }
     let applied = std::cell::Cell::new(false);
-    record::commit(data, studio, &dir, record.clone(), Pending { entry, before: Box::new(record), publish: None, stage: None, base_sha: None },
-        || {
+    record::commit(data, studio, &mut state, record.clone(), Pending { entry, before: Box::new(record), publish: None, stage: None, base_sha: None },
+        |state| {
             let current = read_file(&target)?;
             if current != old {
                 let rev = current.as_ref().map(|bytes| sha(bytes)[..12].to_string());
                 return Err(Rejected::Conflict(format!("正文后来又改过，当前 rev 为 {}，先用 pith_decks 看最新的。", rev.as_deref().unwrap_or("无"))));
             }
+            state.check()?;
             atomic(&target, markdown.as_bytes())?;
             applied.set(true);
             Ok(())
-        }, || {
+        }, |dir| {
+            let target = dir.join(file);
             if applied.get() && read_file(&target)?.as_deref() == Some(markdown.as_bytes()) {
                 match &old {
                     Some(bytes) => atomic(&target, bytes)?,

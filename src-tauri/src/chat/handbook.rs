@@ -153,6 +153,7 @@ fn compose(old: &str, name: &str, body: &str) -> String {
 
 /// 改站主的技能之前拍一份 `Skills/`（能撤，`undo::before_write`），改完记下这一回。拍不成不挡着改
 fn snapped<T>(data: &Path, studio: &Studio, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    studio.check_decks_write(&studio.skills())?;
     let shot = undo::before_write(data, studio, &studio.skills()).unwrap_or_else(|e| {
         eprintln!("技能没拍成快照：{e}");
         None
@@ -182,6 +183,7 @@ fn write_user_if(studio: &Studio, folder: &str, text: &str, still: impl FnOnce()
         return Err("位置不对。".into());
     }
     let class = studio.skills();
+    studio.check_decks_write(&class.join(folder))?;
     std::fs::create_dir_all(&class).map_err(|e| format!("建不了文件夹：{e}"))?;
     let real_class = class.canonicalize().map_err(|e| format!("建不了文件夹：{e}"))?;
     let dir = real_class.join(folder);
@@ -583,6 +585,7 @@ pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
     if dir.parent() != Some(class.as_path()) {
         return Err("位置不对。".into());
     }
+    studio.check_decks_write(&file)?;
     // 设置先拿掉（拿不掉就什么都不删）；文件删不了再把设置放回去，两边都和删之前一样
     state.with_db(|c| {
         let manual = skills::manual_in(c).contains(&s.name);
@@ -645,7 +648,7 @@ pub fn skill_delete(state: State<AppState>, name: String) -> Result<Handbook, St
 pub fn skills_undo(state: State<AppState>, force: bool) -> Result<crate::project::commands::UndoReply, String> {
     let studio = state.studio();
     let _guard = crate::notes::WriteGuard::take(&studio)?;
-    Ok(match undo::undo_last(&state.paths.root, &studio.skills(), force)? {
+    Ok(match undo::undo_last(&state.paths.root, Some(&studio), &studio.skills(), force)? {
         undo::Undone::Conflict(changed) => crate::project::commands::UndoReply { done: false, count: 0, changed },
         undo::Undone::Done(count) => crate::project::commands::UndoReply { done: true, count, changed: Vec::new() },
     })

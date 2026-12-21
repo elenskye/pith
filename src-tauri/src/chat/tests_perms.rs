@@ -936,3 +936,31 @@ fn undo_round_reverses_repeated_studio_edits_and_skips_rotated_logs() {
     let (_, body) = state.with_db(|c| store::message_body(c, earlier)).unwrap();
     assert_eq!(body["undo"]["undone"], true);
 }
+
+/// 普通对话（没有项目）说「撤销这一回」：开发版的模拟模型先加载 `undo_round` 再调，撤的是上一回写进 Studio 的那几行；
+/// 项目文件那一回在普通对话里不认，没有能撤的说清楚
+#[test]
+fn plain_chat_mock_loads_undo_round_and_reverts_studio_rows() {
+    let fx = fixture("perms-plain-undo");
+    let state = &fx.state;
+    let studio = state.studio();
+    let data = &state.paths.root;
+    let earlier = crate::project::undo::Round { project: "p".into(), ..Default::default() };
+    state.with_db(|c| store::add_message(c, &fx.conv, "pith", &json!({"text": "改了文件", "undo": earlier}), NOW)).unwrap();
+    let saved = crate::notes::store(data, &studio, crate::notes::Edit::Save(None),
+        "---\nclaim: 分层抽样\nconfidence: 高\n---\n## 结论\n初稿\n## 依据\n试访记录。", "Pith", "test", &state.local).unwrap();
+    let path = studio.abs(&saved.path).unwrap();
+    state.with_db(|c| store::add_message(c, &fx.conv, "pith", &json!({"changes": [
+        {"id": "note", "tool": "pith_save_note", "summary": "存笔记", "undoable": true, "undo": {"kind": "studio", "entry": saved.log_id}}
+    ]}), NOW)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let env = chat_env(state, &fx.conv, &cancel);
+    let tb = Toolbox::for_chat(false);
+    assert!(!tb.has("undo_round"));
+    let (o, _) = go(&env, &tb, crate::harness::brain::brain(), "撤销这一回");
+    assert!(o.steps.iter().any(|s| s.text == "取工具 undo_round"), "{:?}", o.steps);
+    assert!(o.text.contains("Studio 的 1 步"), "{}", o.text);
+    assert!(!path.exists());
+    let (o, _) = go(&env, &tb, crate::harness::brain::brain(), "撤销这一回");
+    assert!(o.text.contains("没有能撤销的改动"), "{}", o.text);
+}

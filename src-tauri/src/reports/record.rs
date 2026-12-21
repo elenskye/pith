@@ -174,7 +174,8 @@ pub(super) fn load(dir: &Path) -> Result<Option<Record>, Rejected> {
             Ok(Some(record))
         },
         Err(_) => {
-            let _ = fs::write(path.with_extension("json.bad"), &bytes);
+            // 原子换上去：旁边那份是链接时只换掉这个名字，不写进它指的文件
+            let _ = write_atomic(&pith, &path.with_extension("json.bad"), "record-bad", &bytes);
             Ok(None)
         }
     }

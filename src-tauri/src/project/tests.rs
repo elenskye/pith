@@ -642,7 +642,7 @@ fn an_engine_write_is_undone_through_the_loop() {
     body["undo"] = serde_json::json!(undone);
     chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
     // 撤销那一次撤销（界面上的「撤销」）：改好的回来
-    assert_eq!(super::undo::undo(&data, &undone, false).unwrap(), super::undo::Undone::Done(2));
+    assert_eq!(super::undo::undo(&data, None, &undone, false).unwrap(), super::undo::Undone::Done(2));
     assert_eq!(std::fs::read(root.join("报告.docx")).unwrap(), b"new");
     assert!(root.join("附录.pdf").is_file());
     assert!(
@@ -766,7 +766,7 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
     assert_ne!(std::fs::read(proj.join("报告.docx")).unwrap(), before);
     let r = rec2.finish().unwrap();
     assert_eq!(
-        super::undo::undo(&data, &r, false).unwrap(),
+        super::undo::undo(&data, None, &r, false).unwrap(),
         super::undo::Undone::Done(1)
     );
     assert_eq!(
@@ -775,7 +775,7 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
         "撤销回到改之前"
     );
     assert_eq!(
-        super::undo::undo(&data, &first, false).unwrap(),
+        super::undo::undo(&data, None, &first, false).unwrap(),
         super::undo::Undone::Done(1)
     );
     assert!(!proj.join("报告.docx").exists());
@@ -848,7 +848,7 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     assert_eq!(read.contains("改过的第二段"), card.whole, "{read}");
     // 挂进来的文件夹里的也能撤
     let r = rec.finish().unwrap();
-    assert_eq!(super::undo::undo(&data, &r, false).unwrap(), super::undo::Undone::Done(1));
+    assert_eq!(super::undo::undo(&data, None, &r, false).unwrap(), super::undo::Undone::Done(1));
     assert_eq!(std::fs::read(&doc).unwrap(), before, "撤销回到改之前");
     // 对比的两份也是文件：项目里的路径换成真路径、放行
     let cmp = caller.call("word_compare", &serde_json::json!({ "old": id, "new": id, "check_only": true }), false, &|| false, Some(&never));
@@ -920,8 +920,8 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     let read = call("excel_read", serde_json::json!({ "file": "失业率.xlsx" }));
     assert!(read.text.contains("13.5") && read.text.contains("2023"), "{}", read.text);
     let r = rec2.finish().unwrap();
-    assert_eq!(super::undo::undo(&data, &r, false).unwrap(), super::undo::Undone::Done(1));
+    assert_eq!(super::undo::undo(&data, None, &r, false).unwrap(), super::undo::Undone::Done(1));
     assert_eq!(std::fs::read(proj.join("失业率.xlsx")).unwrap(), before, "撤销回到改之前");
-    assert_eq!(super::undo::undo(&data, &first, false).unwrap(), super::undo::Undone::Done(1));
+    assert_eq!(super::undo::undo(&data, None, &first, false).unwrap(), super::undo::Undone::Done(1));
     assert!(!proj.join("失业率.xlsx").exists());
 }

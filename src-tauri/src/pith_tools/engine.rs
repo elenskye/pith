@@ -268,7 +268,7 @@ impl Catalogs {
             let preview = input["check_only"] == true;
             let mut result = None;
             let drafted = crate::net::linked(ctx.cancel(), |cancel| decks::draft::write(
-                &ctx.state.paths.root, &studio, Who { client: &ctx.client.name, model: "", merge: None },
+                &ctx.state.paths.root, &studio, Who { client: &ctx.client.name, model: "", merge: &[] },
                 target, cancel, preview, |file| {
                     if let Some(path) = file {
                         input["file"] = json!(path);

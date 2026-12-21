@@ -13,7 +13,7 @@ mod tests;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+use std::os::{fd::AsRawFd, unix::fs::{MetadataExt, OpenOptionsExt}};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -67,7 +67,8 @@ impl From<io::Error> for Rejected {
 pub(crate) struct Who<'a> {
     pub(crate) client: &'a str,
     pub(crate) model: &'a str,
-    pub(crate) merge: Option<&'a str>,
+    /// 这一回已经记下的改草稿日志：草稿眼下那一步是其中一条就并进去（按编号认，稿改过名也认得）
+    pub(crate) merge: &'a [String],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +125,7 @@ fn folder(studio: &Studio, name: &str, create: bool) -> Result<(String, PathBuf,
     if !real_dir(&root, create)? { return Err(Rejected::Missing); }
     let key = normalized(name);
     let entries = fs::read_dir(&root)?.collect::<io::Result<Vec<_>>>()?;
-    let mut matches = entries.into_iter().filter(|e| normalized(&e.file_name().to_string_lossy()) == key);
+    let mut matches = entries.iter().filter(|e| normalized(&e.file_name().to_string_lossy()) == key);
     if let Some(e) = matches.next() {
         if matches.next().is_some() || !e.file_type()?.is_dir() { return Err(Rejected::Invalid); }
         let actual = e.file_name().into_string().map_err(|_| Rejected::Invalid)?;
@@ -133,6 +134,24 @@ fn folder(studio: &Studio, name: &str, create: bool) -> Result<(String, PathBuf,
         return Ok((actual, dir, false));
     }
     if !create { return Err(Rejected::Missing); }
+    // 旧名重新使用前先补完改名日志，否则新稿的日志也会跟到旧稿。
+    for e in entries {
+        let actual = e.file_name().to_string_lossy().into_owned();
+        if !valid_name(&actual) || !e.file_type()?.is_dir() { continue; }
+        let dir = e.path();
+        let Ok(Some(r)) = record::load_raw(&dir) else { continue; };
+        if record::stored_name(studio, &dir, Some(&r)).ok().flatten().is_some_and(|n| normalized(&n) == key)
+            || r.rename_log.as_ref().and_then(|e| e.note.as_ref()).is_some_and(|n| normalized(n) == key)
+            || r.renaming.as_ref().is_some_and(|(from, to)| normalized(from) == key || normalized(to) == key)
+        {
+            // 已握新稿名锁，另一把只试拿，不互相等待。
+            let _guard = DeckGuard::take(studio, &actual, None).map_err(|e| match e {
+                Rejected::Refused(_) => Rejected::Refused(format!("旧稿 {actual} 正在修改，稍后再新建 {name}。")),
+                other => other,
+            })?;
+            record::load(studio, &dir, &actual, None, false)?;
+        }
+    }
     let dir = root.join(name);
     match fs::create_dir(&dir) {
         Ok(()) => Ok((name.into(), dir, true)),
@@ -142,6 +161,60 @@ fn folder(studio: &Studio, name: &str, create: bool) -> Result<(String, PathBuf,
 }
 
 pub(crate) struct DeckGuard { _file: File }
+
+/// 稿名锁挡不住 Finder 改名。握住原目录，核对目录身份和盘上的记录。
+struct DeckState {
+    dir: PathBuf,
+    directory: File,
+    record: Option<Vec<u8>>,
+}
+
+impl DeckState {
+    fn new(dir: &Path) -> Result<Self, Rejected> {
+        let directory = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+        Ok(Self { dir: dir.into(), directory, record: None })
+    }
+
+    fn matches(&self, dir: &Path) -> bool {
+        self.directory.metadata().is_ok_and(|a| dir.symlink_metadata().is_ok_and(|b|
+            b.is_dir() && a.dev() == b.dev() && a.ino() == b.ino()))
+    }
+
+    fn check_at(&self, dir: &Path) -> Result<(), Rejected> {
+        if !self.matches(dir) || read_file(&dir.join(".pith/record.json"))? != self.record {
+            return Err(Rejected::Conflict("稿文件夹或草稿记录已变，先用 pith_decks 核对。".into()));
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), Rejected> { self.check_at(&self.dir) }
+
+    fn refresh(&mut self) -> Result<(), Rejected> {
+        if !self.matches(&self.dir) {
+            return Err(Rejected::Conflict("稿文件夹已改名或被替换，先用 pith_decks 核对。".into()));
+        }
+        self.record = read_file(&self.dir.join(".pith/record.json"))?;
+        Ok(())
+    }
+
+    fn save(&mut self, record: &record::Record) -> Result<(), Rejected> {
+        self.check()?;
+        self.record = Some(record::save(&self.dir, record)?);
+        Ok(())
+    }
+
+    // 出错时只收回原目录里的本次文件，即使站主已把它改名。
+    fn current_dir(&self) -> Option<PathBuf> {
+        if self.matches(&self.dir) { return Some(self.dir.clone()); }
+        fs::read_dir(self.dir.parent()?).ok()?.flatten().map(|e| e.path()).find(|p| self.matches(p))
+    }
+
+    fn remove_staged(&self, path: &Path) {
+        if let Some(dir) = self.current_dir() && let Ok(rel) = path.strip_prefix(&self.dir) {
+            let _ = fs::remove_file(dir.join(rel));
+        }
+    }
+}
 
 impl DeckGuard {
     pub(crate) fn take(studio: &Studio, name: &str, cancel: Option<&Cancel>) -> Result<Self, Rejected> {
@@ -379,6 +452,47 @@ pub(crate) fn status(studio: &Studio, deck: &str, cancel: &Cancel) -> Result<Val
         "draft": record.draft.as_ref().map(|d| json!({"reference": canonical_ref(&name, Kind::Draft(d.current.revision)),
             "revision": d.current.revision, "base": d.current.base.as_ref().map(|b| b.version)})),
         "大纲.md": markdown("大纲.md")?, "设计说明.md": markdown("设计说明.md")?}))
+}
+
+/// 改名以前的日志跟到现在的稿名（`decks` 是 Studio 的 `Decks/`）。「改名」那条的 `note` 是旧名；
+/// 从后往前看，一条改名只管它前面的记录，后来新建的同名稿不受影响；连着改几次名一路接上
+pub(crate) fn follow_renames(decks: &Path, entries: &mut [crate::notes::LogEntry]) {
+    let mut to: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for e in entries.iter_mut().rev() {
+        if e.kind != "deck" { continue; }
+        let rename = (e.action == "rename").then(|| e.note.clone()).flatten()
+            .zip(e.path.strip_prefix("Decks/").map(str::to_string))
+            .filter(|(old, new)| valid_name(old) && valid_name(new));
+        if !to.is_empty() { follow(decks, e, &to); }
+        if let Some((old, new)) = rename {
+            let (from, key) = (normalized(&old), normalized(&new));
+            let current = to.get(&key).cloned().unwrap_or(new);
+            // 改名以前叫这个新名字的是另一份稿
+            if from != key { to.remove(&key); }
+            to.insert(from, current);
+        }
+    }
+}
+
+fn follow(decks: &Path, e: &mut crate::notes::LogEntry, to: &std::collections::HashMap<String, String>) {
+    let Some(rest) = e.path.strip_prefix("Decks/") else { return };
+    let old = rest.split_once('/').map_or(rest, |(n, _)| n).to_string();
+    let Some(new) = to.get(&normalized(&old)).filter(|n| **n != old) else { return };
+    let file = |f: &str| version_number(&old, f).map_or_else(|| f.to_string(), |v| format!("{new}-v{v}.pptx"));
+    let path = |p: &str| p.strip_prefix("Decks/").and_then(|r| r.split_once('/'))
+        .filter(|(n, _)| normalized(n) == normalized(&old)).map(|(_, f)| format!("Decks/{new}/{}", file(f)));
+    e.path = path(&e.path).unwrap_or_else(|| format!("Decks/{new}"));
+    if normalized(&e.title) == normalized(&old) { e.title = new.clone(); }
+    e.hashes = std::mem::take(&mut e.hashes).into_iter().map(|(p, h)| (path(&p).unwrap_or(p), h)).collect();
+    if let Some(round) = &mut e.round {
+        for folder in &mut round.folders {
+            let root = Path::new(&folder.root);
+            if root.parent() == Some(decks) && root.file_name().is_some_and(|n| normalized(&n.to_string_lossy()) == normalized(&old)) {
+                folder.root = decks.join(new).to_string_lossy().into_owned();
+            }
+        }
+        for change in &mut round.files { change.path = file(&change.path); }
+    }
 }
 
 pub(crate) fn index_rename_sources(dir: &Path) -> Vec<String> {

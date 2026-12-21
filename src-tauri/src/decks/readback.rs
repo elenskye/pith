@@ -29,17 +29,22 @@ impl Files for MemFiles {
     }
 }
 
+/// 读回放不进这次对话的单份上限（每节只列 1 条也放不下）：没记读完
+pub(crate) const TOO_LONG: &str = "读回结果太长，这个模型一次收不下，没记读完：换上下文大的模型再读。";
+
 pub(crate) fn run(studio: &Studio, deck: &str, args: &ReadbackArgs, cancel: &Cancel) -> Result<ReadbackOut, Rejected> {
     if args.version == Some(0) || args.limit == Some(0) { return Err(Rejected::Invalid); }
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
     let (name, dir, _) = folder(studio, name, false)?;
+    let mut state = DeckState::new(&dir)?;
     let (mut record, mut notices) = record::load(studio, &dir, &name, None, false)?;
+    state.refresh()?;
     let (version, file) = version_file(&dir, &name, args.version)?.ok_or(Rejected::Missing)?;
     let path = dir.join(&file);
     let user = read_file(&path)?.ok_or(Rejected::Missing)?;
     let user_sha = sha(&user);
-    let (original, original_notices) = gate::original(&dir, &name, &mut record, (version, &file), &user, cancel, true)?;
+    let (original, original_notices) = gate::original(&dir, &name, &mut record, (version, &file), &user, cancel, Some(&state))?;
     notices.extend(original_notices);
     let original_sha = sha(&original);
     if let Some(v) = record.get_mut(version)
@@ -47,7 +52,7 @@ pub(crate) fn run(studio: &Studio, deck: &str, args: &ReadbackArgs, cancel: &Can
     {
         v.reading = None;
     }
-    record::save(&dir, &record)?;
+    state.save(&record)?;
     let entry = record.get_mut(version).unwrap();
     let mut next = BTreeMap::new();
     let mut tool_args = json!({"original": "original.pptx", "file": "file.pptx"});
@@ -106,9 +111,10 @@ pub(crate) fn run(studio: &Studio, deck: &str, args: &ReadbackArgs, cancel: &Can
             if v.missed_base == Some(version) { v.missed_base = None; }
         }
     }
+    if !crate::harness::clear::fits(&text) { return Err(Rejected::Refused(TOO_LONG.into())); }
     out.data["next"] = json!(next);
     out.data["version"] = json!(version);
     out.data["file"] = json!(format!("Decks/{name}/{file}"));
-    record::save(&dir, &record)?;
+    state.save(&record)?;
     Ok(ReadbackOut { text, data: out.data })
 }

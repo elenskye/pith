@@ -147,11 +147,12 @@ pub fn prepare(fence: &Fence, images: &Path, refs: &mut [Ref]) -> Result<(), Str
     }
     for r in pictures {
         let path = Path::new(r.path.as_deref().unwrap());
-        let (bytes, media) = match crate::web::shrink_checked(path).map_err(|e| { eprintln!("附件图片缩不了：{e}"); "图片缩不了。" })? {
+        // 缩图、转换都从这一份字节来，不再按路径读第二次
+        let original = read_checked(fence, path)?;
+        let (bytes, media) = match shrink_bytes(path, &original).map_err(|e| { eprintln!("附件图片缩不了：{e}"); "图片缩不了。" })? {
             Some(b) => (b, "image/jpeg"),
             None => {
-                let bytes = std::fs::read(path).map_err(|_| "读不了图片。")?;
-                let (mut bytes, mut ext) = crate::kb::images::usable(&bytes).map_err(|_| "图片转不了。")?;
+                let (mut bytes, mut ext) = crate::kb::images::usable(&original).map_err(|_| "图片转不了。")?;
                 // Word、Excel 插图只认 PNG、JPEG、GIF。WebP 的缩图也存成 JPEG。
                 if ext == "webp" {
                     bytes = crate::kb::images::to_jpeg(&bytes).map_err(|_| "图片转不了。")?;
@@ -165,6 +166,34 @@ pub fn prepare(fence: &Fence, images: &Path, refs: &mut [Ref]) -> Result<(), Str
         r.image = Some(crate::gateway::images::save(images, bytes, media, "").map_err(|_| "存不了附件图片。")?);
     }
     Ok(())
+}
+
+/// 检查过的图片：不跟链接打开，核对打开的就是检查时那一份、现在还过得了检查，交回读到的字节
+fn read_checked(fence: &Fence, path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let unreadable = || "读不了图片。".to_string();
+    let mut file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|_| unreadable())?;
+    let opened = file.metadata().map_err(|_| unreadable())?;
+    let again = check(fence, path)?;
+    let now = std::fs::metadata(&again).map_err(|_| unreadable())?;
+    if !opened.is_file() || again != path || (opened.dev(), opened.ino()) != (now.dev(), now.ino()) {
+        return Err(unreadable());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| unreadable())?;
+    Ok(bytes)
+}
+
+/// 用读到的字节缩图：放一份独占的临时副本给 sips，缩完删掉
+fn shrink_bytes(path: &Path, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Write;
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let temp = std::env::temp_dir().join(format!("pith-attach-{}.{ext}", crate::common::new_uid()?));
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).and_then(|mut f| f.write_all(bytes));
+    let out = written.map_err(|e| e.to_string()).and_then(|()| crate::web::shrink_checked(&temp));
+    let _ = std::fs::remove_file(&temp);
+    out
 }
 
 pub fn tools(refs: &[Ref]) -> Vec<String> {
@@ -355,6 +384,33 @@ mod tests {
         assert!(e.contains("words.txt") && e.contains("重新拖"));
     }
 
+    /// ATT 编号只读：原件在项目能改的地方、没写 save_as 的退回并指出项目路径；另存、用项目路径、原件在项目外的照旧
+    #[test]
+    fn attachment_numbers_stay_read_only_inside_the_project() {
+        use crate::chat::env::attachment_kept;
+        let dir = temp_dir("attach-readonly");
+        let root = dir.join("project");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let inside = root.join("sub/a.txt");
+        let outside = dir.canonicalize().unwrap().join("b.txt");
+        std::fs::write(&inside, "a").unwrap();
+        std::fs::write(&outside, "b").unwrap();
+        let files = crate::project::read::Files::new(vec![(root.clone(), true)]);
+        let said = |src: &Path, save_as: Option<&str>| crate::engines::Said {
+            source: Some(src.to_path_buf()), save_as: save_as.map(str::to_string),
+            outputs: vec![crate::engines::Output { filename: "a.txt".into(), mime_type: "text/plain".into(), bytes: b"new".to_vec() }],
+            ..Default::default()
+        };
+        let err = attachment_kept(&files, &json!({"file":"ATT-1"}), &said(&inside, None)).unwrap_err();
+        assert!(err.contains("ATT-1 只读") && err.contains("`sub/a.txt`"), "{err}");
+        assert!(attachment_kept(&files, &json!({"file":"ATT-1"}), &said(&inside, Some("c.txt"))).is_ok());
+        assert!(attachment_kept(&files, &json!({"file":"sub/a.txt"}), &said(&inside, None)).is_ok());
+        let mut out = said(&outside, None);
+        out.outputs[0].filename = "b.txt".into();
+        assert!(attachment_kept(&files, &json!({"file":"ATT-2"}), &out).is_ok());
+    }
+
     #[test]
     fn attachment_external_project_source_is_never_overwritten() {
         let dir = temp_dir("attach-project");
@@ -378,7 +434,7 @@ mod tests {
         assert_eq!(std::fs::read(&source).unwrap(), b"original");
         assert_eq!(std::fs::read(root.join("original.txt")).unwrap(), b"changed");
         if let Some(rec) = rec {
-            assert_eq!(undo::undo(&data, &rec.finish().unwrap(), false).unwrap(), undo::Undone::Done(1));
+            assert_eq!(undo::undo(&data, None, &rec.finish().unwrap(), false).unwrap(), undo::Undone::Done(1));
             assert!(!root.join("original.txt").exists());
             assert_eq!(std::fs::read(&source).unwrap(), b"original");
         }
@@ -439,6 +495,36 @@ mod tests {
         }
         std::fs::remove_file(source).unwrap();
         assert!(crate::engines::resolve(&c, &paths, &scope, "att-1").is_err());
+    }
+
+    /// 检查完以后图片被换成指向禁区的链接：不跟过去读；缓存里的图换成链接也当没有
+    #[test]
+    fn attachment_images_are_read_once_and_cache_links_are_refused() {
+        let dir = temp_dir("attach-image-swap");
+        let fence = Fence::new(&dir, &dir.join("data"), &dir.join("studio"));
+        let secret = dir.join("Zotero/secret.png");
+        std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+        std::fs::write(&secret, "禁区").unwrap();
+        let path = dir.join("pic.png");
+        std::fs::write(&path, "图").unwrap();
+        let checked = check(&fence, &path).unwrap();
+        assert_eq!(read_checked(&fence, &checked).unwrap(), "图".as_bytes());
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&secret, &path).unwrap();
+        assert!(read_checked(&fence, &checked).is_err());
+        // 缓存
+        let cache = dir.join("chat-images");
+        let image = images::save(&cache, vec![1, 2, 3], "image/png", "图").unwrap();
+        let saved = images::file(&cache, &image.sha256, &image.media_type);
+        std::fs::remove_file(&saved).unwrap();
+        std::os::unix::fs::symlink(&secret, &saved).unwrap();
+        let mut msgs = [crate::gateway::Message { role: crate::gateway::Role::User, parts: vec![Part::Image { image: images::Image { data: None, ..image.clone() } }] }];
+        images::hydrate(&mut msgs, &cache);
+        assert!(matches!(&msgs[0].parts[0], Part::Text { text } if text.contains("不在了")));
+        // 再存同一张：换掉链接，不写进它指的文件
+        images::save(&cache, vec![1, 2, 3], "image/png", "图").unwrap();
+        assert!(std::fs::symlink_metadata(&saved).unwrap().is_file());
+        assert_eq!(std::fs::read(&secret).unwrap(), "禁区".as_bytes());
     }
 
     #[test]

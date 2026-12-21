@@ -167,6 +167,7 @@ fn write(c: &Connection, studio: &Studio, uid: &str) -> Result<String, String> {
     let conv = store::get(c, uid)?;
     let text = render(&conv, studio)?;
     let dir = studio.chats("Pith");
+    studio.check_decks_write(&dir)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 Chats/Pith：{e}"))?;
     let want = dir.join(file_name(&conv));
     let had: Option<String> = c.query_row("SELECT path FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)?.flatten();
@@ -180,6 +181,7 @@ fn write(c: &Connection, studio: &Studio, uid: &str) -> Result<String, String> {
             dir.join(crate::originals::unique(&dir, &stem, &ext, None))
         }
     };
+    studio.check_decks_write(&target)?;
     let tmp = dir.join(format!(".incoming-{}", crate::common::new_uid()?));
     std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &target)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -244,6 +246,26 @@ mod tests {
     }
 
     /// 回答完写一份：你和 Pith 交替、[n] 保留、文末出处；同一段对话只有一份，改标题跟着改名，换支写看着的那一支，删对话文件还在
+    /// Chats/Pith 链到 Decks 里：自动导出不往里写
+    #[test]
+    fn export_refuses_a_chats_folder_linked_into_decks() {
+        let c = memory_db();
+        let dir = temp_dir("chat-export-decks");
+        let s = Studio::new(dir.join("Studio"));
+        s.ensure().unwrap();
+        let _guard = crate::notes::WriteGuard::take(&s).unwrap();
+        let target = s.decks().join("A/.pith");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(s.root.join("Chats")).unwrap();
+        let _ = std::fs::remove_dir_all(s.chats("Pith"));
+        std::os::unix::fs::symlink(&target, s.chats("Pith")).unwrap();
+        let uid = store::create(&c, "题目", NOW).unwrap();
+        store::add_message(&c, &uid, "you", &json!({ "text": "问" }), NOW).unwrap();
+        store::add_message(&c, &uid, store::ASSISTANT, &reply("答。", json!([])), NOW).unwrap();
+        assert!(write(&c, &s, &uid).unwrap_err().contains("Decks"));
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    }
+
     #[test]
     fn answered_conversations_are_written_as_markdown() {
         let c = memory_db();

@@ -15,7 +15,7 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let model = ctx.model(args);
-    let who = Who { client: &ctx.client.name, model: &model, merge: None };
+    let who = Who { client: &ctx.client.name, model: &model, merge: &[] };
     let (path, rev, log) = crate::net::linked(ctx.cancel(), |cancel| decks::text::write(
         &ctx.state.paths.root, &ctx.state.studio(), who, args["deck"].as_str().unwrap(),
         args["file"].as_str().unwrap(), args["markdown"].as_str().unwrap(), args["rev"].as_str(), cancel,
@@ -31,17 +31,21 @@ pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if !catalogs.get(ctx.client.family).is_some_and(|c| c.tools.iter().any(|s| s.name == "ppt_readback")) {
         return Err(Failure::Rejected("ppt_readback 已关闭或不可用。".into()));
     }
-    let req = ReadbackArgs { version: args["version"].as_u64(), limit: args["limit"].as_u64().map(|n| n as usize),
+    let mut req = ReadbackArgs { version: args["version"].as_u64(), limit: args["limit"].as_u64().map(|n| n as usize),
         after: args["after"].as_str().map(str::to_string) };
-    let out = crate::net::linked(ctx.cancel(), |cancel| decks::readback::run(
-        &ctx.state.studio(), args["deck"].as_str().unwrap(), &req, cancel,
-    )).map_err(rejected)?;
+    // 放不进这次对话的单份上限：每节少列几条再读（引擎默认每节 100 条）
+    let out = loop {
+        match crate::net::linked(ctx.cancel(), |cancel| decks::readback::run(&ctx.state.studio(), args["deck"].as_str().unwrap(), &req, cancel)) {
+            Err(Rejected::Refused(m)) if m == decks::readback::TOO_LONG && req.limit.unwrap_or(100) > 1 => req.limit = Some(req.limit.unwrap_or(100) / 2),
+            other => break other,
+        }
+    }.map_err(rejected)?;
     Ok(Out { text: out.text, data: out.data })
 }
 
 pub(super) fn publish(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let model = ctx.model(args);
-    let who = Who { client: &ctx.client.name, model: &model, merge: None };
+    let who = Who { client: &ctx.client.name, model: &model, merge: &[] };
     let studio = ctx.state.studio();
     if args["action"] == "import" {
         let raw = args["file"].as_str().ok_or_else(|| Failure::Invalid("缺少 file。".into()))?;
@@ -62,7 +66,10 @@ pub(super) fn publish(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         return Ok(Out { text: format!("已丢掉草稿 `{reference}`。"), data: json!({"draft":reference}) }.with_log(ctx, Some(log)));
     }
     let result = crate::net::linked(ctx.cancel(), |cancel| decks::publish::run(&ctx.state.paths.root, &studio, who, reference, cancel)).map_err(rejected)?;
-    Ok(Out { text: format!("已交稿，存为 `{}`。", result.reference),
+    // 没存大纲的提一句：下一次接着做的（别的 Agent）靠它，不挡交稿
+    let outline = std::path::Path::new(&result.reference).parent().map(|dir| studio.root.join(dir).join("大纲.md"));
+    let hint = if outline.is_some_and(|p| !p.exists()) { "还没有 `大纲.md`：用 pith_deck_write 存下。" } else { "" };
+    Ok(Out { text: format!("已交稿，存为 `{}`。{hint}", result.reference),
         data: json!({"path":result.reference,"version":result.version}) }.with_log(ctx, Some(result.entry)))
 }
 

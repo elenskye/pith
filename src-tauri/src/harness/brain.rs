@@ -1,11 +1,14 @@
 //! 开发版的模拟模型的「脑子」：不联网、不花钱，照真模型的样子走一遍循环——先查（问题里有算式先算，再查原文、文献库）、
 //! 最后写回答，回答里引用原文里找到的前两段（`[P123]`，程序换成 [1]），说清楚这是模拟的。
 //! 站主用了 `/init`：先一张带规矩预览的 ASK 卡问类型，答了同一回调 `project_init`（默认位置、短名带时刻），再说一句起好了。
-//! 项目里说「撤销……」：`undo_round` → 说一句。
+//! 说「撤销……」：`undo_round`（普通对话里先加载）→ 说一句。
 //! 「把这几篇打上『就业』放进新集合」（第 14 期）：翻文献库取头三条 → `pith_library_tag` → `pith_library_collect`（集合名就是那个标签）→ 说一句；
 //! 照站主设的权限，直接做的回答里留一行，要问的出改库卡。
 //! 话里有「补全」（第 17 期）：`pith_library_complete`（不写条目号 = 最近入库的那一批）→ 说一句。
 //! 问题里有网址：先 `pith_web_fetch` 取回那一页，回答里引它的一段。
+//! 对话附件（3.5.0）：带图的一句说收到了哪几张；问附件里「…什么」用附件说明里的读工具读最近附的那一份，回答带读到的开头。
+//! 演示稿（3.5.0）：「做一份《名字》…汇报」→ 存大纲 → `ppt_create`（带 deck）→ `ppt_chart` → 交稿；「把第 N 页的标题改成『…』」→
+//! `pith_decks` → `ppt_edit` 最新一版，被闸门退回就 `pith_deck_readback` 读完再改 → 交稿。
 //! 阅读器的 AI 侧栏：读 `<reading>` 里眼前这一页的第一段（`pith_read_source`），回答引它的编号。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
@@ -208,6 +211,136 @@ fn complete_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     Some(Turn::text(format!("（模拟）补全：{}", r.lines().next().unwrap_or("").trim())))
 }
 
+/// 对话附件（3.5.0）：这一句带了图片 → 说收到了哪几张（图片进了请求）；对话里附过文件、问「…什么」→ 用附件说明里写的
+/// 读工具读最近附的那一份（PDF 读问的那一页），回答带读到的开头
+fn attach_turn(req: &Request, q: &str, done: &[(String, String)]) -> Option<Turn> {
+    let users: Vec<&Message> = req.messages.iter().filter(|m| m.role == Role::User && !m.text().trim().is_empty()).collect();
+    let last = users.last()?;
+    let pictures: Vec<String> = last.parts.iter().filter_map(|p| match p {
+        Part::Image { image } if image.label.starts_with("附件") => Some(image.label.clone()),
+        _ => None,
+    }).collect();
+    if !pictures.is_empty() {
+        return Some(Turn::text(format!("（模拟）收到 {} 张图：{}。模拟模型看不了图。", pictures.len(), pictures.join("、"))));
+    }
+    // 附件说明：ATT-n「名字」（pdf 文档，用 pdf_read，file 写 ATT-n。）
+    let (tool, file) = users.iter().rev().find_map(|m| {
+        let text = m.text();
+        let (_, rest) = text.rsplit_once("文档，用 ")?;
+        let (tool, rest) = rest.split_once("，file 写 ")?;
+        let (file, _) = rest.split_once('。')?;
+        Some((tool.trim().to_string(), file.trim().to_string()))
+    })?;
+    if !(q.contains("什么") && req.tools.iter().any(|t| t.name == tool)) {
+        return None;
+    }
+    if let Some((_, out)) = done.iter().rev().find(|(n, _)| *n == tool) {
+        return Some(Turn::text(format!("（模拟）读了 {file}：{}", out.chars().take(600).collect::<String>())));
+    }
+    let page = q.split_once('第').and_then(|(_, r)| r.split_once('页')).and_then(|(n, _)| n.trim().parse::<u32>().ok()).unwrap_or(1);
+    let input = if tool == "pdf_read" { json!({ "file": file, "pages": [page], "images": false }) } else { json!({ "file": file }) };
+    Some(Turn { text: format!("我先读一下 {file}。"), calls: vec![(tool, input)], ..Default::default() })
+}
+
+/// 模拟的演示稿每页的标题（第 4 页放表格、第 5 页放图表）
+const DECK_TITLES: [&str; 8] = [
+    "", "三个断面覆盖高中低潮位", "观测方法：三个断面、每月两次", "样品数量", "粒径从高潮位往低潮位变细", "有机质跟着粒径走", "还要补冬季的样", "谢谢",
+];
+
+/// 工具交回的草稿引用：「草稿引用：`Decks/<名>/草稿-rN.pptx`」
+fn draft_ref(out: &str) -> Option<String> {
+    let (_, rest) = out.rsplit_once("草稿引用：`")?;
+    rest.split_once('`').map(|(r, _)| r.to_string())
+}
+
+/// 做演示稿（3.5.0）：「做一份《名字》…汇报」→ 存大纲 → `ppt_create`（带 deck）→ 要图表就 `ppt_chart` → 说「交稿」就交
+fn deck_make_turn(req: &Request, q: &str, done: &[(String, String)]) -> Option<Turn> {
+    let can = |n: &str| req.tools.iter().any(|t| t.name == n);
+    if !(q.contains("做一份") && q.contains("汇报") && can("ppt_create")) {
+        return None;
+    }
+    let name = q.split_once('《').and_then(|(_, r)| r.split_once('》')).map(|(n, _)| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "演示汇报".into());
+    let has = |n: &str| done.iter().any(|(x, _)| x == n);
+    if !has("pith_deck_write") && can("pith_deck_write") {
+        let outline: String = DECK_TITLES.iter().enumerate().map(|(i, t)| format!("{}. {}\n", i + 1, if i == 0 { name.as_str() } else { t })).collect();
+        return Some(Turn { text: "先把大纲存下。".into(), calls: vec![("pith_deck_write".into(), json!({ "deck": name, "file": "大纲.md", "markdown": format!("# {name}\n\n{outline}") }))], ..Default::default() });
+    }
+    if !has("ppt_create") {
+        let body = |t: &str| json!({ "layout": "标题和内容", "fill": [{ "slot": "标题", "text": t }, { "slot": "内容", "text": "（模拟）要点一\n（模拟）要点二" }] });
+        let pages = vec![
+            json!({ "layout": "封面", "fill": [{ "slot": "标题", "text": name }, { "slot": "副标题", "text": "开发版的模拟稿" }] }),
+            body(DECK_TITLES[1]),
+            body(DECK_TITLES[2]),
+            json!({ "layout": "仅标题", "fill": [{ "slot": "标题", "text": DECK_TITLES[3] }],
+                "objects": [{ "box": [7, 25, 86, 50], "table": { "rows": [["潮位", "样品数"], ["高", "12"], ["中", "12"], ["低", "12"]] } }] }),
+            json!({ "layout": "图表", "fill": [{ "slot": "标题", "text": DECK_TITLES[4] }, { "slot": "来源", "text": "单位 μm；模拟数据" }] }),
+            body(DECK_TITLES[5]),
+            body(DECK_TITLES[6]),
+            json!({ "layout": "结束", "fill": [{ "slot": "标题", "text": DECK_TITLES[7] }] }),
+        ];
+        return Some(Turn { text: "照默认模板一次写完八页。".into(), calls: vec![("ppt_create".into(), json!({ "deck": name, "name": format!("{name}.pptx"), "pages": pages }))], ..Default::default() });
+    }
+    // 最新的草稿引用：照先后，每次改草稿交回新的
+    let latest = done.iter().filter_map(|(_, out)| draft_ref(out)).next_back();
+    let Some(latest) = latest else {
+        let why = done.iter().rev().find(|(n, _)| n == "ppt_create").map(|(_, o)| o.lines().next().unwrap_or("").to_string()).unwrap_or_default();
+        return Some(Turn::text(format!("（模拟）没做成：{why}")));
+    };
+    if q.contains("图表") && !has("ppt_chart") && can("ppt_chart") {
+        let chart = json!({ "type": "column", "data": [["", "中值粒径"], ["高潮位", "62"], ["中潮位", "48"], ["低潮位", "31"]] });
+        return Some(Turn { text: "第 5 页加图表。".into(), calls: vec![("ppt_chart".into(), json!({ "file": latest, "edits": [{ "action": "add", "page": 5, "area": "图表", "chart": chart }] }))], ..Default::default() });
+    }
+    if q.contains("交稿") && !has("pith_deck_publish") && can("pith_deck_publish") {
+        return Some(Turn::call("pith_deck_publish", json!({ "draft": latest })));
+    }
+    let said = done.iter().rev().find(|(n, _)| n == "pith_deck_publish").map(|(_, o)| o.clone()).unwrap_or_else(|| format!("草稿在 `{latest}`。"));
+    Some(Turn::text(format!("（模拟）八页做好了。{said}")))
+}
+
+/// 改演示稿（3.5.0）：「把第 N 页的标题改成『…』」→ `pith_decks` 找最新一版 → `ppt_edit`；被闸门退回（站主改过）就
+/// `pith_deck_readback` 读到没有没读完的节，再改一次 → 说「交稿」就交
+fn deck_edit_turn(req: &Request, q: &str, done: &[(String, String)]) -> Option<Turn> {
+    let can = |n: &str| req.tools.iter().any(|t| t.name == n);
+    if !(q.contains("改成") && q.contains('页') && can("ppt_edit") && can("pith_decks")) {
+        return None;
+    }
+    let Some((_, listed)) = done.iter().find(|(n, _)| n == "pith_decks") else {
+        return Some(Turn { text: "我先看看有哪些稿。".into(), calls: vec![("pith_decks".into(), json!({}))], ..Default::default() });
+    };
+    let decks: serde_json::Value = serde_json::from_str(listed).unwrap_or_default();
+    let found = decks["decks"].as_array().into_iter().flatten().find_map(|d| Some((d["name"].as_str()?.to_string(), d["latest"].as_u64()?)));
+    let Some((name, latest)) = found else { return Some(Turn::text("（模拟）Decks 里还没有交过的稿。")) };
+    let page = q.split_once('第').and_then(|(_, r)| r.split_once('页')).and_then(|(n, _)| n.trim().parse::<usize>().ok()).unwrap_or(1);
+    let title = quoted(q).unwrap_or_else(|| "新标题".into());
+    let before = DECK_TITLES.get(page.wrapping_sub(1)).copied().filter(|t| !t.is_empty()).unwrap_or(name.as_str());
+    let edit = json!({ "file": format!("Decks/{name}/{name}-v{latest}.pptx"), "edits": [{ "action": "replace_text", "page": page, "expect": before, "text": title }] });
+    let at = |tool: &str| done.iter().rposition(|(n, _)| n == tool);
+    let Some(edited) = at("ppt_edit") else {
+        return Some(Turn { text: format!("改第 {page} 页的标题。"), calls: vec![("ppt_edit".into(), edit)], ..Default::default() });
+    };
+    let out = &done[edited].1;
+    if out.contains("pith_deck_readback") {
+        let read = done[edited..].iter().rev().find(|(n, _)| n == "pith_deck_readback").map(|(_, o)| o.clone());
+        let next = match &read {
+            None => Some(json!({ "deck": name })),
+            // 「尚未读完的节：\n- 节：游标」：接着读下一节
+            Some(r) => r.split_once("尚未读完的节：").and_then(|(_, rest)| rest.lines().find_map(|l| l.trim().strip_prefix("- ")?.split_once('：').map(|(_, c)| c.trim().to_string())))
+                .map(|after| json!({ "deck": name, "after": after })),
+        };
+        return Some(match next {
+            Some(args) => Turn { text: "站主改过，先读回。".into(), calls: vec![("pith_deck_readback".into(), args)], ..Default::default() },
+            None => Turn { text: "读完了，站主的改动留着，在它上面改。".into(), calls: vec![("ppt_edit".into(), edit)], ..Default::default() },
+        });
+    }
+    let Some(reference) = draft_ref(out) else { return Some(Turn::text(format!("（模拟）没改成：{}", out.lines().next().unwrap_or("")))) };
+    let published = done[edited..].iter().find(|(n, _)| n == "pith_deck_publish");
+    match published {
+        None if q.contains("交稿") && can("pith_deck_publish") => Some(Turn::call("pith_deck_publish", json!({ "draft": reference }))),
+        Some((_, o)) => Some(Turn::text(format!("（模拟）第 {page} 页的标题改好了。{o}"))),
+        None => Some(Turn::text(format!("（模拟）第 {page} 页的标题改好了，草稿在 `{reference}`。"))),
+    }
+}
+
 /// 导图小窗（3.4.0 第 6 期，`maps::ai`）：先读图、在挂的原文里找；初始化在图上加一枝（挂上找到的编号），点评只说不改
 fn map_turn(req: &Request, q: &str, done: &[(String, String)]) -> Option<Turn> {
     let system = &req.system.first()?.text;
@@ -279,6 +412,12 @@ pub fn brain() -> Brain {
                 vec!["pith_library_complete"]
             } else if q.contains("打上") {
                 if q.contains("集合") { vec!["pith_library_tag", "pith_library_collect"] } else { vec!["pith_library_tag"] }
+            } else if q.contains("做一份") && q.contains("汇报") {
+                vec!["pith_deck_write", "ppt_create", "ppt_chart", "pith_deck_publish"]
+            } else if q.contains("改成") && q.contains('页') {
+                vec!["pith_decks", "ppt_edit", "pith_deck_readback", "pith_deck_publish"]
+            } else if q.contains("撤销") {
+                vec!["undo_round"]
             } else {
                 Vec::new()
             };
@@ -295,6 +434,9 @@ pub fn brain() -> Brain {
             .or_else(|| ref_turn(req, &done))
             .or_else(|| plan_turn(req, &done))
             .or_else(|| undo_turn(req, &done))
+            .or_else(|| attach_turn(req, &q, &done))
+            .or_else(|| deck_make_turn(req, &q, &done))
+            .or_else(|| deck_edit_turn(req, &q, &done))
             .or_else(|| tidy_turn(req, &done))
             .or_else(|| complete_turn(req, &done))
         {
@@ -344,5 +486,22 @@ mod tests {
         assert_eq!(arithmetic("1776 年的国富论"), None);
         let req = Request { messages: vec![Message::user("（今天是 2026-11-26。）\n\n斯密怎么说分工？")], ..Default::default() };
         assert_eq!(question(&req), "斯密怎么说分工？");
+    }
+
+    /// 附件：读最近附的那一份（PDF 读问的那一页），读完照结果答；草稿引用从工具结果里认
+    #[test]
+    fn attachments_and_deck_references() {
+        let tool = |name: &str| crate::gateway::ToolSpec { name: name.into(), description: String::new(), input_schema: json!({}) };
+        let first = Message::user("（今天是 2026-12-21。）\n（站主附了：ATT-1「a.pdf」（pdf 文档，用 pdf_read，file 写 ATT-1。））\n\n第 2 页讲了什么？");
+        let req = Request { messages: vec![first.clone()], tools: vec![tool("pdf_read"), tool("word_read")], ..Default::default() };
+        let t = attach_turn(&req, &question(&req), &[]).unwrap();
+        assert_eq!(t.calls, vec![("pdf_read".to_string(), json!({ "file": "ATT-1", "pages": [2], "images": false }))]);
+        let second = Message::user("（今天是 2026-12-21。）\n（站主附了：ATT-2「b.docx」（word 文档，用 word_read，file 写 ATT-2。））\n\n写了什么？");
+        let req = Request { messages: vec![first, second, Message::user("（今天是 2026-12-21。）\n\n现在写了什么？")], ..req };
+        assert_eq!(attach_turn(&req, &question(&req), &[]).unwrap().calls[0].1["file"], "ATT-2");
+        let done = [("word_read".to_string(), "暗号是 X-1。".to_string())];
+        assert!(attach_turn(&req, &question(&req), &done).unwrap().text.contains("X-1"));
+        assert!(attach_turn(&Request { messages: vec![Message::user("（今天）\n\n讲了什么？")], ..Default::default() }, "讲了什么？", &[]).is_none());
+        assert_eq!(draft_ref("好了\n\n草稿引用：`Decks/汇报/草稿-r2.pptx`（底稿 v1）。").as_deref(), Some("Decks/汇报/草稿-r2.pptx"));
     }
 }

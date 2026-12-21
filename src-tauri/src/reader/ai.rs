@@ -183,9 +183,10 @@ pub fn system(toolbox: &Toolbox, instructions: &str) -> Vec<SystemBlock> {
     if toolbox.has("pith_search") || toolbox.has("pith_read") {
         rules.push("- 站主的笔记只读：pith_search 找、pith_read 读，不写。".into());
     }
-    if toolbox.has("pith_web_search") {
-        rules.push("- 原文和笔记里都没有、确实要查网上的才用 pith_web_search（花钱）。搜到的只在这一栏参考、不存，回答里不写 [W..] 编号；要留出处写网址。".into());
+    if toolbox.has_web() {
+        rules.push("- 原文和笔记里都没有、确实要查网上的才用联网工具（可能花钱）。结果只在这一栏参考、不存，回答里不写 [W..] 编号；要留出处写网址。".into());
     }
+    rules.push(prompt::LOAD_RULE.into());
     rules.push(format!("- 要站主确认的事（花钱过门槛这类）这里做不了，跟站主说：{ELSEWHERE}"));
     rules.push("- 数由 calculate 算，不心算。回答写短。".into());
     rules.push(prompt::SOURCE_RULE.into());
@@ -300,8 +301,9 @@ fn answer(app: &crate::AppHandle, room: &Room, history: Vec<Message>, cancel: &A
     let toolbox = Toolbox::for_reader(crate::chat::run::pith_on(state), &crate::chat::perms::load(state));
     let instructions = state.with_db(|c| crate::chat::store::chat_prompt(c))?;
     let numbers = room.numbers.clone();
+    let seen = crate::aside::seen_texts(&history);
     let inner = aside::chat_env(app, state, cancel, move || {
-        crate::chat::env::map_web_kit(app).billed_as(PURPOSE_READER_AI).search_in_memory(numbers.clone())
+        crate::chat::env::map_web_kit(app, seen.clone()).billed_as(PURPOSE_READER_AI).search_in_memory(numbers.clone())
     });
     let env = ReaderEnv { inner };
     let sink = |e: Event| room.event(e);

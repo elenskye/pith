@@ -16,27 +16,32 @@ pub(crate) fn run(data: &Path, studio: &Studio, who: Who<'_>, reference: &str, c
     let rev = draft_number(file).ok_or(Rejected::Invalid)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
     let (name, dir, _) = folder(studio, name, false)?;
-    let (record, _) = record::load(studio, &dir, &name, None, true)?;
+    let mut state = DeckState::new(&dir)?;
+    let (mut record, _) = record::load(studio, &dir, &name, None, true)?;
+    state.refresh()?;
+    record::check_draft_name(&state, &name, &mut record, rev)?;
     let draft = record.draft.as_ref().filter(|d| d.current.revision == rev)
         .ok_or_else(|| stale(&name, record.draft.as_ref()))?;
     let bytes = checked(&record::draft_path(&dir, rev), &draft.current.sha)?;
-    commit(data, studio, who, &dir, &name, record, &bytes, cancel)
+    commit(data, studio, who, &mut state, &name, record, &bytes, cancel)
 }
 
 pub(crate) fn import(data: &Path, studio: &Studio, who: Who<'_>, deck: &str, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
     let (name, dir, created) = folder(studio, name, true)?;
+    let mut state = DeckState::new(&dir)?;
     let result = (|| {
         let (record, _) = record::load(studio, &dir, &name, None, true)?;
+        state.refresh()?;
         if !versions(&dir, &name)?.is_empty() || !record.versions.is_empty() || record.draft.is_some() {
             return Err(Rejected::Refused("已有的稿在草稿上改，或换个名字。".into()));
         }
         // 先存空记录，孤儿留底只占版号。
-        record::save(&dir, &record)?;
-        commit(data, studio, who, &dir, &name, record, bytes, cancel)
+        state.save(&record)?;
+        commit(data, studio, who, &mut state, &name, record, bytes, cancel)
     })();
-    if result.is_err() && created && fs::read_dir(&dir)?.all(|e| e.is_ok_and(|e| e.file_name() == ".pith")) {
+    if result.is_err() && created && state.matches(&dir) && fs::read_dir(&dir)?.all(|e| e.is_ok_and(|e| e.file_name() == ".pith")) {
         let _ = fs::remove_dir_all(dir.join(".pith"));
         let _ = fs::remove_dir(&dir);
     }
@@ -44,7 +49,9 @@ pub(crate) fn import(data: &Path, studio: &Studio, who: Who<'_>, deck: &str, byt
 }
 
 #[allow(clippy::too_many_arguments)]
-fn commit(data: &Path, studio: &Studio, who: Who<'_>, dir: &Path, name: &str, record: Record, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
+fn commit(data: &Path, studio: &Studio, who: Who<'_>, state: &mut DeckState, name: &str, record: Record, bytes: &[u8], cancel: &Cancel) -> Result<Published, Rejected> {
+    let dir = state.dir.clone();
+    let dir = dir.as_path();
     let version = record::next_version(dir, name, &record)?;
     let file = format!("{name}-v{version}.pptx");
     let mut v = Version::from_bytes(version, &file, bytes, cancel)?;
@@ -64,19 +71,20 @@ fn commit(data: &Path, studio: &Studio, who: Who<'_>, dir: &Path, name: &str, re
     let id = entry.id.clone();
     #[cfg(test)]
     super::tests::hook("before_files")?;
+    state.check()?;
     let pristine = record::internal(dir, "pristine", true)?.join(&file);
     let pith = dir.join(".pith");
     let stage = stage(&pith, bytes, "tmp", 0o644)?;
     let target = dir.join(&file);
-    let backup = match super::stage(pristine.parent().unwrap(), bytes, "tmp", 0o644) {
+    let backup = match state.check().and_then(|()| super::stage(pristine.parent().unwrap(), bytes, "tmp", 0o644)) {
         Ok(path) => path,
-        Err(e) => { let _ = fs::remove_file(stage); return Err(e); }
+        Err(e) => { state.remove_staged(&stage); return Err(e); }
     };
-    let linked = fs::hard_link(&backup, &pristine);
-    let _ = fs::remove_file(backup);
+    let linked = state.check().and_then(|()| fs::hard_link(&backup, &pristine).map_err(|e| Rejected::Failed(format!("存不了留底：{e}"))));
+    state.remove_staged(&backup);
     if let Err(e) = linked {
-        let _ = fs::remove_file(stage);
-        return Err(Rejected::Failed(format!("存不了留底：{e}")));
+        state.remove_staged(&stage);
+        return Err(e);
     }
     #[cfg(test)]
     super::tests::hook("after_pristine")?;
@@ -87,20 +95,24 @@ fn commit(data: &Path, studio: &Studio, who: Who<'_>, dir: &Path, name: &str, re
     let pending = Pending { entry, before: Box::new(record.clone()), publish: Some(version),
         stage: Some(stage.file_name().unwrap().to_string_lossy().into_owned()), base_sha: observed.clone() };
     let linked = std::cell::Cell::new(false);
-    let result = record::commit(data, studio, dir, next, pending, || {
+    let result = record::commit(data, studio, state, next, pending, |state| {
         if cancel.is_cancelled() { return Err(Rejected::Failed("已取消。".into())); }
         #[cfg(test)]
         super::tests::hook("before_link")?;
+        state.check()?;
         gate::check(dir, name, &record, base, rev, (observed.as_deref(), None), cancel)?;
+        state.check()?;
         fs::hard_link(&stage, &target).map_err(|e| Rejected::Failed(format!("交不了稿（需要文件系统支持硬链接，且同名文件不能已存在）：{e}")))?;
         linked.set(true);
         #[cfg(test)]
         super::tests::hook("after_link")?;
+        state.check()?;
         gate::check(dir, name, &record, base, rev, (observed.as_deref(), Some(version)), cancel)?;
         Ok(())
-    }, || {
+    }, |current| {
         if !linked.get() { return Ok(false); }
-        reclaim(&target, &pith, &id, Some(&stage), &sha(bytes))
+        reclaim(&current.join(&file), &current.join(".pith"), &id,
+            Some(&current.join(stage.strip_prefix(dir).unwrap())), &sha(bytes))
     });
     result?;
     Ok(Published { reference: canonical_ref(name, Kind::Version(version)), version, entry: id })

@@ -55,6 +55,16 @@ pub fn describe_item(c: &rusqlite::Connection, id: i64) -> Result<String, String
     Ok(lines.join("\n"))
 }
 
+/// 接着答的一回（ASK 卡、确认卡之后）：这条回答已经记下的改草稿行（稿名 → 日志条目），
+/// 后面接着改同一份稿并进原来那一条（`decks::Who::merge` 按日志编号认，稿中途改了名也并得上；
+/// 草稿被别家改过时 `draft::write` 照旧另起一条）
+pub(crate) fn deck_entries_of(old: Option<&Value>) -> std::collections::HashMap<String, String> {
+    old.and_then(|o| o["changes"].as_array()).into_iter().flatten()
+        .filter(|row| row["tool"] == "deck_draft" && row["undone"] != true)
+        .filter_map(|row| Some((row["undo"]["deck"].as_str()?.to_string(), row["undo"]["entry"].as_str()?.to_string())))
+        .collect()
+}
+
 /// Agent 的工具碰到的外面：数据库、本机模型、联网（不碰 Tauri：App 和真实验收共用这一套）
 pub struct ChatEnv<'a> {
     pub state: &'a AppState,
@@ -313,10 +323,10 @@ impl ChatEnv<'_> {
         Ok(())
     }
 
-    /// `read_notebook`、撤销（`project::act`）；撤销要问站主的弹卡（`choose`）
+    /// `read_notebook`、撤销（`project::act`）；撤销要问站主的弹卡（`choose`）。
+    /// 普通对话（没有项目）只有撤销，撤的是写进 Studio 的那几行，项目文件那一半没有
     fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files, interactive: bool) -> Result<crate::project::act::Said, String> {
-        let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
-        let conv = self.conversation.as_deref().ok_or("这段对话不在项目里。")?;
+        let conv = self.conversation.as_deref().ok_or(if self.project.is_some() { "这段对话不在项目里。" } else { "这里撤销不了。" })?;
         let _write = if name == "undo_round" {
             let write = held(&self.file_write);
             if self.cancel.load(Ordering::SeqCst) {
@@ -325,8 +335,9 @@ impl ChatEnv<'_> {
             self.hold()?;
             Some(write)
         } else { None };
-        let none = crate::project::undo::Recorder::new(&self.state.paths.root, &p.uid, Vec::new());
-        let last = || self.state.with_db(|c| store::last_step(c, conv));
+        let none = crate::project::undo::Recorder::new(&self.state.paths.root, self.project.as_ref().map_or(conv, |p| p.uid.as_str()), Vec::new());
+        let files_too = self.project.is_some();
+        let last = || self.state.with_db(|c| store::last_step_of(c, conv, files_too));
         let mark = |id: i64| self.state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
         let undo_change = |change: &str| super::perms::undo_change(self.state, conv, change);
         let choose = |card: &AskCard| self.choose(card);
@@ -377,11 +388,13 @@ impl ChatEnv<'_> {
                     break;
                 }
                 let mut said = caller.call(name, &real, vision, &stop, Some(&confirm))?;
+                attachment_kept(f, input, &said)?;
                 // 站主刚在改动卡上点过头：只拍快照，不再问撤不撤得回
                 let (placed, artifacts) = crate::project::write::place(f, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|_| {
                     if !crate::engines::has(name) {
                         return Err(harness::perms::disabled(name));
                     }
+                    self.studio_kept(f)?;
                     self.before_change();
                     Ok(())
                 })?;
@@ -410,6 +423,7 @@ impl ChatEnv<'_> {
     /// （被忽略的、没有 git 时没有记录器的盖不住）。盖不住就是撤不回的改动（规则 4）：子代理不写；
     /// 主对话照不能撤的写工具（`harness::perms`：只给 Ask）先出改动卡，站主勾了才写
     fn before_write(&self, f: &crate::project::read::Files, replaced: &[std::path::PathBuf], tool: &str, interactive: bool) -> Result<(), String> {
+        self.studio_kept(f)?;
         self.before_change();
         let bare: Vec<String> = replaced.iter().filter(|p| !self.undo.as_ref().is_some_and(|u| u.covers(p))).map(|p| f.rel(p)).collect();
         if bare.is_empty() {
@@ -434,8 +448,30 @@ impl ChatEnv<'_> {
         if !crate::engines::has(tool) {
             return Err(harness::perms::disabled(tool));
         }
-        Ok(())
+        self.studio_kept(f)
     }
+
+    /// 项目写回提交前：Studio 还是这一回开始时那一个（项目的边界、封着的 `Decks/` 都按它判过）
+    fn studio_kept(&self, f: &crate::project::read::Files) -> Result<(), String> {
+        match &f.studio {
+            Some(s) if self.state.studio() != *s => Err("Studio 换了位置，重新来一次。".into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// 经 `ATT-n` 调的写工具没写 save_as、会换掉原件：原件在项目能改的地方就退回（附件只读），说清它在项目里的路径。
+/// 原件在项目外的照旧另存进主文件夹（`project::write::place`）
+pub(crate) fn attachment_kept(f: &crate::project::read::Files, input: &Value, said: &crate::engines::Said) -> Result<(), String> {
+    let Some(id) = input.get("file").and_then(Value::as_str).map(str::trim).filter(|id| id.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("ATT-"))) else { return Ok(()) };
+    let Some(src) = said.source.as_deref().filter(|_| said.save_as.is_none() && said.outputs.len() == 1) else { return Ok(()) };
+    let ext = |p: &std::path::Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
+    if src.is_file() && ext(src) == ext(std::path::Path::new(&said.outputs[0].filename))
+        && f.resolve_write(&src.to_string_lossy()).is_ok_and(|p| p == src)
+    {
+        return Err(format!("{id} 只读；它是项目里的 `{}`，要改用这个路径。", f.rel(src)));
+    }
+    Ok(())
 }
 
 impl Env for ChatEnv<'_> {
@@ -534,6 +570,9 @@ impl Env for ChatEnv<'_> {
         interactive: bool,
     ) -> Result<crate::project::act::Said, String> {
         use crate::project::act::Said;
+        if name == "undo_round" && self.project.is_none() {
+            return self.act(name, input, vision, &crate::project::read::Files::new(Vec::new()), interactive);
+        }
         let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
         let f = self.files.as_deref().ok_or_else(|| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
         if crate::project::act::NAMES.contains(&name) {
@@ -608,14 +647,14 @@ impl Env for ChatEnv<'_> {
                 }
             }
             let key = decks::normalized(deck);
-            let merge = held(&self.deck_entries).get(&key).cloned();
+            let merge: Vec<String> = held(&self.deck_entries).values().cloned().collect();
             if self.state.studio() != studio { return Err("Studio 换了位置，重新来一次。".into()); }
             let target = if name == "ppt_create" {
                 Target::Create { deck: &reference, template: input["template"].as_str().unwrap_or("Pith 默认") }
             } else { Target::Edit { file: &reference } };
             let mut said = None;
             let drafted = crate::net::linked(self.cancel, |cancel| decks::draft::write(
-                &self.state.paths.root, &studio, Who { client: "pith", model, merge: merge.as_deref() },
+                &self.state.paths.root, &studio, Who { client: "pith", model, merge: &merge },
                 target, cancel, preview, |file| {
                     let mut out = caller.call_with_file(name, input, vision, &stop, confirm, file.map(|p| (reference.as_str(), p)))?;
                     let bytes = if preview || out.outputs.is_empty() { Vec::new() }
@@ -639,11 +678,11 @@ impl Env for ChatEnv<'_> {
             said.text.push_str(&format!("\n\n草稿引用：`{}`（{base}）。接着用这个引用读、改，做完用 pith_deck_publish 交稿。", drafted.reference));
             for note in drafted.notices { said.text.push_str(&format!("\n{note}")); }
             said.data["draft"] = json!(drafted.reference);
-            held(&self.deck_entries).insert(key, drafted.entry.clone());
             if drafted.new_entry {
                 said.change = Some(Row { id: drafted.entry.clone(), tool: "deck_draft".into(), summary: format!("改草稿 · {deck}"),
-                    undoable: true, undo: json!({"kind":"studio","entry":drafted.entry}), ..Default::default() });
+                    undoable: true, undo: json!({"kind":"studio","entry":drafted.entry,"deck":key}), ..Default::default() });
             }
+            held(&self.deck_entries).insert(key, drafted.entry.clone());
             return Ok(said);
         }
         if writes && self.files.is_none() {
@@ -681,6 +720,7 @@ impl Env for ChatEnv<'_> {
         }
         let mut said = caller.call(name, input, vision, &stop, confirm)?;
         if let Some(f) = self.files.as_deref().filter(|_| writes && !said.outputs.is_empty()) {
+            attachment_kept(f, input, &said)?;
             let _write = if _write.is_none() {
                 let write = held(&self.file_write);
                 if stop() {
@@ -943,15 +983,15 @@ pub(super) fn web_kit(app: &AppHandle, conversation: &str, gate: Option<(Arc<Mut
     })
 }
 
-/// 导图小窗的联网工具（3.4.0 第 6 期，`maps::ai`）：没有对话（不登记网址、不连到哪段对话），问不了站主
+/// 导图小窗的联网工具（3.4.0 第 6 期，`maps::ai`）：没有数据库对话（网址只在小窗里记），问不了站主
 /// （过门槛的不调），花费记 `map_ai`（用量页「导图」，和小窗的模型算同一个 24 小时合计）
-pub(crate) fn map_web_kit(app: &AppHandle) -> crate::web::Web {
+pub(crate) fn map_web_kit(app: &AppHandle, seen: Vec<String>) -> crate::web::Web {
     let state: tauri::State<AppState> = app.state();
     crate::web::kit(&crate::web::Setup {
         root: &state.paths.root,
         real: crate::agent::use_real_model(),
         conversation: None,
-        seen: Vec::new(),
+        seen,
         keys: Some(Arc::new(AppKeys(app.clone()))),
         approve: None,
         any_url: false,
@@ -1143,7 +1183,7 @@ exit "$status"
         let out = env.engine("ppt_pages", &json!({"file":"汇报.pptx","show":["images","overview"]}), false, false, "test").unwrap();
         assert!(out.images.is_empty(), "不能看图的模型只做体检");
         let round = env.undo.as_ref().unwrap().finish().unwrap();
-        assert_eq!(crate::project::undo::undo(&state.paths.root, &round, false).unwrap(), crate::project::undo::Undone::Done(1));
+        assert_eq!(crate::project::undo::undo(&state.paths.root, None, &round, false).unwrap(), crate::project::undo::Undone::Done(1));
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let deck = studio.decks().join("汇报");
         std::fs::create_dir(&deck).unwrap();
@@ -1400,6 +1440,194 @@ exit "$status"
         assert!(tool(&env, "pith_decks", &read).data["draft"].is_null());
         assert!(env.pen.lock().unwrap().is_none());
         assert_eq!(std::fs::read_dir(&project).unwrap().count(), 2);
+    }
+
+    /// 普通对话的 `undo_round`：撤上一回写进 Studio 的那几行（草稿、交稿），交稿后照撤稿的规矩；
+    /// 接着答的一回（ASK 卡之后）接着改同一份草稿并进原来那一条，中间被别家改过的另起一条
+    #[test]
+    fn plain_chat_undo_round_and_resumed_drafts_merge() {
+        use harness::perms::Level;
+        let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else { return };
+        let catalog = Arc::new(catalog);
+        let dir = crate::db::tests::temp_dir("env-plain-undo");
+        let state = AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+        let studio = state.studio();
+        let now = "2026-12-21T10:00:00.000Z";
+        let conv = state.with_db(|c| store::create(c, "汇报", now)).unwrap();
+        state.with_db(|c| super::super::perms::set_in(c, "deck_draft", Level::Auto)).unwrap();
+        let scope = crate::engines::Scope { files: None, decks: Some(studio.clone()), attachments: Vec::new() };
+        let cancel = AtomicBool::new(false);
+        let env_with = |entries: std::collections::HashMap<String, String>| ChatEnv {
+            state: &state, app: None, conversation: Some(conv.clone()), cancel: &cancel,
+            backfill: Box::new(|| {}), make_web: Box::new(|_| panic!("不该调 web")),
+            web: Default::default(), silent_web: Default::default(),
+            make_engine: Box::new(|| crate::engines::Caller {
+                catalog: catalog.clone(), resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, id))),
+                mathpix: Box::new(|| None), meter: None, images: dir.join("images"), ledger: Some("off".into()),
+            }),
+            engine: Default::default(), project: None, files: None, gate: None, undo: None,
+            pen: Default::default(), file_write: Default::default(), deck_entries: Mutex::new(entries), title: "汇报".into(),
+        };
+        let create = json!({"deck":"Cafe","template":"Skills/pith-ppt/templates/Pith 默认.pptx","name":"汇报.pptx","pages":[{"layout":"封面","fill":[{"slot":"标题","text":"原稿"}]}]});
+        let edit = |file: &Value, before: &str, after: &str| json!({"file":file,"edits":[{"action":"replace_text","expect":before,"text":after}]});
+        // 存成一条回答：这一回的改动行
+        let answer = |rows: Vec<Value>| state.with_db(|c| store::add_message_id(c, &conv, "pith", &json!({"text": "好了", "changes": rows}), now)).unwrap();
+        let row = |change: harness::perms::Row| serde_json::to_value(change).unwrap();
+        let undo = |env: &ChatEnv<'_>| env.project("undo_round", &json!({}), false, true).map(|s| s.text);
+        let draft = |env: &ChatEnv<'_>| env.pith("pith_decks", &json!({"deck":"Cafe"}), false, "test").unwrap().data["draft"]["reference"].clone();
+        let mut tb = Toolbox::for_chat_with(catalog.clone(), false);
+        state.with_db(|c| super::super::run::preload_undo(c, &conv, &mut tb)).unwrap();
+        assert!(!tb.has("undo_round"), "没有能撤的不预带");
+
+        // 出草稿 → 下一回撤：回到没有草稿（走工具箱，和模型调的同一条路）
+        let first = env_with(Default::default());
+        let made = first.engine("ppt_create", &create, false, false, "test").unwrap().change.unwrap();
+        assert_eq!(made.undo["deck"], "cafe");
+        answer(vec![row(made)]);
+        state.with_db(|c| super::super::run::preload_undo(c, &conv, &mut tb)).unwrap();
+        assert!(tb.has("undo_round"));
+        let next = env_with(Default::default());
+        let model = crate::gateway::mock::MockModel::scripted(crate::gateway::catalog::model("anthropic/claude-sonnet-5-5").unwrap(), vec![]);
+        let meter = crate::gateway::meter::Meter::new(&dir, 10.0);
+        let ctx = harness::Ctx { model: &model, effort: None, meter: &meter, conversation: Some(&conv), env: &next,
+            cancel: &cancel, sink: &|_| {}, limits: Default::default() };
+        let out = tb.run_all(&ctx, &[("1".into(), "undo_round".into(), json!({}))], &[], "chat").remove(0);
+        assert!(!out.is_error && out.output.contains("Studio 的 1 步"), "{}", out.output);
+        assert!(draft(&next).is_null());
+        assert!(undo(&next).unwrap_err().contains("没有能撤销的改动"));
+        let mut tb = Toolbox::for_chat_with(catalog.clone(), false);
+        state.with_db(|c| super::super::run::preload_undo(c, &conv, &mut tb)).unwrap();
+        assert!(!tb.has("undo_round"), "都撤过了不再预带");
+
+        // 改草稿两回，撤一回只退一回
+        let a = env_with(Default::default());
+        let one = a.engine("ppt_create", &create, false, false, "test").unwrap();
+        let r_one = one.data["draft"].clone();
+        answer(vec![row(one.change.unwrap())]);
+        let b = env_with(Default::default());
+        let two = b.engine("ppt_edit", &edit(&r_one, "原稿", "二稿"), false, false, "test").unwrap();
+        assert_eq!(draft(&b), two.data["draft"]);
+        answer(vec![row(two.change.unwrap())]);
+        assert!(undo(&b).unwrap().contains("Studio 的 1 步"));
+        assert_eq!(draft(&b), r_one);
+
+        // 交稿后的回合：PowerPoint 开着、成品改过时不撤，说清楚；都好了照撤
+        let c = env_with(Default::default());
+        let published = c.pith("pith_deck_publish", &json!({"draft":r_one}), false, "test").unwrap();
+        let entry = published.data["log_id"].as_str().unwrap().to_string();
+        answer(vec![json!({"id": entry, "tool": "pith_deck_publish", "summary": "交稿 · Cafe", "undoable": true, "undo": {"kind": "studio", "entry": entry}})]);
+        let version = studio.decks().join("Cafe/Cafe-v1.pptx");
+        let original = std::fs::read(&version).unwrap();
+        let lock = studio.decks().join("Cafe/~$Cafe-v1.pptx");
+        std::fs::write(&lock, b"lock").unwrap();
+        let locked = undo(&c).unwrap_err();
+        assert!(locked.contains("PowerPoint") && locked.contains("没撤成"), "{locked}");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::write(&version, b"changed").unwrap();
+        let edited = undo(&c).unwrap_err();
+        assert!(edited.contains("后来又改过"), "{edited}");
+        std::fs::write(&version, &original).unwrap();
+        assert!(undo(&c).unwrap().contains("Studio 的 1 步"));
+        assert!(!version.exists());
+        assert_eq!(draft(&c), r_one);
+        // 剩下出草稿的那一回（改草稿那一回撤过了）
+        assert!(undo(&c).unwrap().contains("Studio 的 1 步"));
+        assert!(draft(&c).is_null());
+        assert!(undo(&c).is_err());
+
+        // 接着答：改草稿 → ASK 卡（存下半条）→ 接着跑再改同一份，日志只有一条、回答只有一行、一次撤到底
+        let logs = || crate::notes::log::entries(&studio).unwrap().len();
+        let before = logs();
+        let asked = env_with(Default::default());
+        let out = asked.engine("ppt_create", &create, false, false, "test").unwrap();
+        let reference = out.data["draft"].clone();
+        let message = answer(vec![row(out.change.unwrap())]);
+        let (_, old) = state.with_db(|c| store::message_body(c, message)).unwrap();
+        let resumed = env_with(deck_entries_of(Some(&old)));
+        let merged = resumed.engine("ppt_edit", &edit(&reference, "原稿", "续写"), false, false, "test").unwrap();
+        assert!(merged.change.is_none());
+        assert_eq!(logs(), before + 1);
+        assert!(undo(&resumed).unwrap().contains("Studio 的 1 步"));
+        assert!(draft(&resumed).is_null());
+
+        // 中间被别家接着改过：另起一条
+        let asked = env_with(Default::default());
+        let out = asked.engine("ppt_create", &create, false, false, "test").unwrap();
+        let reference = out.data["draft"].clone();
+        let message = answer(vec![row(out.change.unwrap())]);
+        let other = env_with(Default::default());
+        let theirs = other.engine("ppt_edit", &edit(&reference, "原稿", "别家"), false, false, "test").unwrap();
+        assert!(theirs.change.is_some());
+        let (_, old) = state.with_db(|c| store::message_body(c, message)).unwrap();
+        let resumed = env_with(deck_entries_of(Some(&old)));
+        let before = logs();
+        assert!(resumed.engine("ppt_edit", &edit(&theirs.data["draft"], "别家", "续写"), false, false, "test").unwrap().change.is_some());
+        assert_eq!(logs(), before + 1);
+
+        // 接着答之前站主在 Finder 里给稿改了名：照样并进原来那一条，回答下面照样撤
+        let asked = env_with(Default::default());
+        let mocha = json!({"deck":"Mocha","template":"Skills/pith-ppt/templates/Pith 默认.pptx","name":"汇报.pptx","pages":[{"layout":"封面","fill":[{"slot":"标题","text":"原稿"}]}]});
+        let out = asked.engine("ppt_create", &mocha, false, false, "test").unwrap();
+        let reference = out.data["draft"].as_str().unwrap().replace("Decks/Mocha/", "Decks/Latte/");
+        let message = answer(vec![row(out.change.unwrap())]);
+        std::fs::rename(studio.decks().join("Mocha"), studio.decks().join("Latte")).unwrap();
+        let (_, old) = state.with_db(|c| store::message_body(c, message)).unwrap();
+        let resumed = env_with(deck_entries_of(Some(&old)));
+        let before = logs();
+        // 改名后第一次拿草稿引用来改先退回一次，说清原来叫什么（`decks::record::check_draft_name`）
+        let asked = resumed.engine("ppt_edit", &edit(&json!(reference), "原稿", "续写"), false, false, "test").unwrap_err();
+        assert!(asked.contains("原来叫 Mocha"), "{asked}");
+        let merged = resumed.engine("ppt_edit", &edit(&json!(reference), "原稿", "续写"), false, false, "test").unwrap();
+        assert!(merged.change.is_none());
+        assert_eq!(logs(), before + 1, "只多一条改名");
+        assert!(undo(&resumed).unwrap().contains("Studio 的 1 步"));
+        assert!(resumed.pith("pith_decks", &json!({"deck":"Latte"}), false, "test").unwrap().data["draft"].is_null());
+    }
+
+    #[test]
+    fn resumed_deck_entries_skip_undone_and_old_rows() {
+        let old = json!({"changes": [
+            {"id": "a", "tool": "deck_draft", "undo": {"kind": "studio", "entry": "a", "deck": "cafe"}},
+            {"id": "b", "tool": "deck_draft", "undone": true, "undo": {"kind": "studio", "entry": "b", "deck": "茶"}},
+            {"id": "c", "tool": "deck_draft", "undo": {"kind": "studio", "entry": "c"}},
+            {"id": "d", "tool": "pith_deck_publish", "undo": {"kind": "studio", "entry": "d", "deck": "书"}},
+            {"id": "e", "tool": "deck_draft", "undo": {"kind": "studio", "entry": "e", "deck": "cafe"}},
+        ]});
+        let entries = deck_entries_of(Some(&old));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries["cafe"], "e", "同一份稿取最后一行");
+        assert!(deck_entries_of(None).is_empty());
+    }
+
+    /// 回答中途 Studio 换了位置：项目写回（对话和委派同一条）提交前拦下，一份都不写
+    #[test]
+    fn project_writes_stop_when_the_studio_moved_mid_answer() {
+        let dir = crate::db::tests::temp_dir("env-studio-moved");
+        let root = dir.canonicalize().unwrap();
+        let proj_dir = root.join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let state = AppState::init(crate::paths::DataPaths::new(root.join("data")));
+        let cancel = AtomicBool::new(false);
+        let mut files = crate::project::read::Files::new(vec![(proj_dir.clone(), true)]);
+        files.studio = Some(state.studio());
+        let files = Arc::new(files);
+        let env = ChatEnv {
+            state: &state, app: None, conversation: None, cancel: &cancel,
+            backfill: Box::new(|| {}), make_web: Box::new(|_| panic!("不该调 web")),
+            web: std::sync::OnceLock::new(), silent_web: std::sync::OnceLock::new(),
+            make_engine: Box::new(|| panic!("不该调引擎")), engine: std::sync::OnceLock::new(),
+            project: None, files: Some(files.clone()), gate: None, undo: None,
+            pen: Mutex::new(None), file_write: Mutex::new(()), deck_entries: Default::default(), title: "测试".into(),
+        };
+        let write = |name: &str| crate::project::write::place(&files, &[crate::engines::Output {
+            filename: name.into(), mime_type: "text/plain".into(), bytes: b"new".to_vec(),
+        }], None, Some(name), &|replaced| env.before_write(&files, replaced, "txt_edit", false));
+        write("a.txt").unwrap();
+        state.with_db(|c| crate::metadata::put_setting(c, crate::studio::HOME_KEY, proj_dir.join("Studio").to_str())).unwrap();
+        let err = write("b.txt").unwrap_err();
+        state.with_db(|c| crate::metadata::put_setting(c, crate::studio::HOME_KEY, None)).unwrap();
+        assert!(err.contains("Studio 换了位置，重新来一次。"), "{err}");
+        assert!(proj_dir.join("a.txt").is_file() && !proj_dir.join("b.txt").exists());
     }
 
     /// 引擎写回之前看快照盖不盖得住要换掉的那份：被忽略的、没有记录器（没 git）的盖不住，

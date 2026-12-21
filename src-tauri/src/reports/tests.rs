@@ -1489,3 +1489,27 @@ fn reports_gate_waits_for_twenty_one_changes_and_remembers_file_sha() {
     assert_eq!(rec.get(1).unwrap().read_back, Some(record::sha256_hex(&edited)));
     assert_eq!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().version, 2);
 }
+
+/// 坏记录另存的那份是指向别处（Decks 成品、记录）的软链接或硬链接：只换掉这个名字，链接指的文件原样
+#[test]
+fn broken_record_backup_never_writes_through_links() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = temp_dir("report-bad-link");
+    let dir = tmp.join("R");
+    fs::create_dir_all(dir.join(".pith")).unwrap();
+    fs::write(dir.join(".pith/record.json"), b"{broken").unwrap();
+    let victim = tmp.join("A-v1.pptx");
+    let bad = dir.join(".pith/record.json.bad");
+    fs::write(&victim, b"deck").unwrap();
+    std::os::unix::fs::symlink(&victim, &bad).unwrap();
+    assert!(record::load(&dir).unwrap().is_none());
+    assert_eq!(fs::read(&victim).unwrap(), b"deck");
+    assert!(fs::symlink_metadata(&bad).unwrap().is_file());
+    assert_eq!(fs::read(&bad).unwrap(), b"{broken");
+    fs::remove_file(&bad).unwrap();
+    fs::hard_link(&victim, &bad).unwrap();
+    assert!(record::load(&dir).unwrap().is_none());
+    assert_eq!(fs::read(&victim).unwrap(), b"deck");
+    assert_eq!(fs::read(&bad).unwrap(), b"{broken");
+    assert_eq!(fs::metadata(&victim).unwrap().nlink(), 1);
+}

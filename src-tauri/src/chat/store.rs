@@ -383,7 +383,13 @@ pub fn last_round(
 
 /// 「撤销这一回」要撤的（`project::act`）：最近一条还有没撤的改动的回答——项目文件那一回（`undo`），
 /// 和 Pith 工具写进 Studio 的那几行（`changes[].undo.kind == "studio"`）
+#[cfg(test)]
 pub fn last_step(c: &Connection, uid: &str) -> Result<Option<crate::project::act::Step>, String> {
+    last_step_of(c, uid, true)
+}
+
+/// 同 [`last_step`]；`files` 为假（普通对话）时不认项目文件那一回，只找 Studio 的几行
+pub fn last_step_of(c: &Connection, uid: &str, files: bool) -> Result<Option<crate::project::act::Step>, String> {
     let id = conv_id(c, uid)?;
     let mut st = c.prepare("SELECT id, body FROM messages WHERE conversation_id = ?1 AND body LIKE '%\"undo\"%' ORDER BY position DESC").map_err(err)?;
     let rows = st
@@ -392,7 +398,7 @@ pub fn last_step(c: &Connection, uid: &str) -> Result<Option<crate::project::act
     for row in rows {
         let (id, body) = row.map_err(err)?;
         let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-        let round = serde_json::from_value::<crate::project::undo::Round>(body["undo"].clone()).ok().filter(|r| !r.undone);
+        let round = serde_json::from_value::<crate::project::undo::Round>(body["undo"].clone()).ok().filter(|r| files && !r.undone);
         let studio: Vec<String> = body["changes"].as_array().into_iter().flatten()
             .filter(|row| row["undo"]["kind"] == "studio" && row["undone"] != true && row["undoable"] != false)
             .filter_map(|row| row["id"].as_str().map(str::to_string))

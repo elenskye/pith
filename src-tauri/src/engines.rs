@@ -490,6 +490,18 @@ impl Caller<'_> {
                 yes = true;
             }
         }
+        // 确认卡回来以后、调引擎以前：附件再过一遍边界（卡出来期间原路径可能被换成指到别处的链接）
+        let recheck = || -> Result<(), String> {
+            for (id, path) in &files {
+                if id.to_ascii_uppercase().starts_with("ATT-") && (self.resolve)(id)? != *path {
+                    return Err(format!("{id} 在确认期间变了，没有调。"));
+                }
+            }
+            Ok(())
+        };
+        if yes {
+            recheck()?;
+        }
         let _ocr = ocr_turn(name, &input, cancelled)?;
         // 起不来、输出读不懂的错里可能带真路径：也换回编号
         let run = |yes: bool| engine.call(name, &input, &context, &Options { yes, cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files));
@@ -504,6 +516,7 @@ impl Caller<'_> {
                 if !ask(&crate::harness::AskCard::spend("花钱", &format!("{name} 这一次要花钱"), &why)) {
                     return Err(format!("这一次要先问站主才能花（{why}），站主没答应，没有调。"));
                 }
+                recheck()?;
                 match run(true)? {
                     Called::Done(d) => d,
                     Called::Failed(e) => return Err(said(&e, &files)),
@@ -746,7 +759,7 @@ fn resolve_other(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scop
             && path.extension().is_some_and(|e| matches!(e.to_string_lossy().to_ascii_lowercase().as_str(), "heic" | "heif" | "tif" | "tiff" | "webp"))
         {
             let snapshot = crate::gateway::images::file(&paths.chat_images, &image.sha256, &image.media_type);
-            if !snapshot.is_file() {
+            if !std::fs::symlink_metadata(&snapshot).is_ok_and(|m| m.is_file()) {
                 return Err(format!("附件「{}」的图片找不到了，请站主重新拖进来。", r.title));
             }
             return Ok(snapshot);
@@ -1047,6 +1060,48 @@ mod tests {
 
         let denied = caller.call("pdf_redact", &json!({ "file": "a.pdf" }), false, &|| false, Some(&|_| false)).unwrap_err();
         assert!(denied.contains("站主没让做 pdf_redact"), "{denied}");
+    }
+
+    /// 确认卡出来期间附件原路径被换掉：卡回来以后再过一遍附件的边界，过不了、指到别处的都不调
+    #[test]
+    fn attachments_are_checked_again_after_the_confirm_card() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let Some(installed) = installed_for_tests(false, Some("off".into())) else {
+            return;
+        };
+        let mut s = spec("pdf_redact", "pdf", json!({ "kind": "free" }), "new_bytes");
+        s.spec.confirm = engine_core::tool::Confirm::Always;
+        let m = Manifest { version: "9.9.9".into(), features: Map::new(), tools: vec![s], skipped: Vec::new() };
+        let catalog = Arc::new(Catalog::from_manifest(installed.engine, &m, false).unwrap());
+        let dir = crate::db::tests::temp_dir("engine-confirm-recheck");
+        let pdf = dir.join("a.pdf");
+        std::fs::write(&pdf, b"%PDF").unwrap();
+        // 0：没换；1：换成禁区（附件检查报错）；2：换成别的文件
+        let mode = Arc::new(AtomicU8::new(0));
+        let swapped = Arc::new(AtomicU8::new(0));
+        let (seen, other) = (swapped.clone(), dir.join("b.pdf"));
+        let caller = Caller {
+            catalog,
+            resolve: Box::new(move |_| match seen.load(Ordering::SeqCst) {
+                0 => Ok(pdf.clone()),
+                1 => Err("附件「a.pdf」读不了。这个位置的文件不能附进对话。".into()),
+                _ => Ok(other.clone()),
+            }),
+            mathpix: Box::new(|| None),
+            meter: None,
+            images: dir.join("images"),
+            ledger: Some("off".into()),
+        };
+        for (m, said) in [(1, "不能附进对话"), (2, "ATT-1 在确认期间变了")] {
+            mode.store(m, Ordering::SeqCst);
+            swapped.store(0, Ordering::SeqCst);
+            let ask = |_: &crate::harness::AskCard| {
+                swapped.store(mode.load(Ordering::SeqCst), Ordering::SeqCst);
+                true
+            };
+            let err = caller.call("pdf_redact", &json!({ "file": "ATT-1" }), false, &|| false, Some(&ask)).unwrap_err();
+            assert!(err.contains(said), "{err}");
+        }
     }
 
     #[test]

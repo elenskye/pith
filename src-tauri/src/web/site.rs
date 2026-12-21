@@ -1,4 +1,4 @@
-//! Tavily 爬站、列网址。爬站接口交回 Markdown 正文（可能截短），原样存为网页快照。
+//! Tavily 爬站、列网址。爬站接口交回 Markdown 正文（可能截短），首页对话存为网页快照，小窗只取正文。
 
 use std::sync::atomic::AtomicBool;
 
@@ -9,6 +9,12 @@ use super::{CallError, Web, call_metered, save_page, store};
 pub(crate) fn crawl(web: &Web, db: &impl crate::kb::Db, args: &Value, conversation: Option<&str>, cancel: &AtomicBool) -> Result<(Value, String), String> {
     let out = call_metered(web, db, "web_crawl", args, "爬网站", conversation, cancel).map_err(CallError::message)?;
     let results = out.data["results"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if web.in_memory() {
+        let urls: Vec<&str> = results.iter().filter_map(|r| r["url"].as_str()).collect();
+        for url in &urls { web.seen.add(url); }
+        return Ok((json!({"pages": results, "count": urls.len(), "blocks": [], "urls": urls, "provider": "Tavily"}),
+            format!("{}\n（只在这一窗参考，留出处写网址。）", crate::kb::cite::defang(&out.text))));
+    }
     let mut text = format!("爬到 {} 页（Tavily）。\n", results.len());
     let mut pages = Vec::new();
     let mut block_ids = Vec::new();
@@ -69,6 +75,7 @@ pub(crate) fn map(web: &Web, db: &impl crate::kb::Db, args: &Value, conversation
     let out = call_metered(web, db, "web_map", args, "列网址", conversation, cancel).map_err(CallError::message)?;
     let urls: Vec<&str> = out.data["urls"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     for url in &urls { web.seen.add(url); }
-    let text = format!("找到 {} 个网址（Tavily），要读哪页用 pith_web_fetch。\n{}", urls.len(), urls.join("\n"));
+    let next = if web.in_memory() { "要读正文可用 pith_web_crawl。" } else { "要读哪页用 pith_web_fetch。" };
+    let text = format!("找到 {} 个网址（Tavily），{next}\n{}", urls.len(), urls.join("\n"));
     Ok((json!({"url": out.data["url"], "count": urls.len(), "urls": urls}), text))
 }

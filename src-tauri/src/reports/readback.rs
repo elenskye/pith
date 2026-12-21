@@ -285,7 +285,6 @@ pub(crate) fn run(
     } else {
         entry.reading = Some(record::Reading { original_sha, user_sha, next });
     }
-    record::save_record(&dir, &record)?;
 
     let mut text = match against {
         Some(lower) => format!("【v{version} · {filename}】（这一版不是 Pith 排的，跟 v{lower} 的留底比）\n{}", out.text),
@@ -300,6 +299,10 @@ pub(crate) fn run(
             let _ = write!(text, "\n- {label} → {chapter}");
         }
     }
+    if !crate::harness::clear::fits(&text) {
+        return Err(Rejected::Refused(crate::decks::readback::TOO_LONG.into()));
+    }
+    record::save_record(&dir, &record)?;
 
     Ok(ReadbackOut { text, data: out.data })
 }

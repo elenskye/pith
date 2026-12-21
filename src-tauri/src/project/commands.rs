@@ -138,7 +138,7 @@ pub fn project_undo(
     };
     let round: super::undo::Round = serde_json::from_value(body["undo"].clone())
         .map_err(|_| "这一回没有改文件。".to_string())?;
-    match super::undo::undo(&state.paths.root, &round, force)? {
+    match super::undo::undo(&state.paths.root, Some(&state.studio()), &round, force)? {
         super::undo::Undone::Conflict(changed) => Ok(UndoReply {
             done: false,
             count: 0,

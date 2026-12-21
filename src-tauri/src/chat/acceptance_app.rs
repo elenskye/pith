@@ -16,7 +16,8 @@
 //! ```
 //!
 //! 其他环境变量：`PITH_ACCEPT_BUDGET`（这个数据目录的月上限，默认 18 美元）、`PITH_TURN_SECS`（一回最多等几秒，
-//! 模拟默认 180、真跑默认 2400）。导出的对话在 `<PITH_ACCEPT_DIR 的上一级>/out/<场景>.md`，项目建在 `…/projects/`。
+//! 模拟默认 180、真跑默认 2400）、`PITH_ATTACH_PDF`（`attach` 场景附的 PDF，默认 `local/samples/pdf/outline.pdf`，
+//! 至少 2 页；复制一份再附，原件不动）、`PITH_ATTACH_PNG`（`attach` 场景附的图，默认用 `qlmanage` 现画一张带大字的）。导出的对话在 `<PITH_ACCEPT_DIR 的上一级>/out/<场景>.md`，项目建在 `…/projects/`。
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tauri::Manager;
 
+use super::refs::Ref;
 use super::run::Runs;
 use super::store;
 use crate::AppState;
@@ -35,7 +37,7 @@ use crate::gateway::{Part, Provider};
 use crate::harness::ask::{Answer, AskCard, Picked};
 use crate::harness::perms::Level;
 
-const SCENES: [&str; 9] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research"];
+const SCENES: [&str; 11] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research", "attach", "decks"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
 fn ok<T>(what: &str, r: Result<T, String>) -> T {
@@ -98,6 +100,28 @@ fn reply_for(card: &AskCard) -> (Answer, String) {
             (a, format!("ASK 卡：{said}"))
         }
     }
+}
+
+/// 附件（拖进输入框的文件）：只带路径，编号、图由发送的命令填
+fn file_ref(path: &Path) -> Ref {
+    Ref { kind: "file".into(), uid: String::new(), title: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: Some(path.display().to_string()), image: None }
+}
+
+/// 打印用：这一句带了哪些附件
+fn attached(refs: &Option<Vec<Ref>>) -> String {
+    match refs.as_deref() {
+        Some(r) if !r.is_empty() => format!("  [附：{}]", r.iter().map(|r| r.title.as_str()).collect::<Vec<_>>().join("、")),
+        _ => String::new(),
+    }
+}
+
+/// 一回里调过的一次工具
+struct Call {
+    id: String,
+    name: String,
+    input: Value,
+    output: String,
+    error: bool,
 }
 
 /// 一个场景的小结
@@ -198,6 +222,11 @@ impl Driver {
         std::fs::create_dir_all(&studio).unwrap();
         let state = self.state();
         ok("Studio", state.with_db(|c| crate::studio::set_home(c, &state.paths.root, Some(&studio.display().to_string()))).map(|_| ()));
+        // App 只在启动时种内置技能和母版：这里换了 Studio 的位置，照启动时那样另开一个连接补种（先 Studio 写锁后库锁）
+        let conn = ok("开库", crate::db::open(&state.paths.library_db));
+        crate::studio::seed_skills(&conn, &state.paths.root);
+        drop(conn);
+        assert!(studio.join("Skills/pith-ppt/SKILL.md").is_file(), "内置技能没种进验收用的 Studio");
         self.check_models(budget);
     }
 
@@ -231,8 +260,13 @@ impl Driver {
     // ---------- 对话 ----------
 
     fn start(&self, text: &str, project: Option<&str>, command: Option<&str>) -> String {
-        println!("\n  > {}{text}", command.map(|c| format!("/{c} ")).unwrap_or_default());
-        let conv = ok("开对话", tauri::async_runtime::block_on(super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), project.map(str::to_string), command.map(str::to_string), None, None)));
+        self.start_with(text, project, command, None)
+    }
+
+    /// 开对话，这一句带着附件（`refs`，和界面拖入以后点发送走同一个命令）
+    fn start_with(&self, text: &str, project: Option<&str>, command: Option<&str>, refs: Option<Vec<Ref>>) -> String {
+        println!("\n  > {}{text}{}", command.map(|c| format!("/{c} ")).unwrap_or_default(), attached(&refs));
+        let conv = ok("开对话", tauri::async_runtime::block_on(super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), project.map(str::to_string), command.map(str::to_string), refs, None)));
         self.scene.borrow_mut().convs.push(conv.uid.clone());
         self.settle(&conv.uid);
         conv.uid
@@ -240,21 +274,64 @@ impl Driver {
 
     /// 发一句、等这一回结束
     fn say(&self, conv: &str, text: &str, command: Option<&str>) {
+        if let Err(e) = self.try_say(conv, text, command, None) {
+            panic!("发一句：{e}");
+        }
+    }
+
+    /// 发一句（可带附件）：发不出去的（附件被拦下）交回错误，这一句不存
+    fn try_say(&self, conv: &str, text: &str, command: Option<&str>, refs: Option<Vec<Ref>>) -> Result<(), String> {
         self.settle(conv);
-        println!("\n  > {}{text}", command.map(|c| format!("/{c} ")).unwrap_or_default());
+        println!("\n  > {}{text}{}", command.map(|c| format!("/{c} ")).unwrap_or_default(), attached(&refs));
         // 上一回刚收尾、位置还没放开：等一下再发
         let mut tries = 0;
         loop {
-            match tauri::async_runtime::block_on(super::commands::chat_send(self.h(), self.state(), self.app.state(), conv.into(), text.into(), command.map(str::to_string), None)) {
+            match tauri::async_runtime::block_on(super::commands::chat_send(self.h(), self.state(), self.app.state(), conv.into(), text.into(), command.map(str::to_string), refs.clone())) {
                 Ok(_) => break,
                 Err(e) if e == super::run::BUSY && tries < 20 => {
                     tries += 1;
                     self.settle(conv);
                 }
-                Err(e) => panic!("发一句：{e}"),
+                Err(e) => return Err(e),
             }
         }
         self.settle(conv);
+        Ok(())
+    }
+
+    /// 最后一条回答里调过的工具，照先后：名字、参数、结果、出没出错
+    fn calls(&self, uid: &str) -> Vec<Call> {
+        let turns: Vec<crate::gateway::Message> = serde_json::from_value(self.last_reply(uid)["transcript"].clone()).unwrap_or_default();
+        let mut out: Vec<Call> = Vec::new();
+        for p in turns.iter().flat_map(|m| m.parts.iter()) {
+            match p {
+                Part::ToolCall { call_id, name, input, .. } => out.push(Call { id: call_id.clone(), name: name.clone(), input: input.clone(), output: String::new(), error: false }),
+                Part::ToolResult { call_id, output, is_error, .. } => {
+                    if let Some(c) = out.iter_mut().find(|c| c.id == *call_id) {
+                        c.output = output.clone();
+                        c.error = *is_error;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// 打印、记下这一回的工具调用序列和花费
+    fn round_log(&self, uid: &str) {
+        let calls = self.calls(uid);
+        let seq: Vec<String> = calls.iter().map(|c| format!("{}{}", c.name, if c.error { "（退回）" } else { "" })).collect();
+        let cost = self.last_reply(uid)["costUsd"].as_f64().unwrap_or(0.0);
+        self.note(format!("这一回 {} 次工具：{}；${cost:.4}", calls.len(), if seq.is_empty() { "-".into() } else { seq.join(" → ") }));
+        for c in calls.iter().filter(|c| c.error) {
+            self.note(format!("{} 退回：{}", c.name, c.output.chars().take(200).collect::<String>().replace('\n', " ")));
+        }
+    }
+
+    /// 最后一条回答的正文
+    fn reply_text(&self, uid: &str) -> String {
+        self.last_reply(uid)["paragraphs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
     }
 
     fn answer(&self, conv: &str, card: &AskCard) {
@@ -857,6 +934,218 @@ impl Driver {
         }
         self.not_error(&uid);
     }
+
+    /// 对话附件（3.5.0，普通对话）：PDF 问一页、Word 改了再问读的是现在的、图片进了请求、原件挪走发不出去。
+    /// 禁区（`~/Zotero`、`~/Pith`）由 `chat::attach` 的单元测试用临时家目录守，这里不碰真的那两处
+    fn attach(&self) {
+        let dir = self.base.join("attach");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 1. PDF：复制一份再附（第 4 步要把它挪走，原件不动）
+        let source = std::env::var("PITH_ATTACH_PDF").ok().filter(|v| !v.is_empty()).map(|_| path_of("PITH_ATTACH_PDF"))
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/samples/pdf/outline.pdf"));
+        assert!(source.is_file(), "附件 PDF 不在：{}（用 PITH_ATTACH_PDF 指一份至少 2 页的）", source.display());
+        let pdf = dir.join(source.file_name().unwrap());
+        std::fs::copy(&source, &pdf).unwrap();
+        let pdf = pdf.canonicalize().unwrap();
+        let uid = self.start_with("第 2 页讲了什么？", None, None, Some(vec![file_ref(&pdf)]));
+        self.round_log(&uid);
+        self.not_error(&uid);
+        let read = self.calls(&uid).iter().any(|c| c.name.starts_with("pdf_") && !c.error && c.input["file"].as_str().is_some_and(|f| f.eq_ignore_ascii_case("ATT-1")));
+        assert!(read, "模型没用引擎的 pdf_* 读 ATT-1");
+        assert!(!self.reply_text(&uid).trim().is_empty(), "回答是空的");
+        // 重开这段对话：附件还在
+        let conv = ok("重开对话", super::commands::chat_get(self.state(), self.app.state(), uid.clone()));
+        let refs = conv.messages.iter().find(|m| m.author == "you").map(|m| m.body["refs"].clone()).unwrap_or_default();
+        assert_eq!(refs[0]["uid"], "ATT-1", "重开以后附件编号不在：{refs}");
+        assert_eq!(refs[0]["path"].as_str(), pdf.to_str(), "重开以后附件路径不对：{refs}");
+        self.note(format!("PDF：ATT-1 {}，重开还在", pdf.display()));
+        // 2. Word：问一次、原地换掉内容再问，读的是现在的
+        const A: &str = "KESTREL-41";
+        const B: &str = "OSPREY-77";
+        let docx = dir.join("访谈纪要.docx");
+        tiny_docx(&docx, &[&format!("暗号是 {A}。"), "受访者说滩面上招潮蟹的洞比去年多。"]);
+        self.try_say(&uid, "这份 Word 里写了什么？把里面的暗号原样告诉我。", None, Some(vec![file_ref(&docx)])).unwrap_or_else(|e| panic!("附 Word：{e}"));
+        self.round_log(&uid);
+        self.not_error(&uid);
+        assert!(self.reply_text(&uid).contains(A), "回答里没有 {A}：{}", self.reply_text(&uid));
+        tiny_docx(&docx, &[&format!("暗号是 {B}。"), "受访者说今年的洞比去年少。"]);
+        self.say(&uid, "那份 Word 我刚改过，现在写了什么？重新读一遍，把暗号原样告诉我。", None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        let text = self.reply_text(&uid);
+        // 回答里可以提一句旧暗号不在了；读的是不是现在的看工具交回的那一份
+        let read = self.calls(&uid).into_iter().rev().find(|c| c.name.starts_with("word_") && !c.error).map(|c| c.output).unwrap_or_default();
+        assert!(read.contains(B) && !read.contains(A), "改过以后读到的不是现在的内容：{read}");
+        assert!(text.contains(B), "回答里没有 {B}：{text}");
+        self.note(format!("Word：先答 {A}，改过以后答 {B}"));
+        // 3. 图片
+        let png = dir.join("大字.png");
+        match std::env::var("PITH_ATTACH_PNG").ok().filter(|v| !v.is_empty()) {
+            Some(_) => {
+                std::fs::copy(path_of("PITH_ATTACH_PNG"), &png).unwrap();
+            }
+            None => draw_png(&dir, &png),
+        }
+        self.try_say(&uid, "图里是什么？", None, Some(vec![file_ref(&png)])).unwrap_or_else(|e| panic!("附图：{e}"));
+        self.round_log(&uid);
+        self.not_error(&uid);
+        let conv = self.conv(&uid);
+        let you = conv.messages.iter().rev().find(|m| m.author == "you").unwrap();
+        let pic: Ref = serde_json::from_value(you.body["refs"][0].clone()).unwrap_or_else(|_| panic!("这一句没存附件：{}", you.body));
+        let image = pic.image.as_ref().unwrap_or_else(|| panic!("图片没留给模型看的那一份：{}", you.body));
+        assert!(crate::gateway::images::file(&self.state().paths.chat_images, &image.sha256, &image.media_type).is_file(), "给模型看的图不在");
+        let text = self.reply_text(&uid);
+        if self.real {
+            assert!(!text.trim().is_empty(), "看图的回答是空的");
+            self.note(format!("看图：{}", text.chars().take(120).collect::<String>()));
+        } else {
+            assert!(text.contains(&format!("附件 {}", pic.uid)), "模拟模型没收到图：{text}");
+            self.note(format!("图片进了请求（{}）", pic.uid));
+        }
+        // 4. PDF 挪走：输入框里还挂着它，点发送被拦下，错误里有文件名
+        let moved = dir.join("挪走了.pdf");
+        std::fs::rename(&pdf, &moved).unwrap();
+        let exists = ok("附件还在不在", super::attach::chat_attach_exists(self.state(), vec![pdf.display().to_string()]));
+        assert_eq!(exists, vec![false]);
+        let before = self.conv(&uid).messages.len();
+        let name = pdf.file_name().unwrap().to_string_lossy().into_owned();
+        let e = self.try_say(&uid, "再看一眼那份 PDF。", None, Some(vec![file_ref(&pdf)])).expect_err("PDF 挪走了还发出去了");
+        assert!(e.contains(&name), "错误里没有文件名：{e}");
+        assert_eq!(self.conv(&uid).messages.len(), before, "被拦下的一句存进了对话");
+        self.note(format!("PDF 挪走以后发送被拦下：{e}"));
+    }
+
+    /// 演示稿（3.5.0，普通对话）：做 v1（大纲、表格、图表、留底）→ 站主手改 v1 → 改一页被闸门退回、读回、交 v2 → 撤销这一回
+    fn decks(&self) {
+        const NAME: &str = "潮滩沉积物观测";
+        const MARK: &str = "手改标记";
+        const TITLE: &str = "观测方法（修订）";
+        let studio = self.state().studio();
+        let dir = studio.decks().join(NAME);
+        let version = |v: u64| dir.join(format!("{NAME}-v{v}.pptx"));
+        let pristine = dir.join(format!(".pith/pristine/{NAME}-v1.pptx"));
+        // 1. 做 v1
+        let uid = self.start(&format!("用默认模板做一份 8 页的《{NAME}》汇报，要有一张表格和一张图表，做完交稿"), None, None);
+        self.round_log(&uid);
+        // 八页以上技能要先给站主看大纲：真模型可能把大纲写在回答里等点头
+        for _ in 0..2 {
+            if version(1).is_file() || !self.real {
+                break;
+            }
+            self.say(&uid, "大纲可以，照这个生成，做完交稿。", None);
+            self.round_log(&uid);
+        }
+        self.not_error(&uid);
+        assert!(version(1).is_file(), "没交出 {}", version(1).display());
+        let v1 = deck_doc(&version(1));
+        let (pages, tables, charts) = deck_counts(&v1);
+        self.note(format!("v1：{pages} 页、表格 {tables} 张、图表 {charts} 张"));
+        assert!(pages >= 8 && tables >= 1 && charts >= 1, "v1 不够：{pages} 页、表格 {tables}、图表 {charts}");
+        assert!(pristine.is_file(), "v1 没有留底");
+        assert!(dir.join("大纲.md").is_file(), "大纲.md 不在");
+        // 2. 站主在 PowerPoint 里改了第 2 页一处字、存盘：原地改成品，留底不动
+        let kept = std::fs::read(&pristine).unwrap();
+        let edited = hand_edit(&std::fs::read(version(1)).unwrap(), 2, MARK);
+        std::fs::write(version(1), &edited).unwrap();
+        let cancel = engine_core::Cancel::default();
+        let same = engine_ppt::readback::same_content(&deck_doc(&pristine), &deck_doc(&version(1)), &cancel).unwrap();
+        assert!(!same, "手改以后引擎还判内容一样：闸门会放行");
+        self.note(format!("站主手改了 v1 第 2 页（「{MARK}」），留底没动"));
+        // 3. 改一页、交稿：先被闸门退回，读回到完，再改、交 v2
+        let draft_before = ok("稿的状态", crate::decks::status(&studio, NAME, &cancel).map_err(|e| e.to_string()))["draft"].clone();
+        self.say(&uid, &format!("把第 3 页的标题改成『{TITLE}』，然后交稿"), None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        let calls = self.calls(&uid);
+        const WRITES: [&str; 4] = ["ppt_edit", "ppt_object", "ppt_chart", "ppt_create"];
+        let first_write = calls.iter().position(|c| WRITES.contains(&c.name.as_str()));
+        let rejected = first_write.is_some_and(|i| calls[i].error && calls[i].output.contains("读回"));
+        let read_done = |upto: usize| calls[..upto].iter().any(|c| c.name == "pith_deck_readback" && !c.error && !c.output.contains("尚未读完的节"));
+        let written = calls.iter().position(|c| WRITES.contains(&c.name.as_str()) && !c.error).expect("这一回没写成草稿");
+        let published = calls.iter().rposition(|c| c.name == "pith_deck_publish" && !c.error).expect("这一回没交稿");
+        if self.real && !rejected {
+            // 真模型可能先 pith_decks 看到「站主改过没读回」、自己先读回：闸门没机会退回，照实记
+            self.note("没被闸门退回：模型自己先读回了");
+        } else {
+            assert!(rejected, "第一次写草稿没被闸门退回：{:?}", first_write.map(|i| &calls[i].output));
+            self.note(format!("闸门退回：{}", calls[first_write.unwrap()].output.lines().next().unwrap_or("")));
+        }
+        assert!(read_done(written), "写成草稿之前没把读回读完");
+        assert!(written < published, "交稿在写草稿之前");
+        assert!(version(2).is_file(), "没交出 v2");
+        let v2 = deck_doc(&version(2));
+        assert!(page_text(&v2, 2).contains(MARK), "v2 第 2 页没留着站主的改动：{}", page_text(&v2, 2));
+        let title = page_title(&v2, 3);
+        self.note(format!("v2 第 3 页标题：{title}"));
+        self.expect(title.contains(TITLE), &format!("v2 第 3 页的标题是「{TITLE}」"));
+        if !self.real {
+            assert!(title.contains(TITLE), "v2 第 3 页的标题：{title}");
+        }
+        assert_eq!(std::fs::read(version(1)).unwrap(), edited, "v1 被动了");
+        assert_eq!(std::fs::read(&pristine).unwrap(), kept, "v1 的留底变了");
+        // 4. 撤销这一回：v2 没了，草稿回到这一回之前
+        self.say(&uid, "撤销这一回", None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        assert!(self.calls(&uid).iter().any(|c| c.name == "undo_round" && !c.error), "没调成 undo_round");
+        assert!(!version(2).exists(), "撤销以后 v2 还在");
+        let draft_after = ok("稿的状态", crate::decks::status(&studio, NAME, &cancel).map_err(|e| e.to_string()))["draft"].clone();
+        assert_eq!(draft_after, draft_before, "撤销以后草稿没回到这一回之前");
+        assert_eq!(std::fs::read(version(1)).unwrap(), edited, "撤销动了 v1");
+        self.note(format!("撤销以后：v2 没了，草稿 {draft_after}"));
+    }
+}
+
+/// 读一份 .pptx（进程里的引擎）
+fn deck_doc(path: &Path) -> engine_ppt::Document {
+    engine_ppt::Document::open(std::fs::read(path).unwrap(), &engine_ppt::Open::default()).unwrap_or_else(|e| panic!("读不了 {}：{e}", path.display()))
+}
+
+/// 页数、表格数、图表数
+fn deck_counts(doc: &engine_ppt::Document) -> (usize, usize, usize) {
+    use engine_ppt::model::Kind;
+    let all = || doc.deck().pages.iter().flat_map(|p| p.walk());
+    (doc.deck().pages.len(), all().filter(|e| matches!(e.kind, Kind::Table(_))).count(), all().filter(|e| matches!(e.kind, Kind::Chart(_))).count())
+}
+
+/// 第 n 页（从 1 起）所有元素的字
+fn page_text(doc: &engine_ppt::Document, n: usize) -> String {
+    doc.deck().pages.get(n - 1).map(|p| p.walk().filter_map(|e| e.text.as_ref().map(|t| t.plain())).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+}
+
+/// 第 n 页标题占位符的字
+fn page_title(doc: &engine_ppt::Document, n: usize) -> String {
+    use engine_ppt::model::SlotKind;
+    doc.deck().pages.get(n - 1).and_then(|p| p.walk().find(|e| e.slot.as_ref().is_some_and(|s| matches!(s.kind, SlotKind::Title | SlotKind::CenterTitle))).and_then(|e| e.text.as_ref().map(|t| t.plain()))).unwrap_or_default()
+}
+
+/// 模拟站主在 PowerPoint 里改了第 `page` 页一处字再存盘：引擎把那一页第一个有字的元素（先找标题）的第一行后面加上 `mark`，
+/// 交回改好的字节
+fn hand_edit(bytes: &[u8], page: usize, mark: &str) -> Vec<u8> {
+    use engine_ppt::model::SlotKind;
+    let doc = engine_ppt::Document::open(bytes.to_vec(), &engine_ppt::Open::default()).unwrap();
+    let p = &doc.deck().pages[page - 1];
+    let line = |e: &engine_ppt::model::Element| e.text.as_ref().and_then(|t| t.plain().split(['\n', '\u{b}']).map(str::trim).find(|l| !l.is_empty()).map(str::to_string));
+    let numbered = |e: &engine_ppt::model::Element| e.slot.as_ref().is_some_and(|s| matches!(s.kind, SlotKind::Number | SlotKind::Footer | SlotKind::Date));
+    let (id, old) = p.walk().filter(|e| !numbered(e)).filter_map(|e| line(e).map(|l| (e, l)))
+        .min_by_key(|(e, _)| !e.slot.as_ref().is_some_and(|s| matches!(s.kind, SlotKind::Title | SlotKind::CenterTitle)))
+        .map(|(e, l)| (e.id.to_string(), l)).unwrap_or_else(|| panic!("第 {page} 页没有字可改"));
+    let spec: engine_ppt::edit::EditSpec = serde_json::from_value(serde_json::json!({ "edits": [{ "action": "replace_text", "page": page, "id": id, "expect": old, "text": format!("{old}（{mark}）") }] })).unwrap();
+    engine_ppt::edit::edit(bytes, &spec, engine_ppt::Limits::default(), &engine_core::Cancel::default()).unwrap_or_else(|e| panic!("手改失败：{e:?}")).bytes
+}
+
+/// 一张带大字的 PNG：`qlmanage` 画一份 RTF 的缩略图；画不出来用一张 2000×2 的黑图（模拟模型只看图进没进请求）
+fn draw_png(dir: &Path, png: &Path) {
+    let rtf = dir.join("大字.rtf");
+    std::fs::write(&rtf, r"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}\f0\fs240 TIDE 42\par}").unwrap();
+    let drawn = std::process::Command::new("/usr/bin/qlmanage").args(["-t", "-s", "800", "-o"]).arg(dir).arg(&rtf).output().is_ok_and(|o| o.status.success());
+    let thumb = dir.join("大字.rtf.png");
+    if drawn && thumb.is_file() {
+        std::fs::rename(&thumb, png).unwrap();
+    } else {
+        let black = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x07\xd0\x00\x00\x00\x02\x08\x02\x00\x00\x00\x8f\x0b\xd0\x84\x00\x00\x00\x23\x49\x44\x41\x54\x78\x9c\xed\xc1\x31\x01\x00\x00\x00\xc2\xa0\xf5\x4f\x6d\x0d\x0f\xa0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xe0\xc1\x00\x2e\xe2\x00\x01\x06\xfa\x0a\xfc\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+        std::fs::write(png, black).unwrap();
+    }
 }
 
 /// 项目里的文件（相对主文件夹），不进 `.git`
@@ -922,6 +1211,8 @@ fn real_app_acceptance() {
             "cite" => d.cite(),
             "work" => d.work(),
             "research" => d.research(),
+            "attach" => d.attach(),
+            "decks" => d.decks(),
             _ => unreachable!(),
         }
         d.end();

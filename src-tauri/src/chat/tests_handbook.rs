@@ -96,7 +96,7 @@ fn deleting_the_format_skill_keeps_saved_specs_and_can_be_undone() {
     assert_eq!(std::fs::read_to_string(specs.join("示例.json")).unwrap(), "{}");
     state.with_db(|c| handbook::seed_skills(c, &studio)).unwrap();
     assert!(!folder.join("SKILL.md").exists());
-    crate::project::undo::undo_last(&state.paths.root, &studio.skills(), false).unwrap();
+    crate::project::undo::undo_last(&state.paths.root, None, &studio.skills(), false).unwrap();
     assert!(std::fs::read_to_string(folder.join("SKILL.md")).unwrap().contains("自己定的排版流程。"));
 }
 
@@ -421,20 +421,36 @@ fn skill_saves_and_deletes_can_be_undone() {
     handbook::save_user(&data, &st, "tidy", "# 整理\n\n第二版。").unwrap();
     let file = skills.join("tidy/SKILL.md");
     // 撤销改的那一回：回到第一版
-    assert_eq!(undo::undo_last(&data, &skills, false).unwrap(), Undone::Done(1));
+    assert_eq!(undo::undo_last(&data, None, &skills, false).unwrap(), Undone::Done(1));
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("第一版") && text.contains("icon: scale"));
     // 删了再撤销：回来了
     handbook::delete_user(&state, "tidy").unwrap();
     assert!(!file.exists());
-    assert_eq!(undo::undo_last(&data, &skills, false).unwrap(), Undone::Done(1));
+    assert_eq!(undo::undo_last(&data, None, &skills, false).unwrap(), Undone::Done(1));
     assert!(std::fs::read_to_string(&file).unwrap().contains("第一版"));
     // 撤销新建的那一回：文件挪进数据目录里的 trash，不进废纸篓
-    assert_eq!(undo::undo_last(&data, &skills, false).unwrap(), Undone::Done(1));
+    assert_eq!(undo::undo_last(&data, None, &skills, false).unwrap(), Undone::Done(1));
     assert!(!file.exists());
-    assert!(undo::undo_last(&data, &skills, false).is_err(), "没有能撤销的了");
+    assert!(undo::undo_last(&data, None, &skills, false).is_err(), "没有能撤销的了");
     // 不拍的地方
     for off in [st.library(), st.sources(), st.root.clone()] {
         assert!(undo::before_write(&data, &st, &off).is_err(), "{}", off.display());
     }
+}
+
+/// Skills 链到 Decks：设置里新建、改、删技能都不往里写，快照拒了也不接着写
+#[test]
+fn skills_linked_into_decks_are_not_written() {
+    let (_dir, state) = app("hb-skills-decks");
+    let data = state.paths.root.clone();
+    let st = state.paths.studio();
+    st.ensure().unwrap();
+    let deck = st.decks().join("A");
+    std::fs::create_dir_all(&deck).unwrap();
+    let _ = std::fs::remove_dir_all(st.skills());
+    std::os::unix::fs::symlink(&deck, st.skills()).unwrap();
+    assert!(handbook::create_user(&data, &st, "tidy", "正文", None).unwrap_err().contains("Decks"));
+    assert!(handbook::save_user(&data, &st, "tidy", "正文").is_err());
+    assert_eq!(std::fs::read_dir(&deck).unwrap().count(), 0);
 }

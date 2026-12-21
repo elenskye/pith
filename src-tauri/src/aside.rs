@@ -31,14 +31,27 @@ pub fn today() -> String {
     crate::text::now_iso().get(..10).unwrap_or("").to_string()
 }
 
-/// 付费搜索过了门槛：小窗里问不了站主，换成一句「到首页做」，状态行标「要确认 · 到首页」（`harness::tools::run`）
+/// 付费联网过了门槛：小窗里问不了站主，换成一句「到首页做」，状态行标「要确认 · 到首页」（`harness::tools::run`）
 pub fn confirm_elsewhere(name: &str, mut e: crate::pith_tools::ToolError) -> crate::pith_tools::ToolError {
-    if name == "pith_web_search" && e.message.contains("要站主确认") {
+    if matches!(name, "pith_web_search" | "pith_web_paper" | "pith_web_citations" | "pith_web_crawl" | "pith_web_map") && e.message.contains("要站主确认") {
         e.kind = "map_search_confirmation".into();
         e.message = ELSEWHERE.into();
         e.hint.clear();
     }
     e
+}
+
+/// 站主的话和联网结果中的网址可以接着查；重开小窗就忘掉。
+pub(crate) fn seen_texts(history: &[Message]) -> Vec<String> {
+    use crate::gateway::{Part, Role};
+    let calls: std::collections::HashSet<&str> = history.iter().flat_map(|m| m.tool_calls())
+        .filter(|(_, name, _)| name.starts_with("pith_web_")).map(|(id, _, _)| id).collect();
+    let calls = &calls;
+    history.iter().flat_map(|m| m.parts.iter().filter_map(move |p| match p {
+        Part::Text { text } if m.role == Role::User => Some(text.clone()),
+        Part::ToolResult { call_id, output, is_error: false, .. } if calls.contains(call_id.as_str()) => Some(output.clone()),
+        _ => None,
+    })).collect()
 }
 
 /// 小窗那一回的环境：App 里的 `ChatEnv`，只是没有对话、没有闸门、没有项目；联网搜索不存、只在这一间里编号

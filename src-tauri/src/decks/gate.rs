@@ -36,10 +36,11 @@ fn lower_pristine(dir: &Path, pristine: &Path, name: &str, record: &Record, vers
 /// 先找自己的留底，再找固定借用或最近的低版留底。
 pub(super) fn original(
     dir: &Path, name: &str, record: &mut Record, product: (u64, &str),
-    bytes: &[u8], cancel: &Cancel, persist: bool,
+    bytes: &[u8], cancel: &Cancel, persist: Option<&DeckState>,
 ) -> Result<(Vec<u8>, Vec<String>), Rejected> {
     let (version, file) = product;
-    let pristine = record::internal(dir, "pristine", persist)?;
+    if let Some(state) = persist { state.check()?; }
+    let pristine = record::internal(dir, "pristine", persist.is_some())?;
     let known = record.get(version).cloned();
     let found = version_file(&pristine, name, Some(version))?.map(|(_, file)| file);
     let file = known.as_ref().map(|v| v.file.clone()).or_else(|| found.clone()).unwrap_or_else(|| file.to_string());
@@ -120,19 +121,23 @@ pub(super) fn original(
     if v.adopted && notices.is_empty() {
         notices.push(format!("v{version} 没有留底，比不出站主改过什么，先告诉站主"));
     }
-    if persist { atomic(&pristine.join(&file), bytes)?; }
+    if let Some(state) = persist {
+        state.check()?;
+        atomic(&pristine.join(&file), bytes)?;
+    }
     record.upsert(v);
     Ok((bytes.to_vec(), notices))
 }
 
-pub(super) fn base(dir: &Path, name: &str, record: &mut Record, version: u64, cancel: &Cancel, persist: bool) -> Result<Input, Rejected> {
+pub(super) fn base(state: &mut DeckState, name: &str, record: &mut Record, version: u64, cancel: &Cancel, persist: bool) -> Result<Input, Rejected> {
+    let dir = &state.dir;
     let (latest, file) = version_file(dir, name, None)?.ok_or_else(|| missing(version))?;
     if latest != version { return Err(Rejected::Refused(format!("最新是 v{latest}，照它改。"))); }
     let path = dir.join(&file);
     if crate::chat::opened::open_in_office(&path) { return Err(Rejected::Locked(version)); }
     let bytes = read_file(&path)?.ok_or_else(|| missing(version))?;
     let hash = sha(&bytes);
-    let (original, mut notices) = match original(dir, name, record, (version, &file), &bytes, cancel, persist) {
+    let (original, mut notices) = match original(dir, name, record, (version, &file), &bytes, cancel, persist.then_some(&*state)) {
         Err(Rejected::Refused(_)) if !cancel.is_cancelled() => return Err(Rejected::Edited(version)),
         result => result?,
     };
@@ -143,7 +148,9 @@ pub(super) fn base(dir: &Path, name: &str, record: &mut Record, version: u64, ca
     let allowed = v.pristine_sha == hash || v.same_as.as_ref() == Some(&hash) || v.read_back.as_ref() == Some(&hash);
     if !allowed && same(&original, &bytes, cancel) { v.same_as = Some(hash.clone()); }
     let allowed = allowed || v.same_as.as_ref() == Some(&hash);
-    if persist { record::save(dir, record)?; }
+    if persist {
+        state.save(record)?;
+    }
     if !allowed { return Err(Rejected::Edited(version)); }
     if let Some(missing) = record.versions.iter().map(|v| v.version).max().filter(|v| *v > latest) {
         notices.push(format!("v{missing} 不在了，这次照 v{latest} 改"));
@@ -176,6 +183,13 @@ pub(super) fn check(
     dir: &Path, name: &str, record: &Record, base: Option<&Base>, rev: u64,
     expected: (Option<&str>, Option<u64>), cancel: &Cancel,
 ) -> Result<Option<String>, Rejected> {
+    // 跟随改名以后、甚至引擎运行期间，旧名的成品还可能同步到盘上。
+    for old in &record.previous_names {
+        if normalized(old) == normalized(name) { continue; }
+        if let Some((version, file)) = version_file(dir, old, None)? {
+            return Err(Rejected::Conflict(format!("发现旧稿名下迟到的 v{version}（{file}），先用 pith_decks 核对最新版。")));
+        }
+    }
     let files: Vec<_> = versions(dir, name)?.into_iter().filter(|(v, _)| Some(*v) != expected.1).collect();
     let Some(base) = base else {
         if let Some((latest, _)) = files.last() {

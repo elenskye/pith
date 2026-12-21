@@ -56,6 +56,7 @@ fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
     for name in [OLD, LOG] {
         read_into(&studio.root.join(".pith").join(name), &mut entries)?;
     }
+    crate::decks::follow_renames(&studio.decks(), &mut entries);
     Ok(entries)
 }
 
@@ -107,8 +108,15 @@ pub(crate) fn open(studio: &Studio) -> Result<File, String> {
     {
         eprintln!("Studio 日志没换成新的一份：{e}");
     }
-    OpenOptions::new().create(true).read(true).append(true).custom_flags(libc::O_NOFOLLOW).open(path)
-        .map_err(|e| format!("打不开 Studio 日志：{e}"))
+    let file = OpenOptions::new().create(true).read(true).append(true).custom_flags(libc::O_NOFOLLOW).open(path)
+        .map_err(|e| format!("打不开 Studio 日志：{e}"))?;
+    // O_NOFOLLOW 挡不住硬链接：多个名字指着同一份的不追加
+    use std::os::unix::fs::MetadataExt;
+    match file.metadata() {
+        Ok(meta) if meta.is_file() && meta.nlink() == 1 => Ok(file),
+        Ok(_) => Err("打不开 Studio 日志：须为单独的实际文件。".into()),
+        Err(e) => Err(format!("打不开 Studio 日志：{e}")),
+    }
 }
 
 pub(crate) fn append(file: &mut File, entry: &LogEntry) -> Result<(), String> {
@@ -241,7 +249,7 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
     } else if entry.kind == "report" && entry.action == "typeset" {
         crate::reports::undo_typeset(data, studio, entry)?
     } else {
-        undo::undo(data, round, false)?
+        undo::undo(data, Some(studio), round, false)?
     };
     match undone {
         Undone::Done(_) => {

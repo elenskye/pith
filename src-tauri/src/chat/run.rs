@@ -93,7 +93,7 @@ pub fn undo_before_retry(app: &AppHandle, conv: &str, replies: &[i64]) -> usize 
         },
         None => None,
     };
-    match crate::project::undo::undo(&state.paths.root, &round, false) {
+    match crate::project::undo::undo(&state.paths.root, Some(&state.studio()), &round, false) {
         Ok(crate::project::undo::Undone::Done(n)) => {
             let _ = state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
             n
@@ -446,6 +446,9 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
             toolbox.restore(&super::evidence::turns_of(&m.body));
         }
     }
+    if project.is_none() {
+        state.with_db(|c| preload_undo(c, conv_uid, &mut toolbox))?;
+    }
     // 编号表（2.0.3）：这一支到现在的（接着写的那一条不算，它会整条重写）。接着开的一回：先把停下那一回的步骤、
     // 写出来的字、改的库摆上，界面上从头到尾只有一条（不再和存下的那半条各显示一份）
     if let Ok(mut v) = view.lock() {
@@ -458,6 +461,14 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     let (env, general, layer) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &project, &old, files, scope, &toolbox, main);
     let (outcome, system, specs, window) = run_harness(&state, conv_uid, view, cancel, resume, &conv, &old, model.as_ref(), main, &meter, &env, &toolbox, &instructions, &general, &layer)?;
     save_answer(&state, conv_uid, env, outcome, main, window, &system, &specs, &old)
+}
+
+/// 普通对话里有能撤的 Studio 改动：预带 `undo_round`（项目里它常驻）
+pub(super) fn preload_undo(c: &rusqlite::Connection, conv: &str, toolbox: &mut Toolbox) -> Result<(), String> {
+    if store::last_step_of(c, conv, false)?.is_some() {
+        toolbox.preload(&["undo_round".to_string()]);
+    }
+    Ok(())
 }
 
 /// `chat_env` 交回的：env、Studio 技能名录、项目层
@@ -533,7 +544,7 @@ fn chat_env<'a>(
         undo,
         pen: Mutex::new(None),
         file_write: Mutex::new(()),
-        deck_entries: Default::default(),
+        deck_entries: Mutex::new(super::env::deck_entries_of(old.as_ref())),
         title: conv.title.clone(),
     };
     (env, general, layer)

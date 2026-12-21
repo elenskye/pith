@@ -311,10 +311,10 @@ mod tests {
         assert!(!exists(&shadow, &first_before), "被清的引用指着的对象没了");
 
         // 31 天前那一回：交回那句话，工作区一点没动
-        assert_eq!(undo::undo(&data, &old_round, false), Err(undo::expired()));
+        assert_eq!(undo::undo(&data, None, &old_round, false), Err(undo::expired()));
         assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"third\r\n");
         // 新近的那一回照样撤销，逐字节回来
-        assert_eq!(undo::undo(&data, &new_round, false).unwrap(), Undone::Done(1));
+        assert_eq!(undo::undo(&data, None, &new_round, false).unwrap(), Undone::Done(1));
         assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"second\n");
 
         // 跑两次结果一样

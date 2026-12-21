@@ -94,7 +94,7 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     let spec = serde_json::from_value(serde_json::json!({"name":"测试", "pages":[{"layout":"仅标题","fill":[{"slot":"标题","text":"演示"}]}]})).unwrap();
     let ppt = engine_ppt::edit::create(engine_ppt::template::builtin(), &spec, &|_| Err("无图片".into()),
         engine_ppt::Limits::default(), &engine_core::Cancel::default()).unwrap();
-    crate::decks::publish::import(data, &studio, crate::decks::Who { client: "Pith", model: "", merge: None },
+    crate::decks::publish::import(data, &studio, crate::decks::Who { client: "Pith", model: "", merge: &[] },
         "更名前的演示", &ppt.bytes, &engine_core::Cancel::default()).unwrap();
     wait_for(|| query("更名前的演示").len() == 1);
     fs::rename(studio.decks().join("更名前的演示"), studio.decks().join("改名后的演示")).unwrap();

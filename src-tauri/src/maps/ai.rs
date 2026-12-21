@@ -66,9 +66,10 @@ pub fn system(place: &Place, toolbox: &Toolbox, instructions: &str) -> Vec<Syste
     if toolbox.has("pith_search") || toolbox.has("pith_read") {
         rules.push("- 站主的笔记只读：pith_search 找、pith_read 读，不写。".into());
     }
-    if toolbox.has("pith_web_search") {
-        rules.push("- 挂的原文里没有、确实要查网上的才用 pith_web_search（花钱）。搜到的只在这一窗参考、不存，主题行尾不写 [W..] 编号；要留出处，把网址写进主题的备注。".into());
+    if toolbox.has_web() {
+        rules.push("- 挂的原文里没有、确实要查网上的才用联网工具（可能花钱）。结果只在这一窗参考、不存，主题行尾不写 [W..] 编号；要留出处，把网址写进主题的备注。".into());
     }
+    rules.push(prompt::LOAD_RULE.into());
     rules.push(format!("- 要站主确认的事（花钱过门槛这类）这里做不了，跟站主说：{ELSEWHERE}"));
     rules.push("- 数由 calculate 算，不心算。回答写短：改了什么、还缺什么。".into());
     rules.push(prompt::SOURCE_RULE.into());
@@ -227,7 +228,8 @@ fn answer(app: &crate::AppHandle, room: &Room, place: &Place, history: Vec<Messa
     let toolbox = Toolbox::for_map(crate::chat::run::pith_on(state), &crate::chat::perms::load(state), !review);
     let instructions = state.with_db(|c| crate::chat::store::chat_prompt(c))?;
     let numbers = room.numbers.clone();
-    let inner = crate::aside::chat_env(app, state, cancel, move || crate::chat::env::map_web_kit(app).search_in_memory(numbers.clone()));
+    let seen = crate::aside::seen_texts(&history);
+    let inner = crate::aside::chat_env(app, state, cancel, move || crate::chat::env::map_web_kit(app, seen.clone()).search_in_memory(numbers.clone()));
     let env = MapEnv { inner, scope: Scope { place, room, cancel, revs: Mutex::new(HashSet::new()) } };
     let sink = |e: Event| room.event(e);
     // 「导图」格没设（或模型没密钥）：状态行第一格标「退回对话」，和子代理组头的标法一样

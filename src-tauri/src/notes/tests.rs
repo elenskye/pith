@@ -493,3 +493,19 @@ fn big_logs_rotate_and_keep_one_old_file() {
     assert!(log_undo(&dir, &studio, &first.log_id).unwrap());
     assert!(!studio.abs(&first.path).unwrap().exists());
 }
+
+/// Studio 日志被硬链接到别的文件（Decks 成品、记录）：不往同一份里追加
+#[test]
+fn hard_linked_log_is_refused() {
+    let dir = temp_dir("notes-log-hardlink");
+    let studio = Studio::new(dir.join("Studio"));
+    fs::create_dir_all(studio.root.join(".pith")).unwrap();
+    let victim = dir.join("A-v1.pptx");
+    fs::write(&victim, b"deck").unwrap();
+    fs::hard_link(&victim, studio.root.join(".pith/log.jsonl")).unwrap();
+    let err = log::open(&studio).unwrap_err();
+    assert!(err.contains("单独的实际文件"), "{err}");
+    assert_eq!(fs::read(&victim).unwrap(), b"deck");
+    fs::remove_file(studio.root.join(".pith/log.jsonl")).unwrap();
+    log::open(&studio).unwrap().write_all(b"{}\n").unwrap();
+}

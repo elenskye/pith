@@ -80,7 +80,7 @@ impl Toolbox {
                 results[i] = Some(self.request_load(input));
                 continue;
             }
-            if !self.has(name) && self.directory().iter().any(|(_, s)| s.name == *name) {
+            if !self.has(name) && self.directory().iter().any(|e| e.name == name) {
                 results[i] = Some(ToolOut {
                     loaded: vec![name.clone()],
                     ..ToolOut::ok("这个工具刚加载，照它的参数重新调用。", Step::new("search", format!("取工具 {name}")))
@@ -88,7 +88,7 @@ impl Toolbox {
                 continue;
             }
             match self.read_only(name) {
-                Some(true) if !(purpose == crate::agent::usage::PURPOSE_MAP_AI && name == "pith_web_search") => {
+                Some(true) if !(matches!(purpose, crate::agent::usage::PURPOSE_MAP_AI | crate::reader::ai::PURPOSE_READER_AI) && matches!(name.as_str(), "pith_web_search" | "pith_web_paper" | "pith_web_citations" | "pith_web_crawl" | "pith_web_map")) => {
                     flush_delegates(&mut delegates, &mut results);
                     if !self.delegated && name == "calculate" && input.get(BAD_INPUT_KEY).is_none() {
                         if ctx.cancel.load(Ordering::SeqCst) {
@@ -133,7 +133,7 @@ impl Toolbox {
         let mut loaded = Vec::new();
         let mut unknown = Vec::new();
         for name in names.iter().filter_map(Value::as_str) {
-            if directory.iter().any(|(_, s)| s.name == name) {
+            if directory.iter().any(|e| e.name == name) {
                 if !loaded.iter().any(|n| n == name) {
                     loaded.push(name.to_string());
                 }
@@ -141,7 +141,7 @@ impl Toolbox {
                 // 常驻工具已经可用。
                 continue;
             } else {
-                let mut similar: Vec<_> = directory.iter().map(|(_, s)| s.name.as_str()).collect();
+                let mut similar: Vec<_> = directory.iter().map(|e| e.name).collect();
                 let parts: Vec<_> = name.split('_').filter(|p| !p.is_empty()).collect();
                 similar.sort_by_key(|s| {
                     let prefix = s.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count();
@@ -267,7 +267,8 @@ impl Toolbox {
 
     /// Pith 自有工具：交给 `Env::pith`（和 MCP 同一条路），对话这边加状态行，能看图的模型附图
     fn run_pith(&self, ctx: &Ctx, name: &str, input: &Value) -> ToolOut {
-        match ctx.env.pith(name, input, !self.delegated, &crate::harness::writer_model(ctx)) {
+        let step = crate::harness::clear::step_for(ctx.model.spec());
+        match crate::harness::clear::within(step, || ctx.env.pith(name, input, !self.delegated, &crate::harness::writer_model(ctx))) {
             Ok(out) => {
                 let (kind, mut what) = pith_step(name, input, &out.data);
                 let mut text = out.text;

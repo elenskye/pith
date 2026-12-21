@@ -47,12 +47,18 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = args["folder"].as_str().unwrap_or_default();
-    let req = ReadbackArgs {
+    let mut req = ReadbackArgs {
         version: args.get("version").and_then(Value::as_u64),
         limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
         after: args.get("after").filter(|v| !v.is_null()).cloned(),
     };
-    let out = crate::net::linked(ctx.cancel(), |cancel| reports::readback::run(&ctx.state.studio(), folder, &req, cancel))
+    // 放不进这次对话的单份上限：每节少列几条再读（引擎默认每节 300 条）
+    let out = loop {
+        match crate::net::linked(ctx.cancel(), |cancel| reports::readback::run(&ctx.state.studio(), folder, &req, cancel)) {
+            Err(Rejected::Refused(m)) if m == crate::decks::readback::TOO_LONG && req.limit.unwrap_or(300) > 1 => req.limit = Some(req.limit.unwrap_or(300) / 2),
+            other => break other,
+        }
+    }
         .map_err(|error| match error {
             Rejected::Invalid => Failure::Invalid("报告文件夹或读回参数不合规".into()),
             Rejected::Missing => Failure::Missing,

@@ -163,7 +163,7 @@ fn toolbox_has_no_write_tools() {
     let tb = toolbox(&f.state);
     let mut names: Vec<String> = tb.tools().into_iter().map(|t| t.name).collect();
     names.sort();
-    let mut want = vec!["calculate", "pith_read_source", "pith_search", "pith_read", "pith_web_search", "pith_web_fetch", "pith_web_find", "pith_skills"];
+    let mut want = vec!["calculate", "load_tools", "pith_read_source", "pith_search", "pith_read", "pith_web_search", "pith_web_fetch", "pith_web_find", "pith_skills"];
     want.sort();
     assert_eq!(names, want);
     for spec in crate::pith_tools::manifest() {
@@ -183,15 +183,17 @@ fn toolbox_has_no_write_tools() {
     assert_eq!(ai::notes_only("pith_read_source", &json!({ "passage": "P1" })).unwrap(), json!({ "passage": "P1" }));
 }
 
-fn chat_env<'a>(state: &'a AppState, cancel: &'a AtomicBool, room: &'a Room) -> crate::chat::env::ChatEnv<'a> {
+fn chat_env<'a>(state: &'a AppState, cancel: &'a AtomicBool, room: &'a Room, history: &[Message]) -> crate::chat::env::ChatEnv<'a> {
+    let seen = Arc::new(engine_web::SeenUrls::new());
+    for text in crate::aside::seen_texts(history) { seen.add_text(&text); }
     crate::chat::env::ChatEnv {
         state,
         app: None,
         conversation: None,
         cancel,
         backfill: Box::new(|| {}),
-        make_web: Box::new(|_| crate::web::mock_real(
-            &state.paths.root, Arc::new(engine_web::SeenUrls::new()), Arc::new(crate::net::Fixtures { round: 1 }),
+        make_web: Box::new(move |_| crate::web::mock_real(
+            &state.paths.root, seen.clone(), Arc::new(crate::net::Fixtures { round: 1 }),
             Arc::new(crate::web::MockKeys), None,
         ).billed_as(ai::PURPOSE_READER_AI).search_in_memory(room.numbers.clone())),
         web: std::sync::OnceLock::new(),
@@ -213,7 +215,7 @@ fn chat_env<'a>(state: &'a AppState, cancel: &'a AtomicBool, room: &'a Room) -> 
 fn say(state: &AppState, room: &Room, text: &str, at: &Spot, brain: crate::gateway::mock::Brain) -> (Outcome, crate::aside::View, Meter) {
     let block = state.with_db(|c| ai::reading_block(c, &book(), at)).unwrap();
     let (history, cancel) = room.begin(text, Message::user(ai::sent_text(text, &block))).unwrap();
-    let env = ReaderEnv { inner: chat_env(state, &cancel, room) };
+    let env = ReaderEnv { inner: chat_env(state, &cancel, room, &history) };
     let model = MockModel::with_brain(catalog::model(MODEL).unwrap(), brain);
     let meter = Meter::new(&state.paths.root, 30.0);
     let sink = |e: Event| room.event(e);
@@ -295,4 +297,107 @@ fn one_room_across_map_and_reader() {
     rooms.clear("r2");
     assert_eq!(rooms.get("r2").err().as_deref(), Some(CLOSED), "离开就清掉");
     assert_eq!(rooms.count(), 0);
+}
+
+
+#[test]
+fn new_web_tools_load_and_stay_in_this_room() {
+    let f = fixture("reader-ai-new-web");
+    let room = Room::default();
+    let names = crate::harness::tools::ASIDE_WEB_TOOLS;
+    let counts = || f.state.with_db(|c| c.query_row(
+        "SELECT (SELECT COUNT(*) FROM web_pages), (SELECT COUNT(*) FROM web_blocks), (SELECT COUNT(*) FROM kb_materials)",
+        [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+    ).map_err(crate::common::err)).unwrap();
+    let before = counts();
+    let brain = Box::new(move |req: &Request| {
+        let results: Vec<_> = req.messages.last().unwrap().parts.iter().filter_map(|p| match p {
+            Part::ToolResult { output, is_error, .. } => Some((output, *is_error)),
+            _ => None,
+        }).collect();
+        if results.is_empty() {
+            let loader = req.tools.iter().find(|t| t.name == "load_tools").unwrap();
+            for name in names {
+                assert!(loader.description.contains(name));
+                assert!(!req.tools.iter().any(|t| t.name == name));
+            }
+            assert!(!loader.description.contains("pith_web_paper_pdf"));
+            return Turn::call("load_tools", json!({"names": names}));
+        }
+        for name in names { assert!(req.tools.iter().any(|t| t.name == name)); }
+        if results[0].0.contains("已加载") {
+            return Turn::calls(vec![
+                ("pith_web_paper", json!({"ids": ["W4390000001", "W4390000002"]})),
+                ("pith_web_citations", json!({"id": "W4390000001", "max_results": 1})),
+                ("pith_web_crawl", json!({"url": "https://fixture.example.invalid/", "limit": 2})),
+                ("pith_web_map", json!({"url": "https://fixture.example.invalid/", "limit": 2})),
+            ]);
+        }
+        if results.len() == 4 {
+            for (output, err) in &results {
+                assert!(!err && !output.contains("[W"), "{output}");
+            }
+            assert!(results[0].0.contains("Youth Unemployment"), "{results:?}");
+            assert!(results[1].0.contains("page 改为 2"), "{results:?}");
+            assert!(results[2].0.contains("失业率为 5.1%"), "{results:?}");
+            assert!(results[3].0.contains("https://fixture.example.invalid/stats/"), "{results:?}");
+            return Turn::calls(vec![
+                ("pith_web_fetch", json!({"url":"https://fixture.example.invalid/stats/bulletin-2024.html"})),
+                ("pith_web_find", json!({"url":"https://fixture.example.invalid/stats/bulletin-2024.html", "query":"unemployment"})),
+            ]);
+        }
+        assert_eq!(results.len(), 2);
+        for (output, err) in &results { assert!(!err && !output.contains("[W"), "{output}"); }
+        Turn::text("好。")
+    });
+    let (out, _, meter) = say(&f.state, &room, "查 https://fixture.example.invalid/", &Spot::default(), brain);
+    assert_eq!(out.ending, Ending::Done, "{:?}", out.note);
+    assert_eq!(counts(), before);
+    assert!(!f.state.paths.root.join("cache/text").exists());
+    assert!(!f.state.studio().root.join("Sources/Web").exists() ||
+        std::fs::read_dir(f.state.studio().root.join("Sources/Web")).unwrap().count() == 0);
+    let calls = meter.ledger.all().unwrap();
+    for note in ["web_citations", "web_crawl", "web_map"] {
+        assert!(calls.iter().any(|c| c.note.as_deref() == Some(note) && c.purpose == ai::PURPOSE_READER_AI && c.conversation.is_none() && c.cost_usd > 0.0), "{calls:?}");
+    }
+    // 同一窗下一问恢复加载记录；两件 Tavily 工具越过 24 小时门槛和月上限都不能调用。
+    f.state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("30"))).unwrap();
+    meter.ledger.append(&crate::agent::usage::Call {
+        at: crate::text::now_iso(), purpose: ai::PURPOSE_READER_AI.into(), provider: "tavily".into(), kind: "search".into(),
+        searches: 1, model: String::new(), tokens: Default::default(), cost_usd: 20.0, estimated: false,
+        mock: false, note: None, request_id: None, conversation: None,
+    }).unwrap();
+    for (budget, expected) in [("30", crate::aside::ELSEWHERE), ("1", "超过月度上限")] {
+        f.state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some(budget))).unwrap();
+        let brain = Box::new(move |req: &Request| {
+            let results: Vec<_> = req.messages.last().unwrap().parts.iter().filter_map(|p| match p {
+                Part::ToolResult { output, is_error, .. } => Some((output, *is_error)),
+                _ => None,
+            }).collect();
+            if results.is_empty() {
+                assert!(req.tools.iter().any(|t| t.name == "pith_web_map"));
+                return Turn::calls(vec![
+                    ("pith_web_crawl", json!({"url": "https://fixture.example.invalid/", "limit": 2})),
+                    ("pith_web_map", json!({"url": "https://fixture.example.invalid/", "limit": 2})),
+                ]);
+            }
+            assert_eq!(results.len(), 2);
+            assert!(results.iter().all(|(text, err)| *err && text.contains(expected)), "{results:?}");
+            Turn::text("好。")
+        });
+        let (out, _, _) = say(&f.state, &room, "再查", &Spot::default(), brain);
+        assert_eq!(out.ending, Ending::Done, "{:?}", out.note);
+        if budget == "30" { assert_eq!(out.steps.iter().filter(|s| s.text == "要确认 · 到首页").count(), 2); }
+    }
+    let charged = meter.ledger.all().unwrap();
+    for note in ["web_crawl", "web_map"] {
+        assert_eq!(charged.iter().filter(|c| c.note.as_deref() == Some(note)).count(), 1);
+    }
+    assert_eq!(counts(), before);
+
+    // 设置里的开关同时拿掉目录项和已加载工具。
+    crate::pith_tools::access::set(&f.state, "pith", "pith_web_map", crate::pith_tools::access::Setting::Switch(false)).unwrap();
+    let mut tb = toolbox(&f.state);
+    assert_eq!(tb.preload(&["pith_web_map".into()]), ["pith_web_map"]);
+    assert!(!tb.has("pith_web_map"));
 }

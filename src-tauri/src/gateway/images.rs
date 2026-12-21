@@ -41,7 +41,7 @@ impl Image {
 pub fn save(dir: &Path, bytes: Vec<u8>, media_type: &str, label: &str) -> Result<Image, String> {
     let sha = zotero_import::util::hex(&Sha256::digest(&bytes));
     let path = file(dir, &sha, media_type);
-    if !path.exists() {
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("存不了页图：{e}"))?;
         let tmp = path.with_extension(format!("{}.part", crate::common::new_uid()?));
         if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &path)) {
@@ -91,13 +91,29 @@ pub(crate) fn file(dir: &Path, sha: &str, media_type: &str) -> PathBuf {
     dir.join(format!("{sha}.{ext}"))
 }
 
+/// 读存下的一张：不是普通文件（链接、文件夹）就当没有
+pub(crate) fn read_cached(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// 拼对话时：把存下的图读回来；读不到的去掉，在结果后面说一声
 pub fn hydrate(messages: &mut [Message], dir: &Path) {
     for m in messages {
         for p in &mut m.parts {
             if let Part::Image { image } = p {
                 if image.data.is_none() {
-                    match std::fs::read(file(dir, &image.sha256, &image.media_type)) {
+                    match read_cached(&file(dir, &image.sha256, &image.media_type)) {
                         Ok(b) => image.data = Some(Arc::new(b)),
                         Err(_) => *p = Part::Text { text: format!("（{}的图片文件不在了，请站主重新拖入。）", image.label) },
                     }
@@ -110,7 +126,7 @@ pub fn hydrate(messages: &mut [Message], dir: &Path) {
                 if img.data.is_some() {
                     return true;
                 }
-                match std::fs::read(file(dir, &img.sha256, &img.media_type)) {
+                match read_cached(&file(dir, &img.sha256, &img.media_type)) {
                     Ok(b) => {
                         img.data = Some(Arc::new(b));
                         true

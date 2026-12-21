@@ -499,7 +499,7 @@ impl Shadow {
     /// 这几个文件回到 `tree` 的样子：改过、删掉的写回；新建的不删——从不拍的地方挪过来的（`pre` 里有同名同大小、原处现在没有的）
     /// 挪回原处，别的挪进 [`Shadow::trash_dir`]。新建的挪走以后空下来的文件夹，只删 `since`（拍「之前」的时刻，毫秒）以后建的：
     /// 本来就在的空文件夹（项目骨架的 `docs/`、`scripts/`）留着。交回给人看的说明（挪到了哪）
-    pub fn restore(&self, tree: &str, changes: &[Change], since: u64) -> Result<Vec<String>, String> {
+    pub fn restore(&self, tree: &str, changes: &[Change], since: u64, studio: Option<&crate::studio::Studio>) -> Result<Vec<String>, String> {
         let back: Vec<&str> = changes
             .iter()
             .filter(|c| c.kind != "create")
@@ -529,6 +529,7 @@ impl Shadow {
                     *n == size
                         && Path::new(p).file_name() == rel.file_name()
                         && !self.root.join(p).exists()
+                        && reachable(&self.root, p, studio)
                 });
                 let to = match home {
                     Some((p, _)) => self.root.join(p),
@@ -581,6 +582,33 @@ fn free(p: &Path) -> PathBuf {
         n += 1;
     }
     out
+}
+
+/// 撤销要动的这个位置还在快照的文件夹里：文件夹本身和中间各层都不是软链接，真身在文件夹里，
+/// 不在封着的 `Decks/` 和 Studio 自己的 `.pith` 里（文件本身是软链接的只挪链接，不跟过去）
+fn reachable(root: &Path, rel: &str, studio: Option<&crate::studio::Studio>) -> bool {
+    use crate::project::roots::{real, studio_private};
+    let rel = Path::new(rel);
+    if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return false;
+    }
+    if !std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let mut dir = root.to_path_buf();
+    for part in rel.parent().into_iter().flat_map(Path::components) {
+        dir.push(part);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return false,
+            Err(_) => break,
+        }
+    }
+    let full = root.join(rel);
+    let Some(name) = full.file_name() else { return false };
+    let real_full = real(full.parent().unwrap_or(root)).join(name);
+    real_full.starts_with(real(root))
+        && studio.is_none_or(|s| !s.in_decks(&real_full) && !studio_private(&real(&s.root), &real_full))
 }
 
 /// 挪一个文件（跨盘时复制再删）
@@ -977,11 +1005,11 @@ impl StudioWrite {
 }
 
 /// 撤销这个文件夹最近一回 Pith 的改动（`Skills/` 里存、删技能）。之后又被改过的先交回来问站主，`force` 才照样撤销
-pub fn undo_last(data: &Path, folder: &Path, force: bool) -> Result<Undone, String> {
+pub fn undo_last(data: &Path, studio: Option<&crate::studio::Studio>, folder: &Path, force: bool) -> Result<Undone, String> {
     let mut log = read_log(data);
     let root = folder.to_string_lossy();
     let i = log.iter().rposition(|r| !r.undone && r.folders.iter().any(|f| f.root == root)).ok_or("这里没有能撤销的改动。")?;
-    let done = undo(data, &log[i], force)?;
+    let done = undo(data, studio, &log[i], force)?;
     if matches!(done, Undone::Done(_)) {
         log[i].undone = true;
         write_log(data, &log)?;
@@ -999,12 +1027,13 @@ pub enum Undone {
 }
 
 /// 撤销一回。`force`：别人又改过的也一起回去（站主答应了）
-pub fn undo(data: &Path, r: &Round, force: bool) -> Result<Undone, String> {
-    undo_noting(data, r, force).map(|(u, _)| u)
+/// `studio`：现在的 Studio（撤销不动封着的 `Decks/`）；每个文件动之前按真身再核一遍还在快照的文件夹里，越界的那个不撤
+pub fn undo(data: &Path, studio: Option<&crate::studio::Studio>, r: &Round, force: bool) -> Result<Undone, String> {
+    undo_noting(data, studio, r, force).map(|(u, _)| u)
 }
 
 /// 同 [`undo`]，另交回给人看的说明（这一回新建的文件挪到了哪）
-pub fn undo_noting(data: &Path, r: &Round, force: bool) -> Result<(Undone, Vec<String>), String> {
+pub fn undo_noting(data: &Path, studio: Option<&crate::studio::Studio>, r: &Round, force: bool) -> Result<(Undone, Vec<String>), String> {
     if r.undone {
         return Err("这一回已经撤销过了。".into());
     }
@@ -1012,7 +1041,7 @@ pub fn undo_noting(data: &Path, r: &Round, force: bool) -> Result<(Undone, Vec<S
         return Err("这台机器上的 git 用不了，没有快照。".into());
     }
     let mut plan: Vec<(Shadow, &Folder, Vec<Change>)> = Vec::new();
-    let mut drifted = Vec::new();
+    let (mut drifted, mut refused) = (Vec::new(), Vec::new());
     let main = r.folders.first().map(|f| PathBuf::from(&f.root));
     // 快照被清理清掉了（影子仓库整个没了、树不在了、超过保留天数的「之前」记录没了）：一个文件都不动
     let old = now_ms().saturating_sub(super::sweep::KEEP_DAYS * super::sweep::DAY_MS);
@@ -1025,17 +1054,23 @@ pub fn undo_noting(data: &Path, r: &Round, force: bool) -> Result<(Undone, Vec<S
         if !s.has(&f.before) || !s.has(&f.after) || pre_gone {
             return Err(expired());
         }
-        let changes = s.round_changes(&f.before, &f.after, f.at)?;
+        let shown = |p: String| if Some(&s.root) == main.as_ref() && r.files.iter().any(|c| c.path == p) {
+            p
+        } else {
+            s.root.join(&p).to_string_lossy().into_owned()
+        };
+        let (changes, out): (Vec<Change>, Vec<Change>) = s.round_changes(&f.before, &f.after, f.at)?
+            .into_iter()
+            .partition(|c| reachable(&s.root, &c.path, studio));
+        refused.extend(out.into_iter().map(|c| shown(c.path)));
         for p in s.drifted(&f.after, &changes) {
-            drifted.push(
-                if Some(&s.root) == main.as_ref() && r.files.iter().any(|c| c.path == p) {
-                    p
-                } else {
-                    s.root.join(&p).to_string_lossy().into_owned()
-                },
-            );
+            drifted.push(shown(p));
         }
         plan.push((s, f, changes));
+    }
+    let refusal = (!refused.is_empty()).then(|| format!("{} 已不在项目能改的文件夹里（或在受保护的 Decks 里），没撤。", refused.join("、")));
+    if plan.iter().all(|(_, _, c)| c.is_empty()) && let Some(text) = refusal {
+        return Err(text);
     }
     if !drifted.is_empty() && !force {
         return Ok((Undone::Conflict(drifted), Vec::new()));
@@ -1043,9 +1078,10 @@ pub fn undo_noting(data: &Path, r: &Round, force: bool) -> Result<(Undone, Vec<S
     let (mut n, mut notes) = (0, Vec::new());
     for (s, f, changes) in &plan {
         let _ = s.tree("before-undo");
-        notes.extend(s.restore(&f.before, changes, f.at)?);
+        notes.extend(s.restore(&f.before, changes, f.at, studio)?);
         n += changes.len();
     }
+    notes.extend(refusal);
     Ok((Undone::Done(n), notes))
 }
 
@@ -1057,6 +1093,48 @@ mod tests {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
+    }
+
+    /// 撤销前按真身再核：新建的文件所在的文件夹换成指向 Decks 的软链接，那一个不撤（强制也不撤），别的照撤
+    #[test]
+    fn undo_refuses_files_whose_folder_now_points_into_decks() {
+        if !git_for_tests() {
+            return;
+        }
+        let data = crate::db::tests::temp_dir("undo-decks-data");
+        let dir = crate::db::tests::temp_dir("undo-decks");
+        let studio = crate::studio::Studio::new(dir.canonicalize().unwrap().join("Studio"));
+        studio.ensure().unwrap();
+        let root = studio.projects().join("P");
+        write(&root, "keep.txt", "k\n");
+        write(&studio.decks(), "A/A-v1.pptx", "deck");
+        let swap = |sub: &str| {
+            std::fs::remove_dir_all(root.join(sub)).unwrap();
+            std::os::unix::fs::symlink(studio.decks().join("A"), root.join(sub)).unwrap();
+        };
+        // 只有越界的那一个：整回不撤，说清是哪个
+        let rec = Recorder::new(&data, "p-decks", vec![root.clone()]);
+        rec.ensure();
+        write(&root, "sub/A-v1.pptx", "deck");
+        let round = rec.finish().unwrap();
+        swap("sub");
+        for force in [false, true] {
+            let err = undo(&data, Some(&studio), &round, force).unwrap_err();
+            assert!(err.contains("sub/A-v1.pptx") && err.contains("没撤"), "{err}");
+            assert_eq!(std::fs::read_to_string(studio.decks().join("A/A-v1.pptx")).unwrap(), "deck");
+        }
+        // 和别的文件一起：别的照撤，越界的写进说明
+        let rec = Recorder::new(&data, "p-decks", vec![root.clone()]);
+        rec.ensure();
+        write(&root, "two/A-v1.pptx", "deck");
+        write(&root, "other.txt", "o");
+        let round = rec.finish().unwrap();
+        swap("two");
+        let (done, notes) = undo_noting(&data, Some(&studio), &round, true).unwrap();
+        assert_eq!(done, Undone::Done(1));
+        assert!(!root.join("other.txt").exists());
+        assert!(notes.iter().any(|n| n.contains("two/A-v1.pptx") && n.contains("没撤")), "{notes:?}");
+        assert_eq!(std::fs::read_to_string(studio.decks().join("A/A-v1.pptx")).unwrap(), "deck");
     }
 
     #[test]
@@ -1101,7 +1179,7 @@ mod tests {
             data.join("snapshots/p1").is_dir() && !root.join(".git").exists(),
             "快照在数据目录里，项目里没多东西"
         );
-        assert_eq!(undo(&data, &round, false).unwrap(), Undone::Done(4));
+        assert_eq!(undo(&data, None, &round, false).unwrap(), Undone::Done(4));
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a\n");
         assert_eq!(
             std::fs::read_to_string(root.join("gone.txt")).unwrap(),
@@ -1139,7 +1217,7 @@ mod tests {
         let mut files: Vec<(String, String)> = round.files.iter().map(|c| (c.path.clone(), c.kind.clone())).collect();
         files.sort();
         assert_eq!(files, vec![("notes.md".into(), "create".into()), ("papers/a.pdf".into(), "create".into())]);
-        let (done, notes) = undo_noting(&data, &round, false).unwrap();
+        let (done, notes) = undo_noting(&data, None, &round, false).unwrap();
         assert_eq!(done, Undone::Done(2));
         assert_eq!(std::fs::read_to_string(root.join("raw/a.pdf")).unwrap(), "%PDF-1.7 bytes", "挪回了原处");
         assert!(!root.join("papers/a.pdf").exists() && root.join("papers/keep.md").exists());
@@ -1175,7 +1253,7 @@ mod tests {
         let round = rec.finish().unwrap();
         let files: Vec<(String, String)> = round.files.iter().map(|c| (c.path.clone(), c.kind.clone())).collect();
         assert_eq!(files, vec![(".gitignore".into(), "modify".into())], "data/ 里本来就在的不算新建");
-        assert_eq!(undo(&data, &round, false).unwrap(), Undone::Done(1));
+        assert_eq!(undo(&data, None, &round, false).unwrap(), Undone::Done(1));
         assert_eq!(std::fs::read_to_string(root.join(".gitignore")).unwrap(), "data/\n");
         assert_eq!(std::fs::read_to_string(root.join("data/x.csv")).unwrap(), "1,2\n");
         assert_eq!(std::fs::read_to_string(root.join("data/deep/y.csv")).unwrap(), "3,4\n");
@@ -1205,7 +1283,7 @@ mod tests {
         let round = rec.finish().unwrap();
         // x.md 不是这一回改的：之后别人改了它，撤销（写回 `*.md`）不能碰它
         write(&root, "x.md", "x untouched by the round");
-        assert_eq!(undo(&data, &round, false).unwrap(), Undone::Done(4));
+        assert_eq!(undo(&data, None, &round, false).unwrap(), Undone::Done(4));
         assert_eq!(std::fs::read(root.join("crlf.txt")).unwrap(), b"line1\r\nline2 $Id$\r\n", "字节原样");
         assert_eq!(std::fs::read_to_string(root.join("a[1].txt")).unwrap(), "bracket");
         assert_eq!(std::fs::read_to_string(root.join("a1.txt")).unwrap(), "plain");
@@ -1257,7 +1335,7 @@ mod tests {
         let round = rec.finish().unwrap();
         write(&root, "a.txt", "someone else\n");
         assert_eq!(
-            undo(&data, &round, false).unwrap(),
+            undo(&data, None, &round, false).unwrap(),
             Undone::Conflict(vec!["a.txt".into()])
         );
         assert_eq!(
@@ -1265,7 +1343,7 @@ mod tests {
             "someone else\n",
             "没问过不动"
         );
-        assert_eq!(undo(&data, &round, true).unwrap(), Undone::Done(1));
+        assert_eq!(undo(&data, None, &round, true).unwrap(), Undone::Done(1));
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a\n");
     }
 
