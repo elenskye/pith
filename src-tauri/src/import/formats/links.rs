@@ -67,11 +67,12 @@ fn bibtex_path(seg: &str) -> Option<String> {
     }
     let mut merged: Vec<String> = Vec::new();
     for p in parts {
-        // 盘符：`C` + `\Users…`（`file:///C` + `/…` 也算）；`file` + `///…`（没转义的 file://）
+        // 盘符：`C` + `\Users…`（`file:///C` + `/…` 也算）；`file` + `///…`、`https` + `//…`（没转义的网址，并回去才认得出不是本机路径）
         let glue = merged.last().is_some_and(|l| {
             let l = l.trim();
             let drive = l.chars().last().is_some_and(|c| c.is_ascii_alphabetic()) && (l.len() == 1 || l[..l.len() - 1].ends_with('/'));
-            (drive && p.starts_with(['\\', '/'])) || (l.to_ascii_lowercase().ends_with("file") && p.starts_with("//"))
+            let scheme = l.len() > 1 && l.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
+            (drive && p.starts_with(['\\', '/'])) || ((scheme || l.to_ascii_lowercase().ends_with("file")) && p.starts_with("//"))
         });
         if glue {
             let last = merged.last_mut().unwrap();
@@ -83,7 +84,8 @@ fn bibtex_path(seg: &str) -> Option<String> {
     }
     let path = match merged.len() {
         1 => merged.remove(0),
-        2 if looks_like_type(&merged[1]) => merged.remove(0),
+        // `:papers/a.pdf`：前面空着的是描述，后面是路径（不当成类型）
+        2 if !merged[0].trim().is_empty() && looks_like_type(&merged[1]) => merged.remove(0),
         2 => merged.remove(1),
         // 描述:路径:类型；路径里没转义的冒号并回去
         n => merged[1..n - 1].join(":"),
@@ -110,7 +112,13 @@ fn local(s: &str) -> Option<String> {
     }
     let low = s.to_ascii_lowercase();
     if let Some(rest) = low.starts_with("file:").then(|| &s[5..]) {
-        let rest = rest.strip_prefix("//").map(|r| r.strip_prefix("localhost").unwrap_or(r)).unwrap_or(rest);
+        // file://<主机>/…：主机只认空的和 localhost，别的机器上的不当本机路径
+        let rest = match rest.strip_prefix("//") {
+            Some(r) if r.starts_with('/') => r,
+            Some(r) if r.len() > 9 && r[..9].eq_ignore_ascii_case("localhost") && r[9..].starts_with('/') => &r[9..],
+            Some(_) => return None,
+            None => rest,
+        };
         let p = crate::import::commands::percent_decode(rest);
         // file:///C:/x.pdf
         let b = p.as_bytes();
@@ -175,6 +183,13 @@ mod tests {
         assert_eq!(paths(&bib("file:///C:/a/x.pdf")), [Some("C:/a/x.pdf")]);
         assert_eq!(local("internal-pdf://123/x.pdf"), None);
         assert_eq!(local("HTTPS://e.org/x.pdf"), None);
+        // 没转义的网址、别的机器上的 file:// 不当本机路径；`:路径` 前面空着的是描述
+        assert_eq!(paths(&bib("https://example.org/a.pdf")), [None]);
+        assert_eq!(paths(&bib("Full Text:https://example.org/a.pdf:application/pdf")), [None]);
+        assert_eq!(local("file://server/share/a.pdf"), None);
+        assert_eq!(local("file://localhostx/a.pdf"), None);
+        assert_eq!(paths(&bib(":papers/a.pdf")), [Some("papers/a.pdf")]);
+        assert_eq!(paths(&bib("papers/a.pdf:PDF")), [Some("papers/a.pdf")]);
     }
 
     #[test]
