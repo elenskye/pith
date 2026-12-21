@@ -62,7 +62,7 @@ pub struct Preview {
 
 fn read(dir: &Path, opts: &Options, hashing: bool) -> Result<ZoteroLibrary, String> {
     if !reader::db_path(dir).is_file() {
-        return Err("这个文件夹里没有 zotero.sqlite。请选择 Zotero 数据目录的副本（见 docs/zotero-copy-guide.md）。".into());
+        return Err("这个文件夹里没有 zotero.sqlite。请选择 Zotero 数据目录的副本。".into());
     }
     let ro = ReadOptions {
         base_attachment_dir: opts.base_dir.clone(),
@@ -129,7 +129,7 @@ pub fn preview(c: &Connection, dir: &Path, opts: &Options) -> Result<Preview, St
     }
     if p.already_imported > 0 {
         p.blocked = Some(format!(
-            "这个 Zotero 库已经导入过（{} 条记录已在库里）。重复导入与增量更新在 v0.1.x 做；要重新导入，请先恢复导入前的备份。",
+            "这个 Zotero 库已经导入过（{} 条记录已在库里）。要重新导入，请先恢复导入前的备份。",
             p.already_imported
         ));
     }

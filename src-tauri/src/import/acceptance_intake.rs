@@ -137,7 +137,7 @@ fn real_intake_acceptance() {
     })
     .billed_as(crate::import::intake::identify::PURPOSE);
     let ready = || true;
-    let deps = Deps { http: http.as_ref(), openalex: Some(&oa), web: Some(&web), make_model: &make, read_pages: &read, now: &clock, cancel: &cancel, keys_ready: &ready };
+    let deps = Deps { home: &home, http: http.as_ref(), openalex: Some(&oa), web: Some(&web), make_model: &make, read_pages: &read, now: &clock, cancel: &cancel, keys_ready: &ready };
     let mut pacer = Pacer::default();
     let started = std::time::Instant::now();
     // 每一行走过的步（做完这一步以后在哪）、花了多少、调了几次 OpenAlex

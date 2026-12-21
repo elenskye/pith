@@ -39,16 +39,32 @@ export type HtmlResult = { citations: Map<string, string>; bibliography: HtmlBib
  * 默认语言是中文的样式（GB/T 7714）：给 <layout> 前面补一份 locale="en" 的，
  * 英文文献排「et al.」，中文文献照旧排「等」（文献的语言在 Rust 按内容判定）。
  * 官方 GB/T 样式里这份布局是注释着的，内容和默认布局一样；这里照默认布局补，CSL 文件不改。
- * 只出编号的正文引文不补（citeproc 会丢掉编号之间的分隔符）；样式自己带了分语言的布局就不动。
+ * 出编号的正文引文不补（citeproc 会丢掉编号之间的分隔符，「[1,2]」成「[12]」）：样式标了 numeric、布局里直接出编号、
+ * 或经宏出编号（一层层找）都算；样式自己带了分语言的布局就不动。
  */
 export function bilingualLayouts(xml: string, lang?: string): string {
-  const base = lang ?? /<style\b[^>]*\bdefault-locale="([^"]*)"/.exec(xml)?.[1] ?? "";
+  const base = lang ?? /<style\b[^>]*\bdefault-locale\s*=\s*["']([^"']*)["']/.exec(xml)?.[1] ?? "";
   if (!base.toLowerCase().startsWith("zh")) return xml;
   const bare = xml.replace(/<!--[\s\S]*?-->/g, "");
-  if (/<layout\b[^>]*\blocale=/.test(bare)) return xml;
-  return bare.replace(/<layout\b([^>]*)>([\s\S]*?)<\/layout>/g, (all, attrs: string, body: string, at: number) => {
+  if (/<layout\b[^>]*\blocale\s*=/.test(bare)) return xml;
+  const numbers = /\bvariable\s*=\s*["']citation-number["']/;
+  const macros = [...bare.matchAll(/<macro\b[^>]*\bname\s*=\s*["']([^"']*)["'][^>]*>([\s\S]*?)<\/macro>/g)].map((m) => [m[1], m[2]] as const);
+  const numbering = new Set<string>();
+  const uses = (body: string) => numbers.test(body) || [...body.matchAll(/\bmacro\s*=\s*["']([^"']*)["']/g)].some((m) => numbering.has(m[1]));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, body] of macros) {
+      if (!numbering.has(name) && uses(body)) {
+        numbering.add(name);
+        grew = true;
+      }
+    }
+  }
+  const numeric = /<category\b[^>]*\bcitation-format\s*=\s*["']numeric["']/.test(bare);
+  // 自闭合的 <layout/> 不算（不然会一路吞到下一个 </layout>）
+  return bare.replace(/<layout\b((?:[^>/]|\/(?!>))*)>([\s\S]*?)<\/layout>/g, (all, attrs: string, body: string, at: number) => {
     const inCitation = bare.lastIndexOf("<citation", at) > bare.lastIndexOf("<bibliography", at);
-    if (inCitation && body.includes('variable="citation-number"')) return all;
+    if (inCitation && (numeric || uses(body))) return all;
     return `<layout${attrs} locale="en">${body}</layout>${all}`;
   });
 }

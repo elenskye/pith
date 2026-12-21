@@ -2,18 +2,17 @@
 //! 每条记录的原文存进 items.source_meta（`raw`），映射不到的字段以「格式:原名」进 item_fields，保证不丢。
 //! BibTeX `file` / RIS `L1` 指着的本机文件和拖到文献上的附件走同一条路收进来（`edit::attachment_stage` + `attachment_add_stored`）。
 
-use super::formats::{self, Format, Parsed, Record, links};
+use super::attachments::{Attach, file_name};
+use super::formats::{self, Format, Parsed, Record};
 use super::{NewItem, Report, RunDetail, Stats, Writer, backup_before, compare, runs_get};
 use crate::common::{Tx, err, new_uid};
-use crate::originals::{Placed, Staged};
 use crate::paths::DataPaths;
-use crate::studio::Studio;
 use crate::text::{self, DateParts};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Value as J, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// 大于这个的文件不当作文献数据（防止误选了 PDF、数据库之类的大文件）
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -56,12 +55,6 @@ pub struct Preview {
     pub samples: Vec<String>,
     pub notes: usize,
     pub warnings: Vec<String>,
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
 }
 
 fn load(path: &Path) -> Result<(Format, Parsed), String> {
@@ -180,78 +173,18 @@ pub fn preview(c: &Connection, path: &Path) -> Result<Preview, String> {
 }
 
 /// `home`：用户目录，查附件落没落在不收的地方（`intake::forbidden`）、解 `~/`
+/// 题录文件本身也过入库那一份「不收的地方」（读之前挡）
+pub fn allowed(c: &Connection, paths: &DataPaths, home: &Path, path: &Path) -> Result<(), String> {
+    match super::intake::forbidden(path, home, &paths.root, &crate::studio::resolve(c, &paths.root)) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
+}
+
 pub fn run(c: &Connection, paths: &DataPaths, home: &Path, path: &Path, opts: &Options) -> Result<RunDetail, String> {
+    allowed(c, paths, home, path)?;
     let (format, parsed) = load(path)?;
     import_parsed(c, paths, home, path, format, &parsed, opts)
-}
-
-/// 题录里写着的附件：查、复制、挂上。没成的整批撤销时，放好的文件也撤掉
-struct Attach<'a> {
-    home: &'a Path,
-    data: &'a Path,
-    /// 题录文件所在的文件夹（解相对路径）
-    base: PathBuf,
-    studio: Studio,
-    placed: Vec<Placed>,
-}
-
-/// 准备好挂上的附件：（临时文件，扩展名，文件名）
-type Ready = (Staged, String, String);
-
-impl Attach<'_> {
-    fn resolve(&self, p: &str) -> PathBuf {
-        if links::windows_absolute(p) {
-            return PathBuf::from(p);
-        }
-        match p.strip_prefix("~/") {
-            Some(rest) => self.home.join(rest),
-            None => self.base.join(p),
-        }
-    }
-
-    /// 一个文件能不能收：不收的地方先挡（不碰文件），再看在不在、是不是收的类型，最后复制进临时文件
-    fn ready(&self, c: &Connection, path: &Path) -> Result<Ready, String> {
-        if let Some(why) = super::intake::forbidden(path, self.home, self.data, &self.studio) {
-            return Err(why);
-        }
-        if !path.is_file() {
-            return Err("找不到这个文件。".into());
-        }
-        let name = file_name(path);
-        if crate::edit::content_type_of(&crate::paths::extension_lowercase(Path::new(&name))).is_none() {
-            return Err("不收这种文件。".into());
-        }
-        let (staged, ext) = crate::edit::attachment_stage(c, &self.studio, path, &name)?;
-        Ok((staged, ext, name))
-    }
-
-    /// 记录里写着的本机附件：能收的复制好，收进来的那几段从字段里拿掉（没收的原样留着）。交回准备好的和没收的（文件名，为什么）
-    fn stage(&self, c: &Connection, r: &Record, fields: &mut BTreeMap<String, String>) -> (Vec<Ready>, Vec<(String, String)>) {
-        let (mut ready, mut skipped) = (Vec::new(), Vec::new());
-        let Some((key, all)) = links::file_links(r) else { return (ready, skipped) };
-        let mut kept = Vec::new();
-        let mut seen = HashSet::new();
-        for l in &all {
-            let Some(p) = &l.path else {
-                kept.push(l);
-                continue;
-            };
-            match self.ready(c, &self.resolve(p)) {
-                // 同一条里写了两遍的同一份只挂一次
-                Ok(x) if !seen.insert(x.0.sha256.clone()) => {}
-                Ok(x) => ready.push(x),
-                Err(why) => {
-                    kept.push(l);
-                    skipped.push((p.rsplit(['/', '\\']).next().unwrap_or(p).to_string(), why));
-                }
-            }
-        }
-        match links::rest_value(key, &kept) {
-            Some(v) => fields.insert(key.to_string(), v),
-            None => fields.remove(key),
-        };
-        (ready, skipped)
-    }
 }
 
 pub(crate) fn import_parsed(c: &Connection, paths: &DataPaths, home: &Path, path: &Path, format: Format, parsed: &Parsed, opts: &Options) -> Result<RunDetail, String> {
@@ -260,15 +193,13 @@ pub(crate) fn import_parsed(c: &Connection, paths: &DataPaths, home: &Path, path
     let mut at = Attach {
         home,
         data: &paths.root,
-        base: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        base: Some(path.parent().map(Path::to_path_buf).unwrap_or_default()),
         studio: crate::studio::resolve(c, &paths.root),
         placed: Vec::new(),
     };
     let result = write(c, &mut at, path, format, parsed, opts, &dups, &backup_file);
     if result.is_err() {
-        for p in &at.placed {
-            p.undo(&at.studio);
-        }
+        at.undo();
     }
     result
 }
@@ -316,7 +247,7 @@ fn write(c: &Connection, at: &mut Attach, path: &Path, format: Format, parsed: &
                 .push(format!("第 {} 条「{}」：{warning}", i + 1, title.clone().unwrap_or_default()));
         }
         let mut fields = full_fields(r);
-        let (ready, skipped) = at.stage(&tx, r, &mut fields);
+        let (ready, skipped) = at.stage(&tx, &mut fields);
         for (name, why) in skipped {
             stats.skipped_attachments += 1;
             not_taken.entry(why).or_default().push(name);
@@ -338,6 +269,14 @@ fn write(c: &Connection, at: &mut Attach, path: &Path, format: Format, parsed: &
             },
             &fields,
         )?;
+        // 作者先写：挂附件时要拿作者给主 PDF 起名字
+        for (pos, cr) in r.creators.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO creators (item_id, role, family, given, literal, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, cr.role, cr.family, cr.given, cr.literal, pos as i64],
+            )
+            .map_err(err)?;
+        }
         let mut shas = Vec::new();
         for (staged, ext, name) in ready {
             let size = staged.size;
@@ -348,13 +287,6 @@ fn write(c: &Connection, at: &mut Attach, path: &Path, format: Format, parsed: &
             stats.attachments += 1;
             stats.files_copied += 1;
             stats.bytes_copied += size;
-        }
-        for (pos, cr) in r.creators.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO creators (item_id, role, family, given, literal, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, cr.role, cr.family, cr.given, cr.literal, pos as i64],
-            )
-            .map_err(err)?;
         }
         for t in &r.tags {
             let tid = w.tag_id(t)?;
@@ -537,6 +469,8 @@ fn stored_lines(c: &Connection, run: i64) -> Result<Lines, String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::studio::Studio;
+    use std::path::PathBuf;
     use super::*;
     use crate::db::{self, tests::temp_dir};
     use crate::import::formats::{RecordCreator, RecordDate};

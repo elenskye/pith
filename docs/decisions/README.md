@@ -1,19 +1,19 @@
 # 决定
 
-仍然管用的规则和取舍，按主题分。新的选型并进对应的主题文件，不再一事一文；过期的直接改掉，不留历史（历史在 Git 里）。
+选型和站主裁定按主题归档，过期直接改，历史查 Git。
 
 | 文件 | 管什么 |
 | --- | --- |
-| `product.md` | 定位（中枢、两种「先」）、常驻与开机自启、程序不限制模型、界面铁律的细则 |
-| `data.md` | 数据目录和 Studio、文件监听、原件、笔记与编号、migration、备份、不改的旧名、整库导出和恢复、Zotero 导入 |
-| `library.md` | 文献库搜索和编辑、本机 MCP 进 ⌘Z、入库和联网补全、PDF、阅读器、标注、书和文本层、阅读器里的 AI |
-| `kb-chat.md` | 原文层（全自动进来）和检索、本机服务、脉和激活、引用编号和计算、证据账、压缩、重答、对话写成 Markdown、联网 |
-| `agent.md` | Agent 循环、权限、预设、Pith 工具、本机与云端 MCP、引擎工具路径、对话摘要、Studio 技能 |
-| `project.md` | 项目（`/init` 新建、对话历史里管理）、改文件和撤销、Studio 的快照、挂文件夹、不调 Coding CLI、命令行工具页 |
-| `map.md` | 思维导图：编辑器用 simple-mind-map、正本是 XMind 的 JSON、存法和冲突、`.xmind` 导入导出、手动位置、按画布挂原文、Agent 读改导图、什么时候存、导图里的 AI（对话不存、单独一格预设、工具范围、撤销一步） |
-| `report.md` | 报告：按章存稿、排版只收文件夹和模板名、引用和编号、退回不出坏稿、版本另存、原生和派生模板、封面怎么拼 |
-| `deck.md` | 演示文稿：`Decks/` 封起来、草稿和引用、闸门和读回、交稿、两种撤销 |
-| `word.md` | Word 引文、Word 的底子、宏和安装、学校规范排版 |
-| `visual.md` | 视觉的规矩、换配色的水面、WebKit 的坑 |
-| `engine.md` | agent-engine 接入、工具开关、Mathpix 报价和付费边界 |
-| `acceptance.md` | 真实验收、正式版、真窗口的限制 |
+| [product.md](product.md) | 定位、常驻、模型及界面边界 |
+| [data.md](data.md) | Studio、原件、文件监听、笔记、迁移、备份恢复、导入 |
+| [library.md](library.md) | 文献库、入库补全、PDF、书、阅读 AI |
+| [kb-chat.md](kb-chat.md) | 原文、检索、本机服务、脉、激活、对话、联网、附件 |
+| [agent.md](agent.md) | 循环、权限、预设、工具与 MCP、技能、摘要 |
+| [project.md](project.md) | 项目、挂文件夹、文件改动与撤销、CLI |
+| [map.md](map.md) | XMind 兼容、存盘冲突、挂原文、AI |
+| [report.md](report.md) | 按章存稿、模板、排版、读回、审稿 |
+| [deck.md](deck.md) | 受控草稿、闸门、读回、交稿、撤销、改名 |
+| [word.md](word.md) | 引文、宏与安装、学校排版 |
+| [visual.md](visual.md) | 视觉约定、换配色、WebKit |
+| [engine.md](engine.md) | 引擎接线、工具与付费 |
+| [acceptance.md](acceptance.md) | 真实验收、正式版、真窗口 |

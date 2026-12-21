@@ -2,7 +2,7 @@
 //! 多个用 `;` 分开，`\:` `\;` `\\` 转义）、RIS `L1`（一行一个）。只认路径和 `file://`；`http(s)://` 这类网址不当附件。
 //! 这里只拆字，不碰文件；按题录所在文件夹解相对路径、查能不能收、复制由写入层做。
 
-use super::Record;
+use std::collections::BTreeMap;
 
 /// 存这段文字的字段和分隔符
 const FIELDS: [(&str, char); 2] = [("bibtex:file", ';'), ("ris:L1", '\n')];
@@ -16,9 +16,9 @@ pub struct FileLink {
 }
 
 /// 这条记录的附件字段：（字段名，逐段）
-pub fn file_links(r: &Record) -> Option<(&'static str, Vec<FileLink>)> {
-    let (key, sep) = FIELDS.iter().find(|(k, _)| r.fields.contains_key(*k))?;
-    let v = &r.fields[*key];
+pub fn file_links(fields: &BTreeMap<String, String>) -> Option<(&'static str, Vec<FileLink>)> {
+    let (key, sep) = FIELDS.iter().find(|(k, _)| fields.contains_key(*k))?;
+    let v = &fields[*key];
     let segs = if *sep == ';' { split_unescaped(v, ';') } else { v.lines().map(str::to_string).collect() };
     let links: Vec<FileLink> = segs
         .into_iter()
@@ -134,7 +134,7 @@ mod tests {
 
     fn bib(file: &str) -> Vec<FileLink> {
         let p = parse(Format::Bibtex, &format!("@article{{k, title = {{T}}, file = {{{file}}}}}")).unwrap();
-        file_links(&p.records[0]).unwrap().1
+        file_links(&p.records[0].fields).unwrap().1
     }
 
     fn paths(v: &[FileLink]) -> Vec<Option<&str>> {
@@ -184,11 +184,11 @@ mod tests {
             "TY  - JOUR\nTI  - T\nL1  - /Users/a/x.pdf\nL1  - file:///Users/a/y%20z.pdf\nL1  - https://e.org/x.pdf\nL1  - rel/w.pdf\nER  - \n",
         )
         .unwrap();
-        let (key, v) = file_links(&p.records[0]).unwrap();
+        let (key, v) = file_links(&p.records[0].fields).unwrap();
         assert_eq!(key, "ris:L1");
         assert_eq!(paths(&v), [Some("/Users/a/x.pdf"), Some("/Users/a/y z.pdf"), None, Some("rel/w.pdf")]);
         assert_eq!(rest_value(key, &[&v[2]]).as_deref(), Some("https://e.org/x.pdf"));
         let none = parse(Format::Ris, "TY  - JOUR\nTI  - T\nER  - \n").unwrap();
-        assert!(file_links(&none.records[0]).is_none());
+        assert!(file_links(&none.records[0].fields).is_none());
     }
 }

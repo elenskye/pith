@@ -1,20 +1,20 @@
 # 数据
 
-管数据目录、Studio、原件、笔记、编号、备份和恢复。磁盘位置与数据库见[数据结构](../schema.md)，模块接线见[架构](../architecture.md)。
+磁盘位置与数据库见[数据结构](../schema.md)，接线见[架构](../architecture.md)。
 
 ## 两个根
 
 - 数据目录放数据库、索引和缓存，站主文件放 Studio。数据目录避开 iCloud 等同步盘，以免与 SQLite 冲突。
 - Studio 里的站主文件由站主搬到新位置。Pith 换指向、补内置资源、切换本机模型服务，后台扫描会认回原件。
-- 开发版打开数据目录前用 `paths::check_root` 检查配置路径和解析软链接后的真实路径，拒绝 `~/Pith`、`~/Zotero`、`~/Documents/Studio` 及其子目录。非正式版会忽略指向正式 Studio 的设置（`studio.rs`）。默认位置见[数据结构](../schema.md#数据放哪)。
+- 非正式版的数据目录和 Studio 路径检查包含真实路径，禁区见 CLAUDE.md 规则 4；指向正式 Studio 的设置忽略。
 - Studio 根的 `CLAUDE.md` 和指向它的 `AGENTS.md` 由站主管理，Pith 不建不改。Pith 的工具规矩要和它对得上，改规矩时两处一起改。脚本与技能的约定见 [Studio 技能](agent.md#studio-技能)。
-- `Library/`、`Sources/`、`LLM/`、`CLI/`（`studio::SEALED`）不能当项目或入库来源。Studio 本身、`Projects/` 本身、包着 Studio 的文件夹也不能当项目。
-- 数据目录里 2.x 留下的 `attachments/`、`kb/files/`、`web/` 等旧文件不读、不搬、不删。
+- `Library/`、`Sources/`、`LLM/`、`CLI/`、`Decks/`（`studio::SEALED`）不能当项目或入库来源。Studio 本身、`Projects/` 本身、包着 Studio 的文件夹也不能当项目。
+- 退役的 `attachments/`、`kb/files/`、`web/` 旧数据目录保留，不读、不搬、不删。
 
 ## 盯 Studio 和入库文件夹
 
 - Studio 和启用入库的文件夹由文件事件驱动，十分钟轮询兜底（`import/intake/` 的 `WATCH_FALLBACK`）。
-- 事件按类去抖 1.25 秒，连续改动最多攒 5 秒。Studio 根的监听恢复注册后补扫一遍。更新索引时若 Studio 写锁被占用，稍后重试。新 PDF 未放稳时隔 6 秒核对大小和修改时间。
+- 事件按类去抖 1.25 秒，连续改动最多攒 5 秒。Studio 根的监听恢复注册后补扫一遍。更新索引时若 Studio 写锁被占用，稍后重试。入库文件夹第一层新 PDF、BibTeX、RIS 未放稳时隔 6 秒核对大小和修改时间。
 - `Projects/` 的过程文件不进索引。监听与索引接线见[架构](../architecture.md#studio-和原件)。
 
 ## 原件
@@ -43,14 +43,14 @@
 
 - migration 只加表、加列、建索引（`migrations_only_add` 守着）。改数据或删除的例外要有[单独的升级测试](../testing.md#升级测试每次加-migration-都靠它)。
   - 无需迁值的退役设置键由各模块处理（如 `gateway/presets.rs`、`studio.rs` 的 `RETIRED`）。预设格子里认不得的键读取时跳过，下次保存时省去。
-  - 一并迁值、删表、删列的范围见[数据结构](../schema.md#约定)的 `0037`、`0038`；这类升级照常先做升级前备份，退役的材料不另存一份。
+  - 删表、删列和迁值范围见[数据结构](../schema.md#约定)；退役材料不另存，升级先备份。
   - 老数据靠读的时候兼容（如 `messages.parent_id` 的 NULL），不 `UPDATE` 补。
-- 跨过第 33 版时，升级前的备份记为 `before-v33`，界面显示「升级到第 33 版前」。清库范围见[数据结构](../schema.md#约定)。
+- 跨过第 33 版的升级前备份用 `before-v33`，永不自动删除。
 - 加 migration 的同一轮更新 `docs/schema.md`、冻结样本库（`docs/testing.md`）、往 `rich_library` 补非空样本。
 
 ## 备份
 
-- 标签和保留以 `backup.rs` 开头注释为准：`daily` 留 30 份加每月最新一份，`manual` 不自动删，各种 `before-*` 安全副本各留 3 份，`before-v33` 永不自动删。
+- 备份保留以 `backup.rs` 为准；`manual` 和 `before-v33` 不自动删。
 - 备份只有数据库：Studio 里的文件靠 Time Machine。
 
 ## 不改的旧名
@@ -63,14 +63,12 @@
 
 ## 整库导出和恢复
 
-- 导出（格式版本 3）是一个文件夹：`library.json`（应用表的通用转储、带逐行摘要；剔掉哪些表见[数据结构](../schema.md#约定)最后一条）+ `files/<相对 Studio 的路径>`（库里记着的 `Library/`、`Sources/` 的原件，APFS 克隆）+ `files.json` + `skills/`（站主的技能）+ `README.txt`。**用 JSON 不用 `library.db`**：这是离开 Pith 的出口，不靠 Pith 和 SQLite 也能读。新表新列自动带上；有二进制列就拒绝导出。导出后立刻自检，不过就删掉这次导出。导出期间换了 Studio 位置，删掉这次导出、报错（`transfer::export_while`），免得原件和库记的对不上。
+- 导出（格式版本 3）是一个文件夹：`library.json`（应用表的通用转储、带逐行摘要；剔掉哪些表见[数据结构](../schema.md#表的地图53-张)）+ `files/<相对 Studio 的路径>`（库里记着的 `Library/`、`Sources/` 的原件，APFS 克隆）+ `files.json` + `skills/`（站主的技能）+ `README.txt`。**用 JSON 不用 `library.db`**：这是离开 Pith 的出口，不靠 Pith 和 SQLite 也能读。新表新列自动带上；有二进制列就拒绝导出。导出后立刻自检，不过就删掉这次导出。导出期间换了 Studio 位置，删掉这次导出、报错（`transfer::export_while`），免得原件和库记的对不上。
 - 恢复：缺表、多表、缺列、多列、格式版本比 App 新、格式 1 和 2（清库以前的）都拒绝。`files/` 放回 Studio：没有的放回去，一样的跳过，不同的不覆盖、记进结果（`RestoreReport.files_kept`）；一份放不回去不中断整个恢复。按整库替换。
 - 恢复和本机 MCP（另一个进程）之间有一把跨进程的锁（数据目录的 `restore.lock`）：恢复从「恢复前」备份到重建索引全程独占，先等 MCP 手上那一笔（最多 10 秒）；这期间 MCP 读写都报「正在恢复数据，稍后再试」，不等。App 自己进程里靠主库的锁。
 - 恢复备份或导入整库时，沿用当前库的云端授权（`mcp.remote.auth`），已断开的客户端不会回来。当前授权读取失败或没有设置时清掉来源里的授权。
 
 ## Zotero 导入
 
-- 只读 `zotero.sqlite` 的**副本**，不走导出格式和本地 API；每条保留 `zotero_key` / `zotero_item_id`，原始字段一个不丢（`item_fields`、`source_meta`）。原件照上面的规矩进 `Library/`。
+- Zotero 只读副本，无损字段、身份、回收站和附件映射见[导入规矩](../zotero-mapping.md)。
 - 两道核对（Zotero 库 ↔ 读出的；读出的 ↔ 写进库的），任一不一致整批回滚并撤掉这次放进 `Library/` 的文件；同一个 Zotero 库已导过就拒绝，让先恢复导入前备份。
-- Zotero 回收站里的原样进 Pith 回收站；云端有、本机没文件的附件标 `missing`，条目照常导入。群组库并入本库（`source_library` 记原库），feed 库不导入；单栏作者（中文姓名、机构）存 `literal` 不拆。
-- 往正式数据里导东西只经 App 自己的导入功能，先自动备份（`CLAUDE.md` 规则 4）。

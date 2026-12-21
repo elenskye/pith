@@ -97,8 +97,20 @@ pub fn forbidden(path: &Path, home: &Path, data: &Path, studio: &crate::studio::
     if studio.in_decks(&real) {
         return Some("Studio 的 Decks 是受保护目录。".into());
     }
-    if real.starts_with(roots::real(&studio.root)) {
-        return studio.sealed().iter().any(|s| real.starts_with(roots::real(s))).then(|| "Studio 里放原件、模型、命令行工具的文件夹不收。".into());
+    let studio_root = roots::real(&studio.root);
+    if real.starts_with(&studio_root) {
+        if studio.sealed().iter().any(|s| real.starts_with(roots::real(s))) {
+            return Some("Studio 里放原件、模型、命令行工具的文件夹不收。".into());
+        }
+        // 放进 Studio 的数据目录副本照样不收（往上认到 Studio 根为止）
+        return real.ancestors().take_while(|d| *d != studio_root).find_map(|d| match data_dir_kind(d)? {
+            DataDir::Zotero => Some(ZOTERO.into()),
+            DataDir::Pith => Some(PITH.into()),
+        });
+    }
+    // 开发版、测试不碰正式的 Studio
+    if !crate::studio::official(data) && real.starts_with(roots::real(&home.join("Documents").join("Studio"))) {
+        return Some("开发版不收正式 Studio 里的。".into());
     }
     for (what, base) in roots::off_limits(home) {
         if real.starts_with(&base) {
@@ -191,7 +203,12 @@ pub fn file_jobs(path: &Path) -> Vec<NewJob> {
                 .and_then(|b| String::from_utf8(b).map_err(|_| "不是 UTF-8 编码。".to_string()))
                 .and_then(|t| records_of(&name, &t));
             match read {
-                Ok(v) => v,
+                Ok(mut v) => {
+                    for j in &mut v {
+                        j.found.record_path = Some(path.display().to_string());
+                    }
+                    v
+                }
                 Err(e) => skip(e),
             }
         }

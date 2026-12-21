@@ -65,6 +65,27 @@ test("GB/T 7714：「等」和「et al.」按文献的语言分", () => {
   assert.equal(own.match(/<layout\b/g)?.length, 3, "正文引文只出编号，不补；书目补一份");
 });
 
+test("GB/T 7714：编号经宏出、标了 numeric、自闭合布局、单引号，补布局都不坏", () => {
+  // 把正文的编号挪进宏里（用户导入的样式常这样写）：两条一组还是「[1,2]」
+  const viaMacro = styleXml("gbt7714-2015-numeric")
+    .replace(/<citation\b/, '<macro name="num"><text variable="citation-number"/></macro><macro name="num2"><text macro="num"/></macro><citation')
+    .replace(/(<citation\b[\s\S]*?)<text variable="citation-number"\/>/, '$1<text macro="num2"/>')
+    .replace(/<category citation-format="numeric"\/>/, "");
+  assert.ok(viaMacro.includes('<text macro="num2"/>'));
+  const pair = [{ id: "c1", items: [{ id: "rl-item-0001" }, { id: "rl-item-0003" }] }];
+  const out = renderHtml({ styleXml: viaMacro, locales: locales(), items: library(), citations: pair });
+  assert.equal(text(out.citations.get("c1")), "[1,2]");
+  const mini = (cite: string) => `<style default-locale='zh-CN'><info><category citation-format="author-date"/></info>${cite}<bibliography><layout><text variable="title"/></layout></bibliography></style>`;
+  assert.equal(
+    bilingualLayouts(mini("<citation><layout/></citation>")),
+    mini("<citation><layout/></citation>").replace("<bibliography><layout>", '<bibliography><layout locale="en"><text variable="title"/></layout><layout>'),
+  );
+  const own = mini('<citation><layout locale = "en"><text variable="title"/></layout><layout><text variable="title"/></layout></citation>');
+  assert.equal(bilingualLayouts(own), own);
+  const numeric = mini("<citation><layout><text macro=\"x\"/></layout></citation>").replace("author-date", "numeric");
+  assert.equal((bilingualLayouts(numeric).match(/<layout/g) ?? []).length, 3);
+});
+
 test("同一份数据切换样式，输出随样式改变", () => {
   const apa = run("apa");
   const gbt25 = run("gbt7714-2025-numeric");

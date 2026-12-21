@@ -23,7 +23,7 @@ fn guard_live_library(dir: &Path) -> Result<(), String> {
     let Some(home) = std::env::var_os("HOME") else { return Ok(()) };
     let live = canon(&PathBuf::from(home).join("Zotero"));
     if canon(dir) == live {
-        return Err(format!("拒绝读取正在使用的 Zotero 数据目录 {}。请先按 docs/zotero-copy-guide.md 导出副本。", live.display()));
+        return Err(format!("拒绝读取正在使用的 Zotero 数据目录 {}。请先复制一份，选副本。", live.display()));
     }
     Ok(())
 }

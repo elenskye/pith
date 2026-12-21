@@ -1,7 +1,7 @@
 //! 盯着的文件夹：默认不盯，站主在设置里加。
 //!
 //! Studio 的监听叫醒入库线程，只看第一层。启动时先看一遍，文件事件漏掉时有十分钟兜底。
-//! - 只收 `.pdf`；跳过隐藏文件、下到一半的（`.crdownload` `.part` `.download` `.tmp`）、建立时间（取不到用修改时间）早于加进来那一刻的；
+//! - 只收 `.pdf`、`.bib`、`.ris`；跳过隐藏文件、下到一半的（`.crdownload` `.part` `.download` `.tmp`）、建立时间（取不到用修改时间）早于加进来那一刻的；
 //! - **稳定**才进队列：连着两次看到的大小和修改时间都一样、且修改时间离现在超过 5 秒；
 //! - 「同一个文件」认路径 + 建立时间：进过、没失败（或收起了）的，改过（存了标注）也不再进；同名的新文件（浏览器常存成 `fulltext.pdf`）
 //!   建立时间是新的，照收。取不到建立时间的认路径 + 大小 + 修改时间；
@@ -14,12 +14,10 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use super::intake::{self, NewJob};
+use super::intake;
 use crate::common::err;
 use crate::metadata::Db;
 
-/// 下到一半的文件
-const PARTIAL: [&str; 4] = ["crdownload", "part", "download", "tmp"];
 /// 修改时间离现在至少多久才算下完
 const SETTLE_SECS: i64 = 5;
 
@@ -77,8 +75,7 @@ pub fn set(c: &Connection, id: i64, enabled: bool) -> Result<(), String> {
 
 /// 这个文件名收不收（只看名字）
 fn wanted(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    !name.starts_with('.') && low.ends_with(".pdf") && !PARTIAL.iter().any(|e| low.ends_with(&format!(".{e}")))
+    !name.starts_with('.') && intake::EXTENSIONS.contains(&crate::paths::extension_lowercase(Path::new(name)).as_str())
 }
 
 /// 恢复了一份整库导出：`since` 改成现在（恢复前就在文件夹里的不再收一遍；队列不导出，不然收过的、删过的全回来）
@@ -88,8 +85,9 @@ pub fn on_restore(c: &Connection, now: &str) -> Result<(), String> {
 }
 
 /// 看一遍开着的文件夹。`seen` 是上次的大小、修改时间；交回进了几个、还有没有没放稳的。
-pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) -> Result<(usize, bool), String> {
+pub fn scan<D: Db>(db: &D, home: &Path, data: &Path, seen: &mut HashMap<String, (u64, String)>, now: i64) -> Result<(usize, bool), String> {
     let watches: Vec<Watch> = db.with(list)?.into_iter().filter(|w| w.enabled).collect();
+    let studio = db.with(|c| Ok(crate::studio::resolve(c, data)))?;
     let stamp = crate::text::iso_from_unix(now, 0);
     let settled = crate::text::iso_from_unix(now - SETTLE_SECS, 0);
     let mut added = 0;
@@ -97,17 +95,20 @@ pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) 
     let mut still = HashMap::new();
     for w in watches {
         let dir = Path::new(&w.path);
+        if intake::forbidden(dir, home, data, &studio).is_some() {
+            continue;
+        }
         let Ok(rd) = std::fs::read_dir(dir) else {
             if !w.missing {
                 db.with(|c| c.execute("UPDATE library_watch SET missing = 1, last_scan = ?2 WHERE id = ?1", params![w.id, stamp]).map(|_| ()).map_err(err))?;
             }
             continue;
         };
-        // 第一层的 PDF：现在的大小、修改时间
+        // 第一层的文件：现在的大小、修改时间
         let mut files = Vec::new();
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if !wanted(&name) {
+            if !wanted(&name) || intake::forbidden(&e.path(), home, data, &studio).is_some() {
                 continue;
             }
             let Ok(meta) = e.metadata() else { continue };
@@ -141,7 +142,7 @@ pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) 
                 // 进过的不再进：同样大小、修改时间的；同一个路径、同一个建立时间进过、没失败（或收起了）的，改过也不再进（PDF 里存了个标注）
                 let known: bool = tx
                     .query_row(
-                        "SELECT EXISTS (SELECT 1 FROM import_queue WHERE source = ?1 AND ((file_size = ?2 AND file_mtime = ?3)
+                        "SELECT EXISTS (SELECT 1 FROM import_queue WHERE (source = ?1 OR json_extract(found, '$.recordPath') = ?1) AND ((file_size = ?2 AND file_mtime = ?3)
                            OR (?4 IS NOT NULL AND json_extract(found, '$.born') = ?4 AND (status <> 'failed' OR COALESCE(json_extract(found, '$.dismissed'), 0) = 1))))",
                         params![key, *size as i64, mtime, born],
                         |r| r.get(0),
@@ -150,14 +151,14 @@ pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) 
                 if known {
                     continue;
                 }
-                let label = Path::new(key).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let found = intake::Found { born: born.clone(), ..Default::default() };
-                intake::enqueue(
-                    &tx,
-                    NewJob { kind: "pdf".into(), source: key.clone(), label, watch_id: Some(w.id), file_size: Some(*size as i64), file_mtime: Some(mtime.clone()), found, ..Default::default() },
-                    &stamp,
-                )?;
-                n += 1;
+                for mut job in intake::file_jobs(Path::new(key)) {
+                    job.watch_id = Some(w.id);
+                    job.file_size = Some(*size as i64);
+                    job.file_mtime = Some(mtime.clone());
+                    job.found.born = born.clone();
+                    intake::enqueue(&tx, job, &stamp)?;
+                    n += 1;
+                }
             }
             tx.execute("UPDATE library_watch SET missing = 0, last_scan = ?2 WHERE id = ?1", params![w.id, stamp]).map_err(err)?;
             tx.commit()?;

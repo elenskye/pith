@@ -1,12 +1,12 @@
 # 第三方依赖
 
-> 引入依赖都登记在这里（名称、版本、许可证、用途、链接）。版本以 `Cargo.lock`、`pnpm-lock.yaml` 为准。不分发二进制；分发前复核各许可证的声明义务。
+版本以 `Cargo.lock`、`pnpm-lock.yaml` 为准；分发前复核许可证声明义务。
 
 ## Rust · src-tauri
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| tauri / tauri-build | 2.12.5 / 2.7.4 | MIT OR Apache-2.0 | 桌面框架，`tray-icon` 和 `image-png` 用于菜单栏图标 | https://github.com/tauri-apps/tauri |
+| tauri / tauri-build | 2.12.5 / 2.7.4 | MIT OR Apache-2.0 | 桌面框架、菜单栏图标、模拟运行时测试 | https://github.com/tauri-apps/tauri |
 | tauri-plugin-opener / -dialog / -notification | 2.7.2 / 2.8.4 / 2.8.1 | MIT OR Apache-2.0 | 访达里显示、选文件、系统通知 | https://github.com/tauri-apps/plugins-workspace |
 | rusqlite（bundled、backup、session） | 0.41.1 | MIT | library.db；backup 用于恢复，session 用于文献库撤销 | https://github.com/rusqlite/rusqlite |
 | serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | 序列化 | https://github.com/serde-rs |
@@ -16,12 +16,12 @@
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | ULID 随机部分 | https://github.com/rust-random/getrandom |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 | 解析 BibTeX | https://github.com/typst/biblatex |
 | sha2 | 0.11.1 | MIT OR Apache-2.0 | 附件的 SHA-256 | https://github.com/RustCrypto/hashes |
-| unicode-normalization | 0.1.26 | MIT OR Apache-2.0 | 演示稿文件夹名、Office 锁文件名 Unicode 归一 | https://github.com/unicode-rs/unicode-normalization |
+| unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | 演示稿文件夹名、Office 锁文件名 Unicode 归一 | https://github.com/unicode-rs/unicode-normalization |
 | tiny_http | 0.12.0 | MIT OR Apache-2.0 | 云端 MCP 的本机 HTTP | https://github.com/tiny-http/tiny-http |
 | ureq（native-tls、gzip） | 3.5.2 | MIT OR Apache-2.0 | 联网补全、各家模型接口 | https://github.com/algesten/ureq |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | 密钥存 macOS 钥匙串 | https://github.com/kornelski/rust-security-framework |
 | libc | 0.2.191 | MIT OR Apache-2.0 | 后台读 PDF 的线程降优先级 | https://github.com/rust-lang/libc |
-| block2 / objc2-foundation（objc2 是它们的间接依赖） | 0.6.2 / 0.3.2 | MIT | WKWebView 截图（换配色水面）；永久删除的原件放进系统废纸篓（NSFileManager）；仅 macOS | https://github.com/madsmtm/objc2 |
+| block2 / objc2-foundation | 0.6.2 / 0.3.2 | MIT | WKWebView 截图（换配色水面）；永久删除的原件放进系统废纸篓（NSFileManager）；仅 macOS | https://github.com/madsmtm/objc2 |
 | objc2-app-kit / objc2-web-kit / objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 同上 | https://github.com/madsmtm/objc2 |
 | regex | 1.13.2 | MIT OR Apache-2.0 | 文字规则核对 | https://github.com/rust-lang/regex |
 | pulldown-cmark | 0.13.6 | MIT | 报告大纲和章节 Markdown 的结构及行号 | https://github.com/raphlinus/pulldown-cmark |
@@ -38,13 +38,13 @@
 | 名称 | 版本 | 许可证 | 用到它的包 / 用途 | 链接 |
 | --- | --- | --- | --- | --- |
 | rusqlite（bundled） | 0.41.1 | MIT | zotero-import：只读打开 Zotero 数据库（内置 SQLite 3.54.1，Public Domain） | https://github.com/rusqlite/rusqlite |
-| serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | 四个包都用 | https://github.com/serde-rs |
+| serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | serde 四个包均用；serde_json 在 research-engine 仅测试用 | https://github.com/serde-rs |
 | sha2 / md-5 | 0.11.1 / 0.11.0 | MIT OR Apache-2.0 | zotero-import 文件校验；pith-word 只用 sha2（引文部件指纹） | https://github.com/RustCrypto/hashes |
 | zip（deflate） | 9.9.0 | MIT | concept-engine 现拼夹具 EPUB（正式依赖） | https://github.com/zip-rs/zip2 |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 | pith-word 引文的独立核对 | https://github.com/RazrFalcon/roxmltree |
 | cfb | 0.16.0 | MIT | pith-word 写 / 读 vbaProject.bin | https://github.com/mdsteele/rust-cfb |
 
-间接依赖：宽松许可证为主（MIT / Apache-2.0 / Zlib / BSD / Unicode-3.0 / CC0 / 0BSD / BSL-1.0）；MPL-2.0 的有 cssparser、selectors、dtoa-short、option-ext（Tauri 带入）；webpki-root-certs（CDLA-Permissive-2.0，不用）。无 GPL / AGPL。
+间接依赖：宽松许可证为主（MIT / Apache-2.0 / Zlib / BSD / Unicode-3.0 / CC0 / 0BSD / BSL-1.0）；MPL-2.0 的有 cssparser、cssparser-macros、selectors、dtoa-short、option-ext（Tauri 带入）；锁文件中另有 webpki-root-certs、webpki-roots（CDLA-Permissive-2.0，Pith 直连采用 native-tls）；UEFI 目标的 r-efi（MIT OR Apache-2.0 OR LGPL-2.1-or-later）。无 GPL / AGPL。
 
 ## Node · 根目录
 
@@ -57,7 +57,7 @@
 | lucide-react | 1.70.0 | ISC | 图标；Word 选项卡图标也由它生成 | https://lucide.dev |
 | pdfjs-dist | 6.5.438 | Apache-2.0 | PDF 阅读器（阅读器套件同一份） | https://github.com/mozilla/pdf.js |
 | citeproc（citeproc-js） | 2.4.63 | CPAL-1.0 OR AGPL-1.0（包内声明） | Word 引文排版，在 WebView 里跑；分发前需复核 | https://github.com/Juris-M/citeproc-js |
-| simple-mind-map（复制进 `src/vendor/simple-mind-map/`） | 0.14.0-fix.3 | MIT | 思维导图编辑器（上游已停止维护，只取核心和要用的插件，Pith 改过的地方记在它的 `PITH.md`） | https://github.com/wanglin2/mind-map |
+| simple-mind-map（复制进 `src/vendor/simple-mind-map/`） | 0.14.0-fix.3 | MIT | 思维导图编辑器（维护规矩见[导图决定](docs/decisions/map.md)） | https://github.com/wanglin2/mind-map |
 | @svgdotjs/svg.js | 3.2.0 | MIT | 导图编辑器画 SVG | https://github.com/svgdotjs/svg.js |
 | quill / quill-delta / parchment | 2.0.3 / 5.1.0 / 3.0.0 | BSD-3-Clause | 导图主题的富文本标题 | https://github.com/slab/quill |
 | fast-diff（Quill 带进来） | 1.3.0 | Apache-2.0 | quill-delta 算差异 | https://github.com/jhchen/fast-diff |
@@ -72,7 +72,7 @@
 | typescript（开发） | 6.0.3 | Apache-2.0 | 类型检查 | https://www.typescriptlang.org |
 | @types/react / @types/react-dom / @types/node（开发） | 19.3.0 / 19.3.0 / 26.6.6 | MIT | 类型 | https://github.com/DefinitelyTyped/DefinitelyTyped |
 
-- `src/vendor/pith/`：从自己的 visual-atelier 按 tag 同步来的视觉方案，不是第三方，不手改。App 图标由它生成（`scripts/app-icon.sh`）。
+- `src/vendor/pith/`：从自己的 visual-atelier 按 tag 同步来的视觉方案，不是第三方，维护规矩见 [CLAUDE.md](CLAUDE.md) 规则 9。
 - 引文样式与语言文件（`src/cite/csl/`、`src/cite/locales/`）：citation-style-language 官方仓库，CC BY-SA 3.0，来源与哈希见 `src/cite/SOURCES.md`。
 - pdfjs-dist 随包资源（打包进 `dist/pdfjs/`，许可证文件一并复制）：Adobe CMap（BSD-3-Clause）、Foxit 标准字体（BSD-3-Clause）、Liberation 字体（GPL-2.0 + 字体例外，只用来显示 PDF，不影响 App 许可）、openjpeg / jbig2 / qcms wasm（BSD / MIT）、ICC 配置（CC0-1.0）、自带标注图标（Apache-2.0）。不带 PDF 脚本解释器；可选依赖 `@napi-rs/canvas`（MIT）只在 Node 里装、不进 App。
 - 夹具文字：`crates/concept-engine/fixtures/wealth/` 的英文来自 Project Gutenberg #3300（公有领域），见该目录 README。
@@ -81,8 +81,8 @@
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| engine-core、engine-pdf（`pdfium`、`fake`）、engine-web（`render`）、engine-txt、engine-excel、engine-word、engine-ppt（PDF、Word 的测试启用 `samples`） | 1.6.0（git tag `v1.6.0`；`src-tauri`、`crates/concept-engine`、`crates/pith-word` 钉同一个 tag） | MIT（站主自己的，公开） | 取字、识别、抓取、文字和表格的读法；Word 排版和读 Word（engine-word）；演示文稿的内置母版、读回和「内容一样」（engine-ppt）；`engine-core` 的 `runtime` 起 `engine` 命令；Mathpix 的报价和记账 | https://github.com/elenskye/agent-engine |
-| `@elenskye/engine-pdf-web`（阅读器套件） | 1.0.1（源码在 `src/vendor/engine-pdf-web/source/`，自己的 typescript ^5.9.3 编译；改了跑 `scripts/engine-web.sh --build`） | 站主自己的 | 阅读器的 PDF.js 视图、查找高亮、标注、目录、缩略图 | 本仓库 |
+| engine-core、engine-pdf、engine-web、engine-txt、engine-excel、engine-word、engine-ppt | 1.6.0（git tag v1.6.0；feature 见[架构](docs/architecture.md#引擎)） | MIT（站主自己的，公开） | 文件读写、识别、联网、引擎工具运行、报价记账 | https://github.com/elenskye/agent-engine |
+| `@elenskye/engine-pdf-web`（阅读器套件） | 1.0.1（维护规矩见[引擎决定](docs/decisions/engine.md)） | UNLICENSED（站主自己的） | 阅读器的 PDF.js 视图、查找高亮、标注、目录、缩略图 | 本仓库 |
 | PDFium | chromium/8085（`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆，不进 Git） | BSD-3-Clause | engine-pdf 的 `pdfium` 特性（静态链接） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 
 agent-engine 带入的第三方依赖见它的 `THIRD_PARTY.md`。PDFium 静态库含 FreeType（FTL）、Abseil、ICU、HarfBuzz、AGG、Little CMS、OpenJPEG、zlib、libjpeg-turbo；分发前照 agent-engine 的 `THIRD_PARTY.md` 附上这些通知。

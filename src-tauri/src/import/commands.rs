@@ -188,8 +188,12 @@ pub fn import_zotero_run(app: crate::AppHandle, state: State<AppState>, dir: Str
 }
 
 #[tauri::command(async)]
-pub fn import_file_preview(state: State<AppState>, path: String) -> Result<import::file::Preview, String> {
-    state.with_db(|c| import::file::preview(c, std::path::Path::new(&path)))
+pub fn import_file_preview(app: crate::AppHandle, state: State<AppState>, path: String) -> Result<import::file::Preview, String> {
+    let home = home(&app)?;
+    state.with_db(|c| {
+        import::file::allowed(c, &state.paths, &home, std::path::Path::new(&path))?;
+        import::file::preview(c, std::path::Path::new(&path))
+    })
 }
 
 #[tauri::command(async)]

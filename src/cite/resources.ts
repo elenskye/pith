@@ -11,6 +11,9 @@ export async function styleSource(id: string): Promise<StyleSource> {
   const s = builtinStyle(id);
   if (!s) {
     const r = await api.citeStyleSource(id);
+    // 依赖样式的母样式是内置的：加载内置那份，语言用依赖样式指定的
+    if (r.builtin) return { ...(await styleSource(r.builtin)), lang: r.lang ?? undefined };
+    if (r.xml == null) throw new Error(`缺少样式文件：${id}`);
     return { xml: r.xml, lang: r.lang ?? undefined };
   }
   const load = csl[`./csl/${s.file}`];

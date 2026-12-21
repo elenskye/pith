@@ -42,7 +42,7 @@ pub fn read_meta(xml: &str) -> Result<StyleMeta, String> {
         return Err("样式缺少 <citation>，排不出引文".into());
     }
     if format.as_deref() == Some("note") {
-        return Err("这是脚注样式；Pith 暂不支持脚注引文".into());
+        return Err("这是自动生成脚注的样式，Pith 暂不支持".into());
     }
     Ok(StyleMeta { id, title, parent, default_locale: root.attribute("default-locale").map(str::to_string), format })
 }

@@ -2,6 +2,7 @@
 //! 规则：先 before-import 备份，再在一个事务里写完；写完用确定性核对比较「来源 ↔ 库」，不一致整批回滚，
 //! 这次新复制进文件库的附件也删掉。每次导入的数量与报告写进 `import_runs`。
 
+mod attachments;
 pub mod file;
 pub mod commands;
 pub mod complete;

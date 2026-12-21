@@ -97,11 +97,11 @@ pub fn run_step(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64
             g.with(|c| save(c, j, &Next::go(READING, "dedup"), &stamp))?;
             Ok(false)
         }
-        "dedup" => dedup(g, j, &stamp),
+        "dedup" => dedup(g, j, &stamp, deps.home),
         "lookup" => lookup(g, deps, pacer, j, now),
         "search" => search(g, deps, pacer, j, now),
         "model" => model(g, deps, j, now),
-        "write" => write(g, j, now),
+        "write" => write(g, j, now, deps.home),
         _ => {
             g.with(|c| save(c, j, &Next::go(DONE, "done"), &stamp))?;
             Ok(false)

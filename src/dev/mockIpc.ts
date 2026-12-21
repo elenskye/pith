@@ -503,7 +503,7 @@ const zoteroPreview = (dir: string, baseDir: string | null): ZoteroPreview => ({
   ],
   baseRelative: 1, alreadyImported: runs.some((r) => r.source === "zotero") ? 21 : 0, zoteroRunning: false,
   warnings: ["有 1 个群组库：其中的条目会并入本库（Pith 没有群组）。"],
-  blocked: runs.some((r) => r.source === "zotero") ? "这个 Zotero 库已经导入过（21 条记录已在库里）。重复导入与增量更新在 v0.1.x 做；要重新导入，请先恢复导入前的备份。" : null,
+  blocked: runs.some((r) => r.source === "zotero") ? "这个 Zotero 库已经导入过（21 条记录已在库里）。要重新导入，请先恢复导入前的备份。" : null,
 });
 const filePreview = (path: string): FilePreview => ({
   path, fileName: path.split("/").pop() ?? path, format: path.endsWith(".ris") ? "ris" : path.endsWith(".json") ? "csl-json" : "bibtex",

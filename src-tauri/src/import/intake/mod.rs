@@ -6,7 +6,7 @@
 //! - **recognize**：PDF 算 sha256；DOI、arXiv（去版本号）、ISBN 从文件名、PDF 属性里找；前两页的字（没字的第一页本机识别）里找到的
 //!   只当候选（可能是脚注里引的别人的），lookup 查到、查到的题名在前两页上才认。PDF 属性里像样的题名记成 `file` 来源。
 //!   同一行连着进来 3 次都没认完（读这个文件让 App 崩了、卡死了）→ `failed`。
-//! - **dedup**：同一份文件已在库里 → `skipped`（`same_file`）；同 DOI / arXiv / ISBN 的条目已在 → PDF 挂上那条，`done`（候选的标识不比）。
+//! - **dedup**：同一份文件已在库里 → `skipped`（`same_file`）；同 DOI / arXiv / ISBN 的条目已在 → 附件挂上那条，`done`（候选的标识不比）。
 //! - **lookup**（不花钱，`metadata.enabled` 关着跳过）：DOI → doi.org；arXiv → Atom 接口（有正式 DOI 再查 DOI）；ISBN → Open Library；
 //!   都没有、有可信的题名 → Crossref 按题名搜前 3 条，只认题名完全相同、第一作者或年份对得上的那条；有 DOI、填了 OpenAlex 密钥 →
 //!   再按 DOI 取 OpenAlex 单篇（免费）。断网、限流 → `next_try` 往后推（1、5、15、60 分钟），先往下走到 write 用手里有的入库，回头补空的。
@@ -31,7 +31,7 @@
 //! - 断网先入库的（lookup、search、model 哪一步断的都算）：write 以后回 lookup 等 `next_try`，回头补完还缺的再来 search、model。
 //! - **write**：题名（归一）+ 年份撞上已有的 → `needs_you`（`duplicate`）。不然建条目（`source = 'intake'`）或补已有的；
 //!   字段照来源的先后（`user` 永远不动；`lookup` 换得掉 `file`、`model`；`model` 换得掉 `file`），记进 `field_sources`。
-//!   PDF 在库锁外先复制进文件库（原文件不动），锁里只写行。一次打开只在第一次写库前备一份（`before-intake`，和「导入前」分开留）。
+//!   PDF 在库锁外先复制进文件库（原文件不动），题录里的附件和导入文件共用收法。写库失败撤掉这一步放好的文件。一次打开只在第一次写库前备一份（`before-intake`，和「导入前」分开留）。
 //!   不进 ⌘Z（和别的导入一样，条目照常能删）。
 
 use std::collections::{BTreeMap, HashMap};
@@ -94,7 +94,7 @@ const BACKOFF_MIN: [i64; 4] = [1, 5, 15, 60];
 const MAX_ATTEMPTS: i64 = 10;
 /// 文件事件偶尔会丢，十分钟兜底扫一遍。
 pub(crate) const WATCH_FALLBACK: Duration = Duration::from_secs(10 * 60);
-/// 看到没放稳的 PDF，六秒后再核对大小和修改时间。
+/// 看到没放稳的文件，六秒后再核对大小和修改时间。
 const WATCH_SETTLE: Duration = Duration::from_secs(6);
 
 pub const QUEUED: &str = "queued";
@@ -106,7 +106,7 @@ pub const FAILED: &str = "failed";
 pub const SKIPPED: &str = "skipped";
 
 /// 只收这几种（别的跳过并在行上说一句）
-const EXTENSIONS: [&str; 3] = ["pdf", "bib", "ris"];
+pub(super) const EXTENSIONS: [&str; 3] = ["pdf", "bib", "ris"];
 
 // ---------------- 存在 `found` 里的 ----------------
 
@@ -144,6 +144,8 @@ pub struct Found {
     pub file: Option<Got>,
     /// BibTeX / RIS 的这一条
     pub record: Option<Got>,
+    /// 题录文件的路径（解相对附件路径；贴的或只有字节的没有路径）
+    pub record_path: Option<String>,
     pub lookup: Option<Got>,
     pub model: Option<Got>,
     /// 站主在「要你看」里写的题名
@@ -374,6 +376,7 @@ impl crate::kb::Db for Guard<'_> {
 
 /// 做一步要用的（App 里由 `start` 造；测试里给录好的回应、模拟模型）
 pub struct Deps<'a> {
+    pub home: &'a Path,
     pub http: &'a dyn Http,
     /// OpenAlex 环境：有 DOI 时取单篇、还缺题录时按题名搜（None 或无密钥时不调 OpenAlex）
     pub openalex: Option<&'a dyn crate::metadata::openalex::OpenAlexEnv>,

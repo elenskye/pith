@@ -1,8 +1,6 @@
 # Zotero 导入
 
-代码：`crates/zotero-import/`（`reader.rs` 只读读取，`model.rs` 中间模型，`audit.rs` 核对）；落库在 `src-tauri/src/import/zotero.rs`。依据 Zotero 9.0.3、userdata schema 125。
-
-原则：先**无损**读进中间模型（保留 Zotero 字段名和原始值，不清洗），再导入层落到 `library.db`。所有表怎么读以代码为准，下面只写代码里看不出的规矩。
+已核对 Zotero 9.0.3、userdata schema 125（夹具与 audit 支持范围）。先无损读取中间模型，再映射 Pith 主库。
 
 ## 要一份副本（给站主）
 
@@ -14,7 +12,7 @@ Agent 不碰 `~/Zotero/`，只用副本（放 `~/Documents/Sandbox/zotero-copy/`
 4. `rsync -a "$HOME/Zotero/storage/" "$HOME/Documents/Sandbox/zotero-copy/storage/"`
 5. 之后可重开 Zotero；副本是快照，要刷新就重做。`styles/`、`translators/` 不用复制。
 
-链接文件（Linked File）不在 `storage/`，导入时报「找不到」，不报错。真实副本的测试：`ZOTERO_COPY_DIR=<副本> cargo test -p zotero-import -- --ignored`。命令行 `zotero-probe read <目录> --out <目录> [--base-dir <目录>]`。
+链接附件不在 storage 内；文件不存在标缺失，条目照样导入。真实副本的测试：`ZOTERO_COPY_DIR=<副本> cargo test -p zotero-import -- --ignored`。命令行 `zotero-probe read <目录> --out <目录> [--base-dir <目录>]`。
 
 ## 读取的规矩
 
@@ -29,7 +27,7 @@ Agent 不碰 `~/Zotero/`，只用副本（放 `~/Documents/Sandbox/zotero-copy/`
 ## 附件
 
 - linkMode 0 / 1（导入的文件、网页快照）在 `storage/<附件 key>/<文件名>`；2（链接文件）是绝对路径或 `attachments:相对路径`，相对路径的根在 Zotero 首选项里、不在数据库，要用 `--base-dir` 给；3（链接网址）无文件；4（笔记内嵌图片）父条目是笔记。
-- 每个存在的文件同时算 SHA-256（去重、认回来用）和 MD5（对照 Zotero 的 `storageHash`）；原件放进 Studio 的 `Library/<条目号>/`（`docs/decisions/data.md`「原件」）。
+- 每个存在的文件同时算 SHA-256（去重、认回来用）和 MD5（对照 Zotero 的 `storageHash`）；原件放进 Studio 的 `Library/<条目号>/`（见[原件](decisions/data.md#原件)）。
 - `.zotero-ft-cache`、`.zotero-ft-info`、`.zotero-reader-state` 不算附件内容；其余文件进 `extra_files`。
 - 文件缺失是一种状态，不能因为缺文件就拒绝整条记录。
 
@@ -39,7 +37,7 @@ Agent 不碰 `~/Zotero/`，只用副本（放 `~/Documents/Sandbox/zotero-copy/`
 
 ## 回收站
 
-父条目在回收站时，子附件和子笔记不写进 `deletedItems`，但界面里随父条目在回收站；读取器沿父链判断，标 `in_trash = true, deleted_at = null`。集合同理。回收站内容不丢弃、原样导入：只在直接删除的记录上写 `deleted_at`，子条目随父条目。
+父条目在回收站时，子附件和子笔记不写进 `deletedItems`，但界面里随父条目在回收站；读取器沿父链判断，标 `in_trash = true, deleted_at = null`。集合同理。回收站内容不丢弃、原样导入：只在直接删除的记录上写 `deleted_at`，子条目随父条目；主库不变量见[数据结构](schema.md#约定)。
 
 ## 不迁移（报告里计数）
 

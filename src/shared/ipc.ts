@@ -1388,7 +1388,7 @@ export const api = {
   // 引文排版桥（cite/renderer.ts）：排版器就绪、交回一次排版；用户导入的样式向 Rust 要原文
   citeRendererReady: () => invoke<void>("cite_renderer_ready"),
   citeRenderDone: (id: number, result: Rendered | null, error: string | null) => invoke<void>("cite_render_done", { id, result, error }),
-  citeStyleSource: (id: string) => invoke<{ xml: string; lang: string | null }>("cite_style_source", { id }),
+  citeStyleSource: (id: string) => invoke<{ xml: string | null; builtin: string | null; lang: string | null }>("cite_style_source", { id }),
   /** Agent 状态、月度上限 */
   agentBudgetSet: (usd: number) => invoke<void>("agent_budget_set", { usd }),
   /** 对峙 Hook 开、关（设置键 agent.confront） */

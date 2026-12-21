@@ -1,5 +1,6 @@
-//! 文献入库：落库（建条目、补字段、挂 PDF）和写库前的准备。
+//! 文献入库：落库（建条目、补字段、挂附件）和写库前的准备。
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -11,52 +12,54 @@ use crate::search::DocRef;
 use crate::text;
 
 use super::merge::merge_into;
+use super::super::attachments::{Attach, Ready};
 use super::{COMPLETING, DONE, Found, Job, Guard, Next, save, iso, best_title, year_of, by_ids, attach_to};
 
-/// 要挂的 PDF：库锁外面先复制进 Studio 的 `Library/`（临时文件，`originals::stage`），写库时起名字放好；
-/// 放好的记着，事务没成时撤掉
-pub struct Pdf {
-    studio: crate::studio::Studio,
-    staged: Option<crate::originals::Staged>,
-    placed: Option<crate::originals::Placed>,
+/// 这一步要挂的附件：PDF 在锁外复制，题录附件在写库时准备；放好的文件留到事务成功
+pub struct WriteFiles<'a> {
+    attach: Attach<'a>,
+    pdf: Option<crate::originals::Staged>,
+    ready: Vec<Ready>,
 }
 
 /// 写库前、库锁外面做的：备份（一次打开一次），PDF 先复制进 `Library/`（最大 200 MB，不占着库锁复制）。
-/// 回头补的（已经入了库）只并字段、不再挂 PDF，不复制（拖进来的暂存文件第一遍写完就删了）
-pub fn before_write(g: &Guard, j: &Job) -> Result<Pdf, String> {
+/// 回头补的（已经入了库）只并字段、不再挂附件
+pub fn before_write<'a>(g: &Guard<'a>, j: &Job, home: &'a Path) -> Result<WriteFiles<'a>, String> {
     ensure_backup(g)?;
-    let studio = g.with(|c| Ok(crate::studio::resolve(c, &g.state.paths.root)))?;
-    let staged = match (j.kind.as_str(), &j.sha256, j.item_id) {
+    let data = &g.state.paths.root;
+    let studio = g.with(|c| Ok(crate::studio::resolve(c, data)))?;
+    let pdf = match (j.kind.as_str(), &j.sha256, j.item_id) {
         ("pdf", Some(sha), None) => Some(crate::originals::stage(&studio, &j.path(), sha)?),
         _ => None,
     };
-    Ok(Pdf { studio, staged, placed: None })
+    let base = j.found.record_path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf);
+    Ok(WriteFiles { attach: Attach { home, data, base, studio, placed: Vec::new() }, pdf, ready: Vec::new() })
 }
 
 pub fn pdf_ext(j: &Job) -> String {
     crate::store::ext_for(Some(&j.label), Some("application/pdf"))
 }
 
-/// 写库的一步（一个事务）。没成：事务撤了，这一行的条目号、`wrote` 退回原样（不留指向撤掉的条目的号），
-/// 这一步放进 `Library/` 的 PDF 撤掉（没放的临时文件丢掉时自己删）
-pub fn write_tx<T>(g: &Guard, j: &mut Job, pdf: &mut Pdf, f: impl FnOnce(&Connection, &mut Job, &mut Pdf) -> Result<T, String>) -> Result<T, String> {
-    let before = (j.item_id, j.found.wrote);
+/// 写库的一步（一个事务）。没成：条目号、`wrote`、题录字段退回原样，这一步放进 `Library/` 的文件撤掉
+pub fn write_tx<T>(g: &Guard, j: &mut Job, put: &mut WriteFiles, f: impl FnOnce(&Connection, &mut Job, &mut WriteFiles) -> Result<T, String>) -> Result<T, String> {
+    let before = (j.item_id, j.found.wrote, j.found.record.clone());
     let r = g.with(|c| {
         let r = (|| {
             let tx = Tx::begin(c)?;
-            let out = f(&tx, j, pdf)?;
+            if !j.found.wrote && let Some(record) = &mut j.found.record {
+                put.ready = put.attach.stage(&tx, &mut record.fields).0;
+            }
+            let out = f(&tx, j, put)?;
             tx.commit()?;
             Ok(out)
         })();
-        if r.is_err()
-            && let Some(p) = pdf.placed.take()
-        {
-            p.undo(&pdf.studio);
+        if r.is_err() {
+            put.attach.undo();
         }
         r
     });
     if r.is_err() {
-        (j.item_id, j.found.wrote) = before;
+        (j.item_id, j.found.wrote, j.found.record) = before;
     }
     r
 }
@@ -110,14 +113,14 @@ pub fn dup_key(f: &Found) -> Option<(String, Option<i64>)> {
     best_title(f).map(|t| (t, year_of(f)))
 }
 
-/// write：建条目或补已有的、挂 PDF；断网时先入库、回头补
-pub fn write(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
+/// write：建条目或补已有的、挂附件；断网时先入库、回头补
+pub fn write(g: &Guard, j: &mut Job, now: i64, home: &Path) -> Result<bool, String> {
     let stamp = iso(now);
     let merge_to = j.found.answer.as_deref().and_then(|a| a.strip_prefix("merge:")).and_then(|x| x.parse::<i64>().ok());
     if j.item_id.is_none() && merge_to.is_none() {
         // 查到 DOI 以后：同一个标识的已在
         if let Some(item) = g.with(|c| by_ids(c, &j.found))? {
-            return attach_to(g, j, item, &stamp);
+            return attach_to(g, j, item, &stamp, home);
         }
         // 题名年份的重复：站主在重复的卡上答过（另起一条）才不比；答的是花钱的卡（读 / 不读）照样比
         if j.found.answer.as_deref() != Some("new")
@@ -133,7 +136,7 @@ pub fn write(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
     }
     if let Some(item) = merge_to {
         if g.with(|c| alive(c, item))? {
-            return attach_to(g, j, item, &stamp);
+            return attach_to(g, j, item, &stamp, home);
         }
         // 要并进的那条在站主答之前进了回收站、删了：重比一遍，还有撞上的再问，没有就另起一条
         j.found.answer = None;
@@ -149,7 +152,7 @@ pub fn write(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
     // 一个题名都没有：用文件名（或标识）。只写进条目（来源 `file`，查到的、模型读的换得掉），不记进 `found`：
     // 回头补时不拿文件名当题名去 Crossref 搜，也还算缺题名（还能读第一页）
     let fallback = best_title(&j.found).is_none().then(|| j.stem());
-    let mut put = before_write(g, j)?;
+    let mut put = before_write(g, j, home)?;
     let offline = j.found.offline;
     let refs = write_tx(g, j, &mut put, |c, j, put| {
         let (item, fresh) = match j.item_id {
@@ -157,8 +160,8 @@ pub fn write(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
             _ => (create(c, j, &stamp)?, true),
         };
         let mut refs = merge_into(c, item, j, false, fallback.as_deref())?;
+        refs.extend(attach_files(c, j, item, put)?);
         if fresh {
-            refs.extend(attach_pdf(c, j, item, put)?);
             add_tags(c, item, &j.found.tags)?;
         }
         if let Some(oa) = &j.found.openalex {
@@ -214,19 +217,22 @@ pub fn alive(c: &Connection, item: i64) -> Result<bool, String> {
     Ok(c.query_row("SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL", [item], |_| Ok(())).optional().map_err(err)?.is_some())
 }
 
-/// 已经复制进 `Library/` 的 PDF（`before_write`）挂在条目下、起名字放好（这条已经有同一份的不挂）
-pub fn attach_pdf(c: &Connection, j: &Job, item: i64, pdf: &mut Pdf) -> Result<Vec<DocRef>, String> {
-    if j.kind != "pdf" {
-        return Ok(Vec::new());
+/// 准备好的附件挂在条目下、起名字放好（这条已经有同一份的不挂）
+pub fn attach_files(c: &Connection, j: &Job, item: i64, put: &mut WriteFiles) -> Result<Vec<DocRef>, String> {
+    if let Some(staged) = put.pdf.take() {
+        let ext: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&staged.sha256], |r| r.get(0)).optional().map_err(err)?;
+        put.ready.push((staged, ext.unwrap_or_else(|| pdf_ext(j)), j.label.clone()));
     }
-    let Some(sha) = pdf.staged.as_ref().map(|s| s.sha256.clone()) else { return Ok(Vec::new()) };
-    let has: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM attachments WHERE item_id = ?1 AND sha256 = ?2 AND deleted_at IS NULL)", params![item, sha], |r| r.get(0)).map_err(err)?;
-    if has {
-        return Ok(Vec::new());
+    let mut refs = Vec::new();
+    for (staged, ext, name) in put.ready.drain(..) {
+        let has: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM attachments WHERE item_id = ?1 AND sha256 = ?2 AND deleted_at IS NULL)", params![item, staged.sha256], |r| r.get(0)).map_err(err)?;
+        if has {
+            continue;
+        }
+        let title = if j.kind == "pdf" { j.stem() } else { name.clone() };
+        let (_, added, placed) = edit::attachment_add_stored(c, &put.attach.studio, Some(item), staged, &ext, &name, &title)?;
+        put.attach.placed.push(placed);
+        refs.extend(added);
     }
-    let Some(staged) = pdf.staged.take() else { return Ok(Vec::new()) };
-    let ext: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&sha], |r| r.get(0)).optional().map_err(err)?;
-    let (_, refs, placed) = edit::attachment_add_stored(c, &pdf.studio, Some(item), staged, &ext.unwrap_or_else(|| pdf_ext(j)), &j.label, &j.stem())?;
-    pdf.placed = Some(placed);
     Ok(refs)
 }

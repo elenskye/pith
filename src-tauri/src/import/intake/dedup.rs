@@ -1,12 +1,14 @@
 //! 文献入库：查重（同一份文件、同一个标识）。
 
+use std::path::Path;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::common::err;
 use crate::metadata::Db as _;
 
 use super::merge::merge_into;
-use super::{Found, Job, Guard, Next, save, SKIPPED, COMPLETING, DONE, before_write, write_tx, after_write, attach_pdf, drop_staged};
+use super::{Found, Job, Guard, Next, save, SKIPPED, COMPLETING, DONE, before_write, write_tx, after_write, attach_files, drop_staged};
 
 /// ISBN-13（978 开头的）的 10 位写法
 pub fn isbn10_of(isbn13: &str) -> Option<String> {
@@ -50,8 +52,8 @@ pub fn by_ids(c: &Connection, f: &Found) -> Result<Option<i64>, String> {
     Ok(None)
 }
 
-/// dedup：同一份文件 → 跳过；同一个标识 → PDF 挂上那条
-pub fn dedup(g: &Guard, j: &mut Job, stamp: &str) -> Result<bool, String> {
+/// dedup：同一份文件 → 跳过；同一个标识 → 附件挂上那条
+pub fn dedup(g: &Guard, j: &mut Job, stamp: &str, home: &Path) -> Result<bool, String> {
     if let Some(sha) = j.sha256.clone() {
         let hit: Option<Option<i64>> = g.with(|c| {
             if let Some(att) = crate::kb::pdf::library_by_sha(c, &sha)? {
@@ -74,19 +76,19 @@ pub fn dedup(g: &Guard, j: &mut Job, stamp: &str) -> Result<bool, String> {
         }
     }
     if let Some(item) = g.with(|c| by_ids(c, &j.found))? {
-        let changed = attach_to(g, j, item, stamp)?;
+        let changed = attach_to(g, j, item, stamp, home)?;
         return Ok(changed);
     }
     g.with(|c| save(c, j, &Next::go(COMPLETING, "lookup"), stamp))?;
     Ok(false)
 }
 
-/// 同一个标识的条目已在：PDF 挂上（已有同一份的不挂）、空的字段补上，这一行做完
-pub fn attach_to(g: &Guard, j: &mut Job, item: i64, stamp: &str) -> Result<bool, String> {
-    let mut put = before_write(g, j)?;
+/// 同一个标识的条目已在：附件挂上（已有同一份的不挂）、空的字段补上，这一行做完
+pub fn attach_to(g: &Guard, j: &mut Job, item: i64, stamp: &str, home: &Path) -> Result<bool, String> {
+    let mut put = before_write(g, j, home)?;
     let refs = write_tx(g, j, &mut put, |c, j, put| {
         let mut refs = merge_into(c, item, j, true, None)?;
-        refs.extend(attach_pdf(c, j, item, put)?);
+        refs.extend(attach_files(c, j, item, put)?);
         if let Some(oa) = &j.found.openalex {
             crate::metadata::openalex::save(c, item, oa, stamp)?;
         }

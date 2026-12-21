@@ -79,6 +79,7 @@ pub fn start(app: &crate::AppHandle) {
     let spawned = std::thread::Builder::new().name("pith-intake".into()).spawn(move || {
         let state = app.state::<AppState>();
         let rt = &state.intake;
+        let home = crate::project::home();
         let mut pacer = Pacer::default();
         let mut http: HttpCache = None;
         let mut next_scan = Instant::now();
@@ -103,7 +104,7 @@ pub fn start(app: &crate::AppHandle) {
             if rt.scan_requested.swap(false, Ordering::SeqCst) || Instant::now() >= next_scan {
                 let mut seen = rt.seen.lock().unwrap_or_else(|e| e.into_inner());
                 let mut delay = WATCH_FALLBACK;
-                match crate::import::watch::scan(&Guard::new(&state), &mut seen, now_secs()) {
+                match crate::import::watch::scan(&Guard::new(&state), &home, &state.paths.root, &mut seen, now_secs()) {
                     Ok((n, unsettled)) => {
                         if unsettled {
                             delay = WATCH_SETTLE;
@@ -119,6 +120,7 @@ pub fn start(app: &crate::AppHandle) {
             let net = http_for(&state, &mut http);
             let oa = crate::AppOpenAlex::new(app.clone());
             let deps = Deps {
+                home: &home,
                 http: net.as_ref(),
                 openalex: Some(&oa),
                 web: Some(&web),

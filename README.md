@@ -1,6 +1,6 @@
 # Pith
 
-Pith 是 macOS 上的研究工作台，也是站主各家 AI 客户端的中枢。笔记、对话、技能、思维导图收在本地 Studio，连成一张网「脉」，外部客户端经本机或云端 MCP 接入。App 可常驻菜单栏，提供文献库、PDF 阅读和标注、带原文引用的对话、思维导图及 Word 引文和排版。现在的版本和进度看 [ROADMAP.md](ROADMAP.md)。
+Pith 是 macOS 上的研究工作台，也是站主各家 AI 客户端的中枢。笔记、对话、技能、思维导图收在本地 Studio，连成一张网「脉」，外部客户端经本机或云端 MCP 接入。文献库、PDF 阅读标注、原文引用、思维导图、Word 报告与 PowerPoint 演示稿是主力。现在的版本和进度看 [ROADMAP.md](ROADMAP.md)。
 
 ## 运行
 
@@ -13,18 +13,7 @@ pnpm app:install  # 装正式版，数据在 ~/Pith/，Studio 在 ~/Documents/St
 
 只看界面（不启动 Rust）：`pnpm dev`，打开 http://localhost:1430/?mock 。
 
-## 仓库
-
-| 路径 | 内容 |
-| --- | --- |
-| `src/` | 前端（React）；`src/vendor/pith/` 是从 Visual Atelier 同步来的视觉方案，不手改 |
-| `src-tauri/` | Rust 后端：命令、数据库、Agent 循环、引擎接线；`defaults/init/` 是项目模板 |
-| `crates/` | 本仓库的库：`zotero-import`、`pith-word`、`research-engine`、`concept-engine` |
-| `scripts/` | 构建、装机、清理脚本 |
-| `docs/` | 见下 |
-| `local/` | 本机文件，不进 Git |
-
-引擎接法见[架构](docs/architecture.md#引擎)，依赖版本见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+引擎接法见[架构](docs/architecture.md#引擎)，依赖见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
 ## 文档分工
 
@@ -42,4 +31,4 @@ pnpm app:install  # 装正式版，数据在 ~/Pith/，Studio 在 ~/Documents/St
 | `docs/testing.md` | 测试约定、真实验收的做法 |
 | `docs/zotero-mapping.md` | Zotero 数据怎么读进来、怎么要一份副本 |
 | `THIRD_PARTY.md` | 第三方依赖与许可证 |
-| `crates/*/README.md` | 各个库管什么、怎么测 |
+| `crates/` 内已有的 README | 各库的约定和测试 |

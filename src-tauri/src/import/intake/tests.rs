@@ -209,7 +209,7 @@ impl Env {
         let cancel = AtomicBool::new(false);
         let oa = self.oa.as_ref().map(|o| o as &dyn crate::metadata::openalex::OpenAlexEnv);
         let ready = || self.keys_ready.load(Ordering::SeqCst);
-        let deps = Deps { http: self.fake.as_ref(), openalex: oa, web: self.web.as_ref(), make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &ready };
+        let deps = Deps { home: &self.home, http: self.fake.as_ref(), openalex: oa, web: self.web.as_ref(), make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &ready };
         let mut pacer = Pacer::immediate();
         for n in 0..max {
             if step(&self.state, &deps, &mut pacer).unwrap().is_none() {
@@ -487,7 +487,7 @@ fn after_a_restart_the_queue_goes_on_from_its_step() {
         let read = |_: &Path| "A Quiet Valley".to_string();
         let now = now_secs;
         let cancel = AtomicBool::new(false);
-        let deps = Deps { http: e.fake.as_ref(), openalex: None, web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &|| true };
+        let deps = Deps { home: &e.home, http: e.fake.as_ref(), openalex: None, web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &|| true };
         step(&e.state, &deps, &mut Pacer::immediate()).unwrap();
     }
     let stepped: String = e.state.with_db(|c| c.query_row("SELECT step FROM import_queue WHERE uid = ?1", [&uid[0]], |r| r.get(0)).map_err(err)).unwrap();
@@ -522,6 +522,131 @@ fn a_bibtex_file_with_three_entries_makes_three_rows_and_items() {
 }
 
 #[test]
+fn bibtex_file_links_are_imported_and_forbidden_links_are_kept() {
+    let e = env("intake-record-links");
+    e.lookups(false);
+    let refs = e.home.join("refs");
+    std::fs::create_dir_all(refs.join("papers")).unwrap();
+    let relative = e.pdf("refs/papers/relative.pdf", &["relative"]);
+    let absolute = e.pdf("absolute.pdf", &["absolute"]);
+    let home_file = e.pdf("home.pdf", &["home"]);
+    std::fs::write(refs.join("data.xyz"), "unsupported").unwrap();
+    let zotero = e.home.join("Zotero/storage/AB12/z.pdf");
+    let moved = e.dir.join("moved/storage/CD34/q.pdf");
+    let own = e.state.paths.root.join("stray.pdf");
+    for p in [&zotero, &moved, &own] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, crate::fixtures::text_pdf(&[p.file_name().unwrap().to_str().unwrap()])).unwrap();
+    }
+    std::fs::write(e.dir.join("moved/zotero.sqlite"), "").unwrap();
+    let kept = format!(":{}:PDF;:{}:PDF;:{}:PDF;:missing.pdf:PDF;:data.xyz:", zotero.display(), moved.display(), own.display());
+    let bib = refs.join("refs.bib");
+    std::fs::write(&bib, format!("@article{{a, title={{Attached}}, author={{Doe, Jane}}, year={{2021}}, file={{:papers/relative.pdf:PDF;:{}:PDF;:~/home.pdf:PDF;:~/refs/papers/relative.pdf:PDF;{kept}}}}}", absolute.display())).unwrap();
+    let uids = e.add(&[&bib]);
+    e.drain();
+    let row = e.row(&uids[0]);
+    assert_eq!(row.status, DONE);
+    let item = row.item_id.unwrap();
+    assert_eq!(e.field(item, "bibtex:file").as_deref(), Some(kept.as_str()));
+    let studio = e.state.paths.studio();
+    let stored: Vec<(String, String)> = e.state.with_db(|c| {
+        let mut st = c.prepare("SELECT original_name, path FROM attachments WHERE item_id = ?1 ORDER BY id").unwrap();
+        st.query_map([item], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().map_err(err)
+    }).unwrap();
+    assert_eq!(stored.len(), 3);
+    for ((name, path), source) in stored.iter().zip([relative, absolute, home_file]) {
+        assert_eq!(name, source.file_name().unwrap().to_str().unwrap());
+        assert_eq!(std::fs::read(studio.abs(path).unwrap()).unwrap(), std::fs::read(source).unwrap());
+    }
+}
+
+#[test]
+fn pasted_and_uploaded_records_only_take_absolute_and_home_links() {
+    let e = env("intake-record-paste");
+    e.lookups(false);
+    e.pdf("relative.pdf", &["relative"]);
+    let absolute = e.pdf("absolute.pdf", &["absolute"]);
+    e.pdf("tilde.pdf", &["home"]);
+    let bib = format!("@article{{a, title={{Pasted}}, author={{Doe, Jane}}, year={{2021}}, file={{:relative.pdf:PDF;:{}:PDF;:~/tilde.pdf:PDF}}}}", absolute.display());
+    let pasted = e.text(&bib);
+    let ris = format!("TY  - JOUR\nTI  - Uploaded\nAU  - Doe, Jane\nPY  - 2021\nL1  - relative.pdf\nL1  - file://{}\nL1  - ~/tilde.pdf\nL1  - https://example.com/x.pdf\nER  - \n", absolute.display());
+    let jobs = upload_jobs(&e.state.paths.root.join("intake"), "refs.ris", ris.as_bytes()).unwrap();
+    let uploaded = e.state.with_db(|c| enqueue_all(c, jobs, &text::now_iso())).unwrap();
+    e.drain();
+    for (uid, field, kept) in [(&pasted[0], "bibtex:file", ":relative.pdf:PDF"), (&uploaded[0], "ris:L1", "relative.pdf\nhttps://example.com/x.pdf")] {
+        let row = e.row(uid);
+        assert_eq!(row.status, DONE);
+        let item = row.item_id.unwrap();
+        assert_eq!(e.field(item, field).as_deref(), Some(kept));
+        let names: Vec<_> = e.item(item).attachments.into_iter().map(|a| a.title.unwrap()).collect();
+        assert_eq!(names, ["absolute.pdf", "tilde.pdf"]);
+    }
+}
+
+#[test]
+fn record_attachments_merge_into_the_existing_item_without_duplicates() {
+    let e = env("intake-record-merge");
+    e.lookups(false);
+    let first = e.pdf("first.pdf", &["first"]);
+    let same = e.home.join("same.pdf");
+    std::fs::copy(&first, &same).unwrap();
+    let second = e.pdf("second.pdf", &["second"]);
+    let third = e.pdf("third.pdf", &["third"]);
+    let old = e.text(&format!("@article{{a, title={{Same Paper}}, author={{Doe, Jane}}, year={{2021}}, doi={{{DOI}}}, file={{{}}}}}", first.display()));
+    e.drain();
+    let existing = e.row(&old[0]).item_id.unwrap();
+
+    // 题名年份撞上，站主选并进已有条目
+    let incoming = e.text(&format!("@article{{b, title={{Same Paper}}, author={{Doe, Jane}}, year={{2021}}, file={{:{}:PDF;:{}:PDF}}}}", same.display(), second.display()));
+    e.drain();
+    let row = e.row(&incoming[0]);
+    assert_eq!((row.status.as_str(), row.reason.as_deref()), (NEEDS_YOU, Some("duplicate")));
+    let answer = Answer { kind: "change".into(), checked: vec![format!("merge:{existing}")], ..Default::default() };
+    e.state.with_db(|c| super::answer(c, &incoming[0], &answer, &text::now_iso())).unwrap();
+    e.drain();
+    assert_eq!(e.row(&incoming[0]).item_id, Some(existing));
+    assert_eq!(e.item(existing).attachments.len(), 2);
+    assert_eq!(e.field(existing, "bibtex:file"), None);
+
+    // 同一 DOI 自动并入，已经有的内容也从字段里拿掉
+    let automatic = e.text(&format!("TY  - JOUR\nTI  - Same Paper\nDO  - {DOI}\nL1  - {}\nL1  - {}\nER  - \n", same.display(), third.display()));
+    e.drain();
+    let row = e.row(&automatic[0]);
+    assert_eq!((row.status.as_str(), row.item_id), (DONE, Some(existing)));
+    assert_eq!(e.items(), [existing]);
+    let names: Vec<_> = e.item(existing).attachments.into_iter().map(|a| a.title.unwrap()).collect();
+    assert_eq!(names, ["first.pdf", "second.pdf", "third.pdf"]);
+    assert_eq!(e.field(existing, "ris:L1"), None);
+}
+
+#[test]
+fn record_attachment_write_failure_undoes_files_and_can_retry() {
+    let e = env("intake-record-rollback");
+    e.lookups(false);
+    let a = e.pdf("one.pdf", &["one"]);
+    let b = e.pdf("two.pdf", &["two"]);
+    let links = format!(":{}:PDF;:{}:PDF", a.display(), b.display());
+    let uid = e.text(&format!("@article{{a, title={{With Files}}, author={{Doe, Jane}}, year={{2021}}, file={{{links}}}}}"));
+    e.state.with_db(|c| c.execute_batch("CREATE TEMP TRIGGER boom BEFORE UPDATE ON import_queue WHEN NEW.item_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'boom'); END;").map_err(err)).unwrap();
+    e.drain();
+    let row = e.row(&uid[0]);
+    assert_eq!((row.status.as_str(), row.item_id), (FAILED, None));
+    assert_eq!(all_items(&e), 0);
+    assert_eq!(std::fs::read_dir(e.state.paths.studio().library()).unwrap().count(), 0);
+    let job = job_of_uid(&e, &uid[0]);
+    assert_eq!(job.found.record.unwrap().fields["bibtex:file"], links);
+    e.state.with_db(|c| {
+        c.execute_batch("DROP TRIGGER boom;").map_err(err)?;
+        retry(c, &uid[0], &text::now_iso())
+    }).unwrap();
+    e.drain();
+    let row = e.row(&uid[0]);
+    assert_eq!(row.status, DONE);
+    assert_eq!(e.item(row.item_id.unwrap()).attachments.len(), 2);
+    assert_eq!(e.field(row.item_id.unwrap(), "bibtex:file"), None);
+}
+
+#[test]
 fn unsupported_files_are_skipped_with_a_reason_and_zotero_is_refused() {
     let e = env("intake-skip");
     let p = e.home.join("notes.docx");
@@ -538,6 +663,13 @@ fn unsupported_files_are_skipped_with_a_reason_and_zotero_is_refused() {
     assert!(forbidden(&p, &e.home, &e.state.paths.root, &st).is_none());
     assert!(forbidden(&st.library().join("1/a.pdf"), &e.home, &e.state.paths.root, &st).is_some());
     assert!(forbidden(&st.root.join("Notes/a.pdf"), &e.home, &e.state.paths.root, &st).is_none());
+    // 放进 Studio 的 Zotero 库副本、开发版眼里的正式 Studio 也不收
+    let copy = st.root.join("Projects/旧库");
+    std::fs::create_dir_all(copy.join("storage")).unwrap();
+    std::fs::write(copy.join("zotero.sqlite"), b"x").unwrap();
+    assert!(forbidden(&copy.join("storage/a.pdf"), &e.home, &e.state.paths.root, &st).is_some());
+    assert!(forbidden(&st.root.join("Projects/别的/a.pdf"), &e.home, &e.state.paths.root, &st).is_none());
+    assert!(forbidden(&e.home.join("Documents/Studio/Sources/a.pdf"), &e.home, &e.state.paths.root, &st).is_some());
     // 盯 ~/Zotero 也不让
     let zdir = e.home.join("Zotero");
     std::fs::create_dir_all(&zdir).unwrap();
@@ -555,7 +687,7 @@ fn watched(e: &Env, name: &str) -> (PathBuf, super::super::watch::Watch) {
 }
 
 fn scan(e: &Env, seen: &mut HashMap<String, (u64, String)>, at: i64) -> usize {
-    super::super::watch::scan(&Guard::new(&e.state), seen, at).unwrap().0
+    super::super::watch::scan(&Guard::new(&e.state), &e.home, &e.state.paths.root, seen, at).unwrap().0
 }
 
 fn queued(e: &Env) -> Vec<String> {
@@ -601,6 +733,34 @@ fn the_watched_folder_takes_stable_new_pdfs_once() {
     e.drain();
     assert_eq!(std::fs::read(dir.join("new.pdf")).unwrap(), new_pdf);
     assert!(dir.join("paper.pdf.crdownload").exists() && d0.join("old.pdf").exists());
+}
+
+#[test]
+fn watched_bibtex_and_ris_files_take_relative_attachments_once() {
+    let e = env("intake-watch-record");
+    e.lookups(false);
+    let (dir, _) = watched(&e, "Downloads");
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::create_dir_all(dir.join("papers")).unwrap();
+    e.pdf("Downloads/papers/one.pdf", &["one"]);
+    e.pdf("Downloads/papers/two.pdf", &["two"]);
+    std::fs::write(dir.join("refs.bib"), "@article{a, title={Watched Bib}, author={Doe, Jane}, year={2021}, file={:papers/one.pdf:PDF}}").unwrap();
+    std::fs::write(dir.join("refs.ris"), "TY  - JOUR\nTI  - Watched Ris\nAU  - Doe, Jane\nPY  - 2021\nL1  - papers/two.pdf\nER  - \n").unwrap();
+    let later = now_secs() + 60;
+    let mut seen = HashMap::new();
+    assert_eq!(scan(&e, &mut seen, later), 0);
+    assert_eq!(scan(&e, &mut seen, later), 2);
+    assert_eq!(scan(&e, &mut seen, later), 0);
+    e.drain();
+    assert_eq!(e.items().len(), 2);
+    for item in e.items() {
+        let detail = e.item(item);
+        assert_eq!(detail.attachments.len(), 1);
+        let (name, field) = if detail.title.as_deref() == Some("Watched Bib") { ("one.pdf", "bibtex:file") } else { ("two.pdf", "ris:L1") };
+        assert_eq!(detail.attachments[0].title.as_deref(), Some(name));
+        assert_eq!(e.field(item, field), None);
+    }
+    assert_eq!(scan(&e, &mut seen, later), 0);
 }
 
 #[test]
@@ -681,11 +841,11 @@ fn a_failed_write_leaves_no_item_and_no_stored_file_behind() {
         std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| if e.path().is_dir() { everything(&e.path()) } else { 1 }).sum()).unwrap_or(0)
     }
     let g = Guard::new(&e.state);
-    let mut pdf = before_write(&g, &j).unwrap();
+    let mut pdf = before_write(&g, &j, &e.home).unwrap();
     assert_eq!(everything(&lib), 1, "锁外先复制进 Library 的临时文件");
     let r: Result<(), String> = write_tx(&g, &mut j, &mut pdf, |c, j, pdf| {
         let item = edit::item_create(c, "journalArticle", None)?;
-        attach_pdf(c, j, item, pdf)?;
+        attach_files(c, j, item, pdf)?;
         assert!(lib.join(item.to_string()).join("hill.pdf").is_file(), "写库时起名字放好");
         j.item_id = Some(item);
         j.found.wrote = true;
@@ -1305,7 +1465,7 @@ fn crossref_title_lookup_enriches_from_openalex_and_stores_refs() {
     let read = |_: &Path| String::new();
     let now = now_secs;
     let cancel = AtomicBool::new(false);
-    let deps = Deps { http: e.fake.as_ref(), openalex: Some(&oa), web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &|| true };
+    let deps = Deps { home: &e.home, http: e.fake.as_ref(), openalex: Some(&oa), web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &|| true };
     let mut pacer = Pacer::immediate();
     for _ in 0..20 {
         if step(&e.state, &deps, &mut pacer).unwrap().is_none() {
