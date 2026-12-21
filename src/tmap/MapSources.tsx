@@ -4,7 +4,7 @@ import { api, type MapHit, type MapSource } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { Modal } from "@/shared/ui";
 import type { MapEditor } from "./editor";
-import { chipLabel } from "./ops";
+import { truncateLabel } from "@/shared/format";
 import type { Point } from "./xmind";
 
 export type AttachedSource = { key: string; title: string; number: number };
@@ -15,7 +15,7 @@ export function SourceChips({ books, className, pressed, toggle }: {
   return <div className={`tm-source-chips ${className}`}>
     {books.map(({ key, title, number }) => <button key={key} type="button"
       className={`pith-tag is-col${pressed(key) ? " is-on" : ""}`} aria-label={title} aria-pressed={pressed(key)} onClick={() => toggle(key)}>
-      <b className="m-n" aria-hidden="true">{number}</b><span aria-hidden="true">{chipLabel(title)}</span>
+      <b className="m-n" aria-hidden="true">{number}</b><span aria-hidden="true">{truncateLabel(title, 12)}</span>
     </button>)}
   </div>;
 }

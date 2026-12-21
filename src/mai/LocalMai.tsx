@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useNav } from "@/app/nav";
 import type { LocalGraph } from "@/shared/ipc";
+import { truncateLabel } from "@/shared/format";
 import { localLayout } from "./localLayout";
 
 export function LocalMai({ graph, uid }: { graph: LocalGraph; uid: string }) {
@@ -20,8 +21,7 @@ export function LocalMai({ graph, uid }: { graph: LocalGraph; uid: string }) {
         {points.map((p) => <circle key={p.key} className={`mai-rail-dot is-${p.tone}`} cx={p.x} cy={p.y} r={p.r} />)}
         {points.filter((p) => p.tone !== "gray").map((p) => {
           const title = p.tone === "center" ? "这次对话" : p.title;
-          const chars = Array.from(title);
-          const label = chars.length > 12 ? chars.slice(0, 11).join("") + "…" : title;
+          const label = truncateLabel(title, 12);
           return (
             <text key={p.key} className={`mai-rail-label is-${p.tone}`} x={Math.max(70, Math.min(200, p.x))} y={p.y + (p.tone === "center" ? 18 : -p.r - 7)} textAnchor="middle">
               {label}{label !== title && <title>{title}</title>}

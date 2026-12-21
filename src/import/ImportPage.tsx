@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Checks, AFTER_CHANGE } from "@/shared/ui";
 import { api, type FileIssue, type FilePreview, type RunDetail, type RunSummary, type ZoteroPreview } from "@/shared/ipc";
-import { formatSize, formatTime, itemTypeLabel, sourceLabel } from "@/library/labels";
+import { formatSize, itemTypeLabel, sourceLabel } from "@/library/labels";
+import { localMinute } from "@/shared/format";
 import { useMetadata } from "@/metadata/MetadataProvider";
 import { ScrollList } from "@/shared/ScrollList";
 import "@/styles/st-import.css";
@@ -91,7 +92,7 @@ function Choose({ onPick, error, onOpenRun }: { onPick: (w: "zotero" | "file") =
             {runs.data.map((r) => (
               <div key={r.id} className="st-item" title={r.sourcePath ?? ""}>
                 <span>
-                  <b className="num">{formatTime(r.startedAt)}</b>
+                  <b className="num">{localMinute(r.startedAt, true)}</b>
                   <span className="st-sub">
                     {[sourceLabel(r.source), baseName(r.sourcePath), summaryText(r)].filter(Boolean).join(" · ")}
                   </span>
@@ -121,6 +122,13 @@ function summaryText(r: RunSummary) {
   if (s.notes) parts.push(`${s.notes} 条笔记`);
   if (s.skipped) parts.push(`跳过 ${s.skipped}`);
   return parts.join(" · ");
+}
+
+function attachmentSub(s: RunSummary["stats"]) {
+  const parts = [];
+  if (s.attachments > 0) parts.push(`复制 ${s.filesCopied} 个文件 · ${formatSize(s.bytesCopied)}`);
+  if (s.skippedAttachments > 0) parts.push(`跳过 ${s.skippedAttachments}`);
+  return parts.length ? parts.join(" · ") : undefined;
 }
 
 function SourceCard({ title, desc, button, onClick }: { title: string; desc: string; button: string; onClick: () => void }) {
@@ -358,7 +366,7 @@ function RunReport({ run, fresh, onLibrary }: { run: RunDetail; fresh: boolean; 
           <span className="st-k">来源</span>
           <span className="st-v">
             {sourceLabel(run.source)}
-            <small className="num">{formatTime(run.startedAt)}</small>
+            <small className="num">{localMinute(run.startedAt, true)}</small>
           </span>
           <span />
         </div>
@@ -372,7 +380,7 @@ function RunReport({ run, fresh, onLibrary }: { run: RunDetail; fresh: boolean; 
       </div>
       <div className="imp-stats">
         <Stat label="文献条目" value={s.items} sub={s.skipped > 0 ? `跳过 ${s.skipped}` : undefined} />
-        <Stat label="附件" value={s.attachments} sub={s.attachments > 0 ? `复制 ${s.filesCopied} 个文件 · ${formatSize(s.bytesCopied)}` : undefined} />
+        <Stat label="附件" value={s.attachments} sub={attachmentSub(s)} />
         <Stat label="笔记" value={s.notes} sub={s.annotations > 0 ? `标注 ${s.annotations}` : undefined} />
         <Stat label="集合 / 新标签" value={`${s.collections} / ${s.newTags}`} sub={s.trash > 0 ? `回收站 ${s.trash}` : undefined} />
       </div>

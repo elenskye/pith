@@ -239,7 +239,7 @@ fn on_disk(class: &Path, name: &str) -> Result<OnDisk, String> {
     }
     let file = dir.join("SKILL.md");
     match file.symlink_metadata() {
-        Ok(m) if m.is_file() => std::fs::read(&file).map(|b| OnDisk::File(crate::format::planner::sha256(&b))).map_err(crate::common::err),
+        Ok(m) if m.is_file() => std::fs::read(&file).map(|b| OnDisk::File(zotero_import::util::sha256_hex(&b))).map_err(crate::common::err),
         Ok(_) => Ok(OnDisk::Other),
         // pith-format 的文件夹里还放着排版规范，只看 SKILL.md
         Err(e) if e.kind() == ErrorKind::NotFound && matches!(name, crate::format::store::SKILL_FOLDER | "pith-ppt") => Ok(OnDisk::Missing),
@@ -314,7 +314,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
     let class = studio.skills();
     let plan = |seeded: &[String]| -> Result<Vec<(Seed, OnDisk)>, String> {
         skills.iter().map(|(name, content, key)| {
-            let builtin = crate::format::planner::sha256(content.as_bytes());
+            let builtin = zotero_import::util::sha256_hex(content.as_bytes());
             let disk = on_disk(&class, name)?;
             Ok((seed_action(name, &builtin, seeded_entry(seeded, key), &disk), disk))
         }).collect()
@@ -352,7 +352,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
                 if !write_seed_if(studio, name, content, still)? {
                     continue;
                 }
-                Some(crate::format::planner::sha256(content.as_bytes()))
+                Some(zotero_import::util::sha256_hex(content.as_bytes()))
             }
         };
         seeded.retain(|e| e != key && !e.strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with('|')));

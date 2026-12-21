@@ -357,7 +357,7 @@ fn items_set_field_from(c: &Connection, ids: &[i64], field: &str, value: &str, b
 
 // ---------------- 附件 ----------------
 
-fn content_type_of(ext: &str) -> Option<&'static str> {
+pub(crate) fn content_type_of(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "pdf" => "application/pdf",
         "html" | "htm" => "text/html",
@@ -385,11 +385,16 @@ pub fn attachment_add_as(c: &Connection, studio: &Studio, item: Option<i64>, pat
     if let Some(i) = item {
         must_exist(c, Target::item(i))?;
     }
+    let (staged, ext) = attachment_stage(c, studio, path, name)?;
+    attachment_add_stored(c, studio, item, staged, &ext, name, title).map(|(id, refs, _)| (id, refs))
+}
+
+/// 算哈希、定扩展名（库里已有同样内容的照它的）、复制进 `Library/` 的临时文件。交给 `attachment_add_stored` 挂上
+pub fn attachment_stage(c: &Connection, studio: &Studio, path: &Path, name: &str) -> Result<(originals::Staged, String), String> {
     let (sha, _) = zotero_import::util::hash_file(path).map_err(|e| format!("读不了这个文件：{e}"))?;
     let known: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&sha], |r| r.get(0)).optional().map_err(err)?;
     let ext = known.unwrap_or_else(|| store::ext_for(Some(name), None));
-    let staged = originals::stage(studio, path, &sha)?;
-    attachment_add_stored(c, studio, item, staged, &ext, name, title).map(|(id, refs, _)| (id, refs))
+    Ok((originals::stage(studio, path, &sha)?, ext))
 }
 
 /// 已经复制进 `Library/` 的临时文件（`originals::stage` 交回的）挂成附件：写行、起名字放好。复制大文件可以在库锁外先做完（文献入库）；

@@ -117,7 +117,7 @@ fn fill_images(studio: &Studio, name: &str, from: &str, content: &str) {
         std::sync::LazyLock::new(|| regex::Regex::new(r#"xap:resources/([^"\\/]+)""#).unwrap());
     let Ok(from) = clean_name(from) else { return };
     for file in REF.captures_iter(content).map(|c| c[1].to_string()).collect::<std::collections::BTreeSet<_>>() {
-        let ext = Path::new(&file).extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        let ext = crate::paths::extension_lowercase(Path::new(&file));
         if file.starts_with('.') || file.chars().any(char::is_control) || file.contains(':') || !IMAGE_EXTS.contains(&ext.as_str()) {
             continue;
         }

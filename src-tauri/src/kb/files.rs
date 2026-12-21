@@ -177,7 +177,7 @@ pub fn read(path: &Path, known_sha: Option<&str>) -> Result<Option<Read>, String
     if !matches!(format, Format::Epub | Format::Image | Format::Pdf) && p.blocks.iter().all(|b| b.text.trim().is_empty()) {
         return Err(format!("「{name}」里没有读出文字。"));
     }
-    let ext = Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = crate::paths::extension_lowercase(Path::new(&name));
     Ok(Some(Read { name, format, sha256, bytes, ext, modified, title: p.title, meta: p.meta, blocks: p.blocks, images: p.images, book: p.book }))
 }
 

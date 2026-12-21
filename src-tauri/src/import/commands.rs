@@ -195,8 +195,9 @@ pub fn import_file_preview(state: State<AppState>, path: String) -> Result<impor
 #[tauri::command(async)]
 pub fn import_file_run(app: crate::AppHandle, state: State<AppState>, path: String, skip_duplicates: bool, into_collection: bool) -> Result<import::RunDetail, String> {
     let opts = import::file::Options { skip_duplicates, into_collection };
+    let home = home(&app)?;
     let run = state.with_db(|c| {
-        let run = import::file::run(c, &state.paths, std::path::Path::new(&path), &opts)?;
+        let run = import::file::run(c, &state.paths, &home, std::path::Path::new(&path), &opts)?;
         if let Err(e) = search::update_run(c, run.summary.id) {
             eprintln!("更新搜索索引失败：{e}");
         }

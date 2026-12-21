@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 
 pub const DATA_DIR_ENV: &str = "PITH_DATA_DIR";
 
+/// 文件扩展名的小写形式，缺失或非 UTF-8 时为空
+pub fn extension_lowercase(path: &Path) -> String {
+    path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
+}
+
 pub fn is_dev() -> bool {
     cfg!(debug_assertions)
 }
@@ -108,6 +113,18 @@ mod tests {
         }
         for fine in ["/Users/x/Documents/Sandbox/Pith Dev", "/tmp/rl", "/Users/x/Documents/Sandbox/pith"] {
             assert!(refuse_sealed(true, home, Path::new(fine)).is_ok(), "{fine}");
+        }
+    }
+
+    #[test]
+    fn extensions() {
+        for (name, ext) in [("file.PDF", "pdf"), ("a.tar.GZ", "gz"), ("no_ext", ""), (".hidden", ""), ("file.", ""), ("a.b/c", "")] {
+            assert_eq!(extension_lowercase(Path::new(name)), ext);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(extension_lowercase(Path::new(std::ffi::OsStr::from_bytes(b"a.\xff"))), "");
         }
     }
 

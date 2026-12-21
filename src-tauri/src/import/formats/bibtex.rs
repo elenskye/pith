@@ -178,8 +178,10 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
     let has_date = text("date").is_some();
     r.date = entry_date(text("date"), text("year"), text("month"), text("day"));
 
+    // file 存原文：biblatex 会解掉 `\:` `\;` 转义，切附件时就分不清了（`links.rs`）
+    let raw_file = entry.v.fields.iter().find(|p| p.key.v.eq_ignore_ascii_case("file")).map(|p| raw_value(&p.value.v));
     for (name, chunks) in &e.fields {
-        let value = field_text(name, chunks);
+        let value = if name == "file" { raw_file.clone().unwrap_or_else(|| field_text(name, chunks)) } else { field_text(name, chunks) };
         let raw_key = format!("bibtex:{name}");
         let f = &mut r.fields;
         let zotero = match name.as_str() {
@@ -266,7 +268,7 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
     Ok(r)
 }
 
-/// 未经 biblatex 解析的字段原文（crossref 的键）
+/// 未经 biblatex 解析的字段原文（crossref 的键、file）
 fn raw_value(field: &[Spanned<RawChunk<'_>>]) -> String {
     let s: String = field
         .iter()

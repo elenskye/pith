@@ -621,7 +621,7 @@ fn reports_allow_resave_and_update_file_hash() {
     let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
     let path = studio.root.join(&v1.path);
     let orig_bytes = fs::read(&path).unwrap();
-    let orig_sha = record::sha256_hex(&orig_bytes);
+    let orig_sha = zotero_import::util::sha256_hex(&orig_bytes);
 
     // 改 docProps/core.xml 模拟原样另存（文件指纹变、内容指纹不变）
     let mut pkg = Package::read(&orig_bytes).unwrap();
@@ -631,7 +631,7 @@ fn reports_allow_resave_and_update_file_hash() {
     let modified_core = format!("{core}<!-- resaved 2026-12-15T13:30:00Z -->");
     pkg.set("docProps/core.xml", modified_core.into_bytes());
     let resaved = pkg.write().unwrap();
-    let new_sha = record::sha256_hex(&resaved);
+    let new_sha = zotero_import::util::sha256_hex(&resaved);
     assert_ne!(new_sha, orig_sha);
     fs::write(&path, &resaved).unwrap();
 
@@ -671,8 +671,8 @@ fn reports_reject_edited_text_and_readback_maps_chapters_and_allows_next_typeset
     entry.fingerprint = "wfp2:old".into();
     entry.read_back = Some(engine_word::readback::fingerprint(&Document::open(&edited).unwrap(), &Cancel::new()).unwrap().value);
     entry.reading = Some(record::Reading {
-        original_sha: record::sha256_hex(&orig),
-        user_sha: record::sha256_hex(&edited),
+        original_sha: zotero_import::util::sha256_hex(&orig),
+        user_sha: zotero_import::util::sha256_hex(&edited),
         next: Vec::new(),
     });
     record::save_record(&dir, &rec).unwrap();
@@ -975,7 +975,7 @@ end run"#;
         }
         let resaved = resaved.unwrap();
         fs::write(keep.join("resaved.docx"), &resaved).unwrap();
-        assert_ne!(record::sha256_hex(&resaved), record::sha256_hex(&orig_bytes));
+        assert_ne!(zotero_import::util::sha256_hex(&resaved), zotero_import::util::sha256_hex(&orig_bytes));
         fs::write(&v1_path, &resaved).unwrap();
 
         // 读回判定内容一致
@@ -1550,7 +1550,7 @@ fn reports_gate_detects_table_width_and_picture_size() {
         fs::write(&path, &edited).unwrap();
         // 旧记录把站主改过的文件误记成原样。
         let mut rec = record::load(&dir).unwrap().unwrap();
-        rec.get_mut(1).unwrap().sha256 = record::sha256_hex(&edited);
+        rec.get_mut(1).unwrap().sha256 = zotero_import::util::sha256_hex(&edited);
         record::save_record(&dir, &rec).unwrap();
         assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))), "{pattern}");
         assert!(!record::retire(&_tmp, &dir, path.file_name().unwrap().to_str().unwrap(), 1).unwrap());
@@ -1582,7 +1582,7 @@ fn reports_gate_waits_for_twenty_one_changes_and_remembers_file_sha() {
         out = readback::run(&studio, NAME, &readback::ReadbackArgs { limit: Some(20), after: Some(after), ..Default::default() }, &Cancel::new()).unwrap();
     }
     let rec = record::load(&dir).unwrap().unwrap();
-    assert_eq!(rec.get(1).unwrap().read_back, Some(record::sha256_hex(&edited)));
+    assert_eq!(rec.get(1).unwrap().read_back, Some(zotero_import::util::sha256_hex(&edited)));
     assert_eq!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().version, 2);
 }
 

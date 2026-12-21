@@ -4,7 +4,8 @@ import { useState } from "react";
 import { LoaderCircle, X } from "lucide-react";
 import { api, type ExportPreview, type ExportReport, type LibraryCounts, type RestoreReport } from "@/shared/ipc";
 import { Checks, Modal, useUi } from "@/shared/ui";
-import { formatSize, formatTime } from "@/library/labels";
+import { formatSize } from "@/library/labels";
+import { localMinute } from "@/shared/format";
 import "@/styles/st-word.css";
 
 function countsLine(c: LibraryCounts) {
@@ -62,7 +63,7 @@ function PreviewDialog({ p, onCancel, onOk }: { p: ExportPreview; onCancel: () =
     <Modal title="从导出恢复" onClose={onCancel} width="w-[30rem]">
       <div className="pith-dialog-msg st-dlg">
         <p className="num">
-          {formatTime(p.exportedAt)} · App {p.appVersion} · 数据库 {p.schemaVersion}
+          {localMinute(p.exportedAt, true)} · App {p.appVersion} · 数据库 {p.schemaVersion}
         </p>
         <p className="st-path selectable" title={p.path}>
           {p.path}

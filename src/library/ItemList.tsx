@@ -6,7 +6,8 @@ import { childrenMap, useMutate, useUi } from "@/shared/ui";
 import { useRead } from "@/reader/useRead";
 import { useMetadata } from "@/metadata/MetadataProvider";
 import { scopeKey, type Scope } from "./scope";
-import { NEW_ITEM_TYPES, contentTypeLabel, creatorsSummary, formatTime, itemTypeLabel } from "./labels";
+import { NEW_ITEM_TYPES, contentTypeLabel, creatorsSummary, itemTypeLabel } from "./labels";
+import { localMinute } from "@/shared/format";
 import { offsetsOf, rangeOf, revealTop } from "./window";
 
 export type Selection = { kind: RowKind; id: number };
@@ -480,7 +481,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
                         {it.pdfHit && <PdfHitLine hit={it.pdfHit} onOpen={() => read(it.pdfHit!.attachmentId, it.pdfHit!.page)} />}
                       </td>
                       <td className="c col-a truncate">{creatorsSummary(it.firstCreator, it.creatorCount)}</td>
-                      <td className="c truncate tabular-nums">{trash ? formatTime(it.deletedAt) : (it.year ?? "")}</td>
+                      <td className="c truncate tabular-nums">{trash ? localMinute(it.deletedAt, true) : (it.year ?? "")}</td>
                       <td className="c f col-t truncate">{typeLabel(it)}</td>
                     </tr>
                   </Fragment>

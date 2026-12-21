@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 mod bibtex;
 mod common;
 mod csl_json;
+pub mod links;
 mod ris;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -84,7 +85,7 @@ impl Format {
 
 /// 按扩展名判断，扩展名不认识时看内容开头。认不出返回 None。
 pub fn detect_format(file_name: &str, text: &str) -> Option<Format> {
-    let ext = std::path::Path::new(file_name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = crate::paths::extension_lowercase(std::path::Path::new(file_name));
     match ext.as_str() {
         "bib" | "bibtex" => return Some(Format::Bibtex),
         "ris" => return Some(Format::Ris),

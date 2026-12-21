@@ -110,7 +110,7 @@ fn seeded_skills_follow_the_builtin_unless_the_user_changed_them() {
     let read = |n: &str| std::fs::read_to_string(file(n)).unwrap();
     let seed = || state.with_db(|c| handbook::seed_skills(c, &studio)).unwrap();
     let key = |n: &str| format!("{}|{n}", studio.root.display());
-    let sha = |s: &str| crate::format::planner::sha256(s.as_bytes());
+    let sha = |s: &str| zotero_import::util::sha256_hex(s.as_bytes());
     let seeded = || -> Vec<String> { serde_json::from_str(&state.with_db(|c| crate::metadata::setting(c, "skills_seeded")).unwrap().unwrap()).unwrap() };
     // 把某一份的记录换成给定的写法（模拟以前种下的）
     let note = |n: &str, entry: String| {
@@ -164,7 +164,7 @@ fn an_external_save_between_plan_and_replace_is_kept() {
     let file = studio.skills().join("pith-maps").join("SKILL.md");
     let seed = || state.with_db(|c| handbook::seed_skills(c, &studio)).unwrap();
     let key = format!("{}|pith-maps", studio.root.display());
-    let sha = |s: &str| crate::format::planner::sha256(s.as_bytes());
+    let sha = |s: &str| zotero_import::util::sha256_hex(s.as_bytes());
     let seeded = || -> Vec<String> { serde_json::from_str(&state.with_db(|c| crate::metadata::setting(c, "skills_seeded")).unwrap().unwrap()).unwrap() };
     let old = "---\nname: pith-maps\n---\n\n旧版\n";
     std::fs::write(&file, old).unwrap();

@@ -63,12 +63,6 @@ export async function editResult<T>(signal: AbortSignal, work: () => Promise<T>)
   }
 }
 
-/** 书签上显示的名字：最多 12 个字，超了截到 11 个加省略号 */
-export function chipLabel(title: string) {
-  const chars = [...title];
-  return chars.length > 12 ? `${chars.slice(0, 11).join("")}…` : title;
-}
-
 export type Located = { topic: Topic; parent: Topic | null; kind: "attached" | "detached" | "summary" };
 
 /** 按编号找主题、它的父主题和挂在哪一组 */

@@ -20,6 +20,7 @@ use std::time::Duration;
 use engine_core::Cancel;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
+use zotero_import::util::sha256_hex as sha;
 
 use crate::Studio;
 
@@ -241,8 +242,6 @@ impl DeckGuard {
         }
     }
 }
-
-fn sha(bytes: &[u8]) -> String { crate::format::planner::sha256(bytes) }
 
 pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, Rejected> {
     let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {

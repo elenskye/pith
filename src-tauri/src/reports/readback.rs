@@ -154,8 +154,8 @@ pub(crate) fn run(
     };
     let user_bytes = fs::read(&user_path)
         .map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?;
-    let original_sha = record::sha256_hex(&pristine_bytes);
-    let user_sha = record::sha256_hex(&user_bytes);
+    let original_sha = zotero_import::util::sha256_hex(&pristine_bytes);
+    let user_sha = zotero_import::util::sha256_hex(&user_bytes);
     let entry = record.get_mut(version).unwrap();
     let mut next = Vec::new();
     let mut tool_args = json!({ "original": "原样副本.docx", "file": filename });

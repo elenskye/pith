@@ -12,7 +12,7 @@ use engine_word::spec::Structure;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use zotero_import::util::sha256_hex;
 
 use super::extract::{Assembled, PROPS, TARGETS, label_of};
 
@@ -57,12 +57,8 @@ pub fn read_thesis(path: &Path) -> Result<Thesis, String> {
     if total_chars > MAX_THESIS_CHARS {
         return Err(format!("{name} 有 {total_chars} 字，超过一次能处理的 {MAX_THESIS_CHARS} 字。"));
     }
-    let sha256 = sha256(&bytes);
+    let sha256 = sha256_hex(&bytes);
     Ok(Thesis { name, sha256, total_chars, outline })
-}
-
-pub fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ---------- 论文 → 给模型看的文字 ----------

@@ -3,7 +3,7 @@
 import { Copy, Trash2 } from "lucide-react";
 import { api, type Annotation } from "@/shared/ipc";
 import { EditableText, useMutate } from "@/shared/ui";
-import { formatTime } from "@/library/labels";
+import { localMinute } from "@/shared/format";
 import { COLORS, kindLabel, pageSpan } from "./colors";
 
 type Props = {
@@ -97,7 +97,7 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
               />
             ))}
           <span className="flex-1" />
-          <span className="t-tiny text-muted-foreground">{formatTime(a.updatedAt)}</span>
+          <span className="t-tiny text-muted-foreground">{localMinute(a.updatedAt, true)}</span>
           {a.text && (
             <button onClick={() => onCopy(a)} title="复制" aria-label="复制" className="rl-ann-btn">
               <Copy size={13} />

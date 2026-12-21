@@ -1,16 +1,19 @@
 //! BibTeX / RIS / CSL JSON 文件导入（写入层）。解析在 `formats`；这里负责查重、写库、写入核对。
 //! 每条记录的原文存进 items.source_meta（`raw`），映射不到的字段以「格式:原名」进 item_fields，保证不丢。
+//! BibTeX `file` / RIS `L1` 指着的本机文件和拖到文献上的附件走同一条路收进来（`edit::attachment_stage` + `attachment_add_stored`）。
 
-use super::formats::{self, Format, Parsed, Record};
+use super::formats::{self, Format, Parsed, Record, links};
 use super::{NewItem, Report, RunDetail, Stats, Writer, backup_before, compare, runs_get};
 use crate::common::{Tx, err, new_uid};
+use crate::originals::{Placed, Staged};
 use crate::paths::DataPaths;
+use crate::studio::Studio;
 use crate::text::{self, DateParts};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Value as J, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 大于这个的文件不当作文献数据（防止误选了 PDF、数据库之类的大文件）
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -176,17 +179,105 @@ pub fn preview(c: &Connection, path: &Path) -> Result<Preview, String> {
     })
 }
 
-pub fn run(c: &Connection, paths: &DataPaths, path: &Path, opts: &Options) -> Result<RunDetail, String> {
+/// `home`：用户目录，查附件落没落在不收的地方（`intake::forbidden`）、解 `~/`
+pub fn run(c: &Connection, paths: &DataPaths, home: &Path, path: &Path, opts: &Options) -> Result<RunDetail, String> {
     let (format, parsed) = load(path)?;
-    import_parsed(c, paths, path, format, &parsed, opts)
+    import_parsed(c, paths, home, path, format, &parsed, opts)
 }
 
-pub(crate) fn import_parsed(c: &Connection, paths: &DataPaths, path: &Path, format: Format, parsed: &Parsed, opts: &Options) -> Result<RunDetail, String> {
+/// 题录里写着的附件：查、复制、挂上。没成的整批撤销时，放好的文件也撤掉
+struct Attach<'a> {
+    home: &'a Path,
+    data: &'a Path,
+    /// 题录文件所在的文件夹（解相对路径）
+    base: PathBuf,
+    studio: Studio,
+    placed: Vec<Placed>,
+}
+
+/// 准备好挂上的附件：（临时文件，扩展名，文件名）
+type Ready = (Staged, String, String);
+
+impl Attach<'_> {
+    fn resolve(&self, p: &str) -> PathBuf {
+        if links::windows_absolute(p) {
+            return PathBuf::from(p);
+        }
+        match p.strip_prefix("~/") {
+            Some(rest) => self.home.join(rest),
+            None => self.base.join(p),
+        }
+    }
+
+    /// 一个文件能不能收：不收的地方先挡（不碰文件），再看在不在、是不是收的类型，最后复制进临时文件
+    fn ready(&self, c: &Connection, path: &Path) -> Result<Ready, String> {
+        if let Some(why) = super::intake::forbidden(path, self.home, self.data, &self.studio) {
+            return Err(why);
+        }
+        if !path.is_file() {
+            return Err("找不到这个文件。".into());
+        }
+        let name = file_name(path);
+        if crate::edit::content_type_of(&crate::paths::extension_lowercase(Path::new(&name))).is_none() {
+            return Err("不收这种文件。".into());
+        }
+        let (staged, ext) = crate::edit::attachment_stage(c, &self.studio, path, &name)?;
+        Ok((staged, ext, name))
+    }
+
+    /// 记录里写着的本机附件：能收的复制好，收进来的那几段从字段里拿掉（没收的原样留着）。交回准备好的和没收的（文件名，为什么）
+    fn stage(&self, c: &Connection, r: &Record, fields: &mut BTreeMap<String, String>) -> (Vec<Ready>, Vec<(String, String)>) {
+        let (mut ready, mut skipped) = (Vec::new(), Vec::new());
+        let Some((key, all)) = links::file_links(r) else { return (ready, skipped) };
+        let mut kept = Vec::new();
+        let mut seen = HashSet::new();
+        for l in &all {
+            let Some(p) = &l.path else {
+                kept.push(l);
+                continue;
+            };
+            match self.ready(c, &self.resolve(p)) {
+                // 同一条里写了两遍的同一份只挂一次
+                Ok(x) if !seen.insert(x.0.sha256.clone()) => {}
+                Ok(x) => ready.push(x),
+                Err(why) => {
+                    kept.push(l);
+                    skipped.push((p.rsplit(['/', '\\']).next().unwrap_or(p).to_string(), why));
+                }
+            }
+        }
+        match links::rest_value(key, &kept) {
+            Some(v) => fields.insert(key.to_string(), v),
+            None => fields.remove(key),
+        };
+        (ready, skipped)
+    }
+}
+
+pub(crate) fn import_parsed(c: &Connection, paths: &DataPaths, home: &Path, path: &Path, format: Format, parsed: &Parsed, opts: &Options) -> Result<RunDetail, String> {
     let dups = duplicates(c, &parsed.records)?;
     let backup_file = backup_before(c, &paths.backups)?;
+    let mut at = Attach {
+        home,
+        data: &paths.root,
+        base: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        studio: crate::studio::resolve(c, &paths.root),
+        placed: Vec::new(),
+    };
+    let result = write(c, &mut at, path, format, parsed, opts, &dups, &backup_file);
+    if result.is_err() {
+        for p in &at.placed {
+            p.undo(&at.studio);
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write(c: &Connection, at: &mut Attach, path: &Path, format: Format, parsed: &Parsed, opts: &Options, dups: &[Option<String>], backup_file: &str) -> Result<RunDetail, String> {
     let tx = Tx::begin(c)?;
     let source = format.source_name();
-    let mut w = Writer::begin(&tx, source, path, &backup_file)?;
+    let mut w = Writer::begin(&tx, source, path, backup_file)?;
     let mut stats = Stats::default();
     let mut report = Report {
         warnings: parsed.warnings.clone(),
@@ -205,7 +296,9 @@ pub(crate) fn import_parsed(c: &Connection, paths: &DataPaths, path: &Path, form
         None
     };
 
-    let mut written: Vec<usize> = Vec::new();
+    let mut written: Vec<Written> = Vec::new();
+    // 没收的附件按原因合成一行（从 Zotero 导出的题录每条都指着它的文献库，逐条写会刷屏）
+    let mut not_taken: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (i, r) in parsed.records.iter().enumerate() {
         let title = record_title(r);
         if let (true, Some(reason)) = (opts.skip_duplicates, &dups[i]) {
@@ -222,6 +315,12 @@ pub(crate) fn import_parsed(c: &Connection, paths: &DataPaths, path: &Path, form
                 .warnings
                 .push(format!("第 {} 条「{}」：{warning}", i + 1, title.clone().unwrap_or_default()));
         }
+        let mut fields = full_fields(r);
+        let (ready, skipped) = at.stage(&tx, r, &mut fields);
+        for (name, why) in skipped {
+            stats.skipped_attachments += 1;
+            not_taken.entry(why).or_default().push(name);
+        }
         let mut meta = json!({ "index": i, "raw": r.raw });
         if !r.warnings.is_empty() {
             meta["warnings"] = json!(r.warnings);
@@ -237,8 +336,19 @@ pub(crate) fn import_parsed(c: &Connection, paths: &DataPaths, path: &Path, form
                 deleted_at: None,
                 source_meta: Some(meta.to_string()),
             },
-            &full_fields(r),
+            &fields,
         )?;
+        let mut shas = Vec::new();
+        for (staged, ext, name) in ready {
+            let size = staged.size;
+            shas.push(staged.sha256.clone());
+            let (att, _, placed) = crate::edit::attachment_add_stored(&tx, &at.studio, Some(id), staged, &ext, &name, &name)?;
+            at.placed.push(placed);
+            tx.execute("UPDATE attachments SET import_run_id = ?1 WHERE id = ?2", params![w.run_id, att]).map_err(err)?;
+            stats.attachments += 1;
+            stats.files_copied += 1;
+            stats.bytes_copied += size;
+        }
         for (pos, cr) in r.creators.iter().enumerate() {
             tx.execute(
                 "INSERT INTO creators (item_id, role, family, given, literal, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -268,7 +378,11 @@ pub(crate) fn import_parsed(c: &Connection, paths: &DataPaths, path: &Path, form
                 .map_err(err)?;
         }
         stats.items += 1;
-        written.push(i);
+        written.push(Written { index: i, fields, shas });
+    }
+    for (why, names) in not_taken {
+        let more = if names.len() > 5 { " 等" } else { "" };
+        report.warnings.push(format!("{} 个附件没收，{why}{}{more}", names.len(), names[..names.len().min(5)].join("、")));
     }
     stats.new_tags = w.new_tags;
 
@@ -276,6 +390,9 @@ pub(crate) fn import_parsed(c: &Connection, paths: &DataPaths, path: &Path, form
     let mut source_lines = record_lines(parsed, &written);
     let mut stored = stored_lines(&tx, w.run_id)?;
     for (cat, label) in CATEGORIES {
+        if *cat == "attachments" && !source_lines.contains_key(cat) && !stored.contains_key(cat) {
+            continue;
+        }
         report.checks.push(compare(
             cat,
             label,
@@ -302,7 +419,15 @@ const CATEGORIES: &[(&str, &str)] = &[
     ("creators", "作者 / 编者"),
     ("tags", "标签"),
     ("notes", "子笔记"),
+    ("attachments", "附件"),
 ];
+
+/// 写进库的一条：第几条、写进去的字段（收进来的附件那几段已拿掉）、挂上的附件
+struct Written {
+    index: usize,
+    fields: BTreeMap<String, String>,
+    shas: Vec<String>,
+}
 
 type Lines = HashMap<&'static str, Vec<String>>;
 
@@ -310,14 +435,17 @@ fn opt(v: &Option<String>) -> J {
     v.as_ref().map(|s| J::String(s.clone())).unwrap_or(J::Null)
 }
 
-fn record_lines(parsed: &Parsed, written: &[usize]) -> Lines {
+fn record_lines(parsed: &Parsed, written: &[Written]) -> Lines {
     let mut m: Lines = HashMap::new();
     let mut push = |cat: &'static str, v: J| m.entry(cat).or_default().push(v.to_string());
-    for &i in written {
-        let r = &parsed.records[i];
+    for w in written {
+        let (i, r) = (w.index, &parsed.records[w.index]);
         push("records", json!([i, r.item_type, r.source_key, r.raw]));
-        for (k, v) in full_fields(r) {
+        for (k, v) in &w.fields {
             push("fields", json!([i, k, v]));
+        }
+        for sha in &w.shas {
+            push("attachments", json!([i, sha]));
         }
         for (pos, cr) in r.creators.iter().enumerate() {
             push("creators", json!([i, pos, cr.role, opt(&cr.family), opt(&cr.given), opt(&cr.literal)]));
@@ -399,6 +527,11 @@ fn stored_lines(c: &Connection, run: i64) -> Result<Lines, String> {
         "SELECT n.item_id, n.html FROM notes n JOIN items i ON i.id = n.item_id WHERE i.import_run_id = ?1",
         1,
     )?;
+    each(
+        "attachments",
+        "SELECT a.item_id, a.sha256 FROM attachments a JOIN items i ON i.id = a.item_id WHERE i.import_run_id = ?1 AND a.deleted_at IS NULL",
+        1,
+    )?;
     Ok(m)
 }
 
@@ -407,6 +540,7 @@ mod tests {
     use super::*;
     use crate::db::{self, tests::temp_dir};
     use crate::import::formats::{RecordCreator, RecordDate};
+    use rusqlite::OptionalExtension;
 
     fn rec(ty: &str, title: &str, extra: &[(&str, &str)]) -> Record {
         let mut fields: BTreeMap<String, String> = extra.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -483,11 +617,13 @@ mod tests {
 
     #[test]
     fn writes_records_and_verifies() {
-        let (_d, paths, c) = setup("file-write");
+        let (d, paths, c) = setup("file-write");
+        let home = d.join("home");
         let p = Path::new("/tmp/refs.bib");
         let r = import_parsed(
             &c,
             &paths,
+            &home,
             p,
             Format::Bibtex,
             &sample(),
@@ -555,6 +691,7 @@ mod tests {
         let r2 = import_parsed(
             &c,
             &paths,
+            &home,
             p,
             Format::Bibtex,
             &sample(),
@@ -569,6 +706,7 @@ mod tests {
         let r3 = import_parsed(
             &c,
             &paths,
+            &home,
             p,
             Format::Bibtex,
             &sample(),
@@ -599,7 +737,7 @@ mod tests {
         let p = preview(&c, &bib).unwrap();
         assert_eq!((p.format.as_str(), p.records), ("bibtex", 2));
         assert!(p.warnings.iter().any(|w| w.contains("broken") || w.contains("跳过")), "{:?}", p.warnings);
-        let r = run(&c, &paths, &bib, &Options { skip_duplicates: true, into_collection: true }).unwrap();
+        let r = run(&c, &paths, &d.join("home"), &bib, &Options { skip_duplicates: true, into_collection: true }).unwrap();
         assert_eq!(r.summary.stats.items, 2);
         let (title, journal, pages, lang): (String, String, String, String) = c
             .query_row(
@@ -618,7 +756,7 @@ mod tests {
         std::fs::write(&ris, "\u{feff}TY  - JOUR\r\nTI  - Synthetic Panel Study\r\nAU  - Müller, Jörg\r\nPY  - 2019///\r\nDO  - 10.0000/SYN.2019\r\nER  - \r\nTY  - CHAP\r\nTI  - 论分工\r\nAU  - 亚当·斯密\r\nT2  - 国民财富的性质和原因的研究\r\nPY  - 1972\r\nN1  - 合成的子笔记\r\nER  - \r\n").unwrap();
         let p = preview(&c, &ris).unwrap();
         assert_eq!((p.format.as_str(), p.records, p.duplicates.len()), ("ris", 2, 1), "DOI 大小写不同也算重复");
-        let r = run(&c, &paths, &ris, &Options { skip_duplicates: true, into_collection: false }).unwrap();
+        let r = run(&c, &paths, &d.join("home"), &ris, &Options { skip_duplicates: true, into_collection: false }).unwrap();
         assert_eq!((r.summary.stats.items, r.summary.stats.skipped, r.summary.stats.notes), (1, 1, 1));
         let (container, lang): (String, String) = c.query_row("SELECT container_title, detected_lang FROM items WHERE title = '论分工'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((container.as_str(), lang.as_str()), ("国民财富的性质和原因的研究", "zh"));
@@ -630,7 +768,7 @@ mod tests {
                  "author": [{"family": "Doe", "given": "Jon"}], "issued": {"date-parts": [[2020, 6]]}, "keyword": "online, efficacy"}]"#,
         )
         .unwrap();
-        let r = run(&c, &paths, &json, &Options { skip_duplicates: true, into_collection: false }).unwrap();
+        let r = run(&c, &paths, &d.join("home"), &json, &Options { skip_duplicates: true, into_collection: false }).unwrap();
         assert!(r.report.checks.iter().all(|x| x.ok));
         let (ty, sort, container): (String, String, String) =
             c.query_row("SELECT item_type, date_sort, container_title FROM items WHERE source = 'csl-json'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
@@ -648,5 +786,200 @@ mod tests {
         std::fs::write(&unknown, "just some text").unwrap();
         assert!(preview(&c, &unknown).unwrap_err().contains("认不出文件格式"));
         assert!(preview(&c, &d.join("missing.bib")).unwrap_err().contains("读不了"));
+    }
+
+    fn put_file(p: &Path, body: &str) -> PathBuf {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, format!("%PDF-1.4\n{body}\n%%EOF\n")).unwrap();
+        p.to_path_buf()
+    }
+
+    fn library_files(studio: &Studio) -> Vec<PathBuf> {
+        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, out) } else { out.push(p) }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&studio.library(), &mut out);
+        out
+    }
+
+    fn atts(c: &Connection, key: &str) -> Vec<(String, String)> {
+        let mut st = c
+            .prepare("SELECT a.original_name, a.sha256 FROM attachments a JOIN items i ON i.id = a.item_id WHERE i.source_key = ?1 ORDER BY a.id")
+            .unwrap();
+        st.query_map([key], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|x| x.unwrap()).collect()
+    }
+
+    fn field_of(c: &Connection, key: &str, field: &str) -> Option<String> {
+        c.query_row(
+            "SELECT f.value FROM item_fields f JOIN items i ON i.id = f.item_id WHERE i.source_key = ?1 AND f.field = ?2",
+            [key, field],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+    }
+
+    fn opts(skip: bool, coll: bool) -> Options {
+        Options { skip_duplicates: skip, into_collection: coll }
+    }
+
+    /// BibTeX `file` 的各种写法：收进来的挂成附件、字段里拿掉；没收的照原样留着，一个个算数
+    #[test]
+    fn bibtex_file_links_become_attachments() {
+        let (d, paths, c) = setup("file-links-bib");
+        let home = d.join("home");
+        let refs = home.join("refs");
+        put_file(&refs.join("papers/a.pdf"), "a");
+        put_file(&refs.join("papers/b.pdf"), "b");
+        put_file(&refs.join("x;y.pdf"), "xy");
+        put_file(&home.join("Downloads/论文 1.pdf"), "lunwen");
+        std::fs::write(refs.join("data.xyz"), "x").unwrap();
+        // 不收的地方：~/Zotero、挪到别处的 Zotero 数据目录（有 zotero.sqlite）、Pith 自己的数据目录
+        let z1 = put_file(&home.join("Zotero/storage/AB12/z.pdf"), "zotero");
+        std::fs::create_dir_all(d.join("elsewhere")).unwrap();
+        std::fs::write(d.join("elsewhere/zotero.sqlite"), "").unwrap();
+        let z2 = put_file(&d.join("elsewhere/storage/CD34/q.pdf"), "moved zotero");
+        let own = put_file(&paths.root.join("stray.pdf"), "pith data");
+        let lun = home.join("Downloads/%E8%AE%BA%E6%96%87%201.pdf");
+        let bib = refs.join("refs.bib");
+        std::fs::write(
+            &bib,
+            format!(
+                "@article{{jab, title = {{JabRef Two}}, file = {{:papers/a.pdf:PDF;Second:papers/b.pdf:PDF}}}}\n\
+                 @article{{bbt, title = {{Better BibTeX}}, file = {{{abs}}}}}\n\
+                 @article{{zot, title = {{Zotero Native}}, file = {{Full Text PDF:{z1}:application/pdf;Snapshot:https\\://example.com/a.html:text/html}}}}\n\
+                 @article{{esc, title = {{Escaped}}, file = {{:x\\;y.pdf:PDF;:file\\://{lun}:PDF}}}}\n\
+                 @article{{win, title = {{Windows}}, file = {{Full Text:C\\:\\\\Users\\\\a\\\\papers\\\\a.pdf:PDF}}}}\n\
+                 @article{{off, title = {{Off Limits}}, file = {{:{z2}:PDF;:{own}:PDF}}}}\n\
+                 @article{{odd, title = {{Odd Ones}}, file = {{:missing.pdf:PDF;:data.xyz:}}}}\n\
+                 @article{{twice, title = {{Twice Listed}}, file = {{:papers/a.pdf:PDF;:~/refs/papers/a.pdf:PDF}}}}\n",
+                abs = refs.join("papers/b.pdf").display(),
+                z1 = z1.display(),
+                z2 = z2.display(),
+                own = own.display(),
+                lun = lun.display(),
+            ),
+        )
+        .unwrap();
+        let r = run(&c, &paths, &home, &bib, &opts(true, false)).unwrap();
+        assert!(r.report.checks.iter().all(|x| x.ok), "{:?}", r.report.checks);
+        assert!(r.report.checks.iter().any(|x| x.category == "attachments" && x.source == 6));
+        let s = &r.summary.stats;
+        assert_eq!((s.items, s.attachments, s.files_copied, s.skipped_attachments), (8, 6, 6, 6), "{:?}", r.report.warnings);
+
+        let names = |k: &str| atts(&c, k).into_iter().map(|a| a.0).collect::<Vec<_>>();
+        assert_eq!(names("jab"), ["a.pdf", "b.pdf"]);
+        assert_eq!(names("bbt"), ["b.pdf"]);
+        assert_eq!(names("esc"), ["x;y.pdf", "论文 1.pdf"]);
+        assert_eq!(names("twice"), ["a.pdf"], "同一条里写两遍的同一份只挂一次");
+        for k in ["zot", "win", "off", "odd"] {
+            assert!(names(k).is_empty(), "{k}");
+        }
+        // 收进来的那几段从字段里拿掉，没收的照原样留着
+        assert_eq!(field_of(&c, "jab", "bibtex:file"), None);
+        assert_eq!(field_of(&c, "esc", "bibtex:file"), None);
+        assert_eq!(
+            field_of(&c, "zot", "bibtex:file").unwrap(),
+            format!("Full Text PDF:{}:application/pdf;Snapshot:https\\://example.com/a.html:text/html", z1.display())
+        );
+        assert_eq!(field_of(&c, "win", "bibtex:file").unwrap(), "Full Text:C\\:\\\\Users\\\\a\\\\papers\\\\a.pdf:PDF");
+        assert_eq!(field_of(&c, "odd", "bibtex:file").unwrap(), ":missing.pdf:PDF;:data.xyz:");
+        let w = r.report.warnings.join("\n");
+        for n in ["z.pdf", "q.pdf", "stray.pdf", "a.pdf", "missing.pdf", "data.xyz"] {
+            assert!(w.contains(n), "{n}：{w}");
+        }
+        assert_eq!(r.report.warnings.iter().filter(|w| w.contains("个附件没收")).count(), 4, "一种原因一行：{w}");
+        assert!(w.contains("Zotero") && w.contains("Pith 自己的数据文件夹") && w.contains("找不到") && w.contains("不收这种文件"), "{w}");
+
+        // 复制进 Studio 的 Library，原件不动；不收的地方的文件一份也没进来
+        let studio = crate::studio::resolve(&c, &paths.root);
+        let copied = library_files(&studio);
+        assert_eq!(copied.len(), 6, "{copied:?}");
+        let hash = |p: &Path| zotero_import::util::hash_file(p).unwrap().0;
+        let stored: HashSet<String> = copied.iter().map(|p| hash(p)).collect();
+        for p in [&z1, &z2, &own] {
+            assert!(p.is_file() && !stored.contains(&hash(p)));
+        }
+        assert!(refs.join("papers/a.pdf").is_file());
+        // 同样的内容 files 里一行；附件进了原文层的队列，记着这次导入
+        let files: i64 = c.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0)).unwrap();
+        assert_eq!(files, 4);
+        let (run_tagged, ok): (i64, i64) = c
+            .query_row("SELECT SUM(import_run_id = ?1), SUM(status = 'ok' AND path IS NOT NULL) FROM attachments", [r.summary.id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((run_tagged, ok), (6, 6));
+
+        // 再导入：可能重复的条目跳过，附件也不再复制；不跳过时各挂各的，同样的内容 files 仍是一行
+        let again = run(&c, &paths, &home, &bib, &opts(true, false)).unwrap();
+        assert_eq!((again.summary.stats.items, again.summary.stats.attachments, again.summary.stats.skipped_attachments), (0, 0, 0));
+        let dup = run(&c, &paths, &home, &bib, &opts(false, false)).unwrap();
+        assert_eq!((dup.summary.stats.attachments, dup.summary.stats.skipped_attachments), (6, 6));
+        let files2: i64 = c.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0)).unwrap();
+        assert_eq!(files2, 4);
+    }
+
+    #[test]
+    fn ris_l1_lines_become_attachments() {
+        let (d, paths, c) = setup("file-links-ris");
+        let home = d.join("home");
+        let dir = home.join("export");
+        put_file(&dir.join("pdfs/one.pdf"), "one");
+        put_file(&home.join("other/two words.pdf"), "two");
+        let ris = dir.join("export.ris");
+        std::fs::write(
+            &ris,
+            format!(
+                "TY  - JOUR\r\nID  - r1\r\nTI  - Two Files\r\nL1  - pdfs/one.pdf\r\nL1  - file://{}\r\nL1  - https://example.com/x.pdf\r\nER  - \r\n\
+                 TY  - JOUR\r\nID  - r2\r\nTI  - Gone\r\nL1  - pdfs/gone.pdf\r\nER  - \r\n",
+                home.join("other/two%20words.pdf").display()
+            ),
+        )
+        .unwrap();
+        let r = run(&c, &paths, &home, &ris, &opts(true, false)).unwrap();
+        assert!(r.report.checks.iter().all(|x| x.ok), "{:?}", r.report.checks);
+        let s = &r.summary.stats;
+        assert_eq!((s.items, s.attachments, s.skipped_attachments), (2, 2, 1));
+        assert_eq!(atts(&c, "r1").into_iter().map(|a| a.0).collect::<Vec<_>>(), ["one.pdf", "two words.pdf"]);
+        assert_eq!(field_of(&c, "r1", "ris:L1").as_deref(), Some("https://example.com/x.pdf"), "网址照旧原样保存");
+        assert_eq!(field_of(&c, "r2", "ris:L1").as_deref(), Some("pdfs/gone.pdf"), "文件不在时条目照常导入、路径留着");
+    }
+
+    /// 复制失败：附件略过、不留行和临时文件；挂上以后整批失败：行和放好的文件都撤掉
+    #[test]
+    fn failed_copies_and_rollbacks_leave_nothing_half_done() {
+        let (d, paths, c) = setup("file-links-fail");
+        let home = d.join("home");
+        put_file(&home.join("a.pdf"), "a");
+        let bib = home.join("refs.bib");
+        std::fs::write(&bib, "@article{k1, title = {First Paper}, file = {:a.pdf:PDF}}\n@article{k2, title = {Second Paper}, file = {:a.pdf:PDF}}\n").unwrap();
+        let studio = crate::studio::resolve(&c, &paths.root);
+
+        // Library 是个文件：复制不进去
+        std::fs::create_dir_all(&studio.root).unwrap();
+        std::fs::write(studio.library(), "not a folder").unwrap();
+        let r = run(&c, &paths, &home, &bib, &opts(false, false)).unwrap();
+        assert_eq!((r.summary.stats.items, r.summary.stats.attachments, r.summary.stats.skipped_attachments), (2, 0, 2));
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM attachments", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(field_of(&c, "k1", "bibtex:file").as_deref(), Some(":a.pdf:PDF"));
+        std::fs::remove_file(studio.library()).unwrap();
+
+        // 第一条挂上、放好以后整批失败
+        let before: i64 = c.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0)).unwrap();
+        c.execute_batch("CREATE TEMP TRIGGER boom BEFORE INSERT ON collection_items BEGIN SELECT RAISE(ABORT, 'boom'); END;").unwrap();
+        assert!(run(&c, &paths, &home, &bib, &opts(false, true)).is_err());
+        let (items, att): (i64, i64) = c
+            .query_row("SELECT (SELECT COUNT(*) FROM items), (SELECT COUNT(*) FROM attachments)", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((items, att), (before, 0));
+        assert!(library_files(&studio).is_empty(), "{:?}", library_files(&studio));
+        c.execute_batch("DROP TRIGGER boom;").unwrap();
+        let ok = run(&c, &paths, &home, &bib, &opts(false, true)).unwrap();
+        assert_eq!(ok.summary.stats.attachments, 2);
+        assert_eq!(library_files(&studio).len(), 2);
     }
 }

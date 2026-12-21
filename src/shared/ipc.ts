@@ -251,6 +251,8 @@ export type ImportStats = {
   filesReused: number;
   bytesCopied: number;
   missingFiles: number;
+  /** BibTeX file / RIS L1 里写着、没收进来的附件 */
+  skippedAttachments: number;
   trash: number;
   skipped: number;
 };

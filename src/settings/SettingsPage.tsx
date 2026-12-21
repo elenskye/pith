@@ -5,7 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type BackupInfo, type RestoreReport } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
-import { backupLabel, formatSize, formatTime } from "@/library/labels";
+import { backupLabel, formatSize } from "@/library/labels";
+import { localMinute } from "@/shared/format";
 import { ExportSection, RestoreResult } from "@/settings/Transfer";
 import { WordSettingsSection } from "@/settings/WordSettings";
 import { CiteStylesSection, ZoteroConvertSection } from "@/settings/CiteSettings";
@@ -205,7 +206,7 @@ export function NotesLogSection() {
                 <Icon size={14} className="shrink-0 text-[var(--color-text-4)]" aria-hidden="true" />
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                   <b className="min-w-0 truncate"><span className={row.undone || row.deleted ? "text-[var(--color-text-4)]" : undefined}>{row.title}</span></b>
-                  <span className="st-sub">{row.client} · {formatTime(row.at)}{row.deleted && " · 已删除"}</span>
+                  <span className="st-sub">{row.client} · {localMinute(row.at, true)}{row.deleted && " · 已删除"}</span>
                 </div>
               </div>
               {row.can_undo && (

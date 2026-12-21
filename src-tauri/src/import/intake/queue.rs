@@ -85,10 +85,6 @@ pub fn enqueue(c: &Connection, j: NewJob, now: &str) -> Result<String, String> {
     Ok(uid)
 }
 
-pub fn ext_of(name: &str) -> String {
-    Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
-}
-
 /// 不让收的地方（CLAUDE.md 规则 4）：`~/Zotero` 和它里面的、`~/Pith`（正式数据目录，不管现在用哪个）、`~/Documents/Sandbox/Pith Dev`、
 /// 现在的数据目录；挪到别处的也认：往上哪一层里有 `zotero.sqlite`（Zotero 数据目录）、有 `library.db` 加 `backups/` 或 `attachments/`（Pith 数据目录）。
 /// Studio 里面的照 Studio 的规矩：`Library/`、`Sources/`、`LLM/`、`CLI/`、`Decks/` 不收，别的能收（开发版的 Studio 在数据目录里面）。
@@ -175,7 +171,7 @@ pub fn got_of_record(r: &crate::import::formats::Record) -> Got {
 pub fn file_jobs(path: &Path) -> Vec<NewJob> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let skip = |why: String| vec![NewJob { kind: "file".into(), source: path.display().to_string(), label: name.clone(), skip: Some(why), ..Default::default() }];
-    match ext_of(&name).as_str() {
+    match crate::paths::extension_lowercase(Path::new(&name)).as_str() {
         "pdf" => {
             let meta = std::fs::metadata(path).ok();
             vec![NewJob {
@@ -219,7 +215,7 @@ pub fn walk(dir: &Path, home: &Path, data: &Path, studio: &crate::studio::Studio
         }
         if ft.is_dir() {
             walk(&p, home, data, studio, out, depth + 1);
-        } else if ft.is_file() && EXTENSIONS.contains(&ext_of(&name).as_str()) {
+        } else if ft.is_file() && EXTENSIONS.contains(&crate::paths::extension_lowercase(Path::new(&name)).as_str()) {
             out.push(p);
         }
         if out.len() >= 2000 {
@@ -335,7 +331,7 @@ pub fn upload_jobs(intake_dir: &Path, name: &str, bytes: &[u8]) -> Result<Vec<Ne
     if bytes.len() as u64 > MAX_BYTES {
         return Err(format!("「{name}」超过 200 MB，没收。"));
     }
-    let ext = ext_of(&name);
+    let ext = crate::paths::extension_lowercase(Path::new(&name));
     let jobs = match ext.as_str() {
         "pdf" => {
             if !bytes.starts_with(b"%PDF") && !bytes.windows(4).take(1024).any(|w| w == b"%PDF") {

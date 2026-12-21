@@ -81,15 +81,6 @@ export function contentTypeLabel(t: string | null): string {
 const SOURCES: Record<string, string> = { zotero: "Zotero", bibtex: "BibTeX", ris: "RIS", "csl-json": "CSL JSON", manual: "手动", lookup: "DOI / ISBN 联网", kb: "原文", intake: "文件" };
 export const sourceLabel = (s: string | null) => (s ? (SOURCES[s] ?? s) : "");
 
-/** 库里的 UTC 时间 "YYYY-MM-DDTHH:MM:SS.000Z" → 本地 "YYYY-MM-DD HH:MM" */
-export function formatTime(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
 /** 编辑时可选的文献类型（常用的在前） */
 export const ITEM_TYPE_OPTIONS = Object.keys(ITEM_TYPES);
 /** 新建时菜单里的类型 */

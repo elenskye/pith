@@ -39,6 +39,8 @@ pub struct Stats {
     pub files_reused: usize,
     pub bytes_copied: u64,
     pub missing_files: usize,
+    /// BibTeX `file` / RIS `L1` 里写着、没收进来的附件（找不到、不收的地方、不收的类型、读不了）
+    pub skipped_attachments: usize,
     /// 进了回收站的（直接删除的条目、附件、笔记、集合）
     pub trash: usize,
     pub skipped: usize,

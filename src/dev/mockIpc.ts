@@ -517,7 +517,7 @@ function finishRun(source: string, path: string, added: number, extra: Partial<R
   for (let k = 0; k < added; k++) fresh.push(nextId), items.push({ id: nextId++, uid: `M${nextId}`, itemType: "journalArticle", fields: { title: `导入的示例文献 ${nextId}`, date: "2019", publicationTitle: "Journal of Synthetic Politics", DOI: `10.5555/mock.${nextId}` }, creators: [person("Smith", "Alice")], tags: [], collectionIds: [], source, createdAt: now(), updatedAt: now(), deletedAt: null });
   const run: RunDetail = {
     id: nextRun++, source, sourcePath: path, backupFile: "library-20261108-101500-before-import.db", startedAt: now(), finishedAt: now(),
-    stats: { items: added, attachments: 0, notes: 0, annotations: 0, collections: 0, newTags: 0, filesCopied: 0, filesReused: 0, bytesCopied: 0, missingFiles: 0, trash: 0, skipped: 0, ...extra },
+    stats: { items: added, attachments: 0, notes: 0, annotations: 0, collections: 0, newTags: 0, filesCopied: 0, filesReused: 0, bytesCopied: 0, missingFiles: 0, skippedAttachments: 0, trash: 0, skipped: 0, ...extra },
     report: {
       checks: checks(source === "zotero" ? [["条目（全部类型）", 42], ["字段值", 318], ["作者 / 编者", 61], ["附件文件", 11], ["笔记", 4]] : [["文献条目", added], ["字段值", added * 6], ["作者 / 编者", added * 2]]),
       sourceChecks: source === "zotero" ? checks([["条目（全部类型）", 42], ["字段值", 318], ["附件记录", 13]]) : [],
@@ -1456,7 +1456,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   import_file_preview: ({ path }) => filePreview(path as string),
   import_file_run: ({ path, skipDuplicates, intoCollection }) =>
-    finishRun(filePreview(path as string).format, path as string, skipDuplicates ? 2 : 3, { skipped: skipDuplicates ? 1 : 0, notes: 1, collections: intoCollection ? 1 : 0, newTags: 2 }),
+    finishRun(filePreview(path as string).format, path as string, skipDuplicates ? 2 : 3, { skipped: skipDuplicates ? 1 : 0, notes: 1, collections: intoCollection ? 1 : 0, newTags: 2, attachments: 1, filesCopied: 1, bytesCopied: 840_000, skippedAttachments: 1 }),
   import_runs_list: () => runs.map(({ report: _, ...s }) => s),
   import_runs_get: ({ id }) => runs.find((r) => r.id === id) ?? fail("找不到这次导入的记录"),
   // 解析成文本、读书（mockBook.ts）

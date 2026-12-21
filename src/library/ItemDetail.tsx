@@ -33,11 +33,11 @@ import {
   contentTypeLabel,
   fieldLabel,
   formatSize,
-  formatTime,
   itemTypeLabel,
   roleLabel,
   sourceLabel,
 } from "./labels";
+import { localMinute } from "@/shared/format";
 
 type Props = { selection: Selection[]; onSelection: (s: Selection[]) => void; scope: Scope };
 
@@ -113,7 +113,7 @@ function useTrashActions(target: Target, deletedAt: string | null, onGone: () =>
   const mutate = useMutate();
   const banner = deletedAt ? (
     <div className="pd-banner">
-      <span>回收站 · {formatTime(deletedAt)}</span>
+      <span>回收站 · {localMinute(deletedAt, true)}</span>
       <SmallButton onClick={() => mutate(() => api.trashRestore([target]))}>恢复</SmallButton>
       <SmallButton
         danger
@@ -542,7 +542,7 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
         )}
       </details>
       <p className="pd-time">
-        加入于 {formatTime(d.createdAt)} · 修改于 {formatTime(d.updatedAt)}
+        加入于 {localMinute(d.createdAt, true)} · 修改于 {localMinute(d.updatedAt, true)}
       </p>
       {footer}
     </>
@@ -626,7 +626,7 @@ function Attachment({ d, onSelect, onGone }: { d: AttachmentDetail; onSelect: (s
             <CollectionsEditor collections={d.collections} target={target} disabled={locked} />
           </F>
         )}
-        <F label="加入时间">{formatTime(d.createdAt)}</F>
+        <F label="加入时间">{localMinute(d.createdAt, true)}</F>
       </Grid>
       <TagEditor tags={d.tags} target={target} disabled={locked} />
       {d.note && (
@@ -656,7 +656,7 @@ function Note({ d, onSelect, onGone }: { d: NoteDetail; onSelect: (s: Selection)
           </F>
         )}
         {d.imageCount > 0 && <F label="图片">{d.imageCount} 张</F>}
-        <F label="修改时间">{formatTime(d.updatedAt)}</F>
+        <F label="修改时间">{localMinute(d.updatedAt, true)}</F>
       </Grid>
       <TagEditor tags={d.tags} target={target} disabled={locked} />
       <Section title="内容">

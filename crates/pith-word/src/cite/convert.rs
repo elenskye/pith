@@ -116,7 +116,7 @@ fn scan_field(children: &[Node], i: usize, w: &str) -> Option<(usize, String)> {
 
 /// 文档顺序遍历「begin 与 end 在同一层」的域；`f` 拿到 Zotero 引文域的代码与它的全部节点，返回替换用的元素（或不换）。
 /// 两遍（先收集、后替换）用同一个遍历，顺序一致。
-fn walk_inline(el: &mut El, w: &str, f: &mut dyn FnMut(Event<(&str, &[Node])>) -> Option<El>) {
+fn walk_inline(el: &mut El, w: &str, f: &mut impl FnMut(Event<(&str, &[Node])>) -> Option<El>) {
     let mut i = 0;
     while i < el.children.len() {
         let begin = matches!(&el.children[i], Node::El(c) if is_w(c, w, "r") && fld_type(c, w).as_deref() == Some("begin"));

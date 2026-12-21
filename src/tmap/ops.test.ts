@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alignableStructure, chipLabel, editResult, fieldEdit, foldTarget, inkOn, pushLimited, resolveReloadSelection, visibleTopics } from "./ops.ts";
+import { alignableStructure, editResult, fieldEdit, foldTarget, inkOn, pushLimited, resolveReloadSelection, visibleTopics } from "./ops.ts";
 import { newTopic } from "./xmind.ts";
 
 test("切图期间放弃迟到的编辑结果和错误，新会话照常", async () => {
@@ -39,13 +39,6 @@ test("字段小窗：值没变不提交，标签按行或顿号拆开", () => {
   assert.deepEqual(fieldEdit("标签", "研究、方法", "研究、方法、史料"), ["研究", "方法", "史料"]);
   assert.deepEqual(fieldEdit("标签", "", "甲\n乙"), ["甲", "乙"]);
   assert.equal(fieldEdit("备注", "旧", "新"), "新");
-});
-
-test("书签名最多显示 12 个字，超了截断加省略号", () => {
-  assert.equal(chipLabel("国富论"), "国富论");
-  assert.equal(chipLabel("一二三四五六七八九十甲乙"), "一二三四五六七八九十甲乙");
-  assert.equal(chipLabel("一二三四五六七八九十甲乙丙"), "一二三四五六七八九十甲…");
-  assert.equal(chipLabel("𠀀".repeat(20)), `${"𠀀".repeat(11)}…`);
 });
 
 test("填了色的主题：平常的字色不够清楚才换，换成反差最大的；认不出的底色照平常的", () => {

@@ -14,7 +14,7 @@ use engine_word::package::Package;
 use engine_word::spec::{HeadingStyle, Spec, TextStyle, TocStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use zotero_import::util::sha256_hex;
 
 /// 要求文档合计最多读这么多字（三份真实规范约 4.4 万字）；超过就拒绝，不悄悄截断
 pub const MAX_DOC_CHARS: usize = 300_000;
@@ -108,7 +108,7 @@ pub fn load_docs<P: AsRef<Path>>(paths: &[P]) -> Result<Vec<SourceDoc>, String> 
             label: format!("R{}", i + 1),
             name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             chars: text.chars().count(),
-            sha256: Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect(),
+            sha256: sha256_hex(text.as_bytes()),
             text,
         });
     }

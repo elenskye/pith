@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use engine_word::{Cancel, Document, readback};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use zotero_import::util::sha256_hex;
 
 use super::{Rejected, newest, version_number};
 
@@ -82,10 +82,6 @@ impl Record {
             self.versions.sort_by_key(|v| v.version);
         }
     }
-}
-
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn real_directory(path: &Path) -> Result<bool, Rejected> {

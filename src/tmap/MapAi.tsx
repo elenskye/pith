@@ -10,7 +10,7 @@ import { Mark } from "@/shared/marks";
 import { boxKey, clampBox, pullTarget, resizeBox, savedBox, type Box } from "./ai";
 import type { MapEditor, TopicSelection } from "./editor";
 import type { MapSave } from "./save";
-import { chipLabel } from "./ops";
+import { truncateLabel } from "@/shared/format";
 import { newId } from "./xmind";
 import { PassageHits, SourceChips, usePassageSearch, type AttachedSource } from "./MapSources";
 
@@ -316,7 +316,7 @@ export function MapInit({ books, openHang, start, close }: {
     <div className="m-init-books">
       <div className="tm-source-chips">
         {books.map(({ key, title, number }) => <span key={key} className="pith-tag is-col is-on" title={title}>
-          <b className="m-n">{number}</b><span>{chipLabel(title)}</span>
+          <b className="m-n">{number}</b><span>{truncateLabel(title, 12)}</span>
         </span>)}
       </div>
       <button type="button" className="pith-tag-add is-btn" aria-label="挂原文" onClick={openHang}><Plus /></button>

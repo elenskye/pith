@@ -104,15 +104,6 @@ struct NoteInfo {
     supersedes: Vec<String>,
 }
 
-fn clip(s: &str, n: usize) -> String {
-    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = flat.chars().take(n).collect();
-    if out.len() < flat.len() {
-        out.push('…');
-    }
-    out
-}
-
 /// `as_of` 早于一年前算过期（`today` 是 `YYYY-MM-DD`）。认 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`：只写到年的算到那年年底，
 /// 只写到月的算到那个月最后一天，再和「今天往前 12 个月」比；写坏的（没有的月、日）不算过期
 pub fn stale(as_of: &str, today: &str) -> bool {
@@ -388,7 +379,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             let texts: Vec<String> = order.iter().map(|k| {
                 let c = &cands[k];
                 let extra = by_path.get(k).map(|n| n.answers.replace('\n', "；")).unwrap_or_default();
-                clip(&format!("{}\n{}\n{}", c.title, extra, c.snippet), SNIPPET * 2)
+                crate::text::short(&format!("{}\n{}\n{}", c.title, extra, c.snippet), SNIPPET * 2)
             }).collect();
             rerank::scores_within(local, &m, q, &texts, Some(until))
         }
@@ -508,7 +499,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             target: studio_target("note", &n.path, n.id.as_deref()),
             tool: "pith_read",
             path: Some(n.path.clone()),
-            snippet: clip(n.answers.lines().next().unwrap_or(""), SNIPPET),
+            snippet: crate::text::short(n.answers.lines().next().unwrap_or(""), SNIPPET),
             locator: None,
             stale: None,
             superseded_by: Vec::new(),
@@ -533,7 +524,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                 target: c.target.clone(),
                 tool: read_tool(c.kind, &c.target),
                 path: matches!(c.kind, "report" | "deck" | "chat").then(|| c.target.clone()),
-                snippet: clip(&c.snippet, SNIPPET),
+                snippet: crate::text::short(&c.snippet, SNIPPET),
                 locator: c.locator.clone(),
                 stale: None,
                 superseded_by: Vec::new(),
@@ -644,8 +635,8 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
         hits.extend(added);
     }
     for h in &mut hits {
-        h.title = clip(&h.title, TITLE_CHARS);
-        h.locator = h.locator.as_deref().map(|l| clip(l, LOCATOR_CHARS));
+        h.title = crate::text::short(&h.title, TITLE_CHARS);
+        h.locator = h.locator.as_deref().map(|l| crate::text::short(l, LOCATOR_CHARS));
     }
     Ok(Activation { hits, mode, reranked })
 }

@@ -16,7 +16,7 @@ use crate::notes::markdown::{split_head, yaml};
 
 use super::Problem;
 use super::cite::Bibliography;
-use super::record::sha256_hex;
+use zotero_import::util::sha256_hex;
 use super::style_notes::{self, FormatNote};
 
 pub(super) const OUTLINE: &str = "大纲.md";

@@ -278,16 +278,7 @@ pub fn iso_of(t: std::time::SystemTime) -> String {
 /// Unix 秒（加毫秒）写成库里的 UTC 格式（engine 的共用账本记的是 Unix 秒）
 pub fn iso_from_unix(secs: i64, ms: u32) -> String {
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    // Howard Hinnant 的 civil_from_days
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + (month <= 2) as i64;
+    let (year, month, day) = zotero_import::util::civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
@@ -484,10 +475,16 @@ mod tests {
     fn times_and_short_text() {
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_764_000_001_500);
         assert_eq!(iso_of(t), "2025-11-24T16:00:01.500Z");
+        assert_eq!(iso_from_unix(-1, 999), "1969-12-31T23:59:59.999Z");
+        assert_eq!(iso_from_unix(951_782_400, 0), "2000-02-29T00:00:00.000Z");
         // 知识库存的修改时间只到秒（和以前用 SQLite strftime 写的一样）
         assert_eq!(crate::kb::files::iso(t), "2025-11-24T16:00:01Z");
         assert_eq!(short("  一段\n  话  ", 10), "一段 话");
         assert_eq!(short("一二三四五", 3), "一二三…");
+        assert_eq!(short("  𠀀\t字  ", 3), "𠀀 字");
+        assert_eq!(short("  𠀀\t字  ", 2), "𠀀 …");
+        assert_eq!(short("  ", 0), "");
+        assert_eq!(short("字", 0), "…");
     }
 
     fn d(y: i32, m: Option<u32>, day: Option<u32>) -> DateParts {

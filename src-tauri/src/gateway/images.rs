@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use zotero_import::util::sha256_hex;
 
 use super::{Message, Part};
 
@@ -39,7 +39,7 @@ impl Image {
 
 /// 存一张（同样的内容只存一份），交回带数据的 Image
 pub fn save(dir: &Path, bytes: Vec<u8>, media_type: &str, label: &str) -> Result<Image, String> {
-    let sha = zotero_import::util::hex(&Sha256::digest(&bytes));
+    let sha = sha256_hex(&bytes);
     let path = file(dir, &sha, media_type);
     if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("存不了页图：{e}"))?;

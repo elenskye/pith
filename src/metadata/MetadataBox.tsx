@@ -3,7 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, RefreshCw, Undo2, X } from "lucide-react";
 import { api, type LookupChange, type LookupView } from "@/shared/ipc";
 import { useMutate } from "@/shared/ui";
-import { fieldLabel, formatTime, itemTypeLabel } from "@/library/labels";
+import { fieldLabel, itemTypeLabel } from "@/library/labels";
+import { localMinute } from "@/shared/format";
 import { useMetadata } from "./MetadataProvider";
 
 const SOURCE: Record<string, string> = { crossref: "Crossref", datacite: "DataCite", openlibrary: "Open Library", medra: "mEDRA", jalc: "JaLC", openalex: "OpenAlex" };
@@ -37,7 +38,7 @@ export function MetadataBox({ itemId, hasIdentifier, locked }: { itemId: number;
 
 function Lookup({ l, locked }: { l: LookupView; locked: boolean }) {
   const mutate = useMutate();
-  const when = formatTime(l.createdAt);
+  const when = localMinute(l.createdAt, true);
   if (l.status !== "found") {
     return (
       <p className="t-small text-muted-foreground">
