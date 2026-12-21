@@ -119,7 +119,7 @@
 - 前端存盘：停手 3 秒存，换图、回库、离开、失焦、隐藏、关窗口、导出、退出前先提交正在改的字再存；写和查在一把锁里排队；撤销栈 100 步。窗口回前台或收到 `studio-changed` 时查戳，字段小窗开着就推后。
 - 冲突：戳不符时本地没改就重读，改了就用复制建「<原名> 冲突稿」（带隐藏标记 `.pith-conflict.json`，不进索引、不进激活、导出不带，改名时去掉；存时从原图补缺的图），再换磁盘版。显式存盘遇到冲突回 `false`，依赖它的切图、导出、删除停下。
 - 换图、切画布、离页一开始就作废编辑信号，迟到的回写丢掉；离页先提交文字、定住快照再销毁编辑器。
-- **AI 小窗**（`maps/ai.rs`）：每次开窗以随机 `session` 绑定导图和画布（和阅读器侧栏共用 `aside::Rooms`，同时只开一间，关房错误码 `AI_SESSION_CLOSED`）。发话后台跑 `harness::run_main`（用途 `map_ai`，无对峙 Hook），界面轮询。清对话先叫停、等已在写的落盘再清。工具箱 `Toolbox::for_map` 只给 Pith 这一家开着的导图四件、读原文、联网搜索、笔记只读、读技能和 `calculate`，写工具只给 Auto；两件写工具带本回读出的 `rev` 进写锁复核，写图前去掉画布上本来没有的 `W..` 编号。联网搜索不存快照、不编 `[W..]`，过门槛交回工具错误、状态行「要确认 · 到首页」。
+- **AI 小窗**（`maps/ai.rs`）：每次开窗以随机 `session` 绑定导图和画布（和阅读器侧栏共用 `aside::Rooms`，同时只开一间，关房错误码 `AI_SESSION_CLOSED`）。发话后台跑 `harness::run_main`（用途 `map_ai`，无对峙 Hook），界面轮询。清对话先叫停、等已在写的落盘再清。工具箱 `Toolbox::for_map` 只给 Pith 这一家开着的导图四件、读原文、联网（`pith_web_search`、`pith_web_fetch`、`pith_web_find` 常驻，`ASIDE_WEB_TOOLS` 四件经 `load_tools` 按需）、笔记只读、读技能和 `calculate`，写工具只给 Auto；两件写工具带本回读出的 `rev` 进写锁复核，写图前去掉画布上本来没有的 `W..` 编号。联网都不存快照、不编 `[W..]`（`Web::in_memory`：取读的正文只留在房间里，一份最多 12000 字、不续读；能取的网址看这一间里出现过的，`aside::seen_texts`），过门槛交回工具错误、状态行「要确认 · 到首页」。
 - AI 改图算撤销栈里的一步：后端在写锁内登记写成功的正本戳，前端按戳归进这一回，命中的版本走 `MapEditor.adopt`；本地也改过时先另存冲突稿。「看全」和 `reveal` 让开格式栏和 AI 小窗。
 
 ## Pith 工具与 MCP
@@ -158,7 +158,7 @@
 ## Agent 循环和对话
 
 - 一回回答在后台线程跑（`chat::run`），界面轮询 `chat_live`，`chat_stop` 停。同一段对话同时只答一句（`Runs::claim` 先占位再存站主那句）。工具接口是 `harness::tools::Env`：App 里是 `chat::env::ChatEnv`（不碰 Tauri，真实验收也用它）。
-- 对话自留十四件：`load_tools`、`ask_user`、`update_plan`、`calculate`、`conversation_read`、`chat_preset`、`project_init`、`delegate`，项目里加 `list_directory`、`read_file`、`find_files`、`search_text`、`read_notebook`、`undo_round`（项目对话省去 `project_init`）。首页对话与子代理采用核心常驻（固定工具 + 11 件 Pith 短版 + 4 件引擎读工具）+ `load_tools` 按需加载（加载状态进 `Toolbox`，每轮重建清单并在加载前核对上下文预算，跨回从窗口内 `transcript` 恢复）。
+- 对话自留十四件：`load_tools`、`ask_user`、`update_plan`、`calculate`、`conversation_read`、`chat_preset`、`project_init`、`delegate`，项目里加 `list_directory`、`read_file`、`find_files`、`search_text`、`read_notebook`、`undo_round`（项目对话省去 `project_init`；普通对话里这条回答有能撤的 Studio 改动时，`chat::run::preload_undo` 预带 `undo_round`，走 `project::act::undo_round`）。首页对话与子代理采用核心常驻（固定工具 + 11 件 Pith 短版 + 4 件引擎读工具）+ `load_tools` 按需加载（加载状态进 `Toolbox`，每轮重建清单并在加载前核对上下文预算，跨回从窗口内 `transcript` 恢复）。
 - 发给模型的对话只往后追加（`sent` + `transcript`，不给前端）。同一批工具照请求发出时的工具箱判断：只读的并行，会改东西的照模型写的顺序，ASK 卡最后过闸门；批结束后按模型顺序追加加载项。
 - **一支对话**：消息有 `parent_id`，`conversations.leaf_id` 是看着的那一支的末尾。重答在站主那句下加一版；那一回改了文件且能撤的，先自动撤。
 - **引用编号整段对话连着编**（`chat::numbers`）：模型写 `[P123]`、`[W12]`、`[C1]`，存的时候照这一支的表换成 `[n]` 写死；方括号里逗号、顿号、分号、斜线都认作分隔（`kb::cite::SEPS`）。模型自己写的光秃秃的 `[2]` 存成 `\[2]`（`cite::escape_bare`）。
@@ -169,7 +169,9 @@
 
 **子代理**（`harness/delegate.rs`）：按角色选预设，缺预设或密钥退回当前对话的。还没有任何工具结果时报 `Auth` / `Busy` / `BadRequest` 或模型建不起来，换当前对话的模型重试一次；月上限、断网不重试。子代理继承核心常驻工具并自带按权限过滤后的 `load_tools`，`delegate` 可经 `tools` 预带允许范围内的按需工具（换模型重试时重算，不在允许范围内的忽略并注明），系统提示一并带入文件编号与项目写回规矩。同批最多四个并行，主工具的写入按原顺序单独执行。子代理用同一个 `harness::run_into`（不带对峙 Hook），交回摘要、产出、读到的原文编号和用量。
 
-**阅读器 AI 侧栏**（`reader/ai.rs`）：和导图小窗共用房间。每句后附 `<reading>` JSON 块（选中的字、书从可见首段到章末或 PDF 当前物理页，各有字数上限）。`ReaderEnv` 包一层 `ChatEnv`，笔记只读，`pith_read_source` 不限哪份原文；工具箱 `Toolbox::for_reader` 不给写工具。用途 `reader_ai`；搜索结果不存快照，`pith_web_fetch` 照常存 `Sources/Web/`。
+**阅读器 AI 侧栏**（`reader/ai.rs`）：和导图小窗共用房间。每句后附 `<reading>` JSON 块（选中的字、书从可见首段到章末或 PDF 当前物理页，各有字数上限）。`ReaderEnv` 包一层 `ChatEnv`，笔记只读，`pith_read_source` 不限哪份原文；工具箱 `Toolbox::for_reader` 不给写工具。用途 `reader_ai`；联网和导图小窗同一套（常驻三件、按需四件，都只在房间的内存里）。
+
+**对话附件**（`chat/attach.rs`）：消息 `refs` 里 `kind: "file"` 的一种，记路径、名字、编号 `ATT-n`；`Fence`（`project::fence`）按真路径判能不能附，`engines::resolve` 每次读都重判，确认卡回来以后再判一次。图片发送时读一次、缩好存 `chat-images`（`gateway/images.rs`，按 SHA-256 存，读时拒链接）。`ATT-n` 只读（`chat::env::attachment_kept`）。规矩见[对话附件](decisions/kb-chat.md#对话附件)。
 
 **对峙 Hook**（`harness/confront.rs`）：只在首页对话的主循环，开关是设置键 `agent.confront`（没写算开）。
 - 开着时系统提示多一条：回复是结论时第一行只写 `[结论]`（全角也认），写结论前先派 auditor。记号由流式输出、`answer_text`、导出去掉（开关关着也去），`transcript` 留原样。
@@ -238,6 +240,7 @@
 
 - 对话里的 `ppt_*` 经 `engines::resolve` 认 `Decks/` 的引用；写工具解析出的真身在 `Decks/` 里，或 `ppt_create` 带 `deck`，就进 `decks::draft::write`：拿稿锁、过闸门、备好输入、调引擎、落修订、记日志都在里面。入口不认识对话（`ChatEnv`），别的调用方只要给一个「怎么调引擎」的闭包：对话从 `chat/env.rs` 进，本机和云端 MCP 从 `pith_tools/engine.rs` 进，交回的文字里私有路径换回引用，`.pith/` 一律不让读。
 - 普通对话给的写工具是 `decks::WRITES` 四件，没有 `save_as`；读回要单独调的判断两边共用 `decks::after_readback`。
+- `DeckState`（`decks/mod.rs`）握着稿锁和稿目录的 fd，落盘前核对目录身份和盘上的 `record.json`；改名后的旧引用由 `record::check_draft_name` 先退回一次。读日志时 `decks::follow_renames` 把改名前的条目换算到新名。
 - `gate.rs` 是唯一的判断，`record.rs` 管记录、`pending` 的提交和恢复，`publish.rs` 交稿和撤稿，`readback.rs` 在进程里调引擎的读回。规矩见[演示文稿的决定](decisions/deck.md)，文件见[数据结构](schema.md#演示文稿的文件)。
 - 锁序：稿锁 → Studio 写锁。`log_undo` 先拿稿锁（等一秒）再拿写锁；盯盘先 `recover`（拿不到稿锁就留给正在写的那个）再拿写锁更新索引；提交以后的索引在稿锁里补一次写锁。
 - `search.db` 的 Studio 内容版本旧了，App 由盯盘扫一遍，本机 MCP 进程没有盯盘线程，打开时自己扫。`record::load` 真的补完了交稿或改名，就当场同步索引，不等盯盘；索引没写成只记一行，不挡着稿子。

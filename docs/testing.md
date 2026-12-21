@@ -39,7 +39,7 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 
 | 测试（完整模块名） | 管什么 |
 | --- | --- |
-| `chat::acceptance_app::real_app_acceptance` | 经模拟运行时的真 `AppHandle` 调真命令函数，走对话那条路；`PITH_SCENES=<场景,场景>` 一次跑几个场景（`intake`、`tools`、`long`、`compact`、`cite`、`library`、`complete`、`work`、`research`，以代码里的 `SCENES` 为准）；不设 `PITH_REAL_MODEL` 用模拟模型把驱动走一遍（不花钱） |
+| `chat::acceptance_app::real_app_acceptance` | 经模拟运行时的真 `AppHandle` 调真命令函数，走对话那条路；`PITH_SCENES=<场景,场景>` 一次跑几个场景（`intake`、`tools`、`long`、`compact`、`cite`、`library`、`complete`、`work`、`research`、`attach`、`decks`，以代码里的 `SCENES` 为准）；不设 `PITH_REAL_MODEL` 用模拟模型把驱动走一遍（不花钱） |
 | `chat::acceptance::real_chat_acceptance` | 对话的真跑；`PITH_ROUNDS` 空着默认跑 `anthropic` 那一轮（真调用、花钱） |
 | `chat::acceptance::real_pdf_acceptance` | PDF 的真跑；`PITH_ROUNDS` 空着只建库（导入、读字、同步原文、补向量），不花钱、不要密钥 |
 | `import::acceptance_intake::real_intake_acceptance` | 文献入库 |
