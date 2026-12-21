@@ -145,7 +145,7 @@ function ReplyActs({ you, busy, onRetry, onVariant }: { you: ChatMessage; busy: 
 }
 
 /** 重答要的：这一回前面站主那一句、能不能点、点了做什么 */
-export type Retry = { you: ChatMessage; busy: boolean; onRetry: (position: number) => void; onVariant: (position: number) => void };
+type Retry = { you: ChatMessage; busy: boolean; onRetry: (position: number) => void; onVariant: (position: number) => void };
 
 const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
   stopped: "停了",
@@ -162,7 +162,7 @@ const WORD_ONLY = new Set<string>(["stopped", "truncated", "limit", "looping"]);
 /** 反方（3.4.0 第 4 期，对峙 Hook）：auditor 交回的原话单独一块。块头「反方 · auditor · 模型」，几轮时每轮前面标数字，
  *  几轮模型不一样时模型名标在每一轮上；
  *  编号照回答的页边注能点（cites 是这条回答的）。again：块尾「再来一轮」（只给最新那条回答） */
-export function Rebuttals({ items, cites, again }: { items?: ChatRebuttal[]; cites?: ChatCite[]; again?: { busy: boolean; onAgain: () => void } }) {
+function Rebuttals({ items, cites, again }: { items?: ChatRebuttal[]; cites?: ChatCite[]; again?: { busy: boolean; onAgain: () => void } }) {
   const [open, setOpen] = useState<number | null>(null);
   const [note, setNote] = useState<{ block: string; top: number } | null>(null);
   if (!items?.length) return null;

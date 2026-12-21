@@ -147,7 +147,7 @@ export const hasPreset = (id: string) => presets.some((p) => p.id === id);
 /** 预设的模型窗口多大（小环照现在挑的预设算，2.0.3） */
 export const presetWindow = (id: string) => defs.find((d) => idOf(d) === presets.find((p) => p.id === id)?.model)?.context ?? 200_000;
 
-export const ledger: UsageCall[] = [
+const ledger: UsageCall[] = [
   call(day(3, 9), "research_conclude", "anthropic", "claude-opus-5-5", 9_000, 3_000, 0, 0.096),
   call(day(3, 9), "research_extract", "openai_compatible", "deepseek-flash", 60_000, 9_000, 0, 0.029),
   call(day(9, 14), "concept_search", "openai", "gpt-6.1-sol", 4_000, 600, 0, 0.02),

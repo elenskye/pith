@@ -1,7 +1,7 @@
 // 引文排版的类型：与 Rust（crates/pith-word/src/cite）的 serde 结构一一对应（camelCase）。
 
-export type CslName = { family?: string; given?: string; literal?: string };
-export type CslDate = { "date-parts"?: number[][]; raw?: string; literal?: string };
+type CslName = { family?: string; given?: string; literal?: string };
+type CslDate = { "date-parts"?: number[][]; raw?: string; literal?: string };
 
 export type CslItem = {
   id: string;

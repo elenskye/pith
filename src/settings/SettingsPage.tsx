@@ -13,7 +13,7 @@ import { CiteStylesSection, ZoteroConvertSection } from "@/settings/CiteSettings
 import { ScrollList } from "@/shared/ScrollList";
 
 /** 原来的八页。1.0.2 起设置照 R1 分七页（SettingsScreen），这几页是其中的内容块 */
-export type SettingsSection = "general" | "backup" | "word";
+type SettingsSection = "general" | "backup" | "word";
 
 /** onRestored：库被整个换掉（恢复）之后，让外框回到初始状态 */
 export function SettingsPage({ section, onRestored }: { section: SettingsSection; onRestored: () => void }) {

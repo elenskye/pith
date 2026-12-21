@@ -1,0 +1,135 @@
+/* ---------- ASK 卡（2.0.0 第 5 期）：从输入框那里升起来、替掉输入框 ---------- */
+.ask-panel { position: relative; padding: 12px 14px 14px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-l); background: var(--color-raised); box-shadow: var(--shadow-lg); transform-origin: 50% 100%; animation: ask-up .38s var(--out) both; }
+@keyframes ask-up { from { opacity: 0; translate: 0 14px; scale: .985; } }
+.ask-top { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.ask-mark { flex: none; width: 20px; height: 20px; color: var(--color-second); }
+.ask-tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.ask-tab { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 11px; border-radius: var(--radius-pill); font-size: var(--text-ui); color: var(--color-text-3); transition: background .2s, color .2s; }
+.ask-tab:hover { color: var(--color-text); }
+.ask-tab.is-on { background: var(--color-tint); color: var(--color-text); font-weight: 600; }
+.ask-tick { flex: none; color: var(--color-accent); }
+.ask-skip { margin-left: auto; flex: none; font-size: var(--text-small); }
+.ask-body { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 8px; }
+.ask-body.has-preview { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.ask-question { margin: 4px 2px 10px; font: 400 var(--text-head)/1.5 var(--font-serif); color: var(--color-text); }
+.ask-options { display: flex; flex-direction: column; gap: 2px; }
+.ask-option { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 10px; border-radius: var(--radius-s); text-align: left; color: var(--color-text-2); cursor: pointer; transition: background .15s, color .15s; }
+.ask-option.is-focus { background: var(--color-tint); color: var(--color-text); }
+.ask-option.is-on .ask-label { color: var(--color-text); font-weight: 600; }
+.ask-key { flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: var(--radius-s); box-shadow: inset 0 0 0 1px var(--color-line-2); font-size: var(--text-tiny); line-height: 20px; text-align: center; color: var(--color-text-4); }
+.ask-option.is-focus .ask-key, .ask-option.is-on .ask-key { box-shadow: inset 0 0 0 1px var(--color-text-3); color: var(--color-text-2); }
+.ask-option.is-on:not(:has(.ask-box)) .ask-key { background: var(--color-text); color: var(--color-raised); box-shadow: none; }
+.ask-box { flex: none; width: 14px; height: 14px; margin-top: 4px; border-radius: calc(var(--radius-s) - 2px); box-shadow: inset 0 0 0 1.5px var(--color-line-2); transition: background .15s, box-shadow .15s; }
+.ask-box.is-on { background: var(--color-accent); box-shadow: none; }
+.ask-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ask-label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-ui); line-height: 1.45; }
+.ask-desc { font-size: var(--text-small); line-height: 1.45; color: var(--color-text-4); }
+.ask-option.is-other { align-items: center; cursor: text; }
+.ask-other { flex: 1; min-width: 0; height: 24px; border: 0; outline: 0; background: transparent; font: inherit; font-size: var(--text-ui); color: var(--color-text); }
+.ask-other::placeholder { color: var(--color-text-4); }
+.ask-preview { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px 12px; border-radius: var(--radius-m); background: var(--color-page); box-shadow: inset 0 0 0 1px var(--color-line-2); animation: ask-fade .2s var(--out) both; }
+@keyframes ask-fade { from { opacity: 0; } }
+.ask-preview-body { max-height: 240px; overflow-y: auto; font-size: var(--text-ui); scrollbar-width: thin; }
+.ask-preview-body > :first-child, .ask-preview-body > .pith-p.pith-h:first-child { margin-top: 0; }
+.ask-note { height: 28px; padding: 0 2px; border: 0; border-top: 1px solid var(--color-line-2); outline: 0; background: transparent; font: inherit; font-size: var(--text-small); color: var(--color-text-2); }
+.ask-note::placeholder { color: var(--color-text-4); }
+.ask-review { display: flex; flex-direction: column; margin-top: 10px; border-top: 1px solid var(--color-line-2); }
+.ask-review-row { display: flex; align-items: baseline; gap: 14px; padding: 9px 4px; border-bottom: 1px solid var(--color-line-2); text-align: left; font-size: var(--text-ui); color: var(--color-text); }
+.ask-review-row:hover { background: var(--color-tint); }
+.ask-review-head { flex: none; min-width: 64px; font-size: var(--text-small); color: var(--color-text-4); }
+.ask-missing { color: var(--color-text-4); }
+.ask-submit { align-self: flex-end; margin-top: 12px; }
+.ask-main > .ask-submit { display: flex; margin-left: auto; }
+.ask-panel.is-spend .ask-question { font-size: var(--text-body); }
+/* 花钱、高危的卡：不先选中哪一项，鼠标指着的才亮 */
+.ask-panel.is-spend .ask-option:hover { background: var(--color-tint); color: var(--color-text); }
+@media (max-width: 720px) { .ask-body.has-preview { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .ask-panel, .ask-preview { animation: none; } }
+
+/* 问过的：一行淡字，点开看全部 */
+.asked-line { margin-top: 14px; }
+.asked-sum { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; font-size: var(--text-ui); color: var(--color-text-4); text-align: left; }
+.asked-sum:hover { color: var(--color-text-2); }
+.asked-tick { display: inline; vertical-align: -2px; color: var(--color-accent); }
+.asked-sum > .pith-agent { flex: none; width: 16px; height: 16px; color: var(--color-second); }
+.asked-sum > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asked-all { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 8px 0 0 24px; font-size: var(--text-ui); }
+.asked-all dt { color: var(--color-text-4); }
+.asked-all dd { margin: 0; color: var(--color-text-2); }
+.asked-note { display: block; font-style: italic; color: var(--color-text-3); }
+
+/* 这一回改的文件和「撤销」（2.0.0 第 6 期） */
+.undo-files { display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 0; font-size: var(--text-small); color: var(--color-text-3); }
+.undo-file { white-space: nowrap; }
+.undo-file.is-create { color: var(--color-accent); }
+.undo-file.is-delete { color: var(--color-second); }
+.undo-ask { display: inline-flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.undo-ask > .num { font-size: var(--text-small); color: var(--color-text-3); }
+.undo-ask > .pith-link { flex-shrink: 0; white-space: nowrap; }
+.chg-line.is-undone .undo-file { color: var(--color-text-4); }
+
+/* 改库卡（2.0.0 第 14 期，ASK 卡的一种）：一项一行，勾 · 改的是谁 · 改哪 · 前后对比（删除线 / 加粗）；只认鼠标 */
+.chg-title { min-width: 0; font: 400 var(--text-body)/1.45 var(--font-serif); color: var(--color-text); }
+.chg-list { display: grid; grid-template-columns: 14px minmax(0, 1.5fr) auto minmax(0, 1.2fr); column-gap: 14px; margin-top: 8px; max-height: 46vh; overflow-y: auto; scrollbar-width: thin; }
+.chg-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: 7px 10px; border-radius: var(--radius-s); text-align: left; color: var(--color-text-2); cursor: pointer; transition: background .15s, opacity .2s; }
+.chg-row:hover { background: var(--color-tint); color: var(--color-text); }
+/* 只认鼠标：点过的不留焦点框 */
+.ask-panel.is-change button:focus { outline: none; }
+.chg-row > .ask-box { align-self: start; margin-top: 4px; }
+.chg-row.is-off .chg-target, .chg-row.is-off .chg-field, .chg-row.is-off .chg-diff { opacity: .45; }
+.chg-all { padding-top: 4px; padding-bottom: 4px; }
+.chg-all .chg-count { grid-column: 2 / -1; font-size: var(--text-small); color: var(--color-text-4); }
+.ask-box.is-mixed { box-shadow: inset 0 0 0 1.5px var(--color-accent); background: linear-gradient(var(--color-accent), var(--color-accent)) center / 8px 2px no-repeat; }
+.chg-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--text-item)/1.5 var(--font-serif); color: var(--color-text); }
+.chg-field { font-size: var(--text-small); white-space: nowrap; color: var(--color-text-4); }
+.chg-diff { min-width: 0; font-size: var(--text-ui); line-height: 1.5; overflow-wrap: anywhere; color: var(--color-text-3); }
+.chg-diff del { text-decoration-thickness: 1px; color: var(--color-text-4); }
+.chg-diff b { font-weight: 700; color: var(--color-text); }
+/* Word 开着的那份的改动卡：一段一行，对比占整行、照原文的字 */
+.is-doc .chg-diff { grid-column: 2 / -1; font-family: var(--font-serif); }
+.chg-sep { color: var(--color-text-4); }
+.chg-acts { display: flex; justify-content: flex-end; margin-top: 12px; }
+.chg-acts > .pith-button { min-width: 76px; justify-content: center; transition: background .2s, color .2s, box-shadow .2s; }
+/* 问过的改库卡：点开是勾了哪几项 */
+.asked-changes { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0 24px; font-size: var(--text-ui); color: var(--color-text-2); }
+.asked-changes > li { display: flex; align-items: baseline; gap: 8px; }
+.asked-changes > li.is-off { color: var(--color-text-4); }
+.asked-changes .ask-box { width: 11px; height: 11px; margin-top: 0; align-self: center; }
+/* 回答里的改动行：图标 · 改了 3 条 · 撤销；撤了变灰 */
+.chg-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--color-line); }
+.chg-line { display: flex; align-items: center; gap: 8px; font-size: var(--text-ui); color: var(--color-text-2); animation: rise .4s var(--out) backwards; }
+.chg-icon { flex: none; color: var(--color-accent); }
+/* 文件多了那一句会折行：圆点、撤销、已撤销不让，不然被挤成一个字一行 */
+.chg-sum { min-width: 0; }
+.chg-line > :not(.chg-sum) { flex: none; white-space: nowrap; }
+.chg-dot { color: var(--color-text-4); }
+.chg-done { color: var(--color-text-4); }
+.chg-line.is-undone { color: var(--color-text-4); }
+.chg-line.is-undone .chg-icon { color: var(--color-text-4); }
+.chg-line.is-undone .chg-sum { text-decoration: line-through; }
+@media (max-width: 720px) { .chg-list { grid-template-columns: 14px minmax(0, 1fr) auto; } .chg-diff { grid-column: 2 / -1; } }
+@media (prefers-reduced-motion: reduce) { .chg-line { animation: none; } }
+
+/* 「建好」还按不了时，缺的那一格 */
+.pith-field[aria-invalid="true"]:not(:focus) { box-shadow: inset 0 0 0 1.5px var(--color-second); }
+
+/* 任务清单（2.0.0 第 11 期）：状态行上面，一项一行；空圈 → 呼吸的实心点 → 勾，做完的字淡下去 */
+.plan { display: flex; flex-direction: column; gap: 5px; margin: 4px 0 12px; padding: 0; list-style: none; font-size: var(--text-ui); color: var(--color-text-2); }
+/* 圆点和字居中对齐：照基线对的话，空圈、带小点的、带勾的各有各的基线，高低不齐 */
+.plan-item { display: flex; align-items: center; gap: 9px; min-width: 0; transition: color .3s; }
+.plan-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-mark { position: relative; flex: none; display: inline-grid; place-items: center; width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1.3px var(--color-line-2); transition: background .3s, box-shadow .3s; }
+.plan-item.is-in_progress .plan-mark { box-shadow: inset 0 0 0 1.3px var(--color-accent); }
+.plan-item.is-in_progress .plan-mark::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
+.plan.is-live .plan-item.is-in_progress .plan-mark::after { animation: dot-pulse 1.2s ease-in-out infinite; }
+.plan-item.is-in_progress > span { color: var(--color-text); }
+.plan-item.is-completed { color: var(--color-text-4); }
+.plan-item.is-completed .plan-mark { background: var(--color-accent); box-shadow: none; color: var(--color-on-accent); animation: plan-tick .35s var(--spring) both; }
+@keyframes plan-tick { from { transform: scale(.4); } to { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .plan-item.is-completed .plan-mark, .plan.is-live .plan-item.is-in_progress .plan-mark::after { animation: none; } }
+.br-run { width: 6px; height: 6px; border-radius: 50%; }
+@keyframes dot-pulse { 50% { opacity: .35; } }
+/* 对话历史里在回答的那几段 */
+.br-run { display: inline-block; margin-right: 7px; background: var(--color-accent); vertical-align: .18em; animation: dot-pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .br-run { animation: none; } }
+

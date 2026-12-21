@@ -11,9 +11,9 @@ import { flushSync } from "react-dom";
 import { playWater, waterAvailable } from "@/app/water";
 import pithCss from "@/vendor/pith/pith.css?raw";
 
-export type Palette = "paper-sea" | "mist-ochre";
+type Palette = "paper-sea" | "mist-ochre";
 export type ThemePref = "system" | "light" | "dark";
-export type Look = { palette: Palette; theme: ThemePref };
+type Look = { palette: Palette; theme: ThemePref };
 
 export const PALETTES: { id: Palette; name: string }[] = [
   { id: "paper-sea", name: "纸与海" },
@@ -83,7 +83,7 @@ async function inkTo(look: Look, at?: { x: number; y: number }, then?: () => voi
 }
 
 /** 换外观并记下；at 是点的位置（颜色从这里洇开） */
-export function saveLook(look: Look, at?: { x: number; y: number }) {
+function saveLook(look: Look, at?: { x: number; y: number }) {
   localStorage.setItem(KEY, JSON.stringify(look));
   void inkTo(look, at, () => window.dispatchEvent(new CustomEvent(EVENT, { detail: look })));
 }

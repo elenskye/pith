@@ -589,7 +589,7 @@ fn every_write_goes_through_the_one_permission_check() {
     assert_eq!(users("perms::call("), ["src/harness/tools/run.rs"]);
     assert_eq!(users("perms::offered("), ["src/harness/tools/mod.rs"]);
     // 对话里经 `perms::call` 到 `Env::change_apply`；MCP 外部直接做（撤销照 ⌘Z），两处都只调 `changes::apply`
-    assert_eq!(users("changes::apply("), ["src/chat/env.rs", "src/pith_tools/library_write.rs"]);
+    assert_eq!(users("changes::apply("), ["src/chat/env/mod.rs", "src/pith_tools/library_write.rs"]);
     // 每个由权限管的工具在 `run_one` 里都没有自己的分支（只能走 `perms::call`）
     let tools = &files.iter().find(|(n, _)| n == "src/harness/tools/run.rs").unwrap().1;
     assert!(tools.contains("fn run_one("), "run_one 不在 harness/tools/run.rs 里了");

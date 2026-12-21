@@ -1,7 +1,7 @@
 // 内置引文样式。清单只写一份：styles.json（Rust 的 word::styles 也读它）。
 import list from "./styles.json" with { type: "json" };
 
-export type StyleInfo = {
+type StyleInfo = {
   id: string;
   label: string;
   en: string;

@@ -515,7 +515,7 @@ mod tests {
         let out = handle(&h, body.as_bytes());
         let l = lines(&out);
         assert_eq!(l[1], ["B", "0", "1"]);
-        assert_eq!(l[2], ["E", "（暂无引文）", "6:"]);
+        assert_eq!(l[2], ["E", "(No citations yet)", "18:"]);
         assert!(store::parse(&l[3][1].replace("\\\\", "\\")).unwrap().style == "chicago-author-date");
         assert!(handle(&h, br#"{"cmd":"refresh","style":"nope","store":"","tags":[]}"#).starts_with("ERR\tUnknown citation style"));
         let newer = r#"{"cmd":"refresh","store":"<p:citations xmlns:p=\"urn:pith:citations:v1\" version=\"7\"><p:json>{}</p:json></p:citations>","tags":[]}"#;

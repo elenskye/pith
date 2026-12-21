@@ -56,10 +56,10 @@ function useClickAway(open: boolean, refs: React.RefObject<HTMLElement | null>[]
 const POP_W = 310;
 
 /** 输入框下面的预设：显示哪个、换过没有（chat/preset 的 presetShown）、换、跟回默认 */
-export type PresetLine = { value: string; overridden: boolean; onPick: (id: string) => void; onReset: () => void };
+type PresetLine = { value: string; overridden: boolean; onPick: (id: string) => void; onReset: () => void };
 
 /** 预设右边的项目（chat/ProjectPicker）：首页给 onPick、onNew，对话里只给 value */
-export type ProjectLine = { value: string | null; onPick?: (uid: string | null) => void; onNew?: () => void };
+type ProjectLine = { value: string | null; onPick?: (uid: string | null) => void; onNew?: () => void };
 
 /** conversation 空着是首页：小环照当前选用的预设估 */
 export function UsageLine({ conversation, below, preset, project, running }: { conversation?: string | null; below?: boolean; preset: PresetLine; project?: ProjectLine; running?: boolean }) {

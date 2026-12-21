@@ -17,7 +17,7 @@ import { PassageHits, SourceChips, usePassageSearch, type AttachedSource } from 
 export type AiTab = "find" | "chat";
 export type AiRequest = { init: { kind: MapAiKind; scope: string } };
 /** 导图页交给小窗的：存盘、AI 写了图以后换新版（`useMapDocument`） */
-export type AiDocs = { settleForAi(editor: MapEditor, name: string, sheetId: string): Promise<number | undefined> };
+type AiDocs = { settleForAi(editor: MapEditor, name: string, sheetId: string): Promise<number | undefined> };
 type AiSession = { id: string; ready: Promise<null>; open: boolean };
 
 const REVIEW = "点评这张图";

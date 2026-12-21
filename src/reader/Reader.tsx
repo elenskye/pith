@@ -13,27 +13,17 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  Circle,
   Ellipsis,
-  Highlighter,
   LoaderCircle,
   Minus,
-  MousePointer2,
-  MoveUpRight,
   PanelLeft,
   PanelRight,
-  PenLine,
   Plus,
   Search,
-  Slash,
   Square,
-  StickyNote,
-  Strikethrough,
-  Type,
-  Underline,
   X,
 } from "lucide-react";
-import { AppMarks, EditorViewer, compactPlan, readOutline, renderThumbnail, type AppMark, type AppMarkDraft, type AppMarkTool, type OutlineEntry, type Plan, type SignatureInput } from "@elenskye/engine-pdf-web";
+import { AppMarks, EditorViewer, compactPlan, type AppMark, type AppMarkDraft, type AppMarkTool, type Plan, type SignatureInput } from "@elenskye/engine-pdf-web";
 import { api, type Annotation, type Copied, type CopyRequest, type PdfInfo, type ReadingState } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { ReaderAi, useReaderAiKeys } from "@/aside/ReaderAi";
@@ -41,6 +31,9 @@ import { useMutate, useUi } from "@/shared/ui";
 import { Menu, Select, type MenuEntry } from "@/shared/controls";
 import { COLORS, DEFAULT_COLOR, excerptForCopy, pageSpan } from "./colors";
 import { AnnotationList } from "./AnnotationList";
+import { Side } from "./Side";
+import { SelectionPopup } from "./SelectionPopup";
+import { ZOOMS, SHAPES, TOOLS, ToolButton, PageInput } from "./readerControls";
 import { assets, fetchPdf } from "./engine";
 import { fromDraft, splitDraft, toMark, toReshaped } from "./marks";
 import { Organize } from "./Organize";
@@ -49,30 +42,6 @@ import { LockDialog, PasswordPrompt, UnlockDialog } from "./Passwords";
 
 /** page：打开到这一页（物理页码，从 1 起）；不给就回到上次读到的地方。passage：原文的一段（引用点开时），亮出它 */
 type Props = { attachmentId: number; file?: number; page?: number; passage?: number; onClose: () => void; onShowItem: (itemId: number) => void; onOpenAttachment: (id: number) => void };
-
-const ZOOMS: { value: string; label: string }[] = [
-  { value: "page-width", label: "适合宽度" },
-  { value: "page-fit", label: "整页" },
-  ...[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((z) => ({ value: String(z), label: `${z * 100}%` })),
-];
-
-type Shape = "rectangle" | "ellipse" | "line" | "arrow";
-
-const SHAPES: { tool: Shape; label: string; icon: React.ReactNode }[] = [
-  { tool: "rectangle", label: "矩形", icon: <Square size={15} /> },
-  { tool: "ellipse", label: "椭圆", icon: <Circle size={15} /> },
-  { tool: "line", label: "直线", icon: <Slash size={15} /> },
-  { tool: "arrow", label: "箭头", icon: <MoveUpRight size={15} /> },
-];
-const TOOLS: { tool: AppMarkTool; label: string; icon: React.ReactNode }[] = [
-  { tool: "select", label: "选择", icon: <MousePointer2 size={15} /> },
-  { tool: "highlight", label: "高亮", icon: <Highlighter size={15} /> },
-  { tool: "underline", label: "下划线", icon: <Underline size={15} /> },
-  { tool: "strikeout", label: "删除线", icon: <Strikethrough size={15} /> },
-  { tool: "note", label: "便签", icon: <StickyNote size={15} /> },
-  { tool: "textBox", label: "文本框", icon: <Type size={15} /> },
-  { tool: "ink", label: "手绘", icon: <PenLine size={15} /> },
-];
 
 const NONE: Annotation[] = [];
 
@@ -850,153 +819,6 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
           }}
         />
       )}
-    </div>
-  );
-}
-
-function ToolButton({ onClick, title, children, disabled, active }: { onClick: () => void; title: string; children: React.ReactNode; disabled?: boolean; active?: boolean }) {
-  return (
-    <button onClick={onClick} title={title} aria-label={title} aria-pressed={active} disabled={disabled} className={`rd-btn ${active ? "is-on" : ""}`}>
-      {children}
-    </button>
-  );
-}
-
-function PageInput({ value, onGo }: { value: string; onGo: (v: string) => boolean }) {
-  const [draft, setDraft] = useState(value);
-  return (
-    <input
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onFocus={(e) => e.target.select()}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" && !onGo(draft)) setDraft(value);
-        if (e.key === "Escape") setDraft(value);
-      }}
-      onBlur={() => setDraft(value)}
-      className="selectable rd-page num"
-      aria-label="页码"
-    />
-  );
-}
-
-/** 左边一栏：目录（PDF 自己的书签）、缩略图。只看：点了跳页 */
-function Side({ mode, onMode, viewer, pages, current, onGo }: { mode: "outline" | "thumbs"; onMode: (m: "outline" | "thumbs") => void; viewer: EditorViewer; pages: number; current: number; onGo: (n: number | null) => void }) {
-  const [outline, setOutline] = useState<OutlineEntry[] | null>(null);
-  useEffect(() => {
-    const pdf = viewer.document;
-    if (pdf) void readOutline(pdf).then(setOutline, () => setOutline([]));
-  }, [viewer]);
-  return (
-    <aside className="rd-side">
-      <div className="rd-side-tabs">
-        <button className={mode === "outline" ? "is-on" : ""} onClick={() => onMode("outline")}>
-          目录
-        </button>
-        <button className={mode === "thumbs" ? "is-on" : ""} onClick={() => onMode("thumbs")}>
-          缩略图
-        </button>
-      </div>
-      <div className="rd-side-body">
-        {mode === "outline" ? (
-          outline === null ? null : outline.length === 0 ? (
-            <p className="empty-note rd-empty">没有</p>
-          ) : (
-            <Tree items={outline} current={current} onGo={onGo} />
-          )
-        ) : (
-          <Thumbs viewer={viewer} pages={pages} current={current} onGo={onGo} />
-        )}
-      </div>
-    </aside>
-  );
-}
-
-function Tree({ items, current, onGo, depth = 0 }: { items: OutlineEntry[]; current: number; onGo: (n: number | null) => void; depth?: number }) {
-  return (
-    <ul className="rd-tree">
-      {items.map((o, i) => (
-        <li key={`${i}-${o.title}`}>
-          <button className={o.page === current ? "is-on" : ""} style={{ paddingLeft: 10 + depth * 14 }} disabled={o.page === null} onClick={() => onGo(o.page)}>
-            <span>{o.title}</span>
-            {o.page !== null && <i className="num">{o.page}</i>}
-          </button>
-          {o.children.length > 0 && <Tree items={o.children} current={current} onGo={onGo} depth={depth + 1} />}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** 缩略图：看得见才画（一页一张小图，画过的留着） */
-function Thumbs({ viewer, pages, current, onGo }: { viewer: EditorViewer; pages: number; current: number; onGo: (n: number | null) => void }) {
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const root = box.current;
-    const pdf = viewer.document;
-    if (!root || !pdf) return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          const c = e.target as HTMLCanvasElement;
-          if (!e.isIntersecting || c.dataset.drawn) continue;
-          c.dataset.drawn = "1";
-          void renderThumbnail(pdf, { source: 0, page: Number(c.dataset.page), rotate: 0 }, c, 150).catch(() => {});
-        }
-      },
-      { root, rootMargin: "200px" },
-    );
-    root.querySelectorAll("canvas").forEach((c) => io.observe(c));
-    return () => io.disconnect();
-  }, [viewer, pages]);
-  useEffect(() => {
-    box.current?.querySelector(`[data-page="${current}"]`)?.closest("button")?.scrollIntoView({ block: "nearest" });
-  }, [current]);
-  return (
-    <div ref={box} className="rd-thumbs">
-      {Array.from({ length: pages }, (_, i) => i + 1).map((n) => (
-        <button key={n} className={n === current ? "is-on" : ""} onClick={() => onGo(n)} aria-label={`第 ${viewer.label(n) ?? n} 页`}>
-          <canvas data-page={n} />
-          <span className="num">{viewer.label(n) ?? n}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/** 选中字以后的浮动工具条：点颜色是高亮；下划线、删除线用现在的颜色；复制带页码 */
-function SelectionPopup({ at, readonly, color, onMark, onCopy }: { at: { x: number; y: number }; readonly: string | null; color: string; onMark: (kind: "highlight" | "underline" | "strikeout", c: string) => void; onCopy: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ left: at.x, top: at.y + 6 });
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    const top = at.y + h + 12 > window.innerHeight ? at.y - h - 28 : at.y + 8;
-    setPos({ left: Math.max(8, Math.min(at.x - w / 2, window.innerWidth - w - 8)), top: Math.max(8, Math.min(top, window.innerHeight - h - 8)) });
-  }, [at]);
-  return (
-    // 不抢选区：按下时不让浏览器把焦点和选区移走
-    <div ref={ref} onMouseDown={(e) => e.preventDefault()} style={{ left: pos.left, top: pos.top }} className="rd-pop">
-      {!readonly && (
-        <>
-          {COLORS.slice(0, 5).map((c) => (
-            <button key={c.value} onClick={() => onMark("highlight", c.value)} title={`${c.label}色高亮`} aria-label={`${c.label}色高亮`} className={`rd-swatch ${c.value === color ? "is-on" : ""}`} style={{ "--sw": c.value } as React.CSSProperties} />
-          ))}
-          <span className="rd-sep" />
-          <button onClick={() => onMark("underline", color)} title="下划线" aria-label="下划线" className="rd-btn">
-            <Underline size={14} />
-          </button>
-          <button onClick={() => onMark("strikeout", color)} title="删除线" aria-label="删除线" className="rd-btn">
-            <Strikethrough size={14} />
-          </button>
-        </>
-      )}
-      <button onClick={onCopy} className="rd-btn rd-copy">
-        复制
-      </button>
-      {readonly && <span className="rd-ro">只读</span>}
     </div>
   );
 }

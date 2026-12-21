@@ -3,7 +3,7 @@
 import type { AskAnswer, AskCard, ChangeAnswer } from "@/shared/ipc";
 
 /** 前后对比的一截：same 原样、del 删掉的（删除线）、add 加上的（加粗） */
-export type DiffPart = { text: string; kind: "same" | "del" | "add" };
+type DiffPart = { text: string; kind: "same" | "del" | "add" };
 
 /** 几样东西用「、」连着（标签、集合、库）：拆开一样样比 */
 const SEP = "、";

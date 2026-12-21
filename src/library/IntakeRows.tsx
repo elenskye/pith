@@ -14,7 +14,7 @@ import { MAX_UPLOAD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrde
 let localSeq = 0;
 const localRow = (label: string, error: string): LocalRow => ({ uid: `local-${++localSeq}`, label, kind: "pdf", status: "failed", step: "recognize", reason: null, error, note: null, itemId: null, title: null, updatedAt: new Date().toISOString(), nextTry: null, local: true });
 
-export type Intake = {
+type Intake = {
   shown: ShownRow[];
   upload: (files: File[]) => Promise<void>;
   /** 贴的、拖进来的字：像标识才进队列；交回进没进 */

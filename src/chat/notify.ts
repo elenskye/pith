@@ -14,7 +14,7 @@ if (typeof window !== "undefined")
 // ?mock 里 mockIPC 也会装上 __TAURI_INTERNALS__，要另看地址
 const MOCK = typeof location !== "undefined" && new URLSearchParams(location.search).has("mock");
 
-export async function notify(title: string, body: string, open: () => void) {
+async function notify(title: string, body: string, open: () => void) {
   if (typeof document === "undefined" || MOCK || document.hasFocus() || !("__TAURI_INTERNALS__" in window)) return;
   try {
     let ok = await isPermissionGranted();

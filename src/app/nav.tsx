@@ -21,7 +21,7 @@ export type ChatTarget =
 export type SetSection = "agent" | "skills" | "kb" | "keys" | "cli" | "engine-tools" | "pith-tools" | "presets" | "usage" | "word" | "import" | "data" | "look";
 
 /** 设置的一页：枝桠上的名字、页里的几段（id · 名字）。只有一段的页不显示切换 */
-export type SetPage = { name: string; parts: [SetSection, string][] };
+type SetPage = { name: string; parts: [SetSection, string][] };
 
 /** 设置各页，按枝桠上的顺序（设置页、⌘K 都从这里取） */
 export const SET_PAGES: SetPage[] = [

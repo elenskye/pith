@@ -26,8 +26,8 @@ export const stepLabel = (step: { agent: string; text: string }) => step.text.en
 
 /** 阅读器侧栏的宽：记在 localStorage */
 export const asideKey = "pith.reader.ai.width";
-export const asideMin = 300;
-export const asideDefault = 360;
+const asideMin = 300;
+const asideDefault = 360;
 
 /** 侧栏宽多少：没存、坏了用默认；不窄于最小，不宽过窗口的一半（窗口本身很窄时就是最小） */
 export function asideWidth(raw: string | number | null, viewport: number) {
@@ -37,7 +37,7 @@ export function asideWidth(raw: string | number | null, viewport: number) {
 }
 
 /** 正文给侧栏让出来以后还剩多少；少于这个就让侧栏浮在正文上（不挤） */
-export const roomForText = 560;
+const roomForText = 560;
 export const asideOverlays = (viewport: number, width: number) => viewport - width < roomForText;
 
 /** 选中的字一行带进输入框上面：空白压成一个，太长截断 */

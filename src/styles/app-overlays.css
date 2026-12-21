@@ -1,0 +1,47 @@
+/* ⌘K 里改一条提示词 */
+.palette-edit { display: grid; gap: 10px; padding: 14px 18px 16px; }
+.palette-edit input, .palette-edit textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--color-line); border-radius: var(--radius-s); background: var(--color-page); font: inherit; color: var(--color-text); resize: vertical; }
+.palette-edit textarea { font-size: var(--text-ui); line-height: 1.6; }
+.palette-edit > div { display: flex; justify-content: flex-end; gap: 18px; font-size: var(--text-ui); }
+.palette-edit .danger { margin-right: auto; color: var(--color-second); }
+.palette-row .pr.pith-link { color: var(--color-text-4); }
+.palette-row:hover .pr.pith-link, .palette-row.is-active .pr.pith-link { color: var(--color-accent); }
+
+/* 开关（shared/controls 的 Switch） */
+.sk-switch { position: relative; flex-shrink: 0; width: 30px; height: 18px; border-radius: var(--radius-pill); background: var(--color-line-2); transition: background-color .25s var(--out), opacity .2s; }
+.sk-switch.is-on { background: var(--color-accent); }
+.sk-switch > span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--color-raised); box-shadow: var(--shadow-sm); transition: transform .32s var(--spring); }
+.sk-switch.is-on > span { transform: translateX(12px); }
+.sk-switch:disabled { opacity: .5; }
+.sk-switch:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .sk-switch, .sk-switch > span { transition: none; } }
+
+/* ---------- 右侧浮出栏（2.0.0 第 13 期）：页边注那一栏的位置和宽度，浮在正文右边、不跟着滚；页边注开着时让开（淡出往右收），
+   放不下时收成输入框旁的小圆点，点开在圆点上面浮出 ---------- */
+.side-panel { position: absolute; z-index: 12; top: 30px; width: var(--width-sidenote); max-height: calc(100% - 30px - 28px); overflow-y: auto; padding-left: 14px; border-left: 1.5px solid var(--color-line-2); scrollbar-width: thin; animation: side-in .5s var(--spring) both; transition: opacity .3s var(--out), translate .4s var(--out), visibility 0s; }
+.side-panel.is-away { opacity: 0; translate: 14px 0; visibility: hidden; transition: opacity .22s, translate .3s var(--out), visibility 0s .3s; }
+@keyframes side-in { from { opacity: 0; translate: 0 -6px; } }
+.sp-sec + .sp-sec { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--color-line); }
+.sp-h { display: flex; align-items: center; gap: 6px; font: 700 var(--text-tiny)/1 var(--font-sans); letter-spacing: .06em; color: var(--color-text-4); }
+.sp-h .pith-agent { width: 15px; height: 15px; color: var(--color-text-3); }
+.sp-h .pith-agent, .sp-h .pith-agent * { animation-play-state: paused !important; }
+.sp-src ul { margin: 0; padding: 0; list-style: none; }
+.stop-btn { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: var(--color-text-4); transition: background .2s, color .2s; }
+.stop-btn:hover { background: var(--color-tint); color: var(--color-second); }
+.sp-src { margin-top: 10px; }
+.sp-src > b { display: block; font: 400 var(--text-item)/1.35 var(--font-serif); color: var(--color-text); text-wrap: pretty; }
+.sp-src li button { display: flex; gap: 8px; width: 100%; padding: 3px 0; font-size: var(--text-small); line-height: 1.45; color: var(--color-text-3); text-align: left; cursor: pointer; transition: color .2s, transform .25s var(--out); }
+.sp-src li button:hover:not(:disabled) { color: var(--color-text); transform: translateX(3px); }
+.sp-src li button:disabled { cursor: default; }
+.sp-src li .pith-ref { flex: none; margin-left: 0; vertical-align: baseline; }
+.sp-src li .num { flex: none; max-width: 48%; overflow: hidden; color: var(--color-accent-text); text-overflow: ellipsis; white-space: nowrap; }
+.sp-src li q { min-width: 0; overflow: hidden; font-family: var(--font-serif); font-style: italic; text-overflow: ellipsis; white-space: nowrap; quotes: none; }
+.side-dot { position: absolute; left: calc(100% + 10px); top: 17px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; }
+.side-dot > i { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); transition: transform .3s var(--spring); }
+.side-dot:hover > i, .side-dot.is-open > i { transform: scale(1.3); }
+.side-pop { position: absolute; z-index: 20; right: -26px; bottom: calc(100% + 10px); width: var(--width-sidenote); max-height: min(60vh, 520px); overflow-y: auto; padding: 14px 16px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); scrollbar-width: thin; animation: rise .25s var(--out) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .side-panel, .side-pop { animation: none; }
+  .side-panel { transition: none; }
+}

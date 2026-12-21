@@ -1,0 +1,61 @@
+/* ---------- 真回答（1.1.0 第 2 期）：轻量 Markdown、问题卡、结束的说明、正在写 ---------- */
+.pith-block { position: relative; }
+.pith-block > .side-note { top: 18px; }
+.pith-list { margin-top: 14px; padding-left: 1.4em; font: 400 var(--text-body)/var(--leading-body) var(--font-serif); color: var(--color-text); }
+ul.pith-list { list-style: disc; }
+ol.pith-list { list-style: decimal; }
+.pith-list li + li { margin-top: 4px; }
+.pith-list li::marker { color: var(--color-text-4); }
+.pith-p strong, .pith-list strong { font-weight: 600; }
+.pith-p.pith-h { margin-top: 24px; font-weight: 600; }
+/* # 和 ## 的小标题大一号（### 和整行加粗的照旧）；--- 是一道短的细线，居中（1.2.0 第 6 期） */
+.pith-p.pith-h:not(.is-sub) { margin-top: 30px; font-size: 1.14em; letter-spacing: -.005em; }
+.pith-rule { width: 96px; height: 1px; margin: 26px auto; border: 0; background: var(--color-line-2); }
+/* 回答里的「>」引文、[文字](网址) */
+.pith-quote { margin-top: 14px; padding: 2px 0 2px 18px; border-left: 2px solid var(--color-line-2); font-style: italic; color: var(--color-text-2); }
+.pith-code { padding: 1px 5px; border-radius: calc(var(--radius-s) - 2px); background: var(--color-tint); font: .88em/1 var(--font-mono); color: var(--color-text-2); overflow-wrap: anywhere; }
+.pith-pre { margin-top: 14px; padding: 12px 16px; border-radius: var(--radius-m); background: var(--color-tint); overflow-x: auto; }
+.pith-pre code { font: 400 var(--text-small)/1.6 var(--font-mono); color: var(--color-text); white-space: pre; }
+.pith-inline-link { color: var(--color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; cursor: pointer; }
+.reply-note { margin-top: 16px; font-size: var(--text-ui); line-height: 1.6; color: var(--color-text-3); }
+.reply-note b { margin-right: 8px; color: var(--color-text-2); }
+.reply-note:is(.is-error, .is-budget, .is-refusal) b { color: var(--color-coral); }
+.reply-meta { margin-top: 14px; font-size: var(--text-small); color: var(--color-text-4); }
+/* 重答、几版之间（2.0.0 第 10 期）：「重答」悬停才出来，‹ 2 / 3 › 一直在 */
+.reply-acts { display: inline-flex; align-items: center; gap: 12px; margin-left: 14px; }
+.reply-pager { display: inline-flex; align-items: center; gap: 4px; color: var(--color-text-3); }
+.reply-pager button { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: var(--text-ui); line-height: 1; color: var(--color-text-3); transition: background .2s, color .2s; }
+.reply-pager button:hover:not(:disabled) { background: var(--color-tint); color: var(--color-text); }
+.reply-pager button:disabled { opacity: .35; }
+.reply-retry { font-size: var(--text-small); opacity: 0; transition: opacity .2s; }
+.msg:hover .reply-retry, .reply-retry:focus-visible { opacity: 1; }
+.reply-retry:disabled { opacity: 0 !important; pointer-events: none; }
+.you-pen { display: inline-grid; place-items: center; width: 22px; height: 22px; margin-left: 6px; vertical-align: -3px; border-radius: 50%; color: var(--color-text-4); opacity: 0; transition: opacity .2s, background .2s, color .2s; }
+.you:hover .you-pen, .you-pen:focus-visible { opacity: 1; }
+.you-pen:hover { background: var(--color-tint); color: var(--color-text); }
+.you.is-editing { padding-bottom: 2px; }
+.you-edit { display: block; width: 100%; resize: none; padding: 8px 10px; border: 1px solid var(--color-line-2); border-radius: var(--radius-m); background: var(--color-raised); font: inherit; color: var(--color-text); outline: none; }
+.you-edit:focus { border-color: var(--color-accent); }
+/* 压过的地方：一条细线，点开看摘要 */
+.compact-mark { margin: 26px 0 4px; }
+.compact-line { display: flex; align-items: center; gap: 10px; width: 100%; color: var(--color-text-4); transition: color .2s; }
+.compact-line i { flex: 1; height: 1px; background: repeating-linear-gradient(90deg, var(--color-line-2) 0 4px, transparent 4px 8px); }
+.compact-line:hover, .compact-mark.is-open .compact-line { color: var(--color-text-2); }
+.compact-sum { margin-top: 10px; padding: 12px 16px; border-radius: var(--radius-m); background: var(--color-tint); font-size: var(--text-ui); color: var(--color-text-3); animation: pith-menu-in .24s var(--out) both; --menu-dy: -4px; --menu-clip: inset(0 0 70% 0 round var(--radius-m)); }
+.compact-sum .pith-p { font-size: var(--text-item); }
+@media (prefers-reduced-motion: reduce) { .compact-sum { animation: none; } }
+/* 反方（3.4.0 第 4 期，对峙 Hook）：回答下面左边一道细线隔开；块头一行小字，几轮时每轮前面一个数字；块尾「再来一轮」 */
+.rebut { margin-top: var(--space-5); padding-left: var(--space-4); border-left: 2px solid var(--color-line-2); }
+.rebut-h { font-size: var(--text-small); color: var(--color-text-3); }
+.rebut .pith-p { font-size: var(--text-item); color: var(--color-text-2); }
+.rebut-round { display: flex; gap: var(--space-3); }
+.rebut-n { flex: none; padding-top: var(--space-4); font-size: var(--text-small); color: var(--color-text-4); }
+.rebut-body { flex: 1; min-width: 0; }
+.rebut-more { display: inline-flex; align-items: center; gap: var(--space-2); margin-top: var(--space-4); font-size: var(--text-small); }
+.msg.is-live .pith-p.is-writing::after { content: ""; display: inline-block; width: 2px; height: 1.05em; margin-left: 3px; vertical-align: -2px; background: var(--color-accent); animation: live-caret 1s steps(2) infinite; }
+@keyframes live-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .msg.is-live .pith-p.is-writing::after { animation: none; } }
+.live-stop { margin-top: 14px; }
+.comp-stop { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--color-tint); transition: background .2s, transform .3s var(--spring); }
+.comp-stop:hover { background: var(--color-line-2); transform: scale(1.06); }
+.comp-stop i { width: 11px; height: 11px; border-radius: 2px; background: var(--color-text); }

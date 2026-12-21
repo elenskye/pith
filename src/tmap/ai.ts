@@ -3,7 +3,7 @@ export { numberRefs, typing } from "../aside/refs.ts";
 
 /** 小窗在舞台里的位置和大小（像素，相对舞台左上角） */
 export type Box = { x: number; y: number; w: number; h: number };
-export const boxMin = { w: 280, h: 220 };
+const boxMin = { w: 280, h: 220 };
 export const boxKey = "pith.map.ai";
 export const pinKey = "pith.map.ai.pin";
 

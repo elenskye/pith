@@ -1,59 +1,44 @@
 //! App 里的工具环境（2.0.0 第 13 期从 `run` 拆出来）：Agent 的工具碰到的外面——数据库、本机模型、联网、项目、
 //! ASK 卡的闸门。不碰 Tauri 的部分 App 和真实验收共用；造引擎工具、联网工具的几个要 `AppHandle`。
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+#[cfg(test)]
 use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use crate::AppHandle;
 use tauri::Manager;
 
-use super::run::{LiveView, Signal, Slot, held, reply_body, save_reply};
+use super::run::{LiveView, Signal, Slot, held};
 use super::{refs, store};
 use crate::AppState;
 use crate::gateway::keys;
-use crate::harness::ask::{Answer, Gate, Reply};
-use crate::harness::tools::{Env, LibHit, Toolbox};
-use crate::harness::{self, AskCard, Asked, Ending, Step};
+use crate::harness::ask::{Gate, Reply};
+#[cfg(test)]
+use crate::harness::ask::Answer;
+use crate::harness::tools::Env;
+#[cfg(test)]
+use crate::harness::tools::Toolbox;
+use crate::harness::{self, AskCard};
+
+mod gate;
+mod host;
+mod library;
+mod project_write;
+
+pub use gate::ChatGate;
+use gate::decide_card;
+use host::web_images;
+pub use library::{search_library, describe_item};
+pub(crate) use library::{with_pdfs, item_pdfs};
+pub(crate) use project_write::attachment_kept;
 
 
-/// 文献库里搜条目（只要条目，不要独立附件、笔记）
-pub fn search_library(c: &rusqlite::Connection, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
-    let mut q = crate::library::ListQuery::of(crate::library::Scope::All);
-    q.q = query.trim().to_string();
-    Ok(crate::library::items_list(c, &q)?
-        .into_iter()
-        .filter(|r| r.kind == "item")
-        .take(limit)
-        .map(|r| LibHit { id: r.id, title: r.title.unwrap_or_default(), creator: r.first_creator.map(|c| if r.creator_count > 1 { format!("{c} 等") } else { c }).unwrap_or_default(), year: r.year, container: r.container_title.unwrap_or_default(), item_type: r.item_type.unwrap_or_default(), ..Default::default() })
-        .collect())
-}
-
-/// 一个条目的详情，写成给模型看的几行
-pub fn describe_item(c: &rusqlite::Connection, id: i64) -> Result<String, String> {
-    let d = crate::library::item_get(c, id).map_err(|_| format!("文献库里没有条目 {id}。"))?;
-    let mut lines = vec![format!("[条目 {}] {}", d.id, d.title.clone().unwrap_or_default()), format!("类型：{}", d.item_type)];
-    if !d.creators.is_empty() {
-        lines.push(format!("作者：{}", d.creators.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join("；")));
-    }
-    for (k, v) in [("日期", &d.date), ("出处", &d.container_title), ("DOI", &d.doi), ("ISBN", &d.isbn), ("语言", &d.language)] {
-        if let Some(v) = v.as_ref().filter(|v| !v.trim().is_empty()) {
-            lines.push(format!("{k}：{v}"));
-        }
-    }
-    if !d.tags.is_empty() {
-        lines.push(format!("标签：{}", d.tags.join("、")));
-    }
-    lines.push(format!("附件 {} 个，笔记 {} 条", d.attachments.len(), d.notes.len()));
-    if let Some(a) = d.abstract_text.as_ref().filter(|a| !a.trim().is_empty()) {
-        lines.push(format!("摘要：{}", a.chars().take(3000).collect::<String>()));
-    }
-    if d.deleted_at.is_some() {
-        lines.push("（这一条在回收站里）".into());
-    }
-    Ok(lines.join("\n"))
-}
+/// 一次知识库检索最多附几页的页图
+pub const PAGE_IMAGES: usize = 8;
 
 /// 接着答的一回（ASK 卡、确认卡之后）：这条回答已经记下的改草稿行（稿名 → 日志条目），
 /// 后面接着改同一份稿并进原来那一条（`decks::Who::merge` 按日志编号认，稿中途改了名也并得上；
@@ -95,65 +80,6 @@ pub struct ChatEnv<'a> {
     pub deck_entries: Mutex<std::collections::HashMap<String, String>>,
     /// 这段对话的标题（别的对话等笔时写在状态行上）
     pub title: String,
-}
-
-/// App 里的闸门：卡片给界面（`LiveView::ask`）、存进库，等站主
-pub struct ChatGate<'a> {
-    pub conv: String,
-    pub view: Arc<Mutex<LiveView>>,
-    pub signal: Slot,
-    /// 这一回存成的那条消息（接着开的一回一开始就有）
-    pub message: Mutex<Option<i64>>,
-    pub label: String,
-    pub toolbox: &'a Toolbox,
-}
-
-impl ChatGate<'_> {
-    /// 等站主：`Some(回答)`，或者没在等了（点停、没回答直接说了别的）
-    ///
-    /// 卡进门先清掉槽里剩的（上一张卡迟到的回答不能算到这一张头上）；挂卡、取回答、收卡都在 `view` 的锁里，
-    /// `Runs::signal` 也先拿这把锁：回答要么交给它冲着的那张卡，要么不交
-    pub(crate) fn wait(&self, card: &AskCard, cancel: &AtomicBool) -> Option<Signal> {
-        wait_card(&self.view, &self.signal, card, cancel)
-    }
-
-    /// Pith 自己出的确认卡（花钱、Word 开着的那份的改动、撤销冲突）不存库，只在这一回里等。站主没答、直接说了别的：
-    /// 这一回跟着停（不然它当成「不要」接着往下做，站主的新一句却在等它收尾）
-    pub(crate) fn decide(&self, card: &AskCard, cancel: &AtomicBool) -> Option<Answer> {
-        decide_card(&self.view, &self.signal, card, cancel)
-    }
-}
-
-fn wait_card(view: &Arc<Mutex<LiveView>>, signal: &Slot, card: &AskCard, cancel: &AtomicBool) -> Option<Signal> {
-    let mut card = card.clone();
-    card.stamp();
-    {
-        let mut v = held(view);
-        *held(signal) = None;
-        v.ask = Some(card);
-    }
-    loop {
-        {
-            let mut v = held(view);
-            let got = held(signal).take();
-            if got.is_some() || cancel.load(Ordering::SeqCst) {
-                v.ask = None;
-                return got;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(80));
-    }
-}
-
-fn decide_card(view: &Arc<Mutex<LiveView>>, signal: &Slot, card: &AskCard, cancel: &AtomicBool) -> Option<Answer> {
-    match wait_card(view, signal, card, cancel) {
-        Some(Signal::Answer(a)) => Some(a),
-        Some(Signal::Retire) => {
-            cancel.store(true, Ordering::SeqCst);
-            None
-        }
-        None => None,
-    }
 }
 
 impl ChatEnv<'_> {
@@ -207,271 +133,6 @@ pub fn engine_kit(app: &AppHandle, scope: crate::engines::Scope) -> crate::engin
     });
     let meter = real.then(|| crate::gateway::port_meter::Meter::new(&state.paths.root, crate::agent::budget(&state)));
     crate::engines::Caller { catalog: crate::engines::catalog(), resolve, mathpix, meter, images: state.paths.chat_images.clone(), ledger: crate::engines::ledger_of(&state.paths.root, real) }
-}
-
-/// 文献库搜索的结果加上每条的 PDF 编号、PDF 里命中的页（给模型看）
-pub(crate) fn with_pdfs(c: &rusqlite::Connection, query: &str, mut hits: Vec<LibHit>) -> Result<Vec<LibHit>, String> {
-    let pages = if query.trim().is_empty() { Vec::new() } else { crate::pdf::index::search(c, query, 30).unwrap_or_default() };
-    for h in &mut hits {
-        h.pdfs = item_pdfs(c, h.id)?;
-        for p in pages.iter().filter(|p| p.item_id == Some(h.id)).take(3) {
-            let label = p.label.as_deref().filter(|l| *l != p.page.to_string()).map(|l| format!("（印刷页 {l}）")).unwrap_or_default();
-            h.pages.push(format!("{} 第 {} 页{label}：{}", crate::pdf::tools::file_id(p.attachment_id), p.page, p.snippet));
-        }
-    }
-    Ok(hits)
-}
-
-/// 一条文献的 PDF：「PDF-12（23 页）」；还没读完的说一声
-pub(crate) fn item_pdfs(c: &rusqlite::Connection, item: i64) -> Result<Vec<String>, String> {
-    let ready = crate::pdf::store::ready(c);
-    let sql = if ready {
-        format!("SELECT x.attachment_id, t.pages, t.status FROM ({}) x LEFT JOIN pdftext.files t ON t.sha256 = x.sha256 WHERE x.item_id = ?1 ORDER BY x.attachment_id", crate::pdf::store::LIBRARY_PDFS)
-    } else {
-        format!("SELECT x.attachment_id, NULL, NULL FROM ({}) x WHERE x.item_id = ?1 ORDER BY x.attachment_id", crate::pdf::store::LIBRARY_PDFS)
-    };
-    let mut st = c.prepare(&sql).map_err(crate::common::err)?;
-    let rows = st
-        .query_map([item], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<String>>(2)?)))
-        .map_err(crate::common::err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(crate::common::err)?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, pages, status)| {
-            let what = match (status.as_deref(), pages) {
-                (Some("done"), Some(n)) => format!("{n} 页"),
-                (Some("locked"), _) => "要密码，读不了".into(),
-                (Some("failed"), _) => "打不开".into(),
-                _ => "后台还没读完，字可能搜不全".into(),
-            };
-            format!("{}（{what}）", crate::pdf::tools::file_id(id))
-        })
-        .collect())
-}
-
-impl ChatEnv<'_> {
-    /// 等着时先存一份（App 退出了卡片还在）：这一回到现在的样子存成一条消息、卡片和这一批的结果存进 `chat_asks`
-    fn keep(&self, g: &ChatGate, gate: &Gate) -> Result<(), String> {
-        let mut o = gate.out.clone();
-        o.asks.push(Asked { card: gate.card.clone(), call_id: gate.call_id.into(), answer: None, retired: false });
-        o.waiting = true;
-        o.ending = Ending::Asked;
-        o.text = harness::answer_text(&o.turns, g.toolbox);
-        let now = crate::text::now_iso();
-        let results = serde_json::to_value(gate.results).map_err(crate::common::err)?;
-        let card = serde_json::to_value(gate.card).map_err(crate::common::err)?;
-        // 快照在库的锁外面拍（要跑 git）
-        let undo = self.undo.as_ref().and_then(|u| u.finish());
-        let at = self.state.with_db(|c| {
-            // 消息和卡一起存：只存下一半（有消息没卡）的话，站主看到一张答不了的卡
-            let tx = crate::common::Tx::begin(c)?;
-            let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
-            // 号照这一支的表接着编（2.0.3）：先存过的那一条不算（整条重写）
-            let mut turn = super::numbers::Turn::load(c, &g.conv, *message)?;
-            let cites = turn.cites(c, &super::body::cite_text(&o))?;
-            let kept = turn.kept();
-            let mut body = reply_body(
-                &o,
-                &g.label,
-                &cites,
-                &kept,
-            );
-            if let Some(r) = &undo {
-                body["undo"] = json!(r);
-            }
-            let id = save_reply(c, &g.conv, store::ASSISTANT, *message, &body, &now)?;
-            store::pending_put(c, &g.conv, &store::Pending { message: id, call_id: gate.call_id.into(), card, results }, &now)?;
-            tx.commit()?;
-            *message = Some(id);
-            store::position_of(c, id)
-        })?;
-        // 界面：这一回接着写进存下的那条，对话刷新以后不再单画它（库的锁外面拿 view 的锁）
-        if let Ok(mut v) = g.view.lock() {
-            v.into = Some(at);
-        }
-        Ok(())
-    }
-
-    /// 引擎说要先问的花钱：一张「允许 / 不要」的卡，只在这一回里等（不存：点停、关了 App 就当「不要」）
-    fn confirm(&self, card: &AskCard) -> bool {
-        let Some(g) = &self.gate else { return false };
-        g.decide(card, self.cancel).is_some_and(|a| harness::ask::allowed(&a))
-    }
-
-    /// Pith 自己要先问的（撤销冲突）：同样只在这一回里等，交回点的那一项
-    fn choose(&self, card: &AskCard) -> Option<String> {
-        let g = self.gate.as_ref()?;
-        g.decide(card, self.cancel).and_then(|a| harness::ask::picked(&a))
-    }
-
-    /// 改文件之前先拿这个项目的笔：同一个项目同时只让一回改文件，别的对话拿着就等（2.0.0 第 7 期）
-    fn hold(&self) -> Result<(), String> {
-        let (Some(p), Some(conv)) = (self.project.as_ref(), self.conversation.as_deref()) else { return Ok(()) };
-        let mut pen = held(&self.pen);
-        if pen.is_some() {
-            return Ok(());
-        }
-        let waiting = |other: &str| {
-            if let Some(g) = &self.gate
-                && let Ok(mut v) = g.view.lock()
-            {
-                v.steps.push(Step::new("bg", format!("等「{other}」改完这个项目的文件")));
-            }
-        };
-        *pen = Some(crate::project::workers::take(&p.uid, conv, &self.title, self.cancel, &waiting)?);
-        Ok(())
-    }
-
-    /// `read_notebook`、撤销（`project::act`）；撤销要问站主的弹卡（`choose`）。
-    /// 普通对话（没有项目）只有撤销，撤的是写进 Studio 的那几行，项目文件那一半没有
-    fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files, interactive: bool) -> Result<crate::project::act::Said, String> {
-        let conv = self.conversation.as_deref().ok_or(if self.project.is_some() { "这段对话不在项目里。" } else { "这里撤销不了。" })?;
-        let _write = if name == "undo_round" {
-            let write = held(&self.file_write);
-            if self.cancel.load(Ordering::SeqCst) {
-                return Err("已停止。".into());
-            }
-            self.hold()?;
-            Some(write)
-        } else { None };
-        let none = crate::project::undo::Recorder::new(&self.state.paths.root, self.project.as_ref().map_or(conv, |p| p.uid.as_str()), Vec::new());
-        let files_too = self.project.is_some();
-        let last = || self.state.with_db(|c| store::last_step_of(c, conv, files_too));
-        let mark = |id: i64| self.state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
-        let undo_change = |change: &str| super::perms::undo_change(self.state, conv, change);
-        let choose = |card: &AskCard| self.choose(card);
-        let act = crate::project::act::Act {
-            files,
-            data: &self.state.paths.root,
-            recorder: self.undo.as_ref().unwrap_or(&none),
-            choose: interactive.then_some(&choose),
-            images: &self.state.paths.chat_images,
-            last_step: &last,
-            mark_undone: &mark,
-            undo_change: &undo_change,
-        };
-        crate::project::act::call(&act, name, input, vision)
-    }
-
-    /// Word 正开着 `open` 这份时的 Word 写工具（`super::opened`）：先预览出改动卡，站主勾了、Word 里关了这份才真写。
-    /// 问不了站主的不写；卡出来以后这份被存过的，重新预览、重新出卡
-    fn engine_shown(&self, caller: &crate::engines::Caller, f: &crate::project::read::Files, name: &str, input: &Value, vision: bool, open: &std::path::Path) -> Result<crate::engines::Said, String> {
-        use super::opened;
-        let stop = || self.cancel.load(Ordering::SeqCst);
-        let confirm = |card: &AskCard| self.confirm(card) && crate::engines::has(name);
-        let label = open.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let no = || format!("{label} 在 Word 里开着，站主没要这次的修改，文件没改。别换个法子再改，要改先问清楚他要什么。");
-        let Some(g) = &self.gate else { return Err(format!("{label} 在 Word 里开着，改之前要给站主看，这里问不了站主，没改。")) };
-        let mut look = input.clone();
-        look["check_only"] = json!(true);
-        loop {
-            let was = std::fs::read(open).ok();
-            let seen = caller.call(name, &look, vision, &stop, Some(&confirm))?;
-            let mut card = opened::card(name, &label, &seen.data, &seen.text);
-            loop {
-                let a = g.decide(&card, self.cancel).ok_or_else(no)?;
-                let checked: Vec<String> = if a.skipped { Vec::new() } else { card.changes.iter().filter(|c| a.checked.contains(&c.id)).map(|c| c.id.clone()).collect() };
-                let real = opened::narrow(&card, input, &checked).ok_or_else(no)?;
-                if !crate::engines::has(name) {
-                    return Err(harness::perms::disabled(name));
-                }
-                // Word 里还开着：先不写，等站主关了再点
-                if opened::open_in_office(open) {
-                    card.title = opened::CLOSE_FIRST.into();
-                    // 再出的卡保住站主勾过的
-                    card.checked = checked.clone();
-                    continue;
-                }
-                // 卡出来以后这份被存过：照现在的样子重新预览
-                if std::fs::read(open).ok() != was {
-                    break;
-                }
-                let mut said = caller.call(name, &real, vision, &stop, Some(&confirm))?;
-                attachment_kept(f, input, &said)?;
-                // 站主刚在改动卡上点过头：只拍快照，不再问撤不撤得回
-                let (placed, artifacts) = crate::project::write::place(f, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|_| {
-                    if !crate::engines::has(name) {
-                        return Err(harness::perms::disabled(name));
-                    }
-                    self.studio_kept(f)?;
-                    self.before_change();
-                    Ok(())
-                })?;
-                said.text = format!("{}\n{}\n\n{}", opened::said_of(&card, &checked), said.text.trim_end(), self.noted(placed));
-                said.artifacts = artifacts;
-                said.outputs.clear();
-                return Ok(said);
-            }
-        }
-    }
-
-    /// 拍快照时出的状况（哪个文件夹没拍成、哪些嵌套仓库不在快照里）接在写进项目的那句后面，只说一次
-    fn noted(&self, placed: String) -> String {
-        let notes = self.undo.as_ref().map(|u| u.take_notes()).unwrap_or_default();
-        if notes.is_empty() { placed } else { format!("{placed}\n（快照：{}）", notes.join("")) }
-    }
-
-    /// 改文件之前拍「之前」的快照
-    fn before_change(&self) {
-        if let Some(u) = &self.undo {
-            u.ensure();
-        }
-    }
-
-    /// 引擎写回项目之前（[`crate::project::write::place`]）：拍快照，再看这一回的快照盖不盖得住要换掉的那几份
-    /// （被忽略的、没有 git 时没有记录器的盖不住）。盖不住就是撤不回的改动（规则 4）：子代理不写；
-    /// 主对话照不能撤的写工具（`harness::perms`：只给 Ask）先出改动卡，站主勾了才写
-    fn before_write(&self, f: &crate::project::read::Files, replaced: &[std::path::PathBuf], tool: &str, interactive: bool) -> Result<(), String> {
-        self.studio_kept(f)?;
-        self.before_change();
-        let bare: Vec<String> = replaced.iter().filter(|p| !self.undo.as_ref().is_some_and(|u| u.covers(p))).map(|p| f.rel(p)).collect();
-        if bare.is_empty() {
-            return Ok(());
-        }
-        let names = bare.join("、");
-        if !interactive {
-            return Err(format!("{names} 不在快照里，这次改动撤不回来，要站主确认，子代理做不了；写进交回的建议，由主模型来问。文件没改。"));
-        }
-        let no = || format!("{names} 不在快照里，改了撤不回来，站主没要这次的修改，文件没改。别换个法子再改，要改先问清楚他要什么。");
-        let Some(g) = &self.gate else { return Err(format!("{names} 不在快照里，改了撤不回来，这里问不了站主，没改。")) };
-        let changes = bare
-            .iter()
-            .enumerate()
-            .map(|(i, n)| harness::perms::ChangeItem { id: (i + 1).to_string(), target: n.clone(), field: "撤不回".into(), ..Default::default() })
-            .collect();
-        let card = AskCard { kind: harness::perms::CHANGE.into(), tool: tool.into(), title: format!("{} · 撤不回", crate::text::short(&bare[0], 24)), changes, whole: true, ..Default::default() };
-        let a = g.decide(&card, self.cancel).ok_or_else(no)?;
-        if a.skipped || a.checked.is_empty() {
-            return Err(no());
-        }
-        if !crate::engines::has(tool) {
-            return Err(harness::perms::disabled(tool));
-        }
-        self.studio_kept(f)
-    }
-
-    /// 项目写回提交前：Studio 还是这一回开始时那一个（项目的边界、封着的 `Decks/` 都按它判过）
-    fn studio_kept(&self, f: &crate::project::read::Files) -> Result<(), String> {
-        match &f.studio {
-            Some(s) if self.state.studio() != *s => Err("Studio 换了位置，重新来一次。".into()),
-            _ => Ok(()),
-        }
-    }
-}
-
-/// 经 `ATT-n` 调的写工具没写 save_as、会换掉原件：原件在项目能改的地方就退回（附件只读），说清它在项目里的路径。
-/// 原件在项目外的照旧另存进主文件夹（`project::write::place`）
-pub(crate) fn attachment_kept(f: &crate::project::read::Files, input: &Value, said: &crate::engines::Said) -> Result<(), String> {
-    let Some(id) = input.get("file").and_then(Value::as_str).map(str::trim).filter(|id| id.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("ATT-"))) else { return Ok(()) };
-    let Some(src) = said.source.as_deref().filter(|_| said.save_as.is_none() && said.outputs.len() == 1) else { return Ok(()) };
-    let ext = |p: &std::path::Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
-    if src.is_file() && ext(src) == ext(std::path::Path::new(&said.outputs[0].filename))
-        && f.resolve_write(&src.to_string_lossy()).is_ok_and(|p| p == src)
-    {
-        return Err(format!("{id} 只读；它是项目里的 `{}`，要改用这个路径。", f.rel(src)));
-    }
-    Ok(())
 }
 
 impl Env for ChatEnv<'_> {
@@ -776,160 +437,6 @@ impl Env for ChatEnv<'_> {
     }
 }
 
-impl ChatEnv<'_> {
-    pub(crate) fn pith_in(
-        &self, name: &str, input: &Value, interactive: bool, api_model: &str,
-        map: Option<&crate::maps::ai::Scope<'_>>,
-    ) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-        let host = ChatHost { env: self, interactive, api_model };
-        let ctx = crate::pith_tools::Ctx {
-            state: self.state,
-            client: crate::pith_tools::Client::pith(),
-            origin: crate::pith_tools::Origin::Local,
-            conversation: self.conversation.as_deref(),
-            host: Some(&host),
-            map,
-        };
-        crate::pith_tools::call(name, input, &ctx)
-    }
-
-    /// `pith_search` 命中的原文：出自文献库 PDF 的那几页的页图（站主 2026-11-29 定，1.3.2 放开到 8 张），
-    /// 再加命中的段落旁边的图、命中的图片材料，合起来最多 `PAGE_IMAGES` 张
-    fn page_images(&self, data: &Value) -> (Vec<crate::gateway::images::Image>, String) {
-        let mut images = Vec::new();
-        let mut notes = Vec::new();
-        let pages: Vec<(i64, i64)> = data["pages"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_i64()?, p[1].as_i64()?))).collect();
-        // 程序自己画（不走 engine 命令）
-        let paths = self.state.paths.clone();
-        for (a, page) in pages.iter().take(PAGE_IMAGES) {
-            let Ok(path) = self.state.with_db(|c| crate::pdf::tools::library_pdf(c, &paths, *a)) else { continue };
-            if let Ok(image) = crate::pdf::tools::page_image(&path, *page, &crate::pdf::tools::file_id(*a), &paths.chat_images) {
-                images.push(image);
-            }
-        }
-        if !images.is_empty() {
-            let shown = images.iter().map(|i: &crate::gateway::images::Image| i.label.as_str()).collect::<Vec<_>>().join("、");
-            notes.push(format!("（附了 {shown} 的页图：段落在那一页上的样子，图表、公式看图。）"));
-        }
-        let pictures: Vec<crate::kb::images::Picture> = data["pictures"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|p| Some(crate::kb::images::Picture { kind: if p["kind"] == "web" { "web" } else { "kb" }, id: p["id"].as_i64()?, caption: p["caption"].as_str().unwrap_or_default().to_string() }))
-            .collect();
-        if !pictures.is_empty() && images.len() < PAGE_IMAGES {
-            let room = PAGE_IMAGES - images.len();
-            let (root, dir) = (self.state.paths.root.clone(), self.state.paths.chat_images.clone());
-            let got: Vec<crate::gateway::images::Image> = self
-                .state
-                .with_db(|c| Ok(pictures.iter().take(room).filter_map(|p| crate::kb::images::for_model(c, &root, &dir, p, &if p.caption.is_empty() { "原文中的图".to_string() } else { format!("原文中的图：{}", p.caption) })).collect()))
-                .unwrap_or_default();
-            if !got.is_empty() {
-                let shown = got.iter().map(|i| i.label.as_str()).collect::<Vec<_>>().join("、");
-                notes.push(format!("（附了命中的段落旁边的图：{shown}。）"));
-                images.extend(got);
-            }
-        }
-        (images, notes.join("\n"))
-    }
-
-    /// 排版工具的文件：`FILE-3`、`PDF-12`、项目里的文件、Studio 里的
-    fn format_path(&self, raw: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
-        use crate::format::tools::{self, ToolErr};
-        let studio = self.state.studio();
-        let original = |path: std::path::PathBuf, roots: &[std::path::PathBuf]| tools::resolve_original(&studio, path, roots);
-        let s = raw.trim();
-        if s.is_empty() || s.contains('\0') {
-            return Err(ToolErr::Invalid("文件路径不能为空。".into()));
-        }
-        if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))
-            && let Ok(n) = n.trim().parse::<i64>()
-            && n > 0
-        {
-            let p = self.state.with_db(|c| crate::kb::files::tool_file(c, &self.state.paths.root, n)).map_err(ToolErr::Rejected)?;
-            return original(p, &[studio.sources(), studio.library()]);
-        }
-        if let Some(n) = s.strip_prefix("PDF-").or_else(|| s.strip_prefix("pdf-"))
-            && let Ok(n) = n.trim().parse::<i64>()
-            && n > 0
-        {
-            let p = self.state.with_db(|c| crate::pdf::tools::library_pdf(c, &self.state.paths, n)).map_err(ToolErr::Rejected)?;
-            return original(p, &[studio.library()]);
-        }
-        if let Some(f) = self.files.as_deref()
-            && let Ok(real) = f.resolve(s)
-        {
-            if real.is_dir() {
-                return Err(ToolErr::Invalid(format!("{s} 是文件夹，不是文件。")));
-            }
-            return Ok((real.clone(), studio.rel(&real)));
-        }
-        let expanded = if let Some(rest) = s.strip_prefix("~/") { crate::project::home().join(rest) } else { std::path::PathBuf::from(s) };
-        let rel = if expanded.is_absolute() { studio.rel(&expanded) } else { Some(s.to_string()) };
-        if let Some(rel) = rel
-            && studio.abs(&rel).is_some()
-            && let Ok(Some((path, meta))) = crate::studio_index::current(&studio, &rel)
-            && meta.is_file()
-        {
-            return Ok((path, Some(rel)));
-        }
-        Err(ToolErr::Rejected(format!("找不到 {s}，或路径不在允许范围内（支持 FILE-n、PDF-n、项目文件或 Studio 里的文件）。")))
-    }
-}
-
-/// 对话里调 Pith 自有工具时交给它的：这段对话的联网工具、停的标记、排版认的文件和确认卡
-struct ChatHost<'a, 'b> {
-    env: &'a ChatEnv<'b>,
-    interactive: bool,
-    api_model: &'a str,
-}
-
-impl crate::pith_tools::Host for ChatHost<'_, '_> {
-    fn deck_file(&self, raw: &str) -> Result<std::path::PathBuf, String> {
-        let caller = self.env.engine.get_or_init(|| (self.env.make_engine)());
-        (caller.resolve)(raw)
-    }
-    fn api_model(&self) -> Option<&str> {
-        Some(self.api_model)
-    }
-
-    fn web(&self) -> &crate::web::Web {
-        self.env.web(self.interactive)
-    }
-
-    fn cancel(&self) -> &AtomicBool {
-        self.env.cancel
-    }
-
-    fn backfill(&self) {
-        (self.env.backfill)()
-    }
-
-    fn resolve(&self, raw: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
-        self.env.format_path(raw)
-    }
-
-    fn check_write(&self, path: &std::path::Path) -> Result<(), crate::format::tools::ToolErr> {
-        if let Some(files) = self.env.files.as_deref() {
-            // 项目挂载的文件夹以项目写权限为准，哪怕也在 Studio 内。
-            let parent = path.parent().unwrap_or(path);
-            let real = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
-            if files.inside(&real) {
-                files.resolve_write(&path.to_string_lossy()).map_err(crate::format::tools::ToolErr::Rejected)?;
-                self.env.before_change();
-            }
-        }
-        Ok(())
-    }
-
-    fn confirm(&self, card: &AskCard) -> Option<Vec<String>> {
-        let g = self.env.gate.as_ref().filter(|_| self.interactive)?;
-        // 仅在本轮等待。重启或中止都视为取消，保存还未开始。
-        let a = g.decide(card, self.env.cancel)?;
-        if a.skipped { None } else { Some(a.checked) }
-    }
-}
-
 /// App 里交给 engine-web 的密钥：parallel / qianfan / openalex / deepseek / tavily，走 `gateway::keys`；Host 按工具限制 Tavily
 struct AppKeys(AppHandle);
 
@@ -997,17 +504,6 @@ pub(crate) fn map_web_kit(app: &AppHandle, seen: Vec<String>) -> crate::web::Web
         any_url: false,
     })
     .billed_as(crate::agent::usage::PURPOSE_MAP_AI)
-}
-
-/// 一次知识库检索最多附几页的页图
-pub const PAGE_IMAGES: usize = 8;
-
-/// 对话里给能看图的模型的：`pith_web_fetch` 读到的那几段旁边的图（已经下好的）
-fn web_images(web: &crate::web::Web, state: &AppState, data: &Value, cancel: &std::sync::atomic::AtomicBool) -> Vec<crate::gateway::images::Image> {
-    let blocks: Vec<i64> = data["blocks"].as_array().into_iter().flatten().filter_map(|b| b.as_str()?.trim_start_matches('W').parse().ok()).collect();
-    let site = data["site"].as_str().unwrap_or_default();
-    let Ok(images) = crate::web::fetch_images(web, state, &blocks, cancel) else { return Vec::new() };
-    images.iter().filter_map(|im| crate::web::for_model(web, im, &format!("{site} 的图：{}", im.words()))).collect()
 }
 
 #[cfg(test)]

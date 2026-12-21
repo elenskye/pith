@@ -31,7 +31,7 @@ pub const CITE_PREFIX: &str = "pith:cite:";
 pub const BIB_TAG: &str = "pith:bibliography";
 
 /// 书目里还没有条目时显示的文字
-pub const EMPTY_BIBLIOGRAPHY: &str = "（暂无引文）";
+pub const EMPTY_BIBLIOGRAPHY: &str = "(No citations yet)";
 
 /// tag 对应的引文 ID
 pub fn citation_id(tag: &str) -> Option<&str> {

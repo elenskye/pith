@@ -1,7 +1,7 @@
 /*
- * 设置 › 导入（1.2.0 第 6 期照 R1 重画）：入口卡、预览、报告、导入记录用 app.css 里设置的 .st-* 那一套；
+ * 设置 › 导入（1.2.0 第 6 期照 R1 重画）：入口卡、预览、报告、导入记录用 settings-parts.css 里设置的 .st-* 那一套；
  * 这里只放导入自己的几样：返回、几个大数字、提示块、问题清单（两张核对表是共用的 Checks，样子在 st-word.css 的 .st-fold）。只用 vendor/pith 的变量。
- * 这个文件跟着 ImportPage.tsx 进来，排在 app.css 前面；要压过那边的类就多写一层选择器。
+ * 这个文件跟着 ImportPage.tsx 进来，排在 settings-parts.css 前面；要压过那边的类就多写一层选择器。
  */
 .imp-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .imp-head .set-h3 { margin: 0; }

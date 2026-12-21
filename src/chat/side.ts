@@ -3,7 +3,7 @@
 import type { ChatCite } from "@/shared/ipc";
 
 /** 资料点了跳哪：照页边注的顺序，能在阅读器里看的先看，再是原文面板、网页、文献库 */
-export type Jump =
+type Jump =
   | { kind: "read"; attachment: number; page?: number; passage?: number }
   | { kind: "file"; file: number; page?: number; passage?: number }
   | { kind: "source"; material: string; passage: number | null }
@@ -21,7 +21,7 @@ export function jumpOf(c: ChatCite): Jump | null {
 }
 
 /** 浮出栏的宽、离正文多远（和页边注一样：270、32），再留一点边 */
-export const SIDE_W = 270;
+const SIDE_W = 270;
 export const SIDE_GAP = 32;
 const SIDE_EDGE = 16;
 

@@ -66,7 +66,7 @@
 ## 引擎
 
 - 编译进 App 的 agent-engine 统一钉 `v1.6.0`（`src-tauri`、`crates/concept-engine`、`crates/pith-word`）。包为 engine-core、engine-pdf（`pdfium`、`fake`）、engine-web（`render`）、engine-txt、engine-excel、engine-word、engine-ppt；测试另开 PDF、Word 的 `samples`。改钉规矩见 CLAUDE.md 规则 10。
-- 模型工具经 `engines.rs` 调装好的 `engine`（最低 1.6.0），上下文带调用方、读文件范围、密钥、账本底和覆盖项；输入文件编号映射真路径，输出的临时路径换回编号。
+- 模型工具经 `engines/` 调装好的 `engine`（最低 1.6.0），上下文带调用方、读文件范围、密钥、账本底和覆盖项；输入文件编号映射真路径，输出的临时路径换回编号。
 - 文件写工具在项目对话及其子代理中提供，子代理不做须确认的写入；演示草稿另走受控层，普通对话也可写。Pith 自有的联网工具替代引擎对应工具，外部付费、路径规则见[引擎决定](decisions/engine.md)。
 - 按次付费用真引擎共用账本，模拟时账本底为数据目录；清单和工具参数压缩约定见[Agent](decisions/agent.md#循环)。
 

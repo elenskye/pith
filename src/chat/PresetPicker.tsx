@@ -17,7 +17,7 @@ export const pricePair = (p: Pick<PresetView, "currency" | "input" | "output">) 
   return `${money(sym, p.input)} / ${money(sym, p.output)}`;
 };
 
-export function presetOptions(status: ModelStatus): Option[] {
+function presetOptions(status: ModelStatus): Option[] {
   return status.presets.map((p) => ({
     value: p.id,
     label: p.name,

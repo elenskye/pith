@@ -32,7 +32,7 @@ const DEFAULTS: Record<ModelProvider, { thinking: ModelThinking; efforts: string
 const THINK: Record<ModelThinking, string> = { always: "一直想", switch: "能关", never: "不想" };
 
 /** 128000 → 128K，393216 → 384K，1048576 → 1M */
-export const tokensK = (n: number) => {
+const tokensK = (n: number) => {
   if (n >= 1_000_000) return `${n % 1_048_576 === 0 ? n / 1_048_576 : Number((n / 1_000_000).toFixed(2))}M`;
   return `${n % 1000 === 0 ? n / 1000 : n % 1024 === 0 ? n / 1024 : Math.round(n / 1000)}K`;
 };

@@ -3,13 +3,13 @@
 import type { IntakeRow, IntakeStatus } from "@/shared/ipc";
 
 /** 只收这三种：PDF 进库，BibTeX / RIS 读成记录 */
-export const INTAKE_EXT = ["pdf", "bib", "ris"] as const;
+const INTAKE_EXT = ["pdf", "bib", "ris"] as const;
 /** 单个文件超过它不收（和 Rust 一样） */
 export const MAX_UPLOAD = 200 * 1024 * 1024;
 /** 一次拖一个大文件夹最多走这么多个文件 */
-export const MAX_WALK = 2000;
+const MAX_WALK = 2000;
 
-export const extOf = (name: string) => {
+const extOf = (name: string) => {
   const i = name.lastIndexOf(".");
   return i > 0 ? name.slice(i + 1).toLowerCase() : "";
 };
@@ -74,7 +74,7 @@ const ZOTERO_ITEM = [".zotero-ft-cache", ".zotero-ft-info", ".zotero-reader-stat
 
 /** 拖进来的文件夹拿不到路径，按里面的东西认数据目录（CLAUDE.md 规则 4，和 Rust 的 `forbidden` 同样的标志）：
  * 有 zotero.sqlite 的是 Zotero 数据目录，有 Zotero 全文索引的是它的附件文件夹；有 library.db 加 backups/ 或 attachments/ 的是 Pith 的数据目录。整棵跳过 */
-export function dataDirOf(kids: { name: string; isFile: boolean; isDirectory: boolean }[]): "zotero" | "pith" | null {
+function dataDirOf(kids: { name: string; isFile: boolean; isDirectory: boolean }[]): "zotero" | "pith" | null {
   const file = (n: string) => kids.some((k) => k.isFile && k.name === n);
   if (file("zotero.sqlite") || ZOTERO_ITEM.some(file)) return "zotero";
   if (file("library.db") && kids.some((k) => k.isDirectory && (k.name === "backups" || k.name === "attachments"))) return "pith";
@@ -152,7 +152,7 @@ export function dotOf(s: IntakeStatus): "read" | "fill" | "done" | "you" | "fail
 export const searching = (r: IntakeRow) => r.step === "search" && (r.status === "completing" || r.status === "needs_you");
 
 /** 还在做 */
-export const working = (r: IntakeRow) => r.status === "queued" || r.status === "reading" || r.status === "completing";
+const working = (r: IntakeRow) => r.status === "queued" || r.status === "reading" || r.status === "completing";
 
 /** 兜底轮询的窗口：在等再试的行，离再试不到这么久才拉（再远的等 Rust 再试时发的 intake-changed） */
 export const POLL_AHEAD = 10_000;

@@ -9,8 +9,8 @@ export const RING = { cx: VIEW.w / 2, cy: 120, rx: 232, ry: 84 };
 
 /** 图上一站：loop:<id> */
 export type NodeKey = `loop:${string}`;
-export type Pt = { key: NodeKey; x: number; y: number };
-export type Layout = { loop: Pt[]; ring: string; arrow: string };
+type Pt = { key: NodeKey; x: number; y: number };
+type Layout = { loop: Pt[]; ring: string; arrow: string };
 
 /** 几站在椭圆上均匀排开：第一站在左上，顺着左边往下、再从右边上去，圈在顶上合拢 */
 export function ringPoints(n: number): { x: number; y: number }[] {

@@ -46,7 +46,7 @@ grep-regex = "^0.1.14"
 globset = "^0.4.21"
 ureq = { version = "3.5.1", default-features = false, features = ["native-tls", "gzip"] }
 # 引擎（2.0.0 起都在 agent-engine 一个仓库、一个 tag）。模型用的工具不从这里来，走装好的 `engine` 命令
-# （`engine-core` 的 runtime，src/engines.rs）；这里是程序自己调的：阅读器、入库、抓取。
+# （`engine-core` 的 runtime，src/engines/mod.rs）；这里是程序自己调的：阅读器、入库、抓取。
 engine-core = { git = "https://github.com/elenskye/agent-engine", tag = "v1.6.0" }
 # PDF：engine-pdf。`pdfium` 补回取丢的连字（PDFium 静态链接，scripts/pdfium.sh），
 # `fake` 是开发版、模拟模式里的 Mathpix
