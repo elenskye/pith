@@ -903,7 +903,7 @@ fn undo_round_reverses_repeated_studio_edits_and_skips_rotated_logs() {
     let earlier = state.with_db(|c| store::add_message_id(c, &fx.conv, "pith", &json!({"undo": round}), NOW)).unwrap();
     let note = |id, text| crate::notes::store(data, &studio, crate::notes::Edit::Save(id),
         &format!("---\nclaim: 分层抽样\nconfidence: 高\n---\n## 结论\n{text}\n## 依据\n试访记录。"),
-        "Pith", "test", &state.local).unwrap();
+        "Pith", "test", &state.local()).unwrap();
     let first = note(None, "初稿");
     let path = studio.abs(&first.path).unwrap();
     let initial = std::fs::read(&path).unwrap();
@@ -948,7 +948,7 @@ fn plain_chat_mock_loads_undo_round_and_reverts_studio_rows() {
     let earlier = crate::project::undo::Round { project: "p".into(), ..Default::default() };
     state.with_db(|c| store::add_message(c, &fx.conv, "pith", &json!({"text": "改了文件", "undo": earlier}), NOW)).unwrap();
     let saved = crate::notes::store(data, &studio, crate::notes::Edit::Save(None),
-        "---\nclaim: 分层抽样\nconfidence: 高\n---\n## 结论\n初稿\n## 依据\n试访记录。", "Pith", "test", &state.local).unwrap();
+        "---\nclaim: 分层抽样\nconfidence: 高\n---\n## 结论\n初稿\n## 依据\n试访记录。", "Pith", "test", &state.local()).unwrap();
     let path = studio.abs(&saved.path).unwrap();
     state.with_db(|c| store::add_message(c, &fx.conv, "pith", &json!({"changes": [
         {"id": "note", "tool": "pith_save_note", "summary": "存笔记", "undoable": true, "undo": {"kind": "studio", "entry": saved.log_id}}

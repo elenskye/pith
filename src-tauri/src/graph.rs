@@ -258,7 +258,7 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
         };
         if matches!(kind, "report" | "map" | "deck") {
             folders.insert(key.clone());
-            let title = key.split_once('/').map_or(key.as_str(), |(_, name)| name).to_string();
+            let title = if kind == "map" { crate::maps::name_from_path(path) } else { key.split_once('/').map_or(key.as_str(), |(_, name)| name) }.to_string();
             let node = nodes.entry(key.clone()).or_insert(Node { key, kind, title, material: None, item: None, edits: 0, cited: 0, weight: 0, created: f.created.clone() });
             if f.created < node.created {
                 node.created = f.created.clone();

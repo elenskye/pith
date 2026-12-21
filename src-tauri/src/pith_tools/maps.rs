@@ -360,7 +360,7 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let attached = attached.ok_or_else(|| Failure::Invalid("带 q 找段落时，请给导图名 map。".into()))?;
     let found = sources::search(
         ctx.state,
-        &ctx.state.local,
+        &ctx.state.local(),
         &attached,
         q,
         args["limit"].as_u64().unwrap_or(8) as usize,

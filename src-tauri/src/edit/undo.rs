@@ -518,6 +518,47 @@ mod tests {
         assert_eq!(undo(&c, &mut h).unwrap().label.as_deref(), Some("改条目"), "更早的步仍可撤");
     }
 
+    /// 标签没有稳定 uid：删除后复用编号，与撤销删除后改名，可以得到同一份数据。
+    #[test]
+    fn reused_tag_id_and_renamed_restored_tag_cannot_be_distinguished() {
+        let dir = crate::db::tests::temp_dir("undo-reused-tag");
+        let mut c = Connection::open(dir.join("library.db")).unwrap();
+        crate::db::configure(&c).unwrap();
+        crate::db::migrate(&mut c, crate::db::MIGRATIONS, &dir).unwrap();
+        let a = edit::item_create(&c, "book", None).unwrap();
+        let targets = [Target::item(a)];
+        edit::tags_add(&c, &targets, "旧标签").unwrap();
+        let tag = n(&c, "SELECT id FROM tags");
+        let ((), cs) = record(&c, |c| edit::tags_remove(c, &targets, "旧标签").map(|_| ())).unwrap();
+        let forward = cs.unwrap();
+        assert_eq!(n(&c, "SELECT count(*) FROM tags"), 0);
+        let mut h = History::default();
+        let id = h.push("去掉标签", forward.clone(), vec![]);
+
+        // 固定修改时间，模拟两种操作在同一毫秒内完成。
+        let now = "2026-12-21T08:00:00.000Z";
+        for reused in [true, false] {
+            if reused {
+                edit::tags_add(&c, &targets, "新标签").unwrap();
+            } else {
+                edit::tags_remove(&c, &targets, "新标签").unwrap();
+                undo(&c, &mut h).unwrap();
+                edit::tag_rename(&c, tag, "新标签").unwrap();
+            }
+            c.execute("UPDATE items SET updated_at = ?1 WHERE id = ?2", rusqlite::params![now, a]).unwrap();
+            let row: (i64, String, i64, String, String) = c.query_row(
+                "SELECT t.id, t.name, l.item_id, l.kind, i.updated_at FROM tags t JOIN item_tags l ON l.tag_id = t.id JOIN items i ON i.id = l.item_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            ).unwrap();
+            assert_eq!(row, (tag, "新标签".into(), a, "manual".into(), now.into()));
+            // App 重开后只剩对话里的 changeset，两种情况都须保留新标签。
+            assert_eq!(revert(&c, &mut History::default(), &id, &forward, vec![]).unwrap_err(), REVERT_CHANGED);
+            assert_eq!(n(&c, "SELECT count(*) FROM tags WHERE name = '新标签'"), 1);
+            assert_eq!(n(&c, "SELECT count(*) FROM item_tags"), 1);
+        }
+    }
+
     /// 别处（没记下的写入）动过同一条的别的字段：只有修改时间对不上，这一步照撤、照重做，修改时间记成现在
     #[test]
     fn another_field_changed_elsewhere_does_not_block_undo() {

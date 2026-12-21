@@ -17,6 +17,7 @@ pub mod csl_style;
 pub mod docx;
 pub mod fixture;
 pub mod node;
+mod order;
 pub mod plan;
 pub mod store;
 pub mod zotero;
@@ -28,20 +29,17 @@ use serde_json::{Map, Value};
 pub const CITE_PREFIX: &str = "pith:cite:";
 /// 参考文献表（块级控件）的 tag
 pub const BIB_TAG: &str = "pith:bibliography";
-/// Phase 0-B 原型写的旧名：照样识别，刷新时换成新名
-pub const LEGACY_CITE_PREFIX: &str = "rl:cite:";
-pub const LEGACY_BIB_TAG: &str = "rl:bibliography";
 
 /// 书目里还没有条目时显示的文字
 pub const EMPTY_BIBLIOGRAPHY: &str = "（暂无引文）";
 
-/// tag 对应的引文 ID（新旧前缀都认）
+/// tag 对应的引文 ID
 pub fn citation_id(tag: &str) -> Option<&str> {
-    tag.strip_prefix(CITE_PREFIX).or_else(|| tag.strip_prefix(LEGACY_CITE_PREFIX)).filter(|id| !id.is_empty())
+    tag.strip_prefix(CITE_PREFIX).filter(|id| !id.is_empty())
 }
 
 pub fn is_bibliography(tag: &str) -> bool {
-    tag == BIB_TAG || tag == LEGACY_BIB_TAG
+    tag == BIB_TAG
 }
 
 /// 是我们的控件（引文或书目）：Word 外写入与核对都不进它们里面找别的控件
@@ -86,7 +84,7 @@ pub fn runs_text(runs: &[Run]) -> String {
     runs.iter().map(|r| r.text.as_str()).collect()
 }
 
-/// 比较文档现有内容与应有内容用：只比文字与上下标（与 0-B 原型相同）。
+/// 比较文档现有内容与应有内容用：只比文字与上下标。
 pub fn runs_signature(runs: &[Run]) -> String {
     runs.iter()
         .map(|r| if r.sup { format!("^{{{}}}", r.text) } else if r.sub { format!("_{{{}}}", r.text) } else { r.text.clone() })
@@ -154,11 +152,10 @@ mod tests {
     #[test]
     fn tags() {
         assert_eq!(citation_id("pith:cite:abc"), Some("abc"));
-        assert_eq!(citation_id("rl:cite:abc"), Some("abc"));
         assert_eq!(citation_id("pith:cite:"), None);
         assert_eq!(citation_id("other"), None);
-        assert!(is_bibliography("pith:bibliography") && is_bibliography("rl:bibliography"));
-        assert!(is_ours("rl:cite:x") && !is_ours("zotero"));
+        assert!(is_bibliography("pith:bibliography"));
+        assert!(is_ours("pith:cite:x") && !is_ours("zotero"));
     }
 
     #[test]

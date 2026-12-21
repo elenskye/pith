@@ -16,11 +16,12 @@
 
 ## 引文
 
-- 文档里的数据：被删引文的数据不立即清理（Word 撤销能恢复）；复制粘贴出的重复 ID 刷新时换新；数据版本比程序新时只读。
-- 刷新是一个纯函数（`cite::plan`），所有入口共用。
+- 文档里的数据：被删引文的数据不立即清理（Word 撤销能恢复）；复制粘贴出的重复 ID 刷新时换新、不提示（站主改不了什么）；没用过 Pith 的文档点 Refresh 不写数据部件（不然空文档也变成「改过」）；数据版本比程序新时只读。
+- 刷新是一个纯函数（`cite::plan`），所有入口共用。正文、脚注、尾注的引文按阅读顺序编号：沿正文顺序，遇到注码就接入该注里的引文，按注内先后排列。特殊注（分隔符等）跳过；同一注只计一次。含引文但正文无注码的普通注排在最后，按脚注、尾注及注 ID 顺序排列，检查时逐注报告。书目只在正文。**这条顺序有两份实现，改就一起改**：宏的 `Citations`（按注码的字符位置排）、`pith-word` 的 `cite/order.rs`（按注码在 XML 里的先后）。
 - GB/T 7714 顺序编码的「[2]17」：官方 CSL 不出引文页码，**不改 CSL 文件**，在 `src/cite/engine.ts` 补规则（样式清单标 `locator: after-brackets`）。GB/T 著者-出版年制本来不出定位，要页码、段落号用顺序编码或 APA。
-- 分姓、名两栏的中日韩姓名交给排版器前合成全名（正文引文才出「王晓明」不是「王」）；语言字段归一成 `zh-CN` / `en-US`，GB/T 7714 靠它分中英文著录。样式清单只写一份 `src/cite/styles.json`。
-- Zotero 引文转换：只按 Zotero 条目 key 找 `source = 'zotero'` 的条目，**不做 DOI、标题模糊对应**，找不到的用域里的 itemData 做快照；没把握的结构一律不动只报告；脚注里的不转换。
+- 分姓、名两栏的中日韩姓名交给排版器前合成全名（正文引文才出「王晓明」不是「王」）；语言字段归一成 `zh-CN` / `en-US`，GB/T 7714 靠它分中英文著录。
+- 「等」和「et al.」：官方 GB/T 7714 的 CSL 只有一套布局，英文文献也排「等」。citeproc-js 认 CSL-M 的 `<layout locale="en">`，`bilingualLayouts` 给默认语言是中文、自己没写 locale 布局的样式补一份。**只出编号的正文引文不补**（补了丢编号之间的分隔符，「[2,3]」成「[23]」）。样式清单只写一份 `src/cite/styles.json`。
+- Zotero 引文转换：只按 Zotero 条目 key 找 `source = 'zotero'` 的条目，**不做 DOI、标题模糊对应**，找不到的用域里的 itemData 做快照；正文、脚注、尾注里的引文域都转换，书目域只转换正文里的；没把握的结构一律不动只报告。
 - 本机服务：只听 127.0.0.1、随机端口、每次启动新令牌；`service.json` 0600、退出只删自己写的；带 `Origin` 的请求一律拒；请求体上限 64 MB。
 
 ## 宏和安装的坑
@@ -28,7 +29,9 @@
 - 宏源码只能 ASCII；vbaProject 只写源码、**不写任何引用**（Office 的类型在宏里一律用 `Object`，否则换个 Word 安装路径整个编译不过）；ThisDocument 基类写 Word Document 类的 CLSID（写成 `1Normal.ThisDocument` 报找不到工程）。生成结果确定，设置页据此判断模板是不是最新。
 - Mac Word 不认 `imageMso`，选项卡图标用 PNG（`scripts/word-icons.*`）。
 - macOS 不让 Pith 写 Office 的组容器，请访达代复制也不行（-5000）：写不进去时模板先存数据目录，打开指向启动文件夹的「打开」对话框，站主点一次后就写得进。别再试访达方案。安装状态只看 `installed.json` 和脚本，不碰组容器（免得每次弹「访问其他 App 的数据」）。
-- 书目插在当前段落下：先插两个空段再包第一个成控件，保证控件不包住文档最后一个段落标记（否则 Word 报类型不匹配）。
+- 书目插在当前段落下：控件不能包住文档最后一个段落标记（否则 Word 报类型不匹配），所以只有插在文末时才多留一个空段。
+- 一个按钮一步撤销：`Application.UndoRecord` 的 `StartCustomRecord` / `EndCustomRecord` 包住整个宏，每条退出路径都要收尾；`UndoRecord` 经 `Object` 后期绑定（不写引用）。
+- 脚注、尾注里的范围：`ActiveDocument.Range(a, b)` 永远落在正文，注里要从控件或域自己的 `Range.Duplicate` 再 `SetRange`。AppleScript 的 `collapse range` 同样会把选区落回正文。
 - 搜索窗拿键盘：后台 App 不能自己抢焦点，要经启动服务把 Pith 切到前台，选完用 `open -b com.microsoft.Word` 切回。
 
 ## 学校规范排版

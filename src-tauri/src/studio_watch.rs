@@ -150,7 +150,6 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
     let data = &state.paths.root;
     let mut watcher = None;
     let mut studio = state.studio();
-    let mut local = state.local.clone();
     let mut root = PathBuf::new();
     let mut root_watched = false;
     let mut intake = HashSet::new();
@@ -196,9 +195,6 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                 state.intake.nudge_scan();
             }
             if new_root {
-                if studio != next {
-                    local = std::sync::Arc::new(crate::local::LocalModels::detect(next.llm()));
-                }
                 studio = next;
                 root = real;
                 pending.clear();
@@ -303,10 +299,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
         }
         if !vector_running && vector_due.is_some_and(|t| t <= now) {
             vector_due = None;
-            if local.mode() == crate::local::Mode::Off {
-                local = std::sync::Arc::new(crate::local::LocalModels::detect(studio.llm()));
-            }
-            let (send, studio, data, local) = (send.clone(), studio.clone(), data.clone(), local.clone());
+            let (send, studio, data, local) = (send.clone(), studio.clone(), data.clone(), crate::local::for_vectors(state));
             vector_running = true;
             thread::spawn(move || {
                 let complete = studio_index::open(&data).and_then(|c| studio_index::fill(&c, &studio, &local, None, true)).unwrap_or(false);

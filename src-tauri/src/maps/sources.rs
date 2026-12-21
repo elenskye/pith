@@ -251,7 +251,7 @@ pub fn map_source_search(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<Hit>, String> {
-    search(&*state, &state.local, &sources, &query, limit.unwrap_or(8)).map(|f| f.hits)
+    search(&*state, &state.local(), &sources, &query, limit.unwrap_or(8)).map(|f| f.hits)
 }
 
 #[tauri::command(async)]

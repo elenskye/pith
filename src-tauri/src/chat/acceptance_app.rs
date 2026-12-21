@@ -220,12 +220,7 @@ impl Driver {
         ok("月上限", crate::agent::agent_budget_set(self.state(), budget));
         let studio = self.base.join("studio");
         std::fs::create_dir_all(&studio).unwrap();
-        let state = self.state();
-        ok("Studio", state.with_db(|c| crate::studio::set_home(c, &state.paths.root, Some(&studio.display().to_string()))).map(|_| ()));
-        // App 只在启动时种内置技能和母版：这里换了 Studio 的位置，照启动时那样另开一个连接补种（先 Studio 写锁后库锁）
-        let conn = ok("开库", crate::db::open(&state.paths.library_db));
-        crate::studio::seed_skills(&conn, &state.paths.root);
-        drop(conn);
+        ok("Studio", crate::studio::studio_home_set(self.state(), Some(studio.display().to_string())));
         assert!(studio.join("Skills/pith-ppt/SKILL.md").is_file(), "内置技能没种进验收用的 Studio");
         self.check_models(budget);
     }

@@ -101,7 +101,7 @@
 ## Studio 技能
 
 - 技能正本平铺在 `Studio/Skills/<名字>/SKILL.md`，Cowork 直接读。MCP 的 `pith_skills` 可列技能、按名读全文和附属文件名。
-- Pith 启动时为每个 Studio 各补一次 `pith-curate`（整理旧对话、合并笔记、标取代）、`pith-scripts`（本机脚本的孵化规矩）、`pith-maps`（导图）、`pith-review`（报告修订）和 `pith-format`（学校规范排版）。记种入时的内容哈希，站主没改过（等于种入时或以前任一版内置内容）的启动时跟着内置换新版，改过、删掉的不动。标记见[设置键](../schema.md#设置键)。`pith-thesis`、`pith-survey` 带原生报告模板，另由报告那边恢复成内置的、只读（[架构](../architecture.md#技能)）。
+- Pith 启动和换位置时为每个 Studio 各补一次 `pith-curate`（整理旧对话、合并笔记、标取代）、`pith-scripts`（本机脚本的孵化规矩）、`pith-maps`（导图）、`pith-review`（报告修订）、`pith-format`（学校规范排版）和 `pith-ppt`（演示文稿）。记种入时的内容哈希，站主没改过（等于种入时或以前任一版内置内容）的启动和换位置时跟着内置换新版，改过、删掉的不动。标记见[设置键](../schema.md#设置键)。`pith-thesis`、`pith-survey` 带原生报告模板，另由报告那边恢复成内置的、只读（[架构](../architecture.md#技能)）。
 - 可复用脚本放 `Scripts/`，一次性脚本留在项目里。一个脚本一个文件夹，README 写用途、调法、依赖和来历，脚本由写它的客户端自己跑。
 - 技能不复制到各家的技能文件夹，也不打网页版的 zip（站主 2026-12-13 定）。Pith 不代跑脚本。
 

@@ -5,7 +5,7 @@
 ## 两个根
 
 - 数据目录放数据库、索引和缓存，站主文件放 Studio。数据目录避开 iCloud 等同步盘，以免与 SQLite 冲突。
-- Studio 换位置只换指向。把文件搬到新位置后，后台扫描会认回原件。
+- Studio 里的站主文件由站主搬到新位置。Pith 换指向、补内置资源、切换本机模型服务，后台扫描会认回原件。
 - 开发版打开数据目录前用 `paths::check_root` 检查配置路径和解析软链接后的真实路径，拒绝 `~/Pith`、`~/Zotero`、`~/Documents/Studio` 及其子目录。非正式版会忽略指向正式 Studio 的设置（`studio.rs`）。默认位置见[数据结构](../schema.md#数据放哪)。
 - Studio 根的 `CLAUDE.md` 和指向它的 `AGENTS.md` 由站主管理，Pith 不建不改。Pith 的工具规矩要和它对得上，改规矩时两处一起改。脚本与技能的约定见 [Studio 技能](agent.md#studio-技能)。
 - `Library/`、`Sources/`、`LLM/`、`CLI/`（`studio::SEALED`）不能当项目或入库来源。Studio 本身、`Projects/` 本身、包着 Studio 的文件夹也不能当项目。
@@ -58,7 +58,6 @@
 改了会读不了旧数据、旧导出或旧文档：
 
 - 整库导出格式标识 `research-lab-library`（`formatVersion` 另计）。
-- Word 里的旧命名空间 `urn:research-lab:citations:v1`、旧 tag `rl:cite:`（照读，刷新时换成新名）。
 - `rl-file://` 协议名；文献合并关联值 `researchlab:item:<uid>`；测试临时目录前缀 `researchlab-test-`。
 - 文本层沿用的 `concept` 名字：包 `concept-engine`、表 `concept_texts` 等、命令 `concept_*`；包名 `research-engine`。
 

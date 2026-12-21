@@ -275,7 +275,7 @@ pub fn status(state: &AppState, local: &LocalModels, ix: &Indexer) -> Result<Ind
 /// 在后台补齐向量；已经在建、本机模型用不了、或者没有缺的就什么都不做
 pub fn start(app: &AppHandle) {
     let (Some(state), Some(ix)) = (app.try_state::<AppState>(), app.try_state::<Arc<Indexer>>()) else { return };
-    let local = state.local.clone();
+    let local = state.local();
     if local.mode() == Mode::Off || local.model(Svc::Embedding).is_err() {
         return;
     }
@@ -287,6 +287,7 @@ pub fn start(app: &AppHandle) {
         let state = app.state::<AppState>();
         let never = AtomicBool::new(false);
         ix.rounds(|| {
+            let local = state.local();
             if let Ok(mut e) = ix.error.lock() {
                 *e = None;
             }
@@ -295,6 +296,9 @@ pub fn start(app: &AppHandle) {
                     *p = (done, total);
                 }
             });
+            if !Arc::ptr_eq(&local, &state.local()) {
+                return true;
+            }
             match r {
                 Ok(_) => {
                     if let Ok(m) = local.model(Svc::Embedding)

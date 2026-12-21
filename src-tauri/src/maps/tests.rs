@@ -63,6 +63,22 @@ fn setup(name: &str) -> (crate::db::tests::TempDir, PathBuf, Studio) {
 }
 
 #[test]
+fn flat_agent_maps_are_read_only_and_folder_wins() {
+    let (_tmp, data, studio) = setup("maps-flat-read");
+    let file = dir(&studio).join("分工.json");
+    fs::write(&file, SHEET).unwrap();
+    let flat = agent::read(&studio, "分工", None).unwrap();
+    assert!(flat.markdown.contains("市场范围"));
+    let result = agent::edit(&data, &studio, agent::Target { name: "分工", sheet: None, rev: Some(&flat.rev), scope: None }, "# 新内容", ("codex", ""));
+    assert!(matches!(result, Err(agent::EditError::Change(agent::ChangeError::Read(ReadError::Missing)))));
+    assert_eq!(fs::read_to_string(&file).unwrap(), SHEET);
+    let folder = dir(&studio).join("分工");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(CONTENT), SHEET.replace("市场范围", "价格")).unwrap();
+    assert!(agent::read(&studio, "分工", None).unwrap().markdown.contains("价格"));
+}
+
+#[test]
 fn library_order_merges_new_maps_and_preserves_agent_list() {
     let (_tmp, data, studio) = setup("maps-library-order");
     let c = crate::db::tests::memory_db();

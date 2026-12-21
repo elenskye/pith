@@ -58,7 +58,7 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     started.recv_timeout(Duration::from_secs(10)).unwrap();
     wait_for(|| state.intake.scan_requested.swap(false, Ordering::SeqCst));
 
-    let first = notes::store(data, &studio, notes::Edit::Save(None), "---\nclaim: 青年失业率统计口径变更\nconfidence: 高\n---\n## 结论\n## 依据\n抽样调查", "pith", "", &state.local).unwrap();
+    let first = notes::store(data, &studio, notes::Edit::Save(None), "---\nclaim: 青年失业率统计口径变更\nconfidence: 高\n---\n## 结论\n## 依据\n抽样调查", "pith", "", &state.local()).unwrap();
     let another = "---\nid: n-20000101-0009\nclaim: 青年失业率统计口径变更。\n---\n唯一检索词";
     let second = "Notes/Finder.md";
     fs::write(studio.root.join(second), another).unwrap();
@@ -101,8 +101,7 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     wait_for(|| query("更名前的演示").is_empty() && query("改名后的演示").len() == 1);
     assert!(studio.decks().join("改名后的演示/改名后的演示-v1.pptx").is_file());
 
-    let moved = state.with_db(|c| crate::studio::set_home(c, data, dir.join("New Studio").to_str())).unwrap();
-    state.studio_watch.refresh();
+    let moved = crate::studio::set_home(&state, dir.join("New Studio").to_str()).unwrap();
     wait_for(|| query("统计口径").is_empty());
     fs::write(moved.notes().join("新.md"), "新位置的检索词").unwrap();
     wait_for(|| state.with_db(|c| studio_index::query(c, &moved, "新位置", 10)).unwrap().len() == 1);

@@ -26,7 +26,7 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         args["markdown"].as_str().unwrap(),
         &ctx.client.name,
         &ctx.model(args),
-        &ctx.state.local,
+        &ctx.state.local(),
     )?;
     let mut text = format!("已存笔记 {} · `{}`", saved.id, saved.path);
     for warning in &saved.warnings {
@@ -539,7 +539,7 @@ pub(super) fn activate(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let until = std::time::Instant::now() + crate::activate::BUDGET;
     let studio = crate::activate::studio_until(ctx.state, until).ok_or_else(|| Failure::Locked("Pith 的库正忙，等一下再试。".into()))?;
     let today = crate::text::local_day(&crate::text::now_iso());
-    let found = crate::activate::activate(ctx.state, &studio, &ctx.state.local, q, limit, &today, until)?;
+    let found = crate::activate::activate(ctx.state, &studio, &ctx.state.local(), q, limit, &today, until)?;
     let text = crate::activate::render(&found, crate::activate::Reader::Mcp).unwrap_or_else(|| "脉里没有找到相关的点。".into());
     Ok(Out { text, data: serde_json::to_value(&found).map_err(|e| Failure::Failed(e.to_string()))? })
 }
@@ -597,7 +597,7 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         )
     }).enumerate().peekable();
     let mut source_entries = if wanted.contains(&"source") {
-        let found = retrieve::search(ctx.state, &ctx.state.local, q, limit)?;
+        let found = retrieve::search(ctx.state, &ctx.state.local(), q, limit)?;
         if found.note.is_some() && let Some(host) = ctx.host { host.backfill(); }
         source_note = found.note.clone();
         mode = found.mode;
@@ -776,7 +776,7 @@ pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         args["markdown"].as_str().unwrap(),
         &ctx.client.name,
         &ctx.model(args),
-        &ctx.state.local,
+        &ctx.state.local(),
     )?;
     let mut text = format!("已合并到 {keep} · `{}`", saved.path);
     for path in &saved.changed {

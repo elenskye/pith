@@ -47,7 +47,7 @@ fn block(unit: &str, label: &str, key: &str, text: &str, page: Option<&str>, pdf
 fn fixture(name: &str) -> Fixture {
     let dir = temp_dir(name);
     let mut state = AppState::init(DataPaths::new(dir.join("data")));
-    state.local = Arc::new(LocalModels::new(Mode::Off, state.studio().llm()));
+    *state.local.get_mut().unwrap() = Arc::new(LocalModels::new(Mode::Off, state.studio().llm()));
     let (book, pdf) = state
         .with_db(|c| {
             let b = store::material_add(c, &store::Material {

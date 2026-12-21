@@ -59,7 +59,7 @@ fn material(c: &rusqlite::Connection, title: &str, text: &str) -> Result<(String
 fn fixture(name: &str) -> Fixture {
     let dir = temp_dir(name);
     let mut state = AppState::init(DataPaths::new(dir.join("data")));
-    state.local = Arc::new(LocalModels::new(Mode::Off, state.studio().llm()));
+    *state.local.get_mut().unwrap() = Arc::new(LocalModels::new(Mode::Off, state.studio().llm()));
     let studio = state.studio();
     let (key, passage, other, other_passage) = state
         .with_db(|c| {

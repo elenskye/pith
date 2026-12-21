@@ -1,5 +1,5 @@
 //! 文档里的引文数据：一个 Custom XML Part，命名空间固定，内含一段 JSON。
-//! Word 内（宏）与 Word 外（直接改 .docx）读写同一份格式。旧命名空间（0-B 原型）照样读，写出时换成新的。
+//! Word 内（宏）与 Word 外（直接改 .docx）读写同一份格式。
 
 use std::collections::BTreeMap;
 
@@ -9,7 +9,6 @@ use serde_json::{Map, Value};
 use super::CitationData;
 
 pub const STORE_NS: &str = "urn:pith:citations:v1";
-pub const LEGACY_STORE_NS: &str = "urn:research-lab:citations:v1";
 pub const STORE_VERSION: u32 = 1;
 
 fn one() -> u32 {
@@ -74,9 +73,9 @@ impl StoreError {
     }
 }
 
-/// 粗筛：这段 XML 是不是引文数据（新旧命名空间）
+/// 粗筛：这段 XML 是不是引文数据
 pub fn looks_like_store(xml: &str) -> bool {
-    xml.contains(STORE_NS) || xml.contains(LEGACY_STORE_NS)
+    xml.contains(STORE_NS)
 }
 
 fn escape(s: &str) -> String {
@@ -100,7 +99,7 @@ pub fn parse(xml: &str) -> Result<DocStore, StoreError> {
     let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).map_err(|_| StoreError::NotStore)?;
     let root = doc.root_element();
     let ns = root.tag_name().namespace().unwrap_or("");
-    if root.tag_name().name() != "citations" || (ns != STORE_NS && ns != LEGACY_STORE_NS) {
+    if root.tag_name().name() != "citations" || ns != STORE_NS {
         return Err(StoreError::NotStore);
     }
     let version: u32 = root.attribute("version").and_then(|v| v.trim().parse().ok()).filter(|v| *v >= 1).ok_or(StoreError::NoVersion)?;
@@ -137,12 +136,12 @@ mod tests {
 
     /// Word 读回来的样子：换了前缀、加了空白、把 > 也转义了
     #[test]
-    fn reads_word_rewrites_and_legacy_namespace() {
+    fn reads_word_rewrites() {
         let json = serde_json::to_string(&sample()).unwrap().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        let xml = format!("<?xml version=\"1.0\" standalone=\"no\"?>\n<ns0:citations xmlns:ns0=\"{LEGACY_STORE_NS}\" version=\"1\">\n  <ns0:json>{json}</ns0:json>\n</ns0:citations>");
+        let xml = format!("<?xml version=\"1.0\" standalone=\"no\"?>\n<ns0:citations xmlns:ns0=\"{STORE_NS}\" version=\"1\">\n  <ns0:json>{json}</ns0:json>\n</ns0:citations>");
         let s = parse(&xml).unwrap();
         assert_eq!(s.items["u1"]["title"], "A & B <测试>");
-        assert!(serialize(&s).contains(STORE_NS), "写出时换成新命名空间");
+        assert!(serialize(&s).contains(STORE_NS));
     }
 
     #[test]

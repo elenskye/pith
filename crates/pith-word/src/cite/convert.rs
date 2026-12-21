@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::check;
-use super::docx::{self, build_run, is_w, q, tag_of};
+use super::docx::{self, build_run, is_w, note_reference, q, tag_of};
+use super::order::{self, Event};
 use super::plan::{plan_refresh, referenced_items, Library, Plan, Render};
 use super::store::DocStore;
 use super::zotero::{self, FieldKind, ItemKey, Stats};
@@ -37,6 +38,11 @@ fn instr(run: &El, w: &str) -> String {
 
 fn has_fld(el: &El, w: &str) -> bool {
     el.has_descendant(&|e| is_w(e, w, "fldChar"))
+}
+
+// 域的 run 里混着注码时不能整个替换。
+fn has_note_mark(run: &El, w: &str) -> bool {
+    run.els().any(|c| c.prefix() == w && matches!(c.local(), "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef"))
 }
 
 /// 一个 run（或别的行内元素）里看得见的文字
@@ -84,6 +90,9 @@ fn scan_field(children: &[Node], i: usize, w: &str) -> Option<(usize, String)> {
     for (j, n) in children.iter().enumerate().skip(i) {
         let Node::El(e) = n else { continue };
         if is_w(e, w, "r") {
+            if has_note_mark(e, w) {
+                return None;
+            }
             match fld_type(e, w).as_deref() {
                 Some("begin") => depth += 1,
                 Some("separate") => sep |= depth == 1,
@@ -107,13 +116,13 @@ fn scan_field(children: &[Node], i: usize, w: &str) -> Option<(usize, String)> {
 
 /// 文档顺序遍历「begin 与 end 在同一层」的域；`f` 拿到 Zotero 引文域的代码与它的全部节点，返回替换用的元素（或不换）。
 /// 两遍（先收集、后替换）用同一个遍历，顺序一致。
-fn walk_inline(el: &mut El, w: &str, f: &mut dyn FnMut(&str, &[Node]) -> Option<El>) {
+fn walk_inline(el: &mut El, w: &str, f: &mut dyn FnMut(Event<(&str, &[Node])>) -> Option<El>) {
     let mut i = 0;
     while i < el.children.len() {
         let begin = matches!(&el.children[i], Node::El(c) if is_w(c, w, "r") && fld_type(c, w).as_deref() == Some("begin"));
         if begin && let Some((end, code)) = scan_field(&el.children, i, w) {
             if zotero::field_kind(&code) == Some(FieldKind::Citation)
-                && let Some(new) = f(&code, &el.children[i..=end])
+                && let Some(new) = f(Event::Item((&code, &el.children[i..=end])))
             {
                 el.children.splice(i..=end, [Node::El(new)]);
                 i += 1;
@@ -126,6 +135,9 @@ fn walk_inline(el: &mut El, w: &str, f: &mut dyn FnMut(&str, &[Node]) -> Option<
         if let Node::El(c) = &mut el.children[i]
             && !(is_w(c, w, "sdt") && is_ours(&tag_of(c, w)))
         {
+            if let Some(key) = note_reference(c, w) {
+                f(Event::Reference(key));
+            }
             walk_inline(c, w, f);
         }
         i += 1;
@@ -172,6 +184,9 @@ fn find_bib(children: &[Node], a: usize, w: &str) -> Option<BibSpan> {
                 continue;
             }
             if is_w(e, w, "r") {
+                if has_note_mark(e, w) {
+                    return None;
+                }
                 match fld_type(e, w).as_deref() {
                     Some("begin") => depth += 1,
                     Some("separate") => {
@@ -303,7 +318,7 @@ fn max_sdt_id(el: &El, w: &str, max: &mut i64) {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Found {
-    /// 能转换的引文域代码（文档顺序）
+    /// 能转换的引文域代码（阅读顺序）
     pub codes: Vec<String>,
     /// 有能转换的书目域
     pub bibliography: bool,
@@ -321,20 +336,49 @@ pub struct Found {
 
 pub fn inspect(bytes: &[u8]) -> Result<Found, String> {
     let mut d = docx::open(bytes)?;
-    let w = d.w.clone();
+    let snap = check::read_package(&d.pkg)?;
+    Ok(inspect_doc(&mut d, &snap).0)
+}
+
+/// 收集域及物理顺序到阅读顺序的下标映射，替换时仍按各部件遍历。
+fn inspect_doc(d: &mut docx::CiteDoc, snap: &check::Snapshot) -> (Found, Vec<usize>) {
     let mut codes = Vec::new();
-    walk_inline(&mut d.doc.root, &w, &mut |code, _| {
-        codes.push(code.to_string());
-        None
+    let mut body = Vec::new();
+    let mut notes = BTreeMap::new();
+    d.for_each_story_mut(|key, root, w| {
+        let mut events = Vec::new();
+        walk_inline(root, w, &mut |event| {
+            match event {
+                Event::Item((code, _)) => {
+                    events.push(Event::Item(codes.len()));
+                    codes.push(code.to_string());
+                }
+                Event::Reference(key) => events.push(Event::Reference(key)),
+            }
+            None
+        });
+        if let Some(key) = key {
+            notes.insert(key, events.into_iter().filter_map(|event| match event {
+                Event::Item(i) => Some(i),
+                Event::Reference(_) => None,
+            }).collect());
+        } else {
+            body = events;
+        }
     });
+    let ordered = order::reading_order(body, notes).0;
+    let mut indexes = vec![0; codes.len()];
+    for (i, &physical) in ordered.iter().enumerate() {
+        indexes[physical] = i;
+    }
+    let codes = ordered.into_iter().map(|i| codes[i].clone()).collect();
     let mut texts = None;
-    walk_blocks(&mut d.doc.root, &w, &mut |span| {
+    walk_blocks(&mut d.doc.root, &d.w, &mut |span| {
         texts.get_or_insert_with(|| span.texts.clone());
         None
     });
-    let snap = check::read_package(&d.pkg)?;
     let prefs = d.pkg.get_str(CUSTOM_PROPS).ok().and_then(|x| zotero::prefs_from_custom_xml(&x)).and_then(|p| zotero::parse_prefs(&p));
-    Ok(Found {
+    (Found {
         codes,
         bibliography: texts.is_some(),
         bibliography_texts: texts.unwrap_or_default(),
@@ -342,7 +386,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Found, String> {
         zotero_style: prefs.as_ref().and_then(|p| p.style.clone()),
         note_style: prefs.as_ref().and_then(|p| p.note_type).is_some_and(|n| n != 0),
         has_pith: d.store().is_some(),
-    })
+    }, indexes)
 }
 
 pub struct Options<'a> {
@@ -412,12 +456,12 @@ fn diffs(zotero: &[String], pith: &[String]) -> (usize, Vec<Diff>) {
 
 /// 转换（Word 外）。文档里没有能转换的 Zotero 引文时报错。
 pub fn convert(bytes: &[u8], o: &Options, new_id: &mut dyn FnMut() -> String) -> Result<Converted, String> {
-    let found = inspect(bytes)?;
-    let before = check::read(bytes)?;
+    let mut d = docx::open(bytes)?;
+    let before = check::read_package(&d.pkg)?;
+    let (found, indexes) = inspect_doc(&mut d, &before);
     if found.codes.is_empty() && !found.bibliography {
         return Err(if found.fields > 0 { "文档里的 Zotero 引文结构特殊（域跨了别的元素或夹着修订），没法转换".into() } else { "文档里没有 Zotero 引文".into() });
     }
-    let mut d = docx::open(bytes)?;
     let w = d.w.clone();
     let mut store = match d.store() {
         None => None,
@@ -435,28 +479,29 @@ pub fn convert(bytes: &[u8], o: &Options, new_id: &mut dyn FnMut() -> String) ->
 
     let mapping = zotero::convert(&found.codes, o.resolve, o.now);
     let mut next_sdt = 0;
-    max_sdt_id(&d.doc.root, &w, &mut next_sdt);
+    d.for_each_story_mut(|_, root, w| max_sdt_id(root, w, &mut next_sdt));
     // 换引文域
     let mut k = 0;
     let mut converted_codes = Vec::new();
-    let mut zotero_plain = Vec::new();
-    let mut new_ids: Vec<String> = Vec::new();
-    walk_inline(&mut d.doc.root, &w, &mut |code, nodes| {
-        let c = mapping.citations.get(k).cloned().flatten();
-        k += 1;
-        let c = c?;
-        let id = new_id();
-        next_sdt += 1;
-        let base = nodes.iter().skip_while(|n| !matches!(n, Node::El(e) if fld_type(e, &w).as_deref() == Some("separate"))).find_map(|n| match n {
-            Node::El(e) if is_w(e, &w, "r") && e.child(&q(&w, "t")).is_some() => e.child(&q(&w, "rPr")).cloned(),
-            _ => None,
+    let mut converted = Vec::new();
+    d.for_each_story_mut(|_, root, w| {
+        walk_inline(root, w, &mut |event| {
+            let Event::Item((code, nodes)) = event else { return None };
+            let i = indexes[k];
+            k += 1;
+            let c = mapping.citations[i].as_ref()?;
+            let id = new_id();
+            next_sdt += 1;
+            let base = nodes.iter().skip_while(|n| !matches!(n, Node::El(e) if fld_type(e, w).as_deref() == Some("separate"))).find_map(|n| match n {
+                Node::El(e) if is_w(e, w, "r") && e.child(&q(w, "t")).is_some() => e.child(&q(w, "rPr")).cloned(),
+                _ => None,
+            });
+            let run = build_run(w, base.as_ref(), &Run::plain(PLACEHOLDER));
+            store.citations.insert(id.clone(), c.data.clone());
+            converted_codes.push(code.to_string());
+            converted.push((i, id.clone(), c.zotero_plain.clone()));
+            Some(sdt(w, &format!("{CITE_PREFIX}{id}"), next_sdt, vec![Node::El(run)]))
         });
-        let run = build_run(&w, base.as_ref(), &Run::plain(PLACEHOLDER));
-        store.citations.insert(id.clone(), c.data.clone());
-        converted_codes.push(code.to_string());
-        zotero_plain.push(c.zotero_plain.clone());
-        new_ids.push(id.clone());
-        Some(sdt(&w, &format!("{CITE_PREFIX}{id}"), next_sdt, vec![Node::El(run)]))
     });
     for (id, snap) in &mapping.snapshots {
         store.items.entry(id.clone()).or_insert_with(|| snap.clone());
@@ -485,15 +530,15 @@ pub fn convert(bytes: &[u8], o: &Options, new_id: &mut dyn FnMut() -> String) ->
         return Err(format!("转换后核对没通过，没有交付：{}", problems.join("；")));
     }
 
+    converted.sort_by_key(|(i, _, _)| *i);
     let by_id: BTreeMap<&str, &str> = plan.citations.iter().map(|u| (u.citation_id.as_str(), u.text.as_str())).collect();
-    let pith_texts: Vec<String> = new_ids.iter().map(|id| by_id.get(id.as_str()).map(|s| s.to_string()).unwrap_or_default()).collect();
+    let zotero_plain: Vec<String> = converted.iter().map(|(_, _, text)| text.clone()).collect();
+    let pith_texts: Vec<String> = converted.iter().map(|(_, id, _)| by_id.get(id.as_str()).map(|s| s.to_string()).unwrap_or_default()).collect();
     let (same_citations, citation_diffs) = diffs(&zotero_plain, &pith_texts);
     let (same_entries, entry_diffs) = if bibliography { diffs(&bib_texts, &plan.bibliography.texts) } else { (0, Vec::new()) };
     let left = after.fields.iter().filter(|f| zotero::field_kind(&f.code).is_some()).count();
     let mut notes: Vec<String> = mapping.notes.iter().map(|n| n.zh()).collect();
-    if found.note_style {
-        notes.push("Zotero 用的是脚注 / 尾注样式；Pith 只转换正文里的引文，脚注里的没动".into());
-    }
+    notes.extend(after.problems.iter().cloned());
     notes.extend(plan.issues.iter().map(|i| i.zh()));
     Ok(Converted {
         report: Report {

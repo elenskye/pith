@@ -108,6 +108,7 @@ fn five_kinds_of_nodes_three_kinds_of_lines_and_sizes() {
     assert!(g.nodes.iter().all(|n| KINDS.contains(&n.kind)));
     assert!(g.node("Skills/读书/SKILL.md").is_none());
     assert_eq!(g.node(report).unwrap().title, "分工报告");
+    assert_eq!(g.node(map).unwrap().title, "分工");
     assert_eq!(g.node(&item_key).unwrap().title, "国富论", "文献库的条目用条目的题名");
     assert_eq!(g.node(&item_key).unwrap().material.as_deref(), Some(book.uid.as_str()));
 

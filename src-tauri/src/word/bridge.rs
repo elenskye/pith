@@ -467,16 +467,16 @@ mod tests {
         assert!(parsed.items.contains_key("rl-item-0003") && parsed.citations.contains_key("c1"));
     }
 
-    /// 已有数据部件：0-B 旧 tag 换新、复制粘贴的重复引文给新 ID（不提示）、缺数据的报告（英文）
+    /// 已有数据部件：复制粘贴的重复引文给新 ID（不提示）、缺数据的报告（英文）
     #[test]
     fn refresh_existing_document() {
         let h = host();
         let mut s = DocStore::new("apa", fixture::NOW);
         s.citations.insert("a".into(), CitationData::new(vec![CiteItemRef::new("rl-item-0001")], fixture::NOW));
-        let body = serde_json::json!({ "cmd": "refresh", "style": "", "store": store::serialize(&s), "tags": ["rl:cite:a", "pith:cite:a", "pith:cite:zz"], "add": null });
+        let body = serde_json::json!({ "cmd": "refresh", "style": "", "store": store::serialize(&s), "tags": ["pith:cite:a", "pith:cite:a", "pith:cite:zz"], "add": null });
         let out = handle(&h, body.to_string().as_bytes());
         let l = lines(&out);
-        assert_eq!(l[1][..3], ["C", "0", "pith:cite:a"]);
+        assert_eq!(l[1][..3], ["C", "0", ""]);
         assert_eq!(l[2][..3], ["C", "1", "pith:cite:n1"]);
         let notes: Vec<&Vec<String>> = l.iter().filter(|x| x[0] == "N").collect();
         assert_eq!(notes.len(), 1, "只报缺数据的那处，换了新 ID 的不报");

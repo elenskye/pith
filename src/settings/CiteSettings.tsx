@@ -91,11 +91,6 @@ function Preview({ p }: { p: ZoteroDocPreview }) {
       <Light k="样式" ok={!!p.style || !f.zoteroStyle}>
         {p.style ?? "默认"}
       </Light>
-      {f.noteStyle && (
-        <Light k="脚注" ok={false}>
-          只转正文
-        </Light>
-      )}
       {f.hasPith && (
         <Light k="Pith 引文" ok>
           沿用

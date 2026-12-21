@@ -218,15 +218,17 @@ fn clear_stages(s: &Studio) {
     }
 }
 
-/// 启动时把 Pith 带的技能种进 `Skills/`（每个 Studio 每个名字一次）。只在 App 启动、还没人共用库连接时调：
-/// 种的时候要拿 Studio 写锁，别处都是先写锁后库锁，整库恢复时手里已经有库锁，不在那里种。
-pub fn seed_skills(c: &Connection, data: &Path) {
+/// 启动、换位置时供应内置技能与模板。种的时候要拿 Studio 写锁，调用者不能持有主库锁。
+pub fn seed_resources(c: &Connection, data: &Path) {
     let s = resolve(c, data);
     if let Err(e) = crate::chat::handbook::seed_skills(c, &s) {
         eprintln!("Studio 技能没种好：{e}");
     }
     if let Err(e) = crate::decks::templates::ensure(&s) {
         eprintln!("PPT 母版没种好：{e}");
+    }
+    if let Err(e) = crate::reports::templates::ensure_native(&s) {
+        eprintln!("{e}");
     }
 }
 
@@ -239,7 +241,7 @@ fn adopt_projects(c: &Connection, data: &Path, s: &Studio) {
 }
 
 /// 换位置（空：回到默认）：只换指向、在新位置补骨架，不搬文件（站主自己在 Finder 里挪整个文件夹，再来这里指一下）
-pub fn set_home(c: &Connection, data: &Path, raw: Option<&str>) -> Result<Studio, String> {
+fn set_location(c: &Connection, data: &Path, raw: Option<&str>) -> Result<Studio, String> {
     let home = crate::project::home();
     let path = match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(r) => Some(crate::project::roots::normalize(r, &home)?),
@@ -278,15 +280,29 @@ pub fn recorded(c: &Connection) -> Result<i64, String> {
     c.query_row("SELECT COUNT(*) FROM attachments WHERE path IS NOT NULL", [], |r| r.get(0)).map_err(crate::common::err)
 }
 
+/// 设置页换位置：先换指向，再补内置文件、换本机服务，最后通知盯盘。
+pub(crate) fn set_home(state: &crate::AppState, path: Option<&str>) -> Result<Studio, String> {
+    let _switch = state.studio_switch.lock().map_err(|_| "Studio 暂不能换位置。")?;
+    let s = {
+        let _guard = crate::notes::WriteGuard::take(&state.studio())?;
+        state.with_db(|c| set_location(c, &state.paths.root, path))?
+    };
+    // 供应内置文件会拿 Studio 写锁，须在主库锁之外。
+    match crate::db::open(&state.paths.library_db) {
+        Ok(conn) => seed_resources(&conn, &state.paths.root),
+        Err(e) => eprintln!("Studio 内置文件没种好：{e}"),
+    }
+    crate::pith_tools::mcp::install_wrapper(&s);
+    crate::local::switch(state, crate::local::LocalModels::detect(s.llm()));
+    state.studio_watch.refresh();
+    Ok(s)
+}
+
 // ---------------- 命令 ----------------
 
 #[tauri::command(async)]
 pub fn studio_home_set(state: tauri::State<crate::AppState>, path: Option<String>) -> Result<String, String> {
-    let _guard = crate::notes::WriteGuard::take(&state.studio())?;
-    let s = state.with_db(|c| set_home(c, &state.paths.root, path.as_deref()))?;
-    crate::pith_tools::mcp::install_wrapper(&s);
-    state.studio_watch.refresh();
-    Ok(s.root.display().to_string())
+    set_home(&state, path.as_deref()).map(|s| s.root.display().to_string())
 }
 
 #[tauri::command]
@@ -326,8 +342,8 @@ mod tests {
         assert!(!touches_real(&resolve(&c, &real.join("data")).root));
         // 换位置时就拒绝
         crate::metadata::put_setting(&c, HOME_KEY, None).unwrap();
-        assert!(set_home(&c, &data, Some(&real.to_string_lossy())).unwrap_err().contains("开发版"));
-        assert!(set_home(&c, &data, Some("~/Documents/Studio/sub")).is_err());
+        assert!(set_location(&c, &data, Some(&real.to_string_lossy())).unwrap_err().contains("开发版"));
+        assert!(set_location(&c, &data, Some("~/Documents/Studio/sub")).is_err());
         assert_eq!(resolve(&c, &data).root, data.join("Studio"));
     }
 
@@ -363,12 +379,12 @@ mod tests {
         let moved = dir.join("elsewhere").join("My Studio");
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::rename(&a.root, &moved).unwrap();
-        let b = set_home(&c, &data, Some(&moved.to_string_lossy())).unwrap();
+        let b = set_location(&c, &data, Some(&moved.to_string_lossy())).unwrap();
         assert_eq!(b.root, crate::project::roots::real(&moved));
         assert_eq!(std::fs::read(b.abs(rel).unwrap()).unwrap(), b"%PDF");
         assert!(b.projects().is_dir() && b.chats("Pith").is_dir());
         // 回到默认
-        assert_eq!(set_home(&c, &data, None).unwrap().root, data.join("Studio"));
+        assert_eq!(set_location(&c, &data, None).unwrap().root, data.join("Studio"));
     }
 
     #[test]
@@ -377,14 +393,14 @@ mod tests {
         let data = dir.join("data");
         let c = memory_db();
         let active = dir.join("active");
-        let target = set_home(&c, &data, active.to_str()).unwrap();
+        let target = set_location(&c, &data, active.to_str()).unwrap();
         let blocked = dir.join("blocked");
         for root in [&blocked, &default_root(&data)] {
             std::fs::create_dir_all(root).unwrap();
             std::fs::write(root.join("Notes"), "这个位置已有文件").unwrap();
         }
         for requested in [blocked.to_str(), None] {
-            assert!(set_home(&c, &data, requested).unwrap_err().contains("Notes"));
+            assert!(set_location(&c, &data, requested).unwrap_err().contains("Notes"));
             assert_eq!(resolve(&c, &data), target);
         }
     }
@@ -466,7 +482,7 @@ mod tests {
         let data = dir.join("data");
         let c = memory_db();
         on_startup(&c, &data);
-        seed_skills(&c, &data);
+        seed_resources(&c, &data);
         let studio = resolve(&c, &data);
         let pref = studio.skills().join("pith-ppt/偏好.md");
         let template = studio.skills().join("pith-ppt/templates/Pith 默认.pptx");
@@ -478,14 +494,14 @@ mod tests {
         std::fs::set_permissions(&template, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::write(&template, b"changed").unwrap();
         std::fs::write(&pref, "我的偏好").unwrap();
-        seed_skills(&c, &data);
+        seed_resources(&c, &data);
         assert_eq!(std::fs::read_to_string(&pref).unwrap(), "我的偏好");
         assert_eq!(std::fs::read(&template).unwrap(), engine_ppt::template::builtin());
         assert_eq!(template.metadata().unwrap().permissions().mode() & 0o777, 0o444);
         assert_eq!(std::fs::read(&custom).unwrap(), b"custom");
         std::fs::remove_file(&template).unwrap();
         std::fs::remove_file(&pref).unwrap();
-        seed_skills(&c, &data);
+        seed_resources(&c, &data);
         assert!(template.is_file() && !pref.exists());
         assert!(crate::project::undo::before_write(&data, &studio, &studio.decks()).is_err());
         assert!(studio.check_decks_write(&studio.root.join("decks/新稿.pptx")).is_err());
@@ -499,12 +515,63 @@ mod tests {
     }
 
     #[test]
+    fn switching_studio_supplies_and_checks_builtin_resources() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("studio-switch-resources");
+        let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+        let original = state.studio();
+        let old_local = state.local();
+        let next = dir.join("Other Studio");
+        let custom = next.join("Skills/pith-format/SKILL.md");
+        std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+        std::fs::write(&custom, "站主自己的技能").unwrap();
+        let studio = set_home(&state, next.to_str()).unwrap();
+        assert_eq!(state.studio(), studio);
+        assert_eq!(state.local().status().dir, studio.llm().display().to_string());
+        assert!(old_local.model(crate::local::Svc::Embedding).is_err());
+        assert_eq!(std::fs::read_to_string(&custom).unwrap(), "站主自己的技能");
+        for name in ["pith-curate", "pith-scripts", "pith-format", "pith-ppt", "pith-maps", "pith-review", "pith-thesis", "pith-survey"] {
+            assert!(studio.skills().join(name).join("SKILL.md").is_file(), "{name}");
+        }
+        let ppt = studio.skills().join("pith-ppt/templates/Pith 默认.pptx");
+        let pref = studio.skills().join("pith-ppt/偏好.md");
+        assert_eq!(std::fs::read(&pref).unwrap(), include_bytes!("pith_tools/skills/pith-ppt-preferences.md"));
+        assert_eq!(std::fs::read(&ppt).unwrap(), engine_ppt::template::builtin());
+        for (name, folder, _) in crate::reports::templates::NATIVE {
+            let template = studio.skills().join(folder).join(format!("{name}.dotx"));
+            assert_eq!(std::fs::read(&template).unwrap(), pith_word::report::templates::native(name).unwrap());
+            assert_eq!(template.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+        }
+        assert!(studio.cli().join("bin/pith-mcp").is_file());
+        // 换回旧位置后仍保留自己的技能与偏好，但原生模板会恢复。
+        std::fs::remove_file(&custom).unwrap();
+        std::fs::write(&pref, "我的偏好").unwrap();
+        std::fs::remove_file(&ppt).unwrap();
+        let thesis = studio.skills().join("pith-thesis/毕业论文.dotx");
+        std::fs::remove_file(&thesis).unwrap();
+        assert_eq!(set_home(&state, None).unwrap(), original);
+        assert!(original.skills().join("pith-ppt/SKILL.md").is_file());
+        set_home(&state, next.to_str()).unwrap();
+        assert!(!custom.exists());
+        assert_eq!(std::fs::read_to_string(&pref).unwrap(), "我的偏好");
+        assert_eq!(std::fs::read(&ppt).unwrap(), engine_ppt::template::builtin());
+        assert!(thesis.is_file());
+        let saved = state.local();
+        let blocked = dir.join("Blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::write(blocked.join("Notes"), "文件").unwrap();
+        assert!(set_home(&state, blocked.to_str()).is_err());
+        assert_eq!(state.studio(), studio);
+        assert!(std::sync::Arc::ptr_eq(&saved, &state.local()));
+    }
+
+    #[test]
     fn startup_seeds_skills_once_per_studio() {
         let dir = temp_dir("studio-seed-skills");
         let data = dir.join("data");
         let c = memory_db();
         on_startup(&c, &data);
-        seed_skills(&c, &data);
+        seed_resources(&c, &data);
         let first = resolve(&c, &data);
         for (name, content) in [
             ("pith-curate", include_str!("pith_tools/skills/pith-curate.md")),
@@ -519,12 +586,12 @@ mod tests {
         }
         let mut names: Vec<_> = crate::skills::user_skills(&first.skills()).into_iter().map(|skill| skill.name).collect();
         names.sort();
-        assert_eq!(names, ["pith-curate", "pith-format", "pith-maps", "pith-ppt", "pith-review", "pith-scripts"]);
+        assert_eq!(names, ["pith-curate", "pith-format", "pith-maps", "pith-ppt", "pith-review", "pith-scripts", "pith-survey", "pith-thesis"]);
 
         let removed = first.skills().join("pith-curate");
         std::fs::remove_dir_all(&removed).unwrap();
         on_startup(&c, &data);
-        seed_skills(&c, &data);
+        seed_resources(&c, &data);
         assert!(!removed.exists());
 
         let next = Studio::new(dir.join("Other Studio"));
@@ -533,7 +600,7 @@ mod tests {
         std::fs::write(&custom, "站主自己的技能。").unwrap();
         crate::metadata::put_setting(&c, HOME_KEY, next.root.to_str()).unwrap();
         on_startup(&c, &data);
-        seed_skills(&c, &data);
+        seed_resources(&c, &data);
         assert_eq!(std::fs::read_to_string(&custom).unwrap(), "站主自己的技能。");
         assert_eq!(
             std::fs::read_to_string(next.skills().join("pith-scripts/SKILL.md")).unwrap(),
@@ -541,7 +608,7 @@ mod tests {
         );
         std::fs::remove_dir_all(custom.parent().unwrap()).unwrap();
         on_startup(&c, &data);
-        seed_skills(&c, &data);
+        seed_resources(&c, &data);
         assert!(!custom.exists());
     }
 }

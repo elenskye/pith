@@ -37,6 +37,15 @@ const MAX_DEPTH: usize = 200;
 const IMAGE_MAX: usize = 20 * 1024 * 1024;
 pub const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
+/// 索引里的导图路径：文件夹名或顶层 JSON 的文件名（去掉扩展名）。
+pub(crate) fn name_from_path(path: &str) -> &str {
+    let rel = path.strip_prefix("Maps/").unwrap_or(path);
+    match rel.split_once('/') {
+        Some((name, _)) => name,
+        None => Path::new(rel).file_stem().and_then(|n| n.to_str()).unwrap_or(rel),
+    }
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct MapInfo {
     pub name: String,

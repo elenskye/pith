@@ -13,6 +13,7 @@
 use std::path::Path;
 
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::harness::AskCard;
 use crate::harness::perms::{CHANGE, ChangeItem};
@@ -20,19 +21,19 @@ use crate::harness::perms::{CHANGE, ChangeItem};
 /// 点了确认、Word 还开着这份时卡的标题
 pub const CLOSE_FIRST: &str = "先关 Word";
 
-/// Word 或 PowerPoint 正开着这份：同目录有它的锁文件。锁文件名是 `~$` 加原名去掉开头一两个字（名字短的不去），这里认「`~$` + 原名的一截结尾，
-/// 最多少两个字」
+/// Office 正开着这份：同目录有它的锁文件，认「`~$` + 原名的一截结尾，最多少两个字」。Office 照它手里那种写法（合成的 NFC 或拆开的 NFD）
+/// 去掉开头的字，拆开的写法可能正好从一个字中间切开，所以两种写法各比一遍
 pub fn open_in_office(path: &Path) -> bool {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return false };
     if name.starts_with("~$") {
         return false;
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return false };
-    let len = name.chars().count();
+    let fits = |name: String, rest: String| !rest.is_empty() && name.ends_with(&rest) && rest.chars().count() + 2 >= name.chars().count();
     entries.flatten().any(|e| {
         let n = e.file_name();
         let Some(rest) = n.to_str().and_then(|n| n.strip_prefix("~$")) else { return false };
-        !rest.is_empty() && name.ends_with(rest) && rest.chars().count() + 2 >= len
+        fits(name.nfc().collect(), rest.nfc().collect()) || fits(name.nfd().collect(), rest.nfd().collect())
     })
 }
 
@@ -191,6 +192,35 @@ mod tests {
         std::fs::remove_file(dir.join("~$终稿第三版.docx")).unwrap();
         assert!(!open_in_office(&dir.join("论文终稿第三版.docx")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn office_lock_names_are_normalized() {
+        let dir = crate::db::tests::temp_dir("office-lock-unicode");
+        for (nfc, nfd, ext) in [
+            ("é", "e\u{0301}", "docx"),
+            ("が", "か\u{3099}", "pptx"),
+            ("한", "\u{1112}\u{1161}\u{11AB}", "xlsx"),
+        ] {
+            let names = [nfc, nfd].map(|s| format!("{s}{s}研究{s}.{ext}"));
+            std::fs::write(dir.join(&names[1]), b"file").unwrap();
+            for &name in &[nfc, nfd] {
+                let lock = dir.join(format!("~$研究{name}.{ext}"));
+                std::fs::write(&lock, b"lock").unwrap();
+                for name in &names {
+                    assert!(open_in_office(&dir.join(name)), "{name}");
+                    assert!(!open_in_office(&dir.join(format!("另{name}"))));
+                }
+                std::fs::remove_file(lock).unwrap();
+            }
+            assert!(!open_in_office(&dir.join(&names[1])));
+            // 拆开的写法从第一个字中间切开（只去掉基字，留下附加符号）
+            let cut: String = names[1].chars().skip(1).collect();
+            let lock = dir.join(format!("~${cut}"));
+            std::fs::write(&lock, b"lock").unwrap();
+            assert!(open_in_office(&dir.join(&names[0])), "{cut}");
+            std::fs::remove_file(lock).unwrap();
+        }
     }
 
     fn data(with_units: bool) -> Value {

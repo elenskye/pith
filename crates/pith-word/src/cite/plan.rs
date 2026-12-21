@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::store::DocStore;
-use super::{citation_id, runs_signature, runs_text, CiteItemRef, Run, CITE_PREFIX, EMPTY_BIBLIOGRAPHY, LEGACY_CITE_PREFIX};
+use super::{citation_id, runs_signature, runs_text, CiteItemRef, Run, CITE_PREFIX, EMPTY_BIBLIOGRAPHY};
 
 /// 文档里的一处引文控件
 #[derive(Clone, Debug)]
@@ -119,7 +119,7 @@ impl Issue {
 pub struct CitationUpdate {
     pub index: usize,
     pub citation_id: String,
-    /// 需要改控件 tag 时的新 tag（复制粘贴产生的重复 ID、0-B 的旧前缀）
+    /// 需要改控件 tag 时的新 tag（复制粘贴产生的重复 ID）
     pub retag: Option<String>,
     pub runs: Vec<Run>,
     pub text: String,
@@ -232,7 +232,7 @@ pub fn plan_refresh(
             issues.push(Issue::NoData { index, tag: dc.tag.clone() });
             continue;
         };
-        let mut retag = dc.tag.starts_with(LEGACY_CITE_PREFIX).then(|| format!("{CITE_PREFIX}{id}"));
+        let mut retag = None;
         if seen.contains(&id) {
             let nid = new_id();
             store.citations.insert(nid.clone(), data.clone());

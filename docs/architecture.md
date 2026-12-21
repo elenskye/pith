@@ -82,7 +82,7 @@
 
 ## Studio 和原件
 
-- `studio.rs` 统一解析 Studio 位置，启动和换位置时补骨架；启动和恢复后认回项目。
+- `studio.rs` 统一解析 Studio 位置，启动、恢复和换位置时补骨架、认回项目；启动和换位置时供应和核对内置技能与模板。换位置时供应内置文件在主库锁之外，最后通知监听刷新。
 - 文献原件经 `originals` 读写，网页和本机文件的原件走 `sources.rs`。命名、去重与找回规则见[数据决定](decisions/data.md#原件)。
 - **Studio 写入一律经 `notes::commit_files`**（笔记、对话摘要、设置与 Agent 的技能、导图、报告章节）：拿写锁（进程内 `notes::WRITING` 加跨进程 `flock`）、拍快照（`require_undo` 的写拍不成就不写）、原地替换用同目录临时文件一次 `rename`（正本没有不在的一刻）、失败换回旧版、记日志、更新索引。写到一半崩溃留下的暂存，一天以后在下次写那个目录和启动时清，认不出原位的不动。日志撤回前查每一级文件夹没换成软链接。
 - `studio_watch.rs` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听。`Notes/`、`Chats/`、`Skills/`、`Reports/`、`Maps/`、`Decks/` 交索引（`Decks/` 按稿归并，写索引前先 `decks::recover`），`Library/` 交原件扫描；`Sources/` 先认回挪过、改过名的原件，再只同步动过的路径进原文层；认回失败这批留着重试（指数退避，最长 5 分钟），不往下同步。原文同步完发 `source-layer-synced`。节流、补扫见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
@@ -91,7 +91,7 @@
 
 ## 脉
 
-- `graph.rs` 每次现算、不存，读 Studio 索引（`studio_files`、`studio_links`）、原文层和 `item_openalex`。回收站里的条目、永久删掉附件留下的材料不上脉。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`；文献库的原文按条目 `item:<uid>`，`Sources/` 的 `source:<材料 uid>`。
+- `graph.rs` 每次现算、不存，读 Studio 索引（`studio_files`、`studio_links`）、原文层和 `item_openalex`。回收站里的条目、永久删掉附件留下的材料不上脉。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`；顶层单个 JSON 导图的 key 保留文件路径供系统打开，题名和激活读取参数取文件名去掉扩展名；文献库的原文按条目 `item:<uid>`，`Sources/` 的 `source:<材料 uid>`。
 - 线：双链认笔记编号、文件名、带路径的写法（文件名重了笔记优先）；`[P]`、`[W]` 编号经段落找到材料再找到点；对话头部 `notes`；论文间引用（两头都在脉上才连，不为库外论文造点）。
 - 大小的编辑次数：笔记取头部 `edits`；报告、导图数 `.pith/log.jsonl` 里碰过那个文件夹的记录（导图同一小时算一次）；原文、对话是 1。
 - 脉页：力照 d3-force（Barnes–Hut 四叉树、网格碰撞），冷了就停帧；远中近三层的样子照方案 `DESIGN.md`「脉的图」。`graph_get`、`graph_local` 用 react-query 缓存（键 `["graph", …]`），`studio-changed`、`library-changed`、`source-layer-synced`、对话答完时作废。量帧见 `testing.md`「性能探针」。
@@ -112,7 +112,7 @@
 - 图片：`map_image_put` 收 png、jpg、jpeg、gif、webp，20 MiB 封顶；`map-image/` 的 svg 响应带 `Content-Security-Policy: sandbox`，地址不对、软链接一律 404。
 - 导入（`package.rs`）：不收出包路径、隐藏文件、`__MACOSX`、重名、只差大小写、软链接条目；单文件 200 MiB、合计 1 GiB、两万个条目、建树 200 层封顶；在 `Maps/.import-<UID>.pith-map.tmp` 里解包校验，成了一次 `rename` 放进去。复制（冲突稿用）同一套，暂存叫 `.duplicate-*`。没清掉的暂存在下次导入和启动时清。
 - 导出：`.xmind` 把文件夹装回去，`manifest.json` 只补多出的图、别的字节不动；`.mm`、OPML、Markdown 只导当前画布。
-- Agent 读改（`maps/agent.rs`）：`pith_map_read` 交回 `rev`；`pith_map_edit` 改已有的图必须带，在写锁里核对，对不上交回 `stale`；`pith_map_patch` 的 `rev` 可选。Markdown 合并认主题编号（id 开头 6 位起）：没写编号的行是新主题，没出现的编号连子主题删掉，认不得的字段、样式、位置原样带着；字面转义见 `maps/markdown.rs` 开头。`pith_map_edit` 的 `sources` 只收和界面「挂原文」同一份候选。改动单的值查白名单、整单 500 条 / 1 MiB 封顶，不设画布的布局选项。
+- Agent 读改（`maps/agent.rs`）：`pith_map_read` 交回 `rev`；按导图名先读文件夹正本，没有时也能读取顶层单个含画布数组的 JSON；写入仍使用文件夹正本。`pith_map_edit` 改已有的图必须带 `rev`，在写锁里核对，对不上交回 `stale`；`pith_map_patch` 的 `rev` 可选。Markdown 合并认主题编号（id 开头 6 位起）：没写编号的行是新主题，没出现的编号连子主题删掉，认不得的字段、样式、位置原样带着；字面转义见 `maps/markdown.rs` 开头。`pith_map_edit` 的 `sources` 只收和界面「挂原文」同一份候选。改动单的值查白名单、整单 500 条 / 1 MiB 封顶，不设画布的布局选项。
 - 布局选项在 vendor 的 `layouts/Pith.js` 排，平衡分界和放下避让的几何在 `tmap/layout.ts`；关自动平衡时按屏上左右重排一级分支，存成 `unbalanced` 加 `right-number`，和开关并进同一步撤销。
 - 导图页有导图库和编辑器两个视图，共用 `useMapDocument`。回库先提交文字、flush，销毁编辑器、清掉 `pith.map.last`、重新 `maps_list`；进页优先 `pith.map.request`，再读上次打开的记录。
 - `maps_list` 交回画布标题列表；手动顺序存设置表的 `maps.order`（图名 JSON 数组），`maps_order_set` 存顺序并滤掉不存在的名字，改名同步更新。新图按改动时间倒序排在手动顺序之前。Agent 的列表接口照旧。
@@ -188,7 +188,7 @@
 ## 技能
 
 - 唯一名录是 `Studio/Skills/<名字>/SKILL.md`。关掉「自己用」后仍可用 `/技能名` 点名。重答旧对话里已经没有的 `/名字` 时给模型一句这个命令没了（排版的指去 `/pith-format`），不静默丢掉（`chat::body` 的 `gone_command`）。
-- 自带技能两种：`pith-thesis`、`pith-survey` 带三套原生报告模板（毕业论文、事实调研、英文报告），由 `reports/templates.rs` 核对、恢复成内置的、只读（0444）；其余（`pith-curate`、`pith-scripts`、`pith-format`、`pith-maps`、`pith-review`）由 `chat::handbook::seed_skills` 每个 Studio 种一次（内容哈希记在 `skills_seeded`），站主没改过的启动时跟着内置换新版，改过、删掉的不动。启动种入和原生恢复是内置资源的供应和维护，受 Studio 写锁保护，不作为站主或 Agent 的技能改动记入撤回日志：原生模板必须与程序内置版本一致，种入状态由 `skills_seeded` 管理。
+- 自带技能两种：`pith-thesis`、`pith-survey` 带三套原生报告模板（毕业论文、事实调研、英文报告），由 `reports/templates.rs` 核对、恢复成内置的、只读（0444）；其余（`pith-curate`、`pith-scripts`、`pith-format`、`pith-maps`、`pith-review`、`pith-ppt`）由 `chat::handbook::seed_skills` 每个 Studio 种一次（内容哈希记在 `skills_seeded`），站主没改过的启动和换 Studio 时跟着内置换新版，改过、删掉的不动。`pith-ppt` 的偏好文件种一次，内置母版每次核对恢复为只读。种入和原生恢复是内置资源的供应和维护，受 Studio 写锁保护，不作为站主或 Agent 的技能改动记入撤回日志：原生模板必须与程序内置版本一致，种入状态由 `skills_seeded` 管理。
 
 - 站主新建、改正文、换图标、删除和 Agent 保存技能在 `chat::handbook` 经同一入口调用 `notes::commit_files`，须拍成快照才写；同一次改动记一条 `kind: skill` 的 Studio 日志。删除技能时附属文件同回拍快照，拍不成则保留整份技能；排版规范和演示稿偏好等专用目录里的材料保留。设置技能墙的「撤销」从日志取最近未撤回且有快照的 `SKILL.md` 改动记录，经 `notes_log_undo` 撤回；数据撤回也经此命令，后来又改过的交回原因，不强制覆盖。
 
@@ -197,6 +197,7 @@
 - **路径一律先规范化**（`project/roots.rs`）：禁区名单只有 `roots::off_limits` 一份（文献入库也从它取），解软链接只用 `roots::real`；软链接指到项目外的不读。
 - 项目模板是文件（`defaults/init/<类型>/`，`build.rs` 编进 App）；`init::create` 只往空文件夹或新文件夹写骨架。项目的改名、换主文件夹、挂文件夹在前端 `app/ProjectPop.tsx`。
 - 项目文件工具只在项目主对话给，读都先 `canonicalize`、必须在项目里。改文件只有引擎工具交回新文件这一条路（`project/write.rs`）：一批全写或全不写，新建目标以不覆盖的硬链接提交（盘不支持硬链接时退回独占新建）；同一项目同一时刻只一段对话能改（`project/workers.rs` 的「笔」）。
+- Office 文件是否开着由 `chat::opened::open_in_office` 统一判断：原文件名和同目录 `~$` 锁文件名先归一成 NFC，再比结尾和字数（最多少前两个字），避免文件系统用分解形式存重音、假名和韩文时漏认。
 - **快照和撤销**（`project/undo.rs`）：每个能改的文件夹一个 bare 影子仓库在 `数据目录/snapshots/`，Studio 的在 `snapshots/studio/`；什么不拍只有 `undo::ignored` 一处；撤销不删新建的文件，只挪进 `trash/`；超过 30 天由 `sweep.rs` 清。
 
 ## 命令行工具
@@ -222,7 +223,7 @@
 ## 本机服务
 
 - `local/`：向量（`127.0.0.1:8081`，`/v1/embeddings`）和重排（`127.0.0.1:8082`，`/v1/rerank`），端口是 `llmctl.sh` 定的。位置 `<Studio>/LLM`（`PITH_LLM_DIR` 覆盖），只读清单 `config/models.json` 第 3 版。
-- 启动后在后台起（不挡启动）：先看 `/health`，再用 `/v1/models` 认端口上跑的是清单里哪一项；没人起时 `llmctl.sh start <第一项> --by pith`，最多等 45 秒。退出、闲置都不停，没有代码调 `stop`。
+- 启动后在后台起（不挡启动）：先看 `/health`，再用 `/v1/models` 认端口上跑的是清单里哪一项；没人起时 `llmctl.sh start <第一项> --by pith`，最多等 45 秒。退出、闲置都不停。换 Studio 时先经 `llmctl.sh stop <类名>` 关停这一份 Pith 启动的旧服务，已被别的 App 起好的照常共用；按新位置重新探测并在后台起服务。调用者共用当前的模型句柄，旧句柄停止启动和发请求。显式指定的 `PITH_LLM_DIR` 仍优先。
 - 三种模式：`Real`、`Mock`（测试和 `PITH_LOCAL_MODELS=mock`）、`Off`（找不到文件夹、清单不对或 `PITH_LOCAL_MODELS=off`）。开发版的 Studio 里 `LLM/` 是空的，所以默认关。
 
 ## 文献库、入库、备份

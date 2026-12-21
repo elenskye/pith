@@ -1,6 +1,7 @@
 //! Agent 读、改导图（3.2.0 第 8 期）：`pith_map_read`、`pith_map_edit`（Markdown）、`pith_map_patch`（改动单）背后的事。
 //! 改都在写锁里读正本、合并、整份写回（`notes::commit_files` 拍快照、记日志，日志里「撤销这一回」）。
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -47,15 +48,42 @@ fn load(
     studio: &Studio,
     name: &str,
     sheet: Option<usize>,
+    allow_legacy: bool,
 ) -> Result<(MapDoc, Json, usize), ReadError> {
-    let mut doc = super::read(studio, name)?;
+    let doc = match super::read(studio, name) {
+        Ok(mut doc) => {
+            doc.name = super::actual_name(studio, &doc.name)?;
+            doc
+        }
+        Err(ReadError::Missing) if allow_legacy => {
+            // 顶层单个 JSON 只供读取，已有文件夹正本优先。
+            let name = super::clean_name(name).map_err(ReadError::Invalid)?;
+            let failed = |e| ReadError::Failed(format!("读不了导图：{e}"));
+            let entries = match std::fs::read_dir(super::dir(studio)) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ReadError::Missing),
+                Err(e) => return Err(failed(e)),
+            };
+            let file = entries.flatten().find(|e| {
+                let path = e.path();
+                path.file_stem().is_some_and(|n| n == name.as_str())
+                    && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))
+                    && e.file_type().is_ok_and(|t| t.is_file())
+            }).ok_or(ReadError::Missing)?;
+            let rel = format!("Maps/{}", file.file_name().to_string_lossy());
+            let (path, meta) = super::checked(studio, &rel, false).map_err(failed)?.ok_or(ReadError::Missing)?;
+            let mut content = String::new();
+            super::open_checked(&path, &meta).and_then(|mut f| f.read_to_string(&mut content)).map_err(failed)?;
+            MapDoc { name, stamp: stamp(&content), content }
+        }
+        Err(e) => return Err(e),
+    };
     let sheets = validate(&doc.content).map_err(ReadError::Failed)?;
     let n = sheets.as_arr().expect("校验过").len();
     let i = sheet.unwrap_or(1);
     if i == 0 || i > n {
         return Err(ReadError::Invalid(format!("这张导图只有 {n} 张画布。")));
     }
-    doc.name = super::actual_name(studio, &doc.name)?;
     Ok((doc, sheets, i - 1))
 }
 
@@ -74,7 +102,7 @@ fn titles(sheets: &Json) -> Vec<String> {
 }
 
 pub fn read(studio: &Studio, name: &str, sheet: Option<usize>) -> Result<Sheet, ReadError> {
-    let (doc, sheets, i) = load(studio, name, sheet)?;
+    let (doc, sheets, i) = load(studio, name, sheet, true)?;
     let s = &sheets.as_arr().expect("校验过")[i];
     Ok(Sheet {
         rev: rev(studio, &doc, s, i),
@@ -92,7 +120,7 @@ pub fn attached(
     name: &str,
     sheet: Option<usize>,
 ) -> Result<Vec<String>, ReadError> {
-    let (_, sheets, i) = load(studio, name, sheet)?;
+    let (_, sheets, i) = load(studio, name, sheet, true)?;
     Ok(sources::attached(&sheets.as_arr().expect("校验过")[i]))
 }
 
@@ -122,7 +150,7 @@ fn change<E>(
     let fail = |e| wrap(ChangeError::Failed(e));
     let _guard = WriteGuard::take(studio).map_err(fail)?;
     let (doc, mut sheets, i) =
-        load(studio, target.name, target.sheet).map_err(|e| wrap(ChangeError::Read(e)))?;
+        load(studio, target.name, target.sheet, false).map_err(|e| wrap(ChangeError::Read(e)))?;
     let list = sheets.as_arr_mut().expect("校验过");
     if let Some(scope) = target.scope {
         scope.check_sheet(&doc.name, tree::id(&list[i])).map_err(|e| wrap(ChangeError::Read(ReadError::Invalid(e))))?;

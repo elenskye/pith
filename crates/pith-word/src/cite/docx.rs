@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use sha2::{Digest, Sha256};
 
 use super::check;
+use super::order::{self, Event, NoteKey, NoteKind};
 use super::plan::{plan_refresh, referenced_items, DocCitation, Library, Plan, Render};
-use super::store::{self, DocStore, StoreError, LEGACY_STORE_NS, STORE_NS};
+use super::store::{self, DocStore, StoreError, STORE_NS};
 use super::{citation_id, is_bibliography, is_ours, merge_runs, runs_signature, Run};
 use engine_word::package::Package;
 use crate::xml::{self, escape_text, unescape, El, Node, XmlDoc};
@@ -40,16 +41,32 @@ pub(crate) fn tag_of(sdt: &El, w: &str) -> String {
     sdt.child(&q(w, "sdtPr")).and_then(|p| p.child(&q(w, "tag"))).and_then(|t| t.attr(&q(w, "val"))).map(unescape).unwrap_or_default()
 }
 
-/// 按文档顺序列出内容控件；不进我们自己的控件里面找（与 `check` 的规则相同）
-fn collect_sdts<'a>(el: &'a El, w: &str, out: &mut Vec<&'a El>) {
+pub(crate) fn note_reference(el: &El, w: &str) -> Option<NoteKey> {
+    if el.prefix() != w {
+        return None;
+    }
+    Some((NoteKind::reference(el.local())?, el.attr(&q(w, "id"))?.parse().ok()?))
+}
+
+/// 文档顺序的引文和注码；不进自己的控件。
+fn collect_citations(el: &El, w: &str, index: &mut usize, out: &mut Vec<Event<(usize, DocCitation)>>) {
     for c in el.els() {
         if is_w(c, w, "sdt") {
-            out.push(c);
-            if is_ours(&tag_of(c, w)) {
+            let tag = tag_of(c, w);
+            if citation_id(&tag).is_some() {
+                let runs = c.child(&q(w, "sdtContent")).map(|ct| read_runs(ct, w)).unwrap_or_default();
+                out.push(Event::Item((*index, DocCitation { tag, signature: Some(runs_signature(&runs)) })));
+                *index += 1;
+                continue;
+            }
+            if is_bibliography(&tag) {
                 continue;
             }
         }
-        collect_sdts(c, w, out);
+        if let Some(key) = note_reference(c, w) {
+            out.push(Event::Reference(key));
+        }
+        collect_citations(c, w, index, out);
     }
 }
 
@@ -277,13 +294,6 @@ fn write_store(pkg: &mut Package, store: &DocStore) -> Result<(), String> {
     let xml_bytes = store::serialize(store).into_bytes();
     if let Some(part) = store_part(pkg) {
         pkg.set(&part, xml_bytes);
-        // 0-B 原型的部件：数据属性里的命名空间一起换成新的
-        let props = part.replace("/item", "/itemProps");
-        if let Ok(s) = pkg.get_str(&props)
-            && s.contains(LEGACY_STORE_NS)
-        {
-            pkg.set(&props, s.replace(LEGACY_STORE_NS, STORE_NS).into_bytes());
-        }
         return Ok(());
     }
     let mut n = 1;
@@ -330,17 +340,42 @@ fn write_store(pkg: &mut Package, store: &DocStore) -> Result<(), String> {
 
 // ---------- 整个文档 ----------
 
+struct NotePart {
+    kind: NoteKind,
+    original: String,
+    doc: XmlDoc,
+    w: String,
+}
+
+fn note_key(el: &El, w: &str, kind: NoteKind) -> Option<NoteKey> {
+    if !is_w(el, w, kind.element()) || !matches!(el.attr(&q(w, "type")), None | Some("normal")) {
+        return None;
+    }
+    Some((kind, el.attr(&q(w, "id"))?.parse().ok()?))
+}
+
 pub struct CiteDoc {
     pub pkg: Package,
     pub(crate) doc: XmlDoc,
     pub(crate) w: String,
+    original: String,
+    notes: Vec<NotePart>,
 }
 
 pub fn open(bytes: &[u8]) -> Result<CiteDoc, String> {
     let pkg = Package::read(bytes).map_err(|e| e.to_string())?;
     let doc = xml::parse(&pkg.get_str(DOCUMENT).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let w = doc.prefix_of(NS_W).ok_or("document.xml 没有声明 WordprocessingML 命名空间")?;
-    Ok(CiteDoc { pkg, doc, w })
+    let mut notes = Vec::new();
+    for kind in NoteKind::ALL {
+        let part = kind.part();
+        if pkg.get(part).is_some() {
+            let doc = xml::parse(&pkg.get_str(part).map_err(|e| e.to_string())?).map_err(|e| format!("{part}：{e}"))?;
+            let w = doc.prefix_of(NS_W).ok_or_else(|| format!("{part} 没有声明 WordprocessingML 命名空间"))?;
+            notes.push(NotePart { kind, original: doc.to_xml(), doc, w });
+        }
+    }
+    Ok(CiteDoc { pkg, original: doc.to_xml(), doc, w, notes })
 }
 
 impl CiteDoc {
@@ -348,50 +383,76 @@ impl CiteDoc {
         read_store(&self.pkg)
     }
 
-    fn sdts(&self) -> Vec<&El> {
-        let mut out = Vec::new();
-        collect_sdts(&self.doc.root, &self.w, &mut out);
-        out
-    }
-
-    /// 文档里按顺序出现的引文控件（tag + 现有文字签名）
-    pub fn citations(&self) -> Vec<DocCitation> {
-        self.sdts()
-            .into_iter()
-            .filter(|s| citation_id(&tag_of(s, &self.w)).is_some())
-            .map(|s| {
-                let runs = s.child(&q(&self.w, "sdtContent")).map(|c| read_runs(c, &self.w)).unwrap_or_default();
-                DocCitation { tag: tag_of(s, &self.w), signature: Some(runs_signature(&runs)) }
-            })
-            .collect()
-    }
-
-    /// 按计划改写引文、书目与数据部件
-    pub fn apply(&mut self, plan: &Plan) -> Result<(), String> {
-        let updates: BTreeMap<usize, _> = plan.citations.iter().filter(|u| u.changed).map(|u| (u.index, u)).collect();
-        let paragraphs = plan.bibliography.paragraphs();
-        let w = self.w.clone();
-        let mut index = 0;
-        for_each_sdt_mut(&mut self.doc.root, &w, &mut |sdt| {
-            let tag = tag_of(sdt, &w);
-            if citation_id(&tag).is_some() {
-                if let Some(u) = updates.get(&index) {
-                    set_inline(sdt, &w, &u.runs, u.retag.as_deref());
-                }
-                index += 1;
-            } else if is_bibliography(&tag) {
-                set_block(sdt, &w, &paragraphs, plan.bibliography.hanging_indent_pt);
-                if tag != super::BIB_TAG {
-                    set_tag(sdt, &w, super::BIB_TAG);
+    /// 物理顺序遍历正文与普通注；注的键供阅读顺序排序用。
+    pub(crate) fn for_each_story_mut(&mut self, mut f: impl FnMut(Option<NoteKey>, &mut El, &str)) {
+        f(None, &mut self.doc.root, &self.w);
+        for part in &mut self.notes {
+            for note in part.doc.root.els_mut() {
+                if let Some(key) = note_key(note, &part.w, part.kind) {
+                    f(Some(key), note, &part.w);
                 }
             }
+        }
+    }
+
+    /// 阅读顺序的引文及它们在各部件遍历时的序号。
+    fn ordered_citations(&self) -> Vec<(usize, DocCitation)> {
+        let mut index = 0;
+        let mut body = Vec::new();
+        collect_citations(&self.doc.root, &self.w, &mut index, &mut body);
+        let mut notes = BTreeMap::new();
+        for part in &self.notes {
+            for note in part.doc.root.els() {
+                if let Some(key) = note_key(note, &part.w, part.kind) {
+                    let mut events = Vec::new();
+                    collect_citations(note, &part.w, &mut index, &mut events);
+                    notes.insert(key, events.into_iter().filter_map(|event| match event {
+                        Event::Item(c) => Some(c),
+                        Event::Reference(_) => None,
+                    }).collect());
+                }
+            }
+        }
+        order::reading_order(body, notes).0
+    }
+
+    pub fn citations(&self) -> Vec<DocCitation> {
+        self.ordered_citations().into_iter().map(|(_, citation)| citation).collect()
+    }
+
+    /// 按阅读顺序生成的计划，按物理位置改写各部件。
+    pub fn apply(&mut self, plan: &Plan) -> Result<(), String> {
+        let ordered = self.ordered_citations();
+        let updates: BTreeMap<usize, _> = plan.citations.iter().filter(|u| u.changed).map(|u| ordered.get(u.index).map(|c| (c.0, u)).ok_or("刷新计划中的引文位置不在文档里")).collect::<Result<_, _>>()?;
+        let paragraphs = plan.bibliography.paragraphs();
+        let mut index = 0;
+        self.for_each_story_mut(|key, root, w| {
+            for_each_sdt_mut(root, w, &mut |sdt| {
+                let tag = tag_of(sdt, w);
+                if citation_id(&tag).is_some() {
+                    if let Some(u) = updates.get(&index) {
+                        set_inline(sdt, w, &u.runs, u.retag.as_deref());
+                    }
+                    index += 1;
+                } else if key.is_none() && is_bibliography(&tag) {
+                    set_block(sdt, w, &paragraphs, plan.bibliography.hanging_indent_pt);
+                }
+            });
         });
         write_store(&mut self.pkg, &plan.store)
     }
 
     pub fn into_bytes(mut self) -> Result<Vec<u8>, String> {
         let xml = self.doc.to_xml();
-        self.pkg.set(DOCUMENT, xml.into_bytes());
+        if xml != self.original {
+            self.pkg.set(DOCUMENT, xml.into_bytes());
+        }
+        for part in self.notes {
+            let xml = part.doc.to_xml();
+            if xml != part.original {
+                self.pkg.set(part.kind.part(), xml.into_bytes());
+            }
+        }
         self.pkg.write().map_err(|e| e.to_string())
     }
 }

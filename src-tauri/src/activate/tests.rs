@@ -187,7 +187,7 @@ fn pith_chat_puts_the_activation_before_your_sentence_once() {
     let uid = state
         .with_db(|c| {
             crate::studio_index::sync(c, &studio, &crate::studio_index::TREES.map(str::to_string), false, false)?;
-            crate::studio_index::fill(c, &studio, &state.local, None, true)?;
+            crate::studio_index::fill(c, &studio, &state.local(), None, true)?;
             let uid = store::create(c, "抽样", "t")?;
             let conv = store::get(c, &uid)?;
             let you = chat_run::you_body_with(c, &state.paths.root, &conv, Q, TODAY, None, None, &[])?;
@@ -379,6 +379,44 @@ fn reports_and_maps_come_back_readable() {
     assert_eq!((maps[0].title.as_str(), maps[0].target.as_str()), ("偏差", "偏差"));
     let text = render(&a, Reader::Mcp).unwrap();
     assert!(text.contains("pith_map_read"), "{text}");
+}
+
+#[test]
+fn flat_maps_come_back_readable() {
+    let map = r#"[{"id":"s1","title":"画布","rootTopic":{"id":"r","title":"抽样为什么会有偏差","children":{"attached":[{"id":"a","title":"拒访"}]}}}]"#;
+    let e = env("act-flat-maps", &[
+        ("Maps/偏差.json", map),
+        ("Maps/调查.json/content.json", map),
+        ("Maps/样本.JSON", map),
+    ]);
+    let a = run(&e, &LocalModels::new(Mode::Off, PathBuf::from("/nonexistent")));
+    let c = e.db.lock().unwrap();
+    let g = graph::build(&c, &e.studio).unwrap();
+    let search = crate::studio_index::query_kinds(&c, &e.studio, Q, LIMIT, &["map"]).unwrap();
+    for (name, key) in [("偏差", "Maps/偏差.json"), ("调查.json", "Maps/调查.json"), ("样本", "Maps/样本.JSON")] {
+        let hit = a.hits.iter().find(|h| h.key == key).unwrap();
+        assert_eq!((hit.title.as_str(), hit.target.as_str(), hit.tool), (name, name, "pith_map_read"));
+        let read = crate::maps::agent::read(&e.studio, &hit.target, None).unwrap();
+        assert_eq!(read.map, name);
+        assert!(read.markdown.contains("拒访"));
+        assert_eq!(g.node(key).unwrap().title, name);
+        assert_eq!(search.iter().find(|h| h.key == key).unwrap().title, name);
+    }
+    assert!(crate::studio_index::query(&c, &e.studio, Q, LIMIT).unwrap().is_empty());
+}
+
+#[test]
+fn flat_map_neighbors_come_back_readable() {
+    let e = env("act-flat-map-neighbor", &[
+        ("Notes/试访.md", &note("n-20261214-0601", "试访能发现抽样框漏掉的人", Q, "", "见 [[Maps/邻图.json]]。")),
+        ("Maps/邻图.json", r#"[{"id":"s","title":"画布","rootTopic":{"id":"r","title":"访问计划"}}]"#),
+    ]);
+    let a = run(&e, &LocalModels::new(Mode::Off, PathBuf::from("/nonexistent")));
+    let hit = a.hits.iter().find(|h| h.key == "Maps/邻图.json").unwrap();
+    assert_eq!(hit.via, Some("neighbor"));
+    assert_eq!((hit.title.as_str(), hit.target.as_str()), ("邻图", "邻图"));
+    let read = crate::maps::agent::read(&e.studio, &hit.target, None).unwrap();
+    assert!(read.markdown.contains("访问计划"));
 }
 
 /// 冲突稿（带 Pith 标记的）不进激活结果，按词、按邻居都不给；原图照给

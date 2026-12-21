@@ -128,14 +128,14 @@ pub fn kb_read(state: State<AppState>, material: String, unit: Option<usize>, pa
 
 #[tauri::command(async)]
 pub fn kb_index_status(state: State<AppState>, ix: State<Arc<Indexer>>) -> Result<IndexStatus, String> {
-    index::status(&state, &state.local, &ix)
+    index::status(&state, &state.local(), &ix)
 }
 
 /// 在后台补齐向量（设置页的「建索引」）
 #[tauri::command(async)]
 pub fn kb_index_start(app: AppHandle, state: State<AppState>, ix: State<Arc<Indexer>>) -> Result<IndexStatus, String> {
     index::start(&app);
-    index::status(&state, &state.local, &ix)
+    index::status(&state, &state.local(), &ix)
 }
 
 /// 段落编号在哪份原文；书还带阅读器的章和段。

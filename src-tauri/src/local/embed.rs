@@ -23,10 +23,12 @@ pub fn clip(text: &str, max: usize) -> String {
 const TIMEOUT: &str = "本机的向量服务来不及回答。";
 
 fn request(rt: &LocalModels, agent: &ureq::Agent, model: &ServiceModel, inputs: &[String], until: Option<Instant>) -> Result<Vec<Vec<f32>>, Option<String>> {
+    rt.check_current().map_err(Some)?;
     let body = json!({ "model": model.key, "input": inputs }).to_string();
     let request = agent.post(format!("{}/v1/embeddings", rt.url(Svc::Embedding))).header("content-type", "application/json");
     let mut resp = LocalModels::request_before(request, until).ok_or_else(|| Some(TIMEOUT.to_string()))?
         .send(body).map_err(|_| Some("连不上本机的向量服务（127.0.0.1:8081）。".to_string()))?;
+    rt.check_current().map_err(Some)?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().with_config().limit(256 * 1024 * 1024).read_to_string().unwrap_or_default();
     if status != 200 {
@@ -61,6 +63,7 @@ pub fn embed(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_
 
 /// 同上，有截止时间时，各批和重试都用这一个截止时间。
 pub fn embed_within(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_task: Option<&str>, until: Option<Instant>) -> Result<Vec<Vec<f32>>, String> {
+    rt.check_current()?;
     if until.is_some_and(|end| Instant::now() >= end) {
         return Err(TIMEOUT.into());
     }

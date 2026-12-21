@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::plan::{Render, RenderRequest, Rendered, RenderedBibliography};
-use super::store::{self, DocStore, LEGACY_STORE_NS, STORE_NS};
-use super::{CitationData, CiteItemRef, Run, BIB_TAG, CITE_PREFIX, LEGACY_BIB_TAG, LEGACY_CITE_PREFIX};
+use super::store::{self, DocStore, STORE_NS};
+use super::{CitationData, CiteItemRef, Run, BIB_TAG, CITE_PREFIX};
 use super::zotero::ItemKey;
 use engine_word::package::Package;
 use crate::xml::escape_text;
@@ -15,7 +15,7 @@ use crate::xml::escape_text;
 pub const NOW: &str = "2026-11-10T00:00:00Z";
 const W_NS: &str = crate::NS_W;
 
-/// 7 条虚构文献（与 0-B 原型相同），uid → CSL-JSON
+/// 7 条虚构文献，uid → CSL-JSON
 pub fn library() -> BTreeMap<String, Value> {
     let list: Vec<Value> = serde_json::from_str(include_str!("refs.json")).expect("refs.json");
     list.into_iter().map(|v| (v["id"].as_str().unwrap_or_default().to_string(), v)).collect()
@@ -41,8 +41,8 @@ fn run(t: &str) -> String {
     format!(r#"<w:r><w:t xml:space="preserve">{}</w:t></w:r>"#, escape_text(t))
 }
 
-fn cite(prefix: &str, id: &str, n: u32) -> String {
-    format!(r#"<w:sdt><w:sdtPr><w:alias w:val="Pith"/><w:tag w:val="{prefix}{id}"/><w:id w:val="{n}"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"#, run("[…]"))
+pub fn cite(id: &str, n: u32) -> String {
+    format!(r#"<w:sdt><w:sdtPr><w:alias w:val="Pith"/><w:tag w:val="{CITE_PREFIX}{id}"/><w:id w:val="{n}"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"#, run("[…]"))
 }
 
 /// 合成的 Zotero 引文域：结构仿照 Zotero 7 写入 Word 的格式，内容全部是合成数据。很长的域代码拆成多个 instrText。
@@ -81,16 +81,15 @@ fn base_package(body: &str) -> Package {
     pkg
 }
 
-/// 合成文档（引文控件里还是占位符，要刷新一次才有文字）。`legacy`：用 0-B 原型的旧 tag 与旧命名空间。
-pub fn seed(style: &str, zotero: bool, legacy: bool) -> Vec<u8> {
-    let (cp, bib) = if legacy { (LEGACY_CITE_PREFIX, LEGACY_BIB_TAG) } else { (CITE_PREFIX, BIB_TAG) };
+/// 合成文档（引文控件里还是占位符，要刷新一次才有文字）。
+pub fn seed(style: &str, zotero: bool) -> Vec<u8> {
     let body = [
         r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>Pith 引文测试文档</w:t></w:r></w:p>"#.to_string(),
-        format!("<w:p>{}{}{}{}{}{}{}</w:p>", run("政治效能感的测量方法近年变化很大"), cite(cp, "seed-a", 11), run("。早期研究依赖问卷"), cite(cp, "seed-b", 12), run("，后来出现了基于合成数据的方法"), cite(cp, "seed-c", 13), run("。")),
-        format!("<w:p>{}{}{}</w:p>", run("多作者研究常见于方法学期刊"), cite(cp, "seed-d", 14), run("。")),
+        format!("<w:p>{}{}{}{}{}{}{}</w:p>", run("政治效能感的测量方法近年变化很大"), cite("seed-a", 11), run("。早期研究依赖问卷"), cite("seed-b", 12), run("，后来出现了基于合成数据的方法"), cite("seed-c", 13), run("。")),
+        format!("<w:p>{}{}{}</w:p>", run("多作者研究常见于方法学期刊"), cite("seed-d", 14), run("。")),
         if zotero { format!("<w:p>{}{}{}</w:p>", run("下面这处引文由 Zotero 插入，Pith 不应改动它："), zotero_field(), run("。")) } else { String::new() },
         r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>参考文献</w:t></w:r></w:p>"#.to_string(),
-        format!(r#"<w:sdt><w:sdtPr><w:alias w:val="Pith"/><w:tag w:val="{bib}"/><w:id w:val="20"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p><w:pPr><w:spacing w:after="0"/></w:pPr>{}</w:p></w:sdtContent></w:sdt>"#, run("（参考文献生成中）")),
+        format!(r#"<w:sdt><w:sdtPr><w:alias w:val="Pith"/><w:tag w:val="{BIB_TAG}"/><w:id w:val="20"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p><w:pPr><w:spacing w:after="0"/></w:pPr>{}</w:p></w:sdtContent></w:sdt>"#, run("（参考文献生成中）")),
         r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#.to_string(),
     ]
     .join("");
@@ -100,15 +99,12 @@ pub fn seed(style: &str, zotero: bool, legacy: bool) -> Vec<u8> {
         let refs = items.iter().map(|(i, loc)| match loc { Some(l) => CiteItemRef::new(*i).with_locator(l), None => CiteItemRef::new(*i) }).collect();
         s.citations.insert(id.to_string(), CitationData::new(refs, NOW));
     }
-    let mut xml = store::serialize(&s);
-    if legacy {
-        xml = xml.replace(STORE_NS, LEGACY_STORE_NS);
-    }
-    // 数据部件：0-B 原型同样的三件套
+    let xml = store::serialize(&s);
+    // 数据部件及其属性、关系
     pkg.set("customXml/item1.xml", xml.into_bytes());
     pkg.set(
         "customXml/itemProps1.xml",
-        format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?><ds:datastoreItem ds:itemID="{{8E2F0D52-6A43-4C11-9D5E-0F00C0FFEE01}}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="{}"/></ds:schemaRefs></ds:datastoreItem>"#, if legacy { LEGACY_STORE_NS } else { STORE_NS }).into_bytes(),
+        format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?><ds:datastoreItem ds:itemID="{{8E2F0D52-6A43-4C11-9D5E-0F00C0FFEE01}}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="{STORE_NS}"/></ds:schemaRefs></ds:datastoreItem>"#).into_bytes(),
     );
     pkg.set(
         "customXml/_rels/item1.xml.rels",

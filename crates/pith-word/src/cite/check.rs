@@ -9,6 +9,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::order::{self, Event, NoteKind};
 use super::plan::{plan_refresh, referenced_items, DocCitation, Library, Plan, Render};
 use super::store::{DocStore, StoreError};
 use super::{citation_id, is_bibliography, is_ours, merge_runs, runs_signature, runs_text, zotero, Run, EMPTY_BIBLIOGRAPHY};
@@ -30,7 +31,7 @@ pub struct Snapshot {
     pub citations: Vec<(String, Vec<Run>)>,
     /// 书目控件：每个控件的各段文字
     pub bibliographies: Vec<Vec<String>>,
-    /// 正文里控件以外的文字（我们的控件记成 ⟦C⟧ / ⟦B⟧）
+    /// 正文、脚注与尾注里控件以外的文字（我们的控件记成 ⟦C⟧ / ⟦B⟧）
     pub outside: String,
     /// 同 `outside`，但 Zotero 引文域 / 书目域的显示结果也记成 ⟦C⟧ / ⟦B⟧（核对 Zotero 转换用）
     pub masked: String,
@@ -38,6 +39,7 @@ pub struct Snapshot {
     /// 部件名 → SHA-256
     pub parts: BTreeMap<String, String>,
     pub store: Option<Result<DocStore, StoreError>>,
+    pub(crate) problems: Vec<String>,
 }
 
 fn is(n: &Node, local: &str) -> bool {
@@ -50,6 +52,13 @@ fn wattr<'a>(n: &Node<'a, 'a>, name: &str) -> Option<&'a str> {
 
 fn child<'a>(n: Node<'a, 'a>, local: &str) -> Option<Node<'a, 'a>> {
     n.children().find(|c| is(c, local))
+}
+
+fn note_reference(n: Node) -> Option<order::NoteKey> {
+    if n.tag_name().namespace() != Some(NS_W) {
+        return None;
+    }
+    Some((NoteKind::reference(n.tag_name().name())?, wattr(&n, "id")?.parse().ok()?))
 }
 
 fn tag(sdt: Node) -> String {
@@ -96,7 +105,8 @@ struct OpenField {
 }
 
 struct Walk {
-    citations: Vec<(String, Vec<Run>)>,
+    citations: Vec<Event<(String, Vec<Run>)>>,
+    main: bool,
     bibliographies: Vec<Vec<String>>,
     outside: String,
     masked: String,
@@ -128,18 +138,27 @@ impl Walk {
                 if is_ours(&t) {
                     let content = child(c, "sdtContent");
                     if citation_id(&t).is_some() {
-                        self.citations.push((t, content.map(runs_of).unwrap_or_default()));
+                        self.citations.push(Event::Item((t, content.map(runs_of).unwrap_or_default())));
                         self.mark("⟦C⟧");
-                    } else if is_bibliography(&t) {
+                    } else if self.main && is_bibliography(&t) {
                         let paras = content.map(|ct| ct.descendants().filter(|p| is(p, "p")).map(|p| runs_text(&runs_of(p))).collect()).unwrap_or_default();
                         self.bibliographies.push(paras);
                         self.mark("⟦B⟧");
+                    } else if let Some(content) = content {
+                        self.text(&runs_text(&runs_of(content)));
                     }
                     continue;
                 }
             }
             if c.tag_name().namespace() == Some(NS_W) {
+                if let Some((kind, id)) = note_reference(c) {
+                    self.mark(&format!("⟦{}:{id}⟧", kind.element()));
+                    if self.main {
+                        self.citations.push(Event::Reference((kind, id)));
+                    }
+                }
                 match c.tag_name().name() {
+                    "footnoteRef" | "endnoteRef" => self.mark(&format!("⟦{}⟧", c.tag_name().name())),
                     "t" => {
                         let s = c.text().unwrap_or("");
                         self.text(s);
@@ -196,10 +215,42 @@ impl Walk {
 pub fn read_package(pkg: &Package) -> Result<Snapshot, String> {
     let xml = pkg.get_str(super::docx::DOCUMENT).map_err(|e| e.to_string())?;
     let doc = Document::parse_with_options(&xml, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() }).map_err(|e| format!("document.xml 解析失败：{e}"))?;
-    let mut w = Walk { citations: Vec::new(), bibliographies: Vec::new(), outside: String::new(), masked: String::new(), fields: Vec::new(), open: Vec::new() };
+    let mut w = Walk { citations: Vec::new(), main: true, bibliographies: Vec::new(), outside: String::new(), masked: String::new(), fields: Vec::new(), open: Vec::new() };
     w.node(doc.root());
+    let body = std::mem::take(&mut w.citations);
+    w.main = false;
+    let mut notes = BTreeMap::new();
+    for kind in NoteKind::ALL {
+        let part = kind.part();
+        if pkg.get(part).is_none() {
+            continue;
+        }
+        let xml = pkg.get_str(part).map_err(|e| e.to_string())?;
+        let doc = Document::parse_with_options(&xml, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() }).map_err(|e| format!("{part} 解析失败：{e}"))?;
+        w.mark(&format!("⟦{part}⟧"));
+        for note in doc.root_element().children().filter(|n| is(n, kind.element())) {
+            w.open.clear();
+            let id = wattr(&note, "id").and_then(|id| id.parse::<i64>().ok());
+            if let Some(id) = id.filter(|_| matches!(wattr(&note, "type"), None | Some("normal"))) {
+                w.mark(&format!("⟦{}:{id}⟧", kind.element()));
+                w.node(note);
+                notes.insert((kind, id), std::mem::take(&mut w.citations).into_iter().filter_map(|event| match event {
+                    Event::Item(c) => Some(c),
+                    Event::Reference(_) => None,
+                }).collect());
+            } else {
+                // 特殊注整段保留，不计入引文或域。
+                w.mark(&xml[note.range()]);
+            }
+        }
+    }
+    let (citations, orphaned) = order::reading_order(body, notes);
+    let problems = orphaned.into_iter().map(|(kind, id)| {
+        let name = match kind { NoteKind::Footnote => "脚注", NoteKind::Endnote => "尾注" };
+        format!("{name} {id} 含引文但正文没有注码，排在引文末尾")
+    }).collect();
     let parts = pkg.names().into_iter().map(|n| (n.to_string(), hex(&Sha256::digest(pkg.get(n).unwrap_or(&[]))))).collect();
-    Ok(Snapshot { citations: w.citations, bibliographies: w.bibliographies, outside: w.outside, masked: w.masked, fields: w.fields, parts, store: super::docx::read_store(pkg) })
+    Ok(Snapshot { citations, bibliographies: w.bibliographies, outside: w.outside, masked: w.masked, fields: w.fields, parts, store: super::docx::read_store(pkg), problems })
 }
 
 pub fn read(bytes: &[u8]) -> Result<Snapshot, String> {
@@ -224,27 +275,27 @@ pub fn zotero_fields(fields: &[Field]) -> ZoteroFields {
     }
 }
 
-/// 刷新前后：控件以外的文字、域、其他部件都不该变（只允许正文、数据部件与新建数据部件要用的关系 / 内容类型变）
+/// 刷新前后：控件以外的文字、域、其他部件都不该变（只允许正文、脚注、尾注、数据部件与新建数据部件要用的关系 / 内容类型变）
 pub fn outside_changed(before: &Snapshot, after: &Snapshot) -> Vec<String> {
     let mut out = Vec::new();
     if before.outside != after.outside {
-        out.push("引文控件以外的正文文字变了".into());
+        out.push("引文控件以外的文字变了".into());
     }
     if before.citations.len() != after.citations.len() || before.bibliographies.len() != after.bibliographies.len() {
         out.push("引文 / 书目控件的个数变了".into());
     }
     if before.fields != after.fields {
-        out.push("正文里的域（含 Zotero 引文）变了".into());
+        out.push("文档里的域（含 Zotero 引文）变了".into());
     }
     out.extend(parts_changed(before, after));
     out
 }
 
-/// 部件：只允许正文、数据部件与新建数据部件要用的关系 / 内容类型变
+/// 部件：只允许正文、脚注、尾注、数据部件与新建数据部件要用的关系 / 内容类型变
 fn parts_changed(before: &Snapshot, after: &Snapshot) -> Vec<String> {
     let mut out = Vec::new();
     let new_store = before.store.is_none();
-    let may_change = |p: &str| p == super::docx::DOCUMENT || p.starts_with(CUSTOM_XML) || (new_store && (p == "word/_rels/document.xml.rels" || p == "[Content_Types].xml"));
+    let may_change = |p: &str| p == super::docx::DOCUMENT || NoteKind::ALL.iter().any(|k| p == k.part()) || p.starts_with(CUSTOM_XML) || (new_store && (p == "word/_rels/document.xml.rels" || p == "[Content_Types].xml"));
     for (p, h) in &before.parts {
         match after.parts.get(p) {
             None => out.push(format!("部件 {p} 不见了")),
@@ -294,7 +345,7 @@ pub fn zotero_converted(before: &Snapshot, after: &Snapshot, converted: &[String
     let mut out = Vec::new();
     let (a, b) = (normalize_masked(&before.masked), normalize_masked(&after.masked));
     if a != b {
-        out.push(format!("Zotero 引文以外的正文文字变了（{}）", where_differs(&a, &b)));
+        out.push(format!("Zotero 引文以外的文字变了（{}）", where_differs(&a, &b)));
     }
     let others = |s: &Snapshot| s.fields.iter().filter(|f| !is_zotero(f)).cloned().collect::<Vec<_>>();
     if others(before) != others(after) {
@@ -421,7 +472,7 @@ pub fn verify(
     let doc: Vec<DocCitation> = snap.citations.iter().map(|(t, r)| DocCitation { tag: t.clone(), signature: Some(runs_signature(r)) }).collect();
     let lib = library(&referenced_items(&doc, &store))?;
     let plan = plan_refresh(&doc, &store, &lib, render, &mut || "verify-new-id".to_string(), &store.updated)?;
-    let mut problems = Vec::new();
+    let mut problems = snap.problems.clone();
     let by_index: BTreeMap<usize, _> = plan.citations.iter().map(|u| (u.index, u)).collect();
     let citations: Vec<CitationCheck> = snap
         .citations

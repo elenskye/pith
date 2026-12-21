@@ -194,18 +194,12 @@ fn nearest_notes(c: &Connection, studio: &Studio, tag: &str, q: &[f32], keep: us
     Ok(out)
 }
 
-/// Studio 里的点（笔记、对话、报告、导图）用什么读：笔记给编号（没有编号给路径），报告给命中的那一章，导图给导图名，对话给路径
+/// Studio 里的笔记给编号（没有编号给路径），报告给命中的那一章，对话给路径
 fn studio_target(kind: &str, path: &str, note: Option<&str>) -> String {
     match (kind, note) {
         ("note", Some(id)) if crate::notes::id_parts(id).is_some() => id.to_string(),
-        ("map", _) => map_name(path),
         _ => path.to_string(),
     }
-}
-
-/// 导图名：`Maps/<名>/…` 里的 `<名>`
-fn map_name(path: &str) -> String {
-    path.split('/').nth(1).unwrap_or(path).to_string()
 }
 
 fn kind_of(kind: &str) -> &'static str {
@@ -314,11 +308,11 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             let key = hit.key;
             let kind = kind_of(&hit.kind);
             // 冲突稿和原图差不多，不给（脉页上照旧）
-            if kind == "map" && crate::maps::conflict_of(studio, &map_name(&hit.path)).is_some() {
+            if kind == "map" && crate::maps::conflict_of(studio, &hit.title).is_some() {
                 continue;
             }
             let title = hit.title;
-            let target = studio_target(kind, &hit.path, hit.note.as_deref());
+            let target = if kind == "map" { title.clone() } else { studio_target(kind, &hit.path, hit.note.as_deref()) };
             let rrf = 1.0 / (K + cands.len() as f64 + 1.0);
             cands.insert(key, Cand { kind, title, target, snippet: hit.snippet, locator: None, rrf });
             if cands.len() >= PER_LIST {
@@ -605,7 +599,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                 }
                 // 截掉的不加回来；被推翻的要推翻它的那篇在结果里才带
                 if cut.contains(&node.key) || seen.contains(&node.key)
-                    || (node.kind == "map" && crate::maps::conflict_of(studio, &map_name(&node.key)).is_some())
+                    || (node.kind == "map" && crate::maps::conflict_of(studio, &node.title).is_some())
                 {
                     continue;
                 }
@@ -623,7 +617,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                         Some(p) => p,
                         None => continue,
                     },
-                    "map" => map_name(&node.key),
+                    "map" => node.title.clone(),
                     _ => node.key.clone(),
                 };
                 if Instant::now() >= until {

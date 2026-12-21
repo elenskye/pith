@@ -16,7 +16,7 @@
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | ULID 随机部分 | https://github.com/rust-random/getrandom |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 | 解析 BibTeX | https://github.com/typst/biblatex |
 | sha2 | 0.11.1 | MIT OR Apache-2.0 | 附件的 SHA-256 | https://github.com/RustCrypto/hashes |
-| unicode-normalization | 0.1.26 | MIT OR Apache-2.0 | 演示稿文件夹名 Unicode 归一 | https://github.com/unicode-rs/unicode-normalization |
+| unicode-normalization | 0.1.26 | MIT OR Apache-2.0 | 演示稿文件夹名、Office 锁文件名 Unicode 归一 | https://github.com/unicode-rs/unicode-normalization |
 | tiny_http | 0.12.0 | MIT OR Apache-2.0 | 云端 MCP 的本机 HTTP | https://github.com/tiny-http/tiny-http |
 | ureq（native-tls、gzip） | 3.5.2 | MIT OR Apache-2.0 | 联网补全、各家模型接口 | https://github.com/algesten/ureq |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | 密钥存 macOS 钥匙串 | https://github.com/kornelski/rust-security-framework |

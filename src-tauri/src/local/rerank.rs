@@ -34,6 +34,7 @@ pub fn scores(rt: &LocalModels, model: &ServiceModel, question: &str, passages: 
 
 /// 同上，有截止时间时，各批都用这一个截止时间。
 pub fn scores_within(rt: &LocalModels, model: &ServiceModel, question: &str, passages: &[String], until: Option<Instant>) -> Result<Vec<f32>, String> {
+    rt.check_current()?;
     if until.is_some_and(|end| Instant::now() >= end) {
         return Err(TIMEOUT.into());
     }
@@ -51,11 +52,13 @@ pub fn scores_within(rt: &LocalModels, model: &ServiceModel, question: &str, pas
     let mut out = Vec::with_capacity(passages.len());
     let (batch_size, doc_chars, query_chars) = (limit(model.candidates, BATCH), limit(model.document_tokens, MAX_CHARS), limit(model.query_tokens, MAX_CHARS));
     for batch in passages.chunks(batch_size) {
+        rt.check_current()?;
         let docs: Vec<String> = batch.iter().map(|p| clip(p, doc_chars)).collect();
         let body = json!({ "model": model.key, "query": clip(question, query_chars), "documents": docs, "top_n": docs.len() }).to_string();
         let request = agent.post(format!("{}/v1/rerank", rt.url(Svc::Rerank))).header("content-type", "application/json");
         let mut resp = LocalModels::request_before(request, until).ok_or(TIMEOUT)?
             .send(body).map_err(|_| "连不上本机的重排服务（127.0.0.1:8082）。".to_string())?;
+        rt.check_current()?;
         let status = resp.status().as_u16();
         let text = resp.body_mut().read_to_string().unwrap_or_default();
         if status != 200 {

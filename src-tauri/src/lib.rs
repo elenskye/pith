@@ -87,7 +87,8 @@ pub struct AppState {
     /// 联网补全的后台队列
     lookups: metadata::Queue,
     /// 本机的向量和重排模型（语义检索；测试里是模拟的）
-    local: std::sync::Arc<local::LocalModels>,
+    local: Mutex<std::sync::Arc<local::LocalModels>>,
+    studio_switch: Mutex<()>,
     /// 文献库的撤销（这次打开期间，`edit::undo`）
     history: Mutex<edit::undo::History>,
     /// 另一个进程（本机 MCP、`--mcp-http`，`open_for_tools`）：改库的撤销步记进 `library_steps`，App 下次撤销前收进去
@@ -127,11 +128,8 @@ impl AppState {
             gateway::presets::on_startup(&conn);
             // 3.0.0：Studio 的骨架（站主的文件都在那里）
             studio::on_startup(&conn, &paths.root);
-            studio::seed_skills(&conn, &paths.root);
+            studio::seed_resources(&conn, &paths.root);
             let studio = studio::resolve(&conn, &paths.root);
-            if let Err(e) = reports::templates::ensure_native(&studio) {
-                eprintln!("{e}");
-            }
             format::on_startup(&paths.root, &studio);
             if let Err(e) = edit::undo::prune_stash(&conn) {
                 eprintln!("清理本机 MCP 的撤销步失败：{e}");
@@ -182,7 +180,7 @@ impl AppState {
     fn with_connection(paths: DataPaths, opened: Result<Connection, String>) -> Self {
         // 本机模型在 Studio 的 LLM/（开发版的 Studio 在数据目录里，那里的 LLM/ 是空的：除非 PITH_LLM_DIR 另指，就是 Off）
         let llm = opened.as_ref().map(|c| studio::resolve(c, &paths.root)).unwrap_or_else(|_| studio::Studio::new(studio::default_root(&paths.root))).llm();
-        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect(llm)), history: Mutex::default(), apart: false, intake: import::intake::Runtime::default(), studio_watch: studio_watch::Runtime::default() }
+        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: Mutex::new(std::sync::Arc::new(local::LocalModels::detect(llm))), studio_switch: Mutex::new(()), history: Mutex::default(), apart: false, intake: import::intake::Runtime::default(), studio_watch: studio_watch::Runtime::default() }
     }
 
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
@@ -200,6 +198,10 @@ impl AppState {
     /// 现在的 Studio（照库里的设置；库没打开时用默认的位置）
     fn studio(&self) -> studio::Studio {
         self.with_db(|c| Ok(studio::resolve(c, &self.paths.root))).unwrap_or_else(|_| studio::Studio::new(studio::default_root(&self.paths.root)))
+    }
+
+    fn local(&self) -> std::sync::Arc<local::LocalModels> {
+        self.local.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn startup_error(&self) -> Option<String> {

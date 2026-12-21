@@ -317,10 +317,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             "chat" | "report" => field("title").or_else(|| heading(body)),
             "deck" if ppt => path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
             "deck" => field("title").or_else(|| heading(body)),
-            // 导图文件夹里的正本用导图名（文件夹名）
-            "map" if json && path.file_name().is_some_and(|f| f == crate::maps::CONTENT) => path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
-            "map" if json => None,
-            "map" => field("title").or_else(|| heading(body)),
+            "map" => Some(crate::maps::name_from_path(&rel)),
             _ => field("name").or_else(|| path.parent()?.file_name()?.to_str()),
         }.unwrap_or(stem);
         let note = (kind == "note").then(|| field("id")).flatten();
@@ -639,7 +636,9 @@ fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Opt
         if !seen.insert(key.clone()) { continue; }
         let title: String = r.get(2).map_err(err)?;
         let snippet = summary(r.get(4).map_err(err)?, &title).map_err(err)?;
-        let title = if matches!(kind.as_str(), "report" | "deck" | "map") && key != path {
+        let title = if kind == "map" {
+            crate::maps::name_from_path(&path).to_string()
+        } else if matches!(kind.as_str(), "report" | "deck") && key != path {
             key.split_once('/').map_or(key.as_str(), |(_, n)| n).to_string()
         } else { title };
         let tool = if is_ppt(&path) { "ppt_read" } else { "pith_read" };

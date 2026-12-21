@@ -58,11 +58,11 @@ pub(super) fn shelve(state: &AppState) {
         println!("重新解析 {}（{} → {}）：{} 段", t.language, t.parser, concept_engine::text::PARSER_VERSION, r.paragraphs);
     }
     let started = std::time::Instant::now();
-    let made = crate::kb::index::index_all(state, &state.local, &AtomicBool::new(false), &|_, _| {}).unwrap();
+    let made = crate::kb::index::index_all(state, &state.local(), &AtomicBool::new(false), &|_, _| {}).unwrap();
     if made > 0 {
         println!("补向量 {made} 块，{:.0} 秒", started.elapsed().as_secs_f32());
     }
-    let m = state.local.model(crate::local::Svc::Embedding).unwrap().vec_tag();
+    let m = state.local().model(crate::local::Svc::Embedding).unwrap().vec_tag();
     let n = state.with_db(|c| crate::kb::align::refine_all(c, &m, &crate::text::now_iso())).unwrap();
     if n > 0 {
         println!("用向量重新对齐：{n} 对");
@@ -214,7 +214,7 @@ fn real_chat_acceptance() {
     std::fs::create_dir_all(&root).unwrap();
     let state = AppState::init(crate::paths::DataPaths::new(root.clone()));
     assert!(state.startup_error().is_none(), "{:?}", state.startup_error());
-    assert_eq!(state.local.mode(), crate::local::Mode::Real, "先设 PITH_LOCAL_MODELS=real");
+    assert_eq!(state.local().mode(), crate::local::Mode::Real, "先设 PITH_LOCAL_MODELS=real");
     let keys = std::fs::read_to_string(path_of("PITH_API_KEY_FILE")).expect("要设 PITH_API_KEY_FILE");
     shelve(&state);
     let wanted: Vec<String> = std::env::var("PITH_ROUNDS").unwrap_or_else(|_| "anthropic".into()).split(',').map(|s| s.trim().to_string()).collect();
@@ -317,7 +317,7 @@ fn library(state: &AppState) {
     }
     crate::kb::layer::sync(state, &state.studio(), &AtomicBool::new(false)).unwrap();
     let started = std::time::Instant::now();
-    let made = crate::kb::index::index_all(state, &state.local, &AtomicBool::new(false), &|_, _| {}).unwrap();
+    let made = crate::kb::index::index_all(state, &state.local(), &AtomicBool::new(false), &|_, _| {}).unwrap();
     if made > 0 {
         println!("补向量 {made} 块，{:.0} 秒", started.elapsed().as_secs_f32());
     }
@@ -358,7 +358,7 @@ fn real_pdf_acceptance() {
     std::fs::create_dir_all(&root).unwrap();
     let state = AppState::init(crate::paths::DataPaths::new(root.clone()));
     assert!(state.startup_error().is_none(), "{:?}", state.startup_error());
-    assert_eq!(state.local.mode(), crate::local::Mode::Real, "先设 PITH_LOCAL_MODELS=real");
+    assert_eq!(state.local().mode(), crate::local::Mode::Real, "先设 PITH_LOCAL_MODELS=real");
     library(&state);
     let wanted: Vec<String> = std::env::var("PITH_ROUNDS").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let keys = if wanted.is_empty() { String::new() } else { std::fs::read_to_string(path_of("PITH_API_KEY_FILE")).expect("要设 PITH_API_KEY_FILE") };

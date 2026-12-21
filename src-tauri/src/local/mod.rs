@@ -7,7 +7,7 @@
 //!   只连本机，不走代理，不花钱。
 //! - **启动时起**（`warm`，后台、不挡启动）：先看 `/health`，已经起好的（柚儿园起的、上次留下的）直接用；没起就
 //!   `llmctl.sh start <key> --by pith`，最多等 45 秒。用到时（`ensure`）没在跑也照这样起一次。
-//!   **退出不停、闲置不停**：两个 App 共用，柚儿园也是退出不停。
+//!   **退出不停、闲置不停**：两个 App 共用，柚儿园也是退出不停。换 Studio 时经脚本停本次 Pith 起过的旧服务，再起新位置的。
 //! - 三种模式：`Real`；`Mock`（测试和 `PITH_LOCAL_MODELS=mock`：按字和相邻两字散列出向量，不起进程、不连网络）；
 //!   `Off`（找不到那个文件夹、清单不是第 3 版或读不懂，或 `PITH_LOCAL_MODELS=off`）：语义检索退回按词检索。
 //!   文件夹的位置默认 `<Studio>/LLM`（`studio::Studio::llm`），`PITH_LLM_DIR` 可以另指。
@@ -15,9 +15,10 @@
 pub mod embed;
 pub mod rerank;
 
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -188,12 +189,14 @@ fn first_model(manifest: &str, svc: Svc) -> Result<ServiceModel, String> {
 pub struct LocalModels {
     mode: Mode,
     root: PathBuf,
+    root_id: Option<(u64, u64)>,
     /// `Off` 的原因（找不到文件夹、清单有误）
     off: Option<String>,
     /// 两个服务的端口（测试换成假服务的）
     ports: [u16; 2],
-    /// 同一类同时只做一次启动
-    starting: [Mutex<()>; 2],
+    /// 同一类同时只做一次启动，记下这份 LocalModels 起过的服务。
+    starting: [Mutex<bool>; 2],
+    retired: AtomicBool,
     /// 端口上最近一次看到在跑的模型（清单里的 key）：别人起了清单里别的一项，就用那一项
     active: Mutex<[Option<String>; 2]>,
 }
@@ -219,7 +222,8 @@ struct ScriptOut {
 
 impl LocalModels {
     pub fn new(mode: Mode, root: PathBuf) -> Self {
-        LocalModels { mode, root, off: None, ports: [Svc::Embedding.port(), Svc::Rerank.port()], starting: [Mutex::new(()), Mutex::new(())], active: Mutex::new([None, None]) }
+        let root_id = std::fs::metadata(&root).ok().map(|m| (m.dev(), m.ino()));
+        LocalModels { mode, root, root_id, off: None, ports: [Svc::Embedding.port(), Svc::Rerank.port()], starting: [Mutex::new(false), Mutex::new(false)], retired: AtomicBool::new(false), active: Mutex::new([None, None]) }
     }
 
     /// 按环境变量：`PITH_LLM_DIR` 另指文件夹（没指就用 `default_root`，一般是 `<Studio>/LLM`），`PITH_LOCAL_MODELS` 选模式
@@ -256,7 +260,11 @@ impl LocalModels {
     }
 
     pub fn mode(&self) -> Mode {
-        self.mode
+        if self.retired.load(Ordering::SeqCst) { Mode::Off } else { self.mode }
+    }
+
+    fn check_current(&self) -> Result<(), String> {
+        if self.retired.load(Ordering::SeqCst) { Err("Studio 已换位置。".into()) } else { Ok(()) }
     }
 
     pub fn is_mock(&self) -> bool {
@@ -295,6 +303,7 @@ impl LocalModels {
 
     /// 这一类用哪个模型（不启动、不连服务）：端口上最近看到在跑的那一项，没看到过就是清单的第一项
     pub fn model(&self, svc: Svc) -> Result<ServiceModel, String> {
+        self.check_current()?;
         match self.mode {
             Mode::Mock => Ok(ServiceModel::mock(svc)),
             Mode::Off => Err(self.off.clone().unwrap_or_else(|| self.not_found())),
@@ -361,6 +370,7 @@ impl LocalModels {
 
     /// 让这个服务能回答：已经起好的直接用（清单里哪一项都行），没起就起清单的第一项（最多等 45 秒）。返回用的模型
     pub fn ensure(&self, svc: Svc) -> Result<ServiceModel, String> {
+        self.check_current()?;
         if self.mode != Mode::Real {
             return self.model(svc);
         }
@@ -368,7 +378,8 @@ impl LocalModels {
         if let Some(r) = self.serves(svc, &list) {
             return r;
         }
-        let _one = self.starting[svc.idx()].lock().map_err(|_| "内部错误".to_string())?;
+        let mut started = self.starting[svc.idx()].lock().map_err(|_| "内部错误".to_string())?;
+        self.check_current()?;
         if let Some(r) = self.serves(svc, &list) {
             return r;
         }
@@ -378,8 +389,10 @@ impl LocalModels {
             let head: String = out.text.chars().take(300).collect();
             return Err(format!("{}没能启动：{head}", svc.label()));
         }
+        *started = true;
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline {
+            self.check_current()?;
             if let Some(r) = self.serves(svc, &list) {
                 return r;
             }
@@ -388,9 +401,29 @@ impl LocalModels {
         Err(format!("{}（127.0.0.1:{}）没有在 45 秒内就绪。", svc.label(), self.ports[svc.idx()]))
     }
 
+    /// 换 Studio 时先停下旧句柄，再等正在启动的服务释放启动锁。
+    fn retire(&self, next: &LocalModels) {
+        self.retired.store(true, Ordering::SeqCst);
+        if self.mode != Mode::Real {
+            return;
+        }
+        // Finder 整个挪走了 LLM 文件夹时，用它的新路径关停。
+        let script = if !self.llmctl().is_file() && self.root_id.is_some() && self.root_id == next.root_id { next } else { self };
+        for svc in Svc::ALL {
+            let mut started = self.starting[svc.idx()].lock().unwrap_or_else(|e| e.into_inner());
+            if *started {
+                match script.script(&["stop", svc.arg()]) {
+                    Ok(out) if out.code == 0 => *started = false,
+                    Ok(out) => eprintln!("{}没能停止：{}", svc.label(), out.text),
+                    Err(e) => eprintln!("{}没能停止：{e}", svc.label()),
+                }
+            }
+        }
+    }
+
     /// 只认已经就绪的服务，不等启动。
     pub(crate) fn running_model(&self, svc: Svc) -> Option<ServiceModel> {
-        match self.mode {
+        match self.mode() {
             Mode::Real => self.serves(svc, &self.read_models(svc).ok()?)?.ok(),
             Mode::Mock => Some(ServiceModel::mock(svc)),
             Mode::Off => None,
@@ -403,7 +436,7 @@ impl LocalModels {
         if now >= until {
             return None;
         }
-        match self.mode {
+        match self.mode() {
             Mode::Real => self.serves_until(svc, &self.read_models(svc).ok()?, until.min(now + Duration::from_secs(2)))?.ok(),
             Mode::Mock => Some(ServiceModel::mock(svc)),
             Mode::Off => None,
@@ -414,17 +447,17 @@ impl LocalModels {
         // 先看端口上在跑哪一项，再按它报模型
         let (er, rr) = (self.running_model(Svc::Embedding).is_some(), self.running_model(Svc::Rerank).is_some());
         let (e, r) = (self.model(Svc::Embedding), self.model(Svc::Rerank));
-        let issue = match self.mode {
+        let issue = match self.mode() {
             Mode::Off => Some(format!("{}语义检索用不了，按词检索照常。", self.off.clone().unwrap_or_else(|| self.not_found()))),
             _ => e.as_ref().err().or(r.as_ref().err()).cloned(),
         };
-        LocalStatus { mode: self.mode, dir: self.root.display().to_string(), embedding_running: er, rerank_running: rr, embedding: e.ok(), rerank: r.ok(), issue }
+        LocalStatus { mode: self.mode(), dir: self.root.display().to_string(), embedding_running: er, rerank_running: rr, embedding: e.ok(), rerank: r.ok(), issue }
     }
 }
 
 /// 启动时在后台把两个服务都起好（已经起好的不动）；不是 `Real` 什么都不做。交回各自的线程（测试等它们）
 pub fn warm(models: &Arc<LocalModels>) -> Vec<JoinHandle<()>> {
-    if models.mode != Mode::Real {
+    if models.mode() != Mode::Real {
         return Vec::new();
     }
     Svc::ALL
@@ -438,6 +471,28 @@ pub fn warm(models: &Arc<LocalModels>) -> Vec<JoinHandle<()>> {
             })
         })
         .collect()
+}
+
+/// 换位置时沿用显式指定的 LLM 目录；否则先停旧服务，再让新句柄起服务。
+pub(crate) fn switch(state: &crate::AppState, next: LocalModels) -> Vec<JoinHandle<()>> {
+    let old = state.local();
+    if old.root == next.root && old.mode == next.mode && old.root_id == next.root_id {
+        return Vec::new();
+    }
+    old.retire(&next);
+    let next = Arc::new(next);
+    *state.local.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
+    warm(&next)
+}
+
+/// 补向量时，LLM 原本不存在的可再次探测，和其他调用者共用同一个句柄。
+pub(crate) fn for_vectors(state: &crate::AppState) -> Arc<LocalModels> {
+    let _switch = state.studio_switch.lock().unwrap_or_else(|e| e.into_inner());
+    let mut local = state.local.lock().unwrap_or_else(|e| e.into_inner());
+    if local.mode == Mode::Off {
+        *local = Arc::new(LocalModels::detect(local.root.clone()));
+    }
+    local.clone()
 }
 
 #[cfg(test)]
@@ -653,6 +708,91 @@ mod tests {
     }
 
     #[test]
+    fn switching_moved_llm_retires_incomplete_starts_for_both_services() {
+        let dir = crate::db::tests::temp_dir("local-switch-moved");
+        let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+        let old = fake_llm("local-switch-incomplete", Some(MANIFEST));
+        let current = Arc::new(LocalModels::resolve("real", old.to_path_buf()).with_ports([0, 0]));
+        *state.local.lock().unwrap() = current.clone();
+        let first = warm(&current);
+        let until = Instant::now() + Duration::from_secs(5);
+        while calls(&old).len() < 2 {
+            assert!(Instant::now() < until, "没有调用两个启动脚本");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let moved = dir.join("LLM");
+        std::fs::rename(&*old, &moved).unwrap();
+        let second = switch(&state, LocalModels::resolve("real", moved.clone()).with_ports([0, 0]));
+        for t in first { t.join().unwrap(); }
+        let until = Instant::now() + Duration::from_secs(5);
+        while calls(&moved).len() < 6 {
+            assert!(Instant::now() < until, "没有在新位置再次调用两个启动脚本");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        switch(&state, LocalModels::resolve("real", dir.join("missing")));
+        for t in second { t.join().unwrap(); }
+        let calls = calls(&moved);
+        assert!(calls[..2].contains(&"start emb-a --by pith".into()));
+        assert!(calls[..2].contains(&"start rr-a --by pith".into()));
+        assert_eq!(&calls[2..4], ["stop embedding", "stop rerank"]);
+        assert!(calls[4..6].contains(&"start emb-a --by pith".into()));
+        assert!(calls[4..6].contains(&"start rr-a --by pith".into()));
+        assert_eq!(&calls[6..], ["stop embedding", "stop rerank"]);
+        assert!(current.ensure(Svc::Embedding).is_err());
+        assert_eq!(state.local().mode(), Mode::Off);
+    }
+
+    #[test]
+    fn switching_local_models_stops_owned_services_before_warming_new_root() {
+        let data = crate::db::tests::temp_dir("local-switch");
+        let state = crate::AppState::init(crate::paths::DataPaths::new(data.join("data")));
+        let old = fake_llm("local-switch-old", Some(MANIFEST));
+        let next = fake_llm("local-switch-next", Some(&MANIFEST.replace("emb-a", "emb-next")));
+        for dir in [&old, &next] {
+            std::fs::write(dir.join("scripts/llmctl.sh"), r#"echo "$*" >> calls.log
+case "$1 $2" in
+    "stop embedding") rm -f up-emb-a up-emb-next ;;
+    "stop rerank") rm -f up-rr-a ;;
+    start*) : > "up-$2" ;;
+esac
+"#).unwrap();
+        }
+        let (old_root, next_root) = (old.to_path_buf(), next.to_path_buf());
+        let embedding = FakeServer::start(move |_| {
+            if old_root.join("up-emb-a").exists() {
+                Resp::json(200, r#"{"data":[{"id":"emb-a"}]}"#)
+            } else if next_root.join("up-emb-next").exists() {
+                Resp::json(200, r#"{"data":[{"id":"emb-next"}]}"#)
+            } else {
+                Resp::json(503, "{}")
+            }
+        });
+        let ep = embedding.base.rsplit(':').next().unwrap().parse().unwrap();
+        // 柚儿园已起的重排直接使用。
+        std::fs::write(old.join("up-rr-a"), "").unwrap();
+        let (_r, rp) = fake_service(&old, "rr-a");
+        let current = Arc::new(LocalModels::resolve("real", old.to_path_buf()).with_ports([ep, rp]));
+        *state.local.lock().unwrap() = current.clone();
+        for t in warm(&current) { t.join().unwrap(); }
+        assert_eq!(calls(&old), ["start emb-a --by pith"]);
+        let same = LocalModels::resolve("real", old.to_path_buf()).with_ports([ep, rp]);
+        assert!(switch(&state, same).is_empty());
+        assert!(Arc::ptr_eq(&current, &state.local()));
+        for t in switch(&state, LocalModels::resolve("real", next.to_path_buf()).with_ports([ep, rp])) { t.join().unwrap(); }
+        assert_eq!(calls(&old), ["start emb-a --by pith", "stop embedding"]);
+        assert_eq!(calls(&next), ["start emb-next --by pith"]);
+        assert!(old.join("up-rr-a").exists());
+        assert_eq!(state.local().model(Svc::Embedding).unwrap().key, "emb-next");
+        assert!(state.local().status().embedding_running);
+        assert!(current.ensure(Svc::Embedding).is_err());
+        let missing = data.join("empty/LLM");
+        assert!(switch(&state, LocalModels::resolve("real", missing.clone())).is_empty());
+        assert_eq!(calls(&next), ["start emb-next --by pith", "stop embedding"]);
+        assert_eq!(state.local().mode(), Mode::Off);
+        assert_eq!(state.local().status().dir, missing.display().to_string());
+    }
+
+    #[test]
     fn another_manifest_model_on_the_port_is_used() {
         let dir = fake_llm("local-second-model", Some(MANIFEST));
         // 柚儿园在设置里选了第二项，已经起好
@@ -683,13 +823,13 @@ mod tests {
 /// 本机模型的状态（设置 › 检索）
 #[tauri::command(async)]
 pub fn local_status(state: tauri::State<crate::AppState>) -> LocalStatus {
-    state.local.status()
+    state.local().status()
 }
 
 /// 启动时：在后台把两个服务起好，不挡启动
 pub fn manage(app: &crate::App) {
     use tauri::Manager;
     if let Some(state) = app.try_state::<crate::AppState>() {
-        warm(&state.local);
+        warm(&state.local());
     }
 }

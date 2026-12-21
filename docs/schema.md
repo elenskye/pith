@@ -46,7 +46,7 @@
 | `Notes/` | Markdown 笔记，见[写法](decisions/data.md#笔记) |
 | `Decks/<名>/` | 演示文稿，一个文件夹一份（文件见下面[演示文稿的文件](#演示文稿的文件)）。只有受控层能写。进 Studio 索引：两份 `.md` 和版号最大的那份 .pptx |
 | `Reports/<名>/` | 报告，一个文件夹一份（文件见下面[报告的文件](#报告的文件)）。进 Studio 索引 |
-| `Maps/<名>/` | 思维导图，一张一个文件夹（字段详见下面[导图正本](#导图正本)）。进 Studio 索引的只有 `Maps/<名>/content.json`（文件夹里别的文件、`.md` 都不算），外加顶层单个 `Maps/<名>.json` 作兼容入口；只取 `title`、`text`、`content`、`labels` 的字，真主题的 `pith.refs` 写成 `[P12]` 成线；供脉和激活用，普通的 Studio 搜索不找它 |
+| `Maps/<名>/` | 思维导图，一张一个文件夹（字段详见下面[导图正本](#导图正本)）。进 Studio 索引的只有 `Maps/<名>/content.json`（文件夹里别的文件、`.md` 都不算），外加顶层单个 `Maps/<名>.json` 作兼容入口，两种的导图名都是 `<名>`；只取 `title`、`text`、`content`、`labels` 的字，真主题的 `pith.refs` 写成 `[P12]` 成线；供脉和激活用，普通的 Studio 搜索不找它 |
 | `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
 | `.pith/write.lock` | GUI 和 MCP 进程共用的 Studio 写锁 |
 | `.pith/log.jsonl` | Studio 写入及撤回日志（含设置和 Agent 的技能写入，`kind: skill`）。每行一项操作，路径对应内容哈希，删除用 `null`。超过 4 MiB 时下次写之前换成 `log.1.jsonl`（旧的只留这一份，读的时候接在前面） |

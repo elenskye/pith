@@ -80,7 +80,7 @@ pub fn activate_last(state: &crate::AppState, conv: &str, stop: &std::sync::atom
         let today = crate::text::local_day(&crate::text::now_iso());
         let until = std::time::Instant::now() + crate::activate::BUDGET;
         let found = match crate::activate::studio_until(state, until) {
-            Some(studio) => crate::activate::activate(state, &studio, &state.local, &text, crate::activate::LIMIT, &today, until),
+            Some(studio) => crate::activate::activate(state, &studio, &state.local(), &text, crate::activate::LIMIT, &today, until),
             None => Err("库锁到点还没空出来".into()),
         };
         match found {

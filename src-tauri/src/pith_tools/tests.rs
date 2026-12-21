@@ -19,7 +19,7 @@ const NOW: &str = "2026-12-01T00:00:00.000Z";
 pub(super) fn fixture(name: &str, mode: Mode) -> (TempDir, AppState) {
     let dir = temp_dir(name);
     let mut state = AppState::init(DataPaths::new(dir.join("data")));
-    state.local = Arc::new(LocalModels::new(mode, state.studio().llm()));
+    *state.local.get_mut().unwrap() = Arc::new(LocalModels::new(mode, state.studio().llm()));
     (dir, state)
 }
 

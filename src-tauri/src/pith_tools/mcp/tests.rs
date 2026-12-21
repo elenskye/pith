@@ -29,7 +29,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 Arc::new(Mutex::new(output)),
                 || {
                     let mut state = AppState::open_for_tools(paths.clone())?;
-                    state.local = Arc::new(LocalModels::new(Mode::Off, state.studio().llm()));
+                    *state.local.get_mut().unwrap() = Arc::new(LocalModels::new(Mode::Off, state.studio().llm()));
                     Ok(state)
                 },
                 Duration::from_millis(20),

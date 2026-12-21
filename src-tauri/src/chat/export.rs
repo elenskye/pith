@@ -370,7 +370,7 @@ mod tests {
         let state = app.state::<crate::AppState>();
         let studio = state.studio();
         let saved = crate::notes::store(&state.paths.root, &studio, crate::notes::Edit::Save(None),
-            "---\nclaim: 抽样\nconfidence: 高\n---\n## 结论\n## 依据\n", "pith", "qwen4-max", &state.local).unwrap();
+            "---\nclaim: 抽样\nconfidence: 高\n---\n## 结论\n## 依据\n", "pith", "qwen4-max", &state.local()).unwrap();
         let mut body = reply("子代理存了一条笔记。", json!([]));
         body["transcript"] = json!([
             Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "child".into(), name: "delegate".into(), input: json!({}), signature: None }] },

@@ -9,7 +9,7 @@ use pith_word::cite::docx::{self, refresh};
 use pith_word::cite::fixture::{self, NumberedRender, NOW};
 use pith_word::cite::plan::{plan_refresh, DocCitation, Issue, Render, RenderRequest, Rendered};
 use pith_word::cite::store::{self, DocStore, STORE_NS};
-use pith_word::cite::{runs_text, BIB_TAG, CITE_PREFIX, EMPTY_BIBLIOGRAPHY};
+use pith_word::cite::{runs_text, CITE_PREFIX, EMPTY_BIBLIOGRAPHY};
 use engine_word::package::Package;
 use serde_json::Value;
 
@@ -45,7 +45,7 @@ fn with_doc_xml(bytes: &[u8], f: impl Fn(String) -> String) -> Vec<u8> {
 
 #[test]
 fn seed_refresh_writes_citations_bibliography_and_snapshots() {
-    let seed = fixture::seed("gbt7714-2015-numeric", true, false);
+    let seed = fixture::seed("gbt7714-2015-numeric", true);
     let (out, plan) = refreshed(&seed);
     let s = check::read(&out).unwrap();
     assert_eq!(texts(&s), ["[1]", "[2:17,3]", "[4,5]", "[6,7]"]);
@@ -73,7 +73,7 @@ fn seed_refresh_writes_citations_bibliography_and_snapshots() {
 
 #[test]
 fn second_refresh_changes_nothing_but_the_timestamp() {
-    let (once, _) = refreshed(&fixture::seed("apa", false, false));
+    let (once, _) = refreshed(&fixture::seed("apa", false));
     let (twice, plan) = refreshed(&once);
     assert!(plan.citations.iter().all(|u| !u.changed), "文字已经对了，不再改写");
     assert_eq!(texts(&check::read(&once).unwrap()), texts(&check::read(&twice).unwrap()));
@@ -81,31 +81,15 @@ fn second_refresh_changes_nothing_but_the_timestamp() {
 
 #[test]
 fn switching_style_is_recorded_in_the_document() {
-    let (once, _) = refreshed(&fixture::seed("apa", false, false));
+    let (once, _) = refreshed(&fixture::seed("apa", false));
     let r = refresh(&once, Some("chicago-author-date"), &fixture::lookup, &NumberedRender, &mut ids(), LATER).unwrap();
     assert_eq!(check::read(&r.bytes).unwrap().store.unwrap().unwrap().style, "chicago-author-date");
-}
-
-/// 0-B 原型写的文档（旧 tag、旧命名空间）：照样刷新，写出时换成新名
-#[test]
-fn legacy_documents_are_migrated() {
-    let seed = fixture::seed("apa", false, true);
-    assert!(doc_xml(&seed).contains("rl:cite:seed-a"));
-    let (out, plan) = refreshed(&seed);
-    assert!(plan.citations.iter().all(|u| u.retag.is_some()));
-    let xml = doc_xml(&out);
-    assert!(!xml.contains("rl:cite:") && !xml.contains("rl:bibliography"));
-    assert!(xml.contains("pith:cite:seed-a") && xml.contains(BIB_TAG));
-    let pkg = Package::read(&out).unwrap();
-    assert!(pkg.get_str("customXml/item1.xml").unwrap().contains(STORE_NS));
-    assert!(pkg.get_str("customXml/itemProps1.xml").unwrap().contains(STORE_NS));
-    assert!(check::verify(&out, &fixture::lookup, &NumberedRender).unwrap().ok);
 }
 
 /// 复制粘贴产生的重复引文：后一处分配新 ID，数据跟着复制一份
 #[test]
 fn duplicated_citations_get_new_ids() {
-    let seed = with_doc_xml(&fixture::seed("apa", false, false), |x| {
+    let seed = with_doc_xml(&fixture::seed("apa", false), |x| {
         let start = x.find("<w:sdt>").unwrap();
         let end = x[start..].find("</w:sdt>").unwrap() + start + "</w:sdt>".len();
         let copy = x[start..end].to_string();
@@ -123,7 +107,7 @@ fn duplicated_citations_get_new_ids() {
 /// 没有数据的控件（从别的文档粘贴来的）跳过并报告；文献库里没有的文献用文档快照
 #[test]
 fn missing_data_and_library_fallback() {
-    let seed = with_doc_xml(&fixture::seed("apa", false, false), |x| x.replace("pith:cite:seed-d", "pith:cite:pasted"));
+    let seed = with_doc_xml(&fixture::seed("apa", false), |x| x.replace("pith:cite:seed-d", "pith:cite:pasted"));
     let (out, plan) = refreshed(&seed);
     assert!(matches!(plan.issues.as_slice(), [Issue::NoData { index: 3, .. }]));
     let s = check::read(&out).unwrap();
@@ -141,7 +125,7 @@ fn missing_data_and_library_fallback() {
 /// 有人手改了引文文字：核对报出来
 #[test]
 fn verify_reports_tampering() {
-    let (out, _) = refreshed(&fixture::seed("apa", false, false));
+    let (out, _) = refreshed(&fixture::seed("apa", false));
     let tampered = with_doc_xml(&out, |x| x.replacen("[1]", "[9]", 1));
     let v = check::verify(&tampered, &fixture::lookup, &NumberedRender).unwrap();
     assert!(!v.ok);
@@ -152,7 +136,7 @@ fn verify_reports_tampering() {
 /// 引文控件原来的字体、字号、语言保留；原来的斜体等会被引文格式覆盖的属性去掉
 #[test]
 fn keeps_fonts_of_the_original_run() {
-    let seed = with_doc_xml(&fixture::seed("apa", false, false), |x| {
+    let seed = with_doc_xml(&fixture::seed("apa", false), |x| {
         x.replacen(
             r#"<w:r><w:t xml:space="preserve">[…]</w:t></w:r>"#,
             r#"<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:eastAsia="宋体"/><w:i/><w:sz w:val="21"/><w:lang w:eastAsia="zh-CN"/></w:rPr><w:t xml:space="preserve">[…]</w:t></w:r>"#,
@@ -165,7 +149,7 @@ fn keeps_fonts_of_the_original_run() {
 
 #[test]
 fn refuses_documents_without_or_with_newer_data() {
-    let plain = fixture::seed("apa", false, false);
+    let plain = fixture::seed("apa", false);
     let mut pkg = Package::read(&plain).unwrap();
     pkg.set("customXml/item1.xml", br#"<x/>"#.to_vec());
     let e = refresh(&pkg.write().unwrap(), None, &fixture::lookup, &NumberedRender, &mut ids(), LATER).err().unwrap();
@@ -180,7 +164,7 @@ fn refuses_documents_without_or_with_newer_data() {
 /// 没有数据部件的文档：写数据时新建部件、关系与内容类型，Word 能找到它
 #[test]
 fn creates_the_data_part_when_missing() {
-    let mut pkg = Package::read(&fixture::seed("apa", false, false)).unwrap();
+    let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
     let mut slim = Package::new();
     for name in pkg.names().into_iter().filter(|n| !n.starts_with("customXml/")).map(str::to_string).collect::<Vec<_>>() {
         let data = pkg.get(&name).unwrap().to_vec();
@@ -211,16 +195,23 @@ fn creates_the_data_part_when_missing() {
     assert_eq!(snap.citations.iter().filter(|(_, r)| runs_text(r) != "[…]").count(), 1, "只有有数据的那处被改写");
 }
 
-/// 0-C 的合成论文（脚注、页眉、图片、修订、域……，带 0-B 旧格式引文）：刷新只动正文与数据部件
+/// 引擎的合成论文（脚注、页眉、图片、修订、域……）：加入 Pith 引文后刷新只动正文与数据部件
 #[test]
 fn refresh_on_a_rich_document_touches_only_citations() {
-    let bytes = engine_word::samples::build().write().unwrap();
+    let mut pkg = engine_word::samples::build();
+    let seed = Package::read(&fixture::seed("apa", false)).unwrap();
+    for part in ["customXml/item1.xml", "customXml/itemProps1.xml"] {
+        pkg.set(part, seed.get(part).unwrap().to_vec());
+    }
+    let xml = pkg.get_str(docx::DOCUMENT).unwrap().replacen("</w:p>", &format!("{}</w:p>", fixture::cite("seed-a", 9000) + &fixture::cite("seed-b", 9001)), 1);
+    pkg.set(docx::DOCUMENT, xml.into_bytes());
+    let bytes = pkg.write().unwrap();
     let (out, plan) = refreshed(&bytes);
     assert_eq!(plan.citations.len(), 2);
     let (a, b) = (check::read(&bytes).unwrap(), check::read(&out).unwrap());
     assert!(check::outside_changed(&a, &b).is_empty());
     let changed: Vec<&String> = b.parts.iter().filter(|(k, v)| a.parts.get(*k) != Some(v)).map(|(k, _)| k).collect();
-    assert_eq!(changed, ["customXml/item1.xml", "customXml/itemProps1.xml", "word/document.xml"]);
+    assert_eq!(changed, ["customXml/item1.xml", "word/document.xml"]);
     // 排版器的保真校验也认：除引文控件内的文字外一切不变
     let snap = |b: &[u8]| engine_word::verify::snapshot(&Package::read(b).unwrap()).unwrap();
     let (sa, sb) = (snap(&bytes), snap(&out));
@@ -238,13 +229,13 @@ fn render_errors_abort_the_refresh() {
             Err("样式文件坏了".into())
         }
     }
-    let e = refresh(&fixture::seed("apa", false, false), None, &fixture::lookup, &Broken, &mut ids(), LATER).err().unwrap();
+    let e = refresh(&fixture::seed("apa", false), None, &fixture::lookup, &Broken, &mut ids(), LATER).err().unwrap();
     assert_eq!(e, "样式文件坏了");
 }
 
 #[test]
 fn empty_documents_get_the_placeholder_bibliography() {
-    let seed = fixture::seed("apa", false, false);
+    let seed = fixture::seed("apa", false);
     let d = docx::open(&seed).unwrap();
     let s = DocStore::new("apa", NOW);
     let doc: Vec<DocCitation> = Vec::new();
@@ -338,7 +329,7 @@ fn zotero_convert_with_an_unknown_style_uses_the_default() {
 
 #[test]
 fn zotero_convert_refuses_documents_without_zotero_and_converts_once() {
-    let plain = fixture::seed("apa", false, false);
+    let plain = fixture::seed("apa", false);
     assert_eq!(convert_doc(&plain).err().as_deref(), Some("文档里没有 Zotero 引文"));
     let once = convert_doc(&fixture::zotero_doc("http://www.zotero.org/styles/apa")).unwrap().bytes;
     // 只剩修订里那处：结构特殊，没法转换
@@ -348,7 +339,7 @@ fn zotero_convert_refuses_documents_without_zotero_and_converts_once() {
 /// 文档里已经有 Pith 引文与书目：沿用 Pith 的样式，不再加第二个书目
 #[test]
 fn zotero_convert_into_a_pith_document() {
-    let (pith, _) = refreshed(&fixture::seed("chicago-author-date", false, false));
+    let (pith, _) = refreshed(&fixture::seed("chicago-author-date", false));
     let mixed = with_doc_xml(&pith, |x| {
         x.replacen("<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>参考文献</w:t>", &format!("<w:p>{}</w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>参考文献</w:t>", fixture::zotero_citation("zX", &[("rl-item-0002", None)], "[9]")), 1)
     });
@@ -358,4 +349,167 @@ fn zotero_convert_into_a_pith_document() {
     let s = check::read(&c.bytes).unwrap();
     assert_eq!(s.citations.len(), 5);
     assert_eq!(s.bibliographies.len(), 1);
+}
+
+// ---------- 脚注 / 尾注 ----------
+
+const FOOTNOTES: &str = "word/footnotes.xml";
+const ENDNOTES: &str = "word/endnotes.xml";
+
+fn add_notes(pkg: &mut Package, kind: &str, notes: &str) {
+    let part = format!("word/{kind}s.xml");
+    pkg.set(&part, format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:{kind}s xmlns:w="{}">{notes}</w:{kind}s>"#, pith_word::NS_W).into_bytes());
+    let rels = pkg.get_str("word/_rels/document.xml.rels").unwrap().replace("</Relationships>", &format!(r#"<Relationship Id="rId{kind}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}s" Target="{kind}s.xml"/></Relationships>"#));
+    pkg.set("word/_rels/document.xml.rels", rels.into_bytes());
+    let ct = pkg.get_str("[Content_Types].xml").unwrap().replace("</Types>", &format!(r#"<Override PartName="/{part}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}s+xml"/></Types>"#));
+    pkg.set("[Content_Types].xml", ct.into_bytes());
+}
+
+fn notes_seed() -> Vec<u8> {
+    let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
+    let xml = pkg.get_str(docx::DOCUMENT).unwrap()
+        .replace("。早期研究依赖问卷</w:t></w:r>", r#"。早期研究依赖问卷</w:t></w:r><w:r><w:endnoteReference w:id="2"/><w:footnoteReference w:id="2"/></w:r>"#)
+        .replace("，后来出现了基于合成数据的方法</w:t></w:r>", r#"，后来出现了基于合成数据的方法</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>"#)
+        .replace("多作者研究常见于方法学期刊</w:t></w:r>", r#"多作者研究常见于方法学期刊</w:t></w:r><w:r><w:endnoteReference w:id="1"/></w:r>"#);
+    pkg.set(docx::DOCUMENT, xml.into_bytes());
+    let cite = fixture::cite;
+    // 注的 XML 顺序故意和注码出现顺序不同（同一个 run 里尾注的注码在前，就先排尾注）；特殊注虽然放了控件，也应整个跳过。
+    add_notes(&mut pkg, "footnote", &format!(r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r>{}</w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t>脚注一</w:t></w:r>{}</w:p></w:footnote><w:footnote w:id="2" w:type="normal"><w:p><w:r><w:footnoteRef/><w:t>脚注二</w:t></w:r>{}</w:p><w:p>{}</w:p></w:footnote>"#,
+        cite("seed-a", 31), cite("foot-one", 32), cite("foot-two-a", 33), cite("foot-two-b", 34)));
+    add_notes(&mut pkg, "endnote", &format!(r#"<w:endnote w:id="1"><w:p><w:r><w:endnoteRef/><w:t>尾注一</w:t></w:r>{}</w:p></w:endnote><w:endnote w:id="2"><w:p><w:r><w:endnoteRef/><w:t>尾注二</w:t></w:r>{}</w:p></w:endnote>"#,
+        cite("end-one", 35), cite("end-two", 36)));
+    // 每个部件的命名空间前缀可能不同。
+    let xml = pkg.get_str(ENDNOTES).unwrap().replace("w:", "n:").replace("xmlns:w=", "xmlns:n=");
+    pkg.set(ENDNOTES, xml.into_bytes());
+    let mut store = docx::read_store(&pkg).unwrap().unwrap();
+    for (id, item) in [("foot-one", "rl-item-0007"), ("foot-two-a", "rl-item-0004"), ("foot-two-b", "rl-item-0002"), ("end-one", "rl-item-0006"), ("end-two", "rl-item-0005")] {
+        store.citations.insert(id.into(), pith_word::cite::CitationData::new(vec![pith_word::cite::CiteItemRef::new(item)], NOW));
+    }
+    pkg.set("customXml/item1.xml", store::serialize(&store).into_bytes());
+    pkg.write().unwrap()
+}
+
+#[test]
+fn notes_in_reading_order_and_refresh_all_three_parts() {
+    let seed = notes_seed();
+    let tags: Vec<String> = ["seed-a", "end-two", "foot-two-a", "foot-two-b", "seed-b", "foot-one", "seed-c", "end-one", "seed-d"].iter().map(|id| format!("{CITE_PREFIX}{id}")).collect();
+    assert_eq!(docx::open(&seed).unwrap().citations().iter().map(|c| c.tag.clone()).collect::<Vec<_>>(), tags);
+    assert_eq!(check::read(&seed).unwrap().citations.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), tags);
+    let (out, plan) = refreshed(&seed);
+    assert!(plan.issues.is_empty());
+    let snap = check::read(&out).unwrap();
+    assert_eq!(texts(&snap), ["[1]", "[2]", "[3]", "[4]", "[5:17,4]", "[6]", "[2,7]", "[7]", "[6,3]"]);
+    assert_eq!(snap.bibliographies[0].len(), 7);
+    assert!(check::verify(&out, &fixture::lookup, &NumberedRender).unwrap().ok);
+    let before = Package::read(&seed).unwrap();
+    let after = Package::read(&out).unwrap();
+    for part in [docx::DOCUMENT, FOOTNOTES, ENDNOTES] {
+        assert_ne!(before.get(part), after.get(part), "{part}");
+    }
+    for part in before.names().into_iter().filter(|p| ![docx::DOCUMENT, FOOTNOTES, ENDNOTES, "customXml/item1.xml"].contains(p)) {
+        assert_eq!(before.get(part), after.get(part), "{part}");
+    }
+    assert!(after.get_str(FOOTNOTES).unwrap().contains(&fixture::cite("seed-a", 31)), "分隔符里的控件没动");
+    assert!(after.get_str(ENDNOTES).unwrap().contains("<n:vertAlign n:val=\"superscript\"/>"));
+    // 只改坏脚注的一处文字，检查能指出阅读顺序中的第 3 处；刷新只改脚注部件。
+    let mut tampered = Package::read(&out).unwrap();
+    let xml = tampered.get_str(FOOTNOTES).unwrap().replacen("[3]", "[99]", 1);
+    tampered.set(FOOTNOTES, xml.into_bytes());
+    // 合法但非惯常的结束标签写法，未改写的尾注仍须原字节保留。
+    let xml = tampered.get_str(ENDNOTES).unwrap().replace("</n:p>", "</n:p >");
+    tampered.set(ENDNOTES, xml.into_bytes());
+    let bad = tampered.write().unwrap();
+    let report = check::verify(&bad, &fixture::lookup, &NumberedRender).unwrap();
+    assert!(!report.ok);
+    assert_eq!(report.citations.iter().filter(|c| !c.ok).map(|c| c.index).collect::<Vec<_>>(), [2]);
+    let repaired = Package::read(&refreshed(&bad).0).unwrap();
+    assert_eq!(repaired.get(FOOTNOTES), after.get(FOOTNOTES));
+    assert_eq!(repaired.get(docx::DOCUMENT), tampered.get(docx::DOCUMENT));
+    assert_eq!(repaired.get(ENDNOTES), tampered.get(ENDNOTES));
+
+    let xml = tampered.get_str(FOOTNOTES).unwrap().replace("脚注二", "脚注被改");
+    tampered.set(FOOTNOTES, xml.into_bytes());
+    assert!(!check::outside_changed(&snap, &check::read_package(&tampered).unwrap()).is_empty());
+}
+
+#[test]
+fn repeated_note_references_and_orphaned_notes() {
+    let mut pkg = Package::read(&notes_seed()).unwrap();
+    let xml = pkg.get_str(docx::DOCUMENT).unwrap().replace(r#"<w:endnoteReference w:id="1"/>"#, r#"<w:footnoteReference w:id="2"/>"#);
+    pkg.set(docx::DOCUMENT, xml.into_bytes());
+    let (out, _) = refreshed(&pkg.write().unwrap());
+    let report = check::verify(&out, &fixture::lookup, &NumberedRender).unwrap();
+    assert_eq!(report.citations.len(), 9, "重复出现的注码不会重复处理注");
+    assert_eq!(report.citations.last().unwrap().tag, "pith:cite:end-one");
+    assert!(report.citations.iter().all(|c| c.ok));
+    assert!(!report.ok && report.problems.len() == 1 && report.problems[0].contains("尾注 1"));
+}
+
+#[test]
+fn zotero_conversion_in_body_footnotes_and_endnotes() {
+    let mut pkg = Package::read(&fixture::zotero_doc("http://www.zotero.org/styles/apa")).unwrap();
+    let xml = pkg.get_str(docx::DOCUMENT).unwrap()
+        .replace("。早期研究依赖问卷</w:t></w:r>", r#"。早期研究依赖问卷</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>"#)
+        .replace("只在文档里有数据的文献</w:t></w:r>", r#"只在文档里有数据的文献</w:t></w:r><w:r><w:endnoteReference w:id="1"/></w:r>"#);
+    pkg.set(docx::DOCUMENT, xml.into_bytes());
+    let z = fixture::zotero_citation;
+    add_notes(&mut pkg, "footnote", &format!(r#"<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t>脚注内容</w:t></w:r>{}</w:p><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> ADDIN ZOTERO_BIBL </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>注内书目</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:footnote>"#,
+        z("zFoot", &[("rl-item-0004", None)], "[2]")));
+    add_notes(&mut pkg, "endnote", &format!(r#"<w:endnote w:id="1"><w:p><w:r><w:endnoteRef/><w:t>尾注内容</w:t></w:r>{}</w:p></w:endnote>"#,
+        z("zEnd", &[("rl-item-0005", None)], "[5]")));
+    let src = pkg.write().unwrap();
+    let found = convert::inspect(&src).unwrap();
+    assert_eq!(found.codes.len(), 6);
+    assert!(found.codes[1].contains("zFoot") && found.codes[3].contains("zEnd"));
+    assert_eq!(found.fields, 9);
+    let c = convert_doc(&src).unwrap();
+    assert_eq!(c.report.stats.converted, 6);
+    assert_eq!(c.report.left, 2, "正文修订里的引文和注内书目保留");
+    let snap = check::read(&c.bytes).unwrap();
+    assert_eq!(texts(&snap), ["[1]", "[2]", "[3:17,4]", "[5]", "[6]", "[1:3]"]);
+    assert_eq!(snap.bibliographies.len(), 1);
+    assert!(check::verify(&c.bytes, &fixture::lookup, &NumberedRender).unwrap().ok);
+    let after = Package::read(&c.bytes).unwrap();
+    for part in [docx::DOCUMENT, FOOTNOTES, ENDNOTES] {
+        assert_ne!(pkg.get(part), after.get(part));
+    }
+    assert!(after.get_str(FOOTNOTES).unwrap().contains("ADDIN ZOTERO_BIBL"));
+    assert!(after.get_str(FOOTNOTES).unwrap().contains("脚注内容"));
+    assert!(after.get_str(ENDNOTES).unwrap().contains("尾注内容"));
+    assert_eq!(pkg.get("docProps/custom.xml"), after.get("docProps/custom.xml"));
+}
+
+#[test]
+fn duplicated_id_in_note_is_retagged_in_reading_order() {
+    let mut pkg = Package::read(&notes_seed()).unwrap();
+    let xml = pkg.get_str(FOOTNOTES).unwrap().replace("pith:cite:foot-two-a", "pith:cite:seed-b");
+    pkg.set(FOOTNOTES, xml.into_bytes());
+    let (out, plan) = refreshed(&pkg.write().unwrap());
+    assert!(plan.issues.contains(&Issue::Duplicate { index: 4 }));
+    let snap = check::read(&out).unwrap();
+    assert_eq!(snap.citations[2].0, "pith:cite:seed-b");
+    assert_eq!(snap.citations[4].0, "pith:cite:new-1");
+    assert_eq!(snap.citations[2].1, snap.citations[4].1);
+    assert!(doc_xml(&out).contains("pith:cite:new-1"));
+    assert!(check::verify(&out, &fixture::lookup, &NumberedRender).unwrap().ok);
+}
+
+#[test]
+fn converts_when_zotero_citations_are_only_in_notes() {
+    let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
+    let xml = pkg.get_str(docx::DOCUMENT).unwrap().replace("。早期研究依赖问卷</w:t></w:r>", r#"。早期研究依赖问卷</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>"#);
+    pkg.set(docx::DOCUMENT, xml.into_bytes());
+    let mixed_run = fixture::zotero_citation("zMixed", &[("rl-item-0005", None)], "[8]").replacen("<w:fldChar", "<w:footnoteRef/><w:fldChar", 1);
+    add_notes(&mut pkg, "footnote", &format!(r#"<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>{}</w:p><w:p>{mixed_run}</w:p></w:footnote>"#, fixture::zotero_citation("zFoot", &[("rl-item-0004", None)], "[2]")));
+    let src = pkg.write().unwrap();
+    let f = convert::inspect(&src).unwrap();
+    assert_eq!(f.codes.len(), 1);
+    assert!(!f.bibliography && f.has_pith);
+    let c = convert_doc(&src).unwrap();
+    assert_eq!(c.report.stats.converted, 1);
+    assert_eq!(c.report.left, 1, "混有注码的域不转换");
+    assert!(Package::read(&c.bytes).unwrap().get_str(FOOTNOTES).unwrap().contains(&mixed_run));
+    let snap = check::read(&c.bytes).unwrap();
+    assert_eq!(texts(&snap), ["[1]", "[2]", "[3:17,4]", "[5,6]", "[7,2]"]);
+    assert!(check::verify(&c.bytes, &fixture::lookup, &NumberedRender).unwrap().ok);
 }
