@@ -400,7 +400,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         for (kind, path, title, note, hash) in entries {
             let hashes = BTreeMap::from([(path.clone(), hash)]);
             log::append(&mut journal, &log::LogEntry {
-                id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted: hash.is_none(),
+                id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted: hash.is_none(), skill_manual: None,
                 action: "external".into(), client: "外部".into(), model: String::new(), round: None, undoes: None, hashes,
             })?;
         }

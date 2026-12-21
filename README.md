@@ -1,6 +1,6 @@
 # Pith
 
-Pith 是 macOS 上的研究工作台，也是站主各家 AI 客户端的中枢。笔记、对话、技能、思维导图收在本地 Studio，连成一张网「脉」，外部客户端经本机或云端 MCP 接入。文献库、PDF 阅读标注、原文引用、思维导图、Word 报告与 PowerPoint 演示稿是主力。现在的版本和进度看 [ROADMAP.md](ROADMAP.md)。
+Pith 是 macOS 上的研究工作台，也是站主各家 AI 客户端的中枢。笔记、对话、技能、思维导图收在本地 Studio，连成一张网「脉」，外部客户端经本机或云端 MCP 接入。文献库、PDF 阅读标注、带原文引用的对话、思维导图、Word 引文与排版、报告和 PowerPoint 演示稿是主力。现在的版本和进度看 [ROADMAP.md](ROADMAP.md)。
 
 ## 运行
 

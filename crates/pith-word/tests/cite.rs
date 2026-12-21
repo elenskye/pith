@@ -439,9 +439,14 @@ fn repeated_note_references_and_orphaned_notes() {
     pkg.set(docx::DOCUMENT, xml.into_bytes());
     let (out, _) = refreshed(&pkg.write().unwrap());
     let report = check::verify(&out, &fixture::lookup, &NumberedRender).unwrap();
-    assert_eq!(report.citations.len(), 9, "重复出现的注码不会重复处理注");
-    assert_eq!(report.citations.last().unwrap().tag, "pith:cite:end-one");
-    assert!(report.citations.iter().all(|c| c.ok));
+    assert_eq!(report.citations.len(), 8, "重复出现的注码不会重复处理注");
+    assert!(report.citations.iter().all(|c| c.ok && c.tag != "pith:cite:end-one"), "没有注码的注 Word 不显示，里面的引文不编号");
+    let note = |p: &Package| {
+        let xml = p.get_str(ENDNOTES).unwrap();
+        let from = xml.find("尾注一").unwrap();
+        xml[from..from + xml[from..].find(":endnote>").unwrap()].to_string()
+    };
+    assert_eq!(note(&pkg), note(&Package::read(&out).unwrap()), "没有注码的注原样不动");
     assert!(!report.ok && report.problems.len() == 1 && report.problems[0].contains("尾注 1"));
 }
 
@@ -512,4 +517,119 @@ fn converts_when_zotero_citations_are_only_in_notes() {
     let snap = check::read(&c.bytes).unwrap();
     assert_eq!(texts(&snap), ["[1]", "[2]", "[3:17,4]", "[5,6]", "[7,2]"]);
     assert!(check::verify(&c.bytes, &fixture::lookup, &NumberedRender).unwrap().ok);
+}
+
+#[test]
+fn nested_controls_and_note_marks_abort_refresh_and_check() {
+    for (kind, part) in [("", docx::DOCUMENT), ("footnote", FOOTNOTES), ("endnote", ENDNOTES)] {
+        for (inner, reason) in [
+            (fixture::cite("seed-b", 91), "内容控件"),
+            (r#"<w:sdt><w:sdtPr><w:tag w:val="other"/></w:sdtPr><w:sdtContent><w:r><w:t>其他控件</w:t></w:r></w:sdtContent></w:sdt>"#.into(), "内容控件"),
+            (r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#.into(), "注码"),
+            (r#"<w:r><w:endnoteReference w:id="1"/></w:r>"#.into(), "注码"),
+            ("<w:r><w:footnoteRef/></w:r>".into(), "注码"),
+            ("<w:r><w:endnoteRef/></w:r>".into(), "注码"),
+            ("<w:r><w:pict><w:txbxContent><w:p><w:r><w:t>框内文字</w:t></w:r></w:p></w:txbxContent></w:pict></w:r>".into(), "文本框"),
+        ] {
+            for bibliography in [false, true] {
+                let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
+                let outer = fixture::cite("seed-a", 90);
+                let outer = if bibliography { outer.replace("pith:cite:seed-a", "pith:bibliography") } else { outer };
+                let outer = outer.replace("</w:sdtContent>", &format!("{inner}</w:sdtContent>"));
+                if kind.is_empty() {
+                    let xml = pkg.get_str(part).unwrap().replacen(&fixture::cite("seed-b", 12), &outer, 1);
+                    pkg.set(part, xml.into_bytes());
+                } else {
+                    add_notes(&mut pkg, kind, &format!(r#"<w:{kind} w:id="1"><w:p>{outer}</w:p></w:{kind}>"#));
+                }
+                let bytes = pkg.write().unwrap();
+                let location = if bibliography { "书目控件" } else if kind.is_empty() { "第 2 处引文" } else { "第 1 处引文" };
+                let err = refresh(&bytes, None, &fixture::lookup, &NumberedRender, &mut ids(), LATER).err().expect("必须拒绝刷新");
+                assert!(err.contains(location) && err.contains(reason), "{part}: {err}");
+                assert_eq!(docx::open(&bytes).err().as_deref(), Some(err.as_str()));
+                assert_eq!(check::read(&bytes).err().as_deref(), Some(err.as_str()));
+                assert_eq!(check::verify(&bytes, &fixture::lookup, &NumberedRender).err().as_deref(), Some(err.as_str()));
+            }
+        }
+    }
+}
+
+#[test]
+fn duplicate_note_ids_are_rejected_by_all_readers() {
+    for (kind, name) in [("footnote", "脚注"), ("endnote", "尾注")] {
+        for note_type in ["normal", "separator"] {
+            let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
+            let first = fixture::cite("seed-a", 91) + &fixture::zotero_citation("zFirst", &[("rl-item-0001", None)], "[1]");
+            let second = fixture::cite("seed-b", 92) + &fixture::zotero_citation("zSecond", &[("rl-item-0002", None)], "[2]");
+            add_notes(&mut pkg, kind, &format!(r#"<w:{kind} w:id="1" w:type="{note_type}"><w:p>{first}</w:p></w:{kind}><w:{kind} w:id="1"><w:p>{second}</w:p></w:{kind}>"#));
+            let bytes = pkg.write().unwrap();
+            let expected = format!("{name}编号 1 重复，无法安全更新");
+            assert_eq!(docx::open(&bytes).err().as_deref(), Some(expected.as_str()));
+            assert_eq!(refresh(&bytes, None, &fixture::lookup, &NumberedRender, &mut ids(), LATER).err().as_deref(), Some(expected.as_str()));
+            assert_eq!(check::read(&bytes).err().as_deref(), Some(expected.as_str()));
+            assert_eq!(check::verify(&bytes, &fixture::lookup, &NumberedRender).err().as_deref(), Some(expected.as_str()));
+            assert_eq!(convert::inspect(&bytes).err().as_deref(), Some(expected.as_str()));
+            assert_eq!(convert_doc(&bytes).err().as_deref(), Some(expected.as_str()));
+        }
+    }
+}
+
+#[test]
+fn textboxes_are_ignored_and_preserved_but_table_citations_are_processed() {
+    let mut pkg = Package::read(&notes_seed()).unwrap();
+    let nested = fixture::cite("seed-a", 91).replace("</w:sdtContent>", &format!("{}</w:sdtContent>", fixture::cite("seed-b", 92)));
+    let bib = r#"<w:sdt><w:sdtPr><w:tag w:val="pith:bibliography"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>框内书目</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
+    let zotero_bib = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> ADDIN ZOTERO_BIBL </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>框内 Zotero 书目</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let textbox = format!(r#"<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent><w:p>{nested}{}<w:r><w:footnoteReference w:id="1"/></w:r></w:p>{bib}<w:p>{zotero_bib}</w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>"#,
+        fixture::zotero_citation("zBox", &[("rl-item-0007", None)], "[99]"));
+    let n_textbox = textbox.replace("w:", "n:");
+    let table = format!("<w:tbl><w:tr><w:tc><w:p>{}{}</w:p></w:tc></w:tr></w:tbl>", fixture::cite("seed-a", 93), fixture::zotero_citation("zTable", &[("rl-item-0007", None)], "[99]"));
+    for (part, needle, box_xml) in [
+        (docx::DOCUMENT, "</w:p>", textbox.as_str()),
+        (FOOTNOTES, "</w:p></w:footnote><w:footnote w:id=\"2\"", textbox.as_str()),
+        (ENDNOTES, "</n:p>", n_textbox.as_str()),
+    ] {
+        let xml = pkg.get_str(part).unwrap().replacen(needle, &format!("{box_xml}{needle}"), 1);
+        let xml = if part == docx::DOCUMENT { xml.replace("<w:sectPr>", &format!("{table}<w:sectPr>")) } else { xml };
+        pkg.set(part, xml.into_bytes());
+    }
+    let bytes = pkg.write().unwrap();
+    let expected: Vec<String> = ["seed-a", "end-two", "foot-two-a", "foot-two-b", "seed-b", "foot-one", "seed-c", "end-one", "seed-d", "seed-a"].iter().map(|id| format!("{CITE_PREFIX}{id}")).collect();
+    assert_eq!(docx::open(&bytes).unwrap().citations().iter().map(|c| c.tag.clone()).collect::<Vec<_>>(), expected);
+    let before = check::read(&bytes).unwrap();
+    assert_eq!(before.citations.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), expected);
+    assert_eq!(before.bibliographies.len(), 1);
+    let found = convert::inspect(&bytes).unwrap();
+    assert_eq!(found.fields, 1);
+    assert_eq!(found.codes.len(), 1);
+    assert!(found.codes[0].contains("zTable") && !found.bibliography);
+
+    let (out, plan) = refreshed(&bytes);
+    assert_eq!(plan.citations.len(), 10);
+    assert_eq!(texts(&check::read(&out).unwrap()), ["[1]", "[2]", "[3]", "[4]", "[5:17,4]", "[6]", "[2,7]", "[7]", "[6,3]", "[1]"]);
+    let converted = convert_doc(&bytes).unwrap();
+    assert_eq!(converted.report.stats.converted, 1);
+    assert_eq!(converted.report.left, 0);
+    assert_eq!(converted.plan.citations.len(), 11);
+    assert_eq!(texts(&check::read(&converted.bytes).unwrap()).last().unwrap(), "[8]");
+    for result in [&out, &converted.bytes] {
+        let after = Package::read(result).unwrap();
+        for (part, box_xml) in [(docx::DOCUMENT, &textbox), (FOOTNOTES, &textbox), (ENDNOTES, &n_textbox)] {
+            assert!(after.get_str(part).unwrap().contains(box_xml), "{part} 的文本框被改了");
+        }
+        assert!(check::verify(result, &fixture::lookup, &NumberedRender).unwrap().ok);
+    }
+
+    let tampered = with_doc_xml(&out, |xml| xml.replace("框内书目", "框内书目被改"));
+    assert!(!check::outside_changed(&check::read(&out).unwrap(), &check::read(&tampered).unwrap()).is_empty());
+
+    // 文本框即使落在一个 Zotero 引文域的显示结果里，也不能随域一起删掉。
+    let field = fixture::zotero_citation("zA", &[("rl-item-0001", None)], "[1]");
+    let mut mixed = field.clone();
+    mixed.insert_str(mixed.rfind("<w:r>").unwrap(), &textbox);
+    let bytes = with_doc_xml(&fixture::zotero_doc("http://www.zotero.org/styles/apa"), |xml| xml.replace(&field, &mixed));
+    let converted = convert_doc(&bytes).unwrap();
+    assert_eq!(converted.report.stats.converted, 3);
+    assert_eq!(converted.report.left, 2);
+    assert!(doc_xml(&converted.bytes).contains(&mixed));
 }

@@ -104,35 +104,86 @@ impl Studio {
         (!parts.is_empty()).then(|| parts.join("/"))
     }
 
-    /// 骨架里没有的文件夹建出来；已有的、别的文件和文件夹一律不动
+    /// 骨架里没有的文件夹建出来；已有的、别的文件和文件夹一律不动。
+    /// 骨架里的文件夹须是实际文件夹（不认软链接）：不是的照旧建别的，最后报第一处。
     pub fn ensure(&self) -> Result<(), String> {
+        if !self.root.is_dir() {
+            std::fs::create_dir_all(&self.root).map_err(|e| format!("建不了 Studio：{e}"))?;
+        }
+        let mut first = None;
         for d in SKELETON {
-            let p = self.root.join(d);
-            if !p.is_dir() {
-                std::fs::create_dir_all(&p).map_err(|e| format!("建不了 Studio 的文件夹 {d}：{e}"))?;
+            if let Err(e) = real_dir(&self.root.join(d), d) {
+                first.get_or_insert(e);
             }
         }
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 }
 
+/// `path` 没有就建（只建这一层），有就须是实际文件夹（软链接、文件都不认）
+pub(crate) fn real_dir(path: &Path, label: &str) -> Result<(), String> {
+    use std::io::ErrorKind;
+    let bad = || format!("Studio 的 {label} 须是实际文件夹。");
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(bad()),
+        Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::create_dir(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && path.symlink_metadata().is_ok_and(|m| m.is_dir()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(bad()),
+            Err(e) => Err(format!("建不了 Studio 的文件夹 {label}：{e}")),
+        },
+        Err(e) => Err(format!("建不了 Studio 的文件夹 {label}：{e}")),
+    }
+}
+
+/// 同一文件夹里给要保留的文件找个不重名的名字：`主干（原来的）.扩展名`、`主干（原来的）2.扩展名`……
+fn kept_name(path: &Path, n: u32) -> PathBuf {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let num = if n == 1 { String::new() } else { n.to_string() };
+    path.with_file_name(format!("{stem}（原来的）{num}{ext}"))
+}
+
 /// 核对内置文件，原子换回只读的那份。
+/// 现有的文件内容不同、又不是 Pith 放的（Pith 放的一律只读 0444），先在同一文件夹里另起名字留着，再放内置的。
 pub(crate) fn ensure_readonly(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::fs::{self, OpenOptions, Permissions};
     use std::io::{self, ErrorKind, Read, Write};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut keep = false;
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => {
             let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
             let mut old = Vec::new();
             file.read_to_end(&mut old)?;
-            if old == bytes && meta.permissions().mode() & 0o777 == 0o444 {
+            let ours = meta.permissions().mode() & 0o777 == 0o444;
+            if old == bytes && ours {
                 return Ok(());
             }
+            keep = old != bytes && !ours;
         }
         Ok(_) => return Err(io::Error::other("原生模板和技能请用实际文件。")),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e),
+    }
+    let mut kept = None;
+    if keep {
+        // 硬链接到新名字（重名就换下一个，不覆盖），原名随后被内置的原子换掉，用户那份一直都在。
+        for n in 1..=1000 {
+            let name = kept_name(path, n);
+            match fs::hard_link(path, &name) {
+                Ok(()) => {
+                    kept = Some(name);
+                    break;
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if kept.is_none() {
+            return Err(io::Error::other("留不下原来的文件。"));
+        }
     }
     let id = crate::common::new_uid().map_err(io::Error::other)?;
     let temp = path.parent().unwrap().join(format!(".native-{id}.tmp"));
@@ -142,6 +193,9 @@ pub(crate) fn ensure_readonly(path: &Path, bytes: &[u8]) -> std::io::Result<()> 
         .and_then(|()| fs::rename(&temp, path))
     {
         let _ = fs::remove_file(&temp);
+        if let Some(kept) = kept {
+            let _ = fs::remove_file(kept);
+        }
         return Err(error);
     }
     Ok(())
@@ -361,6 +415,29 @@ mod tests {
         }
         assert_eq!(std::fs::read(s.root.join("LLM/models/m.bin")).unwrap(), b"model");
         assert_eq!(std::fs::read(s.root.join("站主自己的/a.txt")).unwrap(), b"a");
+        s.ensure().unwrap();
+    }
+
+    #[test]
+    fn skeleton_folders_must_be_real_folders() {
+        let dir = temp_dir("studio-skeleton-symlink");
+        let s = Studio::new(dir.join("Studio"));
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(&s.root).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, s.library()).unwrap();
+        let e = s.ensure().unwrap_err();
+        assert!(e.contains("Library") && e.contains("实际文件夹"), "{e}");
+        // 别的照旧建好，软链接原样留着
+        assert!(s.notes().symlink_metadata().unwrap().is_dir() && s.chats("Pith").is_dir());
+        assert!(s.library().symlink_metadata().unwrap().is_symlink());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        // 子文件夹（Chats/Claude）是软链接也不认
+        std::fs::remove_file(s.library()).unwrap();
+        std::fs::remove_dir(s.chats("Claude")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, s.chats("Claude")).unwrap();
+        assert!(s.ensure().unwrap_err().contains("Chats/Claude"));
+        std::fs::remove_file(s.chats("Claude")).unwrap();
         s.ensure().unwrap();
     }
 

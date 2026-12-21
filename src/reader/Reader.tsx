@@ -83,7 +83,16 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
   // 原文层的本机 PDF（只看）和文献库的附件各走各的命令
   const kb = file !== undefined;
   // 每次打开都重新取（阅读位置可能变了），不用缓存
-  const doc = useQuery({ queryKey: ["reader", kb ? `kb-${file}` : attachmentId], queryFn: () => (file !== undefined ? api.kbFileReader(file) : api.readerGet(attachmentId)), staleTime: 0, gcTime: 0 });
+  const doc = useQuery({
+    queryKey: ["reader", kb ? `kb-${file}` : attachmentId],
+    queryFn: async () => {
+      if (file === undefined) return { ...await api.readerGet(attachmentId), bytes: null };
+      const { bytes, sha256 } = await fetchPdf(api.kbFileUrl(file));
+      if (!sha256) throw new Error("读不了 PDF 文件");
+      return { ...await api.kbFileReader(file, sha256), bytes, size: bytes.byteLength };
+    },
+    staleTime: 0, gcTime: 0, refetchOnWindowFocus: !kb, refetchOnReconnect: !kb,
+  });
   const anns = useQuery({ queryKey: ["annotations", attachmentId], queryFn: () => api.annotationsList(attachmentId), enabled: !kb });
   const openSystem = () => void (file !== undefined ? api.kbFileOpen(file) : api.attachmentsOpen(attachmentId)).catch((e) => ui.notify(String(e), "error"));
   const ui = useUi();
@@ -251,11 +260,11 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
     });
     marks.current = m;
     m.setMarks(listRef.current.map(toMark).filter((x): x is AppMark => x !== null));
-    let bytes: Uint8Array | null = null;
+    let bytes: Uint8Array | null = doc.data?.bytes ?? null;
     // 打开（有密码就带上）；at：重新打开时回到这一页（放弃没存的表单、签名）
     const openDoc = async (password?: string, at?: number) => {
       try {
-        bytes ??= new Uint8Array(await fetchPdf(file !== undefined ? api.kbFileUrl(file) : api.fileUrl(attachmentId)));
+        bytes ??= (await fetchPdf(api.fileUrl(attachmentId))).bytes;
         if (cancelled) return;
         const pdf = await v.open(bytes, password);
         if (cancelled) return;
@@ -309,7 +318,7 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
       pw.current = null;
     };
     // 阅读位置、打开到哪只在打开时用一次
-  }, [ready, attachmentId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ready, attachmentId, file]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- 库里的标注交给引擎画；选中、工具、颜色跟着 ----
   useEffect(() => {

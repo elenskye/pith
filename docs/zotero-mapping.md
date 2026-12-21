@@ -1,6 +1,6 @@
 # Zotero 导入
 
-已核对 Zotero 9.0.3、userdata schema 125（夹具与 audit 支持范围）。先无损读取中间模型，再映射 Pith 主库。
+已核对 Zotero 9.0.3、userdata schema 125；audit 对未经验证的 userdata 版本给出提醒。直接只读 `zotero.sqlite` 的副本，不走 Zotero 导出格式或本地 API；中间模型保留原字段名和原值，不清洗，再由导入层映射 Pith 主库。
 
 ## 要一份副本（给站主）
 
@@ -17,7 +17,7 @@ Agent 不碰 `~/Zotero/`，只用副本（放 `~/Documents/Sandbox/zotero-copy/`
 ## 读取的规矩
 
 - 身份：每条记录存 `(来源="zotero", library_id, key)`，重复导入靠它认。
-- 只读 user / group 库，跳过 feed 库；自定义类型 / 字段走 `*Combined` 表。
+- 只读 user / group 库，群组条目并入本库但保留来源库身份，跳过 feed 库；自定义类型 / 字段走 `*Combined` 表。
 - 字段保留全部原值；title / date / DOI / ISBN / 期刊提到列上做排序和搜索。类型专属字段（章节的 `bookTitle`）不换成基础字段，生成 CSL 时再映射。
 - **date** 是「`YYYY-MM-DD 原文`」，未知月日写 `00`：拆成可排序日期，显示原文也存。**extra** 常含 CSL 变量，原样存。
 - **语言**字段不可靠（中文标题的条目常不填），搜索和引用按内容判断中文。

@@ -490,7 +490,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             title: title.into(),
             client: ctx.client.name.clone(),
             model,
-            deleted: false,
+            deleted: false, skill_manual: None,
             round: None,
             undoes: None,
             hashes: Default::default(),

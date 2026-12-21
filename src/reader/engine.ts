@@ -12,8 +12,15 @@ export function assets() {
 }
 
 /** 从文件库取 PDF（rl-file 协议）。出错时把 Rust 给的中文原因抛出来。 */
-export async function fetchPdf(url: string): Promise<ArrayBuffer> {
+export async function fetchPdf(url: string) {
   const r = await fetch(url);
   if (!r.ok) throw new Error((await r.text()) || `读取文件失败（${r.status}）`);
-  return r.arrayBuffer();
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  return { bytes, sha256: r.headers.get("X-Pith-Pdf-Sha256") ?? await sha256Hex(bytes) };
+}
+
+/** 响应头读不到时自己算；算的是拿到手的这些字节。 */
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>) {
+  if (!globalThis.crypto?.subtle) return null;
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
 }

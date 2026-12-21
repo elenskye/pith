@@ -119,6 +119,43 @@ fn files_land_in_item_folders_named_after_the_item() {
 }
 
 #[test]
+fn originals_never_land_behind_a_symlinked_folder() {
+    let w = world("orig-symlink");
+    let item = w.item(Some("Linked"), Some("2020"), vec![person("Smith")]);
+    let elsewhere = w.dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let src = w.dir.join("src/a.pdf");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, "%PDF linked").unwrap();
+    let empty = |d: &Path| std::fs::read_dir(d).unwrap().count() == 0;
+
+    // Library 本身是软链接：不存
+    let lib = w.studio.library();
+    std::fs::remove_dir(&lib).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &lib).unwrap();
+    let e = edit::attachment_add(&w.c, &w.studio, Some(item), &src).unwrap_err();
+    assert!(e.contains("实际文件夹"), "{e}");
+    assert!(empty(&elsewhere));
+    std::fs::remove_file(&lib).unwrap();
+    std::fs::create_dir(&lib).unwrap();
+
+    // 条目文件夹是软链接：不存，也不留临时文件
+    std::os::unix::fs::symlink(&elsewhere, lib.join(item.to_string())).unwrap();
+    let e = edit::attachment_add(&w.c, &w.studio, Some(item), &src).unwrap_err();
+    assert!(e.contains("实际文件夹"), "{e}");
+    assert!(empty(&elsewhere));
+    assert!(std::fs::read_dir(&lib).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".incoming")));
+    let n: i64 = w.c.query_row("SELECT COUNT(*) FROM attachments WHERE path IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+
+    // 换成实际文件夹以后照常
+    std::fs::remove_file(lib.join(item.to_string())).unwrap();
+    let att = w.attach(Some(item), "a.pdf", "%PDF linked");
+    assert_eq!(w.rel(att), format!("Library/{item}/Smith 2020 Linked.pdf"));
+    assert!(empty(&elsewhere));
+}
+
+#[test]
 fn a_title_change_renames_but_a_name_the_owner_chose_stays() {
     let w = world("orig-rename");
     let item = w.item(Some("Old Title"), Some("2020"), vec![person("Doe")]);

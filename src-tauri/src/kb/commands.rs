@@ -70,9 +70,9 @@ fn kb_pdf(state: &AppState, file: i64) -> Result<(files::FileRow, std::path::Pat
 }
 
 #[tauri::command(async)]
-pub fn kb_file_reader(state: State<AppState>, file: i64) -> Result<crate::reader::ReaderDoc, String> {
+pub fn kb_file_reader(state: State<AppState>, file: i64, sha256: String) -> Result<crate::reader::ReaderDoc, String> {
     let (f, _, title) = kb_pdf(&state, file)?;
-    let reading = state.with_db(|c| crate::reader::local_state(c, &f.sha256))?;
+    let reading = state.with_db(|c| crate::reader::local_state(c, &sha256))?;
     Ok(crate::reader::ReaderDoc {
         id: f.id,
         title: title.unwrap_or(f.name),
@@ -80,7 +80,7 @@ pub fn kb_file_reader(state: State<AppState>, file: i64) -> Result<crate::reader
         size: Some(f.bytes),
         readonly: Some("Sources 里的 PDF 为只读。".into()),
         state: reading,
-        file_sha256: Some(f.sha256),
+        file_sha256: Some(sha256),
     })
 }
 

@@ -162,7 +162,7 @@ pub(crate) fn write(
         action: if old.is_some() { "update" } else { "create" }.into(),
         kind: "report".into(), path: path.clone(), note: None, title: title.into(),
         client: client.into(), model: model.into(),
-        deleted: false, round: None, undoes: None, hashes: Default::default(),
+        deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default(),
     };
     if let Some(previous) = &old
         && fs::read(previous).is_ok_and(|bytes| bytes == markdown.as_bytes())
@@ -404,7 +404,7 @@ pub(crate) fn log_typeset(studio: &Studio, out: &Typeset, client: &str, model: &
         action: "typeset".into(),
         kind: "report".into(), path: out.path.clone(), note: None,
         title: folder.strip_prefix("Reports/").unwrap_or(folder).into(),
-        client: client.into(), model: model.into(), deleted: false,
+        client: client.into(), model: model.into(), deleted: false, skill_manual: None,
         // 不拍快照：撤销时比的是留底（排出来的原样），见 `record::retire`
         round: Some(Round {
             project: STUDIO.into(),

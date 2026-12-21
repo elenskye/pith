@@ -1,4 +1,4 @@
-//! 正文里的注码决定注内引文的位置（注码照它们在正文里的先后，和宏按字符位置排是一回事）；没有注码的注排在最后。
+//! 正文里的注码决定注内引文的位置（注码照它们在正文里的先后，和宏按字符位置排是一回事）；没有注码的注 Word 不显示、存盘时丢掉，里面的引文不编号、不改。
 
 use std::collections::BTreeMap;
 
@@ -10,6 +10,13 @@ pub(crate) enum NoteKind {
 
 impl NoteKind {
     pub const ALL: [Self; 2] = [Self::Footnote, Self::Endnote];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Footnote => "脚注",
+            Self::Endnote => "尾注",
+        }
+    }
 
     pub fn part(self) -> &'static str {
         match self {
@@ -36,12 +43,22 @@ impl NoteKind {
 
 pub(crate) type NoteKey = (NoteKind, i64);
 
+pub(crate) fn duplicate_note_error(kind: NoteKind, id: i64) -> String {
+    format!("{}编号 {id} 重复，无法安全更新", kind.name())
+}
+
+pub(crate) fn nested_control_error(key: Option<NoteKey>, index: Option<usize>) -> String {
+    let story = key.map(|(kind, id)| format!("{} {id} 的", kind.name())).unwrap_or_else(|| "正文的".into());
+    let control = index.map(|i| format!("第 {} 处引文控件", i + 1)).unwrap_or_else(|| "书目控件".into());
+    format!("{story}{control}包含其他内容控件、注码或文本框，无法安全更新")
+}
+
 pub(crate) enum Event<T> {
     Item(T),
     Reference(NoteKey),
 }
 
-/// 每条注只排一次。无正文注码的注按脚注、尾注及其 ID 排在最后。
+/// 每条注只排一次。正文里没有注码的注 Word 不显示（打开就丢，存盘时删掉），里面的引文不进顺序，只把注交回去报告。
 pub(crate) fn reading_order<T>(body: Vec<Event<T>>, mut notes: BTreeMap<NoteKey, Vec<T>>) -> (Vec<T>, Vec<NoteKey>) {
     let mut items = Vec::new();
     for event in body {
@@ -50,12 +67,6 @@ pub(crate) fn reading_order<T>(body: Vec<Event<T>>, mut notes: BTreeMap<NoteKey,
             Event::Reference(key) => items.extend(notes.remove(&key).unwrap_or_default()),
         }
     }
-    let mut orphaned = Vec::new();
-    for (key, note) in notes {
-        if !note.is_empty() {
-            orphaned.push(key);
-            items.extend(note);
-        }
-    }
+    let orphaned = notes.into_iter().filter(|(_, note)| !note.is_empty()).map(|(key, _)| key).collect();
     (items, orphaned)
 }

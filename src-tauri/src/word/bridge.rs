@@ -394,6 +394,21 @@ mod tests {
         assert_eq!(st.citations["c1"].created, "2026-01-01T00:00:00Z");
     }
 
+    /// 复制出来的引文还没 Refresh 就被编辑：宏先给被编辑的那个换新 ID 再发来，原件的数据不动
+    #[test]
+    fn editing_a_copied_citation_leaves_the_original_alone() {
+        let h = host();
+        let mut s = DocStore::new("gbt7714-2015-numeric", "2026-01-01T00:00:00Z");
+        s.citations.insert("c1".into(), CitationData::new(vec![CiteItemRef::new("rl-item-0001")], "2026-01-01T00:00:00Z"));
+        let body = serde_json::json!({ "cmd": "refresh", "store": store::serialize_bare(&s), "tags": ["pith:cite:c1", "pith:cite:c2"], "add": { "citationID": "c2", "items": [{ "id": "rl-item-0002" }] } });
+        let l = lines(&handle(&h, body.to_string().as_bytes()));
+        assert_eq!(l[1][..4], ["C", "0", "", "[1]"]);
+        assert_eq!(l[2][..4], ["C", "1", "", "[2]"]);
+        let st = store::parse(&l.last().unwrap()[1].replace("\\\\", "\\")).unwrap();
+        assert_eq!(st.citations["c1"].items[0].id, "rl-item-0001");
+        assert_eq!(st.citations["c2"].items[0].id, "rl-item-0002");
+    }
+
     /// Word 的 Style 菜单：内置 + 导入的，标出当前样式
     #[test]
     fn style_menu_lists_all_and_marks_the_current_one() {

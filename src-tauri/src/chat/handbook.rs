@@ -409,7 +409,7 @@ pub fn save_user(data: &Path, studio: &Studio, name: &str, body: &str, icon: Opt
         text = with_icon(&text, icon)?;
         check(&text, name.trim())?;
     }
-    commit_skill(data, studio, name.trim(), &folder, Some(text), "pith", "").map(|_| ())
+    commit_skill(data, studio, name.trim(), &folder, SkillChange::Write(text), "pith", "").map(|_| ())
 }
 
 fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String), String> {
@@ -466,8 +466,18 @@ fn skill_target(studio: &Studio, folder: &str) -> Result<std::path::PathBuf, Str
     Ok(path)
 }
 
+enum SkillChange {
+    Write(String),
+    /// `manual`：删之前是不是「自己用」，撤销时恢复
+    Delete { manual: bool },
+}
+
 /// 调用方持有 Studio 写锁；设置和工具的技能改动共用同一条日志。
-fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, text: Option<String>, client: &str, model: &str) -> Result<(String, Option<String>), String> {
+fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, change: SkillChange, client: &str, model: &str) -> Result<(String, Option<String>), String> {
+    let (text, skill_manual) = match change {
+        SkillChange::Write(text) => (Some(text), None),
+        SkillChange::Delete { manual } => (None, Some(manual)),
+    };
     let target = skill_target(studio, folder)?;
     let path = studio.rel(&target).ok_or("技能位置有误。")?;
     let old = match std::fs::read_to_string(&target) {
@@ -484,9 +494,9 @@ fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, text: Op
     }
     let entry = LogEntry { id: crate::common::new_uid()?, at: crate::text::now_iso(),
         action: if deleted { "delete" } else if old.is_some() { "update" } else { "save" }.into(), kind: "skill".into(), path: path.clone(),
-        note: None, title: name.into(), client: client.into(), model: model.into(), deleted, round: None, undoes: None, hashes: Default::default() };
+        note: None, title: name.into(), client: client.into(), model: model.into(), deleted, skill_manual, round: None, undoes: None, hashes: Default::default() };
     let log_id = entry.id.clone();
-    let mut writes = vec![Write { expected: (!deleted).then(|| old.clone()), old: old.map(|_| target.clone()), target: target.clone(), text }];
+    let mut writes = vec![Write { expected: Some(old.clone()), old: old.map(|_| target.clone()), target: target.clone(), text }];
     let mut dirs = Vec::new();
     if deleted {
         let dir = target.parent().unwrap();
@@ -532,7 +542,7 @@ pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &
         if reason.starts_with("读不了：") { EditError::Failed(reason) } else { EditError::Rejected(reason) }
     })?;
     skill_target(studio, &folder).map_err(EditError::Rejected)?;
-    Ok(commit_skill(data, studio, name, &folder, Some(text), client, model)?)
+    Ok(commit_skill(data, studio, name, &folder, SkillChange::Write(text), client, model)?)
 }
 
 /// 新建一份站主的技能（说明书里的「＋」）：技能名整理（小写、空格和 `_` 换成 `-`）再校验；
@@ -551,7 +561,7 @@ pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str, icon: O
         text = with_icon(&text, icon)?;
         check(&text, &name)?;
     }
-    commit_skill(data, studio, &name, &folder, Some(text), "pith", "")?;
+    commit_skill(data, studio, &name, &folder, SkillChange::Write(text), "pith", "")?;
     skills::user_skills(&studio.skills()).iter().find(|s| s.name == name).map(|s| skill_card(s, &[])).ok_or_else(|| "存了，但读不回来。".into())
 }
 
@@ -572,7 +582,7 @@ pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<
         return Ok(());
     }
     check(&text, &s.name)?;
-    commit_skill(data, studio, &s.name, &folder, Some(text), "pith", "").map(|_| ())
+    commit_skill(data, studio, &s.name, &folder, SkillChange::Write(text), "pith", "").map(|_| ())
 }
 
 fn with_icon(old: &str, icon: &str) -> Result<String, String> {
@@ -616,10 +626,10 @@ pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
     state.with_db(|c| {
         let manual = skills::manual_in(c).contains(&s.name);
         skills::set_auto_in(c, &s.name, true)?;
-        let gone = commit_skill(&state.paths.root, &studio, &s.name, folder, None, "pith", "");
+        let gone = commit_skill(&state.paths.root, &studio, &s.name, folder, SkillChange::Delete { manual }, "pith", "");
         if let Err(e) = gone {
             if manual {
-                let _ = skills::set_auto_in(c, &s.name, false);
+                skills::set_auto_in(c, &s.name, false).map_err(|err| format!("删不了：{e}；「自己用」没恢复：{err}"))?;
             }
             return Err(format!("删不了：{e}"));
         }
@@ -660,8 +670,9 @@ pub fn skill_delete(state: State<AppState>, name: String) -> Result<Handbook, St
 }
 
 /// 站主的一个技能「自己决定用」开、关
-#[tauri::command]
+#[tauri::command(async)]
 pub fn skill_auto(state: State<AppState>, name: String, auto: bool) -> Result<Handbook, String> {
+    let _guard = notes::WriteGuard::take(&state.studio())?;
     state.with_db(|c| skills::set_auto_in(c, &name, auto))?;
     build(&state)
 }

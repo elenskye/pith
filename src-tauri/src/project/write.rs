@@ -318,13 +318,13 @@ pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>) -> Res
 }
 
 /// 新文件落位、不盖已有的：先硬链接（原子的）；盘不支持硬链接（exFAT、网盘）就独占新建再写进去
-fn link_new(temp: &Path, path: &Path) -> std::io::Result<()> {
+pub(crate) fn link_new(temp: &Path, path: &Path) -> std::io::Result<()> {
     match std::fs::hard_link(temp, path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
         Err(_) => {
             let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-            let copied = std::fs::File::open(temp).and_then(|mut src| std::io::copy(&mut src, &mut out)).and_then(|_| out.sync_all());
+            let copied = std::fs::File::open(temp).and_then(|mut src| std::io::copy(&mut src, &mut out)).and_then(|_| out.set_permissions(std::fs::metadata(temp)?.permissions())).and_then(|_| out.sync_all());
             if copied.is_err() {
                 let _ = std::fs::remove_file(path);
             }

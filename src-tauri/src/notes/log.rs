@@ -24,6 +24,9 @@ pub struct LogEntry {
     pub model: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// 删技能之前是否在手动名单里。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_manual: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<Round>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -248,9 +251,23 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
     let mut log = open(studio)?;
     let mut reverted = LogEntry {
         id: crate::common::new_uid()?, at: crate::text::now_iso(), action: "undo".into(),
-        round: None, undoes: Some(entry.id.clone()), hashes: BTreeMap::new(),
+        round: None, undoes: Some(entry.id.clone()), skill_manual: None, hashes: BTreeMap::new(),
         ..entry.clone()
     };
+    let manual = entry.skill_manual.filter(|_| entry.kind == "skill" && entry.action == "delete");
+    let _restore = manual.map(|_| crate::backup::restore_lock::shared(data)).transpose()?;
+    let settings = if manual.is_some() {
+        let c = rusqlite::Connection::open_with_flags(crate::paths::DataPaths::new(data.to_path_buf()).library_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(crate::common::err)?;
+        let version = crate::db::user_version(&c)?;
+        if version > crate::db::latest() { return Err(crate::db::newer_version(version, crate::db::latest())); }
+        crate::db::configure(&c)?;
+        Some(c)
+    } else { None };
+    let tx = settings.as_ref().map(crate::common::Tx::begin).transpose()?;
+    if let (Some(tx), Some(manual)) = (&tx, manual) {
+        crate::skills::set_auto_in(tx, &entry.title, !manual)?;
+    }
     let undone = if entry.kind == "map" && entry.action == "import" {
         crate::maps::package::undo_import(data, studio, entry, round)?
     } else if entry.kind == "deck" {
@@ -262,6 +279,9 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
     };
     match undone {
         Undone::Done(_) => {
+            if let Some(tx) = tx {
+                tx.commit().map_err(|e| format!("文件已撤回，「自己用」没恢复：{e}"))?;
+            }
             let paths: Vec<_> = round.files.iter().map(|f| format!("{tree}/{}", f.path)).collect();
             for rel in &paths {
                 if let Some(p) = studio.abs(rel) {

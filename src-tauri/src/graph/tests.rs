@@ -83,7 +83,7 @@ fn five_kinds_of_nodes_three_kinds_of_lines_and_sizes() {
     for (i, path) in ["Reports/分工报告/01 引言.md", "Reports/分工报告/02 结论.md"].iter().enumerate() {
         log::append(&mut journal, &log::LogEntry {
             id: format!("L{i}"), at: NOW.into(), action: "external".into(), kind: "report".into(), path: path.to_string(), note: None,
-            title: String::new(), client: "外部".into(), model: String::new(), deleted: false, round: None, undoes: None, hashes: BTreeMap::new(),
+            title: String::new(), client: "外部".into(), model: String::new(), deleted: false, skill_manual: None, round: None, undoes: None, hashes: BTreeMap::new(),
         })
         .unwrap();
     }

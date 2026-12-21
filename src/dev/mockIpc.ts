@@ -1671,6 +1671,17 @@ export async function installMockIpc() {
   // 调阅读器时可以 ?mock&pdf=/local/某个.pdf：所有附件都打开这个文件（放在不进 Git 的 local/ 里）
   const internals = (window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (path: string, protocol?: string) => string } }).__TAURI_INTERNALS__;
   const realPdf = new URLSearchParams(location.search).get("pdf");
+  const localPdfUrls = new Set<string>();
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const response = await realFetch(input, init);
+    if (typeof input !== "string" || !localPdfUrls.has(input) || !response.ok) return response;
+    const bytes = await response.arrayBuffer();
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    const headers = new Headers(response.headers);
+    headers.set("X-Pith-Pdf-Sha256", Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join(""));
+    return new Response(bytes, { status: response.status, headers });
+  };
   internals.convertFileSrc = (path) => {
     if (path.startsWith("map-image/")) {
       const [, map, ...file] = path.split("/");
@@ -1678,13 +1689,18 @@ export async function installMockIpc() {
     }
     // 网页里的图（1.3.0）：一张合成的示意图
     if (path.startsWith("web-image/") || path.startsWith("kb-image/")) return mockWebImage;
-    if (realPdf?.startsWith("/local/")) return realPdf;
+    if (realPdf?.startsWith("/local/")) {
+      if (path.startsWith("kb-file/")) localPdfUrls.add(realPdf);
+      return realPdf;
+    }
     // 原文层的本机 PDF：也给合成的那份
     const id = path.startsWith("kb-file/") ? 9000 + Number(path.slice(8)) : Number(path);
     if (!samplePdfUrls.has(id)) {
       // 合成 PDF 只用标准字体（不含中文），标题用英文
       samplePdfUrls.set(id, URL.createObjectURL(new Blob([samplePdf(`Synthetic sample PDF #${id}`)], { type: "application/pdf" })));
     }
-    return samplePdfUrls.get(id)!;
+    const url = samplePdfUrls.get(id)!;
+    if (path.startsWith("kb-file/")) localPdfUrls.add(url);
+    return url;
   };
 }

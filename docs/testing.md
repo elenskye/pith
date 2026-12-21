@@ -2,7 +2,7 @@
 
 ## 一条命令
 
-`pnpm check`（脚本见 package.json）。需要 PDFium、已构建的阅读器套件及 engine；清理上限由 PITH_TARGET_LIMIT_GB 控制。另查 `cargo clippy --workspace --all-targets`，要 0 警告。
+`pnpm check`（脚本见 package.json）。脚本备好 PDFium、核对已构建的阅读器套件。清理上限由 `PITH_TARGET_LIMIT_GB` 控制。另查 `cargo clippy --workspace --all-targets`，要 0 警告。
 
 - **真调用引擎**：先在 agent-engine 仓库编好 release 版，运行 `ENGINE_BIN=<agent-engine>/target/release/engine pnpm check`。指定的二进制须至少与编进 Pith 的引擎同版。需要跳过真调用时设 `PITH_SKIP_ENGINE_TESTS=1`。
 - **快照测试**需要 git；确实没有的设 `PITH_SKIP_GIT_TESTS=1`。
@@ -11,9 +11,9 @@
 
 - **临时目录**：`db::tests::temp_dir`、`PITH_DATA_DIR`，Studio 与 Trash 都在测试目录内；CLI 测试用临时家目录及假 npm。
 - **合成数据**：Zotero 用 `zotero_import::fixture`，整库用 `rich_library`（增功能须补非空样本），联网用虚构的示例市夹具；内存库用 `db::tests::memory_db`。
-- **不联网、不花钱**：开发版、测试、另指数据目录的包默认模拟模型、联网、Mathpix，不碰钥匙串；HTTP 用假服务。真窗口用 `PITH_REAL_MODEL=1 PITH_API_KEY_FILE=<密钥文件>` 切换（每行名字=密钥，不打印）。
+- **不联网、不花钱**：开发版、测试、另指数据目录的包默认模拟模型、联网、Mathpix，不碰钥匙串；HTTP 用假服务。真窗口设 `PITH_REAL_MODEL=1`，密钥从界面填或用 `PITH_API_KEY_FILE` 指向 `~/Documents/Sandbox/personal-api-key/` 中的密钥文件（每行名字=密钥，不打印）。单测默认模拟本机向量与重排，开发版的空 `LLM/` 默认关闭本机服务。
 - **模拟模型**：改工具或流程时同步 `harness/brain.rs` 与 `src/dev/mockChat.ts`，触发词见代码。
-- **手动跑的**标 `#[ignore]`：真实副本、联网、Office、花钱。验收边界见[验收](decisions/acceptance.md)及 CLAUDE.md 规则 4。
+- **手动跑的**标 `#[ignore]`：真实副本、联网、Office、花钱。真实数据只读副本，终端只打印聚合数字。验收边界见[验收](decisions/acceptance.md)及 CLAUDE.md 规则 4。
 
 ## 升级测试（每次加 migration 都靠它）
 
@@ -48,7 +48,7 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 | `maps::tests::real_xmind_round_trip` | 站主的真图（`local/samples/xmind/`，不进 Git，只读）：导入再导出每个文件逐字节一样，每张画布转成 Markdown 再原样交回不变；不要环境变量 |
 | `activate::tests::real_activation_time` | 真本机服务下激活的用时；要 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>` |
 
-共同变量：`PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`（临时目录）、`ZOTERO_COPY_DIR`（副本）、`PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>`（真本机向量与重排）。其他变量读驱动文件头。
+共同变量：`PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`（验收数据目录，放 `local/runs/<版本>/data`）、`ZOTERO_COPY_DIR`（副本）、`PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>`（真本机向量与重排）。其他变量读驱动文件头。
 
 预算各驱动不一样（以代码为准）：
 

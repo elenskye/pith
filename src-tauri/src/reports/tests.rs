@@ -276,6 +276,8 @@ fn reports_restore_native_templates_and_leave_other_files() {
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o444);
     }
     assert_eq!(fs::read_to_string(&other).unwrap(), "派生模板的字节");
+    // 改成可写、内容也不同：不是 Pith 放的那份，另起名字留着
+    assert_eq!(fs::read_to_string(dir.join("毕业论文（原来的）.dotx")).unwrap(), "改坏了");
     assert!(templates::list(&studio).iter().any(|info| info.name == "毕业论文-旧版" && info.broken));
 
     fs::remove_file(&skill).unwrap();
@@ -285,6 +287,59 @@ fn reports_restore_native_templates_and_leave_other_files() {
     assert!(templates::ensure_native(&studio).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "外部文件");
     assert!(skill.symlink_metadata().unwrap().is_symlink());
+}
+
+#[test]
+fn reports_native_upgrade_keeps_the_users_own_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_tmp, studio, _) = fixture("reports-native-keep");
+    let dir = studio.skills().join("pith-survey");
+    fs::create_dir_all(&dir).unwrap();
+    let english = dir.join("英文报告.dotx");
+    let skill = dir.join("SKILL.md");
+    let survey = dir.join("事实调研.dotx");
+    // 站主自己放的同名模板和技能（可写），另有一份已经叫「（原来的）」的
+    let mine = pith_word::report::templates::native("毕业论文").unwrap();
+    fs::write(&english, &mine).unwrap();
+    fs::write(&skill, "站主自己的技能").unwrap();
+    fs::write(dir.join("英文报告（原来的）.dotx"), "更早留下的").unwrap();
+    // Pith 以前放的旧版（只读）：直接换，不留
+    fs::write(&survey, "旧版原生模板").unwrap();
+    fs::set_permissions(&survey, fs::Permissions::from_mode(0o444)).unwrap();
+    templates::ensure_native(&studio).unwrap();
+
+    for (path, name) in [(&english, "英文报告"), (&survey, "事实调研")] {
+        assert_eq!(fs::read(path).unwrap(), pith_word::report::templates::native(name).unwrap());
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+    }
+    assert_eq!(fs::read_to_string(&skill).unwrap(), include_str!("../pith_tools/skills/pith-survey.md"));
+    assert_eq!(fs::read(dir.join("英文报告（原来的）2.dotx")).unwrap(), mine);
+    assert_eq!(fs::read_to_string(dir.join("英文报告（原来的）.dotx")).unwrap(), "更早留下的");
+    let kept_skill = dir.join("SKILL（原来的）.md");
+    assert_eq!(fs::read_to_string(&kept_skill).unwrap(), "站主自己的技能");
+    assert_eq!(kept_skill.metadata().unwrap().permissions().mode() & 0o777, 0o644, "留下的那份权限照旧");
+    assert!(!dir.join("事实调研（原来的）.dotx").exists());
+    let names = |dir: &Path| {
+        let mut all: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        all.sort();
+        all
+    };
+    let before = names(&dir);
+    assert!(!before.iter().any(|n| n.starts_with('.')), "{before:?}");
+    // 留下的 .dotx 照普通模板列出来
+    let list = templates::list(&studio);
+    assert!(list.iter().any(|t| t.name == "英文报告（原来的）2" && !t.native && !t.broken));
+    assert!(list.iter().any(|t| t.name == "英文报告" && t.native));
+    // 再来一次不再多出副本
+    templates::ensure_native(&studio).unwrap();
+    assert_eq!(names(&dir), before);
+
+    // 内容和内置的一样、只是权限改过：改回只读，不留副本
+    fs::set_permissions(&english, fs::Permissions::from_mode(0o644)).unwrap();
+    templates::ensure_native(&studio).unwrap();
+    assert_eq!(english.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+    assert_eq!(names(&dir), before);
 }
 
 #[test]

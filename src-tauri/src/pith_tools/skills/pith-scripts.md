@@ -6,7 +6,7 @@ title: Scripts 孵化区
 
 # Scripts 孵化区
 
-`Studio/Scripts/` 收本机 Agent 自己写、以后还会再用的脚本。Pith 不代跑这些脚本：谁写谁跑。好用的以后由站主改写成引擎或 Pith 的正式工具。
+`Studio/Scripts/` 收本机 Agent 自己写、以后还会再用的脚本。谁写谁跑，Pith 不代跑。好用的以后由站主改写成引擎或 Pith 的正式工具。
 
 ## 放哪
 
@@ -25,7 +25,7 @@ Scripts/
 ```
 
 - 文件夹名：小写英文、数字、连字符，说清做什么（`csv-merge-by-key`，不叫 `tool1`）。
-- 先 `ls Studio/Scripts/` 看有没有做同一件事的，有就改那个，不另起一个。
+- 先看 Studio 的 `Scripts/` 有没有同用途的，有就改那个。
 
 ## README.md 写什么
 

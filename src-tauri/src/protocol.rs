@@ -28,6 +28,7 @@ pub struct Located {
     pub path: PathBuf,
     pub mime: &'static str,
     opened: Option<std::fs::File>,
+    local_pdf: bool,
 }
 
 /// 界面用 `convertFileSrc` 拼地址，它把整段 `encodeURIComponent` 过：`kb-image/11` 到这里是 `/kb-image%2F11`。
@@ -80,7 +81,7 @@ pub fn locate_web_image(c: &Connection, studio: &crate::studio::Studio, uri_path
         Ok(None) => Err(Reply::error(404, "找不到这张图")),
         Ok(Some(im)) => match (im.path.is_some(), im.ext.as_deref().and_then(mime_of)) {
             (true, Some(mime)) => match crate::web::store::image_file(c, studio, &im) {
-                Ok(Some(path)) => Ok(Located { path, mime, opened: None }),
+                Ok(Some(path)) => Ok(Located { path, mime, opened: None, local_pdf: false }),
                 Ok(None) => Err(Reply::error(404, "这张图的文件不在了")),
                 Err(e) => Err(Reply::error(500, &e)),
             },
@@ -96,7 +97,7 @@ fn locate_map_image(studio: &crate::studio::Studio, uri_path: &str) -> Option<Re
         return Some(Err(Reply::error(400, "导图图片地址不对。")));
     };
     Some(crate::maps::open_image(studio, name, file)
-        .and_then(|(path, opened, ext)| Some(Located { path, mime: mime_of(&ext)?, opened: Some(opened) }))
+        .and_then(|(path, opened, ext)| Some(Located { path, mime: mime_of(&ext)?, opened: Some(opened), local_pdf: false }))
         .ok_or_else(|| Reply::error(404, "找不到这张图。")))
 }
 
@@ -108,7 +109,7 @@ pub fn locate_kb_image(c: &Connection, studio: &crate::studio::Studio, uri_path:
         Err(e) => Err(Reply::error(500, &e)),
         Ok(None) => Err(Reply::error(404, "找不到这张图")),
         Ok(Some((path, ext, _))) => match mime_of(&ext) {
-            Some(mime) => Ok(Located { path, mime, opened: None }),
+            Some(mime) => Ok(Located { path, mime, opened: None, local_pdf: false }),
             None => Err(Reply::error(404, "这张图不能显示")),
         },
     })
@@ -123,7 +124,7 @@ pub fn locate_kb_file(c: &Connection, studio: &crate::studio::Studio, uri_path: 
         Ok(None) => Err(Reply::error(404, "原文里没有这份文件")),
         Ok(Some(f)) if f.format != "pdf" => Err(Reply::error(415, "这份不是 PDF")),
         Ok(Some(f)) => match crate::kb::files::stored(c, studio, &f) {
-            Ok(path) => Ok(Located { path, mime: "application/pdf", opened: None }),
+            Ok(path) => Ok(Located { path, mime: "application/pdf", opened: None, local_pdf: true }),
             Err(e) => Err(Reply::error(404, &e)),
         },
     })
@@ -148,7 +149,7 @@ pub fn locate(c: &Connection, studio: &crate::studio::Studio, uri_path: &str) ->
     };
     let mime = mime_of(&ext).ok_or_else(|| Reply::error(415, "这种文件不能在 App 里显示，请用系统程序打开"))?;
     match crate::originals::file(c, studio, id) {
-        Ok(Some(path)) => Ok(Located { path, mime, opened: None }),
+        Ok(Some(path)) => Ok(Located { path, mime, opened: None, local_pdf: false }),
         Ok(None) => Err(Reply::error(404, crate::originals::MISSING)),
         Err(e) => Err(Reply::error(500, &e)),
     }
@@ -221,6 +222,11 @@ pub fn read(found: &Located, range: Option<&str>, head: bool) -> Reply {
     if let Err(e) = f.seek(SeekFrom::Start(start)).and_then(|_| f.take(count).read_to_end(&mut body)) {
         return Reply::error(500, &format!("读不了这个文件：{e}"));
     }
+    // 阅读位置按实际交给阅读器的完整字节记，索引可能还记着旧内容。
+    if found.local_pdf && status == 200 {
+        headers.push(("X-Pith-Pdf-Sha256", zotero_import::util::sha256_hex(&body)));
+        headers.push(("Access-Control-Expose-Headers", "X-Pith-Pdf-Sha256".into()));
+    }
     Reply { status, headers, body }
 }
 
@@ -276,6 +282,39 @@ mod tests {
         assert!(h.body.is_empty() && h.status == 200 && header(&h, "Content-Length") == Some("19"));
         // 查询串、尾斜杠不影响
         assert_eq!(locate(&c, &st, "/1?x=1").unwrap().path, found.path);
+    }
+
+    #[test]
+    fn local_pdf_hash_describes_bytes_even_if_replaced_after_lookup() {
+        let (c, _dir, st) = setup("protocol-local-pdf");
+        let rel = "Sources/Files/a.pdf";
+        let path = st.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = b"%PDF-old";
+        let new = b"%PDF-new";
+        let old_sha = zotero_import::util::sha256_hex(old);
+        let new_sha = zotero_import::util::sha256_hex(new);
+        std::fs::write(&path, old).unwrap();
+        c.execute(
+            "INSERT INTO kb_files (id, path, name, format, sha256, ext, bytes, added_at, updated_at, copy_path)
+             VALUES (1, ?1, 'a.pdf', 'pdf', ?2, 'pdf', ?3, 't', 't', ?4)",
+            rusqlite::params![path.to_string_lossy(), old_sha, old.len() as i64, rel],
+        ).unwrap();
+        let found = locate_any(&c, &st, "/kb-file%2F1").unwrap();
+        let original = read(&found, None, false);
+        assert_eq!(header(&original, "X-Pith-Pdf-Sha256"), Some(old_sha.as_str()));
+        // 查完路径才在原位替换为等长的新内容。
+        std::fs::write(&path, new).unwrap();
+        let reply = read(&found, None, false);
+        assert_eq!((reply.status, reply.body.as_slice()), (200, new.as_slice()));
+        assert_eq!(header(&reply, "X-Pith-Pdf-Sha256"), Some(new_sha.as_str()));
+        assert_eq!(header(&reply, "Access-Control-Expose-Headers"), Some("X-Pith-Pdf-Sha256"));
+        assert_eq!(header(&read(&found, Some("bytes=0-3"), false), "X-Pith-Pdf-Sha256"), None);
+        assert_eq!(header(&read(&found, None, true), "X-Pith-Pdf-Sha256"), None);
+        // 文件索引仍是旧的，重新查路径也应得到新内容。
+        let current = locate_any(&c, &st, "/kb-file%2F1").unwrap();
+        assert_eq!(header(&read(&current, None, false), "X-Pith-Pdf-Sha256"), Some(new_sha.as_str()));
+        assert_eq!(header(&read(&locate(&c, &st, "/1").unwrap(), None, false), "X-Pith-Pdf-Sha256"), None);
     }
 
     #[test]

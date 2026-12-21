@@ -7,7 +7,9 @@
 //!   只连本机，不走代理，不花钱。
 //! - **启动时起**（`warm`，后台、不挡启动）：先看 `/health`，已经起好的（柚儿园起的、上次留下的）直接用；没起就
 //!   `llmctl.sh start <key> --by pith`，最多等 45 秒。用到时（`ensure`）没在跑也照这样起一次。
-//!   **退出不停、闲置不停**：两个 App 共用，柚儿园也是退出不停。换 Studio 时经脚本停本次 Pith 起过的旧服务，再起新位置的。
+//!   **退出不停、闲置不停**：两个 App 共用，柚儿园也是退出不停。换 Studio 时经脚本停本次 Pith 起过的旧服务，再起新位置的；
+//!   停之前用 `llmctl.sh status` 核对端口上还是这次起的那个进程（`By: pith`、进程号和起完时记下的一样），
+//!   中途退了、换成柚儿园起的就不停（`stop` 只认类名，脚本不分是谁起的）。
 //! - 三种模式：`Real`；`Mock`（测试和 `PITH_LOCAL_MODELS=mock`：按字和相邻两字散列出向量，不起进程、不连网络）；
 //!   `Off`（找不到那个文件夹、清单不是第 3 版或读不懂，或 `PITH_LOCAL_MODELS=off`）：语义检索退回按词检索。
 //!   文件夹的位置默认 `<Studio>/LLM`（`studio::Studio::llm`），`PITH_LLM_DIR` 可以另指。
@@ -195,7 +197,7 @@ pub struct LocalModels {
     /// 两个服务的端口（测试换成假服务的）
     ports: [u16; 2],
     /// 同一类同时只做一次启动，记下这份 LocalModels 起过的服务。
-    starting: [Mutex<bool>; 2],
+    starting: [Mutex<Option<Owned>>; 2],
     retired: AtomicBool,
     /// 端口上最近一次看到在跑的模型（清单里的 key）：别人起了清单里别的一项，就用那一项
     active: Mutex<[Option<String>; 2]>,
@@ -220,10 +222,25 @@ struct ScriptOut {
     text: String,
 }
 
+/// 这份 LocalModels 起过的服务：起的哪一项，`llmctl.sh status` 报的进程号（还没查到是 None）
+struct Owned {
+    key: String,
+    pid: Option<u32>,
+}
+
+/// `llmctl.sh status <类>` 的回答里，`key` 是 Pith 起的、在跑时交回进程号。
+/// 第一行 `Running: KEY (PID N)`，下面有 `By: pith`；没在跑是 `No managed …` 一行。
+fn owned_pid(text: &str, key: &str) -> Option<u32> {
+    let (running, pid) = text.lines().next()?.trim().strip_prefix("Running: ")?.split_once(" (PID ")?;
+    let pid = pid.strip_suffix(')')?.trim().parse().ok()?;
+    let ours = text.lines().any(|line| line.trim() == format!("By: {OWNER}"));
+    (running == key && ours).then_some(pid)
+}
+
 impl LocalModels {
     pub fn new(mode: Mode, root: PathBuf) -> Self {
         let root_id = std::fs::metadata(&root).ok().map(|m| (m.dev(), m.ino()));
-        LocalModels { mode, root, root_id, off: None, ports: [Svc::Embedding.port(), Svc::Rerank.port()], starting: [Mutex::new(false), Mutex::new(false)], retired: AtomicBool::new(false), active: Mutex::new([None, None]) }
+        LocalModels { mode, root, root_id, off: None, ports: [Svc::Embedding.port(), Svc::Rerank.port()], starting: [Mutex::new(None), Mutex::new(None)], retired: AtomicBool::new(false), active: Mutex::new([None, None]) }
     }
 
     /// 按环境变量：`PITH_LLM_DIR` 另指文件夹（没指就用 `default_root`，一般是 `<Studio>/LLM`），`PITH_LOCAL_MODELS` 选模式
@@ -368,6 +385,11 @@ impl LocalModels {
         Ok(ScriptOut { code: out.status.code().unwrap_or(-1), text })
     }
 
+    /// 端口上在跑的是不是 Pith 起的 `key`，是就交回进程号
+    fn running_pid(&self, svc: Svc, key: &str) -> Option<u32> {
+        self.script(&["status", svc.arg()]).ok().and_then(|out| owned_pid(&out.text, key))
+    }
+
     /// 让这个服务能回答：已经起好的直接用（清单里哪一项都行），没起就起清单的第一项（最多等 45 秒）。返回用的模型
     pub fn ensure(&self, svc: Svc) -> Result<ServiceModel, String> {
         self.check_current()?;
@@ -389,11 +411,15 @@ impl LocalModels {
             let head: String = out.text.chars().take(300).collect();
             return Err(format!("{}没能启动：{head}", svc.label()));
         }
-        *started = true;
+        *started = Some(Owned { key: first.key.clone(), pid: self.running_pid(svc, &first.key) });
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline {
             self.check_current()?;
             if let Some(r) = self.serves(svc, &list) {
+                // 起完时还没查到进程号的，就绪后再查一次
+                if let Some(owned) = started.as_mut().filter(|o| o.pid.is_none()) {
+                    owned.pid = self.running_pid(svc, &owned.key);
+                }
                 return r;
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -411,12 +437,16 @@ impl LocalModels {
         let script = if !self.llmctl().is_file() && self.root_id.is_some() && self.root_id == next.root_id { next } else { self };
         for svc in Svc::ALL {
             let mut started = self.starting[svc.idx()].lock().unwrap_or_else(|e| e.into_inner());
-            if *started {
-                match script.script(&["stop", svc.arg()]) {
-                    Ok(out) if out.code == 0 => *started = false,
-                    Ok(out) => eprintln!("{}没能停止：{}", svc.label(), out.text),
-                    Err(e) => eprintln!("{}没能停止：{e}", svc.label()),
-                }
+            let Some(owned) = started.as_ref() else { continue };
+            // 只停这次起的那个进程：中途退了、端口上换成别人（柚儿园）起的，或查不到进程号，都不停
+            if owned.pid.is_none() || script.running_pid(svc, &owned.key) != owned.pid {
+                *started = None;
+                continue;
+            }
+            match script.script(&["stop", svc.arg()]) {
+                Ok(out) if out.code == 0 => *started = None,
+                Ok(out) => eprintln!("{}没能停止：{}", svc.label(), out.text),
+                Err(e) => eprintln!("{}没能停止：{e}", svc.label()),
             }
         }
     }
@@ -553,19 +583,35 @@ mod tests {
         assert!(warm(&Arc::new(mock)).is_empty() && warm(&Arc::new(off)).is_empty());
     }
 
-    /// 临时目录里的假 `LLM/`：`llmctl.sh` 把每次调用记进 `calls.log`，`start <key>` 留下 `up-<key>`
+    /// 假的 `llmctl.sh`：每次调用记进 `calls.log`；`start <key> --by <谁>` 留下 `up-<key>`，
+    /// 并在 `run-<类>` 记下 key、进程号（这次 sh 的 `$$`）和谁起的；`status <类>` 照真脚本的格式报；`stop <类>` 删掉记录
+    const FAKE_CTL: &str = r#"echo "$*" >> calls.log
+case "$2" in emb-*|embedding) kind=embedding ;; *) kind=rerank ;; esac
+case "$1" in
+    start) : > "up-$2"; echo "$2 $$ $4" > "run-$kind" ;;
+    status) if [ -f "run-$kind" ]; then read key pid by < "run-$kind"; printf 'Running: %s (PID %s)\nBy: %s\n' "$key" "$pid" "$by"; else echo "No managed $kind model is running."; fi ;;
+    stop) rm -f "run-$kind" ;;
+esac
+"#;
+
+    /// 临时目录里的假 `LLM/`（`FAKE_CTL`）
     fn fake_llm(name: &str, manifest: Option<&str>) -> crate::db::tests::TempDir {
         let dir = crate::db::tests::temp_dir(name);
         std::fs::create_dir_all(dir.join("scripts")).unwrap();
         std::fs::create_dir_all(dir.join("config")).unwrap();
-        std::fs::write(dir.join("scripts/llmctl.sh"), "echo \"$*\" >> calls.log\nif [ \"$1\" = start ]; then : > \"up-$2\"; fi\n").unwrap();
+        std::fs::write(dir.join("scripts/llmctl.sh"), FAKE_CTL).unwrap();
         if let Some(m) = manifest {
             std::fs::write(dir.join("config/models.json"), m).unwrap();
         }
         dir
     }
 
+    /// 启停的调用（`status` 只是核对，另看 `all_calls`）
     fn calls(root: &Path) -> Vec<String> {
+        all_calls(root).into_iter().filter(|c| !c.starts_with("status ")).collect()
+    }
+
+    fn all_calls(root: &Path) -> Vec<String> {
         std::fs::read_to_string(root.join("calls.log")).unwrap_or_default().lines().map(str::to_string).collect()
     }
 
@@ -716,7 +762,8 @@ mod tests {
         *state.local.lock().unwrap() = current.clone();
         let first = warm(&current);
         let until = Instant::now() + Duration::from_secs(5);
-        while calls(&old).len() < 2 {
+        // 两类都起了、也核对过进程号
+        while all_calls(&old).len() < 4 {
             assert!(Instant::now() < until, "没有调用两个启动脚本");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -749,13 +796,12 @@ mod tests {
         let old = fake_llm("local-switch-old", Some(MANIFEST));
         let next = fake_llm("local-switch-next", Some(&MANIFEST.replace("emb-a", "emb-next")));
         for dir in [&old, &next] {
-            std::fs::write(dir.join("scripts/llmctl.sh"), r#"echo "$*" >> calls.log
+            std::fs::write(dir.join("scripts/llmctl.sh"), format!(r#"{FAKE_CTL}
 case "$1 $2" in
     "stop embedding") rm -f up-emb-a up-emb-next ;;
     "stop rerank") rm -f up-rr-a ;;
-    start*) : > "up-$2" ;;
 esac
-"#).unwrap();
+"#)).unwrap();
         }
         let (old_root, next_root) = (old.to_path_buf(), next.to_path_buf());
         let embedding = FakeServer::start(move |_| {
@@ -790,6 +836,49 @@ esac
         assert_eq!(calls(&next), ["start emb-next --by pith", "stop embedding"]);
         assert_eq!(state.local().mode(), Mode::Off);
         assert_eq!(state.local().status().dir, missing.display().to_string());
+    }
+
+    #[test]
+    fn status_lines_name_the_process_pith_started() {
+        assert_eq!(owned_pid("Running: emb-a (PID 42)\nBy: pith\nAPI: http://127.0.0.1:8081/v1", "emb-a"), Some(42));
+        assert_eq!(owned_pid("Running: emb-a (PID 42)\nBy: pomelo", "emb-a"), None, "柚儿园起的");
+        assert_eq!(owned_pid("Running: emb-b (PID 42)\nBy: pith", "emb-a"), None, "不是起的那一项");
+        assert_eq!(owned_pid("No managed embedding model is running (stale PID record).", "emb-a"), None);
+        assert_eq!(owned_pid("", "emb-a"), None);
+    }
+
+    #[test]
+    fn switching_leaves_a_service_another_app_restarted() {
+        let data = crate::db::tests::temp_dir("local-switch-foreign");
+        let state = crate::AppState::init(crate::paths::DataPaths::new(data.join("data")));
+        let old = fake_llm("local-switch-foreign-old", Some(MANIFEST));
+        let next = fake_llm("local-switch-foreign-next", Some(MANIFEST));
+        let (_e, ep) = fake_service(&old, "emb-a");
+        let (_r, rp) = fake_service(&old, "rr-a");
+        let current = Arc::new(LocalModels::resolve("real", old.to_path_buf()).with_ports([ep, rp]));
+        *state.local.lock().unwrap() = current.clone();
+        for t in warm(&current) { t.join().unwrap(); }
+        assert_eq!(calls(&old).len(), 2);
+        // Pith 起的向量中途退了，同一端口由柚儿园重新起了一个（进程号、By 都换了）
+        std::fs::write(old.join("run-embedding"), "emb-a 999999 pomelo\n").unwrap();
+        // 重排还是 Pith 这次起的那个
+        let next_models = LocalModels::resolve("real", next.to_path_buf()).with_ports([0, 0]);
+        let warming = switch(&state, next_models);
+        assert_eq!(calls(&old)[2..], ["stop rerank"], "只停 Pith 这次起的");
+        assert!(all_calls(&old).contains(&"status embedding".into()) && all_calls(&old).contains(&"status rerank".into()));
+        assert!(old.join("run-embedding").exists(), "柚儿园的不动");
+        // 进程号对不上（同一个 key、By: pith，但不是这次起的那个进程）也不停
+        switch(&state, LocalModels::resolve("real", data.join("missing")));
+        for t in warming { t.join().unwrap(); }
+        let fresh = fake_llm("local-switch-foreign-pid", Some(MANIFEST));
+        let (_e2, ep2) = fake_service(&fresh, "emb-a");
+        let (_r2, rp2) = fake_service(&fresh, "rr-a");
+        let mine = Arc::new(LocalModels::resolve("real", fresh.to_path_buf()).with_ports([ep2, rp2]));
+        *state.local.lock().unwrap() = mine.clone();
+        for t in warm(&mine) { t.join().unwrap(); }
+        std::fs::write(fresh.join("run-embedding"), "emb-a 999999 pith\n").unwrap();
+        switch(&state, LocalModels::resolve("real", data.join("missing-2")));
+        assert_eq!(calls(&fresh)[2..], ["stop rerank"]);
     }
 
     #[test]

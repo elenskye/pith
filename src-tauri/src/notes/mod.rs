@@ -417,7 +417,7 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
 
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
-        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model: model.into(), deleted: false, round: None, undoes: None, hashes: Default::default() };
+        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model: model.into(), deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() };
     let log_id = entry.id.clone();
     let indexed = commit_files(data, studio, &dir, &writes, entry, true)?;
     drop(guard);
@@ -458,7 +458,7 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     hash.insert(Yaml::String("updated".into()), Yaml::String(local_minute(&at)?));
     let path = studio.rel(&note.path).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),
-        path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, round: None, undoes: None, hashes: Default::default() };
+        path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() };
     let writes = [Write { expected: None, old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?) }];
     let log_id = entry.id.clone();
     commit_files(data, studio, &studio.notes(), &writes, entry, true)?;
@@ -564,7 +564,7 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
     fs::create_dir(&stage).map_err(|e| format!("建不了文件暂存目录：{e}"))?;
     let mut applied = 0;
     let mut adjacent = BTreeMap::new();
-    let done = (|| {
+    let mut done = (|| {
         let origins: Vec<_> = writes.iter().map(|change| change.old.as_ref().and_then(|old| studio.rel(old))).collect();
         fs::write(stage.join("origins.json"), serde_json::to_vec(&origins)?)?;
         for (i, change) in writes.iter().enumerate() {
@@ -585,10 +585,10 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
             }
         }
         for (i, change) in writes.iter().enumerate() {
+            if let Some(Some(expected)) = &change.expected && (!change.target.symlink_metadata().is_ok_and(|m| m.is_file()) || fs::read_to_string(&change.target).as_ref().ok() != Some(expected)) {
+                return Err(std::io::Error::other("文件已被修改，请先读最新原文。"));
+            }
             if let Some(new) = adjacent.get(&i) {
-                if let Some(Some(expected)) = &change.expected && (!change.target.symlink_metadata().is_ok_and(|m| m.is_file()) || fs::read_to_string(&change.target).as_ref().ok() != Some(expected)) {
-                    return Err(std::io::Error::other("文件已被修改，请先读最新原文。"));
-                }
                 fs::rename(new, &change.target)?;
                 applied += 1;
                 continue;
@@ -618,6 +618,13 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         entry.round = shot.as_ref().and_then(undo::StudioWrite::capture).filter(|r| {
             r.files.len() == planned.len() && r.files.iter().all(|f| planned.contains(f.path.as_str()))
         });
+        if writes.iter().any(|w| w.text.is_none() && (
+            !matches!(w.target.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
+            || entry.round.as_ref().is_some_and(|round| !round.files.iter().any(|f|
+                f.kind == "delete" && w.target.strip_prefix(dir).ok() == Some(Path::new(&f.path))))
+        )) {
+            return Err("文件已被修改，请先读最新原文。".into());
+        }
         if require_undo && entry.round.is_none() {
             return Err("这次改动没拍进快照。".into());
         }
@@ -635,10 +642,11 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
             eprintln!("文件暂存没清掉 {}：{e}", new.display());
         }
     }
-    if done.is_err() {
+    if let Err(reason) = &done {
         let mut restored = true;
+        let mut conflicts = Vec::new();
         for (i, change) in writes.iter().enumerate().rev() {
-            if change.expected.is_some() && i < applied && (!change.target.symlink_metadata().is_ok_and(|m| m.is_file()) || fs::read_to_string(&change.target).ok().as_ref() != change.text.as_ref()) {
+            if change.text.is_some() && change.expected.is_some() && i < applied && (!change.target.symlink_metadata().is_ok_and(|m| m.is_file()) || fs::read_to_string(&change.target).ok().as_ref() != change.text.as_ref()) {
                 continue;
             }
             if i < applied && change.text.is_some() && change.old.as_ref() != Some(&change.target) && let Err(e) = fs::remove_file(&change.target) {
@@ -649,15 +657,34 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
             if let Some(old) = &change.old
                 && (change.old.as_ref() != Some(&change.target) || change.text.is_none() || i < applied)
                 && backup.exists()
-                && let Err(e) = fs::rename(&backup, old)
             {
-                eprintln!("文件没恢复到写入前 {}：{e}", old.display());
-                restored = false;
+                let result = if change.text.is_none() {
+                    // 删除后可能又有同名文件，放回时不能覆盖。
+                    match crate::project::write::link_new(&backup, old) {
+                        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                            let mut name = old.file_name().unwrap_or_default().to_os_string();
+                            name.push(format!(".rollback-{}", entry.id));
+                            let other = old.with_file_name(name);
+                            crate::project::write::link_new(&backup, &other).map(|()| conflicts.push(other.display().to_string()))
+                        }
+                        result => result,
+                    }.and_then(|()| fs::remove_file(&backup))
+                } else {
+                    fs::rename(&backup, old)
+                };
+                if let Err(e) = result {
+                    eprintln!("文件没恢复到写入前 {}：{e}", old.display());
+                    restored = false;
+                }
             }
         }
+        let reason = if conflicts.is_empty() { reason.clone() } else {
+            format!("{reason} 回滚冲突，原件另存为：{}", conflicts.join("、"))
+        };
         if !restored {
-            return Err(format!("写入失败，部分文件未能恢复，暂存目录：{}", stage.display()));
+            return Err(format!("{reason} 部分文件未能恢复，暂存目录：{}", stage.display()));
         }
+        done = Err(reason);
     }
     if let Err(e) = fs::remove_dir_all(&stage) {
         eprintln!("文件暂存目录没清掉 {}：{e}", stage.display());

@@ -12,7 +12,7 @@
 - 新 Rust 命令同步 `src/shared/ipc.ts`、`src/dev/mockIpc.ts`。错误用中文。正式运行时和模拟运行时用 `crate::` 下的 Tauri 类型别名。
 - 数据库打不开仍启动 App 显示原因；退出时合并 WAL。事务提交后更新搜索索引。
 - `rl-file://` 只供资源显示，不暴露原件路径；`convertFileSrc` 会把斜杠编码成 `%2F`，先解码再认子路径。
-- 程序主动花钱的操作先离线估价，再确认执行；导入前备份用 `VACUUM INTO`，须在事务外。
+- 转书的 Mathpix 先离线估价，再确认执行；导入前备份用 `VACUUM INTO`，须在事务外。
 - 弹层用 `useAnchoredPop`；藏着的面板用 `overflow: clip`（否则焦点会带动整屏）。长设置列表用 `ScrollList`，纯显示偏好用 `useStoredState`，不进库和导出。文本框关 macOS 自动更正等自动输入功能，作者名、DOI 原样存。
 - 主窗口关闭 Tauri 的 `dragDropEnabled`，HTML5 才收到拖放。
 - pdf.js 内用 `content-box`，还原 App 的 `.page` 样式，避免画布与文字层错位；Vite 去重保证阅读器套件使用同一份 pdfjs-dist。
@@ -21,7 +21,7 @@
 ## 窗口和开机自启
 
 - 无可见窗口切到 `Accessory`，显示时回 `Regular`。`--hidden` 用于 LaunchAgent 隐藏启动。
-- 退出时经 `app:flush`（前端在 `app/flush.ts` 登记）等最多 2 秒。首次存盘失败留在主窗口，再退出仍尝试存盘，有回执或超时均退；窗口不在或未加载直接退。
+- ⌘Q 和菜单栏退出时有回答在跑先问；同意退出后经 `app:flush`（前端在 `app/flush.ts` 登记）等最多 2 秒。首次存盘失败留在主窗口，再退出仍尝试存盘，有回执或超时均退；窗口不在或未加载直接退。
 - 正式版 LaunchAgent 写系统用户目录，其他构建只写数据目录。
 
 ## Studio 和原件
@@ -67,7 +67,7 @@
 
 - 编译进 App 的 agent-engine 统一钉 `v1.6.0`（`src-tauri`、`crates/concept-engine`、`crates/pith-word`）。包为 engine-core、engine-pdf（`pdfium`、`fake`）、engine-web（`render`）、engine-txt、engine-excel、engine-word、engine-ppt；测试另开 PDF、Word 的 `samples`。改钉规矩见 CLAUDE.md 规则 10。
 - 模型工具经 `engines.rs` 调装好的 `engine`（最低 1.6.0），上下文带调用方、读文件范围、密钥、账本底和覆盖项；输入文件编号映射真路径，输出的临时路径换回编号。
-- 文件写工具在项目主对话提供；演示草稿另走受控层，普通对话也可写。Pith 自有的联网工具替代引擎对应工具，外部付费、路径规则见[引擎决定](decisions/engine.md)。
+- 文件写工具在项目对话及其子代理中提供，子代理不做须确认的写入；演示草稿另走受控层，普通对话也可写。Pith 自有的联网工具替代引擎对应工具，外部付费、路径规则见[引擎决定](decisions/engine.md)。
 - 按次付费用真引擎共用账本，模拟时账本底为数据目录；清单和工具参数压缩约定见[Agent](decisions/agent.md#循环)。
 
 ## 模型网关
@@ -109,7 +109,7 @@
 
 - 原文层自动同步见[原文全自动](decisions/kb-chat.md#原文全自动)，编号和重切规则见[数据结构](schema.md#约定)。
 - PDF 后台逐页存字、可续；本机 PDF 内容替换时，读前读后核对 SHA-256，对不上不切块，旧段落不打开新文件。暂缺重新入队。
-- 文献库 PDF 用 `PDF-n`（附件号），本机文件用 `FILE-n`；块不跨页，页码为从 1 开始的物理页，页标签另给。两种 PDF 阅读状态共用校验和格式，本机按内容哈希记。
+- 文献库 PDF 用 `PDF-n`（附件号），本机文件用 `FILE-n`；块不跨页，页码为从 1 开始的物理页，页标签另给。两种 PDF 阅读状态共用校验和格式，本机用 `rl-file` 完整响应的字节计算 SHA-256，在响应头交给阅读器，按它查、存位置。
 - 检索、联网及本机服务的取舍见[原文和对话](decisions/kb-chat.md)；联网补全的读库、联网、写库分开拿锁。
 
 ## 本机服务

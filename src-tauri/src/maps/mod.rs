@@ -386,7 +386,7 @@ fn entry_by(name: &str, action: &str, (client, model): (&str, &str)) -> Result<L
         title: name.into(),
         client: client.into(),
         model: model.into(),
-        deleted: false,
+        deleted: false, skill_manual: None,
         round: None,
         undoes: None,
         hashes: Default::default(),

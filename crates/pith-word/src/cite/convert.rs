@@ -40,9 +40,9 @@ fn has_fld(el: &El, w: &str) -> bool {
     el.has_descendant(&|e| is_w(e, w, "fldChar"))
 }
 
-// 域的 run 里混着注码时不能整个替换。
-fn has_note_mark(run: &El, w: &str) -> bool {
-    run.els().any(|c| c.prefix() == w && matches!(c.local(), "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef"))
+// 域里混着注码或文本框时不能整个替换。
+fn has_protected_content(el: &El, w: &str) -> bool {
+    el.has_descendant(&|c| c.prefix() == w && matches!(c.local(), "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef" | "txbxContent"))
 }
 
 /// 一个 run（或别的行内元素）里看得见的文字
@@ -89,10 +89,10 @@ fn scan_field(children: &[Node], i: usize, w: &str) -> Option<(usize, String)> {
     let (mut depth, mut sep, mut code, mut inside) = (0usize, false, String::new(), Inside::default());
     for (j, n) in children.iter().enumerate().skip(i) {
         let Node::El(e) = n else { continue };
+        if has_protected_content(e, w) {
+            return None;
+        }
         if is_w(e, w, "r") {
-            if has_note_mark(e, w) {
-                return None;
-            }
             match fld_type(e, w).as_deref() {
                 Some("begin") => depth += 1,
                 Some("separate") => sep |= depth == 1,
@@ -133,6 +133,7 @@ fn walk_inline(el: &mut El, w: &str, f: &mut impl FnMut(Event<(&str, &[Node])>) 
             continue;
         }
         if let Node::El(c) = &mut el.children[i]
+            && !is_w(c, w, "txbxContent")
             && !(is_w(c, w, "sdt") && is_ours(&tag_of(c, w)))
         {
             if let Some(key) = note_reference(c, w) {
@@ -183,10 +184,10 @@ fn find_bib(children: &[Node], a: usize, w: &str) -> Option<BibSpan> {
             if is_w(e, w, "pPr") {
                 continue;
             }
+            if has_protected_content(e, w) {
+                return None;
+            }
             if is_w(e, w, "r") {
-                if has_note_mark(e, w) {
-                    return None;
-                }
                 match fld_type(e, w).as_deref() {
                     Some("begin") => depth += 1,
                     Some("separate") => {
@@ -293,6 +294,7 @@ fn walk_blocks(el: &mut El, w: &str, f: &mut dyn FnMut(&BibSpan) -> Option<i64>)
         }
         if let Node::El(c) = &mut el.children[i]
             && !is_w(c, w, "p")
+            && !is_w(c, w, "txbxContent")
             && !(is_w(c, w, "sdt") && is_ours(&tag_of(c, w)))
             && walk_blocks(c, w, f)
         {
@@ -341,7 +343,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Found, String> {
 }
 
 /// 收集域及物理顺序到阅读顺序的下标映射，替换时仍按各部件遍历。
-fn inspect_doc(d: &mut docx::CiteDoc, snap: &check::Snapshot) -> (Found, Vec<usize>) {
+fn inspect_doc(d: &mut docx::CiteDoc, snap: &check::Snapshot) -> (Found, Vec<Option<usize>>) {
     let mut codes = Vec::new();
     let mut body = Vec::new();
     let mut notes = BTreeMap::new();
@@ -367,9 +369,10 @@ fn inspect_doc(d: &mut docx::CiteDoc, snap: &check::Snapshot) -> (Found, Vec<usi
         }
     });
     let ordered = order::reading_order(body, notes).0;
-    let mut indexes = vec![0; codes.len()];
+    // 没有注码的注里的域不在阅读顺序里，留着不转。
+    let mut indexes = vec![None; codes.len()];
     for (i, &physical) in ordered.iter().enumerate() {
-        indexes[physical] = i;
+        indexes[physical] = Some(i);
     }
     let codes = ordered.into_iter().map(|i| codes[i].clone()).collect();
     let mut texts = None;
@@ -487,9 +490,10 @@ pub fn convert(bytes: &[u8], o: &Options, new_id: &mut dyn FnMut() -> String) ->
     d.for_each_story_mut(|_, root, w| {
         walk_inline(root, w, &mut |event| {
             let Event::Item((code, nodes)) = event else { return None };
-            let i = indexes[k];
+            let i = indexes.get(k).copied().flatten();
             k += 1;
-            let c = mapping.citations[i].as_ref()?;
+            let i = i?;
+            let c = mapping.citations.get(i)?.as_ref()?;
             let id = new_id();
             next_sdt += 1;
             let base = nodes.iter().skip_while(|n| !matches!(n, Node::El(e) if fld_type(e, w).as_deref() == Some("separate"))).find_map(|n| match n {

@@ -230,6 +230,22 @@ pub(crate) fn remove_empty(dir: &Path, stop: &Path) {
     }
 }
 
+/// `Library/` 须是 Studio 里的实际文件夹（不是软链接）：原件都在 Studio 里，备份、整库导出才不漏
+fn real_library(studio: &Studio) -> Result<(), String> {
+    if !studio.root.is_dir() {
+        std::fs::create_dir_all(&studio.root).map_err(|e| format!("建不了 Studio：{e}"))?;
+    }
+    crate::studio::real_dir(&studio.library(), "Library")
+}
+
+/// 附件的条目文件夹 `Library/<条目号>`：`Library` 和它都须是实际文件夹，没有就建
+fn item_dir(studio: &Studio, folder: &str) -> Result<PathBuf, String> {
+    let dir = studio.abs(folder).filter(|d| d.parent() == Some(studio.library().as_path())).ok_or("附件的位置不对")?;
+    real_library(studio)?;
+    crate::studio::real_dir(&dir, folder)?;
+    Ok(dir)
+}
+
 /// 复制进 `Library/` 的临时文件，核对过哈希、设了只读，等 `place` 起名字放好。没放就丢掉（Drop 时删）
 pub struct Staged {
     pub sha256: String,
@@ -249,7 +265,7 @@ impl Drop for Staged {
 /// 把 `src` 复制进 `Library/` 的临时文件（APFS 上是克隆；不行就普通复制），核对 SHA-256（与 `expected_sha256` 不符就放弃：文件在读取后被改过）
 pub fn stage(studio: &Studio, src: &Path, expected_sha256: &str) -> Result<Staged, String> {
     let lib = studio.library();
-    std::fs::create_dir_all(&lib).map_err(|e| format!("建不了 Studio 的 Library：{e}"))?;
+    real_library(studio)?;
     let mut staged = Staged { sha256: expected_sha256.into(), md5: String::new(), size: 0, tmp: lib.join(format!(".incoming-{}", new_uid()?)) };
     // std::fs::copy 在 macOS 上先试 clonefile
     std::fs::copy(src, &staged.tmp).map_err(|e| format!("复制不了文件 {}：{e}", src.display()))?;
@@ -283,8 +299,7 @@ impl Placed {
 pub fn place(c: &Connection, studio: &Studio, att: i64, mut staged: Staged) -> Result<Placed, String> {
     let r = row(c, att)?.ok_or("找不到这个附件")?;
     let folder = folder(r.item_id, att);
-    let dir = studio.abs(&folder).ok_or("附件的位置不对")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("建不了文件夹 {folder}：{e}"))?;
+    let dir = item_dir(studio, &folder)?;
     let (stem, ext) = desired(c, att, &r)?;
     let name = unique(&dir, &stem, &ext, None);
     let abs = dir.join(&name);
@@ -453,11 +468,16 @@ pub fn sync_one(c: &Connection, studio: &Studio, id: i64) -> Result<bool, String
     if !ours && !move_dir {
         return Ok(false);
     }
-    let dir = if move_dir { studio.abs(&want_folder).ok_or("附件的位置不对")? } else { cur_dir.to_path_buf() };
+    let dir = if move_dir {
+        // 条目文件夹不是实际文件夹（软链接）就不挪，下次再试
+        match item_dir(studio, &want_folder) {
+            Ok(dir) => dir,
+            Err(_) => return Ok(false),
+        }
+    } else {
+        cur_dir.to_path_buf()
+    };
     let (stem, ext) = if ours { desired(c, id, &r)? } else { split_name(&cur_name) };
-    if std::fs::create_dir_all(&dir).is_err() {
-        return Ok(false);
-    }
     let name = unique(&dir, &stem, &ext, Some(&abs));
     let target = dir.join(&name);
     if target == abs {

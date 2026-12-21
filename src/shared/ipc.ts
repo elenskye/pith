@@ -1239,7 +1239,7 @@ export const api = {
   kbFileInfo: (material: string) => invoke<KbFile | null>("kb_file_info", { material }),
   /** 用系统默认的程序打开原文件（原路径不可用时打开保留的副本） */
   kbOpenFile: (material: string) => invoke<void>("kb_open_file", { material }),
-  kbFileReader: (file: number) => invoke<ReaderDoc>("kb_file_reader", { file }),
+  kbFileReader: (file: number, sha256: string) => invoke<ReaderDoc>("kb_file_reader", { file, sha256 }),
   kbFileSaveState: (sha256: string, reading: ReadingState) => invoke<void>("kb_file_save_state", { sha256, reading }),
   kbFileFind: (file: number, query: string) => invoke<ReaderFound>("kb_file_find", { file, query }),
   kbFilePdfAnnotations: (file: number, page: number) => invoke<ReadAnnotation[]>("kb_file_pdf_annotations", { file, page }),

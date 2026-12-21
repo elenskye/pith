@@ -612,7 +612,7 @@ pub(super) fn entry(dir: &Path, name: &str, file: &str, action: &str, who: Who<'
     Ok(LogEntry {
         id: crate::common::new_uid().map_err(Rejected::Failed)?, at: crate::text::now_iso(),
         action: action.into(), kind: "deck".into(), path: format!("Decks/{name}/{file}"), note: None,
-        title: name.into(), client: who.client.into(), model: who.model.into(), deleted: false,
+        title: name.into(), client: who.client.into(), model: who.model.into(), deleted: false, skill_manual: None,
         round: Some(Round { project: undo::STUDIO.into(),
             folders: vec![Folder { root: dir.to_string_lossy().into_owned(), before: String::new(), after: String::new(), at: 0 }],
             files: vec![Change { path: file.into(), kind: if action == "create" || action == "publish" { "create" } else { "modify" }.into() }],

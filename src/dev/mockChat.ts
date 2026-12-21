@@ -1234,8 +1234,8 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   kb_open_file: () => undefined,
   // 阅读器只看本机 PDF
-  kb_file_reader: ({ file }) => {
-    const fileSha256 = String(file).padStart(64, "0");
+  kb_file_reader: ({ file, sha256 }) => {
+    const fileSha256 = sha256 as string;
     return { id: file, title: FILE_ROWS[String(file)]?.name ?? "PDF", parent: null, size: 812_400, readonly: "本机 PDF · 只读", state: localReaderStates.get(fileSha256) ?? null, fileSha256 };
   },
   kb_file_save_state: ({ sha256, reading }) => void localReaderStates.set(sha256 as string, reading as ReadingState),

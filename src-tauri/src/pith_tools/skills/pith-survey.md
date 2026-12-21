@@ -10,17 +10,17 @@ title: 写事实调研
 
 各节结论先行，再写依据。每节一个 Markdown，一次只写或改一节。每节第一行用 `#` 写标题，往下用 `##`、`###`，层级不跳。
 
-能直接写本机文件的照路径写。只连着 Pith MCP 的用 `pith_report_write`：`folder` 填 `Reports/<报告名>`，`file` 填文件名（`大纲.md`、`参考文献.md` 或这一节），一次写一份；图片只能放本机文件。
+能直接写本机文件的照路径写。只连着 Pith MCP 的用 `pith_report_write` 按节存稿；图片由本机放入。
 
 稿子里不写双链 `[[…]]`，Word 里不显示、排版会退回；要提到笔记就写成文字，文献用 `[@key]`。
 
-- 引文先用 `pith_library_search` 找，再用 `pith_citation` 的 `brief` 取题录。照 GB/T 7714 写进 `参考文献.md`，每条 `[@key] 著录文字`。正文写 `[@key]`、`[@a; @b]`，带页码写 `[@key, 12]`。
+- 引文先用 `pith_library_search` 找，再用 `pith_citation` 的 `brief` 取题录。中文默认照 GB/T 7714 写进 `参考文献.md`，每条 `[@key] 著录文字`。正文写 `[@key]`、`[@a; @b]`，带页码写 `[@key, 12]`。
 - 图片放 `images/`，单独一段写 `![图题](images/x.png)`。收 PNG、JPEG、GIF。
-- 调 `pith_report_typeset`，`folder` 填 `Reports/<报告名>`，`template` 填 `事实调研` 或派生模板名。退回时照问题清单逐条改 Markdown，再排一次。每次排出新的 `<报告名>-vN.docx`，不覆盖旧版。不自己从头排版，不改原生模板，不改站主改过的 Word。
+- 调 `pith_report_typeset`，`folder` 填 `Reports/<报告名>`，`template` 填 `事实调研` 或派生模板名。按退回的问题修改 Markdown 再排。不自己排版、不改原生模板或站主改过的 Word。
 
 ## 英文报告
 
-站主要英文报告时，`template` 填 `英文报告`，报告题目、各节 Markdown、图题、表题和著录都用英文写。大纲目录项写 `- Contents`，参考文献链接写 `[References](参考文献.md)`。文件名仍用 `大纲.md`、`参考文献.md`。未指定著录格式时，照 APA 第 7 版的著录写法写各条 `[@key] 著录文字`。正文仍写 `[@key]`，Pith 按首次引用的先后排成顺序编号 [1]、[2]。
+站主要英文报告时，用 `Skills/pith-survey/英文报告.dotx`（`template: "英文报告"`），报告题目、各节 Markdown、图题、表题和著录都用英文写。大纲目录项写 `- Contents`，参考文献链接写 `[References](参考文献.md)`。文件名仍用 `大纲.md`、`参考文献.md`。著录默认 APA 第 7 版，引用仍按首次出现排为 [1]、[2]。
 
 ## 写完以后
 
@@ -32,7 +32,7 @@ title: 写事实调研
 
 ## 站主改过 Word 以后
 
-- 排版若退回并提示站主改过，或站主说改了 Word，先调 `pith_report_readback` 读回清单。Word 还开着最新一版时，请站主先保存并关掉。
+- 排版若退回并提示站主改过，或站主说改了 Word，单独调 `pith_report_readback`，读完各节（`next` 为空）再改。Word 还开着最新一版时，请站主先保存并关掉。
 - 文字改动照清单里的章节对应写回该节 Markdown。
 - 批注当站主的修改意见处理，不当正文。
 - 格式改动：标了「全文统一」候选的，问站主存成新的派生模板（`pith_report_templates` 的 `derive`）还是只算这篇；只算这篇或只改一处的，记进 `大纲.md` 的 YAML 头 `格式` 列表（样式级写 `- 样式: 正文`，单段写 `- 段落: "段首十几个字"`，加字号、字体、加粗、对齐、首行缩进、行距、段前、段后等属性）。

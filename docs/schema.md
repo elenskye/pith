@@ -49,7 +49,7 @@
 | `Maps/<名>/` | 思维导图，一张一个文件夹（字段详见下面[导图正本](#导图正本)）。进 Studio 索引的只有 `Maps/<名>/content.json`（文件夹里别的文件、`.md` 都不算），外加顶层单个 `Maps/<名>.json` 作兼容入口，两种的导图名都是 `<名>`；只取 `title`、`text`、`content`、`labels` 的字，真主题的 `pith.refs` 写成 `[P12]` 成线；供脉和激活用，普通的 Studio 搜索不找它 |
 | `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
 | `.pith/write.lock` | GUI 和 MCP 进程共用的 Studio 写锁 |
-| `.pith/log.jsonl` | Studio 写入及撤回日志（含设置和 Agent 的技能写入，`kind: skill`）。每行一项操作，路径对应内容哈希，删除用 `null`。超过 4 MiB 时下次写之前换成 `log.1.jsonl`（旧的只留这一份，读的时候接在前面） |
+| `.pith/log.jsonl` | Studio 写入及撤回日志（含设置和 Agent 的技能写入，`kind: skill`）。每行一项操作，路径对应内容哈希，删除用 `null`。技能删除记录的 `skill_manual` 为删除前是否关掉「自己用」，缺省时不改名单。超过 4 MiB 时下次写之前换成 `log.1.jsonl`（旧的只留这一份，读的时候接在前面） |
 | `.pith/reports.lock` | 报告排版、读回共用的锁（`flock`），见[报告的文件](#报告的文件) |
 | `.pith/ids.json` | 笔记和对话摘要的每日序号，见[编号规则](decisions/data.md#笔记和对话摘要编号) |
 
@@ -59,7 +59,7 @@
 
 - `content.json`：XMind 的 sheet 数组（一张画布一项，`rootTopic` → `children.attached` / `detached` / `summary`），和 `.xmind` 包里的同一份。导入时一字不改；Pith 写过以后是一行紧凑的写法（空白不留），认不得的字段、键的顺序、重复键、数字和带转义字符串的原样写法都留着，改一处只动那一处（`maps/ojson.rs`）。存、导入、Agent 写之前查结构：每张画布有中心主题；主题是对象、`id` 非空且画布内不重复；`children` 是对象，`attached`、`detached`、`summary` 必须是主题数组，其他键的数组也按主题检查，其余值原样保留；概要的 `topicId` 指得到主题；主题最深 200 层。
 - 图片在 `resources/`：Pith 插的按内容 SHA-256 前 10 字节（20 位十六进制）起名，同一张图只存一份；导入的照包里的相对路径，可带子文件夹。正本里写 `xap:resources/…`。从 `.xmind` 导入的另带着包里别的文件（`metadata.json`、`manifest.json`、`content.xml`、`Thumbnails/`、认不得的），导出时原样装回。
-- 样式值（`style.properties`）一律写字符串，数字字号、边框粗细、线宽存为带 `pt` 的字符串，数字字重存为无单位的字符串；读时数字、字符串都认。
+- 样式值（`style.properties`）一律写字符串，数字字号、边框粗细、线宽存为带 `pt` 的字符串，数字字重存为无单位的字符串；读时数字、字符串都认。真 XMind 文件的样式值都写作字符串，照此写以免导出后 XMind 不认。
 - 画布选项用 XMind 自己的字段：
   - 分支自由布局：sheet 的 `topicPositioning`（`free` / `fixed`）；旧的 `pith.free` 照认，改了换成它。
   - 主题层叠：sheet 的 `topicOverlapping: "overlap"`，没有这个键就是不层叠；只在分支自由布局开着时有用。
@@ -145,7 +145,7 @@
 - 非 Zotero 来源的字段映射成 Zotero 的名字；映射不到的以「格式:原名」进 `item_fields`（`bibtex:howpublished`、`ris:M3`、`csl:genre`）。`source_meta`（JSON，items、collections、attachments、notes、annotations 都有）装来源里没有对应列的原始数据（Zotero 的 `libraryID`、`version`、`relations`、附件的 `linkMode` 等；BibTeX/RIS/CSL 的 `raw`、`warnings`），保留来源身份及原值。
 - 附件 `kind`：`stored` / `linked_file`（已复制进 `Library/`，`original_path` 记原位置）/ `linked_url`（无文件）/ `embedded_image`（`note_id` 指向笔记）；`status`：`ok` / `missing`（文件缺失时 `sha256` 为空，条目照常导入；`Library/` 里找不到的也标 `missing`，回来了变回 `ok`）。`auto_name` 是程序上次起的文件名。`files` 表只用来按内容去重。
 - 标注位置和 Zotero 同格式（`position` JSON，PDF 坐标 pt），迁移不转换；App 新建的标注 `source_key`、`import_run_id` 为空。Pith 自己的种类是 `shape`（`rects` 一个外框，加 `shape` = rectangle / ellipse / line / arrow、`width`，直线和箭头另有 `points`）。
-- 阅读位置：`reader_states` 以附件号记，附件永久删除时级联删除；`local_reader_states` 以 `kb_files.sha256` 记，保存时淘汰到最近 1000 份。两表的 `state` 都是 Zotero 格式 JSON（`pageIndex`、`scale`、`top`、`left`、`rotation`），都随库备份、导出和恢复，⌘Z 不记。
+- 阅读位置：`reader_states` 以附件号记，附件永久删除时级联删除；`local_reader_states` 以打开时实际 PDF 字节的 SHA-256 记，保存时淘汰到最近 1000 份。两表的 `state` 都是 Zotero 格式 JSON（`pageIndex`、`scale`、`top`、`left`、`rotation`），都随库备份、导出和恢复，⌘Z 不记。
 - `metadata_lookups.changes` 保留填空、冲突及确认状态。一条文献有几条记录时，详情和「待确认」视图（`metadata::latest`、`REVIEW_IDS`）用还算数的那条：doi.org / Open Library 那条只被之后同类的盖掉，OpenAlex 补旧插的那条被之后任何一条盖掉，挤不掉原来还待确认的；doi.org 那条还有待确认的字段，OpenAlex 不在这几处另起待确认。联网回来时站主已改了 DOI、条目进了回收站，查到的不写（`still_asked`）。设置键 `metadata.enabled`（没有 = 还没问过）、`metadata.auto`、`metadata.email`。`item_openalex` 存条目按 DOI 从 OpenAlex 取到的规范化 DOI（发请求时问的那个；脉画论文引用线只用和条目现在的规范化 DOI 对得上的记录）、`openalex_id`（`W…`，OpenAlex 未收录时为空，防止补旧重复查）、`refs`（JSON 数组：`referenced_works` 的 `W…` 列表）与 `fetched_at`，删条目时外键级联删除，⌘Z 不记它。
 - 字段来源 `field_sources.source` 优先级：站主（`user`）> 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。⌘Z 不记 `field_sources`、`import_queue`、`library_watch`、`library_steps`。
 - 原文层：只有一层，`knowledge_bases` 只留一行「原文」，`kb_materials.kb_id` 都指它（`kb::layer::home`）；材料没有暂存、没有「进哪个库」。`passages` 的编号 `AUTOINCREMENT`、永不重用（`kb_fts` 的 rowid、`kb_vecs` 都按它）。同一来源只有一份，`(source_kind, source_ref)` 去重在代码里做，没有外键。`source_kind` / `source_ref` 指向原来源；附件永久删除时改为 `attachment_gone`，块和物理页码留存。原件没了标 `kb_files.missing_at`，材料和段落留着。本机 PDF 的 `kb_files.meta.cut` 记段落切自哪份内容（SHA-256），和 `sha256` 不一样时旧段落不开原文件，等新内容读完重切。`passages.attachment_id` 不挂外键：附件删了块还在、物理页码照给，只是点不回阅读器。`kb_materials.chunking`：0 按空行切，1 引擎切。

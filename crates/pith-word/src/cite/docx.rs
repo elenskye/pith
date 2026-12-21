@@ -48,9 +48,34 @@ pub(crate) fn note_reference(el: &El, w: &str) -> Option<NoteKey> {
     Some((NoteKind::reference(el.local())?, el.attr(&q(w, "id"))?.parse().ok()?))
 }
 
+/// 替换控件的内容会丢掉其中的控件、注码或文本框，读入时就拒绝。
+fn validate_controls(el: &El, w: &str, key: Option<NoteKey>, index: &mut usize) -> Result<(), String> {
+    for c in el.els() {
+        if is_w(c, w, "txbxContent") {
+            continue;
+        }
+        if is_w(c, w, "sdt") {
+            let tag = tag_of(c, w);
+            if is_ours(&tag) {
+                let citation = citation_id(&tag).is_some();
+                if c.has_descendant(&|e| e.prefix() == w && matches!(e.local(), "sdt" | "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef" | "txbxContent")) {
+                    return Err(order::nested_control_error(key, citation.then_some(*index)));
+                }
+                *index += usize::from(citation);
+                continue;
+            }
+        }
+        validate_controls(c, w, key, index)?;
+    }
+    Ok(())
+}
+
 /// 文档顺序的引文和注码；不进自己的控件。
 fn collect_citations(el: &El, w: &str, index: &mut usize, out: &mut Vec<Event<(usize, DocCitation)>>) {
     for c in el.els() {
+        if is_w(c, w, "txbxContent") {
+            continue;
+        }
         if is_w(c, w, "sdt") {
             let tag = tag_of(c, w);
             if citation_id(&tag).is_some() {
@@ -72,6 +97,9 @@ fn collect_citations(el: &El, w: &str, index: &mut usize, out: &mut Vec<Event<(u
 
 fn for_each_sdt_mut(el: &mut El, w: &str, f: &mut dyn FnMut(&mut El)) {
     for c in el.els_mut() {
+        if is_w(c, w, "txbxContent") {
+            continue;
+        }
         if is_w(c, w, "sdt") {
             let ours = is_ours(&tag_of(c, w));
             f(c);
@@ -366,12 +394,25 @@ pub fn open(bytes: &[u8]) -> Result<CiteDoc, String> {
     let pkg = Package::read(bytes).map_err(|e| e.to_string())?;
     let doc = xml::parse(&pkg.get_str(DOCUMENT).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let w = doc.prefix_of(NS_W).ok_or("document.xml 没有声明 WordprocessingML 命名空间")?;
+    validate_controls(&doc.root, &w, None, &mut 0)?;
     let mut notes = Vec::new();
     for kind in NoteKind::ALL {
         let part = kind.part();
         if pkg.get(part).is_some() {
             let doc = xml::parse(&pkg.get_str(part).map_err(|e| e.to_string())?).map_err(|e| format!("{part}：{e}"))?;
             let w = doc.prefix_of(NS_W).ok_or_else(|| format!("{part} 没有声明 WordprocessingML 命名空间"))?;
+            // 读取与转换共用入口；注 ID 必须唯一，才能建立阅读顺序映射。
+            let mut ids = BTreeSet::new();
+            for note in doc.root.els().filter(|e| is_w(e, &w, kind.element())) {
+                if let Some(id) = note.attr(&q(&w, "id")).and_then(|id| id.parse::<i64>().ok())
+                    && !ids.insert(id)
+                {
+                    return Err(order::duplicate_note_error(kind, id));
+                }
+                if let Some(key) = note_key(note, &w, kind) {
+                    validate_controls(note, &w, Some(key), &mut 0)?;
+                }
+            }
             notes.push(NotePart { kind, original: doc.to_xml(), doc, w });
         }
     }
@@ -473,6 +514,7 @@ pub fn refresh(
     now: &str,
 ) -> Result<Refreshed, String> {
     let mut d = open(bytes)?;
+    let before = check::read_package(&d.pkg)?;
     let mut store = match d.store() {
         None => return Err("文档里没有 Pith 引文数据".into()),
         Some(Err(e)) => return Err(e.zh()),
@@ -486,7 +528,6 @@ pub fn refresh(
     let plan = plan_refresh(&doc, &store, &lib, render, new_id, now)?;
     d.apply(&plan)?;
     let out = d.into_bytes()?;
-    let before = check::read(bytes)?;
     let after = check::read(&out)?;
     let mut problems = check::outside_changed(&before, &after);
     problems.extend(check::against_plan(&after, &plan));

@@ -3,7 +3,7 @@
 //! - `outside_changed`：刷新前后，控件以外的文字、域、其他部件有没有被动过
 //! - `verify`：不改文档，用当前数据重新排一遍，逐处比对
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::Serialize;
@@ -106,7 +106,7 @@ struct OpenField {
 
 struct Walk {
     citations: Vec<Event<(String, Vec<Run>)>>,
-    main: bool,
+    story: Option<order::NoteKey>,
     bibliographies: Vec<Vec<String>>,
     outside: String,
     masked: String,
@@ -131,16 +131,25 @@ impl Walk {
         self.masked.push_str(m);
     }
 
-    fn node(&mut self, n: Node) {
+    fn node(&mut self, n: Node) -> Result<(), String> {
         for c in n.children().filter(|c| c.is_element()) {
+            if is(&c, "txbxContent") {
+                self.mark(&c.document().input_text()[c.range()]);
+                continue;
+            }
             if is(&c, "sdt") {
                 let t = tag(c);
                 if is_ours(&t) {
                     let content = child(c, "sdtContent");
-                    if citation_id(&t).is_some() {
+                    let citation = citation_id(&t).is_some();
+                    if c.descendants().skip(1).any(|e| e.tag_name().namespace() == Some(NS_W) && matches!(e.tag_name().name(), "sdt" | "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef" | "txbxContent")) {
+                        let index = citation.then(|| self.citations.iter().filter(|e| matches!(e, Event::Item(_))).count());
+                        return Err(order::nested_control_error(self.story, index));
+                    }
+                    if citation {
                         self.citations.push(Event::Item((t, content.map(runs_of).unwrap_or_default())));
                         self.mark("⟦C⟧");
-                    } else if self.main && is_bibliography(&t) {
+                    } else if self.story.is_none() && is_bibliography(&t) {
                         let paras = content.map(|ct| ct.descendants().filter(|p| is(p, "p")).map(|p| runs_text(&runs_of(p))).collect()).unwrap_or_default();
                         self.bibliographies.push(paras);
                         self.mark("⟦B⟧");
@@ -153,7 +162,7 @@ impl Walk {
             if c.tag_name().namespace() == Some(NS_W) {
                 if let Some((kind, id)) = note_reference(c) {
                     self.mark(&format!("⟦{}:{id}⟧", kind.element()));
-                    if self.main {
+                    if self.story.is_none() {
                         self.citations.push(Event::Reference((kind, id)));
                     }
                 }
@@ -204,21 +213,21 @@ impl Walk {
                     _ => {}
                 }
             }
-            self.node(c);
+            self.node(c)?;
             if is(&c, "p") {
                 self.text("\n");
             }
         }
+        Ok(())
     }
 }
 
 pub fn read_package(pkg: &Package) -> Result<Snapshot, String> {
     let xml = pkg.get_str(super::docx::DOCUMENT).map_err(|e| e.to_string())?;
     let doc = Document::parse_with_options(&xml, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() }).map_err(|e| format!("document.xml 解析失败：{e}"))?;
-    let mut w = Walk { citations: Vec::new(), main: true, bibliographies: Vec::new(), outside: String::new(), masked: String::new(), fields: Vec::new(), open: Vec::new() };
-    w.node(doc.root());
+    let mut w = Walk { citations: Vec::new(), story: None, bibliographies: Vec::new(), outside: String::new(), masked: String::new(), fields: Vec::new(), open: Vec::new() };
+    w.node(doc.root())?;
     let body = std::mem::take(&mut w.citations);
-    w.main = false;
     let mut notes = BTreeMap::new();
     for kind in NoteKind::ALL {
         let part = kind.part();
@@ -228,12 +237,19 @@ pub fn read_package(pkg: &Package) -> Result<Snapshot, String> {
         let xml = pkg.get_str(part).map_err(|e| e.to_string())?;
         let doc = Document::parse_with_options(&xml, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() }).map_err(|e| format!("{part} 解析失败：{e}"))?;
         w.mark(&format!("⟦{part}⟧"));
+        let mut ids = BTreeSet::new();
         for note in doc.root_element().children().filter(|n| is(n, kind.element())) {
             w.open.clear();
             let id = wattr(&note, "id").and_then(|id| id.parse::<i64>().ok());
+            if let Some(id) = id
+                && !ids.insert(id)
+            {
+                return Err(order::duplicate_note_error(kind, id));
+            }
             if let Some(id) = id.filter(|_| matches!(wattr(&note, "type"), None | Some("normal"))) {
                 w.mark(&format!("⟦{}:{id}⟧", kind.element()));
-                w.node(note);
+                w.story = Some((kind, id));
+                w.node(note)?;
                 notes.insert((kind, id), std::mem::take(&mut w.citations).into_iter().filter_map(|event| match event {
                     Event::Item(c) => Some(c),
                     Event::Reference(_) => None,
@@ -246,8 +262,8 @@ pub fn read_package(pkg: &Package) -> Result<Snapshot, String> {
     }
     let (citations, orphaned) = order::reading_order(body, notes);
     let problems = orphaned.into_iter().map(|(kind, id)| {
-        let name = match kind { NoteKind::Footnote => "脚注", NoteKind::Endnote => "尾注" };
-        format!("{name} {id} 含引文但正文没有注码，排在引文末尾")
+        let name = kind.name();
+        format!("{name} {id} 含引文但正文没有注码，Word 不显示这条注，里面的引文没有编号")
     }).collect();
     let parts = pkg.names().into_iter().map(|n| (n.to_string(), hex(&Sha256::digest(pkg.get(n).unwrap_or(&[]))))).collect();
     Ok(Snapshot { citations, bibliographies: w.bibliographies, outside: w.outside, masked: w.masked, fields: w.fields, parts, store: super::docx::read_store(pkg), problems })

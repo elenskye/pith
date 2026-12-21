@@ -354,6 +354,20 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     assert_eq!(skills::manual(&state), ["tidy"]);
     handbook::delete_user(&state, "tidy").unwrap();
     assert!(skills::manual(&state).is_empty() && !skills.join("tidy").exists());
+    let row = crate::notes::log::latest_undoable(&st, "skill").unwrap().unwrap();
+    assert_eq!(row.entry.skill_manual, Some(true));
+    state.with_db(|c| skills::set_auto_in(c, "other", false)).unwrap();
+    let file = skills.join("tidy/SKILL.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "后来存的正文").unwrap();
+    assert!(crate::notes::log_undo(&data, &st, &row.entry.id).unwrap_err().contains("后来又改过"));
+    assert_eq!(skills::manual(&state), ["other"]);
+    std::fs::remove_file(&file).unwrap();
+    assert!(crate::notes::log_undo(&data, &st, &row.entry.id).unwrap());
+    assert_eq!(skills::manual(&state), ["other", "tidy"]);
+    assert!(!book(&state).skills.iter().find(|s| s.name == "tidy").unwrap().auto);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("把笔记按主题分好"));
+    assert!(!crate::notes::log_undo(&data, &st, &row.entry.id).unwrap());
 }
 
 #[test]
@@ -467,7 +481,9 @@ fn skill_saves_and_deletes_can_be_undone() {
     handbook::delete_user(&state, "tidy").unwrap();
     let deleted = latest();
     assert!(!file.exists() && !attached.exists());
+    assert_eq!(log_list(&st, 1).unwrap()[0].entry.skill_manual, Some(false));
     assert!(log_undo(data, &st, &deleted).unwrap());
+    assert!(book(&state).skills.iter().find(|s| s.name == "tidy").unwrap().auto);
     assert_eq!(read(), first);
     assert_eq!(std::fs::read(&attached).unwrap(), [0xff, 0x00]);
 
@@ -521,6 +537,43 @@ fn skill_writes_refuse_an_incomplete_snapshot() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "站主刚存的正文");
     assert_eq!(std::fs::read_to_string(ignored).unwrap(), "快照不拍");
     assert_eq!(crate::notes::log_list(&st, 100).unwrap().len(), before);
+}
+
+/// 删除后、拍快照前外部又存了同名文件：路径集合相同也不能记成删除。
+#[test]
+fn deleting_a_skill_preserves_external_saves_on_rollback() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let (_dir, state) = app("hb-skill-delete-race");
+    let data = &state.paths.root;
+    let st = state.studio();
+    for (name, changed) in [("same", false), ("different", true)] {
+        handbook::create_user(data, &st, name, "旧正文", None).unwrap();
+        state.with_db(|c| skills::set_auto_in(c, name, false)).unwrap();
+        let file = st.skills().join(name).join("SKILL.md");
+        let old = std::fs::read_to_string(&file).unwrap();
+        let new = if changed { "站主刚存的正文".to_string() } else { old.clone() };
+        let attached = file.with_file_name("example.bin");
+        std::fs::write(&attached, [0xff, 0x00]).unwrap();
+        let before = crate::notes::log_list(&st, 100).unwrap().len();
+        let target = file.clone();
+        let next = new.clone();
+        crate::project::undo::BEFORE_CAPTURE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                assert!(!target.exists());
+                std::fs::write(target, next).unwrap();
+            }));
+        });
+        let err = handbook::delete_user(&state, name).unwrap_err();
+        assert!(err.contains("回滚冲突"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+        let saved = std::fs::read_dir(file.parent().unwrap()).unwrap().filter_map(Result::ok)
+            .find(|e| e.file_name().to_string_lossy().starts_with("SKILL.md.rollback-")).unwrap().path();
+        assert!(err.contains(&saved.display().to_string()), "{err}");
+        assert_eq!(std::fs::read_to_string(saved).unwrap(), old);
+        assert_eq!(std::fs::read(attached).unwrap(), [0xff, 0x00]);
+        assert!(skills::manual(&state).contains(&name.to_string()));
+        assert_eq!(crate::notes::log_list(&st, 100).unwrap().len(), before);
+    }
 }
 
 /// Skills 链到 Decks：设置里新建、改、删技能都不往里写，快照拒了也不接着写

@@ -1,6 +1,6 @@
 # 第三方依赖
 
-版本以 `Cargo.lock`、`pnpm-lock.yaml` 为准；分发前复核许可证声明义务。
+版本以 `Cargo.lock`、`pnpm-lock.yaml` 为准。目前供站主自用，不分发二进制；将来分发前复核许可证声明义务。
 
 ## Rust · src-tauri
 
