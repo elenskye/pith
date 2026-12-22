@@ -40,6 +40,15 @@ pub(crate) fn wrapper_path(studio: &Studio) -> Result<PathBuf, String> {
     std::path::absolute(studio.cli().join("bin/pith-mcp")).map_err(err)
 }
 
+/// 给客户端填的命令和参数：直接启动 Pith。Studio 在「文稿」里，Claude 启动那里的脚本会被 macOS 拦。
+/// 换了数据目录（测试）仍走脚本：目录写在脚本里。
+pub(crate) fn launch(studio: &Studio) -> Result<(PathBuf, Vec<&'static str>), String> {
+    if std::env::var_os(paths::DATA_DIR_ENV).is_some_and(|dir| !dir.is_empty()) {
+        return Ok((wrapper_path(studio)?, Vec::new()));
+    }
+    Ok((std::env::current_exe().map_err(err)?, vec!["--mcp"]))
+}
+
 pub(crate) fn install_wrapper(studio: &Studio) {
     if let Err(e) = std::env::current_exe()
         .map_err(err)

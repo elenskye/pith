@@ -69,9 +69,10 @@ export function PithToolsPage() {
       {query.isError && <Alert label="加载失败" title={String(query.error)} />}
     </>
   );
-  const { families, groups, command } = query.data;
-  const json = JSON.stringify({ mcpServers: { pith: { command } } });
-  const toml = `[mcp_servers.pith]\ncommand = ${JSON.stringify(command)}`;
+  const { families, groups, command, args } = query.data;
+  const line = [/\s/.test(command) ? JSON.stringify(command) : command, ...args].join(" ");
+  const json = JSON.stringify({ mcpServers: { pith: { command, args } } });
+  const toml = `[mcp_servers.pith]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}`;
 
   const row = (tool: PithToolRow) => (
     <tr key={tool.name}>
@@ -125,14 +126,14 @@ export function PithToolsPage() {
         <div className="st-rows">
           <div className="st-row pith-mcp-row">
             <span className="st-k">命令</span>
-            <code className="st-path selectable">{command}</code>
-            <CopyButton label="命令" text={command} />
+            <code className="st-path selectable">{line}</code>
+            <CopyButton label="命令" text={line} />
           </div>
           {CLIENTS.map(([label, location]) => (
             <div className="st-row pith-mcp-row" key={label}>
               <span className="st-k">{label}</span>
               <code className="st-path selectable">{location}</code>
-              <CopyButton label={label} text={label === "ChatGPT" ? toml : label === "Gemini" ? command : json} />
+              <CopyButton label={label} text={label === "ChatGPT" ? toml : label === "Gemini" ? line : json} />
             </div>
           ))}
         </div>

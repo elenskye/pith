@@ -977,10 +977,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
     }
     return engineToolsMatrix();
   },
-  pith_tools_matrix: () => pithToolsMatrix(`${info.studioDir}/CLI/bin/pith-mcp`),
+  pith_tools_matrix: () => pithToolsMatrix("/Applications/Pith.app/Contents/MacOS/pith"),
   pith_tools_set: ({ family, tool, value }) => {
     setPithTool(family, tool, value);
-    return pithToolsMatrix(`${info.studioDir}/CLI/bin/pith-mcp`);
+    return pithToolsMatrix("/Applications/Pith.app/Contents/MacOS/pith");
   },
   mcp_remote_view: () => {
     if (mcpRemote.pair && mcpRemote.pair.until <= Date.now() / 1000) mcpRemote.pair = null;

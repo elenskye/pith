@@ -267,10 +267,8 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             matrix["groups"][0]["tools"][0]["cells"][2],
             json!({"family":"chatgpt","enabled":true,"calls":0})
         );
-        assert_eq!(
-            matrix["command"],
-            wrapper_path(&gui.studio()).unwrap().to_str().unwrap()
-        );
+        assert_eq!(matrix["command"], std::env::current_exe().unwrap().to_str().unwrap());
+        assert_eq!(matrix["args"], json!(["--mcp"]));
         assert_eq!(
             receive(),
             json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})

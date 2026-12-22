@@ -5,7 +5,7 @@ import { studioLogHandlers } from "./mockStudioLog.ts";
 import { handbook, handbookHandlers, levelOf, pithToolsMatrix, setPithTool, skillFiles } from "./mockHandbook.ts";
 
 test("Pith permissions and external switches share the tools page", () => {
-  const matrix = () => pithToolsMatrix("/mock/pith-mcp");
+  const matrix = () => pithToolsMatrix("/mock/pith");
   assert.equal(matrix().families[0].slug, "pith");
   const groups = matrix().groups;
   const cells = (name: string) => matrix().groups.flatMap((g) => g.tools).find((row) => row.name === name)!.cells;

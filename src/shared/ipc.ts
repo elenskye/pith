@@ -681,7 +681,9 @@ export type PithToolsMatrix = {
   families: { slug: PithToolFamily; label: string; seen: boolean; client: string | null }[];
   /** 一类一组（脉、文献库……），设置页里能整类折起来 */
   groups: { title: string; tools: PithToolRow[] }[];
+  /** 给客户端填的命令和参数 */
   command: string;
+  args: string[];
 };
 
 export type McpRemotePair = { code: string; until: number; seconds: number };

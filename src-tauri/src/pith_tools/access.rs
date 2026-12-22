@@ -112,6 +112,7 @@ pub struct Matrix {
     families: Vec<FamilyRow>,
     groups: Vec<Group>,
     command: String,
+    args: Vec<&'static str>,
 }
 
 /// 设置页里的一类工具（能整类折起来）
@@ -229,10 +230,8 @@ fn matrix(c: &Connection, data: &std::path::Path) -> Result<Matrix, String> {
     for row in tools.chain(chat) {
         groups[group_of(row.name)].tools.push(row);
     }
-    let command = mcp::wrapper_path(&studio::resolve(c, data))?
-        .to_string_lossy()
-        .into_owned();
-    Ok(Matrix { families, groups, command })
+    let (command, args) = mcp::launch(&studio::resolve(c, data))?;
+    Ok(Matrix { families, groups, command: command.to_string_lossy().into_owned(), args })
 }
 
 #[tauri::command(async)]

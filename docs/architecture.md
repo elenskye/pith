@@ -48,7 +48,7 @@
 
 - 本机、云端 MCP 共用 `pith_tools::mcp::request`，对话直接调 Rust，三处共用 `pith_tools/specs/` 的清单和参数校验。Pith 工具自己不调语言模型。
 - 默认关着的：外部计费联网和 `access.rs` 的 `OPT_IN`。对话里的写工具另看权限档。
-- 本机 MCP 是同一个可执行文件加 `--mcp`，另一个进程：不升级库，缺库或待升级时让人先开 App；没有盯盘线程，打开时自己检查 Studio 索引。`Studio/CLI/bin/pith-mcp` 由 App 启动和换 Studio 时重写，不手改。
+- 本机 MCP 是同一个可执行文件加 `--mcp`，另一个进程：不升级库，缺库或待升级时让人先开 App；没有盯盘线程，打开时自己检查 Studio 索引。`Studio/CLI/bin/pith-mcp` 由 App 启动和换 Studio 时重写，不手改；给客户端填的是 App 的可执行文件加 `--mcp`，不填这个脚本：它在「文稿」里，Claude 启动会被 macOS 拦（`Operation not permitted`）。
 - 引擎清单按家缓存，开关文件或 `engine` 二进制变了才失效。
 
 ### 云端 MCP

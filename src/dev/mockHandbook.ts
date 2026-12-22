@@ -96,7 +96,7 @@ const groupOf = (name: string) =>
 export function pithToolsMatrix(command: string): PithToolsMatrix {
   const rows = [...tools, ...chat];
   const groups = GROUPS.map((title, i) => ({ title, tools: rows.filter((row) => groupOf(row.name) === i) }));
-  return structuredClone({ families: pithToolFamilies, groups, command });
+  return structuredClone({ families: pithToolFamilies, groups, command, args: ["--mcp"] });
 }
 
 export function setPithTool(family: unknown, tool: unknown, value: unknown) {
