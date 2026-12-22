@@ -75,6 +75,7 @@
 - `search.db` 只存派生数据，可删了重建，不写 migration。
 - Rust 测试用 `temp_dir`，分 fresh / upgrade 两类；前端 `?mock` 模式 + `mockIpc.ts`。
 - `pnpm check` 一条命令跑 tsc --noEmit、前端测试、cargo test（`docs/testing.md`），每轮结束前必须通过。
+- 程序在 Studio 里建的文件夹一律英文名（2026-12-22 用户定）；导图、演示稿的文件夹名就是标题，可以中文。
 - 样式：Tailwind v4 + CSS 变量（shadcn 命名），不引入组件库，图标 Lucide。颜色、字、间距只从变量取，组件里不写死；变量的值来自 Visual Atelier 的 `pith` 方案（规则 9）。
 - 界面语言：App、文档中文；报告语言由模板定（`docs/decisions/report.md`）；Word 里的选项卡、按钮、宏对话框一律英文。
 - 引入第三方依赖登记 `THIRD_PARTY.md`（名称、版本、许可证、用途、链接）。

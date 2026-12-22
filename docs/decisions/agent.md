@@ -70,14 +70,14 @@
 ## Pith 工具和本机 MCP
 
 - 本机按 `initialize` 的 `clientInfo.name` 认家，认不出的归「其他」；云端按 OAuth 回调主机认家。站主接入后看家族圆点核对归得对不对。
-- Pith 不改其他 App 的配置，由站主复制接入配置。
+- Pith 不改其他 App 的配置，由站主复制接入配置。ChatGPT 桌面版的普通聊天和 Codex 共用一份，都能调。
 
 ## 引擎工具的开关和转出
 
 - 按调用方配工具，含 Pith、Pomelo 和各家外部客户端。存放位置和付费规则见[引擎](engine.md)。
 - 经 MCP 转出时，清单和调用都交 `caller: <那家>`、`app: "Pith"`。
 - 检查的是解析后的路径。所有来路都禁用 `~/Pith`；`~/Zotero` 只给正式版读，谁都不能往里存；非正式版也禁用 `~/Documents/Studio`。
-- 写工具只交回新文件，不能盖已有的。Studio 里只有 `Projects/`、`Sources/`、`Reports/`、`Scripts/` 这类能存，有受控入口或归站主的那几个和任何层级的 `.pith/` 不行；云端只读 Studio 里的文件，只能存到前三个。不填 `save_as` 时写进 `Studio/Projects/Pith 引擎/`。
+- 写工具只交回新文件，不能盖已有的。Studio 里只有 `Projects/`、`Sources/`、`Reports/`、`Scripts/` 这类能存，有受控入口或归站主的那几个和任何层级的 `.pith/` 不行；云端只读 Studio 里的文件，只能存到前三个。不填 `save_as` 时写进 `Studio/Projects/Pith Engine/`。
 
 ## 云端 MCP
 
@@ -85,7 +85,7 @@
 - 和 Pomelo 的「只读 MCP」代码不共用，子域名和隧道名也分开。
 - 有的客户端（如 Claude Code）只把 `structuredContent` 给模型、不给 `content` 的文字：模型非看不可的（另存到哪、提醒）两边都要写。
 - MCP 那头没人能问：要站主确认的付费调用一律不调，回「要站主在 Pith 里自己做」。
-- Gemini 只能在网页版添加（个人账号、18 岁以上、美国、开着 History、英文），回跳地址由 Google 定，它登记时要密钥也只按公开客户端登记。桌面版读 `~/.gemini/config/mcp_config.json`，本机 MCP 官方没写、没试过。
+- Gemini 两条都通（12-22 站主实测，中文、手机都行）：云端在网页版 Connected Apps 加，回跳地址由 Google 定，它登记时要密钥也只按公开客户端登记；本机在 Mac 版 Customize › Connectors › Custom › Local MCP 填命令，不走配置文件。
 - `/token` 先认再限流：认得出的授权码或刷新令牌和认不出的分两只桶，乱请求挤不掉正常客户端的刷新。
 
 ## 对话摘要
@@ -97,7 +97,7 @@
 ## Studio 技能
 
 - 技能正本平铺在 `Studio/Skills/<名字>/SKILL.md`。不复制到各家的技能文件夹，也不打网页版的 zip（站主定）。
-- 内置技能每个 Studio 种一次：没被站主改过的跟随新版，改过或删掉的不动。两份原生报告技能（`pith-thesis`、`pith-survey`）和模板例外，一律恢复成内置版。演示偏好只种一次。
+- 内置技能每个 Studio 种一次：没被站主改过的跟随新版（只换了图标不算改，图标留着），改过或删掉的不动。两份原生报告技能（`pith-thesis`、`pith-survey`）和模板例外，一律恢复成内置版。演示偏好只种一次。
 - 可复用脚本放 `Scripts/`，一个脚本一个文件夹，由写它的客户端自己跑，Pith 不代跑。
 
 ## 没做的、已知的

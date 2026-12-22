@@ -14,19 +14,23 @@
 - **Studio**：恢复原件没放成时清掉新建的空文件夹；用户把内置文件换成自己的只读文件时，升级会先留一份再换。
 - **Word 外直改**：没有注码的注里只有 Zotero 域也逐注报；`verify` 一次列全问题、按位置核对。取文献库、排版出错时 `/v1/docx/verify` 回 `ok: false` 的报告，不再报错。
 - **MCP**：有的客户端（如 Claude Code）只看结构化数据，引擎写工具存到哪（`saved`）、空着搜列出的材料（`note`）也放进去；`pith-review`、`pith-maps` 两份技能按外部客户端实跑补了几句。
-- **云端 MCP**：认 Gemini 的回跳地址，刷新令牌对它不轮换；设置页 Gemini 的配置路径改对。
+- **云端 MCP**：认 Gemini 的回跳地址，刷新令牌对它不轮换；设置页 Gemini 那行改成 Mac 版的 Local MCP 入口，复制的是命令。
+- **附件按钮**：输入框 `/` `@` 后面一枚曲别针，弹系统对话框选文件，和拖进来走同一套核对（`chat_attach_pick`）。
+- **排版认附件**：`pith_format_*` 认 `ATT-n`；附进来的论文在项目和 Studio 之外时，结果写进 `Studio/Projects/Formatted/`。
+- **文件夹改英文**：`Projects/Formatted/`、`Projects/Pith Engine/`、`Skills/pith-format/specs/`（和里面的 `.trash/`）；规范文件夹启动时自动改名，同名的不盖。
+- **内置技能**：只换过图标的照样跟新版，图标留着（以前会停在旧版）。
 - **验收驱动**：月上限默认 $5（`PITH_ACCEPT_BUDGET`）。
 
 ## 测试
 
-`tsc`、前端 214 项、`ENGINE_BIN=$HOME/.local/bin/engine cargo test --workspace`（主包 1221 过、30 ignore，其余包全过；别的会话同时跑同名 `engine` 时识别测试会失败，把 `engine` 复制成别的名字再指 `ENGINE_BIN`）、`cargo clippy --workspace --all-targets -- -D warnings`：全过。
+`tsc`、前端 214 项、`ENGINE_BIN=$HOME/.local/bin/engine cargo test --workspace`（主包 1224 过、30 ignore，其余包全过；别的会话同时跑同名 `engine` 时识别测试会失败，把 `engine` 复制成别的名字再指 `ENGINE_BIN`）、`cargo clippy --workspace --all-targets -- -D warnings`：全过。
 
 真窗口、真客户端（测试数据）走过：升级到 41 版和自动备份；设置七页；`.bib` 附件；外部 Claude 存笔记、取代、整理脉、存对话、英文报告（排版、站主改过先读回、出 v2）、演示稿（换主题、PowerPoint 开着时拦、改字挪框改字号后读回）、画导图、审稿和处理修订；MCP 改条目后 ⌘Z；导图冲突稿、边改边刷新、改完马上退出、布局开关；真模型对话带联网和对峙；脉页；和柚儿园同时开时向量、重排各只有一份，Pith 退出不影响它；真 Word 里脚注加尾注的 Zotero 转换和编号、局部保护下 Refresh 报错后的收尾。
 
 ## 已知的、没做的
 
-- Gemini 云端接入只照 Google 文档和单元测试做，没在真 Gemini 上连过（在画布里）。
-- 云端 MCP 没经真域名改过演示稿（要站主的手机客户端，在画布里）。
+- Claude 桌面版和云端都还没接过（在画布里）；ChatGPT、Codex、Gemini（本机和云端）、Muse 站主都接通了。
+- 云端 MCP 没在手机上改过演示稿（在画布里）。
 - 固定文件夹的检查和动文件之间仍有极短的空当，系统接口只收路径，不再处理。
 - 撤销技能时 Git 写回写到一半失败，再撤会报「后来又改过」。
 - 删掉的引文，数据仍留在文档的数据部件里（为了 Word 能撤回）。
