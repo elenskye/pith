@@ -54,7 +54,7 @@
 ### 云端 MCP
 
 - 只听回环地址，随 App 起停：正式版 8775，经 Cloudflare 命名隧道 `pith`（`mcp-pith.elenskye.com`）；其他构建 8776，不走隧道。DNS 有冲突不覆盖。
-- 各个时限、次数看 `pith_tools/remote/oauth.rs`。刷新令牌一次一换，用了上一枚就作废整个授权。取舍见[Agent](decisions/agent.md#云端-mcp)。
+- 各个时限、次数看 `pith_tools/remote/oauth.rs`。刷新令牌一次一换，用了上一枚就作废整个授权；Gemini 例外，Google 要求每次交回同一枚。取舍见[Agent](decisions/agent.md#云端-mcp)。
 
 ## 引擎
 

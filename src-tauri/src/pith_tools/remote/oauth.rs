@@ -177,6 +177,7 @@ fn callback(uri: &str, auto: bool) -> Option<Family> {
         ("https", "claude.ai" | "claude.com") => Some(Family::Claude),
         ("https", "chatgpt.com") => Some(Family::ChatGpt),
         ("https", "agent.meta.ai") => Some(Family::Muse),
+        ("https", host) if google(host, &rest[authority.len()..]) => Some(Family::Gemini),
         ("http", local)
             if auto
                 && local.strip_prefix("127.0.0.1:").is_some_and(|port| {
@@ -188,6 +189,22 @@ fn callback(uri: &str, auto: bool) -> Option<Family> {
         }
         _ => None,
     }
+}
+
+/// Google 的回跳是各家服务共用的主机，只认官方列的三个主机和 `/r/<编号>`、`/a/<编号>`
+/// （developers.google.com/connected-apps/mcp/oauth）；编号里不许有别的符号，免得拼出别的路径。
+fn google(host: &str, path: &str) -> bool {
+    matches!(
+        host,
+        "oauth-redirect.googleusercontent.com"
+            | "oauth-redirect-sandbox.googleusercontent.com"
+            | "oauth-redirect-test.googleusercontent.com"
+    ) && path
+        .strip_prefix("/r/")
+        .or_else(|| path.strip_prefix("/a/"))
+        .is_some_and(|id| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        })
 }
 
 fn full(hits: &mut VecDeque<Instant>) -> bool {
@@ -291,11 +308,6 @@ impl Auth {
         let Ok(v) = serde_json::from_slice::<Value>(body) else {
             return failure(400, "invalid_client_metadata");
         };
-        if v.get("token_endpoint_auth_method")
-            .is_some_and(|m| m != "none")
-        {
-            return failure(400, "invalid_client_metadata");
-        }
         let Some(uris) = v["redirect_uris"].as_array().filter(|a| !a.is_empty()) else {
             return failure(400, "invalid_redirect_uri");
         };
@@ -310,6 +322,13 @@ impl Auth {
         else {
             return failure(400, "invalid_redirect_uri");
         };
+        // Gemini 登记时可能要带密钥的方式：照样按公开客户端登记，回 `none`、不发密钥（RFC 7591 允许服务端改）
+        let gemini = uris.iter().all(|u| callback(u, self.auto) == Some(Family::Gemini));
+        if v.get("token_endpoint_auth_method").is_some_and(|m| {
+            m != "none" && !(gemini && (m == "client_secret_basic" || m == "client_secret_post"))
+        }) {
+            return failure(400, "invalid_client_metadata");
+        }
         if self.saved.clients.len() >= CLIENTS {
             let Some(i) = self.saved.clients.iter().position(|c| {
                 !self.saved.grants.iter().any(|g| g.client_id == c.id)
@@ -530,8 +549,14 @@ impl Auth {
                 if !client_id.is_empty() && g.client_id != client_id {
                     return failure(400, "invalid_grant");
                 }
-                let refresh = random();
-                g.prev = std::mem::replace(&mut g.refresh, hash(&refresh));
+                // Google 要求刷新时交回同一枚；别家一次一换
+                let refresh = if g.family == Family::Gemini {
+                    get("refresh_token").to_owned()
+                } else {
+                    let refresh = random();
+                    g.prev = std::mem::replace(&mut g.refresh, hash(&refresh));
+                    refresh
+                };
                 g.used = now();
                 self.dirty = true;
                 self.access.retain(|_, a| a.grant != id);

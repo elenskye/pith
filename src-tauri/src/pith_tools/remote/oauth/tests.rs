@@ -281,3 +281,78 @@ fn pair_reports_its_own_wait() {
     assert!((before + pair.seconds..=now() + pair.seconds).contains(&pair.until));
     assert_eq!(serde_json::to_value(&pair).unwrap()["seconds"], json!(WINDOW.as_secs()));
 }
+
+const GEMINI: &str = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-0a1b";
+
+#[test]
+fn gemini_redirects_are_exact() {
+    for host in ["oauth-redirect", "oauth-redirect-sandbox", "oauth-redirect-test"] {
+        for kind in ["r", "a"] {
+            let uri = format!("https://{host}.googleusercontent.com/{kind}/user_bound_custom-mcp-0a1b");
+            assert_eq!(callback(&uri, false), Some(Family::Gemini), "{uri}");
+        }
+    }
+    for bad in [
+        "https://oauth-redirect.googleusercontent.com",
+        "https://oauth-redirect.googleusercontent.com/r/",
+        "https://oauth-redirect.googleusercontent.com/x/id",
+        "https://oauth-redirect.googleusercontent.com/r/id/more",
+        "https://oauth-redirect.googleusercontent.com/r/../x",
+        "https://oauth-redirect.googleusercontent.com/r/%2e%2e",
+        "https://oauth-redirect.googleusercontent.com/r/id?x=1",
+        "https://oauth-redirect.googleusercontent.com:443/r/id",
+        "https://evil.googleusercontent.com/r/id",
+        "https://oauth-redirect.googleusercontent.com.attacker.org/r/id",
+        "http://oauth-redirect.googleusercontent.com/r/id",
+    ] {
+        assert_eq!(callback(bad, false), None, "{bad}");
+    }
+}
+
+/// Gemini：六个回跳一起登记、要密钥的方式也收（回公开客户端），刷新交回同一枚、反复用不作废
+#[test]
+fn gemini_signs_in_and_keeps_its_refresh_token() {
+    let mut a = Auth::new(Saved::default(), false);
+    a.open().unwrap();
+    let uris: Vec<String> = ["", "-sandbox", "-test"]
+        .iter()
+        .flat_map(|h| ["r", "a"].map(|k| format!("https://oauth-redirect{h}.googleusercontent.com/{k}/user_bound_custom-mcp-0a1b")))
+        .collect();
+    let body = |uris: &[String]| {
+        serde_json::to_vec(&json!({ "client_name": "Gemini", "redirect_uris": uris, "token_endpoint_auth_method": "client_secret_post" })).unwrap()
+    };
+    let mut mixed = uris.clone();
+    mixed.push("https://claude.ai/cb".into());
+    assert_eq!(a.register(&body(&mixed)).0, 400);
+    let (status, client) = a.register(&body(&uris));
+    assert_eq!(status, 201);
+    assert_eq!(client["token_endpoint_auth_method"], "none");
+    assert!(client.get("client_secret").is_none());
+    let id = client["client_id"].as_str().unwrap();
+    let wait = a
+        .authorize(&format!("client_id={id}&redirect_uri={GEMINI}&code_challenge={CHALLENGE}&code_challenge_method=S256&response_type=code&state=s"))
+        .ok()
+        .unwrap();
+    assert_eq!(wait.ask.as_ref().unwrap().family, Family::Gemini);
+    assert!(a.answer(&wait.id, true));
+    let to = a.status(&wait.id, Some(&wait.cookie))["to"].as_str().unwrap().to_owned();
+    assert!(to.starts_with(GEMINI));
+    let code = form(Url::parse(&to).unwrap().query().unwrap())["code"].clone();
+    let (status, first) = a.token(
+        format!("grant_type=authorization_code&client_id={id}&code={code}&code_verifier={VERIFIER}&redirect_uri={GEMINI}").as_bytes(),
+    );
+    assert_eq!(status, 200);
+    let mut last = first.clone();
+    for _ in 0..3 {
+        let (status, next) = refresh(&mut a, &first);
+        assert_eq!(status, 200);
+        assert_eq!(next["refresh_token"], first["refresh_token"]);
+        assert!(a.check(last["access_token"].as_str().unwrap()).is_none());
+        last = next;
+    }
+    let (_, tool) = a.check(last["access_token"].as_str().unwrap()).unwrap();
+    assert_eq!(tool.family, Family::Gemini);
+    let grant = a.saved.grants[0].id.clone();
+    a.revoke(&grant);
+    assert_eq!(refresh(&mut a, &first).0, 400);
+}

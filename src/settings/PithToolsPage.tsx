@@ -20,7 +20,7 @@ const LEVELS: [PermLevel, string][] = [["never", "不给"], ["ask", "先问"], [
 const CLIENTS = [
   ["Claude", "~/Library/Application Support/Claude/claude_desktop_config.json"],
   ["ChatGPT", "Settings › MCP"],
-  ["Gemini", "~/.gemini/settings.json"],
+  ["Gemini", "~/.gemini/config/mcp_config.json"],
 ] as const;
 
 /** 出错的小图标（原因放在悬停里，不上界面） */
