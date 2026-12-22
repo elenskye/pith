@@ -115,7 +115,7 @@ pub fn hydrate(messages: &mut [Message], dir: &Path) {
                 if image.data.is_none() {
                     match read_cached(&file(dir, &image.sha256, &image.media_type)) {
                         Ok(b) => image.data = Some(Arc::new(b)),
-                        Err(_) => *p = Part::Text { text: format!("（{}的图片文件不在了，请站主重新拖入。）", image.label) },
+                        Err(_) => *p = Part::Text { text: format!("（{}的图片文件不在了，请站主重新附入。）", image.label) },
                     }
                 }
                 continue;
@@ -151,7 +151,7 @@ pub fn cap(messages: &mut [Message], max: usize) {
         for p in m.parts.iter_mut().rev() {
             if let Part::Image { image } = p {
                 if seen >= max {
-                    *p = Part::Text { text: format!("（{}的图片对话长了没再发，要看请站主重新拖入。）", image.label) };
+                    *p = Part::Text { text: format!("（{}的图片对话长了没再发，要看请站主重新附入。）", image.label) };
                 }
                 seen += 1;
                 continue;

@@ -496,6 +496,7 @@ pub fn run() {
             chat::commands::chat_compact,
             chat::commands::chat_start,
             chat::attach::chat_attach_drop,
+            chat::attach::chat_attach_pick,
             chat::attach::chat_attach_exists,
             chat::attach::chat_attach_open,
             chat::commands::chat_running,

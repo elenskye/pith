@@ -212,8 +212,8 @@ const OLD_SKILLS: &[(&str, &str)] = &[
 #[derive(Debug, PartialEq)]
 enum OnDisk {
     Missing,
-    /// `SKILL.md` 内容的 SHA-256
-    File(String),
+    /// `SKILL.md` 去掉图标那一行以后的 SHA-256，和站主挑的图标：只换图标不算改过
+    File(String, String),
     /// 软链接、同名文件、文件夹里没有 `SKILL.md`：站主的东西，不碰
     Other,
 }
@@ -228,6 +228,15 @@ enum Seed {
     Write,
 }
 
+/// 头里那一行 `icon:` 和拿掉它以后的整份；没有图标是 None
+fn split_icon(text: &str) -> Option<(String, String)> {
+    let head = head_of(text);
+    let line = head.split_inclusive('\n').find(|l| l.starts_with("icon:"))?;
+    let at = text.find(head)? + head.find(line)?;
+    let icon = line["icon:".len()..].trim().to_string();
+    (!icon.is_empty()).then(|| (icon, format!("{}{}", &text[..at], &text[at + line.len()..])))
+}
+
 fn on_disk(class: &Path, name: &str) -> Result<OnDisk, String> {
     use std::io::ErrorKind;
     let dir = class.join(name);
@@ -239,7 +248,11 @@ fn on_disk(class: &Path, name: &str) -> Result<OnDisk, String> {
     }
     let file = dir.join("SKILL.md");
     match file.symlink_metadata() {
-        Ok(m) if m.is_file() => std::fs::read(&file).map(|b| OnDisk::File(zotero_import::util::sha256_hex(&b))).map_err(crate::common::err),
+        Ok(m) if m.is_file() => {
+            let bytes = std::fs::read(&file).map_err(crate::common::err)?;
+            let (icon, rest) = std::str::from_utf8(&bytes).ok().and_then(split_icon).unwrap_or_default();
+            Ok(OnDisk::File(zotero_import::util::sha256_hex(if icon.is_empty() { &bytes } else { rest.as_bytes() }), icon))
+        }
         Ok(_) => Ok(OnDisk::Other),
         // pith-format 的文件夹里还放着排版规范，只看 SKILL.md
         Err(e) if e.kind() == ErrorKind::NotFound && matches!(name, crate::format::store::SKILL_FOLDER | "pith-ppt") => Ok(OnDisk::Missing),
@@ -265,13 +278,13 @@ fn seed_action(name: &str, builtin: &str, entry: Option<Option<&str>>, disk: &On
         (OnDisk::Other, None) => Seed::Note(None),
         (OnDisk::Missing, None) => Seed::Write,
         (OnDisk::Other | OnDisk::Missing, Some(_)) => Seed::Keep,
-        (OnDisk::File(h), Some(Some(seeded))) if h == builtin && seeded == builtin => Seed::Keep,
-        (OnDisk::File(h), _) if h == builtin => Seed::Note(Some(builtin.into())),
-        (OnDisk::File(h), Some(Some(seeded))) if h == seeded => Seed::Write,
-        (OnDisk::File(_), Some(Some(_))) => Seed::Keep,
-        (OnDisk::File(h), _) if OLD_SKILLS.iter().any(|(n, old)| *n == name && old == h) => Seed::Write,
-        (OnDisk::File(_), None) => Seed::Note(None),
-        (OnDisk::File(_), Some(None)) => Seed::Keep,
+        (OnDisk::File(h, _), Some(Some(seeded))) if h == builtin && seeded == builtin => Seed::Keep,
+        (OnDisk::File(h, _), _) if h == builtin => Seed::Note(Some(builtin.into())),
+        (OnDisk::File(h, _), Some(Some(seeded))) if h == seeded => Seed::Write,
+        (OnDisk::File(..), Some(Some(_))) => Seed::Keep,
+        (OnDisk::File(h, _), _) if OLD_SKILLS.iter().any(|(n, old)| *n == name && old == h) => Seed::Write,
+        (OnDisk::File(..), None) => Seed::Note(None),
+        (OnDisk::File(..), Some(None)) => Seed::Keep,
     }
 }
 
@@ -343,13 +356,18 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m.permissions().mode() | 0o200)).map_err(crate::common::err)?;
                 }
+                // 站主挑的图标留着
+                let text = match &seen {
+                    OnDisk::File(_, icon) if !icon.is_empty() => with_icon(content, icon).unwrap_or_else(|_| content.to_string()),
+                    _ => content.to_string(),
+                };
                 // 外部编辑器不受 Studio 写锁约束：换之前现读一次，和算动作时看到的不一样就当站主改过，不换、记录照旧
                 let still = || -> Result<bool, String> {
                     // 本来没有的：文件夹是写临时文件时刚建的，SKILL.md 还没有就算没变
                     let absent = || class.join(name).join("SKILL.md").symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
                     Ok(on_disk(&class, name)? == seen || (seen == OnDisk::Missing && absent()))
                 };
-                if !write_seed_if(studio, name, content, still)? {
+                if !write_seed_if(studio, name, &text, still)? {
                     continue;
                 }
                 Some(zotero_import::util::sha256_hex(content.as_bytes()))

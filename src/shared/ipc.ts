@@ -1181,6 +1181,11 @@ export const api = {
   /** Pith 在后台回答（running，轮询 chatLive） */
   /** preset：首页发第一句前在输入框下面换过的（这段对话的覆盖）；null 用对话默认预设 */
   chatAttachDrop: (names: string[]) => invoke<{ files: DroppedFile[]; errors: string[] }>("chat_attach_drop", { names }),
+  /** 「附件」按钮：系统对话框里选，取消是 null */
+  chatAttachPick: async () => {
+    const paths = await open({ title: "附件", multiple: true });
+    return paths && invoke<{ files: DroppedFile[]; errors: string[] }>("chat_attach_pick", { paths });
+  },
   chatAttachExists: (paths: string[]) => invoke<boolean[]>("chat_attach_exists", { paths }),
   chatAttachOpen: (path: string) => invoke<void>("chat_attach_open", { path }),
   chatStart: (text: string, project: string | null = null, command: ChatCommand | null = null, refs: ChatRef[] = [], preset: string | null = null) =>

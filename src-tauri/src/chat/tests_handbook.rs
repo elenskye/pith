@@ -87,7 +87,7 @@ fn deleting_the_format_skill_keeps_saved_specs_and_can_be_undone() {
     let (_dir, state) = app("hb-format-skill-delete");
     let studio = state.studio();
     let folder = studio.skills().join("pith-format");
-    let specs = folder.join("规范");
+    let specs = folder.join("specs");
     std::fs::create_dir_all(&specs).unwrap();
     std::fs::write(specs.join("示例.json"), "{}").unwrap();
     handbook::save_user(&state.paths.root, &studio, "pith-format", "自己定的排版流程。", None).unwrap();
@@ -131,6 +131,17 @@ fn seeded_skills_follow_the_builtin_unless_the_user_changed_them() {
     seed();
     assert_eq!(read("pith-maps"), maps);
     assert!(seeded().contains(&format!("{}|{}", key("pith-maps"), sha(maps))));
+
+    // 只换过图标的也跟着换新，图标留着；再启动一次不动
+    std::fs::write(file("pith-maps"), "---\nname: pith-maps\nicon: pen\n---\n\n旧版\n").unwrap();
+    note("pith-maps", format!("{}|{}", key("pith-maps"), sha(old)));
+    seed();
+    let kept = read("pith-maps");
+    assert!(kept.contains("\nicon: pen\n---"), "{kept}");
+    assert_eq!(kept.replacen("icon: pen\n", "", 1), maps);
+    assert!(seeded().contains(&format!("{}|{}", key("pith-maps"), sha(maps))));
+    seed();
+    assert_eq!(read("pith-maps"), kept);
 
     // 站主改过的不动
     note("pith-maps", format!("{}|{}", key("pith-maps"), sha(old)));

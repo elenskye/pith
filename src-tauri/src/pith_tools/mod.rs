@@ -331,6 +331,10 @@ pub(crate) trait Host: Sync {
     fn check_write(&self, _path: &Path) -> Result<(), crate::format::tools::ToolErr> {
         Ok(())
     }
+    /// 文件在这段对话的项目文件夹里：排版能往它旁边写
+    fn in_project(&self, _path: &Path) -> bool {
+        false
+    }
     /// 推断项的确认卡：交回勾了的；问不了、没答是 None
     fn confirm(&self, _card: &crate::harness::AskCard) -> Option<Vec<String>> {
         None

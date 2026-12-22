@@ -33,18 +33,18 @@ fn map_err(e: ToolErr) -> Failure {
     }
 }
 
-/// 排版工具的文件和写之前的检查：对话里认对话的（`FILE-3`、`PDF-12`、项目里的文件、Studio 里的），MCP 里只认 Studio 相对路径
+/// 排版工具的文件和写之前的检查：对话里认对话的（`ATT-1`、`FILE-3`、`PDF-12`、项目里的文件、Studio 里的），MCP 里只认 Studio 相对路径
 fn with_paths<R>(ctx: &Ctx<'_>, f: impl FnOnce(&PathCtx<'_>) -> R) -> R {
     let studio = ctx.state.studio();
     match ctx.host {
         Some(host) => {
             let resolve = |raw: &str| host.resolve(raw);
             let check_write = |path: &std::path::Path| host.check_write(path);
-            f(&PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: false, check_write: &check_write })
+            f(&PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: false, check_write: &check_write, in_project: &|path| host.in_project(path) })
         }
         None => {
             let resolve = |raw: &str| resolve_studio_rel(&studio, raw);
-            f(&PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true, check_write: &|_| Ok(()) })
+            f(&PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true, check_write: &|_| Ok(()), in_project: &|_| false })
         }
     }
 }

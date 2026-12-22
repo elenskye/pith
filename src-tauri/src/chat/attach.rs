@@ -73,6 +73,26 @@ fn same_name(a: &str, b: &str) -> bool {
     a == b || norm(a) == norm(b)
 }
 
+/// 一个个核对，能附的和不能附的分开
+fn gather(fence: &Fence, paths: Vec<PathBuf>) -> Dropped {
+    let mut result = Dropped { files: Vec::new(), errors: Vec::new() };
+    for path in paths {
+        match check(fence, &path) {
+            Ok(path) => result.files.push(File { title: path.file_name().unwrap().to_string_lossy().into_owned(),
+                image: kind(&path) == Some("image"), path: path.to_string_lossy().into_owned() }),
+            Err(e) => result.errors.push(e),
+        }
+    }
+    result
+}
+
+/// 「附件」按钮：系统对话框里选的
+#[tauri::command]
+pub fn chat_attach_pick(state: State<AppState>, paths: Vec<String>) -> Result<Dropped, String> {
+    let fence = state.with_db(|c| Ok(crate::project::fence(c, &state.paths.root)))?;
+    Ok(gather(&fence, paths.into_iter().map(PathBuf::from).collect()))
+}
+
 #[tauri::command]
 pub fn chat_attach_drop(window: crate::WebviewWindow, state: State<AppState>, names: Vec<String>) -> Result<Dropped, String> {
     #[cfg(target_os = "macos")]
@@ -81,18 +101,17 @@ pub fn chat_attach_drop(window: crate::WebviewWindow, state: State<AppState>, na
         let board = NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag });
         let mut paths = pasteboard_paths(&board);
         let fence = state.with_db(|c| Ok(crate::project::fence(c, &state.paths.root)))?;
-        let mut result = Dropped { files: Vec::new(), errors: Vec::new() };
+        let mut found = Vec::new();
+        let mut lost = Vec::new();
         for name in names {
             let Some(i) = paths.iter().position(|p| p.file_name().is_some_and(|n| same_name(&n.to_string_lossy(), &name))) else {
-                result.errors.push("拿不到本机文件路径。".into());
+                lost.push("拿不到本机文件路径。".into());
                 continue;
             };
-            match check(&fence, &paths.remove(i)) {
-                Ok(path) => result.files.push(File { title: path.file_name().unwrap().to_string_lossy().into_owned(),
-                    image: kind(&path) == Some("image"), path: path.to_string_lossy().into_owned() }),
-                Err(e) => result.errors.push(e),
-            }
+            found.push(paths.remove(i));
         }
+        let mut result = gather(&fence, found);
+        result.errors.extend(lost);
         // 从 Finder 拖完窗口还在后面，自己到前面来：接着打字、点发送不用先点一下激活
         let _ = window.set_focus();
         Ok(result)
@@ -214,7 +233,7 @@ pub fn note(refs: &[Ref], image_sent: impl Fn(&Ref) -> bool) -> Option<String> {
     let list: Vec<_> = refs.iter().filter(|r| r.kind == "file").map(|r| {
         let k = r.path.as_deref().and_then(|p| kind(Path::new(p))).unwrap_or("txt");
         let how = if k == "image" {
-            if image_sent(r) { "图片在后面。".into() } else { "图片已不再发，要看请站主重新拖入。".into() }
+            if image_sent(r) { "图片在后面。".into() } else { "图片已不再发，要看请站主重新附入。".into() }
         } else if k == "web" { format!("HTML 文档，用 web_extract，file 写 {}。", r.uid) } else { format!("{k} 文档，用 {k}_read，file 写 {}。", r.uid) };
         format!("{}「{}」（{how}）", r.uid, r.title)
     }).collect();
@@ -234,6 +253,20 @@ mod tests {
     fn file_ref(path: &Path) -> Ref {
         Ref { kind: "file".into(), uid: String::new(), title: path.file_name().unwrap().to_string_lossy().into_owned(),
             path: Some(path.to_string_lossy().into_owned()), image: None }
+    }
+
+    #[test]
+    fn picked_files_split_into_usable_and_refused() {
+        let dir = temp_dir("attach-pick");
+        let home = dir.join("home");
+        let fence = Fence::new(&home, &home.join("data"), &home.join("Studio"));
+        for rel in ["Desktop/a.pdf", "Desktop/b.PNG", "Desktop/c.bin", "Zotero/d.pdf"] {
+            std::fs::create_dir_all(home.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(home.join(rel), "x").unwrap();
+        }
+        let got = gather(&fence, ["Desktop/a.pdf", "Zotero/d.pdf", "Desktop/b.PNG", "Desktop/c.bin", "Desktop/gone.pdf"].map(|r| home.join(r)).to_vec());
+        assert_eq!(got.files.iter().map(|f| (f.title.as_str(), f.image)).collect::<Vec<_>>(), [("a.pdf", false), ("b.PNG", true)]);
+        assert_eq!(got.errors.len(), 3);
     }
 
     #[test]
@@ -381,7 +414,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(project.join("words.txt")).unwrap().trim(), "新稿");
         std::fs::remove_file(&txt).unwrap();
         let e = caller.call("txt_read", &json!({"file":"ATT-1"}), false, &|| false, None).unwrap_err();
-        assert!(e.contains("words.txt") && e.contains("重新拖"));
+        assert!(e.contains("words.txt") && e.contains("重新附"));
     }
 
     /// ATT 编号只读：原件在项目能改的地方、没写 save_as 的退回并指出项目路径；另存、用项目路径、原件在项目外的照旧
@@ -457,7 +490,7 @@ mod tests {
         assert_eq!(image.data.as_deref(), Some(&vec![1, 2, 3]));
         assert_eq!(image.label, "附件 ATT-1「pic.png」");
         let (block, _) = compact::block(&c, "摘要", &conv.messages, &super::super::evidence::app_reads).unwrap();
-        assert!(block.contains("ATT-1") && block.contains("重新拖入"));
+        assert!(block.contains("ATT-1") && block.contains("重新附入"));
         let mut mixed = history.clone();
         mixed.push(crate::gateway::Message { role: crate::gateway::Role::User, parts: vec![Part::ToolResult {
             call_id: "c".into(), output: "页图".into(), is_error: false, loaded: vec![], images: vec![image.clone()],

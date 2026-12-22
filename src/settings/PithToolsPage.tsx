@@ -20,7 +20,7 @@ const LEVELS: [PermLevel, string][] = [["never", "不给"], ["ask", "先问"], [
 const CLIENTS = [
   ["Claude", "~/Library/Application Support/Claude/claude_desktop_config.json"],
   ["ChatGPT", "Settings › MCP"],
-  ["Gemini", "~/.gemini/config/mcp_config.json"],
+  ["Gemini", "Customize › Connectors › Custom › Local MCP"],
 ] as const;
 
 /** 出错的小图标（原因放在悬停里，不上界面） */
@@ -132,7 +132,7 @@ export function PithToolsPage() {
             <div className="st-row pith-mcp-row" key={label}>
               <span className="st-k">{label}</span>
               <code className="st-path selectable">{location}</code>
-              <CopyButton label={label} text={label === "ChatGPT" ? toml : json} />
+              <CopyButton label={label} text={label === "ChatGPT" ? toml : label === "Gemini" ? command : json} />
             </div>
           ))}
         </div>

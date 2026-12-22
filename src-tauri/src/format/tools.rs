@@ -61,6 +61,8 @@ pub struct PathCtx<'a> {
     /// 是否限制在 Studio 内（MCP）
     pub studio_only: bool,
     pub check_write: &'a dyn Fn(&Path) -> Result<(), ToolErr>,
+    /// 在这段对话的项目文件夹里（能往论文旁边写）
+    pub in_project: &'a dyn Fn(&Path) -> bool,
 }
 
 /// 入库编号和 Studio 相对路径一样逐段核对，不跟软链接。
@@ -610,17 +612,17 @@ fn plan_save(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
 
 // ---------- 工具 3：format_apply / pith_format_apply ----------
 
-/// 新文件写到哪：论文旁边；论文是 Pith 存的副本（数据目录里、Studio 的 `Sources/`、`Library/` 和各处 `.pith/`）时写进
-/// `Studio/Projects/排版/`，不往存原件的地方放东西，站主也找得到
+/// 新文件写到哪：论文旁边；论文是 Pith 存的副本（数据目录里、Studio 的 `Sources/`、`Library/` 和各处 `.pith/`），
+/// 或者是附进对话、项目和 Studio 都管不着的文件时，写进 `Studio/Projects/Formatted/`（文件夹名一律英文，站主定）
 pub(crate) fn out_dir(ctx: &PathCtx<'_>, thesis: &Path) -> PathBuf {
     let parent = thesis.parent().unwrap_or(Path::new(".")).to_path_buf();
     let stored = if let Some(rel) = ctx.studio.rel(thesis) {
         let mut parts = rel.split('/');
         matches!(parts.next(), Some("Sources" | "Library")) || parts.any(|p| p == ".pith")
     } else {
-        parent.starts_with(ctx.data_dir)
+        parent.starts_with(ctx.data_dir) || !(ctx.in_project)(thesis)
     };
-    if stored { ctx.studio.projects().join("排版") } else { parent }
+    if stored { ctx.studio.projects().join("Formatted") } else { parent }
 }
 
 pub fn apply_plan(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {

@@ -938,6 +938,50 @@ exit "$status"
         assert_eq!(std::fs::read_dir(&project).unwrap().count(), 2);
     }
 
+    /// 附进对话的规范和论文：排版认 `ATT-n`；论文在项目外的写进 `Projects/Formatted/`，在项目里的写旁边，原稿都不动
+    #[test]
+    fn attached_thesis_is_formatted_without_touching_its_folder() {
+        use crate::format::{store::{SavedSpec, save_spec}, tests::sample_reqs};
+        use engine_word::samples as fixture;
+        let dir = crate::db::tests::temp_dir("env-format-attach").canonicalize().unwrap();
+        let state = AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+        let studio = state.studio();
+        let (desktop, project) = (dir.join("Desktop"), dir.join("thesis"));
+        for d in [&desktop, &project] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("论文.docx"), fixture::build_real_like().write().unwrap()).unwrap();
+        }
+        std::fs::write(desktop.join("规范.txt"), include_str!("../../../fixtures/agent/示例规范.txt")).unwrap();
+        save_spec(&studio, &SavedSpec { name: "学校".into(), saved_at: String::new(), docs: vec![], requirements: sample_reqs(), problems: vec![], legacy_id: None }).unwrap();
+        let attachments = [desktop.join("规范.txt"), desktop.join("论文.docx"), project.join("论文.docx")].iter().enumerate()
+            .map(|(i, p)| crate::chat::refs::Ref { kind: "file".into(), uid: format!("ATT-{}", i + 1), title: "附件".into(), path: Some(p.to_string_lossy().into_owned()), image: None }).collect();
+        let scope = crate::engines::Scope { files: None, decks: None, attachments };
+        let cancel = AtomicBool::new(false);
+        let env = ChatEnv {
+            state: &state, app: None, conversation: None, cancel: &cancel,
+            backfill: Box::new(|| {}), make_web: Box::new(|_| panic!("不该调 web")),
+            web: Default::default(), silent_web: Default::default(),
+            make_engine: Box::new(|| crate::engines::Caller {
+                catalog: Arc::new(crate::engines::Catalog::default()), resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, id))),
+                mathpix: Box::new(|| None), meter: None, images: dir.join("images"), ledger: Some("off".into()),
+            }),
+            engine: Default::default(), project: None, files: Some(Arc::new(crate::project::read::Files::new(vec![(project.clone(), true)]))), gate: None, undo: None,
+            pen: Default::default(), file_write: Default::default(), deck_entries: Default::default(), title: "测试".into(),
+        };
+        let run = |tool: &str, args: Value| env.pith(tool, &args, false, "test");
+        assert!(run("pith_format_spec", json!({"action":"read","docs":["ATT-1"]})).unwrap().data["docs"].as_array().is_some_and(|d| d.len() == 1));
+        assert!(run("pith_format_plan", json!({"action":"read","thesis":"ATT-9","spec":"学校"})).is_err());
+        for (id, home) in [("ATT-2", studio.projects().join("Formatted")), ("att-3", project.clone())] {
+            let read = run("pith_format_plan", json!({"action":"read","thesis":id,"spec":"学校"})).unwrap();
+            let plan = run("pith_format_plan", json!({"action":"save","thesis":id,"spec":"学校","sha256":read.data["sha256"],"draft":{}})).unwrap();
+            let made = run("pith_format_apply", json!({"plan":plan.data["plan"]})).unwrap();
+            assert_eq!(made.data["delivered"], true, "{}", made.text);
+            assert_eq!(std::path::Path::new(made.data["outputPath"].as_str().unwrap()).parent().unwrap(), home);
+        }
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 2, "桌面上不多出东西");
+        assert_eq!(std::fs::read(desktop.join("论文.docx")).unwrap(), fixture::build_real_like().write().unwrap());
+    }
+
     /// 普通对话的 `undo_round`：撤上一回写进 Studio 的那几行（草稿、交稿），交稿后照撤稿的规矩；
     /// 接着答的一回（ASK 卡之后）接着改同一份草稿并进原来那一条，中间被别家改过的另起一条
     #[test]

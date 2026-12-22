@@ -32,7 +32,7 @@ fn sample_raw_reqs() -> Vec<RawRequirement> {
     serde_json::from_value(v["requirements"].clone()).unwrap()
 }
 
-fn sample_reqs() -> Vec<extract::Requirement> {
+pub(crate) fn sample_reqs() -> Vec<extract::Requirement> {
     validate_requirements(sample_raw_reqs(), &sample_docs()).unwrap()
 }
 
@@ -58,7 +58,7 @@ fn write_thesis(dir: &Path, name: &str, pkg: Package) -> PathBuf {
 }
 
 fn direct_ctx<'a>(studio: &'a Studio, data_dir: &'a Path, resolver: tools::PathResolver<'a>) -> PathCtx<'a> {
-    PathCtx { studio, data_dir, resolve: resolver, studio_only: false, check_write: &|_| Ok(()) }
+    PathCtx { studio, data_dir, resolve: resolver, studio_only: false, check_write: &|_| Ok(()), in_project: &|_| true }
 }
 
 // ---------- 1. 摘录核对、编码与数值换算 ----------
@@ -252,7 +252,7 @@ fn spec_storage_name_rules_and_broken_detection() {
         legacy_id: None,
     };
     let path = store::save_spec(&studio, &saved).unwrap();
-    assert_eq!(path, studio.skills().join("pith-format/规范/示例-2026.json"));
+    assert_eq!(path, studio.skills().join("pith-format/specs/示例-2026.json"));
     let (loaded, assembled) = store::load_spec(&studio, "示例-2026").unwrap();
     assert!(store::save_spec(&studio, &saved).unwrap_err().to_string().contains("已存在"));
     assert_eq!(loaded, saved);
@@ -264,7 +264,7 @@ fn spec_storage_name_rules_and_broken_detection() {
     assert!(!assembled.lines.is_empty());
 
     // 外面手改坏了一份规范：列表标「损坏」，加载拒绝
-    let specs_dir = studio.skills().join("pith-format/规范");
+    let specs_dir = studio.skills().join("pith-format/specs");
     fs::write(specs_dir.join("手改坏了.json"), "{ not json").unwrap();
     let mut bad_setting = saved.clone();
     bad_setting.name = "设置坏了".into();
@@ -837,7 +837,7 @@ fn real_thesis_format_flow() {
     }
 }
 
-/// 论文是 Pith 存的副本（数据目录、Studio 的 Sources/、Library/）时，新文件写进 Studio/Projects/排版/，不放回存原件的地方
+/// 论文是 Pith 存的副本（数据目录、Studio 的 Sources/、Library/）时，新文件写进 Studio/Projects/Formatted/，不放回存原件的地方
 #[test]
 fn output_goes_to_projects_when_the_thesis_is_a_stored_copy() {
     let dir = std::env::temp_dir().join(format!("pith-format-out-{}", crate::common::new_uid().unwrap()));
@@ -847,14 +847,43 @@ fn output_goes_to_projects_when_the_thesis_is_a_stored_copy() {
         std::fs::create_dir_all(d).unwrap();
     }
     let resolve = |_: &str| -> Result<(std::path::PathBuf, Option<String>), tools::ToolErr> { unreachable!() };
-    let ctx = tools::PathCtx { studio: &studio, data_dir: &data, resolve: &resolve, studio_only: false, check_write: &|_| Ok(()) };
+    let ctx = tools::PathCtx { studio: &studio, data_dir: &data, resolve: &resolve, studio_only: false, check_write: &|_| Ok(()), in_project: &|_| true };
     let to = |p: std::path::PathBuf| tools::out_dir(&ctx, &p.join("论文.docx"));
-    let projects = studio.projects().join("排版");
+    let projects = studio.projects().join("Formatted");
     assert_eq!(to(studio.sources()), projects);
     assert_eq!(to(studio.library()), projects);
     assert_eq!(to(data.join("kb")), projects);
     assert_eq!(to(studio.projects().join("论文")), studio.projects().join("论文"));
+    // 附进对话的：在项目里就写旁边，在外面（桌面）的不往那儿写
+    assert_eq!(to(dir.join("Desktop")), dir.join("Desktop"));
+    let ctx = tools::PathCtx { in_project: &|_| false, ..ctx };
+    assert_eq!(tools::out_dir(&ctx, &dir.join("Desktop/论文.docx")), projects);
+    assert_eq!(tools::out_dir(&ctx, &studio.projects().join("论文/论文.docx")), studio.projects().join("论文"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn chinese_spec_folders_are_renamed_without_overwriting() {
+    let (_dir, studio, _data) = make_studio("format-rename-folders");
+    let skill = studio.skills().join("pith-format");
+    let put = |rel: &str, body: &str| {
+        let p = skill.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    };
+    put("规范/甲.json", "旧甲");
+    put("规范/.回收站/x/丙.json", "丙");
+    store::rename_folders(&studio).unwrap();
+    assert!(!skill.join("规范").exists());
+    assert_eq!(fs::read_to_string(skill.join("specs/甲.json")).unwrap(), "旧甲");
+    assert_eq!(fs::read_to_string(skill.join("specs/.trash/x/丙.json")).unwrap(), "丙");
+    // 两边都有：同名的不盖，别的挪过来
+    put("规范/甲.json", "又一份");
+    put("规范/乙.json", "乙");
+    store::rename_folders(&studio).unwrap();
+    assert_eq!(fs::read_to_string(skill.join("specs/甲.json")).unwrap(), "旧甲");
+    assert_eq!(fs::read_to_string(skill.join("规范/甲.json")).unwrap(), "又一份");
+    assert_eq!(fs::read_to_string(skill.join("specs/乙.json")).unwrap(), "乙");
 }
 
 #[test]
@@ -912,7 +941,7 @@ fn applying_never_follows_links_in_output_or_numbered_originals() {
     assert!(resolve("Library/链接.docx").is_err());
     assert!(tools::resolve_original(&studio, thesis.clone(), &[studio.library()]).is_err());
 
-    let nested = studio.projects().join("排版");
+    let nested = studio.projects().join("Formatted");
     fs::create_dir_all(studio.decks()).unwrap();
     symlink(studio.decks(), &nested).unwrap();
     assert!(tools::apply_plan(&apply, &ctx).unwrap_err().to_string().contains("Decks"));

@@ -1,10 +1,10 @@
 // 输入框：/ 点名技能或用命令（/init 起项目，2.0.0），@ 点名以前的对话（2.0.0 第 11 期；打字筛）。等回答时字段里是「在想……」。
-// Enter 发送，Shift+Enter 换行。打 / 或 @ 作为第一个字也会弹出对应的单子。
+// 曲别针选本机文件（和拖进来一样）。Enter 发送，Shift+Enter 换行。打 / 或 @ 作为第一个字也会弹出对应的单子。
 // 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileImage, FileSpreadsheet, FileText, FileType, LayoutGrid, MessageCircle, Presentation, Plus, X } from "lucide-react";
+import { FileImage, FileSpreadsheet, FileText, FileType, LayoutGrid, MessageCircle, Paperclip, Presentation, Plus, X } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project } from "@/shared/ipc";
 import { Agent, Mark, skillMark } from "@/shared/marks";
@@ -98,10 +98,15 @@ export function Composer({
     if (busy || dropping) return;
     const names = Array.from(e.dataTransfer.files, (f) => f.name);
     if (!names.length) { nav.say("拿不到本机文件路径。"); return; }
+    await attach(() => api.chatAttachDrop(names));
+  };
+  /** 拖进来的、按钮选的都走这里；取消了什么也不动 */
+  const attach = async (from: () => ReturnType<typeof api.chatAttachPick>) => {
+    setMenu(null);
     setDropping(true);
     try {
-      const result = await api.chatAttachDrop(names);
-      if (locked.current) return;
+      const result = await from();
+      if (!result || locked.current) return;
       const merged = mergeAttachments(latestRefs.current, result.files);
       setRefs(merged.refs);
       const reason = result.errors[0] ?? merged.error;
@@ -310,6 +315,9 @@ export function Composer({
           )}
           <button className={`pith-ink ${menu === "@" ? "is-open" : ""}`} onClick={() => open("@")} aria-label="以前的">
             @
+          </button>
+          <button className="pith-ink" onClick={() => void attach(api.chatAttachPick)} disabled={dropping} aria-label="附件" title="附件">
+            <Paperclip size={15} strokeWidth={1.8} />
           </button>
         </div>
       )}

@@ -10,14 +10,17 @@ mod paragraphs;
 pub mod store;
 pub mod tools;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::path::Path;
 
 use crate::Studio;
 
-/// 启动时：一次性迁移旧数据目录 `format/` 里的规范进 Studio
+/// 启动时：以前的中文文件夹名改成英文，再一次性迁移旧数据目录 `format/` 里的规范进 Studio
 pub fn on_startup(data_dir: &Path, studio: &Studio) {
+    if let Err(e) = store::rename_folders(studio) {
+        eprintln!("{e}");
+    }
     if let Err(e) = store::migrate_legacy_rulesets(data_dir, studio) {
         eprintln!("迁移旧排版规范失败：{e}");
     }

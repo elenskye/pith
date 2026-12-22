@@ -19,9 +19,9 @@ use crate::agent::secret::{ApiKey, Secret};
 use crate::engines::{self, CALL_TIMEOUT, MAX_IMAGES, MAX_SIDE, SAVE_AS};
 use crate::{AppState, Studio, agent, common::err, gateway, project, studio_index};
 
-pub(super) const WRITE_NOTE: &str = "新文件存到 save_as（绝对路径或 Studio 相对路径，不能是已有文件）。不填就存进 Studio/Projects/Pith 引擎/。原文件不动。";
+pub(super) const WRITE_NOTE: &str = "新文件存到 save_as（绝对路径或 Studio 相对路径，不能是已有文件）。不填就存进 Studio/Projects/Pith Engine/。原文件不动。";
 pub(super) const MATHPIX_NOTE: &str =
-    "识别附件存到 save_as 指定的已有文件夹（绝对路径或 Studio 相对路径）。不填就存进 Studio/Projects/Pith 引擎/。";
+    "识别附件存到 save_as 指定的已有文件夹（绝对路径或 Studio 相对路径）。不填就存进 Studio/Projects/Pith Engine/。";
 const CLOUD_PATH: &str = "云端只能用 Studio 里的文件。";
 
 pub(crate) struct Catalogs {
@@ -358,7 +358,7 @@ impl Catalogs {
         let target = match save_as {
             Some(path) => Some((path, !mathpix)),
             None if writes || mathpix => {
-                let dir = project::roots::real(&studio.projects().join("Pith 引擎"));
+                let dir = project::roots::real(&studio.projects().join("Pith Engine"));
                 check_save_path(&home, &root, &dir, true)?;
                 Some((dir, false))
             }

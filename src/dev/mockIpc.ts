@@ -1466,6 +1466,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     files: (names as string[]).map((title) => ({ path: `/Users/mock/Downloads/${title}`, title, image: /\.(png|jpe?g|gif|webp|heic|heif|tiff?)$/i.test(title) })),
     errors: [],
   }),
+  chat_attach_pick: ({ paths }) => ({ files: (paths as string[]).map((path) => ({ path, title: path.split("/").pop(), image: /\.(png|jpe?g)$/i.test(path) })), errors: [] }),
   chat_attach_exists: ({ paths }) => (paths as string[]).map((p) => !p.includes("/missing/")),
   chat_attach_open: () => null,
   ...chatHandlers,
@@ -1480,6 +1481,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   // 系统对话框（@tauri-apps/plugin-dialog）：返回合成路径
   "plugin:dialog|open": (a) => {
     const o = (a.options ?? {}) as { directory?: boolean; multiple?: boolean; title?: string; filters?: unknown[]; defaultPath?: string };
+    if (o.title === "附件") return ["/Users/mock/Downloads/Lindqvist 2021 - Open data.pdf", "/Users/mock/Downloads/示例.png"];
     if (o.title === "插入图片") return "/Users/mock/Downloads/示例.png";
     if (o.title === "导入 .xmind") return ["/Users/mock/Downloads/导图示例.xmind", "/Users/mock/Downloads/课程笔记.xmind"];
     // 文献库「＋ 新建 › 入库文件…」（2.0.0 第 17 期）

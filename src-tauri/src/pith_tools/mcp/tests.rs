@@ -519,13 +519,13 @@ fn mcp_engine_respects_family_and_studio_and_writes_copies() {
         assert_eq!(result["isError"], false, "{result}");
         let output = studio
             .projects()
-            .join(format!("Pith 引擎/sample (txt_edit){suffix}.txt"));
+            .join(format!("Pith Engine/sample (txt_edit){suffix}.txt"));
         // 只看结构化数据的客户端也知道存到哪了
         assert!(
             result["structuredContent"]["saved"][0]
                 .as_str()
                 .unwrap()
-                .ends_with(&format!("Pith 引擎/sample (txt_edit){suffix}.txt")),
+                .ends_with(&format!("Pith Engine/sample (txt_edit){suffix}.txt")),
             "{result}"
         );
         assert_eq!(

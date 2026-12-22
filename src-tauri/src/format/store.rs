@@ -1,9 +1,9 @@
 //! 排版规范与计划的存储、旧数据一次性迁移。
 //!
-//! - 规范存在 `Studio/Skills/pith-format/规范/<名>.json`：经 `WriteGuard` 加锁、临时文件改名原子落盘，
+//! - 规范存在 `Studio/Skills/pith-format/specs/<名>.json`：经 `WriteGuard` 加锁、临时文件改名原子落盘，
 //!   读回时重新 `assemble` 和校验，外面手改坏的标「损坏」不用。
 //! - 计划存在 `数据目录/format/plans/<编号>.json`：只给本次排版用，不进 Studio。
-//! - 旧数据搬家：启动时把 `数据目录/format/<ULID>/ruleset.json` 转进 `Studio/Skills/pith-format/规范/`，
+//! - 旧数据搬家：启动时把 `数据目录/format/<ULID>/ruleset.json` 转进 `Studio/Skills/pith-format/specs/`，
 //!   搬完在旧目录留 `.migrated` 标记，下次不再搬；旧的运行记录不搬。
 
 use std::fs::{self, OpenOptions};
@@ -20,7 +20,11 @@ use super::extract::{self, Assembled, Certainty, DocMeta, Handling, Requirement}
 use super::planner::Draft;
 
 pub const SKILL_FOLDER: &str = "pith-format";
-pub const SPECS_DIR_NAME: &str = "规范";
+pub const SPECS_DIR_NAME: &str = "specs";
+/// 3.5.2 以前的中文名，启动时改过来（文件夹名一律英文，站主定）
+const OLD_SPECS_DIR: &str = "规范";
+const TRASH: &str = ".trash";
+const OLD_TRASH: &str = ".回收站";
 const LEGACY_MIGRATED_MARKER: &str = ".migrated";
 /// 规范名规则（照派生模板）：不能空、不含首尾空白、不以 `.` 开头、不含 `/` `\`、不含控制字符、限 60 字
 pub fn validate_spec_name(name: &str) -> Result<String, String> {
@@ -59,7 +63,7 @@ fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// 逐段检查 `Studio/Skills/pith-format/规范` 都是实际文件夹（不跟软链接）
+/// 逐段检查 `Studio/Skills/pith-format/specs` 都是实际文件夹（不跟软链接）
 fn specs_dir(studio: &Studio, create: bool) -> Result<Option<PathBuf>, String> {
     if !studio.root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err("Studio 请用实际文件夹。".into());
@@ -320,7 +324,7 @@ pub fn delete_spec(studio: &Studio, name: &str) -> Result<PathBuf, SpecLoadError
     let file_name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     match path.symlink_metadata() {
         Ok(m) if m.is_file() => {
-            let trash = dir.join(".回收站");
+            let trash = dir.join(TRASH);
             ensure_dir_no_symlink(&trash).map_err(|e| SpecLoadError::Failed(format!("建不了规范回收站：{e}")))?;
             let batch = trash.join(crate::common::new_uid().map_err(SpecLoadError::Failed)?);
             fs::create_dir(&batch).map_err(|e| SpecLoadError::Failed(format!("建不了规范回收目录：{e}")))?;
@@ -398,7 +402,7 @@ pub fn load_plan(data_dir: &Path, id: &str) -> Result<SavedPlan, SpecLoadError> 
     serde_json::from_slice(&bytes).map_err(|e| SpecLoadError::Broken(format!("排版计划损坏：{e}")))
 }
 
-// ---------- 旧数据一次性迁移（数据目录 format/<ULID>/ruleset.json → Studio 规范/） ----------
+// ---------- 旧数据一次性迁移（数据目录 format/<ULID>/ruleset.json → Studio Skills/pith-format/specs/） ----------
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -454,6 +458,37 @@ fn unique_spec_name(dir: &Path, base: &str) -> String {
         }
     }
     format!("{}-{}", base.chars().take(50).collect::<String>(), std::process::id())
+}
+
+/// 把以前的中文文件夹名改成英文。新名字已经有了就把里面的逐个挪过去，同名的留在原处不盖
+pub fn rename_folders(studio: &Studio) -> Result<(), String> {
+    let _guard = WriteGuard::take(studio)?;
+    let skill = studio.skills().join(SKILL_FOLDER);
+    let specs = skill.join(SPECS_DIR_NAME);
+    let real = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
+    if ![studio.skills(), skill.clone()].iter().all(|p| real(p)) {
+        return Ok(());
+    }
+    for (old, new) in [(skill.join(OLD_SPECS_DIR), specs.clone()), (specs.join(OLD_TRASH), specs.join(TRASH))] {
+        if !real(&old) {
+            continue;
+        }
+        let failed = |e: io::Error| format!("改不了排版规范的文件夹名：{e}");
+        if new.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+            fs::rename(&old, &new).map_err(failed)?;
+        } else if real(&new) {
+            for entry in fs::read_dir(&old).map_err(failed)? {
+                let entry = entry.map_err(failed)?;
+                let to = new.join(entry.file_name());
+                if to.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+                    fs::rename(entry.path(), to).map_err(failed)?;
+                }
+            }
+            // 还有没挪的就留着
+            let _ = fs::remove_dir(&old);
+        }
+    }
+    Ok(())
 }
 
 /// 启动时搬一次旧版 `数据目录/format/` 里的规范进 Studio；搬完留 `.migrated` 标记，下次不再搬。

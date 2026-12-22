@@ -65,7 +65,7 @@ impl ChatEnv<'_> {
         (images, notes.join("\n"))
     }
 
-    /// 排版工具的文件：`FILE-3`、`PDF-12`、项目里的文件、Studio 里的
+    /// 排版工具的文件：`ATT-1`、`FILE-3`、`PDF-12`、项目里的文件、Studio 里的
     fn format_path(&self, raw: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
         use crate::format::tools::{self, ToolErr};
         let studio = self.state.studio();
@@ -73,6 +73,11 @@ impl ChatEnv<'_> {
         let s = raw.trim();
         if s.is_empty() || s.contains('\0') {
             return Err(ToolErr::Invalid("文件路径不能为空。".into()));
+        }
+        if s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("ATT-")) {
+            let p = (self.engine.get_or_init(|| (self.make_engine)()).resolve)(s).map_err(ToolErr::Rejected)?;
+            let rel = studio.rel(&p);
+            return Ok((p, rel));
         }
         if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))
             && let Ok(n) = n.trim().parse::<i64>()
@@ -105,7 +110,7 @@ impl ChatEnv<'_> {
         {
             return Ok((path, Some(rel)));
         }
-        Err(ToolErr::Rejected(format!("找不到 {s}，或路径不在允许范围内（支持 FILE-n、PDF-n、项目文件或 Studio 里的文件）。")))
+        Err(ToolErr::Rejected(format!("找不到 {s}，或路径不在允许范围内（支持 ATT-n、FILE-n、PDF-n、项目文件或 Studio 里的文件）。")))
     }
 }
 
@@ -139,6 +144,10 @@ impl crate::pith_tools::Host for ChatHost<'_, '_> {
 
     fn resolve(&self, raw: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
         self.env.format_path(raw)
+    }
+
+    fn in_project(&self, path: &std::path::Path) -> bool {
+        self.env.files.as_deref().is_some_and(|f| path.canonicalize().is_ok_and(|p| f.inside(&p)))
     }
 
     fn check_write(&self, path: &std::path::Path) -> Result<(), crate::format::tools::ToolErr> {
