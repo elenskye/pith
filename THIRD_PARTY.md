@@ -1,6 +1,6 @@
 # 第三方依赖
 
-版本以 `Cargo.lock`、`pnpm-lock.yaml` 为准。目前供站主自用，不分发二进制；将来分发前复核许可证声明义务。
+版本以 `Cargo.lock`、`pnpm-lock.yaml` 为准，改依赖时一起改这里。目前供站主自用，不分发二进制；分发前要复核许可证声明义务。
 
 ## Rust · src-tauri
 
@@ -30,8 +30,6 @@
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 | 导入 XMind 8 老图的 content.xml；读取 Word 模板属性 | https://github.com/RazrFalcon/roxmltree |
 | encoding_rs（开发） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试造 GBK、Big5 样本 | https://github.com/hsivonen/encoding_rs |
 | zip（deflate） | 9.9.0 | MIT | 导图 .xmind 的拆包打包；测试拼带图的 EPUB | https://github.com/zip-rs/zip2 |
-
-本仓库的库（`crates/`，本项目自己的）：`zotero-import` 0.0.1、`pith-word` 0.3.0、`research-engine` 0.3.0、`concept-engine` 0.4.0。
 
 ## Rust · crates
 
@@ -72,7 +70,6 @@
 | typescript（开发） | 6.0.3 | Apache-2.0 | 类型检查 | https://www.typescriptlang.org |
 | @types/react / @types/react-dom / @types/node（开发） | 19.3.0 / 19.3.0 / 26.6.6 | MIT | 类型 | https://github.com/DefinitelyTyped/DefinitelyTyped |
 
-- `src/vendor/pith/`：从自己的 visual-atelier 按 tag 同步来的视觉方案，不是第三方，维护规矩见 [CLAUDE.md](CLAUDE.md) 规则 9。
 - 引文样式与语言文件（`src/cite/csl/`、`src/cite/locales/`）：citation-style-language 官方仓库，CC BY-SA 3.0，来源与哈希见 `src/cite/SOURCES.md`。
 - pdfjs-dist 随包资源（打包进 `dist/pdfjs/`，许可证文件一并复制）：Adobe CMap（BSD-3-Clause）、Foxit 标准字体（BSD-3-Clause）、Liberation 字体（GPL-2.0 + 字体例外，只用来显示 PDF，不影响 App 许可）、openjpeg / jbig2 / qcms wasm（BSD / MIT）、ICC 配置（CC0-1.0）、自带标注图标（Apache-2.0）。不带 PDF 脚本解释器；可选依赖 `@napi-rs/canvas`（MIT）只在 Node 里装、不进 App。
 - 夹具文字：`crates/concept-engine/fixtures/wealth/` 的英文来自 Project Gutenberg #3300（公有领域），见该目录 README。
@@ -82,7 +79,7 @@
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
 | engine-core、engine-pdf、engine-web、engine-txt、engine-excel、engine-word、engine-ppt | 1.6.0（git tag v1.6.0；feature 见[架构](docs/architecture.md#引擎)） | MIT（站主自己的，公开） | 文件读写、识别、联网、引擎工具运行、报价记账 | https://github.com/elenskye/agent-engine |
-| `@elenskye/engine-pdf-web`（阅读器套件） | 1.0.1（维护规矩见[引擎决定](docs/decisions/engine.md)） | UNLICENSED（站主自己的） | 阅读器的 PDF.js 视图、查找高亮、标注、目录、缩略图 | 本仓库 |
+| `@elenskye/engine-pdf-web`（阅读器套件） | 1.0.1 | UNLICENSED（站主自己的） | 阅读器的 PDF.js 视图、查找高亮、标注、目录、缩略图 | 本仓库 |
 | PDFium | chromium/8085（`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆，不进 Git） | BSD-3-Clause | engine-pdf 的 `pdfium` 特性（静态链接） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 
 agent-engine 带入的第三方依赖见它的 `THIRD_PARTY.md`。PDFium 静态库含 FreeType（FTL）、Abseil、ICU、HarfBuzz、AGG、Little CMS、OpenJPEG、zlib、libjpeg-turbo；分发前照 agent-engine 的 `THIRD_PARTY.md` 附上这些通知。

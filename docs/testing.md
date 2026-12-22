@@ -2,75 +2,75 @@
 
 ## 一条命令
 
-`pnpm check`（脚本见 package.json）。脚本备好 PDFium、核对已构建的阅读器套件。清理上限由 `PITH_TARGET_LIMIT_GB` 控制。另查 `cargo clippy --workspace --all-targets`，要 0 警告。
+`pnpm check`。它不含 clippy，另跑 `cargo clippy --workspace --all-targets`，要 0 警告。
 
-- **真调用引擎**：先在 agent-engine 仓库编好 release 版，运行 `ENGINE_BIN=<agent-engine>/target/release/engine pnpm check`。指定的二进制须至少与编进 Pith 的引擎同版。需要跳过真调用时设 `PITH_SKIP_ENGINE_TESTS=1`。
-- **快照测试**需要 git；确实没有的设 `PITH_SKIP_GIT_TESTS=1`。
+- 真调用引擎的测试要一个不比编进 Pith 的旧的 `engine`：在 agent-engine 编好 release 版，`ENGINE_BIN=<agent-engine>/target/release/engine pnpm check`。确实没有才设 `PITH_SKIP_ENGINE_TESTS=1`。
+- 快照测试要 git；没有的设 `PITH_SKIP_GIT_TESTS=1`。
 
 ## 约定
 
-- **临时目录**：`db::tests::temp_dir`、`PITH_DATA_DIR`，Studio 与 Trash 都在测试目录内；CLI 测试用临时家目录及假 npm。
-- **合成数据**：Zotero 用 `zotero_import::fixture`，整库用 `rich_library`（增功能须补非空样本），联网用虚构的示例市夹具；内存库用 `db::tests::memory_db`。
-- **不联网、不花钱**：开发版、测试、另指数据目录的包默认模拟模型、联网、Mathpix，不碰钥匙串；HTTP 用假服务。真窗口设 `PITH_REAL_MODEL=1`，密钥从界面填或用 `PITH_API_KEY_FILE` 指向 `~/Documents/Sandbox/personal-api-key/` 中的密钥文件（每行名字=密钥，不打印）。单测默认模拟本机向量与重排，开发版的空 `LLM/` 默认关闭本机服务。
-- **模拟模型**：改工具或流程时同步 `harness/brain.rs` 与 `src/dev/mockChat.ts`，触发词见代码。
-- **手动跑的**标 `#[ignore]`：真实副本、联网、Office、花钱。真实数据只读副本，终端只打印聚合数字。验收边界见[验收](decisions/acceptance.md)及 CLAUDE.md 规则 4。
+- 临时目录用 `db::tests::temp_dir`；Studio、Trash 也都在测试目录里。CLI 测试用临时家目录和假 npm。
+- 数据只用合成的：Zotero 用 `zotero_import::fixture`，整库用 `rich_library`，联网用虚构的示例市夹具。
+- 开发版、测试、另指数据目录的包默认模拟模型、联网、Mathpix，不碰钥匙串。真窗口要真接口设 `PITH_REAL_MODEL=1`，密钥从界面填或用 `PITH_API_KEY_FILE`（每行 名字=密钥，放 `~/Documents/Sandbox/personal-api-key/`，不打印）。
+- 本机向量和重排在单测里默认模拟；要真的设 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>`。
+- 改工具或流程时，模拟模型的两份一起改：`harness/brain.rs`、`src/dev/mockChat.ts`。
+- 要真实副本、联网、Office、花钱的标 `#[ignore]`，手动跑；真实数据只读副本，终端只打印聚合数字。边界见[验收](decisions/acceptance.md)和 CLAUDE.md 规则 4。
 
 ## 升级测试（每次加 migration 都靠它）
 
-Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `src-tauri/src/transfer/tests.rs`：
+在 `src-tauri/src/transfer/tests.rs`：守只增不删，合成库投影成每个旧版再升级，冻结的样本库（`src-tauri/fixtures/library-v*.json`，现到 v40）恢复再升级，真打开旧库验清库。例外的迁移要各写一个测试，名单见[约定](schema.md#约定)。
 
-1. `migrations_only_add` 守只增不删；例外迁移须单独验证（范围见[数据结构](schema.md#约定)）。
-2. `every_old_version_upgrades_to_latest`：合成库投影旧版再升级。第 33 版前核清库及设置迁值，此后核保留表和列逐行一致；升级后均验 App 可读。
-3. `frozen_fixtures_upgrade_to_latest`：冻结样本库当前到 v40；第 33 版起走恢复和升级，更早的直接升库（旧导出格式拒收），未冻结的由合成投影覆盖。
-4. `old_libraries_are_reset_keeping_settings`：真打开旧库，核 before-v33 备份、设置保留、旧文件未动，能继续入库和对话。
-
-**加新 migration 之前**先冻结当前版本：`cargo test -p pith --lib transfer::tests::freeze_fixture -- --ignored --exact`，提交生成的文件（用过的不改）。忘了先冻、migration 已加上的：`PITH_FREEZE_SCHEMA=<版本>` 把合成库投影到那一版再冻（小于 33 的导出自检会拒）。往 `rich_library` 补新表的数据，升级测试才测得到。
+1. **加 migration 之前**先冻结当前版本：`cargo test -p pith --lib transfer::tests::freeze_fixture -- --ignored --exact`，提交生成的文件；用过的不改。
+2. 忘了先冻、migration 已经加上的：`PITH_FREEZE_SCHEMA=<版本>` 把合成库投影到那一版再冻（小于 33 的不行）。
+3. 往 `rich_library` 补新表的非空样本，不补就测不到。
 
 ## `?mock` 和无头浏览器
 
-- `pnpm dev` → http://localhost:1430/?mock，假后端在 `src/dev/`，新增 Rust 命令时同步 `mockIpc.ts`；1430 被占用 `.claude/launch.json` 的 `web-mock-alt`（1432）。调阅读器：PDF 放 `local/samples/pdf/`，`?mock&pdf=/local/samples/pdf/<文件名>.pdf`。
-- 读书的页的 mock 是手写的两本小书（`src/dev/mockBook.ts`），文本层的命令结构变了一起改。
-- 无头截图：visual-atelier 的 `playwright-core`，`channel: "chrome"`，驱动 `?mock`；1280 × 800、900 × 560，亮暗各一遍；`reducedMotion: "reduce"` 下用 `document.getAnimations()` 查还在跑的动画。浏览器窗格在后台时截不到图，用无头。
-- **`?mock` 看不出的 bug**：不走 Rust、协议和事务，所以 `convertFileSrc`（资源协议）、事务和级联删除、权限、Tauri 事件、真的文件读写（Studio 里的原件、认回来）都看不出；PDF.js 页面上 Pith 的 `.page` 样式会串味；窗格里拖选不产生选区（要选区用 JS Range + pointerup）。每版末尾要在真窗口里点一遍。
+- `pnpm dev` → http://localhost:1430/?mock，假后端在 `src/dev/`；1430 被占用 `.claude/launch.json` 的 `web-mock-alt`（1432）。调阅读器：PDF 放 `local/samples/pdf/`，`?mock&pdf=/local/samples/pdf/<文件名>.pdf`。
+- 文本层的命令结构变了，手写的两本小书 `src/dev/mockBook.ts` 要一起改。
+- 截图：visual-atelier 的 `playwright-core`，`channel: "chrome"`，驱动 `?mock`；1280 × 800、900 × 560，亮暗各一遍；`reducedMotion: "reduce"` 下用 `document.getAnimations()` 查还在跑的动画。浏览器窗格在后台时截不到图，用无头。
+- **`?mock` 看不出的**：`convertFileSrc`、事务和级联删除、权限、Tauri 事件、真的文件读写、PDF.js 页面上 `.page` 样式串味；窗格里拖选也不产生选区（用 JS Range + pointerup）。所以每版末尾要在真窗口里点一遍。
 
 ## 手动跑的真模型驱动
 
-格式：`<环境变量> cargo test -p pith --lib <完整模块名> -- --ignored --exact --nocapture`。名字不带模块或不加 `--exact` 是子串过滤（`real_copy` 这类前缀会连带跑别的）。每个测试完整的环境变量写在它自己的文件头注释里：
+`<环境变量> cargo test -p pith --lib <完整模块名> -- --ignored --exact --nocapture`。不带模块名或不加 `--exact` 会按子串连带跑别的。各自的环境变量看驱动文件头。
 
-| 测试（完整模块名） | 管什么 |
+| 测试 | 管什么 |
 | --- | --- |
-| `chat::acceptance_app::real_app_acceptance` | 经模拟运行时的真 `AppHandle` 调真命令函数，走对话那条路；`PITH_SCENES=<场景,场景>` 一次跑几个场景（以代码里的 `SCENES` 为准）；不设 `PITH_REAL_MODEL` 用模拟模型把驱动走一遍（不花钱） |
-| `chat::acceptance::real_chat_acceptance` | 对话的真跑；`PITH_ROUNDS` 空着默认跑 `anthropic` 那一轮（真调用、花钱） |
-| `chat::acceptance::real_pdf_acceptance` | PDF 的真跑；`PITH_ROUNDS` 空着只建库（导入、读字、同步原文、补向量），不花钱、不要密钥 |
+| `chat::acceptance_app::real_app_acceptance` | 经真命令走整条对话，首选这个；`PITH_SCENES` 选场景。不设 `PITH_REAL_MODEL` 就用模拟模型走一遍，不花钱 |
+| `chat::acceptance::real_chat_acceptance` | 对话；`PITH_ROUNDS` 空着也会真调用、花钱 |
+| `chat::acceptance::real_pdf_acceptance` | PDF；`PITH_ROUNDS` 空着只建库，不花钱、不要密钥 |
 | `import::acceptance_intake::real_intake_acceptance` | 文献入库 |
-| `format::tests::real_thesis_format_flow` | 学校规范排版（`pith-format`）：`local/samples/real-thesis/` 的重庆大学规范（三份 .doc）和同一篇论文的草稿、终稿，走存规范、出计划、应用三步，写到 `local/tmp/p3-real/`；不花钱、不要环境变量 |
-| `word::tests::prepare_e2e_library` | 把 `ZOTERO_COPY_DIR` 的副本导进 `PITH_E2E_DIR`（必须不存在或是空的，不能是正式目录），Word 端到端用 |
-| `maps::tests::real_xmind_round_trip` | 站主的真图（`local/samples/xmind/`，不进 Git，只读）：导入再导出每个文件逐字节一样，每张画布转成 Markdown 再原样交回不变；不要环境变量 |
-| `activate::tests::real_activation_time` | 真本机服务下激活的用时；要 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>` |
+| `format::tests::real_thesis_format_flow` | 学校规范排版，用 `local/samples/real-thesis/`，写到 `local/tmp/p3-real/`；不花钱 |
+| `word::tests::prepare_e2e_library` | 把 `ZOTERO_COPY_DIR` 的副本导进 `PITH_E2E_DIR`（空目录），给 Word 端到端用 |
+| `maps::tests::real_xmind_round_trip` | 站主的真图（`local/samples/xmind/`，只读）导入再导出逐字节一样 |
+| `activate::tests::real_activation_time` | 真本机服务下激活的用时 |
 
-共同变量：`PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`（验收数据目录，放 `local/runs/<版本>/data`）、`ZOTERO_COPY_DIR`（副本）、`PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>`（真本机向量与重排）。其他变量读驱动文件头。
+验收数据目录 `PITH_ACCEPT_DIR` 放 `local/runs/<版本>/data`。月上限读 `PITH_ACCEPT_BUDGET`，默认 $5；`real_pdf_acceptance` 固定 $5。
 
-预算各驱动不一样（以代码为准）：
-
-| 驱动 | 上限 |
-| --- | --- |
-| `real_app_acceptance` | `PITH_ACCEPT_BUDGET`，默认 $18（这个数据目录的月上限） |
-| `real_chat_acceptance` | 写死 $20（网关的计量上限），不读 `PITH_ACCEPT_BUDGET` |
-| `real_pdf_acceptance` | 每一轮开始前查账本，已花到 $5 就停；轮内的计量上限仍是 $20，不读 `PITH_ACCEPT_BUDGET` |
-
-在真窗口里接着看（先退出正式版，数据和密钥用测试路径）：`PITH_DATA_DIR=<数据目录> PITH_REAL_MODEL=1 PITH_API_KEY_FILE=<密钥文件> /Applications/Pith.app/Contents/MacOS/pith`。
+在真窗口里接着看（先退出正式版）：`PITH_DATA_DIR=<数据目录> PITH_REAL_MODEL=1 PITH_API_KEY_FILE=<密钥文件> /Applications/Pith.app/Contents/MacOS/pith`。
 
 ## 真窗口
 
-先备好 PDFium（`bash scripts/pdfium.sh`，可用 `AGENT_ENGINE_DIR` 指引擎仓库；直接跑 `tauri` 命令不会像 `app:*` 那样先跑它），再用 `pnpm tauri build --debug --bundles app` 打出调试 `.app`，从包里启动 `target/debug/bundle/macos/Pith.app/Contents/MacOS/pith`，环境里设 `PITH_DATA_DIR` 为测试目录。测菜单栏再加 `PITH_TRAY=1`，在包里验证关窗口、恢复窗口和退出。用正本所在目录不可写的测试图做一处改动，验证 ⌘Q 存盘失败后回到主窗口，再从菜单栏退出。测开机自启时到设置 › 数据点开关，核对测试目录的 LaunchAgent 文件，可带 `--hidden` 重启检查隐藏启动。测完退出并删测试包。
+`bash scripts/pdfium.sh`（直接跑 `tauri` 命令不会先跑它），再 `pnpm tauri build --debug --bundles app`，从 `target/debug/bundle/macos/Pith.app/Contents/MacOS/pith` 启动，设 `PITH_DATA_DIR` 为测试目录。测完退出并删包。
 
-Word 端到端：用 `prepare_e2e_library` 备好临时数据目录，`PITH_DATA_DIR` 指它开 Pith；服务端口和令牌在 `<目录>/service.json`，`curl -H "Authorization: Bearer <令牌>" http://127.0.0.1:<端口>/v1/ping`，宏协议 `POST /v1/word`（格式见 `src-tauri/src/word/bridge.rs` 文件头）。先备份站主自己的桥接脚本（`~/Library/Application Scripts/com.microsoft.Word/Pith-bridge.sh`、`Pith.scpt`，测试用的 Pith 安装时会改连测试目录），测完放回去。看排版结果：`bash scripts/word-pdf.sh <.docx> <输出目录>` 用 Mac Word 导出 PDF、逐页渲染、标空白页；Word 是沙盒应用，第一次往某目录写会弹授权，所以固定一个输出目录。只渲染已有 PDF：`swift scripts/pdf-pages.swift <in.pdf> <输出目录>`。
+- 菜单栏：加 `PITH_TRAY=1`，验关窗口、恢复、退出。
+- 存盘失败：用正本所在目录不可写的导图改一处，⌘Q 应留在主窗口，再从菜单栏能退出。
+- 开机自启：在 设置 › 数据 点开关，看测试目录里的 LaunchAgent 文件；`--hidden` 重启查隐藏启动。
+
+Word 端到端：
+
+1. 先备份站主的桥接脚本（`~/Library/Application Scripts/com.microsoft.Word/` 的 `Pith-bridge.sh`、`Pith.scpt`）：测试用的 Pith 安装时会改连测试目录，测完放回去。
+2. `prepare_e2e_library` 备好目录，`PITH_DATA_DIR` 指它开 Pith。端口和令牌在 `<目录>/service.json`：`curl -H "Authorization: Bearer <令牌>" http://127.0.0.1:<端口>/v1/ping`；宏协议 `POST /v1/word`，格式见 `src-tauri/src/word/bridge.rs` 文件头。
+3. 看排版：`bash scripts/word-pdf.sh <.docx> <输出目录>`，用 Mac Word 导出、逐页渲染。Word 是沙盒应用，第一次往某目录写会弹授权，所以固定一个输出目录。只渲染已有 PDF：`swift scripts/pdf-pages.swift <in.pdf> <输出目录>`。
 
 ## MCP 和 Studio
 
-- 先用测试目录打开一次 GUI 建库。从脚本客户端连接 `PITH_DATA_DIR=<测试目录> <pith路径> --mcp`，在标准输入逐行发 JSON-RPC。发 `initialize`（带 `clientInfo.name`）、`notifications/initialized`、`tools/list`（默认开关见[架构](architecture.md#pith-工具与-mcp)），再用 `tools/call` 存笔记和对话摘要。用该家开关重复列工具和调用，退出 GUI 后再试本机入口。也可直接让客户端运行 Studio 里的 `pith-mcp`。
-- 用同一测试目录启动 `PITH_DATA_DIR=<测试目录> <pith路径> --mcp-http 127.0.0.1:<端口>`。用脚本客户端在本机走 OAuth 发现、登记、授权和换令牌，回调设在 `127.0.0.1`。试用口自动同意配对。带 Bearer 令牌向 `/mcp` 发 `initialize`，后续请求带返回的 `Mcp-Session-Id`，再试列工具、读原文和存摘要。试用口不需要隧道。
-- 在测试 Studio 中添加、改名和删除笔记或对话文件，用 ⌘K 查索引。在盯着的入库文件夹里放入夹具，从别的屏回文献库看列表更新。要验真向量和相似笔记，给 GUI 和 MCP 进程设 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<带模型清单和 llmctl.sh 的 LLM 目录>`。
+先用测试目录打开一次 GUI 建库，MCP 自己不建库。
+
+- 本机：`PITH_DATA_DIR=<测试目录> <pith 路径> --mcp`，标准输入逐行发 JSON-RPC：`initialize`（带 `clientInfo.name`，按它认家）、`notifications/initialized`、`tools/list`、`tools/call`。退出 GUI 后再试一次。
+- 云端：`PITH_DATA_DIR=<测试目录> <pith 路径> --mcp-http 127.0.0.1:<端口>`，不要隧道，配对自动同意。脚本走 OAuth 登记、授权、换令牌（回调设在 `127.0.0.1`），再带 Bearer 向 `/mcp` 发 `initialize`，后面的请求带返回的 `Mcp-Session-Id`。
+- 盯文件：在测试 Studio 里加、改名、删笔记，用 ⌘K 查；往盯着的入库文件夹放夹具，从别的屏回文献库看列表。
 
 ## 性能探针
 
@@ -80,13 +80,11 @@ Word 端到端：用 `prepare_e2e_library` 备好临时数据目录，`PITH_DATA
 swiftc -O scripts/webkit-perf.swift -o /tmp/pith-wk && /tmp/pith-wk "http://localhost:1430/?mock&perf"
 ```
 
-小窗口会浮在最前面一两分钟（看不见的窗口 WebKit 会停动画帧）。`?perf` 量换配色的帧数、点下去到第一帧、超过 34 毫秒的帧（满帧 144 左右），`?perf=water` 只量外观页。整页水面（原生截图加 WebGL）小窗口里没有 Tauri，要在真 App 里量：打带探针的测试包（换包名、数据放临时目录），探针结果 POST 到本机 7788（`src/dev/perfProbe.ts`）：
+小窗口会浮在最前面一两分钟：看不见的窗口 WebKit 会停动画帧。`?perf` 量换配色，满帧 144 左右；`?perf=water` 只量外观页。整页水面（原生截图加 WebGL）要在真 App 里量：打带探针的测试包，结果 POST 到本机 7788（`src/dev/perfProbe.ts`），用完删掉包：
 
 ```bash
 pnpm tauri build --debug --bundles app --no-sign --config '{"identifier":"com.elenskye.pith.check","productName":"Pith Check","build":{"beforeBuildCommand":"NODE_ENV=development VITE_PITH_PERF=water pnpm exec vite build --mode development"},"bundle":{"macOS":{"signingIdentity":null}}}'
 open -n --env PITH_DATA_DIR=<临时目录> "target/debug/bundle/macos/Pith Check.app"
 ```
 
-用完删掉 `Pith Check.app`。
-
-脉页的帧数：开发版 `?mock&graph=3000&perf`，页角出帧数，`window.__maiPerf.frames` 有每帧的模拟、绘制毫秒。
+脉页：开发版 `?mock&graph=3000&perf`，页角出帧数，`window.__maiPerf.frames` 有每帧毫秒。

@@ -1,164 +1,111 @@
-# 数据库结构
+# 数据结构
 
-当前主库第 41 版，SQL 见 `src-tauri/migrations/`。迁移规则见 [CLAUDE.md](../CLAUDE.md) 规则 5。
+只写 SQL 和代码里看不出的语义、不变量、易误解的取值。表和列合起来的样子：`(cat src-tauri/migrations/*.sql; echo .schema) | sqlite3 :memory:`。迁移规则见 [CLAUDE.md](../CLAUDE.md) 规则 5 和[数据决定](decisions/data.md#migration-和设置键)。
 
 ## 数据放哪
 
-两个根：数据目录放库、派生数据和缓存；Studio 放站主的文件。
-
-- 数据目录：正式版 `~/Pith/`，调试构建 `~/Documents/Sandbox/Pith Dev/`，`PITH_DATA_DIR` 可覆盖（`src-tauri/src/paths.rs`）。
-- Studio：设置 `studio.home`；没设时正式版（发布构建、数据目录是 `~/Pith`）是 `~/Documents/Studio`，其余默认 `<数据目录>/Studio`（`src-tauri/src/studio.rs`）。正式目录的限制见[数据决定](decisions/data.md#两个根)。
+两个根：数据目录放库、派生数据和缓存（`paths.rs`），Studio 放站主的文件（`studio.rs`）。正式目录的限制见[数据决定](decisions/data.md#两个根)。
 
 ### 数据目录
 
-| 位置 | 内容 | 备份 / 整库导出 |
-| --- | --- | --- |
-| `library.db` | 主库，下面所有表；版本在 `PRAGMA user_version`，WAL，`foreign_keys = ON` | 备份带主库文件；整库导出不带文件，带转储的 `library.json` |
-| `search.db` | 派生：文献库 FTS（`docs`）、原文层（`kb_fts`、`kb_vecs`）、PDF 页文字索引（`pdf_fts`）、Studio 文件记录（`studio_files`）、词索引（`studio_fts`）、笔记向量（`studio_vecs`）和脉的线的原样写法（`studio_links`）；删了重建，不写 migration，以 `search` 名 ATTACH；启动时版本（`SEARCH_VERSION`）或文档集合对不上就重建 | 不带 |
-| `pdf-text.db` | 派生但识别贵：每份 PDF 每页的字（`files`、`pages`、`outlines`、`ocr_lines`），按文件 SHA-256 存（`files.status`：`reading` / `done` / `locked` 要密码 / `failed` 打不开 / `missing` 暂缺），同一文件的几个附件共用；`user_version`变了整个清空重读；以 `pdftext` 名 ATTACH；不和 `search.db` 合并是因为重建索引不该丢识别结果 | 不带 |
-| `cache/text/<前2位>/<sha256>.txt` | 从网页、本机文件原件抽出来的正文，能从原件重抽 | 不带 |
-| `chat-images/` | 给模型看的页图，按 SHA-256 存 | 不带（能从 PDF 重画） |
-| `backups/`、`exports/` | 自动备份、整库导出 | 不进表 |
-| `snapshots/<项目 uid>/…`、`snapshots/studio/` | 项目和 Studio 的影子 git 仓库；Studio 的撤回记录在 Studio 的 `.pith/log.jsonl` | 不带 |
-| `agent/usage.jsonl` | 用量账本（不在库里：恢复旧备份不抹掉花过的钱） | 不带 |
-| `agent/usage-held.jsonl`、`agent/usage.lock` | 各进程正在路上的占额（每行一笔：进程号、进程内编号、金额、用途、时间）和它的排他文件锁，App 和本机 MCP 共用，见[模型网关](architecture.md#模型网关) | 不带 |
-| `format/plans/` | 学校规范排版（`pith_format_plan`）的计划（规范在 Studio `Skills/pith-format/规范/`） | 不带 |
-| `intake/` | 拖进来拿不到路径的入库文件暂存 | 不带 |
-| `mcp-tunnel.pid` | 正式版云端 MCP 的 `cloudflared` 进程号 | 不带 |
-| `service.json` | Word 本机服务的端口和令牌，0600 | 不带 |
-| `Trash/` | 只在非正式版：永久删除的原件放这里（正式版进系统废纸篓） | 不带 |
-
-旧数据目录若有 `snapshots/studio/rounds.json`，原文件留存，不参与新的日志读取和撤回；无法可靠地把重叠的技能快照追溯成 Studio 日志。影子仓库及现有 Studio 日志照常使用，无需数据库迁移。
+| 位置 | 要知道的 |
+| --- | --- |
+| `library.db` | 主库，唯一进备份的东西；整库导出不带库文件，带转储 `library.json` |
+| `search.db` | 派生，ATTACH 成 `search`：文献库、原文层、PDF、Studio 的索引，脉的线的原样写法。删了重建；结构变了加 `SEARCH_VERSION`，不写 migration |
+| `pdf-text.db` | 派生但识别贵，ATTACH 成 `pdftext`，按文件 SHA-256 存每页的字。和 `search.db` 分开，免得重建索引丢识别结果；结构变了加 `VERSION` 会整个清空重读 |
+| `cache/text/`、`chat-images/` | 抽出的正文、给模型看的页图，能从原件重做 |
+| `snapshots/` | 项目和 Studio 的影子 git 仓库；撤回记录在 Studio 的 `.pith/log.jsonl` |
+| `agent/usage*` | 用量账本、在途占额和锁。不在库里：恢复旧备份不能抹掉花过的钱 |
+| `format/plans/`、`intake/` | 学校排版的计划；拖进来拿不到路径的入库文件暂存 |
+| `Trash/` | 只在非正式版：永久删除的原件放这里（正式版进系统废纸篓） |
 
 ### Studio
 
-| 路径 | 放什么 |
-| --- | --- |
-| `Library/<条目号>/<作者 年份 题名>.<扩展名>` | 文献原件（`originals.rs`）；没有父条目的附件在 `Library/a<附件 id>/`。库里记在 `attachments.path` |
-| `Sources/Web/<主机名>/<标题>.html` + 同名 `.assets/` | 取回的网页和它的图（`sources.rs`）。库里记在 `web_pages.path`、`web_images.path` |
-| `Sources/` 下别的（如 `Sources/Files/`） | 站主和各家放的原件，原文层原地读、不复制（跳过隐藏文件、`.assets/`、软链接）。库里记在 `kb_files`（`path` 绝对路径，`copy_path` 相对 Studio）；从文件里抽出的图放同名 `.assets/`，记在 `kb_images.path` |
-| `Chats/Pith/<日期> <标题> <uid 后 6 位>.md` | Pith 的对话全文（`chat/export.rs`）。头部 `id`、`client`、`model`、`created`、`updated`、`title`、`sources`、`notes`；库里记在 `conversations.path` |
-| `Chats/<家>/<saved 日期> <标题>.md` | 外部各家的对话摘要（`pith_save_chat`）。按客户端分家（Claude、ChatGPT、Gemini、AGY、Muse、Other）。头部 `id`、`title`、`client`、`model`、`started`（有才写）、`saved`、`updated`、`sources`、`notes`、`link`（有才写），正文是摘要 |
-| `Skills/<名字>/SKILL.md` | 站主的技能，平铺 |
-| `Projects/` | 新建项目的默认位置；项目根的 `.pith/project.json` 记着项目 `uid` |
-| `LLM/` | 本机服务（向量、重排）的模型、清单、`llmctl.sh`，归站主，Pith 只读 |
-| `CLI/` | 命令行工具：`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
-| `Notes/` | Markdown 笔记，见[写法](decisions/data.md#笔记) |
-| `Decks/<名>/` | 演示文稿，一个文件夹一份（文件见下面[演示文稿的文件](#演示文稿的文件)）。只有受控层能写。进 Studio 索引：两份 `.md` 和版号最大的那份 .pptx |
-| `Reports/<名>/` | 报告，一个文件夹一份（文件见下面[报告的文件](#报告的文件)）。进 Studio 索引 |
-| `Maps/<名>/` | 思维导图，一张一个文件夹（字段详见下面[导图正本](#导图正本)）。进 Studio 索引的只有 `Maps/<名>/content.json`（文件夹里别的文件、`.md` 都不算），外加顶层单个 `Maps/<名>.json` 作兼容入口，两种的导图名都是 `<名>`；只取 `title`、`text`、`content`、`labels` 的字，真主题的 `pith.refs` 写成 `[P12]` 成线；供脉和激活用，普通的 Studio 搜索不找它 |
-| `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
-| `.pith/write.lock` | GUI 和 MCP 进程共用的 Studio 写锁 |
-| `.pith/log.jsonl` | Studio 写入及撤回日志（含设置和 Agent 的技能写入，`kind: skill`）。每行一项操作，路径对应内容哈希，删除用 `null`。技能删除记录的 `skill_manual` 为删除前是否关掉「自己用」，缺省时不改名单。超过 4 MiB 时下次写之前换成 `log.1.jsonl`（旧的只留这一份，读的时候接在前面） |
-| `.pith/reports.lock` | 报告排版、读回共用的锁（`flock`），见[报告的文件](#报告的文件) |
-| `.pith/ids.json` | 笔记和对话摘要的每日序号，见[编号规则](decisions/data.md#笔记和对话摘要编号) |
-| `.pith/placed.json` | Pith 放过的内置文件（原生模板、内置技能、默认母版）：相对路径 → 放进去那份的 SHA-256，见[模板](decisions/report.md) |
+各文件夹归谁、Agent 能做什么见 Studio 根的 `CLAUDE.md`；下面是库和索引怎么对上它。
 
-导出范围见[整库导出和恢复](decisions/data.md#整库导出和恢复)。
-- 上表的固定文件夹、`Library/<条目号>/` 和它下面放资源的子文件夹逐级须是实际文件夹：哪一级是软链接就不往里建、不写、不改名、不删（`studio::real_dirs`、`real_chain`）。Studio 根自己可以是软链接。
+| 路径 | 要知道的 |
+| --- | --- |
+| `Library/<条目号>/` | 文献原件；没有父条目的附件在 `Library/a<附件 id>/`。`attachments.path` |
+| `Sources/Web/` | 取回的网页，图在同名 `.assets/`。`web_pages.path`、`web_images.path` |
+| `Sources/` 其他 | 原文层原地读，跳过隐藏文件、`.assets/`、软链接。`kb_files`；抽出的图记在 `kb_images.path` |
+| `Chats/Pith/`、`Chats/<家>/` | 前者是对话全文（`conversations.path`，头部字段看 `chat/export.rs`），后者是外部各家的摘要（头部字段看 `pith_save_chat`） |
+| `Notes/` | 见[笔记](decisions/data.md#笔记) |
+| `Reports/<名>/`、`Decks/<名>/`、`Maps/<名>/` | 一个文件夹一份，格式见下面三节。`Decks/` 只有受控层能写 |
+| `Projects/` | 新项目的默认位置，不进索引；项目根的 `.pith/project.json` 记着项目 `uid` |
+| `.pith/log.jsonl` | 写入和撤回的日志；超过 4 MiB 轮转，只留一份旧的，更早的撤不了 |
+| `.pith/placed.json` | Pith 放过的内置文件（路径 → SHA-256），用来分清旧版内置和站主自己的同名文件，见[模板](decisions/report.md) |
+| `.pith/ids.json` | [笔记和摘要的编号](decisions/data.md#笔记和对话摘要编号) |
+| `.pith/*.lock`、`.pith/locks/` | Studio 写锁、报告锁、每份演示稿一把锁，App 和 MCP 进程共用 |
+
+固定文件夹、`Library/<条目号>/` 和它下面放资源的子文件夹逐级须是实际文件夹：哪一级是软链接就不往里建、不写、不改名、不删（`studio::real_dirs`、`real_chain`）。Studio 根自己可以是软链接。
 
 ### 导图正本
 
-- `content.json`：XMind 的 sheet 数组（一张画布一项，`rootTopic` → `children.attached` / `detached` / `summary`），和 `.xmind` 包里的同一份。导入时一字不改；Pith 写过以后是一行紧凑的写法（空白不留），认不得的字段、键的顺序、重复键、数字和带转义字符串的原样写法都留着，改一处只动那一处（`maps/ojson.rs`）。存、导入、Agent 写之前查结构：每张画布有中心主题；主题是对象、`id` 非空且画布内不重复；`children` 是对象，`attached`、`detached`、`summary` 必须是主题数组，其他键的数组也按主题检查，其余值原样保留；概要的 `topicId` 指得到主题；主题最深 200 层。
-- 图片在 `resources/`：Pith 插的按内容 SHA-256 前 10 字节（20 位十六进制）起名，同一张图只存一份；导入的照包里的相对路径，可带子文件夹。正本里写 `xap:resources/…`。从 `.xmind` 导入的另带着包里别的文件（`metadata.json`、`manifest.json`、`content.xml`、`Thumbnails/`、认不得的），导出时原样装回。
-- 样式值（`style.properties`）一律写字符串，数字字号、边框粗细、线宽存为带 `pt` 的字符串，数字字重存为无单位的字符串；读时数字、字符串都认。真 XMind 文件的样式值都写作字符串，照此写以免导出后 XMind 不认。
-- 画布选项用 XMind 自己的字段：
-  - 分支自由布局：sheet 的 `topicPositioning`（`free` / `fixed`）；旧的 `pith.free` 照认，改了换成它。
+- `content.json` 就是 `.xmind` 包里的那份 sheet 数组。认不得的字段、键的顺序、重复键、数字和转义的原样写法都要留着，改一处只动那一处（`maps/ojson.rs`）；从 `.xmind` 带来的别的文件原样放着，导出时装回。
+- 存之前查结构（`maps/mod.rs`）：主题 `id` 非空且画布内不重复，概要的 `topicId` 指得到主题，最深 200 层。前端和 Agent 写的都过这一关。
+- 样式值（`style.properties`）一律写字符串（字号、线宽带 `pt`，字重不带单位），写成数字导出后 XMind 不认；读时两种都认。
+- 画布选项用 XMind 自己的字段，没动过的图一个键都不碰：
+  - 分支自由布局：sheet 的 `topicPositioning`（`free` / `fixed`）；旧图的 `pith.free` 照认，改了换成它。
   - 主题层叠：sheet 的 `topicOverlapping: "overlap"`，没有这个键就是不层叠；只在分支自由布局开着时有用。
-  - 同级对齐：中心主题 `style.properties["alignment-by-level"]`（`actived` / `inactived`；没写或 `inherited` 时看画布主题 `theme.centralTopic`）；子主题上的 `inherited` 原样留。组织结构图、时间线、鱼骨图不用它。
-  - 自动平衡：只对思维导图。中心主题 `structureClass` 是 `org.xmind.ui.map`（及顺时针、逆时针两种）为平衡，`org.xmind.ui.map.unbalanced` 为不平衡，这时 `rootTopic.extensions` 里 `provider` 为 `org.xmind.ui.map.unbalanced` 那条的 `right-number`（字符串）是右边的一级分支数；`right-number` 在任何结构下都读。
-  - 没动过的图这几个键一个不碰。
-- Pith 自己的在 sheet、主题的 `pith` 字段：画布的 `palette`（`ink` 纸墨 / `branches` 五色枝）、`background`、`compact`、`line`，画布挂的原文 `sources`（脉上原文点的 key：`item:<条目 uid>`、`source:<材料 uid>`，顺序就是界面上的编号 1、2、3）；主题的 `branchColor`、`fill`、`border`（语义色，样式里同时写当时的色值）、附着主题在 Pith 里拖过的位置 `position`、挂的原文编号 `refs`（`["P12", "W3"]`）。
-- 冲突稿：文件夹里多一个隐藏的 `.pith-conflict.json`（`{"from": "<原图名>"}`），不进索引、导出 `.xmind` 不带，改名时去掉。见[思维导图](architecture.md#思维导图)。
+  - 同级对齐：中心主题 `style.properties["alignment-by-level"]`（`actived` / `inactived`，XMind 就这么拼）；没写或 `inherited` 时看 `theme.centralTopic`。
+  - 自动平衡（只对思维导图）：中心主题 `structureClass` 是 `org.xmind.ui.map`（及顺、逆时针）为平衡，`org.xmind.ui.map.unbalanced` 为不平衡，右边的一级分支数是 `extensions` 里同名 `provider` 的 `right-number`（字符串）。
+- XMind 没有的放 sheet、主题的 `pith` 字段：画布的配色、背景、紧凑、线型、挂的原文 `sources`（脉上原文点的 key，顺序就是界面上的编号）；主题的 `branchColor`、`fill`、`border`（语义色，样式里同时写当时的色值）、拖过的 `position`、原文编号 `refs`（`["P12", "W3"]`）。
+- 冲突稿的文件夹里有隐藏的 `.pith-conflict.json`：不进脉、激活，导出不带，改名时去掉。
+- 索引只认 `Maps/<名>/content.json` 和顶层单个 `Maps/<名>.json`，供脉和激活用，普通的 Studio 搜索不找它。
 
 ### 报告的文件
 
-`Reports/<名>/` 一份报告一个文件夹（`reports/`，为什么这样存见[报告决定](decisions/report.md)）：
+- 稿件是 `大纲.md`（YAML 头、按顺序链到各章）、各章 `.md`、`参考文献.md`、`images/`；成品 `<名>-vN.docx`，站主改的就是它。
+- `.pith/pristine/` 是刚排出来的原样副本，`.pith/record.json` 每版一条：
+  - `pristine_from`：没有自己留底的另存稿固定借哪一份。
+  - `read_back`：已读回的那份文件的 SHA-256，文件再变就要重读；读到一半的游标在 `reading`。
+  - `retired`：撤销过的最高版号，不复用。
 
-| 路径 | 放什么 |
-| --- | --- |
-| `大纲.md` | YAML 头（模板等）、按顺序链到各章、可写一行 `- 目录` |
-| 各章 `.md` | 一章一份，文件名随意，由大纲链接 |
-| `参考文献.md` | 引用的条目，章里的引用照它核对 |
-| `images/` | 章里引的图 |
-| `<名>-vN.docx` | 排出来的第 N 版，站主在 Word 里改的就是它 |
-| `.pith/pristine/<名>-vN.docx` | 这一版刚排出来的原样副本（真复制，不硬链接） |
-| `.pith/record.json` | 每版一条，在 `versions[]` 里，见下 |
-
-`record.json` 的 `versions[]` 记录每版的模板血缘、各章内容哈希和 Word 段号范围、留底与读回状态。无独立留底的另存稿用 `pristine_from` 固定借用的留底；`read_back` 绑定已读回的文件 SHA-256（旧 `wfp` 值须重读），分页读回的游标存在 `reading`。撤销的最高版号 `retired` 不复用。
+为什么这样存见[报告决定](decisions/report.md)。
 
 ### 演示文稿的文件
 
-`Decks/<名>/` 一份稿一个文件夹（`decks/`，为什么这样存见[演示文稿的决定](decisions/deck.md)）：
+- `大纲.md`、`设计说明.md`，成品 `<名>-vN.pptx`。`.pith/` 里 `pristine/` 是留底，`draft/` 是草稿各次修订（给模型的名字是 `Decks/<名>/草稿-r<N>.pptx`）和起草时的底稿副本，`text/` 是改 `.md` 之前的原文，`out-<日志编号>/` 只在撤交稿途中有。
+- `record.json` 坏了或缺键时另存成 `record-<编号>.bad`，草稿挪到 `draft-<编号>.bad/`，不清理：
+  - `pristine_sha`（留底）和 `published_sha`（交稿）分开记，撤交稿只按后者核对。
+  - `missed_base`：交稿中断期间底稿变过，读回后清除。
+  - `retired`、`revisions`：版号、修订号的高水位，不复用。
+  - `pending`、`renaming`、`rename_log`、`index_from`、`previous_names`：提交和改名中断后接着做用的，别当多余字段删。
+  - 最近 5 版交稿和最近 5 份丢弃的草稿留着，供撤销。
 
-| 路径 | 放什么 |
-| --- | --- |
-| `大纲.md`、`设计说明.md` | Agent 写的大纲和这份稿的设计规矩 |
-| `<名>-vN.pptx` | 交出来的第 N 版，站主在 PowerPoint 里改的就是它 |
-| `.pith/pristine/<名>-vN.pptx` | 这一版刚交出来的原样副本 |
-| `.pith/draft/r<N>.pptx` | 草稿第 N 次修订；给模型的名字是 `Decks/<名>/草稿-r<N>.pptx` |
-| `.pith/draft/base-r<N>.pptx` | 以 rN 起草时底稿的副本 |
-| `.pith/text/<日志编号>` | 写 `.md` 之前的原文，撤销用 |
-| `.pith/out-<日志编号>/` | 撤交稿时临时挪出来的成品，核对完就没了 |
-| `.pith/record.json` | 见下；坏了或缺键时另存成 `record-<编号>.bad`，草稿挪到 `draft-<编号>.bad/` |
-
-`record.json`：
-- `versions[]` 区分留底哈希 `pristine_sha` 与交稿哈希 `published_sha`，后者专供撤稿核对；`missed_base` 记中断交稿时发生变化的底稿，读回后清除。读回和借留底的约定同报告，`draft` 保留最近 5 版交稿的草稿链。
-- `draft` 记当前修订及撤销链，底稿副本与 SHA-256 绑定；修订及交稿日志编号用于撤销。
-- 文件夹名与 `name` 不同即外部改名；`renaming`、`rename_log`、`index_from` 支持中断恢复，`previous_names` 用于晚到的旧名文件。
-- `retired`、`revisions` 是不可复用的版号、修订号高水位；`pending` 供提交中断恢复，`discarded` 留最近 5 份丢弃草稿。
-
-每份稿的锁是 `.pith/locks/deck-<稿名 SHA-256 前 16 位>.lock`（Studio 的 `.pith/`，`flock`）；日志的 `kind` 是 `deck`。
+为什么这样存见[演示文稿的决定](decisions/deck.md)。
 
 ## 表的地图（53 张）
 
-主库第 41 版共 53 张应用表（不算 SQLite 自己的 `sqlite_*`，`db.rs` 的测试数着）；整库导出剔掉过程表 `import_queue`、`library_steps`，是 51 张。
+整库导出剔掉过程表 `import_queue`、`library_steps`，是 51 张。名字看不出用途的：
 
-- 文献库：`items`、`item_fields`、`creators`、`item_relations`、`collections`、`collection_items`、`collection_attachments`、`collection_notes`、`tags`、`item_tags`、`attachment_tags`、`note_tags`、`annotation_tags`、`files`、`attachments`、`notes`、`annotations`、`reader_states`、`duplicate_dismissals`、`signatures`
-- 本机 PDF 阅读位置：`local_reader_states`（按内容哈希）
-- 本机 MCP 的撤销步：`library_steps`（按真实写入先后收步，见[文献库](architecture.md#文献库入库备份)）
-- 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`item_openalex`、`library_watch`、`import_queue`、`field_sources`、`settings`
-- Pith 工具：`tool_access`（按家族、工具的开关）、`tool_calls`（累计调用）、`tool_clients`（客户端家族与连接记录）。Pith 写权限另存 `agent.permissions`；三表随库导出恢复。
-- 对话：`conversations`、`messages`、`chat_asks`、`chat_evidence`、`chat_summaries`、`prompts`
-- 原文层：`knowledge_bases`、`kb_materials`、`passages`、`kb_files`、`kb_images`、`web_pages`、`web_blocks`、`web_images`
-- 文本层（书）：`concept_texts`、`concept_units`、`concept_paragraphs`、`concept_alignments`、`concept_aligned_pairs`
-- 项目：`projects`、`project_folders`
-
-## 设置键
-
-| 键 | 内容 |
-| --- | --- |
-| `chat.prompt` | 对话提示词正文。缺省、空串或等于两份退役默认中的一份时，读取内置默认。保存内置默认写空串 |
-| `model.slots` | 各用途格子的预设 ID（`chat`、`import`、`subagent_worker`、`subagent_member`、`subagent_auditor`、`map`、`reader`），`model.slots.chat` 指其中的 `chat` 字段。见[模型网关](architecture.md#模型网关) |
-| `agent.confront` | 对峙 Hook 开关（`"1"` / `"0"`），缺省为开。见[Agent 循环和对话](architecture.md#agent-循环和对话) |
-| `mcp.remote.on` | 云端 MCP 开关，缺省为开 |
-| `mcp.remote.host` | 云端 MCP 域名 |
-| `mcp.remote.auth` | OAuth 已登记的客户端与授权，刷新令牌只存哈希。恢复时沿用当前库的值，见[恢复规则](decisions/data.md#整库导出和恢复) |
-| `skills_seeded` | 已补的自带技能，JSON 数组，每项 `<Studio 路径>|<技能名>|<种入时内容的 SHA-256>`；只有前两段的旧记录照认。见[技能](architecture.md#技能) |
-| `agent.permissions` | Pith 写工具的档（JSON：工具名 → `Never` / `Ask` / `Auto`）；旧工具名读成新名，保存时清掉退役的。缺的取默认（能撤的 Auto，不能撤的 Ask）。见[工具权限](architecture.md#工具权限) |
+- 文献库：`files` 只按内容去重；`field_sources` 每个字段谁填的；`item_openalex` 参考文献，脉画论文引用线用；`local_reader_states` 没入库的 PDF 读到哪；`library_steps` MCP 改库的撤销步。
+- 原文层：`knowledge_bases`（只有一行「原文」，`kb_id` 都指它）→ `kb_materials` → `passages`（`[P12]`）；`web_pages` → `web_blocks`（`[W12]`）；来源是本机文件的记在 `kb_files`。
+- 文本层（书）：`concept_*`，名字是以前的，见[不改的旧名](decisions/data.md#不改的旧名)。
+- 对话：`chat_asks` 问题卡，`chat_evidence` 证据账，`chat_summaries` 压缩摘要；`prompts` 是「/」单子里存下的提示词，和对话的系统提示词（设置 `chat.prompt`）无关。
+- 工具：`tool_access` 只管 Pith 自有工具给各家的开关；引擎工具的开关在引擎那边，Pith 自己写工具的档在设置 `agent.permissions`。
 
 ## 约定
 
-- 主键整数 + 文本 `uid`（ULID，26 位，按时间可排序）。表之间用整数关联；Word 引文（CSL id）、整库导出、项目文件夹里的记录只认 `uid`。
-- 全部 `STRICT`；时间是 UTC ISO 字符串，精确到毫秒（`YYYY-MM-DDTHH:MM:SS.mmmZ`），Zotero 导入的时间保留原值（`.000Z`）；枚举值在 Rust 里校验，不用 CHECK。
-- 库里记的 Studio 位置（`attachments.path`、`web_pages.path`、`web_images.path`、`kb_files.copy_path`、`kb_images.path`、`conversations.path`）一律相对 Studio；站主在 Finder 里改名、挪动后认回来时更新。`size` 列是那份文件的字节数（认回来先比大小）。`kb_files.path` 是同一份原件的绝对路径。
-- 回收站：`items`、`collections`、`attachments`、`notes`、`annotations` 的 `deleted_at` 只写在直接删的那一行，子附件、笔记随父条目隐藏，恢复父条目自动回来。
-- 条目常用字段提成列（排序、搜索、去重走列），全部原始字段另存 `item_fields`，Zotero 字段一个不丢；界面只显示提成列的字段。`items.source`：`zotero` / `bibtex` / `ris` / `csl-json` / `manual` / `lookup`（按 DOI/ISBN 新建）/ `kb`（仅旧数据）/ `intake`（入库）。
-- 非 Zotero 来源的字段映射成 Zotero 的名字；映射不到的以「格式:原名」进 `item_fields`（`bibtex:howpublished`、`ris:M3`、`csl:genre`）。`source_meta`（JSON，items、collections、attachments、notes、annotations 都有）装来源里没有对应列的原始数据（Zotero 的 `libraryID`、`version`、`relations`、附件的 `linkMode` 等；BibTeX/RIS/CSL 的 `raw`、`warnings`），保留来源身份及原值。
-- 附件 `kind`：`stored` / `linked_file`（已复制进 `Library/`，`original_path` 记原位置）/ `linked_url`（无文件）/ `embedded_image`（`note_id` 指向笔记）；`status`：`ok` / `missing`（文件缺失时 `sha256` 为空，条目照常导入；`Library/` 里找不到的也标 `missing`，回来了变回 `ok`）。`auto_name` 是程序上次起的文件名。`files` 表只用来按内容去重。
-- 标注位置和 Zotero 同格式（`position` JSON，PDF 坐标 pt），迁移不转换；App 新建的标注 `source_key`、`import_run_id` 为空。Pith 自己的种类是 `shape`（`rects` 一个外框，加 `shape` = rectangle / ellipse / line / arrow、`width`，直线和箭头另有 `points`）。
-- 阅读位置：`reader_states` 以附件号记，附件永久删除时级联删除；`local_reader_states` 以打开时实际 PDF 字节的 SHA-256 记，保存时淘汰到最近 1000 份。两表的 `state` 都是 Zotero 格式 JSON（`pageIndex`、`scale`、`top`、`left`、`rotation`），都随库备份、导出和恢复，⌘Z 不记。
-- `metadata_lookups.changes` 保留填空、冲突及确认状态。一条文献有几条记录时，详情和「待确认」视图（`metadata::latest`、`REVIEW_IDS`）用还算数的那条：doi.org / Open Library 那条只被之后同类的盖掉，OpenAlex 补旧插的那条被之后任何一条盖掉，挤不掉原来还待确认的；doi.org 那条还有待确认的字段，OpenAlex 不在这几处另起待确认。联网回来时站主已改了 DOI、条目进了回收站，查到的不写（`still_asked`）。设置键 `metadata.enabled`（没有 = 还没问过）、`metadata.auto`、`metadata.email`。`item_openalex` 存条目按 DOI 从 OpenAlex 取到的规范化 DOI（发请求时问的那个；脉画论文引用线只用和条目现在的规范化 DOI 对得上的记录）、`openalex_id`（`W…`，OpenAlex 未收录时为空，防止补旧重复查）、`refs`（JSON 数组：`referenced_works` 的 `W…` 列表）与 `fetched_at`，删条目时外键级联删除，⌘Z 不记它。
-- 字段来源 `field_sources.source` 优先级：站主（`user`）> 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。⌘Z 不记 `field_sources`、`import_queue`、`library_watch`、`library_steps`。
-- 原文层：只有一层，`knowledge_bases` 只留一行「原文」，`kb_materials.kb_id` 都指它（`kb::layer::home`）；材料没有暂存、没有「进哪个库」。`passages` 的编号 `AUTOINCREMENT`、永不重用（`kb_fts` 的 rowid、`kb_vecs` 都按它）。同一来源只有一份，`(source_kind, source_ref)` 去重在代码里做，没有外键。`source_kind` / `source_ref` 指向原来源；附件永久删除时改为 `attachment_gone`，块和物理页码留存。原件没了标 `kb_files.missing_at`，材料和段落留着。本机 PDF 的 `kb_files.meta.cut` 记段落切自哪份内容（SHA-256），和 `sha256` 不一样时旧段落不开原文件，等新内容读完重切。`passages.attachment_id` 不挂外键：附件删了块还在、物理页码照给，只是点不回阅读器。`kb_materials.chunking`：0 按空行切，1 引擎切。
-- Studio 索引（`search.db`）：`studio_files` 每份文件一行，`studio_links` 保留双链、出处编号和对话写出笔记的原样写法，脉现算时才解析。文件头部建立时间缺省用修改时间；笔记的 `supersedes` 多值以换行连接。报告、演示按文件夹归并，.pptx 只索引名字和时间。笔记的 `studio_fts` 中英标题、结论、正文分栏；`studio_vecs` 按路径和 `claim` / `answers` 两个槽位存。导图只供脉与激活。Studio 内容版本单独记录（`studio_content`），整遍扫完才更新，避免重算原文向量。
-- 笔记头部 `as_of` 的过期判断只认 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`，年份 1000–9999，月日照历法校验。写坏的按没填处理。见[激活](architecture.md#激活)。
-- 联网网页：同一网址同样内容只存一页（`(final_url, sha256)`）；块 id 就是回答里的 `[W12]`；`web_blocks.key` 是 engine-web 的段落编号，重抓内容变了是新的一页、同一段 `key` 不变。
-- 文本层：重新解析保持 `concept_texts` 的 id、uid 不变，换掉 `units` / `paragraphs`、重算对齐。对齐是派生的：`concept_alignments.algorithm` 比 App 旧就用两份文本重算。`concept_aligned_pairs` 一对多、多对一写成多行。
-- 对话：`messages.parent_id`（0 = 一支的开头，NULL = 老消息按位置接前一条）+ `variant` 表示重答的分支，`conversations.leaf_id` 是正在看的那一支。`messages.author` 给站主消息记 `you`，给助手回答记 `pith`。`conversations.skill`、`ref_uid` 两列只有旧对话有值，新对话不写；`ref_uid` 不再读。body 是 JSON，加字段不改表。`chat_evidence` 是派生的（回答存下时从 `transcript` 记）；表里是所有支的，「这一支读过的」从这一支的 `transcript` 现扫。压缩（`chat_summaries`）不改原消息，摘要块存下后不再变。
-- 项目身份由 `<项目根>/.pith/project.json` 的 uid 保持；认回与移除规则见[项目决定](decisions/project.md#项目)。
-- 入库：`import_queue` 是过程数据，整库导出不带，恢复后是空的；`found.recordPath` 记题录文件路径（解相对附件路径、盯文件夹判重）；`library_watch.since` 恢复时改成恢复的时刻。
-- `library_steps` 也是过程数据：整库导出不带，恢复时清空（备份里带着的行在整库复制前清掉）；最多留 100 行，超过 7 天的 App 启动时清。
-- 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读），如 `metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`。退役设置的处理见[数据决定](decisions/data.md#migration-和设置键)。
-- 特殊迁移：`0022` 重建 passages 保留编号；`0032` 退役旧事实调查；`0033` 清库只留设置（除旧引用计数，对话配置迁键）、提示词、签名，磁盘文件不动；`0037` 迁角色提示词与预设后删 roles；`0038` 合并原文层、保留原文段落编号。升级备份及测试见[数据决定](decisions/data.md#migration-和设置键)、[升级测试](testing.md#升级测试每次加-migration-都靠它)。
-- 备份是主库文件的副本。整库导出 `library.json` 是应用表的逐行转储（剔掉过程表 `import_queue`、`library_steps` 和 SQLite 内部表，51 张），格式随导出时的版本；选 JSON 的原因见[数据决定](decisions/data.md#整库导出和恢复)。Word 引文数据存于文档自身的 `urn:pith:citations:v1` 部件；引文控件 `pith:cite:<ID>`、正文书目控件 `pith:bibliography`。主库只提供 `items.uid` 与 CSL-JSON，宏和直接编辑必须识别同一数据格式。
+- 设置键、磁盘路径用过就不改名：旧库、旧备份、整库导出按名字读。
+- migration 只加不删的例外（`migrations_only_add` 跳过它们，各有自己的升级测试）：`0022` 重建 `passages`、`0032` 删旧事实调查、`0033` 清库（只留设置、提示词、签名）、`0037` 角色并进设置、`0038` 知识库并成一层原文。
+- 主键整数，另有文本 `uid`（ULID）。表之间用整数关联；Word 引文、整库导出、项目文件夹里的记录只认 `uid`。
+- 全部 `STRICT`；时间是 UTC ISO 字符串，精确到毫秒，Zotero 导入的保留原值（`.000Z`）；枚举值在 Rust 里校验，不用 CHECK。
+- 库里记的 Studio 位置一律相对 Studio，站主挪动后认回来时更新；例外是 `kb_files.path`（绝对路径，和 `copy_path` 指同一份）。
+- 回收站：`deleted_at` 只写在直接删的那一行，子附件、笔记随父条目隐藏，恢复父条目自动回来。查「没删的」要连父条目一起看。
+- 条目的列由 `item_fields` 推出，改字段只写 `item_fields`。非 Zotero 来源的字段映射成 Zotero 的名字，映射不到的记成「格式:原名」（`bibtex:howpublished`、`ris:M3`、`csl:genre`）；来源里没有对应位置的原始数据进 `source_meta`。`items.source = 'kb'` 只有旧数据有。
+- 附件 `kind` 为 `linked_file` 的也已复制进 `Library/`，`original_path` 只是原来的位置；`embedded_image` 的父是 `note_id`。`status = 'missing'` 不是错误，文件回来自动变回 `ok`。`auto_name` 是程序上次起的名字，和现在的文件名不同就是站主改过，不再动。
+- 标注的 `position` 和 Zotero 同格式（PDF 坐标 pt）；Pith 自己的种类只有 `shape`（`rects` 是外框，另有 `shape`、`width`，直线和箭头有 `points`）。
+- 阅读位置：`reader_states` 按附件号，`local_reader_states` 按打开时实际字节的 SHA-256，`state` 都是 Zotero 格式。
+- `metadata_lookups` 一条文献有几条时，详情和「待确认」要用同一个判定（`metadata::latest`、`REVIEW_IDS`）：OpenAlex 的记录挤不掉 doi.org / Open Library 还待确认的，也不在那几处另起待确认。联网回来先核对站主没改 DOI、条目没进回收站（`still_asked`）再写。设置 `metadata.enabled` 没有值是「还没问过」，不是关。
+- `item_openalex.doi` 是发请求时问的那个，和条目现在的 DOI 对不上就不用；`openalex_id` 空着是查过、没收录，防止重复查。
+- `field_sources` 优先级：站主 > 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。
+- ⌘Z 不记 `edit/undo.rs` 的 `SKIP` 里那些表；加了派生、过程、阅读状态这类新表要列进去。
+- 原文层：`passages` 的编号永不重用（`[P123]`、`kb_fts` 的 rowid、`kb_vecs` 都按它）。`(source_kind, source_ref)` 唯一由代码保证，没有约束。附件永久删除后来源改成 `attachment_gone`，块和页码留着；`passages.attachment_id` 因此不挂外键。`kb_files.meta.cut` 记本机 PDF 的段落切自哪份内容，和 `sha256` 不一样时旧段落不开新文件。`kb_materials.chunking` 是旧材料（0 按空行）和引擎切法（1）的分界，换切法会让旧编号对不上。
+- Studio 索引：`studio_links` 存原样写法，脉现算时才解析成点。`SEARCH_VERSION` 清空整个 `search.db`（连原文向量一起重算）；只变 Studio 内容规则的加 `studio_content` 的版本。
+- `as_of` 只认 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`，写坏的按没填处理。
+- 网页：`(final_url, sha256)` 只存一页；`web_blocks.key` 是 engine-web 的段落编号，内容变了是新的一页、同一段 `key` 不变。`web_pages.conversation_id` 只记第一段用到它的对话。
+- 书：重新解析保持 `concept_texts` 的 id、uid。对齐是派生的，`concept_alignments.algorithm` 比 App 旧就重算；一对多写成多行 `concept_aligned_pairs`。
+- 对话：`messages.parent_id` 0 是一支的开头，NULL 是老消息、按位置接前一条；`variant` 是重答的分支，`conversations.leaf_id` 是正在看的那一支。`author` 是 `you` / `pith`。`body` 是 JSON，加字段不改表。`conversations.skill`、`ref_uid` 只有旧对话有值。`chat_evidence` 含所有支，「这一支读过的」要从这一支的 `transcript` 现扫。
+- `library_steps` 只留 100 行、7 天。恢复整库后它和 `import_queue` 清空，`library_watch.since` 改成恢复的时刻（不把旧文件当新的收）。
+- Word 文档里的引文数据在自身的 `urn:pith:citations:v1` 部件，控件标签 `pith:cite:<ID>`、`pith:bibliography`；宏、桥、直接改 .docx 三处认同一格式。
