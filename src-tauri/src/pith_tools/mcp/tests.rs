@@ -520,6 +520,14 @@ fn mcp_engine_respects_family_and_studio_and_writes_copies() {
         let output = studio
             .projects()
             .join(format!("Pith 引擎/sample (txt_edit){suffix}.txt"));
+        // 只看结构化数据的客户端也知道存到哪了
+        assert!(
+            result["structuredContent"]["saved"][0]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("Pith 引擎/sample (txt_edit){suffix}.txt")),
+            "{result}"
+        );
         assert_eq!(
             fs::read_to_string(output).unwrap(),
             "This is the edited text.\n"

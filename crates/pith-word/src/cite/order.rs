@@ -58,8 +58,8 @@ pub(crate) enum Event<T> {
     Reference(NoteKey),
 }
 
-/// 每条注只排一次。正文里没有注码的注 Word 不显示（打开就丢，存盘时删掉），里面的引文不进顺序，只把注交回去报告。
-pub(crate) fn reading_order<T>(body: Vec<Event<T>>, mut notes: BTreeMap<NoteKey, Vec<T>>) -> (Vec<T>, Vec<NoteKey>) {
+/// 每条注只排一次。正文里没有注码的注 Word 不显示（打开就丢，存盘时删掉），里面的引文不进顺序，连同里面的引文交回去报告（没有引文的也在）。
+pub(crate) fn reading_order<T>(body: Vec<Event<T>>, mut notes: BTreeMap<NoteKey, Vec<T>>) -> (Vec<T>, BTreeMap<NoteKey, Vec<T>>) {
     let mut items = Vec::new();
     for event in body {
         match event {
@@ -67,6 +67,5 @@ pub(crate) fn reading_order<T>(body: Vec<Event<T>>, mut notes: BTreeMap<NoteKey,
             Event::Reference(key) => items.extend(notes.remove(&key).unwrap_or_default()),
         }
     }
-    let orphaned = notes.into_iter().filter(|(_, note)| !note.is_empty()).map(|(key, _)| key).collect();
-    (items, orphaned)
+    (items, notes)
 }

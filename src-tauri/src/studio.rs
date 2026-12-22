@@ -117,16 +117,16 @@ impl Studio {
     }
 }
 
-/// `path` 没有就建（只建这一层），有就须是实际文件夹（软链接、文件都不认）
-pub(crate) fn real_dir(path: &Path, label: &str) -> Result<(), String> {
+/// `path` 没有就建（只建这一层），有就须是实际文件夹（软链接、文件都不认）。交回是不是这次建的
+fn real_dir(path: &Path, label: &str) -> Result<bool, String> {
     use std::io::ErrorKind;
     let bad = || format!("Studio 的 {label} 须是实际文件夹。");
     match path.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(meta) if meta.is_dir() => Ok(false),
         Ok(_) => Err(bad()),
         Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::create_dir(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists && path.symlink_metadata().is_ok_and(|m| m.is_dir()) => Ok(()),
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && path.symlink_metadata().is_ok_and(|m| m.is_dir()) => Ok(false),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(bad()),
             Err(e) => Err(format!("建不了 Studio 的文件夹 {label}：{e}")),
         },
@@ -137,6 +137,11 @@ pub(crate) fn real_dir(path: &Path, label: &str) -> Result<(), String> {
 /// 从 `base` 往下逐级走到 `rel`（`/` 分隔）：每一级没有就建这一层，有就须是实际文件夹；交回最后一级。
 /// `base` 本身不查（Studio 根可以是软链接），没有就建
 pub(crate) fn real_dirs(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    real_dirs_noting(base, rel, &mut Vec::new())
+}
+
+/// 同 [`real_dirs`]，这次建的逐级记进 `made`（中途失败时也有，调用方好清掉）
+pub(crate) fn real_dirs_noting(base: &Path, rel: &str, made: &mut Vec<PathBuf>) -> Result<PathBuf, String> {
     if !base.is_dir() {
         std::fs::create_dir_all(base).map_err(|e| format!("建不了 Studio：{e}"))?;
     }
@@ -151,7 +156,9 @@ pub(crate) fn real_dirs(base: &Path, rel: &str) -> Result<PathBuf, String> {
         }
         label.push_str(part);
         dir.push(part);
-        real_dir(&dir, &label)?;
+        if real_dir(&dir, &label)? {
+            made.push(dir.clone());
+        }
     }
     Ok(dir)
 }
@@ -226,7 +233,7 @@ fn record_placed(studio: &Studio, rel: &str, sha: String) -> Result<(), String> 
 }
 
 /// 核对内置文件 `<Studio>/<rel>`，原子换回只读的那份，并记账。调用方持有 Studio 写锁。
-/// 现有的文件内容不同时：账上记着它（或它是 3.5.1 之前的内置路径、仍是 0444）就是 Pith 放的旧版，直接换；
+/// 现有的文件内容不同时：账上记着它（或账上没有这个路径、它是 3.5.1 之前的内置路径且仍是 0444）就是 Pith 放的旧版，直接换；
 /// 别的一律先在同一文件夹里另起名字留着，再放内置的。
 pub(crate) fn ensure_readonly(studio: &Studio, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::fs::{self, OpenOptions, Permissions};
@@ -253,8 +260,10 @@ pub(crate) fn ensure_readonly(studio: &Studio, rel: &str, bytes: &[u8]) -> std::
                 return record();
             }
             if old != bytes {
-                let ours = read_placed(studio).get(rel) == Some(&sha_hex(&old)) || (readonly && LEGACY.contains(&rel));
-                keep = !ours;
+                keep = !match read_placed(studio).get(rel) {
+                    Some(placed) => *placed == sha_hex(&old),
+                    None => readonly && LEGACY.contains(&rel),
+                };
             }
         }
         Ok(_) => return Err(io::Error::other("原生模板和技能请用实际文件。")),
@@ -578,6 +587,59 @@ mod tests {
         ensure_readonly(&s, rel, b"v3").unwrap();
         assert_eq!(read_placed(&s).get(rel), Some(&sha_hex(b"v3")));
         assert!(LEGACY.iter().all(|l| s.abs(l).is_some()));
+    }
+
+    /// 老路径上只读的文件，只有账上没记过它才当 Pith 的旧版：记过又对不上的是用户换的，留一份
+    #[test]
+    fn a_recorded_builtin_replaced_by_the_user_is_kept_even_when_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("studio-placed-legacy");
+        let s = Studio::new(dir.join("Studio"));
+        s.ensure().unwrap();
+        let rel = LEGACY[1];
+        let path = s.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let put = |bytes: &[u8]| {
+            let _ = std::fs::remove_file(&path);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        };
+        put(b"old pith");
+        ensure_readonly(&s, rel, b"v1").unwrap();
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "没有账的旧版直接换");
+        put(b"mine");
+        ensure_readonly(&s, rel, b"v2").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"v2");
+        assert_eq!(std::fs::read(kept_name(&path, 1)).unwrap(), b"mine");
+    }
+
+    /// `.pith` 是软链接时账记不了，写锁也拿不到：内置技能、模板、母版都不放，用户的文件原样留着，链接那头什么都不写
+    #[test]
+    fn a_linked_record_folder_stops_seeding_and_overwrites_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("studio-placed-symlink");
+        let c = memory_db();
+        let data = dir.join("data");
+        let s = resolve(&c, &data);
+        s.ensure().unwrap();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, s.root.join(".pith")).unwrap();
+        for rel in LEGACY {
+            let path = s.root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"mine").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        seed_resources(&c, &data);
+        assert!(crate::reports::templates::ensure_native(&s).unwrap_err().contains(".pith"));
+        assert!(crate::decks::templates::ensure(&s).unwrap_err().contains(".pith"));
+        for rel in LEGACY {
+            let path = s.root.join(rel);
+            assert_eq!(std::fs::read(&path).unwrap(), b"mine", "{rel}");
+            assert!(!kept_name(&path, 1).exists(), "{rel}");
+        }
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 
     #[test]

@@ -591,6 +591,10 @@ fn specs_and_examples() {
 
     let numeric = call("pith_read_source", &json!({"passage": 1}), &ctx).unwrap();
     assert!(numeric.text.contains("1.1 · 第 3 页 · 物理第 7 页"));
+    // 空着搜列材料：清单也在结构化数据里（有的客户端只给模型看这一份）
+    let list = call("pith_search", &json!({"q":""}), &ctx).unwrap();
+    assert!(!list.text.is_empty());
+    assert_eq!(list.data["note"], json!(list.text));
     let hits = call("pith_search", &json!({"q":"抽样","limit":2}), &ctx).unwrap();
     assert_eq!(hits.data["hits"][0]["kind"], "note");
     assert_eq!(hits.data["hits"][1]["via"], "keyword");

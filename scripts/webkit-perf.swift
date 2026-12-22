@@ -1,5 +1,5 @@
 // 在真 WebKit（和 Tauri 同一个 WKWebView）里跑 src/dev/perfProbe.ts：开一个浮在最前面的 1280×800 窗口（看不见的窗口 WebKit 会停掉动画帧），
-// 打开网址，等页面 postMessage("done") 把结果打印出来就退出。用法见 docs/testing.md「换配色的帧」。
+// 打开网址，等页面 postMessage("done") 把结果打印出来就退出。用法见 docs/testing.md「性能探针」。
 import Cocoa
 import WebKit
 final class D: NSObject, NSApplicationDelegate, WKScriptMessageHandler {

@@ -306,6 +306,8 @@ export class MapEditor {
     clearGesture(this);
     this.pointers.clear();
     this.pinch = undefined;
+    // 正改着字：原来的字是藏着的，换完要重新画出来
+    const redrawAll = this.map.richText.showTextEdit ? "changeTheme" : undefined;
     this.reloading = true;
     try { this.map.richText.hideEditText(undefined, "cancel"); }
     finally { this.reloading = false; }
@@ -325,7 +327,7 @@ export class MapEditor {
     this.fitNext = !keepView;
     this.highlight = undefined;
     this.refSources.clear();
-    this.refresh(false);
+    this.refresh(false, redrawAll);
     if (hadFocus) this.el.focus({ preventScroll: true });
     this.refsReady = this.resolveRefs();
   }
@@ -340,6 +342,8 @@ export class MapEditor {
     const hadFocus = this.el.contains(document.activeElement);
     stopCamera(this);
     stopRelayout(this);
+    // 正改着字：原来的字是藏着的，换完要重新画出来
+    const redrawAll = this.map.richText.showTextEdit ? "changeTheme" : undefined;
     this.reloading = true;
     try { this.map.richText.hideEditText(undefined, "cancel"); }
     finally { this.reloading = false; }
@@ -353,7 +357,7 @@ export class MapEditor {
       this.ensureSelection = true;
     }
     if (hadFocus) this.restoreFocus = true;
-    this.refresh();
+    this.refresh(true, redrawAll);
     if (hadFocus) this.el.focus({ preventScroll: true });
     this.refsReady = this.resolveRefs();
   }
@@ -381,14 +385,14 @@ export class MapEditor {
     this.options.onChange();
   }
 
-  private refresh(animate = true) {
+  private refresh(animate = true, source?: string) {
     this.detachedLayout.clear();
     this.detachedSettled = false;
     this.topics = locateTopics(this.tree.root);
     if (this.highlight && !this.sources.includes(this.highlight)) this.highlight = undefined;
     for (const uid of this.selected) if (!this.topics.has(uid)) this.selected.delete(uid);
     if (this.relationFrom && !this.topics.has(this.relationFrom)) cancelRelation(this);
-    this.redraw(animate);
+    this.redraw(animate, source);
     this.options.onSelect(this.selection());
   }
 

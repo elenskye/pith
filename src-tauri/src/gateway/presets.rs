@@ -621,7 +621,8 @@ mod tests {
         assert_eq!((p2.model.as_str(), p2.effort.as_deref()), ("openrouter/moonshotai/kimi-k3.2-pro", None), "不认的强度回到默认");
         // 用在哪
         let s = set_slot(&c, Slot::Import, &p.id).unwrap();
-        assert_eq!(s.pick(Slot::Import).model.api_model, "moonshotai/kimi-k3.2-pro");
+        // 只看存下的：按 id 找模型的登记表是全进程一份，并行的测试会换掉它
+        assert_eq!(s.preset(&s.slots[&Slot::Import]).unwrap().model, "openrouter/moonshotai/kimi-k3.2-pro");
         // 用着也删得掉：那一格退回推荐的
         let s = delete_preset(&c, &p.id).unwrap();
         assert!(s.preset(&p.id).is_none());

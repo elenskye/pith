@@ -177,6 +177,13 @@ fn linked_dir(root: &Path, rel: &str) -> bool {
     false
 }
 
+/// 撤销删技能时恢复「自己用」。先拿写锁再读，免得盖掉同时改的别的技能
+fn restore_manual(c: &rusqlite::Connection, name: &str, manual: bool) -> Result<(), String> {
+    let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate).map_err(crate::common::err)?;
+    crate::skills::set_auto_in(&tx, name, !manual)?;
+    tx.commit().map_err(crate::common::err)
+}
+
 pub(crate) const MISSING_LOG: &str = "找不到这条 Studio 日志。";
 
 /// 撤回成功为 true，先前已经撤回为 false。
@@ -264,11 +271,10 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
         crate::db::configure(&c)?;
         Some(c)
     } else { None };
-    let tx = settings.as_ref().map(crate::common::Tx::begin).transpose()?;
-    if let (Some(tx), Some(manual)) = (&tx, manual) {
-        crate::skills::set_auto_in(tx, &entry.title, !manual)?;
-    }
-    let undone = if entry.kind == "map" && entry.action == "import" {
+    // 删技能的撤销分两步：文件、设置。上次停在两步之间的（文件已经回来、日志没记），这次只补后一步
+    let undone = if manual.is_some() && undo::already_back(data, round)? {
+        Undone::Done(0)
+    } else if entry.kind == "map" && entry.action == "import" {
         crate::maps::package::undo_import(data, studio, entry, round)?
     } else if entry.kind == "deck" {
         crate::decks::undo(data, studio, entry, &mut log)?
@@ -279,9 +285,6 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
     };
     match undone {
         Undone::Done(_) => {
-            if let Some(tx) = tx {
-                tx.commit().map_err(|e| format!("文件已撤回，「自己用」没恢复：{e}"))?;
-            }
             let paths: Vec<_> = round.files.iter().map(|f| format!("{tree}/{}", f.path)).collect();
             for rel in &paths {
                 if let Some(p) = studio.abs(rel) {
@@ -296,6 +299,10 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
             }
             if let Err(e) = crate::studio_index::open(data).and_then(|c| crate::studio_index::sync(&c, studio, &paths, entry.kind == "deck", false)) {
                 eprintln!("撤回后的文件没建好索引：{e}");
+            }
+            // 文件撤完才开写事务，不让 Git 那一步占着库；没存上就不记日志，这条还能再撤
+            if let (Some(c), Some(manual)) = (&settings, manual) {
+                restore_manual(c, &entry.title, manual).map_err(|e| format!("文件已撤回，「自己用」没恢复，请再撤一次：{e}"))?;
             }
             append(&mut log, &reverted).map(|()| true).map_err(|e| format!("文件已撤回，{e}"))
         }

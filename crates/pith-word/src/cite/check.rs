@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use super::order::{self, Event, NoteKind};
 use super::plan::{plan_refresh, referenced_items, DocCitation, Library, Plan, Render};
 use super::store::{DocStore, StoreError};
-use super::{citation_id, is_bibliography, is_ours, merge_runs, runs_signature, runs_text, zotero, Run, EMPTY_BIBLIOGRAPHY};
+use super::{citation_id, is_bibliography, is_ours, merge_runs, runs_signature, runs_text, zotero, Run, BIB_TAG, CITE_PREFIX, EMPTY_BIBLIOGRAPHY};
 use engine_word::package::Package;
 use crate::hex;
 use crate::NS_W;
@@ -26,6 +26,25 @@ pub struct Field {
     pub result: String,
 }
 
+/// 正文或一条注里按物理顺序排的 Pith 控件和域（核对 Zotero 转换的位置用）
+#[derive(Clone, Debug)]
+pub(crate) enum Slot {
+    /// Pith 控件的 tag
+    Control(String),
+    /// `complex`：由 begin … end 组成的域（转换的位置只数它们）；简单域不转换
+    Field { field: Field, complex: bool },
+}
+
+/// 转换了的一处 Zotero 引文域
+pub(crate) struct ConvertedField {
+    /// 在哪条注里；`None` 是正文
+    pub story: Option<order::NoteKey>,
+    /// 原文档里这条注（或正文）的第几个复杂域，从 0 起
+    pub begin: usize,
+    /// 换成的 Pith 引文 ID
+    pub id: String,
+}
+
 pub struct Snapshot {
     /// 引文控件：(tag, 文字)
     pub citations: Vec<(String, Vec<Run>)>,
@@ -36,6 +55,7 @@ pub struct Snapshot {
     /// 同 `outside`，但 Zotero 引文域 / 书目域的显示结果也记成 ⟦C⟧ / ⟦B⟧（核对 Zotero 转换用）
     pub masked: String,
     pub fields: Vec<Field>,
+    pub(crate) slots: BTreeMap<Option<order::NoteKey>, Vec<Slot>>,
     /// 部件名 → SHA-256
     pub parts: BTreeMap<String, String>,
     pub store: Option<Result<DocStore, StoreError>>,
@@ -102,6 +122,8 @@ struct OpenField {
     in_result: bool,
     /// Zotero 域：显示结果在 `masked` 里记成的标记
     zotero: Option<&'static str>,
+    /// 在这条注（或正文）的 `slots` 里排第几
+    slot: usize,
 }
 
 struct Walk {
@@ -111,6 +133,7 @@ struct Walk {
     outside: String,
     masked: String,
     fields: Vec<Field>,
+    slots: BTreeMap<Option<order::NoteKey>, Vec<Slot>>,
     open: Vec<OpenField>,
 }
 
@@ -131,6 +154,13 @@ impl Walk {
         self.masked.push_str(m);
     }
 
+    /// 记一个控件或域，返回它在这条注（或正文）里排第几
+    fn slot(&mut self, slot: Slot) -> usize {
+        let slots = self.slots.entry(self.story).or_default();
+        slots.push(slot);
+        slots.len() - 1
+    }
+
     fn node(&mut self, n: Node) -> Result<(), String> {
         for c in n.children().filter(|c| c.is_element()) {
             if is(&c, "txbxContent") {
@@ -140,6 +170,7 @@ impl Walk {
             if is(&c, "sdt") {
                 let t = tag(c);
                 if is_ours(&t) {
+                    self.slot(Slot::Control(t.clone()));
                     let content = child(c, "sdtContent");
                     let citation = citation_id(&t).is_some();
                     if c.descendants().skip(1).any(|e| e.tag_name().namespace() == Some(NS_W) && matches!(e.tag_name().name(), "sdt" | "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef" | "txbxContent")) {
@@ -183,7 +214,11 @@ impl Walk {
                         }
                     }
                     "fldChar" => match wattr(&c, "fldCharType") {
-                        Some("begin") => self.open.push(OpenField { code: String::new(), result: String::new(), in_result: false, zotero: None }),
+                        Some("begin") => {
+                            // 域的内容到 end 才齐，先占住 begin 的位置
+                            let slot = self.slot(Slot::Field { field: Field { code: String::new(), result: String::new() }, complex: true });
+                            self.open.push(OpenField { code: String::new(), result: String::new(), in_result: false, zotero: None, slot });
+                        }
                         Some("separate") => {
                             if let Some(f) = self.open.last_mut() {
                                 f.in_result = true;
@@ -201,14 +236,20 @@ impl Walk {
                                 {
                                     self.masked.push_str(m);
                                 }
-                                self.fields.push(Field { code: f.code.trim().to_string(), result: f.result });
+                                let field = Field { code: f.code.trim().to_string(), result: f.result };
+                                if let Some(slot) = self.slots.get_mut(&self.story).and_then(|s| s.get_mut(f.slot)) {
+                                    *slot = Slot::Field { field: field.clone(), complex: true };
+                                }
+                                self.fields.push(field);
                             }
                         }
                         _ => {}
                     },
                     "fldSimple" => {
                         let result = c.descendants().filter(|t| is(t, "t")).filter_map(|t| t.text()).collect();
-                        self.fields.push(Field { code: wattr(&c, "instr").unwrap_or("").trim().to_string(), result });
+                        let field = Field { code: wattr(&c, "instr").unwrap_or("").trim().to_string(), result };
+                        self.slot(Slot::Field { field: field.clone(), complex: false });
+                        self.fields.push(field);
                     }
                     _ => {}
                 }
@@ -225,7 +266,7 @@ impl Walk {
 pub fn read_package(pkg: &Package) -> Result<Snapshot, String> {
     let xml = pkg.get_str(super::docx::DOCUMENT).map_err(|e| e.to_string())?;
     let doc = Document::parse_with_options(&xml, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() }).map_err(|e| format!("document.xml 解析失败：{e}"))?;
-    let mut w = Walk { citations: Vec::new(), story: None, bibliographies: Vec::new(), outside: String::new(), masked: String::new(), fields: Vec::new(), open: Vec::new() };
+    let mut w = Walk { citations: Vec::new(), story: None, bibliographies: Vec::new(), outside: String::new(), masked: String::new(), fields: Vec::new(), slots: BTreeMap::new(), open: Vec::new() };
     w.node(doc.root())?;
     let body = std::mem::take(&mut w.citations);
     let mut notes = BTreeMap::new();
@@ -260,13 +301,19 @@ pub fn read_package(pkg: &Package) -> Result<Snapshot, String> {
             }
         }
     }
-    let (citations, orphaned) = order::reading_order(body, notes);
-    let problems = orphaned.into_iter().map(|(kind, id)| {
-        let name = kind.name();
-        format!("{name} {id} 含引文但正文没有注码，Word 不显示这条注，里面的引文没有编号")
+    let (citations, unreferenced) = order::reading_order(body, notes);
+    let problems = unreferenced.into_iter().filter_map(|(key, citations)| {
+        let zotero = w.slots.get(&Some(key)).is_some_and(|s| s.iter().any(|s| matches!(s, Slot::Field { field, .. } if is_zotero(field))));
+        let (what, then) = match (!citations.is_empty(), zotero) {
+            (false, false) => return None,
+            (true, false) => ("引文", "引文没有编号"),
+            (false, true) => ("Zotero 域", "Zotero 域不转换"),
+            (true, true) => ("引文和 Zotero 域", "引文没有编号，Zotero 域不转换"),
+        };
+        Some(format!("{} {} 含{what}但正文没有注码，Word 不显示这条注，里面的{then}", key.0.name(), key.1))
     }).collect();
     let parts = pkg.names().into_iter().map(|n| (n.to_string(), hex(&Sha256::digest(pkg.get(n).unwrap_or(&[]))))).collect();
-    Ok(Snapshot { citations, bibliographies: w.bibliographies, outside: w.outside, masked: w.masked, fields: w.fields, parts, store: super::docx::read_store(pkg), problems })
+    Ok(Snapshot { citations, bibliographies: w.bibliographies, outside: w.outside, masked: w.masked, fields: w.fields, slots: w.slots, parts, store: super::docx::read_store(pkg), problems })
 }
 
 pub fn read(bytes: &[u8]) -> Result<Snapshot, String> {
@@ -355,47 +402,57 @@ fn is_zotero(f: &Field) -> bool {
     zotero::field_kind(&f.code).is_some()
 }
 
-/// Zotero 转换前后：Zotero 域以外的文字、别的域、其他部件都没变；转换了的域变成了 Pith 控件，没转换的原样留着。
-/// `converted`：转换了的 Zotero 引文域代码；`bibliography`：书目域也转换了。
-pub fn zotero_converted(before: &Snapshot, after: &Snapshot, converted: &[String], bibliography: bool) -> Vec<String> {
+/// Zotero 转换前后：Zotero 域以外的文字、别的域、其他部件都没变；转换了的域在原位置变成了对应的 Pith 控件，没转换的原样留着。
+/// 按物理位置核对（哪条注、第几个域），不按域代码找：两处的域代码可能完全一样。
+/// `bibliography`：转换了的书目域是引文换完以后正文里的第几个复杂域，从 0 起。
+pub(crate) fn zotero_converted(before: &Snapshot, after: &Snapshot, converted: &[ConvertedField], bibliography: Option<usize>) -> Vec<String> {
     let mut out = Vec::new();
     let (a, b) = (normalize_masked(&before.masked), normalize_masked(&after.masked));
     if a != b {
         out.push(format!("Zotero 引文以外的文字变了（{}）", where_differs(&a, &b)));
     }
-    let others = |s: &Snapshot| s.fields.iter().filter(|f| !is_zotero(f)).cloned().collect::<Vec<_>>();
-    if others(before) != others(after) {
-        out.push("Zotero 以外的域变了".into());
-    }
-    let mut left: Vec<&Field> = before.fields.iter().filter(|f| is_zotero(f)).collect();
-    for code in converted {
-        match left.iter().position(|f| f.code == code.trim() && zotero::field_kind(&f.code) == Some(zotero::FieldKind::Citation)) {
-            Some(i) => {
-                left.remove(i);
-            }
-            None => out.push("转换的引文在原文档里找不到".into()),
+    // 从原文档的位置推出转换后该是什么样，再逐处比
+    let mut expected = before.slots.clone();
+    for c in converted {
+        let at = before.slots.get(&c.story).and_then(|s| nth_field(s, c.begin, zotero::FieldKind::Citation));
+        match at.and_then(|i| expected.get_mut(&c.story)?.get_mut(i)) {
+            Some(slot) => *slot = Slot::Control(format!("{CITE_PREFIX}{}", c.id)),
+            None => out.push(format!("转换的引文在原文档里找不到（{}第 {} 个域）", story_name(c.story), c.begin + 1)),
         }
     }
-    if bibliography {
-        match left.iter().position(|f| zotero::field_kind(&f.code) == Some(zotero::FieldKind::Bibliography)) {
-            Some(i) => {
-                left.remove(i);
-            }
+    if let Some(begin) = bibliography {
+        let body = expected.entry(None).or_default();
+        match nth_field(body, begin, zotero::FieldKind::Bibliography) {
+            Some(i) => body[i] = Slot::Control(BIB_TAG.into()),
             None => out.push("转换的书目在原文档里找不到".into()),
         }
     }
-    let remain: Vec<&Field> = after.fields.iter().filter(|f| is_zotero(f)).collect();
-    if remain != left {
-        out.push("没转换的 Zotero 域被动过".into());
-    }
-    if after.citations.len() != before.citations.len() + converted.len() {
-        out.push(format!("引文控件应有 {} 个，实际 {} 个", before.citations.len() + converted.len(), after.citations.len()));
-    }
-    if after.bibliographies.len() != before.bibliographies.len() + usize::from(bibliography) {
-        out.push("书目控件的个数不对".into());
+    let fresh: BTreeSet<&str> = converted.iter().map(|c| c.id.as_str()).collect();
+    let same = |e: &Slot, a: &Slot| match (e, a) {
+        // 原来就有的引文控件刷新时可能换新 ID（重复的），换得对不对由 `against_plan` 核对
+        (Slot::Control(e), Slot::Control(a)) => e == a || citation_id(e).is_some_and(|id| !fresh.contains(id)) && citation_id(a).is_some_and(|id| !fresh.contains(id)),
+        (Slot::Field { field: e, .. }, Slot::Field { field: a, .. }) => e == a,
+        _ => false,
+    };
+    let stories: BTreeSet<_> = expected.keys().chain(after.slots.keys()).copied().collect();
+    for story in stories {
+        let (e, a) = (expected.get(&story).map_or(&[][..], Vec::as_slice), after.slots.get(&story).map_or(&[][..], Vec::as_slice));
+        if let Some(i) = (0..e.len().max(a.len())).find(|&i| !matches!((e.get(i), a.get(i)), (Some(e), Some(a)) if same(e, a))) {
+            out.push(format!("{}第 {} 处域或控件和转换的位置对不上", story_name(story), i + 1));
+        }
     }
     out.extend(parts_changed(before, after));
     out
+}
+
+/// 第 `begin` 个复杂域的下标；它不是 `kind` 时没有
+fn nth_field(slots: &[Slot], begin: usize, kind: zotero::FieldKind) -> Option<usize> {
+    let (i, slot) = slots.iter().enumerate().filter(|(_, s)| matches!(s, Slot::Field { complex: true, .. })).nth(begin)?;
+    matches!(slot, Slot::Field { field, .. } if zotero::field_kind(&field.code) == Some(kind)).then_some(i)
+}
+
+fn story_name(story: Option<order::NoteKey>) -> String {
+    story.map_or_else(|| "正文".into(), |(kind, id)| format!("{} {id} ", kind.name()))
 }
 
 /// 刷新后：每处改写的引文、每个书目控件、数据部件，是不是就是计划里的样子
@@ -439,6 +496,27 @@ mod tests {
         assert_eq!(n("a\n⟦B⟧b⟦C⟧\n"), "a⟦B⟧b⟦C⟧\n");
         assert_eq!(n("no bib\n"), "no bib\n");
     }
+
+    /// 两处域代码和显示的字都一样，换掉的是另一处：核对要认出来
+    #[test]
+    fn zotero_check_goes_by_position_not_by_code() {
+        use crate::cite::fixture;
+        use engine_word::package::Package;
+        let snap = |first: &str, second: &str| {
+            let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
+            let xml = pkg.get_str(crate::cite::docx::DOCUMENT).unwrap().replace("<w:sectPr>", &format!("<w:p>{first}</w:p><w:p>{second}</w:p><w:sectPr>"));
+            pkg.set(crate::cite::docx::DOCUMENT, xml.into_bytes());
+            super::read_package(&pkg).unwrap()
+        };
+        let field = fixture::zotero_field();
+        let control = fixture::cite("new", 90);
+        let before = snap(&field, &field);
+        let second = [super::ConvertedField { story: None, begin: 1, id: "new".into() }];
+        assert!(super::zotero_converted(&before, &snap(&field, &control), &second, None).is_empty());
+        for wrong in [snap(&control, &field), snap(&field, &fixture::cite("other", 90)), snap(&control, &control), snap(&field, &field)] {
+            assert!(!super::zotero_converted(&before, &wrong, &second, None).is_empty());
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -472,6 +550,7 @@ pub struct Report {
 }
 
 /// 不改文档：用文档数据（加文献库的最新数据）重新排一遍，逐处比对引文与书目。
+/// 排不了（没有数据、数据太新、排版器出错）时也交回报告，把别的已发现的问题一起列上。
 pub fn verify(
     bytes: &[u8],
     library: Library,
@@ -479,16 +558,31 @@ pub fn verify(
 ) -> Result<Report, String> {
     let snap = read(bytes)?;
     let zotero = zotero_fields(&snap.fields);
-    let empty_bib = BibliographyCheck { count: snap.bibliographies.len(), ok: false, expected: Vec::new(), actual: snap.bibliographies.first().cloned().unwrap_or_default() };
-    let store = match &snap.store {
-        None => return Ok(Report { ok: false, style: None, citations: Vec::new(), bibliography: empty_bib, zotero, problems: vec!["文档里没有 Pith 引文数据".into()] }),
-        Some(Err(e)) => return Ok(Report { ok: false, style: None, citations: Vec::new(), bibliography: empty_bib, zotero, problems: vec![e.zh()] }),
-        Some(Ok(s)) => s.clone(),
-    };
-    let doc: Vec<DocCitation> = snap.citations.iter().map(|(t, r)| DocCitation { tag: t.clone(), signature: Some(runs_signature(r)) }).collect();
-    let lib = library(&referenced_items(&doc, &store))?;
-    let plan = plan_refresh(&doc, &store, &lib, render, &mut || "verify-new-id".to_string(), &store.updated)?;
     let mut problems = snap.problems.clone();
+    let bib_count = snap.bibliographies.len();
+    let wrong_bib_count = format!("书目控件应有 1 个，实际 {bib_count} 个");
+    let actual = snap.bibliographies.first().cloned().unwrap_or_default();
+    let doc: Vec<DocCitation> = snap.citations.iter().map(|(t, r)| DocCitation { tag: t.clone(), signature: Some(runs_signature(r)) }).collect();
+    let planned = match &snap.store {
+        None => Err("文档里没有 Pith 引文数据".to_string()),
+        Some(Err(e)) => Err(e.zh()),
+        Some(Ok(store)) => library(&referenced_items(&doc, store))
+            .and_then(|lib| plan_refresh(&doc, store, &lib, render, &mut || "verify-new-id".to_string(), &store.updated))
+            .map_err(|e| format!("没法重新排版来比对：{e}")),
+    };
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(e) => {
+            problems.push(e);
+            // 没用过 Pith 的文档本来就没有书目，不报
+            if bib_count > 1 || (bib_count == 0 && !doc.is_empty()) {
+                problems.push(wrong_bib_count);
+            }
+            let style = snap.store.and_then(Result::ok).map(|s| s.style);
+            let bibliography = BibliographyCheck { count: bib_count, ok: false, expected: Vec::new(), actual };
+            return Ok(Report { ok: false, style, citations: Vec::new(), bibliography, zotero, problems });
+        }
+    };
     let by_index: BTreeMap<usize, _> = plan.citations.iter().map(|u| (u.index, u)).collect();
     let citations: Vec<CitationCheck> = snap
         .citations
@@ -504,18 +598,17 @@ pub fn verify(
     }
     problems.extend(plan.issues.iter().map(|i| i.zh()));
     let expected: Vec<String> = if plan.bibliography.texts.is_empty() { vec![EMPTY_BIBLIOGRAPHY.to_string()] } else { plan.bibliography.texts.clone() };
-    let actual = snap.bibliographies.first().cloned().unwrap_or_default();
-    let bib_ok = snap.bibliographies.len() == 1 && actual == expected;
-    if snap.bibliographies.len() != 1 {
-        problems.push(format!("书目控件应有 1 个，实际 {} 个", snap.bibliographies.len()));
+    let bib_ok = bib_count == 1 && actual == expected;
+    if bib_count != 1 {
+        problems.push(wrong_bib_count);
     } else if !bib_ok {
         problems.push("书目与当前引文不一致，需要刷新".into());
     }
     Ok(Report {
         ok: problems.is_empty(),
-        style: Some(store.style.clone()),
+        style: Some(plan.store.style),
         citations,
-        bibliography: BibliographyCheck { count: snap.bibliographies.len(), ok: bib_ok, expected, actual },
+        bibliography: BibliographyCheck { count: bib_count, ok: bib_ok, expected, actual },
         zotero,
         problems,
     })

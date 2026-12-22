@@ -1,4 +1,4 @@
-//! 改导图的 Markdown（3.2.0 第 8 期，`docs/decisions/map.md`「改 Markdown 的工具」）：Pith 把一张画布转成 Markdown 交给 Agent，
+//! 改导图的 Markdown（3.2.0 第 8 期，`docs/decisions/map.md`「Agent 读改导图」）：Pith 把一张画布转成 Markdown 交给 Agent，
 //! Agent 改完交回，合并进正本。主题带短编号 `^xxxxxx`，认得出的主题只改字、备注、原文编号和位置（挪到哪一枝），
 //! 样式、手动位置、图片、标记、XMind 别的字段原样留着；联系线、概要、外框写在后面三节。
 //!

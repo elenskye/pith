@@ -307,6 +307,10 @@ pub fn place(c: &Connection, studio: &Studio, att: i64, mut staged: Staged) -> R
     let (stem, ext) = desired(c, att, &r)?;
     let name = unique(&dir, &stem, &ext, None);
     let abs = dir.join(&name);
+    // 起名字要查库、列文件夹：动手前再核一次
+    if !in_real_library(studio, &abs) {
+        return Err("附件的文件夹须是实际文件夹。".into());
+    }
     std::fs::rename(&staged.tmp, &abs).map_err(|e| format!("放不进 Studio：{e}"))?;
     staged.tmp = PathBuf::new();
     let placed = Placed { abs, rel: format!("{folder}/{name}") };
@@ -492,8 +496,8 @@ pub fn sync_one(c: &Connection, studio: &Studio, id: i64) -> Result<bool, String
     if target == abs {
         return Ok(false);
     }
-    // 原位置、新位置都须逐级是 Library 里的实际文件夹（条目文件夹换成软链接的不动）
-    if !in_real_library(studio, &target) {
+    // 起名字要查库、列文件夹：动手前原位置、新位置都再核一次（条目文件夹换成软链接的不动）
+    if !in_real_library(studio, &abs) || !in_real_library(studio, &target) {
         return Ok(false);
     }
     // 改不成（文件被占着、权限）：不报错，下次再试

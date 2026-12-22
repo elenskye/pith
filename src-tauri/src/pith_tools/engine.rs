@@ -420,6 +420,7 @@ impl Catalogs {
             ));
         }
         let mut attachments = Vec::new();
+        let mut saved: Vec<String> = Vec::new();
         if let Some((target, exact)) = target.filter(|_| !done.attachments.is_empty()) {
             check_save_path(&home, &root, &project::roots::real(&target), cloud)?;
             if exact && done.attachments.len() > 1 {
@@ -436,6 +437,7 @@ impl Catalogs {
                     exact,
                     attachment,
                 )?;
+                saved.push(path.display().to_string());
                 if mathpix {
                     text.push_str(&format!(
                         "\n\n附件 `{}`：`{}`",
@@ -461,7 +463,12 @@ impl Catalogs {
         }
         let mut content = vec![json!({"type":"text", "text":text})];
         content.extend(attachments);
-        let mut result = json!({"content":content, "structuredContent":done.data, "isError":false});
+        let mut data = done.data;
+        // 有的客户端（如 Claude Code）只把结构化数据给模型：存到哪也写进去
+        if !saved.is_empty() && let Some(data) = data.as_object_mut() {
+            data.insert("saved".into(), json!(saved));
+        }
+        let mut result = json!({"content":content, "structuredContent":data, "isError":false});
         engines::restore_ids(&mut result, &aliases);
         Ok(result)
     }

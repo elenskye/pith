@@ -46,6 +46,27 @@ pub fn undo(data: &Path, studio: Option<&crate::studio::Studio>, r: &Round, forc
     undo_noting(data, studio, r, force).map(|(u, _)| u)
 }
 
+/// 这一回改过的文件现在全是「之前」的样子：文件已经撤过，不用再动。快照不在了交回假，由 [`undo`] 说明
+pub(crate) fn already_back(data: &Path, r: &Round) -> Result<bool, String> {
+    if !available() {
+        return Ok(false);
+    }
+    for f in &r.folders {
+        if !Shadow::dir_of(data, &r.project, Path::new(&f.root)).join("HEAD").is_file() {
+            return Ok(false);
+        }
+        let s = Shadow::open(data, &r.project, Path::new(&f.root))?;
+        if !s.has(&f.before) || !s.has(&f.after) {
+            return Ok(false);
+        }
+        let changes = s.round_changes(&f.before, &f.after, f.at)?;
+        if changes.is_empty() || !s.drifted(&f.before, &changes).is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(!r.folders.is_empty())
+}
+
 /// 同 [`undo`]，另交回给人看的说明（这一回新建的文件挪到了哪）
 pub fn undo_noting(data: &Path, studio: Option<&crate::studio::Studio>, r: &Round, force: bool) -> Result<(Undone, Vec<String>), String> {
     if r.undone {

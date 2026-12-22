@@ -575,7 +575,9 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         } else {
             ctx.state.with_db(|c| retrieve::list_materials(c))?
         };
-        return Ok(Out { text, data: json!({ "hits": [], "pages": [], "pictures": [] }) });
+        // 有的客户端（如 Claude Code）只把结构化数据给模型：清单也放进 `note`
+        let data = json!({ "hits": [], "pages": [], "pictures": [], "note": text });
+        return Ok(Out { text, data });
     }
     let studio = ctx.state.studio();
     // 原文：按意思和词找、重排（本机服务不在时只按词，`note` 说一声），和原来对话里的找原文是同一套

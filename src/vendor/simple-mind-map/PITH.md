@@ -11,7 +11,7 @@
 - `src/layouts/PithBrace.js` 加入括号图。一个子主题用曲线，多个子主题共用带尖的括号。`src/layouts/PithTimeline.js` 加入根下主线、圆点和横向分支。
 - `src/layouts/Pith.js` 共用上面五种布局的排版和连线路径，坐标保留到 SVG 绘制层。游离主题的子树独立排版，位置以中心主题的中心为原点。逻辑图的线可用曲线和圆角折线，主题移动时可按插值坐标重画路径。
 - `src/layouts/MindMap.js`、`src/layouts/Fishbone.js`、`src/layouts/Timeline.js` 沿用库的双侧、交错鱼骨、横排时间线布局。Pith 模式下由 `src/layouts/Pith.js` 排开游离主题、放置带坐标的主题并按插值坐标画线，颜色、线宽与间距由画布主题传入。鱼骨图支持镜像方向，概要跟随同一侧。横向贯穿时间线复用库的交错变体。
-- `src/layouts/Pith.js` 加同级对齐和自动平衡（`opt.pith.align`、`opt.pith.balance`，`index.d.ts` 里声明）：逻辑图、括号图每层起点 = 上一层最宽主题的外缘 + 层间距；组织结构图各列的竖排从同一条线开始；思维导图按 `balance` 返回的左右重分一级分支（连同子树），按方向计算横坐标，再重算两侧高度。对齐和分支量高的规则见[架构](../../../docs/architecture.md#思维导图)。
+- `src/layouts/Pith.js` 加同级对齐和自动平衡（`opt.pith.align`、`opt.pith.balance`，`index.d.ts` 里声明）：逻辑图、括号图每层起点 = 上一层最宽主题的外缘 + 层间距；组织结构图各列的竖排从同一条线开始；思维导图按 `balance` 返回的左右重分一级分支（连同子树），按方向计算横坐标，再重算两侧高度。对齐和分支量高的规则写在 `Pith.js` 里。
 - `src/layouts/Base.js` 将上述三种布局的 Pith 根节点中心设为坐标原点。思维导图排版时各侧的枝数由主题的渲染方向决定，游离主题不计入两侧的高度。
 - `src/core/render/node/MindMapNode.js` 把 Pith 节点线交给相应布局，并让 Pith 容器接管节点指针事件。`src/core/event/Event.js` 在 Pith 模式停用库原有的画布指针监听，交给编辑器处理拖拽和平移。
 - `src/core/render/node/nodeLayout.js` 支持 Pith 的最小框尺寸、文字内边距和垂直对齐，原文编号紧跟标题。`src/core/render/node/Shape.js` 限制圆角半径并支持胶囊。`src/core/render/node/Style.js` 给 Pith 节点图标传递主题文字色；标签文字用传入的颜色（原来写死白色）。

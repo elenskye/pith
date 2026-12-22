@@ -153,7 +153,7 @@ Pith 自己的导图页里，站主在初始化面板里选好种类、挂好原
 
 - **颜色跟枝走**：一级主题 `set` `branchColor`（1–5），整枝跟着变；四类分别：读书笔记按部分轮流 1–5；课程按单元；时间线按阶段；国家剖析固定「沿革 1、权力结构 2、运行机制 3、经济基础 4、社会与文化 5」，后面的轮回。
 - **字号**：中心主题不用改；要强调的一级主题 `style.fo:font-size` 设 `18`；备注多、字多的整张不用改字号。
-- **强调**：加粗用 `style.fo:font-weight` `bold`；疑问、重点用标记（`markers` `["symbol-question"]`、`["star-purple"]`），不用颜色表示。
+- **强调**：加粗用 `style.fo:font-weight` `bold`；疑问、重点用标记（`markers` `["symbol-question"]`、`["star-purple"]`），不用颜色表示。没有 `pith_map_patch` 时这些标记加不上，不用补，交回时说一声。
 - **结构**：新建时用 `structure` 参数；已有的改结构 `set` 中心主题的 `structure`（`org.xmind.ui.logic.right`、`org.xmind.ui.map.unbalanced`、`org.xmind.ui.org-chart.down`、`org.xmind.ui.timeline.horizontal`、`org.xmind.ui.timeline.through.vertical` 等）。
 - 不要逐个主题改填充色、边框；Pith 的配色是整张图一套，逐个改会花。
 

@@ -1078,3 +1078,30 @@ fn restored_originals_never_follow_a_symlinked_folder() {
     assert_eq!(put_back(&studio, &src, &ok).unwrap(), Some(true));
     assert!(studio.library().join("8").symlink_metadata().unwrap().is_dir());
 }
+
+/// 没放成的原件不留这次新建的空文件夹；本来就在的、里面有东西的不动
+#[test]
+fn a_failed_restore_leaves_no_new_empty_folders() {
+    let dir = temp_dir("transfer-put-back-empty");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let src = dir.join("export.pdf");
+    std::fs::write(&src, "%PDF broken").unwrap();
+    let bad = |path: &str| StudioFile { path: path.into(), sha256: "a".repeat(64), size: 11 };
+    assert!(put_back(&studio, &src, &bad("Library/7/images/a.pdf")).is_err());
+    assert!(!studio.library().join("7").exists(), "这次建的两级都清掉");
+    assert!(studio.library().is_dir());
+    // 本来就在的空文件夹留着，只清它下面这次建的
+    std::fs::create_dir(studio.library().join("8")).unwrap();
+    assert!(put_back(&studio, &src, &bad("Library/8/images/a.pdf")).is_err());
+    assert_eq!(std::fs::read_dir(studio.library().join("8")).unwrap().count(), 0);
+    // 中途哪一级不是实际文件夹：前面几级这次建的也清掉
+    std::fs::write(studio.sources().join("网页"), "文件").unwrap();
+    assert!(put_back(&studio, &src, &bad("Sources/网页/图/a.png")).is_err());
+    assert_eq!(std::fs::read_to_string(studio.sources().join("网页")).unwrap(), "文件");
+    // 目标已在、内容不同：不覆盖，什么都不建
+    std::fs::create_dir(studio.library().join("9")).unwrap();
+    std::fs::write(studio.library().join("9/a.pdf"), "站主的").unwrap();
+    assert_eq!(put_back(&studio, &src, &bad("Library/9/a.pdf")).unwrap(), None);
+    assert_eq!(std::fs::read_to_string(studio.library().join("9/a.pdf")).unwrap(), "站主的");
+}

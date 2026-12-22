@@ -15,7 +15,7 @@
 //! PITH_INTAKE_FILES=local/samples/intake/资料 cargo test -p pith --lib real_app_acceptance -- --ignored --nocapture
 //! ```
 //!
-//! 其他环境变量：`PITH_ACCEPT_BUDGET`（这个数据目录的月上限，默认 18 美元）、`PITH_TURN_SECS`（一回最多等几秒，
+//! 其他环境变量：`PITH_ACCEPT_BUDGET`（这个数据目录的月上限，默认 5 美元）、`PITH_TURN_SECS`（一回最多等几秒，
 //! 模拟默认 180、真跑默认 2400）、`PITH_ATTACH_PDF`（`attach` 场景附的 PDF，默认 `local/samples/pdf/outline.pdf`，
 //! 至少 2 页；复制一份再附，原件不动）、`PITH_ATTACH_PNG`（`attach` 场景附的图，默认用 `qlmanage` 现画一张带大字的）。导出的对话在 `<PITH_ACCEPT_DIR 的上一级>/out/<场景>.md`，项目建在 `…/projects/`。
 
@@ -216,7 +216,7 @@ impl Driver {
         for s in Slot::ALL {
             ok("换格子", crate::gateway::commands::model_slot_set(self.h(), self.state(), s, if s == Slot::Chat { self.main.clone() } else { HAIKU.into() }));
         }
-        let budget: f64 = std::env::var("PITH_ACCEPT_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(18.0);
+        let budget: f64 = std::env::var("PITH_ACCEPT_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(5.0);
         ok("月上限", crate::agent::agent_budget_set(self.state(), budget));
         let studio = self.base.join("studio");
         std::fs::create_dir_all(&studio).unwrap();

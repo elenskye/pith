@@ -835,11 +835,23 @@ pub struct RestoreReport {
 }
 
 /// 一份原件放回 Studio：那里没有的放回去（交回 Some(true)），有且内容相同的跳过（Some(false)），有但内容不同的不覆盖（None）
+/// 没放成时，这次新建的空文件夹清掉（有东西的 `remove_dir` 删不动）
 fn put_back(studio: &Studio, src: &Path, f: &StudioFile) -> Result<Option<bool>, String> {
+    let mut made = Vec::new();
+    let done = put_back_in(studio, src, f, &mut made);
+    if done.is_err() {
+        for dir in made.iter().rev() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    done
+}
+
+fn put_back_in(studio: &Studio, src: &Path, f: &StudioFile, made: &mut Vec<PathBuf>) -> Result<Option<bool>, String> {
     let dst = studio.abs(&f.path).ok_or("原件的路径不对")?;
     // 各级文件夹（Library/<条目>/…、Sources/…）须是实际文件夹，没有的逐级建，不跟着软链接放到 Studio 外面
     let (parent, _) = f.path.rsplit_once('/').ok_or("原件的路径不对")?;
-    let dir = crate::studio::real_dirs(&studio.root, parent)?;
+    let dir = crate::studio::real_dirs_noting(&studio.root, parent, made)?;
     if std::fs::symlink_metadata(&dst).is_ok() {
         let same = file_size(&dst) == Some(f.size) && zotero_import::util::hash_file(&dst).is_ok_and(|(h, _)| h == f.sha256);
         return Ok(same.then_some(false));

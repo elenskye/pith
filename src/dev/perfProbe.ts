@@ -1,6 +1,6 @@
-// 量换配色的帧（只在开发构建里，?perf 打开）：设置 › 外观点两次色板，再到文献库用 ⌘K 换一次，每次记 2.4 秒里的帧。
+// 量性能探针（只在开发构建里，?perf 打开）：设置 › 外观点两次色板，再到文献库用 ⌘K 换一次，每次记 2.4 秒里的帧。
 // ?perf=water 只量外观页那两次。结果 POST 给本机 7788（有的话），并交给 WKWebView 的 done 消息。
-// 在真 WebKit 里量：scripts/webkit-perf.swift（docs/testing.md「换配色的帧」）。
+// 在真 WebKit 里量：scripts/webkit-perf.swift（docs/testing.md「性能探针」）。
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function frames(trigger: () => void) {

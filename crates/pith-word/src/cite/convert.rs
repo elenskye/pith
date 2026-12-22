@@ -40,6 +40,22 @@ fn has_fld(el: &El, w: &str) -> bool {
     el.has_descendant(&|e| is_w(e, w, "fldChar"))
 }
 
+/// `el` 和它里面有几个复杂域的 begin。文本框、我们的控件里的不数：`check` 也不进去，两边数出来的位置才对得上。
+fn count_begins(el: &El, w: &str) -> usize {
+    if is_w(el, w, "txbxContent") || (is_w(el, w, "sdt") && is_ours(&tag_of(el, w))) {
+        return 0;
+    }
+    usize::from(is_begin(el, w)) + el.els().map(|c| count_begins(c, w)).sum::<usize>()
+}
+
+fn is_begin(el: &El, w: &str) -> bool {
+    is_w(el, w, "fldChar") && el.attr(&q(w, "fldCharType")) == Some("begin")
+}
+
+fn count_in(nodes: &[Node], w: &str) -> usize {
+    nodes.iter().map(|n| if let Node::El(e) = n { count_begins(e, w) } else { 0 }).sum()
+}
+
 // 域里混着注码或文本框时不能整个替换。
 fn has_protected_content(el: &El, w: &str) -> bool {
     el.has_descendant(&|c| c.prefix() == w && matches!(c.local(), "footnoteReference" | "endnoteReference" | "footnoteRef" | "endnoteRef" | "txbxContent"))
@@ -114,15 +130,26 @@ fn scan_field(children: &[Node], i: usize, w: &str) -> Option<(usize, String)> {
     None
 }
 
-/// 文档顺序遍历「begin 与 end 在同一层」的域；`f` 拿到 Zotero 引文域的代码与它的全部节点，返回替换用的元素（或不换）。
-/// 两遍（先收集、后替换）用同一个遍历，顺序一致。
-fn walk_inline(el: &mut El, w: &str, f: &mut impl FnMut(Event<(&str, &[Node])>) -> Option<El>) {
+/// 能转换的一处 Zotero 引文域
+struct CiteField<'a> {
+    /// 是这条注（或正文）的第几个复杂域，从 0 起；按替换前的文档数
+    begin: usize,
+    code: &'a str,
+    nodes: &'a [Node],
+}
+
+/// 文档顺序遍历「begin 与 end 在同一层」的域；`f` 拿到 Zotero 引文域，返回替换用的元素（或不换）。
+/// 两遍（先收集、后替换）用同一个遍历，顺序一致。`begins`：走过了几个复杂域，每条注从 0 起。
+fn walk_inline(el: &mut El, w: &str, begins: &mut usize, f: &mut impl FnMut(Event<CiteField>) -> Option<El>) {
     let mut i = 0;
     while i < el.children.len() {
         let begin = matches!(&el.children[i], Node::El(c) if is_w(c, w, "r") && fld_type(c, w).as_deref() == Some("begin"));
         if begin && let Some((end, code)) = scan_field(&el.children, i, w) {
+            let nodes = &el.children[i..=end];
+            let field = CiteField { begin: *begins, code: &code, nodes };
+            *begins += count_in(nodes, w);
             if zotero::field_kind(&code) == Some(FieldKind::Citation)
-                && let Some(new) = f(Event::Item((&code, &el.children[i..=end])))
+                && let Some(new) = f(Event::Item(field))
             {
                 el.children.splice(i..=end, [Node::El(new)]);
                 i += 1;
@@ -139,7 +166,8 @@ fn walk_inline(el: &mut El, w: &str, f: &mut impl FnMut(Event<(&str, &[Node])>) 
             if let Some(key) = note_reference(c, w) {
                 f(Event::Reference(key));
             }
-            walk_inline(c, w, f);
+            *begins += usize::from(is_begin(c, w));
+            walk_inline(c, w, begins, f);
         }
         i += 1;
     }
@@ -280,25 +308,29 @@ fn replace_bib(children: &mut Vec<Node>, span: &BibSpan, w: &str, sdt_id: i64) {
     children.splice(span.a..=span.b, new);
 }
 
-/// 文档顺序找 Zotero 书目域（只换第一个）；`f` 决定换不换
-fn walk_blocks(el: &mut El, w: &str, f: &mut dyn FnMut(&BibSpan) -> Option<i64>) -> bool {
+/// 文档顺序找 Zotero 书目域（只换第一个）；`f` 拿到它和它是正文的第几个复杂域（从 0 起），决定换不换
+fn walk_blocks(el: &mut El, w: &str, begins: &mut usize, f: &mut dyn FnMut(&BibSpan, usize) -> Option<i64>) -> bool {
     let mut i = 0;
     while i < el.children.len() {
         if let Some(span) = find_bib(&el.children, i, w) {
-            if let Some(id) = f(&span) {
+            let before = if let Node::El(p) = &el.children[span.a] { count_in(&p.children[..span.bi], w) } else { 0 };
+            if let Some(id) = f(&span, *begins + before) {
                 replace_bib(&mut el.children, &span, w, id);
                 return true;
             }
+            *begins += count_in(&el.children[span.a..=span.b], w);
             i = span.b + 1;
             continue;
         }
-        if let Node::El(c) = &mut el.children[i]
-            && !is_w(c, w, "p")
-            && !is_w(c, w, "txbxContent")
-            && !(is_w(c, w, "sdt") && is_ours(&tag_of(c, w)))
-            && walk_blocks(c, w, f)
-        {
-            return true;
+        if let Node::El(c) = &mut el.children[i] {
+            if is_w(c, w, "p") || is_w(c, w, "txbxContent") || (is_w(c, w, "sdt") && is_ours(&tag_of(c, w))) {
+                *begins += count_begins(c, w);
+            } else {
+                *begins += usize::from(is_begin(c, w));
+                if walk_blocks(c, w, begins, f) {
+                    return true;
+                }
+            }
         }
         i += 1;
     }
@@ -349,11 +381,11 @@ fn inspect_doc(d: &mut docx::CiteDoc, snap: &check::Snapshot) -> (Found, Vec<Opt
     let mut notes = BTreeMap::new();
     d.for_each_story_mut(|key, root, w| {
         let mut events = Vec::new();
-        walk_inline(root, w, &mut |event| {
+        walk_inline(root, w, &mut 0, &mut |event| {
             match event {
-                Event::Item((code, _)) => {
+                Event::Item(field) => {
                     events.push(Event::Item(codes.len()));
-                    codes.push(code.to_string());
+                    codes.push(field.code.to_string());
                 }
                 Event::Reference(key) => events.push(Event::Reference(key)),
             }
@@ -376,7 +408,7 @@ fn inspect_doc(d: &mut docx::CiteDoc, snap: &check::Snapshot) -> (Found, Vec<Opt
     }
     let codes = ordered.into_iter().map(|i| codes[i].clone()).collect();
     let mut texts = None;
-    walk_blocks(&mut d.doc.root, &d.w, &mut |span| {
+    walk_blocks(&mut d.doc.root, &d.w, &mut 0, &mut |span, _| {
         texts.get_or_insert_with(|| span.texts.clone());
         None
     });
@@ -485,11 +517,11 @@ pub fn convert(bytes: &[u8], o: &Options, new_id: &mut dyn FnMut() -> String) ->
     d.for_each_story_mut(|_, root, w| max_sdt_id(root, w, &mut next_sdt));
     // 换引文域
     let mut k = 0;
-    let mut converted_codes = Vec::new();
+    let mut converted_fields = Vec::new();
     let mut converted = Vec::new();
-    d.for_each_story_mut(|_, root, w| {
-        walk_inline(root, w, &mut |event| {
-            let Event::Item((code, nodes)) = event else { return None };
+    d.for_each_story_mut(|story, root, w| {
+        walk_inline(root, w, &mut 0, &mut |event| {
+            let Event::Item(CiteField { begin, nodes, .. }) = event else { return None };
             let i = indexes.get(k).copied().flatten();
             k += 1;
             let i = i?;
@@ -502,7 +534,7 @@ pub fn convert(bytes: &[u8], o: &Options, new_id: &mut dyn FnMut() -> String) ->
             });
             let run = build_run(w, base.as_ref(), &Run::plain(PLACEHOLDER));
             store.citations.insert(id.clone(), c.data.clone());
-            converted_codes.push(code.to_string());
+            converted_fields.push(check::ConvertedField { story, begin, id: id.clone() });
             converted.push((i, id.clone(), c.zotero_plain.clone()));
             Some(sdt(w, &format!("{CITE_PREFIX}{id}"), next_sdt, vec![Node::El(run)]))
         });
@@ -512,9 +544,11 @@ pub fn convert(bytes: &[u8], o: &Options, new_id: &mut dyn FnMut() -> String) ->
     }
     // 换书目域（文档已有 Pith 书目就不再加）
     let mut bib_texts = Vec::new();
+    let mut bib_begin = None;
     let bibliography = before.bibliographies.is_empty()
-        && walk_blocks(&mut d.doc.root, &w, &mut |span| {
+        && walk_blocks(&mut d.doc.root, &w, &mut 0, &mut |span, begin| {
             bib_texts = span.texts.clone();
+            bib_begin = Some(begin);
             next_sdt += 1;
             Some(next_sdt)
         });
@@ -528,7 +562,7 @@ pub fn convert(bytes: &[u8], o: &Options, new_id: &mut dyn FnMut() -> String) ->
 
     // 独立核对
     let after = check::read(&out)?;
-    let mut problems = check::zotero_converted(&before, &after, &converted_codes, bibliography);
+    let mut problems = check::zotero_converted(&before, &after, &converted_fields, bib_begin);
     problems.extend(check::against_plan(&after, &plan));
     if !problems.is_empty() {
         return Err(format!("转换后核对没通过，没有交付：{}", problems.join("；")));

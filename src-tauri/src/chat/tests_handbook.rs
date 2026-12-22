@@ -576,6 +576,74 @@ fn deleting_a_skill_preserves_external_saves_on_rollback() {
     }
 }
 
+/// 撤销删技能：文件先撤，别人占着数据库写锁也不等；放开后「自己用」跟着恢复
+#[test]
+fn undoing_a_skill_delete_restores_files_without_holding_the_database() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let (_dir, state) = app("hb-skill-undo-busy");
+    let data = state.paths.root.clone();
+    let st = state.studio();
+    handbook::create_user(&data, &st, "tidy", "正文", None).unwrap();
+    state.with_db(|c| skills::set_auto_in(c, "tidy", false)).unwrap();
+    let file = st.skills().join("tidy/SKILL.md");
+    handbook::delete_user(&state, "tidy").unwrap();
+    let id = crate::notes::log::latest_undoable(&st, "skill").unwrap().unwrap().entry.id;
+    let other = rusqlite::Connection::open(&state.paths.library_db).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let undoing = std::thread::spawn({
+        let (data, st) = (data.clone(), st.clone());
+        move || crate::notes::log_undo(&data, &st, &id)
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while !file.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let restored = file.exists();
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(undoing.join().unwrap().unwrap());
+    assert!(restored, "文件撤销不等数据库的写锁");
+    assert_eq!(skills::manual(&state), ["tidy"]);
+}
+
+/// 文件撤回来了、设置没存上：这条还能再撤，再撤一次补上设置；期间文件又改过就照旧拒绝
+#[test]
+fn undoing_a_skill_delete_again_completes_the_setting() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let (_dir, state) = app("hb-skill-undo-retry");
+    let data = &state.paths.root;
+    let st = state.studio();
+    handbook::create_user(data, &st, "tidy", "正文", None).unwrap();
+    state.with_db(|c| skills::set_auto_in(c, "tidy", false)).unwrap();
+    let file = st.skills().join("tidy/SKILL.md");
+    let attached = file.with_file_name("example.bin");
+    std::fs::write(&attached, [0xff, 0x00]).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    handbook::delete_user(&state, "tidy").unwrap();
+    let id = crate::notes::log::latest_undoable(&st, "skill").unwrap().unwrap().entry.id;
+    let logged = crate::notes::log_list(&st, 100).unwrap().len();
+    state.with_db(|c| c.execute_batch("CREATE TRIGGER no_settings BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, '存不上'); END").map_err(|e| e.to_string())).unwrap();
+    let error = crate::notes::log_undo(data, &st, &id).unwrap_err();
+    assert!(error.contains("文件已撤回") && error.contains("再撤一次"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(std::fs::read(&attached).unwrap(), [0xff, 0x00]);
+    assert!(skills::manual(&state).is_empty());
+    assert_eq!(crate::notes::log_list(&st, 100).unwrap().len(), logged, "没撤完不记日志");
+    assert_eq!(crate::notes::log::latest_undoable(&st, "skill").unwrap().unwrap().entry.id, id);
+    state.with_db(|c| c.execute_batch("DROP TRIGGER no_settings").map_err(|e| e.to_string())).unwrap();
+
+    std::fs::write(&file, "站主刚改的").unwrap();
+    assert!(crate::notes::log_undo(data, &st, &id).unwrap_err().contains("后来又改过"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "站主刚改的");
+    assert!(skills::manual(&state).is_empty());
+    std::fs::write(&file, &text).unwrap();
+
+    assert!(crate::notes::log_undo(data, &st, &id).unwrap());
+    assert_eq!(skills::manual(&state), ["tidy"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(std::fs::read(&attached).unwrap(), [0xff, 0x00]);
+    assert!(!crate::notes::log_undo(data, &st, &id).unwrap(), "撤完了不再撤");
+}
+
 /// 拍完快照、挪走之前外部改了附属文件：删除失败，改后的内容留在原处
 #[test]
 fn deleting_a_skill_refuses_files_changed_after_the_snapshot() {

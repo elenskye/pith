@@ -655,3 +655,83 @@ fn textboxes_are_ignored_and_preserved_but_table_citations_are_processed() {
     assert_eq!(converted.report.left, 2);
     assert!(doc_xml(&converted.bytes).contains(&mixed));
 }
+
+/// 没有注码的注里只有 Zotero 域：也要逐注报告是哪条
+#[test]
+fn orphaned_notes_with_only_zotero_fields_are_reported_one_by_one() {
+    let mut pkg = Package::read(&notes_seed()).unwrap();
+    let z = fixture::zotero_citation;
+    let xml = pkg.get_str(FOOTNOTES).unwrap().replace("</w:footnotes>", &format!(
+        r#"<w:footnote w:id="7"><w:p>{}</w:p></w:footnote><w:footnote w:id="8"><w:p>{}</w:p></w:footnote><w:footnote w:id="9"><w:p><w:r><w:t>没有引文</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+        z("zSeven", &[("rl-item-0004", None)], "[1]"), z("zEight", &[("rl-item-0005", None)], "[2]")));
+    pkg.set(FOOTNOTES, xml.into_bytes());
+    let xml = pkg.get_str(ENDNOTES).unwrap().replace("</n:endnotes>", &format!(r#"<n:endnote n:id="7"><n:p>{}</n:p></n:endnote></n:endnotes>"#, z("zEnd", &[("rl-item-0005", None)], "[2]").replace("w:", "n:")));
+    pkg.set(ENDNOTES, xml.into_bytes());
+    let (out, _) = refreshed(&pkg.write().unwrap());
+    let report = check::verify(&out, &fixture::lookup, &NumberedRender).unwrap();
+    assert!(!report.ok);
+    assert_eq!(report.problems.len(), 3, "{:?}", report.problems);
+    for (problem, note) in report.problems.iter().zip(["脚注 7 ", "脚注 8 ", "尾注 7 "]) {
+        assert!(problem.starts_with(note) && problem.contains("Zotero"), "{problem}");
+    }
+}
+
+/// 没法重新排版（缺数据部件、数据版本太新、排版器出错）时，已经发现的问题照样一起交回
+#[test]
+fn verify_merges_every_problem_when_it_cannot_render() {
+    struct Broken;
+    impl Render for Broken {
+        fn render(&self, _: &RenderRequest) -> Result<Rendered, String> {
+            Err("样式文件坏了".into())
+        }
+    }
+    let mut pkg = Package::read(&notes_seed()).unwrap();
+    // 尾注 1 没了注码，书目多出一份
+    let xml = pkg.get_str(docx::DOCUMENT).unwrap().replace(r#"<w:endnoteReference w:id="1"/>"#, "")
+        .replace("<w:sectPr>", r#"<w:sdt><w:sdtPr><w:tag w:val="pith:bibliography"/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt><w:sectPr>"#);
+    pkg.set(docx::DOCUMENT, xml.into_bytes());
+    let good = pkg.write().unwrap();
+    let store = pkg.get_str("customXml/item1.xml").unwrap();
+    pkg.set("customXml/item1.xml", b"<x/>".to_vec());
+    let missing = pkg.write().unwrap();
+    pkg.set("customXml/item1.xml", store.replace(r#"version="1""#, r#"version="9""#).into_bytes());
+    let newer = pkg.write().unwrap();
+    for (bytes, render, cause) in [(&missing, &NumberedRender as &dyn Render, "没有 Pith 引文数据"), (&newer, &NumberedRender, "更新版本"), (&good, &Broken, "样式文件坏了")] {
+        let report = check::verify(bytes, &fixture::lookup, render).unwrap();
+        assert!(!report.ok);
+        for part in ["尾注 1 ", cause, "书目控件应有 1 个，实际 2 个"] {
+            assert_eq!(report.problems.iter().filter(|p| p.contains(part)).count(), 1, "{part}: {:?}", report.problems);
+        }
+    }
+    let report = check::verify(&good, &|_| Err("文献库打不开".into()), &NumberedRender).unwrap();
+    assert!(report.problems.iter().any(|p| p.contains("尾注 1 ")) && report.problems.iter().any(|p| p.contains("文献库打不开")));
+}
+
+/// 没有注码的注（不转）和正常的注域代码一样、显示的字不同：核对要认实际转换的那处
+#[test]
+fn converts_the_right_one_of_two_identical_zotero_codes() {
+    let mut pkg = Package::read(&fixture::zotero_doc("http://www.zotero.org/styles/apa")).unwrap();
+    let xml = pkg.get_str(docx::DOCUMENT).unwrap().replace("。早期研究依赖问卷</w:t></w:r>", r#"。早期研究依赖问卷</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r>"#);
+    pkg.set(docx::DOCUMENT, xml.into_bytes());
+    let field = fixture::zotero_citation("zSame", &[("rl-item-0004", None)], "[2]");
+    let orphan = field.replace("<w:t>[2]</w:t>", "<w:t>[8]</w:t>");
+    add_notes(&mut pkg, "footnote", &format!(r#"<w:footnote w:id="1"><w:p>{orphan}</w:p></w:footnote><w:footnote w:id="2"><w:p>{field}</w:p></w:footnote>"#));
+    let c = convert_doc(&pkg.write().unwrap()).unwrap();
+    assert_eq!((c.report.stats.converted, c.report.left), (5, 2), "没有注码的注和修订里的各留一处");
+    assert_eq!(c.report.notes.iter().filter(|n| n.starts_with("脚注 1 ")).count(), 1, "{:?}", c.report.notes);
+    let notes = Package::read(&c.bytes).unwrap().get_str(FOOTNOTES).unwrap();
+    assert!(notes.contains(&orphan) && !notes.contains(&field));
+}
+
+/// 书目域前面同一段里有引文域：引文换掉以后书目才认得出来，核对的位置要跟着变
+#[test]
+fn converts_a_bibliography_right_after_a_citation() {
+    let src = with_doc_xml(&fixture::zotero_doc("http://www.zotero.org/styles/apa"), |x| {
+        let at = x.find(r#"<w:pStyle w:val="Bibliography"/>"#).unwrap();
+        let at = at + x[at..].find("</w:pPr>").unwrap() + "</w:pPr>".len();
+        format!("{}{}{}", &x[..at], fixture::zotero_citation("zLead", &[("rl-item-0002", None)], "[3]"), &x[at..])
+    });
+    let c = convert_doc(&src).unwrap();
+    assert!(c.report.bibliography);
+    assert_eq!((c.report.stats.converted, c.report.left), (5, 1));
+}

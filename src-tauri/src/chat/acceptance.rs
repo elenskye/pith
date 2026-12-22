@@ -25,8 +25,10 @@ use crate::gateway::meter::Meter;
 use crate::harness::{self, Ctx, Event, Limits, prompt, tools::Toolbox};
 use crate::kb::cite;
 
-/// 验收的上限（这个目录的账本按月算）
-const BUDGET: f64 = 20.0;
+/// 这个数据目录的月上限：`PITH_ACCEPT_BUDGET`，默认 5 美元（规则 4）
+fn budget() -> f64 {
+    std::env::var("PITH_ACCEPT_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(5.0)
+}
 
 pub(super) fn path_of(var: &str) -> PathBuf {
     let p = PathBuf::from(std::env::var(var).unwrap_or_else(|_| panic!("要设 {var}")));
@@ -119,7 +121,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
             Ok((store::get(c, &uid)?, store::chat_prompt(c)?))
         })
         .unwrap();
-    let meter = Meter::new(root, BUDGET);
+    let meter = Meter::new(root, budget());
     let cancel = AtomicBool::new(false);
     let env = ChatEnv {
         state,
@@ -156,7 +158,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
                 catalog: crate::engines::catalog(),
                 resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &att, &crate::engines::Scope::default(), id))),
                 mathpix: Box::new(|| key(crate::agent::secret::ApiKey::Mathpix)),
-                meter: Some(crate::gateway::port_meter::Meter::new(root, BUDGET)),
+                meter: Some(crate::gateway::port_meter::Meter::new(root, budget())),
                 images: state.paths.chat_images.clone(),
                 ledger: crate::engines::ledger_of(root, true),
             }
