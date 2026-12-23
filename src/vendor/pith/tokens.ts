@@ -90,6 +90,10 @@ export const tokens = {
       "light": "#547959",
       "dark": "#b7f2c6"
     },
+    "chart-7": {
+      "light": "#875cc6",
+      "dark": "#dfbffc"
+    },
     "chart-grid": {
       "light": "#e3e3e0",
       "dark": "#36342f"
@@ -393,6 +397,10 @@ export const tokens = {
           "light": "#547959",
           "dark": "#b7f2c6"
         },
+        "chart-7": {
+          "light": "#875cc6",
+          "dark": "#dfbffc"
+        },
         "chart-grid": {
           "light": "#e3e3e0",
           "dark": "#36342f"
@@ -506,6 +514,10 @@ export const tokens = {
         "chart-6": {
           "light": "#5f774c",
           "dark": "#ccf0a0"
+        },
+        "chart-7": {
+          "light": "#066784",
+          "dark": "#55d1de"
         },
         "chart-grid": {
           "light": "#dde1e6",
