@@ -1,5 +1,6 @@
 // Worker 的脚本怎么拼。单独一份是为了在 node 里也能跑（engine.ts 的 ?raw 只有 Vite 认）。
-export type Setup = { seed: number; rounds: boolean; look: Record<string, string> };
+/** `bitmaps`：主线程那头接得住位图 */
+export type Setup = { seed: number; rounds: boolean; look: Record<string, string>; bitmaps: boolean };
 
 /** 一份经典脚本：开头（worker.js 加运行器）、模型的代码、交接。模型的代码写了 "use strict" 就整份严格（前面那些本来就过得了） */
 export function workerSource(prelude: string, runner: string, canvas: string, setup: Setup): string {

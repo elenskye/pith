@@ -24,7 +24,7 @@
 .note-head h1 { font: 600 var(--text-lead)/1.4 var(--font-serif); overflow-wrap: anywhere; text-wrap: pretty; }
 .note-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); margin-top: var(--space-3); font-size: var(--text-small); color: var(--color-text-3); }
 .note-sure, .note-sure i { display: inline-flex; align-items: center; }
-.note-sure { gap: 6px; }
+.note-sure { gap: var(--space-2); }
 .note-sure i { gap: 3px; }
 .note-sure b { width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--color-text-4); }
 .note-sure i:is([data-level="1"], [data-level="2"], [data-level="3"]) b:nth-child(1),
@@ -72,7 +72,7 @@
 .note-task[data-done] > p { color: var(--color-text-3); }
 
 .note-body blockquote { padding-left: var(--space-4); border-left: 2px solid var(--color-line-2); color: var(--color-text-2); }
-.note-body code { padding: 1px 5px; border-radius: calc(var(--radius-s) - 2px); background: var(--color-tint); font: .84em/1.5 var(--font-mono); color: var(--color-text-2); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.note-body code { padding: 1px var(--space-1); border-radius: calc(var(--radius-s) - 2px); background: var(--color-tint); font: .84em/1.5 var(--font-mono); color: var(--color-text-2); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .note-body pre { position: relative; padding: var(--space-3) var(--space-4); border-radius: var(--radius-m); background: var(--color-tint); font: 400 var(--text-small)/1.65 var(--font-mono); overflow-x: auto; overscroll-behavior-x: contain; }
 .note-body pre code { padding: 0; background: none; font: inherit; color: var(--color-text); white-space: pre; overflow-wrap: normal; }
 .note-raw { white-space: pre-wrap; }
@@ -80,7 +80,7 @@
 /* 宽表格在自己里面横滚；短的格子不折成一字一行 */
 .note-table { overflow-x: auto; overscroll-behavior-x: contain; }
 .note-table table { min-width: 100%; border-collapse: collapse; font: 400 var(--text-item)/1.6 var(--font-serif); color: var(--color-text-2); }
-.note-table th { padding: 6px var(--space-3) 6px 0; border-bottom: 1.5px solid var(--color-line-2); font: 700 var(--text-small)/1.5 var(--font-sans); color: var(--color-text-3); text-align: left; vertical-align: bottom; white-space: nowrap; }
+.note-table th { padding: var(--space-2) var(--space-3) var(--space-2) 0; border-bottom: 1.5px solid var(--color-line-2); font: 700 var(--text-small)/1.5 var(--font-sans); color: var(--color-text-3); text-align: left; vertical-align: bottom; white-space: nowrap; }
 .note-table td { min-width: 5em; max-width: 24em; padding: var(--space-2) var(--space-3) var(--space-2) 0; border-bottom: 1px solid var(--color-line); vertical-align: top; }
 .note-table :is(th, td) + :is(th, td) { padding-left: var(--space-3); }
 .note-table :is(th, td):last-child { padding-right: 0; }
@@ -99,7 +99,7 @@
 .note-cite { font: 400 .78em/1 var(--font-sans); color: var(--color-text-4); }
 .note-cite button { color: var(--color-accent-text); user-select: text; -webkit-user-select: text; }
 .note-cite button:hover { text-decoration: underline; text-underline-offset: 2px; }
-.note-pic { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-item); color: var(--color-text-3); }
+.note-pic { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-item); color: var(--color-text-3); }
 .note-pic svg { flex: none; width: var(--space-4); height: var(--space-4); }
 
 .note-body sup { font-size: 1em; }

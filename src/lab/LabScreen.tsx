@@ -1,11 +1,12 @@
 // 实验页：一览，或打开的一个。打开的那个在沙箱 iframe 里跑（LabFrame），这里只管外面一圈：返回、导出、文件变了换新的。
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Camera, Download, LoaderCircle, TextQuote } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useNav } from "@/app/nav";
 import { useRead } from "@/reader/useRead";
 import { Menu } from "@/shared/controls";
+import { composing } from "@/shared/ime";
 import { api, type LabDoc, type LabInfo, type LabSnapshot } from "@/shared/ipc";
 import { SaveTick } from "@/shared/SaveTick";
 import { latestOnly } from "@/source/refs";
@@ -13,6 +14,7 @@ import { coalesce } from "./coalesce";
 import { exportHtml } from "./document";
 import { LabFrame, type LabHandle, type LabState } from "./LabFrame";
 import { LabLibrary } from "./LabLibrary";
+import { shoot, type Seen, type Shot } from "./shoot";
 import type { Anchor } from "./shell/values";
 
 const lastKey = "pith.lab.last";
@@ -116,10 +118,12 @@ function LabView({ name, recall, recalled, back }: { name: string; recall?: stri
   const [ready, setReady] = useState<string>();
   const [shots, setShots] = useState<LabSnapshot[]>();
   const [exporting, setExporting] = useState(false);
-  const [noting, setNoting] = useState(false);
+  const [noting, setNoting] = useState<Shot | null>(null);
   const [kept, setKept] = useState<string>();
   const frame = useRef<LabHandle>(null);
   const state = useRef<LabState>(null);
+  /** 磁盘上最新的版本；比画着的那一份（doc）早知道一步 */
+  const rev = useRef<string>(undefined);
   const refresh = useRef<() => Promise<void>>(async () => {});
   const events = useRef({ say: nav.say, back });
   events.current = { say: nav.say, back };
@@ -141,6 +145,7 @@ function LabView({ name, recall, recalled, back }: { name: string; recall?: stri
         setShots((shots) => JSON.stringify(shots) === JSON.stringify(saved) ? shots : saved);
         opened = true;
         said = "";
+        rev.current = next.rev;
         // 没变就留着原来那份，iframe 不重建；没过检查的那份没有 iframe，总换成新的
         setDoc((doc) => doc && doc.rev === next.rev && runnable(doc) ? doc : next);
       } catch (error) {
@@ -178,7 +183,7 @@ function LabView({ name, recall, recalled, back }: { name: string; recall?: stri
   // 捕获阶段听：⌘K、弹窗、笔记和原文面板的 Esc 归它们自己，等它们关了再看就分不清了
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape" || composing(event)) return;
       if (!root.current?.offsetParent || root.current.closest("[inert]") || document.querySelector(".palette, .pith-dialog, .pith-menu, .lab-note, .note-panel")) return;
       event.preventDefault();
       events.current.back();
@@ -187,13 +192,17 @@ function LabView({ name, recall, recalled, back }: { name: string; recall?: stri
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  async function snapshot(insight: string) {
-    const now = state.current;
-    if (!live || !now) return;
+  const seen = (): Seen | null => live && state.current ? { rev: live.rev, ...state.current } : null;
+
+  async function snapshot(shot: Shot, insight: string) {
     try {
-      const saved = await api.labSnapshot(name, live.rev, insight, now.values, now.step, now.round);
-      if (!(JSON.parse(live.spec!) as { id?: string }).id) setKept(saved.id);
-      setNoting(false);
+      const saved = await shoot(shot, {
+        rev: () => rev.current, now: seen, reread: () => refresh.current(),
+        send: ({ rev, values, step, round }) => api.labSnapshot(name, rev, insight, values, step, round),
+      });
+      if (live && !(JSON.parse(live.spec!) as { id?: string }).id) setKept(saved.id);
+      // 存的工夫可能已经收起、又点开了新的一个：只收自己这个
+      setNoting((open) => open === shot ? null : open);
     } catch (error) { nav.say(String(error)); }
     void refresh.current();
   }
@@ -220,21 +229,18 @@ function LabView({ name, recall, recalled, back }: { name: string; recall?: stri
       : <LabProblems doc={doc} />}
     <button className="pith-iconbtn pith-ink lab-btn is-back" aria-label="返回" title="返回" onClick={back}><ArrowLeft size={20} /></button>
     {live && <div className="lab-tools">
-      {noting ? <LabNote save={snapshot} close={() => setNoting(false)} /> : <>
-        <LabSources doc={live} refresh={() => void refresh.current()} />
-        <button className="pith-iconbtn pith-ink" aria-label="存快照" title="存快照" disabled={!settled} onClick={() => setNoting(true)}><Camera size={20} /></button>
+      {noting ? <LabNote shot={noting} save={(insight) => snapshot(noting, insight)} close={() => setNoting(null)} /> : <>
+        <LabSources key={live.rev} doc={live} refresh={() => void refresh.current()} />
+        <button className="pith-iconbtn pith-ink" aria-label="存快照" title="存快照" disabled={!settled} onClick={() => setNoting({ at: seen(), text: "" })}><Camera size={20} /></button>
         <button className="pith-iconbtn pith-ink" aria-label="导出" title="导出" disabled={!settled || exporting} onClick={() => void exportLab()}><Download size={20} /></button>
       </>}
     </div>}
   </section>;
 }
 
-/** 输入法正在选字；WebKit 里选字的那一下回车 isComposing 已经是 false，只剩 229 */
-const composing = ({ nativeEvent }: ReactKeyboardEvent) => nativeEvent.isComposing || nativeEvent.keyCode === 229;
-
 /** 存快照：填一句心得，回车或 √ 存好就收起 */
-function LabNote({ save, close }: { save: (insight: string) => Promise<void>; close: () => void }) {
-  const [text, setText] = useState("");
+function LabNote({ shot, save, close }: { shot: Shot; save: (insight: string) => Promise<void>; close: () => void }) {
+  const [text, setText] = useState(shot.text);
   const [busy, setBusy] = useState(false);
   async function submit() {
     if (!text.trim() || busy) return;
@@ -244,9 +250,9 @@ function LabNote({ save, close }: { save: (insight: string) => Promise<void>; cl
   }
   return <form className="lab-note" onSubmit={(event) => { event.preventDefault(); void submit(); }}
     onBlur={(event) => { if (!text.trim() && !event.currentTarget.contains(event.relatedTarget)) close(); }}
-    onKeyDown={(event) => { if (event.key === "Escape" && !composing(event)) { event.preventDefault(); event.stopPropagation(); close(); } }}>
-    <input className="pith-field" autoFocus aria-label="心得" placeholder="心得" value={text} readOnly={busy} onChange={(event) => setText(event.target.value)}
-      onKeyDown={(event) => { if (event.key === "Enter" && composing(event)) event.preventDefault(); }} />
+    onKeyDown={(event) => { if (event.key === "Escape" && !composing(event.nativeEvent)) { event.preventDefault(); event.stopPropagation(); close(); } }}>
+    <input className="pith-field" autoFocus aria-label="心得" placeholder="心得" value={text} readOnly={busy} onChange={(event) => setText(shot.text = event.target.value)}
+      onKeyDown={(event) => { if (event.key === "Enter" && composing(event.nativeEvent)) event.preventDefault(); }} />
     <SaveTick show={!!text.trim()} pending={busy} onClick={() => void submit()} />
   </form>;
 }

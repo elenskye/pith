@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { BookOpen, CornerDownLeft, LoaderCircle, Search, Trash2, X } from "lucide-react";
 import { api, type CiteRef, type PickerSession, type PickInfo } from "@/shared/ipc";
+import { composing } from "@/shared/ime";
 
 type Chosen = { cite: CiteRef; info: PickInfo };
 
@@ -93,6 +94,7 @@ export function PickerApp() {
   const remove = (i: number) => setChosen((cs) => cs.filter((_, k) => k !== i));
 
   const onKey = (e: React.KeyboardEvent) => {
+    if (composing(e.nativeEvent)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       cancel();
@@ -123,7 +125,7 @@ export function PickerApp() {
   const chosenIds = new Set(chosen.map((c) => c.cite.id));
 
   return (
-    <div className="flex h-full flex-col bg-background t-ui text-foreground" onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), cancel())}>
+    <div className="flex h-full flex-col bg-background t-ui text-foreground" onKeyDown={(e) => e.key === "Escape" && !composing(e.nativeEvent) && (e.preventDefault(), cancel())}>
       <div className="flex items-center gap-2 border-b px-3 py-2">
         <Search size={15} className="shrink-0 text-muted-foreground" />
         <input

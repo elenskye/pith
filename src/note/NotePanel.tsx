@@ -145,7 +145,8 @@ export default function NotePanel({ request, hidden, covered, onClose }: {
       </header>
       <div className="note-scroll selectable" ref={scroller} tabIndex={-1}>
         {data && shown && !waiting ? (
-          <article className="note-page">
+          // 换了一篇、新的还没到：旧的留着看，点不了也填不了
+          <article className="note-page" inert={query.isPlaceholderData}>
             <Head doc={data} onOpen={follow}>{filling && <FormProgress form={filling.form} />}</Head>
             <div className="note-body">{filling
               ? <FormView key={cur.n} filling={filling} page={page} go={(to) => setTurn({ n: cur.n, page: to })} md={(text) => <Piece text={text} temml={temml ?? null} {...actions} />} />

@@ -15,6 +15,8 @@
   --lab-sans: var(--font-sans);
   --lab-serif: var(--font-serif);
   --lab-mono: var(--font-mono);
+  /* 上边给 App 的返回、导出两枚按钮留的 */
+  --bar: calc(var(--space-7) + var(--space-2));
 }
 *, ::before, ::after { box-sizing: border-box; margin: 0; padding: 0; }
 button, select, input { font: inherit; color: inherit; background: none; border: 0; }
@@ -28,8 +30,8 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 27vw, 3
 .icon { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ---------- 画布 ---------- */
-/* 上边给 App 的返回、导出两枚按钮留 56px；单独打开的不用留 */
-.stage { container-type: size; display: grid; place-items: center; min-width: 0; margin: 56px var(--space-6) var(--space-6); }
+/* 单独打开的上边不用留 --bar */
+.stage { container-type: size; display: grid; place-items: center; min-width: 0; margin: var(--bar) var(--space-6) var(--space-6); }
 .is-alone .stage { margin-top: var(--space-6); }
 .frame { position: relative; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; }
 .under, .over, .over > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -42,11 +44,11 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 27vw, 3
 .over .lab-label { fill: var(--lab-muted); font-size: var(--text-ui); }
 .over .lab-num { font-family: var(--lab-serif); font-size: var(--text-lead); }
 .is-stale > :is(.under, .over) { opacity: .35; }
-.fault { position: absolute; left: 50%; bottom: var(--space-4); transform: translateX(-50%); padding: 3px 12px; border-radius: var(--radius-pill); background: var(--color-tint); color: var(--color-second); white-space: nowrap; }
+.fault { position: absolute; left: 50%; bottom: var(--space-4); transform: translateX(-50%); padding: var(--space-1) var(--space-3); border-radius: var(--radius-pill); background: var(--color-tint); color: var(--color-second); white-space: nowrap; }
 .fault:empty { display: none; }
 
 /* ---------- 右栏 ---------- */
-.side { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; padding: 56px var(--space-6) var(--space-6) var(--space-4); overflow-y: auto; overscroll-behavior: contain; }
+.side { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; padding: var(--bar) var(--space-6) var(--space-6) var(--space-4); overflow-y: auto; overscroll-behavior: contain; }
 .is-alone .side { padding-top: var(--space-6); }
 h1 { font: 480 var(--text-lead)/var(--leading-head) var(--font-serif); letter-spacing: -.01em; color: var(--color-text); }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
@@ -65,21 +67,21 @@ h1 { font: 480 var(--text-lead)/var(--leading-head) var(--font-serif); letter-sp
 .step-text { font: 400 var(--text-item)/var(--leading-item) var(--font-serif); color: var(--color-text); }
 .hints { display: flex; flex-direction: column; gap: var(--space-2); }
 .hints > li { padding-left: var(--space-3); border-left: 2px solid var(--color-gold); animation: rise .3s cubic-bezier(.23, 1, .32, 1); }
-.hint { align-self: start; display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-3); transition: color .2s; }
+.hint { align-self: start; display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-3); transition: color .2s; }
 .hint:hover { color: var(--color-text); }
 .machine { display: flex; flex-direction: column; gap: var(--space-3); }
 .track { height: 2px; border-radius: var(--radius-pill); background: var(--color-line); overflow: hidden; }
 .track > i { display: block; width: 0; height: 100%; background: var(--color-accent); }
 
 .dials { display: flex; flex-direction: column; gap: var(--space-4); }
-.presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.preset { height: 28px; padding: 0 12px; border-radius: var(--radius-pill); box-shadow: inset 0 0 0 1px var(--color-line-2); font-size: var(--text-small); transition: background .2s, color .2s, box-shadow .2s; }
+.presets { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.preset { padding: var(--space-1) var(--space-3); border-radius: var(--radius-pill); box-shadow: inset 0 0 0 1px var(--color-line-2); font-size: var(--text-small); transition: background .2s, color .2s, box-shadow .2s; }
 .preset:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--color-accent); }
 .preset[aria-pressed="true"] { background: var(--color-tint); box-shadow: none; color: var(--color-text); }
 .preset:disabled { opacity: .45; }
 /* 快照：站主自己的话，长的截掉；前面一点金 */
 .shot { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: var(--font-serif); }
-.shot::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--color-gold); vertical-align: .1em; }
+.shot::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: var(--space-2); border-radius: 50%; background: var(--color-gold); vertical-align: .1em; }
 .param { display: flex; flex-direction: column; gap: var(--space-1); }
 .param-top, .param--line { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .param output { color: var(--color-text); }
@@ -88,8 +90,8 @@ h1 { font: 480 var(--text-lead)/var(--leading-head) var(--font-serif); letter-sp
 .stepper { display: inline-flex; align-items: center; gap: 2px; }
 .stepper output { min-width: 3em; text-align: center; }
 .pick-box { position: relative; margin-top: 2px; }
-.pick-box::after { content: ""; position: absolute; right: 13px; top: 50%; width: 6px; height: 6px; margin-top: -5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: .55; transform: rotate(45deg); pointer-events: none; }
-.pick { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 34px; padding: 0 28px 0 10px; border-radius: var(--radius-s); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line-2); color: var(--color-text); }
+.pick-box::after { content: ""; position: absolute; right: var(--space-3); top: 50%; width: 6px; height: 6px; margin-top: -5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: .55; transform: rotate(45deg); pointer-events: none; }
+.pick { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 34px; padding: 0 var(--space-6) 0 var(--space-3); border-radius: var(--radius-s); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line-2); color: var(--color-text); }
 .pick:disabled { opacity: .5; }
 
 .basis { display: flex; flex-direction: column; gap: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--color-line); font-size: var(--text-small); color: var(--color-text-3); }
@@ -104,7 +106,7 @@ h1 { font: 480 var(--text-lead)/var(--leading-head) var(--font-serif); letter-sp
 
 @media (max-width: 760px) {
   body { display: block; height: auto; }
-  .stage { container-type: inline-size; margin: 56px var(--space-4) 0; }
+  .stage { container-type: inline-size; margin: var(--bar) var(--space-4) 0; }
   .is-alone .stage { margin-top: var(--space-4); }
   .frame { width: 100%; }
   .side, .is-alone .side { padding: var(--space-5) var(--space-4) var(--space-6); overflow: visible; }

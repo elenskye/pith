@@ -5,6 +5,7 @@ import { useNav } from "@/app/nav";
 import { api, type ImportRow, type MapExportFormat, type MapSource } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
 import { latestOnly } from "@/source/refs";
+import { composing } from "@/shared/ime";
 import type { MapContext, MapEditor, MapHit } from "./editor";
 import { MapFormat } from "./MapFormat";
 import { MapLibrary } from "./MapLibrary";
@@ -385,8 +386,9 @@ export default function MapScreen() {
         </div>)}
       </div>}
       {map && field && <form ref={fieldEl} className="pith-menu tm-field" onSubmit={submitField} onKeyDown={(event) => {
+        if (composing(event.nativeEvent)) return;
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
-        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+        if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           event.stopPropagation();
           event.currentTarget.requestSubmit();

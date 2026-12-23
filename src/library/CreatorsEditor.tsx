@@ -4,6 +4,7 @@ import { api, type CreatorInput, type ItemDetail } from "@/shared/ipc";
 import { useMutate } from "@/shared/ui";
 import { Select } from "@/shared/controls";
 import { SaveTick } from "@/shared/SaveTick";
+import { composing } from "@/shared/ime";
 import { ROLE_OPTIONS, roleLabel } from "./labels";
 
 type Draft = { role: string; single: boolean; family: string; given: string; literal: string };
@@ -76,9 +77,10 @@ export function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boole
   const input = "selectable pith-field pith-field--s";
   // Esc 不改了（下拉框开着时 Esc 只收下拉框）；输入框回车存
   const onKey = (e: React.KeyboardEvent) => {
+    if (composing(e.nativeEvent)) return;
     if (e.key === "Escape") {
       if (!(e.target as HTMLElement).closest(".pith-menu")) setRows(null);
-    } else if (e.key === "Enter" && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing) {
+    } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
       e.preventDefault();
       if (dirty && !busy) void save();
     }

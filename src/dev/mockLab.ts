@@ -1,4 +1,5 @@
 // 小实验的假后端：三份样例，加一份调到 7 就死循环的、一份没过检查的。改名、删除只改内存。
+// 编号跟着实验走，改名不变；版本照名字和内容算。Runaway 当手写的：没有编号，第一次存快照才补上。
 import type { LabDoc, LabInfo, LabKind } from "@/shared/ipc";
 import simpsonSpec from "@/lab/samples/simpson-paradox/spec.json?raw";
 import simpsonCanvas from "@/lab/samples/simpson-paradox/canvas.js?raw";
@@ -21,10 +22,13 @@ function passed(minutes: number, spec: string, canvas: string): MockLab {
 
 const idOf = (spec: string | null): string => (spec && (JSON.parse(spec) as { id?: string }).id) || "";
 
+const withId = (spec: string, id: string) => JSON.stringify({ ...JSON.parse(spec), id });
+export const SIMPSON = "w-20261220-0001";
+
 const labs = new Map<string, MockLab>([
-  ["Simpson Paradox", passed(1, simpsonSpec, simpsonCanvas)],
-  ["Bayes Update", passed(90, bayesSpec, bayesCanvas)],
-  ["Repeated Prisoner", passed(60 * 26, prisonerSpec, prisonerCanvas)],
+  ["Simpson Paradox", passed(1, withId(simpsonSpec, SIMPSON), simpsonCanvas)],
+  ["Bayes Update", passed(90, withId(bayesSpec, "w-20261220-0002"), bayesCanvas)],
+  ["Repeated Prisoner", passed(60 * 26, withId(prisonerSpec, "w-20261220-0003"), prisonerCanvas)],
   ["Runaway", passed(60 * 50, runawaySpec, runawayCanvas)],
   ["Broken", {
     kind: "tune",
@@ -46,6 +50,31 @@ const GONE = "这个实验不在了。";
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const find = (name: unknown) => [...labs.keys()].find((n) => same(n, String(name)));
 
+/** 够区分两版内容就行（FNV-1a） */
+function revOf(name: string, { spec, canvas }: MockLab["doc"]): string {
+  let hash = 0x811c9dc5;
+  for (const c of JSON.stringify([name, spec, canvas])) hash = Math.imul(hash ^ c.charCodeAt(0), 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/** 界面上开着的那一份还是不是现在这份，不是就不做 */
+export function mockLabOpened(name: unknown, rev: unknown) {
+  const found = find(name);
+  if (!found) throw GONE;
+  if (revOf(found, labs.get(found)!.doc) !== rev) throw "实验刚改过。";
+}
+
+/** 编号；还没有的补上 */
+export function mockLabId(name: unknown): string {
+  const lab = labs.get(find(name) ?? "");
+  if (!lab?.doc.spec) throw GONE;
+  if (!idOf(lab.doc.spec)) lab.doc.spec = withId(lab.doc.spec, `w-${Date.now()}`);
+  return idOf(lab.doc.spec);
+}
+
+/** 这个编号的实验现在在哪个文件夹 */
+export const mockLabName = (id: string) => [...labs].find(([, { doc }]) => idOf(doc.spec) === id)?.[0];
+
 /** 对话里写成一个（mockChat.ts）：交回撤它的办法 */
 export function mockLabWrite(id: string, name: string, title: string): () => void {
   labs.set(name, passed(0, JSON.stringify({ ...JSON.parse(simpsonSpec), id, title }), simpsonCanvas));
@@ -58,7 +87,7 @@ export const labHandlers = {
   lab_read: ({ name }: Record<string, unknown>): LabDoc => {
     const found = find(name);
     if (!found) throw GONE;
-    return { name: found, rev: `mock-${found}`, ...structuredClone(labs.get(found)!.doc) };
+    return { name: found, rev: revOf(found, labs.get(found)!.doc), ...structuredClone(labs.get(found)!.doc) };
   },
   lab_rename: ({ name, to }: Record<string, unknown>) => {
     const next = String(to).trim();

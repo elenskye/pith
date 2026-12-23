@@ -40,6 +40,18 @@ test("表格：对齐，格子里的双链带竖线", () => {
   assert.deepEqual(all("| a | b |\n| - | - |\n| [[甲|乙]] | [[丙\\|丁]] |", "wikiLink").map((n) => [n.target, n.value]), [["甲", "乙"], ["丙", "丁"]]);
 });
 
+test("双链的竖线：没有起始竖线的表格、引用里的表格也护住，代码块一个字不动", () => {
+  const links = (body: string) => all(body, "wikiLink").map((n) => [n.target, n.value]);
+  const cells = (body: string) => all(body, "tableRow").map((r) => r.children!.length);
+  for (const body of ["[[甲|乙]] | 2\n--- | ---\n3 | [[丙|丁]]", "> [[甲|乙]] | 2\n> --- | ---\n> 3 | [[丙|丁]]"]) {
+    assert.deepEqual(links(body), [["甲", "乙"], ["丙", "丁"]]);
+    assert.deepEqual(cells(body), [2, 2]);
+  }
+  for (const body of ["话\n\n    | [[甲|乙]] |", "- 话\n\n      | [[甲|乙]] |", "```\n| [[甲|乙]] |\n```"]) assert.deepEqual(all(body, "code").map((n) => n.value), ["| [[甲|乙]] |"]);
+  assert.equal(all("| a |\n| - |\n| `[[甲|乙]]` |", "inlineCode")[0].value, "[[甲|乙]]");
+  assert.deepEqual(tex("\\[ [[a|b]] \\]"), ["[[a|b]]"]);
+});
+
 test("脚注、自动链接", () => {
   const doc = parse("话[^a]，又[^b]。\n\n[^a]: 甲\n[^b]: 乙");
   assert.deepEqual(doc.notes.map((n) => n.id), ["a", "b"]);
@@ -122,4 +134,17 @@ test("点开去哪：自己的对话进对话页，别家的和笔记在阅读�
   await openStudio({ kind: "form", key: "Notes/搬家.md" }, () => true, to);
   await openStudio({ kind: "chat", key: "Chats/Pith/甲 abcdef.md" }, () => false, to);
   assert.deepEqual(seen, ["chat 0000abcdef", "note Chats/Claude/甲.md", "note Notes/甲.md", "report Reports/甲", "lab WonderLab/甲", "note Notes/搬家.md"]);
+});
+
+test("又长又没收尾的写法不卡：用时跟着长度走", () => {
+  const N = 100_000;
+  const took = (body: string) => {
+    const from = performance.now();
+    parse(body);
+    return performance.now() - from;
+  };
+  parse("热身 https://example.org/a_(b)) [[a|b]] $x$");
+  assert.ok(took(`https://example.org/${")".repeat(N)}`) < 200, "十万个右括号");
+  for (const s of ["http:/", "&a;", "ha ", "[[a", "\\(", "\\[\n", "$$ a\n"]) assert.ok(took(s.repeat(40_000 / s.length)) < 2000, s);
+  assert.equal(all(`https://example.org/${"a".repeat(5000)} https://example.org/b`, "link").length, 2, "超过一次能找的长度，前后的照认");
 });

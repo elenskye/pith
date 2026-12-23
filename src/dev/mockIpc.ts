@@ -4,7 +4,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { bookHandlers, mockBookSources } from "./mockBook";
 import { studioLogHandlers } from "./mockStudioLog";
-import { labHandlers } from "./mockLab";
+import { labHandlers, mockLabId, mockLabName, mockLabOpened, SIMPSON } from "./mockLab";
 import { addMockSnapshot, mockNoteFill, mockNoteRead } from "./mockNotes";
 import { pithToolFamilies, pithToolsMatrix, setConfront, setPithTool } from "./mockHandbook";
 import { chatHandlers, lib, mockMapMaterials, mockReaderMaterial, mockReaderPassage } from "./mockChat";
@@ -639,7 +639,7 @@ const studioHits: StudioHit[] = [
 ];
 
 // 实验的快照和出处。mockLab 的样例没有出处，这里给辛普森添三条：PDF 的一段、笔记、不在了的
-type MockSpec = { id?: string; title: string; kind: string; params: { id: string; label: string; default: number | boolean | string }[]; rounds?: { default: number }; anchor?: unknown[] };
+type MockSpec = { title: string; kind: string; params: { id: string; label: string; default: number | boolean | string }[]; rounds?: { default: number }; anchor?: unknown[] };
 const labAnchors = [
   { ref: "P7010", quote: "Political efficacy is the feeling that individual political action does have an impact." },
   { ref: "[[抽样误差的估计]]" },
@@ -655,12 +655,10 @@ function mockLabSpec(name: unknown): MockSpec {
   if (!spec) throw "这个实验没过检查，修好再来。";
   return JSON.parse(spec);
 }
-/** 样例没有编号，改名又要认得回来：拿题目当编号 */
-const labKey = (spec: MockSpec) => spec.id || spec.title;
 const labNotes: (LabSnapshot & { lab: string })[] = [
-  { lab: "辛普森悖论", note: "n-20261220-0001", path: "Notes/占比一样就不会反过来.md", claim: "占比一样就不会反过来", values: { aEasy: 0.5, bEasy: 0.5, edge: 0.1 }, step: null, round: null, created: "2026-12-20T21:10+08:00" },
+  { lab: SIMPSON, note: "n-20261220-0001", path: "Notes/占比一样就不会反过来.md", claim: "占比一样就不会反过来", values: { aEasy: 0.5, bEasy: 0.5, edge: 0.1 }, step: null, round: null, created: "2026-12-20T21:10+08:00" },
 ];
-for (const n of labNotes) addMockSnapshot(n.path, n.note, n.claim, "Simpson Paradox", n.lab, { id: "Simpson Paradox", values: n.values });
+for (const n of labNotes) addMockSnapshot(n.path, n.note, n.claim, "辛普森悖论", { id: n.lab, values: n.values }, mockLabName);
 
 // 合成有团、有孤点的全图，?mock&graph=3000 可量大图。
 const graphSize = Math.max(24, Math.min(20_000, Math.floor(Number(new URLSearchParams(location.search).get("graph")) || 111)));
@@ -1089,7 +1087,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
   ...studioLogHandlers,
   ...labHandlers,
   lab_read: ({ name }) => mockLabDoc(name),
-  lab_snapshot: ({ name, insight, values, step, round }): NoteSaved => {
+  lab_snapshot: ({ name, rev, insight, values, step, round }): NoteSaved => {
+    mockLabOpened(name, rev);
     const spec = mockLabSpec(name);
     const claim = String(insight).trim().replace(/\s+/g, " ");
     if (!claim) throw "claim 不能为空，请写一句结论。";
@@ -1098,13 +1097,13 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const now = new Date();
     const id = `n-${now.toISOString().slice(0, 10).replaceAll("-", "")}-${String(labNotes.length + 1).padStart(4, "0")}`;
     const row = {
-      lab: labKey(spec), note: id, path: `Notes/${claim.replace(/[/\\:*?"<>|]/g, "")}.md`, claim,
+      lab: mockLabId(name), note: id, path: `Notes/${claim.replace(/[/\\:*?"<>|]/g, "")}.md`, claim,
       values: Object.fromEntries(spec.params.map((p) => [p.id, given[p.id] ?? p.default])),
       step: spec.kind === "steps" ? Number(step ?? 0) : null, round: spec.kind === "rounds" ? Number(round ?? spec.rounds!.default) : null,
       created: now.toISOString(),
     };
     labNotes.push(row);
-    addMockSnapshot(row.path, id, claim, String(name), spec.title, { id: String(name), values: row.values, step: row.step, round: row.round });
+    addMockSnapshot(row.path, id, claim, spec.title, { id: row.lab, values: row.values, step: row.step, round: row.round }, mockLabName);
     const graph = mockGraph ??= buildMockGraph();
     const lab = graph.nodes.find((n) => n.kind === "lab" && n.title === spec.title);
     if (!graph.nodes.some((n) => n.key === row.path)) {
@@ -1115,10 +1114,11 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return { id, path: row.path, warnings: [], similar: [] };
   },
   lab_snapshots: ({ name }): LabSnapshot[] => {
-    const key = labKey(mockLabSpec(name));
-    return labNotes.filter((n) => n.lab === key).map(({ lab: _lab, ...row }) => structuredClone(row));
+    const { id } = JSON.parse(labHandlers.lab_read({ name }).spec ?? "{}") as { id?: string };
+    return labNotes.filter((n) => n.lab === id).map(({ lab: _lab, ...row }) => structuredClone(row));
   },
-  lab_anchor: ({ name, index }): LabSpot => {
+  lab_anchor: ({ name, rev, index }): LabSpot => {
+    mockLabOpened(name, rev);
     const anchor = mockLabSpec(name).anchor?.[Number(index)] as (typeof labAnchors)[number] | undefined;
     if (!anchor) throw "实验刚改过。";
     if (!anchor.ref) throw "这份 PDF 不在了。";

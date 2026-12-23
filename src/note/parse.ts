@@ -6,7 +6,7 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 import { cjkFriendlyExtension } from "micromark-extension-cjk-friendly";
 import type { Definition, FootnoteDefinition, Literal, Nodes, Parents, PhrasingContent, Root } from "mdast";
-import { syntax, toMdast, URL_TAIL, withBareUrl } from "./syntax.ts";
+import { HELD_PIPE, syntax, toMdast, URL_TAIL, withBareUrl } from "./syntax.ts";
 
 export interface Cite extends Literal {
   type: "cite";
@@ -67,22 +67,12 @@ export function siblingPath(from: string, url: string): string | null {
   return out.join("/");
 }
 
-/** 表格一行里的双链：竖线先转义，不然会被当成格子的边 */
-function guardTables(body: string): string {
-  let fence = "";
-  return body
-    .split("\n")
-    .map((line) => {
-      const mark = /^[\s>]*(`{3,}|~{3,})(.*)$/.exec(line);
-      if (mark) {
-        if (!fence) fence = mark[1];
-        else if (mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = "";
-        return line;
-      }
-      if (fence || !/^[\s>]*\|/.test(line)) return line;
-      return line.replace(/(`+)(?:(?!\1).)*\1|\[\[[^[\]|\n]+?(?<!\\)\|[^\]\n]*\]\]/g, (m) => (m[0] === "`" ? m : m.replace("|", "\\|")));
-    })
-    .join("\n");
+/** 双链里的竖线（没转义的）先换成一个别处用不到的字，读完再换回来：是不是表格、代码由语法自己认 */
+const holdPipes = (body: string) =>
+  body.replace(/\[\[(?:[^[\]|\n]|\[[^[\]|\n]*\])+(?<!\\)\|(?:(?!\[\[)[^\]\n])*\]\]/g, (m) => m.replace("|", HELD_PIPE));
+
+function putBack(node: Nodes) {
+  for (const [key, value] of Object.entries(node)) if (typeof value === "string" && value.includes(HELD_PIPE)) Object.assign(node, { [key]: value.replaceAll(HELD_PIPE, "|") });
 }
 
 const CJK = String.raw`[\u2E80-\u303F\u3041-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF“”‘’…—]`;
@@ -125,21 +115,24 @@ function walk(node: Nodes, f: (n: Nodes) => void) {
 }
 
 export function parse(body: string): Doc {
-  const root = fromMarkdown(guardTables(body.replace(/\r\n?/g, "\n")), {
+  const text = body.replace(/\r\n?/g, "\n");
+  const held = holdPipes(text);
+  const root = fromMarkdown(held, {
     extensions: [GFM, cjkFriendlyExtension(), syntax],
     mdastExtensions: [gfmFromMarkdown(), toMdast],
   });
+  if (held !== text) walk(root, putBack);
   const seen = { tex: false };
   tidy(root, false, seen);
   const links = new Map<string, Definition>();
   const defs = new Map<string, FootnoteDefinition>();
-  const order: string[] = [];
+  const order = new Set<string>();
   walk(root, (n) => {
     if (n.type === "definition" && !links.has(n.identifier)) links.set(n.identifier, n);
     else if (n.type === "footnoteDefinition" && !defs.has(n.identifier)) defs.set(n.identifier, n);
-    else if (n.type === "footnoteReference" && !order.includes(n.identifier)) order.push(n.identifier);
+    else if (n.type === "footnoteReference") order.add(n.identifier);
   });
-  return { root, links, notes: order.flatMap((id) => (defs.has(id) ? [{ id, def: defs.get(id)! }] : [])), tex: seen.tex };
+  return { root, links, notes: [...order].flatMap((id) => (defs.has(id) ? [{ id, def: defs.get(id)! }] : [])), tex: seen.tex };
 }
 
 /** 一个节点里的字（标记去掉） */

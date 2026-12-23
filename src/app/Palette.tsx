@@ -12,6 +12,7 @@ import { PALETTES, useLook } from "@/shared/theme";
 import { useUi } from "@/shared/ui";
 import { ownChat } from "@/note/open";
 import { useNav, skillName, when, SET_PAGES } from "@/app/nav";
+import { composing } from "@/shared/ime";
 
 type Row = { g: string; k: string; n: string; r?: string; s?: string; found?: boolean; run: (e?: { x: number; y: number }) => void; edit?: () => void };
 
@@ -155,7 +156,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
 
   const onKey = (e: React.KeyboardEvent) => {
     // 选字的回车、方向键、Esc 归输入法
-    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (composing(e.nativeEvent)) return;
     // 在改提示词：列表看不见，搜索框只认 Esc（回到列表）
     if (editing) {
       if (e.key === "Escape") setEditing(null);
@@ -258,14 +259,14 @@ function PromptEdit({ prompt, onDone }: { prompt: Prompt; onDone: () => void }) 
     <div
       className="palette-edit"
       onKeyDown={(e) => {
-        if (asking) return;
+        if (asking || composing(e.nativeEvent)) return;
         if (e.key === "Escape") {
           e.stopPropagation();
           onDone();
         } else if (e.key === "Enter" && e.metaKey) save();
       }}
     >
-      <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.metaKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && (e.preventDefault(), save())} aria-label="名字" />
+      <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.metaKey && !composing(e.nativeEvent) && (e.preventDefault(), save())} aria-label="名字" />
       <textarea className="selectable" value={body} onChange={(e) => setBody(e.target.value)} rows={8} aria-label="正文" />
       <div>
         <button className="pith-link danger" onClick={() => void remove()}>

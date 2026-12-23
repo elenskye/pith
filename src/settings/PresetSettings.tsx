@@ -15,6 +15,7 @@ import { EFFORT, PresetPicker, effortLabel, pricePair, thinkOf } from "@/chat/Pr
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
 import { clampTo } from "@/shared/format";
 import { SaveTick } from "@/shared/SaveTick";
+import { composing } from "@/shared/ime";
 
 const CHINESE: ModelProvider[] = ["aliyun", "stepfun", "kimi", "deepseek"];
 /** 新加一个模型时，照接口先填好思考和强度（照各家文档的写法，能改） */
@@ -206,7 +207,7 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
         e.preventDefault();
         void save();
       }}
-      onKeyDown={(e) => e.key === "Escape" && onDone()}
+      onKeyDown={(e) => e.key === "Escape" && !composing(e.nativeEvent) && onDone()}
     >
       <label className="prs-f">
         <span>接口</span>
@@ -419,9 +420,9 @@ function PresetEditor({ s, start, onDone, onStatus }: { s: ModelStatus; start: P
         void save();
       }}
       onKeyDown={(e) => {
+        if (composing(e.nativeEvent)) return;
         if (e.key === "Escape") return onDone();
         if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-          if (e.nativeEvent.isComposing) return;
           e.preventDefault();
           void save();
         }

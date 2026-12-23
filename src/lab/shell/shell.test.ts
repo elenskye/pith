@@ -152,12 +152,16 @@ test("父页面只收对得上的四种话", () => {
 type Reply = { ready?: true; seq?: number; round?: number; svg?: string; error?: string };
 
 /** 另开一个线程，在它真的全局里跑（vm 的假全局里函数声明能被删掉，和浏览器不一样） */
-async function boot(t: TestContext, canvas: string, rounds: boolean, seed = 1) {
-  const text = workerSource(read("./worker.js"), read("../runner.js"), canvas, { seed, rounds, look: {} });
+async function boot(t: TestContext, canvas: string, rounds: boolean, seed = 1, { bitmaps = true, offscreen = true } = {}) {
+  const text = workerSource(read("./worker.js"), read("../runner.js"), canvas, { seed, rounds, look: {}, bitmaps });
   const worker = new Worker(`
     const { parentPort, workerData } = require("node:worker_threads");
     globalThis.postMessage = (m) => parentPort.postMessage(m);
     globalThis.addEventListener = (_, f) => parentPort.on("message", (data) => f({ data }));
+    if (${offscreen}) globalThis.OffscreenCanvas = class {
+      getContext() { return new Proxy({}, { get: () => () => {}, set: () => true }); }
+      transferToImageBitmap() { return null; }
+    };
     require("node:vm").runInThisContext(workerData);`, { eval: true, workerData: text });
   t.after(() => worker.terminate());
   const next = () => new Promise<Reply>((ok, no) => {
@@ -183,6 +187,13 @@ test("三份样例在 Worker 的脚本里跑得起来", async (t) => {
     assert.match(frame.svg ?? "", /^<svg/, `${name} ${frame.error}`);
     clean(parse(frame.svg!));
   }
+});
+
+test("画不了位图的地方：有 paint 的实验当起不来（外壳改放静态图），没有的照跑", async (t) => {
+  const painted = sample("repeated-prisoner");
+  await assert.rejects(boot(t, painted.canvas, true, 1, { offscreen: false }), /画不了位图/);
+  await assert.rejects(boot(t, painted.canvas, true, 1, { bitmaps: false }), /画不了位图/);
+  await boot(t, sample("bayes-update").canvas, false, 1, { offscreen: false, bitmaps: false });
 });
 
 test("推演：改了参数、往回走都从头重演，和一路走来的一样", async (t) => {
@@ -232,7 +243,7 @@ function bench(t: TestContext, rounds: boolean) {
   Object.assign(globalThis, { Worker: Mute });
   t.after(() => Object.assign(globalThis, { Worker: real }));
   const seen: string[] = [];
-  const engine = new Engine(() => "", { seed: 1, rounds, look: {} }, () => 1, {
+  const engine = new Engine(() => "", { seed: 1, rounds, look: {}, bitmaps: true }, () => 1, {
     frame: ({ ask, round }: Frame) => seen.push(`${ask.given.a}/${ask.step}/${round}`),
     wrong: (m) => seen.push(`错 ${m}`),
     stuck: (final) => seen.push(final ? "停" : "卡"),
@@ -301,7 +312,7 @@ test("引擎：慢的那一问画出来时，说的是画的那一组，不是�
 
 test("静态图：算超时就收掉，不再重试", async (t) => {
   const { now, wake } = bench(t, false);
-  const image = still(() => "", { seed: 1, rounds: false, look: {} }, { values: { a: 1 }, given: { a: 1 }, step: 0, round: 0 });
+  const image = still(() => "", { seed: 1, rounds: false, look: {}, bitmaps: true }, { values: { a: 1 }, given: { a: 1 }, step: 0, round: 0 });
   wake();
   assert.equal(now().asked.length, 1);
   t.mock.timers.tick(3000);

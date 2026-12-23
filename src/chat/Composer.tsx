@@ -9,9 +9,11 @@ import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project } from "@/shared/ipc";
 import { Agent, Mark, skillMark } from "@/shared/marks";
 import { useNav } from "@/app/nav";
+import { composing } from "@/shared/ime";
 import { fileDrag, mergeAttachments, refAlive } from "./attachments";
+import { draftOf, giveBack, keepDraft, openBox, type Ask } from "./drafts";
 
-export type Ask = { text: string; command: ChatCommand | null; refs: ChatRef[] };
+export type { Ask };
 
 /** @ 单子「以前的」里的一条：对话 */
 function refOf(s: ChatSummary): ChatRef {
@@ -50,9 +52,6 @@ const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; mark
 
 type Menu = "/" | "@" | null;
 
-/** 写了一半没发的，每段对话各记各的（首页是空串）；只在内存里，退出就没了 */
-const drafts = new Map<string, Ask>();
-
 export function Composer({
   placeholder,
   busy,
@@ -78,7 +77,8 @@ export function Composer({
 }) {
   const qc = useQueryClient();
   const nav = useNav();
-  const kept = drafts.get(current ?? "");
+  const box = current ?? "";
+  const kept = draftOf(box);
   const [text, setText] = useState(kept?.text ?? "");
   const [command, setCommand] = useState<ChatCommand | null>(kept?.command ?? null);
   // 技能文件（2.0.0 第 5 期）：Studio 的；选了这一回开头先读进来。和内置命令同名的不列（发出去只有一个名字，分不出是哪个）
@@ -88,10 +88,12 @@ export function Composer({
   const fileOf = (name: string | null) => files.find((f) => f.name === name);
   // @ 点名的以前的对话（2.0.0 第 11 期）；atFrom：@ 单子开着时，从字段的第几个字起是筛的字
   const [refs, setRefs] = useState<ChatRef[]>(kept?.refs ?? []);
-  useEffect(() => {
-    if (text || command || refs.length) drafts.set(current ?? "", { text, command, refs });
-    else drafts.delete(current ?? "");
-  }, [text, command, refs, current]);
+  useEffect(() => keepDraft(box, { text, command, refs }), [text, command, refs, box]);
+  useEffect(() => openBox(box, (a) => {
+    setRefs(a.refs);
+    setText(a.text);
+    setCommand(a.command);
+  }), [box]);
   const { paths, exists } = useAttachmentStatus(refs);
   const latestRefs = useRef(refs);
   latestRefs.current = refs;
@@ -214,17 +216,15 @@ export function Composer({
     setText("");
     setCommand(null);
     setRefs([]);
+    keepDraft(box, { text: "", command: null, refs: [] });
     const fallback = COMMANDS.find((c) => c.id === cmd)?.text ?? fileOf(cmd)?.title ?? "";
     void Promise.resolve(onSend({ text: t || fallback, command: cmd, refs })).then((ok) => {
-      if (ok === false) {
-        setRefs(was.refs);
-        setText(was.text);
-        setCommand(was.command);
-      }
+      if (ok === false) giveBack(box, was);
     });
   };
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (composing(e.nativeEvent)) return;
     if (menu && options > 0) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -242,8 +242,7 @@ export function Composer({
         return;
       }
     }
-    // 输入法选字的回车：WebKit 先结束组字再发 keydown（isComposing 已经是 false），只能看 keyCode 229
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       send();
     } else if (e.key === "Backspace" && text === "") {

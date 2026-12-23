@@ -53,14 +53,18 @@ let until = 0;
 let running = false;
 let hints = 0;
 let broken = false;
+/** 头一问有了回话（画出来、算不出都算），才接着问 */
 let greeted = false;
+/** 真画出过一帧，说过就绪了 */
+let settled = false;
 
 const over = (): Values => steps[step]?.values ?? {};
 const covered = (id: string) => Object.hasOwn(over(), id);
 const values = (): Values => ({ ...given, ...over() });
 
 const script = (setup: Setup) => workerSource(prelude, runner, canvas, setup);
-const engine = new Engine(script, { seed: spec.seed ?? 1, rounds: !!rounds, look: look() }, () => {
+const setup = (): Setup => ({ seed: spec.seed ?? 1, rounds: !!rounds, look: look(), bitmaps: !!h("canvas").getContext("bitmaprenderer") });
+const engine = new Engine(script, setup(), () => {
   const scale = (stage.width * devicePixelRatio) / WIDTH;
   return Math.min(3, Math.max(1, Math.ceil(scale * 4) / 4));
 }, {
@@ -77,10 +81,10 @@ const engine = new Engine(script, { seed: spec.seed ?? 1, rounds: !!rounds, look
       paint();
     }
     tell({ type: "values", values: ask.given, step: ask.step, round: at });
-    if (greeted) return;
-    // 头一帧总是默认参数、第一步、没开始的样子，这时调的先记着
-    greeted = true;
+    if (settled) return;
+    greeted = settled = true;
     tell({ type: "ready" });
+    // 头一帧总是默认参数、第一步、没开始的样子，这时调的先记着
     if (step !== ask.step || !sameValues(ask.values, values())) want();
   },
   wrong(message) {
@@ -101,6 +105,7 @@ const engine = new Engine(script, { seed: spec.seed ?? 1, rounds: !!rounds, look
   },
   dead(message) {
     running = false;
+    broken = true;
     document.body.classList.add("is-still");
     // 起不来的浏览器里只有导出时存下的那张
     try {
@@ -138,7 +143,7 @@ function reset() {
 }
 
 function go(to: number) {
-  if (to < 0 || to >= steps.length || to === step) return;
+  if (broken || to < 0 || to >= steps.length || to === step) return;
   step = to;
   hints = 0;
   changed();
@@ -261,8 +266,8 @@ function paint() {
   if (at) {
     if (words.textContent !== at.text) words.replaceChildren(at.text);
     count.textContent = `${step + 1} / ${steps.length}`;
-    back.disabled = step === 0;
-    next.disabled = step === steps.length - 1;
+    back.disabled = broken || step === 0;
+    next.disabled = broken || step === steps.length - 1;
     const all = at.hints ?? [];
     while (told.children.length > hints) told.lastChild?.remove();
     for (const text of all.slice(told.children.length, hints)) told.append(h("li", {}, text));
@@ -314,7 +319,7 @@ if (session) {
       if (found) recall(found.shot);
     } else if (said.type === "still") {
       const ask = { values: { ...fresh, ...steps[0]?.values }, given: fresh, step: 0, round: rounds?.default ?? 0 };
-      still(script, { seed: spec.seed ?? 1, rounds: !!rounds, look: look() }, ask).then((image) => tell({ type: "still", id: said.id, ...image }));
+      still(script, setup(), ask).then((image) => tell({ type: "still", id: said.id, ...image }));
     }
   });
 }

@@ -5,13 +5,13 @@
 
 .lab-view { position: absolute; inset: 0; background: var(--color-page); animation: lab-in .3s var(--out) both; }
 .lab-view iframe { display: block; width: 100%; height: 100%; border: 0; }
-/* 40 的按钮四边各留 8：正好是外壳在两个角上空出来的 56 见方 */
+/* 40 的按钮四边各留 --space-2：正好是外壳在两个角上空出来的 --bar 见方（shell.css） */
 .lab-btn { position: absolute; z-index: 3; top: var(--space-2); }
 .lab-btn.is-back { left: var(--space-2); }
-/* 外壳上边空出来的 56 里，右边一排 */
+/* 外壳上边空出来的 --bar 里，右边一排 */
 .lab-tools { position: absolute; z-index: 3; top: var(--space-2); right: var(--space-2); display: flex; align-items: center; }
 .lab-tools > button:disabled { opacity: .45; pointer-events: none; }
-.lab-note { display: flex; align-items: center; gap: var(--space-1); width: min(420px, calc(100vw - 72px)); animation: lab-in .2s var(--out) both; }
+.lab-note { display: flex; align-items: center; gap: var(--space-1); width: min(420px, calc(100vw - var(--space-7) - var(--space-5))); animation: lab-in .2s var(--out) both; }
 .lab-note > input { flex: 1; min-width: 0; }
 .lab-sources { max-width: 360px; }
 .lab-btn:disabled { opacity: .45; pointer-events: none; }

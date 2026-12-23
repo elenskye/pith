@@ -7,6 +7,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, FilePlus2, Plus, RotateCw, T
 import { OutlineEditor, PageOrganizer, compactPlan, remapOutline, renderThumbnail, type EditorViewer, type OutlineItem, type Pick, type Plan } from "@elenskye/engine-pdf-web";
 import { api, type PdfInfo } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
+import { composing } from "@/shared/ime";
 
 type Source = { path: string; name: string; pdf: PDFDocumentProxy };
 type Props = { viewer: EditorViewer; info: PdfInfo; onSave: (plan: Plan, sources: string[]) => Promise<boolean>; onCancel: () => void };
@@ -240,6 +241,7 @@ function OutlinePane({ editor, pages, outputOf, selected, pdf, onChange }: { edi
               else e.target.value = it.title;
             }}
             onKeyDown={(e) => {
+              if (composing(e.nativeEvent)) return;
               if (e.key === "Enter") (e.target as HTMLInputElement).blur();
               if (e.key === "Escape") {
                 (e.target as HTMLInputElement).value = it.title;

@@ -34,7 +34,7 @@ __RUNNER__
     } else state = lab.begin(values, step);
     const view = stringify({ width, height, step, round });
     const svg = lab.draw(state, view);
-    if (!painting || !Canvas) return { round, svg, bitmap: null };
+    if (!painting) return { round, svg, bitmap: null };
     const wide = min(4096, width * scale) | 0;
     const tall = min(4096, height * scale) | 0;
     if (!canvas || canvas.width !== wide || canvas.height !== tall) canvas = new Canvas(wide, tall);
@@ -70,6 +70,8 @@ __RUNNER__
       delete G["__BIND__"];
       const missing = parse(lab.bind(pick));
       painting = !missing.includes("paint");
+      // 画不了位图就当起不来，外壳改放存下的那张；照跑的话会静悄悄少一层
+      if (painting && !(setup.bitmaps && Canvas && new Canvas(1, 1).getContext("2d"))) throw new Error("画不了位图");
       post({ ready: true });
     },
   });

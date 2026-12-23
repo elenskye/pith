@@ -18,6 +18,7 @@ import { AskedLine } from "@/chat/cards/AskedLine";
 import { DeliverCard } from "@/chat/cards/DeliverCard";
 import { UndoRow } from "@/chat/cards/UndoRow";
 import { ChangeRows } from "@/chat/cards/ChangeRow";
+import { composing } from "@/shared/ime";
 
 /** 你说的。onEdit：改了这一句再答（重答的一版，2.0.0 第 10 期）；回车发，Esc、点别处收起 */
 /** 首字下沉只给够长的第一段：一句短话（「派出去了」）下沉了像排错版 */
@@ -36,8 +37,9 @@ export function YouLine({ body, onEdit }: { body: ChatBody; onEdit?: (text: stri
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => setDraft(null)}
           onKeyDown={(e) => {
+            if (composing(e.nativeEvent)) return;
             if (e.key === "Escape") setDraft(null);
-            else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            else if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               const t = draft.trim();
               setDraft(null);

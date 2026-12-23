@@ -2,7 +2,7 @@
 // 双链 [[目标|显示字]]；公式 $…$、$$…$$、\(…\)、\[…\]；挨着中文的裸网址。
 // 公式从严：认不准就当普通的字。钱数（$5、S$2）、转义的括号（\[注\]）比漏掉一个公式更常见。
 import type { CompileContext, Extension as FromMarkdownExtension, Token } from "mdast-util-from-markdown";
-import type { Code, Construct, ConstructRecord, Extension, State } from "micromark-util-types";
+import type { Code, Construct, ConstructRecord, Event, Extension, ParseContext, State, Token as Mark } from "micromark-util-types";
 import type { Literal } from "mdast";
 
 export interface WikiLink extends Literal {
@@ -48,19 +48,42 @@ const eol = (c: Code) => c === null || c < -2;
 const blank = (c: Code) => c === null || c < 0 || c === 32;
 const digit = (c: Code) => c !== null && c >= 48 && c <= 57;
 const alnum = (c: Code) => digit(c) || (c !== null && ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)));
+const shown = (c: Code) => (c === null || c < 0 ? " " : c === HELD ? "|" : String.fromCodePoint(c));
 /** 一个公式最多多长：没收尾的 $$ 不用一路找到文末 */
 const MAX_TEX = 8000;
+/** 一次最多往后找多长的裸网址；更长的留给 mdast-util-gfm 在字里补认 */
+const MAX_URL = 4000;
+
+/** 表格里 `[[目标|显示字]]` 的竖线先换成这个字（parse.ts），不然会被当成格子的边 */
+export const HELD_PIPE = "\uFDD0";
+const HELD = HELD_PIPE.charCodeAt(0);
+
+/** 白扫过的地方：从 from 起的写法一直到 to 都没等到收尾，里面同一种开头的不用再扫。不记的话，一串没收尾的开头每个都扫到底 */
+type Scanned = { from: number; to: number };
+type Memo = { dead: Record<string, Scanned>; run?: Scanned & { text: string }; label?: { at: number; token: Mark }; clear?: Mark };
+const memos = new WeakMap<ParseContext, Memo>();
+function memoOf(parser: ParseContext): Memo {
+  let memo = memos.get(parser);
+  if (!memo) memos.set(parser, (memo = { dead: {} }));
+  return memo;
+}
+const within = (at: number, scanned?: Scanned) => !!scanned && at >= scanned.from && at < scanned.to;
 
 const WIDE = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
 const WIDE_POINT = /[\u3000-\u303F\uFF01-\uFF0F\uFF1A-\uFF1F]/;
 
-/** 花括号里的字拿掉（\text{…}、\frac{总量}{人数}、W_{总}） */
+/** 花括号里的字拿掉（\text{…}、\frac{总量}{人数}、W_{总}）；没配上对的照原样 */
 function outside(tex: string): string {
-  for (let was = ""; was !== tex; ) {
-    was = tex;
-    tex = tex.replace(/\{[^{}]*\}/g, "");
+  const out: string[] = [];
+  const opens: number[] = [];
+  for (const c of tex) {
+    if (c === "}" && opens.length) out.length = opens.pop()!;
+    else {
+      if (c === "{") opens.push(out.length);
+      out.push(c);
+    }
   }
-  return tex;
+  return out.join("");
 }
 
 /** 括号里的字像不像公式 */
@@ -82,9 +105,13 @@ export function looksLikeTex(raw: string, fence: "$" | "$$" | "(" | "["): boolea
 const wikiLink: Construct = {
   name: "wikiLink",
   tokenize(effects, ok, nok) {
+    const self = this;
+    const { dead } = memoOf(this.parser);
+    const from = this.now().offset;
     let some = false;
     let label = false;
     const start: State = (c) => {
+      if (within(from, dead.wiki)) return nok(c);
       effects.enter("wikiLink");
       effects.consume(c);
       return open;
@@ -95,13 +122,16 @@ const wikiLink: Construct = {
       return inside;
     };
     const inside: State = (c) => {
-      if (eol(c)) return nok(c);
+      if (eol(c)) {
+        dead.wiki = { from, to: self.now().offset };
+        return nok(c);
+      }
       if (c === BRACKET_R) {
         if (!some) return nok(c);
         effects.consume(c);
         return close;
       }
-      if (c === PIPE && !label) {
+      if ((c === PIPE || c === HELD) && !label) {
         if (!some) return nok(c);
         label = true;
         effects.consume(c);
@@ -116,7 +146,7 @@ const wikiLink: Construct = {
       return inside;
     };
     const nested: State = (c) => {
-      if (eol(c) || c === BRACKET_L || c === PIPE) return nok(c);
+      if (eol(c) || c === BRACKET_L || c === PIPE || c === HELD) return nok(c);
       effects.consume(c);
       if (c !== BRACKET_R) return nested;
       some = true;
@@ -138,9 +168,16 @@ const texInline = (dollar: boolean): Construct => ({
   // S$5、US$20 里的 $ 是钱
   previous: dollar ? (c) => c !== DOLLAR && !alnum(c) : undefined,
   tokenize(effects, ok, nok) {
+    const self = this;
+    const { dead } = memoOf(this.parser);
+    const from = this.now().offset;
     let fence: "$" | "$$" | "(" | "[" = "$";
     let text = "";
     let last: Code = null;
+    const never = (c: Code) => {
+      dead[fence] = { from, to: self.now().offset };
+      return nok(c);
+    };
     const start: State = (c) => {
       effects.enter("tex");
       effects.consume(c);
@@ -149,36 +186,37 @@ const texInline = (dollar: boolean): Construct => ({
     const bracket: State = (c) => {
       if (c !== PAREN_L && c !== BRACKET_L) return nok(c);
       fence = c === PAREN_L ? "(" : "[";
+      if (within(from, dead[fence])) return nok(c);
       effects.consume(c);
       return inside;
     };
     const second: State = (c) => {
       if (c === DOLLAR) {
         fence = "$$";
+        if (within(from, dead[fence])) return nok(c);
         effects.consume(c);
         return inside;
       }
       return blank(c) ? nok(c) : inside(c);
     };
     const take = (c: NonNullable<Code>, next: State): State => {
-      if (text.length > MAX_TEX) return nok;
-      text += c < 0 ? " " : String.fromCodePoint(c);
+      text += shown(c);
       last = c;
       effects.consume(c);
       return next;
     };
     const inside: State = (c) => {
-      if (eol(c) || c === null) return nok(c);
+      if (eol(c) || c === null || text.length > MAX_TEX) return never(c);
       if (c === SLASH) return take(c, escaped);
       if (c === DOLLAR && dollar) {
         if (fence === "$" && blank(last)) return nok(c);
         effects.consume(c);
         return fence === "$" ? after : close;
       }
-      return text.length > MAX_TEX ? nok(c) : take(c, inside);
+      return take(c, inside);
     };
     const escaped: State = (c) => {
-      if (eol(c) || c === null) return nok(c);
+      if (eol(c) || c === null) return never(c);
       if (!dollar && c === (fence === "(" ? PAREN_R : BRACKET_R)) {
         text = text.slice(0, -1);
         effects.consume(c);
@@ -224,8 +262,9 @@ const texBlock: Construct = {
   concrete: true,
   tokenize(effects, ok, nok) {
     const self = this;
+    const { dead } = memoOf(this.parser);
+    const from = this.now().offset;
     let bracket = false;
-    let size = 0;
     let line = false;
     let text = "";
     const start: State = (c) => {
@@ -244,18 +283,22 @@ const texBlock: Construct = {
     const begin: State = (c) => {
       // 段落中间另起一行的 \[注\] 不断开段落
       if (self.interrupt && !bracket) return ok(c);
-      return inside(c);
+      return within(from, dead[bracket ? "blockBracket" : "blockDollar"]) ? nok(c) : inside(c);
+    };
+    const never: State = (c) => {
+      dead[bracket ? "blockBracket" : "blockDollar"] = { from, to: self.now().offset };
+      return nok(c);
     };
     const endLine = () => {
       if (line) effects.exit("texBlockLine");
       line = false;
     };
     const inside: State = (c) => {
-      if (c === null || size > MAX_TEX) return nok(c);
+      if (c === null || text.length > MAX_TEX) return never(c);
       if (eol(c)) {
         endLine();
         text += "\n";
-        return effects.attempt(sameContainer, inside, nok)(c);
+        return effects.attempt(sameContainer, inside, never)(c);
       }
       if (c === (bracket ? SLASH : DOLLAR)) {
         endLine();
@@ -266,15 +309,14 @@ const texBlock: Construct = {
     const other: State = (c) => {
       if (!line) effects.enter("texBlockLine");
       line = true;
-      size++;
-      text += c !== null && c > 0 ? String.fromCodePoint(c) : " ";
+      text += shown(c);
       effects.consume(c);
       // 反斜杠后面那个字一起收下：\\]、\$ 不是收尾
       return c === SLASH ? pair : inside;
     };
     const pair: State = (c) => {
       if (eol(c)) return inside(c);
-      text += c !== null && c > 0 ? String.fromCodePoint(c) : " ";
+      text += shown(c);
       effects.consume(c);
       return inside;
     };
@@ -328,15 +370,38 @@ export function withBareUrl(extension: Extension): Extension {
 
 /** 一串字开头的网址有几个字；句末的标点、没配对的右括号不算 */
 function urlLength(s: string): number {
-  const at = /^(?:https?:\/\/|www\.)[a-z\d](?:[-\w.]*[a-z\d])?(?::\d+)?(?=$|[^\w.-])(?:[/?#]\S*)?/i.exec(s);
-  if (!at) return 0;
-  let url = at[0];
-  for (let was = ""; was !== url; ) {
-    was = url;
-    url = url.replace(/(?:[!"'*,.:;?_~]|&[a-z\d]+;)$/i, "");
-    if (url.endsWith(")") && url.split(")").length > url.split("(").length) url = url.slice(0, -1);
+  const url = /^(?:https?:\/\/|www\.)[a-z\d](?:[-\w.]{0,252}[a-z\d])?(?::\d+)?(?=$|[^\w.-])(?:[/?#]\S*)?/i.exec(s)?.[0] ?? "";
+  // 多出来几个右括号
+  let extra = 0;
+  for (const c of url) extra += c === ")" ? 1 : c === "(" ? -1 : 0;
+  let end = url.length;
+  for (; end; end--) {
+    const c = url[end - 1];
+    if (c === ")" && extra > 0) extra--;
+    else if (c === ";") {
+      // &amp; 这样的整个去掉
+      let at = end - 1;
+      while (/[a-z\d]/i.test(url[at - 1])) at--;
+      if (at < end - 1 && url[at - 1] === "&") end = at;
+    } else if (!/[!"'*,.:?_~]/.test(c)) break;
   }
-  return url.length;
+  return end;
+}
+
+/** 在 [文字](网址) 的方括号里：外面已经是链接。往回找到上次找过的地方就停 */
+function inLabel(events: Event[], memo: Memo): boolean {
+  const { label } = memo;
+  if (label && !label.token._balanced && events[label.at]?.[1] === label.token) return true;
+  for (let i = events.length; i--; ) {
+    const token = events[i][1];
+    if ((token.type === "labelLink" || token.type === "labelImage") && !token._balanced) {
+      memo.label = { at: i, token };
+      return true;
+    }
+    if (token === memo.clear) break;
+  }
+  memo.clear = events.at(-1)?.[1];
+  return false;
 }
 
 const bareUrl: Construct = {
@@ -344,19 +409,28 @@ const bareUrl: Construct = {
   previous: (code) => code === null || code < 0 || !/[a-z\d]/i.test(String.fromCharCode(code)),
   tokenize(effects, ok, nok) {
     const { events } = this;
+    const memo = memoOf(this.parser);
     let left = 0;
     let kind: "literalAutolinkHttp" | "literalAutolinkWww" = "literalAutolinkHttp";
     const scan: Construct = {
       partial: true,
       tokenize(effects, ok, nok) {
+        const from = this.now().offset;
         let s = "";
+        const known: State = (code) => {
+          left = urlLength(memo.run!.text.slice(from - memo.run!.from));
+          return left ? ok(code) : nok(code);
+        };
+        if (within(from, memo.run)) return known;
         const next: State = (code) => {
-          if (code === null || code <= 32 || code === 60 || URL_TAIL.test(String.fromCharCode(code))) {
-            left = urlLength(s);
-            return left ? ok(code) : nok(code);
+          const ends = code === null || code <= 32 || code === 60 || URL_TAIL.test(String.fromCharCode(code));
+          if (s.length < 4 && ends) return nok(code);
+          if (s.length === 4 && !/^(?:http|www\.)$/i.test(s)) return nok(code);
+          if (ends || s.length > MAX_URL) {
+            memo.run = { from, to: from + s.length, text: ends ? s : "" };
+            return known(code);
           }
           s += String.fromCharCode(code);
-          if (s.length === 4 && !/^(?:http|www\.)$/i.test(s)) return nok(code);
           effects.consume(code);
           return next;
         };
@@ -371,12 +445,10 @@ const bareUrl: Construct = {
       return ok;
     };
     return (code) => {
-      // 在 [文字](网址) 的方括号里：外面已经是链接
-      if (events.some(([, t]) => (t.type === "labelLink" || t.type === "labelImage") && !t._balanced)) return nok(code);
       if (code === 87 || code === 119) kind = "literalAutolinkWww";
       effects.enter("literalAutolink");
       effects.enter(kind);
-      return effects.check(scan, take, nok)(code);
+      return effects.check(scan, (code) => (inLabel(events, memo) ? nok(code) : take(code)), nok)(code);
     };
   },
 };
@@ -389,7 +461,7 @@ export const toMdast: FromMarkdownExtension = {
   enter: {
     wikiLink(this: CompileContext, token: Token) {
       // 表格里的竖线要写成 \|
-      const [, target, label] = /^((?:[^|\\]|\\(?!\|))*)(?:\\?\|(.*))?$/s.exec(this.sliceSerialize(token).slice(2, -2)) ?? [];
+      const [, target, label] = /^((?:[^|\\]|\\(?!\|))*)(?:\\?\|(.*))?$/s.exec(this.sliceSerialize(token).slice(2, -2).replace(HELD_PIPE, "|")) ?? [];
       const to = (target ?? "").trim();
       this.enter({ type: "wikiLink", target: to, value: label?.trim() || to }, token);
     },

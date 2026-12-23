@@ -145,7 +145,7 @@ def layers(market: float, cost: float) -> int:
   "Skills/抽样分析/references/steps.md": { kind: "file", title: "三步", body: "# 三步\n\n1. 看覆盖率\n2. 算标准误差\n3. 报区间\n\n回到 [技能](../SKILL.md)。\n" },
 };
 
-const extra: NoteLink[] = [
+const extra: (NoteLink & { id?: string; where?: () => string | undefined })[] = [
   { kind: "report", key: "Reports/分工与市场", title: "分工与市场" },
   { kind: "map", key: "Maps/读《国富论》", title: "读《国富论》" },
 ];
@@ -155,8 +155,11 @@ function resolve(target: string, graph: GraphNode[]): NoteLink | null {
   const bare = target.split("#")[0].trim().replace(/\.md$/, "");
   const path = Object.keys(samples).find((p) => samples[p].id === bare || p === `${bare}.md` || (!bare.includes("/") && nameOf(p) === bare));
   if (path && !["skill", "file", "form"].includes(samples[path].kind!)) return { kind: samples[path].kind as "note" | "chat", key: path, title: samples[path].claim ?? samples[path].title ?? nameOf(path) };
-  const at = extra.find((x) => x.key === bare);
-  if (at) return at;
+  const at = extra.find((x) => x.key === bare || x.id === bare);
+  if (at) {
+    const key = at.where ? at.where() : at.key;
+    return key ? { kind: at.kind, key, title: at.title } : null;
+  }
   const node = graph.find((n) => n.kind === "note" && (n.key === `${bare}.md` || nameOf(n.key) === bare));
   return node ? { kind: "note", key: node.key, title: node.title } : null;
 }
@@ -167,10 +170,10 @@ export function changeMockNote(path: string, body: string | null) {
   else samples[path] = { ...samples[path], body };
 }
 
-/** 实验页存的快照也读得到 */
-export function addMockSnapshot(path: string, id: string, claim: string, name: string, title: string, lab: Record<string, unknown>) {
-  extra.push({ kind: "lab", key: `WonderLab/${name}`, title });
-  samples[path] = { kind: "note", id, claim, confidence: "中", client: "Pith", created: new Date().toISOString(), updated: new Date().toISOString(), lab, body: `## 结论\n\n${claim}\n\n## 依据\n\n实验 [[WonderLab/${name}|${title}]]。\n` };
+/** 实验页存的快照也读得到。正文的双链写实验的编号，`where` 找它现在的文件夹：改了名也点得开 */
+export function addMockSnapshot(path: string, id: string, claim: string, title: string, lab: { id: string } & Record<string, unknown>, where: (id: string) => string | undefined) {
+  extra.push({ kind: "lab", id: lab.id, key: "", where: () => { const name = where(lab.id); return name && `WonderLab/${name}`; }, title });
+  samples[path] = { kind: "note", id, claim, confidence: "中", client: "Pith", created: new Date().toISOString(), updated: new Date().toISOString(), lab, body: `## 结论\n\n${claim}\n\n## 依据\n\n实验 [[${lab.id}|${title}]]。\n` };
 }
 
 for (const [path, { title, form }] of Object.entries(mockForms)) samples[path] = { kind: "form", title, form, client: "Claude", updated: "2026-12-23T16:00+08:00", body: JSON.stringify(form) };

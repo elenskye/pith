@@ -16,6 +16,7 @@ import type { Scope } from "@/library/scope";
 import { LookupStatus } from "@/metadata/LookupStatus";
 import { useStoredState } from "@/shared/ui";
 import { Mark } from "@/shared/marks";
+import { composing } from "@/shared/ime";
 import { X } from "lucide-react";
 
 const SPECIAL: { kind: Scope["kind"]; name: string; n: "missingFiles" | "duplicates" | "review" | "trash" }[] = [
@@ -151,7 +152,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === "Escape" && setInput("")}
+              onKeyDown={(e) => e.key === "Escape" && !composing(e.nativeEvent) && setInput("")}
               placeholder="搜索"
               className="selectable"
             />
