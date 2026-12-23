@@ -3,21 +3,12 @@ import type { Graph, GraphKind } from "../shared/ipc.ts";
 import { graphData, keepLight, KINDS, lightAnimation, matches, visibleGraph, type MaiNode, type Neighbor } from "./data.ts";
 import { fitPadding } from "./fit.ts";
 import { clamp, easeOut, lerp, Painter, type Camera } from "./paint.ts";
-import { DEFAULT_FORCES, Simulation, type Forces } from "./sim.ts";
+import { DEFAULT_ADJUSTMENT, type Adjustment } from "./prefs.ts";
+import { DEFAULT_FORCES, Simulation } from "./sim.ts";
 import { sleepOffset } from "./timing.ts";
 
 export const GRAPH_QUERY = ["graph"] as const;
 export const GRAPH_STALE_TIME = 5 * 60_000;
-
-type Group = { id: number; query: string; color: number };
-export type Adjustment = Forces & {
-  search: string; kinds: Record<GraphKind, boolean>; orphans: boolean;
-  byKind: boolean; groups: Group[]; arrows: boolean; names: boolean; textFade: number; linkWidth: number;
-};
-export const DEFAULT_ADJUSTMENT: Adjustment = {
-  ...DEFAULT_FORCES, search: "", kinds: { note: true, source: true, report: true, chat: true, map: true, deck: true, lab: true },
-  orphans: true, byKind: false, groups: [], arrows: false, names: true, textFade: .5, linkWidth: .5,
-};
 
 type Point = { x: number; y: number };
 type Gesture = { start: Point; previous: Point; at: number; node: MaiNode | null; moved: boolean };

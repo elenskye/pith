@@ -1,4 +1,4 @@
-import type { LightReach, MaiEdge, MaiNode } from "./data.ts";
+import { CHARTS, type LightReach, type MaiEdge, type MaiNode } from "./data.ts";
 
 export const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -44,8 +44,6 @@ function sprite(width: number, height: number) {
   return { image, ctx };
 }
 
-/** 图表色有几种；点的颜色 0 是不上色，1 到它是各种类，再后面一个是强调色 */
-export const CHARTS = 7;
 const LIT = CHARTS + 1;
 
 function palette(element: HTMLElement) {

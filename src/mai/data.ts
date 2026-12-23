@@ -9,6 +9,8 @@ export const KINDS = {
   deck: { name: "演示", color: 6 },
   lab: { name: "实验", color: 7 },
 } satisfies Record<GraphKind, { name: string; color: number }>;
+/** 图表色有几种；点的颜色 0 是不上色，1 到它是各种类，再后面一个是强调色 */
+export const CHARTS = 7;
 export const EDGE_NAMES = { link: "双链", cite: "原文编号", wrote: "写出笔记", paper: "论文引用" } satisfies Record<GraphEdge["kind"], string>;
 
 export type MaiNode = GraphNode & {

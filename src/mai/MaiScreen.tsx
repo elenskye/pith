@@ -5,11 +5,11 @@ import { api, type GraphKind } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { useNav, type MaiRequest } from "@/app/nav";
 import { useOpenStudio } from "@/note/useOpenStudio";
+import { useStoredState } from "@/shared/ui";
 import { latestOnly } from "@/source/refs";
-import { EDGE_NAMES, KINDS, type MaiNode } from "./data";
-import { CHARTS } from "./paint";
-import { DEFAULT_FORCES } from "./sim";
-import { DEFAULT_ADJUSTMENT, EMPTY_STATUS, GRAPH_QUERY, GRAPH_STALE_TIME, GraphView, type Adjustment, type GraphStatus } from "./GraphView";
+import { CHARTS, EDGE_NAMES, KINDS, type MaiNode } from "./data";
+import { DEFAULT_ADJUSTMENT, loadAdjustment, MOST_GROUPS, PANEL_KEY, saveAdjustment, type Adjustment } from "./prefs";
+import { EMPTY_STATUS, GRAPH_QUERY, GRAPH_STALE_TIME, GraphView, type GraphStatus } from "./GraphView";
 
 const kinds = Object.entries(KINDS) as [GraphKind, (typeof KINDS)[GraphKind]][];
 const chart = (i: number) => `var(--color-chart-${i})`;
@@ -20,9 +20,11 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
   const nav = useNav();
   const openStudio = useOpenStudio();
   const query = useQuery({ queryKey: [...GRAPH_QUERY, "full"], queryFn: api.graphGet, staleTime: GRAPH_STALE_TIME });
-  const [adj, setAdjustment] = useState(DEFAULT_ADJUSTMENT);
+  const [adj, setAdjustment] = useState(loadAdjustment);
   const [state, setStatus] = useState(EMPTY_STATUS);
-  const [panel, setPanel] = useState(() => innerWidth > 820);
+  // 窄窗口里右栏盖住图，每次先收着，也不记
+  const [kept, keepPanel] = useStoredState(PANEL_KEY, true);
+  const [panel, setPanel] = useState(() => innerWidth > 820 && kept);
   const [mapClicks] = useState(latestOnly);
   const [perf] = useState(() => {
     const params = new URLSearchParams(location.search);
@@ -31,17 +33,22 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const output = useRef<HTMLOutputElement>(null);
   const view = useRef<GraphView | null>(null);
-  const groupId = useRef(0);
+  const groupId = useRef(adj.groups.length);
 
   useLayoutEffect(() => {
     const graph = new GraphView(canvas.current!, setStatus, setAdjustment, output.current);
     view.current = graph;
+    graph.setAdjustment(adj);
     return () => { graph.destroy(); view.current = null; };
   }, []);
   useLayoutEffect(() => { if (query.data) view.current?.setGraph(query.data, request); }, [query.data, request]);
   useLayoutEffect(() => mapClicks.cancel, [mapClicks, nav.screen]);
 
-  const adjust = (patch: Partial<Adjustment>) => view.current?.setAdjustment({ ...adj, ...patch });
+  const adjust = (patch: Partial<Adjustment>) => {
+    const next = { ...adj, ...patch };
+    view.current?.setAdjustment(next);
+    saveAdjustment(next);
+  };
   const toggleKind = (kind: GraphKind) => adjust({ kinds: { ...adj.kinds, [kind]: !adj.kinds[kind] } });
   const slider = (key: keyof typeof displaySliders | keyof typeof forceSliders, label: string) => (
     <label className="mai-slider" key={key}>
@@ -73,7 +80,10 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
         </div>
       )}
 
-      <button type="button" className="mai-panel-toggle pith-iconbtn pith-ink" aria-label="开合调节栏" aria-expanded={panel} onClick={() => setPanel(!panel)}>
+      <button type="button" className="mai-panel-toggle pith-iconbtn pith-ink" aria-label="开合调节栏" aria-expanded={panel} onClick={() => {
+        setPanel(!panel);
+        if (innerWidth > 820) keepPanel(!panel);
+      }}>
         <Mark path="icons/side" />
       </button>
       {panel && (
@@ -117,7 +127,7 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
                 ))}
               </ul>
             )}
-            <button className="pith-button pith-button--quiet pith-button--s" disabled={adj.groups.length >= 6} onClick={() => adjust({
+            <button className="pith-button pith-button--quiet pith-button--s" disabled={adj.groups.length >= MOST_GROUPS} onClick={() => adjust({
               groups: [...adj.groups, { id: groupId.current++, query: "", color: adj.groups.length % CHARTS + 1 }],
             })}>新分组</button>
           </section>
@@ -136,10 +146,9 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
           <section className="pith-panel-grp">
             <h3 className="pith-panel-grp-h">力</h3>
             {Object.entries(forceSliders).map(([k, label]) => slider(k as keyof typeof forceSliders, label))}
-            <button className="pith-button pith-button--quiet pith-button--s" onClick={() => {
-              const { center, repel, linkForce, linkDist } = DEFAULT_FORCES;
-              adjust({ center, repel, linkForce, linkDist });
-            }}>恢复默认</button>
+          </section>
+          <section className="pith-panel-grp">
+            <button className="pith-button pith-button--quiet pith-button--s" onClick={() => adjust(DEFAULT_ADJUSTMENT)}>恢复默认</button>
           </section>
         </aside>
       )}
