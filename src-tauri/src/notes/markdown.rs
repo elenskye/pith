@@ -33,6 +33,23 @@ pub(crate) fn yaml(head: &str) -> Result<Yaml, String> {
     Ok(docs.remove(0))
 }
 
+/// 头部里的一段映射换成 JSON；不是映射的是 `None`
+pub(crate) fn mapping(fields: &Yaml) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    fn json(y: &Yaml) -> Value {
+        match y {
+            Yaml::String(s) => Value::String(s.clone()),
+            Yaml::Integer(n) => (*n).into(),
+            Yaml::Real(_) => y.as_f64().and_then(serde_json::Number::from_f64).map_or(Value::Null, Value::Number),
+            Yaml::Boolean(b) => Value::Bool(*b),
+            Yaml::Array(list) => list.iter().map(json).collect(),
+            Yaml::Hash(map) => map.iter().filter_map(|(k, v)| Some((k.as_str()?.to_string(), json(v)))).collect::<serde_json::Map<_, _>>().into(),
+            _ => Value::Null,
+        }
+    }
+    fields.as_hash().map(|_| json(fields))
+}
+
 pub(super) fn replace_head(fields: &Yaml, body: &str) -> Result<String, String> {
     let mut head = String::new();
     yaml_rust2::YamlEmitter::new(&mut head).dump(fields).map_err(crate::common::err)?;
@@ -200,14 +217,17 @@ pub fn wiki_links(text: &str) -> impl Iterator<Item = WikiLink<'_>> {
     static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[((?:[^\[\]|\r\n]|\[[^\[\]|\r\n]*\])+)(?:\|([^\]\r\n]*))?\]\]").unwrap());
     LINK.captures_iter(text).filter_map(|m| {
         let name = m.get(1)?;
-        let target = name.as_str().trim();
+        let label = m.get(2).map(|s| s.as_str());
+        // 表格里竖线要转义（`[[甲\|乙]]`），那个反斜杠不是名字的
+        let target = name.as_str().trim_start();
+        let target = if label.is_some() { target.strip_suffix('\\').unwrap_or(target) } else { target }.trim_end();
         if target.is_empty() {
             return None;
         }
         let start = name.start() + name.len() - name.as_str().trim_start().len();
         Some(WikiLink {
             target: if super::id_parts(target).is_some() { LinkTarget::Id(target) } else { LinkTarget::File(target) },
-            label: m.get(2).map(|s| s.as_str()),
+            label,
             target_range: start..start + target.len(),
         })
     })

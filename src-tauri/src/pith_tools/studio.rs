@@ -9,10 +9,12 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use tauri::Url;
 
+use super::labs::failure as lab_failure;
 use super::{Ctx, Failure, Family, Out};
 use crate::chat::handbook;
 use crate::common::{err, new_uid};
 use crate::kb::retrieve;
+use crate::lab;
 use crate::notes::markdown::{body_length, split_head, yaml};
 use crate::notes::{self, Edit, LinkTarget, LogEntry, Write, wiki_links};
 use crate::{studio_index, text};
@@ -593,7 +595,7 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         ctx.state.with_db(|c| studio_index::query_kinds(c, &studio, q, limit, &wanted))?
     };
     let mut studio_entries = studio_hits.into_iter().map(|hit| {
-        let target = hit.note.as_deref().filter(|id| notes::id_parts(id).is_some()).unwrap_or(&hit.path);
+        let target = if hit.kind == "lab" { &hit.key } else { hit.note.as_deref().filter(|id| notes::id_parts(id).is_some()).unwrap_or(&hit.path) };
         (
             format!("- `{target}` · {}\n  {}\n", hit.title, crate::kb::cite::defang(&hit.snippet)),
             json!({ "kind": hit.kind, "key": hit.key, "target": target, "path": hit.path, "tool": hit.tool, "title": hit.title, "snippet": hit.snippet }),
@@ -644,9 +646,11 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         let (label, tool) = match kind {
             "source" => ("原文", "pith_read_source"),
             "note" => ("笔记", "pith_read"),
+            "form" => ("待办和问卷", "pith_read"),
             "chat" => ("对话", "pith_read"),
             "skill" => ("技能", "pith_read"),
             "report" => ("报告", "pith_read"),
+            "lab" => ("实验", "pith_read"),
             _ => ("演示", if entry["tool"] == "ppt_read" { "ppt_read" } else { "pith_read" }),
         };
         if last != Some((label, tool)) {
@@ -717,12 +721,18 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let _guard = notes::WRITING
         .lock()
         .map_err(|_| "Studio 暂不能读，请重开 Pith。".to_string())?;
+    let mut found = None;
     let path = if notes::id_parts(target).is_some() {
         notes::scan(&studio)?
             .into_iter()
             .find(|note| note.id.as_deref() == Some(target))
             .and_then(|note| studio.rel(&note.path))
             .ok_or(Failure::Missing)?
+    } else if let Some(name) = lab::net::asked(target) {
+        let name = lab::net::find(&studio, name).map_err(lab_failure)?.ok_or(Failure::Missing)?;
+        let path = format!("{}/{name}/spec.json", lab::TREE);
+        found = Some(name);
+        path
     } else {
         target.to_string()
     };
@@ -748,7 +758,11 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if meta.len() > READ_MAX_BYTES {
         return Err(Failure::Rejected(format!("文件有 {} MB，太大了，用 txt_read 分段读。", meta.len() / (1 << 20))));
     }
-    let text = fs::read_to_string(file).map_err(err)?;
+    // 实验读回的是文字版，不是 JSON
+    let text = match found {
+        Some(name) => lab::net::page(&studio, &name).map_err(lab_failure)?,
+        None => fs::read_to_string(file).map_err(err)?,
+    };
     let total = text.chars().count();
     let offset = args["offset"].as_u64().unwrap().min(total as u64) as usize;
     let limit = args["limit"].as_u64().unwrap() as usize;

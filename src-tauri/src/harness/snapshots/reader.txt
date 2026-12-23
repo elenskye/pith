@@ -54,32 +54,36 @@
     }
   },
   {
-    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能、报告、演示里找。原文按意思和词找、重排过，每段开头是编号 [P123]。\n\n原文段落按意思（本机向量）和词找，本机服务不在时只按词，结果里说一声。Studio 和原文两路各按相关度排，轮着取 limit 条。q 空着列出原文层里的材料。\n引用原文写段落编号，如 [P123]。Markdown 用 pith_read，PPT 用 ppt_read，原文段落用 pith_read_source 看上下文、整章、对照译文。找文献库条目用 pith_library_search。",
+    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、待办问卷、对话、技能、报告、演示、实验里找。原文按意思和词找、重排过，每段开头是编号 [P123]。\n\n原文段落按意思（本机向量）和词找，本机服务不在时只按词，结果里说一声。Studio 和原文两路各按相关度排，轮着取 limit 条。q 空着列出原文层里的材料。\n引用原文写段落编号，如 [P123]。Markdown、实验用 pith_read，PPT 用 ppt_read，原文段落用 pith_read_source 看上下文、整章、对照译文。找文献库条目用 pith_library_search。",
     "name": "pith_search",
     "parameters": {
       "properties": {
         "kinds": {
           "default": [
             "note",
+            "form",
             "chat",
             "skill",
             "report",
             "deck",
+            "lab",
             "source"
           ],
           "description": "要找的内容类别，默认全选",
           "items": {
             "enum": [
               "note",
+              "form",
               "chat",
               "skill",
               "report",
               "deck",
+              "lab",
               "source"
             ],
             "type": "string"
           },
-          "maxItems": 6,
+          "maxItems": 8,
           "type": "array"
         },
         "limit": {
@@ -101,7 +105,7 @@
     }
   },
   {
-    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本或技能。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
+    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。实验填 WonderLab/<名>，改过名的旧名也认，给的是文字版（目标、参数、假设、依据、快照），完整的声明和代码用 pith_lab_read。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
     "name": "pith_read",
     "parameters": {
       "properties": {

@@ -65,10 +65,13 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     let lab_changed = || labs.recv_timeout(Duration::from_secs(10)).unwrap();
     lab_changed();
     fs::create_dir_all(studio.lab().join("one")).unwrap();
-    fs::write(studio.lab().join("one/spec.json"), "{}").unwrap();
+    fs::write(studio.lab().join("one/spec.json"), r#"{"title":"盯盘看见的实验"}"#).unwrap();
     lab_changed();
+    let labs_found = || state.with_db(|c| studio_index::query(c, &studio, "盯盘看见的实验", 9)).unwrap().len();
+    wait_for(|| labs_found() == 1);
     fs::remove_dir_all(studio.lab().join("one")).unwrap();
     lab_changed();
+    wait_for(|| labs_found() == 0);
 
     let first = notes::store(data, &studio, notes::Edit::Save(None), "---\nclaim: 青年失业率统计口径变更\nconfidence: 高\n---\n## 结论\n## 依据\n抽样调查", "pith", "", &state.local()).unwrap();
     let another = "---\nid: n-20000101-0009\nclaim: 青年失业率统计口径变更。\n---\n唯一检索词";
@@ -125,7 +128,7 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     assert_eq!(skill.len(), 1);
     assert_eq!(skill[0].entry.action, "save");
     assert!(skill[0].can_undo);
-    let log: Vec<_> = log.into_iter().filter(|r| !matches!(r.entry.kind.as_str(), "deck" | "skill")).collect();
+    let log: Vec<_> = log.into_iter().filter(|r| !matches!(r.entry.kind.as_str(), "deck" | "skill" | "lab")).collect();
     assert_eq!(log.len(), 4, "{log:?}");
     assert_eq!(log.iter().map(|row| row.entry.action.as_str()).collect::<Vec<_>>(), ["external", "external", "external", "save"]);
     assert!(log[0].entry.deleted);

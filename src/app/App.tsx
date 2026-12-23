@@ -27,6 +27,8 @@ import { MaiScreen } from "@/mai/MaiScreen";
 const MapScreen = lazy(() => import("@/tmap/MapScreen"));
 const LabScreen = lazy(() => import("@/lab/LabScreen"));
 const Reader = lazy(() => import("@/reader/Reader"));
+// Markdown 阅读器连同解析库、公式库也单独打包
+const NotePanel = lazy(() => import("@/note/NotePanel"));
 
 export function App() {
   return (
@@ -46,6 +48,10 @@ function Shell() {
   // over：在阅读器里打开的（阅读器的 AI 侧栏点了别的原文的编号），盖在阅读器上；别的照旧藏在阅读器后面
   const [source, setSource] = useState<{ material: string; passage: number | null; over?: boolean } | null>(null);
   const sourceTrigger = useRef<HTMLElement | null>(null);
+  // 右侧的 Markdown 阅读器：不挡着左边（脉照样能点，点了换一篇）；从它打开的原文盖在上面，关了回到它。over 同上
+  const [note, setNote] = useState<{ target: string; quote?: string; n: number; over: boolean } | null>(null);
+  const noteTrigger = useRef<HTMLElement | null>(null);
+  const noteRequest = useRef(0);
   const bookRequest = useRef(0);
   const [libRequest, setLibRequest] = useState<LibRequest | null>(null);
   const [side, setSide] = useState(false);
@@ -60,6 +66,7 @@ function Shell() {
   const [readFileId, setReadFileId] = useState<number | null>(null);
   const read = useCallback((id: number, page?: number, passage?: number) => {
     setSource((s) => s && { ...s, over: false });
+    setNote((n) => n && { ...n, over: false });
     setReadPage(page ?? null);
     setReadMark(passage ?? null);
     setReadFileId(null);
@@ -67,6 +74,7 @@ function Shell() {
   }, []);
   const readFile = useCallback((file: number, page?: number, passage?: number) => {
     setSource((s) => s && { ...s, over: false });
+    setNote((n) => n && { ...n, over: false });
     setReadPage(page ?? null);
     setReadMark(passage ?? null);
     setReadFileId(file);
@@ -79,6 +87,7 @@ function Shell() {
     setScreen(s);
     setMaiRequest(undefined);
     setSource(null);
+    setNote(null);
     setSide(false);
     setTags(false);
   }, []);
@@ -87,6 +96,18 @@ function Shell() {
     setSource(null);
     const trigger = sourceTrigger.current;
     sourceTrigger.current = null;
+    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+  }, []);
+
+  const openNote = useCallback((target: string, quote?: string) => {
+    if (!note) noteTrigger.current = document.activeElement as HTMLElement | null;
+    setSource(null);
+    setNote({ target, quote, n: ++noteRequest.current, over: reading !== null });
+  }, [note, reading]);
+  const closeNote = useCallback(() => {
+    setNote(null);
+    const trigger = noteTrigger.current;
+    noteTrigger.current = null;
     requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
   }, []);
 
@@ -122,6 +143,7 @@ function Shell() {
       openChat: (t) => {
         setChat(t);
         setSource(null);
+        setNote(null);
         setScreen("chat");
         setSide(false);
       },
@@ -134,10 +156,11 @@ function Shell() {
         sessionStorage.setItem("pith.map.request", name);
         go("map");
       },
-      // 同上，lab/LabScreen.tsx 读
-      openLab: (id) => {
-        sessionStorage.setItem("pith.lab.request", id);
+      // 同上，lab/LabScreen.tsx 读；已经停在实验页的靠这个事件知道
+      openLab: (lab, shot) => {
+        sessionStorage.setItem("pith.lab.request", JSON.stringify({ lab, shot }));
         go("lab");
+        window.dispatchEvent(new Event("pith:open-lab"));
       },
       setSection,
       openSettings: (s) => {
@@ -145,6 +168,7 @@ function Shell() {
         go("set");
       },
       openSource,
+      openNote,
       openBook,
       openPassage: ({ material, passage, book }) => {
         if (!book) openSource(material, passage);
@@ -169,7 +193,7 @@ function Shell() {
       draft,
       compose: setDraft,
     }),
-    [screen, go, chat, setSection, openSource, openBook, side, tags, lake, ui, draft],
+    [screen, go, chat, setSection, openSource, openNote, openBook, side, tags, lake, ui, draft],
   );
 
   // Pith 不在前台时弹了 ASK 卡、长的一回做完：发系统通知，回来时打开那段对话
@@ -187,11 +211,17 @@ function Shell() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (reading !== null && !source?.over) return;
+      if (reading !== null && !source?.over && !note?.over) return;
       if (source) {
         if (e.key === "Escape" && !e.defaultPrevented) closeSource();
         return;
       }
+      // ⌘K、弹窗、菜单开着，或正在框里打字：Esc 先归它们
+      if (note && e.key === "Escape" && !e.defaultPrevented && !palette && !(e.target as HTMLElement | null)?.closest("input, textarea, .pith-menu, .pith-dialog")) {
+        closeNote();
+        return;
+      }
+      if (reading !== null) return;
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPalette((p) => !p);
@@ -210,7 +240,7 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [reading, source, closeSource, side, tags, nav]);
+  }, [reading, source, closeSource, note, closeNote, palette, side, tags, nav]);
 
   // 两指横滑：横向比纵向大、累计过 60 才算，一次锁 0.6 秒；手指往右（自然滚动下 deltaX 为负）叫出来，往左收起。
   // 文献库里叫出的是标签树，别处是对话历史。输入框里、能横向滚动的地方（集合那一栏）不算。
@@ -285,6 +315,7 @@ function Shell() {
     setReading(null);
     setChat(null);
     setSource(null);
+    setNote(null);
     setLibRequest(null);
     void qc.invalidateQueries();
   }, [qc]);
@@ -354,6 +385,11 @@ function Shell() {
                   ))}
                 </svg>
               </div>
+            )}
+            {note && (
+              <Suspense fallback={null}>
+                <NotePanel request={note} hidden={reading !== null && !note.over} covered={!!source} onClose={closeNote} />
+              </Suspense>
             )}
             {source && (
               <SourcePanel key={JSON.stringify([source.material, source.passage])} material={source.material} passage={source.passage} hidden={reading !== null && !source.over} onClose={closeSource} />

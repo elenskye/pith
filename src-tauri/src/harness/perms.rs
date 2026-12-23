@@ -307,7 +307,7 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
             "pith_save_note" => input["markdown"].as_str()
                 .and_then(|md| crate::notes::markdown::split_head(md).ok())
                 .and_then(|(head, _)| crate::notes::markdown::yaml(head).ok())
-                .and_then(|fields| fields["claim"].as_str().map(str::to_string)),
+                .and_then(|fields| fields["claim"].as_str().or_else(|| fields["title"].as_str()).map(str::to_string)),
             "pith_deck_write" => Some(input["deck"].as_str().unwrap().trim_start_matches("Decks/").into()),
             "pith_deck_publish" if input["action"] == "import" => input["deck"].as_str().map(str::to_string),
             "pith_deck_publish" => input["draft"].as_str().and_then(|s| crate::decks::split_ref(s).ok()).map(|(name, _)| name.into()),

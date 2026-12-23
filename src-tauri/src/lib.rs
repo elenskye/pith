@@ -33,6 +33,7 @@ mod maps;
 mod metadata;
 mod metadata_worker;
 mod net;
+mod note_read;
 pub mod notes;
 mod pith_tools;
 mod reports;
@@ -362,6 +363,11 @@ pub fn run() {
             lab::commands::lab_rename,
             lab::commands::lab_delete,
             lab::commands::lab_export,
+            note_read::note_read,
+            note_read::note_fill,
+            lab::commands::lab_snapshot,
+            lab::commands::lab_snapshots,
+            lab::commands::lab_anchor,
             maps::maps_list,
             maps::maps_order_set,
             maps::map_read,

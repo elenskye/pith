@@ -318,6 +318,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
         ("pith-ppt", include_str!("../pith_tools/skills/pith-ppt.md")),
         ("pith-maps", include_str!("../pith_tools/skills/pith-maps.md")),
         ("pith-lab", include_str!("../pith_tools/skills/pith-lab.md")),
+        ("pith-forms", include_str!("../pith_tools/skills/pith-forms.md")),
         (
             "pith-review",
             include_str!("../pith_tools/skills/pith-review.md"),

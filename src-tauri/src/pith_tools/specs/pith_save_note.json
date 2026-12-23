@@ -1,9 +1,9 @@
 {
   "name": "pith_save_note",
   "title": "存笔记",
-  "summary": "把有依据的结论存成独立笔记",
-  "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文最多 800 词。交回相似笔记编号。",
-  "details": "一篇写一件事。头部填写 claim、confidence，可填 answers、as_of 和 supersedes。正文须有「结论」「依据」或 Conclusion、Evidence。中文建议 600 字以内，英文建议 400 词以内，超过两倍会退回。程序填写编号、客户端、模型和修改记录。一字不差再存一次会认回已有的那篇。合并已有笔记用 pith_merge_notes。",
+  "summary": "把有依据的结论存成独立笔记；也存能勾的待办、能填的问卷",
+  "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文最多 800 词。交回相似笔记编号。待办、问卷也用它存（form），写法读技能 pith-forms。",
+  "details": "一篇写一件事。头部填写 claim、confidence，可填 answers、as_of 和 supersedes。正文须有「结论」「依据」或 Conclusion、Evidence。中文建议 600 字以内，英文建议 400 词以内，超过两倍会退回。程序填写编号、客户端、模型和修改记录。一字不差再存一次会认回已有的那篇。合并已有笔记用 pith_merge_notes。待办和问卷（form）不要 claim、confidence 和「结论」「依据」，不限字数，不查相似；改旧的时站主勾过、填过的照旧留着。",
   "params": {
     "type": "object",
     "properties": {

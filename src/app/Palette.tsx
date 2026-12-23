@@ -10,11 +10,12 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type Prompt } from "@/shared/ipc";
 import { PALETTES, useLook } from "@/shared/theme";
 import { useUi } from "@/shared/ui";
+import { ownChat } from "@/note/open";
 import { useNav, skillName, when, SET_PAGES } from "@/app/nav";
 
 type Row = { g: string; k: string; n: string; r?: string; s?: string; found?: boolean; run: (e?: { x: number; y: number }) => void; edit?: () => void };
 
-const STUDIO_GROUPS = { note: "笔记", chat: "对话", skill: "技能", report: "报告", deck: "演示" } as const;
+const STUDIO_GROUPS = { note: "笔记", form: "待办和问卷", chat: "对话", skill: "技能", lab: "实验", report: "报告", deck: "演示" } as const;
 
 export function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { mounted, leaving } = usePresence(open, 180);
@@ -53,11 +54,8 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
       f();
     };
     const t = term.toLowerCase();
-    // Pith 自己的对话（文件名结尾是 uid 后 6 位）在 App 里开，别的交给系统；这段对话已经按标题列出来了就不再列它的文件
-    const own = (path: string) => {
-      const tail = /^Chats\/Pith\/.* (\w{6})\.md$/.exec(path)?.[1];
-      return tail ? chats.data?.find((c) => c.uid.endsWith(tail)) : undefined;
-    };
+    // Pith 自己的对话进对话页，报告、演示稿开成品，别的在阅读器里读；这段对话已经按标题列出来了就不再列它的文件
+    const own = (path: string) => ownChat(path, chats.data);
     const listed = new Set((chats.data ?? []).slice(0, 8).filter((c) => c.title.toLowerCase().includes(t)).map((c) => c.uid));
     const files: Row[] = (studio.data ?? [])
       .filter((r) => !listed.has(own(r.path)?.uid ?? ""))
@@ -71,15 +69,15 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
         run: close(() => {
           const chat = own(r.path);
           if (chat) nav.openChat({ kind: "chat", uid: chat.uid });
-          else {
-            const opened = r.kind === "report" ? api.reportsOpenLatest(r.key, r.path)
-              : r.kind === "deck" ? api.decksOpenLatest(r.key, r.path) : api.studioOpenFile(r.path);
-            void opened.catch((e) => nav.say(String(e)));
-          }
+          else if (r.kind === "lab") nav.openLab(r.key);
+          else if (r.kind === "report") void api.reportsOpenLatest(r.key, r.path).catch((e) => nav.say(String(e)));
+          else if (r.kind === "deck") void api.decksOpenLatest(r.key, r.path).catch((e) => nav.say(String(e)));
+          // 命中的那一段；只命中题名时片段就是题名，从头读
+          else nav.openNote(r.path, r.snippet === r.title ? undefined : r.snippet);
         }),
       }));
     const all: Row[] = [
-      ...files.filter((r) => r.g === STUDIO_GROUPS.note),
+      ...files.filter((r) => r.g === STUDIO_GROUPS.note || r.g === STUDIO_GROUPS.form),
       { g: "对话", k: "对话", n: "新对话", r: "⌘N", run: close(() => nav.openChat(null)) },
       { g: "对话", k: "对话", n: "以前的对话", r: "⌘\\", run: close(() => (nav.go("chat"), nav.setSide(true))) },
       ...(chats.data ?? []).slice(0, 8).map((c) => ({
@@ -91,7 +89,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
       })),
       ...files.filter((r) => r.g === STUDIO_GROUPS.chat),
       ...files.filter((r) => r.g === STUDIO_GROUPS.skill),
-      ...files.filter((r) => r.g === STUDIO_GROUPS.report || r.g === STUDIO_GROUPS.deck),
+      ...files.filter((r) => r.g === STUDIO_GROUPS.lab || r.g === STUDIO_GROUPS.report || r.g === STUDIO_GROUPS.deck),
       ...(prompts.data ?? []).map((p) => ({
         g: "提示词",
         k: "提示词",
@@ -156,6 +154,8 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
   }, [active]);
 
   const onKey = (e: React.KeyboardEvent) => {
+    // 选字的回车、方向键、Esc 归输入法
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     // 在改提示词：列表看不见，搜索框只认 Esc（回到列表）
     if (editing) {
       if (e.key === "Escape") setEditing(null);

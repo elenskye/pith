@@ -924,7 +924,61 @@ export type ChatContext = { window: number; system: number; tools: number; summa
 /** 一回改的文件（kind：create 新建 / modify 改 / delete 删；主文件夹里是相对路径）；undone：撤销过了 */
 export type ChatUndo = { project: string; files: { path: string; kind: "create" | "modify" | "delete" }[]; undone?: boolean };
 
-export type StudioHit = { kind: "note" | "chat" | "skill" | "report" | "deck"; key: string; tool: "pith_read" | "ppt_read"; path: string; title: string; snippet: string };
+export type StudioHit = { kind: "note" | "form" | "chat" | "skill" | "report" | "deck" | "lab"; key: string; tool: "pith_read" | "ppt_read"; path: string; title: string; snippet: string };
+
+/** 待办、问卷（notes/form.rs）。文字都是一小段 Markdown */
+export type FormItem = { n: number; depth: number; on: boolean; text: string; due: string | null; detail: string };
+export type FormQuestion = {
+  n: number; title: string; ask: "single" | "multi" | "matrix" | "text" | "prose"; max: number | null; hint: string;
+  options: { text: string; detail: string; on: boolean; rec: boolean }[];
+  scale: string[]; rows: { text: string; cells: ({ on: boolean; rec: boolean } | null)[] }[];
+  answer: string;
+};
+export type NoteForm = {
+  kind: "todo" | "survey"; due: string | null; submitted: string | null; done: number; total: number;
+  groups: { title: string; due: string | null; done: number; total: number; blocks: ({ text: string } | { item: FormItem })[] }[];
+  pages: { title: string; lead: string; questions: FormQuestion[]; note: string }[];
+};
+/** 填一处。label 是那一处的字：文件这中间换了样就对不上，不写 */
+export type Fill =
+  | { op: "tick"; n: number; label: string; on: boolean }
+  | { op: "pick"; q: number; n: number; label: string; on: boolean }
+  | { op: "cell"; q: number; row: number; col: number; label: string; on: boolean }
+  | { op: "answer"; q: number; label: string; text: string }
+  | { op: "note"; page: number; label: string; text: string }
+  | { op: "suggest"; page: number | null }
+  | { op: "submit" };
+
+/** 双链指的点：种类和 key 同脉上的点；待办、问卷不上脉，key 是路径 */
+export type NoteLink = { kind: GraphKind | "form"; key: string; title: string };
+/** 阅读器读的一份 Studio Markdown（字段没有的是 null） */
+export type NoteDoc = {
+  /** Studio 相对路径 */
+  path: string;
+  /** 这份的版本，`noteFill` 交回去核对 */
+  rev: string;
+  kind: "note" | "form" | "chat" | "skill" | "file";
+  id: string | null;
+  title: string;
+  claim: string | null;
+  confidence: string | null;
+  as_of: string | null;
+  /** 哪一家，已经换成给人看的名字（ChatGPT）；认不出的照原样 */
+  client: string | null;
+  model: string | null;
+  created: string | null;
+  updated: string | null;
+  /** 笔记编号，是哪一篇查 links */
+  supersedes: string[] | null;
+  superseded_by: string[] | null;
+  /** 头部 `lab` 原样转成的 JSON */
+  lab: unknown;
+  body: string;
+  /** 待办、问卷才有 */
+  form: NoteForm | null;
+  /** 每个双链的目标原文 → 哪个点；没这个东西是 null */
+  links: Record<string, NoteLink | null>;
+};
 
 export type NotesLogRow = {
   id: string;
@@ -1102,7 +1156,7 @@ export type WatchFolder = { id: number; path: string; enabled: boolean; missing:
 
 export type KbIndexStatus = { total: number; done: number; running: boolean; error: string | null; model: string | null; issue: string | null; materials: number };
 
-export type GraphKind = "note" | "source" | "report" | "chat" | "map" | "deck";
+export type GraphKind = "note" | "source" | "report" | "chat" | "map" | "deck" | "lab";
 export type GraphNode = {
   key: string;
   kind: GraphKind;
@@ -1123,6 +1177,17 @@ export type LabInfo = { id: string; name: string; title: string; kind: LabKind |
 export type LabProblem = { file: string; line: number; message: string };
 /** 过了检查才有 spec、canvas（就是查过的那份字节）；没过只有标题、目标和问题 */
 export type LabDoc = { name: string; rev: string; title: string; goal: string; spec: string | null; canvas: string | null; problems: LabProblem[] };
+export type LabValues = Record<string, number | boolean | string>;
+/** 快照就是一篇笔记：note 是编号（被外面删掉了的给路径），values 每个参数都有；step 从 0 起，只分步型有，round 只推演型有 */
+export type LabSnapshot = { note: string; path: string; claim: string; values: LabValues; step: number | null; round: number | null; created: string };
+export type NoteSaved = { id: string; path: string; warnings: string[]; similar: string[] };
+/** 一条出处现在该打开什么：attachment → read，file → readFile，material → nav.openPassage，note → studioOpenFile(path)，web → openUrl */
+export type LabSpot =
+  | { kind: "attachment"; attachment: number; page: number; passage: number | null }
+  | { kind: "file"; file: number; page: number; passage: number | null }
+  | { kind: "note"; note: string | null; path: string; heading: string | null }
+  | ({ kind: "material" } & PassageAt)
+  | { kind: "web"; url: string };
 
 export type MapInfo = { name: string; title: string; modified: string; sheets: string[] };
 export type MapDoc = { name: string; content: string; stamp: string };
@@ -1154,6 +1219,12 @@ export const api = {
   labRename: (name: string, to: string) => invoke<string>("lab_rename", { name, to }),
   labDelete: (name: string) => invoke<null>("lab_delete", { name }),
   labExport: (path: string, html: string) => invoke<null>("lab_export", { path, html }),
+  /** 存一篇快照笔记；rev 是开着的那一份，磁盘上换了就不存；step、round 照外壳交回的给，用不到的后端不看 */
+  labSnapshot: (name: string, rev: string, insight: string, values: LabValues, step: number, round: number) => invoke<NoteSaved>("lab_snapshot", { name, rev, insight, values, step, round }),
+  /** 按时间先后；笔记变了听 studio-changed */
+  labSnapshots: (name: string) => invoke<LabSnapshot[]>("lab_snapshots", { name }),
+  /** 开着的那一份（rev）的第 index 条出处（从 0 起）；资料不在了抛一句话 */
+  labAnchor: (name: string, rev: string, index: number) => invoke<LabSpot>("lab_anchor", { name, rev, index }),
   mapsList: () => invoke<MapInfo[]>("maps_list"),
   mapsOrderSet: (names: string[]) => invoke<void>("maps_order_set", { names }),
   mapRead: (name: string) => invoke<MapDoc>("map_read", { name }),
@@ -1280,6 +1351,9 @@ export const api = {
   studioHomeSet: (path: string | null) => invoke<string>("studio_home_set", { path }),
   studioReveal: () => invoke<void>("studio_reveal"),
   studioSearch: (q: string, limit?: number) => invoke<StudioHit[]>("studio_search", { q, limit: limit ?? null }),
+  /** target：Studio 相对路径（带不带 .md 都认）、笔记编号、双链里写的文件名 */
+  noteRead: (target: string) => invoke<NoteDoc>("note_read", { target }),
+  noteFill: (path: string, rev: string, fill: Fill) => invoke<NoteDoc>("note_fill", { path, rev, fill }),
   studioOpenFile: (path: string) => invoke<void>("studio_open_file", { path }),
   reportsOpenLatest: (path: string, file?: string) => invoke<void>("reports_open_latest", { path, file: file ?? null }),
   decksOpenLatest: (path: string, file?: string) => invoke<void>("decks_open_latest", { path, file: file ?? null }),

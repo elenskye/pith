@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { openStudio, ownChat, type StudioDoors } from "./open.ts";
+import { dropTitle, findQuote, parse, plain, safeUrl, siblingPath } from "./parse.ts";
+
+type N = { type: string; children?: N[]; [k: string]: unknown };
+const all = (body: string, type: string): N[] => {
+  const out: N[] = [];
+  const walk = (n: N) => {
+    if (n.type === type) out.push(n);
+    n.children?.forEach(walk);
+  };
+  walk(parse(body).root as unknown as N);
+  return out;
+};
+const text = (body: string) => plain(parse(body).root);
+const tex = (body: string) => [...all(body, "tex"), ...all(body, "texBlock")].map((n) => n.value);
+
+test("标题、强调、分隔线、硬换行、引用嵌套", () => {
+  assert.deepEqual(all("# 一\n\n### 三", "heading").map((n) => n.depth), [1, 3]);
+  assert.equal(all("**结论：**市场越大", "strong").length, 1, "汉字挨着标点也认");
+  assert.equal(all("~~旧的~~ 约 3~5 天", "delete").length, 1);
+  assert.equal(all("上\n\n---\n\n下", "thematicBreak").length, 1);
+  assert.equal(all("上  \n下", "break").length, 1);
+  assert.equal(all("> 外\n>\n> > 里", "blockquote").length, 2);
+});
+
+test("嵌套列表、任务列表、代码", () => {
+  assert.equal(all("1. 一\n   - 二\n     - 三\n2. 四", "list").length, 3);
+  assert.deepEqual(all("- [x] 好\n- [ ] 没\n- 普通", "listItem").map((n) => n.checked), [true, false, null]);
+  const [code] = all("```python\nx = '[[a]] $b$'\n```", "code");
+  assert.equal(code.lang, "python");
+  assert.equal(code.value, "x = '[[a]] $b$'");
+  assert.equal(all("`[[a]]` `$b$` `[P1]`", "inlineCode").length, 3);
+});
+
+test("表格：对齐，格子里的双链带竖线", () => {
+  const [t] = all("| 左 | 中 | 右 |\n| :-- | :-: | --: |\n| [[甲|乙]] | [[丙\\|丁]] | 3 |", "table");
+  assert.deepEqual(t.align, ["left", "center", "right"]);
+  assert.deepEqual(all("| a | b |\n| - | - |\n| [[甲|乙]] | [[丙\\|丁]] |", "wikiLink").map((n) => [n.target, n.value]), [["甲", "乙"], ["丙", "丁"]]);
+});
+
+test("脚注、自动链接", () => {
+  const doc = parse("话[^a]，又[^b]。\n\n[^a]: 甲\n[^b]: 乙");
+  assert.deepEqual(doc.notes.map((n) => n.id), ["a", "b"]);
+  assert.deepEqual(all("见 https://example.org/a，还有", "link").map((n) => n.url), ["https://example.org/a"]);
+  assert.deepEqual(all("见 https://example.org/a，还有[讲义](https://example.org/b)、https://example.org/c。再 www.example.org/d 和 https://example.org/e.", "link").map((n) => n.url), ["https://example.org/a", "https://example.org/b", "https://example.org/c", "http://www.example.org/d", "https://example.org/e"], "网址挨着中文，后面的标记照认");
+  const urls = (s: string) => all(s, "link").map((n) => n.url);
+  assert.deepEqual(urls("(https://example.org/a_(b)) https://example.org/__init__/x?a=1&b=2. HTTPS://EXAMPLE.org"), ["https://example.org/a_(b)", "https://example.org/__init__/x?a=1&b=2", "HTTPS://EXAMPLE.org"]);
+  assert.deepEqual(urls("[见 https://example.org/a](https://example.org/b) `https://example.org/c`"), ["https://example.org/b"]);
+  assert.deepEqual(urls("hello www why http https:// xhttps://example.org"), []);
+  assert.deepEqual(urls("写信给 a@example.org"), ["mailto:a@example.org"]);
+  assert.equal(all("[讲义](<https://example.org/a b.pdf>)", "link")[0].url, "https://example.org/a b.pdf");
+});
+
+test("公式四种写法", () => {
+  assert.deepEqual(tex("设 $a_1$ 和 \\(b^2\\)"), ["a_1", "b^2"]);
+  assert.deepEqual(tex("$$\nx + y\n$$"), ["x + y"]);
+  assert.deepEqual(tex("\\[\n\\bar{x} = 1\n\\]"), ["\\bar{x} = 1"]);
+  assert.deepEqual(tex("$$ x+y $$"), ["x+y"]);
+  assert.deepEqual(tex("$\\frac{总量}{人数}$"), ["\\frac{总量}{人数}"]);
+});
+
+test("钱数不是公式", () => {
+  for (const s of ["从 $5 降到 $2", "$5 和 $6", "S$0 到 S$2", "$5 million and $10 million", "涨了 $5，后来是 20$", "一共 $5"]) assert.deepEqual(tex(s), [], s);
+  assert.match(text("从 $5 降到 $2"), /从 \$5 降到 \$2/);
+  assert.deepEqual(tex("\\(2020\\) \\[12\\]"), [], "转义的括号");
+});
+
+test("原文编号只当标记", () => {
+  const parts = (s: string) => all(s, "cite").map((n) => (n.parts as (string | { kind: string; n: number })[]).filter((p) => typeof p !== "string"));
+  assert.deepEqual(parts("话 [P12]。"), [[{ kind: "P", n: 12 }]]);
+  assert.deepEqual(parts("话 [P12, P34]"), [[{ kind: "P", n: 12 }, { kind: "P", n: 34 }]]);
+  assert.deepEqual(parts("话 [W3]"), [[{ kind: "W", n: 3 }]]);
+  assert.equal(all("[P 值]", "cite").length, 0);
+});
+
+test("原始 HTML 当字，危险的链接不能点", () => {
+  const evil = '<script>alert(1)</script>\n\n一 <img src=x onerror="alert(1)"> 二';
+  assert.equal(all(evil, "html").length > 0, true);
+  assert.match(text(evil), /<script>/);
+  for (const u of ["javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "java\nscript:alert(1)", "data:text/html,x", "file:///etc/passwd", "vbscript:x", "//example.org"]) assert.equal(safeUrl(u), null, u);
+  assert.ok(safeUrl("https://example.org/"));
+  assert.ok(safeUrl("mailto:a@example.org"));
+});
+
+test("相对链接只在 Studio 里找 .md", () => {
+  assert.equal(siblingPath("Skills/甲/SKILL.md", "references/steps.md"), "Skills/甲/references/steps.md");
+  assert.equal(siblingPath("Skills/甲/references/steps.md", "../SKILL.md"), "Skills/甲/SKILL.md");
+  assert.equal(siblingPath("Skills/甲/SKILL.md", "../../../../etc/x.md"), null);
+  assert.equal(siblingPath("Skills/甲/SKILL.md", "/etc/x.md"), null);
+  assert.equal(siblingPath("Skills/甲/SKILL.md", "javascript:x.md"), null);
+  assert.equal(siblingPath("Skills/甲/SKILL.md", "a.png"), null);
+});
+
+test("第一个标题和题名一样就不重复", () => {
+  const first = (body: string, title: string) => dropTitle(parse(body).root, title).children[0].type;
+  assert.equal(first("# 分工受市场范围限制\n\n话", "分工受市场范围限制"), "paragraph");
+  assert.equal(first("# 别的\n\n话", "分工受市场范围限制"), "heading");
+});
+
+test("定位一句话：不看空白、标记和省略号", () => {
+  const blocks = ["结论", "市场越大，分工能分得越细。", "别的"];
+  assert.equal(findQuote(blocks, "…市场越大， **分工**能分得…"), 1);
+  assert.equal(findQuote(blocks, "没有这句"), -1);
+});
+
+test("点开去哪：自己的对话进对话页，别家的和笔记在阅读器里读，等的时候点了别的就作废", async () => {
+  const chats = [{ uid: "0000abcdef" }] as never[];
+  assert.ok(ownChat("Chats/Pith/2026-12-01 甲 abcdef.md", chats));
+  assert.equal(ownChat("Chats/Claude/2026-12-01 甲 abcdef.md", chats), undefined);
+  const seen: string[] = [];
+  const to: StudioDoors = {
+    chats: async () => chats, maps: async () => [], openMap: (n) => void seen.push(`map ${n}`), openChat: (u) => void seen.push(`chat ${u}`), openLab: (k) => void seen.push(`lab ${k}`),
+    openReport: async (k) => void seen.push(`report ${k}`), openDeck: async (k) => void seen.push(`deck ${k}`), openFile: async (k) => void seen.push(`file ${k}`), openNote: (k) => void seen.push(`note ${k}`),
+  };
+  await openStudio({ kind: "chat", key: "Chats/Pith/甲 abcdef.md" }, () => true, to);
+  await openStudio({ kind: "chat", key: "Chats/Claude/甲.md" }, () => true, to);
+  await openStudio({ kind: "note", key: "Notes/甲.md" }, () => true, to);
+  await openStudio({ kind: "report", key: "Reports/甲" }, () => true, to);
+  await openStudio({ kind: "lab", key: "WonderLab/甲" }, () => true, to);
+  await openStudio({ kind: "form", key: "Notes/搬家.md" }, () => true, to);
+  await openStudio({ kind: "chat", key: "Chats/Pith/甲 abcdef.md" }, () => false, to);
+  assert.deepEqual(seen, ["chat 0000abcdef", "note Chats/Claude/甲.md", "note Notes/甲.md", "report Reports/甲", "lab WonderLab/甲", "note Notes/搬家.md"]);
+});

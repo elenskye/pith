@@ -9,8 +9,8 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
 
-use super::{CANVAS, LabError, Pair, Problem, Refused, TREE, check, spec};
-use crate::notes::{self, LogEntry, WriteGuard};
+use super::{CANVAS, LabError, Pair, Problem, Refused, TREE, anchor, check, net, snap, spec};
+use crate::notes::{self, LogEntry, Saved, WriteGuard};
 use crate::{AppState, Studio};
 
 const GONE: &str = "这个实验不在了。";
@@ -42,6 +42,7 @@ pub struct LabDoc {
 fn said(error: LabError) -> String {
     match error {
         LabError::Missing => GONE.into(),
+        LabError::Stale => "实验刚改过。".into(),
         LabError::Invalid(e) | LabError::Failed(e) => e,
         _ => "没做成，请重试。".into(),
     }
@@ -111,12 +112,23 @@ pub(super) fn open(data: &Path, studio: &Studio, name: &str, cancel: &AtomicBool
     Ok(LabDoc { name, rev, title, goal, spec, canvas, problems })
 }
 
-fn entry(name: &str, title: String, action: &str) -> Result<LogEntry, String> {
+/// `spec`：声明的原文，题目和编号从里面取（记下编号，改了名旧链接还找得到）
+fn entry(name: &str, folder: &str, spec: Option<&str>, action: &str) -> Result<LogEntry, String> {
+    let title = or_name(word(spec, "title"), folder);
+    let id = spec.and_then(|t| serde_json::from_str(t).ok()).and_then(|spec| net::id_of(&spec));
     Ok(LogEntry {
         id: crate::common::new_uid()?, at: crate::text::now_iso(), action: action.into(), kind: "lab".into(),
-        path: rel(name, check::SPEC), note: None, title, client: "pith".into(), model: String::new(),
+        path: rel(name, check::SPEC), note: id, title, client: "pith".into(), model: String::new(),
         deleted: action == "delete", skill_manual: None, round: None, undoes: None, hashes: Default::default(),
     })
+}
+
+/// 调用方持有写锁。范围给文件夹：只差大小写的改名，旧拼法也当已经不在
+fn reindex(data: &Path, studio: &Studio, names: &[&str]) {
+    let paths: Vec<_> = names.iter().map(|name| format!("{TREE}/{name}")).collect();
+    if let Err(e) = crate::studio_index::open(data).and_then(|c| crate::studio_index::sync(&c, studio, &paths, false, false)) {
+        eprintln!("实验没建好索引：{e}");
+    }
 }
 
 fn rel(name: &str, file: &str) -> String {
@@ -124,7 +136,7 @@ fn rel(name: &str, file: &str) -> String {
 }
 
 /// 改名：整个文件夹挪过去（不拍快照，日志里记一行）。`spec.json` 不动，编号不变
-pub(super) fn rename(studio: &Studio, name: &str, to: &str) -> Result<String, String> {
+pub(super) fn rename(data: &Path, studio: &Studio, name: &str, to: &str) -> Result<String, String> {
     let to = to.trim();
     super::good_name(to).map_err(|_| "名字用英文：字母或数字开头，只用字母、数字、空格、- _，最多 64 个。")?;
     let _guard = WriteGuard::take(studio)?;
@@ -140,7 +152,7 @@ pub(super) fn rename(studio: &Studio, name: &str, to: &str) -> Result<String, St
         return Err("已经有这个名字的实验。".into());
     }
     let mut journal = notes::log::open(studio)?;
-    let mut log = entry(to, or_name(word(spec_text(studio, &name).as_deref(), "title"), &name), "rename")?;
+    let mut log = entry(to, &name, spec_text(studio, &name).as_deref(), "rename")?;
     for (file, most) in [(check::SPEC, spec::SPEC_BYTES), (CANVAS, super::CANVAS_BYTES)] {
         // 缺的、读不出文字的不记
         if let Ok(Some(text)) = super::part(studio, &name, file, most) {
@@ -153,6 +165,7 @@ pub(super) fn rename(studio: &Studio, name: &str, to: &str) -> Result<String, St
         crate::studio_watch::wrote(studio, path, *hash);
     }
     notes::log::append(&mut journal, &log).map_err(|_| "实验已改名，日志没写成。")?;
+    reindex(data, studio, &[&name, to]);
     Ok(to.into())
 }
 
@@ -161,13 +174,15 @@ pub(super) fn remove(data: &Path, studio: &Studio, name: &str) -> Result<(), Str
     let _guard = WriteGuard::take(studio)?;
     let Some(name) = find(studio, name)? else { return Ok(()) };
     let mut journal = notes::log::open(studio)?;
-    let mut log = entry(&name, or_name(word(spec_text(studio, &name).as_deref(), "title"), &name), "delete")?;
+    let mut log = entry(&name, &name, spec_text(studio, &name).as_deref(), "delete")?;
     log.hashes = [check::SPEC, CANVAS].map(|file| (rel(&name, file), None)).into();
     crate::originals::Trash::for_data(data).put(&studio.lab().join(&name))?;
     for path in log.hashes.keys() {
         crate::studio_watch::wrote(studio, path, None);
     }
-    notes::log::append(&mut journal, &log).map_err(|_| "实验已移到废纸篓，日志没写成。".into())
+    notes::log::append(&mut journal, &log).map_err(|_| "实验已移到废纸篓，日志没写成。")?;
+    reindex(data, studio, &[&name]);
+    Ok(())
 }
 
 pub(super) fn export(studio: &Studio, path: &Path, html: &str) -> Result<(), String> {
@@ -199,7 +214,7 @@ pub async fn lab_read(state: State<'_, AppState>, name: String) -> Result<LabDoc
 
 #[tauri::command(async)]
 pub fn lab_rename(state: State<AppState>, name: String, to: String) -> Result<String, String> {
-    rename(&state.studio(), &name, &to)
+    rename(&state.paths.root, &state.studio(), &name, &to)
 }
 
 #[tauri::command(async)]
@@ -210,4 +225,30 @@ pub fn lab_delete(state: State<AppState>, name: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn lab_export(state: State<AppState>, path: PathBuf, html: String) -> Result<(), String> {
     export(&state.studio(), &path, &html)
+}
+
+/// 存一篇快照笔记。`rev` 是打开时交回的那个；`step`、`round` 这个实验用不到就不看
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub fn lab_snapshot(state: State<AppState>, name: String, rev: String, insight: String, values: Value, step: Option<u64>, round: Option<u64>) -> Result<Saved, String> {
+    let studio = state.studio();
+    let name = find(&studio, &name)?.ok_or(GONE)?;
+    snap::save(&state.paths.root, &studio, (&name, &rev), &insight, &values, (step, round), &state.local()).map_err(said)
+}
+
+/// 笔记变了发的是 `studio-changed`
+#[tauri::command(async)]
+pub fn lab_snapshots(state: State<AppState>, name: String) -> Result<Vec<snap::Snapshot>, String> {
+    let studio = state.studio();
+    let name = find(&studio, &name)?.ok_or(GONE)?;
+    snap::of(&studio, &name).map_err(said)
+}
+
+/// 打开时（`rev`）的第 `index` 条出处（从 0 起）现在该打开什么
+#[tauri::command(async)]
+pub fn lab_anchor(state: State<AppState>, name: String, rev: String, index: usize) -> Result<anchor::Spot, String> {
+    let studio = state.studio();
+    let name = find(&studio, &name)?.ok_or(GONE)?;
+    let spec = snap::opened(&studio, &name, &rev).map_err(said)?;
+    anchor::find(&state, &studio, spec.anchor.get(index).ok_or_else(|| said(LabError::Stale))?)
 }

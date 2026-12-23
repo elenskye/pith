@@ -463,7 +463,7 @@ fn renaming_moves_the_folder_and_keeps_the_record() {
     let record = fs::read_dir(&records).unwrap().next().unwrap().unwrap().path();
     fs::write(&record, serde_json::to_vec(&Report { notices: vec!["记着的".into()], ..Default::default() }).unwrap()).unwrap();
 
-    let rename = |name: &str, to: &str| commands::rename(&home.studio, name, to);
+    let rename = |name: &str, to: &str| commands::rename(&home.data, &home.studio, name, to);
     for to in ["two", "TWO"] {
         assert_eq!(rename("one", to).unwrap_err(), "已经有这个名字的实验。");
     }
@@ -508,7 +508,7 @@ fn undo_after_a_rename_behaves_like_maps() {
     let home = home("lab-rename-undo");
     let done = home.sample(0);
     let name = SAMPLES[0].0;
-    commands::rename(&home.studio, name, "moved").unwrap();
+    commands::rename(&home.data, &home.studio, name, "moved").unwrap();
     assert!(home.undo(&done.log_id).is_err());
     assert_eq!(home.file("moved", "canvas.js").as_deref(), Some(SAMPLES[0].2));
 
@@ -525,14 +525,14 @@ fn undo_after_a_rename_behaves_like_maps() {
 
     // 只差大小写的改名，两边也一样
     let twin = home.write("Twin", Some(&spec_of(0)), Some(SAMPLES[0].2), None).unwrap();
-    commands::rename(&home.studio, "Twin", "twin").unwrap();
+    commands::rename(&home.data, &home.studio, "Twin", "twin").unwrap();
     crate::maps::create(&home.data, &home.studio, "Twin", sheet).unwrap();
     let map = notes::log_list(&home.studio, 1).unwrap().remove(0).entry;
     crate::maps::rename(&home.data, &home.studio, "Twin", "twin").unwrap();
     assert_eq!(home.undo(&twin.log_id).is_ok(), home.undo(&Some(map.id)).is_ok());
 
     fs::remove_dir_all(home.studio.lab().join(name)).unwrap();
-    commands::rename(&home.studio, "moved", name).unwrap();
+    commands::rename(&home.data, &home.studio, "moved", name).unwrap();
     assert!(home.undo(&done.log_id).unwrap());
     assert_eq!(home.file(name, "canvas.js"), None);
 }

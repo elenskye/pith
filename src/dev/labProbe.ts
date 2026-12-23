@@ -1,7 +1,7 @@
 // 实验沙箱的隔离探针（只在开发模式的前端里，VITE_PITH_PERF=lab 打开）：在真 App 的窗口里测沙箱 iframe 加 Worker。
 // 结果和「逃出去」的请求都打到本机 7788（scripts/lab-probe.sh 起的小服务）。怎么跑见 docs/testing.md「实验沙箱探针」。
 import { api } from "@/shared/ipc";
-import { labDocument } from "@/lab/document";
+import { NO_STILL, labDocument } from "@/lab/document";
 import runawayCanvas from "../../src-tauri/src/lab/fixtures/runaway/canvas.js?raw";
 import runawaySpec from "../../src-tauri/src/lab/fixtures/runaway/spec.json?raw";
 
@@ -99,10 +99,13 @@ async function inShell(change: (spec: ReturnType<typeof JSON.parse>) => void, ca
   frame.style.cssText = "position:fixed;inset:0;width:900px;height:600px;z-index:9";
   const said: unknown[] = [];
   const on = (e: MessageEvent) => {
-    if (e.source === frame.contentWindow) said.push(e.data.still ? { type: "ready", still: String(e.data.still).slice(0, 160) } : { type: e.data?.type, message: e.data?.message, escaped: e.data?.escaped });
+    if (e.source !== frame.contentWindow) return;
+    // 就绪了就要一张静态图：和导出走同一条
+    if (e.data?.type === "ready") frame.contentWindow?.postMessage({ lab: "probe", type: "still", id: 1 }, "*");
+    said.push(e.data?.type === "still" ? { type: "still", still: String(e.data.svg).slice(0, 160) } : { type: e.data?.type, message: e.data?.message, escaped: e.data?.escaped });
   };
   window.addEventListener("message", on);
-  frame.srcdoc = await labDocument({ spec, canvas, session: "probe", still: "", palette: "paper-sea", theme: "light" });
+  frame.srcdoc = await labDocument({ spec, canvas, session: "probe", still: NO_STILL, palette: "paper-sea", theme: "light" });
   document.body.append(frame);
   await wait(ms);
   window.removeEventListener("message", on);

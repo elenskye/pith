@@ -359,7 +359,7 @@
     }
   },
   {
-    "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文最多 800 词。交回相似笔记编号。",
+    "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文最多 800 词。交回相似笔记编号。待办、问卷也用它存（form），写法读技能 pith-forms。",
     "name": "pith_save_note",
     "parameters": {
       "properties": {
@@ -397,32 +397,36 @@
     }
   },
   {
-    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能、报告、演示里找。原文按意思和词找、重排过，每段开头是编号 [P123]。",
+    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、待办问卷、对话、技能、报告、演示、实验里找。原文按意思和词找、重排过，每段开头是编号 [P123]。",
     "name": "pith_search",
     "parameters": {
       "properties": {
         "kinds": {
           "default": [
             "note",
+            "form",
             "chat",
             "skill",
             "report",
             "deck",
+            "lab",
             "source"
           ],
           "description": "要找的内容类别，默认全选",
           "items": {
             "enum": [
               "note",
+              "form",
               "chat",
               "skill",
               "report",
               "deck",
+              "lab",
               "source"
             ],
             "type": "string"
           },
-          "maxItems": 6,
+          "maxItems": 8,
           "type": "array"
         },
         "limit": {
@@ -444,7 +448,7 @@
     }
   },
   {
-    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本或技能。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。",
+    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。",
     "name": "pith_read",
     "parameters": {
       "properties": {

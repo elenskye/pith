@@ -71,8 +71,14 @@ export function clean(root: NodeLike): Clean {
 /** 按 UTF-8 字节数，和检查器一样 */
 const tooLong = (text: string) => text.length > table.limits.chars || (text.length * 3 > table.limits.chars && new TextEncoder().encode(text).length > table.limits.chars);
 
-/** 模型交回的字符串 → 新建的 SVG 元素 */
-export function rebuild(text: string): SVGSVGElement {
+/** 每个 id 和指它的 `url(#…)` 前面加上 `prefix`：几张图放进同一页才不会串（表里没有别的引用写法） */
+export function scoped({ name, attrs, kids }: Clean, prefix: string): Clean {
+  const own = ([key, value]: [string, string]): [string, string] => [key, key === "id" ? prefix + value : value.replace(/^url\(#(.+)\)$/, (_, id: string) => `url(#${prefix}${id})`)];
+  return { name, attrs: attrs.map(own), kids: kids.map((kid) => typeof kid === "string" ? kid : scoped(kid, prefix)) };
+}
+
+/** 模型交回的字符串 → 新建的 SVG 元素；同一页里不止一张时给 `prefix`，一张一个 */
+export function rebuild(text: string, prefix = ""): SVGSVGElement {
   // 声明里能写实体，先挡掉
   if (tooLong(text) || /<!DOCTYPE/i.test(text)) throw new Unsafe("不收");
   const doc = new DOMParser().parseFromString(text, "image/svg+xml");
@@ -83,5 +89,5 @@ export function rebuild(text: string): SVGSVGElement {
     for (const kid of kids) el.append(typeof kid === "string" ? kid : make(kid));
     return el;
   };
-  return make(clean(doc.documentElement as unknown as NodeLike)) as SVGSVGElement;
+  return make(scoped(clean(doc.documentElement as unknown as NodeLike), prefix)) as SVGSVGElement;
 }

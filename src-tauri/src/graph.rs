@@ -1,16 +1,18 @@
 //! 脉（3.2.0）：全局一张网，所有客户端共用的长期记忆。派生的，每次现算，不存。
 //!
-//! - **六种点**：笔记（`Notes/` 的一篇）、原文（原文层的材料：文献库条目一个点，`Sources/` 的网页、文件各一个点）、
-//!   报告（`Reports/<名>/` 一个文件夹一个点）、对话（`Chats/` 的一份）、思维导图（`Maps/` 顶层一项一个点，文件或文件夹）、演示（`Decks/<名>/` 一个文件夹一个点）。
+//! - **七种点**：笔记（`Notes/` 的一篇）、原文（原文层的材料：文献库条目一个点，`Sources/` 的网页、文件各一个点）、
+//!   报告（`Reports/<名>/` 一个文件夹一个点）、对话（`Chats/` 的一份）、思维导图（`Maps/` 顶层一项一个点，文件或文件夹）、演示（`Decks/<名>/` 一个文件夹一个点）、
+//!   实验（`WonderLab/<名>/` 一个文件夹一个点）。
 //! - **线由程序算**（`studio_index` 存在 `search.studio_links` 里的原始写法，加 `item_openalex` 记下的参考文献，这里解析成点）：
 //!   `link` 双链 `[[…]]`（编号、文件名、带路径的写法）；`cite` 原文编号（正文里的 `[P123]`、`[W12]`，笔记、对话头部的 `sources`，导图主题的 `pith.refs`）；
+//!   实验的出处照种类归进 `cite`、`link`；快照笔记到实验是 `link`，按头部的编号认，改了名不断；
 //!   `wrote` 对话写出的笔记（对话头部的 `notes`）；`paper` 论文间引用（文献库条目经 OpenAlex 记下的 `referenced_works`，两头都在脉上时连 A → B，不为库外论文造点）。
 //! - **大小** = 编辑次数 + 被引用次数（别的点连过来的条数，同一个点只算一次）；对话不变大小（固定 1）。
-//!   编辑次数：笔记取头部 `edits`；报告、导图、演示数 Studio 日志里碰过那个文件夹的记录；原文算 1。
+//!   编辑次数：笔记取头部 `edits`；报告、导图、演示数 Studio 日志里碰过那个文件夹的记录；实验照编号数，改名不清零；原文算 1。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::Studio;
@@ -19,12 +21,12 @@ use crate::notes::LogEntry;
 
 /// 点的种类
 #[cfg(test)]
-pub const KINDS: [&str; 6] = ["note", "source", "report", "chat", "map", "deck"];
+pub const KINDS: [&str; 7] = ["note", "source", "report", "chat", "map", "deck", "lab"];
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
-    /// 笔记、对话是相对 Studio 的路径；报告、导图、演示是文件夹（`Reports/<名>`）；原文是 `item:<条目 uid>` 或 `source:<材料 uid>`
+    /// 笔记、对话是相对 Studio 的路径；报告、导图、演示、实验是文件夹（`Reports/<名>`）；原文是 `item:<条目 uid>` 或 `source:<材料 uid>`
     pub key: String,
     pub kind: &'static str,
     pub title: String,
@@ -38,7 +40,7 @@ pub struct Node {
     pub cited: i64,
     /// 大小
     pub weight: i64,
-    /// 建立时间（ISO；脉按时间重放用）：笔记、对话取头部的，报告、导图取最早的一份，原文取进原文层的时间
+    /// 建立时间（ISO；脉按时间重放用）：笔记、对话取头部的，报告、导图取最早的一份，实验取日志里最早一回，原文取进原文层的时间
     pub created: String,
 }
 
@@ -97,10 +99,10 @@ impl<'a> Links<'a> {
     }
 }
 
-/// Studio 里的一份文件是哪个点：报告、导图、演示按顶层文件夹并成一个点
+/// Studio 里的一份文件是哪个点：报告、导图、演示、实验按顶层文件夹并成一个点
 pub fn studio_key(kind: &str, path: &str) -> String {
     match kind {
-        "report" | "map" | "deck" => {
+        "report" | "map" | "deck" | "lab" => {
             let mut parts = path.splitn(3, '/');
             match (parts.next(), parts.next()) {
                 (Some(tree), Some(name)) => format!("{tree}/{name}"),
@@ -119,12 +121,123 @@ pub fn source_key(item_uid: Option<&str>, material_uid: &str) -> String {
     }
 }
 
-struct StudioRow {
-    kind: String,
+/// 索引里会成点的一份文件
+pub(crate) struct StudioRow {
+    pub(crate) kind: String,
     title: String,
-    note: Option<String>,
+    pub(crate) note: Option<String>,
     edits: i64,
     created: String,
+}
+
+impl StudioRow {
+    /// 点的名字：报告、演示是文件夹名，导图是导图名，别的是题名
+    pub(crate) fn shown<'a>(&'a self, path: &'a str) -> &'a str {
+        match self.kind.as_str() {
+            "map" => crate::maps::name_from_path(path),
+            "report" | "deck" => {
+                let mut parts = path.splitn(3, '/');
+                parts.nth(1).unwrap_or(path)
+            }
+            _ => &self.title,
+        }
+    }
+}
+
+/// 双链能指到的文件（相对 Studio 的路径 → 一行）：会成点的，加待办、问卷（`form`，不成点）
+pub(crate) fn studio_files(c: &Connection, studio: &Studio) -> Result<BTreeMap<String, StudioRow>, String> {
+    let mut st = c
+        .prepare("SELECT path, kind, title, note, edits, created FROM search.studio_files WHERE root = ?1 AND kind IN ('note', 'chat', 'report', 'map', 'deck', 'lab', 'form') ORDER BY path")
+        .map_err(err)?;
+    let rows = st
+        .query_map([studio.root.to_string_lossy()], |r| Ok((r.get::<_, String>(0)?, StudioRow { kind: r.get(1)?, title: r.get(2)?, note: r.get(3)?, edits: r.get(4)?, created: r.get(5)? })))
+        .map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+/// 双链的目标是哪份文件：编号、文件名（不带 .md）、带路径的写法。脉的连线和阅读器（`note_read`）共用
+pub(crate) struct Names<'a> {
+    by_id: HashMap<&'a str, &'a str>,
+    by_name: HashMap<String, Vec<&'a str>>,
+    /// 报告、导图、演示、实验的文件夹本身（`[[Reports/<名>]]`）指那个点
+    by_folder: HashMap<String, &'a str>,
+    /// 实验的编号；同一个编号有两份的（访达里复制的）取路径在前的
+    pub(crate) by_lab: HashMap<&'a str, &'a str>,
+    /// 实验用过的旧名（`with_log`）
+    renamed: HashMap<String, &'a str>,
+}
+
+impl<'a> Names<'a> {
+    pub(crate) fn new(files: &'a BTreeMap<String, StudioRow>) -> Self {
+        let mut by_id: HashMap<&str, &str> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<&str>> = HashMap::new();
+        let mut by_folder: HashMap<String, &str> = HashMap::new();
+        let mut by_lab: HashMap<&str, &str> = HashMap::new();
+        for (path, f) in files {
+            if f.kind == "lab" {
+                let key = studio_key(&f.kind, path);
+                if let Some((_, name)) = key.split_once('/') {
+                    by_name.entry(name.to_string()).or_default().push(path);
+                }
+                by_name.entry(path.clone()).or_default().push(path);
+                by_folder.insert(key, path);
+                if let Some(id) = f.note.as_deref() {
+                    by_lab.entry(id).or_insert(path);
+                }
+                continue;
+            }
+            if matches!(f.kind.as_str(), "report" | "map" | "deck") {
+                let key = studio_key(&f.kind, path);
+                if key != *path {
+                    if f.kind == "deck" && !by_folder.contains_key(&key)
+                        && let Some((_, name)) = key.split_once('/')
+                        && !matches!(name, "大纲" | "设计说明")
+                    {
+                        by_name.entry(name.to_string()).or_default().push(path);
+                    }
+                    by_folder.entry(key).or_insert(path);
+                }
+            }
+            if let Some(id) = f.note.as_deref() {
+                by_id.entry(id).or_insert(path);
+            }
+            let bare = path.strip_suffix(".md").unwrap_or(path);
+            by_name.entry(bare.to_string()).or_default().push(path);
+            if let Some(stem) = bare.rsplit('/').next()
+                && (f.kind != "deck" || !matches!(stem, "大纲" | "设计说明"))
+            {
+                by_name.entry(stem.to_string()).or_default().push(path);
+            }
+        }
+        Names { by_id, by_name, by_folder, by_lab, renamed: HashMap::new() }
+    }
+
+    /// 实验改过名的：旧名照日志认到编号，再到现在的那份
+    pub(crate) fn with_log(mut self, log: &[LogEntry]) -> Self {
+        let old = crate::lab::net::old_names(log, |id| self.by_lab.contains_key(id));
+        self.renamed = old.into_iter().filter_map(|(name, id)| Some((name.to_string(), *self.by_lab.get(id)?))).collect();
+        self
+    }
+
+    pub(crate) fn wiki(&self, target: &str) -> Option<&'a str> {
+        let target = target.split('#').next().unwrap_or(target).trim();
+        if let Some(p) = self.by_folder.get(target.trim_end_matches('/')) {
+            return Some(p);
+        }
+        if let Ok((name, file)) = crate::decks::split_ref(target)
+            && crate::decks::version_number(name, file).is_some()
+            && let Some(p) = self.by_folder.get(&format!("Decks/{name}"))
+        {
+            return Some(p);
+        }
+        let target = target.strip_suffix(".md").unwrap_or(target);
+        if let Some(p) = self.by_id.get(target).or_else(|| self.by_lab.get(target)) {
+            return Some(p);
+        }
+        // 文件名重了：笔记优先，再照路径排第一个
+        let Some(hits) = self.by_name.get(target) else { return self.renamed.get(crate::lab::net::folder(target).unwrap_or(target)).copied() };
+        hits.iter().find(|p| p.starts_with("Notes/")).or(hits.first()).copied()
+    }
 }
 
 pub(crate) struct Material {
@@ -216,7 +329,19 @@ fn folder_edits_in(entries: &[LogEntry], folders: &BTreeSet<String>) -> HashMap<
     out
 }
 
-/// Studio 日志（报告、导图的编辑次数用）：在库锁外面读好再交给 `build_with`
+/// 日志里每个实验改过几次、最早是什么时候，按编号；没有编号的按文件夹
+fn lab_edits(entries: &[LogEntry]) -> HashMap<&str, (i64, &str)> {
+    let mut out: HashMap<&str, (i64, &str)> = HashMap::new();
+    for e in entries.iter().filter(|e| e.kind == "lab") {
+        let Some(who) = e.note.as_deref().or_else(|| e.path.rsplit_once('/').map(|(folder, _)| folder)) else { continue };
+        let (edits, first) = out.entry(who).or_insert((0, &e.at));
+        *edits += i64::from(e.action != "undo");
+        *first = (*first).min(&e.at);
+    }
+    out
+}
+
+/// Studio 日志（报告、导图、实验的编辑次数和实验的旧名用）：在库锁外面读好再交给 `build_with`
 pub fn log(studio: &Studio) -> Vec<LogEntry> {
     crate::notes::log::entries(studio).unwrap_or_default()
 }
@@ -230,42 +355,34 @@ pub fn build(c: &Connection, studio: &Studio) -> Result<Graph, String> {
 /// 同上，日志已经读好
 pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<Graph, String> {
     let root = studio.root.to_string_lossy().into_owned();
-    let mut files: BTreeMap<String, StudioRow> = BTreeMap::new();
-    {
-        let mut st = c
-            .prepare("SELECT path, kind, title, note, edits, created FROM search.studio_files WHERE root = ?1 AND kind IN ('note', 'chat', 'report', 'map', 'deck') ORDER BY path")
-            .map_err(err)?;
-        let rows = st
-            .query_map([&root], |r| Ok((r.get::<_, String>(0)?, StudioRow { kind: r.get(1)?, title: r.get(2)?, note: r.get(3)?, edits: r.get(4)?, created: r.get(5)? })))
-            .map_err(err)?;
-        for row in rows {
-            let (path, row) = row.map_err(err)?;
-            files.insert(path, row);
-        }
-    }
+    let files = studio_files(c, studio)?;
 
-    // 点：Studio 的五种
+    // 点：Studio 的六种
     let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
     let mut folders = BTreeSet::new();
-    for (path, f) in &files {
+    let lab_log = lab_edits(log);
+    for (path, f) in files.iter().filter(|(_, f)| f.kind != "form") {
         let key = studio_key(&f.kind, path);
         let kind = match f.kind.as_str() {
             "note" => "note",
             "chat" => "chat",
             "report" => "report",
             "deck" => "deck",
+            "lab" => "lab",
             _ => "map",
         };
         if matches!(kind, "report" | "map" | "deck") {
             folders.insert(key.clone());
-            let title = if kind == "map" { crate::maps::name_from_path(path) } else { key.split_once('/').map_or(key.as_str(), |(_, name)| name) }.to_string();
+            let title = f.shown(path).to_string();
             let node = nodes.entry(key.clone()).or_insert(Node { key, kind, title, material: None, item: None, edits: 0, cited: 0, weight: 0, created: f.created.clone() });
             if f.created < node.created {
                 node.created = f.created.clone();
             }
         } else {
-            let edits = if kind == "note" { f.edits.max(1) } else { 1 };
-            nodes.insert(key.clone(), Node { key, kind, title: f.title.clone(), material: None, item: None, edits, cited: 0, weight: 0, created: f.created.clone() });
+            let logged = if kind == "lab" { f.note.as_deref().and_then(|id| lab_log.get(id)).or_else(|| lab_log.get(key.as_str())) } else { None };
+            let edits = if kind == "note" { f.edits.max(1) } else { logged.map_or(1, |(n, _)| (*n).max(1)) };
+            let created = logged.map_or(f.created.as_str(), |(_, at)| f.created.as_str().min(at)).to_string();
+            nodes.insert(key.clone(), Node { key, kind, title: f.title.clone(), material: None, item: None, edits, cited: 0, weight: 0, created });
         }
     }
     for (folder, n) in folder_edits_in(log, &folders) {
@@ -304,54 +421,7 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
         material_node.insert(*id, key);
     }
 
-    // 双链的目标：编号、文件名（不带 .md）、带路径的写法
-    let mut by_id: HashMap<&str, &str> = HashMap::new();
-    let mut by_name: HashMap<String, Vec<&str>> = HashMap::new();
-    // 报告、导图、演示的文件夹本身（`[[Reports/<名>]]`）指那个点
-    let mut by_folder: HashMap<String, &str> = HashMap::new();
-    for (path, f) in &files {
-        if matches!(f.kind.as_str(), "report" | "map" | "deck") {
-            let key = studio_key(&f.kind, path);
-            if key != *path {
-                if f.kind == "deck" && !by_folder.contains_key(&key)
-                    && let Some((_, name)) = key.split_once('/')
-                    && !matches!(name, "大纲" | "设计说明")
-                {
-                    by_name.entry(name.to_string()).or_default().push(path);
-                }
-                by_folder.entry(key).or_insert(path);
-            }
-        }
-        if let Some(id) = f.note.as_deref() {
-            by_id.insert(id, path);
-        }
-        let bare = path.strip_suffix(".md").unwrap_or(path);
-        by_name.entry(bare.to_string()).or_default().push(path);
-        if let Some(stem) = bare.rsplit('/').next()
-            && (f.kind != "deck" || !matches!(stem, "大纲" | "设计说明"))
-        {
-            by_name.entry(stem.to_string()).or_default().push(path);
-        }
-    }
-    let wiki = |target: &str| -> Option<&str> {
-        let target = target.split('#').next().unwrap_or(target).trim();
-        if let Some(p) = by_folder.get(target.trim_end_matches('/')) {
-            return Some(p);
-        }
-        if let Ok((name, file)) = crate::decks::split_ref(target)
-            && crate::decks::version_number(name, file).is_some()
-            && let Some(p) = by_folder.get(&format!("Decks/{name}"))
-        {
-            return Some(p);
-        }
-        let target = target.strip_suffix(".md").unwrap_or(target);
-        if let Some(p) = by_id.get(target) {
-            return Some(p);
-        }
-        // 文件名重了：笔记优先，再照路径排第一个
-        let hits = by_name.get(target)?;
-        hits.iter().find(|p| p.starts_with("Notes/")).or(hits.first()).copied()
-    };
+    let names = Names::new(&files).with_log(log);
 
     // 线
     let mut raw: Vec<(String, String, String)> = Vec::new();
@@ -366,12 +436,28 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
     }
     let handles: BTreeSet<String> = raw.iter().filter(|(_, k, _)| k == "cite").map(|(_, _, t)| t.clone()).collect();
     let cited = cited_materials(c, &handles)?;
+    // 实验写的附件、本机文件；没进原文层的附件看它的条目在不在脉上
+    let uids: HashMap<&str, i64> = mats.iter().map(|(id, m)| (m.uid.as_str(), *id)).collect();
+    let sourced = |kind: &str, target: &str| -> Result<Option<&String>, String> {
+        let Ok(id) = target.parse::<i64>() else { return Ok(None) };
+        let uid = if kind == "file" {
+            crate::kb::files::file(c, id)?.map(|f| crate::kb::files::material_of(c, &f)).transpose()?.flatten()
+        } else {
+            crate::kb::store::by_source(c, crate::kb::pdf::SOURCE, target)?
+        };
+        if let Some(node) = uid.and_then(|uid| material_node.get(uids.get(uid.as_str())?)) {
+            return Ok(Some(node));
+        }
+        if kind == "file" { return Ok(None); }
+        let item: Option<Option<i64>> = c.query_row("SELECT item_id FROM attachments WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(err)?;
+        Ok(item.flatten().and_then(|item| item_node.get(&item)))
+    };
     let mut edges: BTreeSet<Edge> = BTreeSet::new();
     for (path, kind, target) in &raw {
         let Some(f) = files.get(path) else { continue };
         let from = studio_key(&f.kind, path);
         let (to, kind) = match kind.as_str() {
-            "wiki" => match wiki(target) {
+            "wiki" => match names.wiki(target) {
                 Some(p) => (studio_key(&files[p].kind, p), "link"),
                 None => continue,
             },
@@ -379,13 +465,22 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
                 Some(k) => (k.clone(), "cite"),
                 None => continue,
             },
-            "note" => match by_id.get(target.as_str()) {
+            "note" => match names.by_id.get(target.as_str()) {
                 Some(p) => (studio_key(&files[*p].kind, p), "wrote"),
+                None => continue,
+            },
+            "lab" => match names.by_lab.get(target.as_str()) {
+                Some(p) => (studio_key("lab", p), "link"),
+                None => continue,
+            },
+            "attachment" | "file" => match sourced(kind, target)? {
+                Some(k) => (k.clone(), "cite"),
                 None => continue,
             },
             _ => continue,
         };
-        if from != to {
+        // 待办、问卷不在脉上
+        if from != to && nodes.contains_key(&from) && nodes.contains_key(&to) {
             edges.insert(Edge { from, to, kind });
         }
     }

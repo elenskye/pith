@@ -8,7 +8,12 @@
 /* 40 的按钮四边各留 8：正好是外壳在两个角上空出来的 56 见方 */
 .lab-btn { position: absolute; z-index: 3; top: var(--space-2); }
 .lab-btn.is-back { left: var(--space-2); }
-.lab-btn.is-export { right: var(--space-2); }
+/* 外壳上边空出来的 56 里，右边一排 */
+.lab-tools { position: absolute; z-index: 3; top: var(--space-2); right: var(--space-2); display: flex; align-items: center; }
+.lab-tools > button:disabled { opacity: .45; pointer-events: none; }
+.lab-note { display: flex; align-items: center; gap: var(--space-1); width: min(420px, calc(100vw - 72px)); animation: lab-in .2s var(--out) both; }
+.lab-note > input { flex: 1; min-width: 0; }
+.lab-sources { max-width: 360px; }
 .lab-btn:disabled { opacity: .45; pointer-events: none; }
 /* 查过的一下就读到，不闪转圈 */
 .lab-wait { position: absolute; inset: 0; margin: auto; color: var(--color-text-3); animation: st-spin 1s linear infinite, lab-in .3s .25s both; }
@@ -26,4 +31,4 @@
 @media (max-width: 820px) {
   .lab-library .tm-library-row { grid-template-columns: minmax(0, 1fr) auto repeat(2, var(--space-6)); }
 }
-@media (prefers-reduced-motion: reduce) { .lab-view, .lab-wait { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .lab-view, .lab-note, .lab-wait { animation: none; } }

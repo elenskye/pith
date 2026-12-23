@@ -1,5 +1,5 @@
 //! Studio 的派生索引：按词找 Markdown，只给笔记存本机向量；记下每份文件里写的线（双链、原文编号、对话写出的笔记），
-//! 脉（`graph`）照它现算。报告、导图、演示也进这里。
+//! 脉（`graph`）照它现算。报告、导图、演示、实验也进这里。
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -37,7 +37,7 @@ CREATE TABLE search.studio_vecs (
     PRIMARY KEY (path, slot)
 );";
 
-const CONTENT_VERSION: i64 = 1;
+const CONTENT_VERSION: i64 = 2;
 
 pub(crate) fn content_outdated(c: &Connection) -> Result<bool, String> {
     let exists: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM search.sqlite_master WHERE name = 'studio_content')", [], |r| r.get(0)).map_err(err)?;
@@ -46,7 +46,7 @@ pub(crate) fn content_outdated(c: &Connection) -> Result<bool, String> {
     Ok(version < CONTENT_VERSION)
 }
 
-pub(crate) const TREES: [&str; 6] = ["Notes", "Chats", "Skills", "Reports", "Maps", "Decks"];
+pub(crate) const TREES: [&str; 7] = ["Notes", "Chats", "Skills", "Reports", "Maps", "Decks", crate::lab::TREE];
 /// 3.2.0 做激活时重新量。
 const SIMILAR_MIN: f32 = 0.75;
 
@@ -85,6 +85,7 @@ pub(crate) fn kind(rel: &str) -> Option<&'static str> {
                 2 => path.file_name()?.eq(crate::maps::CONTENT),
                 _ => false,
             } => Some("map"),
+        crate::lab::TREE if crate::lab::net::is_spec(rel) => Some("lab"),
         _ => None,
     }
 }
@@ -277,7 +278,15 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         }
     }
     let mut renamed_old = std::collections::HashSet::new();
+    // 没开着的时候实验被改了名：记一笔，旧双链才认得出（`lab::net::old_names`）
+    let mut arrived = Vec::new();
     for (rel, (path, meta)) in files {
+        let kind = kind(&rel).unwrap_or_default();
+        // 坏的、超大的实验留着上一次好的，不当成删掉
+        if kind == "lab" && meta.len() > crate::lab::net::MOST {
+            old.remove(&rel);
+            continue;
+        }
         // 原地保存到一半、或刚改名的文件，交给下一次事件。
         let ppt = is_ppt(&rel);
         let text = if ppt { String::new() } else {
@@ -287,10 +296,16 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             };
             text
         };
+        let lab = if kind == "lab" { crate::lab::net::words(&text) } else { None };
+        if kind == "lab" && lab.is_none() {
+            old.remove(&rel);
+            continue;
+        }
         let size = meta.len() as i64;
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_nanos().to_string()).unwrap_or_default();
         let hash = if ppt { sig(&format!("{size}:{mtime}")) } else { sig(&text) };
         let previous = old.remove(&rel);
+        let fresh = previous.is_none();
         let unchanged = previous.as_ref().is_some_and(|row| row.hash == hash);
         if !upgrade && let Some(before) = previous.filter(|row| row.hash == hash) {
             if (before.size, before.mtime) != (size, mtime.clone()) {
@@ -299,28 +314,36 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             continue;
         }
 
-        let kind = kind(&rel).unwrap_or_default();
         let json = kind == "map" && rel.to_ascii_lowercase().ends_with(".json");
         let map_text;
         let (head, body) = if json {
             map_text = json_text(&text);
             ("", map_text.as_str())
+        } else if let Some(lab) = &lab {
+            ("", lab.body.as_str())
         } else {
             markdown::split_head(&text).unwrap_or(("", &text))
         };
         let fields = markdown::yaml(head).unwrap_or(yaml_rust2::Yaml::Null);
+        // 待办、问卷也在 `Notes/`，搜得到，不成脉上的点、不进激活和相似
+        let kind = if kind == "note" && crate::notes::form::kind_of(&fields).is_some() { "form" } else { kind };
         let field = |key: &str| fields[key].as_str().map(str::trim).filter(|s| !s.is_empty());
         let path = Path::new(&rel);
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let title = match kind {
             "note" => field("claim"),
-            "chat" | "report" => field("title").or_else(|| heading(body)),
+            "chat" | "report" | "form" => field("title").or_else(|| heading(body)),
             "deck" if ppt => path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
             "deck" => field("title").or_else(|| heading(body)),
             "map" => Some(crate::maps::name_from_path(&rel)),
+            "lab" => lab.as_ref().map(|l| l.title.as_str()).filter(|t| !t.is_empty()).or_else(|| crate::lab::net::folder(&rel)),
             _ => field("name").or_else(|| path.parent()?.file_name()?.to_str()),
         }.unwrap_or(stem);
-        let note = (kind == "note").then(|| field("id")).flatten();
+        // 实验这一列放它的编号
+        let note = match &lab {
+            Some(lab) => lab.id.as_deref(),
+            None => matches!(kind, "note" | "form").then(|| field("id")).flatten(),
+        };
         let claim = if kind == "note" { field("claim").unwrap_or_default() } else { "" };
         let answers = if kind == "note" {
             fields["answers"].as_vec().into_iter().flatten().filter_map(|y| y.as_str()).map(str::trim)
@@ -347,14 +370,14 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_links WHERE path = ?1", [&rel]).map_err(err)?;
         if kind != "skill" {
             let mut put = tx.prepare_cached("INSERT INTO search.studio_links (path, kind, target) VALUES (?1, ?2, ?3)").map_err(err)?;
-            for (k, target) in links(kind, &fields, body) {
+            for (k, target) in lab.as_ref().map_or_else(|| links(kind, &fields, body), |l| l.links.clone()) {
                 put.execute(params![rel, k, target]).map_err(err)?;
             }
         }
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [rowid]).map_err(err)?;
         // 按词找：笔记能回答的问题和题名同一栏（问题对问题），「结论 / Conclusion」一栏比正文重
         let conclusion = if kind == "note" { section(body, "conclusion") } else { String::new() };
-        let indexed_title = if matches!(kind, "report" | "deck") {
+        let indexed_title = if matches!(kind, "report" | "deck" | "lab") {
             let folder = crate::graph::studio_key(kind, &rel);
             let name = folder.split_once('/').map_or(folder.as_str(), |(_, n)| n);
             if title == name { title.to_string() } else { format!("{name}\n{title}") }
@@ -364,6 +387,11 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         if kind == "note" {
             tx.execute("DELETE FROM search.studio_vecs WHERE path = ?1 AND ((slot = 'claim' AND sig <> ?2) OR (slot = 'answers' AND sig <> ?3))",
                 params![rel, sig(claim), sig(&answers)]).map_err(err)?;
+        } else {
+            tx.execute("DELETE FROM search.studio_vecs WHERE path = ?1", [&rel]).map_err(err)?;
+        }
+        if reset && fresh && kind == "lab" {
+            arrived.push((kind.to_string(), rel.clone(), title.to_string(), note.map(str::to_string), Some(hash)));
         }
         if external && !unchanged && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, Some(hash)) {
             let title = title.to_string();
@@ -371,7 +399,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
                 renamed_old.insert(from.clone());
                 if old.get(from).is_some_and(|b| b.hash == hash) { continue; }
             }
-            entries.push((kind.to_string(), rel, title, note.map(str::to_string), Some(hash)));
+            entries.push((logged(kind), rel, title, note.map(str::to_string), Some(hash)));
         }
     }
     for (rel, before) in old {
@@ -381,7 +409,10 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_files WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         if external && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, None) {
             if renamed_old.contains(&rel) { continue; }
+            entries.push((logged(&before.kind), rel, before.title, before.note, None));
+        } else if let Some(at) = arrived.iter().position(|(_, _, _, id, _)| id.is_some() && *id == before.note) {
             entries.push((before.kind, rel, before.title, before.note, None));
+            entries.push(arrived.swap_remove(at));
         }
     }
     if upgrade {
@@ -475,8 +506,13 @@ fn json_text(text: &str) -> String {
     out.join("\n")
 }
 
+/// 日志里待办、问卷也记成笔记（撤销、日志页照 `Notes/` 的办法认）
+fn logged(kind: &str) -> String {
+    if kind == "form" { "note" } else { kind }.to_string()
+}
+
 /// 一份文件里写的线（原样记下，脉现算时解析成点）：`wiki` 双链的目标、`cite` 原文编号（正文和头部 `sources`）、
-/// `note` 对话头部 `notes` 里写出的笔记编号
+/// `note` 对话头部 `notes` 里写出的笔记编号、`lab` 快照笔记头部的实验编号。实验的在 `lab::net::words`，另有 `attachment`、`file`
 pub(crate) fn links(kind: &str, fields: &yaml_rust2::Yaml, body: &str) -> Vec<(&'static str, String)> {
     let mut out: Vec<(&'static str, String)> = Vec::new();
     let mut push = |k: &'static str, t: String| {
@@ -502,6 +538,9 @@ pub(crate) fn links(kind: &str, fields: &yaml_rust2::Yaml, body: &str) -> Vec<(&
         for id in list(&fields["notes"]) {
             push("note", id);
         }
+    }
+    if kind == "note" && let Some(id) = fields["lab"]["id"].as_str() {
+        push("lab", id.to_string());
     }
     out
 }
@@ -655,7 +694,7 @@ pub(crate) fn query(c: &Connection, studio: &Studio, q: &str, limit: usize) -> R
 pub(crate) fn query_kind(c: &Connection, studio: &Studio, q: &str, limit: usize, kind: Option<&str>) -> Result<Vec<Hit>, String> {
     match kind {
         Some(k) => query_kinds(c, studio, q, limit, &[k]),
-        None => query_kinds(c, studio, q, limit, &["note", "chat", "skill", "report", "deck"]),
+        None => query_kinds(c, studio, q, limit, &["note", "form", "chat", "skill", "report", "deck", "lab"]),
     }
 }
 
@@ -688,7 +727,7 @@ pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: 
             // 没有编号的（外面放进来的）交回路径
             let mut st = c.prepare(
                 "SELECT COALESCE(f.note, f.path), v.vec FROM search.studio_vecs v JOIN search.studio_files f ON f.path = v.path
-                 WHERE f.root = ?1 AND f.path <> ?2 AND (f.note IS NULL OR f.note <> ?3) AND v.model = ?4",
+                 WHERE f.root = ?1 AND f.kind = 'note' AND f.path <> ?2 AND (f.note IS NULL OR f.note <> ?3) AND v.model = ?4",
             ).map_err(err)?;
             let mut rows = st.query(params![studio.root.to_string_lossy(), path, id, tag]).map_err(err)?;
             let mut scores: HashMap<String, f32> = HashMap::new();

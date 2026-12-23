@@ -62,12 +62,16 @@
 | lodash-es / lodash.clonedeep / lodash.isequal（Quill 带进来） | 4.18.1 / 4.5.0 / 4.5.0 | MIT | quill 用 lodash-es，quill-delta 用另两个 | https://github.com/lodash/lodash |
 | eventemitter3（Quill 带进来） | 5.0.4 | MIT | quill 的事件（和下一行导图库核心用的 4.0.7 是两份） | https://github.com/primus/eventemitter3 |
 | deepmerge / eventemitter3 / uuid | 1.5.2 / 4.0.7 / 9.0.1 | MIT | 导图编辑器的小依赖 | https://github.com/TehShrike/deepmerge 、https://github.com/primus/eventemitter3 、https://github.com/uuidjs/uuid |
+| mdast-util-from-markdown / mdast-util-gfm / micromark-extension-gfm | 2.1.0 / 3.1.0 / 3.0.0 | MIT | Markdown 阅读器解析 CommonMark、GFM（连同它们带进来的 micromark、mdast 小包，都是 MIT） | https://github.com/syntax-tree/mdast-util-from-markdown 、https://github.com/micromark/micromark |
+| micromark-extension-cjk-friendly | 2.0.3 | MIT | 汉字旁边的 `**强调：**` 也认 | https://github.com/tats-u/markdown-cjk-friendly |
+| temml | 0.14.1 | MIT | Markdown 阅读器的公式：TeX → MathML；随包的 `Temml.woff2`（KaTeX_Script 改名，MIT）一起打包 | https://github.com/ronkok/Temml |
 | @fontsource/lato | 5.3.0 | OFL-1.1 | 界面字 Lato，随 App 打包 | https://fontsource.org/fonts/lato |
 | @fontsource-variable/newsreader | 5.3.0 | OFL-1.1 | 读的字 Newsreader，随 App 打包 | https://fontsource.org/fonts/newsreader |
 | @tauri-apps/cli（开发） | 2.12.4 | MIT OR Apache-2.0 | tauri dev / build / icon | https://github.com/tauri-apps/tauri |
 | vite / @vitejs/plugin-react（开发） | 8.3.6 / 6.2.1 | MIT | 开发服务器与打包 | https://vite.dev |
 | tailwindcss / @tailwindcss/vite（开发） | 4.3.5 | MIT | 样式 | https://tailwindcss.com |
 | typescript（开发） | 6.0.3 | Apache-2.0 | 类型检查 | https://www.typescriptlang.org |
+| @types/mdast / micromark-util-types（开发） | 4.0.4 / 2.0.3 | MIT | 语法树、解析扩展的类型 | https://github.com/DefinitelyTyped/DefinitelyTyped 、https://github.com/micromark/micromark |
 | @types/react / @types/react-dom / @types/node（开发） | 19.3.0 / 19.3.0 / 26.6.6 | MIT | 类型 | https://github.com/DefinitelyTyped/DefinitelyTyped |
 
 - 引文样式与语言文件（`src/cite/csl/`、`src/cite/locales/`）：citation-style-language 官方仓库，CC BY-SA 3.0，来源与哈希见 `src/cite/SOURCES.md`。

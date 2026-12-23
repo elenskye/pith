@@ -15,7 +15,7 @@ export type Adjustment = Forces & {
   byKind: boolean; groups: Group[]; arrows: boolean; names: boolean; textFade: number; linkWidth: number;
 };
 export const DEFAULT_ADJUSTMENT: Adjustment = {
-  ...DEFAULT_FORCES, search: "", kinds: { note: true, source: true, report: true, chat: true, map: true, deck: true },
+  ...DEFAULT_FORCES, search: "", kinds: { note: true, source: true, report: true, chat: true, map: true, deck: true, lab: true },
   orphans: true, byKind: false, groups: [], arrows: false, names: true, textFade: .5, linkWidth: .5,
 };
 

@@ -1,4 +1,5 @@
 //! Studio 笔记的 Markdown、改名和撤回。
+pub(crate) mod form;
 pub(crate) mod log;
 pub(crate) mod markdown;
 #[cfg(test)]
@@ -28,6 +29,8 @@ use markdown::{split_head, validate, yaml};
 /// 串行分配编号、拍快照和记日志。
 pub(crate) static WRITING: Mutex<()> = Mutex::new(());
 const SCAN_BYTES: u64 = 8 * 1024;
+/// 头部比 `SCAN_BYTES` 还长的，再读到这么多
+const HEAD_BYTES: u64 = 256 * 1024;
 
 /// 先拿进程内的写锁，再拿 Studio 的文件锁。需要主库时，最后才拿库锁。
 pub(crate) struct WriteGuard {
@@ -142,8 +145,12 @@ pub(crate) struct Existing {
     pub(crate) path: PathBuf,
     pub(crate) id: Option<String>,
     claim: Option<String>,
+    /// 待办、问卷（`form`）
+    form: bool,
     /// 头部 `supersedes`（一个或一串编号）
     pub(crate) supersedes: Vec<String>,
+    /// 头部全部字段；没有头部、读不出的是 `Null`
+    pub(crate) fields: Yaml,
 }
 
 /// 写下 `id` 取代 `start` 以后，沿取代关系能不能绕回 `id`（互相取代、更长的环）。
@@ -173,10 +180,19 @@ pub(crate) fn scan(studio: &Studio) -> Result<Vec<Existing>, String> {
     studio_index::collect(studio, "Notes", &mut files).map_err(crate::common::err)?;
     let mut notes = Vec::new();
     for (path, _) in files.into_values() {
-        let mut bytes = Vec::new();
-        File::open(&path).and_then(|f| f.take(SCAN_BYTES).read_to_end(&mut bytes))
-            .map_err(|e| format!("读不了笔记 {}：{e}", path.display()))?;
-        let text = String::from_utf8_lossy(&bytes);
+        let head = |most: u64| {
+            let mut bytes = Vec::new();
+            File::open(&path).and_then(|f| f.take(most).read_to_end(&mut bytes)).map(|_| String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let mut text = match head(SCAN_BYTES) {
+            Ok(text) => text,
+            // 列完目录才被删、改名的
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("读不了笔记 {}：{e}", path.display())),
+        };
+        if text.len() as u64 >= SCAN_BYTES && split_head(&text).is_err() && let Ok(more) = head(HEAD_BYTES) {
+            text = more;
+        }
         let head = match split_head(&text) {
             Ok((head, _)) => head,
             // 程序写的 id 永远在第一行，头部很长时也能取到。
@@ -189,7 +205,8 @@ pub(crate) fn scan(studio: &Studio) -> Result<Vec<Existing>, String> {
             other => other.as_str().map(str::trim).map(str::to_string).into_iter().collect(),
         };
         let claim = fields["claim"].as_str().map(str::to_string);
-        notes.push(Existing { path, id, claim, supersedes });
+        let form = form::kind_of(&fields).is_some();
+        notes.push(Existing { path, id, claim, form, supersedes, fields });
     }
     Ok(notes)
 }
@@ -229,6 +246,8 @@ struct Header<'a> {
     confidence: &'a str,
     sources: Vec<String>,
     supersedes: Option<&'a str>,
+    /// 实验的快照（`lab::snap`）：哪个实验、哪组参数
+    lab: Option<serde_json::Value>,
     client: &'a str,
     model: &'a str,
     created: &'a str,
@@ -252,6 +271,9 @@ impl Header<'_> {
         field("sources", json!(self.sources));
         if let Some(supersedes) = self.supersedes {
             field("supersedes", json!(supersedes));
+        }
+        if let Some(lab) = &self.lab {
+            field("lab", lab.clone());
         }
         field("client", json!(self.client));
         field("model", json!(self.model));
@@ -301,6 +323,8 @@ impl From<&str> for EditError {
 #[derive(Clone, Copy)]
 pub(crate) enum Edit<'a> {
     Save(Option<&'a str>),
+    /// 实验的快照：新的一篇，头部带 `lab`。这一段只有这里写得进，交来的 Markdown 自己写的不认；以后改、合并、改名都照旧带着
+    Snapshot(&'a serde_json::Value),
     Merge { keep: &'a str, drop: &'a str },
 }
 
@@ -325,6 +349,14 @@ fn same(path: &Path, draft: &Draft) -> bool {
 }
 
 pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, client: &str, model: &str, local: &LocalModels) -> Result<Saved, EditError> {
+    if split_head(text).ok().and_then(|(head, _)| yaml(head).ok()).is_some_and(|f| !matches!(f["form"], Yaml::BadValue | Yaml::Null)) {
+        return match edit {
+            Edit::Save(id) => form::store(data, studio, id, text, client, model),
+            Edit::Merge { .. } => Err(EditError::Rejected("待办和问卷不能合并，请直接改其中一份。".into())),
+            // 快照的正文是程序写的，走不到
+            Edit::Snapshot(_) => Err(EditError::Rejected("快照只能存成笔记。".into())),
+        };
+    }
     let draft = Draft::from_markdown(text).map_err(EditError::Rejected)?;
     let mut warnings = validate(&draft).map_err(EditError::Rejected)?;
     let claim = draft.claim.trim();
@@ -362,8 +394,15 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
         });
         return Ok(Saved { id, path, warnings, similar, changed: Vec::new(), log_id: None });
     }
+    // 没有编号的（外面放进来的）按相似笔记交回的路径认
+    let find = |key: &str| notes.iter().find(|n| n.id.as_deref() == Some(key)).or_else(|| notes.iter().find(|n| n.id.is_none() && studio.rel(&n.path).as_deref() == Some(key)));
+    let touched = match edit { Edit::Save(id) => [id, None], Edit::Merge { keep, drop } => [Some(keep), Some(drop)], Edit::Snapshot(_) => [None, None] };
+    if let Some(id) = touched.into_iter().flatten().find(|id| find(id).is_some_and(|n| n.form)) {
+        return Err(EditError::Rejected(format!("{id} 是待办或问卷，不能当笔记改。")));
+    }
     let (id, dropped) = match edit {
         Edit::Save(id) => (id, None),
+        Edit::Snapshot(_) => (None, None),
         Edit::Merge { keep, drop } => {
             if keep == drop {
                 return Err(EditError::Rejected("请选两篇不同的笔记。".into()));
@@ -371,10 +410,7 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
             if supersedes == Some(drop) || supersedes == Some(keep) {
                 supersedes = None;
             }
-            // 没有编号的（外面放进来的）按相似笔记交回的路径认
-            let found = notes.iter().find(|n| n.id.as_deref() == Some(drop))
-                .or_else(|| notes.iter().find(|n| n.id.is_none() && studio.rel(&n.path).as_deref() == Some(drop)));
-            (Some(keep), Some(found.ok_or(EditError::Missing)?))
+            (Some(keep), Some(find(drop).ok_or(EditError::Missing)?))
         }
     };
     if let Some(id) = supersedes && !notes.iter().any(|note| note.id.as_deref() == Some(id)) {
@@ -383,14 +419,14 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
 
     let at = crate::text::now_iso();
     let updated = local_minute(&at)?;
-    let (id, created, edits, old, target, action) = if let Some(id) = id {
+    let (id, created, edits, lab, old, target, action) = if let Some(id) = id {
         let old = notes.iter().find(|note| note.id.as_deref() == Some(id)).ok_or(EditError::Missing)?;
         let text = fs::read_to_string(&old.path).map_err(|e| format!("读不了旧笔记：{e}"))?;
         let fields = yaml(split_head(&text)?.0)?;
         let created = fields["created"].as_str().ok_or("旧笔记缺 created，请补上创建时间。")?;
         let edits = fields["edits"].as_i64().filter(|&n| n >= 0).and_then(|n| n.checked_add(1)).ok_or("旧笔记 edits 有误，请填修改次数。")? as u64;
         let target = if fields["claim"].as_str() == Some(claim) { old.path.clone() } else { note_path(old.path.parent().unwrap_or(&dir), claim, Some(&old.path))? };
-        (id.to_string(), created.to_string(), edits, Some(old.path.clone()), target, if dropped.is_some() { "merge" } else { "update" })
+        (id.to_string(), created.to_string(), edits, markdown::mapping(&fields["lab"]), Some(old.path.clone()), target, if dropped.is_some() { "merge" } else { "update" })
     } else {
         let day = updated[..10].replace('-', "");
         let on_disk_max = notes.iter().filter_map(|note| id_parts(note.id.as_deref()?))
@@ -399,7 +435,8 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
         if number > 9999 {
             return Err("今天的笔记编号已用完，请明天再存。".into());
         }
-        (format!("n-{day}-{number:04}"), updated.clone(), 1, None, note_path(&dir, claim, None)?, "save")
+        let lab = if let Edit::Snapshot(lab) = edit { Some(lab.clone()) } else { None };
+        (format!("n-{day}-{number:04}"), updated.clone(), 1, lab, None, note_path(&dir, claim, None)?, "save")
     };
     if let Some(via) = supersedes.and_then(|s| cycle(&notes, &id, &[s], dropped.and_then(|n| n.id.as_deref()))) {
         return Err(EditError::Rejected(format!("supersedes 会让 {id} 和 {via} 互相取代，请核对编号。")));
@@ -409,7 +446,7 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
     let sources = crate::chat::calcs::groups(&draft.body).iter().flat_map(|group| group.numbers())
         .filter(|number| seen.insert(number.clone())).collect();
     let header = Header { id: &id, claim, answers: &draft.answers, as_of, confidence: draft.confidence.trim(), sources,
-        supersedes, client, model, created: &created, updated: &updated, edits };
+        supersedes, lab, client, model, created: &created, updated: &updated, edits };
     let mut writes = vec![Write { expected: None, old: old.clone(), target: target.clone(), text: Some(header.render(&draft.body)) }];
     let mut changed = Vec::new();
 
@@ -484,6 +521,9 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     let note = notes.iter().find(|n| n.id.as_deref() == Some(new)).ok_or(EditError::Missing)?;
     if !notes.iter().any(|n| n.id.as_deref() == Some(old)) {
         return Err(EditError::Missing);
+    }
+    if notes.iter().any(|n| n.form && matches!(n.id.as_deref(), Some(id) if id == new || id == old)) {
+        return Err(EditError::Rejected("待办和问卷没有取代关系。".into()));
     }
     // 头部的 supersedes 整个换成 old
     if let Some(via) = cycle(&notes, new, &[old], None) {
@@ -677,7 +717,9 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
             }
         }
         for (i, change) in writes.iter().enumerate() {
-            if let Some(Some(expected)) = &change.expected && (!change.target.symlink_metadata().is_ok_and(|m| m.is_file()) || fs::read_to_string(&change.target).as_ref().ok() != Some(expected)) {
+            // 改名的核对原来那份
+            let source = change.old.as_ref().unwrap_or(&change.target);
+            if let Some(Some(expected)) = &change.expected && (!source.symlink_metadata().is_ok_and(|m| m.is_file()) || fs::read_to_string(source).as_ref().ok() != Some(expected)) {
                 return Err(std::io::Error::other("文件已被修改，请先读最新原文。"));
             }
             if let Some(new) = adjacent.get(&i) {
@@ -689,7 +731,11 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
                 continue;
             }
             if let Some(old) = &change.old {
-                fs::rename(old, stage.join(format!("old-{i}")))?;
+                let moved = stage.join(format!("old-{i}"));
+                fs::rename(old, &moved)?;
+                if change.expected.as_ref().is_some_and(|e| e.is_some() && fs::read_to_string(&moved).ok() != *e) {
+                    return Err(std::io::Error::other("文件已被修改，请先读最新原文。"));
+                }
             }
             if change.text.is_some() {
                 fs::create_dir_all(change.target.parent().unwrap())?;

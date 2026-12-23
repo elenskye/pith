@@ -1,18 +1,33 @@
 // 实验页：一览，或打开的一个。打开的那个在沙箱 iframe 里跑（LabFrame），这里只管外面一圈：返回、导出、文件变了换新的。
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Download, LoaderCircle } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { ArrowLeft, Camera, Download, LoaderCircle, TextQuote } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useNav } from "@/app/nav";
-import { api, type LabDoc, type LabInfo } from "@/shared/ipc";
+import { useRead } from "@/reader/useRead";
+import { Menu } from "@/shared/controls";
+import { api, type LabDoc, type LabInfo, type LabSnapshot } from "@/shared/ipc";
+import { SaveTick } from "@/shared/SaveTick";
+import { latestOnly } from "@/source/refs";
 import { coalesce } from "./coalesce";
 import { exportHtml } from "./document";
-import { LabFrame } from "./LabFrame";
+import { LabFrame, type LabHandle, type LabState } from "./LabFrame";
 import { LabLibrary } from "./LabLibrary";
+import type { Anchor } from "./shell/values";
 
 const lastKey = "pith.lab.last";
-/** 别的页点名要开的实验编号（App.tsx 的 openLab 写）：只用一次 */
+/** 别的页点名要开的（App.tsx 的 openLab 写）：只用一次 */
 const requestKey = "pith.lab.request";
+type LabRequest = { lab: string; shot?: string };
+
+function takeRequest(): LabRequest | null {
+  const text = sessionStorage.getItem(requestKey);
+  sessionStorage.removeItem(requestKey);
+  return text === null ? null : JSON.parse(text) as LabRequest;
+}
+
+/** 编号、文件夹名、脉上的 `WonderLab/<名>` 都认 */
+const asked = (labs: LabInfo[], lab: string) => labs.find((l) => l.id === lab || l.name === lab || `WonderLab/${l.name}` === lab)?.name ?? null;
 
 /** 没过检查的，后端把这两份交成 null */
 const runnable = (doc: LabDoc) => doc.spec !== null && doc.canvas !== null;
@@ -30,6 +45,7 @@ export default function LabScreen() {
   const [labs, setLabs] = useState<LabInfo[]>();
   const [ready, setReady] = useState(false);
   const [name, setName] = useState<string | null>(null);
+  const [recall, setRecall] = useState<string>();
   const [busy, setBusy] = useState(false);
   const refresh = useRef<() => Promise<void>>(async () => {});
 
@@ -43,17 +59,19 @@ export default function LabScreen() {
         if (gone) return;
         const has = (name: string | null) => list.some((lab) => lab.name === name);
         setLabs(list);
-        if (settled) setName((name) => has(name) ? name : null);
-        else {
-          settled = true;
-          const wanted = sessionStorage.getItem(requestKey);
-          sessionStorage.removeItem(requestKey);
+        const wanted = takeRequest();
+        if (wanted) {
           // 点名的不在了（撤了、删了）就停在一览，别拿上次那个顶替
-          const asked = list.find((lab) => lab.id === wanted)?.name ?? null;
-          if (wanted !== null && asked === null) say.current("这个实验不在了。");
+          const found = asked(list, wanted.lab);
+          if (found === null) say.current("这个实验不在了。");
+          setName(found);
+          setRecall(wanted.shot);
+        } else if (settled) setName((name) => has(name) ? name : null);
+        else {
           const last = localStorage.getItem(lastKey);
-          setName(wanted !== null ? asked : has(last) ? last : null);
+          setName(has(last) ? last : null);
         }
+        settled = true;
       } catch (error) {
         if (!gone && !settled) say.current(String(error));
       }
@@ -62,7 +80,10 @@ export default function LabScreen() {
     refresh.current = load;
     void load();
     const stop = onLabs(load);
-    return () => { gone = true; stop(); };
+    // 已经停在这一页时又被点名
+    const again = () => void load();
+    window.addEventListener("pith:open-lab", again);
+    return () => { gone = true; stop(); window.removeEventListener("pith:open-lab", again); };
   }, []);
 
   useEffect(() => {
@@ -82,18 +103,24 @@ export default function LabScreen() {
   }
 
   if (!ready) return null;
-  if (name) return <LabView key={name} name={name} back={() => setName(null)} />;
+  if (name) return <LabView key={name} name={name} recall={recall} recalled={() => setRecall(undefined)} back={() => setName(null)} />;
   return <LabLibrary labs={labs} busy={busy} open={setName}
     rename={(from, to) => { if (to.trim() !== from) void change(() => api.labRename(from, to.trim())); }}
     remove={(target) => void change(() => api.labDelete(target))} />;
 }
 
-function LabView({ name, back }: { name: string; back: () => void }) {
+function LabView({ name, recall, recalled, back }: { name: string; recall?: string; recalled: () => void; back: () => void }) {
   const nav = useNav();
   const root = useRef<HTMLElement>(null);
   const [doc, setDoc] = useState<LabDoc>();
-  const [still, setStill] = useState<{ rev: string; image: string }>();
+  const [ready, setReady] = useState<string>();
+  const [shots, setShots] = useState<LabSnapshot[]>();
   const [exporting, setExporting] = useState(false);
+  const [noting, setNoting] = useState(false);
+  const [kept, setKept] = useState<string>();
+  const frame = useRef<LabHandle>(null);
+  const state = useRef<LabState>(null);
+  const refresh = useRef<() => Promise<void>>(async () => {});
   const events = useRef({ say: nav.say, back });
   events.current = { say: nav.say, back };
 
@@ -101,11 +128,17 @@ function LabView({ name, back }: { name: string; back: () => void }) {
     let gone = false;
     let opened = false;
     let said = "";
+    let bad = false;
+    // 这一份和它的快照只从这里进来：两种变动、存完快照都叫它
     const read = coalesce(async () => {
       if (gone) return;
       try {
         const next = await api.labRead(name);
+        // 没过检查的读不出快照，只显示问题
+        bad = !runnable(next);
+        const saved = bad ? [] : await api.labSnapshots(name);
         if (gone) return;
+        setShots((shots) => JSON.stringify(shots) === JSON.stringify(saved) ? shots : saved);
         opened = true;
         said = "";
         // 没变就留着原来那份，iframe 不重建；没过检查的那份没有 iframe，总换成新的
@@ -118,16 +151,35 @@ function LabView({ name, back }: { name: string; back: () => void }) {
         if (!opened) events.current.back();
       }
     });
+    refresh.current = read;
     void read();
     const stop = onLabs(read);
-    return () => { gone = true; stop(); };
+    // 快照笔记在别处改了、删了；没过检查的没有快照，别为它再查一遍
+    const off = listen("studio-changed", () => { if (!bad) void read(); });
+    return () => { gone = true; stop(); void off.then((stop) => stop()).catch(() => {}); };
   }, [name]);
 
-  // 捕获阶段听：⌘K、弹窗、原文面板的 Esc 归它们自己，等它们关了再看就分不清了
+  const live = doc && runnable(doc) ? doc : undefined;
+  const settled = live !== undefined && ready === live.rev;
+  useEffect(() => { state.current = null; }, [live]);
+  // 从快照笔记点进来的：画出来、快照也交进去了才回得到那一组
+  useEffect(() => {
+    if (!settled || !shots || !recall) return;
+    frame.current?.recall(recall);
+    recalled();
+  }, [settled, shots, recall, recalled]);
+  // 手写的实验第一次存快照会补上编号，文件变了要重建：重建完回到刚存的那一组
+  useEffect(() => {
+    if (!settled || !kept || !shots?.some((shot) => shot.note === kept)) return;
+    frame.current?.recall(kept);
+    setKept(undefined);
+  }, [settled, shots, kept]);
+
+  // 捕获阶段听：⌘K、弹窗、笔记和原文面板的 Esc 归它们自己，等它们关了再看就分不清了
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      if (!root.current?.offsetParent || root.current.closest("[inert]") || document.querySelector(".palette, .pith-dialog")) return;
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      if (!root.current?.offsetParent || root.current.closest("[inert]") || document.querySelector(".palette, .pith-dialog, .pith-menu, .lab-note, .note-panel")) return;
       event.preventDefault();
       events.current.back();
     };
@@ -135,13 +187,25 @@ function LabView({ name, back }: { name: string; back: () => void }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  const image = doc && still?.rev === doc.rev ? still.image : undefined;
+  async function snapshot(insight: string) {
+    const now = state.current;
+    if (!live || !now) return;
+    try {
+      const saved = await api.labSnapshot(name, live.rev, insight, now.values, now.step, now.round);
+      if (!(JSON.parse(live.spec!) as { id?: string }).id) setKept(saved.id);
+      setNoting(false);
+    } catch (error) { nav.say(String(error)); }
+    void refresh.current();
+  }
+
   async function exportLab() {
-    if (!doc || image === undefined || exporting) return;
+    const from = frame.current;
+    if (!live || !from || exporting) return;
     setExporting(true);
     try {
-      const html = await exportHtml(doc, image);
-      const path = await save({ title: "导出", defaultPath: `${name}.html`, filters: [{ name: "HTML", extensions: ["html"] }] });
+      const html = await exportHtml(live, await from.still());
+      // 等图的工夫离开了、换成新的一份了，就不弹存盘
+      const path = frame.current === from && await save({ title: "导出", defaultPath: `${name}.html`, filters: [{ name: "HTML", extensions: ["html"] }] });
       if (path) {
         await api.labExport(path, html);
         nav.say("已导出");
@@ -152,12 +216,78 @@ function LabView({ name, back }: { name: string; back: () => void }) {
 
   return <section ref={root} className="lab-view" aria-label={doc?.title || name} aria-busy={!doc}>
     {!doc ? <LoaderCircle size={18} className="st-spin lab-wait" aria-label="加载" />
-      : runnable(doc) ? <LabFrame key={doc.rev} doc={doc} onReady={(image) => setStill({ rev: doc.rev, image })} />
+      : live ? <LabFrame ref={frame} key={live.rev} doc={live} shots={shots ?? []} onReady={() => setReady(live.rev)} onState={(now) => { state.current = now; }} />
       : <LabProblems doc={doc} />}
     <button className="pith-iconbtn pith-ink lab-btn is-back" aria-label="返回" title="返回" onClick={back}><ArrowLeft size={20} /></button>
-    {doc && runnable(doc) && <button className="pith-iconbtn pith-ink lab-btn is-export" aria-label="导出" title="导出"
-      disabled={image === undefined || exporting} onClick={() => void exportLab()}><Download size={20} /></button>}
+    {live && <div className="lab-tools">
+      {noting ? <LabNote save={snapshot} close={() => setNoting(false)} /> : <>
+        <LabSources doc={live} refresh={() => void refresh.current()} />
+        <button className="pith-iconbtn pith-ink" aria-label="存快照" title="存快照" disabled={!settled} onClick={() => setNoting(true)}><Camera size={20} /></button>
+        <button className="pith-iconbtn pith-ink" aria-label="导出" title="导出" disabled={!settled || exporting} onClick={() => void exportLab()}><Download size={20} /></button>
+      </>}
+    </div>}
   </section>;
+}
+
+/** 输入法正在选字；WebKit 里选字的那一下回车 isComposing 已经是 false，只剩 229 */
+const composing = ({ nativeEvent }: ReactKeyboardEvent) => nativeEvent.isComposing || nativeEvent.keyCode === 229;
+
+/** 存快照：填一句心得，回车或 √ 存好就收起 */
+function LabNote({ save, close }: { save: (insight: string) => Promise<void>; close: () => void }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit() {
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    await save(text.trim());
+    setBusy(false);
+  }
+  return <form className="lab-note" onSubmit={(event) => { event.preventDefault(); void submit(); }}
+    onBlur={(event) => { if (!text.trim() && !event.currentTarget.contains(event.relatedTarget)) close(); }}
+    onKeyDown={(event) => { if (event.key === "Escape" && !composing(event)) { event.preventDefault(); event.stopPropagation(); close(); } }}>
+    <input className="pith-field" autoFocus aria-label="心得" placeholder="心得" value={text} readOnly={busy} onChange={(event) => setText(event.target.value)}
+      onKeyDown={(event) => { if (event.key === "Enter" && composing(event)) event.preventDefault(); }} />
+    <SaveTick show={!!text.trim()} pending={busy} onClick={() => void submit()} />
+  </form>;
+}
+
+/** 双链只留给人看的名字 */
+const refName = (ref = "") => ref.replace(/^\[\[(?:[^|]*\|)?(.*)\]\]$/, "$1");
+
+/** 回跳原文：一处直接开，几处的挑一处 */
+function LabSources({ doc, refresh }: { doc: LabDoc; refresh: () => void }) {
+  const nav = useNav();
+  const { read, readFile } = useRead();
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [jumps] = useState(latestOnly);
+  useEffect(() => jumps.cancel, [jumps]);
+  const anchors = (JSON.parse(doc.spec!) as { anchor?: Anchor[] }).anchor ?? [];
+  if (!anchors.length) return null;
+  async function jump(index: number) {
+    setOpen(false);
+    const current = jumps.next();
+    try {
+      const at = await api.labAnchor(doc.name, doc.rev, index);
+      if (!current()) return;
+      if (at.kind === "attachment") read(at.attachment, at.page, at.passage ?? undefined);
+      else if (at.kind === "file") readFile(at.file, at.page, at.passage ?? undefined);
+      else if (at.kind === "note") nav.openNote(at.path, at.heading ?? undefined);
+      else if (at.kind === "material") nav.openPassage(at);
+      else await api.openUrl(at.url);
+    } catch (error) {
+      if (!current()) return;
+      nav.say(String(error));
+      refresh();
+    }
+  }
+  return <>
+    <button ref={button} className="pith-iconbtn pith-ink" aria-label="原文" title="原文" aria-haspopup={anchors.length > 1 ? "menu" : undefined}
+      onClick={() => anchors.length > 1 ? setOpen(!open) : void jump(0)}><TextQuote size={20} /></button>
+    <Menu open={open} anchor={button} className="lab-sources" onClose={() => setOpen(false)} items={anchors.map((anchor, index) => ({
+      key: String(index), label: anchor.quote || refName(anchor.ref) || "原文", hint: anchor.page ? `第 ${anchor.page} 页` : undefined, onPick: () => void jump(index),
+    }))} />
+  </>;
 }
 
 /** 没过检查：题目、目标和哪里不对 */

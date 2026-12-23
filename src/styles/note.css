@@ -1,0 +1,119 @@
+/* 右侧的 Markdown 阅读器（src/note/）。和文献库的详情面板同一边、同一种出法；浮在各屏上面、⌘K 和原文面板下面，左边照样能点。 */
+.note-panel {
+  position: fixed; right: 0; top: var(--top-h); bottom: 0; z-index: 30;
+  display: flex; flex-direction: column;
+  width: min(42rem, 56vw);
+  border-top: 1px solid var(--color-line); border-left: 1px solid var(--color-line); border-top-left-radius: var(--radius-l);
+  background: var(--color-raised); color: var(--color-text); box-shadow: var(--shadow-lg);
+  animation: note-in .45s var(--out) both;
+}
+.note-panel[hidden] { display: none; }
+@keyframes note-in { from { opacity: 0; transform: translateX(var(--space-6)); } }
+.note-bar { flex: none; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-2) var(--space-6); }
+.note-bar > .source-icon:first-child { margin-left: calc(-1 * var(--space-3)); }
+.note-bar > .source-icon:last-child { margin-left: auto; }
+.note-kind { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-small); color: var(--color-text-3); }
+.note-kind i { width: 9px; height: 9px; border-radius: 50%; background: var(--color-text-4); }
+.note-kind[data-kind="note"] i { background: var(--color-chart-1); }
+.note-kind[data-kind="chat"] i { background: var(--color-chart-4); }
+.note-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: 0; cursor: auto; }
+.note-scroll > .source-loading { margin: var(--space-4) var(--space-6); }
+.note-page { padding: var(--space-2) var(--space-6) var(--space-7); }
+
+.note-head { margin-bottom: var(--space-5); }
+.note-head h1 { font: 600 var(--text-lead)/1.4 var(--font-serif); overflow-wrap: anywhere; text-wrap: pretty; }
+.note-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); margin-top: var(--space-3); font-size: var(--text-small); color: var(--color-text-3); }
+.note-sure, .note-sure i { display: inline-flex; align-items: center; }
+.note-sure { gap: 6px; }
+.note-sure i { gap: 3px; }
+.note-sure b { width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--color-text-4); }
+.note-sure i:is([data-level="1"], [data-level="2"], [data-level="3"]) b:nth-child(1),
+.note-sure i:is([data-level="2"], [data-level="3"]) b:nth-child(2),
+.note-sure i[data-level="3"] b:nth-child(3) { background: var(--color-accent); box-shadow: none; }
+.note-rel { display: flex; align-items: baseline; gap: var(--space-2); margin-top: var(--space-2); font-size: var(--text-ui); color: var(--color-text-3); }
+.note-rel > svg { flex: none; align-self: center; width: var(--space-3); height: var(--space-3); }
+.note-rel > span:not(.note-dead) { flex: none; }
+.note-rel[data-old] > span:not(.note-dead) { color: var(--color-second); }
+.note-rel .note-link { min-width: 0; text-align: left; font: 400 var(--text-item)/1.4 var(--font-serif); }
+
+/* 正文 */
+.note-body { font: 400 var(--text-body)/1.8 var(--font-serif); color: var(--color-text); overflow-wrap: anywhere; }
+.note-body > * + *, .note-body blockquote > * + *, .note-body li > * + *, .note-fns li > div > * + * { margin-top: var(--space-4); }
+.note-body :is(h2, h3, h4, h5, h6) { color: var(--color-text); text-wrap: pretty; }
+.note-body h2 { font: 500 var(--text-lead)/1.4 var(--font-serif); }
+.note-body h3 { font: 600 var(--text-head)/1.45 var(--font-serif); }
+.note-body h4 { font: 600 var(--text-body)/1.5 var(--font-serif); }
+.note-body :is(h5, h6) { font: 700 var(--text-ui)/1.5 var(--font-sans); color: var(--color-text-2); }
+.note-body * + :is(h2, h3) { margin-top: var(--space-6); }
+.note-body * + :is(h4, h5, h6) { margin-top: var(--space-5); }
+.note-body :is(h2, h3, h4, h5, h6) + * { margin-top: var(--space-2); }
+.note-body strong { font-weight: 600; }
+.note-body em { font-style: italic; }
+.note-body del { color: var(--color-text-3); text-decoration-thickness: 1px; }
+.note-body hr { width: 96px; height: 1px; margin: var(--space-6) auto; border: 0; background: var(--color-line-2); }
+.note-body hr + * { margin-top: 0; }
+
+.note-body :is(ul, ol) { padding-left: 1.5em; }
+.note-body ul { list-style: disc; }
+.note-body ul ul { list-style: circle; }
+.note-body ul ul ul { list-style: square; }
+.note-body ol { list-style: decimal; }
+.note-body ol ol { list-style: lower-alpha; }
+.note-body ol ol ol { list-style: lower-roman; }
+.note-body li::marker { color: var(--color-text-4); font-variant-numeric: tabular-nums; }
+.note-body li + li { margin-top: var(--space-1); }
+.note-body .is-loose > li + li { margin-top: var(--space-3); }
+.note-body li > :is(ul, ol) { margin-top: var(--space-1); }
+.note-body .note-task { position: relative; list-style: none; }
+.note-task > i { position: absolute; left: -1.4em; top: .47em; display: grid; place-items: center; width: .85em; height: .85em; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--color-text-4); }
+.note-task > i + * { margin-top: 0; }
+.note-task[data-done] > i { background: var(--color-accent); box-shadow: none; }
+.note-task[data-done] > i::after { content: ""; width: .24em; height: .46em; margin-top: -.08em; border: solid var(--color-on-accent); border-width: 0 1.5px 1.5px 0; rotate: 42deg; }
+.note-task[data-done] > p { color: var(--color-text-3); }
+
+.note-body blockquote { padding-left: var(--space-4); border-left: 2px solid var(--color-line-2); color: var(--color-text-2); }
+.note-body code { padding: 1px 5px; border-radius: calc(var(--radius-s) - 2px); background: var(--color-tint); font: .84em/1.5 var(--font-mono); color: var(--color-text-2); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.note-body pre { position: relative; padding: var(--space-3) var(--space-4); border-radius: var(--radius-m); background: var(--color-tint); font: 400 var(--text-small)/1.65 var(--font-mono); overflow-x: auto; overscroll-behavior-x: contain; }
+.note-body pre code { padding: 0; background: none; font: inherit; color: var(--color-text); white-space: pre; overflow-wrap: normal; }
+.note-raw { white-space: pre-wrap; }
+
+/* 宽表格在自己里面横滚；短的格子不折成一字一行 */
+.note-table { overflow-x: auto; overscroll-behavior-x: contain; }
+.note-table table { min-width: 100%; border-collapse: collapse; font: 400 var(--text-item)/1.6 var(--font-serif); color: var(--color-text-2); }
+.note-table th { padding: 6px var(--space-3) 6px 0; border-bottom: 1.5px solid var(--color-line-2); font: 700 var(--text-small)/1.5 var(--font-sans); color: var(--color-text-3); text-align: left; vertical-align: bottom; white-space: nowrap; }
+.note-table td { min-width: 5em; max-width: 24em; padding: var(--space-2) var(--space-3) var(--space-2) 0; border-bottom: 1px solid var(--color-line); vertical-align: top; }
+.note-table :is(th, td) + :is(th, td) { padding-left: var(--space-3); }
+.note-table :is(th, td):last-child { padding-right: 0; }
+
+/* macOS 自带的 STIX Two Math：根号、分数线接得上，别的字体没有这些数据 */
+.note-tex math { font-family: "STIX Two Math", math; font-size: 1.05em; }
+.note-tex.is-display { display: block; padding: var(--space-1) 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; text-align: center; }
+.note-tex.is-raw { font: .84em/1.6 var(--font-mono); color: var(--color-text-2); white-space: pre-wrap; }
+
+/* 链接：外链有下划线；双链是强调色，目标没有的淡下去、点不了 */
+.note-link { color: var(--color-accent-text); cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
+.note-link:hover { text-decoration-color: currentColor; }
+.note-link.is-wiki { display: inline; text-align: inherit; text-decoration-line: none; user-select: text; -webkit-user-select: text; }
+.note-link.is-wiki:hover { text-decoration-line: underline; }
+.note-dead { color: var(--color-text-4); }
+.note-cite { font: 400 .78em/1 var(--font-sans); color: var(--color-text-4); }
+.note-cite button { color: var(--color-accent-text); user-select: text; -webkit-user-select: text; }
+.note-cite button:hover { text-decoration: underline; text-underline-offset: 2px; }
+.note-pic { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-item); color: var(--color-text-3); }
+.note-pic svg { flex: none; width: var(--space-4); height: var(--space-4); }
+
+.note-body sup { font-size: 1em; }
+.note-fnref { padding: 0 2px; font: 700 var(--text-tiny)/1 var(--font-sans); color: var(--color-second); }
+.note-fnref:hover, .note-fn:hover { color: var(--color-accent-text); }
+.note-body .note-fns { margin-top: var(--space-6); padding: var(--space-4) 0 0; border-top: 1px solid var(--color-line); list-style: none; font-size: var(--text-item); line-height: var(--leading-item); color: var(--color-text-2); }
+.note-fns li { display: flex; gap: var(--space-3); }
+.note-fns li + li { margin-top: var(--space-2); }
+.note-fns li > div { min-width: 0; }
+.note-body .note-fns li > div { margin-top: 0; }
+.note-fn { flex: none; align-self: flex-start; font: 700 var(--text-tiny)/calc(var(--text-item) * var(--leading-item)) var(--font-sans); color: var(--color-second); }
+
+.note-panel [data-focus] { border-radius: var(--radius-s); animation: source-focus 2.4s var(--out); }
+@media (prefers-reduced-motion: reduce) {
+  .note-panel { animation: none; }
+  .note-panel [data-focus] { background: var(--color-tint); animation: none; }
+}

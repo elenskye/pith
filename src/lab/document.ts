@@ -3,14 +3,16 @@
 import type { LabDoc } from "@/shared/ipc";
 import type { Spec } from "./shell/values";
 
+export type Still = { svg: string; under: string };
+export const NO_STILL: Still = { svg: "", under: "" };
 export type ShellLook = { palette: string; theme: "light" | "dark" | "system" };
 export type ShellData = ShellLook & {
   spec: Spec;
   canvas: string;
   /** App 里这一次打开的号；导出件没有父页面，是 null */
   session: string | null;
-  /** Worker 起不来时放的那张 */
-  still: string;
+  /** Worker 起不来时放的那张：上面的 SVG，和 `paint` 那一层的位图（没有是空的） */
+  still: Still;
   fonts: { family: string; weight: string; file: string }[];
 };
 
@@ -29,7 +31,7 @@ export async function labDocument(given: Omit<ShellData, "fonts">): Promise<stri
 }
 
 /** 导出的单文件：断网双击能开，明暗跟系统 */
-export async function exportHtml(doc: LabDoc, still: string): Promise<string> {
+export async function exportHtml(doc: LabDoc, still: Still): Promise<string> {
   const palette = document.documentElement.dataset.palette ?? "paper-sea";
   return labDocument({ spec: JSON.parse(doc.spec!) as Spec, canvas: doc.canvas!, session: null, still, palette, theme: "system" });
 }

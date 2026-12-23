@@ -52,11 +52,13 @@ export type Nav = {
   openMai: (request?: MaiRequest) => void;
   /** 记下这张并进入导图页，调用前先确认打开请求仍有效。name 是 Maps/ 下的文件夹名。 */
   openMap: (name: string) => void;
-  /** 同 openMap，进实验页。name 是 WonderLab/ 下的文件夹名。 */
-  openLab: (id: string) => void;
+  /** 进实验页开这一个：编号、文件夹名、`WonderLab/<名>` 都认。shot 是快照笔记的编号，开好了回到它记下的那一组 */
+  openLab: (lab: string, shot?: string) => void;
   setSection: SetSection;
   openSettings: (s: SetSection) => void;
   openSource: (material: string, passage?: number | null) => void;
+  /** 右侧的阅读器：读 Studio 里的一份 Markdown。target 是相对路径（带不带 .md 都认）、笔记编号或双链里写的文件名；quote 是要定位的一句话 */
+  openNote: (target: string, quote?: string) => void;
   openBook: (text: string, title: string, landing?: BookLanding) => void;
   openPassage: (at: PassageAt) => void;
   /** 文献库：选中一条、看待确认的补全 */

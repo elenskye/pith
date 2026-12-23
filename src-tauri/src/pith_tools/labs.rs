@@ -15,7 +15,7 @@ fn refused(error: Refused) -> Failure {
     }
 }
 
-fn failure(error: LabError) -> Failure {
+pub(super) fn failure(error: LabError) -> Failure {
     match error {
         LabError::Missing => Failure::Missing,
         LabError::Invalid(e) => Failure::Invalid(e),

@@ -1,6 +1,6 @@
 [
   {
-    "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文最多 800 词。交回相似笔记编号。\n\n一篇写一件事。头部填写 claim、confidence，可填 answers、as_of 和 supersedes。正文须有「结论」「依据」或 Conclusion、Evidence。中文建议 600 字以内，英文建议 400 词以内，超过两倍会退回。程序填写编号、客户端、模型和修改记录。一字不差再存一次会认回已有的那篇。合并已有笔记用 pith_merge_notes。",
+    "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文最多 800 词。交回相似笔记编号。待办、问卷也用它存（form），写法读技能 pith-forms。\n\n一篇写一件事。头部填写 claim、confidence，可填 answers、as_of 和 supersedes。正文须有「结论」「依据」或 Conclusion、Evidence。中文建议 600 字以内，英文建议 400 词以内，超过两倍会退回。程序填写编号、客户端、模型和修改记录。一字不差再存一次会认回已有的那篇。合并已有笔记用 pith_merge_notes。待办和问卷（form）不要 claim、confidence 和「结论」「依据」，不限字数，不查相似；改旧的时站主勾过、填过的照旧留着。",
     "name": "pith_save_note",
     "parameters": {
       "properties": {
@@ -110,7 +110,7 @@
     }
   },
   {
-    "description": "给一个问题或一句话，按意思和词从站主的脉里找最相关的笔记、原文、对话、报告、导图和演示，再带上它们在脉上连着的点。开始回答一个问题前先用它，看站主以前积累过什么。\n\n本机找，不花钱，最多几秒。能回答这个问题的笔记排在前面；事实截至时间（as_of）早于一年前的往后排并标出来，用前要重查；被新笔记推翻的排到最后，同时带出推翻它的那篇（放不下推翻它的那篇时旧的也不给）。每个点的 target 是怎么读它：笔记给编号、对话给路径、报告和演示给命中的文件路径，Markdown 用 pith_read，PPT 用 ppt_read；导图给导图名，用 pith_map_read 读（map 填它）；原文编号（P123）用 pith_read_source 读。只要按词搜某个词用 pith_search。",
+    "description": "给一个问题或一句话，按意思和词从站主的脉里找最相关的笔记、原文、对话、报告、导图、演示和实验，再带上它们在脉上连着的点。开始回答一个问题前先用它，看站主以前积累过什么。\n\n本机找，不花钱，最多几秒。能回答这个问题的笔记排在前面；事实截至时间（as_of）早于一年前的往后排并标出来，用前要重查；被新笔记推翻的排到最后，同时带出推翻它的那篇（放不下推翻它的那篇时旧的也不给）。每个点的 target 是怎么读它：笔记给编号、对话给路径、报告和演示给命中的文件路径，实验给文件夹，Markdown、实验用 pith_read，PPT 用 ppt_read；导图给导图名，用 pith_map_read 读（map 填它）；原文编号（P123）用 pith_read_source 读。只要按词搜某个词用 pith_search。",
     "name": "pith_activate",
     "parameters": {
       "properties": {
@@ -133,32 +133,36 @@
     }
   },
   {
-    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能、报告、演示里找。原文按意思和词找、重排过，每段开头是编号 [P123]。\n\n原文段落按意思（本机向量）和词找，本机服务不在时只按词，结果里说一声。Studio 和原文两路各按相关度排，轮着取 limit 条。q 空着列出原文层里的材料。\n引用原文写段落编号，如 [P123]。Markdown 用 pith_read，PPT 用 ppt_read，原文段落用 pith_read_source 看上下文、整章、对照译文。找文献库条目用 pith_library_search。",
+    "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、待办问卷、对话、技能、报告、演示、实验里找。原文按意思和词找、重排过，每段开头是编号 [P123]。\n\n原文段落按意思（本机向量）和词找，本机服务不在时只按词，结果里说一声。Studio 和原文两路各按相关度排，轮着取 limit 条。q 空着列出原文层里的材料。\n引用原文写段落编号，如 [P123]。Markdown、实验用 pith_read，PPT 用 ppt_read，原文段落用 pith_read_source 看上下文、整章、对照译文。找文献库条目用 pith_library_search。",
     "name": "pith_search",
     "parameters": {
       "properties": {
         "kinds": {
           "default": [
             "note",
+            "form",
             "chat",
             "skill",
             "report",
             "deck",
+            "lab",
             "source"
           ],
           "description": "要找的内容类别，默认全选",
           "items": {
             "enum": [
               "note",
+              "form",
               "chat",
               "skill",
               "report",
               "deck",
+              "lab",
               "source"
             ],
             "type": "string"
           },
-          "maxItems": 6,
+          "maxItems": 8,
           "type": "array"
         },
         "limit": {
@@ -180,7 +184,7 @@
     }
   },
   {
-    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本或技能。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
+    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。实验填 WonderLab/<名>，改过名的旧名也认，给的是文字版（目标、参数、假设、依据、快照），完整的声明和代码用 pith_lab_read。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
     "name": "pith_read",
     "parameters": {
       "properties": {

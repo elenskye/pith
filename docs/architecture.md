@@ -28,9 +28,17 @@
 
 ## 脉
 
-- 点的 key：笔记、对话用 Studio 相对路径，报告、导图、演示用文件夹路径，原文用 `item:<uid>` 或 `source:<材料 uid>`。顶层单个 JSON 导图的 key 是文件路径，但题名和激活读取的参数去掉扩展名。
+- 点的 key：笔记、对话用 Studio 相对路径，报告、导图、演示、实验用文件夹路径，原文用 `item:<uid>` 或 `source:<材料 uid>`。顶层单个 JSON 导图的 key 是文件路径，但题名和激活读取的参数去掉扩展名。
 - 改了 Studio、原文或答完对话要让脉的缓存失效。
 - 连线、重名、次数的规则见[脉和激活](decisions/kb-chat.md#脉和激活)。
+
+## Markdown 阅读器
+
+- 打开 Studio 里的 Markdown 一律 `nav.openNote`，从点或双链来的走 `note/open.ts`（报告、演示稿、导图、实验、Pith 自己的对话各去各的地方）。双链指哪由 Rust 的 `graph::Names` 定，和脉同一套。
+- 正文是数据：语法树直接画成 React，不经 HTML 字符串；原始 HTML 照字面显示，外网图片不取。公式由 Temml 建 MathML 节点，`trust` 不许开。
+- 公式从严：钱数、转义的括号宁可漏认。改 `note/syntax.ts` 后用 `node --conditions=development --test src/note/parse.test.ts` 再跑一遍：micromark 的断言只有开发版有，平时的测试碰不到。
+- 待办和问卷（头部 `form`）也在这里开，只有它们能改：`note_fill` 一次填一处，业务规则全在 `notes/form.rs`，交回重读的一整份。界面先照 `note/form.ts` 的 `apply` 变，存按次序走（`note/fills.ts`，一份文件一条队列，不跟着面板关；没存成的字留着，退出前补完）。每次交回画面上那份的 `rev`，文件已经不是它就不写。`apply` 只管样子，和 Rust 不一致时以交回的为准。
+- 它们搜得到，不成脉上的点，也不进激活和相似笔记。
 
 ## 激活
 
@@ -122,7 +130,8 @@
 - 单元测试里它起的是测试程序自己（`lab::child::entry`），真的可执行文件由 `tests/lab_mcp.rs` 测。
 - `src/lab/runner.js` 由检查器和界面里的 Worker 共用，改了它旧的检查记录自动作废。
 - 界面：`LabFrame` 把 `labDocument` 拼的整份文档放进沙箱 iframe；外壳的脚本和样式来自 Vite 插件的 `virtual:lab-shell`，改 `src/lab/shell/` 会热更新。父页面只收 `messages.ts` 核过的几种消息（会话号、大小、参数在不在范围）。
-- 从别处打开一个实验用 `nav.openLab(编号)`（认 `spec.json` 的 `id`，改了名也开得到）；对话里的卡靠 `harness::perms::Row.lab`。`Studio/WonderLab/` 变了发 `labs-changed`。格式见[实验的文件](schema.md#实验的文件)。
+- 从别处打开一个实验用 `nav.openLab(编号)`（认 `spec.json` 的 `id`，改了名也开得到）；对话里的卡靠 `harness::perms::Row.lab`。`Studio/WonderLab/` 变了发 `labs-changed`；快照是笔记，存了、改了、撤了发的是 `studio-changed`。格式见[实验的文件](schema.md#实验的文件)。
+- 进索引只取 `spec.json` 里给人看的字（`lab::net::words`）。坏 JSON、超大的留着上一次好的那行，不当成删掉。`studio_files.note` 对实验放的是 `spec.id`。
 
 ## Word
 

@@ -86,3 +86,10 @@ export function acceptAll(params: Param[], given: unknown): Values | undefined {
 export const defaults = (params: Param[]): Values => Object.fromEntries(params.map((p) => [p.id, p.default]));
 
 export const sameValues = (a: Values, b: Values) => Object.keys(a).every((k) => a[k] === b[k]);
+
+/** 存过的快照（父页面交进来的）：步只分步型有，轮只推演型有 */
+export type Shot = { note: string; claim: string; values: Values; step: number | null; round: number | null };
+
+/** 现在是不是正停在这篇快照上；用不到的步、轮不比 */
+export const isAt = (shot: Shot, given: Values, step: number, round: number) =>
+  sameValues(given, shot.values) && (shot.step ?? step) === step && (shot.round ?? round) === round;

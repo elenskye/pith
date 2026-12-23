@@ -196,7 +196,7 @@ impl Param {
     }
 
     /// 核对一个值，合规的交回归好档的
-    fn accept(&self, value: &Value) -> Result<Scalar, String> {
+    pub fn accept(&self, value: &Value) -> Result<Scalar, String> {
         match &self.dial {
             Dial::Slider(r) | Dial::Stepper(r) => {
                 let n = value.as_f64().ok_or("要是一个数")?;
@@ -403,12 +403,34 @@ impl Spec {
         }
     }
 
+    /// 写给人看的一组：`学习率 0.3，噪声 开，第 3 步`
+    pub fn say(&self, values: &Values, step: Option<usize>, round: Option<u32>) -> String {
+        let mut out: Vec<String> = values.0.iter().filter_map(|(id, value)| {
+            let param = self.param(id)?;
+            let shown = match (&param.dial, value) {
+                (Dial::Slider(r) | Dial::Stepper(r), Scalar::Num(n)) => with_unit(*n, &r.unit),
+                (Dial::Choice { options, .. }, Scalar::Text(t)) => options.iter().find(|o| o.value == *t)?.label.clone(),
+                (_, Scalar::Bool(on)) => if *on { "开" } else { "关" }.into(),
+                (_, value) => value.to_string(),
+            };
+            Some(format!("{} {shown}", param.label))
+        }).collect();
+        out.extend(step.map(|n| format!("第 {} 步", n + 1)));
+        out.extend(round.map(|n| format!("第 {n} 轮")));
+        out.join("，")
+    }
+
     /// 写盘的字
     pub fn text(&self) -> String {
         let mut text = serde_json::to_string_pretty(self).expect("实验的声明能写成 JSON");
         text.push('\n');
         text
     }
+}
+
+/// 数带单位，写法和外壳一样
+pub(super) fn with_unit(n: f64, unit: &str) -> String {
+    format!("{n}{unit}")
 }
 
 /// 一处问题：在哪（`params.0.min`）、怎么了
@@ -804,7 +826,7 @@ fn is_id(id: &str) -> bool {
 }
 
 /// 出处的写法归一：`[P12]`、`p12` → `P12`；双链照原样
-fn place(text: &str) -> Option<String> {
+pub(super) fn place(text: &str) -> Option<String> {
     let text = text.trim();
     if text.starts_with("[[") {
         let mut links = crate::notes::markdown::wiki_links(text);

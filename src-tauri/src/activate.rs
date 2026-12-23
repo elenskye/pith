@@ -1,6 +1,6 @@
 //! 激活（3.2.0 第 2 期）：给一句话，本机按意思 + 按词从脉里找最相关的点，再带上邻居。不调语言模型、不花钱。
 //!
-//! - **四路候选**：笔记的 `claim`、`answers` 向量（`studio_vecs`，问题对问题）；Studio 的词索引（笔记、对话、报告、导图；
+//! - **四路候选**：笔记的 `claim`、`answers` 向量（`studio_vecs`，问题对问题）；Studio 的词索引（笔记、对话、报告、导图、演示、实验；
 //!   笔记的「结论 / Conclusion」一栏权重高）；原文块的向量和词索引（`kb::index`）。块换成它所在的点（`graph::source_nodes`）。
 //! - **合并**：四路各自的名次按 RRF 加起来（`1 / (60 + 名次)`），取前 `POOL` 个点；本机重排能用就用重排的分重排一次、
 //!   低于 `rerank::FLOOR` 的不要，不能用就照 RRF。`POOL` 是实测定的：激活每句都跑，短文字 16 条一批约 0.6 秒（`docs/decisions/kb-chat.md`）。
@@ -169,7 +169,7 @@ fn notes(c: &Connection, studio: &Studio) -> Result<HashMap<String, NoteInfo>, S
 /// 笔记向量里最像的（一篇取 claim、answers 里高的那个）
 fn nearest_notes(c: &Connection, studio: &Studio, tag: &str, q: &[f32], keep: usize) -> Result<Vec<(String, f32)>, String> {
     let mut st = c
-        .prepare("SELECT v.path, v.vec FROM search.studio_vecs v JOIN search.studio_files f ON f.path = v.path WHERE f.root = ?1 AND v.model = ?2")
+        .prepare("SELECT v.path, v.vec FROM search.studio_vecs v JOIN search.studio_files f ON f.path = v.path WHERE f.root = ?1 AND f.kind = 'note' AND v.model = ?2")
         .map_err(err)?;
     let mut rows = st.query(params![studio.root.to_string_lossy(), tag]).map_err(err)?;
     let mut best: BTreeMap<String, f32> = BTreeMap::new();
@@ -185,10 +185,11 @@ fn nearest_notes(c: &Connection, studio: &Studio, tag: &str, q: &[f32], keep: us
     Ok(out)
 }
 
-/// Studio 里的笔记给编号（没有编号给路径），报告给命中的那一章，对话给路径
+/// Studio 里的笔记给编号（没有编号给路径），报告给命中的那一章，对话给路径，实验给文件夹
 fn studio_target(kind: &str, path: &str, note: Option<&str>) -> String {
     match (kind, note) {
         ("note", Some(id)) if crate::notes::id_parts(id).is_some() => id.to_string(),
+        ("lab", _) => graph::studio_key(kind, path),
         _ => path.to_string(),
     }
 }
@@ -200,6 +201,7 @@ fn kind_of(kind: &str) -> &'static str {
         "report" => "report",
         "deck" => "deck",
         "map" => "map",
+        "lab" => "lab",
         _ => "source",
     }
 }
@@ -286,7 +288,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
         let mut cands: BTreeMap<String, Cand> = BTreeMap::new();
 
         // 一路：Studio 的词索引（技能不是脉上的点）：先整句，不够再按词补
-        const KINDS: [&str; 5] = ["note", "chat", "report", "map", "deck"];
+        const KINDS: [&str; 6] = ["note", "chat", "report", "map", "deck", "lab"];
         let mut hits = crate::studio_index::query_kinds(c, studio, q, PER_LIST * 2, &KINDS)?;
         if hits.len() < PER_LIST * 2 {
             for h in crate::studio_index::query_kinds_loose(c, studio, q, PER_LIST * 2, &KINDS)? {
@@ -657,6 +659,7 @@ fn label(kind: &str) -> &'static str {
         "report" => "报告",
         "deck" => "演示",
         "map" => "导图",
+        "lab" => "实验",
         _ => "原文",
     }
 }
@@ -675,8 +678,8 @@ pub fn render(a: &Activation, reader: Reader) -> Option<String> {
     }
     let head = "<脉>\n程序按这句话从站主的脉里找的，供参考，可能无关。\n";
     let tail = match reader {
-        Reader::Mcp => "Markdown 用 pith_read 读，PPT 用 ppt_read，导图用 pith_map_read（map 填导图名），原文编号用 pith_read_source。\n</脉>",
-        Reader::Chat => "Markdown 用 pith_read 读，PPT 用 ppt_read，原文编号用 pith_read_source 读、照编号引。\n</脉>",
+        Reader::Mcp => "Markdown、实验用 pith_read 读，PPT 用 ppt_read，导图用 pith_map_read（map 填导图名），原文编号用 pith_read_source。\n</脉>",
+        Reader::Chat => "Markdown、实验用 pith_read 读，PPT 用 ppt_read，原文编号用 pith_read_source 读、照编号引。\n</脉>",
     };
     let tokens = crate::agent::usage::estimate_tokens;
     let mut used = tokens(head) + tokens(tail);

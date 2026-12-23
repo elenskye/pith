@@ -6,8 +6,9 @@ import cases from "../svg-cases.json" with { type: "json" };
 import { heard } from "../messages.ts";
 import { Engine, type Frame } from "./engine.ts";
 import { workerSource } from "./source.ts";
-import { clean, type AttrLike, type NodeLike } from "./svg.ts";
-import { accept, acceptText, defaults, nudge, snap, type Param, type Spec } from "./values.ts";
+import { still } from "./still.ts";
+import { clean, scoped, type AttrLike, type NodeLike } from "./svg.ts";
+import { accept, acceptText, defaults, isAt, nudge, snap, type Param, type Spec } from "./values.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const sample = (name: string) => ({ spec: JSON.parse(read(`../samples/${name}/spec.json`)) as Spec, canvas: read(`../samples/${name}/canvas.js`) });
@@ -76,6 +77,16 @@ test("重建时只带表里的属性和字", () => {
   assert.deepEqual(out, { name: "svg", attrs: [["viewBox", "0 0 1 1"]], kids: [{ name: "text", attrs: [["x", "1"]], kids: ["a", { name: "tspan", attrs: [], kids: ["b"] }] }] });
 });
 
+test("同一页放几张：id 和指它的都带上各自的前缀", () => {
+  const one = clean(parse('<svg viewBox="0 0 1 1"><defs><linearGradient id="g"/><clipPath id="c"/></defs><rect fill="url(#g)" clip-path="url(#c)" aria-label="url(#g) 是字"/><g data-mark="g">#g</g></svg>'));
+  type Kid = { attrs: unknown; kids: Kid[] };
+  const [defs, rect, g] = scoped(one, "f1-").kids as Kid[];
+  assert.deepEqual(defs.kids.map((k) => k.attrs), [[["id", "f1-g"]], [["id", "f1-c"]]]);
+  assert.deepEqual(rect.attrs, [["fill", "url(#f1-g)"], ["clip-path", "url(#f1-c)"], ["aria-label", "url(#g) 是字"]]);
+  assert.deepEqual([g.attrs, g.kids], [[["data-mark", "g"]], ["#g"]]);
+  assert.deepEqual(scoped(one, ""), one);
+});
+
 // ---- 参数 ----
 
 const slider = (min: number, max: number, step: number): Param => ({ id: "a", label: "a", type: "slider", min, max, step, default: min });
@@ -98,9 +109,19 @@ test("数归到档上，照检查器同一条算", () => {
   assert.equal(acceptText({ id: "b", label: "b", type: "toggle", default: false }, "true"), true);
 });
 
+test("停在哪篇快照上：调参、推演没有步，调参、分步没有轮", () => {
+  const shot = { note: "n", claim: "c", values: { a: 1 } };
+  assert.ok(isAt({ ...shot, step: null, round: null }, { a: 1 }, 0, 0));
+  assert.ok(isAt({ ...shot, step: null, round: 12 }, { a: 1 }, 0, 12));
+  assert.ok(!isAt({ ...shot, step: null, round: 12 }, { a: 1 }, 0, 11));
+  assert.ok(isAt({ ...shot, step: 2, round: null }, { a: 1 }, 2, 0));
+  assert.ok(!isAt({ ...shot, step: 2, round: null }, { a: 1 }, 1, 0));
+  assert.ok(!isAt({ ...shot, step: null, round: null }, { a: 2 }, 0, 0));
+});
+
 // ---- 外壳说的话 ----
 
-test("父页面只收对得上的三种话", () => {
+test("父页面只收对得上的四种话", () => {
   const { spec } = sample("repeated-prisoner");
   const values = defaults(spec.params);
   const say = (more: object, session = "s1") => heard({ lab: session, ...more }, "s1", spec);
@@ -111,8 +132,15 @@ test("父页面只收对得上的三种话", () => {
   assert.equal(say({ type: "values", values: { me: "tft", you: "tft", __proto__: { noise: 0 } }, step: 0, round: 0 }), null);
   assert.equal(say({ type: "values", values, step: 0, round: 201 }), null);
   assert.equal(say({ type: "values", values, step: 1, round: 0 }), null);
-  assert.equal(say({ type: "ready", still: "<svg/>" }, "别的"), null);
-  assert.equal(say({ type: "ready", still: "x".repeat(600_000) }), null);
+  assert.deepEqual(say({ type: "ready", more: 1 }), { type: "ready" });
+  assert.equal(say({ type: "ready" }, "别的"), null);
+  const under = "data:image/png;base64,iVBORw0KGgo=";
+  assert.deepEqual(say({ type: "still", id: 2, svg: "<svg/>", under }), { type: "still", id: 2, still: { svg: "<svg/>", under } });
+  assert.deepEqual(say({ type: "still", id: 1, svg: "", under: "" }), { type: "still", id: 1, still: { svg: "", under: "" } });
+  assert.equal(say({ type: "still", svg: "", under: "" }), null, "不说是哪一回问的不收");
+  assert.equal(say({ type: "still", id: 1, svg: "x".repeat(600_000), under }), null);
+  assert.equal(say({ type: "still", id: 1, svg: "<svg/>", under: "https://example.com/a.png" }), null);
+  assert.equal(say({ type: "still", id: 1, svg: "<svg/>", under: "data:image/svg+xml;base64,AAAA" }), null);
   assert.equal(say({ type: "open", url: "https://example.com" }), null);
   assert.equal(heard(null, "s1", spec), null);
   assert.equal(heard("ready", "s1", spec), null);
@@ -205,14 +233,14 @@ function bench(t: TestContext, rounds: boolean) {
   t.after(() => Object.assign(globalThis, { Worker: real }));
   const seen: string[] = [];
   const engine = new Engine(() => "", { seed: 1, rounds, look: {} }, () => 1, {
-    frame: ({ ask, round }: Frame) => seen.push(`${ask.values.a}/${ask.step}/${round}`),
+    frame: ({ ask, round }: Frame) => seen.push(`${ask.given.a}/${ask.step}/${round}`),
     wrong: (m) => seen.push(`错 ${m}`),
     stuck: (final) => seen.push(final ? "停" : "卡"),
     dead: (m) => seen.push(`起不来 ${m}`),
   });
   const now = () => Mute.all.at(-1)!;
   const wake = () => now().say({ ready: true });
-  return { engine, seen, now, wake, want: (a: number, step = 0, round = 0) => engine.want({ values: { a }, step, round }) };
+  return { engine, seen, now, wake, want: (a: number, step = 0, round = 0) => engine.want({ values: { a }, given: { a }, step, round }) };
 }
 
 test("引擎：推演每次重建都先交回前几轮，也只重试一回", (t) => {
@@ -257,4 +285,28 @@ test("引擎：暂停就不再接着推；闲着时换颜色照上一帧重画",
   assert.equal(now().asked.at(-1)!.round, 20);
   now().answer();
   assert.deepEqual(seen, ["1/0/10", "1/0/20", "1/0/20"]);
+});
+
+test("引擎：慢的那一问画出来时，说的是画的那一组，不是正调着的", (t) => {
+  const { seen, now, wake, want } = bench(t, false);
+  want(1);
+  wake();
+  now().answer();
+  want(2);
+  want(3);
+  assert.deepEqual(seen, ["1/0/0"]);
+  now().answer();
+  assert.deepEqual(seen, ["1/0/0", "2/0/0"]);
+});
+
+test("静态图：算超时就收掉，不再重试", async (t) => {
+  const { now, wake } = bench(t, false);
+  const image = still(() => "", { seed: 1, rounds: false, look: {} }, { values: { a: 1 }, given: { a: 1 }, step: 0, round: 0 });
+  wake();
+  assert.equal(now().asked.length, 1);
+  t.mock.timers.tick(3000);
+  assert.deepEqual(await image, { svg: "", under: "" });
+  t.mock.timers.tick(30_000);
+  assert.equal(Mute.all.length, 1);
+  assert.ok(now().gone);
 });

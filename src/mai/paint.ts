@@ -44,11 +44,15 @@ function sprite(width: number, height: number) {
   return { image, ctx };
 }
 
+/** 图表色有几种；点的颜色 0 是不上色，1 到它是各种类，再后面一个是强调色 */
+export const CHARTS = 7;
+const LIT = CHARTS + 1;
+
 function palette(element: HTMLElement) {
   const css = getComputedStyle(element);
   const color = (name: string) => css.getPropertyValue(`--color-${name}`).trim();
   return {
-    node: [color("text-3"), ...Array.from({ length: 6 }, (_, i) => color(`chart-${i + 1}`)), color("accent")],
+    node: [color("text-3"), ...Array.from({ length: CHARTS }, (_, i) => color(`chart-${i + 1}`)), color("accent")],
     line: color("line-2"), accent: color("accent"), page: color("page"),
     coral: color("coral"), text: color("text"), text2: color("text-2"),
     serif: css.getPropertyValue("--font-serif").trim(),
@@ -58,7 +62,7 @@ function palette(element: HTMLElement) {
 export class Painter {
   private ctx: CanvasRenderingContext2D;
   private colors: ReturnType<typeof palette>;
-  private dots = Array.from({ length: 8 }, () => new Map<number, HTMLCanvasElement>());
+  private dots = Array.from({ length: LIT + 1 }, () => new Map<number, HTMLCanvasElement>());
   private labels = new Map<string, Label>();
   private named: MaiNode[] = [];
   private taken = new Map<number, (readonly [number, number, number, number])[]>();
@@ -218,7 +222,7 @@ export class Painter {
     order.sort((a, b) => b.z - a.z);
     for (const n of order) {
       this.dot(n, n.color, n.opacity);
-      if (n.ink > .02) this.dot(n, 7, n.ink * n.opacity);
+      if (n.ink > .02) this.dot(n, LIT, n.ink * n.opacity);
       if ((n === selected || n === lightTop) && n.ink > .3) {
         const x = n.sx + n.sr * .74, y = n.sy - n.sr * .74, r = Math.max(2.4, n.sr * .4);
         ctx.globalAlpha = 1;

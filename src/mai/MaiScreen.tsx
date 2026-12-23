@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { LoaderCircle, Minus, Plus, X } from "lucide-react";
 import { api, type GraphKind } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { useNav, type MaiRequest } from "@/app/nav";
+import { useOpenStudio } from "@/note/useOpenStudio";
 import { latestOnly } from "@/source/refs";
 import { EDGE_NAMES, KINDS, type MaiNode } from "./data";
-import { openMapTitle } from "./openMap";
+import { CHARTS } from "./paint";
 import { DEFAULT_FORCES } from "./sim";
 import { DEFAULT_ADJUSTMENT, EMPTY_STATUS, GRAPH_QUERY, GRAPH_STALE_TIME, GraphView, type Adjustment, type GraphStatus } from "./GraphView";
 
@@ -17,7 +18,7 @@ const forceSliders = { center: "向心力", repel: "排斥力", linkForce: "连�
 
 export function MaiScreen({ request }: { request?: MaiRequest }) {
   const nav = useNav();
-  const client = useQueryClient();
+  const openStudio = useOpenStudio();
   const query = useQuery({ queryKey: [...GRAPH_QUERY, "full"], queryFn: api.graphGet, staleTime: GRAPH_STALE_TIME });
   const [adj, setAdjustment] = useState(DEFAULT_ADJUSTMENT);
   const [state, setStatus] = useState(EMPTY_STATUS);
@@ -50,39 +51,15 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
   );
 
   const open = async (n: MaiNode) => {
+    // 每点一次作废上一次还没回来的；离开脉页也作废
+    const current = mapClicks.next();
     if (n.kind === "source") {
       if (n.material) nav.openSource(n.material);
       else if (n.item != null) nav.openItem(n.item);
       return;
     }
-    // 每点一次作废上一次还没回来的；离开脉页也作废
-    const current = mapClicks.next();
-    if (n.kind === "map") {
-      try {
-        await openMapTitle(n.key, current, api.mapsList, nav.openMap, api.studioOpenFile);
-      } catch (error) {
-        if (current()) nav.say(String(error));
-      }
-      return;
-    }
-    try {
-      if (n.kind === "chat") {
-        let uid = n.key === request?.focus ? request.uid : undefined;
-        if (n.key.startsWith("chat:")) uid = n.key.slice(5);
-        const tail = /^Chats\/Pith\/.* (\w{6})\.md$/.exec(n.key)?.[1];
-        if (!uid && tail) {
-          const chats = await client.fetchQuery({ queryKey: ["chats"], queryFn: api.chatList });
-          if (!current()) return;
-          uid = chats.find((c) => c.uid.endsWith(tail))?.uid;
-        }
-        if (uid) { nav.openChat({ kind: "chat", uid }); return; }
-      }
-      if (n.kind === "report") await api.reportsOpenLatest(n.key);
-      else if (n.kind === "deck") await api.decksOpenLatest(n.key);
-      else await api.studioOpenFile(n.key);
-    } catch (error) {
-      if (current()) nav.say(String(error));
-    }
+    if (n.kind === "chat" && n.key === request?.focus && request.uid) nav.openChat({ kind: "chat", uid: request.uid });
+    else await openStudio(n, current);
   };
 
   return (
@@ -130,7 +107,7 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
                 {adj.groups.map((group) => (
                   <li key={group.id}>
                     <button className="mai-swatch" aria-label="换颜色" style={{ backgroundColor: chart(group.color) }} onClick={() => adjust({
-                      groups: adj.groups.map((g) => g.id === group.id ? { ...g, color: g.color % 6 + 1 } : g),
+                      groups: adj.groups.map((g) => g.id === group.id ? { ...g, color: g.color % CHARTS + 1 } : g),
                     })} />
                     <input className="mai-input" placeholder="关键词" aria-label="分组的搜索词" value={group.query} onChange={(e) => adjust({
                       groups: adj.groups.map((g) => g.id === group.id ? { ...g, query: e.target.value } : g),
@@ -141,7 +118,7 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
               </ul>
             )}
             <button className="pith-button pith-button--quiet pith-button--s" disabled={adj.groups.length >= 6} onClick={() => adjust({
-              groups: [...adj.groups, { id: groupId.current++, query: "", color: adj.groups.length % 6 + 1 }],
+              groups: [...adj.groups, { id: groupId.current++, query: "", color: adj.groups.length % CHARTS + 1 }],
             })}>新分组</button>
           </section>
           <section className="pith-panel-grp">
@@ -208,7 +185,7 @@ function MaiCard({ state, view, open }: { state: GraphStatus; view: GraphView; o
   const n = state.selected!;
   const kind = KINDS[n.kind];
   const neighbors = state.neighbors;
-  const canOpen = n.kind === "note" || n.kind === "chat" || n.kind === "map" || n.kind === "report" || n.kind === "deck" || (n.kind === "source" && (n.material || n.item != null));
+  const canOpen = n.kind !== "source" || n.material || n.item != null;
   return (
     <section className="mai-card" aria-label={n.title}>
       <div className="mai-card-head">

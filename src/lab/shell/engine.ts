@@ -3,7 +3,8 @@
 import type { Values } from "./values.ts";
 import type { Setup } from "./source.ts";
 
-export type Ask = { values: Values; step: number; round: number };
+/** `given` 是站主调的那组（步骤盖住的不写进来），跟着这一问走，画出来时才知道画的是哪一组 */
+export type Ask = { values: Values; given: Values; step: number; round: number };
 export type Frame = { ask: Ask; round: number; svg: string; bitmap: ImageBitmap | null };
 type Hooks = {
   frame(frame: Frame): void;
@@ -60,6 +61,13 @@ export class Engine {
     this.wanted = this.shown = null;
     this.strikes = 0;
     this.stopped = false;
+  }
+
+  /** 用完了：收掉，也不再重试 */
+  stop() {
+    this.kill();
+    this.wanted = null;
+    this.stopped = true;
   }
 
   /** 不再往前推：正在算的这一段回来就算完 */

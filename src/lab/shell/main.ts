@@ -2,12 +2,13 @@
 // 所以只用浏览器自带的东西，不依赖 React。数据封在 #lab-data 里（../document.ts）。
 import runner from "../runner.js?raw";
 import prelude from "./worker.js?raw";
-import { workerSource } from "./source";
+import { workerSource, type Setup } from "./source";
 import { h, icon, iconButton } from "./dom";
 import { control } from "./controls";
 import { Engine, WIDTH } from "./engine";
 import { Stage } from "./stage";
-import { defaults, sameValues, type Scalar, type Spec, type Values } from "./values";
+import { still } from "./still";
+import { acceptAll, defaults, isAt, sameValues, type Scalar, type Shot, type Spec, type Values } from "./values";
 import type { ShellData } from "../document";
 
 const data = JSON.parse(document.getElementById("lab-data")?.textContent ?? "{}") as ShellData;
@@ -15,8 +16,8 @@ const { spec, canvas, session } = data as ShellData & { spec: Spec };
 const root = document.documentElement;
 const system = matchMedia("(prefers-color-scheme: dark)");
 
-/** 只有三种话会说给父页面：就绪、当前参数、出错（../messages.ts 核对）。导出件没有父页面 */
-function tell(message: { type: "ready"; still: string } | { type: "values"; values: Values; step: number; round: number } | { type: "fault"; message: string }) {
+/** 只有四种话会说给父页面：就绪、画出来的那一帧的参数、出错、问了才给的静态图（../messages.ts 核对）。导出件没有父页面 */
+function tell(message: { type: "ready" } | { type: "still"; id: number; svg: string; under: string } | { type: "values"; values: Values; step: number; round: number } | { type: "fault"; message: string }) {
   if (session) parent.postMessage({ lab: session, ...message }, "*");
 }
 
@@ -58,7 +59,8 @@ const over = (): Values => steps[step]?.values ?? {};
 const covered = (id: string) => Object.hasOwn(over(), id);
 const values = (): Values => ({ ...given, ...over() });
 
-const engine = new Engine((setup) => workerSource(prelude, runner, canvas, setup), { seed: spec.seed ?? 1, rounds: !!rounds, look: look() }, () => {
+const script = (setup: Setup) => workerSource(prelude, runner, canvas, setup);
+const engine = new Engine(script, { seed: spec.seed ?? 1, rounds: !!rounds, look: look() }, () => {
   const scale = (stage.width * devicePixelRatio) / WIDTH;
   return Math.min(3, Math.max(1, Math.ceil(scale * 4) / 4));
 }, {
@@ -72,13 +74,13 @@ const engine = new Engine((setup) => workerSource(prelude, runner, canvas, setup
       round = at;
       if (engine.idle) aim = round;
       if (running && round >= until) running = false;
-      paintRounds();
-      report();
+      paint();
     }
+    tell({ type: "values", values: ask.given, step: ask.step, round: at });
     if (greeted) return;
     // 头一帧总是默认参数、第一步、没开始的样子，这时调的先记着
     greeted = true;
-    tell({ type: "ready", still: svg });
+    tell({ type: "ready" });
     if (step !== ask.step || !sameValues(ask.values, values())) want();
   },
   wrong(message) {
@@ -102,7 +104,7 @@ const engine = new Engine((setup) => workerSource(prelude, runner, canvas, setup
     document.body.classList.add("is-still");
     // 起不来的浏览器里只有导出时存下的那张
     try {
-      if (data.still) stage.draw(data.still, null);
+      if (data.still.svg) stage.show(data.still);
     } catch {
       // 没有图也还有目标和依据
     }
@@ -110,18 +112,12 @@ const engine = new Engine((setup) => workerSource(prelude, runner, canvas, setup
   },
 });
 
-const ask = () => engine.want({ values: values(), step, round: aim });
+const ask = () => engine.want({ values: values(), given, step, round: aim });
 const want = () => greeted && ask();
 
-let telling = 0;
-function report() {
-  cancelAnimationFrame(telling);
-  telling = requestAnimationFrame(() => tell({ type: "values", values: given, step, round }));
-}
 function changed() {
   paint();
   want();
-  report();
 }
 
 function set(id: string, value: Scalar) {
@@ -191,6 +187,34 @@ const picks = presets.map((preset) => {
   } }, preset.label);
   return { el, to };
 });
+/** 存过的快照（App 里才有）：接在预设后面，点了回到那一组、那一步、那一轮 */
+let shots: { el: HTMLButtonElement; shot: Shot }[] = [];
+const shelf = h("div", { class: "presets", hidden: presets.length === 0 }, ...picks.map((p) => p.el));
+function shelve(list: unknown) {
+  if (!Array.isArray(list)) return;
+  for (const { el } of shots) el.remove();
+  shots = (list as Shot[]).flatMap((shot) => {
+    const values = acceptAll(params, shot.values);
+    if (!values) return [];
+    const mine = { ...shot, values };
+    return [{ shot: mine, el: h("button", { type: "button", class: "preset shot", title: shot.claim, click: () => recall(mine) }, shot.claim) }];
+  });
+  shelf.append(...shots.map((s) => s.el));
+  shelf.hidden = !shelf.children.length;
+  paint();
+}
+function recall(shot: Shot) {
+  if (broken) return;
+  running = false;
+  given = { ...shot.values };
+  const to = shot.step ?? 0;
+  if (steps[to] && step !== to) {
+    step = to;
+    hints = 0;
+  }
+  aim = rounds ? Math.min(rounds.max, shot.round ?? 0) : 0;
+  changed();
+}
 const again = iconButton("reset", "重置", reset);
 
 const words = h("p", { class: "step-text", "aria-live": "polite" });
@@ -228,6 +252,10 @@ function paint() {
     el.setAttribute("aria-pressed", String(sameValues(given, to)));
     el.disabled = broken;
   }
+  for (const { el, shot } of shots) {
+    el.setAttribute("aria-pressed", String(isAt(shot, given, step, aim)));
+    el.disabled = broken;
+  }
   again.classList.toggle("is-wanted", broken);
   const at = steps[step];
   if (at) {
@@ -258,7 +286,7 @@ document.body.append(
     guide,
     machine,
     h("section", { class: "dials" },
-      picks.length > 0 && h("div", { class: "presets" }, ...picks.map((p) => p.el)),
+      shelf,
       ...dials.map((d) => d.el)),
     h("section", { class: "basis" },
       (source.length > 0 || quotes.length > 0) && h("div", {}, h("h2", {}, "依据"), h("ul", {}, ...source), ...quotes.map((q) => h("blockquote", {}, q))),
@@ -276,9 +304,18 @@ function redress() {
 system.addEventListener("change", () => theme === "system" && redress());
 if (session) {
   addEventListener("message", ({ source: who, data: said }) => {
-    if (who !== parent || said?.lab !== session || said.type !== "look") return;
-    ({ palette, theme } = said);
-    redress();
+    if (who !== parent || said?.lab !== session) return;
+    if (said.type === "look") {
+      ({ palette, theme } = said);
+      redress();
+    } else if (said.type === "shots") shelve(said.shots);
+    else if (said.type === "recall") {
+      const found = shots.find((s) => s.shot.note === said.note);
+      if (found) recall(found.shot);
+    } else if (said.type === "still") {
+      const ask = { values: { ...fresh, ...steps[0]?.values }, given: fresh, step: 0, round: rounds?.default ?? 0 };
+      still(script, { seed: spec.seed ?? 1, rounds: !!rounds, look: look() }, ask).then((image) => tell({ type: "still", id: said.id, ...image }));
+    }
   });
 }
 let resizing = 0;

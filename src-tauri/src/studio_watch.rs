@@ -93,7 +93,7 @@ fn queue(pending: &mut BTreeMap<&'static str, Pending>, class: &'static str, pat
 }
 
 /// 不进索引、各有各的做法的几类
-const OTHERS: [&str; 3] = ["Library", "Sources", crate::lab::TREE];
+const OTHERS: [&str; 2] = ["Library", "Sources"];
 
 fn dispatch(event: Event, root: &Path, intake: &HashSet<PathBuf>, pending: &mut BTreeMap<&'static str, Pending>) -> bool {
     let now = Instant::now();
@@ -209,7 +209,6 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                 pending.insert("studio", Pending { at: now, deadline: now, hold: None, paths: studio_index::TREES.map(str::to_string).into() });
                 queue(&mut pending, "Library", "", now);
                 queue(&mut pending, "Sources", "", now);
-                queue(&mut pending, crate::lab::TREE, "", now);
             }
             epoch = current_epoch;
             intake = watches;
@@ -226,8 +225,6 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
             let db = ScanDb { state, studio: &studio, epoch: state.epoch.load(std::sync::atomic::Ordering::SeqCst) };
             match class {
                 "intake" => state.intake.nudge_scan(),
-                // 实验还不进索引，只叫实验页重读
-                crate::lab::TREE => changed("labs-changed"),
                 "Library" => match crate::originals::scan(&db, data) {
                     Ok(r) if r != crate::originals::Scanned::default() => changed("library-changed"),
                     Ok(_) => {}
@@ -291,6 +288,10 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     let paths: Vec<_> = work.paths.into_iter().collect();
                     let result = studio_index::open(data).and_then(|c| studio_index::sync(&c, &studio, &paths, !reset, reset));
                     drop(_guard);
+                    // 实验页读的是文件，索引没写成也叫它重读
+                    if reset || class == crate::lab::TREE {
+                        changed("labs-changed");
+                    }
                     match result {
                         Ok(()) => {
                             changed("studio-changed");

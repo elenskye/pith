@@ -80,6 +80,12 @@ export class Stage {
     this.say("");
   }
 
+  /** 存下的那张：位图是一张现成的 PNG */
+  show({ svg, under }: { svg: string; under: string }) {
+    this.draw(svg, null);
+    if (under) this.under.replaceWith(h("img", { class: "under", src: under, alt: "" }));
+  }
+
   /** 这一步讲的是哪几处：下一帧起，别的带 `data-mark` 的退到后面 */
   focus(marks: string[]) {
     this.marks = marks;

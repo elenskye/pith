@@ -1,10 +1,13 @@
 //! 小实验（WonderLab，3.6.0）：`Studio/WonderLab/<名>/` 里的 `spec.json`（声明）和 `canvas.js`（算和画）。
 //! 写进去之前无窗口跑一遍（[`check`]），不过就整份退回。检查过的记录放数据目录，按两份的内容认，实验文件夹里放什么都不影响。
 
+mod anchor;
 mod check;
 mod child;
 pub mod commands;
 mod jsc;
+pub(crate) mod net;
+mod snap;
 pub(crate) mod spec;
 mod svg;
 #[cfg(test)]
@@ -402,7 +405,7 @@ fn commit(data: &Path, studio: &Studio, before: &Pair, after: &Pair, done: &mut 
     let result = crate::studio::real_dirs_noting(&studio.root, &format!("{TREE}/{}", done.name), &mut made).and_then(|_| {
         let entry = LogEntry {
             id: crate::common::new_uid()?, at: crate::text::now_iso(), action: if done.created { "create" } else { "update" }.into(), kind: "lab".into(),
-            path: format!("{TREE}/{}/{}", done.name, check::SPEC), note: None, title: done.spec.title.clone(), client: client.into(), model: model.into(),
+            path: format!("{TREE}/{}/{}", done.name, check::SPEC), note: Some(done.id.clone()), title: done.spec.title.clone(), client: client.into(), model: model.into(),
             deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default(),
         };
         done.log_id = Some(entry.id.clone());
