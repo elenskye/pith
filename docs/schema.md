@@ -47,7 +47,9 @@
 `Notes/` 里头部写 `form: todo` 或 `form: survey` 的一份 Markdown，给模型看的写法在 `pith_tools/skills/pith-forms.md`。索引里是种类 `form`（`studio_files.note` 照旧放编号），日志里记成笔记。代码里不容易看出的约定：
 
 - 头部只有 `id`、`form`、`title`、`due`、`client`、`model`、`created`、`updated`、`edits`、`submitted`；没有 `claim`。别的 `form` 值当普通笔记。
-- 填只动三处：勾选框里那一个字、答案块、头部的 `updated` 和 `submitted`。文字答案存在题目最后的 ` ```answer ` 代码块，每页的话存在这一页末尾的 `### 补充（文字）`。交了以后还能改，`submitted` 不动，再交一次才换时间；Agent 改了整份的，`submitted` 去掉；它交来的 `updated` 和文件里的不一样（读的是旧的），填过的全照文件里的。
+- 填只动三处：勾选框里那一个字、答案块、头部的 `updated` 和 `submitted`。文字答案存在题目最后的 ` ```answer ` 代码块，每页的话存在这一页末尾的 `### 补充（文字）`。交了以后还能改，`submitted` 不动，再交一次才换时间；Agent 改了整份的，`submitted` 去掉。
+- 新旧按内容版本 `rev`（整份的散列）判，界面填表和 `pith_save_note` 用同一种；`updated` 只到分钟，不拿来比。Agent 没带 `rev` 或对不上，填过的全照文件里的。普通笔记改稿也收 `rev`：对不上就退回，没带的照写。
+- 页名、题目不能重复，存的时候退回。手写的里有同名的，对不上填的话是哪一处就不写：Agent 的改稿退回，界面上没存的字留着。
 - 界面按「第几个」指一处，带上那一处的字；文件这中间被别人改了、字对不上就不写，让界面重读。
 - 勾、填记进日志、能撤；Agent 交来整份时，字没变的那几处照站主勾过填过的留着，同一份再交认回原来那份。
 

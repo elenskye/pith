@@ -43,7 +43,8 @@ pub(crate) fn writes(spec: &ToolSpec) -> bool {
     spec.effects.writes != Writes::None || super::LIBRARY_WRITES.contains(&spec.name.as_str())
 }
 
-/// 同样的参数再调一次，结果和只调一次一样：回话丢了可以放心重试
+/// 同样的参数再调一次，结果和只调一次一样：回话丢了可以放心重试。
+/// 中间别人又改过的，改笔记靠 `rev` 挡，没带的会盖回去（能撤）
 const REPEATABLE: [&str; 4] = ["pith_save_note", "pith_save_skill", "pith_save_chat", "pith_supersede"];
 
 /// MCP 的工具标注。四样都写明：规范里 `destructiveHint` 不写就当真，客户端会把存笔记也当成破坏性操作去拦。

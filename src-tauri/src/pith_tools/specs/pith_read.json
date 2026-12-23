@@ -2,7 +2,7 @@
   "name": "pith_read",
   "title": "读一个点",
   "summary": "按编号或路径读笔记对话报告演示技能实验",
-  "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。",
+  "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。笔记、待办、问卷带 rev，改稿时交回。原文段落用 pith_read_source。",
   "details": "可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。实验填 WonderLab/<名>，改过名的旧名也认，给的是文字版（目标、参数、假设、依据、快照），完整的声明和代码用 pith_lab_read。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
   "params": {
     "type": "object",
@@ -30,7 +30,7 @@
       "target"
     ]
   },
-  "result": "相对路径、起点、总字符数、正文选段及可用的下一页位置。",
+  "result": "相对路径、起点、总字符数、正文选段及可用的下一页位置；笔记、待办、问卷另有 rev。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -48,6 +48,9 @@
       },
       "next_offset": {
         "type": "integer"
+      },
+      "rev": {
+        "type": "string"
       }
     },
     "required": [

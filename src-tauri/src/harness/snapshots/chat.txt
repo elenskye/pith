@@ -259,6 +259,10 @@
         "markdown": {
           "description": "带 YAML 头部和正文的完整 Markdown",
           "type": "string"
+        },
+        "rev": {
+          "description": "改已有的时带上 pith_read 给的 rev：后来又改过的笔记会退回，待办、问卷以站主填的为准",
+          "type": "string"
         }
       },
       "required": [
@@ -337,7 +341,7 @@
     }
   },
   {
-    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。",
+    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。笔记、待办、问卷带 rev，改稿时交回。原文段落用 pith_read_source。",
     "name": "pith_read",
     "parameters": {
       "properties": {

@@ -569,3 +569,118 @@ fn saving_the_same_note_again_finds_the_first_one() {
     assert_ne!(save(None, &text.replace("高", "中")).id, first.id);
     assert_ne!(save(None, &text.replace("试访记录", "普查")).id, first.id);
 }
+
+/// 改稿带着读到的版本：中间别人改过就退回，别人写的还在；已经是这份的认回，没带的照写
+#[test]
+fn an_old_rev_never_overwrites_a_later_change() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-rev");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let text = |body: &str| note("抽样", &format!("## 结论\n{body}\n## 依据"));
+    let first = store(&dir, &studio, Edit::Save(None), &text("原稿"), "claude-ai", "", &local).unwrap();
+    let disk = || fs::read_to_string(studio.abs(&first.path).unwrap()).unwrap();
+    let save = |body: &str, seen: Option<&str>| store_seen(&dir, &studio, Edit::Save(Some(&first.id)), &text(body), seen, "claude-ai", "", &local);
+    let read = form::rev(&disk());
+    assert!(save("甲改的", Some(&read)).unwrap().log_id.is_some());
+    // 没收到回话，照原样再交：认回，不算冲突
+    assert_eq!(save("甲改的", Some(&read)).unwrap().log_id, None);
+    save("乙改的", Some(&form::rev(&disk()))).unwrap();
+    let theirs = disk();
+    assert!(matches!(save("甲改的", Some(&read)), Err(EditError::Rejected(e)) if e.contains("pith_read")));
+    assert_eq!(disk(), theirs);
+    assert!(save("没带版本的", None).unwrap().log_id.is_some());
+}
+
+/// 改名的双链不动代码：围栏、行内的，和问卷里站主填的话
+#[test]
+fn renaming_leaves_links_inside_code_alone() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-rename-code");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let saved = store(&dir, &studio, Edit::Save(None), &note("旧名", "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let text = "---\nform: survey\ntitle: 问\n---\n见 [[旧名]]，写法是 `[[旧名]]`。\n\n- 一层\n    - 二层 [[旧名|看]]\n\n      ```md\n      [[旧名]]\n      ```\n\n### 想法（文字）\n\n```answer\n别动 [[旧名]]\n```\n\n    [[旧名]]\n";
+    let other = studio.notes().join("问.md");
+    fs::write(&other, text).unwrap();
+    store(&dir, &studio, Edit::Save(Some(&saved.id)), &note("新名", "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    assert_eq!(fs::read_to_string(&other).unwrap(), text.replacen("见 [[旧名]]", "见 [[新名]]", 1).replace("[[旧名|看]]", "[[新名|看]]"));
+}
+
+/// 改名写到一半，外部编辑器又存回了原处：这回作罢，他存的留着，原件另存
+#[test]
+fn a_rename_never_covers_what_was_saved_at_the_old_path() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-rename-race");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let saved = store(&dir, &studio, Edit::Save(None), &note("旧名", "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let old = studio.abs(&saved.path).unwrap();
+    let before = fs::read_to_string(&old).unwrap();
+    let at = old.clone();
+    undo::BEFORE_CAPTURE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(at, "外面刚存的").unwrap())));
+    let err = store(&dir, &studio, Edit::Save(Some(&saved.id)), &note("新名", "## 结论\n## 依据"), "pith", "", &local).unwrap_err();
+    assert!(matches!(err, EditError::Failed(ref e) if e.contains("回滚冲突")), "{err:?}");
+    assert_eq!(fs::read_to_string(&old).unwrap(), "外面刚存的");
+    assert!(!studio.notes().join("新名.md").exists());
+    let kept = fs::read_dir(studio.notes()).unwrap().flatten().find(|e| e.file_name().to_string_lossy().contains(".rollback-")).unwrap().path();
+    assert_eq!(fs::read_to_string(kept).unwrap(), before);
+    assert_eq!(log_list(&studio, 10).unwrap().len(), 1);
+}
+
+/// 记不成日志要回滚时，刚写的那份已经被外面改过：留着改过的
+#[test]
+fn rolling_back_keeps_a_new_file_someone_edited() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-rollback-new");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let (target, blocker) = (studio.notes().join("甲.md"), studio.notes().join("多出来的.md"));
+    let at = target.clone();
+    // 多出一个文件，快照对不上，这回就写不成
+    undo::BEFORE_CAPTURE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        fs::write(at, "接着改的").unwrap();
+        fs::write(blocker, "别的").unwrap();
+    })));
+    assert!(store(&dir, &studio, Edit::Save(None), &note("甲", "## 结论\n## 依据"), "pith", "", &local).is_err());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "接着改的");
+}
+
+/// 不能对调的盘：换之前、挪开以后外面存的都不盖掉
+#[test]
+fn without_swap_a_changed_file_is_never_covered() {
+    let dir = temp_dir("notes-put-aside");
+    let (new, target) = (dir.join(".new.tmp"), dir.join("target.md"));
+    // `._` 开头的是系统在 exFAT 上给扩展属性放的
+    let names = || fs::read_dir(&*dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| !n.starts_with("._")).collect::<std::collections::BTreeSet<_>>();
+    let put = |there: &str, meanwhile: Option<&'static str>| {
+        fs::write(&new, "新的").unwrap();
+        fs::write(&target, there).unwrap();
+        if let Some(text) = meanwhile {
+            let at = target.clone();
+            super::AFTER_ASIDE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(at, text).unwrap())));
+        }
+        (super::put_aside(&new, &target, "旧的").is_ok(), fs::read_to_string(&target).unwrap())
+    };
+    assert_eq!(put("旧的", None), (true, "新的".into()));
+    assert_eq!(fs::read_to_string(&new).unwrap(), "旧的");
+    assert_eq!(put("别人刚存的", None), (false, "别人刚存的".into()));
+    assert_eq!(put("旧的", Some("挪开后存的")), (false, "挪开后存的".into()));
+    assert_eq!(names().len(), 2);
+    // 前后存了两回：后一回在原处，前一回另存
+    assert_eq!(put("前一回", Some("后一回")), (false, "后一回".into()));
+    let kept = names().into_iter().find(|n| n.starts_with("target.md.rollback-")).unwrap();
+    assert_eq!(fs::read_to_string(dir.join(kept)).unwrap(), "前一回");
+}

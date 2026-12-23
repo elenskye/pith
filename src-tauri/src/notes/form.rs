@@ -625,11 +625,27 @@ fn filled(text: &str, fill: &Fill, now: &str) -> Result<Option<String>, String> 
     if !sound { return Err("头部的写法 Pith 改不了，请把 updated 写成一行。".into()); }
     // BOM、分隔线照原样
     let from = old.as_ptr() as usize - text.as_ptr() as usize;
-    Ok(Some(format!("{}{head}{}{new}", &text[..from], &text[from + old.len()..text.len() - body.len()])))
+    let all = format!("{}{head}{}{new}", &text[..from], &text[from + old.len()..text.len() - body.len()]);
+    // 同一分钟里又交一次的一样
+    Ok((all != text).then_some(all))
+}
+
+/// 填在这一题里的字；没填是空的
+fn said(q: &Question) -> Vec<String> {
+    let rows = q.rows.iter().filter_map(|r| Some(format!("{}\n{}", r.text, q.scale.get(r.cells.iter().position(|c| c.is_some_and(|c| c.on))?)?)));
+    q.options.iter().filter(|o| o.on).map(|o| o.text.clone()).chain(rows).chain(Some(q.answer.trim().to_string()).filter(|a| !a.is_empty())).collect()
+}
+
+/// 几处同名的里认得准的那一处；认不准就是 `None`
+fn sure<T>(all: Vec<T>, same: impl Fn(&T) -> bool) -> Option<T> {
+    let one = all.len() == 1;
+    let mut all = all.into_iter().filter(|x| one || same(x));
+    all.next().filter(|_| all.next().is_none())
 }
 
 /// 旧的那份里填过的，搬到新的正文上，交回搬了几处。同一件事、同一题照字认，同样的字有几处时按组、上一层和次序认。
-/// `fresh`：交稿的读的就是现在这份，它勾的算数，空着的照旧；读的是更早的，认得出的全照现在这份
+/// `fresh`：交稿的读的就是现在这份，它勾的算数，空着的照旧；读的是更早的，认得出的全照现在这份。
+/// 手写的问卷里有同名的页、同名的题：对不上是哪一处的就退回，不搬错也不丢
 fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(String, usize), String> {
     let mut lines: Vec<String> = new.split_inclusive('\n').map(str::to_string).collect();
     let (olds, news): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
@@ -664,8 +680,12 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     }
     let (a, b) = (survey(&olds, title), survey(&news, title));
     let mut answers = Vec::new();
-    for q in b.iter().flat_map(|p| &p.questions) {
-        let Some(o) = a.iter().flat_map(|p| &p.questions).find(|o| o.title == q.title && o.ask == q.ask) else { continue };
+    // 搬过的：旧的第几页、第几题
+    let (mut pages, mut asked) = (Vec::new(), Vec::new());
+    for (p, q) in b.iter().flat_map(|p| p.questions.iter().map(move |q| (p, q))) {
+        let same = a.iter().flat_map(|p| p.questions.iter().map(move |o| (p, o))).filter(|(_, o)| o.title == q.title && o.ask == q.ask).collect();
+        let Some((_, o)) = sure(same, |(was, _)| was.title == p.title) else { continue };
+        asked.push(o.n);
         if !fresh || !q.options.iter().any(|x| x.on) {
             for x in &q.options {
                 let on = o.options.iter().any(|y| y.on && y.text == x.text);
@@ -684,8 +704,12 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
             answers.push(Fill::Answer { q: q.n, label: q.title.clone(), text: o.answer.clone() });
         }
     }
-    for (i, p) in b.iter().enumerate().filter(|(_, p)| !fresh || p.note.trim().is_empty()) {
-        if let Some(o) = a.iter().find(|o| o.title == p.title && o.note.trim() != p.note.trim()) {
+    let titles = |p: &Page| p.questions.iter().map(|q| q.title.clone()).collect::<Vec<_>>();
+    for (i, p) in b.iter().enumerate() {
+        let same = a.iter().enumerate().filter(|(_, o)| o.title == p.title).collect();
+        let Some((at, o)) = sure(same, |(_, o)| titles(o) == titles(p)) else { continue };
+        pages.push(at);
+        if (!fresh || p.note.trim().is_empty()) && o.note.trim() != p.note.trim() {
             answers.push(Fill::Note { page: i, label: p.title.clone(), text: o.note.clone() });
         }
     }
@@ -693,6 +717,17 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     for fill in &answers {
         body = fill_body(kind, title, &body, fill)?;
         moved += 1;
+    }
+    let done = survey(&body.lines().collect::<Vec<_>>(), title);
+    let lost = |name: &str| Err(format!("文件里有两处「{name}」，填的话对不上是哪一处。请给它们换不同的名字，原来填的原样带上。"));
+    for (i, p) in a.iter().enumerate() {
+        if !p.note.trim().is_empty() && !pages.contains(&i) && a.iter().filter(|o| o.title == p.title).count() > 1 && !done.iter().any(|d| d.note.trim() == p.note.trim()) {
+            return lost(&p.title);
+        }
+        for q in p.questions.iter().filter(|q| !said(q).is_empty() && !asked.contains(&q.n)) {
+            let twice = a.iter().flat_map(|p| &p.questions).filter(|o| o.title == q.title && o.ask == q.ask).count() > 1;
+            if twice && !done.iter().flat_map(|p| &p.questions).any(|d| said(d) == said(q)) { return lost(&q.title); }
+        }
     }
     Ok((body, moved))
 }
@@ -713,6 +748,8 @@ fn check(fields: &Yaml, body: &str) -> Result<(), String> {
     if unclosed(&body.lines().collect::<Vec<_>>()) { return Err("有一段代码块没关上，请补上结束的那行。".into()); }
     let twice = |words: Vec<&str>| { let mut seen = std::collections::HashSet::new(); words.into_iter().any(|w| !seen.insert(w)) };
     let mut titles = std::collections::HashSet::new();
+    if let Some(p) = form.pages.iter().find(|p| !titles.insert(p.title.as_str())) { return Err(format!("「{}」出现了两次，页名不能重复。", p.title)); }
+    titles.clear();
     for q in form.pages.iter().flat_map(|p| &p.questions).filter(|q| q.ask != Ask::Prose) {
         let bad = |why: &str| Err(format!("「{}」{why}", q.title));
         if q.title.is_empty() { return Err("有一题没有题目。".into()); }
@@ -764,8 +801,9 @@ fn entry(action: &str, at: String, path: &str, id: &str, title: &str, client: &s
         title: title.into(), client: client.into(), model: model.into(), deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() })
 }
 
-/// 存一份待办或问卷（`notes::store` 看到头部有 `form` 就转到这里）。改旧的时，站主填过的留着
-pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &str, client: &str, model: &str) -> Result<Saved, EditError> {
+/// 存一份待办或问卷（`notes::store` 看到头部有 `form` 就转到这里）。改旧的时，站主填过的留着。
+/// `seen`：交稿的读到的那份的版本；没带就当它没读过最新的（`updated` 只到分钟，同一分钟里填的看不出）
+pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &str, seen: Option<&str>, client: &str, model: &str) -> Result<Saved, EditError> {
     let (head, body) = split_head(text).map_err(EditError::Rejected)?;
     let fields = yaml(head).map_err(EditError::Rejected)?;
     let kind = kind_of(&fields).ok_or_else(|| EditError::Rejected("form 只能是 todo（待办）或 survey（问卷）。".into()))?;
@@ -798,7 +836,7 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
         let Ok(text) = std::fs::read_to_string(&n.path) else { continue };
         let Ok((_, was)) = split_head(&text) else { continue };
         let f = &n.fields;
-        let fresh = word(&fields, "updated").is_none_or(|at| Some(at) == word(f, "updated"));
+        let fresh = seen == Some(rev(&text).as_str());
         let (new, kept) = match carry(kind, title, was, body, fresh) {
             Ok(done) => done,
             Err(_) if wanted.is_none() => continue,
@@ -815,12 +853,17 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
     if wanted.is_some() && old.is_none() { return Err(EditError::Missing); }
 
     let mut warnings = Vec::new();
+    let stays = |kept: usize| format!("已填的 {kept} 处照旧留着。");
     let (id, path, target, text, action, expected) = match old {
-        Some((id, path, _, _, _, _, _, true, _)) => {
-            return Ok(Saved { path: studio.rel(&path).ok_or("笔记位置不在 Studio。")?, id, warnings, similar: Vec::new(), changed: Vec::new(), log_id: None });
+        Some((id, path, _, _, _, _, kept, true, _)) => {
+            if kept > 0 { warnings.push(stays(kept)); }
+            let path = studio.rel(&path).ok_or("笔记位置不在 Studio。")?;
+            // 上回写好了、索引没跟上的，这回补
+            if let Err(e) = super::reindex(data, studio, std::slice::from_ref(&path)) { eprintln!("文件没建好索引：{e}"); }
+            return Ok(Saved { path, id, warnings, similar: Vec::new(), changed: Vec::new(), log_id: None });
         }
         Some((id, path, created, edits, was, new, kept, _, before)) => {
-            if kept > 0 { warnings.push(format!("已填的 {kept} 处照旧留着。")); }
+            if kept > 0 { warnings.push(stays(kept)); }
             let target = if was.as_deref() == Some(title) { path.clone() } else { super::note_path(path.parent().unwrap_or(&dir), title, Some(&path))? };
             let head = Head { id: &id, kind, title, due, client, model, created: created.as_deref().unwrap_or(&updated), updated: &updated, edits: edits.saturating_add(1), submitted: None };
             let text = head.render(&new);
@@ -844,7 +887,7 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
     Ok(Saved { id, path: rel.clone(), warnings, similar: Vec::new(), changed: vec![rel], log_id: Some(log_id) })
 }
 
-/// 一份文件的版本：阅读器读到时带上，填的时候交回来核对
+/// 一份文件的版本：阅读器、`pith_read` 读到时带上，填和改稿的时候交回来核对
 pub(crate) fn rev(text: &str) -> String {
     format!("{:x}", crate::kb::index::sig(text))
 }

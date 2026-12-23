@@ -233,6 +233,13 @@ pub fn wiki_links(text: &str) -> impl Iterator<Item = WikiLink<'_>> {
     })
 }
 
+/// 正文里的代码（围栏、缩进、行内）各在哪几个字节
+pub(super) fn code(body: &str) -> Vec<Range<usize>> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter()
+        .filter(|(event, _)| matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_)))).map(|(_, at)| at).collect()
+}
+
 /// 客户端报的模型编号：只统一写法（小写，去掉 `@渠道` 和末尾的日期），报什么记什么；没报才是 `unknown`。
 /// 带空格的是显示名，大小写照旧。
 pub(crate) fn model_name(raw: &str) -> String {

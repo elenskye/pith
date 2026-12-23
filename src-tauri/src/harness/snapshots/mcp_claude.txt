@@ -1,6 +1,6 @@
 [
   {
-    "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文最多 800 词。交回相似笔记编号。待办、问卷也用它存（form），写法读技能 pith-forms。\n\n一篇写一件事。头部填写 claim、confidence，可填 answers、as_of 和 supersedes。正文须有「结论」「依据」或 Conclusion、Evidence。中文建议 600 字以内，英文建议 400 词以内，超过两倍会退回。程序填写编号、客户端、模型和修改记录。一字不差再存一次会认回已有的那篇。合并已有笔记用 pith_merge_notes。待办和问卷（form）不要 claim、confidence 和「结论」「依据」，不限字数，不查相似；改旧的时站主勾过、填过的照旧留着。",
+    "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文最多 800 词。交回相似笔记编号。待办、问卷也用它存（form），写法读技能 pith-forms。\n\n一篇写一件事。头部填写 claim、confidence，可填 answers、as_of 和 supersedes。正文须有「结论」「依据」或 Conclusion、Evidence。中文建议 600 字以内，英文建议 400 词以内，超过两倍会退回。程序填写编号、客户端、模型和修改记录。一字不差再存一次会认回已有的那篇。合并已有笔记用 pith_merge_notes。待办和问卷（form）不要 claim、confidence 和「结论」「依据」，不限字数，不查相似；改旧的时站主勾过、填过的照旧留着，没带 rev 或对不上的全照文件里的。",
     "name": "pith_save_note",
     "parameters": {
       "properties": {
@@ -14,6 +14,10 @@
         },
         "model": {
           "description": "本次所用模型的完整编号，带版本和型号（格式如 claude-opus-5-6）；拿不准就只写知道的部分",
+          "type": "string"
+        },
+        "rev": {
+          "description": "改已有的时带上 pith_read 给的 rev：后来又改过的笔记会退回，待办、问卷以站主填的为准",
           "type": "string"
         }
       },
@@ -184,7 +188,7 @@
     }
   },
   {
-    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。实验填 WonderLab/<名>，改过名的旧名也认，给的是文字版（目标、参数、假设、依据、快照），完整的声明和代码用 pith_lab_read。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
+    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。笔记、待办、问卷带 rev，改稿时交回。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。实验填 WonderLab/<名>，改过名的旧名也认，给的是文字版（目标、参数、假设、依据、快照），完整的声明和代码用 pith_lab_read。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
     "name": "pith_read",
     "parameters": {
       "properties": {

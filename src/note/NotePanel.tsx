@@ -56,7 +56,7 @@ export default function NotePanel({ request, hidden, covered, onClose }: {
         if (id && String(e) === GONE) return api.noteRead(id);
         throw e;
       });
-      if (doc.id && doc.kind === "note") ids.current.set(cur.target, doc.id);
+      if (doc.id && (doc.kind === "note" || doc.kind === "form")) ids.current.set(cur.target, doc.id);
       return doc;
     },
     placeholderData: keepPreviousData,

@@ -9,18 +9,20 @@ export const questions = (form: NoteForm) => form.pages.flatMap((p) => p.questio
 export const suggestible = (qs: FormQuestion[]) => qs.some((q) => counts(q) && (
   (!q.options.some((o) => o.on) && q.options.some((o) => o.rec)) || q.rows.some((r) => !r.cells.some((c) => c?.on) && r.cells.some((c) => c?.rec))));
 
-/** 能打字的几处：文字题和每页的补充。`id` 照题目认，前面插了别的题也不变 */
-export function spots(form: NoteForm): { id: string; page: number; q: number | null; op: (text: string) => Fill }[] {
+export type Spot = { id: string; mark: string; page: number; q: number | null; op: (text: string) => Fill };
+/** 能打字的几处：文字题和每页的补充。`id` 照题目（同名的加第几次）认，前面插了别的题也不变。
+ *  `mark` 只有同名的才有：一共几处、旁边是什么；换了一份以后 `mark` 变了，就认不准还是不是原来那处 */
+export function spots(form: NoteForm): Spot[] {
   const seen = new Map<string, number>();
-  const name = (key: string) => {
-    const n = seen.get(key) ?? 0;
-    seen.set(key, n + 1);
-    return `${key}\n${n}`;
-  };
-  return form.pages.flatMap((p, page) => [
-    ...p.questions.filter((q) => q.ask === "text").map((q) => ({ id: name(`q ${q.title}`), page, q: q.n, op: (text: string): Fill => ({ op: "answer", q: q.n, label: q.title, text }) })),
-    { id: name(`p ${p.title}`), page, q: null, op: (text: string): Fill => ({ op: "note", page, label: p.title, text }) },
-  ]);
+  const all = form.pages.flatMap((p, page) => [
+    ...p.questions.filter((q) => q.ask === "text").map((q) => ({ key: `q ${q.title}`, near: p.title, page, q: q.n, op: (text: string): Fill => ({ op: "answer", q: q.n, label: q.title, text }) })),
+    { key: `p ${p.title}`, near: JSON.stringify(p.questions.map((q) => q.title)), page, q: null, op: (text: string): Fill => ({ op: "note", page, label: p.title, text }) },
+  ]).map((s) => {
+    const n = seen.get(s.key) ?? 0;
+    seen.set(s.key, n + 1);
+    return { ...s, n };
+  });
+  return all.map(({ key, near, n, ...s }) => ({ ...s, id: `${key}\n${n}`, mark: seen.get(key)! > 1 ? `${seen.get(key)}\n${near}` : "" }));
 }
 
 /** 只要字：双链取显示的那段，去掉加粗和代码的记号 */
@@ -61,7 +63,7 @@ export function apply(form: NoteForm, fill: Fill): NoteForm {
       }
       break;
     case "submit":
-      next.submitted ??= new Date().toISOString();
+      next.submitted = new Date().toISOString();
   }
   for (const g of next.groups) g.done = g.blocks.filter((b) => "item" in b && b.item.on).length;
   next.done = next.kind === "todo" ? next.groups.reduce((n, g) => n + g.done, 0) : all.filter((x) => counts(x) && picked(x)).length;

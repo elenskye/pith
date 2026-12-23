@@ -111,7 +111,7 @@ function Survey({ form, md, fill, page, go, filling }: Props & Turn & { filling:
         {can && <button className="pith-link" onClick={() => fill({ op: "suggest", page: cur ? at : null })}>照建议填</button>}
         {cur
           ? <button className="pith-button" onClick={() => go(at + 1)}>{at + 1 === last ? "核对" : "下一页"}<ArrowRight size={16} aria-hidden="true" /></button>
-          : !form.submitted && <button className="pith-button" onClick={() => fill({ op: "submit" })}>提交</button>}
+          : <button className="pith-button" onClick={() => fill({ op: "submit" })}>{form.submitted ? "再交一次" : "提交"}</button>}
       </footer>
     </div>
   );
@@ -170,7 +170,7 @@ function Answer({ spot, label, value, filling: { rev, queue } }: { spot: ReturnT
     el.style.height = `${el.scrollHeight + 2}px`;
   }, [text]);
   return <textarea ref={box} className="pith-field form-answer" rows={2} aria-label={label} value={text} maxLength={20000}
-    onChange={(e) => queue.type(spot.id, e.target.value, rev, spot.op)} onBlur={() => queue.leave(spot.id)} />;
+    onChange={(e) => queue.type(spot, e.target.value, rev)} onBlur={() => queue.leave(spot.id)} />;
 }
 
 function Review({ form, go }: { form: NoteForm; go: (page: number) => void }) {

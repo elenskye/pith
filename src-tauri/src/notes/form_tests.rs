@@ -271,3 +271,85 @@ fn bom_line_endings_and_odd_heads_survive() {
     let odd = TODO.replace("title: 搬家\n", "title: 搬家\n\"updated\": 昨天\n");
     assert!(filled(&odd, &Fill::Tick { n: 3, label: "测短信".into(), on: true }, "今天").is_err());
 }
+
+/// 同一分钟里站主又改了答案：旧稿带着旧版本、没带版本的都盖不掉，带对了才算数
+#[test]
+fn a_stale_rewrite_in_the_same_minute_never_wins() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let dir = temp_dir("forms-rev");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |id: Option<&str>, text: &str, seen: Option<&str>| crate::notes::store_seen(&dir, &studio, Edit::Save(id), text, seen, "codex-mcp-client", "gpt-6.3-astra", &local).unwrap();
+    let first = save(None, SURVEY, None);
+    let disk = || std::fs::read_to_string(studio.abs(&first.path).unwrap()).unwrap();
+    let say = |text: &str| fill_now(&dir, &studio, &first.path, &Fill::Answer { q: 3, label: "还想说的".into(), text: text.into() }).unwrap();
+    say("甲");
+    let read = disk();
+    say("乙");
+    // 时间写成一样的：只看分钟分不出先后
+    let stamp = |t: &str| yaml(split_head(t).unwrap().0).unwrap()["updated"].as_str().unwrap().to_string();
+    std::fs::write(studio.abs(&first.path).unwrap(), disk().replace(&stamp(&disk()), &stamp(&read))).unwrap();
+    let draft = read.replace("先看两题。", "先看三题。");
+    for (n, seen) in [Some(rev(&read)), None].into_iter().enumerate() {
+        save(Some(&first.id), &draft.replace("三题", &format!("{n} 题")), seen.as_deref());
+        assert_eq!(form(&disk()).pages[1].questions[1].answer, "乙");
+    }
+    save(Some(&first.id), &draft, Some(&rev(&disk())));
+    assert_eq!(form(&disk()).pages[1].questions[1].answer, "甲");
+}
+
+/// 页名重了不收；盘上手写的有两页同名：认得准才搬，认不准就退回
+#[test]
+fn answers_never_cross_between_pages_with_one_name() {
+    let why = |text: &str| { let (h, b) = split_head(text).unwrap(); check(&yaml(h).unwrap(), b).unwrap_err() };
+    assert_eq!(why(&SURVEY.replace("## 取舍", "## 布局")), "「布局」出现了两次，页名不能重复。");
+
+    let two = "---\nform: survey\ntitle: 回访\n---\n## 反馈\n### 甲（单选）\n- [ ] 好\n- [ ] 差\n\n## 反馈\n### 乙（单选）\n- [ ] 好\n- [ ] 差\n";
+    let note = |t: &str, page, text: &str| put(t, Fill::Note { page, label: "反馈".into(), text: text.into() });
+    let first = note(two, 0, "第一页的话");
+    let run = |old: &str, new: &str| carry(Kind::Survey, "回访", body(old), body(new), false);
+    let notes = |body: &str| survey(&body.lines().collect::<Vec<_>>(), "回访").into_iter().map(|p| p.note).collect::<Vec<_>>();
+    // 只第一页填过：哪一页改了名都不串
+    let last = two.replacen("## 反馈", "## 反馈一", 1);
+    let tail = "## 反馈\n### 乙";
+    let next = two.replace(tail, "## 反馈二\n### 乙");
+    assert_eq!(notes(&run(&first, &next).unwrap().0), ["第一页的话", ""]);
+    assert!(run(&first, &last).unwrap_err().contains("反馈"));
+    // 两页都填过：没着落的那句要原样带上才收
+    let both = note(&first, 1, "第二页的话");
+    assert!(run(&both, &next).unwrap_err().contains("两处「反馈」"));
+    let brought = format!("{next}\n### 补充（文字）\n\n```answer\n第二页的话\n```\n");
+    assert_eq!(notes(&run(&both, &brought).unwrap().0), ["第一页的话", "第二页的话"]);
+    // 同名的题照所在的页认
+    let same = two.replace(tail, "## 别的\n### 甲");
+    let mine = put(&same, Fill::Pick { q: 1, n: 1, label: "差".into(), on: true });
+    let moved = run(&mine, &same.replacen("### 甲", "### 丙", 1)).unwrap().0;
+    assert!(moved.ends_with("- [ ] 好\n- [x] 差\n") && moved.matches("[x]").count() == 1, "{moved}");
+}
+
+/// 改了答案再交一次：换时间；同一分钟里又点一次什么都不写，也不报错
+#[test]
+fn a_survey_can_be_submitted_again() {
+    let once = put(SURVEY, Fill::Submit);
+    assert!(filled(&once, &Fill::Submit, "2026-12-23T17:00+08:00").unwrap().is_none());
+    let again = filled(&once, &Fill::Submit, "2026-12-23T18:30+08:00").unwrap().unwrap();
+    assert_eq!(form(&again).submitted.as_deref(), Some("2026-12-23T18:30+08:00"));
+}
+
+/// 上回写好了、索引没跟上：同一份再交一次补上
+#[test]
+fn saving_the_same_form_again_repairs_the_index() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let dir = temp_dir("forms-reindex");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = || crate::notes::store(&dir, &studio, Edit::Save(None), TODO, "codex-mcp-client", "gpt-6.3-astra", &local).unwrap();
+    let first = save();
+    let c = crate::studio_index::open(&dir).unwrap();
+    let rows = || c.query_row("SELECT count(*) FROM search.studio_files WHERE path = ?1", [&first.path], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(rows(), 1);
+    c.execute("DELETE FROM search.studio_files WHERE path = ?1", [&first.path]).unwrap();
+    assert_eq!((save().id, rows()), (first.id.clone(), 1));
+}

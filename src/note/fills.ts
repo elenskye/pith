@@ -1,10 +1,16 @@
 // 一份待办、问卷的存盘队列：一处一处按次序写。跟着文件走，面板关了、再打开都是同一条。
 import type { Fill, NoteDoc } from "../shared/ipc.ts";
-import { spots } from "./form.ts";
+import { spots, type Spot } from "./form.ts";
+
+/** `note_read`、`note_fill` 的「找不到」 */
+const GONE = "找不到文件。";
 
 type Env = {
   write: (path: string, rev: string, op: Fill) => Promise<NoteDoc>;
-  read: (path: string) => Promise<NoteDoc>;
+  /** 按路径或编号读 */
+  read: (target: string) => Promise<NoteDoc>;
+  /** 文件改了名：从 `from` 到 `doc.path` */
+  moved: (from: string, doc: NoteDoc) => void;
   /** 写好了一处，新的那份 */
   done: (doc: NoteDoc) => Promise<unknown>;
   /** 写不进：说一声 */
@@ -13,8 +19,8 @@ type Env = {
   idle: () => void;
 };
 type Job = { op: Fill; rev: string; draft?: string; text?: string };
-/** 正在打的一段：`sent` 是交出去的那版，`held` 是光标还在里面 */
-type Draft = { text: string; sent?: string; saved: boolean; held: boolean; rev: string; op: (text: string) => Fill };
+/** 正在打的一段：`sent` 是交出去的那版，`held` 是光标还在里面，`lost` 是认不准原来那处了，留着不写 */
+type Draft = { text: string; sent?: string; saved: boolean; held: boolean; lost: boolean; rev: string; mark: string; op: (text: string) => Fill };
 
 export class FormQueue {
   private jobs: Job[] = [];
@@ -24,12 +30,16 @@ export class FormQueue {
   private heard = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<void> | null = null;
-  readonly path: string;
+  path: string;
+  readonly id: string | null;
+  /** 编号一样、却是另一份的（访达里复制的） */
+  readonly apart = new Set<string>();
   env: Env;
   version = 0;
 
-  constructor(path: string, env: Env) {
+  constructor(path: string, id: string | null, env: Env) {
     this.path = path;
+    this.id = id;
     this.env = env;
   }
 
@@ -62,8 +72,8 @@ export class FormQueue {
   }
 
   /** 打字：停一下就存 */
-  type(id: string, text: string, rev: string, op: (text: string) => Fill) {
-    this.drafts.set(id, { ...this.drafts.get(id), text, saved: false, held: true, rev, op });
+  type({ id, mark, op }: Pick<Spot, "id" | "mark" | "op">, text: string, rev: string) {
+    this.drafts.set(id, { ...this.drafts.get(id), text, saved: false, held: true, lost: false, rev, mark, op });
     this.later();
     this.changed();
   }
@@ -83,28 +93,66 @@ export class FormQueue {
   private commit() {
     clearTimeout(this.timer);
     for (const [id, d] of this.drafts) {
-      if (d.saved || d.sent === d.text) continue;
+      if (d.saved || d.lost || d.sent === d.text) continue;
       d.sent = d.text;
       this.push({ op: d.op(d.text), rev: d.rev, draft: id, text: d.text });
     }
   }
 
-  /** 读到了新的一份：没存的字照题目重新对上位置再存；那一题没了，字也就不留 */
+  /** 画面上换了一份 */
   sync(doc: NoteDoc) {
-    const at = new Map(doc.form ? spots(doc.form).map((s) => [s.id, s.op]) : []);
-    let moved = false;
-    for (const [id, d] of this.drafts) {
-      const op = at.get(id);
-      if (!op) this.drafts.delete(id);
-      else {
-        moved ||= !d.saved && d.rev !== doc.rev;
-        Object.assign(d, { op, rev: doc.rev });
-      }
-    }
-    if (moved) this.later();
+    if (doc.path !== this.path) return void this.follow(doc.path);
+    // 没在写却换了版本，是别处改的（撤销会回到旧版本）：旧的接续不能再用
+    if (!this.running && this.tip(doc.rev) !== doc.rev) this.next.clear();
+    this.place(doc);
+    if ([...this.drafts.values()].some((d) => !d.saved && !d.lost && d.sent !== d.text)) this.later();
   }
 
-  private get dirty() {
+  /** 没存的字照题目重新对上位置；认不准的留着，不写 */
+  private place(doc: NoteDoc) {
+    const at = new Map(doc.form ? spots(doc.form).map((s) => [s.id, s]) : []);
+    let lost = false;
+    for (const [id, d] of this.drafts) {
+      const spot = at.get(id);
+      if (spot?.mark === d.mark) Object.assign(d, { op: spot.op, rev: doc.rev, lost: false });
+      else if (d.saved) this.drafts.delete(id);
+      else {
+        lost ||= !d.lost;
+        d.lost = true;
+      }
+    }
+    if (lost) this.env.fail("题目换过，有段字没存上。");
+  }
+
+  /** 同一个编号在别的路径上：原来那份没了才是改了名 */
+  private async follow(path: string) {
+    const gone = await this.env.read(this.path).then((doc) => doc.path !== this.path, (e) => String(e) === GONE);
+    if (gone && await this.reread()) this.later();
+    else if (!gone) this.apart.add(path);
+    this.changed();
+  }
+
+  /** 重读一遍，对上没存的字；原来的路径没了就按编号找。读不到交回 false，字都留着 */
+  private async reread(): Promise<boolean> {
+    try {
+      const doc = await this.env.read(this.path).catch((e) => {
+        if (this.id && String(e) === GONE) return this.env.read(this.id);
+        throw e;
+      });
+      if (doc.path !== this.path) {
+        const from = this.path;
+        this.path = doc.path;
+        this.env.moved(from, doc);
+      }
+      this.place(doc);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 有没存上的字 */
+  get dirty() {
     return [...this.drafts.values()].some((d) => !d.saved);
   }
 
@@ -133,12 +181,19 @@ export class FormQueue {
         }
         this.jobs.shift();
       } catch (e) {
+        // 只有字、文件又只是改了名：找到了接着写，不用说
+        const quiet = String(e) === GONE && this.jobs.every((j) => j.draft !== undefined);
         // 后面排着的是照着这一处写成了点的，一起作罢；打的字留着
         this.jobs = [];
+        this.next.clear();
+        const path = this.path;
+        const revs = new Map([...this.drafts].map(([id, d]) => [id, d.rev]));
         for (const d of this.drafts.values()) d.sent = undefined;
-        this.env.fail(e);
-        // 文件没了，字也没处写了
-        if (this.dirty) await this.env.read(this.path).then((doc) => this.sync(doc), () => this.drafts.clear());
+        if (!quiet) this.env.fail(e);
+        const found = this.dirty && await this.reread();
+        if (quiet && !found) this.env.fail(e);
+        // 换了版本、换了地方才再试，免得一直写不进一直试
+        if (found && [...this.drafts].some(([id, d]) => !d.saved && !d.lost && (path !== this.path || d.rev !== revs.get(id)))) this.later();
       }
       this.changed();
     }

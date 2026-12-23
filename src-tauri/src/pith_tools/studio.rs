@@ -21,11 +21,12 @@ use crate::{studio_index, text};
 
 pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
-    let saved = notes::store(
+    let saved = notes::store_seen(
         &ctx.state.paths.root,
         &studio,
         Edit::Save(args["id"].as_str()),
         args["markdown"].as_str().unwrap(),
+        args["rev"].as_str(),
         &ctx.client.name,
         &ctx.model(args),
         &ctx.state.local(),
@@ -480,8 +481,11 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     markdown.push_str(&format!("---\n\n{summary}\n"));
 
     let changed = old.is_some();
-    // 除了更新时间一字未改的（回话丢了再存一次）不写，快照也没有可撤销的差异。
-    let settled = |text: &str| text.split_inclusive('\n').filter(|line| !line.starts_with("updated: ")).collect::<String>();
+    // 除了头部的更新时间一字未改的（回话丢了再存一次）不写，快照也没有可撤销的差异。
+    let settled = |text: &str| {
+        let (head, body) = split_head(text).unwrap_or(("", text));
+        (head.split_inclusive('\n').filter(|line| !line.starts_with("updated: ")).collect::<String>(), body.to_string())
+    };
     let mut log_id = None;
     if !changed || settled(&String::from_utf8_lossy(&fs::read(&target).map_err(err)?)) != settled(&markdown) {
         let entry = LogEntry {
@@ -763,13 +767,15 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         Some(name) => lab::net::page(&studio, &name).map_err(lab_failure)?,
         None => fs::read_to_string(file).map_err(err)?,
     };
+    let rev = (studio_index::kind(&path) == Some("note")).then(|| notes::form::rev(&text));
     let total = text.chars().count();
     let offset = args["offset"].as_u64().unwrap().min(total as u64) as usize;
     let limit = args["limit"].as_u64().unwrap() as usize;
     let content: String = text.chars().skip(offset).take(limit).collect();
     let end = (offset + limit).min(total);
     let next = (end < total).then_some(end);
-    let mut text = format!("## `{path}`\n\n字符位置 {offset}–{end}（共 {total} 字）\n\n{content}");
+    let shown = rev.as_ref().map(|rev| format!(" · rev `{rev}`")).unwrap_or_default();
+    let mut text = format!("## `{path}`\n\n字符位置 {offset}–{end}（共 {total} 字）{shown}\n\n{content}");
     if let Some(next) = next {
         text.push_str(&format!(
             "\n\n继续用 pith_read，target={target}，offset={next}。"
@@ -778,6 +784,9 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let mut data = json!({ "path": path, "offset": offset, "total": total, "content": content });
     if let Some(next) = next {
         data["next_offset"] = next.into();
+    }
+    if let Some(rev) = rev {
+        data["rev"] = rev.into();
     }
     Ok(Out { text, data })
 }

@@ -964,6 +964,12 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
     assert_eq!(dup.data["id"], id);
     assert_eq!(dup.data["duplicate"], true);
 
+    // 正文里自己写的 updated 也是正文，只改它也得写进去
+    for day in ["一", "二"] {
+        save(json!({"id":id,"title":"示例","summary":format!("```yaml\nupdated: 周{day}\n```"),"model":MODEL})).unwrap();
+        assert!(fs::read_to_string(&old).unwrap().contains(&format!("updated: 周{day}\n")));
+    }
+
     let args = json!({"id":other,"title":"标题","summary":"内容","model":MODEL});
     let rejected = save(args.clone()).unwrap_err();
     assert_eq!(rejected.kind, "rejected");
@@ -1539,4 +1545,37 @@ fn deck_style_and_import_reject_nonregular_project_source() {
     ] {
         assert!(call(tool, &args, &ctx).unwrap_err().message.contains("普通文件"));
     }
+}
+
+/// 读笔记、待办时给出的版本，改稿时带回去就认
+#[test]
+fn a_rev_from_reading_goes_back_with_the_edit() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-note-rev", Mode::Off);
+    let ctx = context(&state);
+    let todo = |mark: &str| format!("---\nform: todo\ntitle: 搬家\n---\n- [{mark}] 测短信\n");
+    let save = |id: Option<&Value>, rev: Option<&Value>, text: &str| {
+        let mut args = json!({"markdown": text, "model": MODEL});
+        if let Some(id) = id { args["id"] = id.clone(); }
+        if let Some(rev) = rev { args["rev"] = rev.clone(); }
+        call("pith_save_note", &args, &ctx)
+    };
+    for (first, second) in [(draft("抽样", "甲"), draft("抽样", "乙")), (todo(" "), todo("x"))] {
+        let id = save(None, None, &first).unwrap().data["id"].clone();
+        let read = || call("pith_read", &json!({"target": id, "limit": 10}), &ctx).unwrap();
+        let (page, whole) = (read(), read().data["rev"].clone());
+        assert!(page.text.contains(whole.as_str().unwrap()));
+        save(Some(&id), Some(&whole), &second).unwrap();
+        assert_ne!(read().data["rev"], whole);
+    }
+    let text = fs::read_to_string(state.studio().notes().join("搬家.md")).unwrap();
+    assert!(text.contains("- [x] 测短信"));
+    let id = save(None, None, &draft("另一篇", "甲")).unwrap().data["id"].clone();
+    assert_eq!(save(Some(&id), Some(&json!("0")), &draft("另一篇", "乙")).unwrap_err().kind, "rejected");
+    // 别的种类不给
+    fs::create_dir_all(state.studio().root.join("Projects")).unwrap();
+    fs::write(state.studio().root.join("Projects/a.md"), "正文").unwrap();
+    assert!(call("pith_read", &json!({"target": "Projects/a.md"}), &ctx).unwrap().data.get("rev").is_none());
 }
