@@ -57,6 +57,7 @@
 
 - 菜单栏：加 `PITH_TRAY=1`，验关窗口、恢复、退出。
 - 存盘失败：用正本所在目录不可写的导图改一处，⌘Q 应留在主窗口，再从菜单栏能退出。
+- 程序坞退出、注销走系统的 quit 事件，和 ⌘Q 不是一条路，也要验：`osascript -e 'tell application id "com.elenskye.pith.accept" to quit'`。写不进的笔记文件夹（`chmod 555`）里打一段字，两条路都该拦住、出「有内容没存上。」，放开权限再退应当先存好。
 - 开机自启：在 设置 › 数据 点开关，看测试目录里的 LaunchAgent 文件；`--hidden` 重启查隐藏启动。
 
 Word 端到端：
