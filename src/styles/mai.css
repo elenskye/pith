@@ -73,10 +73,8 @@
 .mai-rail-line.is-lit { stroke: var(--color-accent); stroke-width: 1.5; stroke-dasharray: 1; animation: pith-write .5s var(--out) both; }
 .mai-rail-dot { fill: var(--color-text-4); }
 .mai-rail-dot.is-lit { fill: var(--color-accent); transform-box: fill-box; transform-origin: center; animation: mai-rail-pop .5s .3s var(--spring) backwards; }
-.mai-rail-dot.is-center { fill: var(--color-coral); }
 .mai-rail-label { font: 400 var(--text-tiny)/1 var(--font-sans); fill: var(--color-text-2); stroke: var(--color-page); stroke-width: 3px; paint-order: stroke; stroke-linejoin: round; }
 .side-pop .mai-rail-label { stroke: var(--color-raised); }
-.mai-rail-label.is-center { fill: var(--color-text-3); }
 .mai-rail-label.is-lit { animation: mai-rail-label .3s .3s var(--out) backwards; }
 @keyframes mai-rail-pop { from { transform: scale(0); } }
 @keyframes mai-rail-label { from { opacity: 0; } }
