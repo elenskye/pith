@@ -416,3 +416,86 @@ test("交过的再交一次换时间", () => {
   const sent = apply({ ...survey, submitted: "2026-12-01T08:00+08:00" }, { op: "submit" });
   assert.notEqual(sent.submitted, "2026-12-01T08:00+08:00");
 });
+
+/** 一份文件，格子里的字跟着写 */
+function disk(id: string | null, answer = "") {
+  const all = new Queues();
+  const f = { rev: "r1", answer, id, broken: false, wrote: [] as string[] };
+  const doc = (path: string) => ({ ...text([{ ...idea, answer: f.answer }], f.rev), id: f.id, path }) as NoteDoc;
+  const open = (path = "Notes/a.md") => {
+    const d = doc(path);
+    const q = all.find(d) ?? all.open(d, {
+      write: async (p, rev, op) => {
+        await tick();
+        if (f.broken) throw "写不了文件：没有权限";
+        if (f.rev !== rev) throw "内容刚改过";
+        f.answer = (op as { text: string }).text;
+        f.rev = `r:${f.answer}`;
+        f.wrote.push(f.answer);
+        return doc(p);
+      },
+      read: async (p) => { if (f.broken) throw "读不了文件：没有权限"; return doc(p); },
+      show: async () => {}, fail: () => {}, idle: () => {},
+    });
+    q.sync(d);
+    return { q, type: (words: string) => q.type(spots(doc(path).form!)[0], words, f.rev) };
+  };
+  return { f, all, open, lost: () => all.lost().map((l) => l.text) };
+}
+
+test("同编号的复制件占了原路径：它那一格已经有别的字，不盖掉", async () => {
+  const { f, all, open, lost } = disk("n-1");
+  open().type("我写的");
+  f.broken = true;
+  assert.equal(await all.flush(), false);
+  Object.assign(f, { broken: false, rev: "copy", answer: "它的" });
+  assert.equal(await all.flush(), false);
+  assert.deepEqual([f.answer, f.wrote, lost()], ["它的", [], ["我写的"]]);
+});
+
+test("接着写的时候文件退回自己写过的旧版：不接着写", async () => {
+  for (const id of [null, "n-1"]) {
+    const { f, all, open, lost } = disk(id);
+    const { type } = open();
+    type("初稿");
+    assert.equal(await all.flush(), true);
+    type("初稿接着写");
+    Object.assign(f, { rev: "r1", answer: "" });
+    open();
+    assert.equal(await all.flush(), false);
+    assert.deepEqual([f.answer, lost()], ["", ["初稿接着写"]]);
+  }
+});
+
+test("文件一直读不了：字取得回来；读得了又接着写", async () => {
+  const { f, all, open, lost } = disk("n-1");
+  open().type("字");
+  f.broken = true;
+  assert.equal(await all.flush(), false);
+  assert.deepEqual(lost(), ["字"]);
+  f.broken = false;
+  assert.equal(await all.flush(), true);
+  assert.deepEqual([f.answer, lost()], ["字", []]);
+  // 丢掉的不再写
+  open().type("不要了");
+  f.broken = true;
+  await all.flush();
+  all.lost()[0].drop();
+  f.broken = false;
+  assert.equal(await all.flush(), true);
+  assert.equal(f.answer, "字");
+});
+
+test("等别的一份存盘时又打了字：退出前也存上", async () => {
+  const { f, all, open } = disk("n-1");
+  const { type } = open("Notes/b.md");
+  const d = { ...text([idea], "r1"), id: "n-2" } as NoteDoc;
+  const slow = all.open(d, { write: async () => { await tick(30); return { ...d, rev: "r2" }; }, read: async () => d, show: async () => {}, fail: () => {}, idle: () => {} });
+  slow.type(spots(d.form!)[0], "慢的", "r1");
+  type("头");
+  const done = all.flush();
+  await tick(10);
+  type("头尾");
+  assert.equal(await done, true);
+  assert.equal(f.answer, "头尾");
+});

@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, LoaderCircle, MessageSquare, Sparkles } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type BackupInfo, type RestoreReport } from "@/shared/ipc";
-import { flushAll } from "@/app/flush";
 import { switchStudio } from "@/note/useFill";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
@@ -26,15 +25,10 @@ export function SettingsPage({ section, onRestored }: { section: SettingsSection
   const backupNow = useMutation({ mutationFn: api.backupsCreate, onSuccess: () => qc.invalidateQueries({ queryKey: ["backups"] }) });
   const reveal = useMutation({ mutationFn: api.revealDataDir });
   const revealStudio = useMutation({ mutationFn: api.studioReveal });
-  const held = useRef(false);
   const moveStudio = useMutation({
     mutationFn: async () => {
       const dir = await api.pickFolder("Studio", info.data?.studioDir);
-      if (!dir) return;
-      // 有没存上的先拦一次，再换一次就放行，和退出一样
-      held.current = !(await flushAll()) && !held.current;
-      if (held.current) throw "有内容没存上。";
-      await switchStudio(qc, dir);
+      if (dir) await switchStudio(qc, () => api.studioHomeSet(dir));
     },
     onSuccess: () => Promise.all([
       qc.invalidateQueries({ queryKey: ["appInfo"] }),
@@ -66,7 +60,7 @@ export function SettingsPage({ section, onRestored }: { section: SettingsSection
     if (!ok) return;
     setRestoring(b.fileName);
     try {
-      const r = await api.backupsRestore(b.fileName);
+      const r = await switchStudio(qc, () => api.backupsRestore(b.fileName));
       setRestored({ b, r });
       afterRestore();
     } catch (e) {

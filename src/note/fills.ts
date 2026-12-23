@@ -1,5 +1,5 @@
 // 一份待办、问卷的存盘队列：一处一处按次序写。认路径加编号，面板关了、再打开都是同一条。
-// 只写自己那条路径，而且版本接得上自己写的、或者还是同一个编号才接着写；别的一律把字留进 `lost`，不去别处找。
+// 只写自己那条路径，而且版本接得上自己写的，或者还是同一个编号、那一格的字也还是动笔时那样，才接着写；别的一律把字留进 `lost`，不去别处找。
 import type { Fill, NoteDoc } from "../shared/ipc.ts";
 import { spots, where, type Spot } from "./form.ts";
 
@@ -16,8 +16,8 @@ type Env = {
   /** 停下来了：重读一遍，写的时候别处改的跟上 */
   idle: () => void;
 };
-/** 正在打的一段：`edit` 是改到第几回，`sent` 是交出去的那一回，`held` 是光标还在里面 */
-type Draft = { spot: Spot; text: string; edit: number; sent: number; saved: boolean; held: boolean; rev: string };
+/** 正在打的一段：`edit` 是改到第几回，`sent` 是交出去的那一回，`held` 是光标还在里面，`base` 是动笔时（写成过就是上次写成的）文件里那一格的字 */
+type Draft = { spot: Spot; text: string; edit: number; sent: number; saved: boolean; held: boolean; rev: string; base: string };
 /** 哪一份的，不会变 */
 type Of = Pick<NoteDoc, "path" | "id" | "title">;
 type Job = { op: Fill; rev: string; draft?: Draft; edit?: number };
@@ -35,6 +35,8 @@ export class FormQueue {
   private seen: NoteDoc | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<void> | null = null;
+  /** 没写进，重读也读不了：字先借出去给人取，读得到了照样接着写 */
+  private stuck = false;
   /** 换了 Studio：再也不写，字只留着取 */
   closed = false;
   readonly of: Of;
@@ -55,9 +57,9 @@ export class FormQueue {
   private joined(a: string, b: string) {
     return this.tip(a) === this.tip(b);
   }
-  /** 那段字在 `rev` 这一版的同一格里还算数：接得上，或者编号没变、认得准是这一格 */
+  /** 那段字在 `rev` 这一版的同一格里还算数：接得上，或者编号没变、认得准是这一格、那格的字没人动过 */
   private fits(d: Draft, spot: Spot, rev: string) {
-    return this.joined(d.rev, rev) || (this.of.id !== null && (spot.alone || spot.sure));
+    return this.joined(d.rev, rev) || (this.of.id !== null && (spot.alone || spot.sure) && spot.value === d.base);
   }
 
   /** 还没写好、画面上先垫着的 */
@@ -81,7 +83,7 @@ export class FormQueue {
     const on = old && this.fits(old, spot, rev);
     // 画面上已经不是那一份了：旧的留着取，新打的另起一段
     if (old && !on) this.lose([old]);
-    const d = on ? old : { edit: 0, sent: 0 };
+    const d = on ? old : { edit: 0, sent: 0, base: spot.value };
     this.drafts.set(spot.id, Object.assign(d, { spot, text, rev, edit: d.edit + 1, saved: false, held: true }));
     this.later();
     this.changed();
@@ -105,7 +107,12 @@ export class FormQueue {
   /** 认不准的那段不要了 */
   drop(d: Draft) {
     this.lost = this.lost.filter((x) => x !== d);
+    if (!d.saved && this.drafts.get(d.spot.id) === d) this.drafts.delete(d.spot.id);
     this.changed();
+  }
+  /** 给人取的：认不准的，和眼下读不到文件的 */
+  get spare() {
+    return this.stuck ? [...this.lost, ...[...this.drafts.values()].filter((d) => !d.saved)] : this.lost;
   }
   private later() {
     clearTimeout(this.timer);
@@ -137,10 +144,12 @@ export class FormQueue {
     const old = [...this.drafts.values()];
     const left: Draft[] = [];
     this.seen = null;
+    this.stuck = false;
     this.drafts = new Map();
     for (const d of old) {
-      // 到这份只隔着自己写的，题目没动过
-      const spot = mine && this.joined(d.rev, mine.rev) ? d.spot : where(all, d.spot);
+      // 这份就是自己写成的最新一版，题目没动过；别的（外面改过、退回了旧版）要那一格的字也没动过，不盖掉别人写的
+      const at = where(all, d.spot);
+      const spot = mine && this.tip(d.rev) === mine.rev ? d.spot : at?.value === d.base ? at : undefined;
       if (mine && spot && !this.drafts.has(spot.id)) {
         // 换到另一格了，光标没跟过去
         if (spot.id !== d.spot.id) d.held = false;
@@ -160,6 +169,7 @@ export class FormQueue {
       this.place(await this.env.read(this.of.path));
     } catch (e) {
       if (String(e) === GONE) this.place(null);
+      else this.stuck = true;
     }
   }
 
@@ -200,6 +210,7 @@ export class FormQueue {
         await new Promise((ok) => setTimeout(ok));
         // 只有最新那一回写成了才算存好：中间改过又改回来的，后面还有没写的
         const d = job.draft;
+        if (d) d.base = (doc.form && where(spots(doc.form), d.spot)?.value) ?? d.base;
         if (d && d.edit === job.edit) {
           d.saved = true;
           this.drop(d);
@@ -264,10 +275,14 @@ export class Queues {
   }
   /** 哪几份没存上的都列，在哪篇的面板上都取得到 */
   lost() {
-    return this.all.flatMap((q) => q.lost.map((d) => ({ name: [q.of.title, d.spot.name].filter(Boolean).join(" · "), text: d.text, drop: () => q.drop(d) })));
+    return this.all.flatMap((q) => q.spare.map((d) => ({ name: [q.of.title, d.spot.name].filter(Boolean).join(" · "), text: d.text, drop: () => q.drop(d) })));
   }
   async flush() {
-    return (await Promise.all(this.all.map((q) => q.flush()))).every(Boolean);
+    // 等别的几份时又打了字的，再存一遍
+    for (;;) {
+      const ok = (await Promise.all(this.all.map((q) => q.flush()))).every(Boolean);
+      if (!ok || !this.all.some((q) => q.dirty)) return ok;
+    }
   }
   /** 换 Studio：路径、编号在那边可能是另一份，旧的队列到此为止。正在写的等它落在原来那边 */
   async move(go: () => Promise<unknown>) {

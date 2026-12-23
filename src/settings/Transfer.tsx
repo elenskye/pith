@@ -1,11 +1,13 @@
 // 整库导出、从导出恢复，以及恢复结果（备份恢复共用）。规则与核对都在 Rust（transfer.rs）。
 // 1.2.0 第 6 期照 R1 重画：小标题、两个按钮；结果是一张 .st-done 小卡，核对表折在卡里（1.3.5 规则 0：不写说明）。
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, X } from "lucide-react";
 import { api, type ExportPreview, type ExportReport, type LibraryCounts, type RestoreReport } from "@/shared/ipc";
 import { Checks, Modal, useUi } from "@/shared/ui";
 import { formatSize } from "@/library/labels";
 import { localMinute } from "@/shared/format";
+import { switchStudio } from "@/note/useFill";
 import "@/styles/st-word.css";
 
 function countsLine(c: LibraryCounts) {
@@ -83,6 +85,7 @@ function PreviewDialog({ p, onCancel, onOk }: { p: ExportPreview; onCancel: () =
 /** 设置页「整库导出」一节。onRestored：库被整个换掉之后（界面要回到初始状态、全部刷新） */
 export function ExportSection({ exportsDir, onRestored }: { exportsDir: string | undefined; onRestored: () => void }) {
   const { notify } = useUi();
+  const qc = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   const [exported, setExported] = useState<ExportReport | null>(null);
   const [preview, setPreview] = useState<{ dir: string; p: ExportPreview } | null>(null);
@@ -120,7 +123,7 @@ export function ExportSection({ exportsDir, onRestored }: { exportsDir: string |
     const { dir } = preview;
     setPreview(null);
     setExported(null);
-    const r = await run("在恢复", () => api.exportRestore(dir));
+    const r = await run("在恢复", () => switchStudio(qc, () => api.exportRestore(dir)));
     if (r) {
       setRestored(r);
       onRestored();

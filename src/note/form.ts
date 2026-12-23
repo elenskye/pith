@@ -20,6 +20,8 @@ export type Spot = {
   /** 照 `near` 认得准是哪一处 */
   sure: boolean;
   name: string;
+  /** 这一格现在的字 */
+  value: string;
   page: number;
   q: number | null;
   op: (text: string) => Fill;
@@ -27,8 +29,8 @@ export type Spot = {
 /** 能打字的几处：文字题和每页的补充。认得准的 `id` 跟着题走，前面插了别的、换了次序也不变 */
 export function spots(form: NoteForm): Spot[] {
   const all = form.pages.flatMap((p, page) => [
-    ...p.questions.filter((q) => q.ask === "text").map((q) => ({ key: `q ${q.title}`, near: JSON.stringify([p.title, q.hint]), name: q.title, page, q: q.n, op: (text: string): Fill => ({ op: "answer", q: q.n, label: q.title, text }) })),
-    { key: `p ${p.title}`, near: JSON.stringify(p.questions.map((q) => q.title)), name: [p.title, "补充"].filter(Boolean).join(" · "), page, q: null, op: (text: string): Fill => ({ op: "note", page, label: p.title, text }) },
+    ...p.questions.filter((q) => q.ask === "text").map((q) => ({ key: `q ${q.title}`, near: JSON.stringify([p.title, q.hint]), name: q.title, value: q.answer, page, q: q.n, op: (text: string): Fill => ({ op: "answer", q: q.n, label: q.title, text }) })),
+    { key: `p ${p.title}`, near: JSON.stringify(p.questions.map((q) => q.title)), name: [p.title, "补充"].filter(Boolean).join(" · "), value: p.note, page, q: null, op: (text: string): Fill => ({ op: "note", page, label: p.title, text }) },
   ]);
   return all.map((s, i) => {
     const same = all.filter((o) => o.key === s.key);

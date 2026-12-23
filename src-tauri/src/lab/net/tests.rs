@@ -518,12 +518,12 @@ fn a_copied_lab_gets_its_own_id() {
     fs::rename(desk.studio.lab().join(TUNE), desk.studio.lab().join("Moved")).unwrap();
     watch(false);
     assert_eq!(desk.lab_id("Moved"), id);
-    // 改了名又复制，两份都没见过：路径在前的留
+    // 关着 App 改了名又复制，两份都没见过：先建的那个文件夹是原件，路径在前也抢不走
     fs::rename(desk.studio.lab().join("Moved"), desk.studio.lab().join("M2")).unwrap();
     copy("M2", "M1");
     watch(true);
-    assert_eq!(desk.lab_id("M1"), id);
-    assert_ne!(desk.lab_id("M2"), id);
+    assert_eq!(desk.lab_id("M2"), id);
+    assert_ne!(desk.lab_id("M1"), id);
 }
 
 /// 换号没成：副本先不记编号，下回还是换它；换号那条撤不了；副本已经换成别的编号的不碰

@@ -356,6 +356,14 @@ fn answers_never_cross_between_pages_with_one_name() {
     assert!(run(&mine, &other).unwrap_err().contains("两处「甲」"));
     let hinted = format!("{split}\n### 庚（单选）\n另一句说明\n\n- [ ] 好\n- [x] 差\n");
     assert!(run(&mine, &hinted).unwrap_err().contains("两处「甲」"));
+    // 同一页新加一道一样的文字题、答案也恰好一样：不能证明改了名的那道没丢；先只换名字就收，再加新的也收
+    let ask = |name: &str, said: &str| format!("### {name}（文字）\n\n```answer\n{said}\n```\n\n");
+    let old = format!("## 一\n{}## 二\n{}", ask("建议", ""), ask("建议", "无"));
+    let only = |said: &str| format!("## 一\n{}## 二\n{}", ask("建议", ""), ask("课程建议", said));
+    assert!(run(&old, &format!("{}{}", only(""), ask("其他要求", "无"))).unwrap_err().contains("新加的下一次再存"));
+    let next = run(&old, &only("无")).unwrap().0;
+    let more = format!("{}{}", only("无"), ask("其他要求", ""));
+    assert_eq!(run(&next, &more).unwrap().0, more);
 }
 
 /// 退回以后照提示改（同名的换名，别的原样带上）就收，也过得了存之前的检查

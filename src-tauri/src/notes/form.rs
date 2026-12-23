@@ -726,6 +726,8 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     }
     let done = survey(&body.lines().collect::<Vec<_>>(), title);
     let lost = |name: &str| Err(format!("文件里有两处「{name}」，填的话对不上是哪一处。请给同名的页、同名的题换成不同的名字，别的页名、题目、说明和填过的都照文件里的原样带上。"));
+    // 比同名的还多出一样的：是新加的，还是换了名的，分不出
+    let mixed = |name: &str| Err(format!("文件里有两处「{name}」，又新加了和它一样的，分不出哪一处是哪一处。请先只给同名的换名字、填过的原样带上，存一次；新加的下一次再存。"));
     let same_name = |o: &Question| a.iter().flat_map(|p| &p.questions).filter(|x| x.title == o.title && x.ask == o.ask).count() > 1;
     let same_page = |p: &Page| a.iter().filter(|o| o.title == p.title).count() > 1;
     // 只有同名的才许换名字：换了名的题看说明和选项，换了名的页看有哪些题
@@ -738,6 +740,9 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     for twice in [false, true] {
         for (i, p) in a.iter().enumerate() {
             if !words(&p.note).is_empty() && !pages.contains_key(&i) && same_page(p) == twice {
+                let was = a.iter().enumerate().filter(|(n, o)| o.title == p.title && !pages.contains_key(n)).count();
+                let now = done.iter().enumerate().filter(|(n, d)| !pages.values().any(|x| x == n) && alike(p, d)).count();
+                if twice && now > was { return mixed(&p.title); }
                 match done.iter().enumerate().find(|(n, d)| !used_pages.contains(n) && words(&d.note) == words(&p.note) && alike(p, d)) {
                     Some((n, _)) => _ = used_pages.insert(n),
                     None if twice => return lost(&p.title),
@@ -745,8 +750,12 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
                 }
             }
             for q in p.questions.iter().filter(|q| !said(q).is_empty() && !asked.contains_key(&q.n) && same_name(q) == twice) {
-                let here = done.iter().filter(|d| d.title == p.title || (same_page(p) && alike(p, d))).flat_map(|d| &d.questions);
-                match here.into_iter().find(|d| !used_asked.contains(&d.n) && d.ask == q.ask && d.hint == q.hint && said(d) == said(q)) {
+                let near = |d: &Question| d.ask == q.ask && d.hint == q.hint;
+                let here: Vec<_> = done.iter().filter(|d| d.title == p.title || (same_page(p) && alike(p, d))).flat_map(|d| &d.questions)
+                    .filter(|d| near(d) && !asked.values().any(|n| *n == d.n)).collect();
+                let was = a.iter().filter(|o| o.title == p.title).flat_map(|o| &o.questions).filter(|o| near(o) && !asked.contains_key(&o.n)).count();
+                if twice && here.len() > was { return mixed(&q.title); }
+                match here.into_iter().find(|d| !used_asked.contains(&d.n) && said(d) == said(q)) {
                     Some(d) => _ = used_asked.insert(d.n),
                     None if twice => return lost(&q.title),
                     None => {}
