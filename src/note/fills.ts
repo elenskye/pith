@@ -24,6 +24,8 @@ type Job = { op: Fill; rev: string; draft?: Draft; edit?: number };
 
 export class FormQueue {
   private jobs: Job[] = [];
+  /** 正在写的那一处 */
+  private writing: Job | null = null;
   private drafts = new Map<string, Draft>();
   /** 认不准该写哪里的字：不再自动写，等站主取走或丢掉 */
   lost: Draft[] = [];
@@ -108,8 +110,8 @@ export class FormQueue {
   drop(d: Draft) {
     this.lost = this.lost.filter((x) => x !== d);
     if (!d.saved && this.drafts.get(d.spot.id) === d) this.drafts.delete(d.spot.id);
-    // 排着还没写的也不写了；头一个可能正在写
-    this.jobs = this.jobs.filter((j, i) => i === 0 || j.draft !== d);
+    // 排着还没写的也不写了
+    this.jobs = this.jobs.filter((j) => j === this.writing || j.draft !== d);
     this.changed();
   }
   /** 给人取的：认不准的，和眼下读不到文件的 */
@@ -198,7 +200,7 @@ export class FormQueue {
   }
   private async run() {
     while (this.jobs.length) {
-      const job = this.jobs[0];
+      const job = (this.writing = this.jobs[0]);
       const rev = this.tip(job.rev);
       try {
         const doc = await this.env.write(this.of.path, rev, job.op);
@@ -219,10 +221,12 @@ export class FormQueue {
           if (!d.held && this.drafts.get(d.spot.id) === d) this.drafts.delete(d.spot.id);
         }
         this.jobs.shift();
+        this.writing = null;
       } catch (e) {
         // 后面排着的是照着这一处写成了点的，一起作罢；打的字留着
         if (this.jobs.some((j) => !j.draft)) this.missed = true;
         this.jobs = [];
+        this.writing = null;
         for (const d of this.drafts.values()) Object.assign(d, { rev: this.tip(d.rev), sent: 0 });
         this.next.clear();
         if (this.drafts.size) await this.reread();

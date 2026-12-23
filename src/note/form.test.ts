@@ -500,6 +500,28 @@ test("等别的一份存盘时又打了字：退出前也存上", async () => {
   assert.equal(f.answer, "头尾");
 });
 
+test("没写进、正在重读时又打的字，丢掉了也不写", async () => {
+  const wrote: string[] = [];
+  let broken = true;
+  const doc = text([idea], "r1");
+  const all = new Queues();
+  const q = all.open(doc, {
+    write: async (_, rev, op) => { if (broken) throw "忙"; wrote.push((op as { text: string }).text); return { ...doc, rev: `${rev}+` }; },
+    read: async () => { await tick(20); throw "忙"; }, show: async () => {}, fail: () => {}, idle: () => {},
+  });
+  const [a] = spots(doc.form!);
+  q.type(a, "甲", "r1");
+  const done = q.flush();
+  await tick(5);
+  q.type(a, "甲乙", "r1");
+  q.leave(a.id);
+  q.drop([...q.spare, ...(q as unknown as { drafts: Map<string, never> }).drafts.values()][0]);
+  broken = false;
+  await done;
+  assert.equal(await q.flush(), true);
+  assert.deepEqual(wrote, []);
+});
+
 test("丢掉时还排着没写的，也不写了", async () => {
   const wrote: string[] = [];
   let broken = true;
