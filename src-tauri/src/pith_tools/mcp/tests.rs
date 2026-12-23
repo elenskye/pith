@@ -159,6 +159,15 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             );
         }
 
+        // 四样都写明；撤得掉的不算破坏性，不然存笔记会被客户端拦下来问
+        let hint = |name: &str, key: &str| tools.iter().find(|t| t["name"] == name).unwrap()["annotations"][key].as_bool().unwrap();
+        for name in ["pith_save_note", "pith_save_chat", "pith_save_skill", "pith_merge_notes", "pith_supersede", "pith_map_edit", "pith_lab_write"] {
+            assert!(!hint(name, "destructiveHint"), "{name}");
+        }
+        assert!(hint("pith_format_apply", "destructiveHint") && !hint("pith_search", "destructiveHint"));
+        assert!(hint("pith_save_note", "idempotentHint") && !hint("pith_merge_notes", "idempotentHint"));
+        assert!(access::annotations(spec("pith_library_trash").unwrap())["destructiveHint"].as_bool().unwrap());
+
         // 先标取代，再合并同一套样例笔记。
         let mut specs: Vec<_> = manifest().iter().filter(|s| !hidden(&s.name)).collect();
         specs.sort_by_key(|spec| spec.name == "pith_merge_notes");
@@ -370,6 +379,14 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         assert_eq!(reply["result"]["protocolVersion"], VERSIONS[0]);
     }
     assert!(responses.next().is_none());
+    drop(responses);
+    // 调用日志：连上、每次调用、断开；参数和正文不记
+    let log = fs::read_to_string(gui.paths.root.join("logs/mcp.jsonl")).unwrap();
+    let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert!(rows.iter().any(|r| r["event"] == "connected") && rows.last().unwrap()["event"] == "closed");
+    assert!(rows.iter().any(|r| r["tool"] == "pith_save_note" && r["ok"] == true && r["family"] == "claude"));
+    assert!(rows.iter().any(|r| r["tool"] == "pith_save_note" && r["ok"] == false && !r["reason"].as_str().unwrap().is_empty()));
+    assert!(!log.contains("markdown") && !log.contains("试访记录"));
 }
 
 #[test]

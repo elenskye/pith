@@ -2,6 +2,7 @@
 //! 对话里调时 `Ctx` 带上对话的 uid 和 [`Host`]（联网用对话那份、排版认对话的文件编号和确认卡）；对话这边只做包装
 //! （页图、证据账、写工具的权限、花钱的卡），见 `harness::tools`。
 pub(crate) mod access;
+mod calls;
 pub(crate) mod engine;
 mod format;
 pub(crate) mod library;
@@ -586,6 +587,11 @@ pub(crate) fn error_text(error: &ToolError) -> String {
     format!("{}\n{}{lines}", error.message, error.hint)
 }
 
+/// 没做成的原因照实给模型，路径里的家目录写成 `~`
+fn plain(reason: &str) -> String {
+    reason.replace(&*crate::project::home().to_string_lossy(), "~")
+}
+
 fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
     let name = spec.name.as_str();
     {
@@ -604,7 +610,7 @@ fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
             ),
             Failure::Failed(reason) => {
                 eprintln!("{name} 执行失败：{reason}");
-                ("failed", None, None)
+                ("failed", Some(plain(&reason)), None)
             }
         };
         let Some(declared) = spec
@@ -623,7 +629,9 @@ fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
         };
         ToolError {
             kind: kind.into(),
-            message: if matches!(kind, "rejected" | "edited" | "locked" | "not_passed") {
+            message: if kind == "failed" {
+                detail.as_ref().map_or_else(|| declared.message.clone(), |s| format!("{}{s}", declared.message))
+            } else if matches!(kind, "rejected" | "edited" | "locked" | "not_passed") {
                 detail.clone().unwrap_or_else(|| declared.message.clone())
             } else {
                 declared.message.clone()

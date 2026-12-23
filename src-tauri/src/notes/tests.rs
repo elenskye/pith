@@ -181,10 +181,10 @@ fn ids_and_claim_file_names() {
     let local = LocalModels::new(Mode::Off, studio.llm());
     let body = "## 结论\n## 依据";
     let claim = " .甲/\\:*?\"<>|\u{0001}   乙. ";
-    let save = |claim| store(&dir, &studio, Edit::Save(None), &note(claim, body), "pith", "", &local).unwrap();
-    let first = save(claim);
-    let second = save(claim);
-    let third = save(claim);
+    let save = |claim, body: &str| store(&dir, &studio, Edit::Save(None), &note(claim, body), "pith", "", &local).unwrap();
+    let first = save(claim, body);
+    let second = save(claim, &format!("{body}\n二"));
+    let third = save(claim, &format!("{body}\n三"));
     assert_eq!(first.path, "Notes/甲 乙.md");
     assert_eq!(second.path, "Notes/甲 乙 (2).md");
     assert_eq!(third.path, "Notes/甲 乙 (3).md");
@@ -195,7 +195,7 @@ fn ids_and_claim_file_names() {
     let name = note_path(&studio.notes(), &"字".repeat(105), None).unwrap();
     let stem = name.file_stem().unwrap().to_str().unwrap();
     assert!(stem.chars().count() <= 100 && stem.len() > 200);
-    let saved = save(&"a".repeat(105));
+    let saved = save(&"a".repeat(105), body);
     assert_eq!(saved.path, format!("Notes/{}.md", "a".repeat(100)));
     let text = fs::read_to_string(studio.abs(&saved.path).unwrap()).unwrap();
     assert!(!text.contains("answers:") && !text.contains("as_of:") && !text.contains("supersedes:"));
@@ -406,7 +406,7 @@ fn undo_refuses_a_subfolder_replaced_by_a_symlink() {
     fs::rename(&sub, &elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &sub).unwrap();
     let after = fs::read_to_string(elsewhere.join("甲.md")).unwrap();
-    let err = log_undo(&dir, &studio, &updated.log_id).unwrap_err();
+    let err = log_undo(&dir, &studio, updated.log_id.as_deref().unwrap()).unwrap_err();
     assert!(err.contains("软链接"), "{err}");
     assert_eq!(fs::read_to_string(elsewhere.join("甲.md")).unwrap(), after);
 }
@@ -494,8 +494,8 @@ fn big_logs_rotate_and_keep_one_old_file() {
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
     let rows = log_list(&studio, 10).unwrap();
     assert_eq!(rows.len(), 3);
-    assert!(rows.iter().any(|r| r.entry.id == first.log_id) && rows.iter().any(|r| r.entry.id == second.log_id));
-    assert!(log_undo(&dir, &studio, &first.log_id).unwrap());
+    assert!(rows.iter().any(|r| Some(&r.entry.id) == first.log_id.as_ref()) && rows.iter().any(|r| Some(&r.entry.id) == second.log_id.as_ref()));
+    assert!(log_undo(&dir, &studio, first.log_id.as_deref().unwrap()).unwrap());
     assert!(!studio.abs(&first.path).unwrap().exists());
 }
 
@@ -527,4 +527,29 @@ fn a_file_changed_at_the_last_moment_is_put_back() {
         assert_eq!(fs::read_to_string(&target).unwrap(), if ok { "新的" } else { there });
         assert_eq!(fs::read_to_string(&new).unwrap(), if ok { there } else { "新的" });
     }
+}
+
+/// 回话丢了客户端再存一次：认回那一篇，不多一篇、不多记一次修改
+#[test]
+fn saving_the_same_note_again_finds_the_first_one() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-again");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let text = "---\nclaim: 覆盖不足会引入偏差\nconfidence: 高\nas_of: 2026\n---\n## 结论\n见试访\n## 依据\n试访记录";
+    let save = |id, text: &str| store(&dir, &studio, Edit::Save(id), text, "codex-mcp-client", "gpt-6.3-astra", &local).unwrap();
+    let first = save(None, text);
+    let bytes = fs::read(studio.abs(&first.path).unwrap()).unwrap();
+    for id in [None, Some(first.id.as_str())] {
+        let again = save(id, &format!("{text}\n"));
+        assert_eq!((again.id.as_str(), again.path.as_str(), again.log_id), (first.id.as_str(), first.path.as_str(), None));
+    }
+    assert_eq!(fs::read(studio.abs(&first.path).unwrap()).unwrap(), bytes);
+    assert_eq!(log_list(&studio, 100).unwrap().len(), 1);
+    // 差一处就是另一篇
+    assert_ne!(save(None, &text.replace("高", "中")).id, first.id);
+    assert_ne!(save(None, &text.replace("试访记录", "普查")).id, first.id);
 }

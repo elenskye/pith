@@ -324,13 +324,12 @@ fn studio_writes_record_the_model_the_service_reported() {
     let conv = state.with_db(|c| store::create(c, "记模型", NOW)).unwrap();
     access::set(&state, "pith", "pith_save_chat", Setting::Permission(Level::Ask)).unwrap();
     let cancel = AtomicBool::new(false);
-    let note = "---\nclaim: 回退\nconfidence: 高\n---\n## 结论\n## 依据\n";
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     assert_ne!(spec.api_model, SERVED);
     let run_with = |answer: super::tests_perms::Answering, title: &'static str| {
         let env = super::tests_perms::scripted(&state, &conv, &cancel, answer);
         let model = Served(MockModel::with_brain(spec, super::tests_perms::calls(vec![
-            ("pith_save_note", json!({ "markdown": note })),
+            ("pith_save_note", json!({ "markdown": format!("---\nclaim: {title}\nconfidence: 高\n---\n## 结论\n## 依据\n") })),
             ("pith_save_chat", json!({ "title": title, "summary": format!("{title}的摘要。") })),
         ])), SERVED);
         let meter = Meter::new(&state.paths.root, 30.0);

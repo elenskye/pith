@@ -100,8 +100,9 @@ pub struct Saved {
     pub similar: Vec<String>,
     #[serde(skip)]
     pub(crate) changed: Vec<String>,
+    /// 和已有的一字不差、什么都没写时是空的
     #[serde(skip)]
-    pub(crate) log_id: String,
+    pub(crate) log_id: Option<String>,
 }
 
 /// 调用方持有 Studio 写锁；删除和撤回文件都不退回编号。
@@ -140,6 +141,7 @@ pub(crate) fn id_parts(id: &str) -> Option<(&str, u32)> {
 pub(crate) struct Existing {
     pub(crate) path: PathBuf,
     pub(crate) id: Option<String>,
+    claim: Option<String>,
     /// 头部 `supersedes`（一个或一串编号）
     pub(crate) supersedes: Vec<String>,
 }
@@ -186,7 +188,8 @@ pub(crate) fn scan(studio: &Studio) -> Result<Vec<Existing>, String> {
             Yaml::Array(list) => list.iter().filter_map(Yaml::as_str).map(str::trim).map(str::to_string).collect(),
             other => other.as_str().map(str::trim).map(str::to_string).into_iter().collect(),
         };
-        notes.push(Existing { path, id, supersedes });
+        let claim = fields["claim"].as_str().map(str::to_string);
+        notes.push(Existing { path, id, claim, supersedes });
     }
     Ok(notes)
 }
@@ -301,6 +304,16 @@ pub(crate) enum Edit<'a> {
     Merge { keep: &'a str, drop: &'a str },
 }
 
+/// 字段和正文都一样（编号、日期、是谁写的不算）
+fn same(path: &Path, draft: &Draft) -> bool {
+    let word = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    fs::read_to_string(path).ok().and_then(|text| Draft::from_markdown(&text).ok()).is_some_and(|old| {
+        old.claim.trim() == draft.claim.trim() && old.answers == draft.answers && word(&old.as_of) == word(&draft.as_of)
+            && old.confidence.trim() == draft.confidence.trim() && word(&old.supersedes) == word(&draft.supersedes)
+            && old.body.trim() == draft.body.trim()
+    })
+}
+
 pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, client: &str, model: &str, local: &LocalModels) -> Result<Saved, EditError> {
     let draft = Draft::from_markdown(text).map_err(EditError::Rejected)?;
     let mut warnings = validate(&draft).map_err(EditError::Rejected)?;
@@ -315,6 +328,14 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
         return Err("笔记目录请用实际文件夹。".into());
     }
     let notes = scan(studio)?;
+    // 回话在路上丢了，客户端会把同一篇再存一次：认回已有的，不另存一篇、不多记一次修改
+    if let Edit::Save(wanted) = edit
+        && let Some(old) = notes.iter().filter(|n| n.id.is_some() && n.claim.as_deref().map(str::trim) == Some(claim))
+            .find(|n| wanted.is_none_or(|id| n.id.as_deref() == Some(id)) && same(&n.path, &draft))
+    {
+        let path = studio.rel(&old.path).ok_or("笔记位置不在 Studio。")?;
+        return Ok(Saved { id: old.id.clone().unwrap(), path, warnings, similar: Vec::new(), changed: Vec::new(), log_id: None });
+    }
     let (id, dropped) = match edit {
         Edit::Save(id) => (id, None),
         Edit::Merge { keep, drop } => {
@@ -418,7 +439,7 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
         path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model: model.into(), deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() };
-    let log_id = entry.id.clone();
+    let log_id = Some(entry.id.clone());
     let indexed = commit_files(data, studio, &dir, &writes, entry, true)?;
     drop(guard);
     let similar = indexed.map(|c| {

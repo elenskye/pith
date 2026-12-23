@@ -1,0 +1,110 @@
+//! 外部客户端的调用日志：谁、从哪来、哪个工具、成没成、为什么、多久。客户端说「没得到确认」时，
+//! 看这里就知道请求到没到 Pith。不记参数、结果和令牌。
+//! 几个进程（App、各家起的 `--mcp`）写同一份：一行一次 `write`，追加模式下不会互相插断。
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::time::Instant;
+
+use serde_json::{Map, Value, json};
+
+use super::{Client, Origin};
+use crate::text::now_iso;
+
+/// 满了挪成 `.old`，只留这两份
+const MAX: u64 = 1 << 20;
+const REASON: usize = 300;
+
+/// 两份分开：公网上乱撞的请求不挤掉真调用
+#[derive(Clone, Copy)]
+pub(super) enum Log {
+    Calls,
+    Refused,
+}
+
+fn append(root: &Path, log: Log, row: Value) {
+    let name = match log {
+        Log::Calls => "mcp",
+        Log::Refused => "mcp-refused",
+    };
+    let dir = root.join("logs");
+    let path = dir.join(format!("{name}.jsonl"));
+    let done = fs::create_dir_all(&dir).and_then(|()| {
+        if fs::metadata(&path).is_ok_and(|m| m.len() > MAX) {
+            fs::rename(&path, dir.join(format!("{name}.old.jsonl")))?;
+        }
+        OpenOptions::new().create(true).append(true).open(&path)?.write_all(format!("{row}\n").as_bytes())
+    });
+    if let Err(e) = done {
+        eprintln!("调用日志写不了：{e}");
+    }
+}
+
+fn row(client: &Client, origin: Origin) -> Map<String, Value> {
+    let from = match origin {
+        Origin::Local => "local",
+        Origin::Cloud => "cloud",
+    };
+    let json = json!({ "at": now_iso(), "pid": std::process::id(), "client": client.name, "family": client.family.slug(), "from": from });
+    let Value::Object(row) = json else { unreachable!() };
+    row
+}
+
+/// 连上、断开、回话送不出去
+pub(super) fn event(root: &Path, client: &Client, origin: Origin, what: &str, reason: Option<&str>) {
+    let mut row = row(client, origin);
+    row.insert("event".into(), what.into());
+    if let Some(reason) = reason {
+        row.insert("reason".into(), short(reason).into());
+    }
+    append(root, Log::Calls, row.into());
+}
+
+/// 一次工具调用。`result` 是交给客户端的那份
+pub(super) fn call(root: &Path, client: &Client, origin: Origin, tool: &str, since: Instant, result: &Result<Value, (i32, String)>) {
+    let reason = match result {
+        Ok(result) if result["isError"] == true => result["content"][0]["text"].as_str().unwrap_or("出错"),
+        Ok(_) => "",
+        Err((_, message)) => message,
+    };
+    let mut row = row(client, origin);
+    row.insert("tool".into(), short(tool).into());
+    row.insert("ok".into(), reason.is_empty().into());
+    if !reason.is_empty() {
+        row.insert("reason".into(), short(reason).into());
+    }
+    row.insert("ms".into(), (since.elapsed().as_millis() as u64).into());
+    append(root, Log::Calls, row.into());
+}
+
+/// 云端入口没放进来的一次请求
+pub(super) fn refused(root: &Path, method: &str, path: &str, status: u16, token: bool) {
+    append(root, Log::Refused, json!({ "at": now_iso(), "method": short(method), "path": short(path), "status": status, "token": token }));
+}
+
+fn short(text: &str) -> String {
+    text.chars().take(REASON).collect::<String>().replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::tests::temp_dir;
+
+    #[test]
+    fn full_log_moves_aside_and_long_reasons_are_cut() {
+        let dir = temp_dir("mcp-log");
+        let client = Client::new("codex-mcp-client");
+        let failed = Ok(json!({ "isError": true, "content": [{ "type": "text", "text": "长\n".repeat(REASON) }] }));
+        call(&dir, &client, Origin::Local, "pith_save_note", Instant::now(), &failed);
+        let path = dir.join("logs/mcp.jsonl");
+        let first: Value = serde_json::from_str(fs::read_to_string(&path).unwrap().trim()).unwrap();
+        assert_eq!((&first["family"], &first["from"], &first["ok"]), (&json!("chatgpt"), &json!("local"), &json!(false)));
+        assert_eq!(first["reason"].as_str().unwrap().chars().count(), REASON);
+        fs::write(&path, vec![b'\n'; MAX as usize + 1]).unwrap();
+        event(&dir, &client, Origin::Cloud, "connected", None);
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 1);
+        assert!(dir.join("logs/mcp.old.jsonl").exists());
+    }
+}

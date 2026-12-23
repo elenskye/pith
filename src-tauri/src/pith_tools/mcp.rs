@@ -7,16 +7,16 @@ use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine_core::tool::Detail;
 use serde_json::{Value, json};
 
-use super::{Client, Ctx, Family, Origin, access, call, engine, spec};
+use super::{Client, Ctx, Family, Origin, access, call, calls, engine, spec};
 use crate::{AppState, Studio, common::err, paths};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_chat、pith_save_skill 把笔记、对话摘要和技能存进 Studio；写法在各工具的说明里，整理脉、Scripts 的规矩用 pith_skills 读。存笔记后看返回的 similar，是同一件事就合并（pith_merge_notes），推翻旧的就标取代（pith_supersede）。引原文先用 pith_read_source 核对，带上 P 号、页码和段落号。";
+const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_chat、pith_save_skill 把笔记、对话摘要和技能存进 Studio；写法在各工具的说明里，整理脉、Scripts 的规矩用 pith_skills 读。存笔记后看返回的 similar，是同一件事就合并（pith_merge_notes），推翻旧的就标取代（pith_supersede）。存的时候没收到结果，用同样的内容再存一次，存过的会认回，不会重复。引原文先用 pith_read_source 核对，带上 P 号、页码和段落号。";
 
 pub(crate) fn instructions() -> String {
     format!("{INSTRUCTIONS}\n引擎工具的文件参数：本机可用绝对路径或 Studio 相对路径，云端只认 Studio 里的文件。\n{}\n{}", engine::WRITE_NOTE, engine::MATHPIX_NOTE)
@@ -202,7 +202,15 @@ fn serve_at_interval<R: BufRead, W: Write + Send>(
                 Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
                 Err((code, message)) => error(id, code, &message),
             };
-            send(&output, &reply)?;
+            if let Err(e) = send(&output, &reply) {
+                if let Ok(state) = &state {
+                    calls::event(&state.paths.root, &client, Origin::Local, "reply_lost", Some(&format!("{method}：{e}")));
+                }
+                return Err(e);
+            }
+        }
+        if let Ok(state) = &state {
+            calls::event(&state.paths.root, &client, Origin::Local, "closed", None);
         }
         drop(stop);
         Ok(())
@@ -220,7 +228,28 @@ pub(super) fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
+/// 两个入口共用：办一件，连上和工具调用记进日志
 pub(crate) fn request(
+    state: &AppState,
+    catalogs: &engine::Catalogs,
+    origin: Origin,
+    client: &mut Client,
+    method: &str,
+    params: &Value,
+    listed: Option<&mut Listed>,
+) -> Result<Value, (i32, String)> {
+    let since = Instant::now();
+    let result = answer(state, catalogs, origin, client, method, params, listed);
+    let root = &state.paths.root;
+    match method {
+        "tools/call" => calls::call(root, client, origin, params["name"].as_str().unwrap_or("?"), since, &result),
+        "initialize" => calls::event(root, client, origin, "connected", result.as_ref().err().map(|(_, e)| e.as_str())),
+        _ => {}
+    }
+    result
+}
+
+fn answer(
     state: &AppState,
     catalogs: &engine::Catalogs,
     origin: Origin,
@@ -272,7 +301,7 @@ pub(crate) fn request(
                     "title": rendered.title,
                     "description": rendered.description,
                     "inputSchema": rendered.params,
-                    "annotations": {"readOnlyHint": !access::writes(spec), "openWorldHint": spec.effects.network}
+                    "annotations": access::annotations(spec)
                 })
             }).collect();
             if let Some(catalog) = catalogs.get(client.family) {

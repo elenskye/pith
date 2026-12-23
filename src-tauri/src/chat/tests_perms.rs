@@ -971,7 +971,7 @@ fn undo_round_reverses_repeated_studio_edits_and_skips_rotated_logs() {
     let third = note(Some(&first.id), "第三稿");
     let row = |id: &str, entry: &str| json!({"id":id,"tool":"pith_save_note","summary":"存笔记","undoable":true,"undo":{"kind":"studio","entry":entry}});
     let newest = state.with_db(|c| store::add_message_id(c, &fx.conv, "pith",
-        &json!({"changes": [row("second", &second.log_id), row("third", &third.log_id)]}), NOW)).unwrap();
+        &json!({"changes": [row("second", second.log_id.as_deref().unwrap()), row("third", third.log_id.as_deref().unwrap())]}), NOW)).unwrap();
     let files = crate::project::read::Files::new(vec![(root.clone(), true)]);
     let current = crate::project::undo::Recorder::new(data, "p-older", vec![root]);
     let last_step = || state.with_db(|c| store::last_step(c, &fx.conv));

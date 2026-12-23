@@ -14,6 +14,7 @@
 | `search.db` | 派生，ATTACH 成 `search`：文献库、原文层、PDF、Studio 的索引，脉的线的原样写法。删了重建；结构变了加 `SEARCH_VERSION`，不写 migration |
 | `pdf-text.db` | 派生但识别贵，ATTACH 成 `pdftext`，按文件 SHA-256 存每页的字。和 `search.db` 分开，免得重建索引丢识别结果；结构变了加 `VERSION` 会整个清空重读 |
 | `cache/text/`、`chat-images/` | 抽出的正文、给模型看的页图，能从原件重做 |
+| `logs/` | 外部 Agent 的调用日志（[架构](architecture.md#pith-工具与-mcp)），不进备份 |
 | `snapshots/` | 项目和 Studio 的影子 git 仓库；撤回记录在 Studio 的 `.pith/log.jsonl` |
 | `agent/usage*` | 用量账本、在途占额和锁。不在库里：恢复旧备份不能抹掉花过的钱 |
 | `format/plans/`、`intake/` | 学校排版的计划；拖进来拿不到路径的入库文件暂存 |

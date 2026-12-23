@@ -197,6 +197,9 @@ fn errors_are_returned_even_if_a_tool_has_no_matching_declaration() {
             if kind == "rejected" {
                 assert_eq!(received.message, "拒绝原因");
             }
+            if kind == "failed" {
+                assert!(received.message.contains("内部错误"), "{}", spec.name);
+            }
         }
     }
 }

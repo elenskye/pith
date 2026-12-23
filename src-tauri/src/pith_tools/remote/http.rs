@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use super::super::{Client, Origin, engine, mcp};
+use super::super::{Client, Origin, calls, engine, mcp};
 use super::oauth::{self, Ask, Auth};
 use super::{Saver, lock};
 use crate::AppState;
@@ -417,6 +417,10 @@ impl Http {
             Reply::empty(403)
         };
         let ask = reply.ask.take();
+        if reply.status >= 400 {
+            let path = req.url.split('?').next().unwrap_or_default();
+            calls::refused(&state.paths.root, &req.method, path, reply.status, req.header("Authorization").is_some());
+        }
         respond(raw, reply, log);
         ask
     }

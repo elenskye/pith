@@ -43,6 +43,23 @@ pub(crate) fn writes(spec: &ToolSpec) -> bool {
     spec.effects.writes != Writes::None || super::LIBRARY_WRITES.contains(&spec.name.as_str())
 }
 
+/// 同样的参数再调一次，结果和只调一次一样：回话丢了可以放心重试
+const REPEATABLE: [&str; 4] = ["pith_save_note", "pith_save_skill", "pith_save_chat", "pith_supersede"];
+
+/// MCP 的工具标注。四样都写明：规范里 `destructiveHint` 不写就当真，客户端会把存笔记也当成破坏性操作去拦。
+/// 破坏性的只有撤不掉的，和文献库的合并、删除
+pub(crate) fn annotations(spec: &ToolSpec) -> serde_json::Value {
+    let name = spec.name.as_str();
+    let writes = writes(spec);
+    let lost = matches!(name, "pith_library_merge" | "pith_library_trash") || perms::managed(name) == Some(perms::Undo::None);
+    serde_json::json!({
+        "readOnlyHint": !writes,
+        "destructiveHint": writes && lost,
+        "idempotentHint": !writes || REPEATABLE.contains(&name),
+        "openWorldHint": spec.effects.network,
+    })
+}
+
 /// 没读设置时这一家开着的（工具箱的默认；App 里照设置取 [`enabled_tools`]）
 pub(crate) fn defaults(family: Family) -> Vec<&'static ToolSpec> {
     let saved = perms::Saved::new();

@@ -28,7 +28,8 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         &ctx.model(args),
         &ctx.state.local(),
     )?;
-    let mut text = format!("已存笔记 {} · `{}`", saved.id, saved.path);
+    let done = if saved.log_id.is_some() { "已存笔记" } else { "这篇存过，没有变化：笔记" };
+    let mut text = format!("{done} {} · `{}`", saved.id, saved.path);
     for warning in &saved.warnings {
         text.push_str(&format!("\n- {warning}"));
     }
@@ -54,7 +55,7 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         data: json!({
             "id": saved.id, "path": saved.path, "warnings": saved.warnings, "similar": similar,
         }),
-    }.with_log(ctx, Some(saved.log_id)))
+    }.with_log(ctx, saved.log_id))
 }
 
 pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
@@ -790,7 +791,7 @@ pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out {
         text,
         data: json!({ "id": keep, "path": saved.path, "changed": saved.changed, "warnings": saved.warnings }),
-    }.with_log(ctx, Some(saved.log_id)))
+    }.with_log(ctx, saved.log_id))
 }
 
 pub(super) fn supersede(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
