@@ -459,7 +459,8 @@ const bareUrl: Construct = {
         };
         if (within(from, memo.run)) return known;
         const next: State = (code) => {
-          const ends = code === null || code <= 32 || code === 60 || URL_TAIL.test(String.fromCharCode(code));
+          // 不换行空格、全角空格这些也是空白（论文、Word 里粘来的）
+          const ends = code === null || code <= 32 || code === 60 || /\s/.test(String.fromCharCode(code)) || URL_TAIL.test(String.fromCharCode(code));
           if (s.length < 4 && ends) return nok(code);
           if (s.length === 4 && !/^(?:http|www\.)$/i.test(s)) return nok(code);
           if (ends) {

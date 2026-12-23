@@ -150,6 +150,16 @@ test("又长又没收尾的写法不卡：用时跟着长度走", () => {
   for (const s of ["\\(，", "$$ a\n"]) assert.ok(took(`${s.repeat(40_000 / s.length)}${s[0] === "$" ? "$$" : "\\)"}`) < 2000, `${s} 最后收了尾`);
 });
 
+test("裸网址碰到哪种空白都停，后面的字和网址各归各的", () => {
+  const seen = (body: string) => [all(body, "link").map((n) => n.url), plain(parse(body).root)];
+  for (const s of "\u00a0\u1680\u2000\u2003\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff") {
+    const name = `U+${s.charCodeAt(0).toString(16)}`;
+    const one = `见 https://a.com/1${s}Smith`, two = `https://a.com/1${s}https://b.com/2?q=3${s}www.c.com/4`;
+    assert.deepEqual(seen(one), [["https://a.com/1"], one], name);
+    assert.deepEqual(seen(two), [["https://a.com/1", "https://b.com/2?q=3", "http://www.c.com/4"], two], name);
+  }
+});
+
 test("前面有个太长的、没收尾的：后面的公式照认，网址照旧停在中文前", () => {
   const long = "a".repeat(7995);
   for (const [open, close] of [["\\(", "\\)"], ["\\[", "\\]"]]) {
