@@ -1,0 +1,103 @@
+{
+  "name": "pith_lab_read",
+  "title": "读实验",
+  "summary": "列出小实验，或读一个的声明、代码和检查结果",
+  "description": "不给 name 列出 Studio/WonderLab 里全部小实验；给 name 读这一个的 spec.json、canvas.js、检查结果和 rev。",
+  "details": "改实验前先读：rev 原样交给 pith_lab_write。检查结果是对磁盘上现在这两份的，没查过就当场查，要几秒。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "实验名（WonderLab 下的文件夹名），不填列出全部"
+      }
+    },
+    "required": []
+  },
+  "result": "不给 name：名字、标题、种类。给 name：rev、检查结果、spec、canvas。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "labs": {
+        "type": "array"
+      },
+      "name": {
+        "type": "string"
+      },
+      "rev": {
+        "type": "string"
+      },
+      "spec": {
+        "type": "string"
+      },
+      "canvas": {
+        "type": "string"
+      },
+      "passed": {
+        "type": "boolean"
+      },
+      "problems": {
+        "type": "array"
+      }
+    },
+    "required": []
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到这个实验。",
+      "hint": "用 pith_lab_read 不带参数列出实验名。",
+      "retry": false
+    },
+    {
+      "kind": "locked",
+      "message": "现在没法检查。",
+      "hint": "等一会再试；说要重开的就请用户重开客户端。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "没有写。",
+      "hint": "照原因改好再交。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio 或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {},
+      "expect": {
+        "contains": "实验"
+      }
+    },
+    {
+      "args": {
+        "name": "nobody"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    }
+  ]
+}

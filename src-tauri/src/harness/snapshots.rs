@@ -60,6 +60,12 @@ fn tool_snapshots_and_budgets() {
     for spec in loaded_specs.iter().filter(|s| decks.iter().any(|n| s["name"] == *n)) {
         assert!(weight(spec) <= 1000, "{} 单件超预算", spec["name"]);
     }
+    let mut with_labs = normal.clone();
+    let labs = ["pith_lab_read", "pith_lab_write"].map(str::to_string);
+    assert!(!definitions(normal.specs()).iter().any(|s| labs.iter().any(|n| s["name"] == *n)), "实验的两件按需加载");
+    assert!(with_labs.preload(&labs).is_empty());
+    let labs: Vec<Value> = definitions(with_labs.specs()).into_iter().filter(|s| labs.iter().any(|n| s["name"] == *n)).collect();
+    assert!(labs.len() == 2 && labs.iter().all(|s| weight(s) <= 1000), "实验的工具单件超预算：{:?}", labs.iter().map(weight).collect::<Vec<_>>());
     eprintln!("PPT 预带：{} 件 / {ppt_tokens} token", ppt_specs.len());
     let dir = crate::db::tests::temp_dir("tool-snapshots");
     let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
@@ -79,6 +85,7 @@ fn tool_snapshots_and_budgets() {
         ("reader", definitions(Toolbox::for_reader(pith, &saved).specs()), 0, 0),
         ("mcp_claude", outside, 0, 0),
         ("project_ppt_loaded", loaded_specs, 0, 0),
+        ("lab_loaded", labs, 0, 0),
     ];
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/harness/snapshots");
     let write = std::env::var_os("PITH_SNAPSHOT_WRITE").is_some();
@@ -121,7 +128,7 @@ fn tool_snapshots_and_budgets() {
 #[test]
 fn all_pith_tools_have_summaries() {
     let specs = crate::pith_tools::manifest();
-    assert_eq!(specs.len(), 44);
+    assert_eq!(specs.len(), 46);
     for spec in specs {
         assert!(spec.summary.as_ref().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 30 && !s.contains('\n')), "{}", spec.name);
     }

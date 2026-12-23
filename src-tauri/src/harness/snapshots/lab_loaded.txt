@@ -1,0 +1,44 @@
+[
+  {
+    "description": "不给 name 列出 Studio/WonderLab 里全部小实验；给 name 读这一个的 spec.json、canvas.js、检查结果和 rev。\n\n改实验前先读：rev 原样交给 pith_lab_write。检查结果是对磁盘上现在这两份的，没查过就当场查，要几秒。",
+    "name": "pith_lab_read",
+    "parameters": {
+      "properties": {
+        "name": {
+          "description": "实验名（WonderLab 下的文件夹名），不填列出全部",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "description": "把一个小实验（声明 spec 加受限的画布代码 canvas）写进 Studio/WonderLab。只做要动手调才看得懂的；事实清单、线性时间线、纯概念用文字或图。\n\n新建两份都给；改已有的带 rev，只交要改的那份。写之前跑一遍，有一处不过就整份不写。\n\nspec：\napi 1 · title · kind：tune 调参、steps 分步、rounds 推演 · goal · intent {vars:[参数 id], expect} · seed?\nparams 1–12 个 {id 小写字母开头、无连字符, label, type,…}：slider、stepper（整数）{min,max,step,default,unit?}，max−min 是 step 的整数倍；toggle {default}；choice {options:2–8 个 {value 文字, label}, default}\npresets? [{label, values}]\nsteps（2–12 步）[{text, marks?:[要高亮的 data-mark], values?:这步盖住的参数, hints?:由浅到深 ≤3 条}]\nrounds{default 一次跑几轮, max ≤500}\nanchor? [{ref:\"P12\"|\"W3\"|\"[[笔记编号]]\", quote}]，或 {attachment|file 编号, page, quote}\nassumptions ≥1 条 [{from:\"source\", text, anchor:第几条出处，从 1 起} | {from:\"simplified\", text}]\ninvariants 3–5 条 [{rule 人话, cases 1–8 个}]，程序拿 state 判：{values?, step?（从 0 起，默认最后一步）, round?（0 是开局，默认 rounds.default）, path:\"a.b.0\"（-1 是最后一个）, op,…}\nop：eq、approx、gt、gte、lt、lte 配 value 或 than（另一个路径）；between 配 min、max；sum（path 是一组数，或 paths）配 value 或 than；approx、sum 可带 tol；rises、falls 配 param、from?、to?\n\ncanvas：ES2020 经典脚本，顶层定义纯函数；没有 DOM、时钟、异步、console，函数外不留会变的东西。\ntune、steps：compute(params, step) → state。rounds：init(params) 是第 0 轮，step(state, params, round) → 下一轮。state 是纯 JSON 对象。Math.random 按 seed 固定。\ndraw(state, view) → '<svg viewBox=\"0 0 720 480\">…</svg>'，view 有 width、height、step、round。\nSVG 不用 style、image、use。颜色只用 none、currentColor、url(#id)、var(--lab-1…6)、var(--lab-text|muted|grid|axis|bg|accent)。\n元素上：data-mark=\"名\"；点一下 data-set=\"id=值\"；拖动 data-drag=\"id x|y 起点 终点\"（坐标对着 min、max）。\n可选 paint(ctx, state, view)：画在 SVG 下面，量大时用；ctx 只有路径、矩形、文字、平移旋转缩放（没有 measureText、渐变），颜色只写 var(--lab-…)，font 写 \"600 14px lab\"。",
+    "name": "pith_lab_write",
+    "parameters": {
+      "properties": {
+        "canvas": {
+          "description": "整份代码",
+          "type": "string"
+        },
+        "name": {
+          "description": "英文名，如 simpson-paradox；中文题目写在 spec.title",
+          "type": "string"
+        },
+        "rev": {
+          "description": "改已有的必填，从 pith_lab_read 抄",
+          "type": "string"
+        },
+        "spec": {
+          "description": "整份声明",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  }
+]

@@ -5,6 +5,7 @@ pub(crate) mod access;
 pub(crate) mod engine;
 mod format;
 pub(crate) mod library;
+mod labs;
 mod library_write;
 mod maps;
 pub(crate) mod mcp;
@@ -221,6 +222,16 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         "pith_web_map",
         include_str!("specs/pith_web_map.json"),
         web::map,
+    ),
+    (
+        "pith_lab_read",
+        include_str!("specs/pith_lab_read.json"),
+        labs::read,
+    ),
+    (
+        "pith_lab_write",
+        include_str!("specs/pith_lab_write.json"),
+        labs::write,
     ),
     (
         "pith_library_update",
@@ -478,6 +489,8 @@ enum Failure {
     Edited(String),
     Locked(String),
     ReportProblems(Vec<crate::reports::Problem>),
+    /// 实验没过检查：连续第几次、哪几处
+    LabProblems { tries: u32, problems: Vec<crate::lab::Problem> },
     Failed(String),
 }
 
@@ -584,6 +597,11 @@ fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
             Failure::Edited(reason) => ("edited", Some(reason), None),
             Failure::Locked(reason) => ("locked", Some(reason), None),
             Failure::ReportProblems(problems) => ("report_problems", None, Some(serde_json::json!({ "problems": problems }))),
+            Failure::LabProblems { tries, problems } => (
+                "not_passed",
+                Some(format!("没过检查，什么都没写（这个实验连续第 {tries} 次）。")),
+                Some(serde_json::json!({ "tries": tries, "problems": problems })),
+            ),
             Failure::Failed(reason) => {
                 eprintln!("{name} 执行失败：{reason}");
                 ("failed", None, None)
@@ -605,7 +623,7 @@ fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
         };
         ToolError {
             kind: kind.into(),
-            message: if matches!(kind, "rejected" | "edited" | "locked") {
+            message: if matches!(kind, "rejected" | "edited" | "locked" | "not_passed") {
                 detail.clone().unwrap_or_else(|| declared.message.clone())
             } else {
                 declared.message.clone()

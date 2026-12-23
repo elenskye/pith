@@ -13,6 +13,7 @@
 | [map.md](map.md) | XMind 兼容、存盘冲突、挂原文、AI |
 | [report.md](report.md) | 按章存稿、模板、排版、读回、审稿 |
 | [deck.md](deck.md) | 受控草稿、闸门、读回、交稿、撤销、改名 |
+| [lab.md](lab.md) | 小实验的正本、底线检查、检查器、沙箱 |
 | [word.md](word.md) | 引文、宏与安装、学校排版 |
 | [visual.md](visual.md) | 视觉约定、换配色、WebKit 的坑 |
 | [engine.md](engine.md) | 引擎接线、付费、本机识别 |

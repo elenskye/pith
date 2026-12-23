@@ -54,9 +54,9 @@
 1. 文件夹名用英文（规则 5），中文题目写在 `spec.json` 的 `title`。文件夹里只有 `spec.json`、`canvas.js` 两份正本，不放检查结果和快照。
 2. `WonderLab/` 不封（`studio::SEALED` 不动）。写走 `pith_lab_write`；能直接写本机文件的 Agent 绕过去也没用：**检查结果存在 Pith 的数据目录**，绑着两份文件的 SHA-256、`api` 和检查器的版本，实验文件夹里伪造不了。展示和导出用的就是检查过的那一份字节；记录没有、对不上或检查器升级了就当场重查，不过只显示目标和出错原因。检查结果是缓存，不进可撤的日志。
 3. 两份文件经 `notes::commit_files` 提交（它不挑扩展名）：调用方拿 Studio 写锁，以这一个实验的文件夹为快照根，只提交真的变了的文件（不然快照的变化集合对不上）。撤销现在只认 note、skill、map、deck、report、chat 六种（`notes/log.rs`），要加 `lab`。
-4. `spec.json`：`api`（从 1 起）、`title`、`kind`（`tune` / `steps` / `rounds`）、`goal`（一两句）、`intent`（核心变量、预期现象）、`anchor`（原文出处：文献库附件、本机文件、笔记三种都要能写，写法和笔记引原文一样）、`params`、`presets`、`steps`（每步的字、要高亮的标记、分级提示）、`assumptions`（每条标「原文」或「简化」）、`seed`、`invariants`（3–5 条）。没有参数、没有不变量的结构上就不收。
-5. **不变量是声明式的，由宿主判，不执行模型写的表达式**：每条是一句人话规则加若干用例；用例给一组参数（推演型再给跑几轮）、`state` 里的一个路径、一种比较（等于、约等于、大于、小于、介于、各项之和约等于、随某个参数单调）和容差。
-6. `canvas.js` 是经典脚本，只定义纯函数：`compute(params)` 交回能过 JSON 的 `state`；`draw(state, view)` 交回一段 SVG 字符串；推演型另有 `init(params)`、`step(state, params)`；要画大量元素时用 `paint(ctx, state, view)` 往离屏画布上画。不用 DOM、时钟、异步、`import`，语法上限 ES2020；`Math.random` 由运行器按 `seed` 换成带种子的，`Date`、`performance` 拿掉。`state` 的大小、推演的轮数有上限。
+4. `spec.json` 的格式（第 1 期定下，api 1）见 `docs/schema.md`「实验的文件」和 `src-tauri/src/lab/spec.rs`。
+5. **不变量是声明式的，由宿主判，不执行模型写的表达式**，比较的种类同上。
+6. `canvas.js` 是经典脚本，只定义纯函数，签名和运行器的约定同上；两边共用 `src/lab/runner.js`。
 
 ### 写入闸门
 
@@ -104,7 +104,7 @@
 
 ### 开工前
 
-- 第 1 期（可行性，先做）：调试版真窗口里放一个最小的沙箱 iframe 加 Worker，测死循环能终止重建；iframe 里直接调原生的 ipc 口（缺 key、错 key、坏 JSON）和 `fetch('ipc://…')`，没有命令被执行、不崩；主页面只加 `frame-src 'none'` 时 srcdoc 还能不能载、App 别处有没有用到 iframe（pdf.js、打印），不行就用 `on_navigation`；JSC 子进程在调试版和 `pnpm app:install` 出的正式构建里都能跑、kill 有效、启动要多久（不行换 `rquickjs`，登记 `THIRD_PARTY.md`）。另看笔记引原文的写法现在怎么存，`anchor` 照它。
+- 第 1 期的都测过了，调试版和正式构建都通：结论在 `docs/decisions/lab.md`，重测用 `scripts/lab-probe.sh`（`docs/testing.md`「实验沙箱探针」）。
 - 第 2 期：脚本用 nonce 或哈希放行时 blob Worker 还能不能起（小样用的是 `'unsafe-inline' blob:`）；SVG 每帧重建 1 千、5 千、2 万个节点各多慢，据此定上限；灾难性正则、超大 `sort` 时 `terminate()` 多久生效；导出件在 Chrome、Edge 的 `file://` 下 Worker 起不起得来（起不来的那家只有静态图，用 ASK 告诉站主）；侧栏图标从 Lucide 里挑几个给站主看。
 - 第 3 期：划词弹层加图标以后的样子；阅读器开新对话怎么带出处和选中的字（照 `aside/ReaderAi` 现成的）；卡 Rust 那一半怎么生成。
 - 第 4 期：第七种点的颜色要在 `pith` 方案里加，同步前先说一声（规则 9）；快照笔记的头部字段。
@@ -112,7 +112,6 @@
 
 ## 风险
 
-- **Pith 里可能和小样不一样**：页面来源是 Tauri 的自定义协议、主页面现在没有 CSP（`tauri.conf.json` 里是 `null`）、子进程是签过名的同一个可执行文件。正式构建没开 hardened runtime，JIT 不受限。所以第 1 期先测可行性。
 - **iframe 是新的不可信内容入口**：模型代码虽然只进 Worker，外壳自己的消息处理和 SVG 重建写错了就是口子；第 2 期专门测绕过。
 - **内存**：Worker 和 App 页面同一个进程，疯长挡不住，真被系统杀掉主界面会一起重载。检查器里先跑一遍能挡掉大半，剩下的不处理。
 - **导出件**在有的浏览器里可能起不了 Worker，那里只有静态图；不为它开主线程执行的口子。

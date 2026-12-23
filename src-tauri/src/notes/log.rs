@@ -235,6 +235,13 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
             }
             folder
         }
+        ("lab", Some(("WonderLab", _))) => {
+            let (folder, _) = entry.path.rsplit_once('/').ok_or("实验日志的位置有误。")?;
+            if folder == "WonderLab" || folder["WonderLab/".len()..].contains('/') {
+                return Err("实验日志的位置有误。".into());
+            }
+            folder
+        }
         ("chat", Some(("Chats", _))) => {
             let (folder, _) = entry.path.rsplit_once('/').ok_or("对话日志的位置有误。")?;
             if folder == "Chats" {
@@ -249,6 +256,13 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
         || !crate::studio_index::current(studio, tree).map_err(crate::common::err)?.is_some_and(|(_, m)| m.is_dir())
     {
         return Err("Studio 目录已变，撤不了这条日志。".into());
+    }
+    // 实验的两份是一对：后来只改了另一份的，单撤这一回会拼出没检查过的一对
+    if entry.kind == "lab" && entry.hashes.iter().any(|(rel, hash)| {
+        studio.abs(rel).filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024))
+            .and_then(|p| fs::read_to_string(p).ok()).map(|text| crate::kb::index::sig(&text)) != *hash
+    }) {
+        return Err("这个实验后来又改过，先撤后面那一回。".into());
     }
     // 子文件夹换成了软链接：撤回会写到链接指的地方去
     if round.files.iter().any(|f| linked_dir(&dir, &f.path)) {

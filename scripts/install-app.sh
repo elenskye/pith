@@ -23,8 +23,8 @@ SRC="target/release/bundle/macos/Pith.app"
 DST="/Applications/Pith.app"
 RUNNING="$DST/Contents/MacOS/"
 
-# The window app, not the `--mcp` helpers that AI clients keep open.
-window_open() { ps -axo args= | grep "^$RUNNING" | grep -v " --mcp" >/dev/null; }
+# The window app, not the `--mcp` helpers that AI clients keep open, nor a lab check that ends within seconds.
+window_open() { ps -axo args= | grep "^$RUNNING" | grep -v -e " --mcp" -e " --lab-check" >/dev/null; }
 
 if window_open; then
   osascript -e "quit app \"$DST\"" >/dev/null 2>&1 || true

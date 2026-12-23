@@ -64,6 +64,14 @@ Word 端到端：
 2. `prepare_e2e_library` 备好目录，`PITH_DATA_DIR` 指它开 Pith。端口和令牌在 `<目录>/service.json`：`curl -H "Authorization: Bearer <令牌>" http://127.0.0.1:<端口>/v1/ping`；宏协议 `POST /v1/word`，格式见 `src-tauri/src/word/bridge.rs` 文件头。
 3. 看排版：`bash scripts/word-pdf.sh <.docx> <输出目录>`，用 Mac Word 导出、逐页渲染。Word 是沙盒应用，第一次往某目录写会弹授权，所以固定一个输出目录。只渲染已有 PDF：`swift scripts/pdf-pages.swift <in.pdf> <输出目录>`。
 
+## 实验沙箱探针
+
+`bash scripts/lab-probe.sh`（调试版）、加 `--release`（正式构建）：打一份「Pith Check」在后台开着，测沙箱 iframe 里的 Worker、原生口子、断网、往外跳（`src/dev/labProbe.ts`），再用这份包的 `--mcp` 走一遍检查器，结果直接打印，测完自己删包。改了沙箱、CSP、Tauri 或 wry 的版本就跑一次。该看到的：
+
+- `control.changed` 是 false、别处的 `enabled` 都是 true（敲原生口子没有关掉开关）。
+- `watchdog.stuck` 是 timeout 而 `again` 是 8；`reach` 里除 `ipcPort`、`rtc`（iframe 主线程才有，Worker 里没有）、`popup`（`null`，没弹出来）外都是 blocked 或 undefined。
+- 「打到本机服务上的请求」是空的。
+
 ## MCP 和 Studio
 
 先用测试目录打开一次 GUI 建库，MCP 自己不建库。

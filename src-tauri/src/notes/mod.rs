@@ -539,8 +539,33 @@ thread_local! {
     pub(crate) static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
 }
 
+/// 用 `new` 换下 `target`：两个文件对调，再看换下来的是不是 `expected`，不是就换回去，核对和替换之间没有空当。
+/// 换完 `new` 那里是旧的那份。不支持对调的盘（exFAT、网盘）直接覆盖
+fn put_over(new: &Path, target: &Path, expected: &str) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
+    let (from, to) = (name(new)?, name(target)?);
+    // 两个路径在调用期间有效。
+    let swap = || if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    match swap() {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => return fs::rename(new, target),
+        result => result?,
+    }
+    if fs::read(new).is_ok_and(|old| old == expected.as_bytes()) {
+        return Ok(());
+    }
+    // 读不出也算不是；`new` 随后会被清掉，换下来的一定要放回去
+    swap().or_else(|_| fs::rename(new, target))?;
+    Err(std::io::Error::other("文件已被修改，请先读最新原文。"))
+}
+
 /// 调用方持有写锁。一回内写文件、记日志、同步索引；写或记日志失败时恢复原文件。
-pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], mut entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
+pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
+    commit_files_beside(data, studio, dir, writes, &[], entry, require_undo)
+}
+
+/// 同 [`commit_files`]；`beside` 是这回不改、但须和改的那份配成一对的文件（路径, 该有的字）：落盘后再核一遍，散列一起记进日志。
+pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], beside: &[(PathBuf, String)], mut entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
     for change in writes {
         studio.check_decks_write(&change.target)?;
         if let Some(old) = &change.old { studio.check_decks_write(old)?; }
@@ -554,6 +579,11 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         }
         if let Some(rel) = studio.rel(&change.target) {
             hashes.insert(rel, change.text.as_deref().map(crate::kb::index::sig));
+        }
+    }
+    for (path, text) in beside {
+        if let Some(rel) = studio.rel(path) {
+            hashes.insert(rel, Some(crate::kb::index::sig(text)));
         }
     }
     entry.hashes = hashes;
@@ -572,6 +602,11 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
 
     let stage = studio.root.join(".pith").join(format!(".write-{}", entry.id));
     fs::create_dir(&stage).map_err(|e| format!("建不了文件暂存目录：{e}"))?;
+    let paired = || {
+        let same = |(path, text): &(PathBuf, String)| path.symlink_metadata().is_ok_and(|m| m.is_file()) && fs::read_to_string(path).ok().as_ref() == Some(text);
+        let written = writes.iter().filter(|w| w.expected.is_some()).filter_map(|w| Some((w.target.clone(), w.text.clone()?)));
+        if beside.iter().all(same) && written.into_iter().all(|w| same(&w)) { Ok(()) } else { Err("文件已被修改，请先读最新原文。".to_string()) }
+    };
     let mut applied = 0;
     let mut adjacent = BTreeMap::new();
     let mut done = (|| {
@@ -599,7 +634,10 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
                 return Err(std::io::Error::other("文件已被修改，请先读最新原文。"));
             }
             if let Some(new) = adjacent.get(&i) {
-                fs::rename(new, &change.target)?;
+                match &change.expected {
+                    Some(Some(expected)) => put_over(new, &change.target, expected)?,
+                    _ => fs::rename(new, &change.target)?,
+                }
                 applied += 1;
                 continue;
             }
@@ -623,6 +661,7 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
     })().map_err(|e| {
         if e.kind() == ErrorKind::AlreadyExists { "目标文件已存在，请重试。".into() } else { format!("写不了文件：{e}") }
     }).and_then(|()| {
+        paired()?;
         let planned: HashSet<_> = writes.iter().flat_map(|w| w.old.iter().chain([&w.target]))
             .filter_map(|p| p.strip_prefix(dir).ok()?.to_str()).collect();
         entry.round = shot.as_ref().and_then(undo::StudioWrite::capture).filter(|r| {
@@ -655,6 +694,8 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         {
             return Err("文件已被修改，请先读最新原文。".into());
         }
+        // 拍完快照以后才变的
+        paired()?;
         log::append(&mut journal, &entry)
     });
     for new in adjacent.values() {

@@ -5,6 +5,8 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--mcp") => pith_lib::mcp_main(),
+        // 实验的检查器：只算，不开窗口、不碰数据（`lab::check`）
+        Some("--lab-check") => pith_lib::lab_check_main(),
         Some("--mcp-http") => {
             let addr = args.next();
             let result = match addr.as_deref() {

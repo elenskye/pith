@@ -514,3 +514,17 @@ fn hard_linked_log_is_refused() {
     fs::remove_file(studio.root.join(".pith/log.jsonl")).unwrap();
     log::open(&studio).unwrap().write_all(b"{}\n").unwrap();
 }
+
+/// 核对和替换之间没有空当：换下来的不是预期那份就换回去
+#[test]
+fn a_file_changed_at_the_last_moment_is_put_back() {
+    let dir = temp_dir("notes-put-over");
+    let (new, target) = (dir.join("new"), dir.join("target"));
+    for (there, ok) in [("旧的", true), ("别人刚存的", false)] {
+        fs::write(&new, "新的").unwrap();
+        fs::write(&target, there).unwrap();
+        assert_eq!(super::put_over(&new, &target, "旧的").is_ok(), ok);
+        assert_eq!(fs::read_to_string(&target).unwrap(), if ok { "新的" } else { there });
+        assert_eq!(fs::read_to_string(&new).unwrap(), if ok { there } else { "新的" });
+    }
+}

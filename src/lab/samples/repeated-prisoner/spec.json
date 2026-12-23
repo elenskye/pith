@@ -1,0 +1,40 @@
+{
+  "api": 1,
+  "title": "重复囚徒困境",
+  "kind": "rounds",
+  "goal": "看清重复博弈里合作怎么维持、一次手滑又怎么把它毁掉。",
+  "intent": { "vars": ["me", "you", "noise"], "expect": "以牙还牙对背叛只亏第一轮；两边都以牙还牙时，一次手滑会引出一长串报复。" },
+  "params": [
+    { "id": "me", "label": "我的策略", "type": "choice", "options": [
+      { "value": "tft", "label": "以牙还牙" }, { "value": "grim", "label": "一次不忠永不原谅" }, { "value": "coop", "label": "总是合作" }, { "value": "defect", "label": "总是背叛" }
+    ], "default": "tft" },
+    { "id": "you", "label": "对方的策略", "type": "choice", "options": [
+      { "value": "tft", "label": "以牙还牙" }, { "value": "grim", "label": "一次不忠永不原谅" }, { "value": "coop", "label": "总是合作" }, { "value": "defect", "label": "总是背叛" }
+    ], "default": "defect" },
+    { "id": "noise", "label": "手滑的概率", "type": "slider", "min": 0, "max": 0.2, "step": 0.01, "default": 0 }
+  ],
+  "presets": [
+    { "label": "互相以牙还牙", "values": { "you": "tft" } },
+    { "label": "加一点手滑", "values": { "you": "tft", "noise": 0.05 } }
+  ],
+  "rounds": { "default": 30, "max": 200 },
+  "assumptions": [
+    { "from": "simplified", "text": "收益固定为 5、3、1、0，不打折扣，两边都不知道哪轮结束。" }
+  ],
+  "seed": 7,
+  "invariants": [
+    { "rule": "开局谁都没有分", "cases": [
+      { "round": 0, "path": "score.me", "op": "eq", "value": 0 },
+      { "round": 0, "path": "score.you", "op": "eq", "value": 0 }
+    ] },
+    { "rule": "以牙还牙对永远背叛，只亏第一轮", "cases": [
+      { "round": 1, "path": "score.you", "op": "eq", "value": 5 },
+      { "round": 30, "path": "score.me", "op": "eq", "value": 29 },
+      { "round": 30, "path": "score.you", "op": "eq", "value": 34 }
+    ] },
+    { "rule": "同样的策略、不手滑，两边得分相等", "cases": [
+      { "values": { "you": "tft" }, "path": "score.me", "op": "eq", "than": "score.you" },
+      { "values": { "you": "tft" }, "path": "score.me", "op": "eq", "value": 90 }
+    ] }
+  ]
+}

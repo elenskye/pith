@@ -17,6 +17,7 @@
 | `snapshots/` | 项目和 Studio 的影子 git 仓库；撤回记录在 Studio 的 `.pith/log.jsonl` |
 | `agent/usage*` | 用量账本、在途占额和锁。不在库里：恢复旧备份不能抹掉花过的钱 |
 | `format/plans/`、`intake/` | 学校排版的计划；拖进来拿不到路径的入库文件暂存 |
+| `lab/` | 实验的检查记录 `checks/`（按内容认，最多 500 份）、连续没过几次 `tries.json`、检查器的两个位置锁。都能删 |
 | `Trash/` | 只在非正式版：永久删除的原件放这里（正式版进系统废纸篓） |
 
 ### Studio
@@ -31,6 +32,7 @@
 | `Chats/Pith/`、`Chats/<家>/` | 前者是对话全文（`conversations.path`，头部字段看 `chat/export.rs`），后者是外部各家的摘要（头部字段看 `pith_save_chat`） |
 | `Notes/` | 见[笔记](decisions/data.md#笔记) |
 | `Reports/<名>/`、`Decks/<名>/`、`Maps/<名>/` | 一个文件夹一份，格式见下面三节。`Decks/` 只有受控层能写 |
+| `WonderLab/<名>/` | 一个实验一个文件夹，格式见[实验的文件](#实验的文件) |
 | `Projects/` | 新项目的默认位置，不进索引；项目根的 `.pith/project.json` 记着项目 `uid` |
 | `.pith/log.jsonl` | 写入和撤回的日志；超过 4 MiB 轮转，只留一份旧的，更早的撤不了 |
 | `.pith/placed.json` | Pith 放过的内置文件（路径 → SHA-256），用来分清旧版内置和站主自己的同名文件，见[模板](decisions/report.md) |
@@ -74,6 +76,21 @@
   - 最近 5 版交稿和最近 5 份丢弃的草稿留着，供撤销。
 
 为什么这样存见[演示文稿的决定](decisions/deck.md)。
+
+### 实验的文件
+
+文件夹里只有 `spec.json`、`canvas.js` 两份正本，合规的样例在 `src/lab/samples/`。每一项收什么、最多多少以 `lab/spec.rs` 为准，给模型看的写法在 `pith_tools/specs/pith_lab_write.json`。代码里不容易看出的约定（都归 `api: 1`）：
+
+- **参数的值**：数归到档上，第 `k` 档是 `min + k × step`，四舍五入到 `min`、`step` 里较长的小数位（JS 用 `toFixed`），`max − min` 须是 `step` 的整数倍。交给画布的一组是：默认值 → 盖上站主调的（或预设、用例写的）→ 停在某一步时盖上那一步的 `values`。步骤的 `values` 不带到别的步，也不改站主调的。
+- **步骤和轮次**：`step` 从 0 起，每步都从 `compute(params, step)` 独立重算。推演型 `init` 是第 0 轮，`step(state, params, round)` 的 `round` 从 1 起；改参数、切预设、重置都从 `init` 重演。`rounds.default` 是一次跑几轮，`rounds.max` 是硬上限。
+- **`state`**：每次交回先核对（没有 `NaN`、`undefined`、函数，不是 Promise），再过一遍 JSON，下一次收到的是过了 JSON 的新对象；`draw`、`paint` 改它不影响后面。
+- **随机**：`Math.random` 是 mulberry32，每次调用前由 `seed`、用途（算、画、铺底、载入）重置，算的再加轮次，和之前调过什么无关。画和铺底各轮同一串，随机摆的位置不会一轮一跳。
+- **不变量的比较**：`approx`、`sum` 的容差默认 1e-6；`rises`、`falls` 在 `from` 到 `to` 之间均匀取最多 9 档，一路不降（不升）且首尾有差别，相邻两个差不过 1e-12（相对）的算一样。用例里写的、扫的参数不能是那一步盖住的。取不到的路径、类型不对都算没过。用例没写 `step` 看最后一步，没写 `round` 看第 `rounds.default` 轮。
+- **`paint` 的 `ctx`** 不是真画布，是运行器给的一层：只有列出的方法和属性，颜色和 SVG 写法一样，由外壳经 `setup` 的 `look` 换成现在的色值。
+- **画布里的交互**：`data-set="参数=值"`；`data-drag="参数 x|y 起点 终点"`，坐标是 viewBox 单位，两头对着参数的 `min`、`max`，可以反着，不能相等。
+- **出处 `anchor`**：`ref` 和笔记引原文同一写法（`P12`、`W3`、双链）；还没切段的 PDF 写 `attachment` 或 `file` 编号加物理页码。`assumptions` 的 `anchor` 是第几条出处，从 1 起。
+
+`src/lab/svg.json` 是 SVG 的白名单，检查器和界面重建时照同一张；它的正则只用 Rust 和 JS 都认的写法。为什么这样定见[小实验的决定](decisions/lab.md)。
 
 ## 表的地图（53 张）
 

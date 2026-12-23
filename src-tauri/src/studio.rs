@@ -16,8 +16,8 @@ pub const HOME_KEY: &str = "studio.home";
 const RETIRED: [&str; 3] = ["project.home", "model.vertex.project", "model.vertex.location"];
 
 /// 骨架：启动时、换位置时确保在
-pub const SKELETON: [&str; 17] =
-    ["Library", "Sources", "Notes", "Reports", "Decks", "Maps", "Chats", "Chats/Claude", "Chats/ChatGPT", "Chats/Gemini", "Chats/Muse", "Chats/Pith", "Skills", "Scripts", "CLI", "Projects", "LLM"];
+pub const SKELETON: [&str; 18] =
+    ["Library", "Sources", "Notes", "Reports", "Decks", "Maps", "WonderLab", "Chats", "Chats/Claude", "Chats/ChatGPT", "Chats/Gemini", "Chats/Muse", "Chats/Pith", "Skills", "Scripts", "CLI", "Projects", "LLM"];
 
 /// 受保护目录：不能当项目文件夹，也不能当入库来源盯着
 pub const SEALED: [&str; 5] = ["Library", "Sources", "LLM", "CLI", "Decks"];
@@ -65,6 +65,10 @@ impl Studio {
     /// 演示文稿
     pub fn decks(&self) -> PathBuf {
         self.root.join("Decks")
+    }
+    /// 小实验：`WonderLab/<名>/`（`crate::lab`）
+    pub fn lab(&self) -> PathBuf {
+        self.root.join("WonderLab")
     }
     /// 新建项目默认放这里
     pub fn projects(&self) -> PathBuf {

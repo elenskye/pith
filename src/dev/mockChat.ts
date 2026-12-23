@@ -382,7 +382,7 @@ function refReply(refs: ChatRef[]): Turn | null {
 }
 
 /** 记 Studio 日志的写（和 Rust 的 `perms::managed` 里 Studio 那几件一样）：普通对话的「撤销这一回」撤它们 */
-const STUDIO_WRITES = /^(deck_draft|pith_deck_(write|publish|style)|pith_save_(note|skill|chat)|pith_merge_notes|pith_supersede|pith_map_(edit|patch)|pith_report_(write|typeset))$/;
+const STUDIO_WRITES = /^(deck_draft|pith_deck_(write|publish|style)|pith_save_(note|skill|chat)|pith_merge_notes|pith_supersede|pith_map_(edit|patch)|pith_lab_write|pith_report_(write|typeset))$/;
 
 /** 普通对话说「撤销」：撤最近一条回答里写进 Studio 的几行（后写的先撤；和 `undo_round` 一样） */
 function studioUndoReply(c: Chat, text: string): Turn | null {

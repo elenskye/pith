@@ -2,37 +2,46 @@
 
 > 每轮开发结束更新（`CLAUDE.md` 规则 1）。只写当前状态：做过的看 `ROADMAP.md` 和 git，规矩在 `docs/`。要站主验收的在云端画布（`CLAUDE.md` 规则 3）。
 
-## 现在（2026-12-22）
+## 现在（2026-12-23）
 
-**3.5.2 做完了**（补丁版，钉引擎 `v1.6.0`），正式版已装：修 3.5.1 留下的已知问题，替站主把能验的验完，文档和验收清单重新整理。
+**3.6.0 第 1 期做完了**（可行性、文件、检查器、工具），没装正式版（照规则 7 等最后一期），版本号还是 3.5.2。正式版装着 3.5.2，钉引擎 `v1.6.0`。
 
-**3.6.0（WonderLab）、3.7.0（学术研究）的计划写好了，还没开工**（2026-12-23，只动了文档）：分期在 `ROADMAP.md`「接下来」，每版的简报在 `docs/brief-3.6.0.md`、`docs/brief-3.7.0.md`，经 Codex Astra High 审过一轮、意见已并入。`CLAUDE.md` 规则 9 里 WonderLab 另起 Atelier 方案的约定照站主的决定删了。
+- 外部 Agent 和对话能用 `pith_lab_read`、`pith_lab_write` 读写 `Studio/WonderLab/<名>/` 里的实验，写之前在子进程里跑一遍，不过就整份退回。**还打不开、看不见**：外壳和实验页是第 2 期。
+- 格式见 `docs/schema.md`「实验的文件」，为什么见 `docs/decisions/lab.md`，接线见 `docs/architecture.md`「小实验」。
 
-## 3.5.2 改了什么
+## 自己定了什么
 
-- **导图**：正在改字时外部（MCP、AI）来了新版，那个主题的字在画面上消失，已修（`src/tmap/editor.ts`）。
-- **本机服务**：换 Studio 时只停 Pith 这次起的那个进程（进程号加启动时间都对得上才停），不再经 `llmctl.sh stop`；起服务时不再把别的线程的管道漏给常驻服务。
-- **技能撤销**：先撤文件、再写设置，不在 Git 那一步占着库；后一步没成可以再撤一次补上。
-- **Studio**：恢复原件没放成时清掉新建的空文件夹；用户把内置文件换成自己的只读文件时，升级会先留一份再换。
-- **Word 外直改**：没有注码的注里只有 Zotero 域也逐注报；`verify` 一次列全问题、按位置核对。取文献库、排版出错时 `/v1/docx/verify` 回 `ok: false` 的报告，不再报错。
-- **MCP**：有的客户端（如 Claude Code）只看结构化数据，引擎写工具存到哪（`saved`）、空着搜列出的材料（`note`）也放进去；`pith-review`、`pith-maps` 两份技能按外部客户端实跑补了几句。
-- **本机 MCP**：设置页「接入」给的是直接启动 App 的命令，不再是「文稿」里的脚本（Claude 桌面版会被 macOS 拦）。
-- **模型编号**：客户端报什么就记什么（只统一小写、去日期和 `@渠道`），没报才写 `unknown`；以前对不上写死的名单就丢成 `unknown`。
-- **云端 MCP**：认 Gemini 的回跳地址，刷新令牌对它不轮换；设置页 Gemini 那行改成 Mac 版的 Local MCP 入口，复制的是命令。
-- **附件按钮**：输入框 `/` `@` 后面一枚曲别针，弹系统对话框选文件，和拖进来走同一套核对（`chat_attach_pick`）。
-- **排版认附件**：`pith_format_*` 认 `ATT-n`；附进来的论文在项目和 Studio 之外时，结果写进 `Studio/Projects/Formatted/`。
-- **文件夹改英文**：`Projects/Formatted/`、`Projects/Pith Engine/`、`Skills/pith-format/specs/`（和里面的 `.trash/`）；规范文件夹启动时自动改名，同名的不盖。
-- **内置技能**：只换过图标的照样跟新版，图标留着（以前会停在旧版）。
-- **装正式版**：客户端正连着的 `--mcp` 进程不再挡安装；数据库结构变了才要先退客户端（`scripts/install-app.sh`）。
-- **验收驱动**：月上限默认 $5（`PITH_ACCEPT_BUDGET`）。
+- 参数种类加了 `choice`（站主定）；出处 `anchor` 可空（站主定）。
+- 推演型 `init` 算第 0 轮；分步型的 `compute` 多收一个 `step`，每步独立重算；步骤的 `values` 只盖那一步，不累积。
+- `paint` 拿到的是一层统一的画笔，不是真画布：只有有限的方法，颜色只收 `var(--lab-…)`。
+- 主页面加了 `frame-src 'none'`（`index.html`）：拦住沙箱往外跳；现在别处没用 iframe。
+- `notes::commit_files` 改已有文件时，交了预期内容的改用原子对调（`put_over`），核对和替换之间没有空当；笔记那几样也走这条。
+- 装正式版的脚本不把 `--lab-check` 子进程当成开着的窗口。
 
 ## 测试
 
-`tsc`、前端 214 项、`ENGINE_BIN=$HOME/.local/bin/engine cargo test --workspace`（主包 1224 过、30 ignore，其余包全过；别的会话同时跑同名 `engine` 时识别测试会失败，把 `engine` 复制成别的名字再指 `ENGINE_BIN`）、`cargo clippy --workspace --all-targets -- -D warnings`：全过。
+`ENGINE_BIN=$HOME/.local/bin/engine pnpm check`（前端 214 项、主包 1247 过、31 ignore，其余包全过）、`cargo clippy --workspace --all-targets -- -D warnings`、`bash scripts/lab-probe.sh --release`（真窗口沙箱加打好的包里的检查器）：全过。简报里「做完的标志」逐条有测试（`src-tauri/src/lab/tests.rs`、`src-tauri/tests/lab_mcp.rs`）。
 
-真窗口、真客户端（测试数据）走过：升级到 41 版和自动备份；设置七页；`.bib` 附件；曲别针选文件（能读的进输入框，不能读的提示）；外部 Claude 存笔记、取代、整理脉、存对话、英文报告（排版、站主改过先读回、出 v2）、演示稿（换主题、PowerPoint 开着时拦、改字挪框改字号后读回）、画导图、审稿和处理修订；MCP 改条目后 ⌘Z；导图冲突稿、边改边刷新、改完马上退出、布局开关；真模型对话带联网和对峙；脉页；和柚儿园同时开时向量、重排各只有一份，Pith 退出不影响它；真 Word 里脚注加尾注的 Zotero 转换和编号、局部保护下 Refresh 报错后的收尾。
+没测的：调试版的沙箱探针是在 `index.html` 写死 `frame-src` 之前跑的（那时由探针临时加上），之后只在正式构建里重跑过；`scripts/install-app.sh` 改的那一处没有真装过；没有让真模型写过实验（第 5 期）。
+
+代码经 Codex Astra High 设计、代码各审一次，25 条代码意见都核过，没全改的三条（写到一半崩溃、撤销那一瞬、复制后同号）在下面「已知的」。
+
+## 留给审核看的
+
+- 沙箱探针在调试版和正式构建里的结果（`bash scripts/lab-probe.sh [--release]`）：Worker 死循环按设的 1 秒叫停、几毫秒重建；iframe 里敲原生口子（缺 key、错 key、坏 JSON、对象）没有命令被执行；断网；往 http 和 `data:` 跳都被拦；没有请求打到本机服务。
+- `src-tauri/src/lab/check.rs`、`src/lab/runner.js` 是底线所在，值得再细看。
 
 ## 已知的、没做的
+
+3.6.0：
+
+- 两份文件写到一半崩溃（两次替换之间，毫秒级）会留下新旧各一份：读的时候整对重查，查得出来；旧的那份在 `.pith/.write-<日志号>/`。
+- 撤销时核对完另一份到真撤之间，外部再改仍可能拼出没查过的一对（同上，读时查得出来）。
+- 在访达里复制实验文件夹，两份同一个 `id`；改名以后日志、快照怎么跟：第 4 期定。
+- 出处写笔记双链的只查写法，不查在不在。
+- 手写的 SVG 白名单只有检查器一头在用，界面照它重建和两头对照的测试在第 2 期。
+
+3.5.2 留下的：
 
 - 排版认附件、文件夹改名、技能图标只有单元测试，没在真窗口走过；曲别针一次选几个文件也是（后台控制多选不了）。
 - Claude 桌面版和云端都还没接过（在画布里）；ChatGPT、Codex、Gemini（本机和云端）、Muse 站主都接通了。
@@ -44,8 +53,8 @@
 
 ## 下一轮
 
-站主说开工以后，从 3.6.0 第 1 期开始（一期一个 Opus 会话，`ROADMAP.md`「每版怎么做」）：先读 `docs/brief-3.6.0.md`，把「开工前」第 1 期那几条实测完再动手。开工先读一遍画布的进度。
+站主说「进入下一期」后做 3.6.0 第 2 期（外壳和沙箱），一期一个 Opus 会话：先读 `docs/brief-3.6.0.md`、`docs/schema.md`「实验的文件」、`docs/decisions/lab.md`，把「开工前」第 2 期那几条测完再动手。开工先读一遍画布的进度。
 
-- 定计划时做的 WKWebView 小样（Worker、死循环、CSP、原生消息口）是裸的 WKWebView，不是 Pith；结论记在简报「实测和调研得到的」，前两期要在调试版和正式构建里重测。
+- Worker 照检查器的顺序用 `src/lab/runner.js`：求值它 → `setup`（带 `look`：`--lab-…` 现在的色值和 `--lab-sans`）→ `canvas.js` → `bind`；每帧先清空画布再 `paint`。三份样例在 `src/lab/samples/`。
 - 3.7.0 第 2、4 期要用的真报告样本在 `local/samples/real-dedu/`、`real-aigc/`：含站主真名和论文原文，不进 Git、不进测试夹具、不交给外部子代理。
 - 引擎 1.7.0 发了以后由引擎那边的会话来改钉、接图片和音频的工具，算进当时在做的这一版。

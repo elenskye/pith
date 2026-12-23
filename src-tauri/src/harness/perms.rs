@@ -83,7 +83,7 @@ pub fn managed(name: &str) -> Option<Undo> {
         "pith_report_readback" | "pith_deck_readback" => None,
         n if crate::pith_tools::LIBRARY_WRITES.contains(&n) => Some(Undo::Library),
         "pith_save_note" | "pith_save_skill" | "pith_save_chat" | "pith_merge_notes"
-        | "pith_supersede" | "pith_map_edit" | "pith_map_patch" | "pith_report_write"
+        | "pith_supersede" | "pith_map_edit" | "pith_map_patch" | "pith_lab_write" | "pith_report_write"
         // 排版只新建一版 Word，记 Studio 日志；Word 没动过才撤得掉（`reports::undo_typeset`）
         | "pith_report_typeset" | "deck_draft" | "pith_deck_write" | "pith_deck_publish" | "pith_deck_style" => Some(Undo::Studio),
         n => crate::pith_tools::spec(n).filter(|s| crate::pith_tools::access::writes(s)).map(|_| Undo::None),

@@ -57,7 +57,7 @@ fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
     let view = serde_json::to_value(view).unwrap();
     assert_eq!(view["families"][0]["slug"], "pith");
     let titles: Vec<_> = view["groups"].as_array().unwrap().iter().map(|g| g["title"].as_str().unwrap()).collect();
-    assert_eq!(titles, ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网"]);
+    assert_eq!(titles, ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网", "实验"]);
     let rows: Vec<&serde_json::Value> = view["groups"].as_array().unwrap().iter().flat_map(|g| g["tools"].as_array().unwrap()).collect();
     assert_eq!(rows.len(), crate::pith_tools::manifest().len() + 3, "每个工具都归了类");
     let init = view["groups"][1]["tools"].as_array().unwrap().last().unwrap();

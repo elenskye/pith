@@ -123,7 +123,7 @@ struct Group {
 }
 
 /// 各类的名字，按设置页里的顺序
-const GROUPS: [&str; 6] = ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网"];
+const GROUPS: [&str; 7] = ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网", "实验"];
 
 /// 工具归哪一类（`GROUPS` 里的下标）：按名字的前缀分，剩下的是脉
 fn group_of(name: &str) -> usize {
@@ -134,6 +134,7 @@ fn group_of(name: &str) -> usize {
         n if n.starts_with("pith_map_") => 3,
         n if n.starts_with("pith_report_") || n.starts_with("pith_format_") || n.starts_with("pith_deck") || n == "deck_draft" => 4,
         n if n.starts_with("pith_web_") => 5,
+        n if n.starts_with("pith_lab_") => 6,
         _ => 0,
     }
 }

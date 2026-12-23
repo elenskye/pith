@@ -26,6 +26,7 @@ mod graph;
 mod harness;
 mod import;
 mod kb;
+mod lab;
 mod library;
 mod local;
 mod maps;
@@ -66,7 +67,14 @@ use std::sync::atomic::Ordering;
 use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+pub use lab::check_main as lab_check_main;
 pub use pith_tools::mcp::mcp_main;
+
+/// 集成测试（`tests/`）用：把一个空的数据目录建好，等于打开过一次 Pith
+#[doc(hidden)]
+pub fn prepare_data(dir: &std::path::Path) {
+    drop(AppState::init(paths::DataPaths::new(dir.to_path_buf())));
+}
 pub use pith_tools::remote::mcp_http_main;
 pub use studio::Studio;
 pub use app_state::AppState;

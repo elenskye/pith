@@ -1,0 +1,40 @@
+{
+  "api": 1,
+  "title": "辛普森悖论",
+  "kind": "tune",
+  "goal": "看清每个分组里都占优的一方，合起来怎么会输：差别在各组的人数占比，不在录取率。",
+  "intent": { "vars": ["aEasy", "bEasy"], "expect": "甲多报难的系、乙多报容易的系时，合计的高低反过来；两边占比一样就不反。" },
+  "params": [
+    { "id": "aEasy", "label": "甲报容易系的占比", "type": "slider", "min": 0, "max": 1, "step": 0.05, "default": 0.2 },
+    { "id": "bEasy", "label": "乙报容易系的占比", "type": "slider", "min": 0, "max": 1, "step": 0.05, "default": 0.8 },
+    { "id": "edge", "label": "甲在每个系的优势", "type": "slider", "min": 0, "max": 0.3, "step": 0.01, "default": 0.1 }
+  ],
+  "presets": [
+    { "label": "占比一样", "values": { "aEasy": 0.5, "bEasy": 0.5 } },
+    { "label": "全反过来", "values": { "aEasy": 0, "bEasy": 1 } }
+  ],
+  "assumptions": [
+    { "from": "simplified", "text": "只有两个系，录取率不随报名人数变。" },
+    { "from": "simplified", "text": "甲在两个系的优势一样大。" }
+  ],
+  "seed": 1,
+  "invariants": [
+    { "rule": "甲在每个系的录取率都更高", "cases": [
+      { "path": "depts.0.a", "op": "gt", "than": "depts.0.b" },
+      { "path": "depts.1.a", "op": "gt", "than": "depts.1.b" }
+    ] },
+    { "rule": "默认占比下合计反过来", "cases": [
+      { "path": "total.a", "op": "lt", "than": "total.b" },
+      { "path": "total.a", "op": "approx", "value": 0.38 },
+      { "path": "total.b", "op": "approx", "value": 0.52 }
+    ] },
+    { "rule": "占比一样或恰好打平都不算反", "cases": [
+      { "values": { "aEasy": 0.5, "bEasy": 0.5 }, "path": "reversed", "op": "eq", "value": false },
+      { "values": { "aEasy": 0.05, "bEasy": 0.1, "edge": 0.02 }, "path": "reversed", "op": "eq", "value": false },
+      { "values": { "aEasy": 1, "bEasy": 1 }, "path": "total.a", "op": "gt", "than": "total.b" }
+    ] },
+    { "rule": "多报容易的系，合计录取率更高", "cases": [
+      { "path": "total.a", "op": "rises", "param": "aEasy" }
+    ] }
+  ]
+}

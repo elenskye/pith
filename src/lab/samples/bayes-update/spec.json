@@ -1,0 +1,41 @@
+{
+  "api": 1,
+  "title": "贝叶斯逐步更新",
+  "kind": "steps",
+  "goal": "看清一次阳性能把信念推多远，以及为什么先验很低时推不远。",
+  "intent": { "vars": ["prior", "hit", "alarm"], "expect": "同样的证据，先验越低后验越低；命中率和误报率一样时证据没有用。" },
+  "params": [
+    { "id": "prior", "label": "先验", "type": "slider", "min": 0.01, "max": 0.99, "step": 0.01, "default": 0.2 },
+    { "id": "hit", "label": "真有时阳性", "type": "slider", "min": 0, "max": 1, "step": 0.05, "default": 0.6 },
+    { "id": "alarm", "label": "没有时阳性", "type": "slider", "min": 0, "max": 1, "step": 0.05, "default": 0.2 }
+  ],
+  "steps": [
+    { "text": "还没有证据，信念就是先验。", "marks": ["prior"] },
+    { "text": "看到第一次阳性：真有的那块和误报的那块各剩多少，前者占的比例就是后验。", "marks": ["evidence", "posterior"], "hints": ["先比两块谁大。", "两块的长度是先验乘命中率、其余乘误报率。", "后验 = 左块 ÷ 两块之和。"] },
+    { "text": "再来一次阳性：上一步的后验当这一步的先验。", "marks": ["prior", "posterior"], "hints": ["这一步的先验和上一步的哪个数一样？"] },
+    { "text": "证据照旧，先验换成 1%：两次阳性以后还是不太信。", "marks": ["posterior"], "values": { "prior": 0.01 } }
+  ],
+  "assumptions": [
+    { "from": "simplified", "text": "给定真有（或没有），两次检测互不影响；命中率和误报率不变。" }
+  ],
+  "seed": 1,
+  "invariants": [
+    { "rule": "手算得出的后验", "cases": [
+      { "step": 0, "path": "posterior", "op": "eq", "value": 0.2 },
+      { "step": 1, "path": "posterior", "op": "approx", "value": 0.42857142857 },
+      { "step": 2, "path": "posterior", "op": "approx", "value": 0.69230769231 }
+    ] },
+    { "rule": "上一步的后验就是下一步的先验", "cases": [
+      { "step": 2, "path": "chain.2.before", "op": "eq", "than": "chain.1.after" }
+    ] },
+    { "rule": "命中率等于误报率时证据没有用", "cases": [
+      { "step": 2, "values": { "hit": 0.2 }, "path": "posterior", "op": "approx", "than": "prior" }
+    ] },
+    { "rule": "不可能出现的证据不拿来更新", "cases": [
+      { "step": 1, "values": { "hit": 0, "alarm": 0 }, "path": "possible", "op": "eq", "value": false }
+    ] },
+    { "rule": "先验越高后验越高", "cases": [
+      { "step": 1, "path": "posterior", "op": "rises", "param": "prior" }
+    ] }
+  ]
+}

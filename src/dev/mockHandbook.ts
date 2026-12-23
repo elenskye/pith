@@ -57,12 +57,14 @@ const PITH_TOOLS = [
   ["pith_library_merge", "合并重复", 0],
   ["pith_library_trash", "移进回收站", 0],
   ["pith_library_complete", "补全条目", 0],
+  ["pith_lab_read", "读实验", 0],
+  ["pith_lab_write", "写实验", 0],
 ] as const;
 
 const CHAT_WRITES = [["chat_preset", "换预设"], ["project_init", "起项目"], ["deck_draft", "改演示草稿"]] as const;
 const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_read"];
 const LIBRARY_WRITES = new Set(["pith_library_update", "pith_library_tag", "pith_library_collect", "pith_library_merge", "pith_library_trash", "pith_library_complete"]);
-const AUTO = new Set([...LIBRARY_WRITES, "chat_preset", "pith_save_note", "pith_save_skill", "pith_save_chat", "pith_merge_notes", "pith_supersede", "pith_map_edit", "pith_map_patch", "pith_report_write", "deck_draft", "pith_deck_write", "pith_deck_publish", "pith_deck_style"]);
+const AUTO = new Set([...LIBRARY_WRITES, "chat_preset", "pith_save_note", "pith_save_skill", "pith_save_chat", "pith_merge_notes", "pith_supersede", "pith_map_edit", "pith_map_patch", "pith_lab_write", "pith_report_write", "deck_draft", "pith_deck_write", "pith_deck_publish", "pith_deck_style"]);
 const ASK_ONLY = new Set(["project_init", "pith_format_spec", "pith_format_plan", "pith_format_apply", "pith_report_typeset", "pith_report_templates"]);
 
 const PAID = new Set(["pith_web_search", "pith_web_paper", "pith_web_citations", "pith_web_paper_pdf", "pith_web_crawl", "pith_web_map"]);
@@ -82,8 +84,8 @@ const chat: PithToolRow[] = CHAT_WRITES.map(([name, title]) => ({
   name, title, paid: false, cells: [{ family: "pith", enabled: true, calls: 0, level: AUTO.has(name) ? "auto" : "ask", auto: AUTO.has(name) }],
 }));
 
-/** 六类，和后端 pith_tools/access.rs 的 GROUPS、group_of 一样分：按名字的前缀，剩下的是脉 */
-const GROUPS = ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网"];
+/** 七类，和后端 pith_tools/access.rs 的 GROUPS、group_of 一样分：按名字的前缀，剩下的是脉 */
+const GROUPS = ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网", "实验"];
 const CHAT_GROUP = ["pith_save_chat", "pith_unsorted_chats", "pith_save_skill", "pith_skills", "chat_preset", "project_init"];
 const groupOf = (name: string) =>
   CHAT_GROUP.includes(name) ? 1
@@ -91,6 +93,7 @@ const groupOf = (name: string) =>
   : name.startsWith("pith_map_") ? 3
   : name.startsWith("pith_report_") || name.startsWith("pith_format_") || name.startsWith("pith_deck") || name === "deck_draft" ? 4
   : name.startsWith("pith_web_") ? 5
+  : name.startsWith("pith_lab_") ? 6
   : 0;
 
 export function pithToolsMatrix(command: string): PithToolsMatrix {
