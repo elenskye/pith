@@ -248,7 +248,7 @@
     }
   },
   {
-    "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence（高、中、低）；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文最多 800 词。交回相似笔记编号。待办、问卷也用它存（form），写法读技能 pith-forms。",
+    "description": "存或改一篇有依据的 Studio 笔记，一篇一事。YAML 必填 claim、confidence（高、中、低）；正文必有「结论」「依据」或 Conclusion、Evidence。中文最多 1200 字、英文 800 词。交回相似笔记编号。待办、问卷也用它存，写法读技能 pith-forms。",
     "name": "pith_save_note",
     "parameters": {
       "properties": {
