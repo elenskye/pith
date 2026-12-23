@@ -5,6 +5,7 @@
 `pnpm check`。它不含 clippy，另跑 `cargo clippy --workspace --all-targets`，要 0 警告。
 
 - 真调用引擎的测试要一个不比编进 Pith 的旧的 `engine`：在 agent-engine 编好 release 版，`ENGINE_BIN=<agent-engine>/target/release/engine pnpm check`。确实没有才设 `PITH_SKIP_ENGINE_TESTS=1`。
+- 认字的几条（`kb`、`pdf` 里）报「没取到字」：先看是不是别的程序占着系统的神经引擎（`ps` 里 AppleNeuralEngine 很忙）。每次重编都要等它给新程序编模型，等不到就当没认出来；闲了单独重跑。
 - 快照测试要 git；没有的设 `PITH_SKIP_GIT_TESTS=1`。
 
 ## 约定
@@ -80,6 +81,7 @@ Word 端到端：
 先用测试目录打开一次 GUI 建库，MCP 自己不建库。
 
 - 本机：`PITH_DATA_DIR=<测试目录> <pith 路径> --mcp`，标准输入逐行发 JSON-RPC：`initialize`（带 `clientInfo.name`，按它认家）、`notifications/initialized`、`tools/list`、`tools/call`。退出 GUI 后再试一次。
+- 真客户端：`codex exec` 加 `-c 'mcp_servers.pith.command="<pith 路径>"' -c 'mcp_servers.pith.args=["--mcp"]' -c 'mcp_servers.pith.env={PITH_DATA_DIR="<测试目录>"}' -c 'mcp_servers.pith.required=true' -c 'mcp_servers.pith.default_tools_approval_mode="approve"'`：盖掉站主配置里连正式版的那条，只对这一次有效。不写 `required`，工具可能赶不上第一轮。调了什么看 `<测试目录>/logs/mcp.jsonl`。
 - 云端：`PITH_DATA_DIR=<测试目录> <pith 路径> --mcp-http 127.0.0.1:<端口>`，不要隧道，配对自动同意。脚本走 OAuth 登记、授权、换令牌（回调设在 `127.0.0.1`），再带 Bearer 向 `/mcp` 发 `initialize`，后面的请求带返回的 `Mcp-Session-Id`。
 - 盯文件：在测试 Studio 里加、改名、删笔记，用 ⌘K 查；往盯着的入库文件夹放夹具，从别的屏回文献库看列表。
 
