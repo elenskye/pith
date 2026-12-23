@@ -39,7 +39,7 @@ pub use caller::*;
 pub use files::*;
 
 /// 要的 `engine` 最低版本
-pub const MIN_VERSION: &str = "1.6.0";
+pub const MIN_VERSION: &str = "1.7.0";
 /// `pdf_read` 一次最多附几张页图（1.3.2 起 8 张）
 pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
