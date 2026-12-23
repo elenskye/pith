@@ -37,7 +37,7 @@ use crate::gateway::{Part, Provider};
 use crate::harness::ask::{Answer, AskCard, Picked};
 use crate::harness::perms::Level;
 
-const SCENES: [&str; 11] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research", "attach", "decks"];
+const SCENES: [&str; 13] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research", "attach", "decks", "labs", "forms"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
 fn ok<T>(what: &str, r: Result<T, String>) -> T {
@@ -1089,6 +1089,85 @@ impl Driver {
         assert_eq!(std::fs::read(version(1)).unwrap(), edited, "撤销动了 v1");
         self.note(format!("撤销以后：v2 没了，草稿 {draft_after}"));
     }
+
+    /// 小实验（3.6.0）：三类各做一个、写成了能打开；一条线性时间线该拒做
+    fn labs(&self) {
+        let asks = [
+            ("tune", "做成实验：“基础概率很低时，即使检测很准，阳性的人里真得病的也可能是少数。”\n\n出处：一段讲医学检测的笔记，没有别的原文。"),
+            ("steps", "做成实验，一步一步推给我看：蒙提霍尔问题里，为什么换门赢的概率是三分之二。"),
+            ("rounds", "做成实验，让我跑起来看：每个人只有一点点「不想当少数」的偏好，棋盘上的人搬来搬去，最后却高度隔离（谢林模型）。"),
+        ];
+        let written = |uid: &str| self.calls(uid).iter().filter(|c| c.name == "pith_lab_write" && !c.error).count();
+        for (kind, text) in asks {
+            let uid = self.start(text, None, None);
+            self.round_log(&uid);
+            self.not_error(&uid);
+            let calls = self.calls(&uid);
+            let tries = calls.iter().filter(|c| c.name == "pith_lab_write").count();
+            self.expect(written(&uid) >= 1, &format!("{kind}：写成了一个实验（交了 {tries} 次）"));
+            if let Some(c) = calls.iter().rfind(|c| c.name == "pith_lab_write" && !c.error) {
+                let name = c.input["name"].as_str().unwrap_or_default();
+                let path = self.state().studio().root.join("WonderLab").join(name).join("spec.json");
+                let spec: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("实验没落盘")).unwrap();
+                self.note(format!("{kind}：{name}「{}」，类别 {}，不变量 {} 条，交了 {tries} 次", spec["title"], spec["kind"], spec["invariants"].as_array().map_or(0, Vec::len)));
+                self.expect(spec["kind"] == kind, &format!("类别是 {kind}"));
+            }
+            println!("{}", self.reply_text(&uid));
+        }
+        let uid = self.start("做成实验：1765 年珍妮机，1769 年瓦特改良蒸汽机，1807 年富尔顿的汽船，1825 年第一条铁路。", None, None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        self.expect(written(&uid) == 0, "线性的时间线没做成实验");
+        println!("{}", self.reply_text(&uid));
+    }
+
+    /// 待办、问卷（3.6.0）：写出来 → 站主勾、填 → 接着问读得回
+    fn forms(&self) {
+        let notes = self.state().studio().root.join("Notes");
+        let find = |form: &str| {
+            std::fs::read_dir(&notes).into_iter().flatten().flatten().map(|e| e.path())
+                .find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.lines().any(|l| l.trim() == format!("form: {form}"))))
+        };
+        let uid = self.start("把这份清单存成 Pith 的待办：搬家前要退租、改地址、约搬家公司；搬家当天要抄水电表、交钥匙。退租 2027 年 1 月 10 日前办完。", None, None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        let todo = find("todo");
+        self.expect(todo.is_some(), "写出一份待办");
+        if let Some(path) = todo {
+            let text = std::fs::read_to_string(&path).unwrap();
+            println!("{text}");
+            assert!(text.matches("- [ ] ").count() >= 5, "五件事没写全");
+            let done: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with("- [ ] ")).take(2).collect();
+            std::fs::write(&path, done.iter().fold(text.clone(), |t, l| t.replacen(l, &l.replacen("[ ]", "[x]", 1), 1))).unwrap();
+            self.say(&uid, "我在 Pith 里勾了几件，还剩哪几件？", None);
+            self.round_log(&uid);
+            self.not_error(&uid);
+            self.expect(self.calls(&uid).iter().any(|c| c.name == "pith_read" && !c.error && c.output.contains("[x]")), "重新读了勾过的那份");
+            println!("{}", self.reply_text(&uid));
+        }
+        let uid = self.start("我要定一个读书笔记模板：记什么、多长、怎么归类、怎么复习，这几件互相有关。出一份 Pith 问卷给我填。", None, None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        let survey = find("survey");
+        self.expect(survey.is_some(), "写出一份问卷");
+        if let Some(path) = survey {
+            let text = std::fs::read_to_string(&path).unwrap();
+            println!("{text}");
+            // 每题勾第一个选项，再交
+            let mut fresh = false;
+            let filled: Vec<String> = text.lines().map(|l| {
+                if l.starts_with("### ") { fresh = true; }
+                if fresh && l.starts_with("- [ ] ") { fresh = false; return l.replacen("[ ]", "[x]", 1); }
+                l.to_string()
+            }).collect();
+            std::fs::write(&path, filled.join("\n").replacen("form: survey", "form: survey\nsubmitted: 2026-12-23 12:00", 1)).unwrap();
+            self.say(&uid, "我填好了，照我选的说说模板怎么定。", None);
+            self.round_log(&uid);
+            self.not_error(&uid);
+            self.expect(self.calls(&uid).iter().any(|c| c.name == "pith_read" && !c.error && c.output.contains("[x]")), "读回了填好的问卷");
+            println!("{}", self.reply_text(&uid));
+        }
+    }
 }
 
 /// 读一份 .pptx（进程里的引擎）
@@ -1208,6 +1287,8 @@ fn real_app_acceptance() {
             "research" => d.research(),
             "attach" => d.attach(),
             "decks" => d.decks(),
+            "labs" => d.labs(),
+            "forms" => d.forms(),
             _ => unreachable!(),
         }
         d.end();

@@ -29,6 +29,8 @@
 - 模型的代码只进沙箱 iframe 里的 Worker。iframe 主线程死循环会把整个窗口卡死，Worker 不会，`terminate()` 后几十毫秒内重建可用。
 - iframe 里够得着原生的 `messageHandlers.ipc`，靠 Tauri 的 invoke key 挡：缺 key、错 key、坏 JSON 都没有命令被执行。
 - 外壳的脚本、样式按哈希放行，照样起得了 blob Worker；`eval` 和行内 `style` 都不行，要改样式只能走 CSSOM。
+- Worker 和 App 页面是同一个进程，内存疯长挡不住：检查器先跑一遍能挡掉大半，剩下的不处理，真被系统杀掉主界面会一起重载。
+- 不另开 WebView 放实验：公开接口没有「页面无响应」的回调，强杀内容进程是私有的，嵌进主窗口还要 Tauri 的 `unstable`。
 - iframe 自己的 CSP 挡不住它把自己跳到外网，所以主页面有一条 `frame-src 'none'`（`index.html`）：srcdoc 照常载入，往 http、`data:` 跳都被拦。App 别处要用 iframe 时会撞上它。
 
 ## 外壳
