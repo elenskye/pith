@@ -11,7 +11,7 @@ import { LabFrame } from "./LabFrame";
 import { LabLibrary } from "./LabLibrary";
 
 const lastKey = "pith.lab.last";
-/** 别的页点名要开的（App.tsx 的 openLab 写）：只用一次，不在了就照旧开上次那个 */
+/** 别的页点名要开的实验编号（App.tsx 的 openLab 写）：只用一次 */
 const requestKey = "pith.lab.request";
 
 /** 没过检查的，后端把这两份交成 null */
@@ -48,7 +48,11 @@ export default function LabScreen() {
           settled = true;
           const wanted = sessionStorage.getItem(requestKey);
           sessionStorage.removeItem(requestKey);
-          setName([wanted, localStorage.getItem(lastKey)].find(has) ?? null);
+          // 点名的不在了（撤了、删了）就停在一览，别拿上次那个顶替
+          const asked = list.find((lab) => lab.id === wanted)?.name ?? null;
+          if (wanted !== null && asked === null) say.current("这个实验不在了。");
+          const last = localStorage.getItem(lastKey);
+          setName(wanted !== null ? asked : has(last) ? last : null);
         }
       } catch (error) {
         if (!gone && !settled) say.current(String(error));

@@ -237,6 +237,11 @@ fn split_icon(text: &str) -> Option<(String, String)> {
     (!icon.is_empty()).then(|| (icon, format!("{}{}", &text[..at], &text[at + line.len()..])))
 }
 
+/// 内置那份的 SHA-256，和 [`on_disk`] 一样不算图标那一行
+fn plain_sha(content: &str) -> String {
+    zotero_import::util::sha256_hex(split_icon(content).map_or(content.to_string(), |(_, rest)| rest).as_bytes())
+}
+
 fn on_disk(class: &Path, name: &str) -> Result<OnDisk, String> {
     use std::io::ErrorKind;
     let dir = class.join(name);
@@ -312,6 +317,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
         ("pith-format", include_str!("../pith_tools/skills/pith-format.md")),
         ("pith-ppt", include_str!("../pith_tools/skills/pith-ppt.md")),
         ("pith-maps", include_str!("../pith_tools/skills/pith-maps.md")),
+        ("pith-lab", include_str!("../pith_tools/skills/pith-lab.md")),
         (
             "pith-review",
             include_str!("../pith_tools/skills/pith-review.md"),
@@ -327,7 +333,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
     let class = studio.skills();
     let plan = |seeded: &[String]| -> Result<Vec<(Seed, OnDisk)>, String> {
         skills.iter().map(|(name, content, key)| {
-            let builtin = zotero_import::util::sha256_hex(content.as_bytes());
+            let builtin = plain_sha(content);
             let disk = on_disk(&class, name)?;
             Ok((seed_action(name, &builtin, seeded_entry(seeded, key), &disk), disk))
         }).collect()
@@ -370,7 +376,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
                 if !write_seed_if(studio, name, &text, still)? {
                     continue;
                 }
-                Some(zotero_import::util::sha256_hex(content.as_bytes()))
+                Some(plain_sha(content))
             }
         };
         seeded.retain(|e| e != key && !e.strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with('|')));

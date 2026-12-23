@@ -3,6 +3,7 @@ import { KINDS, createProject, onRemoved, projects } from "./mockProject";
 import { handbook, handbookHandlers, levelOf, skillFiles } from "./mockHandbook";
 import { chatPreset, hasPreset, presetWindow } from "./mockModel";
 import { mockBookPosition, mockBookSources, mockBookSummary } from "./mockBook";
+import { mockLabWrite } from "./mockLab";
 import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind, MapHit, MapSource, PassageAt, ReadingState } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
@@ -816,6 +817,20 @@ function withChanges(beats: Beat[], changes: ChatChange[]): Beat[] {
   return [...beats, ...changes.map((change, i) => ({ at: (at[i + 1] ?? at[at.length - 1] ?? 0) + 120, change }))].sort((a, b) => a.at - b.at);
 }
 
+/** 点名 pith-lab（阅读器里划词来的）：写成一个实验，回答下面一张点得开的卡 */
+function labReply(c: Chat, command: string | null): Turn | null {
+  if (command !== "pith-lab") return null;
+  const change: ChatChange = { id: uid("chg"), tool: "pith_lab_write", summary: "写实验", undoable: true, undone: false, lab: { id: uid("lab"), name: "why-the-total-flips", title: "合起来为什么会反过来" } };
+  changeLog.set(change.id, { conv: c.uid, change, step: {}, undo: mockLabWrite(change.lab!.id, change.lab!.name, change.lab!.title) });
+  const turn = scripted(
+    [{ agent: "think", text: "想了想" }, { agent: "read", text: "读了技能「做小实验」" }, { agent: "save", text: "写实验" }, { agent: "write", text: "写好了" }],
+    ["先把「甲报容易系的占比」往右拖：两个系里甲都占优，合起来却输；拖到和乙一样多，反转就没了。简化的一处：只有两个系，录取率不随报名人数变。"],
+    { changes: [change] },
+  );
+  const at = turn.beats.find((b) => b.step?.agent === "save")!.at + 120;
+  return { ...turn, beats: [...turn.beats, { at, change }].sort((a, b) => a.at - b.at) };
+}
+
 /** 走到哪了：停在闸门上时不往前走 */
 const elapsed = (sim: Sim) => (sim.ask ? Math.min(Date.now() - sim.started, sim.ask.at) : Date.now() - sim.started);
 
@@ -946,7 +961,7 @@ const say = (c: Chat, text: string, command: string | null = null, refs: ChatRef
   let next = Math.max(0, ...earlier.map((r) => Number(r.uid.slice(4)))) + 1;
   refs = refs.map((r) => r.kind === "file" ? { ...r, uid: earlier.find((a) => a.path === r.path)?.uid ?? `ATT-${next++}` } : r);
   c.messages.push({ position: nextPos(c), author: "you", body: { text, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
-  const { beats, body, after, ask }: Turn = refReply(refs) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? workReply(c, text) ?? spendReply(text) ?? reply(text);
+  const { beats, body, after, ask }: Turn = refReply(refs) ?? labReply(c, command) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? workReply(c, text) ?? spendReply(text) ?? reply(text);
   sims.set(c.uid, { conv: c.uid, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();

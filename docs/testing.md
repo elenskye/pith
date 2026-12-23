@@ -66,11 +66,14 @@ Word 端到端：
 
 ## 实验沙箱探针
 
-`bash scripts/lab-probe.sh`（调试版）、加 `--release`（正式构建）：打一份「Pith Check」在后台开着，测沙箱 iframe 里的 Worker、原生口子、断网、往外跳（`src/dev/labProbe.ts`），再用这份包的 `--mcp` 走一遍检查器，结果直接打印，测完自己删包。改了沙箱、CSP、Tauri 或 wry 的版本就跑一次。该看到的：
+`bash scripts/lab-probe.sh`（调试版）、加 `--release`（正式构建）：打一份「Pith Check」开在最前面约二十秒（别挡住它，被挡住的窗口定时器会越压越慢，测不完），测沙箱 iframe 里的 Worker、原生口子、断网、往外跳（`src/dev/labProbe.ts`），再用这份包的 `--mcp` 走一遍检查器，结果直接打印，测完自己删包。改了沙箱、CSP、Tauri 或 wry 的版本就跑一次。该看到的：
 
 - `control.changed` 是 false、别处的 `enabled` 都是 true（敲原生口子没有关掉开关）。
 - `watchdog.stuck` 是 timeout 而 `again` 是 8；`reach` 里除 `ipcPort`、`rtc`（iframe 主线程才有，Worker 里没有）、`popup`（`null`，没弹出来）外都是 blocked 或 undefined。
+- 真外壳：`shellText` 里几个口子都是 undefined 并且就绪，`shellBad` 画不出来，`shellRunaway` 停得下来，`shellWorstGapMs`（主线程最长卡多久）在几百毫秒以内。
 - 「打到本机服务上的请求」是空的。
+
+外壳在 `?mock` 里看：实验页有三份样例，加 Runaway（调到 7 就死循环）和一份没过检查的。改了共用的 SVG 白名单，两头对照的例子在 `src/lab/svg-cases.json`。
 
 ## MCP 和 Studio
 

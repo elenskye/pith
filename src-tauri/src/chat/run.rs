@@ -540,6 +540,7 @@ fn chat_env<'a>(
             message: Mutex::new(resume.map(|r| r.message)),
             label: main.model.label.to_string(),
             toolbox,
+            earlier: Mutex::new(None),
         }),
         undo,
         pen: Mutex::new(None),
@@ -636,6 +637,9 @@ fn run_harness(
         _ => None,
     };
     let resume = patched.as_ref().or(resume);
+    if let (Some(g), Some(old), Some(r)) = (&env.gate, old, resume) {
+        *held(&g.earlier) = Some((old.clone(), r.clone(), settled_row.clone()));
+    }
     // 对峙 Hook 的开关（设置 › Agent）：关着时系统提示不加那一条、循环不退回、不限 auditor 次数
     let confront = crate::agent::confront(state);
     let system = prompt::system_chat(instructions, toolbox, general, layer.as_deref(), confront);

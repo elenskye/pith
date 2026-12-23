@@ -769,7 +769,7 @@ exit "$status"
         let view = Arc::new(Mutex::new(LiveView::default()));
         let signal = Arc::new(Mutex::new(None));
         env.gate = Some(ChatGate { conv: "deck".into(), view: view.clone(), signal: signal.clone(),
-            message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox });
+            message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox, earlier: Default::default() });
         let other = crate::Studio::new(dir.join("other"));
         other.ensure().unwrap();
         let switched = std::thread::scope(|s| {
@@ -1218,7 +1218,7 @@ exit "$status"
         let signal = Arc::new(Mutex::new(None));
         env.gate = Some(ChatGate {
             conv: "conv-uncovered".into(), view: view.clone(), signal: signal.clone(),
-            message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox,
+            message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox, earlier: Default::default(),
         });
         std::thread::scope(|s| {
             s.spawn(|| {

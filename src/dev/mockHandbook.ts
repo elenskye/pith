@@ -133,6 +133,7 @@ const manual = new Set<string>();
 const skills: HandbookSkill[] = [
   { name: "pith-format", title: "照规范排版", editable: true, icon: "ruler", auto: true, description: "提炼规范、出文档计划、应用排版", body: "# 照规范排版\n\n1. 用 pith_format_spec 提炼规范。\n2. 用 pith_format_plan 核对结构和预览。\n3. 用 pith_format_apply 排版副本。" },
   { name: "pith-curate", title: "整理 Studio", editable: true, icon: "", auto: true, description: "整理笔记和旧对话", body: "# 整理 Studio\n\n用 pith_search 核对已有笔记。" },
+  { name: "pith-lab", title: "做小实验", editable: true, icon: "tube", auto: true, description: "把抽象的机制做成能动手调的小实验", body: "# 做小实验\n\n先判断该不该做，再用 pith_lab_write 写。" },
   { name: "pith-maps", title: "画导图", editable: true, icon: "map", auto: true, description: "新建或修改导图", body: "# 画导图\n\n用 pith_map_read 读现有画布。" },
   { name: "pith-review", title: "修报告", editable: true, icon: "", auto: true, description: "核对报告稿件", body: "# 修报告\n\n用 pith_report_readback 核对 Word 中的改动。" },
   { name: "pith-scripts", title: "存脚本", editable: true, icon: "", auto: true, description: "会复用的脚本放 Scripts/", body: "# 存脚本\n\n一个脚本一个文件夹，带一份说明。" },

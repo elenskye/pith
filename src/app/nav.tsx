@@ -53,7 +53,7 @@ export type Nav = {
   /** 记下这张并进入导图页，调用前先确认打开请求仍有效。name 是 Maps/ 下的文件夹名。 */
   openMap: (name: string) => void;
   /** 同 openMap，进实验页。name 是 WonderLab/ 下的文件夹名。 */
-  openLab: (name: string) => void;
+  openLab: (id: string) => void;
   setSection: SetSection;
   openSettings: (s: SetSection) => void;
   openSource: (material: string, passage?: number | null) => void;

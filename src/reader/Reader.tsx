@@ -8,7 +8,7 @@
 //   新附件，存好就打开那一份；设密码另存到你选的地方。有密码的 PDF 打开时问密码，只在这次打开时记在内存里（pw）。
 // - 原文层的本机 PDF（file）：只看、记阅读位置，引用点开照样跳页亮段。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -27,6 +27,8 @@ import { AppMarks, EditorViewer, compactPlan, type AppMark, type AppMarkDraft, t
 import { api, type Annotation, type Copied, type CopyRequest, type PdfInfo, type ReadingState } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { ReaderAi, useReaderAiKeys } from "@/aside/ReaderAi";
+import { useNav } from "@/app/nav";
+import { LAB_SKILL, labAsk } from "@/lab/ask";
 import { useMutate, useUi } from "@/shared/ui";
 import { Menu, Select, type MenuEntry } from "@/shared/controls";
 import { COLORS, DEFAULT_COLOR, excerptForCopy, pageSpan } from "./colors";
@@ -65,6 +67,8 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
   const anns = useQuery({ queryKey: ["annotations", attachmentId], queryFn: () => api.annotationsList(attachmentId), enabled: !kb });
   const openSystem = () => void (file !== undefined ? api.kbFileOpen(file) : api.attachmentsOpen(attachmentId)).catch((e) => ui.notify(String(e), "error"));
   const ui = useUi();
+  const nav = useNav();
+  const qc = useQueryClient();
   const mutate = useMutate();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -508,13 +512,43 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
   };
 
   // ---- 第 5 期：另存成新附件、签名、密码 ----
+  const mayLeave = async () => !dirty || (await ui.confirm({ title: `丢掉没存的${[pending.signed && "签名", pending.form && "表单"].filter(Boolean).join("、")}？`, confirm: "丢掉", danger: true }));
   const onClose = async () => {
-    if (dirty && !(await ui.confirm({ title: pending.signed ? "丢掉没存的签名？" : "丢掉没存的表单？", confirm: "丢掉", danger: true }))) return;
-    close();
+    if (await mayLeave()) close();
+  };
+  const starting = useRef(false);
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+  /** 划的这段带着出处开一段新对话，点名 pith-lab，直接发出，跳过去 */
+  const makeLab = async (at: { text: string; page: number; last: number }) => {
+    setPopup(null);
+    if (starting.current || !doc.data || !(await mayLeave())) return;
+    starting.current = true;
+    const text = labAsk({
+      text: at.text, page: at.page, last: at.last, label: (n) => viewer.current?.label(n) ?? null,
+      title: doc.data.parent?.title || doc.data.title, source: file !== undefined ? `FILE-${file}` : `PDF-${attachmentId}`,
+    });
+    try {
+      const chat = await api.chatStart(text, null, LAB_SKILL);
+      qc.setQueryData(["chat", chat.uid], chat);
+      void qc.invalidateQueries({ queryKey: ["chats"] });
+      // 这中间自己关了阅读器：对话照样在跑，人不带走
+      if (!here.current) return;
+      close();
+      nav.openChat({ kind: "chat", uid: chat.uid });
+    } catch (e) {
+      ui.notify(String(e), "error");
+    } finally {
+      starting.current = false;
+    }
   };
   const onShowItem = async (id: number) => {
-    if (dirty && !(await ui.confirm({ title: "丢掉没存的签名、表单？", confirm: "丢掉", danger: true }))) return;
-    showItem(id);
+    if (await mayLeave()) showItem(id);
   };
   // 存好了：打开新的那一份（原来那份不动；不弹通知，标题栏已经换成新的那份）
   const opened = (r: Copied) => onOpenAttachment(r.id);
@@ -817,6 +851,7 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
             void copy(excerptForCopy(popup.text, popup.last > popup.page ? `${label(popup.page)}–${label(popup.last)}` : label(popup.page), popup.page - 1));
             setPopup(null);
           }}
+          onLab={() => void makeLab(popup)}
         />
       )}
     </div>

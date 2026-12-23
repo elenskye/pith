@@ -20,7 +20,8 @@ clean() {
 }
 trap clean EXIT
 codesign --force --deep -s - "$APP"
-open -g -n --env "PITH_DATA_DIR=$DATA" "$APP"
+# 要开在最前面：被挡住的窗口，系统把定时器越压越慢，测不完
+open -n --env "PITH_DATA_DIR=$DATA" "$APP"
 python3 - <<'PY'
 import http.server, sys, threading
 hits = []
@@ -49,7 +50,7 @@ timer.daemon = True
 timer.start()
 server.serve_forever()
 if late:
-    sys.exit("等了一分钟没有完")
+    sys.exit("一分多钟没有完：窗口被挡住了就再跑一次")
 PY
 pkill -f "$PWD/$APP/Contents/MacOS/" || true
 PITH_BIN="$PWD/$APP/Contents/MacOS/pith" cargo test -p pith --test lab_mcp -- --nocapture

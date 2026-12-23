@@ -4,12 +4,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::ChatEnv;
-use crate::chat::run::{LiveView, Signal, Slot, held, reply_body, save_reply};
+use crate::chat::run::{LiveView, Resume, Signal, Slot, held, reply_body, resumed, save_reply};
 use crate::chat::{body, numbers, store};
 use crate::harness::ask::{Answer, Gate};
+use crate::harness::perms::Row;
 use crate::harness::tools::Toolbox;
 use crate::harness::{self, AskCard, Asked, Ending};
 
@@ -22,6 +23,8 @@ pub struct ChatGate<'a> {
     pub message: Mutex<Option<i64>>,
     pub label: String,
     pub toolbox: &'a Toolbox,
+    /// 接着开的一回：停下那一回存的、补上的结果、那张卡做成的改动。再停在卡上时先并进去，不然存的那条只剩后半段
+    pub earlier: Mutex<Option<(Value, Resume, Option<Row>)>>,
 }
 
 impl ChatGate<'_> {
@@ -80,6 +83,10 @@ impl ChatEnv<'_> {
         o.waiting = true;
         o.ending = Ending::Asked;
         o.text = harness::answer_text(&o.turns, g.toolbox);
+        if let Some((old, r, row)) = held(&g.earlier).as_ref() {
+            o.changes.splice(0..0, row.clone());
+            o = resumed(old, r, o, g.toolbox);
+        }
         let now = crate::text::now_iso();
         let results = serde_json::to_value(gate.results).map_err(crate::common::err)?;
         let card = serde_json::to_value(gate.card).map_err(crate::common::err)?;

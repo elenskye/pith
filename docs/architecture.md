@@ -119,7 +119,9 @@
 - `pith_lab_write` 不拿锁先检查（最长二十几秒），过了才拿 Studio 写锁，重读两份逐字节比过再经 `notes::commit_files_beside` 一次提交；读回、展示、导出用的须是检查过的那一份字节（`lab::read` 交回的）。
 - 检查器是同一个可执行文件加 `--lab-check`，`main.rs` 在进 Tauri 之前分出去；窗口版和 `--mcp` 都这样起，同一个数据目录最多两个一起跑。标准输入断开它就自己退。App 更新后旧的 `--mcp` 进程会起到新版的检查器，版本对不上就请用户重开客户端。
 - 单元测试里它起的是测试程序自己（`lab::child::entry`），真的可执行文件由 `tests/lab_mcp.rs` 测。
-- `src/lab/runner.js` 由检查器和界面里的 Worker 共用，改了它旧的检查记录自动作废。格式见[实验的文件](schema.md#实验的文件)。
+- `src/lab/runner.js` 由检查器和界面里的 Worker 共用，改了它旧的检查记录自动作废。
+- 界面：`LabFrame` 把 `labDocument` 拼的整份文档放进沙箱 iframe；外壳的脚本和样式来自 Vite 插件的 `virtual:lab-shell`，改 `src/lab/shell/` 会热更新。父页面只收 `messages.ts` 核过的几种消息（会话号、大小、参数在不在范围）。
+- 从别处打开一个实验用 `nav.openLab(编号)`（认 `spec.json` 的 `id`，改了名也开得到）；对话里的卡靠 `harness::perms::Row.lab`。`Studio/WonderLab/` 变了发 `labs-changed`。格式见[实验的文件](schema.md#实验的文件)。
 
 ## Word
 

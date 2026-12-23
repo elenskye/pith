@@ -8,7 +8,7 @@ mod jsc;
 pub(crate) mod spec;
 mod svg;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -204,6 +204,7 @@ fn tries(data: &Path, studio: &Studio, name: &str, passed: bool) -> std::io::Res
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Brief {
+    pub id: String,
     pub name: String,
     pub title: String,
     pub kind: String,
@@ -222,7 +223,7 @@ pub(crate) fn list(studio: &Studio) -> Result<Vec<Brief>, LabError> {
         };
         let json: Value = pair.spec.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
         let text = |key: &str| json[key].as_str().unwrap_or_default().to_string();
-        out.push(Brief { title: text("title"), kind: text("kind"), name });
+        out.push(Brief { id: text("id"), title: text("title"), kind: text("kind"), name });
     }
     Ok(out)
 }

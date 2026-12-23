@@ -876,7 +876,8 @@ export type ChangeAnswer = { kind: "change"; checked: string[]; skipped?: boolea
 export type ChatAsked = { card: AskCard; callId: string; answer?: AskAnswer | ChangeAnswer | null; retired?: boolean };
 /** 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行；summary 是整句（「加减标签 · 改了 3 条」）；
  *  undoable：能不能撤（没改成什么的不能，不画「撤销」）；undone：撤过了 */
-export type ChatChange = { id: string; tool: string; summary: string; undoable: boolean; undone: boolean };
+/** lab：写成的是一个实验，画成点得开的卡 */
+export type ChatChange = { id: string; tool: string; summary: string; undoable: boolean; undone: boolean; lab?: { id: string; name: string; title: string } | null };
 /** 写的工具的权限（2.0.0 第 14 期）：never 模型看不到、ask 出改库卡、auto 直接做 */
 export type PermLevel = "never" | "ask" | "auto";
 /** Studio 的斜杠技能。 */
@@ -1118,7 +1119,7 @@ export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type LocalGraph = Graph & { center: string; lit: string[] };
 
 export type LabKind = "tune" | "steps" | "rounds";
-export type LabInfo = { name: string; title: string; kind: LabKind | null; modified: string };
+export type LabInfo = { id: string; name: string; title: string; kind: LabKind | null; modified: string };
 export type LabProblem = { file: string; line: number; message: string };
 /** 过了检查才有 spec、canvas（就是查过的那份字节）；没过只有标题、目标和问题 */
 export type LabDoc = { name: string; rev: string; title: string; goal: string; spec: string | null; canvas: string | null; problems: LabProblem[] };

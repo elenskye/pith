@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Strikethrough, Underline } from "lucide-react";
+import { Mark } from "@/shared/marks";
 import { COLORS } from "./colors";
 
-/** 选中字以后的浮动工具条：点颜色是高亮；下划线、删除线用现在的颜色；复制带页码 */
-export function SelectionPopup({ at, readonly, color, onMark, onCopy }: { at: { x: number; y: number }; readonly: string | null; color: string; onMark: (kind: "highlight" | "underline" | "strikeout", c: string) => void; onCopy: () => void }) {
+/** 选中字以后的浮动工具条：点颜色是高亮；下划线、删除线用现在的颜色；复制带页码；三角开一段新对话，把这段做成实验 */
+export function SelectionPopup({ at, readonly, color, onMark, onCopy, onLab }: { at: { x: number; y: number }; readonly: string | null; color: string; onMark: (kind: "highlight" | "underline" | "strikeout", c: string) => void; onCopy: () => void; onLab: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: at.x, top: at.y + 6 });
   useEffect(() => {
@@ -33,6 +34,9 @@ export function SelectionPopup({ at, readonly, color, onMark, onCopy }: { at: { 
       )}
       <button onClick={onCopy} className="rd-btn rd-copy">
         复制
+      </button>
+      <button onClick={onLab} title="做成实验" aria-label="做成实验" className="rd-btn pith-ink">
+        <Mark path="icons/lab" className="rd-mark" />
       </button>
       {readonly && <span className="rd-ro">只读</span>}
     </div>

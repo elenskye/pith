@@ -104,11 +104,16 @@
 .chg-line > :not(.chg-sum) { flex: none; white-space: nowrap; }
 .chg-dot { color: var(--color-text-4); }
 .chg-done { color: var(--color-text-4); }
+/* 写成的实验：一张点得开的卡，三角和题目 */
+.chg-lab { display: flex; align-items: center; gap: 14px; font-size: var(--text-ui); animation: rise .4s var(--out) backwards; }
+.lab-open { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 20px 12px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); text-align: left; font: 400 var(--text-item)/1.4 var(--font-serif); color: var(--color-text); transition: border-color .2s, box-shadow .2s; }
+.lab-open:hover { border-color: var(--color-accent); box-shadow: var(--shadow-sm); }
+.lab-open .mark { flex: none; width: 24px; height: 24px; }
 .chg-line.is-undone { color: var(--color-text-4); }
 .chg-line.is-undone .chg-icon { color: var(--color-text-4); }
 .chg-line.is-undone .chg-sum { text-decoration: line-through; }
 @media (max-width: 720px) { .chg-list { grid-template-columns: 14px minmax(0, 1fr) auto; } .chg-diff { grid-column: 2 / -1; } }
-@media (prefers-reduced-motion: reduce) { .chg-line { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .chg-line, .chg-lab { animation: none; } }
 
 /* 「建好」还按不了时，缺的那一格 */
 .pith-field[aria-invalid="true"]:not(:focus) { box-shadow: inset 0 0 0 1.5px var(--color-second); }

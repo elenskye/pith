@@ -395,7 +395,7 @@ fn old_question_cards_still_come_back() {
 fn gate_of<'a>(conv: &str, toolbox: &'a crate::harness::tools::Toolbox) -> (env::ChatGate<'a>, std::sync::Arc<std::sync::Mutex<run::LiveView>>, run::Slot) {
     let view = std::sync::Arc::new(std::sync::Mutex::new(run::LiveView::default()));
     let slot: run::Slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    (env::ChatGate { conv: conv.into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), toolbox }, view, slot)
+    (env::ChatGate { conv: conv.into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), toolbox, earlier: Default::default() }, view, slot)
 }
 
 /// 等到闸门挂出卡，交回卡的号

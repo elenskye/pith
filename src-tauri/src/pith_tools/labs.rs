@@ -132,7 +132,7 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     };
     let text = format!("{what}实验「{}」（{}），检查过了。rev {}{}", done.name, done.spec.title, done.rev, lines("留意", notices.clone()));
     let path = format!("WonderLab/{}/spec.json", done.name);
-    let mut data = json!({ "name": done.name, "id": done.id, "rev": done.rev, "created": done.created, "changed": done.changed, "notices": notices });
+    let mut data = json!({ "name": done.name, "title": done.spec.title, "id": done.id, "rev": done.rev, "created": done.created, "changed": done.changed, "notices": notices });
     if done.log_id.is_some() {
         data["path"] = path.into();
     }

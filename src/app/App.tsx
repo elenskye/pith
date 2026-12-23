@@ -135,8 +135,8 @@ function Shell() {
         go("map");
       },
       // 同上，lab/LabScreen.tsx 读
-      openLab: (name) => {
-        sessionStorage.setItem("pith.lab.request", name);
+      openLab: (id) => {
+        sessionStorage.setItem("pith.lab.request", id);
         go("lab");
       },
       setSection,

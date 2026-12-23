@@ -19,6 +19,8 @@ function passed(minutes: number, spec: string, canvas: string): MockLab {
   return { kind, modified: ago(minutes), doc: { title, goal, spec, canvas, problems: [] } };
 }
 
+const idOf = (spec: string | null): string => (spec && (JSON.parse(spec) as { id?: string }).id) || "";
+
 const labs = new Map<string, MockLab>([
   ["Simpson Paradox", passed(1, simpsonSpec, simpsonCanvas)],
   ["Bayes Update", passed(90, bayesSpec, bayesCanvas)],
@@ -44,9 +46,15 @@ const GONE = "这个实验不在了。";
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const find = (name: unknown) => [...labs.keys()].find((n) => same(n, String(name)));
 
+/** 对话里写成一个（mockChat.ts）：交回撤它的办法 */
+export function mockLabWrite(id: string, name: string, title: string): () => void {
+  labs.set(name, passed(0, JSON.stringify({ ...JSON.parse(simpsonSpec), id, title }), simpsonCanvas));
+  return () => void labs.delete(name);
+}
+
 export const labHandlers = {
   labs_list: (): LabInfo[] =>
-    [...labs].map(([name, { kind, modified, doc }]) => ({ name, title: doc.title, kind, modified })).sort((a, b) => b.modified.localeCompare(a.modified)),
+    [...labs].map(([name, { kind, modified, doc }]) => ({ id: idOf(doc.spec) || name, name, title: doc.title, kind, modified })).sort((a, b) => b.modified.localeCompare(a.modified)),
   lab_read: ({ name }: Record<string, unknown>): LabDoc => {
     const found = find(name);
     if (!found) throw GONE;

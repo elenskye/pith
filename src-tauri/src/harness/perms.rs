@@ -235,9 +235,20 @@ pub struct Row {
     /// 能不能撤（不能撤的界面上没有「撤销」）
     #[serde(default = "yes")]
     pub undoable: bool,
+    /// 写成的是一个实验：界面上画成点得开的卡
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lab: Option<Lab>,
     /// 怎么撤（程序自己的写法，给界面前去掉）
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub undo: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lab {
+    /// 改了名也认得
+    pub id: String,
+    pub name: String,
+    pub title: String,
 }
 
 fn yes() -> bool {
@@ -408,7 +419,11 @@ fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Res
                 artifacts.extend(paths.iter().filter_map(Value::as_str).map(str::to_string));
             }
         }
-        let row = Row { id, tool: name.into(), summary: if matches!(name, "pith_deck_write" | "pith_deck_publish") { plan.title.clone() } else { label(name).into() }, undoable: !undo.is_null(), undo, undone: false };
+        let lab = (name == "pith_lab_write").then(|| {
+            let text = |key: &str| out.data[key].as_str().unwrap_or_default().to_string();
+            Lab { id: text("id"), name: text("name"), title: text("title") }
+        });
+        let row = Row { id, tool: name.into(), summary: if matches!(name, "pith_deck_write" | "pith_deck_publish") { plan.title.clone() } else { label(name).into() }, undoable: !undo.is_null(), lab, undo, undone: false };
         return Ok((out.text, Some(row), artifacts));
     }
     let Applied { row, said, artifacts, .. } = ctx.env.change_apply(plan, checked)?;

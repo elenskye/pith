@@ -143,6 +143,16 @@ fn seeded_skills_follow_the_builtin_unless_the_user_changed_them() {
     seed();
     assert_eq!(read("pith-maps"), kept);
 
+    // 内置的自带图标：种下的那份算没改过，照样跟着换新
+    let lab = include_str!("../pith_tools/skills/pith-lab.md");
+    assert!(read("pith-lab") == lab && lab.contains("\nicon: "));
+    seed();
+    assert!(seeded().contains(&format!("{}|{}", key("pith-lab"), sha(&lab.replacen("icon: tube\n", "", 1)))));
+    std::fs::write(file("pith-lab"), "---\nname: pith-lab\nicon: tube\n---\n\n旧版\n").unwrap();
+    note("pith-lab", format!("{}|{}", key("pith-lab"), sha("---\nname: pith-lab\n---\n\n旧版\n")));
+    seed();
+    assert_eq!(read("pith-lab"), lab);
+
     // 站主改过的不动
     note("pith-maps", format!("{}|{}", key("pith-maps"), sha(old)));
     std::fs::write(file("pith-maps"), "---\nname: pith-maps\n---\n\n我自己的\n").unwrap();

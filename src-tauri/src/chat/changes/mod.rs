@@ -164,7 +164,7 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     }
     let undoable = !undo.is_null();
     let summary = perms::summary(tool, chosen.len());
-    let row = Row { id: row_id, tool: tool.to_string(), summary, undone: false, undoable, undo };
+    let row = Row { id: row_id, tool: tool.to_string(), summary, undone: false, undoable, lab: None, undo };
     let details: Vec<String> = chosen.iter().map(|i| {
         let ch = match (&i.before, &i.after) {
             (Some(b), Some(a)) => format!("{b} → {a}"),

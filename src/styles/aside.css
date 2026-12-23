@@ -52,7 +52,7 @@
 .ai-quote > button:hover { color: var(--color-text); }
 .ai-quote > button > svg { width: var(--text-small); height: var(--text-small); }
 /* 开侧栏的按钮：图标用方案的 icons/ai */
-.ai-toggle .mark, .rd-btn .mark.rd-ai { width: var(--space-4); height: var(--space-4); }
+.ai-toggle .mark, .rd-btn .mark.rd-ai, .rd-btn .mark.rd-mark { width: var(--space-4); height: var(--space-4); }
 .ai-toggle[aria-expanded="true"] { color: var(--color-text); }
 @keyframes ai-side-in { from { opacity: 0; transform: translateX(var(--space-3)); } }
 @media (prefers-reduced-motion: reduce) {

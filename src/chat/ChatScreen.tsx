@@ -155,8 +155,9 @@ function ConvThread({ uid }: { uid: string }) {
   if (chat.error) return <p className="empty selectable">{String(chat.error)}</p>;
   const c = chat.data;
   if (!c) return null;
-  // 第一句就是标题，不再重复
-  const rest = c.messages.slice(c.messages[0]?.author === "you" ? 1 : 0);
+  // 第一句就是标题，不再重复；标题放不下的（截到 40 字，store.rs 的 title_of）照平常的一句画全
+  const opening = c.messages[0]?.author === "you" ? c.messages[0].body.text ?? "" : null;
+  const rest = c.messages.slice(opening !== null && [...opening.trim().replace(/\s+/g, " ")].length <= 40 ? 1 : 0);
   const rename = async () => {
     const t = await ui.prompt({ title: "改名", initial: c.title, confirm: "改名" });
     if (!t) return;
@@ -248,7 +249,7 @@ function ConvThread({ uid }: { uid: string }) {
                   <Reply
                     msg={m}
                     conv={uid}
-                    first={!c.skill && i === 0}
+                    first={!c.skill && offset + i <= 1}
                     retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null}
                     again={offersAgain(i, rest.length, running, m.body.rebuttals) ? { busy: locked, onAgain: () => void send({ text: AGAIN, command: null, refs: [] }) } : undefined}
                   />

@@ -1147,7 +1147,7 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
         engine: OnceLock::new(),
         project: None,
         files: None,
-        gate: Some(crate::chat::env::ChatGate { conv: "c1".into(), view: view.clone(), signal: slot.clone(), message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox }),
+        gate: Some(crate::chat::env::ChatGate { conv: "c1".into(), view: view.clone(), signal: slot.clone(), message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox, earlier: Default::default() }),
         undo: None,
         pen: Mutex::new(None),
         file_write: Default::default(),

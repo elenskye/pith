@@ -456,6 +456,32 @@ fn unchanged_studio_writes_have_no_change_row_even_after_asking() {
 }
 
 #[test]
+fn a_written_lab_can_be_opened_and_undone_from_its_row() {
+    let fx = fixture("perms-lab");
+    let cancel = AtomicBool::new(false);
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
+    let (name, spec, canvas) = crate::lab::tests::SAMPLES[0];
+    let spec: Value = serde_json::from_str(spec).unwrap();
+    let write = |spec: &Value, canvas: &str| calls(vec![("pith_lab_write", json!({"name": name, "spec": spec, "canvas": canvas}))]);
+    // 没过检查的没有这一行
+    let (o, rows) = go(&env, &toolbox(&[]), write(&spec, "function draw() {}"), "写坏的");
+    assert!(o.changes.is_empty() && rows.is_empty(), "{:?}", results(&o));
+    let (o, rows) = go(&env, &toolbox(&[]), write(&spec, canvas), "做实验");
+    let row = &o.changes[0];
+    let lab = row.lab.as_ref().unwrap_or_else(|| panic!("{:?}", results(&o)));
+    assert_eq!((lab.name.as_str(), json!(lab.title)), (name, spec["title"].clone()));
+    assert_eq!(crate::lab::list(&fx.state.studio()).unwrap()[0].id, lab.id);
+    assert_eq!(rows[0].lab, row.lab, "正在答的时候就点得开");
+    assert_eq!(serde_json::to_value(row.shown()).unwrap()["lab"]["name"], name);
+    let id = row.id.clone();
+    save(&fx, &o);
+    let folder = fx.state.studio().lab().join(name);
+    assert!(folder.join("spec.json").is_file());
+    perms::undo_change(&fx.state, &fx.conv, &id).unwrap();
+    assert!(!folder.join("spec.json").exists());
+}
+
+#[test]
 fn reading_back_a_report_and_its_next_page_needs_no_confirmation() {
     let fx = fixture("perms-report-readback");
     let cancel = AtomicBool::new(false);
@@ -790,6 +816,40 @@ fn a_run_cut_off_by_quitting_keeps_its_change_rows() {
     assert_eq!(fx.state.with_db(|c| run::save_half(c, &left[0], NOW)), Ok(true));
     let conv = fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
     assert_eq!(conv.messages.last().unwrap().body["changes"][0]["undo"]["step"], json!("s"));
+}
+
+/// 重开以后接着答、又停在第二张卡上时退出：存下的那条要有停下以前写的字和这中间做的改动
+#[test]
+fn a_second_card_after_a_restart_keeps_the_first_half() {
+    use crate::gateway::Part;
+    let fx = fixture("perms-second-card");
+    let said = |t: &str| Message { role: Role::Assistant, parts: vec![Part::Text { text: t.into() }] };
+    let row = |id: &str| harness::perms::Row { id: id.into(), tool: "pith_lab_write".into(), summary: "写实验".into(), ..Default::default() };
+    let old = json!({ "transcript": [said("前半段。")], "changes": [row("r1")], "costUsd": 0.5, "waiting": true });
+    let message = fx.state.with_db(|c| store::add_message_id(c, &fx.conv, store::ASSISTANT, &old, NOW)).unwrap();
+    let r = run::Resume {
+        message,
+        results: Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "写好了".into(), is_error: false, loaded: Vec::new(), images: Vec::new() }] },
+        asked: harness::Asked { card: AskCard::default(), call_id: "c1".into(), answer: Some(Answer::default()), retired: false },
+    };
+    let tb = Toolbox::for_chat(false);
+    // 点了停：卡存下就不等了
+    let cancel = AtomicBool::new(true);
+    let mut env = chat_env(&fx.state, &fx.conv, &cancel);
+    env.gate = Some(env::ChatGate {
+        conv: fx.conv.clone(), view: Default::default(), signal: Default::default(), message: Mutex::new(Some(message)), label: "测试".into(), toolbox: &tb,
+        earlier: Mutex::new(Some((old, r, Some(row("r2"))))),
+    });
+    let out = Outcome { turns: vec![said("后半段。")], changes: vec![row("r3")], ..Default::default() };
+    let card = AskCard { id: "K2".into(), ..Default::default() };
+    assert_eq!(env.ask(&Gate { card: &card, call_id: "c2", out: &out, results: &[] }), Reply::Interrupted);
+    let conv = fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
+    let body = &conv.messages.last().unwrap().body;
+    let ids: Vec<_> = body["changes"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["r1", "r2", "r3"]);
+    assert_eq!(body["transcript"].as_array().unwrap().len(), 3);
+    assert_eq!(body["asks"].as_array().unwrap().len(), 2);
+    assert_eq!(body["costUsd"], json!(0.5));
 }
 
 #[test]

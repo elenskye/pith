@@ -50,6 +50,9 @@ const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; mark
 
 type Menu = "/" | "@" | null;
 
+/** 写了一半没发的，每段对话各记各的（首页是空串）；只在内存里，退出就没了 */
+const drafts = new Map<string, Ask>();
+
 export function Composer({
   placeholder,
   busy,
@@ -75,15 +78,20 @@ export function Composer({
 }) {
   const qc = useQueryClient();
   const nav = useNav();
-  const [text, setText] = useState("");
-  const [command, setCommand] = useState<ChatCommand | null>(null);
+  const kept = drafts.get(current ?? "");
+  const [text, setText] = useState(kept?.text ?? "");
+  const [command, setCommand] = useState<ChatCommand | null>(kept?.command ?? null);
   // 技能文件（2.0.0 第 5 期）：Studio 的；选了这一回开头先读进来。和内置命令同名的不列（发出去只有一个名字，分不出是哪个）
   const skillFiles = useQuery({ queryKey: ["chatSkills"], queryFn: api.chatSkills, enabled: allowSkill });
   const commands = !project && skillFiles.data?.projectInit ? COMMANDS : [];
   const files = allowSkill ? (skillFiles.data?.skills ?? []).filter((f) => !COMMANDS.some((c) => c.id === f.name)) : [];
   const fileOf = (name: string | null) => files.find((f) => f.name === name);
   // @ 点名的以前的对话（2.0.0 第 11 期）；atFrom：@ 单子开着时，从字段的第几个字起是筛的字
-  const [refs, setRefs] = useState<ChatRef[]>([]);
+  const [refs, setRefs] = useState<ChatRef[]>(kept?.refs ?? []);
+  useEffect(() => {
+    if (text || command || refs.length) drafts.set(current ?? "", { text, command, refs });
+    else drafts.delete(current ?? "");
+  }, [text, command, refs, current]);
   const { paths, exists } = useAttachmentStatus(refs);
   const latestRefs = useRef(refs);
   latestRefs.current = refs;

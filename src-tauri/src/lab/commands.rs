@@ -18,6 +18,8 @@ const HTML_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 pub struct LabInfo {
+    /// 没有的是空的
+    pub(super) id: String,
     pub(super) name: String,
     pub(super) title: String,
     pub(super) kind: Option<String>,
@@ -76,7 +78,7 @@ pub(super) fn entries(studio: &Studio) -> Result<Vec<LabInfo>, String> {
             .filter_map(|file| fs::symlink_metadata(studio.lab().join(&lab.name).join(file)).ok()?.modified().ok())
             .max().unwrap_or(SystemTime::UNIX_EPOCH);
         let kind = matches!(lab.kind.as_str(), "tune" | "steps" | "rounds").then_some(lab.kind);
-        (at, LabInfo { title: or_name(lab.title, &lab.name), kind, modified: crate::text::iso_of(at), name: lab.name })
+        (at, LabInfo { id: lab.id, title: or_name(lab.title, &lab.name), kind, modified: crate::text::iso_of(at), name: lab.name })
     }).collect();
     all.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.name.cmp(&y.name)));
     Ok(all.into_iter().map(|(_, lab)| lab).collect())
