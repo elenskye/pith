@@ -10,7 +10,7 @@
       "folder": { "type": "string", "description": "Reports/<报告名>" },
       "file": { "type": "string", "description": "Markdown 文件名，如 01-绪论.md" },
       "markdown": { "type": "string", "description": "Markdown 全文" },
-      "model": { "type": "string", "description": "官方模型编号" }
+      "model": { "type": "string", "description": "本次所用模型的完整编号，带版本和型号（格式如 claude-opus-5-6）；拿不准就只写知道的部分" }
     },
     "required": ["folder", "file", "markdown", "model"]
   },

@@ -936,14 +936,14 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
     let text = fs::read_to_string(&old).unwrap();
     assert!(text.contains("title: \"新标题\"\n"));
     assert!(text.contains(&format!("saved: \"{old_saved}\"\nupdated: ")));
-    assert!(text.contains("model: \"unknown\"\n"));
+    assert!(text.contains("model: \"认不出的模型\"\n"));
     // 这次没给的 started 沿用旧的，写出的笔记新旧合在一起
     assert!(text.contains(&format!("sources: []\nnotes: [\"{FIRST}\",\"{SECOND}\"]\nlink: ")), "{text}");
     assert!(text.contains("started: \"2026-12-13T09:10+08:00\"\n"));
     let log = notes::log_list(&studio, 1).unwrap().pop().unwrap();
     assert_eq!(
         (&*log.entry.kind, &*log.entry.action, &*log.entry.model),
-        ("chat", "update", "unknown")
+        ("chat", "update", "认不出的模型")
     );
     notes::log_undo(&state.paths.root, &studio, &log.entry.id).unwrap();
     assert_eq!(fs::read_to_string(&old).unwrap(), previous);

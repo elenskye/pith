@@ -149,7 +149,7 @@ edits: 88
     assert_eq!(fields["id"].as_str(), Some(saved.id.as_str()));
     assert_eq!(fields["claim"].as_str(), Some("调查：\"依据\""));
     assert_eq!(fields["client"].as_str(), Some("pith"));
-    assert_eq!(fields["model"].as_str(), Some("unknown"));
+    assert_eq!(fields["model"].as_str(), Some("填错了"));
     assert_eq!(fields["edits"].as_i64(), Some(1));
     let created = fields["created"].as_str().unwrap();
     assert_eq!(created, fields["updated"].as_str().unwrap());
@@ -163,7 +163,12 @@ edits: 88
     assert_eq!(model_name(" Claude-Opus-5-5-20261211@default "), "claude-opus-5-5");
     assert_eq!(model_name("gemini-4-neon"), "gemini-4-neon");
     assert_eq!(model_name("GPT-6.3-ASTRA"), "gpt-6.3-astra");
-    assert_eq!(model_name(""), "unknown");
+    // 没见过的编号照样记下来，不当成没填
+    assert_eq!(model_name("gpt-6"), "gpt-6");
+    assert_eq!(model_name("claude-opus-9-20301231"), "claude-opus-9");
+    assert_eq!(model_name("DeepSeek\n V4.1 Flash"), "DeepSeek V4.1 Flash");
+    assert_eq!(model_name("@default"), "unknown");
+    assert_eq!(model_name(" "), "unknown");
 }
 
 #[test]

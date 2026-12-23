@@ -28,7 +28,7 @@
       },
       "model": {
         "type": "string",
-        "description": "官方模型编号"
+        "description": "本次所用模型的完整编号，带版本和型号（格式如 claude-opus-5-6）；拿不准就只写知道的部分"
       }
     },
     "required": [

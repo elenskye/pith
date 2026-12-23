@@ -5,7 +5,6 @@ use regex::Regex;
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::Draft;
-use crate::gateway::catalog;
 
 pub(crate) fn split_head(text: &str) -> Result<(&str, &str), String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -214,21 +213,16 @@ pub fn wiki_links(text: &str) -> impl Iterator<Item = WikiLink<'_>> {
     })
 }
 
-/// 认官方编号，写回表里的拼法。
+/// 客户端报的模型编号：只统一写法（小写，去掉 `@渠道` 和末尾的日期），报什么记什么；没报才是 `unknown`。
+/// 带空格的是显示名，大小写照旧。
 pub(crate) fn model_name(raw: &str) -> String {
-    const OTHER_MODELS: &[&str] = &[
-        "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-4-1",
-        "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-reserve", "gpt-6.1-terra",
-        "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
-        "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review",
-        "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite",
-    ];
-    let raw = raw.trim();
-    let base = raw.split_once('@').map_or(raw, |(name, _)| name.trim());
-    let undated = base.rsplit_once('-').filter(|(_, date)| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())).map(|(name, _)| name);
-    let recommended = catalog::recommended();
-    let names = recommended.iter().map(|m| m.api_model.as_str()).chain(OTHER_MODELS.iter().copied());
-    [Some(raw), Some(base), undated].into_iter().flatten().find_map(|name| {
-        names.clone().find(|official| official.eq_ignore_ascii_case(name))
-    }).unwrap_or("unknown").to_string()
+    let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let base = name.split_once('@').map_or(name.as_str(), |(name, _)| name.trim());
+    let base = base.rsplit_once('-').filter(|(_, date)| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())).map_or(base, |(name, _)| name);
+    let base: String = base.chars().filter(|c| !c.is_control()).take(80).collect();
+    match base.as_str() {
+        "" => "unknown".into(),
+        shown if shown.contains(' ') => base,
+        _ => base.to_ascii_lowercase(),
+    }
 }

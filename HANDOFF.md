@@ -15,6 +15,7 @@
 - **Word 外直改**：没有注码的注里只有 Zotero 域也逐注报；`verify` 一次列全问题、按位置核对。取文献库、排版出错时 `/v1/docx/verify` 回 `ok: false` 的报告，不再报错。
 - **MCP**：有的客户端（如 Claude Code）只看结构化数据，引擎写工具存到哪（`saved`）、空着搜列出的材料（`note`）也放进去；`pith-review`、`pith-maps` 两份技能按外部客户端实跑补了几句。
 - **本机 MCP**：设置页「接入」给的是直接启动 App 的命令，不再是「文稿」里的脚本（Claude 桌面版会被 macOS 拦）。
+- **模型编号**：客户端报什么就记什么（只统一小写、去日期和 `@渠道`），没报才写 `unknown`；以前对不上写死的名单就丢成 `unknown`。
 - **云端 MCP**：认 Gemini 的回跳地址，刷新令牌对它不轮换；设置页 Gemini 那行改成 Mac 版的 Local MCP 入口，复制的是命令。
 - **附件按钮**：输入框 `/` `@` 后面一枚曲别针，弹系统对话框选文件，和拖进来走同一套核对（`chat_attach_pick`）。
 - **排版认附件**：`pith_format_*` 认 `ATT-n`；附进来的论文在项目和 Studio 之外时，结果写进 `Studio/Projects/Formatted/`。
