@@ -1,6 +1,6 @@
 //! 访达里整个复制出来的实验：声明里的编号也一样，快照、旧名会认错。原来那份留着编号，别的各换一个新的。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -32,8 +32,8 @@ fn text(studio: &Studio, name: &str) -> Option<String> {
     part(studio, name, check::SPEC, spec::SPEC_BYTES).ok().flatten()
 }
 
-/// 声明里写着的每个编号归哪个实验。换号、索引、存快照、按编号读都问这一处：先看日志，从第一次用它的那份一路跟着改名；
-/// 再看索引里先记的；两处都没有的，照路径。认出的那份声明暂时读不出，照旧归它
+/// 声明里写着的每个编号归哪个实验。换号、索引、写入、快照、按编号读都问这一处：先看日志，从发号（`create`、`number`）那份一路跟着改名，
+/// 普通更新可能是副本的，不算；再看索引里先记的；两处都没有的，照路径。认出的那份声明暂时读不出，照旧归它
 pub(crate) fn owners(c: &Connection, studio: &Studio) -> Result<BTreeMap<String, String>, String> {
     let (mut same, mut broken) = (BTreeMap::<String, Vec<String>>::new(), Vec::new());
     for name in super::names(studio).map_err(|e| format!("{e:?}"))? {
@@ -48,9 +48,12 @@ pub(crate) fn owners(c: &Connection, studio: &Studio) -> Result<BTreeMap<String,
     }
     let log = notes::log::entries(studio)?;
     let mut homes: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut deleted = HashSet::new();
     for entry in log.iter().filter(|e| e.kind == "lab") {
         let Some(id) = entry.note.as_deref() else { continue };
-        if homes.get(id).is_none_or(|home| entry.hashes.iter().any(|(path, hash)| hash.is_none() && net::folder(path) == Some(home))) {
+        if entry.action == "delete" { deleted.insert(entry.id.as_str()); }
+        let starts = matches!(entry.action.as_str(), "create" | "number") || notes::log::moved(entry) || entry.undoes.as_deref().is_some_and(|id| deleted.contains(id));
+        if homes.get(id).map_or(starts, |home| entry.hashes.iter().any(|(path, hash)| hash.is_none() && net::folder(path) == Some(home))) {
             match net::folder(&entry.path).filter(|_| entry.hashes.get(&entry.path) != Some(&None)) {
                 Some(name) => homes.insert(id, name),
                 None => homes.remove(id),
@@ -74,6 +77,11 @@ pub(super) fn owners_now(studio: &Studio) -> Result<BTreeMap<String, String>, su
     crate::studio_index::open(data).and_then(|c| owners(&c, studio)).map_err(super::LabError::Failed)
 }
 
+/// `name` 是别的实验的副本，还没换成编号
+pub(super) fn copied(studio: &Studio, name: &str, id: &str) -> Result<bool, super::LabError> {
+    Ok(owners_now(studio)?.get(id).is_some_and(|first| first != name))
+}
+
 /// 盯盘在更新索引之前做，持有写锁
 pub(crate) fn part_ways(data: &Path, c: &Connection, studio: &Studio) -> Result<(), String> {
     let owners = owners(c, studio)?;
@@ -95,7 +103,7 @@ pub(super) fn renumber(data: &Path, studio: &Studio, id: &str, first: &str, name
     let dir = studio.lab().join(name);
     let title = net::words(&spec).map(|w| w.title).filter(|t| !t.is_empty()).unwrap_or_else(|| name.into());
     let entry = LogEntry {
-        id: crate::common::new_uid()?, at: crate::text::now_iso(), action: "update".into(), kind: "lab".into(), path: format!("{TREE}/{name}/{}", check::SPEC),
+        id: crate::common::new_uid()?, at: crate::text::now_iso(), action: "number".into(), kind: "lab".into(), path: format!("{TREE}/{name}/{}", check::SPEC),
         note: Some(new), title, client: "pith".into(), model: String::new(), deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default(),
     };
     let beside: Vec<_> = part(studio, name, CANVAS, CANVAS_BYTES).ok().flatten().map(|text| (dir.join(CANVAS), text)).into_iter().collect();

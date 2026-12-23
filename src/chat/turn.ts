@@ -1,13 +1,32 @@
-/** 答卡、重答、换版本、换预设各自交回整段对话，晚到的会盖掉新的：前一个没回来，后一个不做 */
-export function oneAtATime(busy: (on: boolean) => void) {
-  let on = false;
-  return async (run: () => Promise<void>) => {
-    if (on) return;
-    busy((on = true));
-    try {
-      await run();
-    } finally {
-      busy((on = false));
-    }
-  };
+import type { QueryClient } from "@tanstack/react-query";
+
+const turning = new Set<string>();
+const watchers = new Set<() => void>();
+const tell = () => watchers.forEach((w) => w());
+
+export const isTurning = (uid: string) => turning.has(uid);
+export const watchTurning = (watcher: () => void) => {
+  watchers.add(watcher);
+  return () => void watchers.delete(watcher);
+};
+
+/** 答卡、重答、换版本、换预设各自交回整段对话，晚到的会盖掉新的：前一个没回来，后一个不做。按对话记在这里，切走再回来还算数 */
+export async function turn(uid: string, run: () => Promise<void>) {
+  if (turning.has(uid)) return;
+  turning.add(uid);
+  tell();
+  try {
+    await run();
+  } finally {
+    turning.delete(uid);
+    tell();
+  }
+}
+
+/** 换上交回的整段对话。路上那次读的是换之前的，不要了，重读一次 */
+export async function settle(qc: QueryClient, uid: string, chat: unknown) {
+  const queryKey = ["chat", uid];
+  await qc.cancelQueries({ queryKey });
+  qc.setQueryData(queryKey, chat);
+  void qc.invalidateQueries({ queryKey });
 }

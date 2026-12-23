@@ -985,7 +985,7 @@ export type NoteDoc = {
 export type NotesLogRow = {
   id: string;
   at: string;
-  action: "save" | "create" | "update" | "edit" | "fill" | "merge" | "supersede" | "rename" | "import" | "draft" | "discard" | "publish" | "typeset" | "delete" | "undo" | "external";
+  action: "save" | "create" | "number" | "update" | "edit" | "fill" | "merge" | "supersede" | "rename" | "import" | "draft" | "discard" | "publish" | "typeset" | "delete" | "undo" | "external";
   kind: string;
   path: string;
   note?: string;

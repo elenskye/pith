@@ -1,5 +1,5 @@
 // 对话屏：首页（叶子），或者一段对话，或者读一本书。
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type AskAnswer, type AskCard, type ChangeAnswer, type ChatLive } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
@@ -13,7 +13,7 @@ import { CompactMark, LiveReply, Refs, Reply, YouLine } from "@/chat/Reply";
 import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
-import { oneAtATime } from "@/chat/turn";
+import { isTurning, settle, turn, watchTurning } from "@/chat/turn";
 import { isChangeCard } from "@/chat/change";
 import { citesOf } from "@/chat/numbers";
 import { BookHost } from "@/concept/Book";
@@ -114,10 +114,9 @@ function ConvThread({ uid }: { uid: string }) {
   if (live?.ask) held.current = live.ask;
   else if (live || !running) held.current = null;
   const card = live?.ask ?? (running ? held.current : (chat.data?.pending ?? null));
-  const [turning, setTurning] = useState(false);
-  const [turn] = useState(() => oneAtATime(setTurning));
+  const turning = useSyncExternalStore(watchTurning, () => isTurning(uid));
   const act = (run: () => Promise<void>) => {
-    if (!busy) void turn(run).catch((e) => nav.say(String(e)));
+    if (!busy) void turn(uid, run).catch((e) => nav.say(String(e)));
   };
   const answer = (a: AskAnswer | ChangeAnswer) => act(async () => {
     if (!card) return;
@@ -126,7 +125,7 @@ function ConvThread({ uid }: { uid: string }) {
     held.current = null;
     // 下一次问到哪了之前先把卡收掉（不然这 0.2 秒里还能再交一次）
     qc.setQueryData<ChatLive | null>(["chatLive", uid], (l) => (l ? { ...l, ask: null } : l));
-    qc.setQueryData(["chat", uid], next);
+    await settle(qc, uid, next);
   });
   // ASK 卡比输入框高：正文底下让出卡片那么高，卡片出来时滚到底（不挡住回答）
   const [dock, setDock] = useState(0);
@@ -166,18 +165,18 @@ function ConvThread({ uid }: { uid: string }) {
   // 重答、换着看几版（2.0.0 第 10 期）
   const retry = (position: number, text: string | null = null) => act(async () => {
     qc.removeQueries({ queryKey: ["chatLive", uid] });
-    qc.setQueryData(["chat", uid], await api.chatRetry(uid, position, text));
+    await settle(qc, uid, await api.chatRetry(uid, position, text));
     void qc.invalidateQueries({ queryKey: ["chats"] });
   });
   const variant = (position: number) => act(async () => {
-    qc.setQueryData(["chat", uid], await api.chatVariant(uid, position));
+    await settle(qc, uid, await api.chatVariant(uid, position));
     void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
   });
   // 输入框下面的预设（2.0.0 第 15 期）：只这段对话；null 跟回默认（选默认预设也是 null）
   const effective = c.preset && c.preset === c.presetEffective ? c.presetEffective : fallback || c.presetEffective;
   const shown = presetShown({ override: c.preset ?? null, fallback, effective });
   const setPreset = (preset: string | null) => act(async () => {
-    qc.setQueryData(["chat", uid], await api.chatSetPreset(uid, preset));
+    await settle(qc, uid, await api.chatSetPreset(uid, preset));
     void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
   });
   const offset = c.messages.length - rest.length;

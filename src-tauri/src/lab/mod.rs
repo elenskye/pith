@@ -285,18 +285,22 @@ pub(crate) struct Draft<'a> {
     pub rev: Option<&'a str>,
 }
 
+/// 日志里这个实验最后的编号
+pub(crate) fn logged_id(studio: &Studio, name: &str) -> Option<String> {
+    let spec = format!("{TREE}/{name}/{}", check::SPEC);
+    let log = notes::log::entries(studio).ok()?;
+    let last = log.iter().rev().find(|e| e.kind == "lab" && (e.path == spec || e.hashes.contains_key(&spec)))?;
+    // 删了、改名走了的：后来放在这里的是另一个
+    if last.path != spec || last.hashes.get(&spec) == Some(&None) { None } else { last.note.clone() }
+}
+
 /// 索引（没有就日志）里这个实验最后的编号
 pub(crate) fn last_id(data: &Path, studio: &Studio, name: &str) -> Option<String> {
     let spec = format!("{TREE}/{name}/{}", check::SPEC);
     let indexed: Option<String> = crate::studio_index::open(data).ok().and_then(|c| {
         c.query_row("SELECT note FROM search.studio_files WHERE root = ?1 AND path = ?2", [studio.root.to_string_lossy().as_ref(), &spec], |r| r.get(0)).ok()?
     });
-    indexed.or_else(|| {
-        let log = notes::log::entries(studio).ok()?;
-        let last = log.iter().rev().find(|e| e.kind == "lab" && (e.path == spec || e.hashes.contains_key(&spec)))?;
-        // 删了、改名走了的：后来放在这里的是另一个
-        if last.path != spec || last.hashes.get(&spec) == Some(&None) { None } else { last.note.clone() }
-    })
+    indexed.or_else(|| logged_id(studio, name))
 }
 
 /// 改之前那份声明的编号。写坏了的从字面上认，再对索引、日志记的；对不上、别的实验也在用的不猜
@@ -351,13 +355,18 @@ pub(crate) fn write(data: &Path, studio: impl Fn() -> Studio, draft: &Draft<'_>,
     // 定下要落盘的两份字：查的、算记录的、写的都是它
     let mut report = Report::default();
     let new_id = crate::common::new_uid()?;
+    // 还没换成编号的副本，趁这回换
+    let own = |id: &String| twins::copied(&home, &name, id).map(|copied| !copied);
     let parsed = match (draft.spec, &before.spec) {
         (Some(given), old) => {
             let mut given = given.clone();
             if let Some(map) = given.as_object_mut() {
                 // 编号由 Pith 发，一直不变；交来的不算
-                let old = old.as_deref().map(|text| kept_id(data, &home, &name, text)).transpose()?.flatten();
-                map.insert("id".into(), old.unwrap_or_else(|| new_id.clone()).into());
+                let id = match old.as_deref().map(|text| kept_id(data, &home, &name, text)).transpose()?.flatten() {
+                    Some(old) if own(&old)? => old,
+                    _ => new_id.clone(),
+                };
+                map.insert("id".into(), id.into());
             }
             anchor::settle(&home, &mut given);
             spec::check(&given).map(|spec| {
@@ -366,14 +375,14 @@ pub(crate) fn write(data: &Path, studio: impl Fn() -> Studio, draft: &Draft<'_>,
             })
         }
         // 手写的那份没有编号：趁这回补上，spec.json 也跟着写
-        (None, Some(old)) => spec::parse(old).map(|mut spec| {
-            if !spec.id.is_empty() {
-                return (spec, old.clone());
-            }
-            spec.id = new_id.clone();
-            let text = spec.text();
-            (spec, text)
-        }),
+        (None, Some(old)) => match spec::parse(old) {
+            Ok(spec) if !spec.id.is_empty() && own(&spec.id)? => Ok((spec, old.clone())),
+            parsed => parsed.map(|mut spec| {
+                spec.id = new_id.clone();
+                let text = spec.text();
+                (spec, text)
+            }),
+        },
         (None, None) => return Err(LabError::Invalid("还没有 spec.json，要交 spec".into())),
     };
     let canvas = match (draft.canvas, &before.canvas) {
@@ -415,7 +424,8 @@ pub(crate) fn write(data: &Path, studio: impl Fn() -> Studio, draft: &Draft<'_>,
         if cancel.load(Ordering::SeqCst) {
             return Err(LabError::Check(Refused::Stopped));
         }
-        commit(data, &home, &before, &after, &mut done, who)?;
+        let action = if done.created { "create" } else if done.id == new_id { "number" } else { "update" };
+        commit(data, &home, &before, &after, &mut done, action, who)?;
     }
     if let Err(e) = tries(data, &home, &done.name, true) {
         eprintln!("实验第几次没过没清零：{e}");
@@ -424,7 +434,7 @@ pub(crate) fn write(data: &Path, studio: impl Fn() -> Studio, draft: &Draft<'_>,
 }
 
 /// 调用方持有写锁，磁盘上刚核对过还是 `before`
-fn commit(data: &Path, studio: &Studio, before: &Pair, after: &Pair, done: &mut Written, (client, model): (&str, &str)) -> Result<(), LabError> {
+fn commit(data: &Path, studio: &Studio, before: &Pair, after: &Pair, done: &mut Written, action: &str, (client, model): (&str, &str)) -> Result<(), LabError> {
     let dir = studio.lab().join(&done.name);
     let mut writes = Vec::new();
     let mut beside = Vec::new();
@@ -443,7 +453,7 @@ fn commit(data: &Path, studio: &Studio, before: &Pair, after: &Pair, done: &mut 
     let mut made = Vec::new();
     let result = crate::studio::real_dirs_noting(&studio.root, &format!("{TREE}/{}", done.name), &mut made).and_then(|_| {
         let entry = LogEntry {
-            id: crate::common::new_uid()?, at: crate::text::now_iso(), action: if done.created { "create" } else { "update" }.into(), kind: "lab".into(),
+            id: crate::common::new_uid()?, at: crate::text::now_iso(), action: action.into(), kind: "lab".into(),
             path: format!("{TREE}/{}/{}", done.name, check::SPEC), note: Some(done.id.clone()), title: done.spec.title.clone(), client: client.into(), model: model.into(),
             deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default(),
         };

@@ -607,6 +607,66 @@ fn the_original_keeps_its_id_whoever_syncs_first() {
     }
 }
 
+/// 发号那条已经轮转掉、索引记着原来那份：副本改过也不算发号，换号的还是副本
+#[test]
+fn an_edited_copy_is_not_the_original() {
+    let desk = desk("lab-net-twins-edited");
+    let id = desk.lab(TUNE, |_| {}).id;
+    desk.sync(&["WonderLab"], false);
+    let old = desk.text(&format!("WonderLab/{TUNE}/spec.json"));
+    let mut entry = notes::log::entries(&desk.studio).unwrap().remove(0);
+    (entry.action, entry.path, entry.hashes) = ("update".into(), "WonderLab/A Copy/spec.json".into(), Default::default());
+    desk.put(".pith/log.jsonl", &format!("{}\n", serde_json::to_string(&entry).unwrap()));
+    desk.put("WonderLab/A Copy/spec.json", &old);
+    desk.put(&format!("WonderLab/A Copy/{CANVAS}"), &desk.text(&format!("WonderLab/{TUNE}/{CANVAS}")));
+    let _guard = notes::WriteGuard::take(&desk.studio).unwrap();
+    desk.state.with_db(|c| super::super::twins::part_ways(&desk.data, c, &desk.studio)).unwrap();
+    assert_eq!(desk.text(&format!("WonderLab/{TUNE}/spec.json")), old);
+    assert_ne!(desk.lab_id("A Copy"), id);
+}
+
+/// 没开 App，只有 MCP：改副本当场换编号，快照留在原来那份；副本改名不带走编号
+#[test]
+fn a_copy_gets_its_own_id_when_it_is_written() {
+    let desk = desk("lab-net-twins-write");
+    let id = desk.lab(TUNE, |_| {}).id;
+    desk.snap(TUNE, "占比一样就不反", json!({}), None, None).unwrap();
+    desk.sync(&["WonderLab"], false);
+    let (old, canvas) = (desk.text(&format!("WonderLab/{TUNE}/spec.json")), desk.text(&format!("WonderLab/{TUNE}/{CANVAS}")));
+    let given: Value = serde_json::from_str(&old).unwrap();
+    let changed = format!("{canvas}\n");
+    for (name, spec, canvas_now) in [("A1", Some(&given), None), ("A2", None, Some(changed.as_str()))] {
+        desk.put(&format!("WonderLab/{name}/spec.json"), &old);
+        desk.put(&format!("WonderLab/{name}/{CANVAS}"), &canvas);
+        // 还没换成：没有快照，读到的也没有
+        assert_eq!((desk.snaps(TUNE).len(), desk.snaps(name).len()), (1, 0));
+        assert!(!desk.tool("pith_read", json!({ "target": format!("WonderLab/{name}") })).unwrap().text.contains("## 快照"));
+        let done = write(&desk.data, || desk.studio.clone(), &Draft { name, spec, canvas: canvas_now, rev: Some(&desk.rev(name)) }, ("claude", ""), &AtomicBool::new(false)).unwrap();
+        assert!(done.id != id && desk.lab_id(name) == done.id && !done.created);
+        assert_eq!(notes::log::entries(&desk.studio).unwrap().last().unwrap().action, "number");
+    }
+    assert_eq!((desk.text(&format!("WonderLab/{TUNE}/spec.json")), desk.snaps(TUNE).len()), (old.clone(), 1));
+    desk.put("WonderLab/A3/spec.json", &old);
+    desk.rename("A3", "A4");
+    assert_eq!(notes::log::entries(&desk.studio).unwrap().last().unwrap().note, None);
+    assert_eq!(find(&desk.studio, &id).unwrap().as_deref(), Some(TUNE));
+}
+
+/// 声明坏着改名：点还在，编号照旧，快照还连着
+#[test]
+fn a_broken_lab_stays_on_the_net_when_renamed() {
+    let desk = desk("lab-net-broken-rename");
+    let id = desk.lab(TUNE, |_| {}).id;
+    let saved = desk.snap(TUNE, "占比一样就不反", json!({}), None, None).unwrap();
+    desk.put(&format!("WonderLab/{TUNE}/spec.json"), "{");
+    desk.sync(&["WonderLab"], false);
+    desk.rename(TUNE, "Zed");
+    let g = desk.graph();
+    assert_eq!(g.nodes.iter().filter(|n| n.kind == "lab").count(), 1);
+    assert!(g.edges.iter().any(|e| e.from == saved.path && e.to == "WonderLab/Zed"));
+    assert_eq!(super::super::last_id(&desk.data, &desk.studio, "Zed"), Some(id));
+}
+
 /// 没换成号的副本留到最后、原来那份删了：编号这时归它
 #[test]
 fn the_last_copy_takes_over_the_id() {

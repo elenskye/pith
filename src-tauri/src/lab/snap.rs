@@ -65,7 +65,7 @@ fn label(title: &str) -> String {
 /// 存一篇。`name` 是磁盘上的名字，`rev` 是界面上开着的那一份；`values`、`step`、`round` 是外壳交回的（用不到的那两个不看）
 pub(super) fn save(data: &Path, studio: &Studio, (name, rev): (&str, &str), insight: &str, values: &Value, (step, round): (Option<u64>, Option<u64>), local: &LocalModels) -> Result<Saved, LabError> {
     let spec = with_id(data, studio, name, rev)?;
-    if twins::owners_now(studio)?.get(&spec.id).is_some_and(|first| first != name) {
+    if twins::copied(studio, name, &spec.id)? {
         return Err(LabError::Invalid(COPIED.into()));
     }
     let given = values.as_object().ok_or(LabError::Stale)?;
@@ -109,12 +109,12 @@ pub(super) fn save(data: &Path, studio: &Studio, (name, rev): (&str, &str), insi
     })
 }
 
-/// 这个实验的快照，按时间先后。只扫笔记头部，不经索引、不拿写锁
-pub(super) fn list(studio: &Studio, spec: &Spec) -> Result<Vec<Snapshot>, String> {
-    if spec.id.is_empty() {
+/// 这个实验的快照，按时间先后；还没换成编号的副本没有。只扫笔记头部，不拿写锁
+pub(super) fn list(studio: &Studio, name: &str, spec: &Spec) -> Result<Vec<Snapshot>, LabError> {
+    if spec.id.is_empty() || twins::copied(studio, name, &spec.id)? {
         return Ok(Vec::new());
     }
-    let mut out: Vec<Snapshot> = notes::scan(studio)?.into_iter().filter_map(|note| {
+    let mut out: Vec<Snapshot> = notes::scan(studio).map_err(LabError::Failed)?.into_iter().filter_map(|note| {
         let lab = markdown::mapping(&note.fields["lab"]).filter(|lab| lab["id"] == spec.id.as_str())?;
         // 对不上现在的声明：参数用默认，步、轮夹进范围
         let mut values = spec.defaults();
@@ -141,5 +141,5 @@ pub(super) fn list(studio: &Studio, spec: &Spec) -> Result<Vec<Snapshot>, String
 }
 
 pub(super) fn of(studio: &Studio, name: &str) -> Result<Vec<Snapshot>, LabError> {
-    list(studio, &parse(super::part(studio, name, check::SPEC, spec::SPEC_BYTES)?)?).map_err(LabError::Failed)
+    list(studio, name, &parse(super::part(studio, name, check::SPEC, spec::SPEC_BYTES)?)?)
 }

@@ -295,10 +295,16 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             }
         };
         let mut lab = if kind == "lab" { text.as_deref().and_then(crate::lab::net::words) } else { None };
-        // 声明写坏了的：点还在，编号照上一次的，旧的字不留；从没好过的不收
+        // 声明写坏了的：点还在，编号照上一次的（坏着改了名，照日志），旧的字不留；从没好过的不收
         if kind == "lab" && lab.is_none() {
-            let Some(before) = old.get(&rel) else { continue };
-            lab = Some(crate::lab::net::Words { id: before.note.clone(), title: String::new(), body: String::new(), links: Vec::new() });
+            let id = match old.get(&rel) {
+                Some(before) => before.note.clone(),
+                None => match crate::lab::net::folder(&rel).and_then(|name| crate::lab::logged_id(studio, name)) {
+                    None => continue,
+                    id => id,
+                },
+            };
+            lab = Some(crate::lab::net::Words { id, title: String::new(), body: String::new(), links: Vec::new() });
         }
         // 一个编号只记一份：没换成编号的副本先空着
         if let Some(lab) = &mut lab && let Some(id) = &lab.id {

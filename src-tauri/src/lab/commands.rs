@@ -124,7 +124,11 @@ fn entry(data: &Path, studio: &Studio, name: &str, folder: &str, action: &str) -
     let title = or_name(word(spec.as_deref(), "title"), folder);
     let id = match spec.map(|text| super::kept_id(data, studio, folder, &text)).transpose() {
         Err(LabError::Invalid(_)) => return Err(UNKNOWN.into()),
-        id => id.map_err(said)?.flatten(),
+        // 还没换成编号的副本不带原来那份的
+        id => match id.map_err(said)?.flatten() {
+            Some(id) if super::twins::copied(studio, folder, &id).map_err(said)? => None,
+            id => id,
+        },
     };
     Ok(LogEntry {
         id: crate::common::new_uid()?, at: crate::text::now_iso(), action: action.into(), kind: "lab".into(),

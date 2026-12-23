@@ -102,7 +102,7 @@ fn read_into<T: serde::de::DeserializeOwned>(path: &Path, entries: &mut Vec<T>) 
 }
 
 /// 从哪挪到了哪：没了的、有了的路径都有，而且不是同一份
-fn moved(entry: &LogEntry) -> bool {
+pub(crate) fn moved(entry: &LogEntry) -> bool {
     entry.action == "rename" || (entry.hashes.values().any(Option::is_none) && entry.hashes.values().any(Option::is_some))
 }
 

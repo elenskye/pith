@@ -144,7 +144,7 @@ pub(crate) fn page(studio: &Studio, name: &str) -> Result<String, LabError> {
             return Ok(format!("# {title}\n\n这份声明没过检查。\n\n{}\n\n{more}", defang(&words.body)));
         }
     };
-    let snaps = snap::list(studio, &spec).map_err(LabError::Failed)?;
+    let snaps = snap::list(studio, name, &spec)?;
     Ok(written(&spec, &snaps, &more))
 }
 

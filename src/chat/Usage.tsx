@@ -9,6 +9,7 @@ import { LoaderCircle } from "lucide-react";
 import { api, type ChatContext, type UsageSummary } from "@/shared/ipc";
 import { PresetPicker } from "@/chat/PresetPicker";
 import { ProjectPicker } from "@/chat/ProjectPicker";
+import { settle } from "@/chat/turn";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { useNav } from "@/app/nav";
 import { money } from "@/shared/format";
@@ -205,7 +206,7 @@ function ContextRing({ conversation, preset, running, below }: { conversation: s
     if (!conversation) return;
     setBusy(true);
     try {
-      qc.setQueryData(["chat", conversation], await api.chatCompact(conversation));
+      await settle(qc, conversation, await api.chatCompact(conversation));
       await qc.invalidateQueries({ queryKey: ["chatContext", conversation] });
       void qc.invalidateQueries({ queryKey: ["usage"] });
       setOpen(false);
