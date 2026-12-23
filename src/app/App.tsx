@@ -41,6 +41,7 @@ export function App() {
 
 function Shell() {
   const ui = useUi();
+  const { notify } = ui;
   const qc = useQueryClient();
   const [screen, setScreen] = useState<Screen>("chat");
   const [chat, setChat] = useState<ChatTarget>(null);
@@ -296,10 +297,12 @@ function Shell() {
   // 退出前 Rust 发 app:flush：登记的存盘都跑完再回话
   useEffect(() => {
     const off = listen("app:flush", async () => {
-      try { await api.appFlushed(await flushAll()); } catch {}
+      const ok = await flushAll();
+      if (!ok) notify("有内容没存上。");
+      try { await api.appFlushed(ok); } catch {}
     });
     return () => void off.then((f) => f()).catch(() => {});
-  }, []);
+  }, [notify]);
 
   // 文献库附件上「解析成文本」存好后、点「打开书」、⌘K 里点一本书：打开那本书
   useEffect(() => {

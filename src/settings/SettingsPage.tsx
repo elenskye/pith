@@ -208,7 +208,7 @@ export function NotesLogSection() {
                 <Icon size={14} className="shrink-0 text-[var(--color-text-4)]" aria-hidden="true" />
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                   <b className="min-w-0 truncate"><span className={row.undone || row.deleted ? "text-[var(--color-text-4)]" : undefined}>{row.title}</span></b>
-                  <span className="st-sub">{row.client} · {localMinute(row.at, true)}{row.deleted && " · 已删除"}</span>
+                  <span className="st-sub">{row.client === "pith" ? "Pith" : row.client} · {localMinute(row.at, true)}{row.deleted && " · 已删除"}</span>
                 </div>
               </div>
               {row.can_undo && (
