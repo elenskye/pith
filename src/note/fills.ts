@@ -108,6 +108,8 @@ export class FormQueue {
   drop(d: Draft) {
     this.lost = this.lost.filter((x) => x !== d);
     if (!d.saved && this.drafts.get(d.spot.id) === d) this.drafts.delete(d.spot.id);
+    // 排着还没写的也不写了；头一个可能正在写
+    this.jobs = this.jobs.filter((j, i) => i === 0 || j.draft !== d);
     this.changed();
   }
   /** 给人取的：认不准的，和眼下读不到文件的 */
@@ -213,7 +215,7 @@ export class FormQueue {
         if (d) d.base = (doc.form && where(spots(doc.form), d.spot)?.value) ?? d.base;
         if (d && d.edit === job.edit) {
           d.saved = true;
-          this.drop(d);
+          this.lost = this.lost.filter((x) => x !== d);
           if (!d.held && this.drafts.get(d.spot.id) === d) this.drafts.delete(d.spot.id);
         }
         this.jobs.shift();

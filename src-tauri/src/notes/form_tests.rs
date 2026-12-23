@@ -361,6 +361,10 @@ fn answers_never_cross_between_pages_with_one_name() {
     let old = format!("## 一\n{}## 二\n{}", ask("建议", ""), ask("建议", "无"));
     let only = |said: &str| format!("## 一\n{}## 二\n{}", ask("建议", ""), ask("课程建议", said));
     assert!(run(&old, &format!("{}{}", only(""), ask("其他要求", "无"))).unwrap_err().contains("新加的下一次再存"));
+    // 几组同名的页一起换名字，没加新的：收
+    let four = |pages: [&str; 4], names: [&str; 4]| (0..4).map(|i| format!("## {}\n{}### 补充（文字）\n\n```answer\n话{i}\n```\n\n", pages[i], ask(names[i], ["甲", "乙", "丙", "丁"][i]))).collect::<String>();
+    let new = four(["一", "二", "三", "四"], ["子", "丑", "寅", "卯"]);
+    assert_eq!(run(&four(["反馈", "反馈", "评价", "评价"], ["建议"; 4]), &new).unwrap().0, new);
     let next = run(&old, &only("无")).unwrap().0;
     let more = format!("{}{}", only("无"), ask("其他要求", ""));
     assert_eq!(run(&next, &more).unwrap().0, more);

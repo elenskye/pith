@@ -33,7 +33,7 @@ fn text(studio: &Studio, name: &str) -> Option<String> {
 }
 
 /// 声明里写着的每个编号归哪个实验。换号、索引、写入、快照、按编号读都问这一处：先看日志，从发号（`create`、`number`）那份一路跟着改名，
-/// 普通更新可能是副本的，不算；再看索引里先记的；两处都没有的，照文件夹谁先建（改名不变，复制出来的总在后）。认出的那份声明暂时读不出，照旧归它
+/// 普通更新可能是副本的，不算；再看索引里先记的；两处都没有的，照谁先建（改名不变，复制出来的总在后）。认出的那份声明暂时读不出，照旧归它
 pub(crate) fn owners(c: &Connection, studio: &Studio) -> Result<BTreeMap<String, String>, String> {
     let (mut same, mut broken) = (BTreeMap::<String, Vec<String>>::new(), Vec::new());
     for name in super::names(studio).map_err(|e| format!("{e:?}"))? {
@@ -64,8 +64,9 @@ pub(crate) fn owners(c: &Connection, studio: &Studio) -> Result<BTreeMap<String,
     let known = st.query_map([studio.root.to_string_lossy()], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<Vec<(Option<String>, String)>, _>>().map_err(err)?;
     Ok(same.into_iter().map(|(id, names)| {
         let indexed = |note: Option<&str>| known.iter().filter(|row| row.0.as_deref() == note).filter_map(|(_, path)| net::folder(path)).collect::<Vec<_>>();
-        // APFS 的 inode 只增不重用
-        let born = |name: &&str| std::fs::metadata(studio.lab().join(name)).map_or(u64::MAX, |m| std::os::unix::fs::MetadataExt::ino(&m));
+        // APFS 的 inode 只增不重用。复制进早就有的文件夹里的，两份文件都比原件的晚；原件改过一份，另一份还是早的
+        let ino = |path: &str| std::fs::metadata(studio.lab().join(path)).map_or(u64::MAX, |m| std::os::unix::fs::MetadataExt::ino(&m));
+        let born = |name: &&str| ino(name).max(ino(&format!("{name}/{}", check::SPEC)).min(ino(&format!("{name}/{CANVAS}"))));
         let first = homes.get(id.as_str()).copied().into_iter().chain(indexed(Some(&id))).find(|name| names.iter().chain(&broken).any(|n| n == name))
             // 空着编号的早认出是副本
             .or_else(|| names.iter().map(String::as_str).filter(|name| !indexed(None).contains(name)).min_by_key(born)).unwrap_or(&names[0]).to_string();

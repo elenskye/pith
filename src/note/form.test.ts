@@ -499,3 +499,19 @@ test("等别的一份存盘时又打了字：退出前也存上", async () => {
   assert.equal(await done, true);
   assert.equal(f.answer, "头尾");
 });
+
+test("丢掉时还排着没写的，也不写了", async () => {
+  const wrote: string[] = [];
+  let broken = true;
+  const doc = text([idea, { ...idea, n: 1, title: "另一条" }], "r1");
+  const { q } = queue((rev, op) => { if (broken) throw "忙"; wrote.push((op as { text: string }).text); return `${rev}+`; }, () => { throw "忙"; });
+  const [a, b] = spots(doc.form!);
+  q.type(a, "甲", "r1");
+  q.type(b, "乙", "r1");
+  assert.equal(await q.flush(), false);
+  broken = false;
+  q.leave(a.id);
+  q.drop(q.spare.find((d) => d.text === "乙")!);
+  assert.equal(await q.flush(), true);
+  assert.deepEqual(wrote, ["甲"]);
+});

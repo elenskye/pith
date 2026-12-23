@@ -524,6 +524,16 @@ fn a_copied_lab_gets_its_own_id() {
     watch(true);
     assert_eq!(desk.lab_id("M2"), id);
     assert_ne!(desk.lab_id("M1"), id);
+    // 复制进比原件还早的空文件夹，也不算原件
+    let old = desk.studio.lab().join("Early");
+    fs::create_dir(&old).unwrap();
+    fs::create_dir(desk.studio.lab().join("Late")).unwrap();
+    for file in [check::SPEC, CANVAS] { fs::rename(desk.studio.lab().join("M2").join(file), desk.studio.lab().join("Late").join(file)).unwrap(); }
+    fs::remove_dir(desk.studio.lab().join("M2")).unwrap();
+    copy("Late", "Early");
+    watch(true);
+    assert_eq!(desk.lab_id("Late"), id);
+    assert_ne!(desk.lab_id("Early"), id);
 }
 
 /// 换号没成：副本先不记编号，下回还是换它；换号那条撤不了；副本已经换成别的编号的不碰

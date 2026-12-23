@@ -740,7 +740,7 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     for twice in [false, true] {
         for (i, p) in a.iter().enumerate() {
             if !words(&p.note).is_empty() && !pages.contains_key(&i) && same_page(p) == twice {
-                let was = a.iter().enumerate().filter(|(n, o)| o.title == p.title && !pages.contains_key(n)).count();
+                let was = a.iter().enumerate().filter(|(n, o)| (o.title == p.title || alike(p, o)) && !pages.contains_key(n)).count();
                 let now = done.iter().enumerate().filter(|(n, d)| !pages.values().any(|x| x == n) && alike(p, d)).count();
                 if twice && now > was { return mixed(&p.title); }
                 match done.iter().enumerate().find(|(n, d)| !used_pages.contains(n) && words(&d.note) == words(&p.note) && alike(p, d)) {
@@ -751,9 +751,10 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
             }
             for q in p.questions.iter().filter(|q| !said(q).is_empty() && !asked.contains_key(&q.n) && same_name(q) == twice) {
                 let near = |d: &Question| d.ask == q.ask && d.hint == q.hint;
-                let here: Vec<_> = done.iter().filter(|d| d.title == p.title || (same_page(p) && alike(p, d))).flat_map(|d| &d.questions)
+                let by = |d: &&Page| d.title == p.title || (same_page(p) && alike(p, d));
+                let here: Vec<_> = done.iter().filter(by).flat_map(|d| &d.questions)
                     .filter(|d| near(d) && !asked.values().any(|n| *n == d.n)).collect();
-                let was = a.iter().filter(|o| o.title == p.title).flat_map(|o| &o.questions).filter(|o| near(o) && !asked.contains_key(&o.n)).count();
+                let was = a.iter().filter(by).flat_map(|o| &o.questions).filter(|o| near(o) && !asked.contains_key(&o.n)).count();
                 if twice && here.len() > was { return mixed(&q.title); }
                 match here.into_iter().find(|d| !used_asked.contains(&d.n) && said(d) == said(q)) {
                     Some(d) => _ = used_asked.insert(d.n),

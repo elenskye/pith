@@ -123,7 +123,7 @@ export function ExportSection({ exportsDir, onRestored }: { exportsDir: string |
     const { dir } = preview;
     setPreview(null);
     setExported(null);
-    const r = await run("在恢复", () => switchStudio(qc, () => api.exportRestore(dir)));
+    const r = await run("在恢复", () => switchStudio(qc, `export ${dir}`, () => api.exportRestore(dir)));
     if (r) {
       setRestored(r);
       onRestored();

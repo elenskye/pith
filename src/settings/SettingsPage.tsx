@@ -28,7 +28,7 @@ export function SettingsPage({ section, onRestored }: { section: SettingsSection
   const moveStudio = useMutation({
     mutationFn: async () => {
       const dir = await api.pickFolder("Studio", info.data?.studioDir);
-      if (dir) await switchStudio(qc, () => api.studioHomeSet(dir));
+      if (dir) await switchStudio(qc, `studio ${dir}`, () => api.studioHomeSet(dir));
     },
     onSuccess: () => Promise.all([
       qc.invalidateQueries({ queryKey: ["appInfo"] }),
@@ -60,7 +60,7 @@ export function SettingsPage({ section, onRestored }: { section: SettingsSection
     if (!ok) return;
     setRestoring(b.fileName);
     try {
-      const r = await switchStudio(qc, () => api.backupsRestore(b.fileName));
+      const r = await switchStudio(qc, `backup ${b.fileName}`, () => api.backupsRestore(b.fileName));
       setRestored({ b, r });
       afterRestore();
     } catch (e) {

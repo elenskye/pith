@@ -28,18 +28,25 @@ function open(doc: NoteDoc, qc: QueryClient, say: (text: string) => void): FormQ
   });
 }
 
-let held = false;
-/** 换 Studio，或者恢复备份（会连 Studio 在哪一起换）。有没存上的先拦一次，再来一次就放行，和退出一样；
+let held = "";
+let switching = false;
+/** 换 Studio，或者恢复备份（会连 Studio 在哪一起换）。有没存上的先拦一次，同一个 `what` 再来一次就放行，和退出一样；
  * 没存上的不会写到那边去，留着取 */
-export async function switchStudio<T>(qc: QueryClient, go: () => Promise<T>): Promise<T> {
-  held = !(await flushAll()) && !held;
-  if (held) throw "有内容没存上。";
-  let done!: T;
-  await queues.move(async () => {
-    done = await go();
-    await qc.resetQueries({ queryKey: ["noteDoc"] });
-  });
-  return done;
+export async function switchStudio<T>(qc: QueryClient, what: string, go: () => Promise<T>): Promise<T> {
+  if (switching) throw "上一次还没做完。";
+  switching = true;
+  try {
+    held = !(await flushAll()) && held !== what ? what : "";
+    if (held) throw "有内容没存上。";
+    let done!: T;
+    await queues.move(async () => {
+      done = await go();
+      await qc.resetQueries({ queryKey: ["noteDoc"] });
+    });
+    return done;
+  } finally {
+    switching = false;
+  }
 }
 
 export type Filling = { form: NoteForm; rev: string; queue: FormQueue };
