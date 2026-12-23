@@ -105,10 +105,10 @@
 
 ## 规则 9：和 Visual Atelier 联动（2026-11-16 用户定；权限 2026-11-27；细则 `docs/decisions/visual.md`）
 
-- **Pith 的视觉都从 `../visual-atelier` 来**：App 的界面用方案 `pith`（Design System「Pith」）；WonderLab 的作品每种图形语言一套 `pith-wonder-<名字>`（「Pith Wonder - <名字>」）。App 和 WonderLab 的不共用。
-- **用别的项目的设计系统就复制一份**，原来那份不动，例：用 Pomelo 的 → 复制成 `pith-wonder-pomelo`「Pith Wonder - Pomelo」。Pomelo、网站照常用 Atelier，Pith 的改动不能影响它们。
+- **Pith 的视觉都从 `../visual-atelier` 来**：App 的界面用方案 `pith`（Design System「Pith」）。WonderLab 的外壳和画布也只用这一套，不另起方案、不接别的设计资产（2026-12-23 用户定）。
+- **用别的项目的设计系统就复制一份**，原来那份不动。Pomelo、网站照常用 Atelier，Pith 的改动不能影响它们。
 - **先读它的 `CLAUDE.md`**：用到 Atelier 就先读（规则 2）。在那边做事照它的规矩：版本、Git、提交信息、自己打 tag、几个会话一起做，不照本文件规则 7、8。开在本仓库、把 Atelier 加为第二个目录的会话叫「pith 环境」，两边都做。那边的工作区里有别的会话没提交的改动，别动也别还原，只提交自己改的。
-- **全部权限**（2026-11-27 用户定）：本仓库的会话对 Atelier 有全部权限：Atelier 本体（`bench/`、共用的 `tooling/`、`skills/`、`docs/`、根目录的规则和配置）和 Pith 负责的那块（`schemes/pith/`、`schemes/pith-wonder-*/`、`canvases/pith-*/`、`tooling/pith/`）都能直接编辑、优化、更新，照那边的规矩提交、打 tag，不用问、不用另开会话。Pith 开发、使用中发现 Atelier 的工具、Skill、流程不顺，就在那边改，记进它的 `CHANGELOG.md`。只有两件先问：改别的项目的方案（Pomelo、Vermilion、Peck 留下的）；给 Atelier 加新功能（修小毛病、改顺手的直接做）。细则见 Atelier `CLAUDE.md`「几个会话怎么分」。
+- **全部权限**（2026-11-27 用户定）：本仓库的会话对 Atelier 有全部权限：Atelier 本体（`bench/`、共用的 `tooling/`、`skills/`、`docs/`、根目录的规则和配置）和 Pith 负责的那块（`schemes/pith/`、`canvases/pith-*/`、`tooling/pith/`）都能直接编辑、优化、更新，照那边的规矩提交、打 tag，不用问、不用另开会话。Pith 开发、使用中发现 Atelier 的工具、Skill、流程不顺，就在那边改，记进它的 `CHANGELOG.md`。只有两件先问：改别的项目的方案（Pomelo、Vermilion、Peck 留下的）；给 Atelier 加新功能（修小毛病、改顺手的直接做）。细则见 Atelier `CLAUDE.md`「几个会话怎么分」。
 - **同步只单向**：已发版本（tag `pith-v<版本>`）照 Atelier 的 `docs/adoption.md` 复制进本仓库 `src/vendor/pith/`，带 `VERSION`、`SHA256SUMS`，不手改。要改回 Atelier 改、再发版。每次同步要用户在对话里说一声。
 - **计划分开**：Pith 的视觉写在本仓库 `ROADMAP.md`，Atelier 自己的计划写在它的 `ROADMAP.md`。
 - **同步进来的是哪一版**看 `src/vendor/pith/VERSION`，接法在它的 `DESIGN.md` 第 8 节。
