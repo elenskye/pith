@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 import { localDate, localMinute } from "@/shared/format";
+import { composing } from "@/shared/ime";
 import type { LabInfo, LabKind } from "@/shared/ipc";
 import "@/styles/tmap.css";
 
@@ -21,24 +22,25 @@ function timeOf(iso: string): string {
 export function LabLibrary({ labs, busy, open, rename, remove }: {
   labs?: LabInfo[]; busy: boolean;
   open(name: string): void;
-  /** 改的是文件夹名 */
-  rename(from: string, to: string): void;
-  remove(name: string): void;
+  /** 改的是文件夹名。lab 是点下去时列表上的那个 */
+  rename(lab: LabInfo, to: string): void;
+  remove(lab: LabInfo): void;
 }) {
   const list = useRef<HTMLUListElement>(null);
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<LabInfo | null>(null);
 
   return <section className="page page-enter tm-library lab-library" aria-label="实验">
     <p className="page-count num">{labs ? `${labs.length} 个` : "\u00a0"}</p>
     <div className="lib-head"><h1 className="page-h1">实验</h1></div>
     {!!labs?.length && <div className="tm-library-scroll">
       <ul ref={list} className="tm-library-list">
-        {labs.map(({ name, title, kind, modified }, index) => {
-          const editing = renaming === name;
+        {labs.map((lab, index) => {
+          const { name, title, kind, modified } = lab;
+          const editing = renaming?.name === name;
           return <li key={name} className="tm-library-row" tabIndex={-1} onClick={() => { if (!busy && !editing) open(name); }}
             onKeyDown={(event) => {
               if (busy || editing || (event.target !== event.currentTarget && !(event.target as Element).matches(".tm-library-name"))) return;
-              if (event.key === "F2") setRenaming(name);
+              if (event.key === "F2") setRenaming(lab);
               else if (event.key === "Enter") open(name);
               else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                 list.current?.children[index + (event.key === "ArrowUp" ? -1 : 1)]?.querySelector<HTMLButtonElement>(".tm-library-name")?.focus();
@@ -47,9 +49,9 @@ export function LabLibrary({ labs, busy, open, rename, remove }: {
             }}>
             {editing ? <input className="tm-library-name tm-library-input" aria-label="文件夹名" defaultValue={name} autoFocus
               onFocus={(event) => event.currentTarget.select()} onClick={(event) => event.stopPropagation()}
-              onBlur={(event) => { setRenaming(null); rename(name, event.currentTarget.value); }}
+              onBlur={(event) => { setRenaming(null); rename(renaming, event.currentTarget.value); }}
               onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                if (composing(event.nativeEvent)) return;
                 if (event.key === "Escape") event.currentTarget.value = name;
                 else if (event.key !== "Enter") return;
                 event.preventDefault();
@@ -60,9 +62,9 @@ export function LabLibrary({ labs, busy, open, rename, remove }: {
             <span className="lab-kind">{kind && KIND[kind]}</span>
             <time className="tm-library-time num" dateTime={modified}>{timeOf(modified)}</time>
             <button className="pith-iconbtn tm-library-tool" aria-label="改名" title="改名" disabled={busy}
-              onClick={(event) => { event.stopPropagation(); setRenaming(name); }}><Pencil /></button>
+              onClick={(event) => { event.stopPropagation(); setRenaming(lab); }}><Pencil /></button>
             <button className="pith-iconbtn tm-library-tool" aria-label="删掉" title="删掉" disabled={busy}
-              onClick={(event) => { event.stopPropagation(); remove(name); }}><Trash2 /></button>
+              onClick={(event) => { event.stopPropagation(); remove(lab); }}><Trash2 /></button>
           </li>;
         })}
       </ul>

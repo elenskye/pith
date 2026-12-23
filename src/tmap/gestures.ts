@@ -6,6 +6,7 @@ import type { MapEditor } from "./editor";
 import { avoidObstacles, avoidShift, branchBox } from "./layout";
 import { decorate, stopRelayout } from "./renderTree";
 import type { Point } from "./xmind";
+import { composing } from "../shared/ime.ts";
 
 export type Gesture = { id: number; start: Point; camera: Point; topic?: RenderNode; passage?: string; width?: number; moved: boolean; touch: boolean; timer?: number; opened?: boolean };
 const directions: Record<string, Point> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 } };
@@ -25,7 +26,7 @@ export function bindGestures(editor: MapEditor, signal: AbortSignal) {
 }
 
 function keydown(editor: MapEditor, event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229 || event.target !== editor.el) return;
+  if (composing(event) || event.target !== editor.el) return;
   const { key } = event;
   const meta = event.metaKey || event.ctrlKey;
   if (meta && key.toLowerCase() === "z") {

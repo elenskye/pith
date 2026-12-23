@@ -15,7 +15,7 @@
 
 ## 窗口和开机自启
 
-- 退出前的存盘登记在 `app/flush.ts`，加了会晚存的编辑器要登记。第一次存盘失败留在主窗口，再退出就不拦。
+- 退出前的存盘登记在 `app/flush.ts`，加了会晚存的编辑器要登记。⌘Q、程序坞、注销、脚本都走（`window/terminate.rs` 接 `applicationShouldTerminate`，最多等 5 秒）：第一次存盘失败留在主窗口，再退出就不拦；注销到点放行。
 - 菜单栏图标只在正式版或 `PITH_TRAY=1` 有；`--hidden` 启动靠它，没有图标就照常开窗口。
 - 开机自启只有正式版写系统的 LaunchAgent 目录，其他构建写进数据目录。
 
@@ -131,7 +131,7 @@
 - `src/lab/runner.js` 由检查器和界面里的 Worker 共用，改了它旧的检查记录自动作废。
 - 界面：`LabFrame` 把 `labDocument` 拼的整份文档放进沙箱 iframe；外壳的脚本和样式来自 Vite 插件的 `virtual:lab-shell`，改 `src/lab/shell/` 会热更新。父页面只收 `messages.ts` 核过的几种消息（会话号、大小、参数在不在范围）。
 - 从别处打开一个实验用 `nav.openLab(编号)`（认 `spec.json` 的 `id`，改了名也开得到）；对话里的卡靠 `harness::perms::Row.lab`。`Studio/WonderLab/` 变了发 `labs-changed`；快照是笔记，存了、改了、撤了发的是 `studio-changed`。格式见[实验的文件](schema.md#实验的文件)。
-- 进索引只取 `spec.json` 里给人看的字（`lab::net::words`）。坏 JSON、超大的留着上一次好的那行，不当成删掉。`studio_files.note` 对实验放的是 `spec.id`。
+- 进索引只取 `spec.json` 里给人看的字（`lab::net::words`）。声明写坏的留着点和编号，不留旧字。`studio_files.note` 对实验放的是 `spec.id`。
 
 ## Word
 

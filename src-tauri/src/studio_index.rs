@@ -259,7 +259,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_fts WHERE rowid IN (SELECT rowid FROM search.studio_files WHERE root <> ?1)", [&root]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_files WHERE root <> ?1", [&root]).map_err(err)?;
     }
-    let mut entries = Vec::new();
+    let (mut came, mut went) = (Vec::new(), Vec::new());
     // 只认记录里的旧稿名，并且旧路径消失、新路径此前未入索引。
     let mut renamed = HashMap::new();
     if external {
@@ -278,32 +278,31 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         }
     }
     let mut renamed_old = std::collections::HashSet::new();
-    // 没开着的时候实验被改了名：记一笔，旧双链才认得出（`lab::net::old_names`）
-    let mut arrived = Vec::new();
     for (rel, (path, meta)) in files {
         let kind = kind(&rel).unwrap_or_default();
-        // 坏的、超大的实验留着上一次好的，不当成删掉
-        if kind == "lab" && meta.len() > crate::lab::net::MOST {
-            old.remove(&rel);
-            continue;
-        }
-        // 原地保存到一半、或刚改名的文件，交给下一次事件。
         let ppt = is_ppt(&rel);
-        let text = if ppt { String::new() } else {
-            let Ok(text) = fs::read_to_string(path) else {
-                old.remove(&rel);
-                continue;
-            };
-            text
+        // 太大的实验不读
+        let text = if ppt { Some(String::new()) } else if kind == "lab" && meta.len() > crate::lab::net::MOST { None } else {
+            match fs::read_to_string(path) {
+                Ok(text) => Some(text),
+                Err(e) if kind == "lab" && e.kind() != ErrorKind::NotFound => None,
+                // 原地保存到一半、或刚改名的文件，交给下一次事件。
+                Err(_) => {
+                    old.remove(&rel);
+                    continue;
+                }
+            }
         };
-        let lab = if kind == "lab" { crate::lab::net::words(&text) } else { None };
+        let mut lab = if kind == "lab" { text.as_deref().and_then(crate::lab::net::words) } else { None };
+        // 声明写坏了的：点还在，编号照上一次的，旧的字不留；从没好过的不收
         if kind == "lab" && lab.is_none() {
-            old.remove(&rel);
-            continue;
+            let Some(before) = old.get(&rel) else { continue };
+            lab = Some(crate::lab::net::Words { id: before.note.clone(), title: String::new(), body: String::new(), links: Vec::new() });
         }
         let size = meta.len() as i64;
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_nanos().to_string()).unwrap_or_default();
-        let hash = if ppt { sig(&format!("{size}:{mtime}")) } else { sig(&text) };
+        let hash = if let Some(text) = text.as_deref().filter(|_| !ppt) { sig(text) } else { sig(&format!("{size}:{mtime}")) };
+        let text = text.unwrap_or_default();
         let previous = old.remove(&rel);
         let fresh = previous.is_none();
         let unchanged = previous.as_ref().is_some_and(|row| row.hash == hash);
@@ -390,16 +389,13 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         } else {
             tx.execute("DELETE FROM search.studio_vecs WHERE path = ?1", [&rel]).map_err(err)?;
         }
-        if reset && fresh && kind == "lab" {
-            arrived.push((kind.to_string(), rel.clone(), title.to_string(), note.map(str::to_string), Some(hash)));
-        }
-        if external && !unchanged && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, Some(hash)) {
-            let title = title.to_string();
-            if let Some(from) = renamed.get(&rel) {
+        if (external || reset) && !unchanged && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") {
+            let own = crate::studio_watch::self_write(studio, &rel, Some(hash));
+            if !own && let Some(from) = renamed.get(&rel) {
                 renamed_old.insert(from.clone());
                 if old.get(from).is_some_and(|b| b.hash == hash) { continue; }
             }
-            entries.push((logged(kind), rel, title, note.map(str::to_string), Some(hash)));
+            came.push(Seen { kind: logged(kind), title: title.to_string(), note: note.map(str::to_string), hash, fresh, own, path: rel });
         }
     }
     for (rel, before) in old {
@@ -407,31 +403,35 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_links WHERE path = ?1", [&rel]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_files WHERE rowid = ?1", [before.rowid]).map_err(err)?;
-        if external && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, None) {
-            if renamed_old.contains(&rel) { continue; }
-            entries.push((logged(&before.kind), rel, before.title, before.note, None));
-        } else if let Some(at) = arrived.iter().position(|(_, _, _, id, _)| id.is_some() && *id == before.note) {
-            entries.push((before.kind, rel, before.title, before.note, None));
-            entries.push(arrived.swap_remove(at));
+        if (external || reset) && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !renamed_old.contains(&rel) {
+            let own = crate::studio_watch::self_write(studio, &rel, None);
+            went.push(Seen { kind: logged(&before.kind), title: before.title, note: before.note, hash: before.hash, fresh: true, own, path: rel });
         }
     }
     if upgrade {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS search.studio_content (version INTEGER NOT NULL); DELETE FROM search.studio_content;").map_err(err)?;
         tx.execute("INSERT INTO search.studio_content VALUES (?1)", [CONTENT_VERSION]).map_err(err)?;
     }
+    let mut entries = moves(studio, &mut came, &mut went, &mut names).map_err(err)?;
+    // 没开着的时候的新增、删除不记，只记改名
+    if external {
+        entries.extend(came.into_iter().map(|s| (s, false)).chain(went.into_iter().map(|s| (s, true))).filter(|(s, _)| !s.own).map(|(s, gone)| {
+            let hashes = BTreeMap::from([(s.path.clone(), (!gone).then_some(s.hash))]);
+            (s, hashes)
+        }));
+    }
     tx.commit()?;
     if !entries.is_empty() {
         match log::recent_hashes(studio) {
-            Ok(hashes) => entries.retain(|(_, path, _, _, hash)| hashes.get(path) != Some(hash)),
+            Ok(recent) => entries.retain(|(_, hashes)| hashes.iter().any(|(path, hash)| recent.get(path) != Some(hash))),
             Err(e) => eprintln!("Studio 日志没法核对近期写入：{e}"),
         }
     }
     if !entries.is_empty() {
         let mut journal = log::open(studio)?;
-        for (kind, path, title, note, hash) in entries {
-            let hashes = BTreeMap::from([(path.clone(), hash)]);
+        for (Seen { kind, path, title, note, .. }, hashes) in entries {
             log::append(&mut journal, &log::LogEntry {
-                id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted: hash.is_none(), skill_manual: None,
+                id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted: hashes.values().all(Option::is_none), skill_manual: None,
                 action: "external".into(), client: "外部".into(), model: String::new(), round: None, undoes: None, hashes,
             })?;
         }
@@ -504,6 +504,93 @@ fn json_text(text: &str) -> String {
     // 主题挂的原文编号（真主题的 `pith.refs`，3.2.0 第 8 期）写成 [P12]，成脉里的线；扩展字段里同名的不算
     out.extend(crate::maps::sources::topic_refs(text).into_iter().map(|r| format!("[{r}]")));
     out.join("\n")
+}
+
+/// 这次同步里来了、没了的一份
+struct Seen {
+    kind: String,
+    path: String,
+    title: String,
+    note: Option<String>,
+    hash: i64,
+    /// 索引里原来没有这个路径
+    fresh: bool,
+    /// Pith 自己写的，写的时候已经记过日志
+    own: bool,
+}
+
+type Moved = (Seen, BTreeMap<String, Option<i64>>);
+
+/// 没了的和新来的是同一份：在外面改了名，记成一条，旧双链才认得出（`log::aliases`）。
+/// 笔记、实验照编号认，导图、报告没有编号，照文件夹里的内容认；认不准的不猜，照一删一建记
+fn moves(studio: &Studio, came: &mut Vec<Seen>, went: &mut Vec<Seen>, names: &mut HashMap<PathBuf, Vec<String>>) -> io::Result<Vec<Moved>> {
+    let mut out: Vec<Moved> = Vec::new();
+    let mut at = 0;
+    while at < went.len() {
+        let gone = &went[at];
+        let same = |s: &Seen| s.fresh && s.kind == gone.kind && s.note == gone.note;
+        let Some(to) = came.iter().position(same).filter(|_| gone.note.is_some() && matches!(gone.kind.as_str(), "note" | "lab")) else {
+            at += 1;
+            continue;
+        };
+        let (gone, new) = (went.remove(at), came.remove(to));
+        if !(gone.own && new.own) {
+            let hashes = BTreeMap::from([(gone.path, None), (new.path.clone(), Some(new.hash))]);
+            out.push((new, hashes));
+        }
+    }
+
+    let key = |s: &Seen| crate::graph::studio_key(&s.kind, &s.path);
+    let folders = |all: &[Seen]| {
+        let mut out: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
+        for s in all.iter().filter(|s| matches!(s.kind.as_str(), "map" | "report")) {
+            let folder = key(s);
+            let rest = s.path[folder.len()..].to_string();
+            out.entry(folder).or_default().push((rest, s.hash));
+        }
+        out
+    };
+    // 旧文件夹整个没了，新文件夹整个是新来的
+    let mut old = folders(went);
+    for folder in old.keys().cloned().collect::<Vec<_>>() {
+        let path = studio.root.join(&folder);
+        if exact_case(studio, &folder, names)? && path.symlink_metadata().is_ok() {
+            old.remove(&folder);
+        }
+    }
+    let mut new = folders(came);
+    new.retain(|folder, _| came.iter().filter(|s| key(s) == *folder).all(|s| s.fresh));
+    let blank = sig("");
+    let alike = |a: &[(String, i64)], b: &[(String, i64)]| a.iter().filter(|x| x.1 != blank && b.contains(x)).count();
+    let tree = |s: &str| s.split('/').next().map(str::to_string);
+    // 唯一最像的那个
+    let best = |files: &[(String, i64)], folder: &str, among: &BTreeMap<String, Vec<(String, i64)>>| {
+        let mut all: Vec<_> = among.iter().filter(|(other, _)| tree(other) == tree(folder))
+            .map(|(other, theirs)| (alike(files, theirs), other.clone())).filter(|(n, _)| *n > 0).collect();
+        all.sort();
+        let (n, other) = all.pop()?;
+        all.last().is_none_or(|(next, _)| *next < n).then_some(other)
+    };
+    let pairs: Vec<(String, String)> = old.iter().filter_map(|(from, files)| {
+        let to = best(files, from, &new)?;
+        (best(&new[&to], &to, &old)? == *from).then(|| (from.clone(), to))
+    }).collect();
+    for (from, to) in pairs {
+        let (gone, rest) = std::mem::take(went).into_iter().partition(|s| key(s) == from);
+        *went = rest;
+        let (here, rest): (Vec<Seen>, _) = std::mem::take(came).into_iter().partition(|s| key(s) == to);
+        *came = rest;
+        let gone: Vec<Seen> = gone;
+        if gone.iter().chain(&here).all(|s| s.own) {
+            continue;
+        }
+        let hashes = gone.into_iter().map(|s| (s.path, None)).chain(here.iter().map(|s| (s.path.clone(), Some(s.hash)))).collect();
+        if let Some(first) = here.into_iter().next() {
+            let title = if first.kind == "map" { crate::maps::name_from_path(&to) } else { to.rsplit('/').next().unwrap_or(&to) }.to_string();
+            out.push((Seen { title, ..first }, hashes));
+        }
+    }
+    Ok(out)
 }
 
 /// 日志里待办、问卷也记成笔记（撤销、日志页照 `Notes/` 的办法认）

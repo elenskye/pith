@@ -374,6 +374,19 @@ impl Home {
     fn names(&self) -> Vec<String> {
         names(&self.studio).unwrap()
     }
+
+    /// 列表上现在的那个
+    fn mark(&self, name: &str) -> String {
+        list(&self.studio).unwrap().into_iter().find(|l| l.name.eq_ignore_ascii_case(name)).map(|l| l.mark).unwrap_or_default()
+    }
+
+    fn rename(&self, name: &str, to: &str) -> Result<String, String> {
+        commands::rename(&self.data, &self.studio, name, to, &self.mark(name))
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        commands::remove(&self.data, &self.studio, name, &self.mark(name))
+    }
 }
 
 #[test]
@@ -463,7 +476,7 @@ fn renaming_moves_the_folder_and_keeps_the_record() {
     let record = fs::read_dir(&records).unwrap().next().unwrap().unwrap().path();
     fs::write(&record, serde_json::to_vec(&Report { notices: vec!["记着的".into()], ..Default::default() }).unwrap()).unwrap();
 
-    let rename = |name: &str, to: &str| commands::rename(&home.data, &home.studio, name, to);
+    let rename = |name: &str, to: &str| home.rename(name, to);
     for to in ["two", "TWO"] {
         assert_eq!(rename("one", to).unwrap_err(), "已经有这个名字的实验。");
     }
@@ -482,9 +495,8 @@ fn renaming_moves_the_folder_and_keeps_the_record() {
     assert_eq!(fs::read_dir(&records).unwrap().count(), 1);
     let row = notes::log_list(&home.studio, 1).unwrap().remove(0);
     assert_eq!((row.entry.kind.as_str(), row.entry.action.as_str(), row.entry.path.as_str(), row.entry.title.as_str(), row.can_undo),
-        ("lab", "rename", "WonderLab/Third Lab/spec.json", "辛普森悖论", false));
+        ("lab", "rename", "WonderLab/Third Lab/spec.json", "辛普森悖论", true));
     assert_eq!((row.entry.hashes["WonderLab/one/canvas.js"], row.entry.hashes["WonderLab/Third Lab/canvas.js"]), (None, Some(crate::kb::index::sig(canvas))));
-    assert!(home.undo(&Some(row.entry.id)).unwrap_err().contains("撤不了"));
 
     // 只差大小写
     assert_eq!(rename("Third Lab", "third lab").unwrap(), "third lab");
@@ -508,7 +520,7 @@ fn undo_after_a_rename_behaves_like_maps() {
     let home = home("lab-rename-undo");
     let done = home.sample(0);
     let name = SAMPLES[0].0;
-    commands::rename(&home.data, &home.studio, name, "moved").unwrap();
+    home.rename(name, "moved").unwrap();
     assert!(home.undo(&done.log_id).is_err());
     assert_eq!(home.file("moved", "canvas.js").as_deref(), Some(SAMPLES[0].2));
 
@@ -525,14 +537,14 @@ fn undo_after_a_rename_behaves_like_maps() {
 
     // 只差大小写的改名，两边也一样
     let twin = home.write("Twin", Some(&spec_of(0)), Some(SAMPLES[0].2), None).unwrap();
-    commands::rename(&home.data, &home.studio, "Twin", "twin").unwrap();
+    home.rename("Twin", "twin").unwrap();
     crate::maps::create(&home.data, &home.studio, "Twin", sheet).unwrap();
     let map = notes::log_list(&home.studio, 1).unwrap().remove(0).entry;
     crate::maps::rename(&home.data, &home.studio, "Twin", "twin").unwrap();
     assert_eq!(home.undo(&twin.log_id).is_ok(), home.undo(&Some(map.id)).is_ok());
 
     fs::remove_dir_all(home.studio.lab().join(name)).unwrap();
-    commands::rename(&home.data, &home.studio, "moved", name).unwrap();
+    home.rename("moved", name).unwrap();
     assert!(home.undo(&done.log_id).unwrap());
     assert_eq!(home.file(name, "canvas.js"), None);
 }
@@ -564,23 +576,119 @@ fn a_write_in_flight_loses_to_rename_and_delete() {
 
 #[test]
 fn deleting_goes_to_the_trash_and_is_logged() {
+    if !git() { return; }
     let home = home("lab-delete");
     let (_, spec, canvas) = SAMPLES[0];
     home.put("gone", Some(spec), Some(canvas));
     home.put("kept", Some(spec), Some(canvas));
-    commands::remove(&home.data, &home.studio, "gone").unwrap();
+    home.remove("gone").unwrap();
     assert_eq!(home.names(), ["kept"]);
     assert_eq!(fs::read_to_string(home.data.join("Trash/gone/canvas.js")).unwrap(), canvas);
     let row = notes::log_list(&home.studio, 9).unwrap().remove(0);
     assert_eq!((row.entry.kind.as_str(), row.entry.action.as_str(), row.entry.path.as_str(), row.entry.deleted, row.can_undo),
-        ("lab", "delete", "WonderLab/gone/spec.json", true, false));
-    assert!(home.undo(&Some(row.entry.id)).unwrap_err().contains("撤不了"));
+        ("lab", "delete", "WonderLab/gone/spec.json", true, true));
     assert_eq!(home.open("gone").unwrap_err(), "这个实验不在了。");
     // 已经不在的、名字不对的：不动别的，也不记
     for name in ["gone", "../WonderLab", ""] {
-        commands::remove(&home.data, &home.studio, name).unwrap();
+        home.remove(name).unwrap();
     }
     assert_eq!((home.names(), home.logged()), (vec!["kept".to_string()], 1));
+}
+
+/// 设置的日志里撤改名：挪回去，文件夹里别的东西跟着；旧名被占、后来又改过的退回
+#[test]
+fn a_rename_is_undone_by_moving_back() {
+    let home = home("lab-rename-back");
+    let (_, spec, canvas) = SAMPLES[0];
+    home.put("one", Some(spec), Some(canvas));
+    fs::write(home.studio.lab().join("one/mine.txt"), "站主放的").unwrap();
+    let last = || notes::log_list(&home.studio, 1).unwrap().remove(0);
+    home.rename("one", "two").unwrap();
+    let row = last();
+    assert!(row.can_undo);
+    let id = Some(row.entry.id);
+    assert!(home.undo(&id).unwrap());
+    assert_eq!((home.names(), home.file("one", "mine.txt").as_deref()), (vec!["one".to_string()], Some("站主放的")));
+    assert_eq!((home.file("one", "spec.json").as_deref(), home.file("one", "canvas.js").as_deref()), (Some(spec), Some(canvas)));
+    let rows = notes::log_list(&home.studio, 9).unwrap();
+    assert_eq!((rows[0].entry.action.as_str(), rows[0].can_undo, rows[1].undone, rows[1].can_undo), ("undo", false, true, false));
+    assert!(!home.undo(&id).unwrap(), "撤过了");
+    let indexed = || crate::studio_index::open(&home.data).unwrap()
+        .query_row("SELECT group_concat(path) FROM search.studio_files WHERE kind = 'lab'", [], |r| r.get::<_, String>(0)).unwrap();
+    assert_eq!(indexed(), "WonderLab/one/spec.json");
+
+    // 旧名被占
+    home.rename("one", "two").unwrap();
+    let id = Some(last().entry.id);
+    home.put("One", Some(SAMPLES[1].1), Some(SAMPLES[1].2));
+    assert_eq!(home.undo(&id).unwrap_err(), "已经有这个名字的实验。");
+    fs::remove_dir_all(home.studio.lab().join("One")).unwrap();
+    // 后来改过、又改过名
+    fs::write(home.studio.lab().join("two/canvas.js"), "别的").unwrap();
+    assert!(home.undo(&id).unwrap_err().contains("后来又改过"));
+    fs::write(home.studio.lab().join("two/canvas.js"), canvas).unwrap();
+    fs::rename(home.studio.lab().join("two"), home.studio.lab().join("three")).unwrap();
+    assert!(home.undo(&id).unwrap_err().contains("后来又改过"));
+    assert_eq!(home.names(), ["three"]);
+}
+
+/// 撤删除：两份正本照原样写回；已经在别处的、旧名被占的不写第二份，也不留空文件夹
+#[test]
+fn a_deleted_lab_comes_back_from_its_snapshot() {
+    if !git() { return; }
+    let home = home("lab-delete-back");
+    let done = home.sample(0);
+    let name = SAMPLES[0].0;
+    let (spec, canvas) = (home.file(name, "spec.json"), home.file(name, "canvas.js"));
+    let delete = || {
+        home.remove(name).unwrap();
+        assert!(home.names().is_empty(), "不留空文件夹");
+        let row = notes::log_list(&home.studio, 1).unwrap().remove(0);
+        assert!(row.can_undo);
+        Some(row.entry.id)
+    };
+    let id = delete();
+    assert!(home.undo(&id).unwrap());
+    assert_eq!((home.file(name, "spec.json"), home.file(name, "canvas.js")), (spec.clone(), canvas.clone()));
+    assert!(!home.undo(&id).unwrap());
+    assert!(home.undo(&done.log_id).unwrap(), "前面那一回照旧能撤");
+    fs::remove_dir_all(home.studio.lab().join(name)).unwrap();
+
+    home.put(name, spec.as_deref(), canvas.as_deref());
+    let id = delete();
+    // 从废纸篓拿回来、换了名字
+    home.put("Back", spec.as_deref(), canvas.as_deref());
+    assert_eq!(home.undo(&id).unwrap_err(), "这个实验已经在了。");
+    assert_eq!(home.names(), ["Back"]);
+    fs::remove_dir_all(home.studio.lab().join("Back")).unwrap();
+    home.put(name, Some(SAMPLES[1].1), None);
+    assert!(home.undo(&id).is_err());
+    assert_eq!(home.file(name, "spec.json").as_deref(), Some(SAMPLES[1].1));
+}
+
+/// 列表还没刷新、同名的已经换成了另一个：改名、删除都退回
+#[test]
+fn a_row_that_now_names_another_lab_is_refused() {
+    let home = home("lab-seen");
+    let (_, spec, canvas) = SAMPLES[0];
+    home.put("one", Some(spec), Some(canvas));
+    let hand = home.mark("one");
+    fs::write(home.studio.lab().join("one/canvas.js"), "// 换了\n").unwrap();
+    for seen in [hand.as_str(), ""] {
+        assert_eq!(commands::rename(&home.data, &home.studio, "one", "two", seen).unwrap_err(), "这个实验换过了。");
+        assert_eq!(commands::remove(&home.data, &home.studio, "one", seen).unwrap_err(), "这个实验换过了。");
+    }
+    // 有编号的认编号：内容改了还是它
+    let with = |id: &str| spec.replacen('{', &format!("{{\"id\":\"{id}\","), 1);
+    let (a, b) = (crate::common::new_uid().unwrap(), crate::common::new_uid().unwrap());
+    home.put("one", Some(&with(&a)), Some(canvas));
+    let seen = home.mark("one");
+    assert_eq!(seen, a);
+    fs::write(home.studio.lab().join("one/canvas.js"), "// 又改了\n").unwrap();
+    commands::rename(&home.data, &home.studio, "one", "two", &seen).unwrap();
+    fs::write(home.studio.lab().join("two/spec.json"), with(&b)).unwrap();
+    assert!(commands::remove(&home.data, &home.studio, "two", &seen).is_err());
+    assert_eq!(home.names(), ["two"]);
 }
 
 #[test]

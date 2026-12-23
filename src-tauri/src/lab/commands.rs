@@ -7,19 +7,24 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::State;
+use tauri::{Emitter, State};
 
 use super::{CANVAS, LabError, Pair, Problem, Refused, TREE, anchor, check, net, snap, spec};
 use crate::notes::{self, LogEntry, Saved, WriteGuard};
-use crate::{AppState, Studio};
+use crate::{AppHandle, AppState, Studio};
 
 const GONE: &str = "这个实验不在了。";
+const CHANGED: &str = "这个实验换过了。";
+const TAKEN: &str = "已经有这个名字的实验。";
+const LATER: &str = "这个实验后来又改过，先撤后面那一回。";
 const HTML_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 pub struct LabInfo {
     /// 没有的是空的
     pub(super) id: String,
+    /// 改名、删的时候交回来，认还是不是列表上那个
+    pub(super) mark: String,
     pub(super) name: String,
     pub(super) title: String,
     pub(super) kind: Option<String>,
@@ -79,7 +84,7 @@ pub(super) fn entries(studio: &Studio) -> Result<Vec<LabInfo>, String> {
             .filter_map(|file| fs::symlink_metadata(studio.lab().join(&lab.name).join(file)).ok()?.modified().ok())
             .max().unwrap_or(SystemTime::UNIX_EPOCH);
         let kind = matches!(lab.kind.as_str(), "tune" | "steps" | "rounds").then_some(lab.kind);
-        (at, LabInfo { id: lab.id, title: or_name(lab.title, &lab.name), kind, modified: crate::text::iso_of(at), name: lab.name })
+        (at, LabInfo { id: lab.id, mark: lab.mark, title: or_name(lab.title, &lab.name), kind, modified: crate::text::iso_of(at), name: lab.name })
     }).collect();
     all.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.name.cmp(&y.name)));
     Ok(all.into_iter().map(|(_, lab)| lab).collect())
@@ -135,48 +140,108 @@ fn rel(name: &str, file: &str) -> String {
     format!("{TREE}/{name}/{file}")
 }
 
-/// 改名：整个文件夹挪过去（不拍快照，日志里记一行）。`spec.json` 不动，编号不变
-pub(super) fn rename(data: &Path, studio: &Studio, name: &str, to: &str) -> Result<String, String> {
+/// 名字还在，但已经不是列表上那个（别处删了又建、改名换了过来）就不动
+fn same(studio: &Studio, name: &str, seen: &str) -> Result<(), String> {
+    let now = super::list(studio).map_err(said)?.into_iter().find(|lab| lab.name == name).ok_or(GONE)?;
+    if now.mark == seen { Ok(()) } else { Err(CHANGED.into()) }
+}
+
+/// `to` 有没有别的实验占着（不分大小写）。撤掉新建以后剩的空文件夹不占名字；里面有东西的删不掉
+fn vacate(studio: &Studio, name: &str, to: &str) -> Result<(), String> {
+    if let Some(other) = super::names(studio).map_err(said)?.into_iter().find(|n| *n != name && n.eq_ignore_ascii_case(to))
+        && fs::remove_dir(studio.lab().join(other)).is_err()
+    {
+        return Err(TAKEN.into());
+    }
+    Ok(())
+}
+
+/// 整个文件夹挪过去，记日志（`log.hashes` 是新旧位置），更新索引。调用方持有写锁
+fn shift(data: &Path, studio: &Studio, (name, to): (&str, &str), log: &LogEntry) -> Result<(), String> {
+    let mut journal = notes::log::open(studio)?;
+    fs::rename(studio.lab().join(name), studio.lab().join(to)).map_err(|e| format!("改不了名：{e}"))?;
+    for (path, hash) in &log.hashes {
+        crate::studio_watch::wrote(studio, path, *hash);
+    }
+    let kept = notes::log::append(&mut journal, log).map_err(|_| "实验已改名，日志没写成。".to_string());
+    reindex(data, studio, &[name, to]);
+    kept
+}
+
+/// 两份现在的内容散列；缺的、读不出文字的没有
+fn hashes(studio: &Studio, name: &str) -> Vec<(&'static str, i64)> {
+    [(check::SPEC, spec::SPEC_BYTES), (CANVAS, super::CANVAS_BYTES)].into_iter()
+        .filter_map(|(file, most)| Some((file, crate::kb::index::sig(&super::part(studio, name, file, most).ok()??)))).collect()
+}
+
+/// 改名：整个文件夹挪过去（不拍快照，日志里记一行，撤的时候挪回去）。`spec.json` 不动，编号不变
+pub(super) fn rename(data: &Path, studio: &Studio, name: &str, to: &str, seen: &str) -> Result<String, String> {
     let to = to.trim();
     super::good_name(to).map_err(|_| "名字用英文：字母或数字开头，只用字母、数字、空格、- _，最多 64 个。")?;
     let _guard = WriteGuard::take(studio)?;
     let name = find(studio, name)?.ok_or(GONE)?;
+    same(studio, &name, seen)?;
     if name == to {
         return Ok(name);
     }
-    let from = studio.lab().join(&name);
-    // 撤掉新建以后剩的空文件夹不占名字；里面有东西的删不掉
-    if let Some(other) = super::names(studio).map_err(said)?.into_iter().find(|n| *n != name && n.eq_ignore_ascii_case(to))
-        && fs::remove_dir(studio.lab().join(other)).is_err()
-    {
-        return Err("已经有这个名字的实验。".into());
-    }
-    let mut journal = notes::log::open(studio)?;
+    vacate(studio, &name, to)?;
     let mut log = entry(to, &name, spec_text(studio, &name).as_deref(), "rename")?;
-    for (file, most) in [(check::SPEC, spec::SPEC_BYTES), (CANVAS, super::CANVAS_BYTES)] {
-        // 缺的、读不出文字的不记
-        if let Ok(Some(text)) = super::part(studio, &name, file, most) {
-            log.hashes.insert(rel(&name, file), None);
-            log.hashes.insert(rel(to, file), Some(crate::kb::index::sig(&text)));
-        }
+    for (file, hash) in hashes(studio, &name) {
+        log.hashes.insert(rel(&name, file), None);
+        log.hashes.insert(rel(to, file), Some(hash));
     }
-    fs::rename(&from, studio.lab().join(to)).map_err(|e| format!("改不了名：{e}"))?;
-    for (path, hash) in &log.hashes {
-        crate::studio_watch::wrote(studio, path, *hash);
-    }
-    notes::log::append(&mut journal, &log).map_err(|_| "实验已改名，日志没写成。")?;
-    reindex(data, studio, &[&name, to]);
+    shift(data, studio, (&name, to), &log)?;
     Ok(to.into())
 }
 
-/// 删：整个文件夹放进废纸篓
-pub(super) fn remove(data: &Path, studio: &Studio, name: &str) -> Result<(), String> {
+/// 撤改名：挪回旧名。调用方（`notes::log::log_undo`）持有写锁
+pub(crate) fn undo_rename(data: &Path, studio: &Studio, done: &LogEntry) -> Result<(), String> {
+    let side = |gone: bool| done.hashes.iter().find(|(_, hash)| hash.is_none() == gone).and_then(|(path, _)| net::folder(path));
+    let (old, new) = side(true).zip(side(false)).ok_or("实验日志的位置有误。")?;
+    let now = hashes(studio, new);
+    if !super::names(studio).map_err(said)?.iter().any(|n| n == new) || now.is_empty()
+        || [check::SPEC, CANVAS].iter().any(|file| now.iter().find(|(f, _)| f == file).map(|(_, hash)| *hash) != done.hashes.get(&rel(new, file)).copied().flatten())
+    {
+        return Err(LATER.into());
+    }
+    vacate(studio, new, old)?;
+    let back = LogEntry {
+        id: crate::common::new_uid()?, at: crate::text::now_iso(), action: "undo".into(), path: rel(old, check::SPEC), undoes: Some(done.id.clone()),
+        hashes: now.into_iter().flat_map(|(file, hash)| [(rel(new, file), None), (rel(old, file), Some(hash))]).collect(),
+        ..done.clone()
+    };
+    shift(data, studio, (new, old), &back)
+}
+
+/// 撤删除之前：这个实验已经在别处（从废纸篓拿了回来、换了名字）就不写第二份
+pub(crate) fn free_to_return(studio: &Studio, done: &LogEntry) -> Result<(), String> {
+    let id = done.note.as_deref();
+    if id.is_some() && super::list(studio).map_err(said)?.iter().any(|lab| Some(lab.id.as_str()) == id) {
+        return Err("这个实验已经在了。".into());
+    }
+    Ok(())
+}
+
+/// 删：整个文件夹放进废纸篓。先拍快照，撤的时候从快照写回
+pub(super) fn remove(data: &Path, studio: &Studio, name: &str, seen: &str) -> Result<(), String> {
     let _guard = WriteGuard::take(studio)?;
     let Some(name) = find(studio, name)? else { return Ok(()) };
+    same(studio, &name, seen)?;
     let mut journal = notes::log::open(studio)?;
     let mut log = entry(&name, &name, spec_text(studio, &name).as_deref(), "delete")?;
     log.hashes = [check::SPEC, CANVAS].map(|file| (rel(&name, file), None)).into();
-    crate::originals::Trash::for_data(data).put(&studio.lab().join(&name))?;
+    let dir = studio.lab().join(&name);
+    // 拍不成照样删：东西还在废纸篓
+    let shot = crate::project::undo::before_write(data, studio, &dir).unwrap_or_else(|e| {
+        eprintln!("实验没拍成快照：{e}");
+        None
+    });
+    crate::originals::Trash::for_data(data).put(&dir)?;
+    // 「之后」是空的：要有这个文件夹才拍得了
+    if let Some(shot) = shot && fs::create_dir(&dir).is_ok() {
+        log.round = shot.capture();
+        let _ = fs::remove_dir(&dir);
+    }
     for path in log.hashes.keys() {
         crate::studio_watch::wrote(studio, path, None);
     }
@@ -212,14 +277,23 @@ pub async fn lab_read(state: State<'_, AppState>, name: String) -> Result<LabDoc
     tauri::async_runtime::spawn_blocking(move || open(&data, &studio, &name, &AtomicBool::new(false))).await.map_err(crate::common::err)?
 }
 
+/// 列表上的已经不是磁盘上那个：叫各处重读
+fn stale<T>(app: &AppHandle, done: Result<T, String>) -> Result<T, String> {
+    if done.as_ref().is_err_and(|e| e == CHANGED || e == GONE) {
+        let _ = app.emit("labs-changed", ());
+    }
+    done
+}
+
+/// `seen`：列表上那个的 `mark`
 #[tauri::command(async)]
-pub fn lab_rename(state: State<AppState>, name: String, to: String) -> Result<String, String> {
-    rename(&state.paths.root, &state.studio(), &name, &to)
+pub fn lab_rename(app: AppHandle, state: State<AppState>, name: String, to: String, seen: String) -> Result<String, String> {
+    stale(&app, rename(&state.paths.root, &state.studio(), &name, &to, &seen))
 }
 
 #[tauri::command(async)]
-pub fn lab_delete(state: State<AppState>, name: String) -> Result<(), String> {
-    remove(&state.paths.root, &state.studio(), &name)
+pub fn lab_delete(app: AppHandle, state: State<AppState>, name: String, seen: String) -> Result<(), String> {
+    stale(&app, remove(&state.paths.root, &state.studio(), &name, &seen))
 }
 
 #[tauri::command(async)]
@@ -227,13 +301,15 @@ pub fn lab_export(state: State<AppState>, path: PathBuf, html: String) -> Result
     export(&state.studio(), &path, &html)
 }
 
-/// 存一篇快照笔记。`rev` 是打开时交回的那个；`step`、`round` 这个实验用不到就不看
-#[tauri::command(async)]
+/// 存一篇快照笔记。`rev` 是打开时交回的那个；`step`、`round` 这个实验用不到就不看。还没有编号的要当场查，和 `lab_read` 一样另开线程
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn lab_snapshot(state: State<AppState>, name: String, rev: String, insight: String, values: Value, step: Option<u64>, round: Option<u64>) -> Result<Saved, String> {
-    let studio = state.studio();
-    let name = find(&studio, &name)?.ok_or(GONE)?;
-    snap::save(&state.paths.root, &studio, (&name, &rev), &insight, &values, (step, round), &state.local()).map_err(said)
+pub async fn lab_snapshot(state: State<'_, AppState>, name: String, rev: String, insight: String, values: Value, step: Option<u64>, round: Option<u64>) -> Result<Saved, String> {
+    let (data, studio, local) = (state.paths.root.clone(), state.studio(), state.local());
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = find(&studio, &name)?.ok_or(GONE)?;
+        snap::save(&data, &studio, (&name, &rev), &insight, &values, (step, round), &local).map_err(said)
+    }).await.map_err(crate::common::err)?
 }
 
 /// 笔记变了发的是 `studio-changed`

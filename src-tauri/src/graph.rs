@@ -18,6 +18,7 @@ use serde::Serialize;
 use crate::Studio;
 use crate::common::err;
 use crate::notes::LogEntry;
+use crate::notes::log::{self, Now};
 
 /// 点的种类
 #[cfg(test)]
@@ -163,7 +164,7 @@ pub(crate) struct Names<'a> {
     by_folder: HashMap<String, &'a str>,
     /// 实验的编号；同一个编号有两份的（访达里复制的）取路径在前的
     pub(crate) by_lab: HashMap<&'a str, &'a str>,
-    /// 实验用过的旧名（`with_log`）
+    /// 各种文件用过的旧名（`with_log`）
     renamed: HashMap<String, &'a str>,
 }
 
@@ -212,11 +213,26 @@ impl<'a> Names<'a> {
         Names { by_id, by_name, by_folder, by_lab, renamed: HashMap::new() }
     }
 
-    /// 实验改过名的：旧名照日志认到编号，再到现在的那份
+    /// 改过名、并进别篇的：旧名照日志认到现在的那份
     pub(crate) fn with_log(mut self, log: &[LogEntry]) -> Self {
-        let old = crate::lab::net::old_names(log, |id| self.by_lab.contains_key(id));
-        self.renamed = old.into_iter().filter_map(|(name, id)| Some((name.to_string(), *self.by_lab.get(id)?))).collect();
+        self.renamed = log::aliases(log, |now| match now {
+            Now::Id(id) => self.by_id.get(id).or_else(|| self.by_lab.get(id)).copied(),
+            Now::Folder(name) => self.by_folder.get(name).copied().or_else(|| self.by_name.get(name.strip_suffix(".md").unwrap_or(name))?.first().copied()),
+        });
         self
+    }
+
+    /// 只认旧名；写的是文件夹里某一份的，先找现在文件夹里同名的那份
+    pub(crate) fn former(&self, target: &str) -> Option<&'a str> {
+        let target = target.strip_suffix(".md").unwrap_or(target).trim_end_matches('/');
+        if let Some(p) = self.renamed.get(target) {
+            return Some(p);
+        }
+        let folder = log::folder_of(target);
+        // `Notes/` 下的第二级是分类文件夹，不是一份东西
+        let now = self.renamed.get(folder).filter(|_| folder.len() < target.len() && !folder.starts_with("Notes/"))?;
+        let there = format!("{}{}", log::folder_of(now), &target[folder.len()..]);
+        Some(self.by_name.get(&there).and_then(|hits| hits.first()).unwrap_or(now))
     }
 
     pub(crate) fn wiki(&self, target: &str) -> Option<&'a str> {
@@ -235,7 +251,7 @@ impl<'a> Names<'a> {
             return Some(p);
         }
         // 文件名重了：笔记优先，再照路径排第一个
-        let Some(hits) = self.by_name.get(target) else { return self.renamed.get(crate::lab::net::folder(target).unwrap_or(target)).copied() };
+        let Some(hits) = self.by_name.get(target) else { return self.former(target) };
         hits.iter().find(|p| p.starts_with("Notes/")).or(hits.first()).copied()
     }
 }

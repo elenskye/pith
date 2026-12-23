@@ -83,7 +83,7 @@ export function mockLabWrite(id: string, name: string, title: string): () => voi
 
 export const labHandlers = {
   labs_list: (): LabInfo[] =>
-    [...labs].map(([name, { kind, modified, doc }]) => ({ id: idOf(doc.spec) || name, name, title: doc.title, kind, modified })).sort((a, b) => b.modified.localeCompare(a.modified)),
+    [...labs].map(([name, { kind, modified, doc }]) => ({ id: idOf(doc.spec) || name, mark: idOf(doc.spec) || name, name, title: doc.title, kind, modified })).sort((a, b) => b.modified.localeCompare(a.modified)),
   lab_read: ({ name }: Record<string, unknown>): LabDoc => {
     const found = find(name);
     if (!found) throw GONE;

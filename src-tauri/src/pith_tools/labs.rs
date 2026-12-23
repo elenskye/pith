@@ -47,9 +47,12 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let mut data = json!({ "name": opened.name, "rev": opened.rev, "spec": opened.spec, "canvas": opened.canvas });
     let checked = match opened.report {
         Ok(report) => {
-            data["passed"] = report.problems.is_empty().into();
+            let passed = report.problems.is_empty();
+            data["check"] = if passed { "passed" } else { "failed" }.into();
+            data["passed"] = passed.into();
             data["problems"] = json!(report.problems);
-            let state = if report.problems.is_empty() { "检查：过了" } else { "检查：没过" };
+            data["notices"] = json!(report.notices);
+            let state = if passed { "检查：过了" } else { "检查：没过" };
             let said = report.problems.iter().map(|p| {
                 let line = if p.line > 0 { format!(":{}", p.line) } else { String::new() };
                 format!("{}{line}：{}", p.file, p.message)
@@ -67,6 +70,8 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                 }
                 _ => String::new(),
             };
+            data["check"] = "unchecked".into();
+            data["reason"] = why.as_str().into();
             format!("检查：没查成，{why}")
         }
     };

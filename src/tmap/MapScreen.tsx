@@ -124,7 +124,7 @@ export default function MapScreen() {
   useEffect(() => {
     if (!map) return;
     const toggle = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.repeat || composing(event)) return;
       if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "j" || typing(event.target)) return;
       event.preventDefault();
       setAiRequest(null);

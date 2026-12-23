@@ -18,6 +18,7 @@ function useRefresh() {
     if (hb) qc.setQueryData(["agentHandbook"], hb);
     else await qc.invalidateQueries({ queryKey: ["agentHandbook"] });
     void qc.invalidateQueries({ queryKey: ["chatSkills"] });
+    void qc.invalidateQueries({ queryKey: ["chat"] });
     await qc.invalidateQueries({ queryKey: ["notesLog"] });
   }, [qc]);
 }

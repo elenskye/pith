@@ -362,3 +362,87 @@ fn trashed_items_and_gone_attachments_leave_the_graph() {
     c.execute("UPDATE kb_materials SET source_kind = 'attachment_gone' WHERE id = ?1", [gone.id]).unwrap();
     assert!(!shows(&gone.uid));
 }
+
+/// 在访达里挪、盯盘看见；`reset`：没开着的时候挪的
+fn move_in_finder(c: &rusqlite::Connection, studio: &Studio, moves: &[(&str, &str)], reset: bool) {
+    let mut scopes = Vec::new();
+    for (from, to) in moves {
+        std::fs::rename(studio.root.join(from), studio.root.join(to)).unwrap();
+        scopes.extend([from.to_string(), to.to_string()]);
+    }
+    if reset { scopes = crate::studio_index::TREES.map(str::to_string).to_vec(); }
+    crate::studio_index::sync(c, studio, &scopes, !reset, reset).unwrap();
+}
+
+/// 旧双链跟着走：导图、报告、演示稿、笔记、待办改了名，连着改几次，脉、阅读器都认到现在那份；名字给了别的归后来的
+#[test]
+fn old_names_lead_to_where_things_are_now() {
+    let dir = temp_dir("graph-old-names");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    let sheet = |t: &str| format!(r#"[{{"id":"s","class":"sheet","title":"画布","rootTopic":{{"id":"r","class":"topic","title":"{t}"}}}}]"#);
+    put(&studio, "Maps/旧图/content.json", &sheet("图"));
+    put(&studio, "Reports/旧报告/01-绪论.md", "# 绪论\n一");
+    put(&studio, "Reports/旧报告/02-方法.md", "# 方法\n二");
+    put(&studio, "Notes/旧笔记.md", &format!("---\nid: {A}\nclaim: 一\n---\n"));
+    put(&studio, "Notes/旧清单.md", &format!("---\nid: {B}\nform: todo\n---\n# 清单\n- [ ] 一\n"));
+    put(&studio, "Decks/新稿/大纲.md", "# 新稿");
+    let old = ["Maps/旧图", "Reports/旧报告", "Reports/旧报告/02-方法", "Decks/旧稿", "旧稿", "旧笔记", "Notes/旧笔记#结论"];
+    put(&studio, "Notes/看.md", &format!("{}\n[[旧清单]]\n", old.map(|t| format!("[[{t}]]")).join("\n")));
+    crate::studio_index::sync(&c, &studio, &crate::studio_index::TREES.map(str::to_string), false, true).unwrap();
+    {
+        let _guard = crate::notes::WriteGuard::take(&studio).unwrap();
+        let mut journal = log::open(&studio).unwrap();
+        log::append(&mut journal, &serde_json::from_value(serde_json::json!({ "id": "D", "at": NOW, "action": "rename", "kind": "deck", "path": "Decks/新稿", "note": "旧稿", "title": "新稿", "client": "Pith", "model": "" })).unwrap()).unwrap();
+    }
+    let check = |map: &str, report: &str, note: &str, form: &str| {
+        let g = build(&c, &studio).unwrap();
+        for to in [map, report, "Decks/新稿", note] {
+            assert!(edge(&g, "Notes/看.md", to, "link"), "{to}：{:?}", g.edges);
+        }
+        let index = crate::note_read::index(&c, &studio).unwrap();
+        let doc = crate::note_read::read(&index, &studio, "Notes/看.md").unwrap();
+        let keys: Vec<_> = old.iter().map(|t| doc.links[*t].as_ref().map(|l| l.key.clone()).unwrap_or_default()).collect();
+        assert_eq!(keys, [map, report, report, "Decks/新稿", "Decks/新稿", note, note]);
+        assert_eq!(doc.links["旧清单"].as_ref().map(|l| l.key.as_str()), Some(form));
+        assert_eq!(crate::note_read::read(&index, &studio, "Notes/旧笔记.md").unwrap().path, note, "照旧路径也打得开");
+    };
+    // 开着的时候改一次，没开着又改一次
+    move_in_finder(&c, &studio, &[("Maps/旧图", "Maps/中图"), ("Reports/旧报告", "Reports/中报告"), ("Notes/旧笔记.md", "Notes/中笔记.md"), ("Notes/旧清单.md", "Notes/中清单.md")], false);
+    check("Maps/中图", "Reports/中报告", "Notes/中笔记.md", "Notes/中清单.md");
+    move_in_finder(&c, &studio, &[("Maps/中图", "Maps/新图"), ("Reports/中报告", "Reports/新报告"), ("Notes/中笔记.md", "Notes/新笔记.md"), ("Notes/中清单.md", "Notes/新清单.md")], true);
+    check("Maps/新图", "Reports/新报告", "Notes/新笔记.md", "Notes/新清单.md");
+    // 每次改名只记一条
+    let entries = log::entries(&studio).unwrap();
+    assert_eq!(entries.iter().filter(|e| e.action == "external").count(), 8, "{entries:#?}");
+    assert!(entries.iter().filter(|e| e.action == "external").all(|e| !e.deleted && e.hashes.values().any(Option::is_none) && e.hashes[&e.path].is_some()));
+
+    // 现在有这个名字的优先；它又改走了，旧名归后来的那份
+    put(&studio, "Maps/旧图/content.json", &sheet("另一张"));
+    crate::studio_index::sync(&c, &studio, &["Maps/旧图".into()], true, false).unwrap();
+    check("Maps/旧图", "Reports/新报告", "Notes/新笔记.md", "Notes/新清单.md");
+    move_in_finder(&c, &studio, &[("Maps/旧图", "Maps/又一张")], false);
+    check("Maps/又一张", "Reports/新报告", "Notes/新笔记.md", "Notes/新清单.md");
+}
+
+/// 没了的和新来的认不准是不是一份：不猜，照一删一建记
+#[test]
+fn moves_that_cannot_be_told_apart_are_not_guessed() {
+    let dir = temp_dir("graph-no-guess");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    put(&studio, "Reports/甲/01.md", "# 一样的");
+    put(&studio, "Reports/乙/01.md", "# 一样的");
+    put(&studio, "Reports/空/01.md", "");
+    put(&studio, "Reports/丙/01.md", "# 丙一");
+    put(&studio, "Reports/丙/02.md", "# 丙二");
+    crate::studio_index::sync(&c, &studio, &["Reports".into()], false, true).unwrap();
+    move_in_finder(&c, &studio, &[("Reports/甲", "Reports/丁"), ("Reports/乙", "Reports/戊"), ("Reports/空", "Reports/己")], false);
+    let entries = log::entries(&studio).unwrap();
+    assert_eq!((entries.len(), entries.iter().filter(|e| e.deleted).count()), (6, 3), "{entries:#?}");
+    assert!(entries.iter().all(|e| e.hashes.len() == 1));
+    // 只挪走一章：旧文件夹还在，不是改名
+    std::fs::create_dir_all(studio.root.join("Reports/庚")).unwrap();
+    move_in_finder(&c, &studio, &[("Reports/丙/01.md", "Reports/庚/01.md")], false);
+    assert_eq!(log::entries(&studio).unwrap().len(), 8);
+}

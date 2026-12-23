@@ -164,12 +164,6 @@ function resolve(target: string, graph: GraphNode[]): NoteLink | null {
   return node ? { kind: "note", key: node.key, title: node.title } : null;
 }
 
-/** 在页面里改、删样例，看开着的阅读器跟不跟：改完发 studio-changed */
-export function changeMockNote(path: string, body: string | null) {
-  if (body === null) delete samples[path];
-  else samples[path] = { ...samples[path], body };
-}
-
 /** 实验页存的快照也读得到。正文的双链写实验的编号，`where` 找它现在的文件夹：改了名也点得开 */
 export function addMockSnapshot(path: string, id: string, claim: string, title: string, lab: { id: string } & Record<string, unknown>, where: (id: string) => string | undefined) {
   extra.push({ kind: "lab", id: lab.id, key: "", where: () => { const name = where(lab.id); return name && `WonderLab/${name}`; }, title });
@@ -198,6 +192,6 @@ export function mockNoteRead(target: string, graph: GraphNode[]): NoteDoc {
     path, rev: s.body, kind: s.kind ?? "note", id: s.id ?? null, title: s.claim ?? s.title ?? nameOf(path), claim: s.claim ?? null,
     confidence: s.confidence ?? null, as_of: s.as_of ?? null, client: s.client ?? null, model: s.model ?? null,
     created: s.created ?? null, updated: s.updated ?? null, supersedes: s.supersedes ?? null, superseded_by: s.superseded_by ?? null,
-    lab: s.lab ?? null, body: s.body, form: s.form ?? null, links,
+    lab: s.lab ?? null, shot: s.lab ? resolve(`WonderLab/${(s.lab as { id: string }).id}`, graph) : null, body: s.body, form: s.form ?? null, links,
   };
 }

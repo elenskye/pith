@@ -973,6 +973,8 @@ export type NoteDoc = {
   superseded_by: string[] | null;
   /** 头部 `lab` 原样转成的 JSON */
   lab: unknown;
+  /** 快照的那个实验；删了的是 null */
+  shot: NoteLink | null;
   body: string;
   /** 待办、问卷才有 */
   form: NoteForm | null;
@@ -1173,7 +1175,8 @@ export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type LocalGraph = Graph & { center: string; lit: string[] };
 
 export type LabKind = "tune" | "steps" | "rounds";
-export type LabInfo = { id: string; name: string; title: string; kind: LabKind | null; modified: string };
+/** mark：改名、删的时候交回去，认还是不是列表上那个 */
+export type LabInfo = { id: string; mark: string; name: string; title: string; kind: LabKind | null; modified: string };
 export type LabProblem = { file: string; line: number; message: string };
 /** 过了检查才有 spec、canvas（就是查过的那份字节）；没过只有标题、目标和问题 */
 export type LabDoc = { name: string; rev: string; title: string; goal: string; spec: string | null; canvas: string | null; problems: LabProblem[] };
@@ -1185,7 +1188,7 @@ export type NoteSaved = { id: string; path: string; warnings: string[]; similar:
 export type LabSpot =
   | { kind: "attachment"; attachment: number; page: number; passage: number | null }
   | { kind: "file"; file: number; page: number; passage: number | null }
-  | { kind: "note"; note: string | null; path: string; heading: string | null }
+  | { kind: "note"; note: string | null; path: string; heading: string | null; quote: string | null }
   | ({ kind: "material" } & PassageAt)
   | { kind: "web"; url: string };
 
@@ -1216,8 +1219,8 @@ export const api = {
   /** 没查过的会当场查，可能要几秒 */
   labRead: (name: string) => invoke<LabDoc>("lab_read", { name }),
   /** 交回磁盘上的新名 */
-  labRename: (name: string, to: string) => invoke<string>("lab_rename", { name, to }),
-  labDelete: (name: string) => invoke<null>("lab_delete", { name }),
+  labRename: (name: string, to: string, seen: string) => invoke<string>("lab_rename", { name, to, seen }),
+  labDelete: (name: string, seen: string) => invoke<null>("lab_delete", { name, seen }),
   labExport: (path: string, html: string) => invoke<null>("lab_export", { path, html }),
   /** 存一篇快照笔记；rev 是开着的那一份，磁盘上换了就不存；step、round 照外壳交回的给，用不到的后端不看 */
   labSnapshot: (name: string, rev: string, insight: string, values: LabValues, step: number, round: number) => invoke<NoteSaved>("lab_snapshot", { name, rev, insight, values, step, round }),

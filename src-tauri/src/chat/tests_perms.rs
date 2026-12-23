@@ -729,6 +729,26 @@ fn a_row_undone_by_command_z_shows_as_undone_without_a_click() {
     assert_eq!(shown(), json!(false), "重做了又回来");
 }
 
+/// 在设置的日志里撤了的 Studio 改动：对话里那一行也画成撤过的，库里存的不动
+#[test]
+fn a_studio_row_undone_in_settings_shows_as_undone() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let fx = fixture("perms-studio-shows");
+    let (data, studio) = (&fx.state.paths.root, fx.state.studio());
+    let saved = crate::notes::store(data, &studio, crate::notes::Edit::Save(None),
+        "---\nclaim: 分层抽样\nconfidence: 高\n---\n## 结论\n初稿\n## 依据\n试访记录。", "Pith", "test", &fx.state.local()).unwrap();
+    let entry = saved.log_id.unwrap();
+    fx.state.with_db(|c| store::add_message(c, &fx.conv, "pith", &json!({"changes": [
+        {"id": "note", "tool": "pith_save_note", "summary": "存笔记", "undoable": true, "undone": false, "undo": {"kind": "studio", "entry": entry}}
+    ]}), NOW)).unwrap();
+    let stored = || fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
+    let shown = || perms::shown(&fx.state, stored(), false).messages.last().unwrap().body["changes"][0]["undone"].clone();
+    assert_eq!(shown(), json!(false));
+    assert!(crate::notes::log_undo(data, &studio, &entry).unwrap());
+    assert_eq!(shown(), json!(true));
+    assert_eq!(stored().messages.last().unwrap().body["changes"][0]["undone"], json!(false));
+}
+
 #[test]
 fn a_merge_undone_after_a_restart_reindexes_both() {
     let fx = fixture("perms-merge");

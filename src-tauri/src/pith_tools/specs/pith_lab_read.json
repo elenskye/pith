@@ -14,7 +14,7 @@
     },
     "required": []
   },
-  "result": "不给 name：名字、标题、种类。给 name：rev、检查结果、spec、canvas。",
+  "result": "不给 name：名字、标题、种类。给 name：rev、spec、canvas；check 是 passed、failed（problems 写哪里没过）或 unchecked（没查成，reason 写为什么）；notices 是不挡的提醒。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -33,10 +33,20 @@
       "canvas": {
         "type": "string"
       },
+      "check": {
+        "type": "string",
+        "enum": ["passed", "failed", "unchecked"]
+      },
       "passed": {
         "type": "boolean"
       },
       "problems": {
+        "type": "array"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "notices": {
         "type": "array"
       }
     },

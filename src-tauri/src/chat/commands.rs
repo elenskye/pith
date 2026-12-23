@@ -4,6 +4,7 @@
 use crate::AppHandle;
 use tauri::State;
 
+use super::perms::shown;
 use super::run::{self, LiveView, Runs};
 use super::store::{self, ConvSummary, Conversation};
 use crate::AppState;
@@ -32,7 +33,8 @@ pub fn chat_list(state: State<AppState>) -> Result<Vec<ConvSummary>, String> {
     state.with_db(|c| store::list(c))
 }
 
-#[tauri::command]
+/// 有改过 Studio 的要读日志，不占主线程
+#[tauri::command(async)]
 pub fn chat_get(state: State<AppState>, runs: State<Runs>, uid: String) -> Result<Conversation, String> {
     // 老对话第一次打开：证据账从存下的工具结果补（2.0.0 第 10 期）。引擎的清单先在库的锁外面读好
     let _ = crate::engines::catalog();
@@ -48,9 +50,7 @@ pub fn chat_get(state: State<AppState>, runs: State<Runs>, uid: String) -> Resul
         }
         store::get(c, &uid)
     })?;
-    let mut conv = conv;
-    super::perms::show_undone_steps(&state, &mut conv);
-    Ok(run::for_ui(conv, runs.running(&uid)))
+    Ok(shown(&state, conv, runs.running(&uid)))
 }
 
 /// 重答（2.0.0 第 10 期）：站主那一句（`position`）另起一版再答，`text` 给了就是改过的那一句；旧的几版留着。
@@ -80,7 +80,7 @@ pub fn chat_retry(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid
     }
     run::launch(&app, &uid, claim, None);
     let conv = state.with_db(|c| store::get(c, &uid))?;
-    Ok(run::for_ui(conv, runs.running(&uid)))
+    Ok(shown(&state, conv, runs.running(&uid)))
 }
 
 /// 换着看重答过的几版：站主那一句的另一版（`position`）。停住的 ASK 卡先收掉（照 `chat_retry`）：
@@ -95,7 +95,7 @@ pub fn chat_variant(app: AppHandle, state: State<AppState>, runs: State<Runs>, u
     // 换了支：Chats/Pith/ 里那份照看着的这一支重写
     super::export::start(&app, &uid);
     let conv = state.with_db(|c| store::get(c, &uid))?;
-    Ok(run::for_ui(conv, false))
+    Ok(shown(&state, conv, false))
 }
 
 /// 小环：这段对话用了窗口的多少、各块多少（还没答过一回是 null）
@@ -137,7 +137,7 @@ pub fn chat_compact(app: AppHandle, uid: String) -> Result<Conversation, String>
         return Err("没有可以压的回合。".into());
     }
     let conv = state.with_db(|c| store::get(c, &uid))?;
-    Ok(run::for_ui(conv, runs.running(&uid)))
+    Ok(shown(&state, conv, runs.running(&uid)))
 }
 
 /// 在跑的是哪几段对话（对话历史里标出来，2.0.0 第 7 期）
@@ -173,7 +173,7 @@ pub async fn chat_start(app: AppHandle, state: State<'_, AppState>, runs: State<
     // 新对话：不会有人和它抢位置，占位和起线程一起
     run::start(&app, &uid)?;
     let conv = state.with_db(|c| store::get(c, &uid))?;
-    Ok(run::for_ui(conv, runs.running(&uid)))
+    Ok(shown(&state, conv, runs.running(&uid)))
 }
 
 /// 接着问
@@ -195,7 +195,7 @@ pub async fn chat_send(app: AppHandle, state: State<'_, AppState>, runs: State<'
     }
     run::launch(&app, &uid, claim, None);
     let conv = state.with_db(|c| store::get(c, &uid))?;
-    Ok(run::for_ui(conv, runs.running(&uid)))
+    Ok(shown(&state, conv, runs.running(&uid)))
 }
 
 /// 输入框下面换预设（2.0.0 第 15 期，站主 12-05 定）：只换这段对话的，下一回起用；null = 跟回默认预设
@@ -205,7 +205,7 @@ pub fn chat_set_preset(state: State<AppState>, runs: State<Runs>, uid: String, p
         store::set_preset(c, &uid, preset.as_deref())?;
         store::get(c, &uid)
     })
-    .map(|conv| run::for_ui(conv, runs.running(&uid)))
+    .map(|conv| shown(&state, conv, runs.running(&uid)))
 }
 
 /// 答 ASK 卡（2.0.0 第 5 期）：正等着的那一回接着写；点过停、App 重开过的从那个工具结果接着开一回
@@ -215,7 +215,7 @@ pub fn chat_set_preset(state: State<AppState>, runs: State<Runs>, uid: String, p
 pub fn chat_answer(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, answer: crate::harness::ask::Answer, card: Option<String>) -> Result<Conversation, String> {
     run::answer_card(&app, &uid, answer, card.as_deref())?;
     let conv = state.with_db(|c| store::get(c, &uid))?;
-    Ok(run::for_ui(conv, runs.running(&uid)))
+    Ok(shown(&state, conv, runs.running(&uid)))
 }
 
 #[derive(serde::Serialize)]

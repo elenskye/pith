@@ -722,11 +722,24 @@ const READ_MAX_BYTES: u64 = 8 << 20;
 pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let target = args["target"].as_str().unwrap();
     let studio = ctx.state.studio();
+    // 没有这份的先照日志认旧名（要用主库，在写锁外面）；实验在 `lab::net::find` 里认
+    let id = notes::id_parts(target).is_some();
+    let there = if id { notes::scan(&studio)?.iter().any(|n| n.id.as_deref() == Some(target)) }
+        else { studio_index::current(&studio, target).is_ok_and(|f| f.is_some_and(|(_, m)| m.is_file())) };
+    let former = if there || !(id || target.contains('/')) || !studio_index::visible(target) || lab::net::folder(target).is_some() { None } else {
+        let log = crate::graph::log(&studio);
+        ctx.state.with_db(|c| {
+            let files = crate::graph::studio_files(c, &studio)?;
+            Ok(crate::graph::Names::new(&files).with_log(&log).former(target).map(str::to_string))
+        })?
+    };
     let _guard = notes::WRITING
         .lock()
         .map_err(|_| "Studio 暂不能读，请重开 Pith。".to_string())?;
     let mut found = None;
-    let path = if notes::id_parts(target).is_some() {
+    let path = if let Some(path) = former {
+        path
+    } else if id {
         notes::scan(&studio)?
             .into_iter()
             .find(|note| note.id.as_deref() == Some(target))

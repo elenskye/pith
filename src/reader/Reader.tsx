@@ -41,6 +41,7 @@ import { fromDraft, splitDraft, toMark, toReshaped } from "./marks";
 import { Organize } from "./Organize";
 import { SignatureDialog } from "./Signature";
 import { LockDialog, PasswordPrompt, UnlockDialog } from "./Passwords";
+import { composing } from "@/shared/ime";
 
 /** page：打开到这一页（物理页码，从 1 起）；不给就回到上次读到的地方。passage：原文的一段（引用点开时），亮出它 */
 type Props = { attachmentId: number; file?: number; page?: number; passage?: number; onClose: () => void; onShowItem: (itemId: number) => void; onOpenAttachment: (id: number) => void };
@@ -775,7 +776,7 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
                   findTimer.current = setTimeout(() => runFind(query, "new"), 280);
                 }}
                 onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                  if (composing(e.nativeEvent)) return;
                   if (e.key === "Enter") runFind(find.query, e.shiftKey ? "previous" : "next");
                   if (e.key === "Escape") closeFind();
                 }}

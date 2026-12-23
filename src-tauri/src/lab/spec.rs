@@ -10,6 +10,8 @@ use serde_json::{Map, Value};
 /// 参数取值、步骤和轮次、随机序列、比较规则、画布函数的签名都归它管；改了这些就升
 pub(crate) const API: u64 = 1;
 pub(super) const SPEC_BYTES: usize = 64 * 1024;
+/// 出处的 `ref` 最多几个字
+pub(super) const REF_CHARS: usize = 300;
 const ID_CHARS: usize = 32;
 /// 一个数值参数最多分这么多档
 const NOTCHES: f64 = 10_000.0;
@@ -675,7 +677,7 @@ impl Reader {
             if node.has("page") {
                 self.say(node.under("page"), "写了 ref 就不用写 page");
             }
-            let text = self.text(&node, "ref", 300);
+            let text = self.text(&node, "ref", REF_CHARS);
             let Some(at) = place(&text) else {
                 if !text.is_empty() {
                     self.say(node.under("ref"), "写原文段落号 P12、网页段落号 W3，或笔记双链 [[n-20261201-0001]]");

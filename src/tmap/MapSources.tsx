@@ -6,6 +6,7 @@ import { Modal } from "@/shared/ui";
 import type { MapEditor } from "./editor";
 import { truncateLabel } from "@/shared/format";
 import type { Point } from "./xmind";
+import { composing as picking } from "@/shared/ime";
 
 export type AttachedSource = { key: string; title: string; number: number };
 
@@ -159,7 +160,7 @@ export function FindPassages({ map, title, at, books, pull, close }: {
       if (event.target instanceof Node && !panel.current?.contains(event.target)) closeRef.current();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape" || picking(event)) return;
       event.preventDefault();
       event.stopPropagation();
       closeRef.current();

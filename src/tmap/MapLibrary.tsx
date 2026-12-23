@@ -5,6 +5,7 @@ import type { MapInfo } from "@/shared/ipc";
 import { StructureButtons } from "./MapFormat";
 import { moveMap } from "./library";
 import type { Structure } from "./xmind";
+import { composing } from "@/shared/ime";
 
 type Drag = { pointer: number; from: number; to: number; start: number; delta: number; height: number; centers: number[] };
 
@@ -106,7 +107,7 @@ export function MapLibrary({ maps, busy, open, create, importMaps, rename, remov
               onFocus={(event) => event.currentTarget.select()} onClick={(event) => event.stopPropagation()}
               onBlur={(event) => { setRenaming(null); rename(name, event.currentTarget.value); }}
               onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                if (composing(event.nativeEvent)) return;
                 if (event.key === "Escape") event.currentTarget.value = name;
                 else if (event.key !== "Enter") return;
                 event.preventDefault();

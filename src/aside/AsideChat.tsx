@@ -7,6 +7,7 @@ import { Status } from "@/chat/Status";
 import type { MapAiSaid, MapAiView } from "@/shared/ipc";
 import { ENDING, numberRefs, stepLabel } from "./refs";
 import "@/styles/aside.css";
+import { composing } from "@/shared/ime";
 
 /** 这一间已经关了（或从没开过）：后端认的那一句，界面不报错 */
 export const CLOSED = "AI_SESSION_CLOSED";
@@ -56,7 +57,7 @@ export function AsideInput({ draft, setDraft, running, submit, stop, extra, chil
   extra?: ReactNode; children?: ReactNode; inputRef?: MutableRefObject<HTMLTextAreaElement | null>;
 }) {
   const key = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key !== "Enter" || event.shiftKey || composing(event.nativeEvent)) return;
     event.preventDefault();
     submit();
   };

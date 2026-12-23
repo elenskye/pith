@@ -50,6 +50,8 @@ pub struct NoteDoc {
     pub superseded_by: Option<Vec<String>>,
     /// 头部的 `lab`，原样转成 JSON
     pub lab: Option<Value>,
+    /// 快照的那个实验，照编号认；删了的没有
+    pub shot: Option<Link>,
     pub body: String,
     /// 待办、问卷：能勾、能填的（`notes::form`）
     pub form: Option<crate::notes::form::Form>,
@@ -135,7 +137,15 @@ pub(crate) fn read(Index { files, replacing }: &Index, studio: &Studio, target: 
         return Err("文件位置不对。".into());
     }
     let mut names = Names::new(files);
-    let path = locate(studio, &names, target)?.ok_or("找不到文件。")?;
+    let mut log = Vec::new();
+    let path = match locate(studio, &names, target)? {
+        Some(path) => path,
+        // 改过名的：旧名、旧路径翻日志再找一次
+        None => {
+            log = graph::log(studio);
+            locate(studio, &Names::new(files).with_log(&log), target)?.ok_or("找不到文件。")?
+        }
+    };
     let (file, meta) = current(studio, &path).map_err(err)?.filter(|(_, m)| m.is_file()).ok_or("找不到文件。")?;
     let mut bytes = Vec::new();
     if meta.len() <= MAX_BYTES {
@@ -170,20 +180,21 @@ pub(crate) fn read(Index { files, replacing }: &Index, studio: &Studio, target: 
     }
     .unwrap_or_else(|| stem(&path));
 
-    // 有认不出的双链才翻日志：可能是实验的旧名
-    let log;
+    // 有认不出的双链才翻日志：可能是旧名
     if markdown::wiki_links(body).any(|l| { let (LinkTarget::File(t) | LinkTarget::Id(t)) = l.target; names.wiki(t).is_none() }) {
-        log = graph::log(studio);
+        if log.is_empty() {
+            log = graph::log(studio);
+        }
         names = names.with_log(&log);
     }
+    let point = |p: &str| {
+        let f = files.get(p)?;
+        Some(Link { kind: f.kind.clone(), key: graph::studio_key(&f.kind, p), title: f.shown(p).to_string() })
+    };
     let mut links = BTreeMap::new();
     let mut link = |target: &str| {
         if !links.contains_key(target) {
-            let found = names.wiki(target).and_then(|p| {
-                let f = files.get(p)?;
-                Some(Link { kind: f.kind.clone(), key: graph::studio_key(&f.kind, p), title: f.shown(p).to_string() })
-            });
-            links.insert(target.to_string(), found);
+            links.insert(target.to_string(), names.wiki(target).and_then(point));
         }
     };
     for l in markdown::wiki_links(body) {
@@ -215,6 +226,7 @@ pub(crate) fn read(Index { files, replacing }: &Index, studio: &Studio, target: 
         updated: field("updated"),
         supersedes,
         superseded_by,
+        shot: fields["lab"]["id"].as_str().and_then(|id| names.by_lab.get(id).copied()).and_then(point),
         lab: markdown::mapping(&fields["lab"]),
         form: if kind == "form" { crate::notes::form::read(&fields, body) } else { None },
         body: body.to_string(),

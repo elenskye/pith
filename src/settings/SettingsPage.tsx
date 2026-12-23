@@ -188,6 +188,7 @@ export function NotesLogSection() {
       qc.invalidateQueries({ queryKey: ["notesLog"] }),
       qc.invalidateQueries({ queryKey: ["agentHandbook"] }),
       qc.invalidateQueries({ queryKey: ["chatSkills"] }),
+      qc.invalidateQueries({ queryKey: ["chat"] }),
     ]),
     onError: (e) => notify(String(e), "error"),
   });

@@ -107,8 +107,8 @@ export default function LabScreen() {
   if (!ready) return null;
   if (name) return <LabView key={name} name={name} recall={recall} recalled={() => setRecall(undefined)} back={() => setName(null)} />;
   return <LabLibrary labs={labs} busy={busy} open={setName}
-    rename={(from, to) => { if (to.trim() !== from) void change(() => api.labRename(from, to.trim())); }}
-    remove={(target) => void change(() => api.labDelete(target))} />;
+    rename={(lab, to) => { if (to.trim() !== lab.name) void change(() => api.labRename(lab.name, to.trim(), lab.mark)); }}
+    remove={(lab) => void change(() => api.labDelete(lab.name, lab.mark))} />;
 }
 
 function LabView({ name, recall, recalled, back }: { name: string; recall?: string; recalled: () => void; back: () => void }) {
@@ -278,7 +278,7 @@ function LabSources({ doc, refresh }: { doc: LabDoc; refresh: () => void }) {
       if (!current()) return;
       if (at.kind === "attachment") read(at.attachment, at.page, at.passage ?? undefined);
       else if (at.kind === "file") readFile(at.file, at.page, at.passage ?? undefined);
-      else if (at.kind === "note") nav.openNote(at.path, at.heading ?? undefined);
+      else if (at.kind === "note") nav.openNote(at.path, at.heading ?? at.quote ?? undefined);
       else if (at.kind === "material") nav.openPassage(at);
       else await api.openUrl(at.url);
     } catch (error) {

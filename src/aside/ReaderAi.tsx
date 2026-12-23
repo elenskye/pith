@@ -8,6 +8,7 @@ import { Mark } from "@/shared/marks";
 import { newId } from "@/tmap/xmind";
 import { AsideInput, AsideLog, CLOSED, useAsidePoll } from "./AsideChat";
 import { asideKey, asideOverlays, asideWidth, quoteOf, refTarget, typing } from "./refs";
+import { composing } from "@/shared/ime";
 
 type Session = { id: string; ready: Promise<string | null>; open: boolean };
 
@@ -29,7 +30,7 @@ export function ReaderAiButton({ open, toggle, className }: { open: boolean; tog
 export function useReaderAiKeys(open: boolean, setOpen: (open: boolean | ((open: boolean) => boolean)) => void) {
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || composing(event)) return;
       if (event.repeat && event.key.toLowerCase() === "j") return;
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "j") {
         if (typing(event.target)) return;

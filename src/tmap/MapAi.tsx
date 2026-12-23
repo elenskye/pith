@@ -13,6 +13,7 @@ import type { MapSave } from "./save";
 import { truncateLabel } from "@/shared/format";
 import { newId } from "./xmind";
 import { PassageHits, SourceChips, usePassageSearch, type AttachedSource } from "./MapSources";
+import { composing } from "@/shared/ime";
 
 export type AiTab = "find" | "chat";
 export type AiRequest = { init: { kind: MapAiKind; scope: string } };
@@ -212,7 +213,7 @@ export function MapAi({ map, name, sheetId, books, selection, canvas, save, docs
     };
     // 画布拿着焦点时编辑器自己吃掉 Esc（取消选中），这里在捕获阶段先看一眼；正在改字、开着菜单和别的小窗时不收
     const escape = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.key !== "Escape" || composing(event)) return;
       if (document.querySelector(".tm-menu, .tm-field, .pith-dialog, .m-find, .m-init")) return;
       if ((event.target as Element | null)?.closest?.(".smm-richtext-node-edit-wrap")) return;
       event.preventDefault();
@@ -299,7 +300,7 @@ export function MapInit({ books, openHang, start, close }: {
   closeRef.current = close;
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || document.querySelector(".pith-dialog")) return;
+      if (event.defaultPrevented || event.key !== "Escape" || composing(event) || document.querySelector(".pith-dialog")) return;
       event.preventDefault();
       event.stopPropagation();
       closeRef.current();
@@ -323,7 +324,7 @@ export function MapInit({ books, openHang, start, close }: {
     </div>
     <input className="pith-field" value={scope} aria-label="范围" placeholder="范围" onChange={(event) => setScope(event.currentTarget.value)}
       onKeyDown={(event) => {
-        if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) start({ kind, scope });
+        if (event.key === "Enter" && !composing(event.nativeEvent)) start({ kind, scope });
       }} />
     <button type="button" className="pith-button pith-sweep m-init-go" onClick={() => start({ kind, scope })}>开始</button>
   </section>;

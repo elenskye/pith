@@ -202,7 +202,7 @@ function Head({ doc, onOpen, children }: { doc: NoteDoc; onOpen: (link: NoteLink
         <p className="note-rel">
           <CornerDownRight aria-hidden="true" />
           <span>快照</span>
-          <button className="note-link is-wiki" onClick={() => nav.openLab(shotOf(doc.lab)!, doc.id ?? doc.path)}>{Object.values(doc.links).find((l) => l?.kind === "lab")?.title ?? "实验"}</button>
+          {doc.shot ? <button className="note-link is-wiki" onClick={() => nav.openLab(shotOf(doc.lab)!, doc.id ?? doc.path)}>{doc.shot.title}</button> : <span className="note-dead">实验</span>}
         </p>
       )}
       {children}

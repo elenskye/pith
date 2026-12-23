@@ -10,6 +10,7 @@ pub(crate) mod net;
 mod snap;
 pub(crate) mod spec;
 mod svg;
+pub(crate) mod twins;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -211,6 +212,9 @@ pub(crate) struct Brief {
     pub name: String,
     pub title: String,
     pub kind: String,
+    /// 认是不是同一个：编号，没有编号的是内容版本
+    #[serde(skip)]
+    pub mark: String,
 }
 
 /// 全部实验（空文件夹不算）
@@ -226,7 +230,8 @@ pub(crate) fn list(studio: &Studio) -> Result<Vec<Brief>, LabError> {
         };
         let json: Value = pair.spec.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
         let text = |key: &str| json[key].as_str().unwrap_or_default().to_string();
-        out.push(Brief { id: text("id"), title: text("title"), kind: text("kind"), name });
+        let mark = net::id_of(&json).unwrap_or_else(|| pair.rev(studio, &name));
+        out.push(Brief { id: text("id"), title: text("title"), kind: text("kind"), mark, name });
     }
     Ok(out)
 }
@@ -321,6 +326,7 @@ pub(crate) fn write(data: &Path, studio: impl Fn() -> Studio, draft: &Draft<'_>,
                     .and_then(|v| v["id"].as_str().filter(|id| crate::common::is_uid(id)).map(str::to_string));
                 map.insert("id".into(), old.unwrap_or_else(|| new_id.clone()).into());
             }
+            anchor::settle(&home, &mut given);
             spec::check(&given).map(|spec| {
                 let text = spec.text();
                 (spec, text)

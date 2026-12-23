@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, type Check, type CollectionNode } from "@/shared/ipc";
 import { Menu } from "@/shared/controls";
+import { composing } from "./ime";
 
 // ---------------- 弹窗与提示 ----------------
 
@@ -190,7 +191,7 @@ function PromptDialog({ o, onDone }: { o: PromptOpts; onDone: (v: string | null)
         value={v}
         placeholder={o.placeholder}
         onChange={(e) => setV(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && !(e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) && ok()}
+        onKeyDown={(e) => e.key === "Enter" && !composing(e.nativeEvent) && ok()}
         className="selectable pith-field mt-2"
       />
       <Buttons onOk={ok} ok={o.confirm ?? "确定"} disabled={!v.trim()} />
@@ -391,7 +392,7 @@ export function TagInput({
           onBlur?.();
         }}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+          if (composing(e.nativeEvent)) return;
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
             setOpen(true);
@@ -495,7 +496,7 @@ export function EditableText({
     onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setDraft(multiline ? e.target.value : e.target.value.replace(/\s*[\r\n]+\s*/g, " ")),
     onBlur: commit,
     onKeyDown: (e: React.KeyboardEvent) => {
-      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+      if (composing(e.nativeEvent)) return;
       if (e.key === "Escape") {
         setDraft(value ?? "");
         setEditing(false);

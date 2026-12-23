@@ -10,6 +10,7 @@ import type { AskAnswer, AskCard, AskPicked } from "@/shared/ipc";
 import { Agent } from "@/shared/marks";
 import { labelOf } from "@/chat/ask";
 import { Markdown } from "@/chat/MarkdownView";
+import { composing } from "@/shared/ime";
 
 const empty = (): AskPicked => ({ picked: [], other: "", note: "" });
 
@@ -80,8 +81,8 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
       if (t && (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || t.isContentEditable)) {
         // 别处的输入框（下面的输入框、别的页）照它自己的来
         if (!inside) return;
-        // 输入法选字的回车：WebKit 先结束组字再发 keydown（isComposing 已经是 false），只能看 keyCode 229
-        if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
+        // 选字的回车归输入法
+        if (e.key === "Enter" && !composing(e)) {
           e.preventDefault();
           t.blur();
           if (one && done(0)) submit();

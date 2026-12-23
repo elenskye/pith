@@ -499,6 +499,41 @@ fn big_logs_rotate_and_keep_one_old_file() {
     assert!(!studio.abs(&first.path).unwrap().exists());
 }
 
+/// 日志轮转掉几轮，挪过位置的那几行还在：旧名一直认得出；停在半路再来一次不丢不重
+#[test]
+fn old_names_outlive_the_rotating_log() {
+    let dir = temp_dir("notes-log-moved");
+    let studio = Studio::new(dir.join("Studio"));
+    let _guard = WriteGuard::take(&studio).unwrap();
+    let pith = studio.root.join(".pith");
+    fs::create_dir_all(&pith).unwrap();
+    let line = |id: &str, action: &str, hashes: serde_json::Value| format!("{}\n", json!({
+        "id": id, "at": "2026-12-23T10:00:00+08:00", "action": action, "kind": "map", "path": "Maps/新/content.json", "title": "新", "client": "pith", "model": "",
+        "round": { "project": "studio", "folders": [], "files": [] }, "hashes": hashes,
+    }));
+    let pad = |name: &str| std::io::Write::write_all(&mut OpenOptions::new().create(true).append(true).open(pith.join(name)).unwrap(), format!("{}\n", json!({ "pad": "x".repeat(5 * 1024 * 1024) })).as_bytes()).unwrap();
+    fs::write(pith.join("log.1.jsonl"), line("save", "edit", json!({ "Maps/新/content.json": 1 })) + &line("move", "rename", json!({ "Maps/旧/content.json": null, "Maps/新/content.json": 1 }))).unwrap();
+    // 上一次收下了、还没盖掉就停了，末行只写了一半
+    fs::write(pith.join("moved.jsonl"), "{\"id\":\"mo").unwrap();
+    pad("log.jsonl");
+    let ids = || log::entries(&studio).unwrap().into_iter().map(|e| (e.id, e.round.is_some())).collect::<Vec<_>>();
+    assert_eq!(ids(), [("save".into(), true), ("move".into(), true)]);
+    for _ in 0..3 {
+        log::open(&studio).unwrap();
+        assert_eq!(ids(), [("move".into(), false)]);
+        // 两边都有的时候留带快照的那份
+        let old = fs::read(pith.join("log.1.jsonl")).unwrap();
+        fs::write(pith.join("log.1.jsonl"), line("move", "rename", json!({ "Maps/旧/content.json": null, "Maps/新/content.json": 1 }))).unwrap();
+        assert_eq!(ids(), [("move".into(), true)]);
+        fs::write(pith.join("log.1.jsonl"), old).unwrap();
+        pad("log.jsonl");
+    }
+    let kept = fs::read_to_string(pith.join("moved.jsonl")).unwrap();
+    assert_eq!(kept.matches("\"move\"").count(), 1, "{kept}");
+    let names = log::aliases(&log::entries(&studio).unwrap(), |now| match now { log::Now::Folder(f) => Some(f.to_string()), log::Now::Id(_) => None });
+    assert_eq!(names["Maps/旧"], "Maps/新");
+}
+
 /// Studio 日志被硬链接到别的文件（Decks 成品、记录）：不往同一份里追加
 #[test]
 fn hard_linked_log_is_refused() {

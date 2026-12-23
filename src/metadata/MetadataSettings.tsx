@@ -7,6 +7,7 @@ import { Switch } from "@/shared/controls";
 import { SaveTick } from "@/shared/SaveTick";
 import { useMetadata } from "./MetadataProvider";
 import "@/styles/st-word.css";
+import { composing } from "@/shared/ime";
 
 export function MetadataSettingsSection() {
   const qc = useQueryClient();
@@ -75,7 +76,7 @@ export function MetadataSettingsSection() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter" && !composing(e.nativeEvent)) {
                   e.preventDefault();
                   void saveEmail();
                 }

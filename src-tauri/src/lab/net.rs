@@ -1,8 +1,6 @@
 //! 实验进脉和搜索（3.6.0 第 4 期）：`spec.json` 里给人看的字、出处，改名以后旧名字认到谁，`pith_read` 读回的文字版。
 //! 只读 `spec.json`，不读 `canvas.js`；没过检查的也尽量取，坏 JSON、超大的由索引跳过。
 
-use std::collections::HashMap;
-
 use serde_json::Value;
 
 use super::spec::{self, Dial, From, Kind, Spec};
@@ -10,7 +8,7 @@ use super::{LabError, TREE, check, snap};
 use crate::Studio;
 use crate::kb::cite::{Handle, defang};
 use crate::kb::files::file_id;
-use crate::notes::{self, LinkTarget, LogEntry};
+use crate::notes::{self, LinkTarget};
 use crate::pdf::tools::file_id as pdf_id;
 
 #[cfg(test)]
@@ -82,19 +80,6 @@ pub(super) fn id_of(spec: &Value) -> Option<String> {
     spec["id"].as_str().filter(|id| crate::common::is_uid(id)).map(str::to_string)
 }
 
-/// 日志里实验用过的名字各认到哪个编号，后来的盖掉先前的；`live`：这个编号的实验还在不在。
-/// 日志只留两份 4 MiB，再早的旧名就认不出了
-pub(crate) fn old_names(log: &[LogEntry], live: impl Fn(&str) -> bool) -> HashMap<&str, &str> {
-    let mut out = HashMap::new();
-    for entry in log.iter().filter(|e| e.kind == "lab") {
-        let Some(id) = entry.note.as_deref().filter(|id| live(id)) else { continue };
-        for name in std::iter::once(&entry.path).chain(entry.hashes.keys()).filter_map(|path| folder(path)) {
-            out.insert(name, id);
-        }
-    }
-    out
-}
-
 /// `pith_read` 收的写法：`WonderLab/<名>`，带不带 `/spec.json` 都行；快照笔记的双链里是实验的编号
 pub(crate) fn asked(target: &str) -> Option<&str> {
     let target = target.trim_end_matches('/');
@@ -113,9 +98,11 @@ pub(crate) fn find(studio: &Studio, name: &str) -> Result<Option<String>, LabErr
     if let Some(lab) = labs.iter().find(|l| l.id == name) {
         return Ok(Some(lab.name.clone()));
     }
-    let log = notes::log::entries(studio)?;
-    let names = old_names(&log, |id| labs.iter().any(|l| l.id == id));
-    Ok(names.get(name).and_then(|id| labs.iter().find(|l| l.id == *id)).map(|l| l.name.clone()))
+    let old = notes::log::aliases(&notes::log::entries(studio)?, |now| match now {
+        notes::log::Now::Id(id) => labs.iter().find(|l| l.id == id).map(|l| l.name.clone()),
+        notes::log::Now::Folder(_) => None,
+    });
+    Ok(old.get(name).cloned())
 }
 
 fn dial(dial: &Dial) -> String {

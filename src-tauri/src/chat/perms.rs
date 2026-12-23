@@ -51,13 +51,20 @@ pub(crate) fn set_in(c: &Connection, tool: &str, level: Level) -> Result<(), Str
 }
 
 /// 给界面的：改库那几行里，在文献库用 ⌘Z 撤了的（这一步在重做那一摞里）当撤过的画；⌘⇧Z 重做了又回来。
+/// 改 Studio 的那几行，在设置的日志里撤了的也一样；有这种行才读日志。
 /// 只改交给界面的这一份，库里存的不动（点「撤销」时照旧认作撤过了）
 pub fn show_undone_steps(state: &AppState, conv: &mut Conversation) {
+    let written = conv.messages.iter().filter_map(|m| m.body["changes"].as_array()).flatten().any(|row| row["undo"]["kind"] == "studio" && row["undone"] != true);
+    let log = if written { crate::notes::log::undone(&state.studio()).unwrap_or_default() } else { Default::default() };
     let Ok(h) = state.history.lock() else { return };
     for m in &mut conv.messages {
         let Some(rows) = m.body.get_mut("changes").and_then(Value::as_array_mut) else { continue };
         for row in rows {
-            let undone = row["undo"]["kind"] == "library" && row["undo"]["step"].as_str().is_some_and(|step| h.undone(step));
+            let undone = match row["undo"]["kind"].as_str() {
+                Some("library") => row["undo"]["step"].as_str().is_some_and(|step| h.undone(step)),
+                Some("studio") => row["undo"]["entry"].as_str().is_some_and(|entry| log.contains(entry)),
+                _ => false,
+            };
             if undone {
                 row["undone"] = Value::Bool(true);
             }
@@ -78,7 +85,13 @@ pub fn chat_change_undo(app: crate::AppHandle, state: State<AppState>, runs: Sta
     }
     super::export::start(&app, &uid);
     let conv = state.with_db(|c| store::get(c, &uid))?;
-    Ok(run::for_ui(conv, runs.running(&uid)))
+    Ok(shown(&state, conv, runs.running(&uid)))
+}
+
+/// 交给界面的一段：别处撤了的那几行先标好
+pub(super) fn shown(state: &AppState, mut conv: Conversation, running: bool) -> Conversation {
+    show_undone_steps(state, &mut conv);
+    run::for_ui(conv, running)
 }
 
 /// 存着那一行的消息：（行号, body, 第几个）

@@ -73,10 +73,25 @@ impl Desk {
         fs::read_to_string(self.studio.root.join(rel)).unwrap()
     }
 
-    /// 盯盘做的那一步
+    /// 盯盘做的那一步；`reset`：刚打开，整个对一遍（参数照 `studio_watch`）
     fn sync(&self, scopes: &[&str], reset: bool) {
         let scopes: Vec<_> = scopes.iter().map(|s| s.to_string()).collect();
-        self.state.with_db(|c| studio_index::sync(c, &self.studio, &scopes, true, reset)).unwrap();
+        self.state.with_db(|c| studio_index::sync(c, &self.studio, &scopes, !reset, reset)).unwrap();
+    }
+
+    fn rename(&self, name: &str, to: &str) {
+        let mark = super::super::list(&self.studio).unwrap().into_iter().find(|l| l.name == name).unwrap().mark;
+        commands::rename(&self.data, &self.studio, name, to, &mark).unwrap();
+    }
+
+    fn remove(&self, name: &str) {
+        let mark = super::super::list(&self.studio).unwrap().into_iter().find(|l| l.name == name).unwrap().mark;
+        commands::remove(&self.data, &self.studio, name, &mark).unwrap();
+    }
+
+    fn doc(&self, target: &str) -> crate::note_read::NoteDoc {
+        let index = self.state.with_db(|c| crate::note_read::index(c, &self.studio)).unwrap();
+        crate::note_read::read(&index, &self.studio, target).unwrap()
     }
 
     fn graph(&self) -> Graph {
@@ -210,9 +225,9 @@ fn a_renamed_lab_keeps_its_links_and_is_found_and_read() {
     linked("WonderLab/simpson-paradox");
 
     // App 里改名当场就对；只差大小写也只剩一个
-    commands::rename(&desk.data, &desk.studio, TUNE, "Second Name").unwrap();
+    desk.rename(TUNE, "Second Name");
     linked("WonderLab/Second Name");
-    commands::rename(&desk.data, &desk.studio, "Second Name", "second name").unwrap();
+    desk.rename("Second Name", "second name");
     linked("WonderLab/second name");
     // 访达里改名，盯盘看见
     fs::rename(desk.studio.lab().join("second name"), desk.studio.lab().join("Third")).unwrap();
@@ -278,7 +293,7 @@ fn a_deleted_or_undone_lab_leaves_the_net_but_not_its_notes() {
     gone();
     desk.lab(TUNE, |_| {});
     assert_eq!(desk.found("辛普森悖论").len(), 1);
-    commands::remove(&desk.data, &desk.studio, TUNE).unwrap();
+    desk.remove(TUNE);
     gone();
     // 访达里删的
     desk.lab(TUNE, |_| {});
@@ -313,10 +328,22 @@ fn only_the_words_of_a_spec_are_indexed_and_broken_ones_do_no_harm() {
         assert!(desk.found(q).is_empty(), "{q}");
     }
     assert!(desk.state.with_db(|c| studio_index::query(c, &desk.studio, "照常进索引", 10)).unwrap().len() == 1);
-    // 改坏了：留着上一次好的，不当成删掉
-    fs::write(desk.studio.lab().join(TUNE).join("spec.json"), "{\"title\":").unwrap();
-    desk.sync(&["WonderLab/simpson-paradox"], false);
-    assert_eq!(desk.found("独一份的预设名"), ["WonderLab/simpson-paradox"]);
+    // 改坏了：点还在、编号照旧，旧的字搜不到；修好了又回来
+    let good = desk.text("WonderLab/simpson-paradox/spec.json");
+    let path = desk.studio.lab().join(TUNE).join("spec.json");
+    let huge = format!("{{\"title\":\"{}\"}}", "大".repeat(spec::SPEC_BYTES));
+    for bad in [b"{\"title\":".as_slice(), huge.as_bytes(), b"\xff\xfe{"] {
+        fs::write(&path, bad).unwrap();
+        desk.sync(&["WonderLab/simpson-paradox"], false);
+        assert!(desk.found("独一份的预设名").is_empty() && desk.found("辛普森悖论").is_empty());
+        assert_eq!(desk.found("simpson"), ["WonderLab/simpson-paradox"]);
+        let row = desk.state.with_db(|c| c.query_row("SELECT title, note FROM search.studio_files WHERE path = 'WonderLab/simpson-paradox/spec.json'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(crate::common::err)).unwrap();
+        assert_eq!(row, (TUNE.to_string(), lab.id.clone()));
+        assert!(desk.graph().node("WonderLab/simpson-paradox").is_some());
+        fs::write(&path, &good).unwrap();
+        desk.sync(&["WonderLab/simpson-paradox"], false);
+        assert_eq!(desk.found("独一份的预设名"), ["WonderLab/simpson-paradox"]);
+    }
 }
 
 #[test]
@@ -370,7 +397,7 @@ fn anchors_reach_the_source_on_the_net_and_in_the_reader() {
     assert_eq!(spot(1).unwrap(), json!({ "kind": "attachment", "attachment": 10, "page": 3, "passage": q }));
     assert_eq!(spot(2).unwrap(), json!({ "kind": "attachment", "attachment": 10, "page": 3, "passage": q }));
     assert_eq!(spot(3).unwrap(), json!({ "kind": "attachment", "attachment": 10, "page": 9, "passage": null }));
-    assert_eq!(spot(4).unwrap(), json!({ "kind": "note", "note": "n-20261201-0001", "path": "Notes/x.md", "heading": "依据" }));
+    assert_eq!(spot(4).unwrap(), json!({ "kind": "note", "note": "n-20261201-0001", "path": "Notes/x.md", "heading": "依据", "quote": null }));
     assert_eq!([5, 6, 7, 8].map(|i| spot(i).unwrap_err()), ["这份 PDF 不在了。", "这份 PDF 不在了。", "这一段原文不在了。", "这篇笔记不在了。"]);
     // 主库正忙着，笔记照样开得到
     desk.state.with_db(|_| spot(4)).unwrap();
@@ -422,4 +449,182 @@ fn a_snapshot_reads_back_with_the_values_that_ran() {
     assert_ne!(shown, spec.say(&spec.defaults(), Some(3), None), "这一步盖住了参数");
     let page = page(&desk.studio, STEPS).unwrap();
     assert!(page.contains(&format!("先验很小（{shown}）")), "{page}");
+}
+
+/// 设置里撤了改名、删除：脉、快照、旧双链都回到原来
+#[test]
+fn undoing_a_rename_or_a_delete_restores_the_net() {
+    if !git() { return; }
+    let desk = desk("lab-net-undo");
+    desk.lab(TUNE, |_| {});
+    let saved = desk.snap(TUNE, "占比一样就不反", json!({}), None, None).unwrap();
+    let undo = || {
+        let row = notes::log_list(&desk.studio, 1).unwrap().remove(0);
+        assert!(row.can_undo, "{row:?}");
+        assert!(notes::log_undo(&desk.data, &desk.studio, &row.entry.id).unwrap());
+    };
+    let here = || {
+        assert!(edge(&desk.graph(), &saved.path, "WonderLab/simpson-paradox", "link"));
+        assert_eq!(desk.found("辛普森悖论"), ["WonderLab/simpson-paradox"]);
+        assert_eq!(desk.snaps(TUNE).len(), 1);
+        // 盯盘再看一遍也不记成外部的改动
+        let logged = notes::log_list(&desk.studio, 99).unwrap().len();
+        desk.sync(&["WonderLab"], false);
+        assert_eq!(notes::log_list(&desk.studio, 99).unwrap().len(), logged);
+    };
+    desk.rename(TUNE, "Other");
+    undo();
+    here();
+    desk.remove(TUNE);
+    assert!(desk.graph().nodes.iter().all(|n| n.kind != "lab"));
+    undo();
+    here();
+}
+
+/// 访达里复制的：先在的那份留着编号，新来的换一个，别的字节不动
+#[test]
+fn a_copied_lab_gets_its_own_id() {
+    let desk = desk("lab-net-twins");
+    let id = desk.lab(TUNE, |_| {}).id;
+    let saved = desk.snap(TUNE, "占比一样就不反", json!({}), None, None).unwrap();
+    let copy = |from: &str, to: &str| for file in [check::SPEC, CANVAS] {
+        desk.put(&format!("WonderLab/{to}/{file}"), &desk.text(&format!("WonderLab/{from}/{file}")));
+    };
+    // 盯盘的那两步
+    let watch = |reset: bool| {
+        let _guard = notes::WriteGuard::take(&desk.studio).unwrap();
+        desk.state.with_db(|c| super::super::twins::part_ways(&desk.data, c, &desk.studio)).unwrap();
+        desk.sync(&["WonderLab"], reset);
+    };
+    let old = desk.text(&format!("WonderLab/{TUNE}/spec.json"));
+    // 路径在前也抢不走编号
+    copy(TUNE, "A Copy");
+    watch(false);
+    let new = desk.lab_id("A Copy");
+    assert!(crate::common::is_uid(&new) && new != id);
+    assert_eq!(desk.lab_id(TUNE), id);
+    assert_eq!(desk.text("WonderLab/A Copy/spec.json"), old.replace(&id, &new));
+    assert_eq!(desk.text(&format!("WonderLab/{TUNE}/spec.json")), old);
+    assert_eq!((desk.snaps(TUNE).len(), desk.snaps("A Copy").len()), (1, 0));
+    let g = desk.graph();
+    assert_eq!(g.edges.iter().filter(|e| e.from == saved.path).map(|e| e.to.as_str()).collect::<Vec<_>>(), [format!("WonderLab/{TUNE}")]);
+    assert_eq!(g.nodes.iter().filter(|n| n.kind == "lab").count(), 2);
+    // 再来一遍不动
+    let logged = notes::log_list(&desk.studio, 99).unwrap().len();
+    watch(false);
+    assert_eq!((desk.lab_id("A Copy"), notes::log_list(&desk.studio, 99).unwrap().len()), (new, logged));
+
+    // 改名只剩一份，编号跟着走
+    fs::rename(desk.studio.lab().join(TUNE), desk.studio.lab().join("Moved")).unwrap();
+    watch(false);
+    assert_eq!(desk.lab_id("Moved"), id);
+    // 改了名又复制，两份都没见过：路径在前的留
+    fs::rename(desk.studio.lab().join("Moved"), desk.studio.lab().join("M2")).unwrap();
+    copy("M2", "M1");
+    watch(true);
+    assert_eq!(desk.lab_id("M1"), id);
+    assert_ne!(desk.lab_id("M2"), id);
+}
+
+/// 快照笔记头部给的是它自己的那个实验，不是正文里先提到的；实验删了就没有
+#[test]
+fn a_snapshot_names_its_own_lab() {
+    let desk = desk("lab-net-shot");
+    desk.lab(STEPS, |_| {});
+    desk.lab(TUNE, |_| {});
+    let saved = desk.snap(TUNE, "占比一样就不反", json!({}), None, None).unwrap();
+    let text = desk.text(&saved.path).replace("## 结论\n", &format!("## 结论\n\n先看 [[WonderLab/{STEPS}]]。\n"));
+    desk.put(&saved.path, &text);
+    desk.sync(&["Notes"], false);
+    let shot = desk.doc(&saved.path).shot.unwrap();
+    assert_eq!((shot.kind.as_str(), shot.key.as_str(), shot.title.as_str()), ("lab", "WonderLab/simpson-paradox", "辛普森悖论"));
+    desk.remove(TUNE);
+    let doc = desk.doc(&saved.path);
+    assert!(doc.shot.is_none() && doc.lab.is_some());
+}
+
+/// 出处写的笔记名落盘时换成编号；改了名、并进别篇都跟得到，只有原话的把原话带给阅读器
+#[test]
+fn an_anchor_keeps_its_note() {
+    if !git() { return; }
+    let desk = desk("lab-net-note-anchor");
+    let local = desk.state.local();
+    let store = |edit: Edit<'_>, claim: &str| notes::store(&desk.data, &desk.studio, edit, &format!("---\nclaim: {claim}\nconfidence: 中\n---\n## 结论\n{claim}\n## 依据\n书。"), "pith", "", &local).unwrap();
+    let (a, b) = (store(Edit::Save(None), "分工受市场限制"), store(Edit::Save(None), "水运便宜"));
+    let stem = |s: &Saved| s.path.rsplit('/').next().unwrap().trim_end_matches(".md").to_string();
+    desk.put("Notes/甲/同名.md", "---\nid: n-20261201-0001\nclaim: 一\n---\n");
+    desk.put("Notes/乙/同名.md", "---\nid: n-20261201-0002\nclaim: 二\n---\n");
+    desk.lab(TUNE, |s| s["anchor"] = json!([
+        { "ref": format!("[[{}#依据]]", stem(&a)), "quote": "书。" },
+        { "ref": format!("[[{}|水运]]", b.path.trim_end_matches(".md")), "quote": "水运便宜" },
+        { "ref": "[[同名]]" },
+        { "ref": format!("[[{}#结论]]", a.id) },
+    ]));
+    let spec: Value = serde_json::from_str(&desk.text(&format!("WonderLab/{TUNE}/spec.json"))).unwrap();
+    let refs: Vec<&str> = spec["anchor"].as_array().unwrap().iter().map(|a| a["ref"].as_str().unwrap()).collect();
+    assert_eq!(refs, [format!("[[{}#依据|{}#依据]]", a.id, stem(&a)), format!("[[{}|水运]]", b.id), "[[同名]]".into(), format!("[[{}#结论]]", a.id)]);
+    assert_eq!(spec["anchor"][0]["quote"], "书。");
+
+    let spot = |i: usize| {
+        let spec = snap::opened(&desk.studio, TUNE, &desk.rev(TUNE)).unwrap();
+        json!(anchor::find(&desk.state, &desk.studio, &spec.anchor[i]).unwrap())
+    };
+    assert_eq!(spot(1), json!({ "kind": "note", "note": b.id, "path": b.path, "heading": null, "quote": "水运便宜" }));
+    // 改名换了文件名，再把它并进另一篇
+    let renamed = store(Edit::Save(Some(&b.id)), "水运比陆运便宜");
+    assert_ne!(renamed.path, b.path);
+    assert_eq!(spot(1)["path"], renamed.path.as_str());
+    let old = crate::lab::spec::Anchor { at: Some(format!("[[{}]]", stem(&b))), ..Default::default() };
+    assert_eq!(json!(anchor::find(&desk.state, &desk.studio, &old).unwrap())["note"], b.id.as_str(), "早先存的写着旧文件名");
+    let kept = store(Edit::Merge { keep: &a.id, drop: &b.id }, "分工受市场限制");
+    assert_eq!((spot(1)["note"].as_str(), spot(1)["path"].as_str()), (Some(a.id.as_str()), Some(kept.path.as_str())));
+}
+
+/// 读回的结构化结果分得清过了、没过、没查成
+#[test]
+fn the_read_tool_reports_the_check() {
+    let desk = desk("lab-net-check");
+    desk.lab(TUNE, |_| {});
+    let read = || desk.tool("pith_lab_read", json!({ "name": TUNE })).unwrap().data;
+    let data = read();
+    assert_eq!((&data["check"], &data["passed"], data["notices"].is_array()), (&json!("passed"), &json!(true), true));
+    let canvas = desk.text(&format!("WonderLab/{TUNE}/{CANVAS}"));
+    desk.put(&format!("WonderLab/{TUNE}/{CANVAS}"), &format!("{canvas}\n// 换了一份"));
+    fs::create_dir_all(desk.data.join("lab")).unwrap();
+    // 检查的位置建不出来：没查成，不当成没过
+    for i in 0..8 {
+        let slot = desk.data.join(format!("lab/slot-{i}.lock"));
+        let _ = fs::remove_file(&slot);
+        fs::create_dir_all(&slot).unwrap();
+    }
+    let data = read();
+    assert_eq!(data["check"], "unchecked");
+    assert!(data["reason"].as_str().is_some_and(|s| !s.is_empty()) && data.get("passed").is_none(), "{data}");
+    desk.put(&format!("WonderLab/{TUNE}/spec.json"), "{}");
+    let data = read();
+    assert_eq!((&data["check"], &data["passed"]), (&json!("failed"), &json!(false)));
+    assert!(!data["problems"].as_array().unwrap().is_empty());
+}
+
+/// 改了名、并进别篇的，`pith_read` 照旧路径、旧编号读得到；从没有过的照旧退回
+#[test]
+fn the_read_tool_follows_old_paths_and_merged_ids() {
+    if !git() { return; }
+    let desk = desk("lab-net-read-old");
+    let local = desk.state.local();
+    let store = |edit: Edit<'_>, claim: &str| notes::store(&desk.data, &desk.studio, edit, &format!("---\nclaim: {claim}\nconfidence: 中\n---\n## 结论\n{claim}\n## 依据\n书。"), "pith", "", &local).unwrap();
+    let (a, b) = (store(Edit::Save(None), "分工受市场限制"), store(Edit::Save(None), "水运便宜"));
+    let renamed = store(Edit::Save(Some(&a.id)), "分工受市场范围限制");
+    desk.put("Reports/旧报告/01.md", "# 绪论");
+    desk.sync(&["Reports"], false);
+    fs::rename(desk.studio.root.join("Reports/旧报告"), desk.studio.root.join("Reports/新报告")).unwrap();
+    desk.sync(&["Reports"], false);
+    let path = |target: &str| desk.tool("pith_read", json!({ "target": target })).map(|o| o.data["path"].as_str().unwrap().to_string()).map_err(|e| e.kind);
+    assert_ne!(a.path, renamed.path);
+    assert_eq!(path(&a.path).unwrap(), renamed.path);
+    assert_eq!(path("Reports/旧报告/01.md").unwrap(), "Reports/新报告/01.md");
+    let kept = store(Edit::Merge { keep: &a.id, drop: &b.id }, "分工受市场范围限制");
+    assert_eq!((path(&b.id).unwrap(), path(&b.path).unwrap()), (kept.path.clone(), kept.path));
+    assert_eq!(path("n-20000101-0001").unwrap_err(), "not_found");
+    assert_eq!(path("Notes/没有过.md").unwrap_err(), "not_found");
 }

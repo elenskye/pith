@@ -281,6 +281,37 @@ fn recovering_a_failed_watch_reconciles_unseen_files() {
     worker.join().unwrap();
 }
 
+/// 没开着的时候复制的实验，开起来就换成自己的编号
+#[test]
+fn a_copied_lab_is_told_apart_on_start() {
+    let dir = temp_dir("studio-watch-twins");
+    let state = Arc::new(AppState::init(DataPaths::new(dir.join("data"))));
+    let studio = state.studio();
+    let id = crate::common::new_uid().unwrap();
+    let spec = format!("{{\"id\": \"{id}\", \"title\": \"抽样\"}}");
+    let put = |name: &str| {
+        fs::create_dir_all(studio.lab().join(name)).unwrap();
+        fs::write(studio.lab().join(name).join("spec.json"), &spec).unwrap();
+    };
+    put("Z");
+    state.with_db(|c| studio_index::sync(c, &studio, &studio_index::TREES.map(str::to_string), false, true)).unwrap();
+    put("A");
+    let (send, recv) = mpsc::channel();
+    let (changed, changes) = mpsc::channel();
+    let worker = thread::spawn({
+        let (state, send) = (state.clone(), send.clone());
+        move || run::<notify::PollWatcher>(&state, send, recv, notify::Config::default().with_manual_polling(), |event| {
+            if event == "studio-changed" { let _ = changed.send(()); }
+        })
+    });
+    changes.recv_timeout(Duration::from_secs(10)).unwrap();
+    send.send(Message::Stop).unwrap();
+    worker.join().unwrap();
+    let read = |name: &str| fs::read_to_string(studio.lab().join(name).join("spec.json")).unwrap();
+    assert_eq!(read("Z"), spec);
+    assert!(read("A") != spec && read("A").ends_with("\"title\": \"抽样\"}"));
+}
+
 #[test]
 fn watcher_stops_while_another_file_descriptor_holds_the_write_lock() {
     use std::os::fd::AsRawFd;

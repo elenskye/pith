@@ -286,7 +286,12 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     }
                     let reset = class == "studio";
                     let paths: Vec<_> = work.paths.into_iter().collect();
-                    let result = studio_index::open(data).and_then(|c| studio_index::sync(&c, &studio, &paths, !reset, reset));
+                    let result = studio_index::open(data).and_then(|c| {
+                        if (reset || class == crate::lab::TREE) && let Err(e) = crate::lab::twins::part_ways(data, &c, &studio) {
+                            eprintln!("复制的实验没换编号：{e}");
+                        }
+                        studio_index::sync(&c, &studio, &paths, !reset, reset)
+                    });
                     drop(_guard);
                     // 实验页读的是文件，索引没写成也叫它重读
                     if reset || class == crate::lab::TREE {

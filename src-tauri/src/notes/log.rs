@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::Path;
@@ -53,11 +53,25 @@ pub(crate) fn entries(studio: &Studio) -> Result<Vec<LogEntry>, String> {
 const ROTATE_AT: u64 = 4 * 1024 * 1024;
 const LOG: &str = "log.jsonl";
 const OLD: &str = "log.1.jsonl";
+/// 不轮转：盖掉更早那份之前，从里面收下挪过位置的几行，旧名一直认得出
+const MOVED: &str = "moved.jsonl";
 
 fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
+    let dir = studio.root.join(".pith");
     let mut entries = Vec::new();
+    read_into(&dir.join(MOVED), &mut entries)?;
+    let kept = entries.len();
     for name in [OLD, LOG] {
-        read_into(&studio.root.join(".pith").join(name), &mut entries)?;
+        read_into(&dir.join(name), &mut entries)?;
+    }
+    // 收下了还没盖掉（停在半路）的两边都有：留带快照的那份
+    if kept > 0 {
+        let both: HashSet<String> = entries[kept..].iter().map(|e| e.id.clone()).collect();
+        let mut at = 0;
+        entries.retain(|e| {
+            at += 1;
+            at > kept || !both.contains(&e.id)
+        });
     }
     crate::decks::follow_renames(&studio.decks(), &mut entries);
     Ok(entries)
@@ -84,6 +98,135 @@ fn read_into(path: &Path, entries: &mut Vec<LogEntry>) -> Result<(), String> {
     Ok(())
 }
 
+/// 从哪挪到了哪：没了的、有了的路径都有，而且不是同一份
+fn moved(entry: &LogEntry) -> bool {
+    entry.action == "rename" || (entry.hashes.values().any(Option::is_none) && entry.hashes.values().any(Option::is_some))
+}
+
+/// 更早那份日志就要被盖掉：把里面挪过位置的收进 [`MOVED`]。停在半路再来一次不会重
+fn keep_moved(dir: &Path) -> Result<(), String> {
+    let (mut old, mut kept) = (Vec::new(), Vec::new());
+    read_into(&dir.join(OLD), &mut old)?;
+    old.retain(moved);
+    if old.is_empty() {
+        return Ok(());
+    }
+    read_into(&dir.join(MOVED), &mut kept)?;
+    let kept: HashSet<String> = kept.into_iter().map(|e| e.id).collect();
+    let mut file = open_file(&dir.join(MOVED))?;
+    for entry in old.into_iter().filter(|e| !kept.contains(&e.id)) {
+        append(&mut file, &LogEntry { round: None, ..entry })?;
+    }
+    Ok(())
+}
+
+/// 名字、编号现在归谁
+pub(crate) enum Now<'a> {
+    /// 实验、笔记（待办、问卷）的编号
+    Id(&'a str),
+    /// `Maps/<名>`、`Reports/<名>`、`Decks/<名>`
+    Folder(&'a str),
+}
+
+/// 路径在哪个文件夹里（`Maps/<名>`）
+pub(crate) fn folder_of(path: &str) -> &str {
+    path.match_indices('/').nth(1).map_or(path, |(at, _)| &path[..at])
+}
+
+/// 导图、报告改名的那条：从哪个文件夹到哪个
+fn folder_move(entry: &LogEntry) -> Option<(&str, &str)> {
+    let side = |gone: bool| {
+        let mut all = entry.hashes.iter().filter(|(_, hash)| hash.is_none() == gone).map(|(path, _)| folder_of(path));
+        let first = all.next()?;
+        all.all(|x| x == first).then_some(first)
+    };
+    side(true).zip(side(false)).filter(|(from, to)| from != to)
+}
+
+/// 日志里用过的名字（带目录、不带 `.md` 的写法，和光一个名字）、并进别篇的笔记的编号，现在各认到谁。
+/// 一个名字先后给过几份的，归最后那份；连着改几次一路接上。`now` 交回现在的那份，不在了是 `None`
+pub(crate) fn aliases<T: Clone>(log: &[LogEntry], now: impl Fn(Now<'_>) -> Option<T>) -> HashMap<String, T> {
+    // 合并那条只记了留下的编号，被并的照它的路径上一次归谁认
+    let (mut owner, mut merged) = (HashMap::new(), HashMap::new());
+    for entry in log.iter().filter(|e| e.kind == "note") {
+        let Some(id) = entry.note.as_deref() else { continue };
+        if entry.action == "merge" {
+            for (path, _) in entry.hashes.iter().filter(|(_, hash)| hash.is_none()) {
+                if let Some(old) = owner.get(path.as_str()).filter(|old| **old != id) {
+                    merged.insert(*old, id);
+                }
+            }
+        }
+        owner.insert(entry.path.as_str(), id);
+    }
+    let by_id = |id: &str| {
+        let mut id = id;
+        for _ in 0..=merged.len() {
+            if let Some(found) = now(Now::Id(id)) {
+                return Some(found);
+            }
+            id = merged.get(id)?;
+        }
+        None
+    };
+
+    let mut out = HashMap::new();
+    let mut put = |path: &str, bare: &str, to: &T| for key in [path, bare] {
+        if !out.contains_key(key) {
+            out.insert(key.to_string(), to.clone());
+        }
+    };
+    let bare = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+    // 从后往前：看到这里时，那时的文件夹名现在叫什么；`None` 是后来没了，叫这个名字的是另一份
+    let mut names: HashMap<&str, Option<&str>> = HashMap::new();
+    for entry in log.iter().rev() {
+        match entry.kind.as_str() {
+            "lab" => if let Some(to) = entry.note.as_deref().and_then(by_id) {
+                for name in std::iter::once(&entry.path).chain(entry.hashes.keys()).filter_map(|path| crate::lab::net::folder(path)) {
+                    put(&format!("{}/{name}", crate::lab::TREE), name, &to);
+                }
+            },
+            "note" => if let Some(to) = entry.note.as_deref().and_then(by_id) {
+                // 改名、合并连带改了双链的别的笔记也在散列里，那几份的名字不是它的
+                let gone = entry.hashes.iter().filter(|(_, hash)| hash.is_none()).map(|(path, _)| path);
+                for path in std::iter::once(&entry.path).chain(gone) {
+                    let path = path.strip_suffix(".md").unwrap_or(path);
+                    put(path, &bare(path), &to);
+                }
+            },
+            // 稿自己的日志已经跟到现在的名字（`decks::follow_renames`），`note` 是旧名
+            "deck" => if entry.action == "rename" && let Some(old) = &entry.note && let Some(to) = now(Now::Folder(folder_of(&entry.path))) {
+                put(&format!("Decks/{old}"), old, &to);
+            },
+            "map" | "report" => {
+                if let Some((from, to)) = folder_move(entry) {
+                    let current = names.insert(to, None).unwrap_or(Some(to));
+                    names.insert(from, current);
+                    // 光写名字的双链本来就不认导图、报告
+                    if let Some(found) = current.and_then(|name| now(Now::Folder(name))) {
+                        let from = from.strip_suffix(".md").unwrap_or(from);
+                        put(from, from, &found);
+                    }
+                } else if entry.kind == "map" && !entry.hashes.is_empty() && entry.hashes.values().all(Option::is_none) {
+                    names.insert(folder_of(&entry.path), None);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (old, id) in &merged {
+        if let Some(to) = by_id(id) {
+            put(old, old, &to);
+        }
+    }
+    out
+}
+
+/// 撤过的那几条的编号
+pub(crate) fn undone(studio: &Studio) -> Result<HashSet<String>, String> {
+    Ok(read(studio)?.into_iter().filter(|e| e.action == "undo").filter_map(|e| e.undoes).collect())
+}
+
 pub(crate) fn recent_hashes(studio: &Studio) -> Result<BTreeMap<String, Option<i64>>, String> {
     let now = SystemTime::now();
     let start = crate::text::iso_of(now - Duration::from_secs(60));
@@ -96,8 +239,6 @@ pub(crate) fn recent_hashes(studio: &Studio) -> Result<BTreeMap<String, Option<i
 }
 
 pub(crate) fn open(studio: &Studio) -> Result<File, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-
     let dir = studio.root.join(".pith");
     fs::create_dir_all(&dir).map_err(|e| format!("建不了 Studio 日志目录：{e}"))?;
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
@@ -107,10 +248,16 @@ pub(crate) fn open(studio: &Studio) -> Result<File, String> {
     let path = dir.join(LOG);
     if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > ROTATE_AT)
         && !fs::symlink_metadata(dir.join(OLD)).is_ok_and(|m| m.is_symlink() || m.is_dir())
-        && let Err(e) = fs::rename(&path, dir.join(OLD))
+        && let Err(e) = keep_moved(&dir).and_then(|()| fs::rename(&path, dir.join(OLD)).map_err(crate::common::err))
     {
         eprintln!("Studio 日志没换成新的一份：{e}");
     }
+    open_file(&path)
+}
+
+fn open_file(path: &Path) -> Result<File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     let file = OpenOptions::new().create(true).read(true).append(true).custom_flags(libc::O_NOFOLLOW).open(path)
         .map_err(|e| format!("打不开 Studio 日志：{e}"))?;
     // O_NOFOLLOW 挡不住硬链接：多个名字指着同一份的不追加
@@ -140,6 +287,11 @@ pub(crate) fn append(file: &mut File, entry: &LogEntry) -> Result<(), String> {
     })
 }
 
+/// 实验改名没有快照，照日志里的新旧位置挪回去
+fn moves_back(entry: &LogEntry) -> bool {
+    entry.kind == "lab" && entry.action == "rename" && !entry.hashes.is_empty()
+}
+
 pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
     let _guard = WriteGuard::take(studio)?;
     let entries = read(studio)?;
@@ -150,7 +302,7 @@ pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
         if entry.action == "undo" && let Some(id) = &entry.undoes {
             undone.insert(id.clone());
         }
-        rows.push(LogRow { can_undo: entry.round.is_some() && !was_undone, undone: was_undone, entry });
+        rows.push(LogRow { can_undo: (entry.round.is_some() || moves_back(&entry)) && !was_undone, undone: was_undone, entry });
     }
     Ok(rows)
 }
@@ -182,6 +334,17 @@ fn restore_manual(c: &rusqlite::Connection, name: &str, manual: bool) -> Result<
     let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate).map_err(crate::common::err)?;
     crate::skills::set_auto_in(&tx, name, !manual)?;
     tx.commit().map_err(crate::common::err)
+}
+
+/// 为撤回建的文件夹：没撤成就收走（有东西的收不掉）
+struct Made(Vec<std::path::PathBuf>);
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        for dir in self.0.iter().rev() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
 }
 
 pub(crate) const MISSING_LOG: &str = "找不到这条 Studio 日志。";
@@ -216,6 +379,9 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
         }
     };
     if entry.kind == "deck" && _deck.is_none() { return Err(MISSING_LOG.into()); }
+    if moves_back(entry) {
+        return crate::lab::commands::undo_rename(data, studio, entry).map(|()| true);
+    }
     let round = entry.round.as_ref().ok_or("这条日志没有快照，撤不了。")?;
     let tree = match (entry.kind.as_str(), entry.path.split_once('/')) {
         ("note", Some(("Notes", _))) => "Notes",
@@ -252,17 +418,23 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
         _ => return Err("Studio 日志的位置有误。".into()),
     };
     let dir = studio.abs(tree).filter(|_| crate::studio_index::visible(tree)).ok_or("Studio 日志的位置有误。")?;
-    if round.project != undo::STUDIO || round.folders.len() != 1 || Path::new(&round.folders[0].root) != dir
-        || !crate::studio_index::current(studio, tree).map_err(crate::common::err)?.is_some_and(|(_, m)| m.is_dir())
-    {
-        return Err("Studio 目录已变，撤不了这条日志。".into());
-    }
     // 实验的两份是一对：后来只改了另一份的，单撤这一回会拼出没检查过的一对
     if entry.kind == "lab" && entry.hashes.iter().any(|(rel, hash)| {
         studio.abs(rel).filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024))
             .and_then(|p| fs::read_to_string(p).ok()).map(|text| crate::kb::index::sig(&text)) != *hash
     }) {
         return Err("这个实验后来又改过，先撤后面那一回。".into());
+    }
+    // 删掉的实验：文件夹整个进了废纸篓，先建回来
+    let mut made = Made(Vec::new());
+    if entry.kind == "lab" && entry.action == "delete" {
+        crate::lab::commands::free_to_return(studio, entry)?;
+        crate::studio::real_dirs_noting(&studio.root, tree, &mut made.0)?;
+    }
+    if round.project != undo::STUDIO || round.folders.len() != 1 || Path::new(&round.folders[0].root) != dir
+        || !crate::studio_index::current(studio, tree).map_err(crate::common::err)?.is_some_and(|(_, m)| m.is_dir())
+    {
+        return Err("Studio 目录已变，撤不了这条日志。".into());
     }
     // 子文件夹换成了软链接：撤回会写到链接指的地方去
     if round.files.iter().any(|f| linked_dir(&dir, &f.path)) {

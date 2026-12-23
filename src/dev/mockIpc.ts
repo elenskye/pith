@@ -1123,7 +1123,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (!anchor) throw "实验刚改过。";
     if (!anchor.ref) throw "这份 PDF 不在了。";
     if (anchor.ref === "P7010") return { kind: "attachment", attachment: 101, page: 2, passage: 7010 };
-    if (anchor.ref.startsWith("[[")) return { kind: "note", note: "n-20261213-0002", path: "Notes/抽样误差的估计.md", heading: null };
+    if (anchor.ref.startsWith("[[")) return { kind: "note", note: "n-20261213-0002", path: "Notes/抽样误差的估计.md", heading: null, quote: null };
     const at = chatHandlers.kb_passage_where({ passage: anchor.ref }) as PassageAt | null;
     if (!at) throw "这一段原文不在了。";
     return { kind: "material", ...at };
