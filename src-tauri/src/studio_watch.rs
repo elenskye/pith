@@ -92,10 +92,13 @@ fn queue(pending: &mut BTreeMap<&'static str, Pending>, class: &'static str, pat
     next.paths.insert(path.into());
 }
 
+/// 不进索引、各有各的做法的几类
+const OTHERS: [&str; 3] = ["Library", "Sources", crate::lab::TREE];
+
 fn dispatch(event: Event, root: &Path, intake: &HashSet<PathBuf>, pending: &mut BTreeMap<&'static str, Pending>) -> bool {
     let now = Instant::now();
     if event.need_rescan() {
-        for tree in studio_index::TREES.into_iter().chain(["Library", "Sources", "intake"]) {
+        for tree in studio_index::TREES.into_iter().chain(OTHERS).chain(["intake"]) {
             queue(pending, tree, tree, now);
         }
         return true;
@@ -108,14 +111,14 @@ fn dispatch(event: Event, root: &Path, intake: &HashSet<PathBuf>, pending: &mut 
             queue(pending, "intake", "", now);
         }
         if path == root {
-            for tree in studio_index::TREES.into_iter().chain(["Library", "Sources"]) {
+            for tree in studio_index::TREES.into_iter().chain(OTHERS) {
                 queue(pending, tree, tree, now);
             }
         }
         let Ok(rel) = path.strip_prefix(root) else { continue };
         let Some(rel) = rel.to_str().filter(|p| studio_index::visible(p)) else { continue };
         let head = rel.split('/').next().unwrap_or_default();
-        if let Some(class) = studio_index::TREES.into_iter().chain(["Library", "Sources"]).find(|p| *p == head) {
+        if let Some(class) = studio_index::TREES.into_iter().chain(OTHERS).find(|p| *p == head) {
             if class == "Decks" {
                 let scope = if rel.matches('/').count() <= 1 { "Decks".into() } else { crate::graph::studio_key("deck", rel) };
                 queue(pending, class, &scope, now);
@@ -206,6 +209,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                 pending.insert("studio", Pending { at: now, deadline: now, hold: None, paths: studio_index::TREES.map(str::to_string).into() });
                 queue(&mut pending, "Library", "", now);
                 queue(&mut pending, "Sources", "", now);
+                queue(&mut pending, crate::lab::TREE, "", now);
             }
             epoch = current_epoch;
             intake = watches;
@@ -222,6 +226,8 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
             let db = ScanDb { state, studio: &studio, epoch: state.epoch.load(std::sync::atomic::Ordering::SeqCst) };
             match class {
                 "intake" => state.intake.nudge_scan(),
+                // 实验还不进索引，只叫实验页重读
+                crate::lab::TREE => changed("labs-changed"),
                 "Library" => match crate::originals::scan(&db, data) {
                     Ok(r) if r != crate::originals::Scanned::default() => changed("library-changed"),
                     Ok(_) => {}

@@ -4,6 +4,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { bookHandlers, mockBookSources } from "./mockBook";
 import { studioLogHandlers } from "./mockStudioLog";
+import { labHandlers } from "./mockLab";
 import { pithToolFamilies, pithToolsMatrix, setConfront, setPithTool } from "./mockHandbook";
 import { chatHandlers, lib, mockMapMaterials, mockReaderMaterial, mockReaderPassage } from "./mockChat";
 import { projectHandlers } from "./mockProject";
@@ -1043,6 +1044,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   reports_open_latest: () => null,
   decks_open_latest: () => null,
   ...studioLogHandlers,
+  ...labHandlers,
   library_overview: () => ({
     items: items.filter((i) => !i.deletedAt).length,
     trash: [...items, ...atts, ...notes, ...colls].filter((x) => x.deletedAt).length,

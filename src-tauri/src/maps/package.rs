@@ -509,7 +509,7 @@ fn metadata() -> String {
 }
 
 /// 写到旁边的临时文件再换过去：中途失败不留半个文件
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_file_name(format!(
         ".export-{}.pith-map.tmp",
         crate::common::new_uid()?

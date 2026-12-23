@@ -48,10 +48,18 @@ impl Studio {
     }
     /// 封住交稿目录，包括大小写别名和指进去的软链接。
     pub(crate) fn in_decks(&self, path: &Path) -> bool {
+        self.in_tree("Decks", path)
+    }
+
+    pub(crate) fn in_lab(&self, path: &Path) -> bool {
+        self.in_tree("WonderLab", path)
+    }
+
+    fn in_tree(&self, tree: &str, path: &Path) -> bool {
         let real = crate::project::roots::real(path);
         let root = crate::project::roots::real(&self.root);
-        real.starts_with(crate::project::roots::real(&self.decks()))
-            || real.strip_prefix(root).ok().and_then(|p| p.iter().next()).is_some_and(|n| n.eq_ignore_ascii_case("Decks"))
+        real.starts_with(crate::project::roots::real(&self.root.join(tree)))
+            || real.strip_prefix(root).ok().and_then(|p| p.iter().next()).is_some_and(|n| n.eq_ignore_ascii_case(tree))
     }
 
     pub(crate) fn check_decks_write(&self, path: &Path) -> Result<(), String> {

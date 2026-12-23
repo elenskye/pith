@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 import { createReadStream, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { labShell } from "./scripts/lab-shell.ts";
 
 /**
  * pdf.js 运行时按需取的资源：CJK 等字体编码表（cmaps）、未嵌入字体的替代字体（standard_fonts）、
@@ -45,7 +46,7 @@ function pdfjsAssets(): Plugin {
 
 // 固定端口：tauri.conf.json 的 devUrl 指向这里（避开 Pomelo 的 1420 与 Word PoC 的 3127）。
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pdfjsAssets()],
+  plugins: [react(), tailwindcss(), pdfjsAssets(), labShell()],
   // engine-pdf 的 Web 套件是 link: 进来的（src/vendor/engine-pdf-web，钉 tag 编译好的）：pdfjs-dist 只用 Pith 这一份
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) }, dedupe: ["pdfjs-dist"] },
   clearScreen: false,

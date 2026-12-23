@@ -1,0 +1,26 @@
+{
+  "api": 1,
+  "title": "调到 7 就停不下来",
+  "kind": "tune",
+  "goal": "测试用：过得了检查，调到 7 时死循环。",
+  "intent": { "vars": ["n"], "expect": "n 越大柱子越高；到 7 停下，重置后恢复。" },
+  "params": [
+    { "id": "n", "label": "高度", "type": "slider", "min": 0, "max": 11, "step": 1, "default": 3 }
+  ],
+  "assumptions": [
+    { "from": "simplified", "text": "高度就是参数本身。" }
+  ],
+  "seed": 1,
+  "invariants": [
+    { "rule": "高度等于参数的十倍", "cases": [
+      { "path": "height", "op": "eq", "value": 30 },
+      { "values": { "n": 11 }, "path": "height", "op": "eq", "value": 110 }
+    ] },
+    { "rule": "0 时没有高度", "cases": [
+      { "values": { "n": 0 }, "path": "height", "op": "eq", "value": 0 }
+    ] },
+    { "rule": "参数越大越高", "cases": [
+      { "path": "height", "op": "rises", "param": "n", "to": 5 }
+    ] }
+  ]
+}

@@ -29,6 +29,7 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     }).unwrap();
     let (send, recv) = mpsc::channel();
     let (ready, started) = mpsc::channel();
+    let (lab, labs) = mpsc::channel();
     let worker = thread::spawn({
         let state = state.clone();
         let send = send.clone();
@@ -36,6 +37,9 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
             let changed = |event: &str| {
                 if event == "studio-changed" {
                     let _ = ready.send(());
+                }
+                if event == "labs-changed" {
+                    let _ = lab.send(());
                 }
             };
             let mut native = notify::recommended_watcher(|_| {}).unwrap();
@@ -57,6 +61,14 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     *state.studio_watch.worker.lock().unwrap() = Some((send, worker));
     started.recv_timeout(Duration::from_secs(10)).unwrap();
     wait_for(|| state.intake.scan_requested.swap(false, Ordering::SeqCst));
+    // 实验页听的是另一个事件：开着就有一次，写了、删了各再来一次
+    let lab_changed = || labs.recv_timeout(Duration::from_secs(10)).unwrap();
+    lab_changed();
+    fs::create_dir_all(studio.lab().join("one")).unwrap();
+    fs::write(studio.lab().join("one/spec.json"), "{}").unwrap();
+    lab_changed();
+    fs::remove_dir_all(studio.lab().join("one")).unwrap();
+    lab_changed();
 
     let first = notes::store(data, &studio, notes::Edit::Save(None), "---\nclaim: 青年失业率统计口径变更\nconfidence: 高\n---\n## 结论\n## 依据\n抽样调查", "pith", "", &state.local()).unwrap();
     let another = "---\nid: n-20000101-0009\nclaim: 青年失业率统计口径变更。\n---\n唯一检索词";

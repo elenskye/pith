@@ -7,6 +7,7 @@ import { useNav, type Screen } from "@/app/nav";
 const ICONS: { s: Exclude<Screen, "chat">; icon: string; name: string }[] = [
   { s: "mai", icon: "icons/mai", name: "脉" },
   { s: "map", icon: "icons/tmap", name: "思维导图" },
+  { s: "lab", icon: "icons/lab", name: "实验" },
   { s: "lib", icon: "icons/lib", name: "文献库" },
   { s: "set", icon: "icons/set", name: "设置" },
 ];

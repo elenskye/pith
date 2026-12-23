@@ -170,6 +170,25 @@ mod tests {
         assert!(seen.drags.contains("share") && seen.sets.contains(&("me".into(), "tft".into())));
     }
 
+    /// 界面重建时（src/lab/shell/svg.ts）照同一份例子测，两头收的、不收的一样
+    #[test]
+    fn both_sides_agree_on_the_shared_cases() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../src/lab/svg-cases.json")).unwrap();
+        let text = |case: &serde_json::Value| match case.as_str() {
+            Some(text) => text.to_string(),
+            None => {
+                let part = |key: &str| case[key].as_str().unwrap();
+                format!("{}{}{}", part("head"), part("repeat").repeat(case["times"].as_u64().unwrap() as usize), part("tail"))
+            }
+        };
+        for case in cases["ok"].as_array().unwrap() {
+            assert!(check(&text(case)).is_ok(), "{case}：{:?}", check(&text(case)).unwrap_err());
+        }
+        for case in cases["bad"].as_array().unwrap() {
+            assert!(check(&text(case)).is_err(), "{case}");
+        }
+    }
+
     #[test]
     fn anything_off_the_list_is_named() {
         for (inner, said) in [

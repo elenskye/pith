@@ -38,7 +38,7 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .page-enter { animation: page-in .42s var(--out) both; }
 @keyframes page-in { from { opacity: 0; transform: translateY(8px); } }
 
-/* ---------- 顶栏：左边 Logo（点它回对话），三个图标居中 ---------- */
+/* ---------- 顶栏：左边 Logo（点它回对话），五个图标居中 ---------- */
 .top { position: relative; z-index: 20; flex: none; display: flex; align-items: center; height: var(--top-h); padding: 0 24px 0 88px; border-bottom: 1px solid transparent; transition: border-color .4s; }
 .top.is-lined { border-bottom-color: var(--color-line); }
 /* Logo 的下沿和「Pith」的下沿（基线）对齐：按基线排，Logo 的墨只画到 48 格的第 42 格，往下挪 6/48 */
@@ -50,8 +50,9 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .top-dot { position: absolute; bottom: 5px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--color-coral); opacity: 0; transition: left .45s var(--spring), opacity .3s; pointer-events: none; }
 .top-dot.at-mai { left: 20px; opacity: 1; }
 .top-dot.at-map { left: 74px; opacity: 1; }
-.top-dot.at-lib { left: 128px; opacity: 1; }
-.top-dot.at-set { left: 182px; opacity: 1; }
+.top-dot.at-lab { left: 128px; opacity: 1; }
+.top-dot.at-lib { left: 182px; opacity: 1; }
+.top-dot.at-set { left: 236px; opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .top-dot { transition: none; } }
 .startup-error { display: flex; gap: 8px; padding: 8px 24px 8px 88px; border-bottom: 1px solid var(--color-line); color: var(--color-second); font-size: var(--text-ui); }
 

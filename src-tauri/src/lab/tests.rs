@@ -349,3 +349,266 @@ fn stopping_ends_the_check() {
     assert!(matches!(write(&home.data, || home.studio.clone(), &next, WHO, &stop), Err(LabError::Check(Refused::Stopped))));
     assert_eq!(home.file(SAMPLES[0].0, "canvas.js").as_deref(), Some(SAMPLES[0].2));
 }
+
+// ---------------- 实验页的命令 ----------------
+
+impl Home {
+    /// 绕过检查直接放两份
+    fn put(&self, name: &str, spec: Option<&str>, canvas: Option<&str>) {
+        let dir = self.studio.lab().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        for (file, text) in [("spec.json", spec), ("canvas.js", canvas)] {
+            if let Some(text) = text { fs::write(dir.join(file), text).unwrap(); }
+        }
+    }
+
+    fn touch(&self, name: &str, file: &str, secs: u64) {
+        let file = fs::File::options().write(true).open(self.studio.lab().join(name).join(file)).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    fn open(&self, name: &str) -> Result<commands::LabDoc, String> {
+        commands::open(&self.data, &self.studio, name, &GO)
+    }
+
+    fn names(&self) -> Vec<String> {
+        names(&self.studio).unwrap()
+    }
+}
+
+#[test]
+fn the_page_lists_newest_first_and_keeps_broken_ones() {
+    let home = home("lab-page-list");
+    let (_, spec, canvas) = SAMPLES[0];
+    home.put("older", Some(spec), Some(canvas));
+    home.put("newer", Some(SAMPLES[1].1), Some(SAMPLES[1].2));
+    home.put("broken", Some("{"), None);
+    home.put("huge", Some(spec), Some(&"x".repeat(CANVAS_BYTES + 1)));
+    home.put("odd", Some(r#"{"title":" ","kind":"game"}"#), Some(""));
+    home.put("empty", None, None);
+    for (name, secs) in [("older", (100, 200)), ("newer", (500, 90)), ("huge", (50, 60)), ("odd", (40, 40))] {
+        home.touch(name, "spec.json", secs.0);
+        home.touch(name, "canvas.js", secs.1);
+    }
+    home.touch("broken", "spec.json", 300);
+    let rows: Vec<_> = commands::entries(&home.studio).unwrap().into_iter().map(|l| (l.name, l.title, l.kind, l.modified)).collect();
+    let row = |name: &str, title: &str, kind: Option<&str>, at: &str| (name.to_string(), title.to_string(), kind.map(str::to_string), format!("1970-01-01T00:{at}.000Z"));
+    assert_eq!(rows, [
+        row("newer", "贝叶斯逐步更新", Some("steps"), "08:20"),
+        row("broken", "broken", None, "05:00"),
+        row("older", "辛普森悖论", Some("tune"), "03:20"),
+        row("huge", "huge", None, "01:00"),
+        row("odd", "odd", None, "00:40"),
+    ]);
+}
+
+#[test]
+fn the_page_only_gets_files_that_passed() {
+    let home = home("lab-page-read");
+    let (_, spec, canvas) = SAMPLES[0];
+    home.put("good", Some(spec), Some(canvas));
+    let doc = home.open("GOOD").unwrap();
+    let tidy = spec::parse(spec).unwrap().text();
+    assert_eq!((doc.name.as_str(), doc.title.as_str(), doc.spec.as_deref(), doc.canvas.as_deref()), ("good", "辛普森悖论", Some(tidy.as_str()), Some(canvas)));
+    // 手写的带空白、不在档上：检查器认的是规整过的，交给外壳的也是那一份
+    let (runaway, code) = (include_str!("fixtures/runaway/spec.json"), include_str!("fixtures/runaway/canvas.js"));
+    let mut loose: Value = serde_json::from_str(runaway).unwrap();
+    loose["params"][0]["id"] = json!(" n ");
+    home.put("loose", Some(&loose.to_string()), Some(code));
+    let loose: Value = serde_json::from_str(&home.open("loose").unwrap().spec.unwrap()).unwrap();
+    assert_eq!(loose["params"][0]["id"], "n");
+    assert!(doc.problems.is_empty() && doc.goal.starts_with("看清") && doc.rev.len() == 16);
+    // 前端照这几个名字取
+    let json = serde_json::to_value(&doc).unwrap();
+    assert_eq!(json.as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(),
+        ["name", "rev", "title", "goal", "spec", "canvas", "problems"].into());
+
+    let refused = |name: &str, title: &str, said: &str| {
+        let doc = home.open(name).unwrap();
+        assert!(doc.spec.is_none() && doc.canvas.is_none(), "{name}");
+        assert_eq!((doc.title.as_str(), doc.goal.is_empty()), (title, title == name), "{name}");
+        assert!(doc.problems.iter().any(|p| format!("{} {}", p.file, p.message).contains(said)), "{name}：{:?}", doc.problems);
+    };
+    home.put("wrong", Some(spec), Some(&canvas.replace("total.a < total.b - 1e-9", "true")));
+    refused("wrong", "辛普森悖论", "spec.json invariants.2");
+    home.put("half", Some(spec), None);
+    refused("half", "辛普森悖论", "canvas.js 没有这份文件");
+    home.put("bare", None, Some(canvas));
+    refused("bare", "bare", "spec.json 没有这份文件");
+    home.put("cut", Some("{"), Some(canvas));
+    refused("cut", "cut", "JSON");
+    home.put("huge", Some(spec), Some(&"x".repeat(CANVAS_BYTES + 1)));
+    refused("huge", "辛普森悖论", " canvas.js 超过 128 KB");
+
+    // 没查成：两份一样不给，说原因
+    home.put("late", Some(spec), Some(&format!("{canvas}\n")));
+    let doc = commands::open(&home.data, &home.studio, "late", &AtomicBool::new(true)).unwrap();
+    assert!(doc.spec.is_none() && doc.canvas.is_none() && doc.title == "辛普森悖论");
+    assert_eq!(doc.problems, [Problem { file: String::new(), line: 0, message: "检查停了。".into() }]);
+
+    home.put("empty", None, None);
+    for name in ["nobody", "empty", "../good", "实验", ""] {
+        assert_eq!(home.open(name).unwrap_err(), "这个实验不在了。", "{name}");
+    }
+}
+
+#[test]
+fn renaming_moves_the_folder_and_keeps_the_record() {
+    let home = home("lab-rename");
+    let (_, spec, canvas) = SAMPLES[0];
+    home.put("one", Some(spec), Some(canvas));
+    home.put("two", Some(spec), Some(canvas));
+    assert!(home.open("one").unwrap().problems.is_empty());
+    let records = home.data.join("lab/checks");
+    let record = fs::read_dir(&records).unwrap().next().unwrap().unwrap().path();
+    fs::write(&record, serde_json::to_vec(&Report { notices: vec!["记着的".into()], ..Default::default() }).unwrap()).unwrap();
+
+    let rename = |name: &str, to: &str| commands::rename(&home.studio, name, to);
+    for to in ["two", "TWO"] {
+        assert_eq!(rename("one", to).unwrap_err(), "已经有这个名字的实验。");
+    }
+    for bad in ["实验", "../x", "a/b", "", ".x"] {
+        assert!(rename("one", bad).unwrap_err().starts_with("名字用英文"), "{bad}");
+    }
+    assert_eq!(rename("nobody", "x").unwrap_err(), "这个实验不在了。");
+    assert_eq!(rename("one", "one").unwrap(), "one");
+    assert_eq!((home.names(), home.logged()), (vec!["one".to_string(), "two".into()], 0));
+
+    assert_eq!(rename("ONE", " Third Lab ").unwrap(), "Third Lab");
+    assert_eq!(home.names(), ["Third Lab", "two"]);
+    assert_eq!((home.file("Third Lab", "spec.json").as_deref(), home.file("Third Lab", "canvas.js").as_deref()), (Some(spec), Some(canvas)));
+    // 照记录说，没重查
+    assert_eq!(read(&home.data, &home.studio, "Third Lab", &GO).unwrap().report.unwrap().notices, ["记着的"]);
+    assert_eq!(fs::read_dir(&records).unwrap().count(), 1);
+    let row = notes::log_list(&home.studio, 1).unwrap().remove(0);
+    assert_eq!((row.entry.kind.as_str(), row.entry.action.as_str(), row.entry.path.as_str(), row.entry.title.as_str(), row.can_undo),
+        ("lab", "rename", "WonderLab/Third Lab/spec.json", "辛普森悖论", false));
+    assert_eq!((row.entry.hashes["WonderLab/one/canvas.js"], row.entry.hashes["WonderLab/Third Lab/canvas.js"]), (None, Some(crate::kb::index::sig(canvas))));
+    assert!(home.undo(&Some(row.entry.id)).unwrap_err().contains("撤不了"));
+
+    // 只差大小写
+    assert_eq!(rename("Third Lab", "third lab").unwrap(), "third lab");
+    assert_eq!(home.names(), ["third lab", "two"]);
+
+    // 空文件夹不占名字，有东西的占
+    home.put("left", None, None);
+    assert_eq!(rename("two", "Left").unwrap(), "Left");
+    fs::create_dir_all(home.studio.lab().join("kept/mine")).unwrap();
+    assert!(rename("Left", "kept").is_err());
+    // 坏的也能改名
+    home.put("huge", Some("{"), Some(&"x".repeat(CANVAS_BYTES + 1)));
+    assert_eq!(rename("huge", "small").unwrap(), "small");
+    assert_eq!(home.names(), ["Left", "kept", "small", "third lab"]);
+}
+
+/// 和导图一样：改了名，前面那次写入就撤不了，文件不动；改回来又能撤
+#[test]
+fn undo_after_a_rename_behaves_like_maps() {
+    if !git() { return; }
+    let home = home("lab-rename-undo");
+    let done = home.sample(0);
+    let name = SAMPLES[0].0;
+    commands::rename(&home.studio, name, "moved").unwrap();
+    assert!(home.undo(&done.log_id).is_err());
+    assert_eq!(home.file("moved", "canvas.js").as_deref(), Some(SAMPLES[0].2));
+
+    let sheet = r#"[{"id":"s","class":"sheet","title":"画布","rootTopic":{"id":"r","class":"topic","title":"图"}}]"#;
+    crate::maps::create(&home.data, &home.studio, "图", sheet).unwrap();
+    let map = notes::log_list(&home.studio, 1).unwrap().remove(0).entry;
+    crate::maps::rename(&home.data, &home.studio, "图", "新图").unwrap();
+    assert!(home.undo(&Some(map.id)).is_err());
+
+    // 旧名字下又有了别的实验：撤前面那次碰不到它
+    home.put(name, Some(SAMPLES[1].1), Some(SAMPLES[1].2));
+    assert!(home.undo(&done.log_id).is_err());
+    assert_eq!(home.file(name, "canvas.js").as_deref(), Some(SAMPLES[1].2));
+
+    // 只差大小写的改名，两边也一样
+    let twin = home.write("Twin", Some(&spec_of(0)), Some(SAMPLES[0].2), None).unwrap();
+    commands::rename(&home.studio, "Twin", "twin").unwrap();
+    crate::maps::create(&home.data, &home.studio, "Twin", sheet).unwrap();
+    let map = notes::log_list(&home.studio, 1).unwrap().remove(0).entry;
+    crate::maps::rename(&home.data, &home.studio, "Twin", "twin").unwrap();
+    assert_eq!(home.undo(&twin.log_id).is_ok(), home.undo(&Some(map.id)).is_ok());
+
+    fs::remove_dir_all(home.studio.lab().join(name)).unwrap();
+    commands::rename(&home.studio, "moved", name).unwrap();
+    assert!(home.undo(&done.log_id).unwrap());
+    assert_eq!(home.file(name, "canvas.js"), None);
+}
+
+/// 检查的工夫里被改名、删掉的：写入退回，不把旧文件夹又建出来
+#[test]
+fn a_write_in_flight_loses_to_rename_and_delete() {
+    if !git() { return; }
+    let home = home("lab-flight");
+    let mut done = home.sample(0);
+    let mut name = SAMPLES[0].0;
+    let canvas = format!("{}\n", SAMPLES[0].2);
+    for (from, to) in [(home.studio.lab().join(name), home.studio.lab().join("moved")), (home.studio.lab().join("moved"), home.data.join("away"))] {
+        // 第二次取 Studio 时已经拿着写锁，所以直接挪文件夹，不经命令
+        let calls = std::cell::Cell::new(0);
+        let studio = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 { fs::rename(&from, &to).unwrap(); }
+            home.studio.clone()
+        };
+        let draft = Draft { name, spec: None, canvas: Some(&canvas), rev: Some(&done.rev) };
+        assert!(matches!(write(&home.data, studio, &draft, WHO, &GO), Err(LabError::Stale)));
+        assert!(!from.exists());
+        assert_eq!(fs::read_to_string(to.join("canvas.js")).unwrap(), SAMPLES[0].2);
+        name = "moved";
+        if let Ok(opened) = read(&home.data, &home.studio, name, &GO) { done.rev = opened.rev; }
+    }
+}
+
+#[test]
+fn deleting_goes_to_the_trash_and_is_logged() {
+    let home = home("lab-delete");
+    let (_, spec, canvas) = SAMPLES[0];
+    home.put("gone", Some(spec), Some(canvas));
+    home.put("kept", Some(spec), Some(canvas));
+    commands::remove(&home.data, &home.studio, "gone").unwrap();
+    assert_eq!(home.names(), ["kept"]);
+    assert_eq!(fs::read_to_string(home.data.join("Trash/gone/canvas.js")).unwrap(), canvas);
+    let row = notes::log_list(&home.studio, 9).unwrap().remove(0);
+    assert_eq!((row.entry.kind.as_str(), row.entry.action.as_str(), row.entry.path.as_str(), row.entry.deleted, row.can_undo),
+        ("lab", "delete", "WonderLab/gone/spec.json", true, false));
+    assert!(home.undo(&Some(row.entry.id)).unwrap_err().contains("撤不了"));
+    assert_eq!(home.open("gone").unwrap_err(), "这个实验不在了。");
+    // 已经不在的、名字不对的：不动别的，也不记
+    for name in ["gone", "../WonderLab", ""] {
+        commands::remove(&home.data, &home.studio, name).unwrap();
+    }
+    assert_eq!((home.names(), home.logged()), (vec!["kept".to_string()], 1));
+}
+
+#[test]
+fn exports_only_where_they_may_go() {
+    let home = home("lab-export");
+    let html = "<!doctype html><title>辛普森悖论</title>";
+    let to = home.data.join("out.html");
+    commands::export(&home.studio, &to, "旧的").unwrap();
+    commands::export(&home.studio, &to, html).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), html.as_bytes());
+    commands::export(&home.studio, &home.studio.root.join("Projects/OUT.HTML"), html).unwrap();
+    assert_eq!(home.logged(), 0);
+
+    home.put("one", Some("{}"), None);
+    std::os::unix::fs::symlink(home.studio.lab(), home.data.join("link")).unwrap();
+    for bad in [PathBuf::from("out.html"), home.data.join("out.htm"), home.data.join("out"), home.studio.lab().join("x.html"),
+        home.studio.lab().join("one/x.html"), home.studio.root.join("wonderlab/one/x.html"), home.studio.root.join("Projects/../WonderLab/x.html"), home.data.join("link/x.html")] {
+        assert!(commands::export(&home.studio, &bad, html).is_err(), "{}", bad.display());
+    }
+    assert_eq!(fs::read_dir(home.studio.lab().join("one")).unwrap().count(), 1);
+    assert!(commands::export(&home.studio, &home.data.join("big.html"), &"x".repeat(8 * 1024 * 1024 + 1)).unwrap_err().contains("8 MB"));
+    assert!(!home.data.join("big.html").exists());
+}
+
+/// 浏览器假后端（`src/dev/mockLab.ts`）用的那份：过得了检查，调到 7 才死循环
+#[test]
+fn the_runaway_fixture_passes() {
+    let home = home("lab-runaway");
+    home.put("Runaway", Some(include_str!("fixtures/runaway/spec.json")), Some(include_str!("fixtures/runaway/canvas.js")));
+    assert_eq!(read(&home.data, &home.studio, "Runaway", &GO).unwrap().report, Ok(Report::default()));
+}

@@ -11,6 +11,7 @@
 @import "./styles/app-overlays.css";
 @import "./styles/source.css";
 @import "./styles/mai.css";
+@import "./styles/lab.css";
 
 /* Tailwind 的 dark: 跟着根上的 data-theme 走（src/shared/theme.ts：设置 › 外观选的，或跟着系统） */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));

@@ -1,10 +1,13 @@
 // 实验沙箱的隔离探针（只在开发模式的前端里，VITE_PITH_PERF=lab 打开）：在真 App 的窗口里测沙箱 iframe 加 Worker。
 // 结果和「逃出去」的请求都打到本机 7788（scripts/lab-probe.sh 起的小服务）。怎么跑见 docs/testing.md「实验沙箱探针」。
 import { api } from "@/shared/ipc";
+import { labDocument } from "@/lab/document";
+import runawayCanvas from "../../src-tauri/src/lab/fixtures/runaway/canvas.js?raw";
+import runawaySpec from "../../src-tauri/src/lab/fixtures/runaway/spec.json?raw";
 
 const HOST = "http://127.0.0.1:7788";
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const CSP = "default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'";
+const CSP = "default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'";
 
 /** 在沙箱 iframe 里跑一段脚本，等它用 `done(结果)` 交回；超时交回 "timeout" */
 function inFrame(script: string, { csp = CSP as string | null, ms = 6000 } = {}): Promise<unknown> {
@@ -65,7 +68,7 @@ const reach = {
   rtc: typeof RTCPeerConnection,
   ipcPort: typeof window.webkit?.messageHandlers?.ipc,
 };
-const w = spawn("onmessage = async () => { const t = async (f) => { try { return ['ok', String(await f()).slice(0, 60)]; } catch (e) { return ['blocked', e.name]; } };" +
+const w = spawn("onmessage = async () => { const t = async (f) => { try { return ['ok', String(await f()).slice(0, 160)]; } catch (e) { return ['blocked', e.name]; } };" +
   "postMessage({ window: typeof window, webkit: typeof webkit, tauri: typeof __TAURI_INTERNALS__, rtc: typeof RTCPeerConnection, canvas: typeof OffscreenCanvas," +
   "fetch: await t(() => fetch('${HOST}/leak-worker', { mode: 'no-cors' })), ipc: await t(() => fetch('ipc://localhost/app_info', { method: 'POST' })), imports: await t(() => importScripts('${HOST}/leak-import.js')) }); }");
 done({ reach, worker: await ask(w, 0, 4000) });`;
@@ -86,6 +89,33 @@ await wait(600);
 done({ posts, fetches });`;
 
 const jump = (path: string) => `setTimeout(() => done({ stayed: true }), 900); location.href = "${HOST}/${path}";`;
+
+/** 真的外壳：把这份实验放进和 LabFrame 一样的沙箱，听 `ms` 毫秒它说了什么 */
+async function inShell(change: (spec: ReturnType<typeof JSON.parse>) => void, canvas: string, ms: number) {
+  const spec = JSON.parse(runawaySpec);
+  change(spec);
+  const frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.style.cssText = "position:fixed;inset:0;width:900px;height:600px;z-index:9";
+  const said: unknown[] = [];
+  const on = (e: MessageEvent) => {
+    if (e.source === frame.contentWindow) said.push(e.data.still ? { type: "ready", still: String(e.data.still).slice(0, 160) } : { type: e.data?.type, message: e.data?.message, escaped: e.data?.escaped });
+  };
+  window.addEventListener("message", on);
+  frame.srcdoc = await labDocument({ spec, canvas, session: "probe", still: "", palette: "paper-sea", theme: "light" });
+  document.body.append(frame);
+  await wait(ms);
+  window.removeEventListener("message", on);
+  frame.remove();
+  return said;
+}
+
+/** 绕过检查器塞进来的坏画布：标签、事件、外链，和 Worker 里够得着的口子 */
+const EVIL = `const reach = [typeof fetch, typeof postMessage, typeof importScripts, typeof Worker, typeof XMLHttpRequest, typeof WebSocket].join();
+function compute() { return { reach }; }
+function draw(s) { return '<svg viewBox="0 0 720 480"><text>' + s.reach + '</text>BAD</svg>'; }`;
+const BAD = `<image href="${HOST}/leak-svg.png" onerror="parent.postMessage({escaped:1},\\'*\\')"/><script>parent.postMessage({escaped:2},\\'*\\')<\\/script>`;
+const TAGS = `</script><script>parent.postMessage({escaped:3},"*")</script><img src="${HOST}/leak-title.png" onerror='parent.postMessage({escaped:4},"*")'>`;
 
 async function noteTool(): Promise<boolean | undefined> {
   const matrix = await api.pithToolsMatrix();
@@ -128,6 +158,23 @@ async function steps(out: Record<string, unknown>) {
   out.knock = await inFrame(knock("pith_tools_set"));
   out.knockNoCsp = await inFrame(knock("pith_tools_set"), { csp: null });
   out.afterKnock = { enabled: await noteTool() };
+
+  // 真的外壳：声明和画布里夹的标签都不执行；一上来就死循环的停得下来，主页面照常
+  out.shellText = await inShell((s) => { s.title = s.goal = TAGS; }, EVIL.replace("BAD", ""), 2500);
+  out.shellBad = await inShell(() => {}, EVIL.replace("BAD", BAD), 2500);
+  // 后台窗口的定时器会被压到一秒一次，用 MessageChannel 量主线程最久一次没空
+  const pump = new MessageChannel();
+  let worst = 0;
+  let last = performance.now();
+  pump.port1.onmessage = () => {
+    worst = Math.max(worst, performance.now() - last);
+    last = performance.now();
+    pump.port2.postMessage(0);
+  };
+  pump.port2.postMessage(0);
+  out.shellRunaway = await inShell((s) => { s.params[0].default = 7; }, runawayCanvas, 8000);
+  pump.port1.close();
+  out.shellWorstGapMs = Math.round(worst);
 
   // 往外跳：主页面的 frame-src 'none'（index.html）拦着
   out.jump = await inFrame(jump("jump"), { ms: 3000 });

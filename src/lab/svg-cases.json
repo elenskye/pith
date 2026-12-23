@@ -1,0 +1,62 @@
+{
+  "ok": [
+    "<svg viewBox=\"0 0 720 480\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"var(--lab-1)\"/></linearGradient></defs><g transform=\"translate(10, 20) rotate(-4)\" data-mark=\"prior post\"><path d=\"M0 0L10,10a1 1 0 0 1 2 2Z\" fill=\"url(#g)\" stroke=\"none\"/></g></svg>",
+    "<svg viewBox=\"0 0 720 480\"><circle cx=\"4\" cy=\"5\" r=\"6\" fill=\"var(--lab-accent)\" data-drag=\"share x 40 680\"/><text x=\"1\" y=\"2\" class=\"lab-label\" font-family=\"var(--lab-mono)\" data-set=\"me=tft\">合计 &lt; 分系</text></svg>",
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0,0,720,480\"><!-- 注释 --><title>图</title><text>一<tspan dy=\"4\">二</tspan>三</text></svg>",
+    "<svg viewBox=\"0 0 720 480\"><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></svg>",
+    {
+      "head": "<svg viewBox=\"0 0 720 480\">",
+      "repeat": "<g/>",
+      "times": 4999,
+      "tail": "</svg>"
+    },
+    "<svg viewBox=\"0 0 720 480\"><g xmlns:x=\"http://www.w3.org/1999/xlink\"/></svg>"
+  ],
+  "bad": [
+    "<svg viewBox=\"0 0 720 480\"><script>1</script></svg>",
+    "<svg viewBox=\"0 0 720 480\"><foreignObject/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><style>a{}</style></svg>",
+    "<svg viewBox=\"0 0 720 480\"><image href=\"x\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><use href=\"#a\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><animate/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><set/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><filter id=\"f\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><a href=\"https://example.com\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><rect onclick=\"x()\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><rect style=\"fill:red\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><rect fill=\"#ff0000\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><rect fill=\"red\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><rect fill=\"url(https://example.com/a)\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><rect fill=\"url(#none)\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><rect fill=\"var(--lab-1)&#10;\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><rect x=\"NaN\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><path d=\"M0 NaN\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><svg viewBox=\"0 0 1 1\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><g id=\"a\"/><g id=\"a\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><text>&nbsp;</text></svg>",
+    "<svg viewBox=\"0 0 720 480\"><g xmlns:x=\"http://www.w3.org/1999/xlink\" x:href=\"#a\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><script xmlns=\"http://www.w3.org/1999/xhtml\">1</script></svg>",
+    "<svg viewBox=\"0 0 720 480\"><g xmlns=\"http://www.w3.org/1999/xhtml\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><RECT/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><g data-drag=\"a x 100\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><g data-set=\"a=\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><rect href=\"javascript:x()\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><g xml:base=\"https://example.com\"/></svg>",
+    "<svg viewBox=\"0 0 720 480\"><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></svg>",
+    {
+      "head": "<svg viewBox=\"0 0 720 480\">",
+      "repeat": "<g/>",
+      "times": 5000,
+      "tail": "</svg>"
+    },
+    "<svg viewBox=\"0 0 e 720 480\"/>",
+    "<svg viewBox=\"0 0 0 480\"/>",
+    "<svg></svg>",
+    "<g/>",
+    "",
+    "不是图",
+    "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg viewBox=\"0 0 1 1\"/>",
+    "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>",
+    "<svg viewBox=\"0 0 1 1\"/><svg viewBox=\"0 0 1 1\"/>"
+  ]
+}

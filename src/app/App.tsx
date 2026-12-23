@@ -1,4 +1,4 @@
-// 外框：顶栏（Logo + 脉、思维导图、文献库、设置）下面是一屏。
+// 外框：顶栏（Logo + 脉、思维导图、实验、文献库、设置）下面是一屏。
 // 打开 Pith 就是对话；对话历史没有按钮，⌘\ 或两指往右滑叫出来（枝桠）；文献库里两指往右滑叫出的是标签树；⌘K 去任何地方。
 // 阅读 PDF 时阅读器占满窗口，各屏只是藏起来，返回就回到原样。
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -25,6 +25,7 @@ import { MaiScreen } from "@/mai/MaiScreen";
 
 // 阅读器连同 pdf.js 单独打包，第一次阅读时才加载
 const MapScreen = lazy(() => import("@/tmap/MapScreen"));
+const LabScreen = lazy(() => import("@/lab/LabScreen"));
 const Reader = lazy(() => import("@/reader/Reader"));
 
 export function App() {
@@ -132,6 +133,11 @@ function Shell() {
       openMap: (name) => {
         sessionStorage.setItem("pith.map.request", name);
         go("map");
+      },
+      // 同上，lab/LabScreen.tsx 读
+      openLab: (name) => {
+        sessionStorage.setItem("pith.lab.request", name);
+        go("lab");
       },
       setSection,
       openSettings: (s) => {
@@ -333,6 +339,7 @@ function Shell() {
                 {screen === "lib" && <LibraryScreen request={libRequest} onDone={() => setLibRequest(null)} />}
                 {screen === "mai" && <MaiScreen request={maiRequest} />}
                 {screen === "map" && <Suspense fallback={null}><MapScreen /></Suspense>}
+                {screen === "lab" && <Suspense fallback={null}><LabScreen /></Suspense>}
                 {screen === "set" && <SettingsScreen onRestored={afterRestore} />}
               </main>
             </div>

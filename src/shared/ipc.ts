@@ -1117,6 +1117,12 @@ export type GraphEdge = { from: string; to: string; kind: "link" | "cite" | "wro
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type LocalGraph = Graph & { center: string; lit: string[] };
 
+export type LabKind = "tune" | "steps" | "rounds";
+export type LabInfo = { name: string; title: string; kind: LabKind | null; modified: string };
+export type LabProblem = { file: string; line: number; message: string };
+/** 过了检查才有 spec、canvas（就是查过的那份字节）；没过只有标题、目标和问题 */
+export type LabDoc = { name: string; rev: string; title: string; goal: string; spec: string | null; canvas: string | null; problems: LabProblem[] };
+
 export type MapInfo = { name: string; title: string; modified: string; sheets: string[] };
 export type MapDoc = { name: string; content: string; stamp: string };
 export type MapImageInput = { path: string } | { data: string; ext: string };
@@ -1140,6 +1146,13 @@ export type ImportRow = {
 export const api = {
   graphGet: () => invoke<Graph>("graph_get"),
   graphLocal: (uid: string) => invoke<LocalGraph>("graph_local", { uid }),
+  labsList: () => invoke<LabInfo[]>("labs_list"),
+  /** 没查过的会当场查，可能要几秒 */
+  labRead: (name: string) => invoke<LabDoc>("lab_read", { name }),
+  /** 交回磁盘上的新名 */
+  labRename: (name: string, to: string) => invoke<string>("lab_rename", { name, to }),
+  labDelete: (name: string) => invoke<null>("lab_delete", { name }),
+  labExport: (path: string, html: string) => invoke<null>("lab_export", { path, html }),
   mapsList: () => invoke<MapInfo[]>("maps_list"),
   mapsOrderSet: (names: string[]) => invoke<void>("maps_order_set", { names }),
   mapRead: (name: string) => invoke<MapDoc>("map_read", { name }),

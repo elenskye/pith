@@ -35,7 +35,7 @@ function draw(state, view) {
       `<g data-mark="evidence"><rect x="110" y="180" width="${wide * hit}" height="40" fill="var(--lab-1)"/>` +
       `<rect x="${110 + wide * hit}" y="180" width="${wide * miss}" height="40" fill="var(--lab-3)"/>` +
       `<text x="98" y="206" text-anchor="end" font-size="16" fill="var(--lab-muted)">阳性</text></g>` +
-      row(300, "后验", now.after, "posterior", "var(--lab-accent)");
+      row(300, "后验", now.after, "posterior", "var(--lab-2)");
   }
   state.chain.forEach((link, i) => {
     out += `<circle cx="${130 + i * 60}" cy="410" r="${4 + 14 * link.after}" fill="var(--lab-1)"/>`;

@@ -2,7 +2,7 @@
 import { createContext, useContext } from "react";
 import type { ChatCommand, LocalGraph, PassageAt, SkillId } from "@/shared/ipc";
 
-export type Screen = "chat" | "mai" | "map" | "lib" | "set";
+export type Screen = "chat" | "mai" | "map" | "lab" | "lib" | "set";
 
 export type MaiRequest = { focus?: string; lit?: string[]; local?: LocalGraph; uid?: string };
 export type BookLanding = { unit: number; seq?: number; translation?: string };
@@ -52,6 +52,8 @@ export type Nav = {
   openMai: (request?: MaiRequest) => void;
   /** 记下这张并进入导图页，调用前先确认打开请求仍有效。name 是 Maps/ 下的文件夹名。 */
   openMap: (name: string) => void;
+  /** 同 openMap，进实验页。name 是 WonderLab/ 下的文件夹名。 */
+  openLab: (name: string) => void;
   setSection: SetSection;
   openSettings: (s: SetSection) => void;
   openSource: (material: string, passage?: number | null) => void;

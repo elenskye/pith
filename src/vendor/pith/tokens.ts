@@ -238,9 +238,9 @@ export const tokens = {
       },
       "topbar-grow": {
         "tier": "expressive",
-        "label": "文献库的书一本本摆好，设置的轮生叶转出来",
+        "label": "实验的三角边转边长，文献库的书一本本摆好，设置的轮生叶转出来",
         "personality": "grow",
-        "trigger": "鼠标放到顶栏的文献库、设置上",
+        "trigger": "鼠标放到顶栏的实验、文献库、设置上",
         "maxMs": 1320,
         "loop": false
       },

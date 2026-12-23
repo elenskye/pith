@@ -3,6 +3,7 @@
 
 mod check;
 mod child;
+pub mod commands;
 mod jsc;
 pub(crate) mod spec;
 mod svg;
@@ -29,7 +30,7 @@ use jsc::CANVAS;
 use spec::{Spec, Wrong};
 
 const RUNNER: &str = include_str!("../../../src/lab/runner.js");
-const TREE: &str = "WonderLab";
+pub(crate) const TREE: &str = "WonderLab";
 const CANVAS_BYTES: usize = 128 * 1024;
 /// 检查记录留这么多份，再多清掉最旧的
 const RECORDS: usize = 500;
@@ -73,10 +74,11 @@ fn good_name(name: &str) -> Result<(), LabError> {
     }
 }
 
-/// 磁盘上真有的文件夹名（不分大小写地认）
+/// 磁盘上真有的文件夹名：先认一字不差的，没有再不分大小写地认（分大小写的盘上 `Foo`、`foo` 是两个）
 fn actual(studio: &Studio, name: &str) -> Result<Option<String>, LabError> {
     good_name(name)?;
-    Ok(names(studio)?.into_iter().find(|n| n.eq_ignore_ascii_case(name)))
+    let names = names(studio)?;
+    Ok(names.iter().find(|n| *n == name).or_else(|| names.iter().find(|n| n.eq_ignore_ascii_case(name))).cloned())
 }
 
 fn names(studio: &Studio) -> Result<Vec<String>, LabError> {
@@ -92,6 +94,23 @@ fn names(studio: &Studio) -> Result<Vec<String>, LabError> {
     Ok(out)
 }
 
+/// 磁盘上的一份，没有是 `None`
+fn part(studio: &Studio, name: &str, file: &str, most: usize) -> Result<Option<String>, LabError> {
+    let failed = |e: std::io::Error| LabError::Failed(format!("读不了 {file}：{e}"));
+    let Some((path, meta)) = crate::studio_index::current(studio, &format!("{TREE}/{name}/{file}")).map_err(failed)? else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Err(LabError::Invalid(format!("{file} 不是文件")));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path).map_err(failed)?.take(most as u64 + 1).read_to_end(&mut bytes).map_err(failed)?;
+    if bytes.len() > most {
+        return Err(LabError::Invalid(format!("{file} 超过 {} KB", most / 1024)));
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| LabError::Invalid(format!("{file} 不是 UTF-8 文字")))
+}
+
 /// 磁盘上的一对，缺的是 `None`
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Pair {
@@ -101,22 +120,7 @@ struct Pair {
 
 impl Pair {
     fn load(studio: &Studio, name: &str) -> Result<Self, LabError> {
-        let one = |file: &str, most: usize| -> Result<Option<String>, LabError> {
-            let failed = |e: std::io::Error| LabError::Failed(format!("读不了 {file}：{e}"));
-            let Some((path, meta)) = crate::studio_index::current(studio, &format!("{TREE}/{name}/{file}")).map_err(failed)? else {
-                return Ok(None);
-            };
-            if !meta.is_file() {
-                return Err(LabError::Invalid(format!("{file} 不是文件")));
-            }
-            let mut bytes = Vec::new();
-            fs::File::open(path).map_err(failed)?.take(most as u64 + 1).read_to_end(&mut bytes).map_err(failed)?;
-            if bytes.len() > most {
-                return Err(LabError::Invalid(format!("{file} 超过 {} KB", most / 1024)));
-            }
-            String::from_utf8(bytes).map(Some).map_err(|_| LabError::Invalid(format!("{file} 不是 UTF-8 文字")))
-        };
-        Ok(Self { spec: one(check::SPEC, spec::SPEC_BYTES)?, canvas: one(CANVAS, CANVAS_BYTES)? })
+        Ok(Self { spec: part(studio, name, check::SPEC, spec::SPEC_BYTES)?, canvas: part(studio, name, CANVAS, CANVAS_BYTES)? })
     }
 
     fn is_empty(&self) -> bool {
@@ -125,8 +129,8 @@ impl Pair {
 
     /// 哪个 Studio、哪个实验、两份的原样字节
     fn rev(&self, studio: &Studio, name: &str) -> String {
-        let part = |p: &Option<String>| p.as_ref().map_or("-".to_string(), |t| format!("+{t}"));
-        sha(&[&studio.root.to_string_lossy(), name, &part(&self.spec), &part(&self.canvas)])[..16].into()
+        let text = |p: &Option<String>| p.as_ref().map_or("-".to_string(), |t| format!("+{t}"));
+        sha(&[&studio.root.to_string_lossy(), name, &text(&self.spec), &text(&self.canvas)])[..16].into()
     }
 }
 
@@ -235,8 +239,13 @@ pub(crate) struct Opened {
 
 /// 打开一个：交回的就是查过的那一份字节
 pub(crate) fn read(data: &Path, studio: &Studio, name: &str, cancel: &AtomicBool) -> Result<Opened, LabError> {
-    let name = actual(studio, name)?.ok_or(LabError::Missing)?;
-    let pair = Pair::load(studio, &name)?;
+    // 拿着写锁读这一对，不会读到别处写了一半的；查的时候已经放开
+    let (name, pair) = {
+        let _guard = notes::WriteGuard::take(studio).map_err(LabError::Failed)?;
+        let name = actual(studio, name)?.ok_or(LabError::Missing)?;
+        let pair = Pair::load(studio, &name)?;
+        (name, pair)
+    };
     if pair.is_empty() {
         return Err(LabError::Missing);
     }

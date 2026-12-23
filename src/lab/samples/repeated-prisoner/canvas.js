@@ -35,7 +35,7 @@ function paint(ctx, state) {
   const cell = WIDE / n;
   ["me", "you"].forEach((who, row) => {
     for (let i = 0; i < state.moves[who].length; i++) {
-      ctx.fillStyle = state.moves[who][i] === "C" ? "var(--lab-1)" : "var(--lab-accent)";
+      ctx.fillStyle = state.moves[who][i] === "C" ? "var(--lab-1)" : "var(--lab-4)";
       ctx.fillRect(LEFT + i * cell, 390 + row * 34, Math.max(cell - 1, 0.5), 26);
     }
   });
