@@ -3,7 +3,7 @@
   "title": "排版报告",
   "summary": "章节稿写齐后按模板排出 Word 报告",
   "description": "章节稿写齐、已选好 Word 模板时，检查报告并排出一个新的 Word 版本。",
-  "details": "稿件放在 Studio/Reports/<报告名>/，一章一个 Markdown。可在大纲.md 的 YAML 头用 title 或「题目」指定标题、用「格式」列表写本篇样式级或单段格式备注，正文用 [章名](01-绪论.md) 指定章节顺序，用单独的列表项「目录」、Contents 或 Table of Contents 插入目录，标题随模板语言；没有章节链接时按文件名自然排序。参考文献.md 每条以 [@key] 开头，可用段落或列表；正文写 [@key]、[@a; @b] 或 [@key, 12]。参考文献可链接到大纲中指定的位置，否则放在文末。图片放 images/，用单独一段 ![图题](images/a.png)，支持 PNG、JPEG、GIF。模板从 Studio/Skills 的技能文件夹及其 templates/ 下按 .dotx 文件名查找，template 传不带扩展名的模板名。排版前会核对最新一版是否被站主改过或正在 Word 中打开；改过、打不开，或最新一版不是 Pith 排的（站主另存为更高版号）且内容和上一版不同，都退回并提示先调 pith_report_readback。有问题时一次交回全部文件、行号和原因。用已有模板排版，不自行设计样式，不改 Markdown，不覆盖旧版。",
+  "details": "稿件放在 Studio/Reports/<报告名>/，一章一个 Markdown。自己算的数字写占位符 {{m:键}}，表头已写单位的写 {{m:键|值}}，照大纲.md 头里「数据」指的 metrics.json 填（写 Studio 相对路径，或 Pith 项目文件夹里的完整路径）；代码、公式、网址里不填，格式只在 metrics.json 里定。写了「数据」会顺带核对手写的数字，只提醒、不拦，全部用 pith_report_check 看。可在大纲.md 的 YAML 头用 title 或「题目」指定标题、用「格式」列表写本篇样式级或单段格式备注，正文用 [章名](01-绪论.md) 指定章节顺序，用单独的列表项「目录」、Contents 或 Table of Contents 插入目录，标题随模板语言；没有章节链接时按文件名自然排序。参考文献.md 每条以 [@key] 开头，可用段落或列表；正文写 [@key]、[@a; @b] 或 [@key, 12]。参考文献可链接到大纲中指定的位置，否则放在文末。图片放 images/，用单独一段 ![图题](images/a.png)，支持 PNG、JPEG、GIF。模板从 Studio/Skills 的技能文件夹及其 templates/ 下按 .dotx 文件名查找，template 传不带扩展名的模板名。排版前会核对最新一版是否被站主改过或正在 Word 中打开；改过、打不开，或最新一版不是 Pith 排的（站主另存为更高版号）且内容和上一版不同，都退回并提示先调 pith_report_readback。有问题时一次交回全部文件、行号和原因。用已有模板排版，不自行设计样式，不改 Markdown，不覆盖旧版。",
   "params": {
     "type": "object",
     "properties": {
@@ -12,7 +12,7 @@
     },
     "required": ["folder", "template"]
   },
-  "result": "新 Word 文件相对 Studio 的路径（对话里另有 log_id，回答下面能撤销这次排版：Word 没动过才删这一版和它的留底，版号不再用）、版本号、段数、标题数、图片数、引用标记数、未引用文献提醒和排版警告。",
+  "result": "新 Word 文件相对 Studio 的路径（对话里另有 log_id，回答下面能撤销这次排版：Word 没动过才删这一版和它的留底，版号不再用）、版本号、段数、标题数、图片数、引用标记数、未引用文献、手写数字的提醒和排版警告。",
   "result_schema": {
     "type": "object",
     "properties": {

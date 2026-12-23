@@ -1,0 +1,63 @@
+{
+  "name": "pith_report_check",
+  "title": "核对报告",
+  "summary": "核对报告里的数字和数据文件对不对得上",
+  "description": "报告写好、排版前后，或 metrics.json 重算过，核对稿件和最新 Word 里的数字。只读，不改任何文件。",
+  "details": "拿大纲.md 头里「数据」指的 metrics.json 对各章 Markdown，查四样：占位符 {{m:键}}、{{m:键|值}} 的问题；手写的数字（该绑没绑：和某个键对得上却没写占位符；抄错：说的是某个指标、值对不上；张冠李戴：值是甲的、说的是乙）；用了模拟数据的键；最新一版 Word 填的数和现在的数据不一样。全由程序算，不调模型。说的是哪个指标，靠 metrics.json 里的 label、aliases 认，写全了才认得出。宁可少报：年份、引用号、图表和章节编号、代码、公式、引用块不查，没报不等于都对。该绑没绑的照 write 换成占位符；抄错、张冠李戴的先回去看数据和脚本再改。大纲没写「数据」时只说没有数据可对。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "folder": { "type": "string", "description": "报告名或 Reports/<报告名>" }
+    },
+    "required": ["folder"]
+  },
+  "result": "一共几处、每种几处，逐条的种类、文件、行号、原文、说明，能对上的给键（key）、现在的写法（expect）、该写的占位符（write）；最多列 100 条。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "folder": { "type": "string" },
+      "data": { "type": "string" },
+      "version": { "type": "integer" },
+      "total": { "type": "integer" },
+      "truncated": { "type": "boolean" },
+      "counts": { "type": "object" },
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "enum": ["placeholder", "simulated", "data", "unbound", "miscopied", "swapped", "outdated"] },
+            "file": { "type": "string" },
+            "line": { "type": "integer" },
+            "excerpt": { "type": "string" },
+            "message": { "type": "string" },
+            "key": { "type": "string" },
+            "expect": { "type": "string" },
+            "write": { "type": "string" }
+          },
+          "required": ["kind", "file", "line", "excerpt", "message"]
+        }
+      },
+      "notices": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["folder", "total", "truncated", "counts", "findings", "notices"]
+  },
+  "errors": [
+    { "kind": "invalid_args", "message": "工具参数不合规。", "hint": "请核对报告文件夹名。", "retry": true },
+    { "kind": "not_found", "message": "找不到报告文件夹。", "hint": "请核对 Studio/Reports 下的文件夹名。", "retry": true },
+    { "kind": "failed", "message": "核对报告失败。", "hint": "请检查报告文件夹能不能读。", "retry": false }
+  ],
+  "cost": { "kind": "free" },
+  "confirm": { "kind": "never" },
+  "effects": { "network": false, "writes": "none" },
+  "examples": [
+    {
+      "args": { "folder": "Reports/抽样报告" },
+      "expect": { "data": { "folder": "Reports/抽样报告", "total": 0 }, "contains": "没有数据可对" }
+    },
+    {
+      "args": { "folder": "没有的报告" },
+      "expect": { "error": "not_found" }
+    }
+  ]
+}

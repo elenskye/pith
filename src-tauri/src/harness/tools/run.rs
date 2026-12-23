@@ -346,6 +346,10 @@ fn pith_step(name: &str, input: &Value, data: &Value) -> (&'static str, String) 
         "pith_deck_readback" => ("read", format!("读回了 {}", s("deck"))),
         "pith_deck_style" => ("read", "看了演示样式".into()),
         "pith_read" => ("read", format!("读了 {}", short(&s("target"), 40))),
+        "pith_report_check" => ("read", match data["total"].as_u64().unwrap_or_default() {
+            0 => format!("核对了 {} 的数字", short(&s("folder"), 30)),
+            total => format!("核对了 {} 的数字：{total} 处", short(&s("folder"), 30)),
+        }),
         "pith_format_spec" | "pith_format_plan" | "pith_format_apply" => format_step(name, input),
         _ => {
             let title = crate::pith_tools::spec(name).map_or(name, |t| t.title.as_str());

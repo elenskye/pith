@@ -1,0 +1,190 @@
+//! `pith_report_check`：核对一份报告的数字，只读。不拿报告锁（拿锁会建 `.pith/`），不写、不改名任何文件，不调模型。
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use serde::Serialize;
+
+use crate::Studio;
+
+use super::data::DataScope;
+use super::layout::{self, OUTLINE, REFERENCES};
+use super::metrics::{self, Data, Filler, Masked};
+use super::numbers::{self, Finding};
+use super::{Problem, Rejected, newest, record, report_folder};
+
+/// 一次最多交回几条
+const MOST: usize = 100;
+/// 排版结果里附几条手写数字
+const REMIND: usize = 5;
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Checked {
+    pub(crate) folder: String,
+    /// 大纲里写的数据路径；没写、读不了是空
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) data: Option<String>,
+    /// 拿来比数据的那一版 Word
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) version: Option<u64>,
+    pub(crate) total: usize,
+    pub(crate) truncated: bool,
+    /// 每种几条
+    pub(crate) counts: BTreeMap<&'static str, usize>,
+    pub(crate) findings: Vec<Finding>,
+    pub(crate) notices: Vec<String>,
+}
+
+impl Checked {
+    /// 给模型看的字
+    pub(crate) fn text(&self) -> String {
+        let mut out = match self.total {
+            0 => "没有发现数字上的问题。".to_string(),
+            n => {
+                let counts: Vec<String> = self.counts.iter().map(|(kind, n)| format!("{} {n}", numbers::kind_name(kind))).collect();
+                format!("{n} 处要看：{}。", counts.join("、"))
+            }
+        };
+        for finding in &self.findings {
+            let quote = if finding.excerpt.is_empty() { String::new() } else { format!("原文：{}", finding.excerpt) };
+            out.push_str(&format!("\n- [{}] {}{}{quote}", numbers::kind_name(finding.kind), place(&finding.file, finding.line), finding.message));
+        }
+        if self.truncated {
+            out.push_str(&format!("\n只列了前 {} 处，改完再核对。", self.findings.len()));
+        }
+        for notice in &self.notices {
+            out.push_str(&format!("\n{notice}"));
+        }
+        out
+    }
+
+    /// 少列一半（放不进这次对话的单份上限时）
+    pub(crate) fn halve(&mut self) {
+        self.findings.truncate(self.findings.len().div_ceil(2));
+        self.truncated = true;
+    }
+}
+
+fn place(file: &str, line: usize) -> String {
+    if line == 0 { format!("{file}：") } else { format!("{file}:{line}：") }
+}
+
+/// 排版结果里附的提醒：几条手写的数字、一共几处
+pub(super) fn reminders(found: &[Finding]) -> Vec<String> {
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let head = format!("手写的数字有 {} 处要核对，用 pith_report_check 看全部。", found.len());
+    std::iter::once(head).chain(found.iter().take(REMIND).map(|f| format!("{}{}", place(&f.file, f.line), f.message))).collect()
+}
+
+pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str) -> Result<Checked, Rejected> {
+    let (name, dir) = report_folder(studio, folder, false)?;
+    let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
+    let mut findings = Vec::new();
+    let mut notices = Vec::new();
+
+    let mut problems = Vec::new();
+    let outline_md = layout::read_optional(&root, OUTLINE, "layout", &mut problems);
+    let outline = layout::outline(&root, outline_md.as_deref(), &mut problems);
+    let data = outline.load_data(studio, scope, &mut problems);
+    if let Some(refs) = layout::read_optional(&root, REFERENCES, "cite", &mut problems) {
+        metrics::forbid(&refs, 1, REFERENCES, "参考文献里", &mut problems);
+        take(&mut problems, &mut findings, &mut notices, REFERENCES, &refs);
+    }
+    take(&mut problems, &mut findings, &mut notices, OUTLINE, outline_md.as_deref().unwrap_or_default());
+
+    let names = data.ready().map(|loaded| numbers::Names::new(&loaded.metrics));
+    let mut filler = Filler::new(&data);
+    for (file, path) in outline.chapters() {
+        let Ok(md) = fs::read_to_string(path) else {
+            notices.push(format!("读不了 {file}，没核对。"));
+            continue;
+        };
+        let masked = Masked::new(&md);
+        let events = layout::events(&masked.text);
+        let mut here = Vec::new();
+        filler.scan(&masked, &events, file, &mut problems, &mut notices);
+        take(&mut problems, &mut here, &mut notices, file, &md);
+        if let Some(names) = &names {
+            here.extend(numbers::check(&masked, &events, file, names));
+        }
+        here.sort_by_key(|finding| finding.line);
+        findings.extend(here);
+    }
+    if matches!(data, Data::None) {
+        notices.push("大纲.md 的头里没写「数据」，没有数据可对。".into());
+    }
+    let version = outdated(&dir, name, &data, &mut findings, &mut notices);
+
+    let mut counts = BTreeMap::new();
+    for finding in &findings {
+        *counts.entry(finding.kind).or_default() += 1;
+    }
+    let total = findings.len();
+    findings.truncate(MOST);
+    Ok(Checked {
+        folder: format!("Reports/{name}"),
+        data: data.ready().map(|loaded| loaded.path.clone()),
+        version, total, truncated: total > MOST, counts, findings, notices,
+    })
+}
+
+/// 排版那边的问题换成核对结果；和数字无关的（缺章、标题跳级）只说一声
+fn take(problems: &mut Vec<Problem>, findings: &mut Vec<Finding>, notices: &mut Vec<String>, file: &str, text: &str) {
+    for problem in problems.drain(..) {
+        let Problem { file: at, line, kind, message, key } = problem;
+        if !matches!(kind, "placeholder" | "simulated" | "data") {
+            notices.push(format!("{}{message}", place(&at, line)));
+            continue;
+        }
+        let excerpt = if at == file { text.lines().nth(line.wrapping_sub(1)).map(numbers::clip).unwrap_or_default() } else { String::new() };
+        findings.push(Finding { kind, file: at, line, excerpt, message, key, expect: None, write: None });
+    }
+}
+
+/// 最新一版 Word 填的数和现在的数据比。交回比的是哪一版
+fn outdated(dir: &std::path::Path, name: &str, data: &Data, findings: &mut Vec<Finding>, notices: &mut Vec<String>) -> Option<u64> {
+    let (latest, path) = match newest(dir, name) {
+        Ok(found) => found?,
+        Err(_) => {
+            notices.push("最新一版 Word 有重名的，没和数据比。".into());
+            return None;
+        }
+    };
+    let record = match record::peek(dir) {
+        Ok(record) => record.unwrap_or_default(),
+        Err(why) => {
+            notices.push(format!("{why}，没法和 v{latest} 比数据。"));
+            return None;
+        }
+    };
+    // 站主另存的那版没有记录：数是从更低的那一版来的
+    let entry = record.versions.iter().filter(|entry| entry.version <= latest).max_by_key(|entry| entry.version)?;
+    let used = entry.data.as_ref()?;
+    let Some(now) = data.ready() else {
+        if matches!(data, Data::None) {
+            notices.push(format!("v{latest} 排版时用了数据 {}，现在大纲里没写。", used.path));
+        }
+        return Some(latest);
+    };
+    if now.sha256 != used.sha256 {
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        for (slot, old) in &used.filled {
+            let key = slot.strip_suffix("|值").unwrap_or(slot);
+            let new = metrics::shown_now(&now.metrics, slot);
+            if new.as_ref() == Some(old) {
+                continue;
+            }
+            let message = match &new {
+                Some(new) => format!("v{latest} 里「{key}」是「{old}」，现在的数据是「{new}」，重新排版。"),
+                None => format!("v{latest} 里「{key}」是「{old}」，现在的数据里没有这个键了。"),
+            };
+            findings.push(Finding {
+                kind: "outdated", file: file.clone(), line: 0, excerpt: String::new(), message,
+                key: Some(key.into()), expect: new, write: None,
+            });
+        }
+    }
+    Some(latest)
+}

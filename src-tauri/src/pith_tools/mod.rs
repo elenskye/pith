@@ -155,6 +155,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         reports::typeset,
     ),
     (
+        "pith_report_check",
+        include_str!("specs/pith_report_check.json"),
+        reports::check,
+    ),
+    (
         "pith_report_readback",
         include_str!("specs/pith_report_readback.json"),
         reports::readback,

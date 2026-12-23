@@ -14,8 +14,14 @@ use yaml_rust2::Yaml;
 use crate::import::commands::percent_decode;
 use crate::notes::markdown::{split_head, yaml};
 
+use crate::Studio;
+
 use super::Problem;
 use super::cite::Bibliography;
+use super::data::DataScope;
+use super::metrics::{self, Data, Filler, Fill, Loaded, Masked};
+use super::numbers;
+use super::record::DataRecord;
 use zotero_import::util::sha256_hex;
 use super::style_notes::{self, FormatNote};
 
@@ -31,6 +37,51 @@ pub(super) struct Manuscript {
     pub(super) citations: usize,
     pub(super) notices: Vec<String>,
     pub(super) warnings: Vec<String>,
+    /// 用的数据和填了哪些；没写「数据」是 `None`
+    pub(super) data: Option<DataRecord>,
+    /// 手写的数字里要核对的（写了「数据」才查）
+    pub(super) numbers: Vec<numbers::Finding>,
+    /// 公式里的占位符（也在 `warnings` 里）
+    pub(super) reminders: Vec<String>,
+}
+
+/// 大纲读出来的
+#[derive(Default)]
+pub(super) struct Outline {
+    fields: BTreeMap<String, String>,
+    format_notes: Vec<FormatNote>,
+    sections: Vec<Section>,
+    /// 头里的「数据」：（行号, 路径），值不是一行文字的已经列进问题、路径是 `None`
+    data: Option<(usize, Option<String>)>,
+}
+
+impl Outline {
+    pub(super) fn chapters(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.sections.iter().filter_map(|section| match section {
+            Section::Chapter(file, path) => Some((file.as_str(), path.as_path())),
+            _ => None,
+        })
+    }
+
+    /// 读「数据」指的那份，只读这一次。问题进 `problems`
+    pub(super) fn load_data(&self, studio: &Studio, scope: &DataScope, problems: &mut Vec<Problem>) -> Data {
+        let Some((line, path)) = &self.data else { return Data::None };
+        let Some(path) = path else { return Data::Bad };
+        let bytes = match scope.read(studio, path) {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                problems.push(Problem::new(OUTLINE, *line, "data", message));
+                return Data::Bad;
+            }
+        };
+        match metrics::parse(&bytes) {
+            Ok(metrics) => Data::Ready(Loaded { path: path.clone(), sha256: sha256_hex(&bytes), metrics }),
+            Err(bad) => {
+                problems.extend(bad.into_iter().map(|(line, message)| Problem::new(path, line, "data", message)));
+                Data::Bad
+            }
+        }
+    }
 }
 
 enum Section {
@@ -72,7 +123,7 @@ fn local_path(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
     }
 }
 
-fn read_optional(root: &Path, file: &str, kind: &'static str, problems: &mut Vec<Problem>) -> Option<String> {
+pub(super) fn read_optional(root: &Path, file: &str, kind: &'static str, problems: &mut Vec<Problem>) -> Option<String> {
     match fs::symlink_metadata(root.join(file)) {
         Err(e) if e.kind() == ErrorKind::NotFound => return None,
         _ => {}
@@ -105,7 +156,11 @@ fn natural_order(a: &str, b: &str) -> Ordering {
     if bs.next().is_some() { Ordering::Less } else { a.cmp(b) }
 }
 
-fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTreeMap<String, String>, Vec<FormatNote>, Vec<Section>) {
+/// 大纲头里指数据文件的那一项：是配置，不当封面字段
+const DATA: &str = "数据";
+
+pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> Outline {
+    let mut data = None;
     let mut fields = BTreeMap::new();
     let mut format_notes = Vec::new();
     let mut sections = Vec::new();
@@ -114,11 +169,25 @@ fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTree
         match split_head(md) {
             Err(message) => problems.push(Problem::new(OUTLINE, 1, "layout", message)),
             Ok((head, body)) => {
+                metrics::forbid(head, 2, OUTLINE, "大纲的头里", problems);
                 match yaml(head) {
                     Err(message) => problems.push(Problem::new(OUTLINE, 1, "layout", message)),
                     Ok(yaml) => {
                         for (key, value) in yaml.as_hash().into_iter().flatten() {
                             let Some(key) = key.as_str() else { continue };
+                            if key == DATA {
+                                let line = head.lines().position(|l| l.trim_start_matches(['"', '\'']).starts_with(DATA)).map_or(1, |i| i + 2);
+                                match value {
+                                    Yaml::Null => {}
+                                    Yaml::String(s) if s.trim().is_empty() => {}
+                                    Yaml::String(s) => data = Some((line, Some(s.trim().to_string()))),
+                                    _ => {
+                                        problems.push(Problem::new(OUTLINE, line, "data", "「数据」只写一个文件路径。"));
+                                        data = Some((line, None));
+                                    }
+                                }
+                                continue;
+                            }
                             let value = match value {
                                 Yaml::String(s) | Yaml::Real(s) => s.clone(),
                                 Yaml::Integer(n) => n.to_string(),
@@ -193,7 +262,7 @@ fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTree
     if !references {
         sections.push(Section::References);
     }
-    (fields, format_notes, sections)
+    Outline { fields, format_notes, sections, data }
 }
 
 fn toc_item(events: &[(Event<'_>, Range<usize>)]) -> bool {
@@ -233,12 +302,11 @@ fn add_chapter(root: &Path, file: String, at_file: &str, line: usize, sections: 
 pub(super) fn outline_values(root: &Path) -> Vec<String> {
     let mut problems = Vec::new();
     let md = read_optional(root, OUTLINE, "layout", &mut problems);
-    let (fields, _, _) = outline(root, md.as_deref(), &mut problems);
-    fields.into_values().map(|v| v.trim().to_string()).filter(|v| v.chars().count() >= 2).collect()
+    outline(root, md.as_deref(), &mut problems).fields.into_values().map(|v| v.trim().to_string()).filter(|v| v.chars().count() >= 2).collect()
 }
 
 pub(super) fn manuscript(
-    root: &Path, name: &str, props: &BTreeMap<String, String>,
+    studio: &Studio, scope: &DataScope, root: &Path, name: &str, props: &BTreeMap<String, String>,
     media: &mut BTreeMap<String, Vec<u8>>, problems: &mut Vec<Problem>,
 ) -> Manuscript {
     let mut chapter_hashes = BTreeMap::new();
@@ -246,7 +314,13 @@ pub(super) fn manuscript(
     if let Some(md) = &outline_md {
         chapter_hashes.insert(OUTLINE.into(), sha256_hex(md.as_bytes()));
     }
-    let (mut fields, format_notes, sections) = outline(root, outline_md.as_deref(), problems);
+    let outline = outline(root, outline_md.as_deref(), problems);
+    let data = outline.load_data(studio, scope, problems);
+    let mut filler = Filler::new(&data);
+    let names = data.ready().map(|loaded| numbers::Names::new(&loaded.metrics));
+    let mut hand_written = Vec::new();
+    let mut reminders = Vec::new();
+    let Outline { mut fields, format_notes, sections, .. } = outline;
     let title = fields.get("title").filter(|s| !s.trim().is_empty())
         .or_else(|| fields.get("题目").filter(|s| !s.trim().is_empty())).cloned();
     if let Some(title) = &title {
@@ -260,6 +334,7 @@ pub(super) fn manuscript(
     let refs_md = read_optional(root, REFERENCES, "cite", problems);
     if let Some(md) = &refs_md {
         chapter_hashes.insert(REFERENCES.into(), sha256_hex(md.as_bytes()));
+        metrics::forbid(md, 1, REFERENCES, "参考文献里", problems);
     }
     let mut bib = Bibliography::read(refs_md.as_deref(), problems);
     let english = props.get("PithLang").is_some_and(|s| s == "en");
@@ -272,7 +347,13 @@ pub(super) fn manuscript(
             Section::Chapter(file, path) => match fs::read_to_string(path) {
                 Ok(md) => {
                     chapter_hashes.insert(file.clone(), sha256_hex(md.as_bytes()));
-                    let (blocks, notes) = chapter(&md, &file, root, &mut bib, media, sup, problems);
+                    let masked = Masked::new(&md);
+                    let events = events(&masked.text);
+                    let fills = filler.scan(&masked, &events, &file, problems, &mut reminders);
+                    if let Some(names) = &names {
+                        hand_written.extend(numbers::check(&masked, &events, &file, names));
+                    }
+                    let (blocks, notes) = chapter(&masked, &events, &fills, &file, root, &mut bib, media, sup, problems);
                     warnings.extend(notes.into_iter().map(|note| format!("{file}：{note}")));
                     section_blocks.push((Some(file), blocks));
                 }
@@ -292,34 +373,64 @@ pub(super) fn manuscript(
     } else if !references.is_empty() {
         section_blocks.push((Some(REFERENCES.into()), references));
     }
+    let used = filler.used;
+    warnings.extend(reminders.iter().cloned());
     Manuscript {
         sections: section_blocks, title, fields, format_notes, chapter_hashes,
-        citations, notices, warnings,
+        citations, notices, warnings, numbers: hand_written, reminders,
+        data: match data {
+            Data::Ready(Loaded { path, sha256, .. }) => Some(DataRecord { path, sha256, filled: used }),
+            _ => None,
+        },
     }
 }
 
-/// 图题的一段原文：双链退回，引用换成编号
+/// 一段文字里要换掉的：引用换成编号，占位符填值。按位置排好，互不重叠
+fn swaps(
+    md: &str, range: Range<usize>, fills: &[Fill], file: &str, bib: &mut Bibliography<'_>, problems: &mut Vec<Problem>,
+) -> Vec<(Range<usize>, Replacement)> {
+    let mut out = Vec::new();
+    bib.scan(md, range.clone(), file, problems, |span, cite| out.push((span, Replacement::Citation(cite))));
+    let first = fills.partition_point(|fill| fill.range.start < range.start);
+    for fill in fills[first..].iter().take_while(|fill| fill.range.end <= range.end) {
+        // 填出来的末尾是中文（单位）：后面引用前的空格照中文的规矩不要（`Bibliography::scan` 看到的还是花括号）
+        if !fill.escaped && fill.text.chars().next_back().is_some_and(|c| !c.is_ascii())
+            && let Some((span, _)) = out.iter_mut().find(|(span, _)| {
+                span.start > fill.range.end && md[fill.range.end..span.start].bytes().all(|b| b == b' ')
+            })
+        {
+            span.start = fill.range.end;
+        }
+        out.push((fill.range.clone(), Replacement::Text(fill.text.clone())));
+    }
+    out.sort_by_key(|(span, _)| span.start);
+    out
+}
+
+/// 图题的一段原文写成字：双链退回，引用换成编号，占位符填值
 fn caption(
-    md: &str, range: Range<usize>, text: &str, file: &str, bib: &mut Bibliography<'_>,
-    problems: &mut Vec<Problem>, alt: &mut String,
-) {
+    md: &str, range: Range<usize>, text: &str, fills: &[Fill], file: &str, bib: &mut Bibliography<'_>,
+    problems: &mut Vec<Problem>,
+) -> String {
     if md[range.clone()].contains("[[") {
         problems.push(Problem::new(file, line_at(md, range.start), "link",
             "双链 [[…]] 在 Word 里不显示，改成文字或 [@key] 引用。"));
     }
-    let mut cites = Vec::new();
-    bib.scan(md, range.clone(), file, problems, |span, cite| cites.push((span, cite)));
-    if cites.is_empty() {
-        alt.push_str(text);
-        return;
+    let swaps = swaps(md, range.clone(), fills, file, bib, problems);
+    if swaps.is_empty() {
+        return text.into();
     }
+    let mut alt = String::new();
     let mut last = range.start;
-    for (span, cite) in cites {
+    for (span, swap) in swaps {
         alt.push_str(&md[last..span.start]);
-        alt.push_str(&cite);
+        if let Replacement::Citation(text) | Replacement::Text(text) = &swap {
+            alt.push_str(text);
+        }
         last = span.end;
     }
     alt.push_str(&md[last..range.end]);
+    alt
 }
 
 fn html_problem(md: &str, at: usize, html: &str, file: &str, problems: &mut Vec<Problem>) {
@@ -335,13 +446,18 @@ fn html_problem(md: &str, at: usize, html: &str, file: &str, problems: &mut Vec<
 enum Replacement {
     Picture(Block),
     Citation(String),
+    /// 占位符填出来的字，原样写进 Word，不再当 Markdown 解析
+    Text(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn chapter(
-    md: &str, file: &str, root: &Path, bib: &mut Bibliography<'_>,
+    masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], fills: &[Fill],
+    file: &str, root: &Path, bib: &mut Bibliography<'_>,
     media: &mut BTreeMap<String, Vec<u8>>, sup: bool, problems: &mut Vec<Problem>,
 ) -> (Vec<Block>, Vec<String>) {
-    let events = events(md);
+    let md = masked.text.as_ref();
+    let raw = |text: &str| masked.restore(text, false).unwrap_or_else(|| text.into());
     let mut edits = Vec::new();
     let (mut previous, mut depth, mut i) = (0, 0, 0);
     while let Some((event, span)) = events.get(i) {
@@ -362,7 +478,7 @@ fn chapter(
                             _ => None,
                         }).collect::<String>();
                     problems.push(Problem::new(file, line_at(md, span.start), "heading",
-                        format!("标题「{title}」从 {previous} 级跳到 {level} 级。")));
+                        format!("标题「{}」从 {previous} 级跳到 {level} 级。", raw(&title))));
                 }
                 previous = level;
             }
@@ -382,13 +498,13 @@ fn chapter(
                         }
                         _ => {
                             if let Some((range, text)) = run.take() {
-                                caption(md, range, &text, file, bib, problems, &mut alt);
+                                alt.push_str(&caption(md, range, &text, fills, file, bib, problems));
                             }
                             match event {
                                 Event::Start(Tag::Image { .. }) => nesting += 1,
                                 Event::End(TagEnd::Image) => nesting -= 1,
                                 Event::Text(t) => run = Some((at.clone(), t.to_string())),
-                                Event::Code(t) => alt.push_str(t),
+                                Event::Code(t) => alt.push_str(&raw(t)),
                                 Event::SoftBreak | Event::HardBreak => alt.push(' '),
                                 _ => {}
                             }
@@ -402,7 +518,7 @@ fn chapter(
                 if !alone {
                     problems.push(Problem::new(file, line, "image", "图片要单独成段。"));
                 }
-                match picture(root, dest_url, alt.trim(), media) {
+                match picture(root, &raw(dest_url), alt.trim(), media) {
                     Ok(block) if alone => edits.push((span.clone(), Replacement::Picture(block))),
                     Ok(_) => {}
                     Err(message) => problems.push(Problem::new(file, line, "image", message)),
@@ -419,10 +535,10 @@ fn chapter(
                     i += 1;
                 }
                 i += 1;
-                html_problem(md, span.start, &html, file, problems);
+                html_problem(md, span.start, &raw(&html), file, problems);
                 continue;
             }
-            Event::InlineHtml(html) => html_problem(md, span.start, html, file, problems),
+            Event::InlineHtml(html) => html_problem(md, span.start, &raw(html), file, problems),
             Event::End(_) => depth -= 1,
             Event::Text(_) => {
                 let mut range = span.clone();
@@ -436,7 +552,7 @@ fn chapter(
                     problems.push(Problem::new(file, line_at(md, range.start), "link",
                         "双链 [[…]] 在 Word 里不显示，改成文字或 [@key] 引用。"));
                 }
-                bib.scan(md, range, file, problems, |span, cite| edits.push((span, Replacement::Citation(cite))));
+                edits.extend(swaps(md, range, fills, file, bib, problems));
                 continue;
             }
             _ => {}
@@ -445,6 +561,13 @@ fn chapter(
             depth += 1;
         }
         i += 1;
+    }
+
+    // 前面有反斜杠的占位符照原样写成字，那个反斜杠不要
+    for fill in fills.iter().filter(|fill| fill.escaped) {
+        if let Some((span, _)) = edits.iter_mut().find(|(span, _)| *span == fill.range) {
+            span.start -= 1;
+        }
     }
 
     let mut marker = "\u{e000}".to_string();
@@ -488,7 +611,50 @@ fn chapter(
             _ => {}
         }
     }
-    (doc.blocks, warnings)
+    unmask(&mut doc.blocks, masked);
+    (doc.blocks, warnings.iter().map(|w| raw(w)).collect())
+}
+
+/// 代码、公式、链接地址里的占位符换回原样
+fn unmask(blocks: &mut [Block], masked: &Masked<'_>) {
+    fn text(s: &mut String, masked: &Masked<'_>, table: bool) {
+        if let Some(raw) = masked.restore(s, table) {
+            *s = raw;
+        }
+    }
+    fn walk(inlines: &mut [Inline], masked: &Masked<'_>, table: bool) {
+        for inline in inlines {
+            match inline {
+                Inline::Text { text: s, .. } | Inline::Math { latex: s } => text(s, masked, table),
+                Inline::Link { url, inlines } => {
+                    // 地址里的 `\|` 按 Markdown 的转义就是竖线
+                    text(url, masked, true);
+                    walk(inlines, masked, table);
+                }
+                Inline::Ref { inlines, .. } | Inline::Footnote { inlines } => walk(inlines, masked, table),
+                _ => {}
+            }
+        }
+    }
+    for block in blocks {
+        match block {
+            Block::Heading { inlines, .. } | Block::Para { inlines, .. } | Block::Quote { inlines, .. }
+            | Block::Note { inlines } => walk(inlines, masked, false),
+            Block::List { items, .. } => for item in items {
+                walk(&mut item.inlines, masked, false);
+            },
+            Block::Table { head, rows } => {
+                for cell in head.iter_mut().flatten().chain(rows.iter_mut().flat_map(|row| &mut row.cells)) {
+                    walk(cell, masked, true);
+                }
+            }
+            Block::Code { lines, .. } => for line in lines {
+                text(line, masked, false);
+            },
+            Block::Math { latex, .. } => text(latex, masked, false),
+            _ => {}
+        }
+    }
 }
 
 fn picture(root: &Path, dest: &str, caption: &str, media: &mut BTreeMap<String, Vec<u8>>) -> Result<Block, &'static str> {
@@ -599,9 +765,9 @@ fn replace_citations(inlines: &mut Vec<Inline>, marker: &str, edits: &[(Range<us
                 let mut pieces = vec![(parts.next().unwrap_or_default().to_string(), false)];
                 for part in parts {
                     if let Some((key, rest)) = part.split_once('\u{e001}')
-                        && let Some((_, Replacement::Citation(cite))) = key.parse::<usize>().ok().and_then(|idx| edits.get(idx))
+                        && let Some((_, swap @ (Replacement::Citation(put) | Replacement::Text(put)))) = key.parse::<usize>().ok().and_then(|idx| edits.get(idx))
                     {
-                        pieces.push((cite.clone(), true));
+                        pieces.push((put.clone(), matches!(swap, Replacement::Citation(_))));
                         pieces.push((rest.into(), false));
                     } else {
                         pieces.push((format!("{marker}{part}"), false));

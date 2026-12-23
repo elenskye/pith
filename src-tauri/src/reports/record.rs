@@ -56,6 +56,20 @@ pub(super) struct VersionRecord {
     /// 另存稿首次读回时借的留底文件名
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pristine_from: Option<String>,
+    /// 排这一版时用的数据；大纲没写「数据」的和 3.7.0 以前的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) data: Option<DataRecord>,
+}
+
+/// 一版 Word 是按哪份 `metrics.json` 填的
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct DataRecord {
+    /// 大纲里写的路径
+    pub(super) path: String,
+    pub(super) sha256: String,
+    /// `键` 或 `键|值` → 填出来的样子
+    #[serde(default)]
+    pub(super) filled: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -177,6 +191,21 @@ pub(super) fn load(dir: &Path) -> Result<Option<Record>, Rejected> {
     }
 }
 
+/// 核对用的读法：只读，坏记录不改名、不补指纹、不建任何文件（对照 [`load`]）
+pub(super) fn peek(dir: &Path) -> Result<Option<Record>, &'static str> {
+    let pith = dir.join(PITH_DIR);
+    let path = pith.join(RECORD_FILE);
+    for (path, file) in [(&pith, false), (&path, true)] {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if if file { meta.is_file() } else { meta.is_dir() } => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            _ => return Err("版本记录读不了"),
+        }
+    }
+    let bytes = fs::read(&path).map_err(|_| "版本记录读不了")?;
+    serde_json::from_slice(&bytes).map(Some).map_err(|_| "版本记录坏了")
+}
+
 pub(super) fn save_record(dir: &Path, record: &Record) -> Result<(), Rejected> {
     let pith = dir.join(PITH_DIR);
     ensure_real_dir(&pith).map_err(|_| Rejected::Failed("建不了 .pith 文件夹。".into()))?;
@@ -268,7 +297,7 @@ impl VersionRecord {
             fingerprint: fingerprint(pristine, cancel)?,
             template: String::new(), base: None, base_version: None,
             chapters: BTreeMap::new(), chapter_ranges: Vec::new(), typeset_at: String::new(),
-            read_back: None, reading: None, pristine_from: None,
+            read_back: None, reading: None, pristine_from: None, data: None,
         })
     }
 }

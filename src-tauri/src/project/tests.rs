@@ -95,12 +95,28 @@ fn empty_folders_get_the_whole_skeleton_per_kind() {
         let mut want = vec![
             ".pith/", ".pith/project.json", "AGENTS.md → CLAUDE.md", "CLAUDE.md", "docs/", "docs/decisions/",
         ];
+        if kind == "research" {
+            want.extend(["data/", "data/README.md", "outputs/", "outputs/metrics.json", "scripts/", "scripts/README.md"]);
+        }
         want.sort();
         assert_eq!(tree(&root), want, "{kind} 的骨架");
         assert!(!root.join("README.md").exists(), "不带 README.md");
         let claude = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
         assert!(claude.contains(&format!("演示 {kind}")) && claude.contains(&format!("demo-{kind}")) && claude.contains("2026-12-03"), "占位符换好了");
-        assert!(!claude.contains("{{"), "没有剩下的占位符");
+        // `{{m:键}}` 是教稿子怎么写的，原样留着
+        assert_eq!(claude.contains("`{{m:键}}`"), kind == "research");
+        assert!(!claude.replace("{{m:键}}", "").contains("{{"), "没有剩下的占位符");
+        if kind == "research" {
+            let shell = std::fs::read(root.join("outputs/metrics.json")).unwrap();
+            assert!(crate::reports::metrics_file_ok(&shell), "空壳过得了解析器");
+            // 建出来的文件都不进脉（索引只看 `studio_index::TREES`）
+            let studio = crate::Studio::new(base.clone());
+            let mut indexed = Default::default();
+            for tree in crate::studio_index::TREES {
+                crate::studio_index::collect(&studio, tree, &mut indexed).unwrap();
+            }
+            assert!(indexed.is_empty(), "{:?}", indexed.keys());
+        }
         assert!(claude.contains("Rust 和 TypeScript"), "站主的回答写进去了");
         assert_eq!(std::fs::read_to_string(root.join("AGENTS.md")).unwrap(), claude, "AGENTS.md 指向 CLAUDE.md");
         assert_eq!(init::read_marker(&root).as_deref(), Some(made.project.uid.as_str()), ".pith 记着 uid");
@@ -222,13 +238,18 @@ fn another_kind_is_just_a_folder() {
     let src = w.home.join("templates");
     // 照编进来的两种复制一份，再加一种「design」
     let builtin = Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults/init");
-    for e in std::fs::read_dir(&builtin).unwrap().flatten() {
-        let to = src.join(e.file_name());
-        std::fs::create_dir_all(&to).unwrap();
-        for f in std::fs::read_dir(e.path()).unwrap().flatten() {
-            std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let to = to.join(e.file_name());
+            if e.path().is_dir() {
+                copy(&e.path(), &to);
+            } else {
+                std::fs::copy(e.path(), to).unwrap();
+            }
         }
     }
+    copy(&builtin, &src);
     let design = src.join("design");
     std::fs::create_dir_all(design.join("docs")).unwrap();
     std::fs::write(design.join("kind.json"), r#"{ "name": "Design", "line": "出画面", "order": 4, "questions": [{ "key": "stack", "ask": "用什么画", "default": "Visual Atelier" }] }"#).unwrap();

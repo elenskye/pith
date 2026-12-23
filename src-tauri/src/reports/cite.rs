@@ -9,6 +9,9 @@ use regex::Regex;
 use super::Problem;
 use super::layout::{REFERENCES, events, line_at};
 
+/// 一处引用：`[@a]`、`[@a; @b, 12]`
+pub(super) static CITE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[@[^\]\r\n]+\]").unwrap());
+
 fn valid_key(key: &str) -> bool {
     !key.is_empty() && !key.contains(|c: char| c.is_whitespace() || matches!(c, ';' | ',' | ']'))
 }
@@ -86,7 +89,6 @@ impl<'a> Bibliography<'a> {
         &mut self, md: &str, range: Range<usize>, file: &str, problems: &mut Vec<Problem>,
         mut replace: impl FnMut(Range<usize>, String),
     ) {
-        static CITE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[@[^\]\r\n]+\]").unwrap());
         for found in CITE.find_iter(&md[range.clone()]) {
             let start = range.start + found.start();
             let slashes = md.as_bytes()[..start].iter().rev().take_while(|&&b| b == b'\\').count();

@@ -23,6 +23,22 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out { text: format!("已存 `{path}`。"), data: json!({"path": path}) }.with_log(ctx, log_id))
 }
 
+pub(super) fn check(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let studio = ctx.state.studio();
+    let scope = reports::data::DataScope::load(ctx.state, ctx.origin)?;
+    let mut checked = reports::check::run(&studio, &scope, args["folder"].as_str().unwrap_or_default()).map_err(|error| match error {
+        Rejected::Invalid => Failure::Invalid("报告文件夹不合规".into()),
+        Rejected::Missing => Failure::Missing,
+        Rejected::Failed(message) => Failure::Failed(message),
+        _ => Failure::Failed("核对出错。".into()),
+    })?;
+    // 放不进这次对话的单份上限：少列几条
+    while !crate::harness::clear::fits(&checked.text()) && checked.findings.len() > 1 {
+        checked.halve();
+    }
+    Ok(Out { text: checked.text(), data: json!(checked) })
+}
+
 pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = args["folder"].as_str().unwrap_or_default();
     let template = args["template"].as_str().unwrap_or_default();
@@ -30,8 +46,10 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let model = ctx.api_model().map(str::to_string)
         .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))
         .unwrap_or_default();
+    // 登记过的项目先从库里取出来：拿着报告锁时不碰库
+    let scope = reports::data::DataScope::load(ctx.state, ctx.origin)?;
     let log = |out: &reports::Typeset| reports::log_typeset(&studio, out, &ctx.client.name, &model);
-    let (result, log_id) = crate::net::linked(ctx.cancel(), |cancel| reports::typeset_logged(&ctx.state.paths.root, &studio, folder, template, cancel, log))
+    let (result, log_id) = crate::net::linked(ctx.cancel(), |cancel| reports::typeset_logged(&ctx.state.paths.root, &studio, &scope, folder, template, cancel, log))
         .map_err(|error| match error {
             Rejected::Invalid => Failure::Invalid("报告文件夹或模板名不合规".into()),
             Rejected::Missing => Failure::Missing,
@@ -42,7 +60,11 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             Rejected::Failed(message) => Failure::Failed(message),
         })?;
     // 记不下日志（撤不了）的已在报告锁里撤回、报了失败
-    Ok(Out { text: format!("已排版，存为 {}。", result.path), data: json!(result) }.with_log(ctx, Some(log_id)))
+    let mut text = format!("已排版，存为 {}。", result.path);
+    for line in &result.reminders {
+        text.push_str(&format!("\n- {line}"));
+    }
+    Ok(Out { text, data: json!(result) }.with_log(ctx, Some(log_id)))
 }
 
 pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

@@ -1,12 +1,18 @@
 //! 按章排版报告，Word 每次另存一版；排版后留底并记指纹，支持读回站主改动。
+pub(crate) mod check;
 mod cite;
+pub(crate) mod data;
 mod layout;
+mod metrics;
+mod numbers;
 pub(crate) mod readback;
 mod record;
 mod style_notes;
 pub(crate) mod templates;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tests_metrics;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
@@ -19,6 +25,7 @@ use pith_word::report::front::{has_front, prepend_front};
 use serde::Serialize;
 
 use crate::{Studio, notes::{self, WriteGuard}};
+use data::DataScope;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Typeset {
@@ -30,6 +37,9 @@ pub(crate) struct Typeset {
     pub(crate) citations: usize,
     pub(crate) notices: Vec<String>,
     pub(crate) warnings: Vec<String>,
+    /// `notices`、`warnings` 里和数据有关的几条，另写进给模型看的字
+    #[serde(skip)]
+    pub(crate) reminders: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,6 +48,9 @@ pub(crate) struct Problem {
     line: usize,
     kind: &'static str,
     message: String,
+    /// 说的是数据里的哪个键
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 #[derive(Debug)]
@@ -53,8 +66,13 @@ pub(crate) enum Rejected {
 
 impl Problem {
     fn new(file: &str, line: usize, kind: &'static str, message: impl Into<String>) -> Self {
-        Self { file: file.into(), line, kind, message: message.into() }
+        Self { file: file.into(), line, kind, message: message.into(), key: None }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn metrics_file_ok(bytes: &[u8]) -> bool {
+    metrics::parse(bytes).is_ok_and(|metrics| metrics.is_empty())
 }
 
 /// 同一 Studio 的报告排版和读回串行化，不占笔记写锁。
@@ -186,11 +204,11 @@ pub(crate) fn typeset(
 /// 排版并记一条 Studio 日志（`log`，一般是 [`log_typeset`]），交回（排版结果, 日志编号）。
 /// 两步都成才算排好：日志记不下（撤不了）就在报告锁里把刚发布的这一版撤回（同撤销，版号不再用），报失败
 pub(crate) fn typeset_logged(
-    data: &Path, studio: &Studio, folder: &str, template: &str, cancel: &Cancel,
+    data: &Path, studio: &Studio, scope: &DataScope, folder: &str, template: &str, cancel: &Cancel,
     log: impl FnOnce(&Typeset) -> Result<String, String>,
 ) -> Result<(Typeset, String), Rejected> {
     let mut logged = None;
-    let out = typeset_inner(studio, folder, template, cancel, &templates::NATIVE, |dir, out| {
+    let out = typeset_inner(studio, scope, folder, template, cancel, &templates::NATIVE, |dir, out| {
         let e = match log(out) {
             Ok(id) => {
                 logged = Some(id);
@@ -212,12 +230,12 @@ pub(crate) fn typeset_logged(
 fn typeset_with_versions(
     studio: &Studio, folder: &str, template: &str, cancel: &Cancel, natives: &[(&str, &str, u32)],
 ) -> Result<Typeset, Rejected> {
-    typeset_inner(studio, folder, template, cancel, natives, |_, _| Ok(()))
+    typeset_inner(studio, &DataScope::studio_only(studio), folder, template, cancel, natives, |_, _| Ok(()))
 }
 
 /// `published`：发布以后、放报告锁之前调（记日志）；出错交回它的错
 fn typeset_inner(
-    studio: &Studio, folder: &str, template: &str, cancel: &Cancel, natives: &[(&str, &str, u32)],
+    studio: &Studio, scope: &DataScope, folder: &str, template: &str, cancel: &Cancel, natives: &[(&str, &str, u32)],
     published: impl FnOnce(&Path, &Typeset) -> Result<(), Rejected>,
 ) -> Result<Typeset, Rejected> {
     report_folder(studio, folder, false)?;
@@ -239,8 +257,8 @@ fn typeset_inner(
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
     let layout::Manuscript {
         sections, title, fields, format_notes, chapter_hashes,
-        citations, mut notices, mut warnings,
-    } = layout::manuscript(&root, name, &props, &mut options.media, &mut problems);
+        citations, mut notices, mut warnings, data, numbers, mut reminders,
+    } = layout::manuscript(studio, scope, &root, name, &props, &mut options.media, &mut problems);
     let mut doc = Doc::default();
     let english = props.get("PithLang").is_some_and(|s| s == "en");
     if english {
@@ -377,7 +395,11 @@ fn typeset_inner(
         read_back: None,
         reading: None,
         pristine_from: None,
+        data,
     };
+    let unbound = check::reminders(&numbers);
+    notices.extend(unbound.iter().cloned());
+    reminders.extend(unbound);
     record::publish(&dir, &bytes, &record, entry, cancel)?;
     let out = Typeset {
         path: format!("Reports/{name}/{filename}"),
@@ -388,6 +410,7 @@ fn typeset_inner(
         citations,
         notices,
         warnings,
+        reminders,
     };
     published(&dir, &out)?;
     Ok(out)

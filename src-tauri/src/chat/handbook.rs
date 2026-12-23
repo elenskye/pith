@@ -323,6 +323,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
             "pith-review",
             include_str!("../pith_tools/skills/pith-review.md"),
         ),
+        ("pith-empirical", include_str!("../pith_tools/skills/pith-empirical.md")),
     ]
     .map(|(name, content)| (name, content, format!("{}|{name}", studio.root.display())));
     let read_seeded = || -> Result<Vec<String>, String> {

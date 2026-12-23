@@ -5,10 +5,10 @@ use engine_word::{Document, images, package::Package};
 use super::*;
 use crate::db::tests::{TempDir, temp_dir};
 
-const NAME: &str = "抽样报告";
-const TEMPLATE: &str = "测试模板";
+pub(super) const NAME: &str = "抽样报告";
+pub(super) const TEMPLATE: &str = "测试模板";
 
-fn write_template(studio: &Studio, skill: &str, title: &str) -> PathBuf {
+pub(super) fn write_template(studio: &Studio, skill: &str, title: &str) -> PathBuf {
     let bytes = create::docx(&Doc::default(), &create::Options::default()).unwrap().bytes;
     let mut pkg = Package::read(&bytes).unwrap();
     pkg.set("docProps/custom.xml", format!(
@@ -38,21 +38,21 @@ pub(crate) fn example_report(studio: &Studio) -> PathBuf {
     dir
 }
 
-fn fixture(name: &str) -> (TempDir, Studio, PathBuf) {
+pub(super) fn fixture(name: &str) -> (TempDir, Studio, PathBuf) {
     let tmp = temp_dir(name);
     let studio = Studio::new(tmp.join("Studio"));
     let dir = example_report(&studio);
     (tmp, studio, dir)
 }
 
-fn problems(studio: &Studio, template: &str) -> Vec<Problem> {
+pub(super) fn problems(studio: &Studio, template: &str) -> Vec<Problem> {
     match typeset(studio, NAME, template, &Cancel::new()).unwrap_err() {
         Rejected::Problems(problems) => problems,
         other => panic!("{other:?}"),
     }
 }
 
-fn no_output(dir: &Path) {
+pub(super) fn no_output(dir: &Path) {
     assert!(dir.read_dir().unwrap().all(|f| {
         let f = f.unwrap();
         !f.file_name().to_string_lossy().starts_with('.')
@@ -128,7 +128,7 @@ fn reports_read_back_order_citations_and_picture() {
     fs::write(dir.join("images/wide.png"), engine_word::samples::png_image(1200, 600, None)).unwrap();
 
     let mut issues = Vec::new();
-    let model = layout::manuscript(&dir.canonicalize().unwrap(), NAME, &BTreeMap::new(), &mut BTreeMap::new(), &mut issues);
+    let model = layout::manuscript(&studio, &DataScope::studio_only(&studio), &dir.canonicalize().unwrap(), NAME, &BTreeMap::new(), &mut BTreeMap::new(), &mut issues);
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(model.fields["year"], "2026");
     assert_eq!(model.fields["reviewed"], "true");
@@ -1452,7 +1452,7 @@ fn reports_typeset_can_be_undone_only_while_the_word_is_untouched() {
 #[test]
 fn reports_typeset_is_withdrawn_when_the_undo_log_cannot_be_written() {
     let (tmp, studio, dir) = fixture("reports-typeset-log-fails");
-    let err = typeset_logged(&tmp, &studio, NAME, TEMPLATE, &Cancel::new(), |_| Err("磁盘满".into())).unwrap_err();
+    let err = typeset_logged(&tmp, &studio, &DataScope::studio_only(&studio), NAME, TEMPLATE, &Cancel::new(), |_| Err("磁盘满".into())).unwrap_err();
     let Rejected::Failed(message) = err else { panic!("{err:?}") };
     assert!(message.contains("v1") && message.contains("磁盘满") && message.contains("已撤回"), "{message}");
     let file = format!("{NAME}-v1.docx");
@@ -1461,7 +1461,7 @@ fn reports_typeset_is_withdrawn_when_the_undo_log_cannot_be_written() {
     assert_eq!(tmp.join("Trash").read_dir().unwrap().count(), 1);
     assert!(record::load(&dir).unwrap().unwrap_or_default().get(1).is_none());
     // 记得下：交回日志编号，日志能撤
-    let (out, id) = typeset_logged(&tmp, &studio, NAME, TEMPLATE, &Cancel::new(), |out| log_typeset(&studio, out, "Pith", "test-model")).unwrap();
+    let (out, id) = typeset_logged(&tmp, &studio, &DataScope::studio_only(&studio), NAME, TEMPLATE, &Cancel::new(), |out| log_typeset(&studio, out, "Pith", "test-model")).unwrap();
     assert_eq!(out.version, 2, "撤回的版号不再用");
     assert!(studio.root.join(&out.path).is_file());
     assert!(crate::notes::log_undo(&tmp, &studio, &id).unwrap());

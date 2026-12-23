@@ -351,7 +351,7 @@ fn checkable(specs: &[engine_core::tool::ToolSpec]) -> Vec<engine_core::tool::To
 
 #[test]
 fn report_write_creates_updates_and_undoes_one_markdown() {
-    let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates"]
+    let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates", "pith_report_check"]
         .into_iter()
         .map(|name| spec(name).unwrap().clone())
         .collect();
@@ -428,6 +428,54 @@ fn report_typeset_returns_new_file_or_all_problems() {
     assert_eq!(issues[0]["kind"], "heading");
     assert_eq!(issues[1]["kind"], "cite");
     assert!(!dir.join("抽样报告-v2.docx").exists());
+}
+
+#[test]
+fn report_check_reads_registered_projects_only_on_this_mac() {
+    let check_spec = spec("pith_report_check").unwrap();
+    engine_core::tool::check_all(std::slice::from_ref(check_spec), &["pith_report_check"]).unwrap();
+    // 单件预算（工具规范）：按需加载的不过 1000 token
+    for spec in [check_spec, spec("pith_report_typeset").unwrap()] {
+        let shown = spec.render(engine_core::tool::Detail::Full);
+        let weight = engine_core::tool::estimate(&json!({"name": shown.name, "description": shown.description, "parameters": shown.params}).to_string());
+        assert!(weight <= 1000, "{} 单件超预算：{weight}", spec.name);
+    }
+    let mut result = check_spec.clone();
+    result.params = check_spec.result_schema.clone();
+    assert!(!access::writes(check_spec));
+
+    let (home, state) = fixture("pith-report-check", Mode::Off);
+    let dir = crate::reports::tests::example_report(&state.studio());
+    let project = home.canonicalize().unwrap().join("study");
+    fs::create_dir_all(project.join("outputs")).unwrap();
+    let data = project.join("outputs/metrics.json");
+    fs::write(&data, r#"{"schema": 1, "metrics": {"jobs.rate": {"value": 0.0534, "decimals": 1, "format": "percent", "label": "失业率"}}}"#).unwrap();
+    fs::write(dir.join("大纲.md"), format!("---\n数据: {}\n---\n- [一](01.md)\n", data.display())).unwrap();
+    fs::write(dir.join("01.md"), "# 抽样\n\n失业率为 {{m:jobs.rate}}。\n\n去年的失业率为 7.9%。\n\n失业率为 6.4%。").unwrap();
+    let args = json!({"folder": "抽样报告"});
+    let local = context(&state);
+    // 没登记的外部文件夹
+    let out = call("pith_report_check", &args, &local).unwrap();
+    assert_eq!((&out.data["total"], &out.data["findings"][0]["kind"]), (&json!(1), &json!("data")), "{}", out.text);
+    let add = |c: &mut rusqlite::Connection| crate::project::store::insert(c, &crate::project::store::New {
+        name: "研究".into(), slug: "study".into(), root: project.to_string_lossy().into_owned(), ..Default::default()
+    }, NOW);
+    state.with_db(add).unwrap();
+    let out = call("pith_report_check", &args, &local).unwrap();
+    assert_eq!(out.data["counts"], json!({"miscopied": 1}), "{}", out.text);
+    assert_eq!(out.data["findings"][0]["expect"], "5.3%");
+    assert!(out.text.contains("[抄错] 01.md:7："), "{}", out.text);
+    result.prepare_args(&out.data).unwrap();
+    let typeset = json!({"folder": "抽样报告", "template": "测试模板"});
+    // 云端只认 Studio 里的
+    let cloud = Ctx::outside(&state, Client::new("Claude-AI"), Origin::Cloud);
+    let out = call("pith_report_check", &args, &cloud).unwrap();
+    assert!(out.data["findings"][0]["message"].as_str().unwrap().contains("云端"), "{}", out.text);
+    assert_eq!(call("pith_report_typeset", &typeset, &cloud).unwrap_err().kind, "report_problems");
+    // 本机照样排出来，提醒写进给模型看的字
+    let out = call("pith_report_typeset", &typeset, &local).unwrap();
+    assert!(out.text.contains("有 1 处要核对") && out.text.contains("01.md:7："), "{}", out.text);
+    assert_eq!(out.data["notices"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -1107,7 +1155,7 @@ fn skills_list_and_read_only_real_files() {
     let skills = call("pith_skills", &json!({}), &ctx).unwrap();
     let list = skills.data["skills"].as_array().unwrap();
     // 原生报告模板的两个技能与原生排版技能启动时就种好了
-    assert_eq!(list.len(), 11);
+    assert_eq!(list.len(), 12);
     assert_eq!(list[0]["name"], "pith-curate");
     assert_eq!(list[0]["title"], "整理脉");
     assert!(
@@ -1117,16 +1165,17 @@ fn skills_list_and_read_only_real_files() {
             .starts_with("整理一轮脉")
     );
     assert_eq!(list[0]["path"], "Skills/pith-curate/SKILL.md");
-    assert_eq!(list[1]["name"], "pith-format");
-    assert_eq!(list[2]["name"], "pith-forms");
-    assert_eq!(list[3]["name"], "pith-lab");
-    assert_eq!(list[4]["name"], "pith-maps");
-    assert_eq!(list[5]["name"], "pith-ppt");
-    assert_eq!(list[6]["name"], "pith-review");
-    assert_eq!(list[7]["name"], "pith-scripts");
-    assert_eq!(list[8]["name"], "pith-survey");
-    assert_eq!(list[9]["name"], "pith-thesis");
-    assert_eq!(list[10]["name"], "z-at-limit");
+    assert_eq!(list[1]["name"], "pith-empirical");
+    assert_eq!(list[2]["name"], "pith-format");
+    assert_eq!(list[3]["name"], "pith-forms");
+    assert_eq!(list[4]["name"], "pith-lab");
+    assert_eq!(list[5]["name"], "pith-maps");
+    assert_eq!(list[6]["name"], "pith-ppt");
+    assert_eq!(list[7]["name"], "pith-review");
+    assert_eq!(list[8]["name"], "pith-scripts");
+    assert_eq!(list[9]["name"], "pith-survey");
+    assert_eq!(list[10]["name"], "pith-thesis");
+    assert_eq!(list[11]["name"], "z-at-limit");
     for item in list {
         let read = call("pith_skills", &json!({"name":item["name"]}), &ctx).unwrap();
         assert_eq!(read.data["path"], item["path"]);
