@@ -49,7 +49,7 @@
 - 本机、云端 MCP 共用 `pith_tools::mcp::request`，对话直接调 Rust，三处共用 `pith_tools/specs/` 的清单和参数校验。Pith 工具自己不调语言模型。
 - 默认关着的：外部计费联网和 `access.rs` 的 `OPT_IN`。对话里的写工具另看权限档。
 - 本机 MCP 是同一个可执行文件加 `--mcp`，另一个进程：不升级库，缺库或待升级时让人先开 App；没有盯盘线程，打开时自己检查 Studio 索引。`Studio/CLI/bin/pith-mcp` 由 App 启动和换 Studio 时重写，不手改；给客户端填的是 App 的可执行文件加 `--mcp`，不填这个脚本：它在「文稿」里，Claude 启动会被 macOS 拦（`Operation not permitted`）。
-- 外部调用的日志在数据目录 `logs/`：`mcp.jsonl` 记连上、断开、每次调用（谁、本机还是云端、哪个工具、成没成、原因、用时），`mcp-refused.jsonl` 记云端没放进来的请求。不记参数、结果、令牌；各满 1 MB 挪成 `.old`。查「没得到确认」先看这里有没有那次调用：没有就是没到 Pith。
+- 外部调用的日志在数据目录 `logs/`：`mcp.jsonl` 记连上、断开、每次调用（谁、本机还是云端、哪个工具、成没成、原因、用时），`mcp-refused.jsonl` 记云端没放进来的请求。不记参数、结果、令牌；各满 1 MB 挪成 `.old`。查「没得到确认」先看这里有没有那次调用。办完才记，办到一半进程没了的看 `tool_calls` 的次数和时间（接下来就计数）；两边都没有就是没到 Pith。
 - 引擎清单按家缓存，开关文件或 `engine` 二进制变了才失效。
 
 ### 云端 MCP

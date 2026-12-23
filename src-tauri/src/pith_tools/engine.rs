@@ -488,11 +488,13 @@ pub(super) fn listing(spec: &ToolSpec) -> Value {
         params["properties"]["deck"] = json!({"type":"string","description":"Decks 稿名或草稿引用"});
     }
     engine_core::overrides::slim_params(&mut params);
+    let reads = save.is_none() && (!matches!(spec.cost, Cost::Metered { .. }) || engines::LOCAL_ONLY.contains(&spec.name.as_str()));
     json!({
         "name": spec.name, "title": spec.title, "description": description,
         "inputSchema": params,
         "annotations": {
-            "readOnlyHint": save.is_none() && (!matches!(spec.cost, Cost::Metered { .. }) || engines::LOCAL_ONLY.contains(&spec.name.as_str())),
+            "readOnlyHint": reads,
+            "idempotentHint": reads,
             "openWorldHint": spec.effects.network,
             "destructiveHint": spec.confirm == Confirm::Always,
         }

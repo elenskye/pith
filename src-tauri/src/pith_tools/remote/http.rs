@@ -421,7 +421,10 @@ impl Http {
             let path = req.url.split('?').next().unwrap_or_default();
             calls::refused(&state.paths.root, &req.method, path, reply.status, req.header("Authorization").is_some());
         }
-        respond(raw, reply, log);
+        let rpc = reply.rpc.clone();
+        if let Err(e) = respond(raw, reply, log) && !rpc.is_empty() {
+            calls::lost(&state.paths.root, &rpc, &e.to_string());
+        }
         ask
     }
 }
@@ -435,7 +438,7 @@ fn wait_page(id: &str, pair: &str) -> String {
     )
 }
 
-fn respond(raw: tiny_http::Request, reply: Reply, log: bool) {
+fn respond(raw: tiny_http::Request, reply: Reply, log: bool) -> std::io::Result<()> {
     if log {
         let path = raw.url().split('?').next().unwrap_or("");
         eprintln!(
@@ -458,7 +461,7 @@ fn respond(raw: tiny_http::Request, reply: Reply, log: bool) {
             response.add_header(header);
         }
     }
-    let _ = raw.respond(response);
+    raw.respond(response)
 }
 
 #[derive(Default)]
@@ -487,7 +490,7 @@ pub(super) fn serve(
         }
         if workers.count.fetch_add(1, Ordering::Relaxed) >= WORKERS {
             workers.count.fetch_sub(1, Ordering::Relaxed);
-            respond(raw, Reply::empty(503), log);
+            let _ = respond(raw, Reply::empty(503), log);
             continue;
         }
         let slot = Slot(workers.clone());

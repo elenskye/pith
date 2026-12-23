@@ -549,6 +549,22 @@ fn saving_the_same_note_again_finds_the_first_one() {
     }
     assert_eq!(fs::read(studio.abs(&first.path).unwrap()).unwrap(), bytes);
     assert_eq!(log_list(&studio, 100).unwrap().len(), 1);
+    // 警告照样给；取代关系标第二次不算修改
+    let other = save(None, &note("另一篇", "## 结论\n## 依据"));
+    let lost = text.replace("as_of: 2026", "supersedes: n-20200101-0001");
+    for _ in 0..2 {
+        assert_eq!(save(None, &lost).warnings.len(), 1);
+    }
+    let mark = || super::supersede(&dir, &studio, &other.id, &first.id, "pith", None).unwrap().1;
+    assert!(mark().is_some() && mark().is_none());
+    // 头部长到扫不全的也认得回；编号不合规的不认
+    let long = format!("---\nclaim: 长头部\nconfidence: 高\nanswers: {}\n---\n## 结论\n## 依据", json!(vec!["问".repeat(100); 40]));
+    assert_eq!(save(None, &long).id, save(None, &long).id);
+    fs::write(studio.notes().join("外面放的.md"), "---\nid: 随手写的\nclaim: 外面的\nconfidence: 高\n---\n## 结论\n## 依据").unwrap();
+    assert!(id_parts(&save(None, "---\nclaim: 外面的\nconfidence: 高\n---\n## 结论\n## 依据").id).is_some());
+    // 缩进变了就是改了
+    let code = save(None, &note("代码", "    算一下\n## 结论\n## 依据"));
+    assert!(save(Some(&code.id), &note("代码", "算一下\n## 结论\n## 依据")).log_id.is_some());
     // 差一处就是另一篇
     assert_ne!(save(None, &text.replace("高", "中")).id, first.id);
     assert_ne!(save(None, &text.replace("试访记录", "普查")).id, first.id);

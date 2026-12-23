@@ -304,13 +304,23 @@ pub(crate) enum Edit<'a> {
     Merge { keep: &'a str, drop: &'a str },
 }
 
+fn missing(id: &str) -> String {
+    format!("找不到 supersedes 指向的笔记 {id}，请核对编号。")
+}
+
+fn similar_to(c: &rusqlite::Connection, studio: &Studio, local: &LocalModels, path: &str) -> Result<Vec<String>, String> {
+    let vectors = studio_index::fill(c, studio, local, Some(path), false)?;
+    studio_index::similar(c, studio, path, vectors)
+}
+
 /// 字段和正文都一样（编号、日期、是谁写的不算）
 fn same(path: &Path, draft: &Draft) -> bool {
     let word = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     fs::read_to_string(path).ok().and_then(|text| Draft::from_markdown(&text).ok()).is_some_and(|old| {
         old.claim.trim() == draft.claim.trim() && old.answers == draft.answers && word(&old.as_of) == word(&draft.as_of)
             && old.confidence.trim() == draft.confidence.trim() && word(&old.supersedes) == word(&draft.supersedes)
-            && old.body.trim() == draft.body.trim()
+            // 首尾的空行写的时候会去掉（`Header::render`）；缩进有意思，不能去
+            && old.body.trim_matches(['\r', '\n']) == draft.body.trim_matches(['\r', '\n'])
     })
 }
 
@@ -330,11 +340,27 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
     let notes = scan(studio)?;
     // 回话在路上丢了，客户端会把同一篇再存一次：认回已有的，不另存一篇、不多记一次修改
     if let Edit::Save(wanted) = edit
-        && let Some(old) = notes.iter().filter(|n| n.id.is_some() && n.claim.as_deref().map(str::trim) == Some(claim))
-            .find(|n| wanted.is_none_or(|id| n.id.as_deref() == Some(id)) && same(&n.path, &draft))
+        && let Some((id, old)) = notes.iter()
+            // 头部太长的扫不出 claim，留给全文比；外面放进来的编号不合规、和别篇重了的不认
+            .filter(|n| n.claim.as_deref().is_none_or(|c| c.trim() == claim))
+            .filter_map(|n| Some((n.id.as_deref().filter(|id| id_parts(id).is_some())?, n)))
+            .find(|(id, n)| wanted.is_none_or(|w| w == *id) && same(&n.path, &draft) && notes.iter().filter(|o| o.id.as_deref() == Some(*id)).count() == 1)
     {
+        if let Some(target) = supersedes && !notes.iter().any(|n| n.id.as_deref() == Some(target)) {
+            warnings.push(missing(target));
+        }
         let path = studio.rel(&old.path).ok_or("笔记位置不在 Studio。")?;
-        return Ok(Saved { id: old.id.clone().unwrap(), path, warnings, similar: Vec::new(), changed: Vec::new(), log_id: None });
+        let id = id.to_string();
+        let indexed = studio_index::open(data).and_then(|c| {
+            studio_index::sync(&c, studio, std::slice::from_ref(&path), false, false)?;
+            Ok(c)
+        });
+        drop(guard);
+        let similar = indexed.and_then(|c| similar_to(&c, studio, local, &path)).unwrap_or_else(|e| {
+            eprintln!("笔记没建好索引：{e}");
+            Vec::new()
+        });
+        return Ok(Saved { id, path, warnings, similar, changed: Vec::new(), log_id: None });
     }
     let (id, dropped) = match edit {
         Edit::Save(id) => (id, None),
@@ -352,7 +378,7 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
         }
     };
     if let Some(id) = supersedes && !notes.iter().any(|note| note.id.as_deref() == Some(id)) {
-        warnings.push(format!("找不到 supersedes 指向的笔记 {id}，请核对编号。"));
+        warnings.push(missing(id));
     }
 
     let at = crate::text::now_iso();
@@ -442,17 +468,14 @@ pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, cl
     let log_id = Some(entry.id.clone());
     let indexed = commit_files(data, studio, &dir, &writes, entry, true)?;
     drop(guard);
-    let similar = indexed.map(|c| {
-        let vectors = studio_index::fill(&c, studio, local, Some(&path), false)?;
-        studio_index::similar(&c, studio, &path, vectors)
-    }).transpose().unwrap_or_else(|e| {
+    let similar = indexed.map(|c| similar_to(&c, studio, local, &path)).transpose().unwrap_or_else(|e| {
         eprintln!("笔记没建好索引：{e}");
         None
     }).unwrap_or_default();
     Ok(Saved { id, path, warnings, similar, changed, log_id })
 }
 
-pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str, api_model: Option<&str>) -> Result<(String, String), EditError> {
+pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str, api_model: Option<&str>) -> Result<(String, Option<String>), EditError> {
     if new == old {
         return Err(EditError::Rejected("笔记不能取代自己。".into()));
     }
@@ -469,6 +492,10 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     let text = fs::read_to_string(&note.path).map_err(crate::common::err)?;
     let (head, body) = split_head(&text).map_err(EditError::Rejected)?;
     let mut fields = yaml(head).map_err(EditError::Rejected)?;
+    let path = studio.rel(&note.path).ok_or("笔记位置不在 Studio。")?;
+    if fields["supersedes"].as_str().map(str::trim) == Some(old) {
+        return Ok((path, None));
+    }
     let edits = fields["edits"].as_i64().and_then(|n| n.checked_add(1)).ok_or_else(|| EditError::Rejected("新笔记的 edits 有误，请修正修改次数。".into()))?;
     let at = crate::text::now_iso();
     let title = fields["claim"].as_str().unwrap_or_default().to_string();
@@ -477,13 +504,12 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     hash.insert(Yaml::String("supersedes".into()), Yaml::String(old.into()));
     hash.insert(Yaml::String("edits".into()), Yaml::Integer(edits));
     hash.insert(Yaml::String("updated".into()), Yaml::String(local_minute(&at)?));
-    let path = studio.rel(&note.path).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),
         path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() };
     let writes = [Write { expected: None, old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?) }];
     let log_id = entry.id.clone();
     commit_files(data, studio, &studio.notes(), &writes, entry, true)?;
-    Ok((path, log_id))
+    Ok((path, Some(log_id)))
 }
 
 /// 写到一半崩了留下的暂存放多久以后清掉（留一阵，万一要从里面找回旧版）

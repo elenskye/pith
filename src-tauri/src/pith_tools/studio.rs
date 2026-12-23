@@ -478,9 +478,10 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     markdown.push_str(&format!("---\n\n{summary}\n"));
 
     let changed = old.is_some();
-    // 同一分钟重试可能一字未改，快照没有可撤销的差异。
+    // 除了更新时间一字未改的（回话丢了再存一次）不写，快照也没有可撤销的差异。
+    let settled = |text: &str| text.split_inclusive('\n').filter(|line| !line.starts_with("updated: ")).collect::<String>();
     let mut log_id = None;
-    if !changed || fs::read(&target).map_err(err)? != markdown.as_bytes() {
+    if !changed || settled(&String::from_utf8_lossy(&fs::read(&target).map_err(err)?)) != settled(&markdown) {
         let entry = LogEntry {
             id: new_uid()?,
             at,
@@ -808,7 +809,7 @@ pub(super) fn supersede(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out {
         text: format!("{new} 已标记取代 {old} · `{path}`"),
         data: json!({ "path": path, "new": new, "old": old }),
-    }.with_log(ctx, Some(log_id)))
+    }.with_log(ctx, log_id))
 }
 
 pub(super) fn unsorted_chats(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

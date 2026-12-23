@@ -55,7 +55,7 @@ pub(crate) fn annotations(spec: &ToolSpec) -> serde_json::Value {
     serde_json::json!({
         "readOnlyHint": !writes,
         "destructiveHint": writes && lost,
-        "idempotentHint": !writes || REPEATABLE.contains(&name),
+        "idempotentHint": !writes && !paid(spec) || REPEATABLE.contains(&name),
         "openWorldHint": spec.effects.network,
     })
 }

@@ -1,6 +1,6 @@
 //! 外部客户端的调用日志：谁、从哪来、哪个工具、成没成、为什么、多久。客户端说「没得到确认」时，
 //! 看这里就知道请求到没到 Pith。不记参数、结果和令牌。
-//! 几个进程（App、各家起的 `--mcp`）写同一份：一行一次 `write`，追加模式下不会互相插断。
+//! 几个进程（App、各家起的 `--mcp`）写同一份，靠 `.lock` 排队。
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -31,6 +31,9 @@ fn append(root: &Path, log: Log, row: Value) {
     let dir = root.join("logs");
     let path = dir.join(format!("{name}.jsonl"));
     let done = fs::create_dir_all(&dir).and_then(|()| {
+        // 换文件和追加要一起锁住，不然两个进程同时换会盖掉旧的那份
+        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock"))?;
+        lock.lock()?;
         if fs::metadata(&path).is_ok_and(|m| m.len() > MAX) {
             fs::rename(&path, dir.join(format!("{name}.old.jsonl")))?;
         }
@@ -76,6 +79,11 @@ pub(super) fn call(root: &Path, client: &Client, origin: Origin, tool: &str, sin
     }
     row.insert("ms".into(), (since.elapsed().as_millis() as u64).into());
     append(root, Log::Calls, row.into());
+}
+
+/// 云端办完了，回话送不出去
+pub(super) fn lost(root: &Path, rpc: &str, reason: &str) {
+    append(root, Log::Calls, json!({ "at": now_iso(), "pid": std::process::id(), "from": "cloud", "event": "reply_lost", "reason": short(&format!("{rpc}：{reason}")) }));
 }
 
 /// 云端入口没放进来的一次请求
