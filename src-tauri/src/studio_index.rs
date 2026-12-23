@@ -278,6 +278,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         }
     }
     let mut renamed_old = std::collections::HashSet::new();
+    let mut owners = None;
     for (rel, (path, meta)) in files {
         let kind = kind(&rel).unwrap_or_default();
         let ppt = is_ppt(&rel);
@@ -299,8 +300,10 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             let Some(before) = old.get(&rel) else { continue };
             lab = Some(crate::lab::net::Words { id: before.note.clone(), title: String::new(), body: String::new(), links: Vec::new() });
         }
-        if let Some(lab) = &mut lab && let Some(id) = &lab.id && crate::lab::twins::taken(&tx, studio, id, &rel)? {
-            lab.id = None;
+        // 一个编号只记一份：没换成编号的副本先空着
+        if let Some(lab) = &mut lab && let Some(id) = &lab.id {
+            if owners.is_none() { owners = Some(crate::lab::twins::owners(&tx, studio)?); }
+            if owners.as_ref().and_then(|o| o.get(id)).is_some_and(|name| Some(name.as_str()) != crate::lab::net::folder(&rel)) { lab.id = None; }
         }
         let size = meta.len() as i64;
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_nanos().to_string()).unwrap_or_default();

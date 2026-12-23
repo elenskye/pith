@@ -13,6 +13,7 @@ import { CompactMark, LiveReply, Refs, Reply, YouLine } from "@/chat/Reply";
 import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
+import { oneAtATime } from "@/chat/turn";
 import { isChangeCard } from "@/chat/change";
 import { citesOf } from "@/chat/numbers";
 import { BookHost } from "@/concept/Book";
@@ -113,23 +114,20 @@ function ConvThread({ uid }: { uid: string }) {
   if (live?.ask) held.current = live.ask;
   else if (live || !running) held.current = null;
   const card = live?.ask ?? (running ? held.current : (chat.data?.pending ?? null));
-  const [answering, setAnswering] = useState(false);
-  const answer = async (a: AskAnswer | ChangeAnswer) => {
-    if (!card) return;
-    setAnswering(true);
-    try {
-      if (!live?.ask) qc.removeQueries({ queryKey: ["chatLive", uid] });
-      const next = await api.chatAnswer(uid, a, card.id);
-      held.current = null;
-      // 下一次问到哪了之前先把卡收掉（不然这 0.2 秒里还能再交一次）
-      qc.setQueryData<ChatLive | null>(["chatLive", uid], (l) => (l ? { ...l, ask: null } : l));
-      qc.setQueryData(["chat", uid], next);
-    } catch (e) {
-      nav.say(String(e));
-    } finally {
-      setAnswering(false);
-    }
+  const [turning, setTurning] = useState(false);
+  const [turn] = useState(() => oneAtATime(setTurning));
+  const act = (run: () => Promise<void>) => {
+    if (!busy) void turn(run).catch((e) => nav.say(String(e)));
   };
+  const answer = (a: AskAnswer | ChangeAnswer) => act(async () => {
+    if (!card) return;
+    if (!live?.ask) qc.removeQueries({ queryKey: ["chatLive", uid] });
+    const next = await api.chatAnswer(uid, a, card.id);
+    held.current = null;
+    // 下一次问到哪了之前先把卡收掉（不然这 0.2 秒里还能再交一次）
+    qc.setQueryData<ChatLive | null>(["chatLive", uid], (l) => (l ? { ...l, ask: null } : l));
+    qc.setQueryData(["chat", uid], next);
+  });
   // ASK 卡比输入框高：正文底下让出卡片那么高，卡片出来时滚到底（不挡住回答）
   const [dock, setDock] = useState(0);
   const dockRef = useRef<ResizeObserver | null>(null);
@@ -166,38 +164,26 @@ function ConvThread({ uid }: { uid: string }) {
     void qc.invalidateQueries({ queryKey: ["chats"] });
   };
   // 重答、换着看几版（2.0.0 第 10 期）
-  const retry = async (position: number, text: string | null = null) => {
-    try {
-      qc.removeQueries({ queryKey: ["chatLive", uid] });
-      qc.setQueryData(["chat", uid], await api.chatRetry(uid, position, text));
-      void qc.invalidateQueries({ queryKey: ["chats"] });
-    } catch (e) {
-      nav.say(String(e));
-    }
-  };
-  const variant = async (position: number) => {
-    try {
-      qc.setQueryData(["chat", uid], await api.chatVariant(uid, position));
-      void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
-    } catch (e) {
-      nav.say(String(e));
-    }
-  };
+  const retry = (position: number, text: string | null = null) => act(async () => {
+    qc.removeQueries({ queryKey: ["chatLive", uid] });
+    qc.setQueryData(["chat", uid], await api.chatRetry(uid, position, text));
+    void qc.invalidateQueries({ queryKey: ["chats"] });
+  });
+  const variant = (position: number) => act(async () => {
+    qc.setQueryData(["chat", uid], await api.chatVariant(uid, position));
+    void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
+  });
   // 输入框下面的预设（2.0.0 第 15 期）：只这段对话；null 跟回默认（选默认预设也是 null）
   const effective = c.preset && c.preset === c.presetEffective ? c.presetEffective : fallback || c.presetEffective;
   const shown = presetShown({ override: c.preset ?? null, fallback, effective });
-  const setPreset = async (preset: string | null) => {
-    try {
-      qc.setQueryData(["chat", uid], await api.chatSetPreset(uid, preset));
-      void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
-    } catch (e) {
-      nav.say(String(e));
-    }
-  };
+  const setPreset = (preset: string | null) => act(async () => {
+    qc.setQueryData(["chat", uid], await api.chatSetPreset(uid, preset));
+    void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
+  });
   const offset = c.messages.length - rest.length;
   // 这一支里每个号对着的那一段（摘要里的 [n] 点开用；号整段对话连着编，2.0.3）
   const cites = citesOf(c.messages);
-  const locked = running || busy || answering;
+  const locked = running || busy || turning;
   const remove = async () => {
     const ok = await ui.confirm({ title: "删掉这段对话？", message: "不能撤销", confirm: "删掉", danger: true });
     if (!ok) return;
@@ -244,13 +230,13 @@ function ConvThread({ uid }: { uid: string }) {
             return (
               <Fragment key={m.position}>
                 {m.author === "you" ? (
-                  <YouLine body={m.body} onEdit={editable ? (t) => void retry(m.position, t) : undefined} />
+                  <YouLine body={m.body} onEdit={editable ? (t) => retry(m.position, t) : undefined} />
                 ) : (
                   <Reply
                     msg={m}
                     conv={uid}
                     first={!c.skill && offset + i <= 1}
-                    retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null}
+                    retry={you ? { you, busy: locked, onRetry: retry, onVariant: variant } : null}
                     again={offersAgain(i, rest.length, running, m.body.rebuttals) ? { busy: locked, onAgain: () => void send({ text: AGAIN, command: null, refs: [] }) } : undefined}
                   />
                 )}
@@ -262,10 +248,10 @@ function ConvThread({ uid }: { uid: string }) {
         </div>
       </div>
       <div className="composer-wrap" ref={watchDock}>
-        {card && (isChangeCard(card) ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />)}
+        {card && (isChangeCard(card) ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={answer} busy={turning || busy} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={answer} busy={turning || busy} />)}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
-        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} onStop={running ? stop : undefined} project={project} current={uid} />}
-        <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => void setPreset(homePick(id, fallback)), onReset: () => void setPreset(null) }} project={{ value: projectUid }} running={running} />
+        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || turning} onSend={send} onStop={running ? stop : undefined} project={project} current={uid} />}
+        <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => setPreset(homePick(id, fallback)), onReset: () => setPreset(null) }} project={{ value: projectUid }} running={running} />
       </div>
       <SidePanel uid={uid} wide={!!c.skill} screen={screenEl} dock={dockEl} />
     </div>

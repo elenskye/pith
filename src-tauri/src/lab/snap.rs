@@ -7,11 +7,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::spec::{self, Kind, Spec, Values};
-use super::{Draft, LabError, Pair, check};
+use super::{Draft, LabError, Pair, check, twins};
 use crate::Studio;
 use crate::local::LocalModels;
 use crate::notes::{self, Edit, EditError, Saved, markdown};
 
+const COPIED: &str = "复制的实验还没换好编号，等一会再存。";
 const BROKEN: &str = "这个实验没过检查，修好再来。";
 
 #[derive(Debug, Serialize)]
@@ -64,6 +65,9 @@ fn label(title: &str) -> String {
 /// 存一篇。`name` 是磁盘上的名字，`rev` 是界面上开着的那一份；`values`、`step`、`round` 是外壳交回的（用不到的那两个不看）
 pub(super) fn save(data: &Path, studio: &Studio, (name, rev): (&str, &str), insight: &str, values: &Value, (step, round): (Option<u64>, Option<u64>), local: &LocalModels) -> Result<Saved, LabError> {
     let spec = with_id(data, studio, name, rev)?;
+    if twins::owners_now(studio)?.get(&spec.id).is_some_and(|first| first != name) {
+        return Err(LabError::Invalid(COPIED.into()));
+    }
     let given = values.as_object().ok_or(LabError::Stale)?;
     if given.keys().any(|id| spec.param(id).is_none()) {
         return Err(LabError::Stale);

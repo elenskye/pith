@@ -118,10 +118,14 @@ pub(super) fn open(data: &Path, studio: &Studio, name: &str, cancel: &AtomicBool
     Ok(LabDoc { name, rev, title, goal, spec, canvas, problems })
 }
 
-/// `spec`：声明的原文，题目和编号从里面取（记下编号，改了名旧链接还找得到）
-fn entry(name: &str, folder: &str, spec: Option<&str>, action: &str) -> Result<LogEntry, String> {
-    let title = or_name(word(spec, "title"), folder);
-    let id = spec.and_then(|t| serde_json::from_str(t).ok()).and_then(|spec| net::id_of(&spec));
+/// 记下编号，改了名旧链接还找得到；声明写坏了的记最后可信的那个，认不准的不做
+fn entry(data: &Path, studio: &Studio, name: &str, folder: &str, action: &str) -> Result<LogEntry, String> {
+    let spec = spec_text(studio, folder);
+    let title = or_name(word(spec.as_deref(), "title"), folder);
+    let id = match spec.map(|text| super::kept_id(data, studio, folder, &text)).transpose() {
+        Err(LabError::Invalid(_)) => return Err(UNKNOWN.into()),
+        id => id.map_err(said)?.flatten(),
+    };
     Ok(LogEntry {
         id: crate::common::new_uid()?, at: crate::text::now_iso(), action: action.into(), kind: "lab".into(),
         path: rel(name, check::SPEC), note: id, title, client: "pith".into(), model: String::new(),
@@ -190,7 +194,7 @@ pub(super) fn rename(data: &Path, studio: &Studio, name: &str, to: &str, seen: &
         return Ok(name);
     }
     vacate(studio, &name, to)?;
-    let mut log = entry(to, &name, spec_text(studio, &name).as_deref(), "rename")?;
+    let mut log = entry(data, studio, to, &name, "rename")?;
     for (file, hash) in hashes(studio, &name) {
         log.hashes.insert(rel(&name, file), None);
         log.hashes.insert(rel(to, file), Some(hash));
@@ -233,7 +237,7 @@ pub(super) fn remove(data: &Path, studio: &Studio, name: &str, seen: &str) -> Re
     let Some(name) = find(studio, name)? else { return Ok(()) };
     same(studio, &name, seen)?;
     let mut journal = notes::log::open(studio)?;
-    let mut log = entry(&name, &name, spec_text(studio, &name).as_deref(), "delete")?;
+    let mut log = entry(data, studio, &name, &name, "delete")?;
     log.hashes = [check::SPEC, CANVAS].map(|file| (rel(&name, file), None)).into();
     let dir = studio.lab().join(&name);
     // 拍不成照样删：东西还在废纸篓

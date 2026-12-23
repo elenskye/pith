@@ -534,7 +534,7 @@ fn old_names_outlive_the_rotating_log() {
     assert_eq!(names["Maps/旧"], "Maps/新");
 }
 
-/// 轮转以后：合并照记下的编号认，撤了的不认；让出去的名字记得给过谁；只剩归档的当过期；看撤没撤过不读归档
+/// 轮转以后：合并照记下的编号认，撤了的不认；让出去的名字记得给过谁；只剩归档的当过期，撤过的还算撤过
 #[test]
 fn what_the_archive_keeps() {
     let dir = temp_dir("notes-log-archive");
@@ -564,7 +564,17 @@ fn what_the_archive_keeps() {
     assert_eq!(entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["move", "reuse", "m1", "m2", "u2"]);
     let names = log::aliases(&entries, |now| match now { log::Now::Id("a") => Some("甲"), _ => None });
     assert_eq!((names.get("b"), names.get("Notes/b"), names.get("c"), names.get("Notes/c"), names.get("Notes/旧")), (Some(&"甲"), Some(&"甲"), None, None, None));
-    assert!(log::undone(&studio).unwrap().is_empty());
+    assert!(log::undone(&studio).unwrap().contains("m2"), "对话里那一行照旧是撤过的");
+    // 早先的合并没记被并的编号，两行分在两份日志里：轮转之前补上，坏行不动
+    let pad = format!("{}\n", json!({ "pad": "x".repeat(5 * 1024 * 1024) }));
+    fs::write(pith.join("log.1.jsonl"), line("saved", "save", "d", json!({ "path": "Notes/丁.md", "hashes": { "Notes/丁.md": 1 } }))).unwrap();
+    fs::write(pith.join("log.jsonl"), line("m3", "merge", "a", json!({ "path": "Notes/甲.md", "hashes": { "Notes/甲.md": 1, "Notes/丁.md": null } })) + &pad).unwrap();
+    log::open(&studio).unwrap();
+    assert!(fs::read_to_string(pith.join("log.1.jsonl")).unwrap().ends_with(&pad));
+    let entries = log::entries(&studio).unwrap();
+    assert!(entries.iter().all(|e| e.id != "saved"));
+    let names = log::aliases(&entries, |now| match now { log::Now::Id("a") => Some("甲"), _ => None });
+    assert_eq!(names.get("d"), Some(&"甲"));
     drop(_guard);
     assert_eq!(log_undo(&dir, &studio, "m1").unwrap_err(), log::MISSING_LOG);
 }

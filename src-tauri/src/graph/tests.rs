@@ -435,7 +435,17 @@ fn old_names_lead_to_where_things_are_now() {
     std::fs::remove_dir_all(studio.root.join("Reports/旧报告")).unwrap();
     crate::studio_index::sync(&c, &studio, &["Reports".into()], true, false).unwrap();
     let files = studio_files(&c, &studio).unwrap();
-    assert_eq!(Names::new(&files).with_log(&log::entries(&studio).unwrap()).wiki("Reports/旧报告"), None);
+    let old = || Names::new(&files).with_log(&log::entries(&studio).unwrap()).wiki("Reports/旧报告");
+    assert_eq!(old(), None);
+    // 日志轮转掉以后也一样
+    let _guard = crate::notes::WriteGuard::take(&studio).unwrap();
+    for _ in 0..2 {
+        let mut file = log::open(&studio).unwrap();
+        std::io::Write::write_all(&mut file, format!("{}\n", serde_json::json!({ "pad": "x".repeat(5 * 1024 * 1024) })).as_bytes()).unwrap();
+    }
+    log::open(&studio).unwrap();
+    assert!(!std::fs::read_to_string(studio.root.join(".pith/log.1.jsonl")).unwrap().contains("旧报告"), "轮转过了");
+    assert_eq!(old(), None);
 }
 
 /// 没了的和新来的认不准是不是一份：不猜，照一删一建记

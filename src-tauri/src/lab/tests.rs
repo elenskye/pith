@@ -742,6 +742,11 @@ fn repairing_a_broken_declaration_keeps_its_id() {
     let repair = || home.write(name, Some(&spec), None, Some(&read(&home.data, &home.studio, name, &GO).unwrap().rev));
     damage("{ 写坏了");
     assert_eq!(repair().unwrap().id, done.id);
+    // 坏着的时候改过名
+    damage("{ 还坏着");
+    home.rename(name, "renamed").unwrap();
+    home.rename("renamed", name).unwrap();
+    assert_eq!(repair().unwrap().id, done.id);
     // 索引重建过
     damage("{ 又写坏了");
     crate::studio_index::open(&home.data).unwrap().execute("DELETE FROM search.studio_files", []).unwrap();
@@ -758,6 +763,7 @@ fn repairing_a_broken_declaration_keeps_its_id() {
     home.put("moved", Some(&good), Some(SAMPLES[0].2));
     home.put(name, Some("{ 坏的"), None);
     refused();
+    assert_eq!(home.rename(name, "renamed").unwrap_err(), "认不出是哪个实验，请在访达里处理。");
     assert_eq!(home.file(name, "spec.json").as_deref(), Some("{ 坏的"));
 }
 

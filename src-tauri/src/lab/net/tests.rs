@@ -550,6 +550,11 @@ fn a_copy_that_was_not_renumbered_never_becomes_the_original() {
     })));
     watch("WonderLab");
     assert_eq!((desk.lab_id("A Copy"), indexed("A Copy"), indexed(TUNE)), (id.clone(), None, Some(id.clone())));
+    // 还没换成：打得开，存不了快照，按编号读到的是原来那份
+    assert!(commands::open(&desk.data, &desk.studio, "A Copy", &AtomicBool::new(false)).unwrap().problems.is_empty());
+    assert!(matches!(desk.snap("A Copy", "占比一样就不反", json!({}), None, None), Err(LabError::Invalid(e)) if e.contains("还没换好")));
+    desk.snap(TUNE, "占比一样就不反", json!({}), None, None).unwrap();
+    assert_eq!(desk.tool("pith_read", json!({ "target": id })).unwrap().data["path"], format!("WonderLab/{TUNE}/spec.json"));
     watch("WonderLab");
     assert_eq!((desk.lab_id(TUNE), indexed(TUNE)), (id.clone(), Some(id.clone())));
     let new = desk.lab_id("A Copy");
@@ -568,6 +573,38 @@ fn a_copy_that_was_not_renumbered_never_becomes_the_original() {
     watch("WonderLab");
     assert_eq!(desk.lab_id("Zed"), id);
     assert_ne!(desk.lab_id("A Copy"), id);
+}
+
+/// 复制以后索引重建，本机 MCP 先同步、App 后盯盘；或原来那份的声明这时读不出、后来修好：换号的总是副本
+#[test]
+fn the_original_keeps_its_id_whoever_syncs_first() {
+    for damaged in [false, true] {
+        let desk = desk("lab-net-twins-order");
+        let id = desk.lab(TUNE, |_| {}).id;
+        let old = desk.text(&format!("WonderLab/{TUNE}/spec.json"));
+        desk.put("WonderLab/A Copy/spec.json", &old);
+        desk.put(&format!("WonderLab/A Copy/{CANVAS}"), &desk.text(&format!("WonderLab/{TUNE}/{CANVAS}")));
+        let watch = || {
+            let _guard = notes::WriteGuard::take(&desk.studio).unwrap();
+            desk.state.with_db(|c| super::super::twins::part_ways(&desk.data, c, &desk.studio)).unwrap();
+            desk.sync(&studio_index::TREES, true);
+        };
+        if damaged {
+            desk.put(&format!("WonderLab/{TUNE}/spec.json"), &" ".repeat(spec::SPEC_BYTES + 1));
+        }
+        desk.state.with_db(|c| Ok(c.execute("DELETE FROM search.studio_files", []).unwrap())).unwrap();
+        desk.sync(&studio_index::TREES, true);
+        if damaged {
+            watch();
+            assert_eq!(desk.lab_id("A Copy"), id, "原来那份读不出，谁也不换");
+            desk.put(&format!("WonderLab/{TUNE}/spec.json"), &old);
+        }
+        watch();
+        assert_eq!(desk.text(&format!("WonderLab/{TUNE}/spec.json")), old);
+        assert_ne!(desk.lab_id("A Copy"), id);
+        let by: String = desk.state.with_db(|c| Ok(c.query_row("SELECT group_concat(path) FROM search.studio_files WHERE note = ?1", [&id], |r| r.get(0)).unwrap())).unwrap();
+        assert_eq!(by, format!("WonderLab/{TUNE}/spec.json"));
+    }
 }
 
 /// 没换成号的副本留到最后、原来那份删了：编号这时归它
@@ -604,6 +641,9 @@ fn a_reused_name_dies_with_its_last_owner() {
     assert_eq!(find(&desk.studio, "Shared").unwrap().as_deref(), Some("Beta"));
     desk.remove("Beta");
     assert_eq!(find(&desk.studio, "Shared").unwrap(), None);
+    // 写明了实验的，不和同名的笔记抢
+    desk.put(&format!("Notes/{TUNE}.md"), "---\nid: n-20261201-0001\nclaim: 一\n---\n");
+    desk.sync(&["Notes"], false);
     assert_eq!((find(&desk.studio, TUNE).unwrap(), find(&desk.studio, &a).unwrap(), find(&desk.studio, &b).unwrap()), (Some("Alpha".into()), Some("Alpha".into()), None));
 }
 

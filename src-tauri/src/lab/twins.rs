@@ -32,53 +32,56 @@ fn text(studio: &Studio, name: &str) -> Option<String> {
     part(studio, name, check::SPEC, spec::SPEC_BYTES).ok().flatten()
 }
 
-/// 这个编号索引里已经记给了别的实验，那份还在、还是这个编号：一个编号只记一份，没换成编号的副本分得出来
-pub(crate) fn taken(c: &Connection, studio: &Studio, id: &str, rel: &str) -> Result<bool, String> {
-    let mut st = c.prepare_cached("SELECT path FROM search.studio_files WHERE root = ?1 AND kind = 'lab' AND note = ?2 AND path <> ?3").map_err(err)?;
-    let rows = st.query_map([studio.root.to_string_lossy().as_ref(), id, rel], |r| r.get::<_, String>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
-    if rows.is_empty() {
-        return Ok(false);
-    }
-    // 名字照磁盘上的认：只改大小写的改名，旧路径也 stat 得到
-    let names = super::names(studio).map_err(|e| format!("{e:?}"))?;
-    Ok(rows.iter().filter_map(|path| net::folder(path)).filter(|name| names.iter().any(|n| n == name))
-        // 写坏了的，索引记的编号照旧算它的
-        .any(|name| text(studio, name).is_some_and(|t| net::words(&t).is_none_or(|w| w.id.as_deref() == Some(id)))))
-}
-
-/// 索引里没有的，照日志从第一次用这个编号的那份一路跟改名
-fn first_known(studio: &Studio, id: &str) -> Result<Option<String>, String> {
-    let mut home: Option<String> = None;
-    for entry in notes::log::entries(studio)?.iter().filter(|e| e.kind == "lab" && e.note.as_deref() == Some(id)) {
-        if home.is_none() || entry.hashes.iter().any(|(path, hash)| hash.is_none() && net::folder(path) == home.as_deref()) {
-            home = net::folder(&entry.path).map(str::to_string);
+/// 声明里写着的每个编号归哪个实验。换号、索引、存快照、按编号读都问这一处：先看日志，从第一次用它的那份一路跟着改名；
+/// 再看索引里先记的；两处都没有的，照路径。认出的那份声明暂时读不出，照旧归它
+pub(crate) fn owners(c: &Connection, studio: &Studio) -> Result<BTreeMap<String, String>, String> {
+    let (mut same, mut broken) = (BTreeMap::<String, Vec<String>>::new(), Vec::new());
+    for name in super::names(studio).map_err(|e| format!("{e:?}"))? {
+        match part(studio, &name, check::SPEC, spec::SPEC_BYTES).map(|text| text.map(|t| net::words(&t))) {
+            Ok(Some(Some(words))) => if let Some(id) = words.id { same.entry(id).or_default().push(name) },
+            Ok(None) => {}
+            Ok(Some(None)) | Err(_) => broken.push(name),
         }
     }
-    Ok(home)
+    if broken.is_empty() && same.values().all(|names| names.len() == 1) {
+        return Ok(same.into_iter().filter_map(|(id, mut names)| Some((id, names.pop()?))).collect());
+    }
+    let log = notes::log::entries(studio)?;
+    let mut homes: BTreeMap<&str, &str> = BTreeMap::new();
+    for entry in log.iter().filter(|e| e.kind == "lab") {
+        let Some(id) = entry.note.as_deref() else { continue };
+        if homes.get(id).is_none_or(|home| entry.hashes.iter().any(|(path, hash)| hash.is_none() && net::folder(path) == Some(home))) {
+            match net::folder(&entry.path).filter(|_| entry.hashes.get(&entry.path) != Some(&None)) {
+                Some(name) => homes.insert(id, name),
+                None => homes.remove(id),
+            };
+        }
+    }
+    let mut st = c.prepare("SELECT note, path FROM search.studio_files WHERE root = ?1 AND kind = 'lab' ORDER BY rowid").map_err(err)?;
+    let known = st.query_map([studio.root.to_string_lossy()], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<Vec<(Option<String>, String)>, _>>().map_err(err)?;
+    Ok(same.into_iter().map(|(id, names)| {
+        let indexed = |note: Option<&str>| known.iter().filter(|row| row.0.as_deref() == note).filter_map(|(_, path)| net::folder(path)).collect::<Vec<_>>();
+        let first = homes.get(id.as_str()).copied().into_iter().chain(indexed(Some(&id))).find(|name| names.iter().chain(&broken).any(|n| n == name))
+            // 空着编号的早认出是副本
+            .or_else(|| names.iter().map(String::as_str).find(|name| !indexed(None).contains(name))).unwrap_or(&names[0]).to_string();
+        (id, first)
+    }).collect())
 }
 
-/// 盯盘在更新索引之前做，持有写锁：索引里还是复制之前的样子，看得出哪份先在。
-/// 改名的只剩一份，不会到这里。两处都没记过的才照路径
+/// 同上，索引自己开
+pub(super) fn owners_now(studio: &Studio) -> Result<BTreeMap<String, String>, super::LabError> {
+    let data = studio.data.as_deref().ok_or_else(|| super::LabError::Failed("没有索引。".into()))?;
+    crate::studio_index::open(data).and_then(|c| owners(&c, studio)).map_err(super::LabError::Failed)
+}
+
+/// 盯盘在更新索引之前做，持有写锁
 pub(crate) fn part_ways(data: &Path, c: &Connection, studio: &Studio) -> Result<(), String> {
-    let mut same: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for lab in super::list(studio).map_err(|e| format!("{e:?}"))?.into_iter().filter(|lab| crate::common::is_uid(&lab.id)) {
-        same.entry(lab.id).or_default().push(lab.name);
-    }
-    for (id, names) in same.into_iter().filter(|(_, names)| names.len() > 1) {
-        let known: Vec<String> = {
-            let mut st = c.prepare("SELECT path FROM search.studio_files WHERE root = ?1 AND kind = 'lab' AND note = ?2 ORDER BY rowid").map_err(err)?;
-            let rows = st.query_map([studio.root.to_string_lossy().as_ref(), &id], |r| r.get(0)).map_err(err)?;
-            rows.collect::<Result<_, _>>().map_err(err)?
-        };
-        let here = |name: &String| names.contains(name);
-        let first = match known.iter().filter_map(|path| net::folder(path)).map(str::to_string).find(here) {
-            Some(name) => name,
-            None => first_known(studio, &id)?.filter(here).unwrap_or_else(|| names[0].clone()),
-        };
-        for name in names.iter().filter(|name| **name != first) {
-            if let Err(e) = renumber(data, studio, &id, &first, name) {
-                eprintln!("复制的实验没换成编号 {name}：{e}");
-            }
+    let owners = owners(c, studio)?;
+    for lab in super::list(studio).map_err(|e| format!("{e:?}"))? {
+        if let Some(first) = owners.get(&lab.id).filter(|first| **first != lab.name)
+            && let Err(e) = renumber(data, studio, &lab.id, first, &lab.name)
+        {
+            eprintln!("复制的实验没换成编号 {}：{e}", lab.name);
         }
     }
     Ok(())

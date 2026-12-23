@@ -94,15 +94,16 @@ pub(crate) fn find(studio: &Studio, name: &str) -> Result<Option<String>, LabErr
     if let Some(name) = super::actual(studio, name)? && super::part(studio, &name, check::SPEC, spec::SPEC_BYTES).is_ok_and(|p| p.is_some()) {
         return Ok(Some(name));
     }
-    let labs = super::list(studio)?;
-    if let Some(lab) = labs.iter().find(|l| l.id == name) {
-        return Ok(Some(lab.name.clone()));
+    let owners = super::twins::owners_now(studio)?;
+    if let Some(name) = owners.get(name) {
+        return Ok(Some(name.clone()));
     }
-    let old = notes::log::aliases(&notes::log::entries(studio)?, |now| match now {
-        notes::log::Now::Id(id) => labs.iter().find(|l| l.id == id).map(|l| l.name.clone()),
+    let mut old = notes::log::aliases(&notes::log::entries(studio)?, |now| match now {
+        notes::log::Now::Id(id) => owners.get(id).cloned(),
         notes::log::Now::Folder(_) => None,
     });
-    Ok(old.get(name).cloned())
+    // 光一个名字的，后来的同名笔记会占住
+    Ok(old.remove(&format!("{TREE}/{name}")))
 }
 
 fn dial(dial: &Dial) -> String {

@@ -106,6 +106,59 @@ fn moved(entry: &LogEntry) -> bool {
     entry.action == "rename" || (entry.hashes.values().any(Option::is_none) && entry.hashes.values().any(Option::is_some))
 }
 
+/// 这条说明哪个位置有东西用着。报告按文件删，看不出整份没了，不算
+fn place(entry: &LogEntry) -> Option<&str> {
+    match entry.kind.as_str() {
+        "report" if gone(entry) => None,
+        "map" | "report" => Some(folder_of(&entry.path)),
+        _ => Some(&entry.path),
+    }
+}
+
+fn gone(entry: &LogEntry) -> bool {
+    !entry.hashes.is_empty() && entry.hashes.values().all(Option::is_none)
+}
+
+/// 早先的合并没记被并的编号，照它的路径上一次归谁认：哪条合并，并掉的是谁
+fn guessed(log: &[LogEntry]) -> HashMap<&str, &str> {
+    let (mut owner, mut out) = (HashMap::new(), HashMap::new());
+    for entry in log.iter().filter(|e| e.kind == "note") {
+        let Some(id) = entry.note.as_deref() else { continue };
+        if entry.action == "merge" && entry.merged.is_none() {
+            let gone = entry.hashes.iter().filter(|(_, hash)| hash.is_none());
+            out.extend(gone.filter_map(|(path, _)| owner.get(path.as_str())).filter(|old| **old != id).map(|old| (entry.id.as_str(), *old)));
+        }
+        owner.insert(entry.path.as_str(), id);
+    }
+    out
+}
+
+/// 更早那份盖掉以后就认不出了：先把认得出的补进去，坏行原样留着
+fn fill_merged(dir: &Path) -> Result<(), String> {
+    let mut all = Vec::new();
+    for name in [MOVED, OLD, LOG] {
+        read_into(&dir.join(name), &mut all)?;
+    }
+    let guessed = guessed(&all);
+    for path in [OLD, LOG].map(|name| dir.join(name)) {
+        let (mut out, mut filled) = (Vec::new(), false);
+        for line in fs::read(&path).unwrap_or_default().split_inclusive(|b| *b == b'\n') {
+            match serde_json::from_slice::<LogEntry>(line).ok().and_then(|e| Some((guessed.get(e.id.as_str())?.to_string(), e))) {
+                Some((old, entry)) => {
+                    serde_json::to_writer(&mut out, &LogEntry { merged: Some(old), ..entry }).map_err(crate::common::err)?;
+                    out.push(b'\n');
+                    filled = true;
+                }
+                None => out.extend(line),
+            }
+        }
+        if filled {
+            crate::maps::package::write_atomic(&path, &out)?;
+        }
+    }
+    Ok(())
+}
+
 /// 更早那份日志就要被盖掉：把里面挪过位置的收进 [`MOVED`]，连同撤掉它们的、腾出来的位置后来又给了谁（只留最后一条）。
 /// 停在半路再来一次不会重
 fn keep_moved(dir: &Path) -> Result<(), String> {
@@ -115,10 +168,11 @@ fn keep_moved(dir: &Path) -> Result<(), String> {
     let (mut moves, mut left) = (HashSet::new(), HashSet::new());
     for entry in kept.iter().chain(&old).filter(|e| moved(e)) {
         moves.insert(entry.id.clone());
-        left.extend(entry.hashes.iter().filter(|(_, hash)| hash.is_none()).map(|(path, _)| path.clone()));
+        left.extend(entry.hashes.iter().filter(|(_, hash)| hash.is_none())
+            .map(|(path, _)| if matches!(entry.kind.as_str(), "map" | "report") { folder_of(path) } else { path }.to_string()));
     }
     old.reverse();
-    old.retain(|e| moves.contains(&e.id) || e.undoes.as_ref().is_some_and(|id| moves.contains(id)) || left.remove(&e.path));
+    old.retain(|e| moves.contains(&e.id) || e.undoes.as_ref().is_some_and(|id| moves.contains(id)) || place(e).is_some_and(|path| left.remove(path)));
     old.reverse();
     if old.is_empty() {
         return Ok(());
@@ -158,22 +212,10 @@ fn folder_move(entry: &LogEntry) -> Option<(&str, &str)> {
 /// 一个名字先后给过几份的，归最后那份，那份没了就谁也不归；连着改几次一路接上。`now` 交回现在的那份，不在了是 `None`
 pub(crate) fn aliases<T: Clone>(log: &[LogEntry], now: impl Fn(Now<'_>) -> Option<T>) -> HashMap<String, T> {
     let undone: HashSet<&str> = log.iter().filter(|e| e.action == "undo").filter_map(|e| e.undoes.as_deref()).collect();
+    let guessed = guessed(log);
     let log: Vec<_> = log.iter().filter(|e| e.action != "merge" || !undone.contains(e.id.as_str())).collect();
-    // 早先的合并没记被并的编号，照它的路径上一次归谁认
-    let (mut owner, mut merged) = (HashMap::new(), HashMap::new());
-    for entry in log.iter().filter(|e| e.kind == "note") {
-        let Some(id) = entry.note.as_deref() else { continue };
-        if entry.action == "merge" && let Some(old) = &entry.merged {
-            merged.insert(old.as_str(), id);
-        } else if entry.action == "merge" {
-            for (path, _) in entry.hashes.iter().filter(|(_, hash)| hash.is_none()) {
-                if let Some(old) = owner.get(path.as_str()).filter(|old| **old != id) {
-                    merged.insert(*old, id);
-                }
-            }
-        }
-        owner.insert(entry.path.as_str(), id);
-    }
+    let merged: HashMap<&str, &str> = log.iter().filter(|e| e.action == "merge")
+        .filter_map(|e| Some((e.merged.as_deref().or_else(|| guessed.get(e.id.as_str()).copied())?, e.note.as_deref()?))).collect();
     let by_id = |id: &str| {
         let mut id = id;
         for _ in 0..=merged.len() {
@@ -225,13 +267,10 @@ pub(crate) fn aliases<T: Clone>(log: &[LogEntry], now: impl Fn(Now<'_>) -> Optio
                     put(from, from, &current.and_then(|name| now(Now::Folder(name))));
                     continue;
                 }
-                let gone = !entry.hashes.is_empty() && entry.hashes.values().all(Option::is_none);
-                let folder = folder_of(&entry.path);
-                if entry.kind == "map" && gone {
-                    names.insert(folder, None);
+                if entry.kind == "map" && gone(entry) {
+                    names.insert(folder_of(&entry.path), None);
                 }
-                // 报告按文件删，看不出整份没了
-                if entry.kind == "map" || !gone {
+                if let Some(folder) = place(entry) {
                     let bare = folder.strip_suffix(".md").unwrap_or(folder);
                     put(bare, bare, &now(Now::Folder(folder)));
                 }
@@ -245,14 +284,16 @@ pub(crate) fn aliases<T: Clone>(log: &[LogEntry], now: impl Fn(Now<'_>) -> Optio
     out.into_iter().filter_map(|(name, to)| Some((name, to?))).collect()
 }
 
-/// 撤过的那几条的编号。界面每次交回对话都要，只取两列；收进 [`MOVED`] 的早就撤不了，不看
+/// 撤过的那几条的编号。界面每次交回对话都要，只取两列
 pub(crate) fn undone(studio: &Studio) -> Result<HashSet<String>, String> {
     #[derive(Deserialize)]
     struct Undo {
         action: String,
         undoes: Option<String>,
     }
-    Ok(recent::<Undo>(studio)?.into_iter().filter(|e| e.action == "undo").filter_map(|e| e.undoes).collect())
+    let mut rows = recent::<Undo>(studio)?;
+    read_into(&studio.root.join(".pith").join(MOVED), &mut rows)?;
+    Ok(rows.into_iter().filter(|e| e.action == "undo").filter_map(|e| e.undoes).collect())
 }
 
 /// 还没轮转掉的
@@ -285,7 +326,7 @@ pub(crate) fn open(studio: &Studio) -> Result<File, String> {
     let path = dir.join(LOG);
     if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > ROTATE_AT)
         && !fs::symlink_metadata(dir.join(OLD)).is_ok_and(|m| m.is_symlink() || m.is_dir())
-        && let Err(e) = keep_moved(&dir).and_then(|()| fs::rename(&path, dir.join(OLD)).map_err(crate::common::err))
+        && let Err(e) = fill_merged(&dir).and_then(|()| keep_moved(&dir)).and_then(|()| fs::rename(&path, dir.join(OLD)).map_err(crate::common::err))
     {
         eprintln!("Studio 日志没换成新的一份：{e}");
     }
