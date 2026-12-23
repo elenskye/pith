@@ -138,10 +138,12 @@ test("点开去哪：自己的对话进对话页，别家的和笔记在阅读�
 
 test("又长又没收尾的写法不卡：用时跟着长度走", () => {
   const N = 100_000;
+  // 量 CPU 时间：机器忙的时候照样准
   const took = (body: string) => {
-    const from = performance.now();
+    const from = process.cpuUsage();
     parse(body);
-    return performance.now() - from;
+    const { user, system } = process.cpuUsage(from);
+    return (user + system) / 1000;
   };
   parse("热身 https://example.org/a_(b)) [[a|b]] $x$");
   assert.ok(took(`https://example.org/${")".repeat(N)}`) < 200, "十万个右括号");
