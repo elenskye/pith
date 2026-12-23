@@ -343,6 +343,14 @@ fn reindex(data: &Path, studio: &Studio, paths: &[String]) -> Result<rusqlite::C
     Ok(c)
 }
 
+/// 认回已有的那份时补索引：这个编号记着的路径全对一遍，上回改名没清掉的旧路径跟着去掉
+fn repair_index(data: &Path, studio: &Studio, id: &str, path: &str) -> Result<rusqlite::Connection, String> {
+    let mut paths = studio_index::open(data)?.prepare("SELECT path FROM search.studio_files WHERE note = ?1 AND kind IN ('note', 'form')")
+        .and_then(|mut st| st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()).map_err(crate::common::err)?;
+    paths.push(path.into());
+    reindex(data, studio, &paths)
+}
+
 /// 字段和正文都一样（编号、日期、是谁写的不算）
 fn same(path: &Path, draft: &Draft) -> bool {
     let word = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
@@ -395,7 +403,7 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         }
         let path = studio.rel(&old.path).ok_or("笔记位置不在 Studio。")?;
         let id = id.to_string();
-        let indexed = reindex(data, studio, std::slice::from_ref(&path));
+        let indexed = repair_index(data, studio, &id, &path);
         drop(guard);
         let similar = indexed.and_then(|c| similar_to(&c, studio, local, &path)).unwrap_or_else(|e| {
             eprintln!("笔记没建好索引：{e}");
@@ -432,12 +440,10 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
     let (id, created, edits, lab, old, target, action) = if let Some(id) = id {
         let old = notes.iter().find(|note| note.id.as_deref() == Some(id)).ok_or(EditError::Missing)?;
         let text = fs::read_to_string(&old.path).map_err(|e| format!("读不了旧笔记：{e}"))?;
-        if let Some(seen) = seen {
-            if form::rev(&text) != seen {
-                return Err(EditError::Rejected("这篇后来又改过，没有写。请用 pith_read 读最新的，改好再带新的 rev 存。".into()));
-            }
-            expected = Some(Some(text.clone()));
+        if seen.is_some_and(|seen| form::rev(&text) != seen) {
+            return Err(EditError::Rejected("这篇后来又改过，没有写。请用 pith_read 读最新的，改好再带新的 rev 存。".into()));
         }
+        expected = Some(Some(text.clone()));
         let fields = yaml(split_head(&text)?.0)?;
         let created = fields["created"].as_str().ok_or("旧笔记缺 created，请补上创建时间。")?;
         let edits = fields["edits"].as_i64().filter(|&n| n >= 0).and_then(|n| n.checked_add(1)).ok_or("旧笔记 edits 有误，请填修改次数。")? as u64;
@@ -476,7 +482,8 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         let new_rel = rel(&target).unwrap_or_default();
         let old_rels: Vec<String> = old.iter().filter(|p| **p != target).chain(dropped.map(|n| &n.path)).filter_map(|p| rel(p)).collect();
         for other in notes.iter().filter(|n| Some(&n.path) != old.as_ref() && dropped.is_none_or(|d| d.path != n.path)) {
-            let mut text = fs::read_to_string(&other.path).map_err(crate::common::err)?;
+            let before = fs::read_to_string(&other.path).map_err(crate::common::err)?;
+            let mut text = before.clone();
             let (head, body) = split_head(&text).unwrap_or(("", &text));
             let offset = text.len() - body.len();
             // 代码里的是字面，不是链接；问卷里站主填的话也在代码块里
@@ -510,10 +517,11 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
                 text = markdown::replace_head(&fields, &text[offset..])?;
             }
             changed.push(studio.rel(&other.path).ok_or("笔记位置不在 Studio。")?);
-            writes.push(Write { expected: None, old: Some(other.path.clone()), target: other.path.clone(), text: Some(text) });
+            writes.push(Write { expected: Some(Some(before)), old: Some(other.path.clone()), target: other.path.clone(), text: Some(text) });
         }
     }
     if let Some(dropped) = dropped {
+        // 删的这份不用比：`commit_files` 会核对挪走的和快照里的一样，撤得回来
         writes.push(Write { expected: None, old: Some(dropped.path.clone()), target: dropped.path.clone(), text: None });
     }
 
@@ -564,7 +572,7 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     hash.insert(Yaml::String("updated".into()), Yaml::String(local_minute(&at)?));
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),
         path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() };
-    let writes = [Write { expected: None, old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?) }];
+    let writes = [Write { old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?), expected: Some(Some(text)) }];
     let log_id = entry.id.clone();
     commit_files(data, studio, &studio.notes(), &writes, entry, true)?;
     Ok((path, Some(log_id)))
@@ -639,86 +647,113 @@ pub(crate) fn clear_stale_writes(studio: &Studio, dirs: &[&Path]) {
 }
 
 #[cfg(test)]
+type Hook = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
+#[cfg(test)]
 thread_local! {
     /// 测试用：拍完快照、动文件之前调一次（模拟外部编辑器这时存了一下）
-    pub(crate) static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
-    /// 测试用：`put_aside` 刚把旧的挪开
-    static AFTER_ASIDE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+    pub(crate) static AFTER_SNAPSHOT: Hook = const { std::cell::RefCell::new(None) };
+    /// 测试用：`put_over` 换下来的不对、还没放回去；`put_aside` 刚把旧的挪开
+    static MIDWAY: Hook = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_hook(hook: &'static std::thread::LocalKey<Hook>) {
+    if let Some(hook) = hook.take() { hook(); }
 }
 
 const CHANGED: &str = "文件已被修改，请先读最新原文。";
 
-/// 用 `new` 换下 `target`：两个文件对调，再看换下来的是不是 `expected`，不是就换回去，核对和替换之间没有空当。
-/// 换完 `new` 那里是旧的那份。不支持对调的盘（exFAT、网盘）走 [`put_aside`]
-fn put_over(new: &Path, target: &Path, expected: &str) -> std::io::Result<()> {
+/// 换、收一份文件的结果。`Changed`：那里已经是外面改过的，他的留在原处；原处又被占了的，另存在交回的路径
+#[derive(Debug, PartialEq, Eq)]
+enum Put {
+    Done,
+    Changed(Option<PathBuf>),
+}
+
+/// 用 `new` 换下 `target`：两个文件对调，再看换下来的是不是 `expected`，核对和替换之间没有空当；不是就放回去。
+/// 换完 `new` 那里是旧的那份，放回去的 `new` 不在了。出错时 `new` 可能是外面改过的那份，调用方认过再清。
+/// 不支持对调的盘（exFAT、网盘）走 [`put_aside`]
+fn put_over(new: &Path, target: &Path, expected: &str) -> std::io::Result<Put> {
     use std::os::unix::ffi::OsStrExt;
     let name = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
     let (from, to) = (name(new)?, name(target)?);
+    let ours = fs::read(new)?;
     // 两个路径在调用期间有效。
-    let swap = || if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
-    match swap() {
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => return put_aside(new, target, expected),
-        result => result?,
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) { put_aside(new, target, expected) } else { Err(e) };
     }
     if fs::read(new).is_ok_and(|old| old == expected.as_bytes()) {
-        return Ok(());
+        return Ok(Put::Done);
     }
-    // 读不出也算不是；`new` 随后会被清掉，换下来的一定要放回去
-    swap().or_else(|_| fs::rename(new, target))?;
-    Err(std::io::Error::other(CHANGED))
+    #[cfg(test)]
+    run_hook(&MIDWAY);
+    // 放回去之前外面可能又存了一次：先收走自己的，收不到就是他又存了，换下来的那份另存在旁边
+    let spare = new.with_extension("spare");
+    let taken = take_ours(target, &ours, &spare)?;
+    if taken == Put::Done {
+        let _ = fs::remove_file(&spare);
+    }
+    let other = put_back(new, target)?;
+    Ok(Put::Changed(other.or(if let Put::Changed(at) = taken { at } else { None })))
 }
 
 /// 不能对调时：先把 `target` 挪开再核对，空出来的位置只放不盖。中途崩了，暂存里的 `old-<n>` 会放回来
-fn put_aside(new: &Path, target: &Path, expected: &str) -> std::io::Result<()> {
+fn put_aside(new: &Path, target: &Path, expected: &str) -> std::io::Result<Put> {
     let aside = new.with_extension("old");
     fs::rename(target, &aside)?;
     #[cfg(test)]
-    AFTER_ASIDE.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() { hook(); }
-    });
-    let ours = fs::read(&aside).is_ok_and(|old| old == expected.as_bytes());
-    let placed = if ours { crate::project::write::link_new(new, target) } else { Err(std::io::Error::other(CHANGED)) };
-    let Err(e) = placed else { return fs::rename(&aside, new) };
-    // 挪开后又有人存了一份：留他的；挪开的就是读过的那份，和他直接盖掉一样
-    if ours && e.kind() == ErrorKind::AlreadyExists {
-        fs::remove_file(&aside)?;
-        return Err(std::io::Error::other(CHANGED));
+    run_hook(&MIDWAY);
+    if !fs::read(&aside).is_ok_and(|old| old == expected.as_bytes()) {
+        return Ok(Put::Changed(put_back(&aside, target)?));
     }
-    let id = crate::common::new_uid().map_err(std::io::Error::other)?;
-    match put_back(&aside, target, &id)? {
-        Some(other) => Err(std::io::Error::other(format!("{CHANGED} 原件另存为：{}", other.display()))),
-        None => Err(e),
+    match crate::project::write::link_new(new, target) {
+        // 已经换好了，收拾不成不算失败：挪开的就是读过的那份，调用方有
+        Ok(()) => {
+            if fs::rename(&aside, new).is_err() { let _ = fs::remove_file(&aside); }
+            Ok(Put::Done)
+        }
+        // 挪开后又有人存了一份：留他的；挪开的就是读过的那份，和他直接盖掉一样
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            fs::remove_file(&aside)?;
+            Ok(Put::Changed(None))
+        }
+        Err(e) => match put_back(&aside, target)? {
+            Some(other) => Ok(Put::Changed(Some(other))),
+            None => Err(e),
+        },
     }
 }
 
 /// 把挪开的放回原处，不盖那里已有的：有同名的就在旁边另存一份，交回存在哪
-fn put_back(backup: &Path, path: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
-    let saved = match crate::project::write::link_new(backup, path) {
+fn put_back(backup: &Path, path: &Path) -> std::io::Result<Option<PathBuf>> {
+    let place = || match crate::project::write::link_new(backup, path) {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             let mut name = path.file_name().unwrap_or_default().to_os_string();
-            name.push(format!(".rollback-{id}"));
+            name.push(format!(".rollback-{}", crate::common::new_uid().map_err(std::io::Error::other)?));
             let other = path.with_file_name(name);
-            crate::project::write::link_new(backup, &other)?;
-            Some(other)
+            crate::project::write::link_new(backup, &other).map(|()| Some(other))
         }
-        result => { result?; None }
+        result => result.map(|()| None),
     };
-    fs::remove_file(backup)?;
+    let saved = place().map_err(|e| std::io::Error::other(format!("{e}，原件留在：{}", backup.display())))?;
+    // 已经放好了，多出来的这份清不掉也不算失败
+    let _ = fs::remove_file(backup);
     Ok(saved)
 }
 
-/// 回滚时收走这回写在 `target` 的那份，挪到 `spare`。已经换成别人的就放回去，交回 `false`
-fn take_ours(target: &Path, text: &str, spare: &Path, id: &str) -> std::io::Result<bool> {
+/// 收走自己写在 `target` 的那份，挪到 `spare`；已经不在了也算收走。换成别人的就放回去
+fn take_ours(target: &Path, ours: &[u8], spare: &Path) -> std::io::Result<Put> {
     match fs::symlink_metadata(target) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Put::Done),
         Ok(m) if m.is_file() => fs::rename(target, spare)?,
-        _ => return Ok(false),
+        _ => return Ok(Put::Changed(None)),
     }
-    if fs::read(spare).is_ok_and(|bytes| bytes == text.as_bytes()) {
-        return Ok(true);
+    if fs::read(spare).is_ok_and(|bytes| bytes == ours) {
+        return Ok(Put::Done);
     }
-    put_back(spare, target, id)?;
-    Ok(false)
+    Ok(Put::Changed(put_back(spare, target)?))
 }
 
 /// 调用方持有写锁。一回内写文件、记日志、同步索引；写或记日志失败时恢复原文件。
@@ -758,9 +793,7 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
         Ok(None) => None,
     };
     #[cfg(test)]
-    AFTER_SNAPSHOT.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() { hook(); }
-    });
+    run_hook(&AFTER_SNAPSHOT);
 
     let stage = studio.root.join(".pith").join(format!(".write-{}", entry.id));
     fs::create_dir(&stage).map_err(|e| format!("建不了文件暂存目录：{e}"))?;
@@ -775,8 +808,11 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
         };
         if beside.iter().all(same) && written.into_iter().all(|w| same(&w)) && writes.iter().all(gone) { Ok(()) } else { Err(CHANGED.to_string()) }
     };
+    // 动过原处的有几份。原地换的动手之前就算上：出错时原处可能已经是新的
     let mut applied = 0;
     let mut adjacent = BTreeMap::new();
+    // 回滚冲突：分不清归谁的，另存、留在哪
+    let mut conflicts: Vec<PathBuf> = Vec::new();
     let mut done = (|| {
         let origins: Vec<_> = writes.iter().map(|change| change.old.as_ref().and_then(|old| studio.rel(old))).collect();
         fs::write(stage.join("origins.json"), serde_json::to_vec(&origins)?)?;
@@ -804,11 +840,14 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
                 return Err(std::io::Error::other(CHANGED));
             }
             if let Some(new) = adjacent.get(&i) {
+                applied += 1;
                 match &change.expected {
-                    Some(Some(expected)) => put_over(new, &change.target, expected)?,
+                    Some(Some(expected)) => if let Put::Changed(other) = put_over(new, &change.target, expected)? {
+                        conflicts.extend(other);
+                        return Err(std::io::Error::other(CHANGED));
+                    },
                     _ => fs::rename(new, &change.target)?,
                 }
-                applied += 1;
                 continue;
             }
             if let Some(old) = &change.old {
@@ -866,48 +905,62 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
         paired()?;
         log::append(&mut journal, &entry)
     });
-    for new in adjacent.values() {
-        if let Err(e) = fs::remove_file(new) && e.kind() != ErrorKind::NotFound {
-            eprintln!("文件暂存没清掉 {}：{e}", new.display());
-        }
-    }
-    if let Err(reason) = &done {
-        let mut restored = true;
-        let mut conflicts = Vec::new();
+    let mut restored = true;
+    let mut failed = |what: &Path, e: std::io::Error| {
+        eprintln!("文件没恢复到写入前 {}：{e}", what.display());
+        restored = false;
+    };
+    if done.is_err() {
         for (i, change) in writes.iter().enumerate().rev() {
             let in_place = change.text.is_some() && change.old.as_ref() == Some(&change.target);
             let backup = stage.join(format!("old-{i}"));
             if let Some(text) = change.text.as_ref().filter(|_| i < applied) {
-                let undone = if in_place && change.target.symlink_metadata().is_ok() {
-                    put_over(&backup, &change.target, text).map(|()| false)
-                } else {
-                    take_ours(&change.target, text, &stage.join(format!("undo-{i}")), &entry.id)
+                let undone = match fs::read(&change.target) {
+                    // 没换成，或写完又被外面改过：留着他的
+                    Ok(now) if in_place && now != text.as_bytes() => continue,
+                    Ok(_) if in_place => put_over(&backup, &change.target, text),
+                    _ => take_ours(&change.target, text.as_bytes(), &stage.join(format!("undo-{i}"))),
                 };
                 match undone {
-                    Ok(true) => {}
-                    // 换回来了；或写完又被别人改过，留着他的
-                    Ok(false) => continue,
-                    Err(_) if in_place && fs::read(&change.target).is_ok_and(|now| now != text.as_bytes()) => continue,
-                    Err(e) => {
-                        eprintln!("文件没恢复到写入前 {}：{e}", change.target.display());
-                        restored = false;
-                        continue;
+                    Ok(Put::Done) => {}
+                    Ok(Put::Changed(other)) => {
+                        conflicts.extend(other);
+                        if in_place { continue; }
+                        // 新名字那里留着他改过的，原件照样放回旧名字
+                        conflicts.push(change.target.clone());
                     }
+                    Err(e) => failed(&change.target, e),
                 }
             }
-            if let Some(old) = change.old.as_ref().filter(|_| (!in_place || i < applied) && backup.exists()) {
-                match put_back(&backup, old, &entry.id) {
-                    Ok(other) => conflicts.extend(other.map(|p| p.display().to_string())),
-                    Err(e) => {
-                        eprintln!("文件没恢复到写入前 {}：{e}", old.display());
-                        restored = false;
-                    }
+            // 原地换的，换回来以后备份那里是自己写的；只有原处空了才放
+            if let Some(old) = change.old.as_ref().filter(|_| backup.exists() && (!in_place || (i < applied && fs::symlink_metadata(&change.target).is_err()))) {
+                match put_back(&backup, old) {
+                    Ok(other) => conflicts.extend(other),
+                    Err(e) => failed(old, e),
                 }
             }
         }
-        let reason = if conflicts.is_empty() { reason.clone() } else {
-            format!("{reason} 回滚冲突，原件另存为：{}", conflicts.join("、"))
-        };
+    }
+    for (i, new) in &adjacent {
+        // 换到一半出错的，里面可能是外面改过的那份：不是自己写的、也不是读过的，放回去
+        let change = &writes[*i];
+        let known = done.is_ok() || *i >= applied
+            || fs::read(new).map_or_else(|e| e.kind() == ErrorKind::NotFound, |bytes| change.text.iter().chain(change.expected.iter().flatten()).any(|t| t.as_bytes() == bytes));
+        if !known {
+            match put_back(new, &change.target) {
+                Ok(other) => conflicts.extend(other),
+                Err(e) => failed(new, e),
+            }
+        } else if let Err(e) = fs::remove_file(new) && e.kind() != ErrorKind::NotFound {
+            eprintln!("文件暂存没清掉 {}：{e}", new.display());
+        }
+    }
+    if let Err(reason) = &done {
+        let mut reason = reason.clone();
+        if !conflicts.is_empty() {
+            let at: Vec<_> = conflicts.iter().map(|p| p.display().to_string()).collect();
+            reason.push_str(&format!(" 回滚冲突，留下的在：{}", at.join("、")));
+        }
         if !restored {
             return Err(format!("{reason} 部分文件未能恢复，暂存目录：{}", stage.display()));
         }

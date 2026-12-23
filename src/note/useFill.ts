@@ -4,18 +4,23 @@ import { useQueryClient, type Query, type QueryClient } from "@tanstack/react-qu
 import { onFlush } from "@/app/flush";
 import { useNav } from "@/app/nav";
 import { api, type NoteDoc, type NoteForm } from "@/shared/ipc";
-import { FormQueue } from "./fills";
+import { FormQueue, Queues } from "./fills";
 import { apply } from "./form";
 
-const queues = new Map<string, FormQueue>();
-onFlush(async () => (await Promise.all([...queues.values()].map((q) => q.flush()))).every(Boolean));
+const queues = new Queues();
+onFlush(() => queues.flush());
+/** 读到一份、给画面之前：改了名的先接上没存的字，复制出来的分开 */
+export const claim = (doc: NoteDoc) => queues.claim(doc);
 
-function queueOf({ path, id }: NoteDoc, qc: QueryClient, say: (text: string) => void): FormQueue {
-  // 改了名、字还没存上的，接着用原来那条
-  const old = queues.get(path) ?? [...queues.values()].find((q) => id && q.id === id && q.dirty && !q.apart.has(path));
+function queueOf(doc: NoteDoc, qc: QueryClient, say: (text: string) => void): FormQueue {
+  const old = queues.find(doc);
   if (old) return old;
+  const { path, id } = doc;
   // 同一份可能按路径、编号、名字各开着一处；别的笔记不碰
-  const at = (path: string) => ({ predicate: (q: Query) => q.queryKey[0] === "noteDoc" && (q.state.data as NoteDoc | undefined)?.path === path });
+  const at = (path: string) => ({ predicate: (q: Query) => {
+    const on = q.state.data as NoteDoc | undefined;
+    return q.queryKey[0] === "noteDoc" && on?.path === path && on.id === id;
+  } });
   const queue = new FormQueue(path, id, {
     write: api.noteFill,
     read: api.noteRead,
@@ -23,16 +28,11 @@ function queueOf({ path, id }: NoteDoc, qc: QueryClient, say: (text: string) => 
       await qc.cancelQueries(at(doc.path));
       qc.setQueriesData<NoteDoc>(at(doc.path), doc);
     },
-    moved: (from, doc) => {
-      queues.delete(from);
-      queues.set(doc.path, queue);
-      qc.setQueriesData<NoteDoc>(at(from), doc);
-    },
+    moved: (from, doc) => void qc.setQueriesData<NoteDoc>(at(from), doc),
     fail: (e) => say(String(e)),
     idle: () => void qc.invalidateQueries(at(queue.path)),
   });
-  queues.set(path, queue);
-  return queue;
+  return queues.add(queue);
 }
 
 export type Filling = { form: NoteForm; rev: string; queue: FormQueue };

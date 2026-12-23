@@ -558,10 +558,17 @@ fn a_file_changed_at_the_last_moment_is_put_back() {
     for (there, ok) in [("旧的", true), ("别人刚存的", false)] {
         fs::write(&new, "新的").unwrap();
         fs::write(&target, there).unwrap();
-        assert_eq!(super::put_over(&new, &target, "旧的").is_ok(), ok);
+        assert_eq!(super::put_over(&new, &target, "旧的").unwrap(), if ok { Put::Done } else { Put::Changed(None) });
         assert_eq!(fs::read_to_string(&target).unwrap(), if ok { "新的" } else { there });
-        assert_eq!(fs::read_to_string(&new).unwrap(), if ok { there } else { "新的" });
+        assert_eq!(fs::read_to_string(&new).ok().as_deref(), ok.then_some(there));
     }
+    // 放回去之前外面又存了一次：后一回在原处，前一回另存，交回在哪
+    fs::write(&new, "新的").unwrap();
+    fs::write(&target, "前一回").unwrap();
+    let at = target.clone();
+    super::MIDWAY.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(at, "后一回").unwrap())));
+    let Put::Changed(Some(other)) = super::put_over(&new, &target, "旧的").unwrap() else { panic!() };
+    assert_eq!((fs::read_to_string(&target).unwrap().as_str(), fs::read_to_string(other).unwrap().as_str()), ("后一回", "前一回"));
 }
 
 /// 回话丢了客户端再存一次：认回那一篇，不多一篇、不多记一次修改
@@ -705,9 +712,9 @@ fn without_swap_a_changed_file_is_never_covered() {
         fs::write(&target, there).unwrap();
         if let Some(text) = meanwhile {
             let at = target.clone();
-            super::AFTER_ASIDE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(at, text).unwrap())));
+            super::MIDWAY.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(at, text).unwrap())));
         }
-        (super::put_aside(&new, &target, "旧的").is_ok(), fs::read_to_string(&target).unwrap())
+        (super::put_aside(&new, &target, "旧的").unwrap() == Put::Done, fs::read_to_string(&target).unwrap())
     };
     assert_eq!(put("旧的", None), (true, "新的".into()));
     assert_eq!(fs::read_to_string(&new).unwrap(), "旧的");
@@ -718,4 +725,66 @@ fn without_swap_a_changed_file_is_never_covered() {
     assert_eq!(put("前一回", Some("后一回")), (false, "后一回".into()));
     let kept = names().into_iter().find(|n| n.starts_with("target.md.rollback-")).unwrap();
     assert_eq!(fs::read_to_string(dir.join(kept)).unwrap(), "前一回");
+    // 换好了、旧的那份收拾不成：算换好了，不报没写成
+    fs::write(&new, "新的").unwrap();
+    fs::write(&target, "旧的").unwrap();
+    let flag = |on: u32| assert_eq!(unsafe { libc::chflags(std::ffi::CString::new(new.to_str().unwrap()).unwrap().as_ptr(), on) }, 0);
+    flag(libc::UF_IMMUTABLE);
+    let done = super::put_aside(&new, &target, "旧的");
+    flag(0);
+    assert_eq!((done.unwrap(), fs::read_to_string(&target).unwrap()), (Put::Done, "新的".into()));
+    assert!(!new.with_extension("old").exists());
+}
+
+/// 改名写到一半，新名字那份被外面改了：他改的留着，原件放回旧名字，报错里写明在哪
+#[test]
+fn a_failed_rename_restores_the_original_beside_an_edited_new_file() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-rename-edited");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let saved = store(&dir, &studio, Edit::Save(None), &note("旧名", "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let (old, new) = (studio.abs(&saved.path).unwrap(), studio.notes().join("新名.md"));
+    let before = fs::read_to_string(&old).unwrap();
+    let at = new.clone();
+    undo::BEFORE_CAPTURE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(at, "外面改的").unwrap())));
+    let err = store(&dir, &studio, Edit::Save(Some(&saved.id)), &note("新名", "## 结论\n## 依据"), "pith", "", &local).unwrap_err();
+    assert!(matches!(err, EditError::Failed(ref e) if e.contains("新名.md")), "{err:?}");
+    assert_eq!((fs::read_to_string(&old).unwrap(), fs::read_to_string(&new).unwrap()), (before, "外面改的".into()));
+    assert!(fs::read_dir(studio.root.join(".pith")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".write-")));
+}
+
+/// 没带版本的改稿、跟着改双链的别篇、标取代：读完到写之前外面存的都不盖
+#[test]
+fn edits_without_a_rev_still_check_what_they_read() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-expected");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |id, claim: &str, body: &str| store(&dir, &studio, Edit::Save(id), &note(claim, body), "pith", "", &local);
+    let one = save(None, "甲", "## 结论\n## 依据").unwrap();
+    let two = save(None, "乙", "## 结论\n见 [[甲]]\n## 依据").unwrap();
+    let meanwhile = |path: &str| {
+        let at = studio.abs(path).unwrap();
+        super::AFTER_SNAPSHOT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(at, "外面刚存的").unwrap())));
+    };
+    let disk = |path: &str| fs::read_to_string(studio.abs(path).unwrap()).unwrap();
+    let kept = [disk(&one.path), disk(&two.path)];
+    meanwhile(&one.path);
+    assert!(save(Some(&one.id), "甲", "## 结论\n改了\n## 依据").is_err());
+    assert_eq!(disk(&one.path), "外面刚存的");
+    fs::write(studio.abs(&one.path).unwrap(), &kept[0]).unwrap();
+    meanwhile(&two.path);
+    assert!(save(Some(&one.id), "甲改名", "## 结论\n## 依据").is_err());
+    assert_eq!((disk(&one.path), disk(&two.path)), (kept[0].clone(), "外面刚存的".into()));
+    fs::write(studio.abs(&two.path).unwrap(), &kept[1]).unwrap();
+    meanwhile(&two.path);
+    assert!(super::supersede(&dir, &studio, &two.id, &one.id, "pith", None).is_err());
+    assert_eq!(disk(&two.path), "外面刚存的");
 }

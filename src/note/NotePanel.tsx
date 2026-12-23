@@ -12,7 +12,7 @@ import { latestOnly } from "@/source/refs";
 import { FormProgress, FormView } from "./FormView";
 import { NoteBody, type BodyActions } from "./NoteBody";
 import { dropTitle, findQuote, letters, parse, type Doc } from "./parse";
-import { useFill } from "./useFill";
+import { claim, useFill } from "./useFill";
 import { useOpenStudio } from "./useOpenStudio";
 import "temml/dist/Temml-Local.css";
 import "@/styles/note.css";
@@ -57,6 +57,7 @@ export default function NotePanel({ request, hidden, covered, onClose }: {
         throw e;
       });
       if (doc.id && (doc.kind === "note" || doc.kind === "form")) ids.current.set(cur.target, doc.id);
+      if (doc.form) await claim(doc);
       return doc;
     },
     placeholderData: keepPreviousData,

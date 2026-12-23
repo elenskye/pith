@@ -321,11 +321,20 @@ fn answers_never_cross_between_pages_with_one_name() {
     assert!(run(&both, &next).unwrap_err().contains("两处「反馈」"));
     let brought = format!("{next}\n### 补充（文字）\n\n```answer\n第二页的话\n```\n");
     assert_eq!(notes(&run(&both, &brought).unwrap().0), ["第一页的话", "第二页的话"]);
+    // 两页填的一样：一处只抵一处，第二页的丢了就退回
+    let twins = note(&first, 1, "第一页的话");
+    assert!(run(&twins, &next).unwrap_err().contains("两处「反馈」"));
+    let brought = brought.replace("第二页的话", "第一页的话");
+    assert_eq!(notes(&run(&twins, &brought).unwrap().0), ["第一页的话", "第一页的话"]);
     // 同名的题照所在的页认
     let same = two.replace(tail, "## 别的\n### 甲");
     let mine = put(&same, Fill::Pick { q: 1, n: 1, label: "差".into(), on: true });
     let moved = run(&mine, &same.replacen("### 甲", "### 丙", 1)).unwrap().0;
     assert!(moved.ends_with("- [ ] 好\n- [x] 差\n") && moved.matches("[x]").count() == 1, "{moved}");
+    // 两道同名的题选的一样，也是一处只抵一处
+    let mine = put(&mine, Fill::Pick { q: 0, n: 1, label: "差".into(), on: true });
+    let renamed = same.replace("## 别的\n### 甲", "## 改了\n### 丁");
+    assert!(run(&mine, &renamed).unwrap_err().contains("两处「甲」"));
 }
 
 /// 改了答案再交一次：换时间；同一分钟里又点一次什么都不写，也不报错
@@ -352,4 +361,19 @@ fn saving_the_same_form_again_repairs_the_index() {
     assert_eq!(rows(), 1);
     c.execute("DELETE FROM search.studio_files WHERE path = ?1", [&first.path]).unwrap();
     assert_eq!((save().id, rows()), (first.id.clone(), 1));
+    // 改了名、索引没跟上：再交一次，旧路径也去掉
+    c.execute("UPDATE search.studio_files SET path = 'Notes/旧名.md' WHERE path = ?1", [&first.path]).unwrap();
+    save();
+    let all: Vec<String> = c.prepare("SELECT path FROM search.studio_files WHERE note = ?1").unwrap().query_map([&first.id], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(all, [first.path]);
+}
+
+/// 只加了开头的缩进也是改了：读的是旧版的改稿不盖掉
+#[test]
+fn an_indent_in_an_answer_is_kept() {
+    let q = "---\nform: survey\ntitle: 问\n---\n### 写法（文字）\n\n### 另一题（文字）\n";
+    let old = put(q, Fill::Answer { q: 0, label: "写法".into(), text: "code".into() });
+    let disk = put(q, Fill::Answer { q: 0, label: "写法".into(), text: "    code".into() });
+    let (now, _) = carry(Kind::Survey, "问", body(&disk), body(&old), false).unwrap();
+    assert_eq!(now, body(&disk));
 }

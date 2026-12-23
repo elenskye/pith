@@ -3,6 +3,7 @@
 //! 正本就是那份 `.md`。填只改勾选框、答案块和头部的 `submitted`、`updated`，别的一个字不动；
 //! 认不出的行照原文交给阅读器，不丢。界面按序号指一处，带上那份的版本和那一处的字，对不上就不写。
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -498,10 +499,15 @@ fn tick_cell(line: &mut String, col: usize, on: bool) {
     }
 }
 
+/// 一段答案里算数的：首尾的空行和行末的空白不算，开头的缩进算；全是空白就是没填
+fn words(text: &str) -> &str {
+    if text.trim().is_empty() { "" } else { text.trim_matches('\n').trim_end() }
+}
+
 fn answer_block(text: &str) -> Vec<String> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let text = text.trim_matches('\n').trim_end();
-    if text.trim().is_empty() { return Vec::new(); }
+    let text = words(&text);
+    if text.is_empty() { return Vec::new(); }
     let run = text.split(|c| c != '`').map(str::len).max().unwrap_or(0).max(2) + 1;
     let bar = "`".repeat(run);
     std::iter::once(format!("{bar}answer\n")).chain(text.split('\n').map(|l| format!("{l}\n"))).chain([format!("{bar}\n")]).collect()
@@ -633,7 +639,7 @@ fn filled(text: &str, fill: &Fill, now: &str) -> Result<Option<String>, String> 
 /// 填在这一题里的字；没填是空的
 fn said(q: &Question) -> Vec<String> {
     let rows = q.rows.iter().filter_map(|r| Some(format!("{}\n{}", r.text, q.scale.get(r.cells.iter().position(|c| c.is_some_and(|c| c.on))?)?)));
-    q.options.iter().filter(|o| o.on).map(|o| o.text.clone()).chain(rows).chain(Some(q.answer.trim().to_string()).filter(|a| !a.is_empty())).collect()
+    q.options.iter().filter(|o| o.on).map(|o| o.text.clone()).chain(rows).chain(Some(words(&q.answer).to_string()).filter(|a| !a.is_empty())).collect()
 }
 
 /// 几处同名的里认得准的那一处；认不准就是 `None`
@@ -653,7 +659,7 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     if kind == Kind::Todo {
         struct Task { key: (String, usize), text: String, on: bool, line: usize }
         let all = |lines: &[&str]| {
-            let mut seen = std::collections::HashMap::new();
+            let mut seen = HashMap::new();
             let mut out = Vec::new();
             for g in todo(lines, title) {
                 let mut above: Vec<String> = Vec::new();
@@ -680,12 +686,12 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     }
     let (a, b) = (survey(&olds, title), survey(&news, title));
     let mut answers = Vec::new();
-    // 搬过的：旧的第几页、第几题
-    let (mut pages, mut asked) = (Vec::new(), Vec::new());
+    // 对上的：旧的第几页、第几题 → 新的
+    let (mut pages, mut asked) = (HashMap::new(), HashMap::new());
     for (p, q) in b.iter().flat_map(|p| p.questions.iter().map(move |q| (p, q))) {
         let same = a.iter().flat_map(|p| p.questions.iter().map(move |o| (p, o))).filter(|(_, o)| o.title == q.title && o.ask == q.ask).collect();
         let Some((_, o)) = sure(same, |(was, _)| was.title == p.title) else { continue };
-        asked.push(o.n);
+        asked.insert(o.n, q.n);
         if !fresh || !q.options.iter().any(|x| x.on) {
             for x in &q.options {
                 let on = o.options.iter().any(|y| y.on && y.text == x.text);
@@ -700,7 +706,7 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
                 if cell.is_some_and(|c| c.on != on) { tick_cell(&mut lines[row.line], i, on); moved += 1; }
             }
         }
-        if q.ask == Ask::Text && (!fresh || q.answer.trim().is_empty()) && q.answer.trim() != o.answer.trim() {
+        if q.ask == Ask::Text && (!fresh || q.answer.trim().is_empty()) && words(&q.answer) != words(&o.answer) {
             answers.push(Fill::Answer { q: q.n, label: q.title.clone(), text: o.answer.clone() });
         }
     }
@@ -708,8 +714,8 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     for (i, p) in b.iter().enumerate() {
         let same = a.iter().enumerate().filter(|(_, o)| o.title == p.title).collect();
         let Some((at, o)) = sure(same, |(_, o)| titles(o) == titles(p)) else { continue };
-        pages.push(at);
-        if (!fresh || p.note.trim().is_empty()) && o.note.trim() != p.note.trim() {
+        pages.insert(at, i);
+        if (!fresh || p.note.trim().is_empty()) && words(&o.note) != words(&p.note) {
             answers.push(Fill::Note { page: i, label: p.title.clone(), text: o.note.clone() });
         }
     }
@@ -720,13 +726,19 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     }
     let done = survey(&body.lines().collect::<Vec<_>>(), title);
     let lost = |name: &str| Err(format!("文件里有两处「{name}」，填的话对不上是哪一处。请给它们换不同的名字，原来填的原样带上。"));
+    // 新的一处只能证明旧的一处还在：对上过的、已经抵过一处的不再算
+    let (mut spare_pages, mut spare_asked) = (done.iter().enumerate().filter(|(i, _)| !pages.values().any(|n| n == i)).map(|(_, d)| words(&d.note)).collect::<Vec<_>>(),
+        done.iter().flat_map(|p| &p.questions).filter(|d| !asked.values().any(|n| *n == d.n)).map(|d| (d.ask, said(d))).collect::<Vec<_>>());
     for (i, p) in a.iter().enumerate() {
-        if !p.note.trim().is_empty() && !pages.contains(&i) && a.iter().filter(|o| o.title == p.title).count() > 1 && !done.iter().any(|d| d.note.trim() == p.note.trim()) {
-            return lost(&p.title);
+        if !words(&p.note).is_empty() && !pages.contains_key(&i) && a.iter().filter(|o| o.title == p.title).count() > 1 {
+            let Some(at) = spare_pages.iter().position(|d| *d == words(&p.note)) else { return lost(&p.title) };
+            spare_pages.swap_remove(at);
         }
-        for q in p.questions.iter().filter(|q| !said(q).is_empty() && !asked.contains(&q.n)) {
-            let twice = a.iter().flat_map(|p| &p.questions).filter(|o| o.title == q.title && o.ask == q.ask).count() > 1;
-            if twice && !done.iter().flat_map(|p| &p.questions).any(|d| said(d) == said(q)) { return lost(&q.title); }
+        for q in p.questions.iter().filter(|q| !said(q).is_empty() && !asked.contains_key(&q.n)) {
+            if a.iter().flat_map(|p| &p.questions).filter(|o| o.title == q.title && o.ask == q.ask).count() > 1 {
+                let Some(at) = spare_asked.iter().position(|(ask, d)| *ask == q.ask && *d == said(q)) else { return lost(&q.title) };
+                spare_asked.swap_remove(at);
+            }
         }
     }
     Ok((body, moved))
@@ -858,8 +870,8 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
         Some((id, path, _, _, _, _, kept, true, _)) => {
             if kept > 0 { warnings.push(stays(kept)); }
             let path = studio.rel(&path).ok_or("笔记位置不在 Studio。")?;
-            // 上回写好了、索引没跟上的，这回补
-            if let Err(e) = super::reindex(data, studio, std::slice::from_ref(&path)) { eprintln!("文件没建好索引：{e}"); }
+            // 上回写好了、索引没跟上的，这回补，改名留下的旧路径一起清
+            if let Err(e) = super::repair_index(data, studio, &id, &path) { eprintln!("文件没建好索引：{e}"); }
             return Ok(Saved { path, id, warnings, similar: Vec::new(), changed: Vec::new(), log_id: None });
         }
         Some((id, path, created, edits, was, new, kept, _, before)) => {
