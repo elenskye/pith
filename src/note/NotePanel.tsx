@@ -54,8 +54,8 @@ export default function NotePanel({ request, hidden, covered, onClose }: {
       const id = ids.current.get(cur.target);
       const doc = await api.noteRead(cur.target).catch(async (e) => {
         const doc = id && String(e) === GONE ? await api.noteRead(id) : null;
-        // 同一个编号还有别的份，找到的不一定是它
-        if (doc && (doc.kind !== "form" || doc.sole)) return doc;
+        // 能填的不照编号换：访达里复制的编号一样，找到的不一定是它（在 Pith 里改名的，旧路径本来就读得到）
+        if (doc && doc.kind !== "form") return doc;
         throw e;
       });
       if (doc.id && (doc.kind === "note" || doc.kind === "form")) ids.current.set(cur.target, doc.id);

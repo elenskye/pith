@@ -332,6 +332,12 @@ fn answers_never_cross_between_pages_with_one_name() {
     let last = |b: &str| format!("{}\n### 补充（文字）\n\n```answer\n第一页的话\n```\n", three(b).replace("## 总结", "## 小结"));
     assert!(run(&mine, &last(&next)).unwrap_err().contains("两处「反馈」"));
     assert_eq!(notes(&run(&mine, &last(&brought)).unwrap().0), ["第一页的话"; 3]);
+    // 新加的「总结」恰好也填着那句话：题不一样，不能证明第二页的没丢
+    let both = note(&first, 1, "无");
+    let added = |b: &str| format!("{}\n### 补充（文字）\n\n```answer\n无\n```\n", three(b));
+    assert!(run(&both, &added(&next)).unwrap_err().contains("两处「反馈」"));
+    let brought = format!("{next}\n### 补充（文字）\n\n```answer\n无\n```\n");
+    assert_eq!(notes(&run(&both, &added(&brought)).unwrap().0), ["第一页的话", "无", "无"]);
     // 同名的题照所在的页认
     let same = two.replace(tail, "## 别的\n### 甲");
     let mine = put(&same, Fill::Pick { q: 1, n: 1, label: "差".into(), on: true });
@@ -344,6 +350,33 @@ fn answers_never_cross_between_pages_with_one_name() {
     // 题也一样：没重名的「戊」改名成「己」，它的「差」不能抵同名的「甲」
     let more = |b: &str, name: &str| format!("{b}\n### {name}（单选）\n- [ ] 好\n- [x] 差\n");
     assert!(run(&more(&mine, "戊"), &more(&renamed, "己")).unwrap_err().contains("两处「甲」"));
+    // 别的页上选得一样的、同一页里说明不一样的，也都不能抵
+    let split = same.replace("## 别的\n### 甲", "## 别的\n### 丁");
+    let other = more(&format!("{split}\n## 新页\n"), "庚");
+    assert!(run(&mine, &other).unwrap_err().contains("两处「甲」"));
+    let hinted = format!("{split}\n### 庚（单选）\n另一句说明\n\n- [ ] 好\n- [x] 差\n");
+    assert!(run(&mine, &hinted).unwrap_err().contains("两处「甲」"));
+}
+
+/// 退回以后照提示改（同名的换名，别的原样带上）就收，也过得了存之前的检查
+#[test]
+fn renaming_the_twins_as_told_gets_through() {
+    let q = |name: &str, hint: &str, on: bool| format!("### {name}（单选）\n{hint}\n\n- [ ] 好\n- [{}] 差\n\n", if on { "x" } else { " " });
+    let note = |t: &str| format!("### 补充（文字）\n\n```answer\n{t}\n```\n\n");
+    let form = |pages: [&str; 2], names: [&str; 2], hints: [&str; 2], filled: bool| (0..2).map(|i| {
+        format!("## {}\n{}{}", pages[i], q(names[i], hints[i], filled), if filled { note(["前", "后"][i]) } else { String::new() })
+    }).collect::<String>();
+    let run = |old: &str, new: &str| carry(Kind::Survey, "回访", old, new, false).map(|(b, _)| b);
+    // 只有页同名、只有题同名、都同名（说明一样和不一样）
+    for (pages, names, hints) in [(["反馈"; 2], ["甲", "乙"], [""; 2]), (["一", "二"], ["甲"; 2], [""; 2]), (["反馈"; 2], ["甲"; 2], ["本科生", "研究生"]), (["反馈"; 2], ["甲"; 2], [""; 2])] {
+        let old = form(pages, names, hints, true);
+        let (p, n) = (if pages[0] == pages[1] { ["反馈一", "反馈二"] } else { pages }, if names[0] == names[1] { ["甲一", "甲二"] } else { names });
+        assert!(run(&old, &form(p, n, hints, false)).unwrap_err().contains("两处"), "{pages:?} {names:?}");
+        let new = form(p, n, hints, true);
+        let kept = run(&old, &new).unwrap();
+        assert_eq!(kept, new);
+        check(&yaml("form: survey\ntitle: 回访\n").unwrap(), &kept).unwrap();
+    }
 }
 
 /// 改了答案再交一次：换时间；同一分钟里又点一次什么都不写，也不报错

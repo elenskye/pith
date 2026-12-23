@@ -12,22 +12,27 @@ onFlush(() => queues.flush());
 
 function open(doc: NoteDoc, qc: QueryClient, say: (text: string) => void): FormQueue {
   // 同一份可能按路径、编号、名字各开着一处；别的笔记不碰
-  const at = (path: string) => ({ predicate: (q: Query) => {
+  const at = { predicate: (q: Query) => {
     const on = q.state.data as NoteDoc | undefined;
-    return q.queryKey[0] === "noteDoc" && on?.path === path && on.id === doc.id;
-  } });
-  const queue = queues.open(doc, {
+    return q.queryKey[0] === "noteDoc" && on?.path === doc.path && on.id === doc.id;
+  } };
+  return queues.open(doc, {
     write: api.noteFill,
     read: api.noteRead,
-    show: async (path, doc) => {
-      await qc.cancelQueries(at(path));
-      qc.setQueriesData<NoteDoc>(at(path), doc);
+    show: async (doc) => {
+      await qc.cancelQueries(at);
+      qc.setQueriesData<NoteDoc>(at, doc);
     },
     fail: (e) => say(String(e)),
-    idle: () => void qc.invalidateQueries(at(queue.path)),
+    idle: () => void qc.invalidateQueries(at),
   });
-  return queue;
 }
+
+/** 换 Studio。先 `flushAll`；还是没存上的不会写到那边去，留着取 */
+export const switchStudio = (qc: QueryClient, dir: string) => queues.move(async () => {
+  await api.studioHomeSet(dir);
+  await qc.resetQueries({ queryKey: ["noteDoc"] });
+});
 
 export type Filling = { form: NoteForm; rev: string; queue: FormQueue };
 export type Lost = ReturnType<Queues["lost"]>;
@@ -37,10 +42,10 @@ export function useFill(doc: NoteDoc | undefined): { filling: Filling | null; lo
   const nav = useNav();
   const qc = useQueryClient();
   const version = useSyncExternalStore(queues.subscribe, queues.snapshot);
-  const queue = doc && (queues.find(doc) ?? (doc.form ? open(doc, qc, nav.say) : undefined));
+  const queue = doc && !queues.moving ? (queues.find(doc) ?? (doc.form ? open(doc, qc, nav.say) : undefined)) : undefined;
   useEffect(() => { if (doc) queue?.sync(doc); }, [queue, doc]);
   return useMemo(() => ({
     filling: queue && doc?.form ? { form: queue.waiting(doc.rev).reduce(apply, doc.form), rev: doc.rev, queue } : null,
-    lost: queues.lost(queue),
+    lost: queues.lost(),
   }), [queue, doc, version]); // eslint-disable-line react-hooks/exhaustive-deps
 }

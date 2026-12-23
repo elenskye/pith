@@ -160,7 +160,7 @@ function Question({ q, md, fill, answer }: { q: FormQuestion; md: Md; fill: Prop
 
 /** 字先留在队列里，停一下就存；离开这一格、翻页、关面板、退出都会补上 */
 function Answer({ spot, label, value, filling: { rev, queue } }: { spot: ReturnType<typeof spots>[number]; label: string; value: string; filling: Filling }) {
-  const text = queue.draft(spot.id) ?? value;
+  const text = queue.draft(spot, rev) ?? value;
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => () => queue.leave(spot.id), [queue, spot.id]);
   useLayoutEffect(() => {

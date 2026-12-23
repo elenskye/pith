@@ -37,14 +37,14 @@ test("待办各组和整份的数一起变", () => {
   assert.deepEqual([next.done, next.groups.map((g) => g.done)], [2, [1, 1]]);
 });
 
-const text = (questions: FormQuestion[], rev: string) => ({ path: "Notes/a.md", id: "n-1", sole: true, rev, form: { ...survey, pages: [{ title: "一", lead: "", note: "", questions }] } }) as unknown as NoteDoc;
+const text = (questions: FormQuestion[], rev: string) => ({ path: "Notes/a.md", id: "n-1", title: "问", rev, form: { ...survey, pages: [{ title: "一", lead: "", note: "", questions }] } }) as unknown as NoteDoc;
 const tick = (ms = 0) => new Promise((ok) => setTimeout(ok, ms));
-function queue(write: (rev: string, op: Fill, path: string) => string, read: (target: string) => NoteDoc = () => { throw "找不到文件。"; }, id: string | null = "n-1") {
+function queue(write: (rev: string, op: Fill, path: string) => string, read: (path: string) => NoteDoc = () => { throw "找不到文件。"; }, id: string | null = "n-1") {
   const log: string[] = [];
   const said: string[] = [];
-  const q = new FormQueue({ path: "Notes/a.md", id }, {
+  const q = new FormQueue({ path: "Notes/a.md", id, title: "问" }, {
     write: async (path, rev, op) => { await tick(1); const next = write(rev, op, path); log.push(`${rev}>${next}`); return { rev: next } as NoteDoc; },
-    read: async (target) => read(target), show: async (from, doc) => { if (doc.path && from !== doc.path) log.push(`${from}→${doc.path}`); }, fail: (e) => said.push(String(e)), idle: () => {},
+    read: async (path) => read(path), show: async () => {}, fail: (e) => said.push(String(e)), idle: () => {},
   });
   return { q, log, said };
 }
@@ -75,12 +75,12 @@ test("没存成：后面的提交不写，打的字留着；题目挪了位置�
   q.type(spot, "写了很久", "r1");
   q.fill("r1", { op: "submit" });
   await tick(20);
-  assert.deepEqual([said, q.draft(spot.id), ops.length], [["内容刚改过"], "写了很久", 0]);
+  assert.deepEqual([said, q.draft(spot, "r2"), ops.length], [["内容刚改过"], "写了很久", 0]);
   // 字这回写进了，没交成的那一下报一次
   assert.deepEqual([await q.flush(), await q.flush()], [false, true]);
   assert.deepEqual(ops, [{ op: "answer", q: 1, label: "想法", text: "写了很久" }]);
   q.leave(spot.id);
-  assert.equal(q.draft(spot.id), undefined);
+  assert.equal(q.draft(spot, "r2+"), undefined);
 });
 
 const idea = { ...survey.pages[1].questions[1], n: 0, title: "想法" };
@@ -93,39 +93,29 @@ test("读不到文件：字留着，退出前报没存上；读得到了接着�
   const spot = spots(doc.form!)[0];
   q.type(spot, "字", "r1");
   assert.equal(await q.flush(), false);
-  assert.equal(q.draft(spot.id), "字");
+  assert.equal(q.draft(spot, "r1"), "字");
   there = true;
   assert.equal(await q.flush(), true);
   assert.deepEqual(ops, [{ op: "answer", q: 0, label: "想法", text: "字" }]);
 });
 
-test("问卷改了名：按编号找到，接着写到新的那份，不另外说", async () => {
-  const doc = { ...text([idea], "r2"), path: "Notes/b.md", id: "n-1" } as NoteDoc;
-  const wrote: string[] = [];
-  const { q, log, said } = queue((_, op, path) => { if (path !== "Notes/b.md") throw "找不到文件。"; wrote.push(`${path} ${(op as { text: string }).text}`); return "r3"; },
-    (target) => { if (target !== "n-1" && target !== "Notes/b.md") throw "找不到文件。"; return doc; });
-  q.type(spots(doc.form!)[0], "没存的", "r1");
-  assert.equal(await q.flush(), true);
-  assert.deepEqual([wrote, said, q.path, log], [["Notes/b.md 没存的"], [], "Notes/b.md", ["Notes/a.md→Notes/b.md", "r2>r3"]]);
-});
-
-/** 一个假的 Studio：路径 → 文件。写照版本核对，读到的带上编号是不是只有一份 */
+/** 一个假的 Studio：路径 → 文件。写照版本核对，`stuck` 是一时写不进 */
 function studio(files: Record<string, { id: string | null; rev: string; questions?: FormQuestion[] | null }>) {
   const wrote: string[] = [];
   const all = new Queues();
+  const s = { files, wrote, all, open, stuck: false };
   const doc = (path: string) => {
     const { id, rev, questions = [idea] } = files[path];
-    const sole = !!id && Object.values(files).filter((f) => f.id === id).length === 1;
-    return { ...text(questions ?? [], rev), path, id, sole, ...(questions ? {} : { form: null }) } as NoteDoc;
+    return { ...text(questions ?? [], rev), path, id, title: path.slice(6, -3), ...(questions ? {} : { form: null }) } as NoteDoc;
   };
-  const read = async (target: string) => {
-    const path = files[target] ? target : Object.keys(files).find((p) => files[p].id === target);
-    if (!path) throw "找不到文件。";
+  const read = async (path: string) => {
+    if (!files[path]) throw "找不到文件。";
     return doc(path);
   };
   const env = {
     write: async (path: string, rev: string, op: Fill) => {
       await tick(1);
+      if (s.stuck) throw "写不了文件：没有权限";
       if (!files[path]) throw "找不到文件。";
       if (files[path].rev !== rev) throw "内容刚改过";
       files[path] = { ...files[path], rev: `${rev}+` };
@@ -135,51 +125,129 @@ function studio(files: Record<string, { id: string | null; rev: string; question
     read, show: async () => {}, fail: () => {}, idle: () => {},
   };
   /** 面板上打开一份 */
-  const open = (path: string) => {
+  function open(path: string) {
     const d = doc(path);
     const q = all.find(d) ?? all.open(d, env);
     q.sync(d);
-    return { q, type: (words: string) => q.type(spots(d.form!)[0], words, d.rev), left: () => all.lost(q).map((l) => l.text) };
-  };
-  return { files, wrote, all, open };
+    return { q, type: (words: string) => q.type(spots(d.form!)[0], words, d.rev), left: () => all.lost().map((l) => `${l.name}：${l.text}`), draft: () => q.draft(spots(d.form!)[0], d.rev) };
+  }
+  return s;
 }
 
-test("打开的复制件改了名、没了：字不写进原件，留着能取", async () => {
-  for (const renamed of [true, false]) {
+test("只写原来那条路径：改了名、没了、换了编号的，字留着，不写进别的份", async () => {
+  const cases: Record<string, (files: ReturnType<typeof studio>["files"]) => void> = {
+    改了名: (f) => { f["Notes/c.md"] = f["Notes/a.md"]; delete f["Notes/a.md"]; },
+    "没了，剩下复制件": (f) => { delete f["Notes/a.md"]; },
+    换了编号: (f) => { f["Notes/a.md"] = { id: "n-2", rev: "x" }; },
+    和复制件互换: (f) => { [f["Notes/a.md"], f["Notes/b.md"]] = [{ id: null, rev: "x" }, f["Notes/a.md"]]; },
+  };
+  for (const [name, change] of Object.entries(cases)) {
     const s = studio({ "Notes/a.md": { id: "n-1", rev: "a" }, "Notes/b.md": { id: "n-1", rev: "b" } });
-    const a = s.open("Notes/a.md");
-    s.open("Notes/b.md").type("复制件里的");
-    if (renamed) s.files["Notes/c.md"] = s.files["Notes/b.md"];
-    delete s.files["Notes/b.md"];
-    assert.equal(await s.all.flush(), false);
-    assert.deepEqual([s.wrote, a.q.path, a.left()], [[], "Notes/a.md", ["复制件里的"]]);
-  }
-});
-
-test("删了原件、留着复制件：没见过复制件的当改名接着写，见过的不搬", async () => {
-  for (const seen of ["开过复制件", "复制以后又读过原件", ""]) {
-    const s = studio({ "Notes/a.md": { id: "n-1", rev: "a" } });
-    const a = s.open("Notes/a.md");
-    s.files["Notes/b.md"] = { id: "n-1", rev: "b" };
-    if (seen) s.open(seen === "开过复制件" ? "Notes/b.md" : "Notes/a.md");
-    a.type("原件里的");
-    delete s.files["Notes/a.md"];
-    assert.equal(await s.all.flush(), !seen, seen);
-    assert.deepEqual([s.wrote, s.open("Notes/b.md").left()], seen ? [[], ["原件里的"]] : [["Notes/b.md 原件里的"], []]);
-  }
-});
-
-test("两份互换了名字：编号不同的各跟各的，编号相同的不写", async () => {
-  for (const ids of [["n-1", "n-2"], ["n-1", "n-1"], [null, null]]) {
-    const s = studio({ "Notes/a.md": { id: ids[0], rev: "a" }, "Notes/b.md": { id: ids[1], rev: "b" } });
     s.open("Notes/a.md").type("甲的");
-    s.open("Notes/b.md").type("乙的");
-    [s.files["Notes/a.md"], s.files["Notes/b.md"]] = [s.files["Notes/b.md"], s.files["Notes/a.md"]];
-    const apart = ids[0] !== ids[1];
-    assert.equal(await s.all.flush(), apart);
-    assert.deepEqual(s.wrote.sort(), apart ? ["Notes/a.md 乙的", "Notes/b.md 甲的"] : []);
-    if (!apart) assert.deepEqual([s.open("Notes/a.md").left(), s.open("Notes/b.md").left()], [["甲的"], ["乙的"]]);
+    change(s.files);
+    assert.equal(await s.all.flush(), false, name);
+    assert.deepEqual([s.wrote, s.open("Notes/b.md").left()], [[], ["a · 想法：甲的"]], name);
   }
+});
+
+test("存盘失败时已经有了复制件，原件再挪走：不写进复制件", async () => {
+  const s = studio({ "Notes/a.md": { id: "n-1", rev: "a" } });
+  const a = s.open("Notes/a.md");
+  a.type("甲的");
+  s.files["Notes/b.md"] = { id: "n-1", rev: "a" };
+  s.stuck = true;
+  a.q.leave("q 想法");
+  await tick(20);
+  s.stuck = false;
+  delete s.files["Notes/a.md"];
+  assert.equal(await s.all.flush(), false);
+  assert.deepEqual([s.wrote, a.left()], [[], ["a · 想法：甲的"]]);
+});
+
+test("同一条路径、同一个编号，外面改过：打着的字一直在，接着写", async () => {
+  const s = studio({ "Notes/a.md": { id: "n-1", rev: "a" } });
+  const a = s.open("Notes/a.md");
+  a.type("甲的");
+  s.files["Notes/a.md"] = { id: "n-1", rev: "b" };
+  // 新的一版画上来、队列还没对过：也看得到
+  assert.equal(a.q.draft(spots(text([idea], "b").form!)[0], "b"), "甲的");
+  assert.equal(await s.all.flush(), true);
+  assert.deepEqual(s.wrote, ["Notes/a.md 甲的"]);
+});
+
+test("没有编号的，正在写时换成另一份：旧的字不带过去，新打的另存", async () => {
+  const s = studio({ "Notes/a.md": { id: null, rev: "a" } });
+  const a = s.open("Notes/a.md");
+  a.type("甲的");
+  a.q.leave("q 想法");
+  s.files["Notes/a.md"] = { id: null, rev: "x" };
+  const other = s.open("Notes/a.md");
+  assert.deepEqual([other.q === a.q, other.draft()], [true, undefined]);
+  other.type("乙的");
+  assert.equal(other.draft(), "乙的");
+  assert.equal(await s.all.flush(), false);
+  assert.deepEqual([s.wrote, other.left()], [["Notes/a.md 乙的"], ["a · 想法：甲的"]]);
+});
+
+test("写好的那份换上来时，字和勾一直看得到", async () => {
+  const { q } = queue((rev) => `${rev}+`, undefined, null);
+  const spot = spots(text([idea], "r").form!)[0];
+  const seen: unknown[] = [];
+  q.env.show = async (doc) => void seen.push([q.waiting("r").length, q.draft(spot, "r"), q.draft(spot, doc.rev)]);
+  q.fill("r", pick(1));
+  q.type(spot, "字", "r");
+  await q.flush();
+  assert.deepEqual(seen, [[2, "字", "字"], [1, "字", "字"]]);
+});
+
+test("换了 Studio：没存的字不写进那边同名同编号的，留着取", async () => {
+  const s = studio({ "Notes/a.md": { id: "n-1", rev: "a" } });
+  const a = s.open("Notes/a.md");
+  a.type("甲的");
+  s.stuck = true;
+  assert.equal(await s.all.flush(), false);
+  s.stuck = false;
+  await s.all.move(async () => {
+    assert.equal(s.all.moving, true);
+    s.files["Notes/a.md"] = { id: "n-1", rev: "x" };
+  });
+  // 旧画面上还接着打的，也不写
+  a.type("又打的");
+  assert.equal(await s.all.flush(), false);
+  const other = s.open("Notes/a.md");
+  assert.deepEqual([s.wrote, other.q === a.q, s.all.moving, other.left()], [[], false, false, ["a · 想法：甲的", "a · 想法：又打的"]]);
+  other.type("那边的");
+  await s.all.flush();
+  assert.deepEqual(s.wrote, ["Notes/a.md 那边的"]);
+});
+
+test("换 Studio 时正在写的：等它在原来那边写完再换；换不成的，接着用", async () => {
+  const s = studio({ "Notes/a.md": { id: "n-1", rev: "a" } });
+  const a = s.open("Notes/a.md");
+  a.type("甲的");
+  a.q.leave("q 想法");
+  let before = 0;
+  await assert.rejects(s.all.move(async () => { before = s.wrote.length; throw "不能用"; }));
+  assert.equal(before, 1);
+  const again = s.open("Notes/a.md");
+  again.type("甲的，又加");
+  assert.equal(await s.all.flush(), true);
+  assert.deepEqual([s.wrote.length, again.left()], [2, []]);
+});
+
+test("列出来的字没取走，文件又没了：在别的笔记上照样取得回", async () => {
+  const s = studio({ "Notes/a.md": { id: "n-1", rev: "a" }, "Notes/b.md": { id: "n-2", rev: "b" } });
+  s.open("Notes/a.md").type("写了的");
+  s.files["Notes/a.md"] = { id: "n-1", rev: "a2", questions: null };
+  assert.equal(await s.all.flush(), false);
+  delete s.files["Notes/a.md"];
+  const b = s.open("Notes/b.md");
+  assert.deepEqual(b.left(), ["a · 想法：写了的"]);
+  // 别的份的字没取走，不挡这一份提交
+  b.q.fill("b", { op: "submit" });
+  s.all.lost()[0].drop();
+  assert.equal(await s.all.flush(), true);
+  assert.equal(s.wrote.length, 1);
 });
 
 test("没有编号的：接得上自己写的才写，外面换过就留着", async () => {
@@ -195,7 +263,7 @@ test("没有编号的：接得上自己写的才写，外面换过就留着", as
   s.open("Notes/a.md").type("甲的话");
   s.files["Notes/a.md"] = { id: null, rev: "另一份" };
   assert.equal(await s.all.flush(), false);
-  assert.deepEqual([s.wrote.length, s.open("Notes/a.md").left()], [2, ["甲的话"]]);
+  assert.deepEqual([s.wrote.length, s.open("Notes/a.md").left()], [2, ["a · 想法：甲的话"]]);
 });
 
 test("原来的路径被另一份占了：不写进去，在那份的面板上取得回；丢掉就放行", async () => {
@@ -204,8 +272,8 @@ test("原来的路径被另一份占了：不写进去，在那份的面板上�
   s.files["Notes/a.md"] = { id: "n-2", rev: "x" };
   assert.equal(await s.all.flush(), false);
   const other = s.open("Notes/a.md");
-  assert.deepEqual([s.wrote, other.left(), other.q.draft("q 想法")], [[], ["甲的话"], undefined]);
-  s.all.lost(other.q)[0].drop();
+  assert.deepEqual([s.wrote, other.left(), other.draft()], [[], ["a · 想法：甲的话"], undefined]);
+  s.all.lost()[0].drop();
   assert.equal(await s.all.flush(), true);
 });
 
@@ -215,8 +283,8 @@ test("唯一一道题删了：不是问卷了，字也列得出、丢得掉", as
   s.files["Notes/a.md"] = { id: "n-1", rev: "b", questions: null };
   assert.equal(await s.all.flush(), false);
   const now = s.open("Notes/a.md");
-  assert.deepEqual(now.left(), ["写了的"]);
-  s.all.lost(now.q)[0].drop();
+  assert.deepEqual(now.left(), ["a · 想法：写了的"]);
+  s.all.lost()[0].drop();
   assert.equal(await s.all.flush(), true);
 });
 
@@ -252,7 +320,7 @@ test("同名的题换了次序：照说明跟过去；说明也一样的不写�
   // 说明一样的，接着自己写的那份往下打，照写
   const { q } = queue((rev) => `${rev}+`);
   const spot = spots(text(two("", ""), "r1").form!)[1];
-  q.env.show = async (_, doc) => q.sync(text(two("", ""), doc.rev));
+  q.env.show = async (doc) => q.sync(text(two("", ""), doc.rev));
   q.type(spot, "一", "r1");
   const first = q.flush();
   q.type(spot, "一二", "r1");
@@ -269,7 +337,7 @@ test("改过又改回来：最后一次没写成，字还留着", async () => {
     q.leave(spot.id);
   }
   assert.equal(await q.flush(), false);
-  assert.equal(q.draft(spot.id), "甲");
+  assert.equal(q.draft(spot, "r1++"), "甲");
 });
 
 test("勾选、提交没写进：这一轮退出报没存上，再退一次就放行", async () => {
@@ -314,7 +382,7 @@ test("撤销一次填写后，还能接着填", async () => {
 
 test("同名的页：照页里的题跟过去，认不准的留着、算没存上，不写到别的页", async () => {
   const page = (title: string, ...names: string[]) => ({ title, lead: "", note: "", questions: names.map((t, n) => ({ ...idea, title: t, n })) });
-  const doc = (rev: string, ...pages: ReturnType<typeof page>[]) => ({ path: "Notes/a.md", id: "n-1", sole: true, rev, form: { ...survey, pages } }) as unknown as NoteDoc;
+  const doc = (rev: string, ...pages: ReturnType<typeof page>[]) => ({ path: "Notes/a.md", id: "n-1", title: "问", rev, form: { ...survey, pages } }) as unknown as NoteDoc;
   const before = doc("r1", page("反馈", "甲"), page("反馈", "乙"));
   const run = async (after: NoteDoc) => {
     const ops: Fill[] = [];
@@ -338,7 +406,7 @@ test("题目没了，没存的字留着；题目回来了也不自动写", async
   const spot = spots(text([idea], "r1").form!)[0];
   q.type(spot, "字", "r1");
   assert.equal(await q.flush(), false);
-  assert.deepEqual([q.draft(spot.id), q.lost[0].text], [undefined, "字"]);
+  assert.deepEqual([q.draft(spot, "r2"), q.lost[0].text], [undefined, "字"]);
   q.sync(text([idea], "r3"));
   assert.equal(await q.flush(), false);
   assert.equal(q.lost[0].text, "字");

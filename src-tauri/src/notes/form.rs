@@ -3,7 +3,7 @@
 //! 正本就是那份 `.md`。填只改勾选框、答案块和头部的 `submitted`、`updated`，别的一个字不动；
 //! 认不出的行照原文交给阅读器，不丢。界面按序号指一处，带上那份的版本和那一处的字，对不上就不写。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -725,24 +725,29 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
         moved += 1;
     }
     let done = survey(&body.lines().collect::<Vec<_>>(), title);
-    let lost = |name: &str| Err(format!("文件里有两处「{name}」，填的话对不上是哪一处。请给它们换不同的名字，原来填的原样带上。"));
+    let lost = |name: &str| Err(format!("文件里有两处「{name}」，填的话对不上是哪一处。请给同名的页、同名的题换成不同的名字，别的页名、题目、说明和填过的都照文件里的原样带上。"));
+    let same_name = |o: &Question| a.iter().flat_map(|p| &p.questions).filter(|x| x.title == o.title && x.ask == o.ask).count() > 1;
+    let same_page = |p: &Page| a.iter().filter(|o| o.title == p.title).count() > 1;
+    // 只有同名的才许换名字：换了名的题看说明和选项，换了名的页看有哪些题
+    let texts = |q: &Question| (q.ask, q.hint.clone(), q.options.iter().map(|o| o.text.clone()).collect::<Vec<_>>(), q.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+    let alike = |p: &Page, d: &Page| p.questions.len() == d.questions.len()
+        && p.questions.iter().zip(&d.questions).all(|(o, q)| o.title == q.title || (same_name(o) && texts(o) == texts(q)));
     // 新的一处只能证明旧的一处还在：对上过的、已经抵过一处的不再算
-    let (mut spare_pages, mut spare_asked) = (done.iter().enumerate().filter(|(i, _)| !pages.values().any(|n| n == i)).map(|(_, d)| words(&d.note)).collect::<Vec<_>>(),
-        done.iter().flat_map(|p| &p.questions).filter(|d| !asked.values().any(|n| *n == d.n)).map(|d| (d.ask, said(d))).collect::<Vec<_>>());
+    let (mut used_pages, mut used_asked) = (pages.values().copied().collect::<HashSet<_>>(), asked.values().copied().collect::<HashSet<_>>());
     // 没重名的先占：它改了名也还在，它那处不能拿来证明同名的没丢。没重名又没着落的是删了，照收
     for twice in [false, true] {
         for (i, p) in a.iter().enumerate() {
-            if !words(&p.note).is_empty() && !pages.contains_key(&i) && (a.iter().filter(|o| o.title == p.title).count() > 1) == twice {
-                match spare_pages.iter().position(|d| *d == words(&p.note)) {
-                    Some(at) => _ = spare_pages.swap_remove(at),
+            if !words(&p.note).is_empty() && !pages.contains_key(&i) && same_page(p) == twice {
+                match done.iter().enumerate().find(|(n, d)| !used_pages.contains(n) && words(&d.note) == words(&p.note) && alike(p, d)) {
+                    Some((n, _)) => _ = used_pages.insert(n),
                     None if twice => return lost(&p.title),
                     None => {}
                 }
             }
-            for q in p.questions.iter().filter(|q| !said(q).is_empty() && !asked.contains_key(&q.n)) {
-                if (a.iter().flat_map(|p| &p.questions).filter(|o| o.title == q.title && o.ask == q.ask).count() > 1) != twice { continue; }
-                match spare_asked.iter().position(|(ask, d)| *ask == q.ask && *d == said(q)) {
-                    Some(at) => _ = spare_asked.swap_remove(at),
+            for q in p.questions.iter().filter(|q| !said(q).is_empty() && !asked.contains_key(&q.n) && same_name(q) == twice) {
+                let here = done.iter().filter(|d| d.title == p.title || (same_page(p) && alike(p, d))).flat_map(|d| &d.questions);
+                match here.into_iter().find(|d| !used_asked.contains(&d.n) && d.ask == q.ask && d.hint == q.hint && said(d) == said(q)) {
+                    Some(d) => _ = used_asked.insert(d.n),
                     None if twice => return lost(&q.title),
                     None => {}
                 }
@@ -766,8 +771,8 @@ fn check(fields: &Yaml, body: &str) -> Result<(), String> {
         }.into());
     };
     if unclosed(&body.lines().collect::<Vec<_>>()) { return Err("有一段代码块没关上，请补上结束的那行。".into()); }
-    let twice = |words: Vec<&str>| { let mut seen = std::collections::HashSet::new(); words.into_iter().any(|w| !seen.insert(w)) };
-    let mut titles = std::collections::HashSet::new();
+    let twice = |words: Vec<&str>| { let mut seen = HashSet::new(); words.into_iter().any(|w| !seen.insert(w)) };
+    let mut titles = HashSet::new();
     if let Some(p) = form.pages.iter().find(|p| !titles.insert(p.title.as_str())) { return Err(format!("「{}」出现了两次，页名不能重复。", p.title)); }
     titles.clear();
     for q in form.pages.iter().flat_map(|p| &p.questions).filter(|q| q.ask != Ask::Prose) {

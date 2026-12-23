@@ -32,8 +32,6 @@ pub struct Link {
 #[derive(Serialize, Debug)]
 pub struct NoteDoc {
     pub path: String,
-    /// 待办、问卷：`Notes/` 里这个编号只有这一份（直接扫文件，不看索引）。界面照它认改了名的是不是同一份
-    pub sole: bool,
     /// 这份的版本，填待办、问卷时交回来核对
     pub rev: String,
     pub kind: &'static str,
@@ -214,7 +212,6 @@ pub(crate) fn read(Index { files, replacing }: &Index, studio: &Studio, target: 
     }
 
     Ok(NoteDoc {
-        sole: kind == "form" && id.is_some() && crate::notes::scan(studio).is_ok_and(|all| all.iter().filter(|n| n.id == id).count() == 1),
         rev: crate::notes::form::rev(&raw),
         kind,
         id,
