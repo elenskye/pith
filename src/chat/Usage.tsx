@@ -12,6 +12,7 @@ import { ProjectPicker } from "@/chat/ProjectPicker";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { useNav } from "@/app/nav";
 import { money } from "@/shared/format";
+import { composing } from "@/shared/ime";
 
 /** 一个圈：花了的占上限多少。过了九成换成提醒的颜色 */
 export function UsageRing({ spent, budget, size = 18, stroke = 2.2, high = 0.9 }: { spent: number; budget: number; size?: number; stroke?: number; high?: number }) {
@@ -43,7 +44,7 @@ function useClickAway(open: boolean, refs: React.RefObject<HTMLElement | null>[]
   useEffect(() => {
     if (!open) return;
     const off = (e: MouseEvent) => !refs.some((r) => r.current?.contains(e.target as Node)) && close();
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && close();
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && !composing(e) && close();
     window.addEventListener("mousedown", off);
     window.addEventListener("keydown", esc);
     return () => {

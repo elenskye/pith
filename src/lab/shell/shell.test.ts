@@ -217,6 +217,18 @@ test("模型的代码碰不到网络和消息口，写了 use strict 就照严�
   assert.ok((await worker.ask({ a: 1 })).svg);
 });
 
+test("开头一串注释不卡，注释后面的 use strict 照认", () => {
+  const strict = (canvas: string) => workerSource("", "", canvas, { seed: 1, rounds: false, look: {}, bitmaps: true }).startsWith('"use strict";');
+  const notes = "/* 甲 */ // 乙\n\n";
+  const from = performance.now();
+  assert.equal(strict(`${"/* 甲 */\n".repeat(5000)}const a = 1;`), false);
+  assert.ok(performance.now() - from < 200);
+  assert.ok(strict(`${notes}'use strict';`));
+  assert.ok(strict('"use strict"'));
+  assert.ok(!strict(`${notes}/* "use strict" 没收尾`));
+  assert.ok(!strict('const a = "use strict";'));
+});
+
 // ---- 引擎：超时、过期的回话、暂停 ----
 
 /** 假的 Worker：不跑代码，测试替它回话 */

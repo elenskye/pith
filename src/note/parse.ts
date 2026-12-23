@@ -118,7 +118,7 @@ export function parse(body: string): Doc {
   const text = body.replace(/\r\n?/g, "\n");
   const held = holdPipes(text);
   const root = fromMarkdown(held, {
-    extensions: [GFM, cjkFriendlyExtension(), syntax],
+    extensions: [GFM, cjkFriendlyExtension(), syntax(held)],
     mdastExtensions: [gfmFromMarkdown(), toMdast],
   });
   if (held !== text) walk(root, putBack);

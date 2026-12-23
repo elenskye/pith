@@ -22,6 +22,7 @@ import { LibraryScreen } from "@/library/LibraryScreen";
 import { SettingsScreen } from "@/settings/SettingsScreen";
 import { McpAskCard } from "@/settings/PithToolsPage";
 import { MaiScreen } from "@/mai/MaiScreen";
+import { composing } from "@/shared/ime";
 
 // 阅读器连同 pdf.js 单独打包，第一次阅读时才加载
 const MapScreen = lazy(() => import("@/tmap/MapScreen"));
@@ -210,6 +211,7 @@ function Shell() {
   // ⌘K 去任何地方；⌘\ 对话历史；⌘N 新对话；Esc 收起
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (composing(e)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (reading !== null && !source?.over && !note?.over) return;
       if (source) {

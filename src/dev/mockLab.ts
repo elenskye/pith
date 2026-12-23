@@ -64,6 +64,13 @@ export function mockLabOpened(name: unknown, rev: unknown) {
   if (revOf(found, labs.get(found)!.doc) !== rev) throw "实验刚改过。";
 }
 
+/** 认是不是列表上那个：编号，没有编号的看内容 */
+const markOf = (name: string) => idOf(labs.get(name)!.doc.spec) || revOf(name, labs.get(name)!.doc);
+
+function listed(name: string, seen: unknown) {
+  if (markOf(name) !== seen) throw "这个实验换过了。";
+}
+
 /** 编号；还没有的补上 */
 export function mockLabId(name: unknown): string {
   const lab = labs.get(find(name) ?? "");
@@ -83,26 +90,29 @@ export function mockLabWrite(id: string, name: string, title: string): () => voi
 
 export const labHandlers = {
   labs_list: (): LabInfo[] =>
-    [...labs].map(([name, { kind, modified, doc }]) => ({ id: idOf(doc.spec) || name, mark: idOf(doc.spec) || name, name, title: doc.title, kind, modified })).sort((a, b) => b.modified.localeCompare(a.modified)),
+    [...labs].map(([name, { kind, modified, doc }]) => ({ id: idOf(doc.spec), mark: markOf(name), name, title: doc.title, kind, modified })).sort((a, b) => b.modified.localeCompare(a.modified)),
   lab_read: ({ name }: Record<string, unknown>): LabDoc => {
     const found = find(name);
     if (!found) throw GONE;
     return { name: found, rev: revOf(found, labs.get(found)!.doc), ...structuredClone(labs.get(found)!.doc) };
   },
-  lab_rename: ({ name, to }: Record<string, unknown>) => {
+  lab_rename: ({ name, to, seen }: Record<string, unknown>) => {
     const next = String(to).trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9 _-]{0,63}$/.test(next)) throw "名字用英文：字母或数字开头，只用字母、数字、空格、- _，最多 64 个。";
     const found = find(name);
     if (!found) throw GONE;
+    listed(found, seen);
     if ([...labs.keys()].some((n) => n !== found && same(n, next))) throw "已经有这个名字的实验。";
     const lab = labs.get(found)!;
     labs.delete(found);
     labs.set(next, lab);
     return next;
   },
-  lab_delete: ({ name }: Record<string, unknown>) => {
+  lab_delete: ({ name, seen }: Record<string, unknown>) => {
     const found = find(name);
-    if (found) labs.delete(found);
+    if (!found) return null;
+    listed(found, seen);
+    labs.delete(found);
     return null;
   },
   // 浏览器里写不了选的位置，改成下载

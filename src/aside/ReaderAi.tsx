@@ -38,7 +38,7 @@ export function useReaderAiKeys(open: boolean, setOpen: (open: boolean | ((open:
         setOpen((now) => !now);
         return;
       }
-      if (open && event.key === "Escape") {
+      if (open && event.key === "Escape" && !composing(event)) {
         if (document.querySelector(".pith-dialog, .pith-menu, .source-overlay:not([hidden])")) return;
         const target = event.target as Element | null;
         if (typing(target) && !target?.closest?.(".ai-side")) return;

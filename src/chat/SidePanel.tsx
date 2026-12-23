@@ -12,6 +12,7 @@ import { useNoteOpen } from "@/chat/Sidenote";
 import { SIDE_GAP, jumpOf, sideMode } from "@/chat/side";
 import { GRAPH_QUERY, GRAPH_STALE_TIME } from "@/mai/GraphView";
 import { LocalMai } from "@/mai/LocalMai";
+import { composing } from "@/shared/ime";
 
 /** wide：整宽的页（技能）；screen：.thread-screen；dock：输入框那一块（圆点放它旁边） */
 export function SidePanel({ uid, wide, screen, dock }: { uid: string; wide: boolean; screen: HTMLElement | null; dock: HTMLElement | null }) {
@@ -35,7 +36,7 @@ export function SidePanel({ uid, wide, screen, dock }: { uid: string; wide: bool
       const at = e.target as Node;
       if (!popRef.current?.contains(at) && !dotRef.current?.contains(at)) setPop(false);
     };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setPop(false);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && !composing(e) && setPop(false);
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("keydown", key);
     return () => {

@@ -80,9 +80,9 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
       }
       if (t && (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || t.isContentEditable)) {
         // 别处的输入框（下面的输入框、别的页）照它自己的来
-        if (!inside) return;
-        // 选字的回车归输入法
-        if (e.key === "Enter" && !composing(e)) {
+        // 选字的回车、Esc 归输入法
+        if (!inside || composing(e)) return;
+        if (e.key === "Enter") {
           e.preventDefault();
           t.blur();
           if (one && done(0)) submit();

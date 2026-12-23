@@ -7,6 +7,7 @@ import { api, type Project, type ProjectKind } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { tilde, TONES } from "@/app/nav";
+import { composing } from "@/shared/ime";
 
 /** 类型的圆点颜色：Work 金、Research 绯红，往后的轮着用；没定类型是空心 */
 export const kindTone = (kinds: ProjectKind[], id: string | null) => {
@@ -53,7 +54,7 @@ export function ProjectPop({ p, anchor, open, onClose }: { p: Project; anchor: R
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.key !== "Escape" || e.defaultPrevented || composing(e)) return;
       const t = e.target instanceof Element ? e.target : null;
       if (t?.closest(".pith-dialog, .pith-scrim, .pith-menu, .pith-pick-pop, .pith-toasts") || document.querySelector(".pith-dialog")) return;
       e.preventDefault();

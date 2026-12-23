@@ -72,15 +72,15 @@
 .note-task[data-done] > p { color: var(--color-text-3); }
 
 .note-body blockquote { padding-left: var(--space-4); border-left: 2px solid var(--color-line-2); color: var(--color-text-2); }
-.note-body code { padding: 1px var(--space-1); border-radius: calc(var(--radius-s) - 2px); background: var(--color-tint); font: .84em/1.5 var(--font-mono); color: var(--color-text-2); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.note-body code { padding: 1px var(--space-1); border-radius: calc(var(--radius-s) - 2px); background: var(--color-tint); font: .84em/var(--leading-ui) var(--font-mono); color: var(--color-text-2); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .note-body pre { position: relative; padding: var(--space-3) var(--space-4); border-radius: var(--radius-m); background: var(--color-tint); font: 400 var(--text-small)/1.65 var(--font-mono); overflow-x: auto; overscroll-behavior-x: contain; }
 .note-body pre code { padding: 0; background: none; font: inherit; color: var(--color-text); white-space: pre; overflow-wrap: normal; }
 .note-raw { white-space: pre-wrap; }
 
 /* 宽表格在自己里面横滚；短的格子不折成一字一行 */
 .note-table { overflow-x: auto; overscroll-behavior-x: contain; }
-.note-table table { min-width: 100%; border-collapse: collapse; font: 400 var(--text-item)/1.6 var(--font-serif); color: var(--color-text-2); }
-.note-table th { padding: var(--space-2) var(--space-3) var(--space-2) 0; border-bottom: 1.5px solid var(--color-line-2); font: 700 var(--text-small)/1.5 var(--font-sans); color: var(--color-text-3); text-align: left; vertical-align: bottom; white-space: nowrap; }
+.note-table table { min-width: 100%; border-collapse: collapse; font: 400 var(--text-item)/var(--leading-item) var(--font-serif); color: var(--color-text-2); }
+.note-table th { padding: var(--space-2) var(--space-3) var(--space-2) 0; border-bottom: 1.5px solid var(--color-line-2); font: 700 var(--text-small)/var(--leading-ui) var(--font-sans); color: var(--color-text-3); text-align: left; vertical-align: bottom; white-space: nowrap; }
 .note-table td { min-width: 5em; max-width: 24em; padding: var(--space-2) var(--space-3) var(--space-2) 0; border-bottom: 1px solid var(--color-line); vertical-align: top; }
 .note-table :is(th, td) + :is(th, td) { padding-left: var(--space-3); }
 .note-table :is(th, td):last-child { padding-right: 0; }
@@ -88,7 +88,7 @@
 /* macOS 自带的 STIX Two Math：根号、分数线接得上，别的字体没有这些数据 */
 .note-tex math { font-family: "STIX Two Math", math; font-size: 1.05em; }
 .note-tex.is-display { display: block; padding: var(--space-1) 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; text-align: center; }
-.note-tex.is-raw { font: .84em/1.6 var(--font-mono); color: var(--color-text-2); white-space: pre-wrap; }
+.note-tex.is-raw { font: .84em/var(--leading-item) var(--font-mono); color: var(--color-text-2); white-space: pre-wrap; }
 
 /* 链接：外链有下划线；双链是强调色，目标没有的淡下去、点不了 */
 .note-link { color: var(--color-accent-text); cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }

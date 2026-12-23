@@ -219,7 +219,9 @@ export function Composer({
     keepDraft(box, { text: "", command: null, refs: [] });
     const fallback = COMMANDS.find((c) => c.id === cmd)?.text ?? fileOf(cmd)?.title ?? "";
     void Promise.resolve(onSend({ text: t || fallback, command: cmd, refs })).then((ok) => {
-      if (ok === false) giveBack(box, was);
+      if (ok !== false) return;
+      const left = giveBack(box, was);
+      if (left.length) nav.say(`没放回：${left.join("、")}`);
     });
   };
 

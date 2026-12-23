@@ -139,7 +139,7 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
 /** 弹窗（pith-dialog）：纸上浮起来的一张卡，衬线的标题；Esc、点外面关上 */
 export function Modal({ title, children, onClose, width = "w-96" }: { title: string; children: React.ReactNode; onClose: () => void; width?: string }) {
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !(e.target as HTMLElement | null)?.closest(".pith-menu") && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !composing(e) && !(e.target as HTMLElement | null)?.closest(".pith-menu") && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);

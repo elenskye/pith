@@ -203,8 +203,8 @@ function LabView({ name, recall, recalled, back }: { name: string; recall?: stri
       if (live && !(JSON.parse(live.spec!) as { id?: string }).id) setKept(saved.id);
       // 存的工夫可能已经收起、又点开了新的一个：只收自己这个
       setNoting((open) => open === shot ? null : open);
+      void refresh.current();
     } catch (error) { nav.say(String(error)); }
-    void refresh.current();
   }
 
   async function exportLab() {

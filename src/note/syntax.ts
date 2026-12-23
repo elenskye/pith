@@ -51,15 +51,13 @@ const alnum = (c: Code) => digit(c) || (c !== null && ((c >= 65 && c <= 90) || (
 const shown = (c: Code) => (c === null || c < 0 ? " " : c === HELD ? "|" : String.fromCodePoint(c));
 /** 一个公式最多多长：没收尾的 $$ 不用一路找到文末 */
 const MAX_TEX = 8000;
-/** 一次最多往后找多长的裸网址；更长的留给 mdast-util-gfm 在字里补认 */
-const MAX_URL = 4000;
 
 /** 表格里 `[[目标|显示字]]` 的竖线先换成这个字（parse.ts），不然会被当成格子的边 */
 export const HELD_PIPE = "\uFDD0";
 const HELD = HELD_PIPE.charCodeAt(0);
 
 /** 白扫过的地方：从 from 起的写法一直到 to 都没等到收尾，里面同一种开头的不用再扫。不记的话，一串没收尾的开头每个都扫到底 */
-type Scanned = { from: number; to: number };
+type Scanned = { from: number; to: number; /** 太长才停的，不是真到了头 */ cut?: boolean };
 type Memo = { dead: Record<string, Scanned>; run?: Scanned & { text: string }; label?: { at: number; token: Mark }; clear?: Mark };
 const memos = new WeakMap<ParseContext, Memo>();
 function memoOf(parser: ParseContext): Memo {
@@ -178,6 +176,11 @@ const texInline = (dollar: boolean): Construct => ({
       dead[fence] = { from, to: self.now().offset };
       return nok(c);
     };
+    // 收尾找到了、可是太远：离它更近的开头还有可能，远的不用再扫
+    const far = (c: Code) => {
+      dead[fence] = { from, to: self.now().offset - MAX_TEX - 4 };
+      return nok(c);
+    };
     const start: State = (c) => {
       effects.enter("tex");
       effects.consume(c);
@@ -206,7 +209,7 @@ const texInline = (dollar: boolean): Construct => ({
       return next;
     };
     const inside: State = (c) => {
-      if (eol(c) || c === null || text.length > MAX_TEX) return never(c);
+      if (eol(c) || c === null) return never(c);
       if (c === SLASH) return take(c, escaped);
       if (c === DOLLAR && dollar) {
         if (fence === "$" && blank(last)) return nok(c);
@@ -232,6 +235,7 @@ const texInline = (dollar: boolean): Construct => ({
     // 收尾的 $ 后面紧跟数字、$：是下一个钱数的开头
     const after: State = (c) => (digit(c) || c === DOLLAR ? nok(c) : done(c));
     const done: State = (c) => {
+      if (text.length > MAX_TEX) return far(c);
       if (!looksLikeTex(text, fence)) return nok(c);
       effects.exit("tex");
       return ok(c);
@@ -256,17 +260,41 @@ const sameContainer: Construct = {
   },
 };
 
+/** 在原文里先看一眼：从 from 起的公式块够不够得着收尾。宁可多认，真假由 texBlock 自己扫。`lead` 是每行前面最多几个字归容器（引用、列表） */
+function closes(source: string, from: number, lead: number, bracket: boolean): boolean {
+  const [open, shut] = bracket ? [SLASH, BRACKET_R] : [DOLLAR, DOLLAR];
+  const at = (i: number) => source.charCodeAt(i);
+  let size = 0;
+  for (let i = from + 2; i < source.length && size <= MAX_TEX; i++) {
+    const c = at(i);
+    if (c === 10) {
+      for (let n = lead; n > 0 && /[ \t>]/.test(source[i + 1]); n--) i++;
+      continue;
+    }
+    if (c === open && at(i + 1) === shut) {
+      let end = i + 2;
+      while (at(end) === 32 || at(end) === 9) end++;
+      if (end >= source.length || at(end) === 10) return true;
+    }
+    // 反斜杠带着后面那个字，和 texBlock 一样算一个
+    if (c === SLASH && at(i + 1) !== 10) i++;
+    size++;
+  }
+  return false;
+}
+
 /** 单独成段的公式：$$ 或 \[ 开头，可以跨行，收尾后面不能再有字；没收尾的不算 */
-const texBlock: Construct = {
+const texBlock = (source: string): Construct => ({
   name: "texBlock",
   concrete: true,
   tokenize(effects, ok, nok) {
     const self = this;
     const { dead } = memoOf(this.parser);
-    const from = this.now().offset;
+    const { offset: from, column } = this.now();
     let bracket = false;
     let line = false;
     let text = "";
+    let size = 0;
     const start: State = (c) => {
       bracket = c === SLASH;
       effects.enter("texBlock");
@@ -283,10 +311,11 @@ const texBlock: Construct = {
     const begin: State = (c) => {
       // 段落中间另起一行的 \[注\] 不断开段落
       if (self.interrupt && !bracket) return ok(c);
-      return within(from, dead[bracket ? "blockBracket" : "blockDollar"]) ? nok(c) : inside(c);
+      const scanned = dead[bracket ? "blockBracket" : "blockDollar"];
+      return within(from, scanned) && !(scanned.cut && closes(source, from, column - 1, bracket)) ? nok(c) : inside(c);
     };
     const never: State = (c) => {
-      dead[bracket ? "blockBracket" : "blockDollar"] = { from, to: self.now().offset };
+      dead[bracket ? "blockBracket" : "blockDollar"] = { from, to: self.now().offset, cut: size > MAX_TEX };
       return nok(c);
     };
     const endLine = () => {
@@ -294,7 +323,7 @@ const texBlock: Construct = {
       line = false;
     };
     const inside: State = (c) => {
-      if (c === null || text.length > MAX_TEX) return never(c);
+      if (c === null || size > MAX_TEX) return never(c);
       if (eol(c)) {
         endLine();
         text += "\n";
@@ -309,6 +338,7 @@ const texBlock: Construct = {
     const other: State = (c) => {
       if (!line) effects.enter("texBlockLine");
       line = true;
+      size++;
       text += shown(c);
       effects.consume(c);
       // 反斜杠后面那个字一起收下：\\]、\$ 不是收尾
@@ -327,7 +357,7 @@ const texBlock: Construct = {
     };
     return start;
   },
-};
+});
 
 const closing = (bracket: boolean): Construct => ({
   partial: true,
@@ -368,9 +398,12 @@ export function withBareUrl(extension: Extension): Extension {
   return { ...extension, text };
 }
 
+const HOST = /^(?:https?:\/\/|www\.)[a-z\d](?:[-\w.]{0,252}[a-z\d])?(?::\d+)?(?=$|[^\w.-])/i;
+
 /** 一串字开头的网址有几个字；句末的标点、没配对的右括号不算 */
 function urlLength(s: string): number {
-  const url = /^(?:https?:\/\/|www\.)[a-z\d](?:[-\w.]{0,252}[a-z\d])?(?::\d+)?(?=$|[^\w.-])(?:[/?#]\S*)?/i.exec(s)?.[0] ?? "";
+  const host = HOST.exec(s)?.[0].length ?? 0;
+  const url = /[/?#]/.test(s[host] ?? "") ? s : s.slice(0, host);
   // 多出来几个右括号
   let extra = 0;
   for (const c of url) extra += c === ")" ? 1 : c === "(" ? -1 : 0;
@@ -418,16 +451,19 @@ const bareUrl: Construct = {
         const from = this.now().offset;
         let s = "";
         const known: State = (code) => {
-          left = urlLength(memo.run!.text.slice(from - memo.run!.from));
-          return left ? ok(code) : nok(code);
+          const rest = memo.run!.text.slice(from - memo.run!.from);
+          // 先问便宜的：一长串里每个开头都数到底就慢了
+          if (!HOST.test(rest) || inLabel(events, memo)) return nok(code);
+          left = urlLength(rest);
+          return ok(code);
         };
         if (within(from, memo.run)) return known;
         const next: State = (code) => {
           const ends = code === null || code <= 32 || code === 60 || URL_TAIL.test(String.fromCharCode(code));
           if (s.length < 4 && ends) return nok(code);
           if (s.length === 4 && !/^(?:http|www\.)$/i.test(s)) return nok(code);
-          if (ends || s.length > MAX_URL) {
-            memo.run = { from, to: from + s.length, text: ends ? s : "" };
+          if (ends) {
+            memo.run = { from, to: from + s.length, text: s };
             return known(code);
           }
           s += String.fromCharCode(code);
@@ -448,13 +484,15 @@ const bareUrl: Construct = {
       if (code === 87 || code === 119) kind = "literalAutolinkWww";
       effects.enter("literalAutolink");
       effects.enter(kind);
-      return effects.check(scan, (code) => (inLabel(events, memo) ? nok(code) : take(code)), nok)(code);
+      return effects.check(scan, take, nok)(code);
     };
   },
 };
-export const syntax: Extension = {
-  flow: { [DOLLAR]: texBlock, [SLASH]: texBlock },
-  text: { [DOLLAR]: texInline(true), [SLASH]: texInline(false), [BRACKET_L]: wikiLink },
+
+/** `source` 就是要读的那份（换行只有 \n） */
+export const syntax = (source: string): Extension => {
+  const block = texBlock(source.replace(/^\uFEFF/, ""));
+  return { flow: { [DOLLAR]: block, [SLASH]: block }, text: { [DOLLAR]: texInline(true), [SLASH]: texInline(false), [BRACKET_L]: wikiLink } };
 };
 
 export const toMdast: FromMarkdownExtension = {

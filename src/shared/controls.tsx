@@ -2,6 +2,7 @@
 // 系统的 <select> 在 macOS 上弹出的是原生菜单，改不了样子，所以自己画；勾选框、单选框只靠样式（pith-check、pith-radio）。
 import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { composing } from "./ime";
 
 /** 出场、退场：open 变 false 后再留 ms 毫秒（加 .is-out 演退场），然后卸掉 */
 export function usePresence(open: boolean, ms = 160) {
@@ -289,6 +290,7 @@ export function Menu({
   }, [hi, open]);
 
   const onKey = (e: React.KeyboardEvent) => {
+    if (composing(e.nativeEvent)) return;
     const k = picks.indexOf(hi);
     if (e.key === "Escape") {
       e.preventDefault();

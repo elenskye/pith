@@ -9,6 +9,7 @@ import { Switch } from "@/shared/controls";
 import { SaveTick } from "@/shared/SaveTick";
 import { DEFAULT_SYMBOL, Mark, SYMBOLS, skillMark } from "@/shared/marks";
 import { tidySkillName } from "@/settings/handbookMap";
+import { composing } from "@/shared/ime";
 import "@/styles/st-agent.css";
 import "@/styles/st-skills.css";
 
@@ -102,7 +103,7 @@ function Shell({ head, children, onClose, wide }: { head: React.ReactNode; child
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || (e.target as HTMLElement | null)?.closest?.(".pith-menu")) return;
+      if (e.key !== "Escape" || composing(e) || (e.target as HTMLElement | null)?.closest?.(".pith-menu")) return;
       const all = document.querySelectorAll(".pith-dialog");
       if (all[all.length - 1] !== box.current) return;
       onClose();

@@ -10,6 +10,7 @@ import { useNav } from "@/app/nav";
 import { ChangePanel } from "@/chat/ChangePanel";
 import { AskPanel } from "@/chat/AskPanel";
 import { MAX_UPLOAD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, searching, shownRows, stuck, walkEntries, type EntryLike, type LocalRow, type ShownRow } from "./intake";
+import { composing } from "@/shared/ime";
 
 let localSeq = 0;
 const localRow = (label: string, error: string): LocalRow => ({ uid: `local-${++localSeq}`, label, kind: "pdf", status: "failed", step: "recognize", reason: null, error, note: null, itemId: null, title: null, updatedAt: new Date().toISOString(), nextTry: null, local: true });
@@ -338,7 +339,7 @@ function IntakeCard({ uid, onClose, onDone }: { uid: string; onClose: () => void
   const c = card.data;
   if (!c) return null;
   return (
-    <div className="intake-ask" onKeyDown={(e) => e.key === "Escape" && onClose()} onClick={(e) => e.stopPropagation()}>
+    <div className="intake-ask" onKeyDown={(e) => e.key === "Escape" && !composing(e.nativeEvent) && onClose()} onClick={(e) => e.stopPropagation()}>
       {c.kind === "change" ? <ChangePanel card={c} onAnswer={(a) => void answer(a)} busy={busy} /> : <AskPanel card={c} onAnswer={(a) => void answer(a)} busy={busy} />}
     </div>
   );

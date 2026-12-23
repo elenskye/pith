@@ -7,6 +7,7 @@ import { formatSize, itemTypeLabel, sourceLabel } from "@/library/labels";
 import { localMinute } from "@/shared/format";
 import { useMetadata } from "@/metadata/MetadataProvider";
 import { ScrollList } from "@/shared/ScrollList";
+import { composing } from "@/shared/ime";
 import "@/styles/st-import.css";
 
 type Stage =
@@ -39,7 +40,7 @@ export function ImportPage({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <div className="st imp" onKeyDown={(e) => e.key === "Escape" && stage.kind !== "choose" && back()}>
+    <div className="st imp" onKeyDown={(e) => e.key === "Escape" && !composing(e.nativeEvent) && stage.kind !== "choose" && back()}>
       {stage.kind !== "choose" && (
         <div className="imp-head">
           <p className="set-h3">{stage.kind === "report" ? "导入报告" : stage.kind === "zotero" ? "从 Zotero 库导入" : "从文献文件导入"}</p>

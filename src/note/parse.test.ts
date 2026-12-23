@@ -145,6 +145,20 @@ test("又长又没收尾的写法不卡：用时跟着长度走", () => {
   };
   parse("热身 https://example.org/a_(b)) [[a|b]] $x$");
   assert.ok(took(`https://example.org/${")".repeat(N)}`) < 200, "十万个右括号");
-  for (const s of ["http:/", "&a;", "ha ", "[[a", "\\(", "\\[\n", "$$ a\n"]) assert.ok(took(s.repeat(40_000 / s.length)) < 2000, s);
-  assert.equal(all(`https://example.org/${"a".repeat(5000)} https://example.org/b`, "link").length, 2, "超过一次能找的长度，前后的照认");
+  for (const s of ["http:/", "&a;", "ha ", "[[a", "\\(", "\\[\n", "$$ a\n", "[http://a.b;", "www._"]) assert.ok(took(s.repeat(40_000 / s.length)) < 2000, s);
+  // 收尾有、可是太远：够得着的那个之前，每个开头只多看一眼
+  for (const s of ["\\(，", "$$ a\n"]) assert.ok(took(`${s.repeat(40_000 / s.length)}${s[0] === "$" ? "$$" : "\\)"}`) < 2000, `${s} 最后收了尾`);
+});
+
+test("前面有个太长的、没收尾的：后面的公式照认，网址照旧停在中文前", () => {
+  const long = "a".repeat(7995);
+  for (const [open, close] of [["\\(", "\\)"], ["\\[", "\\]"]]) {
+    assert.deepEqual(all(`甲 ${open}${long} ${open}x+1${close}`, "tex").map((n) => n.value), ["x+1"], open);
+    assert.deepEqual(all(`甲 ${open}${long}${long} ${open}x+1${close}`, "tex").map((n) => n.value), ["x+1"], `${open} 收尾离前一个太远`);
+  }
+  for (const [open, close] of [["$$", "$$"], ["\\[", "\\]"]]) assert.deepEqual(all(`${open} ${long}\n${open} x=1 ${close}\n\n尾`, "texBlock").map((n) => n.value), ["x=1"], open);
+  const urls = (body: string) => all(body, "link").map((n) => n.url);
+  const far = `https://example.com/${"a".repeat(4001)}`;
+  assert.deepEqual(urls(`甲${far}。`), [far]);
+  assert.deepEqual(urls(`https://example_/${"a".repeat(4001)};https://ab.com/1中文`), ["https://ab.com/1"]);
 });

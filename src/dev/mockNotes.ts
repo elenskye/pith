@@ -192,6 +192,6 @@ export function mockNoteRead(target: string, graph: GraphNode[]): NoteDoc {
     path, rev: s.body, kind: s.kind ?? "note", id: s.id ?? null, title: s.claim ?? s.title ?? nameOf(path), claim: s.claim ?? null,
     confidence: s.confidence ?? null, as_of: s.as_of ?? null, client: s.client ?? null, model: s.model ?? null,
     created: s.created ?? null, updated: s.updated ?? null, supersedes: s.supersedes ?? null, superseded_by: s.superseded_by ?? null,
-    lab: s.lab ?? null, shot: s.lab ? resolve(`WonderLab/${(s.lab as { id: string }).id}`, graph) : null, body: s.body, form: s.form ?? null, links,
+    lab: s.lab ?? null, shot: s.lab ? resolve((s.lab as { id: string }).id, graph) : null, body: s.body, form: s.form ?? null, links,
   };
 }

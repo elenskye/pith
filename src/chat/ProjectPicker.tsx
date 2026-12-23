@@ -9,6 +9,7 @@ import { Plus, Settings2 } from "lucide-react";
 import { api, type Project } from "@/shared/ipc";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { ProjectPop, kindTone } from "@/app/ProjectPop";
+import { composing } from "@/shared/ime";
 import "@/styles/chat-project.css";
 
 const MENU_W = 300;
@@ -84,6 +85,7 @@ export function ProjectPicker({ value, onPick, onNew }: Props) {
     setPop({ uid, open: true });
   };
   const onKey = (e: React.KeyboardEvent) => {
+    if (composing(e.nativeEvent)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
