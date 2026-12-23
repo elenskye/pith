@@ -16,7 +16,7 @@ fn items(f: &Form) -> Vec<&Item> {
 }
 fn fill_now(dir: &Path, studio: &Studio, path: &str, f: &Fill) -> Result<(), String> {
     let text = std::fs::read_to_string(studio.abs(path).unwrap()).unwrap_or_default();
-    fill(dir, studio, path, &rev(&text), f)
+    fill(dir, studio, path, &rev(&text), f).map(|_| ())
 }
 fn put(text: &str, fill: Fill) -> String { filled(text, &fill, "2026-12-23T17:00+08:00").unwrap().unwrap() }
 
@@ -326,6 +326,12 @@ fn answers_never_cross_between_pages_with_one_name() {
     assert!(run(&twins, &next).unwrap_err().contains("两处「反馈」"));
     let brought = brought.replace("第二页的话", "第一页的话");
     assert_eq!(notes(&run(&twins, &brought).unwrap().0), ["第一页的话", "第一页的话"]);
+    // 没重名的那页改了名、也填着一样的话：它的话不能拿来证明同名的那页没丢
+    let three = |b: &str| format!("{b}\n## 总结\n### 丙（单选）\n- [ ] 好\n- [ ] 差\n");
+    let mine = put(&three(&twins), Fill::Note { page: 2, label: "总结".into(), text: "第一页的话".into() });
+    let last = |b: &str| format!("{}\n### 补充（文字）\n\n```answer\n第一页的话\n```\n", three(b).replace("## 总结", "## 小结"));
+    assert!(run(&mine, &last(&next)).unwrap_err().contains("两处「反馈」"));
+    assert_eq!(notes(&run(&mine, &last(&brought)).unwrap().0), ["第一页的话"; 3]);
     // 同名的题照所在的页认
     let same = two.replace(tail, "## 别的\n### 甲");
     let mine = put(&same, Fill::Pick { q: 1, n: 1, label: "差".into(), on: true });
@@ -335,6 +341,9 @@ fn answers_never_cross_between_pages_with_one_name() {
     let mine = put(&mine, Fill::Pick { q: 0, n: 1, label: "差".into(), on: true });
     let renamed = same.replace("## 别的\n### 甲", "## 改了\n### 丁");
     assert!(run(&mine, &renamed).unwrap_err().contains("两处「甲」"));
+    // 题也一样：没重名的「戊」改名成「己」，它的「差」不能抵同名的「甲」
+    let more = |b: &str, name: &str| format!("{b}\n### {name}（单选）\n- [ ] 好\n- [x] 差\n");
+    assert!(run(&more(&mine, "戊"), &more(&renamed, "己")).unwrap_err().contains("两处「甲」"));
 }
 
 /// 改了答案再交一次：换时间；同一分钟里又点一次什么都不写，也不报错

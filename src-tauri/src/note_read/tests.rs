@@ -216,3 +216,27 @@ fn a_link_to_a_renamed_lab_still_lands() {
     assert_eq!(d.links[&id], d.links["WonderLab/New Name"]);
     assert_eq!(open(&c, &studio, "只写旧名").unwrap().links["Old Name"], d.links["WonderLab/New Name"]);
 }
+
+/// 编号只有一份才算 `sole`；写完重读，读到的不是写成的那份就不交回
+#[test]
+fn a_form_knows_its_copies_and_a_swapped_file_is_not_handed_back() {
+    if !crate::project::undo::git_for_tests() { return; }
+    let (dir, studio, c) = setup("note-read-sole");
+    let form = |id: &str, q: &str| format!("---\n{id}form: survey\ntitle: 问\n---\n### {q}（文字）\n");
+    put(&studio, "Notes/问.md", &form("id: n-20261223-0009\n", "备注"));
+    put(&studio, "Notes/手写.md", &form("", "备注"));
+    assert!(open(&c, &studio, "Notes/问.md").unwrap().sole);
+    assert!(!open(&c, &studio, "Notes/手写.md").unwrap().sole);
+    let fill = crate::notes::form::Fill::Answer { q: 0, label: "备注".into(), text: "话".into() };
+    let seen = open(&c, &studio, "Notes/问.md").unwrap().rev;
+    let rev = crate::notes::form::fill(&dir, &studio, "Notes/问.md", &seen, &fill).unwrap();
+    assert_ne!(rev, seen);
+    assert!(filled(open(&c, &studio, "Notes/问.md").unwrap(), &rev).is_ok());
+    // 放开锁以后，原处换成了另一份
+    std::fs::rename(studio.root.join("Notes/问.md"), studio.root.join("Notes/挪走.md")).unwrap();
+    put(&studio, "Notes/问.md", &form("id: n-20261223-0010\n", "备注"));
+    assert_eq!(filled(open(&c, &studio, "Notes/问.md").unwrap(), &rev).unwrap_err(), crate::notes::form::MOVED);
+    // 访达里复制了一份：索引还没跟上也认得出
+    std::fs::copy(studio.root.join("Notes/挪走.md"), studio.root.join("Notes/挪走 2.md")).unwrap();
+    assert!(!open(&c, &studio, "Notes/挪走.md").unwrap().sole);
+}

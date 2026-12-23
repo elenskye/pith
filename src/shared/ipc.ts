@@ -955,6 +955,8 @@ export type NoteLink = { kind: GraphKind | "form"; key: string; title: string };
 export type NoteDoc = {
   /** Studio 相对路径 */
   path: string;
+  /** 待办、问卷：`Notes/` 里这个编号只有这一份；没有编号的是 false */
+  sole: boolean;
   /** 这份的版本，`noteFill` 交回去核对 */
   rev: string;
   kind: "note" | "form" | "chat" | "skill" | "file";

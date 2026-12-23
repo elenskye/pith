@@ -536,7 +536,7 @@ fn splice(lines: &mut Vec<String>, at: Option<(usize, usize)>, end: usize, block
     lines.splice(from..to, new);
 }
 
-const MOVED: &str = "内容刚改过，请再点一次。";
+pub(crate) const MOVED: &str = "内容刚改过，请再点一次。";
 
 /// 填一处，交回新的正文
 fn fill_body(kind: Kind, title: &str, body: &str, fill: &Fill) -> Result<String, String> {
@@ -729,15 +729,23 @@ fn carry(kind: Kind, title: &str, old: &str, new: &str, fresh: bool) -> Result<(
     // 新的一处只能证明旧的一处还在：对上过的、已经抵过一处的不再算
     let (mut spare_pages, mut spare_asked) = (done.iter().enumerate().filter(|(i, _)| !pages.values().any(|n| n == i)).map(|(_, d)| words(&d.note)).collect::<Vec<_>>(),
         done.iter().flat_map(|p| &p.questions).filter(|d| !asked.values().any(|n| *n == d.n)).map(|d| (d.ask, said(d))).collect::<Vec<_>>());
-    for (i, p) in a.iter().enumerate() {
-        if !words(&p.note).is_empty() && !pages.contains_key(&i) && a.iter().filter(|o| o.title == p.title).count() > 1 {
-            let Some(at) = spare_pages.iter().position(|d| *d == words(&p.note)) else { return lost(&p.title) };
-            spare_pages.swap_remove(at);
-        }
-        for q in p.questions.iter().filter(|q| !said(q).is_empty() && !asked.contains_key(&q.n)) {
-            if a.iter().flat_map(|p| &p.questions).filter(|o| o.title == q.title && o.ask == q.ask).count() > 1 {
-                let Some(at) = spare_asked.iter().position(|(ask, d)| *ask == q.ask && *d == said(q)) else { return lost(&q.title) };
-                spare_asked.swap_remove(at);
+    // 没重名的先占：它改了名也还在，它那处不能拿来证明同名的没丢。没重名又没着落的是删了，照收
+    for twice in [false, true] {
+        for (i, p) in a.iter().enumerate() {
+            if !words(&p.note).is_empty() && !pages.contains_key(&i) && (a.iter().filter(|o| o.title == p.title).count() > 1) == twice {
+                match spare_pages.iter().position(|d| *d == words(&p.note)) {
+                    Some(at) => _ = spare_pages.swap_remove(at),
+                    None if twice => return lost(&p.title),
+                    None => {}
+                }
+            }
+            for q in p.questions.iter().filter(|q| !said(q).is_empty() && !asked.contains_key(&q.n)) {
+                if (a.iter().flat_map(|p| &p.questions).filter(|o| o.title == q.title && o.ask == q.ask).count() > 1) != twice { continue; }
+                match spare_asked.iter().position(|(ask, d)| *ask == q.ask && *d == said(q)) {
+                    Some(at) => _ = spare_asked.swap_remove(at),
+                    None if twice => return lost(&q.title),
+                    None => {}
+                }
             }
         }
     }
@@ -904,20 +912,22 @@ pub(crate) fn rev(text: &str) -> String {
     format!("{:x}", crate::kb::index::sig(text))
 }
 
-/// 在阅读器里填一处。`path` 是 Studio 相对路径，只认 `Notes/` 里的；`seen` 是界面上那份的版本，对不上就不写
-pub(crate) fn fill(data: &Path, studio: &Studio, path: &str, seen: &str, fill: &Fill) -> Result<(), String> {
+/// 在阅读器里填一处。`path` 是 Studio 相对路径，只认 `Notes/` 里的；`seen` 是界面上那份的版本，对不上就不写。
+/// 交回写成的那份的版本
+pub(crate) fn fill(data: &Path, studio: &Studio, path: &str, seen: &str, fill: &Fill) -> Result<String, String> {
     if crate::studio_index::kind(path) != Some("note") || studio.abs(path).is_none() { return Err("文件位置不对。".into()); }
     let _guard = WriteGuard::take(studio)?;
     let (file, _) = crate::studio_index::current(studio, path).map_err(crate::common::err)?.filter(|(_, m)| m.is_file()).ok_or("找不到文件。")?;
     let old = std::fs::read_to_string(&file).map_err(|e| format!("读不了文件：{e}"))?;
     if rev(&old) != seen { return Err(MOVED.into()); }
     let at = crate::text::now_iso();
-    let Some(new) = filled(&old, fill, &super::local_minute(&at)?)? else { return Ok(()) };
+    let Some(new) = filled(&old, fill, &super::local_minute(&at)?)? else { return Ok(seen.into()) };
+    let now = rev(&new);
     let fields = yaml(split_head(&new)?.0)?;
     let word = |key: &str| fields[key].as_str().unwrap_or_default().trim().to_string();
     let entry = entry("fill", at, path, &word("id"), &word("title"), "Pith", "")?;
     super::commit_files(data, studio, &studio.notes(), &[Write { expected: Some(Some(old)), old: Some(file.clone()), target: file, text: Some(new) }], entry, true)?;
-    Ok(())
+    Ok(now)
 }
 
 #[cfg(test)]

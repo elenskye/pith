@@ -792,6 +792,27 @@ fn a_failed_rename_restores_the_original_beside_an_edited_new_file() {
     assert!(fs::read_dir(studio.root.join(".pith")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".write-")));
 }
 
+/// 原地换之前外面把文件移走了：没换成，不在原处再补一份旧的
+#[test]
+fn a_file_moved_away_before_the_swap_is_not_brought_back() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-moved-away");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let saved = store(&dir, &studio, Edit::Save(None), &note("甲", "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let (old, new) = (studio.abs(&saved.path).unwrap(), studio.notes().join("外面改的名.md"));
+    let before = fs::read_to_string(&old).unwrap();
+    let (from, to) = (old.clone(), new.clone());
+    super::BEFORE_PUT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::rename(from, to).unwrap())));
+    assert!(store(&dir, &studio, Edit::Save(Some(&saved.id)), &note("甲", "## 结论\n改了\n## 依据"), "pith", "", &local).is_err());
+    assert!(!old.exists());
+    assert_eq!(fs::read_to_string(&new).unwrap(), before);
+    assert_eq!(fs::read_dir(studio.notes()).unwrap().count(), 1);
+}
+
 /// 没带版本的改稿、跟着改双链的别篇、标取代：读完到写之前外面存的都不盖
 #[test]
 fn edits_without_a_rev_still_check_what_they_read() {

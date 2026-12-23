@@ -9,10 +9,10 @@ import { KINDS } from "@/mai/data";
 import { api, type NoteDoc, type NoteLink } from "@/shared/ipc";
 import { localDate } from "@/shared/format";
 import { latestOnly } from "@/source/refs";
-import { FormProgress, FormView } from "./FormView";
+import { FormProgress, FormView, LostWords } from "./FormView";
 import { NoteBody, type BodyActions } from "./NoteBody";
 import { dropTitle, findQuote, letters, parse, type Doc } from "./parse";
-import { claim, useFill } from "./useFill";
+import { useFill } from "./useFill";
 import { useOpenStudio } from "./useOpenStudio";
 import "temml/dist/Temml-Local.css";
 import "@/styles/note.css";
@@ -52,12 +52,13 @@ export default function NotePanel({ request, hidden, covered, onClose }: {
     queryKey: ["noteDoc", cur.target],
     queryFn: async () => {
       const id = ids.current.get(cur.target);
-      const doc = await api.noteRead(cur.target).catch((e) => {
-        if (id && String(e) === GONE) return api.noteRead(id);
+      const doc = await api.noteRead(cur.target).catch(async (e) => {
+        const doc = id && String(e) === GONE ? await api.noteRead(id) : null;
+        // 同一个编号还有别的份，找到的不一定是它
+        if (doc && (doc.kind !== "form" || doc.sole)) return doc;
         throw e;
       });
       if (doc.id && (doc.kind === "note" || doc.kind === "form")) ids.current.set(cur.target, doc.id);
-      if (doc.form) await claim(doc);
       return doc;
     },
     placeholderData: keepPreviousData,
@@ -83,7 +84,7 @@ export default function NotePanel({ request, hidden, covered, onClose }: {
   const data = query.data;
   const doc = useMemo(() => data && parsed(data.body), [data?.body]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = useMemo(() => doc && data && { ...doc, root: dropTitle(doc.root, data.title) }, [doc, data?.title]); // eslint-disable-line react-hooks/exhaustive-deps
-  const filling = useFill(data);
+  const { filling, lost } = useFill(data);
   const [turn, setTurn] = useState({ n: cur.n, page: 0 });
   const page = turn.n === cur.n ? turn.page : 0;
   const temml = useTemml(!!doc?.tex);
@@ -152,6 +153,7 @@ export default function NotePanel({ request, hidden, covered, onClose }: {
             <div className="note-body">{filling
               ? <FormView key={cur.n} filling={filling} page={page} go={(to) => setTurn({ n: cur.n, page: to })} md={(text) => <Piece text={text} temml={temml ?? null} {...actions} />} />
               : <NoteBody doc={shown} temml={temml ?? null} {...actions} />}</div>
+            <LostWords lost={lost} />
           </article>
         ) : (
           <LoaderCircle className="source-loading st-spin" role="status" aria-label="加载" />

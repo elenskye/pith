@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { ArrowLeft, ArrowRight, Check, ChevronRight, X } from "lucide-react";
 import type { Fill, FormItem, FormQuestion, NoteForm } from "@/shared/ipc";
 import { counts, picked, plain, questions, spots, suggestible } from "./form";
-import type { Filling } from "./useFill";
+import type { Filling, Lost } from "./useFill";
 import "@/styles/form.css";
 
 /** 一小段 Markdown 画出来（NotePanel 给，双链、原文编号照样能点） */
@@ -21,7 +21,7 @@ function Due({ date, done = false }: { date: string; done?: boolean }) {
 export function FormView({ filling, ...more }: { filling: Filling; md: Md } & Turn) {
   const { form, rev, queue } = filling;
   const props = { ...more, form, fill: (op: Fill) => queue.fill(rev, op) };
-  return form.kind === "todo" ? <><Todo {...props} /><Lost queue={queue} /></> : <Survey {...props} filling={filling} />;
+  return form.kind === "todo" ? <Todo {...props} /> : <Survey {...props} filling={filling} />;
 }
 
 /** 题目下面一行：几分之几、进度、截止 */
@@ -105,7 +105,7 @@ function Survey({ form, md, fill, page, go, filling }: Props & Turn & { filling:
             {answer(null, "补充", cur.note)}
           </div>
         </section>
-      ) : <><Review form={form} go={go} /><Lost queue={filling.queue} /></>}
+      ) : <Review form={form} go={go} />}
       <footer className="form-foot">
         {at > 0 && <button className="pith-iconbtn pith-ink" aria-label="上一页" onClick={() => go(at - 1)}><ArrowLeft size={18} /></button>}
         {can && <button className="pith-link" onClick={() => fill({ op: "suggest", page: cur ? at : null })}>照建议填</button>}
@@ -173,15 +173,15 @@ function Answer({ spot, label, value, filling: { rev, queue } }: { spot: ReturnT
     onChange={(e) => queue.type(spot, e.target.value, rev)} onBlur={() => queue.leave(spot.id)} />;
 }
 
-/** 题目换过、对不上原处的字：能选中复制，不要了就丢 */
-function Lost({ queue }: { queue: Filling["queue"] }) {
-  return queue.lost.length > 0 && (
+/** 认不准该写哪里的字：能选中复制，不要了就丢 */
+export function LostWords({ lost }: { lost: Lost }) {
+  return lost.length > 0 && (
     <dl className="form-lost">
-      {queue.lost.map((d, i) => (
+      {lost.map((d, i) => (
         <div key={i}>
-          <dt>{plain(d.spot.name)}</dt>
+          <dt>{plain(d.name)}</dt>
           <dd>{d.text}</dd>
-          <button className="source-icon" aria-label="丢掉" onClick={() => queue.drop(d)}><X aria-hidden="true" /></button>
+          <button className="source-icon" aria-label="丢掉" onClick={d.drop}><X aria-hidden="true" /></button>
         </div>
       ))}
     </dl>

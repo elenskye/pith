@@ -4,45 +4,43 @@ import { useQueryClient, type Query, type QueryClient } from "@tanstack/react-qu
 import { onFlush } from "@/app/flush";
 import { useNav } from "@/app/nav";
 import { api, type NoteDoc, type NoteForm } from "@/shared/ipc";
-import { FormQueue, Queues } from "./fills";
+import { Queues, type FormQueue } from "./fills";
 import { apply } from "./form";
 
 const queues = new Queues();
 onFlush(() => queues.flush());
-/** 读到一份、给画面之前：改了名的先接上没存的字，复制出来的分开 */
-export const claim = (doc: NoteDoc) => queues.claim(doc);
 
-function queueOf(doc: NoteDoc, qc: QueryClient, say: (text: string) => void): FormQueue {
-  const old = queues.find(doc);
-  if (old) return old;
-  const { path, id } = doc;
+function open(doc: NoteDoc, qc: QueryClient, say: (text: string) => void): FormQueue {
   // 同一份可能按路径、编号、名字各开着一处；别的笔记不碰
   const at = (path: string) => ({ predicate: (q: Query) => {
     const on = q.state.data as NoteDoc | undefined;
-    return q.queryKey[0] === "noteDoc" && on?.path === path && on.id === id;
+    return q.queryKey[0] === "noteDoc" && on?.path === path && on.id === doc.id;
   } });
-  const queue = new FormQueue(path, id, {
+  const queue = queues.open(doc, {
     write: api.noteFill,
     read: api.noteRead,
-    done: async (doc) => {
-      await qc.cancelQueries(at(doc.path));
-      qc.setQueriesData<NoteDoc>(at(doc.path), doc);
+    show: async (path, doc) => {
+      await qc.cancelQueries(at(path));
+      qc.setQueriesData<NoteDoc>(at(path), doc);
     },
-    moved: (from, doc) => void qc.setQueriesData<NoteDoc>(at(from), doc),
     fail: (e) => say(String(e)),
     idle: () => void qc.invalidateQueries(at(queue.path)),
   });
-  return queues.add(queue);
+  return queue;
 }
 
 export type Filling = { form: NoteForm; rev: string; queue: FormQueue };
+export type Lost = ReturnType<Queues["lost"]>;
 
-const none = () => () => {};
-export function useFill(doc: NoteDoc | undefined): Filling | null {
+/** `lost`：不能填的也可能有，题全删了、写坏了，字还在 */
+export function useFill(doc: NoteDoc | undefined): { filling: Filling | null; lost: Lost } {
   const nav = useNav();
   const qc = useQueryClient();
-  const queue = doc?.form ? queueOf(doc, qc, nav.say) : null;
-  const version = useSyncExternalStore(queue?.subscribe ?? none, queue?.snapshot ?? (() => 0));
+  const version = useSyncExternalStore(queues.subscribe, queues.snapshot);
+  const queue = doc && (queues.find(doc) ?? (doc.form ? open(doc, qc, nav.say) : undefined));
   useEffect(() => { if (doc) queue?.sync(doc); }, [queue, doc]);
-  return useMemo(() => queue && doc?.form ? { form: queue.waiting(doc.rev).reduce(apply, doc.form), rev: doc.rev, queue } : null, [queue, doc, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  return useMemo(() => ({
+    filling: queue && doc?.form ? { form: queue.waiting(doc.rev).reduce(apply, doc.form), rev: doc.rev, queue } : null,
+    lost: queues.lost(queue),
+  }), [queue, doc, version]); // eslint-disable-line react-hooks/exhaustive-deps
 }

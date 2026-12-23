@@ -655,6 +655,8 @@ thread_local! {
     pub(crate) static AFTER_SNAPSHOT: Hook = const { std::cell::RefCell::new(None) };
     /// 测试用：`put_over` 换下来的不对、还没放回去；`put_aside` 刚把旧的挪开
     static MIDWAY: Hook = const { std::cell::RefCell::new(None) };
+    /// 测试用：原地换之前，已经核对过原文
+    static BEFORE_PUT: Hook = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -808,7 +810,7 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
         };
         if beside.iter().all(same) && written.into_iter().all(|w| same(&w)) && writes.iter().all(gone) { Ok(()) } else { Err(CHANGED.to_string()) }
     };
-    // 动过原处的有几份。原地换的动手之前就算上：出错时原处可能已经是新的
+    // 动过原处的有几份。原地换的动手之前就算上：出错时原处可能已经是新的，动没动成回滚时看暂存
     let mut applied = 0;
     let mut adjacent = BTreeMap::new();
     // 回滚冲突：分不清归谁的，另存、留在哪
@@ -841,8 +843,12 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
             }
             if let Some(new) = adjacent.get(&i) {
                 applied += 1;
+                #[cfg(test)]
+                run_hook(&BEFORE_PUT);
                 match &change.expected {
                     Some(Some(expected)) => if let Put::Changed(other) = put_over(new, &change.target, expected)? {
+                        // 已经放回去了，原处没有自己的
+                        applied -= 1;
                         conflicts.extend(other);
                         return Err(std::io::Error::other(CHANGED));
                     },
@@ -915,6 +921,9 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
             let in_place = change.text.is_some() && change.old.as_ref() == Some(&change.target);
             let backup = stage.join(format!("old-{i}"));
             if let Some(text) = change.text.as_ref().filter(|_| i < applied) {
+                // 要换上去的还原样在、也没有挪开的：根本没换成，原处空了是外面移走的，不去补一份
+                if let Some(new) = adjacent.get(&i)
+                    && fs::read(new).is_ok_and(|now| now == text.as_bytes()) && !new.with_extension("old").exists() { continue; }
                 let undone = match fs::read(&change.target) {
                     // 没换成，或写完又被外面改过：留着他的
                     Ok(now) if in_place && now != text.as_bytes() => continue,
