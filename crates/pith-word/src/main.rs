@@ -1,4 +1,4 @@
-//! 命令行，调试 Word 模板用。永不改写输入文件。排版、核对、看结构用 `engine call word_format` / `word_check` / `word_outline`。
+//! 命令行，调试 Word 模板用。永不改写输入文件。排版、核对、看结构用 `engine call word_format` / `word_count` / `word_outline`。
 //!   pith-word dotm <输出.dotm> --bas <模块.bas> --ribbon <customUI.xml>
 //!   pith-word vba-dump <vbaProject.bin>
 

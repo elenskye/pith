@@ -368,7 +368,8 @@ pub fn provider_label(p: &str) -> String {
         "openai_compatible" | "deepseek" => "DeepSeek",
         "google" => "Gemini",
         "meta" => "Meta",
-        "aliyun" => "阿里云百炼",
+        // `bailian` 是引擎的音频账本里的名字
+        "aliyun" | "bailian" => "阿里云百炼",
         "stepfun" => "阶跃星辰",
         "kimi" => "Kimi",
         "openrouter" => "OpenRouter",

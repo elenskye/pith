@@ -58,6 +58,7 @@ fn reads_and_saves_respect_real_paths_and_studio_zones() {
 #[test]
 fn resolves_studio_relative_engine_file_slots_and_save_as() {
     let (tmp, state) = fixture("engine-studio-relative", Mode::Off);
+    let Some(catalog) = engines::installed_for_tests(false, Some("off".into())) else { return };
     let studio = state.studio();
     let projects = studio.projects();
     let outside = tmp.join("outside.docx");
@@ -74,9 +75,9 @@ fn resolves_studio_relative_engine_file_slots_and_save_as() {
         ("txt_edit", json!({"file":"Projects/a.txt"}), 1),
     ] {
         let mut args = args;
-        let slots = engines::file_slots(tool, &mut args);
+        let slots = catalog.get(tool).unwrap().spec.file_args(&mut args);
         assert_eq!(slots.len(), expected, "{tool}");
-        for slot in slots {
+        for (_, slot) in slots {
             let raw = slot.as_str().unwrap();
             assert_eq!(file_path(&studio, raw, false).unwrap(), studio.root.join(raw));
         }
@@ -130,6 +131,71 @@ fn mathpix_requires_the_callers_quote_switch() {
             .unwrap_err();
         assert!(error.contains("报价开关"));
     }
+}
+
+/// 云端转写经 MCP 谁都没有：外部各家、Pith 这一家，引擎那边的开关开了也一样；照名字硬调也不调引擎。本机转写照给
+#[test]
+fn cloud_transcription_never_goes_out() {
+    let (_dir, state) = fixture("engine-cloud-transcribe", Mode::Off);
+    let ledger = state.paths.root.to_str().map(str::to_owned);
+    let Some(catalog) = engines::installed_for_tests(true, ledger.clone()) else { return };
+    assert!(catalog.get(engines::CLOUD_TRANSCRIBE).is_some(), "Pith 自己的对话有");
+    let engine = catalog.engine.unwrap();
+    for caller in ["claude", "pith"] {
+        for tool in [engines::CLOUD_TRANSCRIBE, "audio_transcribe"] {
+            engine.set_caller(caller, tool, true, ledger.as_deref()).unwrap();
+        }
+    }
+    let catalogs = Catalogs { real: true, ledger, switches: None, cache: Mutex::default() };
+    for family in [Family::Claude, Family::Pith] {
+        let listed = catalogs.load(family).unwrap();
+        assert!(!listed.tools.iter().any(|t| t.name == engines::CLOUD_TRANSCRIBE), "{family:?}");
+        let local = listed.tools.iter().find(|t| t.name == "audio_transcribe").unwrap();
+        assert!(!local.description.contains("VTT 附件"), "{}", local.description);
+    }
+    let ctx = Ctx::outside(&state, Client::new("Claude"), Origin::Local);
+    let e = catalogs.call(engines::CLOUD_TRANSCRIBE, &json!({"file":"Projects/a.m4a"}), &ctx).unwrap_err();
+    assert!(!e.contains("密钥"), "{e}");
+}
+
+/// 出独立新文件的经 MCP：另存一份新的，原件一个字节不动；转写的 `.vtt` 不存、不给，`read_after` 这类接着读的信息留着
+#[test]
+fn media_tools_over_mcp_keep_the_original_and_drop_vtt() {
+    let (_dir, state) = fixture("engine-mcp-media", Mode::Off);
+    let Some(catalog) = engines::installed_for_tests(false, state.paths.root.to_str().map(str::to_owned)) else { return };
+    let engine = catalog.engine.clone().unwrap();
+    let ledger = engines::ledger_of(&state.paths.root, agent::use_real_model());
+    for tool in ["image_render_svg", "image_prep", "audio_transcribe", "audio_read"] {
+        engine.set_caller("claude", tool, true, ledger.as_deref()).unwrap();
+    }
+    let catalogs = Catalogs::new(&state);
+    let ctx = Ctx::outside(&state, Client::new("Claude"), Origin::Local);
+    let projects = state.studio().projects();
+    fs::write(projects.join("a.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="40" height="20" fill="#2266aa"/></svg>"##).unwrap();
+    let out = catalogs.call("image_render_svg", &json!({"file":"Projects/a.svg","save_as":"Projects/a.png"}), &ctx).unwrap();
+    assert_eq!(out["isError"], false, "{out}");
+    let before = fs::read(projects.join("a.png")).unwrap();
+    let out = catalogs.call("image_prep", &json!({"file":"Projects/a.png","max_edge":10}), &ctx).unwrap();
+    let saved = PathBuf::from(out["structuredContent"]["saved"][0].as_str().unwrap());
+    assert!(saved.starts_with(project::roots::real(&projects.join("Pith Engine"))), "{}", saved.display());
+    assert_eq!(fs::read(projects.join("a.png")).unwrap(), before);
+    assert!(catalogs.call("image_prep", &json!({"file":"Projects/a.png","save_as":"Projects/a.png"}), &ctx).unwrap_err().contains("已存在"));
+    assert_eq!(fs::read(projects.join("a.png")).unwrap(), before);
+
+    let Some(voice) = engines::voice_for_tests(&projects) else { return };
+    let file = format!("Projects/{}", voice.file_name().unwrap().to_str().unwrap());
+    let out = catalogs.call("audio_transcribe", &json!({"file":file}), &ctx).unwrap();
+    assert_eq!(out["content"].as_array().unwrap().len(), 1, "{out}");
+    assert!(!out.to_string().contains("vtt") && !out.to_string().contains("WEBVTT"), "{out}");
+    assert_eq!(out["structuredContent"]["status"], "done");
+    let read = catalogs.call("audio_read", &json!({"file":file}), &ctx).unwrap();
+    assert!(read["content"][0]["text"].as_str().unwrap().contains("市场"), "{read}");
+    let left: Vec<_> = walk(&state.studio().root).into_iter().filter(|p| p.extension().is_some_and(|e| e == "vtt")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir).unwrap().flatten().flat_map(|e| if e.path().is_dir() { walk(&e.path()) } else { vec![e.path()] }).collect()
 }
 
 /// 外部各家的 web_fetch 只在本机抓：清单里没有 via、depth；via 不是 local 的不调引擎

@@ -241,7 +241,7 @@ impl Toolbox {
         }
     }
 
-    pub(super) fn for_delegate(&self) -> Toolbox {
+    pub(crate) fn for_delegate(&self) -> Toolbox {
         let mut toolbox = self.clone();
         toolbox.names.retain(|n| !matches!(*n, "delegate" | "ask_user" | "chat_preset" | "project_init" | "update_plan" | "undo_round"));
         toolbox.delegated = true;
@@ -294,6 +294,7 @@ impl Toolbox {
             .tools
             .iter()
             .filter(|t| (!t.writes || self.project || crate::decks::WRITES.contains(&t.name())) && crate::engines::Catalog::offered(t, self.vision))
+            .filter(|t| !self.delegated || !crate::engines::STANDALONE.contains(&t.name()))
             .filter(|t| !TOOLS.iter().any(|f| f.name == t.name()) && crate::pith_tools::spec(t.name()).is_none())
     }
 

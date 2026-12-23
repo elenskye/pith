@@ -3,23 +3,25 @@
 //! 重开 Pith 就有新工具，设置改了开关也会重读。没读成（没装、太旧、卡住）过 [`RETRY`] 再试。
 //!
 //! - **给哪些**：先看引擎给 Pith 的开关，再套 App 的规矩。清单按引擎分组。**出新文件**的只给项目里的
-//!   主对话（2.0.0 第 6 期）：交回的文件 Pith 写进项目（默认换掉原文件，`save_as` 另存；原文件不在项目里的存进主文件夹），
-//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。搜索、取页、找字、论文信息与全文、引用关系、爬站和列网址让给 Pith 的 `pith_web_*`。
+//!   主对话（2.0.0 第 6 期）：交回的文件 Pith 写进项目。清单标了 `revises` 的默认换掉那份原文件（`save_as` 另存；原文件不在
+//!   项目里的存进主文件夹），没标的一律另存成新文件、不碰原件；改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。
+//!   整理图片、裁录音、画 SVG（[`STANDALONE`]）不给子代理。搜索、取页、找字、论文信息与全文、引用关系、爬站和列网址让给 Pith 的 `pith_web_*`。
 //!   外部各家（不是 Pith、不是 Pomelo）有 `web_fetch`，但只许本机抓（[`LOCAL_ONLY`]）：清单里去掉 `via`、`depth`，`via` 不是 `local` 的拒掉。
 //!   Pith 这一家给哪些只在 [`pith_offers`] 一处算：对话、MCP 列 Pith 这一家、「引擎工具」页都调它。
 //!   外部各家给哪些只在 [`external_offers`] 一处算：MCP 列外部各家、「引擎工具」页都调它。
-//!   花钱的只给 Pith 会算钱的那一个（`pdf_mathpix`，过月上限），只在正式版给；引擎以后出的别的花钱工具
+//!   花钱的只给 Pith 会算钱的（[`METERED_PITH`]：`pdf_mathpix`、`audio_transcribe_cloud`，过月上限），只在正式版给；
+//!   经 MCP 的（连 Pith 这一家）只有 [`METERED_OUTSIDE`]，拿不到云端转写和它的密钥。引擎以后出的别的花钱工具
 //!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
 //!   提示词里也不提它们（`has`）。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。
 //! - **Pith 改的**（交给引擎的覆盖，`overrides`）：文件编号和写回规矩在系统提示词里；
-//!   `pdf_read` 默认不附页图、扫描页本机识别、页图上限 `MAX_IMAGES` 张；看不了图的模型没有只出页图的（[`PAGE_IMAGES`]），`pdf_read` 只给字。
+//!   `pdf_read` 默认不附页图、扫描页本机识别、页图上限 `MAX_IMAGES` 张；看不了图的模型没有只出图的（[`PAGE_IMAGES`]），`pdf_read` 只给字。
 //!   `word_edit`、`word_comment`、`word_compare` 写进文件的作者默认是 Pith（`pdf::app_name`；`word_revise` 的作者是筛选，不碰）。
 //! - **文件**：模型写编号，Pith 换成真路径再交给引擎，只把这几个路径放进 `read`；结果里的路径换回编号。
-//!   哪些参数是文件只在 [`file_slots`] 一处：`file`、`files`，各工具另外的（模板、对比的两份、要放进去的图片）。
-//! - **钱**：Mathpix 先免费报价（`pdf_mathpix_quote`）查 Pith 的月上限；引擎说要先问站主的，弹一张「允许 / 不要」的 ASK 卡
-//!   （2.0.0 第 5 期），「不要」一个请求都不发；问不了的地方照旧不调。
+//!   哪些参数是文件照清单的 `files`（`ToolSpec::file_args`），Pith 不另记。附件交原件，不交转给模型看的那份。
+//! - **钱**（[`bill`]）：先报价、占 Pith 的月上限，再带着报价当上限（`max_usd`）调；引擎说要先问站主的，弹一张「允许 / 不要」的 ASK 卡
+//!   （2.0.0 第 5 期），「不要」一个请求都不发；问不了的地方照旧不调。密钥只交这次用得到的那一家。
 //!   账记在引擎的共用账本，Pith 的用量从那里读（`agent::usage::Ledger`）。模拟时只记调用次数。
-//! - **页图**存成文件（`gateway::images`），对话里只记 SHA-256。
+//! - **图**存成文件（`gateway::images`），对话里只记 SHA-256。转写交的 `.vtt` 哪里都不存、不给模型：引擎有留底，用 `audio_read` 读。
 
 #[cfg(test)]
 use std::path::PathBuf;
@@ -27,14 +29,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use engine_core::overrides::{self, Override, Overrides};
-use engine_core::runtime::{Called, Context, Engine, Manifest};
+use engine_core::runtime::{Context, Engine, Manifest};
 use engine_core::tool::{Cost, ToolSpec, Writes};
 use serde_json::{Map, Value, json};
 
 use crate::gateway::images::Image;
+mod bill;
 mod caller;
 mod files;
 
+pub(crate) use bill::*;
 pub use caller::*;
 pub use files::*;
 
@@ -50,49 +54,52 @@ pub(crate) const PITH_OWNED: [&str; 9] = ["web_fetch", "web_find", "web_search",
 pub(crate) const LOCAL_ONLY: [&str; 1] = ["web_fetch"];
 pub(crate) const MATHPIX: &str = "pdf_mathpix";
 pub(crate) const MATHPIX_QUOTE: &str = "pdf_mathpix_quote";
-/// Pith 会算钱（先报价、过月上限）的花钱工具；别的花钱工具不给
-const METERED: [&str; 1] = [MATHPIX];
+/// 云端转写（百炼、OpenAI）：只给 Pith 自己的对话
+pub(crate) const CLOUD_TRANSCRIBE: &str = "audio_transcribe_cloud";
+/// 转写：交回的 `.vtt` 不存、不给模型
+pub(crate) const TRANSCRIBE: [&str; 2] = ["audio_transcribe", CLOUD_TRANSCRIBE];
+/// 出独立新文件的（没有「改过的那一份」）：项目里只给主模型，不给子代理
+pub(crate) const STANDALONE: [&str; 3] = ["image_prep", "audio_prep", "image_render_svg"];
+/// Pith 会算钱（先报价、过月上限）的花钱工具，给 Pith 自己的对话；别的花钱工具不给
+const METERED_PITH: [&str; 2] = [MATHPIX, CLOUD_TRANSCRIBE];
+/// 经 MCP 给的花钱工具（外部各家，连 Pith 这一家）：录音不经别家送上云，百炼、OpenAI 的密钥也不交给外部调用
+const METERED_OUTSIDE: [&str; 1] = [MATHPIX];
 /// 清单没读成时隔多久再试
 const RETRY: Duration = Duration::from_secs(10);
 /// 一次工具调用最长多久（到了当取消）：卡住的 `engine` 不能一直占着这一回
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// 会在本机识别（Vision）的引擎工具：扫描页没字时 `pdf_read`（`ocr` 没关）、`pdf_find` 也识别
-const LOCAL_OCR: [&str; 5] = ["pdf_ocr", "pdf_read", "pdf_find", "pdf_searchable", "pdf_redact"];
-/// 本机识别排队（进程里同一时间只跑一个）：新装、重启后第一次识别要等系统编译识别模型（约 40 秒），
-/// 这时同时起的第二个 `engine` 不到 2 秒就报「第 N 页识别失败」
-static LOCAL_OCR_TURN: Mutex<()> = Mutex::new(());
-
-/// 轮到这一次本机识别（不识别的工具交回 `None`，不排）：前一个没完就等，等的时候叫停了就不调
-pub(crate) fn ocr_turn(name: &str, input: &Value, cancelled: &dyn Fn() -> bool) -> Result<Option<std::sync::MutexGuard<'static, ()>>, String> {
-    if !LOCAL_OCR.contains(&name) || (name == "pdf_read" && input.get("ocr") == Some(&Value::Bool(false))) {
-        return Ok(None);
-    }
-    loop {
-        match LOCAL_OCR_TURN.try_lock() {
-            Ok(turn) => return Ok(Some(turn)),
-            Err(std::sync::TryLockError::Poisoned(p)) => return Ok(Some(p.into_inner())),
-            Err(std::sync::TryLockError::WouldBlock) if cancelled() => return Err(format!("{name} 还在排队等本机识别，已叫停，没有调。")),
-            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
+/// Pith 代调的花钱工具必须能过月上限（在 `list` 里），并且在真调模式下。
+fn can_bill(name: &str, cost: &Cost, real: bool, list: &[&str]) -> bool {
+    !matches!(cost, Cost::Metered { .. }) || (real && list.contains(&name))
 }
 
-/// Pith 代调的花钱工具必须能过月上限，并且在真调模式下。
-pub(crate) fn can_bill(name: &str, cost: &Cost, real: bool) -> bool {
-    !matches!(cost, Cost::Metered { .. }) || (real && METERED.contains(&name))
-}
-
-/// Pith 这一家能用哪个引擎工具（引擎开关之上再套的规矩；对话、MCP 列 Pith 这一家、「引擎工具」页共用这一处）：
+/// Pith 自己的对话能用哪个引擎工具（引擎开关之上再套的规矩；对话、「引擎工具」页共用这一处）：
 /// 让给 `pith_web_*` 的不给，花钱的只给会算钱的（正式版），Mathpix 要有报价工具。`quote_on`：清单里有 `pdf_mathpix_quote`
 pub fn pith_offers(name: &str, cost: &Cost, real: bool, quote_on: bool) -> bool {
-    !PITH_OWNED.contains(&name) && can_bill(name, cost, real) && (name != MATHPIX || quote_on)
+    !PITH_OWNED.contains(&name) && can_bill(name, cost, real, &METERED_PITH) && (name != MATHPIX || quote_on)
 }
 
-/// 外部各家（不是 Pith、不是 Pomelo）能用哪个引擎工具：花钱的只给会算钱的（Mathpix 要有报价工具）；
+/// 经 MCP 列 Pith 这一家：照 [`pith_offers`]，花钱的再按外面那份名单收窄
+pub(crate) fn pith_mcp_offers(name: &str, cost: &Cost, real: bool, quote_on: bool) -> bool {
+    pith_offers(name, cost, real, quote_on) && can_bill(name, cost, real, &METERED_OUTSIDE)
+}
+
+/// 外部各家（不是 Pith、不是 Pomelo）能用哪个引擎工具：花钱的只给 [`METERED_OUTSIDE`]（Mathpix 要有报价工具）；
 /// 只在本机抓的（[`LOCAL_ONLY`]）照样给，调用时只许 `via: local`。`quote_on`：清单里有 `pdf_mathpix_quote`
 pub(crate) fn external_offers(name: &str, cost: &Cost, real: bool, quote_on: bool) -> bool {
-    LOCAL_ONLY.contains(&name) || ((name != MATHPIX || quote_on) && can_bill(name, cost, real))
+    LOCAL_ONLY.contains(&name) || ((name != MATHPIX || quote_on) && can_bill(name, cost, real, &METERED_OUTSIDE))
+}
+
+/// 转写工具的说明里去掉 `.vtt` 那句：Pith 不存也不给（改不动时照原文）
+pub(crate) fn without_vtt(name: &str, description: &str) -> Option<String> {
+    let cut = description.replace("VTT 附件只在转完时给，", "");
+    (TRANSCRIBE.contains(&name) && cut != description).then_some(cut)
+}
+
+/// 转写交回的 `.vtt`：哪里都不存，也不接进给模型的文字
+pub(crate) fn is_vtt(tool: &str, a: &engine_core::runtime::Attachment) -> bool {
+    TRANSCRIBE.contains(&tool) && a.mime_type.starts_with("text/vtt")
 }
 
 /// 一次工具调用交回的：给模型看的文字、页图、出的新文件
@@ -104,7 +111,7 @@ pub struct Said {
     pub artifacts: Vec<String>,
     /// 出新文件的工具交回的文件（还没写进项目：调用方照 `source`、`save_as` 放）
     pub outputs: Vec<Output>,
-    /// 改的是哪个文件（`file` 换成的真路径）
+    /// 改的是哪个文件（清单的 `revises` 指的那个参数换成的真路径）；没有的一律另存成新文件
     pub source: Option<std::path::PathBuf>,
     /// 模型写的另存路径（`save_as`）
     pub save_as: Option<String>,
@@ -118,13 +125,13 @@ pub struct Said {
 pub struct Output {
     pub filename: String,
     pub mime_type: String,
-    pub bytes: Vec<u8>,
+    pub content: Content,
 }
 
 /// 出新文件的工具，Pith 在参数里多加的一项（交给引擎之前拿掉）
 pub const SAVE_AS: &str = "save_as";
-/// 只出页图的工具：看不了图的模型不给
-const PAGE_IMAGES: [&str; 3] = ["pdf_render", "excel_pages", "word_pages"];
+/// 只出图给模型看的工具：看不了图的模型不给
+const PAGE_IMAGES: [&str; 4] = ["pdf_render", "excel_pages", "word_pages", "image_crop"];
 
 /// 给模型的一个引擎工具
 #[derive(Clone, Debug)]
@@ -190,6 +197,7 @@ impl Catalog {
                 "word_edit" | "word_comment" | "word_compare" if s.params.pointer("/properties/author").is_some() => {
                     change.defaults = Some(obj(json!({ "author": crate::pdf::app_name() })));
                 }
+                name if TRANSCRIBE.contains(&name) => change.description = without_vtt(name, &s.description),
                 _ => {}
             }
             if change != Override::default() {
@@ -263,12 +271,6 @@ impl Catalog {
     }
 }
 
-
-/// 付费预占撞上别的进程时，再调一次取报价。
-pub(crate) fn retry_denied(paid: bool, mut call: impl FnMut() -> Result<Called, String>) -> Result<Called, String> {
-    let first = call()?;
-    if paid && matches!(&first, Called::Failed(e) if e.kind == "denied") { call() } else { Ok(first) }
-}
 
 pub(crate) fn ppt_pages_override() -> Override {
     Override {
@@ -398,6 +400,10 @@ pub fn installed_for_tests(real: bool, ledger: Option<String>) -> Option<Catalog
 }
 
 #[cfg(test)]
+pub(crate) mod tests_media;
+#[cfg(test)]
+pub(crate) use tests_media::voice_for_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use engine_core::runtime::RemoteSpec;
@@ -406,7 +412,7 @@ mod tests {
         let v = json!({
             "name": name, "title": name, "description": "说明", "engine": engine,
             "params": { "type": "object", "properties": { "file": { "type": "string" } } }, "result": "文字", "result_schema": {},
-            "errors": [], "cost": cost, "confirm": { "kind": "never" }, "effects": { "network": false, "writes": writes }, "examples": []
+            "errors": [], "files": ["file"], "cost": cost, "confirm": { "kind": "never" }, "effects": { "network": false, "writes": writes }, "examples": []
         });
         serde_json::from_value(v).expect("样本工具")
     }
@@ -487,6 +493,13 @@ mod tests {
             assert!(!external_offers("web_search", &tavily, real, true));
             assert_eq!(external_offers("pdf_mathpix", &paid, real, true), real);
             assert!(!external_offers("pdf_mathpix", &paid, real, false), "没有报价工具不给 Mathpix");
+            // 云端转写只给 Pith 自己的对话：外部各家、经 MCP 的 Pith 都没有
+            let cloud = Cost::Metered { service: "bailian".into(), unit: "second".into(), usd_per_unit: 0.00001 };
+            assert_eq!(pith_offers(CLOUD_TRANSCRIBE, &cloud, real, true), real);
+            assert!(!pith_mcp_offers(CLOUD_TRANSCRIBE, &cloud, real, true));
+            assert!(!external_offers(CLOUD_TRANSCRIBE, &cloud, real, true));
+            assert_eq!(pith_mcp_offers("pdf_mathpix", &paid, real, true), real);
+            assert!(pith_mcp_offers("audio_transcribe", &Cost::Free, real, true) && external_offers("audio_transcribe", &Cost::Free, real, true));
         }
     }
 
@@ -520,24 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn every_path_argument_is_a_file() {
-        let slots = |name: &str, mut v: Value| file_slots(name, &mut v).into_iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
-        assert_eq!(slots("word_compare", json!({ "old": "旧.docx", "new": "新.docx", "author": "x" })), ["新.docx", "旧.docx"]);
-        assert_eq!(slots("word_image", json!({ "file": "a.docx", "ops": [{ "op": "insert", "src": "图/1.png", "para": 3 }, { "op": "delete", "image": 2 }] })), ["a.docx", "图/1.png"]);
-        assert_eq!(slots("excel_image", json!({ "file": "a.xlsx", "add": [{ "path": "logo.png" }], "replace": [{ "path": "b.png" }] })), ["a.xlsx", "logo.png", "b.png"]);
-        assert_eq!(slots("word_fill", json!({ "file": "模板.docx", "values": { "src": "不是文件" } })), ["模板.docx"]);
-        let doc = json!({ "template": "t.docx", "doc": { "blocks": [{ "type": "picture", "src": "a.png", "width_pt": 1, "height_pt": 1 }, { "type": "paragraph", "inlines": [{ "type": "picture", "src": "b.png" }, { "type": "text", "src": "不是图" }] }] } });
-        assert_eq!(slots("word_create", doc), ["t.docx", "a.png", "b.png"]);
-    }
-
-    #[test]
-    fn ppt_file_slots_and_vision() {
-        let slots = |name: &str, mut v: Value| file_slots(name, &mut v).into_iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
-        assert_eq!(slots("ppt_create", json!({"template":"a.potx","pages":[{"objects":[{"picture":{"src":"a.png"}},{"picture":{"src":"b.jpg"}}]}]})), ["a.potx","a.png","b.jpg"]);
-        assert_eq!(slots("ppt_object", json!({"file":"a.pptx","edits":[{"object":{"picture":{"src":"c.png"}}}]})), ["a.pptx","c.png"]);
-        for name in ["ppt_readback", "word_readback"] {
-            assert_eq!(slots(name, json!({"file":"a","original":"b"})), ["a","b"]);
-        }
+    fn ppt_pages_follow_the_models_vision() {
         let c = Catalog::from_manifest(None, &built_in_manifest(), true).unwrap();
         let pages = c.get("ppt_pages").unwrap();
         assert!(Catalog::offered(pages, false));
@@ -602,7 +598,7 @@ mod tests {
         let caller = Caller {
             catalog: Arc::new(catalog),
             resolve: Box::new(move |_| Ok(pdf.clone())),
-            mathpix: Box::new(|| None),
+            key: Box::new(|_| Ok(None)),
             meter: None,
             images: dir.join("images"),
             ledger: Some("off".into()),
@@ -640,7 +636,7 @@ mod tests {
                 1 => Err("附件「a.pdf」读不了。这个位置的文件不能附进对话。".into()),
                 _ => Ok(other.clone()),
             }),
-            mathpix: Box::new(|| None),
+            key: Box::new(|_| Ok(None)),
             meter: None,
             images: dir.join("images"),
             ledger: Some("off".into()),
@@ -655,95 +651,5 @@ mod tests {
             let err = caller.call("pdf_redact", &json!({ "file": "ATT-1" }), false, &|| false, Some(&ask)).unwrap_err();
             assert!(err.contains(said), "{err}");
         }
-    }
-
-    #[test]
-    fn paid_denied_retries_once_and_asks() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::db::tests::temp_dir("engine-denied");
-        let bin = dir.join("engine");
-        let counter = dir.join("calls");
-        let script = format!(r#"#!/bin/sh
-cat >/dev/null
-if [ "$2" = "pdf_mathpix_quote" ]; then
-  echo '{{"text":"","data":{{"usd":0.01,"ask":false}}}}'
-elif [ ! -e '{}' ]; then
-  touch '{}'
-  echo '{{"error":{{"kind":"denied","message":"余量不足","hint":"","retry":false}}}}'
-  exit 1
-else
-  if [ -e '{}' ]; then
-    echo '{{"error":{{"kind":"denied","message":"仍然不足","hint":"","retry":false}}}}'
-    exit 1
-  fi
-  echo '{{"why":"余额变化"}}'
-  exit 3
-fi
-"#, counter.display(), counter.display(), dir.join("again").display());
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let catalog = Catalog::from_manifest(Some(Engine::at(&bin)), &built_in_manifest(), true).unwrap();
-        let path = dir.join("a.pdf");
-        std::fs::write(&path, b"%PDF").unwrap();
-        let caller = Caller {
-            catalog: Arc::new(catalog), resolve: Box::new(move |_| Ok(path.clone())),
-            mathpix: Box::new(|| Some("a:b".into())), meter: None, images: dir.join("images"), ledger: Some("off".into()),
-        };
-        let asked = std::cell::Cell::new(0);
-        let error = caller.call(MATHPIX, &json!({"file":"PDF-1","pages":[1]}), false, &|| false, Some(&|_| {
-            asked.set(asked.get() + 1); false
-        })).unwrap_err();
-        assert_eq!(asked.get(), 1);
-        assert!(error.contains("没答应"), "{error}");
-        std::fs::remove_file(&counter).unwrap();
-        std::fs::write(dir.join("again"), b"").unwrap();
-        let error = caller.call(MATHPIX, &json!({"file":"PDF-1","pages":[1]}), false, &|| false, None).unwrap_err();
-        assert!(error.contains("仍然不足"), "{error}");
-    }
-
-    /// 本机识别排队：两路同时调 `pdf_ocr`（假的 `engine`，记下每次起止），一个完了另一个才起；
-    /// 排队时叫停的不调；不识别的工具（`pdf_info`、关了 `ocr` 的 `pdf_read`）不排
-    #[test]
-    fn local_ocr_calls_run_one_at_a_time() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::db::tests::temp_dir("engine-ocr-turn");
-        let log = dir.join("calls.log");
-        let bin = dir.join("engine");
-        std::fs::write(&bin, format!(
-            "#!/bin/sh\ncat > /dev/null\necho \"start $2\" >> '{log}'\nsleep 0.3\necho \"end $2\" >> '{log}'\necho '{{\"text\":\"识别好了\",\"data\":{{}}}}'\n",
-            log = log.display(),
-        )).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let catalog = Catalog::from_manifest(Some(Engine::at(&bin)), &built_in_manifest(), true).unwrap();
-        let pdf = dir.join("a.pdf");
-        std::fs::write(&pdf, b"%PDF").unwrap();
-        let caller = Caller {
-            catalog: Arc::new(catalog),
-            resolve: Box::new(move |_| Ok(pdf.clone())),
-            mathpix: Box::new(|| None),
-            meter: None,
-            images: dir.join("images"),
-            ledger: Some("off".into()),
-        };
-        let ocr = || caller.call("pdf_ocr", &json!({ "file": "PDF-1", "pages": [1] }), false, &|| false, None).map(|s| s.text);
-        let (a, b) = std::thread::scope(|s| {
-            let a = s.spawn(ocr);
-            let b = s.spawn(ocr);
-            (a.join().unwrap(), b.join().unwrap())
-        });
-        assert_eq!((a.unwrap(), b.unwrap()), ("识别好了".into(), "识别好了".into()));
-        let lines: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(str::to_string).collect();
-        assert_eq!(lines, ["start pdf_ocr", "end pdf_ocr", "start pdf_ocr", "end pdf_ocr"], "一个完了另一个才起");
-
-        // 前一个还在识别：排队时叫停的不调
-        let turn = ocr_turn("pdf_ocr", &json!({}), &|| false).unwrap();
-        assert!(turn.is_some());
-        let stopped = caller.call("pdf_ocr", &json!({ "file": "PDF-1", "pages": [1] }), false, &|| true, None).unwrap_err();
-        assert!(stopped.contains("已叫停"), "{stopped}");
-        // 不识别的不排
-        assert!(ocr_turn("pdf_info", &json!({}), &|| true).unwrap().is_none());
-        assert!(ocr_turn("pdf_read", &json!({ "ocr": false }), &|| true).unwrap().is_none());
-        drop(turn);
-        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 4, "叫停的那次没起 engine");
     }
 }

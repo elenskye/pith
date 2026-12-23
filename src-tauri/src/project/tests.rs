@@ -608,7 +608,7 @@ fn an_engine_write_is_undone_through_the_loop() {
         let you = run::you_body(&c, &data, &chats::get(&c, &conv).unwrap(), "把报告改一下", "2026-12-03", None).unwrap();
         chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
     }
-    let out = |name: &str, bytes: &[u8]| crate::engines::Output { filename: name.into(), mime_type: "application/octet-stream".into(), bytes: bytes.to_vec() };
+    let out = |name: &str, bytes: &[u8]| crate::engines::Output { filename: name.into(), mime_type: "application/octet-stream".into(), content: bytes.to_vec().into() };
     let rec = env.undo.lock().unwrap().clone();
     let said = super::write::place(&env.files, &[out("报告.docx", b"new")], Some(&env.files.root.join("报告.docx")), None, &|_| {
         rec.ensure();
@@ -717,7 +717,7 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
     let caller = crate::engines::Caller {
         catalog: std::sync::Arc::new(catalog),
         resolve: Box::new(move |id: &str| scope_files.resolve(id)),
-        mathpix: Box::new(|| None),
+        key: Box::new(|_| Ok(None)),
         meter: None,
         images: data.join("chat-images"),
         ledger: Some("off".into()),
@@ -807,7 +807,7 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     let caller = crate::engines::Caller {
         catalog: std::sync::Arc::new(catalog),
         resolve: Box::new(move |id: &str| scope_files.resolve(id)),
-        mathpix: Box::new(|| None),
+        key: Box::new(|_| Ok(None)),
         meter: None,
         images: data.join("chat-images"),
         ledger: Some("off".into()),
@@ -879,7 +879,7 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     let caller = crate::engines::Caller {
         catalog: std::sync::Arc::new(catalog),
         resolve: Box::new(move |id: &str| scope_files.resolve(id)),
-        mathpix: Box::new(|| None),
+        key: Box::new(|_| Ok(None)),
         meter: None,
         images: data.join("chat-images"),
         ledger: Some("off".into()),
@@ -902,7 +902,7 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     // 只预览：不出文件，place 什么都不写、不拍快照
     let rec2 = super::undo::Recorder::new(&data, "px", vec![proj.clone()]);
     let snapped = std::cell::Cell::new(false);
-    let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "changes": [{ "cell": "B3", "value": "13.5" }], "check_only": true }));
+    let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "ops": [{ "action": "set_cell", "cell": "B3", "value": "13.5" }], "check_only": true }));
     assert!(said.outputs.is_empty());
     assert_eq!(super::write::place(&files, &said.outputs, said.source.as_deref(), None, &|_| {
         snapped.set(true);
@@ -910,7 +910,7 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     }).unwrap().0, "");
     assert!(!snapped.get() && std::fs::read(proj.join("失业率.xlsx")).unwrap() == before);
     // 改一格，再加一行：默认换掉原文件
-    let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "changes": [{ "cell": "B3", "value": "13.5" }], "add_rows": [{ "after": 3, "rows": [["2023", "12.9", "4.4"]] }] }));
+    let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "ops": [{ "action": "set_cell", "cell": "B3", "value": "13.5" }, { "action": "add_rows", "after_row": 3, "data": [["2023", "12.9", "4.4"]] }] }));
     assert_eq!(said.source.as_deref(), Some(proj.join("失业率.xlsx").as_path()));
     let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|_| {
         rec2.ensure();

@@ -3,24 +3,28 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use engine_core::call::{ToolError, Zeroizing};
+use engine_core::call::{Quote, ToolError, Zeroizing};
 use engine_core::runtime::{Called, Context, Options};
 use engine_core::tool::Cost;
 use serde_json::{Value, json};
 
-use super::{Catalog, Said, Output, SAVE_AS, MATHPIX_QUOTE, CALL_TIMEOUT, ocr_turn, retry_denied, file_slots, back_to_ids, restore_ids};
+use super::{Bill, CALL_TIMEOUT, Catalog, Content, MATHPIX, Output, SAVE_AS, STANDALONE, Said, TRANSCRIBE, back_to_ids, give_key, is_vtt, payee, restore_ids, what};
+use crate::agent::secret::ApiKey;
 use crate::gateway::port_meter::Meter;
 
 /// 编号 → 真路径
 pub type Resolve<'a> = Box<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync + 'a>;
+
+/// 要哪家的密钥 → 密钥（没填是 `None`；读不出的，如钥匙串被拒，是 `Err`）。Mathpix 是 `app_id:app_key`
+pub type Keys<'a> = Box<dyn Fn(ApiKey) -> Result<Option<Zeroizing<String>>, String> + Send + Sync + 'a>;
 
 /// 一段对话里调引擎工具要的东西
 pub struct Caller<'a> {
     pub catalog: Arc<Catalog>,
     /// 模型写的编号（`PDF-12`、`FILE-3`）→ 真路径（权限在这里查）
     pub resolve: Resolve<'a>,
-    /// Mathpix 的 `app_id:app_key`（没填是 None）。只在真要识别时才读（正式版第一次读钥匙串会问）
-    pub mathpix: Box<dyn Fn() -> Option<String> + Send + Sync + 'a>,
+    /// 花钱的工具要的密钥。只在真要调时才读、只读用得到的那一家（正式版第一次读钥匙串会问）
+    pub key: Keys<'a>,
     /// 月上限（开发版不查）
     pub meter: Option<Meter>,
     /// 页图存在哪（`数据目录/chat-images/`）
@@ -44,6 +48,9 @@ impl Caller<'_> {
             });
         };
         let engine = self.catalog.engine.as_ref().ok_or("没有 engine。")?;
+        if STANDALONE.contains(&name) && confirm.is_none() {
+            return Err(format!("{name} 出的是新文件，子代理没有；写进交回的建议，由主模型来做。"));
+        }
         if !Catalog::offered(tool, vision) {
             return Err(if name == "pdf_render" { "这个模型看不了图，没有 pdf_render。用 pdf_read 读字。".into() } else { format!("这个模型看不了图，没有 {name}。") });
         }
@@ -82,14 +89,20 @@ impl Caller<'_> {
             input.as_object_mut().ok_or("参数须是对象。")?.remove("file");
             files.push((reference.into(), path.to_owned()));
         }
-        for id in file_slots(name, &mut input) {
-            let Some(s) = id.as_str().map(str::trim).map(str::to_string) else { continue };
+        // 改的是哪一份：清单标了 `revises` 才有，别的一律另存（`project::write::place`）
+        let mut source = None;
+        for (param, id) in tool.spec.file_args(&mut input) {
+            let s = id.as_str().unwrap_or("").trim().to_string();
             let path = (self.resolve)(&s)?;
             *id = json!(path.to_string_lossy());
+            if tool.writes && tool.spec.revises.as_deref() == Some(param) {
+                source = Some(path.clone());
+            }
             files.push((s, path));
         }
         if let Some((_, path)) = private {
             input["file"] = json!(path.to_string_lossy());
+            source = tool.writes.then(|| path.to_owned());
         }
         let mut context = Context {
             app: Some(crate::pdf::app_name().into()),
@@ -118,38 +131,6 @@ impl Caller<'_> {
             }
             yes = true;
         }
-        let mut hold = None;
-        if tool.engine == "pdf" && matches!(tool.spec.cost, Cost::Metered { .. }) {
-            let pair = (self.mathpix)().ok_or("没填 Mathpix 的密钥（设置 › API 接口）。扫描页已经在本机识别过了，先用 pdf_read 读字。")?;
-            let (id, key) = pair.split_once(':').ok_or("Mathpix 的密钥不完整（设置 › API 接口）。")?;
-            context.keys.insert("mathpix_app_id".into(), Zeroizing::new(id.trim().to_string()));
-            context.keys.insert("mathpix_app_key".into(), Zeroizing::new(key.trim().to_string()));
-            // 先免费报价：查月上限、引擎要不要先问
-            let quote = engine.call(MATHPIX_QUOTE, &input, &context, &Options { cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files))?;
-            let data = match quote {
-                Called::Done(d) => d.data,
-                Called::Failed(e) => return Err(said(&e, &files)),
-                Called::Quote { .. } => Value::Null,
-            };
-            let usd = data["usd"].as_f64().unwrap_or(0.0);
-            if let Some(m) = &self.meter
-                && usd > 0.0
-            {
-                hold = Some(m.reserve(usd, "Mathpix 识别这几页").map_err(|e| e.message)?);
-            }
-            if data["ask"].as_bool() == Some(true) {
-                let why = data["why"].as_str().unwrap_or("").trim().to_string();
-                let pages = data["units"].as_f64().unwrap_or(0.0);
-                let label = files.first().map(|(id, _)| id.as_str()).unwrap_or("PDF");
-                let Some(ask) = confirm else {
-                    return Err(format!("用 Mathpix 识别这 {pages} 页（约 ${usd:.3}）要站主确认，子代理做不了；写进交回的建议，由主模型来问。也可以先用 pdf_read 读本机识别的字，或者一次少识别几页。"));
-                };
-                if !ask(&crate::harness::AskCard::spend("花钱", &format!("用 Mathpix 识别 {label} 的 {pages} 页，约 ${usd:.3}"), &why)) {
-                    return Err(format!("站主没答应这一次（{pages} 页，约 ${usd:.3}），没有调、没花钱。先用 pdf_read 读本机识别的字，或者一次少识别几页。"));
-                }
-                yes = true;
-            }
-        }
         // 确认卡回来以后、调引擎以前：附件再过一遍边界（卡出来期间原路径可能被换成指到别处的链接）
         let recheck = || -> Result<(), String> {
             for (id, path) in &files {
@@ -162,42 +143,49 @@ impl Caller<'_> {
         if yes {
             recheck()?;
         }
-        let _ocr = ocr_turn(name, &input, cancelled)?;
         // 起不来、输出读不懂的错里可能带真路径：也换回编号
-        let run = |yes: bool| engine.call(name, &input, &context, &Options { yes, cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files));
-        let done = match retry_denied(matches!(tool.spec.cost, Cost::Metered { .. }), || run(yes))? {
+        let called = if matches!(tool.spec.cost, Cost::Metered { .. }) {
+            if let Some(which) = payee(name, &input) {
+                give_key(&mut context, which, (self.key)(which)?)?;
+            }
+            let label = files.first().map(|(id, _)| id.as_str()).unwrap_or("文件");
+            // 不花钱的走法：站主没答应、问不了时告诉模型
+            let instead = if name == MATHPIX { "先用 pdf_read 读本机识别的字，或者一次少识别几页。" } else { "不分说话人的可以用 audio_transcribe 在本机转。" };
+            let reserve = |q: &Quote| self.meter.as_ref().map(|m| m.reserve(q.usd, &format!("{} ", what(name, label, Some(q)))).map_err(|e| e.message)).transpose();
+            let ask = |quote: Option<&Quote>, why: &str| -> Result<(), String> {
+                let price = quote.map_or("算不出要花多少".to_string(), |q| format!("约 ${:.3}", q.usd));
+                let doing = what(name, label, quote);
+                let Some(ask) = confirm else {
+                    return Err(format!("{doing}（{price}）要站主确认，子代理做不了；写进交回的建议，由主模型来问。也可以{instead}"));
+                };
+                if !ask(&crate::harness::AskCard::spend("花钱", &format!("{doing}，{price}"), why)) {
+                    return Err(format!("站主没答应这一次（{doing}，{price}），没有调、没花钱。{instead}"));
+                }
+                recheck()
+            };
+            Bill { engine, name, input: &input, context: &context, cancelled, reserve: &reserve, ask: &ask }.run()
+        } else {
+            engine.call(name, &input, &context, &Options { yes, cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() })
+        };
+        let done = match called.map_err(|e| back_to_ids(&e, &files))? {
             Called::Done(d) => d,
             Called::Failed(e) => return Err(said(&e, &files)),
-            Called::Quote { why, .. } => {
-                let why = why.unwrap_or_default();
-                let Some(ask) = confirm else {
-                    return Err(format!("{name} 这一步要站主确认才能花钱（{why}），子代理做不了；写进交回的建议，由主模型来问。"));
-                };
-                if !ask(&crate::harness::AskCard::spend("花钱", &format!("{name} 这一次要花钱"), &why)) {
-                    return Err(format!("这一次要先问站主才能花（{why}），站主没答应，没有调。"));
-                }
-                recheck()?;
-                match run(true)? {
-                    Called::Done(d) => d,
-                    Called::Failed(e) => return Err(said(&e, &files)),
-                    Called::Quote { .. } => return Err("站主答应了，引擎还是要再问一次，没有调。".into()),
-                }
-            }
+            Called::Quote { why, .. } => return Err(format!("{name} 要先问站主（{}），没有调。", why.unwrap_or_default())),
         };
-        drop(hold); // 引擎返回前已记账。
         let label = files.first().map(|(id, _)| id.clone()).unwrap_or_else(|| "PDF".into());
         let mut text = back_to_ids(&done.text, &files);
         let mut images = Vec::new();
         let mut outputs = Vec::new();
         for a in &done.attachments {
             if tool.writes {
-                let bytes =
-                    std::fs::read(&a.path).map_err(|e| format!("引擎交回的文件读不了：{e}"))?;
                 outputs.push(Output {
                     filename: a.filename().to_string(),
                     mime_type: a.mime_type.clone(),
-                    bytes,
+                    content: Content::take(&a.path).map_err(|e| format!("引擎交回的文件读不了：{e}"))?,
                 });
+                continue;
+            }
+            if is_vtt(name, a) {
                 continue;
             }
             match a.mime_type.as_str() {
@@ -224,7 +212,8 @@ impl Caller<'_> {
             }
         }
         if let Some(next) = &done.next {
-            text.push_str(&format!("\n\n（没读完：接着读把这些参数加进去再调一次 {name}：{}）", back_to_ids(&next.to_string(), &files)));
+            let left = if TRANSCRIBE.contains(&name) { "没转完：接着转" } else { "没读完：接着读" };
+            text.push_str(&format!("\n\n（{left}把这些参数加进去再调一次 {name}：{}）", back_to_ids(&next.to_string(), &files)));
         }
         let mut data = done.data;
         if let Some((reference, _)) = private && input["name"].as_str().is_none_or(|name| name.trim().is_empty())
@@ -234,11 +223,9 @@ impl Caller<'_> {
             data["name"] = json!(reference);
         }
         restore_ids(&mut data, &files);
-        let source = input
-            .get("file")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .filter(|_| tool.writes);
+        if TRANSCRIBE.contains(&name) && let Some(o) = data.as_object_mut() {
+            o.remove("attachment");
+        }
         Ok(Said {
             text,
             images,

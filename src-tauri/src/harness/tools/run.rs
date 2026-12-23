@@ -241,9 +241,10 @@ impl Toolbox {
                 }
             }
             n if self.engine_tools().any(|t| t.name() == n) => {
-                let writer = self.engine_tools().any(|t| t.name() == n && t.writes);
+                let tool = self.engine_tools().find(|t| t.name() == n);
+                let writer = tool.is_some_and(|t| t.writes);
                 let mut shown = input.clone();
-                for slot in crate::engines::file_slots(n, &mut shown) {
+                for (_, slot) in tool.map(|t| t.spec.file_args(&mut shown)).unwrap_or_default() {
                     if let Some(title) = slot.as_str().and_then(|id| ctx.env.attachment_title(id)) {
                         *slot = serde_json::json!(title);
                     }
@@ -399,7 +400,8 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
     // Word 的「第几页」是字（"2-4"）
     let word_pages = Some(s("pages")).filter(|p| !p.is_empty()).map(|p| format!(" 第 {p} 页")).unwrap_or_else(|| " ".into());
     match n {
-        "word_compare" => (if preview { "lib" } else { "write" }, format!("对比了 {} 和 {}", s("old"), s("new"))),
+        // 接着取清单的（`after`）不出文件
+        "word_compare" => (if preview || !input["after"].is_null() { "lib" } else { "write" }, format!("对比了 {} 和 {}", s("old"), s("new"))),
         // `what: []` 只数页数，不出文件
         "word_update" if input.get("what").and_then(Value::as_array).is_some_and(|a| a.is_empty()) => ("lib", format!("数了 {file} 的页数")),
         "word_fill" if preview => ("lib", format!("预览了照 {file} 填的样子")),
@@ -430,6 +432,12 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
         "word_ref" => ("write", format!("改了 {file} 的题注和引用")),
         "word_fill" => ("write", format!("照 {file} 填了新文件")),
         "ppt_chart" => ("write", format!("改了 {file} 的图表")),
+        "image_prep" => ("write", format!("把 {file} 整理成了新图")),
+        "image_render_svg" => ("write", format!("把 {file} 画成了 PNG")),
+        "audio_prep" => match time_range(input) {
+            Some(t) => ("write", format!("从 {file} 裁出了 {t}")),
+            None => ("write", format!("把 {file} 转成了新录音")),
+        },
         _ if writer && file.is_empty() => {
             let name = [s("name"), s(crate::engines::SAVE_AS)].into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| "新文件".into());
             ("write", format!("建了 {}", short(&name, 40)))
@@ -452,8 +460,15 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
         "ppt_readback" => ("read", format!("读回了 {file}")),
         "word_pages" => ("read", format!("看了 {file}{word_pages}的页图")),
         "word_math" => ("read", format!("读了 {file} 的公式")),
-        "word_check" => ("lib", format!("检查了 {file}")),
-        "pdf_find" | "txt_find" | "word_find" | "excel_find" | "ppt_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
+        "word_count" => ("lib", format!("数了 {file} 的字")),
+        "image_info" => ("lib", format!("看了 {file} 的尺寸和信息")),
+        "image_crop" => ("read", format!("细看了 {file} 的一块")),
+        "image_ocr" => ("read", format!("在本机识别了 {file} 里的字")),
+        "audio_info" => ("lib", format!("看了 {file} 的时长和信息")),
+        "audio_transcribe" => ("read", format!("在本机转写了 {file}")),
+        "audio_transcribe_cloud" => ("read", format!("在云端转写了 {file}")),
+        "audio_read" => ("read", format!("读了 {file} 的逐字稿{}", time_range(input).map(|t| format!(" {t}")).unwrap_or_default())),
+        "pdf_find" | "txt_find" | "word_find" | "excel_find" | "ppt_find" | "image_find" | "audio_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
         "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
         "pdf_ocr" => ("read", format!("在本机识别了 {file}{pages}")),
         "pdf_mathpix_quote" => ("lib", format!("问了 {file}{pages} 用 Mathpix 要多少钱")),
@@ -464,6 +479,17 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
         "txt_read" => ("read", format!("读了 {file}{}", txt_range(input))),
         n if n.ends_with("_read") => ("read", format!("读了 {file}")),
         _ => ("lib", format!("看了 {file}")),
+    }
+}
+
+/// 录音的起止时间（参数里写的样子）：「12:30–13:00」「12:30 起」「到 13:00」
+fn time_range(input: &Value) -> Option<String> {
+    let g = |k: &str| input[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    match (g("start"), g("end")) {
+        (Some(a), Some(b)) => Some(format!("{a}–{b}")),
+        (Some(a), None) => Some(format!("{a} 起")),
+        (None, Some(b)) => Some(format!("到 {b}")),
+        (None, None) => None,
     }
 }
 
@@ -512,19 +538,19 @@ mod tests {
         assert_eq!(step("ppt_pages", json!({"file":"汇报.pptx","show":["check"]}), false), ("read", "看了 汇报.pptx 的体检".into()));
         assert_eq!(step("ppt_template_info", json!({}), false), ("read", "看了自带模板".into()));
         assert_eq!(step("ppt_chart", json!({"file":"汇报.pptx"}), true), ("write", "改了 汇报.pptx 的图表".into()));
-        assert_eq!(step("excel_edit", json!({ "file": "data/a.xlsx", "changes": [] }), true), ("write", "改了 data/a.xlsx".into()));
+        assert_eq!(step("excel_edit", json!({ "file": "data/a.xlsx", "ops": [] }), true), ("write", "改了 data/a.xlsx".into()));
         assert_eq!(step("excel_edit", json!({ "file": "a.xlsx", "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
         assert_eq!(step("excel_create", json!({ "name": "简报.xlsx", "sheets": [] }), true), ("write", "建了 简报.xlsx".into()));
         assert_eq!(step("word_create", json!({ "markdown": "# x", "save_as": "out/r.docx" }), true), ("write", "建了 out/r.docx".into()));
         assert_eq!(step("pdf_assemble", json!({ "files": ["a.pdf", "b.pdf"] }), true), ("write", "建了 新文件".into()));
-        assert_eq!(step("excel_chart", json!({ "file": "a.xlsx", "add": [{ "type": "line", "data": "A1:B5" }] }), true), ("write", "改了 a.xlsx".into()));
-        assert_eq!(step("excel_chart", json!({ "file": "a.xlsx", "edit": [{ "chart": 1 }], "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
+        assert_eq!(step("excel_chart", json!({ "file": "a.xlsx", "edits": [{ "action": "add", "chart": { "type": "line", "data": "A1:B5" } }] }), true), ("write", "改了 a.xlsx".into()));
+        assert_eq!(step("excel_chart", json!({ "file": "a.xlsx", "edits": [{ "action": "edit", "id": 1 }], "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
         // 读的照旧
         assert_eq!(step("excel_read", json!({ "file": "a.xlsx" }), false), ("read", "读了 a.xlsx".into()));
         assert_eq!(step("excel_outline", json!({ "file": "a.xlsx" }), false), ("lib", "看了 a.xlsx 的目录".into()));
         // 1.2.0 的 Excel 工具：表格对象、图片照「改了」写，借本机 Excel 的两个各有一句
-        assert_eq!(step("excel_table", json!({ "file": "a.xlsx", "add_tables": [{ "range": "A1:D9" }] }), true), ("write", "改了 a.xlsx".into()));
-        assert_eq!(step("excel_image", json!({ "file": "a.xlsx", "add": [{ "path": "logo.png", "at": "G2" }], "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
+        assert_eq!(step("excel_table", json!({ "file": "a.xlsx", "ops": [{ "action": "add_table", "range": "A1:D9" }] }), true), ("write", "改了 a.xlsx".into()));
+        assert_eq!(step("excel_image", json!({ "file": "a.xlsx", "ops": [{ "action": "add", "path": "logo.png", "at": "G2" }], "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
         assert_eq!(step("excel_calc", json!({ "file": "a.xlsx" }), false), ("read", "让 Excel 算了 a.xlsx 的公式".into()));
         assert_eq!(step("excel_pages", json!({ "file": "a.xlsx", "sheet": "预算" }), false), ("read", "看了 a.xlsx 打印出来的样子".into()));
         // 1.2.0 的 Word 工具
@@ -543,10 +569,36 @@ mod tests {
         assert_eq!(step("word_fill", json!({ "file": "模板.docx", "values": {} }), true), ("write", "照 模板.docx 填了新文件".into()));
         assert_eq!(step("word_fill", json!({ "file": "模板.docx", "check_only": true }), true), ("lib", "预览了照 模板.docx 填的样子".into()));
         assert_eq!(step("word_math", json!({ "file": "a.docx" }), false), ("read", "读了 a.docx 的公式".into()));
-        assert_eq!(step("word_check", json!({ "file": "a.docx" }), false), ("lib", "检查了 a.docx".into()));
+        assert_eq!(step("word_count", json!({ "file": "a.docx" }), false), ("lib", "数了 a.docx 的字".into()));
+        assert_eq!(step("word_compare", json!({ "old": "a.docx", "new": "b.docx", "after": { "offset": 300, "files": "x" } }), true), ("lib", "对比了 a.docx 和 b.docx".into()));
         for (n, what) in [("word_comment", "批注"), ("word_table", "表格"), ("word_image", "图片"), ("word_math_edit", "公式"), ("word_ref", "题注和引用")] {
             assert_eq!(step(n, json!({ "file": "a.docx", "ops": [] }), true), ("write", format!("改了 a.docx 的{what}")));
         }
         assert_eq!(step("word_clean", json!({ "file": "a.docx" }), true), ("write", "清了 a.docx".into()));
+    }
+
+    /// 图片、音频的每一件都有自己的一句，不落到「看了 …」「改了 …」
+    #[test]
+    fn image_and_audio_tools_have_their_own_lines() {
+        let step = |n: &str, input: serde_json::Value, writer: bool| engine_step(n, &input, writer);
+        let file = |f: &str| json!({ "file": f });
+        for (n, f, writer, want) in [
+            ("image_info", "a.heic", false, ("lib", "看了 a.heic 的尺寸和信息")),
+            ("image_crop", "a.png", false, ("read", "细看了 a.png 的一块")),
+            ("image_ocr", "a.png", false, ("read", "在本机识别了 a.png 里的字")),
+            ("image_prep", "a.heic", true, ("write", "把 a.heic 整理成了新图")),
+            ("image_render_svg", "图.svg", true, ("write", "把 图.svg 画成了 PNG")),
+            ("audio_info", "访谈.m4a", false, ("lib", "看了 访谈.m4a 的时长和信息")),
+            ("audio_prep", "访谈.m4a", true, ("write", "把 访谈.m4a 转成了新录音")),
+            ("audio_transcribe", "访谈.m4a", false, ("read", "在本机转写了 访谈.m4a")),
+            ("audio_transcribe_cloud", "访谈.m4a", false, ("read", "在云端转写了 访谈.m4a")),
+            ("audio_read", "访谈.m4a", false, ("read", "读了 访谈.m4a 的逐字稿")),
+        ] {
+            assert_eq!(step(n, file(f), writer), (want.0, want.1.to_string()), "{n}");
+        }
+        assert_eq!(step("audio_prep", json!({ "file": "a.mp4", "start": "12:30", "end": "13:00" }), true), ("write", "从 a.mp4 裁出了 12:30–13:00".into()));
+        assert_eq!(step("audio_read", json!({ "file": "a.mp3", "start": "1:00" }), false), ("read", "读了 a.mp3 的逐字稿 1:00 起".into()));
+        assert_eq!(step("image_find", json!({ "file": "a.png", "query": "市场" }), false), ("search", "在 a.png 里找「市场」".into()));
+        assert_eq!(step("audio_find", json!({ "file": "a.mp3", "query": "市场" }), false), ("search", "在 a.mp3 里找「市场」".into()));
     }
 }

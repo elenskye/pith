@@ -157,7 +157,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
             crate::engines::Caller {
                 catalog: crate::engines::catalog(),
                 resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &att, &crate::engines::Scope::default(), id))),
-                mathpix: Box::new(|| key(crate::agent::secret::ApiKey::Mathpix)),
+                key: Box::new(|which| Ok(key(which).map(engine_core::call::Zeroizing::new))),
                 meter: Some(crate::gateway::port_meter::Meter::new(root, budget())),
                 images: state.paths.chat_images.clone(),
                 ledger: crate::engines::ledger_of(root, true),

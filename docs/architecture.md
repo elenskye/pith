@@ -67,9 +67,11 @@
 
 ## 引擎
 
-- agent-engine 统一钉 `v1.6.0`，三处一起改：`src-tauri`、`crates/concept-engine`、`crates/pith-word`；用到新引擎才有的东西时升 `engines/mod.rs` 的 `MIN_VERSION`。包：engine-core、engine-pdf（`pdfium`、`fake`）、engine-web（`render`）、engine-txt、engine-excel、engine-word、engine-ppt；测试另开 PDF、Word 的 `samples`。
+- agent-engine 统一钉 `v1.7.0`，三处一起改：`src-tauri`、`crates/concept-engine`、`crates/pith-word`；用到新引擎才有的东西时升 `engines/mod.rs` 的 `MIN_VERSION`。包：engine-core、engine-pdf（`pdfium`、`fake`）、engine-web（`render`）、engine-txt、engine-excel、engine-word、engine-ppt（图片、音频两组只经命令用，不编进来）；测试另开 PDF、Word 的 `samples`。
 - 模型用的工具经 `engines/` 调装好的 `engine` 命令，不走编译进来的包。文件编号换成真路径、临时输出换回编号都在这一层，私有路径不给模型。
-- 按次付费和引擎共用账本；模拟时账本底是数据目录。
+- 哪些参数是文件、写工具改的是哪一份，只看清单的 `files`、`revises`，不按工具名另记。没有 `revises` 的一律另存，同名加「 (2)」，`save_as` 写了已有的名字也不盖。
+- 花钱的工具都走 `engines/bill.rs`：报价 → 占月上限 → 引擎说要问才弹卡 → 带着同意的价当上限去调；调的时候涨价引擎会退回来，从报价重来。`result_unknown`（付没付说不清）不自动重试。
+- 按次付费和引擎共用账本；模拟时账本底是数据目录。读账只经 `Book::entries`：转写先记估值、再补差额（可能是负的），逐行加会算错。
 
 ## 模型网关
 

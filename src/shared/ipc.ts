@@ -523,7 +523,7 @@ export type WordInstallReport = { status: WordInstallStatus; templateError: stri
 
 export type AgentTokens = { input: number; output: number; cacheRead: number; cacheWrite: number };
 
-/** 用量账本里的一次模型调用。at：UTC ISO（与库里的时间同格式）；purpose：chat、compact、chat_web、intake、map_ai、pdf_mathpix，以前的见 UsageSettings */
+/** 用量账本里的一次模型调用。at：UTC ISO（与库里的时间同格式）；purpose：chat、compact、chat_web、intake、map_ai、pdf_mathpix、audio_transcribe，以前的见 UsageSettings */
 export type AgentCall = {
   at: string;
   purpose: string;

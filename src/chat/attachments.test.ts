@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileDrag, mergeAttachments, refAlive } from "./attachments.ts";
+import { fileDrag, mediaOf, mergeAttachments, refAlive } from "./attachments.ts";
 
 test("拖放文件保留旧引用，按路径去重", () => {
   const previous = [{ kind: "chat" as const, uid: "c1", title: "以前的对话" }];
@@ -27,4 +27,14 @@ test("只拦系统文件拖放；缺失的附件标签不可打开", () => {
   const file = { kind: "file" as const, uid: "ATT-1", title: "a.txt", path: "/tmp/a.txt" };
   assert.equal(refAlive(file, undefined, [file.path], [false]), false);
   assert.equal(refAlive(file, undefined, [file.path], [true]), true);
+});
+
+test("认得图片、录音和视频；录音不占图片的张数", () => {
+  assert.deepEqual(["a.AVIF", "b.bmp", "c.heic"].map(mediaOf), ["image", "image", "image"]);
+  assert.deepEqual(["访谈.m4a", "b.MP3", "讲座.mp4", "d.mov"].map(mediaOf), ["audio", "audio", "video", "video"]);
+  assert.deepEqual(["a.pdf", "没有后缀", "mp3"].map(mediaOf), [undefined, undefined, "audio"]);
+  const photos = Array.from({ length: 8 }, (_, i) => ({ path: `/tmp/${i}.avif`, title: `${i}.avif`, image: true }));
+  const { refs } = mergeAttachments([], photos);
+  assert.equal(mergeAttachments(refs, [{ path: "/tmp/a.m4a", title: "a.m4a", image: false }]).refs.length, 9);
+  assert.equal(mergeAttachments(refs, [{ path: "/tmp/a.bmp", title: "a.bmp", image: true }]).error, "一句最多附 8 张图片。");
 });

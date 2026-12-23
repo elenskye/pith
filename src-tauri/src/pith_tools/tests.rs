@@ -331,6 +331,24 @@ pub(super) fn example_data(state: &AppState) {
         .unwrap();
 }
 
+/// engine-core 1.7.0 起顶层的 `file` 必须标进 `files`（要换真路径的本机文件）。Pith 工具的 `file` 是 Studio 文件夹里的
+/// 文件名，不换路径、运行时也不看 `files`；核对清单时替它标上
+fn checkable(specs: &[engine_core::tool::ToolSpec]) -> Vec<engine_core::tool::ToolSpec> {
+    let mut specs = specs.to_vec();
+    for spec in &mut specs {
+        if spec.params["properties"]["file"]["type"] == "string" && !spec.files.iter().any(|f| f == "file") {
+            spec.files.push("file".into());
+            // 标了的要有例子用到
+            if spec.examples.iter().all(|e| e.args.get("file").is_none()) {
+                let mut example = spec.examples.last().unwrap().clone();
+                example.args["file"] = json!("引言.md");
+                spec.examples.push(example);
+            }
+        }
+    }
+    specs
+}
+
 #[test]
 fn report_write_creates_updates_and_undoes_one_markdown() {
     let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates"]
@@ -338,7 +356,7 @@ fn report_write_creates_updates_and_undoes_one_markdown() {
         .map(|name| spec(name).unwrap().clone())
         .collect();
     let names: Vec<_> = report_specs.iter().map(|s| s.name.as_str()).collect();
-    engine_core::tool::check_all(&report_specs, &names).unwrap();
+    engine_core::tool::check_all(&checkable(&report_specs), &names).unwrap();
     if !crate::project::undo::git_for_tests() {
         return;
     }
@@ -525,7 +543,7 @@ fn specs_and_examples() {
         return;
     }
     let implemented: Vec<_> = IMPLEMENTED.iter().map(|entry| entry.0).collect();
-    engine_core::tool::check_all(manifest(), &implemented).unwrap();
+    engine_core::tool::check_all(&checkable(manifest()), &implemented).unwrap();
     assert_eq!(spec("pith_skills").unwrap().title, "读技能");
     for example in &spec("pith_read_source").unwrap().examples {
         if let Some(passage) = example.args.get("passage") {

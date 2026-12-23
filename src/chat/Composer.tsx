@@ -4,13 +4,13 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileImage, FileSpreadsheet, FileText, FileType, LayoutGrid, MessageCircle, Paperclip, Presentation, Plus, X } from "lucide-react";
+import { FileHeadphone, FileImage, FilePlay, FileSpreadsheet, FileText, FileType, LayoutGrid, MessageCircle, Paperclip, Presentation, Plus, X } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project } from "@/shared/ipc";
 import { Agent, Mark, skillMark } from "@/shared/marks";
 import { useNav } from "@/app/nav";
 import { composing } from "@/shared/ime";
-import { fileDrag, mergeAttachments, refAlive } from "./attachments";
+import { fileDrag, mediaOf, mergeAttachments, refAlive } from "./attachments";
 import { draftOf, giveBack, keepDraft, openBox, type Ask } from "./drafts";
 
 export type { Ask };
@@ -38,7 +38,8 @@ export function useAttachmentStatus(refs: ChatRef[]) {
 export function RefMark({ item }: { item?: ChatRef }) {
   if (item?.kind === "file") {
     const ext = item.title.split(".").pop()?.toLowerCase() ?? "";
-    const Icon = /^(png|jpe?g|gif|webp|heic|heif|tiff?)$/.test(ext) ? FileImage
+    const media = mediaOf(item.title);
+    const Icon = media === "image" ? FileImage : media === "audio" ? FileHeadphone : media === "video" ? FilePlay
       : /^(xlsx?|xlsm|xlsb|xltx|csv|tsv|ods|numbers)$/.test(ext) ? FileSpreadsheet : /^(pptx|pptm|potx|ppsx|ppt|key)$/.test(ext) ? Presentation : ext === "pdf" ? FileType : FileText;
     return <Icon size={12} strokeWidth={1.8} />;
   }

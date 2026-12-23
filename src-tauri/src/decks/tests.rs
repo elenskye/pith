@@ -509,14 +509,14 @@ fn real_engine_lifecycle() {
     let studio = setup(&data);
     let caller = crate::engines::Caller {
         catalog: Arc::new(catalog), resolve: Box::new(|id| Ok(PathBuf::from(id))),
-        mathpix: Box::new(|| None), meter: None, images: data.join("images"), ledger: Some("off".into()),
+        key: Box::new(|_| Ok(None)), meter: None, images: data.join("images"), ledger: Some("off".into()),
     };
     let d = draft::write(&data, &studio, WHO, Target::Create { deck: NAME, template: "默认" }, &Cancel::default(), false, |_| {
         let mut out = caller.call("ppt_create", &json!({"name": "演示", "pages":[
             {"layout":"仅标题", "fill":[{"slot":"标题","text":"原稿0"}], "notes":"备注0"}
         ]}), false, &|| false, None)?;
         assert_eq!(out.outputs.len(), 1);
-        Ok(out.outputs.remove(0).bytes)
+        out.outputs.remove(0).content.into_bytes().map_err(|e| e.to_string())
     }).unwrap();
     let v1 = publish(&data, &studio, &d.reference).unwrap();
     let path = studio.root.join(&v1.reference);
@@ -529,7 +529,7 @@ fn real_engine_lifecycle() {
             {"action":"replace_text","page":1,"expect":"站主1","text":"Agent 改稿"}
         ]}), false, &|| false, None)?;
         assert_eq!(out.outputs.len(), 1);
-        Ok(out.outputs.remove(0).bytes)
+        out.outputs.remove(0).content.into_bytes().map_err(|e| e.to_string())
     }).unwrap();
     let v2 = publish(&data, &studio, &d.reference).unwrap();
     assert!(notes::log_undo(&data, &studio, &v2.entry).unwrap());

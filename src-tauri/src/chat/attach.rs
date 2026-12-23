@@ -20,6 +20,10 @@ pub fn kind(path: &Path) -> Option<&'static str> {
         "txt" | "text" | "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdwn" | "epub" | "srt" | "vtt" | "rtf"
         | "log" | "json" | "jsonl" | "xml" | "yaml" | "yml" | "toml" | "ini" | "sql" | "rs" | "py" | "js" | "jsx" | "ts" | "tsx" | "ipynb"
         | "java" | "kt" | "c" | "cpp" | "cxx" | "cc" | "h" | "hpp" | "cs" | "go" | "swift" | "m" | "mm" | "sh" | "zsh" | "ps1" | "bat" | "rb" | "r" | "php" | "lua" | "pl" | "css" | "tex" => "txt",
+        // 录音和带音轨的视频：只记路径，解不解得了由引擎说
+        "m4a" | "mp3" | "wav" | "aac" | "flac" | "aif" | "aiff" | "aifc" | "caf" | "amr" | "m4b" | "mp4" | "m4v" | "mov" => "audio",
+        // AVIF、BMP 系统的 sips 能转成给模型看的那份；知识库收图照旧只认 `EXTENSIONS`
+        "avif" | "bmp" => "image",
         e if crate::kb::images::EXTENSIONS.contains(&e) => "image",
         _ => return None,
     })
@@ -172,7 +176,7 @@ pub fn prepare(fence: &Fence, images: &Path, refs: &mut [Ref]) -> Result<(), Str
             Some(b) => (b, "image/jpeg"),
             None => {
                 let (mut bytes, mut ext) = crate::kb::images::usable(&original).map_err(|_| "图片转不了。")?;
-                // Word、Excel 插图只认 PNG、JPEG、GIF。WebP 的缩图也存成 JPEG。
+                // 给模型看的那份只存 PNG、JPEG、GIF；引擎工具用的是原件（`engines::resolve`）
                 if ext == "webp" {
                     bytes = crate::kb::images::to_jpeg(&bytes).map_err(|_| "图片转不了。")?;
                     ext = "jpg";
@@ -215,12 +219,17 @@ fn shrink_bytes(path: &Path, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
     out
 }
 
+/// 附了文件就先加载的引擎工具（`image_crop` 只有看得了图的模型有，`Toolbox` 里滤）
 pub fn tools(refs: &[Ref]) -> Vec<String> {
     let mut out = Vec::new();
     for r in refs.iter().filter(|r| r.kind == "file") {
         let Some(k) = r.path.as_deref().and_then(|p| kind(Path::new(p))) else { continue };
-        if k == "image" { continue; }
-        let actions: &[&str] = if k == "web" { &["extract"] } else { &["read", "find"] };
+        let actions: &[&str] = match k {
+            "web" => &["extract"],
+            "image" => &["info", "ocr", "find", "crop"],
+            "audio" => &["info", "read", "find", "transcribe"],
+            _ => &["read", "find"],
+        };
         for action in actions {
             let name = format!("{k}_{action}");
             if !out.contains(&name) { out.push(name); }
@@ -233,7 +242,10 @@ pub fn note(refs: &[Ref], image_sent: impl Fn(&Ref) -> bool) -> Option<String> {
     let list: Vec<_> = refs.iter().filter(|r| r.kind == "file").map(|r| {
         let k = r.path.as_deref().and_then(|p| kind(Path::new(p))).unwrap_or("txt");
         let how = if k == "image" {
-            if image_sent(r) { "图片在后面。".into() } else { "图片已不再发，要看请站主重新附入。".into() }
+            let ocr = format!("取字用 image_ocr，file 写 {}", r.uid);
+            if image_sent(r) { format!("图片在后面，{ocr}。") } else { format!("图片已不再发，{ocr}，要看请站主重新附入。") }
+        } else if k == "audio" {
+            format!("录音，file 写 {}：audio_info 看有没有转好的稿，有就 audio_read 读，没有先 audio_transcribe 转。", r.uid)
         } else if k == "web" { format!("HTML 文档，用 web_extract，file 写 {}。", r.uid) } else { format!("{k} 文档，用 {k}_read，file 写 {}。", r.uid) };
         format!("{}「{}」（{how}）", r.uid, r.title)
     }).collect();
@@ -325,6 +337,48 @@ mod tests {
         assert!(fence.check(&deck, &[]).is_err());
     }
 
+    /// 录音、视频只记路径（文件多大都不读进来），AVIF、BMP 转得成给模型看的那份；转不了的如实退回
+    #[test]
+    fn audio_attaches_by_path_and_new_image_formats_convert() {
+        let dir = temp_dir("attach-media");
+        let root = dir.canonicalize().unwrap();
+        let fence = Fence::new(&root, &root.join("data"), &root.join("Studio"));
+        let cache = root.join("chat-images");
+        let mut refs = Vec::new();
+        for name in ["访谈.m4a", "a.MP3", "b.wav", "c.flac", "讲座.mp4", "d.mov"] {
+            // 稀疏的 3 GB：真读进来这条测试会慢得看得出来
+            let path = root.join(name);
+            std::fs::File::create(&path).unwrap().set_len(3 << 30).unwrap();
+            assert_eq!(kind(&path), Some("audio"), "{name}");
+            refs.push(file_ref(&path));
+        }
+        prepare(&fence, &cache, &mut refs).unwrap();
+        assert!(refs.iter().all(|r| r.image.is_none()) && !cache.exists());
+        assert_eq!(tools(&refs), ["audio_info", "audio_read", "audio_find", "audio_transcribe"]);
+        refs.truncate(1);
+        refs[0].uid = "ATT-1".into();
+        let said = note(&refs, |_| true).unwrap();
+        assert!(said.contains("ATT-1「访谈.m4a」") && said.contains("audio_transcribe") && !said.contains("audio_transcribe_cloud"), "{said}");
+        assert!(!gather(&fence, vec![root.join("访谈.m4a")]).files[0].image);
+
+        // 24×16 的 BMP，再用 sips 转一份 AVIF
+        let (w, h) = (24u32, 16u32);
+        let mut bmp = b"BM".to_vec();
+        for n in [54 + w * h * 3, 0, 54, 40, w, h, 1 | 24 << 16, 0, w * h * 3, 2835, 2835, 0, 0] { bmp.extend(n.to_le_bytes()); }
+        bmp.extend(std::iter::repeat_n([200u8, 120, 30], (w * h) as usize).flatten());
+        let (a, b) = (root.join("a.bmp"), root.join("a.avif"));
+        std::fs::write(&a, bmp).unwrap();
+        assert!(std::process::Command::new("/usr/bin/sips").args(["-s", "format", "avif"]).arg(&a).arg("--out").arg(&b).output().unwrap().status.success());
+        let mut refs = [file_ref(&a), file_ref(&b)];
+        prepare(&fence, &cache, &mut refs).unwrap();
+        for r in &refs {
+            assert_eq!(r.image.as_ref().map(|i| i.media_type.as_str()), Some("image/jpeg"), "{}", r.title);
+        }
+        assert_eq!(tools(&refs), ["image_info", "image_ocr", "image_find", "image_crop"]);
+        std::fs::write(&b, b"not an image").unwrap();
+        assert!(prepare(&fence, &cache, &mut [file_ref(&b)]).is_err());
+    }
+
     #[test]
     fn attachment_numbers_follow_branch_and_retries_and_survive_compaction() {
         let dir = temp_dir("attach-branch");
@@ -398,7 +452,7 @@ mod tests {
         let scope = Scope { attachments: refs.to_vec(), ..Default::default() };
         let caller = Caller { catalog: std::sync::Arc::new(catalog),
             resolve: Box::new(|id| crate::engines::resolve(&c.lock().unwrap(), &paths, &scope, id)),
-            mathpix: Box::new(|| None), meter: None, images: paths.chat_images.clone(), ledger: Some("off".into()) };
+            key: Box::new(|_| Ok(None)), meter: None, images: paths.chat_images.clone(), ledger: Some("off".into()) };
         std::fs::write(&txt, "修改后的文字").unwrap();
         let out = caller.call("txt_read", &json!({"file":"att-1"}), false, &|| false, None).unwrap();
         assert!(out.text.contains("修改后的文字") && !out.text.contains("最初文字"));
@@ -432,7 +486,7 @@ mod tests {
         let files = crate::project::read::Files::new(vec![(root.clone(), true)]);
         let said = |src: &Path, save_as: Option<&str>| crate::engines::Said {
             source: Some(src.to_path_buf()), save_as: save_as.map(str::to_string),
-            outputs: vec![crate::engines::Output { filename: "a.txt".into(), mime_type: "text/plain".into(), bytes: b"new".to_vec() }],
+            outputs: vec![crate::engines::Output { filename: "a.txt".into(), mime_type: "text/plain".into(), content: b"new".to_vec().into() }],
             ..Default::default()
         };
         let err = attachment_kept(&files, &json!({"file":"ATT-1"}), &said(&inside, None)).unwrap_err();
@@ -453,7 +507,7 @@ mod tests {
         std::fs::write(&source, b"original").unwrap();
         let source = source.canonicalize().unwrap();
         let files = crate::project::read::Files::new(vec![(root.canonicalize().unwrap(), true)]);
-        let outputs = [crate::engines::Output { filename: "original.txt".into(), mime_type: "text/plain".into(), bytes: b"changed".to_vec() }];
+        let outputs = [crate::engines::Output { filename: "original.txt".into(), mime_type: "text/plain".into(), content: b"changed".to_vec().into() }];
         assert!(super::super::opened::target(&files, Some(&source), None).is_none());
         assert!(super::super::opened::target(&files, Some(&source), source.to_str()).is_none());
         assert!(crate::project::write::place(&files, &outputs, Some(&source), source.to_str(), &|_| Ok(())).is_err());
@@ -505,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn attachment_image_slots_can_use_the_converted_copy() {
+    fn image_attachments_reach_the_engine_as_originals() {
         let dir = temp_dir("attach-image-slots");
         let paths = DataPaths::new(dir.join("data"));
         let source = dir.join("image.heic");
@@ -513,18 +567,12 @@ mod tests {
         let mut r = file_ref(&source);
         r.uid = "ATT-1".into();
         let image = images::save(&paths.chat_images, vec![1, 2, 3], "image/jpeg", "附件 ATT-1").unwrap();
-        let saved = images::file(&paths.chat_images, &image.sha256, &image.media_type);
+        // 给模型看的那份转成了 JPEG；引擎拿的还是原件
         r.image = Some(image);
         let scope = Scope { attachments: vec![r], ..Default::default() };
         let c = memory_db();
-        for (tool, mut input) in [
-            ("word_image", json!({"ops":[{"src":"ATT-1"}]})),
-            ("excel_image", json!({"add":[{"path":"att-1"}]})),
-            ("word_create", json!({"doc":{"type":"picture","src":"ATT-1"}})),
-        ] {
-            let slots = crate::engines::file_slots(tool, &mut input);
-            assert_eq!(slots.len(), 1);
-            assert_eq!(crate::engines::resolve(&c, &paths, &scope, slots[0].as_str().unwrap()).unwrap(), saved);
+        for id in ["ATT-1", "att-1"] {
+            assert_eq!(crate::engines::resolve(&c, &paths, &scope, id).unwrap(), source.canonicalize().unwrap());
         }
         std::fs::remove_file(source).unwrap();
         assert!(crate::engines::resolve(&c, &paths, &scope, "att-1").is_err());

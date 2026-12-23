@@ -181,7 +181,7 @@ fn planted_tables_are_found_read_and_replanted_like_other_files() {
             let n: i64 = id.trim().strip_prefix("FILE-").and_then(|n| n.parse().ok()).ok_or("要写 FILE-3")?;
             super::Db::with(&db, |c| files::tool_file(c, &root, n))
         }),
-        mathpix: Box::new(|| None),
+        key: Box::new(|_| Ok(None)),
         meter: None,
         images: root.join("chat-images"),
         ledger: Some("off".into()),

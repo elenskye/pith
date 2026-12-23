@@ -8,6 +8,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use super::read::Files;
+use crate::engines::Content;
 
 impl Files {
     /// 模型要写的路径 → 真身（文件可以还没有）。必须在能改的文件夹里、不在 `.git` 里
@@ -107,7 +108,8 @@ pub fn unsnapped_note(f: &Files, changed: &[PathBuf]) -> String {
 }
 
 /// 引擎出的新文件写进项目（`engines::Said::outputs`）：`save_as` 写了就另存到那里（几份时当文件夹）；没写、原文件在项目里能改的
-/// 文件夹里、只出一份、后缀一样：换掉原文件；别的存进主文件夹（同名的已经有了加「 (2)」）。项目外的文件从不改
+/// 文件夹里、只出一份、后缀一样：换掉原文件；别的存进主文件夹（同名的已经有了加「 (2)」）。项目外的文件从不改。
+/// 没有 `source` 的（清单没标 `revises`：新建、对比、拆拼、整理图片这类）从不盖已有的文件，`save_as` 撞名也加「 (2)」
 pub fn place(
     f: &Files,
     outputs: &[crate::engines::Output],
@@ -158,9 +160,9 @@ pub fn place(
     };
     for o in outputs {
         let (path, replace) = match save_as {
-            Some(raw) if outputs.len() == 1 => (f.resolve_write(raw)?, false),
+            Some(raw) if outputs.len() == 1 => (unique(f.resolve_write(raw)?, &targets, source.is_none()), false),
             Some(raw) => (
-                unique(f.resolve_write(&format!("{}/{}", raw.trim_end_matches('/'), clean(&o.filename)))?, &targets, false),
+                unique(f.resolve_write(&format!("{}/{}", raw.trim_end_matches('/'), clean(&o.filename)))?, &targets, source.is_none()),
                 false,
             ),
             None => match own {
@@ -194,7 +196,7 @@ pub fn place(
                     _ => return Err(format!("{} 原先没有文件，现在已不能新建。一处都没改。", f.rel(p))),
                 }
             };
-            Ok((p.clone(), prior, o.bytes.clone()))
+            Ok((p.clone(), prior, o.content.clone()))
         })
         .collect::<Result<Vec<_>, String>>()?;
     commit(f, files)?;
@@ -233,7 +235,7 @@ thread_local! {
 }
 
 /// 一起写：先全部写成临时文件，再一个个改名；改名中途失败就把已经换掉的写回原样（原来没有的删掉）
-pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>) -> Result<(), String> {
+pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Content)>) -> Result<(), String> {
     for (path, _, _) in &files {
         if f.resolve_write(&path.to_string_lossy())? != *path {
             return Err(format!("{} 的位置已变。", f.rel(path)));
@@ -259,7 +261,7 @@ pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>) -> Res
             ".{name}.pith-{}.tmp",
             crate::common::new_uid().unwrap_or_else(|_| "x".into())
         ));
-        let written = std::fs::write(&temp, content).and_then(|_| match std::fs::metadata(path) {
+        let written = content.write_to(&temp).and_then(|_| match std::fs::metadata(path) {
             Ok(meta) => std::fs::set_permissions(&temp, meta.permissions()),
             Err(_) => Ok(()),
         });
@@ -353,7 +355,7 @@ mod tests {
         crate::engines::Output {
             filename: name.into(),
             mime_type: "application/octet-stream".into(),
-            bytes: bytes.to_vec(),
+            content: bytes.to_vec().into(),
         }
     }
 
@@ -413,13 +415,13 @@ mod tests {
         let (a, b) = (f.root.join("a.txt"), f.root.join("b.txt"));
         std::fs::write(&a, "alpha\n").unwrap();
         FAIL_RENAME_AT.with(|x| x.set(Some(1)));
-        let err = commit(&f, vec![(a.clone(), Some(b"alpha\n".to_vec()), b"one".to_vec()), (b.clone(), None, b"two".to_vec())]).unwrap_err();
+        let err = commit(&f, vec![(a.clone(), Some(b"alpha\n".to_vec()), b"one".to_vec().into()), (b.clone(), None, b"two".to_vec().into())]).unwrap_err();
         FAIL_RENAME_AT.with(|x| x.set(None));
         assert!(err.contains("写回原样"), "{err}");
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "alpha\n");
         assert!(!b.exists());
         assert!(std::fs::read_dir(&f.root).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".tmp")), "没留临时文件");
-        commit(&f, vec![(a.clone(), Some(b"alpha\n".to_vec()), b"one".to_vec()), (b.clone(), None, b"two".to_vec())]).unwrap();
+        commit(&f, vec![(a.clone(), Some(b"alpha\n".to_vec()), b"one".to_vec().into()), (b.clone(), None, b"two".to_vec().into())]).unwrap();
         assert_eq!((std::fs::read_to_string(&a).unwrap(), std::fs::read_to_string(&b).unwrap()), ("one".into(), "two".into()));
     }
 
@@ -428,7 +430,7 @@ mod tests {
         let (_a, _b, f) = project("w-new-target");
         let (a, b) = (f.root.join("a.txt"), f.root.join("b.txt"));
         std::fs::write(&a, "原件").unwrap();
-        let err = place(&f, &[out("a.txt", b"new"), out("b.txt", b"new")], None, Some("."), &|replaced| {
+        let err = place(&f, &[out("a.txt", b"new"), out("b.txt", b"new")], Some(&a), Some("."), &|replaced| {
             assert_eq!(replaced, std::slice::from_ref(&a));
             std::fs::write(&b, "站主刚存的文件").unwrap();
             Ok(())
@@ -436,7 +438,7 @@ mod tests {
         assert!(err.contains("b.txt") && err.contains("原先没有"), "{err}");
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "原件");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "站主刚存的文件");
-        let err = commit(&f, vec![(a.clone(), Some("原件".as_bytes().to_vec()), b"new".to_vec()), (b.clone(), None, b"new".to_vec())]).unwrap_err();
+        let err = commit(&f, vec![(a.clone(), Some("原件".as_bytes().to_vec()), b"new".to_vec().into()), (b.clone(), None, b"new".to_vec().into())]).unwrap_err();
         assert!(err.contains("b.txt"));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "原件");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "站主刚存的文件");

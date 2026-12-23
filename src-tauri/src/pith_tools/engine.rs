@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use engine_core::call::{ToolError, Zeroizing};
+use engine_core::call::{Quote, ToolError, Zeroizing};
 use engine_core::overrides::{Override, Overrides};
 use engine_core::runtime::{Attachment, Called, Context, Engine, Options};
 use engine_core::spend::Ledger;
@@ -114,14 +114,14 @@ impl Catalogs {
             let spec = t.spec;
             let local_only = engines::LOCAL_ONLY.contains(&spec.name.as_str());
             let allowed = if family == Family::Pith {
-                engines::pith_offers(&spec.name, &spec.cost, self.real, quote_on)
+                engines::pith_mcp_offers(&spec.name, &spec.cost, self.real, quote_on)
                     && spec.effects.writes == Writes::None
             } else {
                 engines::external_offers(&spec.name, &spec.cost, self.real, quote_on)
             };
             let mut change = Override::default();
             if allowed {
-                let mut description = spec.description;
+                let mut description = engines::without_vtt(&spec.name, &spec.description).unwrap_or(spec.description);
                 let props = &spec.params["properties"];
                 if local_only {
                     description.push_str(" 这里只在本机抓，不走付费来源。");
@@ -197,7 +197,10 @@ impl Catalogs {
         let catalog = self.get(family).ok_or("引擎工具不可用。")?;
         let mut context = self.context(family);
         context.overrides.clone_from(&catalog.overrides);
+        let stop = ctx.cancel();
+        let cancelled = || stop.load(std::sync::atomic::Ordering::Relaxed);
         let mut options = Options {
+            cancelled: Some(&cancelled),
             timeout: Some(CALL_TIMEOUT),
             ..Default::default()
         };
@@ -244,11 +247,11 @@ impl Catalogs {
             input.as_object_mut().and_then(|o| o.remove("deck"))
                 .map(|v| v.as_str().map(str::to_string).ok_or("deck 要写稿名。")).transpose()?
         } else { None };
-        for (i, slot) in engines::file_slots(name, &mut input).into_iter().enumerate() {
+        for (param, slot) in spec.file_args(&mut input) {
             let raw = slot.as_str().ok_or("文件参数须为路径。")?;
             let (path, label) = input_file(&studio, &home, raw, cloud)?;
             if studio.in_decks(&path) {
-                if i == 0 && name != "ppt_create" && crate::decks::WRITES.contains(&name) {
+                if spec.revises.as_deref() == Some(param) && crate::decks::WRITES.contains(&name) {
                     deck = Some(label);
                     continue;
                 }
@@ -365,59 +368,38 @@ impl Catalogs {
             None => None,
         };
 
-        let mut estimated = None;
-        let mut hold = None;
-        if paid {
-            let quote = catalog.engine.call(
-                engines::MATHPIX_QUOTE,
-                &json!({"file": input["file"], "pages": input["pages"]}),
-                &context,
-                &options,
-            )?;
-            let data = match quote {
-                Called::Done(done) => done.data,
-                Called::Failed(e) => return Err(failed(e)),
-                Called::Quote { quote, .. } => return Err(ask_owner(quote.map(|q| q.usd))),
-            };
-            let usd = data["usd"]
-                .as_f64()
-                .filter(|n| n.is_finite() && *n >= 0.0)
-                .ok_or("Mathpix 报价读不了。")?;
-            if data["ask"].as_bool().ok_or("Mathpix 报价读不了。")? {
-                return Err(ask_owner(Some(usd)));
-            }
-            hold = Some(gateway::port_meter::Meter::new(&ctx.state.paths.root, agent::budget(ctx.state))
-                .reserve(usd, "Mathpix 识别这几页")
-                .map_err(|e| e.message)?);
-            estimated = Some(usd);
-            let key = Secret::for_key(ApiKey::Mathpix, agent::official())
-                .load()?
-                .ok_or("没填 Mathpix 的密钥（设置 › API 接口）。")?;
-            let (id, key) = key.split_once(':').ok_or("Mathpix 的密钥不完整。")?;
-            context
-                .keys
-                .insert("mathpix_app_id".into(), Zeroizing::new(id.trim().into()));
-            context
-                .keys
-                .insert("mathpix_app_key".into(), Zeroizing::new(key.trim().into()));
-        }
         // 每次确认的工具只生成新文件。花钱仍须由站主在 Pith 里确认。
         options.yes = !paid && spec.confirm == Confirm::Always;
-        let stop = ctx.cancel();
-        let _ocr = engines::ocr_turn(name, &input, &|| stop.load(std::sync::atomic::Ordering::Relaxed))?;
-        let done = match engines::retry_denied(paid, || catalog.engine.call(name, &input, &context, &options)).map_err(|e| engines::back_to_ids(&e, &aliases))? {
+        let called = if paid {
+            // 外面只有 Mathpix（`METERED_OUTSIDE`）：别家的密钥从这里拿不到
+            if !mathpix {
+                return Err(format!("没有可用的引擎工具 {name}。"));
+            }
+            let key = Secret::for_key(ApiKey::Mathpix, agent::official()).load()?.map(Zeroizing::new);
+            engines::give_key(&mut context, ApiKey::Mathpix, key)?;
+            let meter = gateway::port_meter::Meter::new(&ctx.state.paths.root, agent::budget(ctx.state));
+            engines::Bill {
+                engine: &catalog.engine,
+                name,
+                input: &input,
+                context: &context,
+                cancelled: &cancelled,
+                reserve: &|q: &Quote| meter.reserve(q.usd, "Mathpix 识别这几页").map(Some).map_err(|e| e.message),
+                ask: &|quote, _| Err(ask_owner(quote.map(|q| q.usd))),
+            }
+            .run()
+        } else {
+            catalog.engine.call(name, &input, &context, &options)
+        };
+        let done = match called.map_err(|e| engines::back_to_ids(&e, &aliases))? {
             Called::Done(done) => done,
             Called::Failed(e) => return Err(engines::back_to_ids(&failed(e), &aliases)),
-            Called::Quote { quote, .. } => {
-                return Err(ask_owner(quote.map(|q| q.usd).or(estimated)));
-            }
+            Called::Quote { quote, .. } => return Err(ask_owner(quote.map(|q| q.usd))),
         };
-        drop(hold); // 引擎返回前已记账。
         let mut text = done.text.clone();
         if let Some(next) = &done.next {
-            text.push_str(&format!(
-                "\n\n（没读完：接着读把这些参数加进去再调一次 {name}：{next}）"
-            ));
+            let left = if engines::TRANSCRIBE.contains(&name) { "没转完：接着转" } else { "没读完：接着读" };
+            text.push_str(&format!("\n\n（{left}把这些参数加进去再调一次 {name}：{next}）"));
         }
         let mut attachments = Vec::new();
         let mut saved: Vec<String> = Vec::new();
@@ -450,7 +432,7 @@ impl Catalogs {
             }
         }
         if !writes {
-            for attachment in &done.attachments {
+            for attachment in done.attachments.iter().filter(|a| !engines::is_vtt(name, a)) {
                 let mime = &attachment.mime_type;
                 if mime.starts_with("image/") {
                     let data = gateway::images::encode(&fs::read(&attachment.path).map_err(err)?);
@@ -464,6 +446,9 @@ impl Catalogs {
         let mut content = vec![json!({"type":"text", "text":text})];
         content.extend(attachments);
         let mut data = done.data;
+        if engines::TRANSCRIBE.contains(&name) && let Some(data) = data.as_object_mut() {
+            data.remove("attachment");
+        }
         // 有的客户端（如 Claude Code）只把结构化数据给模型：存到哪也写进去
         if !saved.is_empty() && let Some(data) = data.as_object_mut() {
             data.insert("saved".into(), json!(saved));
@@ -632,10 +617,11 @@ fn save_file(
     exact: bool,
     attachment: &Attachment,
 ) -> Result<PathBuf, String> {
-    let bytes = fs::read(&attachment.path).map_err(err)?;
+    // 直接拷，不读进内存：长录音转成的 WAV 能到 1 GB
     let write = |path: &Path| -> io::Result<PathBuf> {
+        let mut from = fs::File::open(&attachment.path)?;
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-        if let Err(e) = file.write_all(&bytes) {
+        if let Err(e) = io::copy(&mut from, &mut file) {
             let _ = fs::remove_file(path);
             return Err(e);
         }

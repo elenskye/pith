@@ -1,94 +1,60 @@
-//! 引擎工具的文件参数、路径与编号互换。
+//! 引擎工具的路径与编号互换，和交回的新文件。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
 
-/// 参数里哪几处是文件（模型写编号或项目里的路径，Pith 换成真路径、放进允许读的）：`file`、`files`；`pdf_edit` 的附加 PDF
-/// （`sources`）、`word_create` 的模板（`template`）和 `doc` 里图片的 `src`、`word_compare` 的两份（`old`、`new`）、
-/// `word_image` 每项的 `src`、`excel_image` 的 `add`、`replace` 每项的 `path`。先列 `file` 这类（第一个当这次的「文件」）
-pub(crate) fn file_fields(name: &str) -> &'static [&'static str] {
-    match name {
-        "pdf_edit" => &["file", "files", "sources"],
-        "word_create" => &["template", "doc"],
-        "ppt_create" => &["template", "pages"],
-        "ppt_object" => &["file", "edits"],
-        "ppt_readback" | "word_readback" => &["file", "original"],
-        "word_compare" => &["old", "new"],
-        "excel_image" => &["file", "files", "add", "replace"],
-        "word_image" => &["file", "files", "ops"],
-        _ => &["file", "files"],
+/// 引擎交回的一份内容：小的读进内存；大的（长录音转成的 WAV 能到 1 GB）从引擎的临时文件夹挪出来，写进项目时直接拷
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    Bytes(Vec<u8>),
+    File(Arc<Moved>),
+}
+
+/// 挪出来的临时文件，用完就删
+#[derive(Debug, PartialEq)]
+pub struct Moved(PathBuf);
+
+impl Drop for Moved {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
-pub(crate) fn file_slots<'v>(name: &str, input: &'v mut Value) -> Vec<&'v mut Value> {
-    let keys = file_fields(name);
-    let (mut keyed, mut extra) = (Vec::new(), Vec::new());
-    let Some(o) = input.as_object_mut() else { return keyed };
-    for (k, v) in o.iter_mut() {
-        let k = k.as_str();
-        if !keys.contains(&k) {
-            continue;
+/// 超过这么大的不读进内存
+const IN_MEMORY: u64 = 32 * 1024 * 1024;
+
+impl Content {
+    /// 收下引擎的一份附件（它的临时文件夹随调用结果一起删）
+    pub(crate) fn take(path: &Path) -> std::io::Result<Content> {
+        if std::fs::metadata(path)?.len() <= IN_MEMORY {
+            return std::fs::read(path).map(Content::Bytes);
         }
-        let field = match k {
-            "add" | "replace" => "path",
-            "ops" => "src",
-            "pages" => {
-                for page in v.as_array_mut().into_iter().flatten() {
-                    for object in page.get_mut("objects").and_then(Value::as_array_mut).into_iter().flatten() {
-                        if let Some(src) = object.pointer_mut("/picture/src") { extra.push(src); }
-                    }
-                }
-                continue;
-            }
-            "edits" => {
-                for item in v.as_array_mut().into_iter().flatten() {
-                    if let Some(src) = item.pointer_mut("/object/picture/src") { extra.push(src); }
-                }
-                continue;
-            }
-            "doc" => {
-                pictures(v, &mut extra);
-                continue;
-            }
-            _ => {
-                match v {
-                    Value::Array(a) => keyed.extend(a.iter_mut()),
-                    one => keyed.push(one),
-                }
-                continue;
-            }
-        };
-        for item in v.as_array_mut().into_iter().flatten() {
-            if let Some(p) = item.get_mut(field) {
-                extra.push(p);
-            }
+        let to = std::env::temp_dir().join(format!("pith-out-{}", crate::common::new_uid().map_err(std::io::Error::other)?));
+        let moved = Moved(to);
+        std::fs::rename(path, &moved.0).or_else(|_| std::fs::copy(path, &moved.0).map(drop))?;
+        Ok(Content::File(Arc::new(moved)))
+    }
+
+    pub(crate) fn write_to(&self, path: &Path) -> std::io::Result<()> {
+        match self {
+            Content::Bytes(b) => std::fs::write(path, b),
+            Content::File(f) => std::fs::copy(&f.0, path).map(drop),
         }
     }
-    keyed.extend(extra);
-    keyed
+
+    pub(crate) fn into_bytes(self) -> std::io::Result<Vec<u8>> {
+        match self {
+            Content::Bytes(b) => Ok(b),
+            Content::File(f) => std::fs::read(&f.0),
+        }
+    }
 }
 
-/// 中性文档里每张图（块和行内的 `{"type": "picture", "src": …}`，表格、列表、链接里的也算）的 `src`
-fn pictures<'v>(v: &'v mut Value, out: &mut Vec<&'v mut Value>) {
-    match v {
-        Value::Object(o) => {
-            let picture = o.get("type").and_then(Value::as_str) == Some("picture");
-            for (k, x) in o.iter_mut() {
-                if picture && k == "src" {
-                    out.push(x);
-                } else {
-                    pictures(x, out);
-                }
-            }
-        }
-        Value::Array(a) => {
-            for x in a.iter_mut() {
-                pictures(x, out);
-            }
-        }
-        _ => {}
+impl From<Vec<u8>> for Content {
+    fn from(bytes: Vec<u8>) -> Content {
+        Content::Bytes(bytes)
     }
 }
 
@@ -154,15 +120,6 @@ fn resolve_other(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scop
             return Err(format!("附件「{}」找不到了，可能挪了或删了，请站主重新附进来。", r.title));
         }
         let path = crate::chat::attach::check(&fence, path).map_err(|e| format!("附件「{}」读不了。{e}", r.title))?;
-        if let Some(image) = &r.image
-            && path.extension().is_some_and(|e| matches!(e.to_string_lossy().to_ascii_lowercase().as_str(), "heic" | "heif" | "tif" | "tiff" | "webp"))
-        {
-            let snapshot = crate::gateway::images::file(&paths.chat_images, &image.sha256, &image.media_type);
-            if !std::fs::symlink_metadata(&snapshot).is_ok_and(|m| m.is_file()) {
-                return Err(format!("附件「{}」的图片找不到了，请站主重新附进来。", r.title));
-            }
-            return Ok(snapshot);
-        }
         return Ok(path);
     }
     if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))

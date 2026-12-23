@@ -229,7 +229,7 @@ fn reports_reject_inline_corrupt_and_external_images() {
     fs::write(dir.join("images/fake.jpg"), b"not a JPEG").unwrap();
     fs::write(dir.join("images/ok.gif"), b"GIF89a\x01\x00\x01\x00").unwrap();
     let mut chapter = String::from("混排 ![图](images/ok.gif)\n\n![](images/short.gif)\n\n![](images/fake.jpg)");
-    let mut messages = vec!["图片要单独成段。", "图片数据不完整或无法解码。", "读不出图片像素。", "图片须为 PNG、JPEG 或 GIF。"];
+    let mut messages = vec!["图片要单独成段。", "读不出图片像素。", "读不出图片像素。", "图片须为 PNG、JPEG 或 GIF。"];
     #[cfg(unix)]
     {
         let external = tmp.join("external.gif");

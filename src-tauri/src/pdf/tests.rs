@@ -359,7 +359,7 @@ fn kit_for(state: &AppState, real: bool, meter: Option<Meter>) -> Option<crate::
     Some(crate::engines::Caller {
         catalog: std::sync::Arc::new(catalog),
         resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &paths, &crate::engines::Scope::default(), id))),
-        mathpix: Box::new(|| Some("id:key".into())),
+        key: Box::new(|_| Ok(Some(engine_core::call::Zeroizing::new("id:key".into())))),
         meter,
         images: state.paths.chat_images.clone(),
         ledger,

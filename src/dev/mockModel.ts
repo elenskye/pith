@@ -155,6 +155,7 @@ const ledger: UsageCall[] = [
   call(day(21, 10), "chat", "anthropic", "claude-sonnet-5-5", 1_800, 1_100, 26_000, 0.0172, "c-wn"),
   call(day(25, 16), "chat_subagent", "anthropic", "claude-opus-5-5", 30_000, 4_000, 0, 0.2, "c-wn"),
   call(day(26, 8), "chat", "anthropic", "claude-sonnet-5-5", 1_200, 700, 31_000, 0.0125, "c-wn"),
+  { ...call(day(29, 15), "audio_transcribe", "aliyun", "百炼转写", 0, 0, 0, 0.04), kind: "convert", searches: 3600, note: "engine-audio" },
   call(day(30, 9), "chat", "deepseek", "deepseek-flash", 3_000, 1_400, 40_000, 0.0028, "c-wn"),
   call(day(30, 9), "chat_subagent", "meta", "muse-ember-1.0", 52_000, 3_000, 0, 0.0067, "c-wn"),
 ];

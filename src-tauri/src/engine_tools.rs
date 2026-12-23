@@ -14,6 +14,8 @@ pub(crate) fn engine_title(engine: &str) -> &str {
         "word" => "Word",
         "excel" => "表格",
         "ppt" => "PPT",
+        "image" => "图片",
+        "audio" => "音频",
         "web" => "网页",
         _ => engine,
     }
@@ -85,7 +87,7 @@ fn merge(
     editing: bool,
 ) -> Result<Matrix, String> {
     let usage = if editing { usage.ok() } else { Some(usage?) };
-    let order = ["pdf", "txt", "word", "excel", "ppt", "web"];
+    let order = ["pdf", "txt", "word", "excel", "ppt", "image", "audio", "web"];
     report.tools.sort_by(|a, b| {
         let rank = |engine: &str| {
             order
@@ -316,6 +318,9 @@ mod tests {
         .collect();
         let tools = [
             ("ppt", "ppt_read"),
+            ("audio", "audio_transcribe_cloud"),
+            ("audio", "audio_read"),
+            ("image", "image_ocr"),
             ("web", "web_fetch"),
             ("web", "web_tavily"),
             ("web", "web_paper"),
@@ -340,6 +345,12 @@ mod tests {
                     service: "Mathpix".into(),
                     unit: "page".into(),
                     usd_per_unit: 0.005,
+                }
+            } else if name == engines::CLOUD_TRANSCRIBE {
+                Cost::Metered {
+                    service: "bailian".into(),
+                    unit: "second".into(),
+                    usd_per_unit: 0.000012,
                 }
             } else if engine == "web" {
                 Cost::Metered {
@@ -403,6 +414,12 @@ mod tests {
                 last_24h_usd: 0.35,
                 day_limit_usd: 20.0,
                 ask_above_usd: 3.0,
+            }, ServiceUsage {
+                engine: "audio".into(),
+                service: "bailian".into(),
+                last_24h_usd: 0.04,
+                day_limit_usd: 20.0,
+                ask_above_usd: 3.0,
             }],
         };
         let matrix = merge(report, Ok(usage), false, false).unwrap();
@@ -412,7 +429,7 @@ mod tests {
                 .iter()
                 .map(|g| g.engine.as_str())
                 .collect::<Vec<_>>(),
-            ["pdf", "txt", "word", "excel", "ppt", "web"]
+            ["pdf", "txt", "word", "excel", "ppt", "image", "audio", "web"]
         );
         assert_eq!(
             matrix.groups[1].title,
@@ -429,7 +446,7 @@ mod tests {
         assert_eq!(matrix.groups[0].tools[1].name, "pdf_read");
         let paid = &matrix.groups[0].tools[0];
         assert_eq!(matrix.groups[4].title, "PPT");
-        let web = &matrix.groups[5].tools[0];
+        let web = &matrix.groups[7].tools[0];
         for cells in [&paid.cells, &web.cells] {
             assert!(cells[0].locked && !cells[0].on);
         }
@@ -441,19 +458,28 @@ mod tests {
         assert_eq!(web.cells[1].lock, None);
         assert_eq!(paid.cells[0].lock, Some("paid"));
         assert_eq!(paid.cells[1].lock, Some("paid"));
-        let tavily = &matrix.groups[5].tools[1];
+        let tavily = &matrix.groups[7].tools[1];
         assert_eq!(tavily.name, "web_tavily");
         assert!(tavily.cells[0].locked && !tavily.cells[0].on && tavily.cells[0].lock == Some("paid"));
         assert!(tavily.cells[1].locked && !tavily.cells[1].on && tavily.cells[1].lock == Some("paid"));
         for name in ["web_paper", "web_citations", "web_paper_pdf", "web_crawl", "web_map"] {
-            let tool = matrix.groups[5].tools.iter().find(|tool| tool.name == name).unwrap();
+            let tool = matrix.groups[7].tools.iter().find(|tool| tool.name == name).unwrap();
             assert_eq!(tool.cells[0].lock, Some("pith"));
             assert_eq!(tool.cells[1].lock, Some("paid"));
         }
+        assert_eq!((matrix.groups[5].title.as_str(), matrix.groups[6].title.as_str()), ("图片", "音频"));
+        assert_eq!(matrix.services[1].title, "阿里云百炼");
+        // 云端转写：Pith 那列真实接口时能开，外部各家一直锁着；本机的照开关
+        let cloud = ToolSwitches { name: engines::CLOUD_TRANSCRIBE.into(), engine: "audio".into(), title: "云端转写录音".into(),
+            writes: engine_core::tool::Writes::None, cost: Cost::Metered { service: "bailian".into(), unit: "second".into(), usd_per_unit: 0.000012 },
+            network: true, callers: Default::default() };
+        assert_eq!(["pith", "pomelo", "claude", "other"].map(|c| lock_of(&cloud, c, true, true)), [None, None, Some("paid"), Some("paid")]);
+        assert_eq!(lock_of(&cloud, "pith", true, false), Some("paid"));
+        assert!(matrix.groups[6].tools[0].paid && matrix.groups[6].tools[1].cells.iter().all(|c| !c.locked));
         let wire = serde_json::to_value(&matrix).unwrap();
-        assert_eq!(wire["groups"][5]["tools"][0]["cells"][0]["lock"], "pith");
-        assert!(wire["groups"][5]["tools"][0]["cells"][1]["lock"].is_null());
-        assert_eq!(wire["groups"][5]["tools"][1]["cells"][1]["lock"], "paid");
+        assert_eq!(wire["groups"][7]["tools"][0]["cells"][0]["lock"], "pith");
+        assert!(wire["groups"][7]["tools"][0]["cells"][1]["lock"].is_null());
+        assert_eq!(wire["groups"][7]["tools"][1]["cells"][1]["lock"], "paid");
         assert!(paid.paid);
         assert_eq!(paid.cells[0].calls, 0);
         assert_eq!((paid.cells[1].caller.as_str(), paid.cells[1].calls), ("claude", 7));

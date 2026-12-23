@@ -10,6 +10,7 @@ import { pithToolFamilies, pithToolsMatrix, setConfront, setPithTool } from "./m
 import { chatHandlers, lib, mockMapMaterials, mockReaderMaterial, mockReaderPassage } from "./mockChat";
 import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
+import { mediaOf } from "@/chat/attachments";
 import { intakeHandlers, intakeLib } from "./mockIntake";
 import { sampleImage, sampleImagePath, sampleSheet } from "@/tmap/sample";
 import { newId, newSheet, type XmindSheet } from "@/tmap/xmind";
@@ -598,12 +599,14 @@ const engineGroups: EngineToolsMatrix["groups"] = ([
   ["word", "Word", [["word_read", "读 Word", 12], ["word_edit", "改 Word", 1]]],
   ["excel", "表格", [["excel_read", "读表格", 9], ["excel_edit", "改表格", 0]]],
   ["ppt", "PPT", [["ppt_read", "读文稿", 3], ["ppt_pages", "看页图", 1], ["ppt_create", "建文稿", 0], ["ppt_readback", "读回站主改过的文稿", 0]]],
+  ["image", "图片", [["image_info", "读图片信息", 7], ["image_crop", "查看图片局部", 3], ["image_ocr", "识别图片文字", 5], ["image_find", "在图片里找字", 1], ["image_prep", "整理图片", 2], ["image_render_svg", "渲染 SVG", 0]]],
+  ["audio", "音频", [["audio_info", "读录音信息", 4], ["audio_read", "读录音逐字稿", 6], ["audio_find", "在录音逐字稿里找字", 2], ["audio_transcribe", "本机转写录音", 3], ["audio_transcribe_cloud", "云端转写录音", 1], ["audio_prep", "裁切和转换录音", 0]]],
   ["web", "联网", [["web_search", "搜网页", 6], ["web_papers", "搜论文", 2], ["web_extract", "读网页", 24], ["web_fetch", "取网页", 11], ["web_find", "在网页找字", 3], ["web_paper", "取论文信息", 0], ["web_citations", "查引用关系", 0], ["web_paper_pdf", "取论文全文", 0], ["web_crawl", "爬网站", 0], ["web_map", "列网址", 0], ["web_tavily", "Tavily 搜索", 0]]],
 ] as const).map<EngineToolsMatrix["groups"][number]>(([engine, title, tools]) => ({
   engine, title,
   tools: tools.map(([name, title, calls]) => {
     const owned = ["web_fetch", "web_find", "web_search", "web_papers", "web_paper", "web_citations", "web_paper_pdf", "web_crawl", "web_map"].includes(name);
-    const paid = name === "pdf_mathpix" || name === "web_tavily" || (owned && name !== "web_fetch" && name !== "web_find");
+    const paid = name === "pdf_mathpix" || name === "audio_transcribe_cloud" || name === "web_tavily" || (owned && name !== "web_fetch" && name !== "web_find");
     return {
       name, title, paid,
       cells: engineCallers.map(({ id }, i) => {
@@ -622,6 +625,8 @@ const engineToolsMatrix = (): EngineToolsMatrix => ({
   groups: structuredClone(engineGroups),
   services: [
     { title: "Mathpix", engine: "pdf", service: "mathpix", spent: 0.38, limit: 20 },
+    { title: "阿里云百炼", engine: "audio", service: "bailian", spent: 0.04, limit: 20 },
+    { title: "OpenAI", engine: "audio", service: "openai", spent: 0, limit: 20 },
     { title: "百度千帆", engine: "web", service: "qianfan", spent: 0.12, limit: 20 },
   ],
   warning: null, problem: null,
@@ -1548,10 +1553,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
   ...bookHandlers,
   // 对话和原文层（mockChat.ts）
   chat_attach_drop: ({ names }) => ({
-    files: (names as string[]).map((title) => ({ path: `/Users/mock/Downloads/${title}`, title, image: /\.(png|jpe?g|gif|webp|heic|heif|tiff?)$/i.test(title) })),
+    files: (names as string[]).map((title) => ({ path: `/Users/mock/Downloads/${title}`, title, image: mediaOf(title) === "image" })),
     errors: [],
   }),
-  chat_attach_pick: ({ paths }) => ({ files: (paths as string[]).map((path) => ({ path, title: path.split("/").pop(), image: /\.(png|jpe?g)$/i.test(path) })), errors: [] }),
+  chat_attach_pick: ({ paths }) => ({ files: (paths as string[]).map((path) => ({ path, title: path.split("/").pop(), image: mediaOf(String(path)) === "image" })), errors: [] }),
   chat_attach_exists: ({ paths }) => (paths as string[]).map((p) => !p.includes("/missing/")),
   chat_attach_open: () => null,
   ...chatHandlers,

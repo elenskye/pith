@@ -1,6 +1,15 @@
 import type { ChatRef, DroppedFile, ChatSummary } from "@/shared/ipc";
 
-const isImage = (title: string) => /\.(png|jpe?g|gif|webp|heic|heif|tiff?)$/i.test(title);
+/** 附件的种类（图标、一句几张图）；认的后缀和 src-tauri/src/chat/attach.rs 的 `kind` 一样 */
+export function mediaOf(title: string): "image" | "audio" | "video" | undefined {
+  const ext = title.split(".").pop()?.toLowerCase() ?? "";
+  if (/^(png|jpe?g|gif|webp|heic|heif|tiff?|avif|bmp)$/.test(ext)) return "image";
+  if (/^(m4a|mp3|wav|aac|flac|aiff?|aifc|caf|amr|m4b)$/.test(ext)) return "audio";
+  if (/^(mp4|m4v|mov)$/.test(ext)) return "video";
+  return undefined;
+}
+
+const isImage = (title: string) => mediaOf(title) === "image";
 
 export function mergeAttachments(current: ChatRef[], files: DroppedFile[]): { refs: ChatRef[]; error?: string } {
   const refs = [...current];

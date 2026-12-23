@@ -117,7 +117,7 @@ impl ChatEnv<'_> {
     }
 }
 
-/// App 里造引擎工具：文件只放行文献库里的 PDF 和知识库里存进来的本机文件；Mathpix 的密钥真要识别时才读；
+/// App 里造引擎工具：文件只放行文献库里的 PDF 和知识库里存进来的本机文件；花钱的工具要的密钥真要调时才读；
 /// 模拟时不给花钱的工具，开关和调用日志放在数据目录
 pub fn engine_kit(app: &AppHandle, scope: crate::engines::Scope) -> crate::engines::Caller<'static> {
     let state: tauri::State<AppState> = app.state();
@@ -128,11 +128,11 @@ pub fn engine_kit(app: &AppHandle, scope: crate::engines::Scope) -> crate::engin
         let st: tauri::State<AppState> = a.state();
         st.with_db(|c| crate::engines::resolve(c, &data, &scope, id))
     });
-    let mathpix = Box::new(move || -> Option<String> {
-        keys::present(&b, crate::agent::secret::ApiKey::Mathpix).then(|| keys::load(&b, crate::agent::secret::ApiKey::Mathpix).ok()).flatten()
+    let key: crate::engines::Keys<'static> = Box::new(move |which| {
+        keys::present(&b, which).then(|| keys::load(&b, which).map(engine_core::call::Zeroizing::new)).transpose()
     });
     let meter = real.then(|| crate::gateway::port_meter::Meter::new(&state.paths.root, crate::agent::budget(&state)));
-    crate::engines::Caller { catalog: crate::engines::catalog(), resolve, mathpix, meter, images: state.paths.chat_images.clone(), ledger: crate::engines::ledger_of(&state.paths.root, real) }
+    crate::engines::Caller { catalog: crate::engines::catalog(), resolve, key, meter, images: state.paths.chat_images.clone(), ledger: crate::engines::ledger_of(&state.paths.root, real) }
 }
 
 impl Env for ChatEnv<'_> {
@@ -320,7 +320,7 @@ impl Env for ChatEnv<'_> {
                     let mut out = caller.call_with_file(name, input, vision, &stop, confirm, file.map(|p| (reference.as_str(), p)))?;
                     let bytes = if preview || out.outputs.is_empty() { Vec::new() }
                         else if out.outputs.len() == 1 && out.outputs[0].filename.ends_with(".pptx") {
-                            out.outputs.pop().unwrap().bytes
+                            out.outputs.pop().unwrap().content.into_bytes().map_err(crate::common::err)?
                         } else { return Err("引擎须交回一份 .pptx。".into()); };
                     out.outputs.clear();
                     out.source = None;
@@ -353,8 +353,10 @@ impl Env for ChatEnv<'_> {
         let word = caller.catalog.get(name).is_some_and(|t| t.engine == "word");
         let preview = input.get("check_only").and_then(Value::as_bool) == Some(true);
         let ppt = caller.catalog.get(name).is_some_and(|t| t.engine == "ppt");
-        let target = self.files.as_deref().filter(|_| writes && (word || ppt) && !preview).and_then(|f| {
-            let source = input.get("file").and_then(Value::as_str).and_then(|id| (caller.resolve)(id.trim()).ok());
+        // 会换掉已有文件的只有标了 `revises` 的；别的一律另存，不用问
+        let revises = caller.catalog.get(name).filter(|t| t.writes).and_then(|t| t.spec.revises.as_deref());
+        let target = self.files.as_deref().filter(|_| (word || ppt) && !preview).zip(revises).and_then(|(f, param)| {
+            let source = input.get(param).and_then(Value::as_str).and_then(|id| (caller.resolve)(id.trim()).ok());
             let save_as = input.get(crate::engines::SAVE_AS).and_then(Value::as_str);
             super::opened::target(f, source.as_deref(), save_as)
         });
@@ -515,6 +517,7 @@ mod tests {
             "name": "word_edit", "title": "word_edit", "description": "改 Word", "engine": "word",
             "params": { "type": "object", "properties": { "file": { "type": "string" } } },
             "result": "文字", "result_schema": {}, "errors": [],
+            "files": ["file"], "revises": "file",
             "cost": { "kind": "free" }, "confirm": { "kind": "never" },
             "effects": { "network": false, "writes": "new_bytes" }, "examples": []
         })).unwrap();
@@ -557,7 +560,7 @@ mod tests {
                 crate::engines::Caller {
                     catalog: Arc::clone(&catalog),
                     resolve: Box::new(move |id| scope_files.resolve(id)),
-                    mathpix: Box::new(|| None),
+                    key: Box::new(|_| Ok(None)),
                     meter: None,
                     images: images_dir.clone(),
                     ledger: Some("off".into()),
@@ -642,7 +645,7 @@ exit "$status"
             make_engine: Box::new(|| crate::engines::Caller {
                 catalog: catalog.clone(),
                 resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, id))),
-                mathpix: Box::new(|| None), meter: None, images: root.join("images"), ledger: Some("off".into()),
+                key: Box::new(|_| Ok(None)), meter: None, images: root.join("images"), ledger: Some("off".into()),
             }),
             engine: std::sync::OnceLock::new(), project: None, files: Some(files.clone()), gate: None,
             undo: Some(crate::project::undo::Recorder::new(&state.paths.root, "ppt-project", vec![proj.clone()])),
@@ -661,7 +664,6 @@ exit "$status"
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let mut save = create.clone();
         save["save_as"] = json!("汇报.pptx");
-        assert!(env.engine("ppt_create", &save, false, false, "test").unwrap_err().contains("PowerPoint"));
         let mut preview = edit.clone();
         preview["check_only"] = json!(true);
         env.engine("ppt_edit", &preview, false, false, "test").unwrap();
@@ -671,6 +673,9 @@ exit "$status"
         assert_eq!(std::fs::read(&path).unwrap(), original);
         std::fs::remove_file(&late).unwrap();
         std::fs::remove_file(&lock).unwrap();
+        // 新建的不换已有的那份：另存成「 (2)」
+        assert_eq!(env.engine("ppt_create", &save, false, false, "test").unwrap().artifacts, ["汇报 (2).pptx"]);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
         let out = env.engine("ppt_edit", &edit, false, false, "test").unwrap();
         assert_eq!(out.artifacts, ["汇报.pptx"]);
         assert_ne!(std::fs::read(&path).unwrap(), original);
@@ -679,8 +684,9 @@ exit "$status"
         let out = env.engine("ppt_pages", &json!({"file":"汇报.pptx","show":["images","overview"]}), false, false, "test").unwrap();
         assert!(out.images.is_empty(), "不能看图的模型只做体检");
         let round = env.undo.as_ref().unwrap().finish().unwrap();
-        assert_eq!(crate::project::undo::undo(&state.paths.root, None, &round, false).unwrap(), crate::project::undo::Undone::Done(1));
+        assert_eq!(crate::project::undo::undo(&state.paths.root, None, &round, false).unwrap(), crate::project::undo::Undone::Done(2));
         assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!proj.join("汇报 (2).pptx").exists());
         let deck = studio.decks().join("汇报");
         std::fs::create_dir(&deck).unwrap();
         std::os::unix::fs::symlink(&deck, proj.join("link")).unwrap();
@@ -699,7 +705,7 @@ exit "$status"
         };
         let readonly = crate::engines::Caller {
             catalog: catalog.clone(), resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &attached, id))),
-            mathpix: Box::new(|| None), meter: None, images: root.join("images"), ledger: Some("off".into()),
+            key: Box::new(|_| Ok(None)), meter: None, images: root.join("images"), ledger: Some("off".into()),
         };
         for (tool, args) in [
             ("ppt_read", json!({"file":"ATT-1","pages":"1"})),
@@ -740,7 +746,7 @@ exit "$status"
             web: Default::default(), silent_web: Default::default(),
             make_engine: Box::new(|| crate::engines::Caller {
                 catalog: catalog.clone(), resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, id))),
-                mathpix: Box::new(|| None), meter: None, images: dir.join("images"), ledger: Some("off".into()),
+                key: Box::new(|_| Ok(None)), meter: None, images: dir.join("images"), ledger: Some("off".into()),
             }),
             engine: Default::default(), project: None, files: None, gate: None, undo: None,
             pen: Default::default(), file_write: Default::default(), deck_entries: Default::default(), title: "测试".into(),
@@ -880,7 +886,7 @@ exit "$status"
         let change = edit("ATT-1", "三稿", "站主改过");
         // 模拟站主保存成品，绕开宿主写回但仍用真引擎生成修改字节。
         let caller = env.engine.get().unwrap();
-        let changed = caller.call("ppt_edit", &change, false, &|| false, None).unwrap().outputs.remove(0).bytes;
+        let changed = caller.call("ppt_edit", &change, false, &|| false, None).unwrap().outputs.remove(0).content.into_bytes().unwrap();
         std::fs::write(&version, &changed).unwrap();
         assert!(run(&env, "ppt_edit", &edit("ATT-1", "站主改过", "四稿")).unwrap_err().contains("先用 pith_deck_readback"));
         let read = json!({"deck":"Cafe"});
@@ -963,7 +969,7 @@ exit "$status"
             web: Default::default(), silent_web: Default::default(),
             make_engine: Box::new(|| crate::engines::Caller {
                 catalog: Arc::new(crate::engines::Catalog::default()), resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, id))),
-                mathpix: Box::new(|| None), meter: None, images: dir.join("images"), ledger: Some("off".into()),
+                key: Box::new(|_| Ok(None)), meter: None, images: dir.join("images"), ledger: Some("off".into()),
             }),
             engine: Default::default(), project: None, files: Some(Arc::new(crate::project::read::Files::new(vec![(project.clone(), true)]))), gate: None, undo: None,
             pen: Default::default(), file_write: Default::default(), deck_entries: Default::default(), title: "测试".into(),
@@ -1003,7 +1009,7 @@ exit "$status"
             web: Default::default(), silent_web: Default::default(),
             make_engine: Box::new(|| crate::engines::Caller {
                 catalog: catalog.clone(), resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, id))),
-                mathpix: Box::new(|| None), meter: None, images: dir.join("images"), ledger: Some("off".into()),
+                key: Box::new(|_| Ok(None)), meter: None, images: dir.join("images"), ledger: Some("off".into()),
             }),
             engine: Default::default(), project: None, files: None, gate: None, undo: None,
             pen: Default::default(), file_write: Default::default(), deck_entries: Mutex::new(entries), title: "汇报".into(),
@@ -1160,7 +1166,7 @@ exit "$status"
             pen: Mutex::new(None), file_write: Mutex::new(()), deck_entries: Default::default(), title: "测试".into(),
         };
         let write = |name: &str| crate::project::write::place(&files, &[crate::engines::Output {
-            filename: name.into(), mime_type: "text/plain".into(), bytes: b"new".to_vec(),
+            filename: name.into(), mime_type: "text/plain".into(), content: b"new".to_vec().into(),
         }], None, Some(name), &|replaced| env.before_write(&files, replaced, "txt_edit", false));
         write("a.txt").unwrap();
         state.with_db(|c| crate::metadata::put_setting(c, crate::studio::HOME_KEY, proj_dir.join("Studio").to_str())).unwrap();
@@ -1236,7 +1242,7 @@ exit "$status"
                 panic!("没有等到确认卡");
             });
             let err = crate::project::write::place(&files, &[crate::engines::Output {
-                filename: "r.txt".into(), mime_type: "text/plain".into(), bytes: b"new".to_vec(),
+                filename: "r.txt".into(), mime_type: "text/plain".into(), content: b"new".to_vec().into(),
             }], Some(&ignored), None, &|replaced| env.before_write(&files, replaced, "已关闭的引擎工具", true)).unwrap_err();
             assert!(err.contains("作废"), "{err}");
         });

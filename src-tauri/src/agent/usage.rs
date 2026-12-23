@@ -7,8 +7,9 @@
 //! 同一本账和月度上限覆盖各个接口。每行记着是哪个接口（`provider`）、
 //! 是模型调用还是搜索（`kind`），月度合计不分接口。
 //!
-//! 1.2.0 起 Mathpix 交给 engine-pdf：钱记在引擎所有 App 共用的账本（agent-engine `CLAUDE.md`「五」「花钱的规矩」），Pith 不另记；
+//! Mathpix 和云端转写（百炼、OpenAI）由引擎调：钱记在引擎所有 App 共用的账本（agent-engine `CLAUDE.md`「五」「花钱的规矩」），Pith 不另记；
 //! `Ledger::all` 把那里 Pith 自己名字的行（`pdf::app_name`）一起读进来，月上限、用量圈照样算到。
+//! 只经 `Book::entries` 读：转写先记估值、再补差额，同一次请求的两行要并起来才是真花的，自己逐行加会算错。
 //! 引擎账本里 Tavily 那份不读：爬站、列网址的花费和其他联网工具一样已经记在 Pith 账中。
 //! 账本文件本身不删、不改。
 
@@ -38,7 +39,7 @@ pub struct Tokens {
 pub struct Call {
     /// 本地时间 2026-11-10T16:20:31
     pub at: String,
-    /// 现在记的：chat、compact、chat_web、intake、map_ai、pdf_mathpix（见下面的常量）；以前的：extract、plan（旧排版）、
+    /// 现在记的：chat、compact、chat_web、intake、map_ai、pdf_mathpix、audio_transcribe（见下面的常量）；以前的：extract、plan（旧排版）、
     /// concept、concept_search（概念研究）、research_ 开头的几种（旧事实调查，第 16 期起不再记）
     pub purpose: String,
     /// 哪个接口：anthropic / openai_compatible / tavily。v0.2 写的行没有这一项，都是 anthropic
@@ -82,13 +83,25 @@ pub const KIND_SEARCH: &str = "search";
 
 pub struct Ledger {
     path: PathBuf,
-    /// engine-pdf 的 Mathpix 账（共用账本里 Pith 的那几行）
-    engine: engine_pdf::mathpix::spend::Book,
+    /// 引擎的几本账（共用账本里 Pith 的那几行）
+    engine: [EngineBook; 3],
     app: &'static str,
 }
 
-/// engine 账本里 Mathpix 的那一行记成 Pith 账本的样子
+/// 引擎的一本账，和它的行记成 Pith 账本的样子时写什么
+struct EngineBook {
+    book: engine_core::spend::Book,
+    purpose: &'static str,
+    /// 用量页按接口归：百炼的转写和阿里云的对话算同一家
+    provider: &'static str,
+    model: &'static str,
+    note: &'static str,
+}
+
+/// 引擎账本里 Mathpix 的行
 pub const PURPOSE_PDF_MATHPIX: &str = "pdf_mathpix";
+/// 引擎账本里云端转写的行（百炼、OpenAI）
+pub const PURPOSE_TRANSCRIBE: &str = "audio_transcribe";
 /// 联网搜索和付费取页后备记进 Pith 账本的用途
 pub const PURPOSE_CHAT_WEB: &str = "chat_web";
 /// 导图页的 AI 小窗（3.4.0 第 6 期）：模型和它的联网搜索都记这一项，用量页显示「导图」
@@ -401,10 +414,15 @@ impl Ledger {
     }
 
     pub fn new(data_dir: &Path) -> Self {
-        // 引擎和服务的名字照 engine-pdf 的 `mathpix::Options::book`（pdf/tests.rs 核对两边一样）
+        // 引擎和服务的名字照 engine-pdf 的 `mathpix::Options::book`（pdf/tests.rs 核对两边一样）、engine-audio 的 `docs/toolkit.md`「账本」
+        let books = crate::net::ledger(data_dir);
         Ledger {
             path: data_dir.join("agent").join("usage.jsonl"),
-            engine: crate::net::ledger(data_dir).book("pdf", "Mathpix"),
+            engine: [
+                EngineBook { book: books.book("pdf", "Mathpix"), purpose: PURPOSE_PDF_MATHPIX, provider: "mathpix", model: "v3/pdf", note: "engine-pdf" },
+                EngineBook { book: books.book("audio", "bailian"), purpose: PURPOSE_TRANSCRIBE, provider: "aliyun", model: "百炼转写", note: "engine-audio" },
+                EngineBook { book: books.book("audio", "openai"), purpose: PURPOSE_TRANSCRIBE, provider: "openai", model: "OpenAI 转写", note: "engine-audio" },
+            ],
             app: crate::pdf::app_name(),
         }
     }
@@ -412,21 +430,21 @@ impl Ledger {
     /// engine 账本里这个 App 的行
     fn engine_calls(&self) -> Vec<Call> {
         self.engine
-            .entries(std::time::UNIX_EPOCH)
-            .into_iter()
-            .filter(|e| e.app == self.app)
-            .map(|e| Call {
+            .iter()
+            .flat_map(|b| b.book.entries(std::time::UNIX_EPOCH).into_iter().map(move |e| (b, e)))
+            .filter(|(_, e)| e.app == self.app)
+            .map(|(b, e)| Call {
                 at: crate::text::iso_from_unix(e.at as i64, 0),
-                purpose: PURPOSE_PDF_MATHPIX.into(),
-                provider: "mathpix".into(),
+                purpose: b.purpose.into(),
+                provider: b.provider.into(),
                 kind: "convert".into(),
                 searches: e.units.max(0.0).round() as u64,
-                model: "v3/pdf".into(),
+                model: b.model.into(),
                 tokens: Tokens::default(),
                 cost_usd: e.usd,
                 estimated: e.estimated,
                 mock: false,
-                note: Some("engine-pdf".into()),
+                note: Some(b.note.into()),
                 request_id: None,
                 conversation: None,
             })
@@ -783,6 +801,38 @@ mod tests {
         assert_eq!(l.all().unwrap().len(), 1);
         assert!((l.month_total(&crate::text::now_iso()[..7]).unwrap() - 0.5).abs() < 1e-9);
         assert_eq!(book.entries(std::time::UNIX_EPOCH).len(), 2, "账本文件不改");
+    }
+
+    /// 云端转写的两本账：只算 Pith 的行，同一次请求的估值和补的差额（负的）并成一笔；和 Mathpix、Pith 自己记的不重
+    #[test]
+    fn transcription_books_count_once_with_settled_amounts() {
+        use engine_core::call::Usage;
+        use engine_core::spend::Entry;
+        let dir = temp_dir("agent-ledger-audio");
+        let month = crate::text::now_iso()[..7].to_string();
+        let usage = |service: &str, unit: &str, usd: f64, estimated: bool| Usage { service: service.into(), unit: unit.into(), units: 60.0, usd, estimated };
+        let books = crate::net::ledger(&dir);
+        let me = crate::pdf::app_name();
+        let bailian = books.book("audio", "bailian");
+        // 先记估值 0.30，结清时实际只花 0.10：账本里多一行 -0.20
+        bailian.begin_request("aaaaaaaaaaaaaaaa", &Entry::of(me, &usage("bailian", "second", 0.30, true))).unwrap();
+        let l = Ledger::new(&dir);
+        assert!((l.month_total(&month).unwrap() - 0.30).abs() < 1e-9, "没结清的照估值算");
+        bailian.finish_request("aaaaaaaaaaaaaaaa", Some(&Entry::of(me, &usage("bailian", "input-token", 0.10, false)))).unwrap();
+        assert!(std::fs::read_to_string(bailian.path().unwrap()).unwrap().contains("-0."), "差额是负的一行");
+        // 别的 App 的不算
+        bailian.begin_request("bbbbbbbbbbbbbbbb", &Entry::of("Pomelo", &usage("bailian", "second", 5.0, true))).unwrap();
+        books.book("audio", "openai").record(&Entry::of(me, &usage("openai", "second", 0.05, false))).unwrap();
+        books.book("pdf", "Mathpix").record(&Entry::of(me, &usage("Mathpix", "page", 0.02, false))).unwrap();
+        l.append(&call(&crate::text::now_iso(), 0.5, false)).unwrap();
+        assert!((l.month_total(&month).unwrap() - 0.67).abs() < 1e-9, "{}", l.month_total(&month).unwrap());
+        let all = l.all().unwrap();
+        let mut rows: Vec<_> = all.iter().map(|c| (c.purpose.as_str(), c.provider.as_str(), (c.cost_usd * 100.0).round() as i64)).collect();
+        rows.sort_unstable();
+        assert_eq!(rows, [("audio_transcribe", "aliyun", 10), ("audio_transcribe", "openai", 5), ("extract", "anthropic", 50), ("pdf_mathpix", "mathpix", 2)]);
+        // 月上限照这个数拦
+        assert!(l.reserve(&month, 0.34, 1.0).unwrap().is_err());
+        assert!(l.reserve(&month, 0.32, 1.0).unwrap().is_ok());
     }
 
     #[test]

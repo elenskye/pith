@@ -35,9 +35,29 @@ fn tool_snapshots_and_budgets() {
     ppt.preload(&crate::chat::attach::tools(&refs));
     let ppt_specs = definitions(ppt.specs());
     let ppt_tokens: usize = ppt_specs.iter().map(weight).sum();
-    assert!(ppt_specs.len() <= 26 && ppt_tokens <= 8500, "PPT 附件预带超预算：{} / {ppt_tokens}", ppt_specs.len());
+    // 1.7.0 起目录多了图片、音频两组（约 200 token），每段对话都带；`chat` 自己仍在 8,000 以内，这里跟着加
+    assert!(ppt_specs.len() <= 26 && ppt_tokens <= 8700, "PPT 附件预带超预算：{} / {ppt_tokens}", ppt_specs.len());
     for name in ["ppt_read", "ppt_find"] {
         assert!(ppt_specs.iter().any(|s| s["name"] == name), "{name}");
+    }
+    // 图片、录音各四件：单独附时照「附件」那一档，两样一起附另算
+    for (titles, max_count, max_tokens) in [(&["a.png"][..], 28, 10_000), (&["a.m4a"], 28, 10_000), (&["a.png", "b.m4a"], 32, 10_500)] {
+        let refs: Vec<_> = titles.iter().map(|title| crate::chat::refs::Ref {
+            kind: "file".into(), uid: String::new(), title: title.to_string(), path: Some(format!("/tmp/{title}")), image: None,
+        }).collect();
+        let tools = crate::chat::attach::tools(&refs);
+        let mut media = normal.clone();
+        assert!(media.preload(&tools).is_empty());
+        for vision in [true, false] {
+            let specs = definitions(media.specs_for(vision));
+            let tokens: usize = specs.iter().map(weight).sum();
+            eprintln!("{titles:?} 看图={vision}：{} 件 / {tokens} token", specs.len());
+            assert!(specs.len() <= max_count && tokens <= max_tokens, "{titles:?} 附件预带超预算：{} / {tokens}", specs.len());
+            for name in &tools {
+                assert_eq!(specs.iter().any(|s| s["name"] == *name), vision || name != "image_crop", "{name}");
+            }
+            assert!(specs.iter().all(|s| s["name"] == "excel_read" || s["name"] == "load_tools" || weight(s) <= 500));
+        }
     }
     let project = Toolbox::for_chat_with(engine.clone(), true);
     let mut loaded = project.clone();
