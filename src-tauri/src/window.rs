@@ -3,11 +3,15 @@
 //!
 //! 菜单照 Tauri 的默认菜单，只把「退出」换成 Pith 自己的（默认的那个直接结束进程，问不了）。
 //! 退出时停掉所有在跑的回答，最多等几秒让它们存下来。
-//! 真退出前先给主窗口发 `app:flush`，等前端存完盘调 `app_flushed`，最多等 2 秒。
+//! 真退出前先给主窗口发 `app:flush`，等前端存完盘调 `app_flushed`，最多等 `FLUSH_WAIT`；没存上、没等到就留着窗口，
+//! 再退一次才真的走。程序坞、脚本、注销走 AppKit 那条路，接在 `terminate`。
+
+#[cfg(target_os = "macos")]
+pub mod terminate;
 
 use std::ffi::OsStr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use tauri::image::Image;
@@ -25,64 +29,116 @@ const TRAY_OPEN: &str = "pith-tray-open";
 const TRAY_QUIT: &str = "pith-tray-quit";
 /// 退出时等在跑的回答存下来，最多这么久
 const DRAIN: Duration = Duration::from_secs(4);
-/// 退出前叫前端存盘的事件，和最多等多久
+/// 退出前叫前端存盘的事件，和最多等多久。存盘要等别的进程放开 Studio 写锁，给长一点；
+/// 再长不行：注销时系统在等，后面还有 `DRAIN`，装正式版的脚本（`scripts/install-app.sh`）一共也只等 10 秒
 const FLUSH_EVENT: &str = "app:flush";
-const FLUSH_WAIT: Duration = Duration::from_secs(2);
+const FLUSH_WAIT: Duration = Duration::from_secs(5);
 
 /// 退出前等前端存盘：主窗口加载完了没有、谁在等回执
 struct Flush {
     loaded: AtomicBool,
+    /// 发出去还没收到回执的有几份：超时那一轮的回执晚到了，不能当成下一轮的（下一轮的字可能还没存）
+    owed: AtomicU32,
     state: Mutex<FlushState>,
 }
 
 enum FlushState {
     Ready { failed: bool },
-    Waiting { reply: Option<mpsc::Sender<bool>>, failed: bool },
+    /// `system`：注销、关机在等，这一轮不论存没存上都放行
+    Waiting { reply: Option<mpsc::Sender<bool>>, failed: bool, system: bool },
     Exiting,
+}
+
+/// 要退出时：自己起一轮存盘，搭上正在等的那一轮，或者已经在退了
+enum Begin {
+    Wait(mpsc::Receiver<bool>),
+    Joined,
+    Exiting,
+}
+
+/// 一轮等完了怎么办
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    /// 没存上：窗口留着
+    Stay,
+    Exit,
+    /// 告诉系统可以退了，由 AppKit 结束进程
+    Release,
 }
 
 impl Flush {
     const fn new() -> Self {
-        Self { loaded: AtomicBool::new(false), state: Mutex::new(FlushState::Ready { failed: false }) }
+        Self { loaded: AtomicBool::new(false), owed: AtomicU32::new(0), state: Mutex::new(FlushState::Ready { failed: false }) }
+    }
+
+    fn state(&self) -> MutexGuard<'_, FlushState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 只有第一份退出请求启动存盘。
-    fn begin(&self) -> Option<mpsc::Receiver<bool>> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let FlushState::Ready { failed } = *state else { return None };
-        let (tx, rx) = mpsc::channel();
-        *state = FlushState::Waiting { reply: Some(tx), failed };
-        Some(rx)
+    fn begin(&self, system: bool) -> Begin {
+        let mut state = self.state();
+        match &mut *state {
+            FlushState::Ready { failed } => {
+                let (tx, rx) = mpsc::channel();
+                self.owed.fetch_add(1, Ordering::SeqCst);
+                *state = FlushState::Waiting { reply: Some(tx), failed: *failed, system };
+                Begin::Wait(rx)
+            }
+            FlushState::Waiting { system: waiting, .. } => {
+                *waiting |= system;
+                Begin::Joined
+            }
+            FlushState::Exiting => Begin::Exiting,
+        }
     }
 
     /// 一轮只收一份回执，等待由发起退出的那一轮结束。
     fn done(&self, ok: bool) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let FlushState::Waiting { reply, .. } = &mut *state
+        let mut state = self.state();
+        let owed = self.owed.load(Ordering::SeqCst).saturating_sub(1);
+        self.owed.store(owed, Ordering::SeqCst);
+        if owed == 0
+            && let FlushState::Waiting { reply, .. } = &mut *state
             && let Some(tx) = reply.take()
         {
             let _ = tx.send(ok);
         }
     }
 
-    fn finish(&self, ok: Option<bool>) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if ok == Some(false) && matches!(*state, FlushState::Waiting { failed: false, .. }) {
-            *state = FlushState::Ready { failed: true };
-            false
-        } else {
-            *state = FlushState::Exiting;
-            true
+    /// `ok`：前端的回执，None 是没等到，和没存上一样：第一次留着窗口，再退一次才走（前端死了也退得掉）
+    fn finish(&self, ok: Option<bool>) -> Next {
+        let mut state = self.state();
+        let next = match *state {
+            FlushState::Waiting { system: true, .. } => Next::Release,
+            FlushState::Waiting { failed: false, .. } if ok != Some(true) => Next::Stay,
+            _ => Next::Exit,
+        };
+        *state = if next == Next::Stay { FlushState::Ready { failed: true } } else { FlushState::Exiting };
+        next
+    }
+
+    /// 没有前端可等，直接退
+    fn skip(&self) {
+        *self.state() = FlushState::Exiting;
+    }
+
+    /// 页面重新加载，之前那一页欠的回执不会来了
+    fn page(&self, loaded: bool) {
+        self.loaded.store(loaded, Ordering::SeqCst);
+        if !loaded {
+            self.owed.store(0, Ordering::SeqCst);
         }
     }
 }
 
 static FLUSH: Flush = Flush::new();
+static ASKING: AtomicBool = AtomicBool::new(false);
 
 /// 页面加载事件：记下主窗口加载完了没有
 pub fn page_load<R: Runtime>(webview: &Webview<R>, payload: &PageLoadPayload<'_>) {
     if webview.label() == MAIN {
-        FLUSH.loaded.store(payload.event() == PageLoadEvent::Finished, Ordering::SeqCst);
+        FLUSH.page(payload.event() == PageLoadEvent::Finished);
     }
 }
 
@@ -94,25 +150,38 @@ pub fn app_flushed(window: crate::WebviewWindow, ok: bool) {
     }
 }
 
-/// 先让前端存盘再退出；主窗口不在、没加载完就直接退出。等待在别的线程，不挡主线程
-fn exit_after_flush(app: &crate::AppHandle) {
-    let Some(rx) = FLUSH.begin() else { return };
+/// 起一轮存盘（或搭上正在等的那一轮），等待在别的线程，不挡主线程。
+/// 交回 false：不用等，现在就能退（主窗口不在、没加载完，或已经在退了）
+fn flush(app: &crate::AppHandle, system: bool) -> bool {
+    let rx = match FLUSH.begin(system) {
+        Begin::Wait(rx) => rx,
+        Begin::Joined => return true,
+        Begin::Exiting => return false,
+    };
     if app.get_webview_window(MAIN).is_none()
         || !FLUSH.loaded.load(Ordering::SeqCst)
         || app.emit_to(MAIN, FLUSH_EVENT, ()).is_err()
     {
-        FLUSH.finish(None);
-        app.exit(0);
-        return;
+        FLUSH.skip();
+        return false;
     }
     let handle = app.clone();
-    std::thread::spawn(move || {
-        if FLUSH.finish(rx.recv_timeout(FLUSH_WAIT).ok()) {
-            handle.exit(0);
-        } else {
-            show(&handle);
+    std::thread::spawn(move || match FLUSH.finish(rx.recv_timeout(FLUSH_WAIT).ok()) {
+        Next::Stay => show(&handle),
+        Next::Exit => handle.exit(0),
+        Next::Release => {
+            #[cfg(target_os = "macos")]
+            terminate::release(&handle);
         }
     });
+    true
+}
+
+/// 先让前端存盘再退出
+fn exit_after_flush(app: &crate::AppHandle) {
+    if !flush(app, false) {
+        app.exit(0);
+    }
 }
 
 /// 关窗口怎么办
@@ -261,7 +330,7 @@ pub fn quit_question(running: usize) -> Option<String> {
 
 /// ⌘Q：有回答在跑先问
 pub fn quit(app: &crate::AppHandle) {
-    if !matches!(*FLUSH.state.lock().unwrap_or_else(|e| e.into_inner()), FlushState::Ready { .. }) {
+    if !matches!(*FLUSH.state(), FlushState::Ready { .. }) {
         return;
     }
     let running = app.state::<Runs>().count() + app.state::<crate::maps::ai::Rooms>().count();
@@ -271,6 +340,10 @@ pub fn quit(app: &crate::AppHandle) {
     };
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     show(app);
+    // 这个框是系统进程画的，挡不住程序坞那边再来一次退出：已经问着就不叠第二个
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let handle = app.clone();
     app.dialog()
         .message(q)
@@ -278,6 +351,7 @@ pub fn quit(app: &crate::AppHandle) {
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom("退出".into(), "不退出".into()))
         .show(move |yes| {
+            ASKING.store(false, Ordering::SeqCst);
             if yes {
                 exit_after_flush(&handle);
             }
@@ -324,47 +398,91 @@ mod tests {
         assert!(quit_question(2).unwrap().contains("2 段对话"));
     }
 
+    fn start(flush: &Flush, system: bool) -> mpsc::Receiver<bool> {
+        match flush.begin(system) {
+            Begin::Wait(rx) => rx,
+            _ => panic!("该起新的一轮"),
+        }
+    }
+
     #[test]
     fn 连续退出合用首轮等待且只收一份回执() {
         let flush = Flush::new();
         flush.done(false);
-        let first = flush.begin().unwrap();
-        assert!(flush.begin().is_none());
+        let first = start(&flush, false);
+        assert!(matches!(flush.begin(false), Begin::Joined));
         assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Empty));
         flush.done(true);
         flush.done(false);
-        assert!(flush.begin().is_none());
+        assert!(matches!(flush.begin(false), Begin::Joined));
         assert_eq!(first.try_recv(), Ok(true));
         assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
-        assert!(flush.finish(Some(true)));
+        assert_eq!(flush.finish(Some(true)), Next::Exit);
     }
 
     #[test]
     fn 首次存盘失败留窗口而下次仍存盘再退出() {
         for retry_ok in [true, false] {
             let flush = Flush::new();
-            let first = flush.begin().unwrap();
+            let first = start(&flush, false);
             flush.done(false);
-            assert!(!flush.finish(first.try_recv().ok()));
+            assert_eq!(flush.finish(first.try_recv().ok()), Next::Stay);
             flush.done(true);
-            let retry = flush.begin().unwrap();
+            let retry = start(&flush, false);
             assert_eq!(retry.try_recv(), Err(mpsc::TryRecvError::Empty));
             flush.done(retry_ok);
-            assert!(flush.finish(retry.try_recv().ok()));
-            assert!(flush.begin().is_none());
+            assert_eq!(flush.finish(retry.try_recv().ok()), Next::Exit);
+            assert!(matches!(flush.begin(false), Begin::Exiting));
         }
     }
 
     #[test]
-    fn 存盘没回执到时仍退出() {
+    fn 存盘没回执先留窗口_再退一次才走() {
         let flush = Flush::new();
-        let rx = flush.begin().unwrap();
-        assert_eq!(FLUSH_WAIT, Duration::from_secs(2));
-        let reply = rx.recv_timeout(Duration::from_millis(10));
-        assert_eq!(reply, Err(mpsc::RecvTimeoutError::Timeout));
-        assert!(flush.finish(reply.ok()));
+        let wait = |rx: mpsc::Receiver<bool>| rx.recv_timeout(Duration::from_millis(10)).ok();
+        assert_eq!(flush.finish(wait(start(&flush, false))), Next::Stay);
+        // 前端一直不响应也退得掉
+        assert_eq!(flush.finish(wait(start(&flush, false))), Next::Exit);
         flush.done(false);
-        assert!(flush.begin().is_none());
+        assert!(matches!(flush.begin(false), Begin::Exiting));
+    }
+
+    #[test]
+    fn 上一轮晚到的回执不算这一轮的() {
+        let flush = Flush::new();
+        drop(start(&flush, false));
+        assert_eq!(flush.finish(None), Next::Stay);
+        let again = start(&flush, false);
+        flush.done(true);
+        assert_eq!(again.try_recv(), Err(mpsc::TryRecvError::Empty), "这是上一轮的，这一轮的还没存完");
+        flush.done(true);
+        assert_eq!(again.try_recv(), Ok(true));
+
+        // 页面重新加载过：上一页欠的不再等
+        let flush = Flush::new();
+        drop(start(&flush, false));
+        assert_eq!(flush.finish(None), Next::Stay);
+        flush.page(false);
+        flush.page(true);
+        let again = start(&flush, false);
+        flush.done(true);
+        assert_eq!(again.try_recv(), Ok(true));
+    }
+
+    #[test]
+    fn 注销不论存没存上都放行() {
+        for ok in [Some(true), Some(false), None] {
+            let flush = Flush::new();
+            drop(start(&flush, true));
+            assert_eq!(flush.finish(ok), Next::Release);
+            assert!(matches!(flush.begin(true), Begin::Exiting), "再问就放行，不再起一轮");
+            // ⌘Q 等到一半时注销：搭上那一轮，没存上也不留窗口
+            let flush = Flush::new();
+            drop(start(&flush, false));
+            assert!(matches!(flush.begin(true), Begin::Joined));
+            assert!(matches!(flush.begin(false), Begin::Joined), "后来的普通退出不把它改回去");
+            assert_eq!(flush.finish(ok), Next::Release);
+        }
     }
 
     #[test]

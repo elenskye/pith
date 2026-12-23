@@ -304,6 +304,8 @@ pub fn run() {
             word::start_service(app.handle());
             // 关窗口不退出：「退出」换成自己的，有回答在跑先问（2.0.0 第 7 期）
             app.set_menu(window::menu(app.handle())?)?;
+            #[cfg(target_os = "macos")]
+            window::terminate::install(app.handle());
             let has_tray = window::create_tray(app.handle()).unwrap_or_else(|e| {
                 eprintln!("无法创建菜单栏图标：{e}");
                 false
