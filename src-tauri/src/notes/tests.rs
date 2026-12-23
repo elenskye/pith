@@ -323,7 +323,7 @@ fn new_and_renamed_notes_preserve_an_occupied_target() {
                 id: crate::common::new_uid().unwrap(), at: crate::text::now_iso(),
                 action: "save".into(), kind: "note".into(), path: studio.rel(&target).unwrap(),
                 note: None, title: "新名".into(), client: "pith".into(), model: String::new(),
-                deleted: false, skill_manual: None, round: None, undoes: None, hashes: BTreeMap::new(),
+                deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: BTreeMap::new(),
             };
             let writes = [Write { expected: None, old, target: target.clone(), text: Some("要写的新内容".into()) }];
             assert!(commit_files(&dir, &studio, &studio.notes(), &writes, entry, true).unwrap_err().contains("已存在"));
@@ -532,6 +532,41 @@ fn old_names_outlive_the_rotating_log() {
     assert_eq!(kept.matches("\"move\"").count(), 1, "{kept}");
     let names = log::aliases(&log::entries(&studio).unwrap(), |now| match now { log::Now::Folder(f) => Some(f.to_string()), log::Now::Id(_) => None });
     assert_eq!(names["Maps/旧"], "Maps/新");
+}
+
+/// 轮转以后：合并照记下的编号认，撤了的不认；让出去的名字记得给过谁；只剩归档的当过期；看撤没撤过不读归档
+#[test]
+fn what_the_archive_keeps() {
+    let dir = temp_dir("notes-log-archive");
+    let studio = Studio::new(dir.join("Studio"));
+    let _guard = WriteGuard::take(&studio).unwrap();
+    let pith = studio.root.join(".pith");
+    fs::create_dir_all(&pith).unwrap();
+    let line = |id: &str, action: &str, note: &str, more: serde_json::Value| {
+        let mut row = json!({ "id": id, "at": "2026-12-23T10:00:00+08:00", "action": action, "kind": "note", "note": note, "title": "", "client": "pith", "model": "" });
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        format!("{row}\n")
+    };
+    let merge = |id: &str, drop: &str| line(id, "merge", "a", json!({ "path": "Notes/甲.md", "merged": drop, "hashes": { "Notes/甲.md": 1, format!("Notes/{drop}.md"): null } }));
+    fs::write(pith.join("log.1.jsonl"), [
+        line("move", "update", "a", json!({ "path": "Notes/甲.md", "hashes": { "Notes/旧.md": null, "Notes/甲.md": 1 } })),
+        line("early", "save", "x", json!({ "path": "Notes/旧.md", "hashes": { "Notes/旧.md": 2 } })),
+        line("reuse", "update", "x", json!({ "path": "Notes/旧.md", "hashes": { "Notes/旧.md": 3 } })),
+        line("other", "update", "y", json!({ "path": "Notes/别的.md", "hashes": { "Notes/别的.md": 3 } })),
+        merge("m1", "b"),
+        merge("m2", "c"),
+        line("u2", "undo", "a", json!({ "path": "Notes/甲.md", "undoes": "m2", "hashes": { "Notes/甲.md": 1, "Notes/c.md": 1 } })),
+    ].concat()).unwrap();
+    assert!(log::undone(&studio).unwrap().contains("m2"));
+    fs::write(pith.join("log.jsonl"), format!("{}\n", json!({ "pad": "x".repeat(5 * 1024 * 1024) }))).unwrap();
+    log::open(&studio).unwrap();
+    let entries = log::entries(&studio).unwrap();
+    assert_eq!(entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["move", "reuse", "m1", "m2", "u2"]);
+    let names = log::aliases(&entries, |now| match now { log::Now::Id("a") => Some("甲"), _ => None });
+    assert_eq!((names.get("b"), names.get("Notes/b"), names.get("c"), names.get("Notes/c"), names.get("Notes/旧")), (Some(&"甲"), Some(&"甲"), None, None, None));
+    assert!(log::undone(&studio).unwrap().is_empty());
+    drop(_guard);
+    assert_eq!(log_undo(&dir, &studio, "m1").unwrap_err(), log::MISSING_LOG);
 }
 
 /// Studio 日志被硬链接到别的文件（Decks 成品、记录）：不往同一份里追加

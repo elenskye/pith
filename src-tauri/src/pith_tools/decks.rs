@@ -183,7 +183,7 @@ pub(super) fn style(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let id = crate::common::new_uid().map_err(Failure::Rejected)?;
     let mut entry = LogEntry { id: id.clone(), at: crate::text::now_iso(), action: if args["action"] == "derive" || old.is_none() { "create" } else { "update" }.into(),
         kind: "skill".into(), path: rel.clone(), title: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        client: ctx.client.name.clone(), model, note: None, deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() };
+        client: ctx.client.name.clone(), model, note: None, deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default() };
     if let Some(bytes) = derived {
         let shot = crate::project::undo::before_write(&ctx.state.paths.root, &studio, &studio.skills()).map_err(Failure::Rejected)?
             .ok_or_else(|| Failure::Rejected("没有可用的文件快照。".into()))?;

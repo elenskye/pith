@@ -299,6 +299,9 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             let Some(before) = old.get(&rel) else { continue };
             lab = Some(crate::lab::net::Words { id: before.note.clone(), title: String::new(), body: String::new(), links: Vec::new() });
         }
+        if let Some(lab) = &mut lab && let Some(id) = &lab.id && crate::lab::twins::taken(&tx, studio, id, &rel)? {
+            lab.id = None;
+        }
         let size = meta.len() as i64;
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_nanos().to_string()).unwrap_or_default();
         let hash = if let Some(text) = text.as_deref().filter(|_| !ppt) { sig(text) } else { sig(&format!("{size}:{mtime}")) };
@@ -306,7 +309,9 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         let previous = old.remove(&rel);
         let fresh = previous.is_none();
         let unchanged = previous.as_ref().is_some_and(|row| row.hash == hash);
-        if !upgrade && let Some(before) = previous.filter(|row| row.hash == hash) {
+        // 原来那份没了，副本的编号这时才记上
+        let same = |row: &Indexed| row.hash == hash && lab.as_ref().is_none_or(|lab| lab.id == row.note);
+        if !upgrade && let Some(before) = previous.filter(same) {
             if (before.size, before.mtime) != (size, mtime.clone()) {
                 tx.execute("UPDATE search.studio_files SET size = ?2, mtime = ?3 WHERE rowid = ?1", params![before.rowid, size, mtime]).map_err(err)?;
             }
@@ -412,7 +417,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute_batch("CREATE TABLE IF NOT EXISTS search.studio_content (version INTEGER NOT NULL); DELETE FROM search.studio_content;").map_err(err)?;
         tx.execute("INSERT INTO search.studio_content VALUES (?1)", [CONTENT_VERSION]).map_err(err)?;
     }
-    let mut entries = moves(studio, &mut came, &mut went, &mut names).map_err(err)?;
+    let mut entries = moves(&tx, studio, &mut came, &mut went, &mut names)?;
     // 没开着的时候的新增、删除不记，只记改名
     if external {
         entries.extend(came.into_iter().map(|s| (s, false)).chain(went.into_iter().map(|s| (s, true))).filter(|(s, _)| !s.own).map(|(s, gone)| {
@@ -432,7 +437,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         for (Seen { kind, path, title, note, .. }, hashes) in entries {
             log::append(&mut journal, &log::LogEntry {
                 id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted: hashes.values().all(Option::is_none), skill_manual: None,
-                action: "external".into(), client: "外部".into(), model: String::new(), round: None, undoes: None, hashes,
+                action: "external".into(), client: "外部".into(), model: String::new(), round: None, undoes: None, merged: None, hashes,
             })?;
         }
     }
@@ -523,7 +528,7 @@ type Moved = (Seen, BTreeMap<String, Option<i64>>);
 
 /// 没了的和新来的是同一份：在外面改了名，记成一条，旧双链才认得出（`log::aliases`）。
 /// 笔记、实验照编号认，导图、报告没有编号，照文件夹里的内容认；认不准的不猜，照一删一建记
-fn moves(studio: &Studio, came: &mut Vec<Seen>, went: &mut Vec<Seen>, names: &mut HashMap<PathBuf, Vec<String>>) -> io::Result<Vec<Moved>> {
+fn moves(c: &Connection, studio: &Studio, came: &mut Vec<Seen>, went: &mut Vec<Seen>, names: &mut HashMap<PathBuf, Vec<String>>) -> Result<Vec<Moved>, String> {
     let mut out: Vec<Moved> = Vec::new();
     let mut at = 0;
     while at < went.len() {
@@ -554,12 +559,19 @@ fn moves(studio: &Studio, came: &mut Vec<Seen>, went: &mut Vec<Seen>, names: &mu
     let mut old = folders(went);
     for folder in old.keys().cloned().collect::<Vec<_>>() {
         let path = studio.root.join(&folder);
-        if exact_case(studio, &folder, names)? && path.symlink_metadata().is_ok() {
+        if exact_case(studio, &folder, names).map_err(err)? && path.symlink_metadata().is_ok() {
             old.remove(&folder);
         }
     }
     let mut new = folders(came);
-    new.retain(|folder, _| came.iter().filter(|s| key(s) == *folder).all(|s| s.fresh));
+    // 这回没变的、只少了几份的，文件夹也早就在
+    let mut inside = c.prepare("SELECT path FROM search.studio_files WHERE root = ?1 AND path >= ?2 || '/' AND path < ?2 || '0'").map_err(err)?;
+    for folder in new.keys().cloned().collect::<Vec<_>>() {
+        let rows = inside.query_map([studio.root.to_string_lossy().as_ref(), &folder], |r| r.get::<_, String>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        if went.iter().any(|s| key(s) == folder) || !rows.iter().all(|path| came.iter().any(|s| s.fresh && s.path == *path)) {
+            new.remove(&folder);
+        }
+    }
     let blank = sig("");
     let alike = |a: &[(String, i64)], b: &[(String, i64)]| a.iter().filter(|x| x.1 != blank && b.contains(x)).count();
     let tree = |s: &str| s.split('/').next().map(str::to_string);

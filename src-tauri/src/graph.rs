@@ -222,7 +222,7 @@ impl<'a> Names<'a> {
         self
     }
 
-    /// 只认旧名；写的是文件夹里某一份的，先找现在文件夹里同名的那份
+    /// 只认旧名。写的是文件夹里某一份的，要现在的文件夹里真有同名的；演示稿的成品名带稿名，算稿自己
     pub(crate) fn former(&self, target: &str) -> Option<&'a str> {
         let target = target.strip_suffix(".md").unwrap_or(target).trim_end_matches('/');
         if let Some(p) = self.renamed.get(target) {
@@ -232,7 +232,8 @@ impl<'a> Names<'a> {
         // `Notes/` 下的第二级是分类文件夹，不是一份东西
         let now = self.renamed.get(folder).filter(|_| folder.len() < target.len() && !folder.starts_with("Notes/"))?;
         let there = format!("{}{}", log::folder_of(now), &target[folder.len()..]);
-        Some(self.by_name.get(&there).and_then(|hits| hits.first()).unwrap_or(now))
+        let version = crate::decks::split_ref(target).is_ok_and(|(name, file)| crate::decks::version_number(name, file).is_some());
+        self.by_name.get(&there).and_then(|hits| hits.first()).or(version.then_some(now)).copied()
     }
 
     pub(crate) fn wiki(&self, target: &str) -> Option<&'a str> {

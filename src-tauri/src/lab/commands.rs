@@ -15,6 +15,7 @@ use crate::{AppHandle, AppState, Studio};
 
 const GONE: &str = "这个实验不在了。";
 const CHANGED: &str = "这个实验换过了。";
+const UNKNOWN: &str = "认不出是哪个实验，请在访达里处理。";
 const TAKEN: &str = "已经有这个名字的实验。";
 const LATER: &str = "这个实验后来又改过，先撤后面那一回。";
 const HTML_BYTES: usize = 8 * 1024 * 1024;
@@ -124,7 +125,7 @@ fn entry(name: &str, folder: &str, spec: Option<&str>, action: &str) -> Result<L
     Ok(LogEntry {
         id: crate::common::new_uid()?, at: crate::text::now_iso(), action: action.into(), kind: "lab".into(),
         path: rel(name, check::SPEC), note: id, title, client: "pith".into(), model: String::new(),
-        deleted: action == "delete", skill_manual: None, round: None, undoes: None, hashes: Default::default(),
+        deleted: action == "delete", skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default(),
     })
 }
 
@@ -143,7 +144,11 @@ fn rel(name: &str, file: &str) -> String {
 /// 名字还在，但已经不是列表上那个（别处删了又建、改名换了过来）就不动
 fn same(studio: &Studio, name: &str, seen: &str) -> Result<(), String> {
     let now = super::list(studio).map_err(said)?.into_iter().find(|lab| lab.name == name).ok_or(GONE)?;
-    if now.mark == seen { Ok(()) } else { Err(CHANGED.into()) }
+    match now.mark.as_str() {
+        "" => Err(UNKNOWN.into()),
+        mark if mark == seen => Ok(()),
+        _ => Err(CHANGED.into()),
+    }
 }
 
 /// `to` 有没有别的实验占着（不分大小写）。撤掉新建以后剩的空文件夹不占名字；里面有东西的删不掉
@@ -213,10 +218,10 @@ pub(crate) fn undo_rename(data: &Path, studio: &Studio, done: &LogEntry) -> Resu
     shift(data, studio, (new, old), &back)
 }
 
-/// 撤删除之前：这个实验已经在别处（从废纸篓拿了回来、换了名字）就不写第二份
-pub(crate) fn free_to_return(studio: &Studio, done: &LogEntry) -> Result<(), String> {
+/// 撤删除之前：这个实验已经在别处（从废纸篓拿了回来、换了名字）就不写第二份。声明写坏了的照最后记的编号认
+pub(crate) fn free_to_return(data: &Path, studio: &Studio, done: &LogEntry) -> Result<(), String> {
     let id = done.note.as_deref();
-    if id.is_some() && super::list(studio).map_err(said)?.iter().any(|lab| Some(lab.id.as_str()) == id) {
+    if id.is_some() && super::list(studio).map_err(said)?.iter().any(|lab| Some(lab.id.as_str()) == id || (lab.id.is_empty() && super::last_id(data, studio, &lab.name).as_deref() == id)) {
         return Err("这个实验已经在了。".into());
     }
     Ok(())

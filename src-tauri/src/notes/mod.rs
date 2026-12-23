@@ -527,7 +527,7 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
 
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
-        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model: model.into(), deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() };
+        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model: model.into(), deleted: false, skill_manual: None, round: None, undoes: None, merged: drop_id.map(str::to_string), hashes: Default::default() };
     let log_id = Some(entry.id.clone());
     let indexed = commit_files(data, studio, &dir, &writes, entry, true)?;
     drop(guard);
@@ -571,7 +571,7 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     hash.insert(Yaml::String("edits".into()), Yaml::Integer(edits));
     hash.insert(Yaml::String("updated".into()), Yaml::String(local_minute(&at)?));
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),
-        path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() };
+        path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default() };
     let writes = [Write { old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?), expected: Some(Some(text)) }];
     let log_id = entry.id.clone();
     commit_files(data, studio, &studio.notes(), &writes, entry, true)?;

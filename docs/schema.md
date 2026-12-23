@@ -35,8 +35,8 @@
 | `Reports/<名>/`、`Decks/<名>/`、`Maps/<名>/` | 一个文件夹一份，格式见下面三节。`Decks/` 只有受控层能写 |
 | `WonderLab/<名>/` | 一个实验一个文件夹，格式见[实验的文件](#实验的文件) |
 | `Projects/` | 新项目的默认位置，不进索引；项目根的 `.pith/project.json` 记着项目 `uid` |
-| `.pith/log.jsonl` | 写入和撤回的日志；超过 4 MiB 轮转，只留一份旧的（`log.1.jsonl`），更早的撤不了 |
-| `.pith/moved.jsonl` | 不轮转：日志轮转掉之前收下挪过位置的那几行（同一种行，去掉快照），旧双链照它认旧名 |
+| `.pith/log.jsonl` | 写入和撤回的日志；超过 4 MiB 轮转，只留一份旧的（`log.1.jsonl`），更早的撤不了。合并那条的 `note` 是留下的编号，`merged` 是被并的（早先的没有，照路径推） |
+| `.pith/moved.jsonl` | 不轮转：日志轮转掉之前收下挪过位置的、撤掉它们的、让出去的名字最后给了谁的那几行（同一种行，去掉快照），旧双链照它认旧名；撤销当它们过期 |
 | `.pith/placed.json` | Pith 放过的内置文件（路径 → SHA-256），用来分清旧版内置和站主自己的同名文件，见[模板](decisions/report.md) |
 | `.pith/ids.json` | [笔记和摘要的编号](decisions/data.md#笔记和对话摘要编号) |
 | `.pith/*.lock`、`.pith/locks/` | Studio 写锁、报告锁、每份演示稿一把锁，App 和 MCP 进程共用 |

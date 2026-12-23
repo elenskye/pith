@@ -31,6 +31,9 @@ pub struct LogEntry {
     pub round: Option<Round>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undoes: Option<String>,
+    /// 合并时被并掉的那篇的编号。早先的没有这一列
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<String>,
     /// 本回落盘后各路径的内容散列；null 表示删除。旧日志没有这一列。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hashes: BTreeMap<String, Option<i64>>,
@@ -58,7 +61,7 @@ const MOVED: &str = "moved.jsonl";
 
 fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
     let dir = studio.root.join(".pith");
-    let mut entries = Vec::new();
+    let mut entries: Vec<LogEntry> = Vec::new();
     read_into(&dir.join(MOVED), &mut entries)?;
     let kept = entries.len();
     for name in [OLD, LOG] {
@@ -77,7 +80,7 @@ fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
     Ok(entries)
 }
 
-fn read_into(path: &Path, entries: &mut Vec<LogEntry>) -> Result<(), String> {
+fn read_into<T: serde::de::DeserializeOwned>(path: &Path, entries: &mut Vec<T>) -> Result<(), String> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -103,15 +106,23 @@ fn moved(entry: &LogEntry) -> bool {
     entry.action == "rename" || (entry.hashes.values().any(Option::is_none) && entry.hashes.values().any(Option::is_some))
 }
 
-/// 更早那份日志就要被盖掉：把里面挪过位置的收进 [`MOVED`]。停在半路再来一次不会重
+/// 更早那份日志就要被盖掉：把里面挪过位置的收进 [`MOVED`]，连同撤掉它们的、腾出来的位置后来又给了谁（只留最后一条）。
+/// 停在半路再来一次不会重
 fn keep_moved(dir: &Path) -> Result<(), String> {
-    let (mut old, mut kept) = (Vec::new(), Vec::new());
+    let (mut old, mut kept): (Vec<LogEntry>, Vec<LogEntry>) = (Vec::new(), Vec::new());
     read_into(&dir.join(OLD), &mut old)?;
-    old.retain(moved);
+    read_into(&dir.join(MOVED), &mut kept)?;
+    let (mut moves, mut left) = (HashSet::new(), HashSet::new());
+    for entry in kept.iter().chain(&old).filter(|e| moved(e)) {
+        moves.insert(entry.id.clone());
+        left.extend(entry.hashes.iter().filter(|(_, hash)| hash.is_none()).map(|(path, _)| path.clone()));
+    }
+    old.reverse();
+    old.retain(|e| moves.contains(&e.id) || e.undoes.as_ref().is_some_and(|id| moves.contains(id)) || left.remove(&e.path));
+    old.reverse();
     if old.is_empty() {
         return Ok(());
     }
-    read_into(&dir.join(MOVED), &mut kept)?;
     let kept: HashSet<String> = kept.into_iter().map(|e| e.id).collect();
     let mut file = open_file(&dir.join(MOVED))?;
     for entry in old.into_iter().filter(|e| !kept.contains(&e.id)) {
@@ -144,13 +155,17 @@ fn folder_move(entry: &LogEntry) -> Option<(&str, &str)> {
 }
 
 /// 日志里用过的名字（带目录、不带 `.md` 的写法，和光一个名字）、并进别篇的笔记的编号，现在各认到谁。
-/// 一个名字先后给过几份的，归最后那份；连着改几次一路接上。`now` 交回现在的那份，不在了是 `None`
+/// 一个名字先后给过几份的，归最后那份，那份没了就谁也不归；连着改几次一路接上。`now` 交回现在的那份，不在了是 `None`
 pub(crate) fn aliases<T: Clone>(log: &[LogEntry], now: impl Fn(Now<'_>) -> Option<T>) -> HashMap<String, T> {
-    // 合并那条只记了留下的编号，被并的照它的路径上一次归谁认
+    let undone: HashSet<&str> = log.iter().filter(|e| e.action == "undo").filter_map(|e| e.undoes.as_deref()).collect();
+    let log: Vec<_> = log.iter().filter(|e| e.action != "merge" || !undone.contains(e.id.as_str())).collect();
+    // 早先的合并没记被并的编号，照它的路径上一次归谁认
     let (mut owner, mut merged) = (HashMap::new(), HashMap::new());
     for entry in log.iter().filter(|e| e.kind == "note") {
         let Some(id) = entry.note.as_deref() else { continue };
-        if entry.action == "merge" {
+        if entry.action == "merge" && let Some(old) = &entry.merged {
+            merged.insert(old.as_str(), id);
+        } else if entry.action == "merge" {
             for (path, _) in entry.hashes.iter().filter(|(_, hash)| hash.is_none()) {
                 if let Some(old) = owner.get(path.as_str()).filter(|old| **old != id) {
                     merged.insert(*old, id);
@@ -170,8 +185,9 @@ pub(crate) fn aliases<T: Clone>(log: &[LogEntry], now: impl Fn(Now<'_>) -> Optio
         None
     };
 
-    let mut out = HashMap::new();
-    let mut put = |path: &str, bare: &str, to: &T| for key in [path, bare] {
+    // 没了的也占着名字，不让更早的那份认回去
+    let mut out: HashMap<String, Option<T>> = HashMap::new();
+    let mut put = |path: &str, bare: &str, to: &Option<T>| for key in [path, bare] {
         if !out.contains_key(key) {
             out.insert(key.to_string(), to.clone());
         }
@@ -181,12 +197,14 @@ pub(crate) fn aliases<T: Clone>(log: &[LogEntry], now: impl Fn(Now<'_>) -> Optio
     let mut names: HashMap<&str, Option<&str>> = HashMap::new();
     for entry in log.iter().rev() {
         match entry.kind.as_str() {
-            "lab" => if let Some(to) = entry.note.as_deref().and_then(by_id) {
+            "lab" => {
+                let to = entry.note.as_deref().and_then(by_id);
                 for name in std::iter::once(&entry.path).chain(entry.hashes.keys()).filter_map(|path| crate::lab::net::folder(path)) {
                     put(&format!("{}/{name}", crate::lab::TREE), name, &to);
                 }
             },
-            "note" => if let Some(to) = entry.note.as_deref().and_then(by_id) {
+            "note" => {
+                let to = entry.note.as_deref().and_then(by_id);
                 // 改名、合并连带改了双链的别的笔记也在散列里，那几份的名字不是它的
                 let gone = entry.hashes.iter().filter(|(_, hash)| hash.is_none()).map(|(path, _)| path);
                 for path in std::iter::once(&entry.path).chain(gone) {
@@ -195,36 +213,55 @@ pub(crate) fn aliases<T: Clone>(log: &[LogEntry], now: impl Fn(Now<'_>) -> Optio
                 }
             },
             // 稿自己的日志已经跟到现在的名字（`decks::follow_renames`），`note` 是旧名
-            "deck" => if entry.action == "rename" && let Some(old) = &entry.note && let Some(to) = now(Now::Folder(folder_of(&entry.path))) {
-                put(&format!("Decks/{old}"), old, &to);
+            "deck" => if entry.action == "rename" && let Some(old) = &entry.note {
+                put(&format!("Decks/{old}"), old, &now(Now::Folder(folder_of(&entry.path))));
             },
             "map" | "report" => {
                 if let Some((from, to)) = folder_move(entry) {
                     let current = names.insert(to, None).unwrap_or(Some(to));
                     names.insert(from, current);
                     // 光写名字的双链本来就不认导图、报告
-                    if let Some(found) = current.and_then(|name| now(Now::Folder(name))) {
-                        let from = from.strip_suffix(".md").unwrap_or(from);
-                        put(from, from, &found);
-                    }
-                } else if entry.kind == "map" && !entry.hashes.is_empty() && entry.hashes.values().all(Option::is_none) {
-                    names.insert(folder_of(&entry.path), None);
+                    let from = from.strip_suffix(".md").unwrap_or(from);
+                    put(from, from, &current.and_then(|name| now(Now::Folder(name))));
+                    continue;
+                }
+                let gone = !entry.hashes.is_empty() && entry.hashes.values().all(Option::is_none);
+                let folder = folder_of(&entry.path);
+                if entry.kind == "map" && gone {
+                    names.insert(folder, None);
+                }
+                // 报告按文件删，看不出整份没了
+                if entry.kind == "map" || !gone {
+                    let bare = folder.strip_suffix(".md").unwrap_or(folder);
+                    put(bare, bare, &now(Now::Folder(folder)));
                 }
             }
             _ => {}
         }
     }
     for (old, id) in &merged {
-        if let Some(to) = by_id(id) {
-            put(old, old, &to);
-        }
+        put(old, old, &by_id(id));
     }
-    out
+    out.into_iter().filter_map(|(name, to)| Some((name, to?))).collect()
 }
 
-/// 撤过的那几条的编号
+/// 撤过的那几条的编号。界面每次交回对话都要，只取两列；收进 [`MOVED`] 的早就撤不了，不看
 pub(crate) fn undone(studio: &Studio) -> Result<HashSet<String>, String> {
-    Ok(read(studio)?.into_iter().filter(|e| e.action == "undo").filter_map(|e| e.undoes).collect())
+    #[derive(Deserialize)]
+    struct Undo {
+        action: String,
+        undoes: Option<String>,
+    }
+    Ok(recent::<Undo>(studio)?.into_iter().filter(|e| e.action == "undo").filter_map(|e| e.undoes).collect())
+}
+
+/// 还没轮转掉的
+fn recent<T: serde::de::DeserializeOwned>(studio: &Studio) -> Result<Vec<T>, String> {
+    let mut rows = Vec::new();
+    for name in [OLD, LOG] {
+        read_into(&studio.root.join(".pith").join(name), &mut rows)?;
+    }
+    Ok(rows)
 }
 
 pub(crate) fn recent_hashes(studio: &Studio) -> Result<BTreeMap<String, Option<i64>>, String> {
@@ -352,7 +389,7 @@ pub(crate) const MISSING_LOG: &str = "找不到这条 Studio 日志。";
 /// 撤回成功为 true，先前已经撤回为 false。
 pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, String> {
     // 稿锁先于 Studio 写锁；拿到后再核对日志是否已经撤过。
-    let _deck = if let Some(entry) = read(studio)?.into_iter().rev().find(|e| e.id == entry_id && e.kind == "deck") {
+    let _deck = if let Some(entry) = read(studio)?.into_iter().rev().find(|e| e.id == entry_id && e.kind == "deck" && e.round.is_some()) {
         let (name, _) = crate::decks::split_ref(&entry.path).map_err(|e| e.to_string())?;
         // 盯盘恢复时会握一下稿锁，等它一秒
         let mut tries = 0;
@@ -378,11 +415,15 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
             return Ok(false);
         }
     };
-    if entry.kind == "deck" && _deck.is_none() { return Err(MISSING_LOG.into()); }
+    if entry.kind == "deck" && entry.round.is_some() && _deck.is_none() { return Err(MISSING_LOG.into()); }
     if moves_back(entry) {
         return crate::lab::commands::undo_rename(data, studio, entry).map(|()| true);
     }
-    let round = entry.round.as_ref().ok_or("这条日志没有快照，撤不了。")?;
+    let Some(round) = &entry.round else {
+        // 只剩收进 `MOVED` 的那行：和轮转掉的一样，过期了
+        let kept = recent::<LogEntry>(studio)?.iter().any(|e| e.id == entry_id);
+        return Err(if kept { "这条日志没有快照，撤不了。" } else { MISSING_LOG }.into());
+    };
     let tree = match (entry.kind.as_str(), entry.path.split_once('/')) {
         ("note", Some(("Notes", _))) => "Notes",
         ("skill", Some(("Skills", _))) => "Skills",
@@ -428,7 +469,7 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
     // 删掉的实验：文件夹整个进了废纸篓，先建回来
     let mut made = Made(Vec::new());
     if entry.kind == "lab" && entry.action == "delete" {
-        crate::lab::commands::free_to_return(studio, entry)?;
+        crate::lab::commands::free_to_return(data, studio, entry)?;
         crate::studio::real_dirs_noting(&studio.root, tree, &mut made.0)?;
     }
     if round.project != undo::STUDIO || round.folders.len() != 1 || Path::new(&round.folders[0].root) != dir

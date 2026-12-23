@@ -810,7 +810,7 @@ impl Head<'_> {
 
 fn entry(action: &str, at: String, path: &str, id: &str, title: &str, client: &str, model: &str) -> Result<super::log::LogEntry, String> {
     Ok(super::log::LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(), path: path.into(), note: (!id.is_empty()).then(|| id.into()),
-        title: title.into(), client: client.into(), model: model.into(), deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default() })
+        title: title.into(), client: client.into(), model: model.into(), deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default() })
 }
 
 /// 存一份待办或问卷（`notes::store` 看到头部有 `form` 就转到这里）。改旧的时，站主填过的留着。

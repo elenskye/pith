@@ -617,7 +617,7 @@ pub(super) fn entry(dir: &Path, name: &str, file: &str, action: &str, who: Who<'
             folders: vec![Folder { root: dir.to_string_lossy().into_owned(), before: String::new(), after: String::new(), at: 0 }],
             files: vec![Change { path: file.into(), kind: if action == "create" || action == "publish" { "create" } else { "modify" }.into() }],
             undone: false }),
-        undoes: None, hashes: Default::default(),
+        undoes: None, merged: None, hashes: Default::default(),
     })
 }
 

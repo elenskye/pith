@@ -368,7 +368,7 @@ fn studio_watcher_indexes_recent_logged_writes_from_another_process_without_dupl
     // 模拟另一个进程留下的文件和日志；GUI 的 wrote() 缓存与搜索索引还没更新。
     let entry = |path: &str, at, hashes| log::LogEntry {
         id: crate::common::new_uid().unwrap(), at, action: "merge".into(), kind: "note".into(), path: path.into(),
-        note: None, title: String::new(), client: "claude".into(), model: String::new(), deleted: false, skill_manual: None, round: None, undoes: None, hashes,
+        note: None, title: String::new(), client: "claude".into(), model: String::new(), deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes,
     };
     {
         let _guard = notes::WriteGuard::take(&studio).unwrap();

@@ -500,7 +500,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             model,
             deleted: false, skill_manual: None,
             round: None,
-            undoes: None,
+            undoes: None, merged: None,
             hashes: Default::default(),
         };
         log_id = Some(entry.id.clone());

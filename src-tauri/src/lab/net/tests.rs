@@ -526,6 +526,87 @@ fn a_copied_lab_gets_its_own_id() {
     assert_ne!(desk.lab_id("M2"), id);
 }
 
+/// 换号没成：副本先不记编号，下回还是换它；换号那条撤不了；副本已经换成别的编号的不碰
+#[test]
+fn a_copy_that_was_not_renumbered_never_becomes_the_original() {
+    if !git() { return; }
+    let desk = desk("lab-net-twins-fail");
+    let id = desk.lab(TUNE, |_| {}).id;
+    let old = desk.text(&format!("WonderLab/{TUNE}/spec.json"));
+    let canvas = desk.text(&format!("WonderLab/{TUNE}/{CANVAS}"));
+    desk.put("WonderLab/A Copy/spec.json", &old);
+    desk.put(&format!("WonderLab/A Copy/{CANVAS}"), &canvas);
+    let watch = |scope: &str| {
+        let _guard = notes::WriteGuard::take(&desk.studio).unwrap();
+        desk.state.with_db(|c| super::super::twins::part_ways(&desk.data, c, &desk.studio)).unwrap();
+        desk.sync(&[scope], false);
+    };
+    let indexed = |name: &str| desk.state.with_db(|c| Ok(c.query_row("SELECT note FROM search.studio_files WHERE path = ?1", [format!("WonderLab/{name}/spec.json")], |r| r.get::<_, Option<String>>(0)).unwrap())).unwrap();
+    // 换到一半，外面存了一下
+    let file = desk.studio.lab().join("A Copy/spec.json");
+    notes::AFTER_SNAPSHOT.with(|hook| *hook.borrow_mut() = Some(Box::new({
+        let (file, text) = (file.clone(), format!("{old}\n"));
+        move || fs::write(file, text).unwrap()
+    })));
+    watch("WonderLab");
+    assert_eq!((desk.lab_id("A Copy"), indexed("A Copy"), indexed(TUNE)), (id.clone(), None, Some(id.clone())));
+    watch("WonderLab");
+    assert_eq!((desk.lab_id(TUNE), indexed(TUNE)), (id.clone(), Some(id.clone())));
+    let new = desk.lab_id("A Copy");
+    assert!(new != id && indexed("A Copy") == Some(new.clone()));
+    let row = notes::log_list(&desk.studio, 99).unwrap().into_iter().find(|r| r.entry.note.as_deref() == Some(&new)).unwrap();
+    assert!(row.entry.round.is_none() && !row.can_undo);
+    // 扫完以后副本换成了别的编号
+    let copy = desk.text("WonderLab/A Copy/spec.json");
+    super::super::twins::renumber(&desk.data, &desk.studio, &id, TUNE, "A Copy").unwrap_err();
+    assert_eq!(desk.text("WonderLab/A Copy/spec.json"), copy);
+
+    // 索引重建过：照日志认原来那份，改过名也跟得到
+    desk.rename(TUNE, "Zed");
+    desk.put("WonderLab/A Copy/spec.json", &old);
+    desk.state.with_db(|c| Ok(c.execute("DELETE FROM search.studio_files", []).unwrap())).unwrap();
+    watch("WonderLab");
+    assert_eq!(desk.lab_id("Zed"), id);
+    assert_ne!(desk.lab_id("A Copy"), id);
+}
+
+/// 没换成号的副本留到最后、原来那份删了：编号这时归它
+#[test]
+fn the_last_copy_takes_over_the_id() {
+    let desk = desk("lab-net-twins-last");
+    let id = crate::common::new_uid().unwrap();
+    let spec = |title: &str| json!({ "id": id, "title": title }).to_string();
+    desk.put("WonderLab/Z/spec.json", &spec("一"));
+    desk.sync(&["WonderLab"], false);
+    desk.put("WonderLab/A/spec.json", &spec("二"));
+    desk.sync(&["WonderLab"], false);
+    let by = || desk.state.with_db(|c| Ok(c.prepare("SELECT path FROM search.studio_files WHERE note = ?1").unwrap().query_map([&id], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect::<Vec<_>>())).unwrap();
+    assert_eq!(by(), ["WonderLab/Z/spec.json"]);
+    // 只改大小写不算两份
+    fs::rename(desk.studio.lab().join("Z"), desk.studio.lab().join("z")).unwrap();
+    desk.sync(&["WonderLab/Z", "WonderLab/z"], false);
+    assert_eq!(by(), ["WonderLab/z/spec.json"]);
+    fs::remove_dir_all(desk.studio.lab().join("z")).unwrap();
+    desk.sync(&["WonderLab"], false);
+    assert_eq!(by(), ["WonderLab/A/spec.json"]);
+}
+
+/// 旧名归最后用它的那份；那份没了就谁也不归，不退回更早的
+#[test]
+fn a_reused_name_dies_with_its_last_owner() {
+    let desk = desk("lab-net-names");
+    let (a, b) = (desk.lab(TUNE, |_| {}).id, desk.lab(STEPS, |_| {}).id);
+    desk.rename(TUNE, "Shared");
+    desk.rename("Shared", "Alpha");
+    assert_eq!(find(&desk.studio, "Shared").unwrap().as_deref(), Some("Alpha"));
+    desk.rename(STEPS, "Shared");
+    desk.rename("Shared", "Beta");
+    assert_eq!(find(&desk.studio, "Shared").unwrap().as_deref(), Some("Beta"));
+    desk.remove("Beta");
+    assert_eq!(find(&desk.studio, "Shared").unwrap(), None);
+    assert_eq!((find(&desk.studio, TUNE).unwrap(), find(&desk.studio, &a).unwrap(), find(&desk.studio, &b).unwrap()), (Some("Alpha".into()), Some("Alpha".into()), None));
+}
+
 /// 快照笔记头部给的是它自己的那个实验，不是正文里先提到的；实验删了就没有
 #[test]
 fn a_snapshot_names_its_own_lab() {
@@ -623,8 +704,23 @@ fn the_read_tool_follows_old_paths_and_merged_ids() {
     assert_ne!(a.path, renamed.path);
     assert_eq!(path(&a.path).unwrap(), renamed.path);
     assert_eq!(path("Reports/旧报告/01.md").unwrap(), "Reports/新报告/01.md");
+    // 指明了哪一章的，没有就是没有，不拿别的章顶
+    desk.put("Reports/新报告/02.md", "# 方法");
+    desk.sync(&["Reports"], false);
+    assert_eq!(path("Reports/旧报告/02.md").unwrap(), "Reports/新报告/02.md");
+    fs::remove_file(desk.studio.root.join("Reports/新报告/02.md")).unwrap();
+    desk.sync(&["Reports"], false);
+    assert_eq!(path("Reports/旧报告/02.md").unwrap_err(), "not_found");
     let kept = store(Edit::Merge { keep: &a.id, drop: &b.id }, "分工受市场范围限制");
-    assert_eq!((path(&b.id).unwrap(), path(&b.path).unwrap()), (kept.path.clone(), kept.path));
+    assert_eq!((path(&b.id).unwrap(), path(&b.path).unwrap()), (kept.path.clone(), kept.path.clone()));
+    // 合并撤了，被并的那篇后来单独删掉：不再指着留下的那篇
+    let row = notes::log_list(&desk.studio, 1).unwrap().remove(0);
+    assert_eq!((row.entry.action.as_str(), row.entry.merged.as_deref()), ("merge", Some(b.id.as_str())));
+    assert!(notes::log_undo(&desk.data, &desk.studio, &row.entry.id).unwrap());
+    assert_eq!(path(&b.id).unwrap(), b.path);
+    fs::remove_file(desk.studio.root.join(&b.path)).unwrap();
+    desk.sync(&["Notes"], true);
+    assert_eq!((&*path(&b.id).unwrap_err(), &*path(&b.path).unwrap_err()), ("not_found", "not_found"));
     assert_eq!(path("n-20000101-0001").unwrap_err(), "not_found");
     assert_eq!(path("Notes/没有过.md").unwrap_err(), "not_found");
 }

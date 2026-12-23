@@ -985,7 +985,7 @@ export type NoteDoc = {
 export type NotesLogRow = {
   id: string;
   at: string;
-  action: "save" | "update" | "delete" | "undo" | "external";
+  action: "save" | "create" | "update" | "edit" | "fill" | "merge" | "supersede" | "rename" | "import" | "draft" | "discard" | "publish" | "typeset" | "delete" | "undo" | "external";
   kind: string;
   path: string;
   note?: string;
@@ -995,6 +995,7 @@ export type NotesLogRow = {
   deleted?: boolean;
   round?: ChatUndo & { folders: { root: string; before: string; after: string; at: number }[] };
   undoes?: string;
+  merged?: string;
   undone: boolean;
   can_undo: boolean;
 };

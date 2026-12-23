@@ -85,7 +85,7 @@ pub fn chat_retry(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid
 
 /// 换着看重答过的几版：站主那一句的另一版（`position`）。停住的 ASK 卡先收掉（照 `chat_retry`）：
 /// 卡等的那一批工具结果属于原来那一支，换过去再答就接到了别的支上
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_variant(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, position: i64) -> Result<Conversation, String> {
     if runs.running(&uid) {
         return Err("正在回答，等它答完再换着看。".into());
@@ -199,7 +199,7 @@ pub async fn chat_send(app: AppHandle, state: State<'_, AppState>, runs: State<'
 }
 
 /// 输入框下面换预设（2.0.0 第 15 期，站主 12-05 定）：只换这段对话的，下一回起用；null = 跟回默认预设
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_set_preset(state: State<AppState>, runs: State<Runs>, uid: String, preset: Option<String>) -> Result<Conversation, String> {
     state.with_db(|c| {
         store::set_preset(c, &uid, preset.as_deref())?;
@@ -211,7 +211,7 @@ pub fn chat_set_preset(state: State<AppState>, runs: State<Runs>, uid: String, p
 /// 答 ASK 卡（2.0.0 第 5 期）：正等着的那一回接着写；点过停、App 重开过的从那个工具结果接着开一回
 ///
 /// `card` 是答的那张卡的号（卡上带着）：和正等着的不是同一张（连点了两下、卡已经换了）就不认
-#[tauri::command]
+#[tauri::command(async)]
 pub fn chat_answer(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, answer: crate::harness::ask::Answer, card: Option<String>) -> Result<Conversation, String> {
     run::answer_card(&app, &uid, answer, card.as_deref())?;
     let conv = state.with_db(|c| store::get(c, &uid))?;

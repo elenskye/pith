@@ -20,6 +20,7 @@ use std::io::{ErrorKind, Read, Seek, Write as _};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
@@ -212,7 +213,7 @@ pub(crate) struct Brief {
     pub name: String,
     pub title: String,
     pub kind: String,
-    /// 认是不是同一个：编号，没有编号的是内容版本
+    /// 认是不是同一个：编号，没有编号的是内容版本；读不出来的是空的，认不了
     #[serde(skip)]
     pub mark: String,
 }
@@ -221,16 +222,20 @@ pub(crate) struct Brief {
 pub(crate) fn list(studio: &Studio) -> Result<Vec<Brief>, LabError> {
     let mut out = Vec::new();
     for name in names(studio)? {
-        let pair = match Pair::load(studio, &name) {
-            Ok(pair) if pair.is_empty() => continue,
-            Ok(pair) => pair,
-            Err(LabError::Failed(e)) => return Err(LabError::Failed(e)),
-            // 太大、不是文字的照样列出来，打开时说
-            Err(_) => Pair::default(),
+        // 太大、不是文字的照样列出来，打开时说。两份分开读：代码坏了，编号还在声明里
+        let read = |file, most| match part(studio, &name, file, most) {
+            Err(LabError::Failed(e)) => Err(LabError::Failed(e)),
+            text => Ok(text.ok()),
         };
+        let (spec, canvas) = (read(check::SPEC, spec::SPEC_BYTES)?, read(CANVAS, CANVAS_BYTES)?);
+        let whole = spec.is_some() && canvas.is_some();
+        let pair = Pair { spec: spec.flatten(), canvas: canvas.flatten() };
+        if whole && pair.is_empty() {
+            continue;
+        }
         let json: Value = pair.spec.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
         let text = |key: &str| json[key].as_str().unwrap_or_default().to_string();
-        let mark = net::id_of(&json).unwrap_or_else(|| pair.rev(studio, &name));
+        let mark = net::id_of(&json).unwrap_or_else(|| if whole { pair.rev(studio, &name) } else { String::new() });
         out.push(Brief { id: text("id"), title: text("title"), kind: text("kind"), mark, name });
     }
     Ok(out)
@@ -280,6 +285,35 @@ pub(crate) struct Draft<'a> {
     pub rev: Option<&'a str>,
 }
 
+/// 索引（没有就日志）里这个实验最后的编号
+pub(crate) fn last_id(data: &Path, studio: &Studio, name: &str) -> Option<String> {
+    let spec = format!("{TREE}/{name}/{}", check::SPEC);
+    let indexed: Option<String> = crate::studio_index::open(data).ok().and_then(|c| {
+        c.query_row("SELECT note FROM search.studio_files WHERE root = ?1 AND path = ?2", [studio.root.to_string_lossy().as_ref(), &spec], |r| r.get(0)).ok()?
+    });
+    indexed.or_else(|| {
+        let log = notes::log::entries(studio).ok()?;
+        let last = log.iter().rev().find(|e| e.kind == "lab" && (e.path == spec || e.hashes.contains_key(&spec)))?;
+        // 删了、改名走了的：后来放在这里的是另一个
+        if last.path != spec || last.hashes.get(&spec) == Some(&None) { None } else { last.note.clone() }
+    })
+}
+
+/// 改之前那份声明的编号。写坏了的从字面上认，再对索引、日志记的；对不上、别的实验也在用的不猜
+fn kept_id(data: &Path, studio: &Studio, name: &str, old: &str) -> Result<Option<String>, LabError> {
+    static ID: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#""id"\s*:\s*"([^"]*)""#).unwrap());
+    if let Some(spec) = serde_json::from_str::<Value>(old).ok().filter(Value::is_object) {
+        return Ok(net::id_of(&spec));
+    }
+    let seen = ID.captures_iter(old).map(|c| c[1].to_string()).find(|id| crate::common::is_uid(id));
+    let last = last_id(data, studio, name);
+    let id = seen.clone().or(last.clone());
+    if (seen.is_some() && last.is_some() && seen != last) || (id.is_some() && list(studio)?.iter().any(|lab| lab.name != name && Some(&lab.id) == id.as_ref())) {
+        return Err(LabError::Invalid("spec.json 写坏了，认不准它原来的编号，没有写。换个名字新建一个".into()));
+    }
+    Ok(id)
+}
+
 #[derive(Debug)]
 pub(crate) struct Written {
     pub name: String,
@@ -322,8 +356,7 @@ pub(crate) fn write(data: &Path, studio: impl Fn() -> Studio, draft: &Draft<'_>,
             let mut given = given.clone();
             if let Some(map) = given.as_object_mut() {
                 // 编号由 Pith 发，一直不变；交来的不算
-                let old = old.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok())
-                    .and_then(|v| v["id"].as_str().filter(|id| crate::common::is_uid(id)).map(str::to_string));
+                let old = old.as_deref().map(|text| kept_id(data, &home, &name, text)).transpose()?.flatten();
                 map.insert("id".into(), old.unwrap_or_else(|| new_id.clone()).into());
             }
             anchor::settle(&home, &mut given);
@@ -412,7 +445,7 @@ fn commit(data: &Path, studio: &Studio, before: &Pair, after: &Pair, done: &mut 
         let entry = LogEntry {
             id: crate::common::new_uid()?, at: crate::text::now_iso(), action: if done.created { "create" } else { "update" }.into(), kind: "lab".into(),
             path: format!("{TREE}/{}/{}", done.name, check::SPEC), note: Some(done.id.clone()), title: done.spec.title.clone(), client: client.into(), model: model.into(),
-            deleted: false, skill_manual: None, round: None, undoes: None, hashes: Default::default(),
+            deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default(),
         };
         done.log_id = Some(entry.id.clone());
         notes::commit_files_beside(data, studio, &dir, &writes, &beside, entry, true)

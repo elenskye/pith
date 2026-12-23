@@ -83,7 +83,7 @@ fn five_kinds_of_nodes_three_kinds_of_lines_and_sizes() {
     for (i, path) in ["Reports/分工报告/01 引言.md", "Reports/分工报告/02 结论.md"].iter().enumerate() {
         log::append(&mut journal, &log::LogEntry {
             id: format!("L{i}"), at: NOW.into(), action: "external".into(), kind: "report".into(), path: path.to_string(), note: None,
-            title: String::new(), client: "外部".into(), model: String::new(), deleted: false, skill_manual: None, round: None, undoes: None, hashes: BTreeMap::new(),
+            title: String::new(), client: "外部".into(), model: String::new(), deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: BTreeMap::new(),
         })
         .unwrap();
     }
@@ -423,6 +423,19 @@ fn old_names_lead_to_where_things_are_now() {
     check("Maps/旧图", "Reports/新报告", "Notes/新笔记.md", "Notes/新清单.md");
     move_in_finder(&c, &studio, &[("Maps/旧图", "Maps/又一张")], false);
     check("Maps/又一张", "Reports/新报告", "Notes/新笔记.md", "Notes/新清单.md");
+    // 后来的那份没了，旧名不退回更早的
+    std::fs::remove_dir_all(studio.root.join("Maps/又一张")).unwrap();
+    crate::studio_index::sync(&c, &studio, &["Maps/又一张".into()], true, false).unwrap();
+    let files = studio_files(&c, &studio).unwrap();
+    let names = Names::new(&files).with_log(&log::entries(&studio).unwrap());
+    assert_eq!((names.wiki("Maps/旧图"), names.wiki("Maps/中图")), (None, Some("Maps/新图/content.json")));
+    // 报告的旧名给过一份新的，那份也没了
+    put(&studio, "Reports/旧报告/01-绪论.md", "# 另一份");
+    crate::studio_index::sync(&c, &studio, &["Reports".into()], true, false).unwrap();
+    std::fs::remove_dir_all(studio.root.join("Reports/旧报告")).unwrap();
+    crate::studio_index::sync(&c, &studio, &["Reports".into()], true, false).unwrap();
+    let files = studio_files(&c, &studio).unwrap();
+    assert_eq!(Names::new(&files).with_log(&log::entries(&studio).unwrap()).wiki("Reports/旧报告"), None);
 }
 
 /// 没了的和新来的认不准是不是一份：不猜，照一删一建记
@@ -444,5 +457,14 @@ fn moves_that_cannot_be_told_apart_are_not_guessed() {
     // 只挪走一章：旧文件夹还在，不是改名
     std::fs::create_dir_all(studio.root.join("Reports/庚")).unwrap();
     move_in_finder(&c, &studio, &[("Reports/丙/01.md", "Reports/庚/01.md")], false);
-    assert_eq!(log::entries(&studio).unwrap().len(), 8);
+    assert_eq!(log::entries(&studio).unwrap().len(), 8);    // 仅有的一章并进早就有的报告，原来的文件夹删了：也不是改名，不管那份在不在这回要看的范围里
+    for (n, scopes) in [("辛", vec!["Reports".to_string()]), ("壬", vec!["Reports/壬".into(), "Reports/庚/壬.md".into()])] {
+        put(&studio, &format!("Reports/{n}/{n}.md"), &format!("# {n}"));
+        crate::studio_index::sync(&c, &studio, &["Reports".into()], true, false).unwrap();
+        std::fs::rename(studio.root.join(format!("Reports/{n}/{n}.md")), studio.root.join(format!("Reports/庚/{n}.md"))).unwrap();
+        std::fs::remove_dir(studio.root.join(format!("Reports/{n}"))).unwrap();
+        crate::studio_index::sync(&c, &studio, &scopes, true, false).unwrap();
+        let files = studio_files(&c, &studio).unwrap();
+        assert_eq!(Names::new(&files).with_log(&log::entries(&studio).unwrap()).wiki(&format!("Reports/{n}")), None);
+    }
 }

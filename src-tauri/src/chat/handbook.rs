@@ -519,7 +519,7 @@ fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, change: 
     }
     let entry = LogEntry { id: crate::common::new_uid()?, at: crate::text::now_iso(),
         action: if deleted { "delete" } else if old.is_some() { "update" } else { "save" }.into(), kind: "skill".into(), path: path.clone(),
-        note: None, title: name.into(), client: client.into(), model: model.into(), deleted, skill_manual, round: None, undoes: None, hashes: Default::default() };
+        note: None, title: name.into(), client: client.into(), model: model.into(), deleted, skill_manual, round: None, undoes: None, merged: None, hashes: Default::default() };
     let log_id = entry.id.clone();
     let mut writes = vec![Write { expected: Some(old.clone()), old: old.map(|_| target.clone()), target: target.clone(), text }];
     let mut dirs = Vec::new();

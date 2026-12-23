@@ -410,7 +410,7 @@ fn the_page_lists_newest_first_and_keeps_broken_ones() {
         row("newer", "贝叶斯逐步更新", Some("steps"), "08:20"),
         row("broken", "broken", None, "05:00"),
         row("older", "辛普森悖论", Some("tune"), "03:20"),
-        row("huge", "huge", None, "01:00"),
+        row("huge", "辛普森悖论", Some("tune"), "01:00"),
         row("odd", "odd", None, "00:40"),
     ]);
 }
@@ -507,8 +507,9 @@ fn renaming_moves_the_folder_and_keeps_the_record() {
     assert_eq!(rename("two", "Left").unwrap(), "Left");
     fs::create_dir_all(home.studio.lab().join("kept/mine")).unwrap();
     assert!(rename("Left", "kept").is_err());
-    // 坏的也能改名
-    home.put("huge", Some("{"), Some(&"x".repeat(CANVAS_BYTES + 1)));
+    // 代码坏了也能改名，编号在声明里
+    let id = crate::common::new_uid().unwrap();
+    home.put("huge", Some(&format!("{{\"id\":\"{id}\"}}")), Some(&"x".repeat(CANVAS_BYTES + 1)));
     assert_eq!(rename("huge", "small").unwrap(), "small");
     assert_eq!(home.names(), ["Left", "kept", "small", "third lab"]);
 }
@@ -660,6 +661,12 @@ fn a_deleted_lab_comes_back_from_its_snapshot() {
     home.put("Back", spec.as_deref(), canvas.as_deref());
     assert_eq!(home.undo(&id).unwrap_err(), "这个实验已经在了。");
     assert_eq!(home.names(), ["Back"]);
+    // 拿回来的那份代码坏了、声明也坏了，照样认得出
+    home.put("Back", spec.as_deref(), Some(&"x".repeat(CANVAS_BYTES + 1)));
+    assert_eq!(home.undo(&id).unwrap_err(), "这个实验已经在了。");
+    home.watched();
+    home.put("Back", Some("{"), None);
+    assert_eq!(home.undo(&id).unwrap_err(), "这个实验已经在了。");
     fs::remove_dir_all(home.studio.lab().join("Back")).unwrap();
     home.put(name, Some(SAMPLES[1].1), None);
     assert!(home.undo(&id).is_err());
@@ -689,6 +696,69 @@ fn a_row_that_now_names_another_lab_is_refused() {
     fs::write(home.studio.lab().join("two/spec.json"), with(&b)).unwrap();
     assert!(commands::remove(&home.data, &home.studio, "two", &seen).is_err());
     assert_eq!(home.names(), ["two"]);
+}
+
+/// 代码读不出来，声明里的编号还认；声明也读不出来的，改名、删都不做
+#[test]
+fn a_lab_that_cannot_be_told_is_left_alone() {
+    let home = home("lab-unreadable");
+    let big = "x".repeat(CANVAS_BYTES + 1);
+    let with = |id: &str| SAMPLES[0].1.replacen('{', &format!("{{\"id\":\"{id}\","), 1);
+    let (a, b) = (crate::common::new_uid().unwrap(), crate::common::new_uid().unwrap());
+    home.put("one", Some(&with(&a)), Some(&big));
+    let row = list(&home.studio).unwrap().remove(0);
+    assert_eq!((row.id.as_str(), row.mark.as_str(), row.title.as_str()), (a.as_str(), a.as_str(), "辛普森悖论"));
+    home.put("one", Some(&with(&b)), Some(&big));
+    assert_eq!(commands::remove(&home.data, &home.studio, "one", &row.mark).unwrap_err(), "这个实验换过了。");
+    home.rename("one", "two").unwrap();
+
+    for (spec, canvas) in [("x".repeat(spec::SPEC_BYTES + 1), "// 一"), ("{}".into(), &*big)] {
+        home.put("two", Some(&spec), Some(canvas));
+        let seen = home.mark("two");
+        assert_eq!(commands::rename(&home.data, &home.studio, "two", "one", &seen).unwrap_err(), "认不出是哪个实验，请在访达里处理。");
+        assert_eq!(home.remove("two").unwrap_err(), "认不出是哪个实验，请在访达里处理。");
+    }
+    assert_eq!(home.names(), ["two"]);
+}
+
+impl Home {
+    /// 盯盘看见 WonderLab 变了
+    fn watched(&self) {
+        crate::studio_index::sync(&crate::studio_index::open(&self.data).unwrap(), &self.studio, &["WonderLab".into()], true, false).unwrap();
+    }
+}
+
+/// 修好写坏的声明：编号照旧，索引没了照日志；字面上、记录里、别的实验对不上的不写
+#[test]
+fn repairing_a_broken_declaration_keeps_its_id() {
+    let home = home("lab-repair");
+    let done = home.sample(0);
+    let (name, spec) = (SAMPLES[0].0, spec_of(0));
+    let good = home.file(name, "spec.json").unwrap();
+    let damage = |text: &str| {
+        home.put(name, Some(text), None);
+        home.watched();
+    };
+    let repair = || home.write(name, Some(&spec), None, Some(&read(&home.data, &home.studio, name, &GO).unwrap().rev));
+    damage("{ 写坏了");
+    assert_eq!(repair().unwrap().id, done.id);
+    // 索引重建过
+    damage("{ 又写坏了");
+    crate::studio_index::open(&home.data).unwrap().execute("DELETE FROM search.studio_files", []).unwrap();
+    assert_eq!(repair().unwrap().id, done.id);
+
+    let refused = || match repair().unwrap_err() {
+        LabError::Invalid(e) => assert!(e.contains("认不准"), "{e}"),
+        e => panic!("{e:?}"),
+    };
+    let other = crate::common::new_uid().unwrap();
+    damage(&good.replace(&done.id, &other).replacen('{', "{,", 1));
+    refused();
+    // 原来那个挪到了别处，这里放的是另一份坏的
+    home.put("moved", Some(&good), Some(SAMPLES[0].2));
+    home.put(name, Some("{ 坏的"), None);
+    refused();
+    assert_eq!(home.file(name, "spec.json").as_deref(), Some("{ 坏的"));
 }
 
 #[test]
