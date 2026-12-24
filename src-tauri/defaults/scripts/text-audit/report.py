@@ -14,7 +14,7 @@ REPORT = {
     "report": {"number": (str, None), "date": (str, None), "sha256": str},
     "totals": dict,
     "chapters": [{"name": str}],
-    "fragments": [{"id": int, "chapter": (str, None), "chars": int, "text": str, "cited": bool,
+    "fragments": [{"id": int, "chapter": (str, None), "chars": int, "text": str, "cited": bool, "exact": bool,
                    "before?": (str, None), "after?": (str, None)}],
     "checks": [{"what": str, "ok": bool}],
 }

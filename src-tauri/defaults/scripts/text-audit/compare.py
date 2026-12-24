@@ -2,9 +2,10 @@
 
 import bisect
 import collections
+import itertools
 import os
 
-from documents import AuditError
+from documents import TABLE_RULE, AuditError
 from fanyu import squash
 from locate import load_marked, not_of
 from report import load_report
@@ -17,6 +18,7 @@ LONG = 4000  # 太长的段只比开头这么多字像不像
 SLACK = 3  # 段落本来一一对应，只在错开几段以内找
 CELLS = 600_000  # 对齐表最多几格
 PAIRED = 0.05  # 一点不像的两段，位置对得上也比空着强这么多
+LIKE = 0.2  # 段数变了的地方，比这还不像的两段不敢说是同一段改的
 TEXT = ("text", "list", "quote", "note")
 
 CHANGES = [{"file": str, "line": int, "methods?": [str], "owner?": bool}]
@@ -33,17 +35,19 @@ def add_command(commands, positive):
 
 
 class Paragraph:
-    def __init__(self, here, doc, block):
-        self.file, self.number = doc.name, block.paragraph
+    """一段；表格一行算一段。"""
+
+    def __init__(self, here, doc, number, block, start, end):
+        self.file, self.number, self.block = doc.name, block.paragraph, (doc.name, number)
         self.kind = "text" if block.kind in TEXT else block.kind
-        self.line, self.end_line = doc.line(block.start), doc.line(block.end - 1)
-        self.text = doc.raw(block.start, block.end)
+        self.line, self.end_line = doc.line(start), doc.line(end - 1)
+        self.text = doc.raw(start, end)
         # 占位符换了数，送检的字就变了
-        shown = here.fill(doc.text[block.start:block.end])
+        shown = here.fill(doc.text[start:end])
         self.key = "\n".join(line.rstrip() for line in shown.split("\n"))
-        self.marked = 0  # 报告的数法
-        self.size = 0  # 标出的一共几个字，两轮的数法总是一样
-        self.doubt = ""  # 标没标出说不准的原因
+        self.marked = 0  # 标出的字数，报告的数法
+        self.asked = []  # 没定下来的片段，可能是这一段的
+        self.loose = ""  # 是不是和对上的那一段是同一段，说不准的原因
         self._pairs = None
 
     def place(self):
@@ -57,12 +61,26 @@ class Paragraph:
         return self._pairs
 
 
+def split(here, doc):
+    """一份文件里的各段。"""
+    for number, block in enumerate(blocks(doc)):
+        if block.kind != "table":
+            yield Paragraph(here, doc, number, block, block.start, block.end)
+            continue
+        first = doc.line(block.start)
+        for line in range(first, doc.line(block.end - 1) + 1):
+            start = max(block.start, doc.starts[line - 1])
+            end = min(block.end, doc.starts[line] - 1 if line < len(doc.starts) else len(doc.text))
+            if line != first + 1 or not TABLE_RULE.match(doc.text, start, end):
+                yield Paragraph(here, doc, number, block, start, end)
+
+
 class Side:
     """一轮：各段、每段标了几个字、报告的总数。"""
 
     def __init__(self, folder, notes, name):
         self.round = here = Round(folder)
-        self.paragraphs = [Paragraph(here, doc, block) for doc in here.docs for block in blocks(doc)]
+        self.paragraphs = [p for doc in here.docs for p in split(here, doc)]
         self.files = {}
         for p in self.paragraphs:
             self.files.setdefault(p.file, []).append(p)
@@ -75,13 +93,12 @@ class Side:
         if why:
             raise AuditError(f"{name}的 marked.json {why}，重跑一遍 locate --save。")
         for mark in marked["marks"]:
-            found = self.at(mark["file"], mark["line"], mark["end_line"])
+            found = [p for p in self.at(mark["file"], mark["line"], mark["end_line"])
+                     if (p.line, p.end_line) == (mark["line"], mark["end_line"]) and p.kind not in ("formula", "code")]
             if not found:
-                raise AuditError(f"{name}的 marked.json 里 {mark['file']} 第 {mark['line']} 行不是一段，重跑一遍 locate --save。")
+                raise AuditError(f"{name}的 marked.json 里 {mark['file']} 第 {mark['line']}–{mark['end_line']} 行不是一段，重跑一遍 locate --save。")
             # 一行里夹着公式的，一行有几段
-            paragraph = next((p for p in found if p.number == mark["paragraph"]), found[0])
-            paragraph.marked += mark["chars"]
-            paragraph.size += len(squash(mark["text"]))
+            next((p for p in found if p.number == mark["paragraph"]), found[0]).marked += mark["chars"]
         self.report = None
         if os.path.isfile(here.path("report.json")):
             self.report = load_report(here.path("report.json"))
@@ -91,6 +108,14 @@ class Side:
             notes.append(f"{name}没有 report.json，总数空着：跑 report --save 补上。")
         # 摘要、致谢这些本来就不在稿子里的不算
         self.lost = [u for u in marked["unlocated"] if not u["outside"]]
+        self.nowhere = sorted({u["fragment"] for u in self.lost if not u["spots"]})  # 可能在哪一段都说不出来的片段
+        for lost in self.lost:
+            for file, line in lost["spots"]:
+                found = self.at(file, line)
+                if not found:
+                    raise AuditError(f"{name}的 marked.json 里 {file} 第 {line} 行不是一段，重跑一遍 locate --save。")
+                for p in found:
+                    p.asked += [lost["fragment"]] * (lost["fragment"] not in p.asked)
         if self.lost:
             notes.append(f"{name}有 {len(self.lost)} 处没对回段落，不在下面的数里：第 "
                          f"{'、'.join(map(str, sorted({u['fragment'] for u in self.lost})))} 个片段。")
@@ -100,20 +125,14 @@ class Side:
         return self.files.get(file, [])[bisect.bisect_left(ends, line):bisect.bisect_right(starts, end_line or line)]
 
     def doubts(self):
-        """哪些段标没标出说不准，记在各段上；交回说不准到哪几段的原因。"""
+        """整轮的标记都说不准的原因。"""
         whole = []
         if not self.report:
             whole.append("后一轮没有 report.json，核不了报告的数：先跑 report --save")
         else:
             whole += [f"后一轮报告的「{c['what']}」和解析出来的对不上：先看报告原件" for c in self.report["checks"] if not c["ok"]]
-        for lost in self.lost:
-            why = f"后一轮第 {lost['fragment']} 个片段没对回段落"
-            if not lost["candidates"]:
-                whole.append(f"{why}，也没有候选：先用 locate --at {lost['fragment']}=<文件>:<行> 定下来，不在正文里的写 {lost['fragment']}=none")
-            for spot in lost["candidates"]:
-                for p in self.at(spot["file"], spot["line"], spot["end_line"]):
-                    p.doubt = p.doubt or f"{why}，可能就是这一段"
-        return whole
+        return whole + [f"后一轮第 {n} 个片段没对回段落，在哪都有可能：先用 locate --at {n}=<文件>:<行> 定下来，不在正文里的写 {n}=none"
+                        for n in self.nowhere]
 
     def describe(self):
         report = self.report["report"] if self.report else {}
@@ -126,32 +145,43 @@ class Side:
 
 def pair(before, after):
     """两版的段一对一对上；多出来、少掉的另列。先按章，章里照先后。"""
+    shared = [file for file in before.files if file in after.files]
+    # 改了名、拆了并了的章合起来当一章
+    parts = [(before.files[file], after.files[file]) for file in shared]
+    parts.append(tuple([p for p in side.paragraphs if p.file not in shared] for side in (before, after)))
+    pairs, loose = [], []
+    for left, right in parts:
+        # 提交稿的段落一一对应：结构没变的章照位置对，不看像不像
+        left_blocks, right_blocks = in_blocks(left), in_blocks(right)
+        if [b[0].kind for b in left_blocks] != [b[0].kind for b in right_blocks]:
+            loose.append((left, right))
+            continue
+        for one, other in zip(left_blocks, right_blocks):
+            pairs += zip(one, other) if len(one) == len(other) else align(one, other)  # 表格加了行、少了行
     count = [collections.Counter((p.kind, p.key) for p in side.paragraphs) for side in (before, after)]
-    there = {(p.kind, p.key): p for p in after.paragraphs}
-    pairs, moved = [], set()
-    for p in before.paragraphs:
+    there = {(p.kind, p.key): p for _, right in loose for p in right}
+    moved = set()
+    for p in (p for left, _ in loose for p in left):
         # 全书只有一处、换了章的
         key = p.kind, p.key
-        if count[0][key] == count[1][key] == 1 and there[key].file != p.file:
+        if count[0][key] == count[1][key] == 1 and key in there and there[key].file != p.file:
             pairs.append((p, there[key]))
             moved |= {id(p), id(there[key])}
-
-    def left(ps):
-        return [p for p in ps if id(p) not in moved]
-
-    shared = [file for file in before.files if file in after.files]
-    for file in shared:
-        pairs += chapter(left(before.files[file]), left(after.files[file]))
-    # 改了名、拆了并了的章合起来当一章
-    pairs += chapter(*(left(p for p in side.paragraphs if p.file not in shared) for side in (before, after)))
+    for part in loose:
+        pairs += align(*([p for p in side if id(p) not in moved] for side in part))
     order = {id(p): i for i, p in enumerate(before.paragraphs)}
     pairs.sort(key=lambda both: order[id(both[0])])
     used = {id(p) for both in pairs for p in both}
     return pairs, [p for p in before.paragraphs if id(p) not in used], [p for p in after.paragraphs if id(p) not in used]
 
 
-def chapter(left, right):
-    """一章里的：只出现一次又一字没变的先对上，剩下的夹在它们中间对。"""
+def in_blocks(paragraphs):
+    """一块一组：表格的各行在一起，别的一段一组。"""
+    return [list(group) for _, group in itertools.groupby(paragraphs, key=lambda p: p.block)]
+
+
+def align(left, right):
+    """结构变了的一章：只出现一次又一字没变的先对上，剩下的夹在它们中间对。"""
     count = [collections.Counter((p.kind, p.key) for p in side) for side in (left, right)]
     there = {(p.kind, p.key): j for j, p in enumerate(right)}
     sure = [(i, there[p.kind, p.key]) for i, p in enumerate(left) if count[0][p.kind, p.key] == count[1][p.kind, p.key] == 1]
@@ -161,7 +191,12 @@ def chapter(left, right):
     gone, come = {i for i, _ in crossed}, {j for _, j in crossed}
     a = b = 0
     for i, j in [*kept, (len(left), len(right))]:
-        pairs += between([left[n] for n in range(a, i) if n not in gone], [right[n] for n in range(b, j) if n not in come])
+        old, new = [left[n] for n in range(a, i) if n not in gone], [right[n] for n in range(b, j) if n not in come]
+        uneven = len(old) != len(new)
+        for p, q in between(old, new):
+            if uneven and alike(p, q) < PAIRED + LIKE:
+                q.loose = "这里的段数变了，分不清它是不是这一段改的"
+            pairs.append((p, q))
         a, b = i + 1, j + 1
     unclear(left, right, pairs)
     return pairs
@@ -245,16 +280,16 @@ def unclear(left, right, pairs):
             for p in run:
                 q = other.get(id(p))
                 if q and q.key == p.key:
-                    (q if side is left else p).doubt = "连着几段一字不差，段数变了，分不清留下的是哪一段"
+                    (q if side is left else p).loose = "连着几段一字不差，段数变了，分不清留下的是哪一段"
 
 
 # ---------- 改法 ----------
 
 def read_changes(side, later, notes):
-    """这一版的改法记录，送了同一份字的别的轮次里的也算。交回（段 → 改法、站主改的、来自哪几轮；用了哪几轮）。"""
+    """这一版的改法记录，送了同一份字的别家轮次里的也算。交回（段 → 改法、站主改的、来自哪几轮；用了哪几轮）。"""
     here, out, used = side.round, {}, []
     home = os.path.dirname(os.path.abspath(here.folder))
-    folders = [here.folder]
+    others = {}  # 平台 → (第几轮, 文件夹)
     for name in sorted(os.listdir(home)):
         folder = os.path.join(home, name)
         if name in (here.name, later.name) or not os.path.isfile(os.path.join(folder, "changes.json")):
@@ -264,9 +299,11 @@ def read_changes(side, later, notes):
         except AuditError as e:
             notes.append(f"{name} 的改法记录没算：{e}")
             continue
-        # 后一轮开了以后才拿到的报告，照它改的不在后一轮送的字里
-        if here.same_text(data) and data["at"] < later.at:
-            folders.append(folder)
+        # 后一轮开了以后才拿到的报告，照它改的不在后一轮送的字里。
+        # 同一家先后送了同一份字，说明前一回改的又改回去了，只算后一回的
+        if data["platform"] != here.platform and here.same_text(data) and data["at"] < later.at:
+            others[data["platform"]] = max(others.get(data["platform"], (0, "")), (data["number"], folder))
+    folders = [here.folder, *sorted(folder for _, folder in others.values())]
     for folder in folders:
         path = os.path.join(folder, "changes.json")
         name = here.name if folder == here.folder else os.path.basename(folder)
@@ -317,12 +354,13 @@ def run(args):
     if not args.save:
         return result
     return {"saved": saved, **{k: result[k] for k in (
-        "submission", "platform", "before", "after", "changes_from", "counts", "by_method", "control", "undecided", "notes")}}
+        "submission", "platform", "before", "after", "changes_from", "counts", "by_method", "control", "undecided", "waiting", "notes")}}
 
 
 def compare(before, after, notes):
     pairs, removed, added = pair(before, after)
     undecided = after.doubts()
+    waiting = {before: set(), after: set()}  # 定下来以后会改变改法、对照的数的片段
     changes, used = read_changes(before, after.round, notes)
     lists = {key: [] for key in ("cleared", "still", "raised", "quiet", "drifted", "unsure")}
     methods, silent, idle = {}, {}, []
@@ -334,9 +372,15 @@ def compare(before, after, notes):
         item = {"before": old.place(), "after": new.place(), **record}
         was, now, same = bool(old.marked), bool(new.marked), old.key == new.key
         counts["unchanged" if same else "changed"] += 1
-        doubt = was and not now and (new.doubt or (undecided and "后一轮标出的没认全"))
+        # 前一轮标没标出还不知道的
+        if not was and (record["methods"] or same):
+            waiting[before].update(old.asked + before.nowhere)
+        doubt = new.loose if was else ""
+        if was and not now and not doubt and (new.asked or undecided):
+            waiting[after].update(new.asked)
+            doubt = f"后一轮第 {'、'.join(map(str, new.asked))} 个片段没对回段落，可能就是这一段" if new.asked else "后一轮标出的没认全"
         if doubt:
-            lists["unsure"].append({"change": "gone" if same else "cleared", "why": doubt, **item})
+            lists["unsure"].append({"change": ("kept" if same else "still") if now else "gone" if same else "cleared", "why": doubt, **item})
         if same:
             if before.round.name in record["from"]:
                 idle.append(old)
@@ -346,7 +390,7 @@ def compare(before, after, notes):
             if was != now:
                 control["gone" if was else "appeared"] += 1
                 lists["drifted"].append({"change": "gone" if was else "appeared", **item})
-            elif 2 * abs(old.size - new.size) > max(old.size, new.size):
+            elif 2 * abs(old.marked - new.marked) > max(old.marked, new.marked):
                 lists["drifted"].append({"change": "resized", **item})
             continue
         if not record["methods"] and not record["owner"]:
@@ -387,6 +431,7 @@ def compare(before, after, notes):
         "by_method": list(methods.values()),
         "control": control,
         "undecided": undecided,
+        "waiting": [{"round": side.round.name, "fragments": sorted(numbers)} for side, numbers in waiting.items() if numbers],
         "notes": notes,
     }
 
@@ -400,6 +445,11 @@ def platform_name(key):
 def rows(result):
     if result["undecided"]:
         raise AuditError("说不准哪些段的标记真的没了，不出表格行。" + "；".join(result["undecided"]) + "。")
+    if result["waiting"]:
+        # 表格只加不改：现在写进去，定下来以后数就不对了
+        raise AuditError("还有片段没定下来，先不出表格行：" + "；".join(
+            f"{w['round']} 第 {'、'.join(map(str, w['fragments']))} 个" for w in result["waiting"])
+            + "。用 locate --at 编号=文件:行 定下来，不在正文里的写 编号=none，再比一遍。")
     before, after = result["before"], result["after"]
     if not result["by_method"]:
         raise AuditError("没有哪一段标出的写了改法（changes.json）、结果又说得准，写不出表格行。")
@@ -444,7 +494,7 @@ def markdown(result):
         for item in result[key]:
             old, new = item["before"], item["after"]
             how = "＋".join(item["methods"]) or ("站主改的" if item["owner"] else "没写")
-            same = key == "drifted" or item.get("change") == "gone"
+            same = key == "drifted" or item.get("change") in ("gone", "kept")
             out += ["", f"### {old['file']} 第 {old['line']} 行 → {new['file']} 第 {new['line']} 行", "",
                     f"标出 {old['marked']} 字 → {new['marked']} 字" + ("" if same else f"；改法：{how}")
                     + (f"；{item['why']}" if key == "unsure" else ""), ""]

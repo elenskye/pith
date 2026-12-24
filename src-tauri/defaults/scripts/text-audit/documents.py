@@ -167,11 +167,19 @@ def _mask(raw, prefix):
     return scan
 
 
+def _dollars(raw):
+    """只留下算数的 `$$`：代码、注释里的和转义的盖掉。"""
+    return hide(raw, LITERAL[:2]).replace("\\$", HIDDEN * 2) if "$$" in raw else ""
+
+
 def _formulas(raw):
-    """一段里的 `$$…$$` 各在哪；代码、注释里的和转义的不算。"""
-    if "$$" not in raw:
-        return []
-    return list(_pairs(hide(raw, LITERAL[:2]).replace("\\$", HIDDEN * 2), "$$", "$$"))
+    """一段里的 `$$…$$` 各在哪。"""
+    return list(_pairs(_dollars(raw), "$$", "$$"))
+
+
+def _lone(lines):
+    """这几行里有没有一个 `$$` 还没收尾。"""
+    return sum(_dollars(line).count("$$") for line in lines) % 2 == 1
 
 
 PREFIX = {
@@ -186,6 +194,7 @@ def _markdown(doc):
     lines = doc.text.split("\n")
     blocks = []
     open_block = []  # [种类, 第一行, 最后一行的下一行]
+    unclosed = False  # 开着的这一段里有个 `$$` 还没收尾
     references = None  # (标题的级, 哪一行起)
     items = []  # 正在哪几层列表里：每层的正文从第几列起
 
@@ -267,11 +276,19 @@ def _markdown(doc):
                     break
             other("code", doc.starts[first], ending(i))
             continue
-        if bare.startswith("$$") and bare.count("$$") == 1:
-            close()
-            first, i = i, until(i + 1, lambda s: "$$" in s)
-            other("formula", doc.starts[first], ending(i))
-            continue
+        if bare.startswith("$$") and _lone([bare]) and not (open_block and unclosed):
+            end = until(i + 1, lambda s: "$$" in _dollars(s) or not s.strip())
+            # 空行之前没有收尾的不是公式
+            if end - 1 > i and "$$" in _dollars(lines[end - 1]):
+                # 前后紧挨着的字和它是一段，收的时候再切开
+                if open_block and open_block[0] not in ("table", "heading"):
+                    open_block[2] = end
+                else:
+                    close()
+                    open_block[:] = ["list" if items else "text", i, end]
+                unclosed = _lone(lines[i:end])
+                i = end
+                continue
         if bare.startswith("\\[") and "\\]" not in bare:
             close()
             i = until(i + 1, lambda s: "\\]" in s)
@@ -330,10 +347,12 @@ def _markdown(doc):
         joins = open_block and (kind == "text" or (kind == open_block[0] and kind in ("quote", "table")))
         if joins:
             open_block[2] = i + 1
+            unclosed ^= _lone([line])
         else:
             close()
             # 一条里另起的段也算列表的
             open_block[:] = ["list" if kind == "text" and items else kind, i, i + 1]
+            unclosed = _lone([line])
         i += 1
     close()
     if references:

@@ -12,7 +12,7 @@ import os
 import re
 
 import fanyu
-from documents import IS_CJK, AuditError
+from documents import AuditError
 from overlap import WORD, common_prefix
 from report import against_round, load_report, read_report
 from rounds import BREAK, GAP, SCHEMA, Flat, Round, Units, load_json, normalize, shaped, texts
@@ -36,14 +36,16 @@ WHOLE = 0.9  # 表格里的短行，整行都标出才算
 LISTED = 5  # 一处最多列几个候选
 
 NUMBERING = re.compile(r"第[\d一二三四五六七八九十百]+(?:部分|[章节篇编])|[\W\d_]+")
-# 不在各章文件里的
-OUTSIDE = re.compile("封面|声明|目录|摘要|致谢|后记|abstract|acknowledge?ments?|contents", re.IGNORECASE)
+# 前置、后置页，多半不在各章文件里。一行是一种，中英文的叫法算同一种
+PAGES = [re.compile(names, re.IGNORECASE) for names in (
+    "封面", "声明|授权书", "目录|contents(?![a-z])", "摘要|abstract(?![a-z])", "致谢|后记|acknowledge?ments?(?![a-z])",
+    "附录|appendi(?:x|ces)(?![a-z])", "参考文献|references?(?![a-z])|bibliography", "攻读|简历|作者简介")]
 
 MARKED = {"schema": int, "round": str, "platform": str, "chapters": dict,
           "report": {"number": (str, None), "sha256": str},
           "marks": [{"file": str, "line": int, "end_line": int, "paragraph": (int, None), "chars": int, "text": str}],
           "unlocated": [{"fragment": int, "text": str, "why": str, "outside": bool,
-                         "candidates": [{"file": str, "line": int, "end_line": int}]}],
+                         "candidates": [{"file": str, "line": int, "end_line": int}], "spots": [[(str, int)]]}],
           "at": [{"fragment": int, "text": str, "file": (str, None), "line": (int, None)}]}
 
 
@@ -67,7 +69,8 @@ def pointed(text):
 
 def load_marked(path):
     marked = load_json(path, "标出的段")
-    if not shaped(marked, MARKED) or not texts(marked["chapters"]):
+    if not shaped(marked, MARKED) or not texts(marked["chapters"]) \
+            or not all(shaped(spot[:1], [str]) and shaped(spot[1:], [int]) and len(spot) == 2 for u in marked["unlocated"] for spot in u["spots"]):
         raise AuditError(f"marked.json 缺了东西或写坏了，重跑一遍 locate --save：{path}")
     return marked
 
@@ -175,9 +178,30 @@ def plain(title):
     return NUMBERING.sub("", title.replace("_", " ")).casefold()
 
 
+def pages(title):
+    """章名说的是哪几种前置、后置页；正文的章是空的。"""
+    return {i for i, names in enumerate(PAGES) if names.search(title)}
+
+
 def fitting(sides):
     """可比的前后文符不符合。"""
     return [same >= SAME * size for same, size in sides if size >= CLEAR]
+
+
+class Entry:
+    """一个片段找的结果。"""
+
+    def __init__(self, fragment, units, options, at):
+        self.fragment, self.units = fragment, units
+        self.options = options  # 差不多一样好的几处
+        self.good = []  # 其中和报告没有不符的：[(前后文对上几个单位, 一条)]
+        self.why, self.outside = "", False
+        self.places, self.none = at  # 人指定的
+        # 知网那一处的起止认不准，字也就靠不住：只拿来列候选
+        self.sure = bool(fragment["text"]) and fragment["exact"]
+        self.pointed = False  # 整个照人指定的，不自动找
+        self.chain = None  # 选定的一条
+        self.taken = []  # 人指定的那几处对上的
 
 
 class Locator:
@@ -188,13 +212,21 @@ class Locator:
         self.draft = Units(self.flat.text, self.words)
         self.index = Index(self.draft.text)
         self.found = {}  # 片段的单位 → 几条；一样的片段只找一遍
-        # 一级标题各从第几格起、叫什么、在第几份文件
-        self.titles = []
+        # 各级标题从第几格起、（连上级）叫什么、是哪几种前置后置页、上面的一级标题在第几份文件
+        self.titles, above = [], []
         for i, (number, block) in enumerate(self.flat.blocks):
-            if block.kind == "heading" and self._level(i) == 1:
-                self.titles.append((self.flat.first[i], plain(self.flat.text[slice(*self.bounds((i, 0)))]), number))
+            if block.kind != "heading":
+                continue
+            level, title = self._level(i), self.flat.text[slice(*self.bounds((i, 0)))]
+            while above and above[-1][0] >= level:
+                above.pop()
+            above.append((level, plain(title), pages(title), number))
+            self.titles.append((self.flat.first[i], {t[1] for t in above}, set().union(*(t[2] for t in above)),
+                                above[0][3] if above[0][0] == 1 else None))
         self.title_starts = [t[0] for t in self.titles]
-        self.known = {t[1] for t in self.titles}
+        self.known = set().union(*(t[1] for t in self.titles))
+        # 摘要、致谢单独一份文件、里面不写标题的也算有
+        self.pages = set().union(*(t[2] for t in self.titles), *(pages(doc.name) for doc in here.docs))
 
     def _level(self, i):
         number, block = self.flat.blocks[i]
@@ -269,21 +301,17 @@ class Locator:
         return out
 
     def chapter(self, unit):
-        """在哪一章；`sure`：章名就在同一份文件里。"""
+        """在哪一章：连上级的各个标题、是哪几种前置后置页；`sure`：章名就在同一份文件里。"""
         at = self.draft.starts[unit]
         i = bisect.bisect_right(self.title_starts, at) - 1
         if i < 0:
-            return "", False
-        return self.titles[i][1], self.titles[i][2] == self.flat.blocks[self.flat.block_at(at)][0]
+            return set(), set(), False
+        _, names, kinds, number = self.titles[i]
+        return names, kinds, number == self.flat.blocks[self.flat.block_at(at)][0]
 
-    def outside(self, title, names):
-        """报告写明的这一章确实不在送检版里。`names` 是报告的全部章名。"""
-        name = plain(title or "")
-        if not name or name in self.known:
-            return False
-        # 稿子的每一章报告里都有同名的，剩下的那几章就一定不是稿子的
-        filed = {t[2] for t in self.titles}
-        return bool(OUTSIDE.search(title)) or len(filed) == len(self.flat.docs) and self.known <= {plain(n) for n in names}
+    def outside(self, title):
+        """报告写明的这一章是前置、后置页，送检版里又没有。"""
+        return bool(pages(title or "")) and plain(title) not in self.known and not pages(title) & self.pages
 
     def sides(self, units, chain, fragment):
         """前文、后文各对上几个单位、有几个可比。"""
@@ -300,60 +328,104 @@ class Locator:
 
     def against(self, chain, fragment, sides, outside):
         """这一处和报告明显不符的，说哪里不符。"""
+        title = fragment["chapter"] or ""
+        if outside:
+            return f"报告写着在「{title}」，不在送检版的各章里，正文里只是有一样的字"
+        name, elsewhere = plain(title), f"报告写着在「{title}」，这些字在稿子的别的章里"
+        here, kinds, sure = self.chapter(chain.start)
+        # 摘要里的话正文常常照抄一遍，前后文也一样
+        if pages(title) and sure and not kinds:
+            return elsewhere
         fits = fitting(sides)
         # 两家分章和稿子不一定一样（知网把附录算在最后一章里）：前后文都符合的不看章名
         if len(fits) == 2 and all(fits):
             return ""
-        name = plain(fragment["chapter"] or "")
         if name in self.known:
-            here, sure = self.chapter(chain.start)
-            if sure and here != name:
-                return f"报告写着在「{fragment['chapter']}」，这些字在稿子的别的章里"
+            if sure and name not in here:
+                return elsewhere
         elif name:
-            return f"报告写着在「{fragment['chapter']}」，" + (
-                "不在送检版的各章里，正文里只是有一样的字" if outside else "稿子里没有这个章名，前后文也定不下来")
+            return f"报告写着在「{title}」，稿子里没有这个章名，前后文也定不下来"
         return "" if any(fits) or not fits else "前后文和报告里的对不上"
 
-    def settle(self, fragments, names):
-        """每个片段落在哪一处：[(片段的单位, 选定的一条或 None, 都有哪几条, 为什么没选, 确实不在稿子里)]。"""
-        found = []
+    def settle(self, fragments, at):
+        """每个片段落在哪一处。`at` 是人指定的，先落实，剩下的再分。"""
+        entries = []
         for f in fragments:
-            units, options = self.candidates(f)
-            outside = self.outside(f["chapter"], names)
-            sides = [self.sides(units, c, f) for c in options]
-            bad = [self.against(c, f, s, outside) for c, s in zip(options, sides)]
-            good = [(sum(same for same, _ in s), c) for c, s, why in zip(options, sides, bad) if not why]
-            # 有一边前后文符合的，说不定是稿子少写了章名
-            outside = outside and not any(any(fitting(s)) for s in sides)
-            found.append([units, None, options, good, bad[0] if bad else "", outside])
-        taken = []  # 选定的各条，按先后
+            entry = Entry(f, *self.candidates(f), at.get(f["id"], ((), False)))
+            entry.outside = self.outside(f["chapter"])
+            for chain in entry.options:
+                sides = self.sides(entry.units, chain, f)
+                why = self.against(chain, f, sides, entry.outside)
+                entry.why = entry.why or why
+                if not why:
+                    entry.good.append((sum(same for same, _ in sides), chain))
+            entries.append(entry)
+        self.assign(entries)
+        for entry in entries:
+            if not entry.places and not entry.none:
+                continue
+            text = entry.units.text
+            missing = self.rest(entry.units, self.refine(text, entry.chain))[1] if entry.chain else ()
+            # 自动对上了大半、只差一截的，指定的多半是那一截；对不上那一截就是整个改过来
+            if missing and (not entry.places or any(self.matches(text[a:b], place) for a, b in missing for place in entry.places)):
+                continue
+            entry.pointed = True
+            if entry.sure:
+                entry.taken = [c for c in (self.matches(text, place) for place in entry.places) if c]
+        if any(entry.pointed for entry in entries):
+            self.assign(entries)
+        for entry in entries:
+            if entry.chain:
+                entry.chain = self.refine(entry.units.text, entry.chain)
+            elif entry.good:
+                entry.why = f"这些字稿子里有 {len(entry.good)} 处，看章节、前后文和先后都分不出是哪一处"
+                entry.options = [c for _, c in entry.good]
+            if not entry.sure:
+                entry.why = "报告里这一处的起止认不准，字不一定对，没有标：看着报告原件找"
+        return entries
 
-        def free(chain):
+    def assign(self, entries):
+        """同样的字有几处的，照前后文和先后分给各个片段。"""
+        given = sorted((c.start, c.end) for entry in entries for c in entry.taken)
+        taken = list(given)  # 选定的各条，按先后
+
+        def free(chain, taken):
             i = bisect.bisect_left(taken, (chain.start, chain.end))
             return not any(t[0] < chain.end and chain.start < t[1] for t in taken[max(0, i - 1):i + 1])
 
         def choose(entry, chain):
-            entry[1] = chain
+            entry.chain = chain
             bisect.insort(taken, (chain.start, chain.end))
 
-        for entry in found:
-            if len(entry[3]) == 1:
-                choose(entry, entry[3][0][1])
+        waiting = []
+        for i, entry in enumerate(entries):
+            entry.chain = None
+            if entry.pointed or not entry.sure or not entry.good:
+                continue
+            left = [g for g in entry.good if free(g[1], given)]
+            if not left:
+                entry.good, entry.why = [], "能对上的地方已经指定给别的片段了"
+            elif len(left) == 1 == len(entry.good):
+                choose(entry, left[0][1])
+            else:
+                entry.good = left
+                waiting.append(i)
         changed = True
         while changed:
             changed = False
             # 报告照先后列：前面的片段定在哪、后面的定在哪，它就在中间
             lows, highs = [0], [len(self.draft.text)]
-            for entry in found:
-                lows.append(max(lows[-1], entry[1].end if entry[1] else 0))
-            for entry in reversed(found):
-                highs.append(min(highs[-1], entry[1].start if entry[1] else highs[-1]))
+            for entry in entries:
+                lows.append(max([lows[-1], *(c.end for c in entry.taken or [entry.chain] if c)]))
+            for entry in reversed(entries):
+                highs.append(min([highs[-1], *(c.start for c in entry.taken or [entry.chain] if c)]))
             highs.reverse()
             tied = {}
-            for i, entry in enumerate(found):
-                if entry[1] or not entry[3]:
+            for i in waiting:
+                entry = entries[i]
+                if entry.chain:
                     continue
-                left = [g for g in entry[3] if free(g[1])] or entry[3]
+                left = [g for g in entry.good if free(g[1], taken)] or entry.good
                 near = max(same for same, _ in left)
                 left = [c for same, c in left if same >= near - TIE]
                 if len(left) > 1:
@@ -365,15 +437,10 @@ class Locator:
                     tied.setdefault(tuple((c.start, c.end) for c in left), []).append((entry, left))
             for group in tied.values():
                 # 一样的几处全都标了的，照先后一一对上
-                if len(group) == len(group[0][1]) and all(not entry[1] for entry, _ in group):
+                if len(group) == len(group[0][1]) and all(not entry.chain for entry, _ in group):
                     for (entry, _), chain in zip(group, sorted(group[0][1], key=lambda c: c.start)):
                         choose(entry, chain)
                     changed = True
-        out = []
-        for units, chain, options, good, bad, outside in found:
-            why = f"这些字稿子里有 {len(good)} 处，看章节、前后文和先后都分不出是哪一处" if good else bad
-            out.append((units, chain and self.refine(units.text, chain), [c for _, c in good] or options, why, outside))
-        return out
 
     def refine(self, fragment, chain):
         """在选定的那一处附近再对一遍：先前没拿来起头的常见词，在这里不多了。"""
@@ -398,7 +465,7 @@ class Locator:
         return out, missing
 
     def pieces(self, chain):
-        """按稿子的段切开：{哪一处: 对上的单位}，只留够数的；都不够是空的。"""
+        """按稿子的段切开：两份 {哪一处: 对上的单位}，够数的、不够数的。"""
         found = {}
         for _, at, size in chain.runs:
             for unit in range(at, at + size):
@@ -414,30 +481,34 @@ class Locator:
             low, high = self.units(place)
             return bool(place[1]) and self.enough(tables[place[0]]) and len(units) >= WHOLE * (high - low)
 
-        return {place: units for place, units in found.items() if counts(place, units)}
+        good = {place for place, units in found.items() if counts(place, units)}
+        return ({place: units for place, units in found.items() if place in good},
+                {place: units for place, units in found.items() if place not in good})
 
     def enough(self, units):
-        words = sum(ord(self.draft.text[u]) >= WORD for u in units)
-        return len(units) - words >= CHARS or words >= WORDS
+        latin = [u for u in units if ord(self.draft.text[u]) >= WORD]
+        # 光是数字的不算词
+        words = sum(any(map(str.isalpha, self.flat.text[self.draft.starts[u]:self.draft.ends[u]])) for u in latin)
+        return len(units) - len(latin) >= CHARS or words >= WORDS
 
     def spots(self, options):
-        """候选写成文件、行号、原文。"""
-        out = []
+        """候选写成文件、行号、原文，只列头几处；另交回全部的位置，多得数不完的是空的。"""
+        shown, everywhere = [], set()
         for chain in options:
             by_file = {}
             for unit in range(chain.start, chain.end):
                 place = self.place_of(self.draft.starts[unit])
                 by_file.setdefault(self.flat.blocks[place[0]][0], []).append(place)
+                everywhere.add(place)
             places = max(by_file.values(), key=len)  # 跨到下一章的，列字多的那一份
             doc, line, _ = self.lines(places[0])
             _, _, end = self.lines(places[-1])
             spot = {"file": doc.name, "line": line, "end_line": end,
                     "text": doc.raw(doc.starts[line - 1], doc.starts[end] if end < len(doc.starts) else len(doc.text)).strip()}
-            if spot not in out:
-                out.append(spot)
-            if len(out) == LISTED:
-                break
-        return out
+            if len(shown) < LISTED and spot not in shown:
+                shown.append(spot)
+        listed = [(doc.name, line) for doc, line, _ in map(self.lines, sorted(everywhere))]
+        return shown, [list(spot) for spot in dict.fromkeys(listed)] if len(options) < PLACES else []
 
     def matches(self, text, place):
         """片段的这一截（单位）在指定的那一处对上的一条；对不上是 None。"""
@@ -461,7 +532,7 @@ def run(args):
     locator = Locator(here)
     found = load_report(args.report) if args.report.lower().endswith(".json") else read_report(args.report, locator.flat)
     notes = against_round(found, here)
-    at = pointers(locator, found["fragments"], args.at, notes)
+    at = pointers(locator, found, args.at, notes)
     result = {
         "schema": SCHEMA,
         "round": here.name,
@@ -481,19 +552,25 @@ def run(args):
         "cited": sum(m["cited"] for m in result["marks"]),
         "by_hand": sum(m.get("by_hand", False) for m in result["marks"]),
         "places": [{k: m[k] for k in ("file", "line", "end_line", "chars", "total", "cited")} for m in result["marks"]],
-        "unlocated": [{**u, "text": u["text"][:40], "candidates": [{**c, "text": c["text"][:40]} for c in u["candidates"]]}
-                      for u in result["unlocated"]],
+        "unlocated": [{**{k: v for k, v in u.items() if k != "spots"}, "text": u["text"][:40],
+                       "candidates": [{**c, "text": c["text"][:40]} for c in u["candidates"]]} for u in result["unlocated"]],
         "notes": notes,
     }
 
 
-def pointers(locator, fragments, asked, notes):
+def pointers(locator, found, asked, notes):
     """人指定的：{片段编号: ([哪几处], 剩下的不在正文里)}。这次没提到的，沿用 marked.json 里还对得上的。"""
-    known = {f["id"]: f for f in fragments}
+    known = {f["id"]: f for f in found["fragments"]}
     out = {}
+
+    def fits(fragment, place):
+        # 没认出字、起止认不准的没法核，照人说的
+        return not fragment["text"] or not fragment["exact"] or \
+            locator.matches(Units(locator.normal(fragment["text"]), locator.words).text, place)
+
     for number, file, line in asked:
         if number not in known:
-            raise AuditError(f"--at 指定的第 {number} 个片段报告里没有（一共 {len(fragments)} 个）。")
+            raise AuditError(f"--at 指定的第 {number} 个片段报告里没有（一共 {len(known)} 个）。")
         places, _ = out.setdefault(number, ([], []))
         if file is None:
             out[number][1].append(True)
@@ -501,14 +578,15 @@ def pointers(locator, fragments, asked, notes):
         place = locator.find_place(file, line)
         if place is None:
             raise AuditError(f"--at {number}={file}:{line}：送检版的这一行不是一段文字（文件名照 round.json 的写）。")
-        if known[number]["text"] and not touching(locator, known[number], place):
+        if not fits(known[number], place):
             raise AuditError(f"--at {number}={file}:{line}：第 {number} 个片段的字和这一段对不上。")
-        places.append(place)
+        if place not in places:
+            places.append(place)
     path = locator.here.path("marked.json")
     if os.path.isfile(path):
         try:
             old = load_marked(path)
-            why = not_of(old, locator.here)
+            why = not_of(old, locator.here) or ("" if old["report"]["sha256"] == found["report"]["sha256"] else "是照另一份报告做的")
         except AuditError:
             old, why = None, "读不懂"
         if why:
@@ -519,7 +597,7 @@ def pointers(locator, fragments, asked, notes):
                 continue
             place = entry["file"] and locator.find_place(entry["file"], entry["line"] or 0)
             if not fragment or fragment["text"] != entry["text"] or entry["file"] and (
-                    place is None or fragment["text"] and not touching(locator, fragment, place)):
+                    place is None or not fits(fragment, place)):
                 notes.append(f"原来指定过的第 {number} 个片段现在对不上了，没有沿用，再指定一次。")
                 continue
             places, none = out.setdefault(number, ([], []))
@@ -527,22 +605,19 @@ def pointers(locator, fragments, asked, notes):
     return {number: (places, bool(none)) for number, (places, none) in out.items()}
 
 
-def touching(locator, fragment, place):
-    return locator.matches(Units(locator.normal(fragment["text"]), locator.words).text, place)
-
-
 def locate(locator, found, at, notes):
-    fragments = found["fragments"]
-    words = {f["id"]: found["platform"] == "fanyu" and not IS_CJK.search(f["text"]) for f in fragments}
-    names = [c["name"] for c in found["chapters"]]
+    fragments, platform = found["fragments"], found["platform"]
     spans, unlocated = {}, []  # 哪一处 → [(从第几格, 到第几格, 哪个片段, 是不是人指定的)]
+    short = []  # 跨段的片段带到的、不够数的几个字：(哪个片段, 哪一处, 单位)
 
-    def lost(fragment, text, why, options=(), outside=False):
+    def lost(entry, text, why, options=()):
+        candidates, spots = locator.spots(options)
         unlocated.append({
-            "fragment": fragment["id"], "chapter": fragment["chapter"],
-            "chars": fragment["chars"] if text == fragment["text"] else size(text, words[fragment["id"]]),
-            "text": text, "why": why, "outside": outside,
-            "candidates": locator.spots(options),
+            "fragment": entry.fragment["id"], "chapter": entry.fragment["chapter"],
+            "chars": entry.fragment["chars"] if text == entry.fragment["text"] else size(text, platform),
+            "text": text, "why": why, "outside": entry.outside, "candidates": candidates,
+            # 字靠不住的，候选以外的地方也有可能
+            "spots": spots if entry.sure else [],
         })
 
     def mark(fragment, chain, pieces, by_hand=False):
@@ -554,56 +629,69 @@ def locate(locator, found, at, notes):
                     b += 1  # 跟着的标点也是标出的
             spans.setdefault(place, []).append((a, b, fragment["id"], by_hand))
 
-    for fragment, (units, chain, options, why, outside) in zip(fragments, locator.settle(fragments, names)):
-        text = fragment["text"]
-        places, none = at.get(fragment["id"], ((), False))
+    def by_hand(entry, a, b, place):
+        """人指定的一处，和片段的第 a 到第 b 个单位对。交回对上的一条。"""
+        match = locator.matches(entry.units.text[a:b], place)
+        if match:
+            mark(entry.fragment, match, {place: [u for _, start, n in match.runs for u in range(start, start + n)]}, True)
+        return match
+
+    for entry in locator.settle(fragments, at):
+        fragment, units, chain = entry.fragment, entry.units, entry.chain
+        text, number = fragment["text"], fragment["id"]
+        if not entry.sure:
+            whole = [place for place in entry.places if not text or not by_hand(entry, 0, len(units.text), place)]
+            for place in whole:
+                spans.setdefault(place, []).append((*locator.bounds(place), number, True))
+            if whole:
+                where = "、".join(f"{doc.name} 第 {line} 行" for doc, line, _ in map(locator.lines, whole))
+                notes.append(f"第 {number} 个片段没有靠得住的文字可核对，照指定的把整段都记成标出：{where}。")
+            if not entry.places and not entry.none:
+                lost(entry, text, entry.why if text else "解析报告时没认出这一处的文字，看着报告原件找", entry.options)
+            continue
         parts, missing = locator.rest(units, chain) if chain else ([], [(0, len(units.text))])
-        # 自动对上了大半、只差一截的，指定的多半是那一截；对不上那一截就是整个改过来
-        joins = bool(parts and missing) and (none and not places or any(
-            locator.matches(units.text[a:b], place) for a, b in missing for place in places))
-        if (places or none) and not joins:
-            parts, missing = [], [(0, len(units.text))]
         for part in parts:
-            pieces = locator.pieces(part)
+            pieces, few = locator.pieces(part)
             if pieces:
                 mark(fragment, part, pieces)
+                short += [(number, place, few[place]) for place in few]
             else:
-                lost(fragment, text if part is chain else text[units.starts[part.low]:units.ends[part.high - 1]],
+                lost(entry, text if part is chain else text[units.starts[part.low]:units.ends[part.high - 1]],
                      f"每一段都不到 {CHARS} 个汉字或 {WORDS} 个英文词，没有标", [part])
-        if places:
+        options, why = entry.options, entry.why
+        if entry.places:
             left = []
             for a, b in missing:
                 covered = [False] * (b - a)
-                for place in places:
-                    match = locator.matches(units.text[a:b], place)
+                for place in entry.places:
+                    match = by_hand(entry, a, b, place)
                     if match:
-                        runs = [u for _, start, n in match.runs for u in range(start, start + n)]
-                        mark(fragment, match, {place: runs}, True)
                         covered[match.low:match.high] = [True] * (match.high - match.low)
-                    elif not text:
-                        spans.setdefault(place, []).append((*locator.bounds(place), fragment["id"], True))
-                        notes.append(f"第 {fragment['id']} 个片段没有文字可核对，照指定的把整段都记成标出。")
                 edges = [0, *(i for i in range(1, b - a) if covered[i] != covered[i - 1]), b - a]
                 left += [(a + i, a + j) for i, j in zip(edges, edges[1:]) if not covered[i] and j - i >= PIECE]
             missing, options, why = left, (), "指定的几段以外，片段还有这一截没说在哪"
-        if none:
+        if entry.none:
             continue
         for a, b in missing:
-            if not text:
-                if not places:
-                    lost(fragment, "", "解析报告时没认出这一处的文字，看着报告原件找", outside=outside)
-            elif parts:
-                lost(fragment, text[units.starts[a]:units.ends[b - 1]], "片段的这一截在附近找不到，别的已经对上")
-            elif places:
-                lost(fragment, text[units.starts[a]:units.ends[b - 1]], why)
+            if parts:
+                lost(entry, text[units.starts[a]:units.ends[b - 1]], "片段的这一截在附近找不到，别的已经对上")
+            elif entry.places:
+                lost(entry, text[units.starts[a]:units.ends[b - 1]], why)
             elif options:
-                lost(fragment, text, why, options, outside)
+                lost(entry, text, why, options)
             else:
-                lost(fragment, text, "送检版的各章里找不到这些字，多半在封面、摘要、致谢这些不在章节里的地方", outside=outside)
+                lost(entry, text, "送检版的各章里找不到这些字，多半在封面、摘要、致谢这些不在章节里的地方")
+    few = []
+    for number, place, units in short:
+        if place not in spans:
+            doc, line, _ = locator.lines(place)
+            few.append(f"第 {number} 个片段的「{locator.flat.raw(locator.draft.starts[units[0]], locator.draft.ends[units[-1]])}」（{doc.name} 第 {line} 行）")
+    if few:
+        notes.append(f"跨段的片段还带到别的段几个字，不够数，没有标：{'；'.join(few)}。")
     cited = {f["id"]: f["cited"] for f in fragments}
     known = {f["id"]: f["text"] for f in fragments}
     return {
-        "marks": [describe(locator, place, spans[place], words, cited) for place in sorted(spans)],
+        "marks": [describe(locator, place, spans[place], platform, cited) for place in sorted(spans)],
         "unlocated": unlocated,
         "at": [{"fragment": number, "text": known[number], "file": file, "line": line}
                for number, (places, none) in sorted(at.items())
@@ -611,33 +699,30 @@ def locate(locator, found, at, notes):
     }
 
 
-def size(text, words):
-    """平台的数法：AIGC 报告里全是英文的片段按词，别的按字。"""
-    return len(fanyu.WORDS.findall(text)) if words else len(fanyu.squash(text))
+def size(text, platform):
+    """平台的数法：AIGC 报告里没有汉字的按词，别的按字。跨段的片段切开以后各数各的。"""
+    return fanyu.count(text) if platform == "fanyu" else len(fanyu.squash(text))
 
 
-def describe(locator, place, spans, words, cited):
+def describe(locator, place, spans, platform, cited):
     flat = locator.flat
     doc, line, end_line = locator.lines(place)
     joined = []
-    for a, b, number, _ in sorted(spans):
+    for a, b, _, _ in sorted(spans):
         if joined and a <= joined[-1][1]:
             joined[-1][1] = max(joined[-1][1], b)
-            joined[-1][2] &= words[number]
         else:
-            joined.append([a, b, words[number]])
+            joined.append([a, b])
     ids = sorted({number for _, _, number, _ in spans})
-    whole = flat.shown(*locator.bounds(place))
     out = {
         "file": doc.name,
         "line": line,
         "end_line": end_line,
         "paragraph": flat.blocks[place[0]][1].paragraph,
-        "chars": sum(size(flat.shown(a, b), by_word) for a, b, by_word in joined),
-        # 段里有汉字的，整段还是按字
-        "total": size(whole, all(by_word for _, _, by_word in joined) and not IS_CJK.search(whole)),
+        "chars": sum(size(flat.shown(a, b), platform) for a, b in joined),
+        "total": size(flat.shown(*locator.bounds(place)), platform),
         "fragments": ids,
-        "text": " …… ".join(flat.raw(a, b) for a, b, _ in joined),
+        "text": " …… ".join(flat.raw(a, b) for a, b in joined),
         "cited": all(cited[i] for i in ids),
     }
     if any(by_hand for _, _, _, by_hand in spans):

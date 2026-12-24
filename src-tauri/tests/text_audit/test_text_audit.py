@@ -1,8 +1,10 @@
-"""text-audit 的测试。经命令行跑，和 Agent 用的一样；稿件都是现编的。
+"""text-audit 的测试。走命令行的入口，和 Agent 用的一样；稿件都是现编的。
 
 python3 -B -m unittest discover -s src-tauri/tests/text_audit
 """
 
+import contextlib
+import io
 import json
 import os
 import random
@@ -15,6 +17,9 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "..", "..", "defaults", "scripts", "text-audit")
+sys.path.insert(0, SOURCE)
+
+import text_audit
 
 # 一段平常的学术文字：六类都不该报
 PLAIN = """# 第2章 研究方法
@@ -43,7 +48,15 @@ class Case(unittest.TestCase):
             f.write(text)
         return path
 
-    def call(self, *args, script=SOURCE):
+    def call(self, *args, script=None):
+        """在这个进程里跑一条命令；给了 `script`（哪个文件夹里的）就另起一个进程，和真用的时候一样。"""
+        if script is None:
+            streams = [io.TextIOWrapper(io.BytesIO(), encoding="ascii") for _ in range(2)]
+            with contextlib.redirect_stdout(streams[0]), contextlib.redirect_stderr(streams[1]):
+                code = text_audit.main([str(a) for a in args])
+            for stream in streams:
+                stream.flush()
+            return subprocess.CompletedProcess(args, code, *(stream.buffer.getvalue() for stream in streams))
         # 不给 -B：脚本得自己做到不留 __pycache__
         env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
         env.update(LC_ALL="C", PYTHONUTF8="0")
@@ -501,7 +514,21 @@ class Errors(Case):
         shutil.copytree(SOURCE, copy, ignore=shutil.ignore_patterns("__pycache__"))
         before = sorted(os.listdir(copy))
         self.audit("overlap", self.file("稿.md", SENTENCE), "--against", self.file("对方.txt", SENTENCE), script=copy)
+        self.audit("style", self.file("稿.md", SENTENCE), script=copy)
         self.assertEqual(sorted(os.listdir(copy)), before)
+        done = self.call("style", os.path.join(self.dir, "没有.md"), script=copy)
+        self.assertEqual((done.returncode, done.stdout), (2, b""))
+        self.assertIn("找不到", done.stderr.decode("utf-8"))
+
+    def test_a_missing_file_only_stops_the_commands_that_need_it(self):
+        copy, draft = os.path.join(self.dir, "text-audit"), self.file("稿.md", SENTENCE)
+        shutil.copytree(SOURCE, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        os.remove(os.path.join(copy, "style.py"))
+        for args, code, said in ((("style", draft), 2, "style.py"), (("report", "没有.html"), 2, "找不到报告"),
+                                 (("overlap", draft, "--against", self.file("对方.txt", SENTENCE)), 0, "")):
+            done = self.call(*args, script=copy)
+            self.assertEqual((done.returncode, b"Traceback" in done.stderr), (code, False), args)
+            self.assertIn(said, done.stderr.decode())
 
 
 if __name__ == "__main__":
