@@ -102,6 +102,10 @@ fn retry(pending: &mut BTreeMap<&'static str, Pending>, failures: &mut HashMap<&
     pending.insert(class, work);
 }
 
+/// `Sources` 里没存进的几份单独排队：退避着也不耽误新来的。连着这么多次还不成就算了，等文件再变或下次启动
+const UNSAVED: &str = "Sources 没存进的";
+const UNSAVED_TRIES: u32 = 10;
+
 /// 不进索引、各有各的做法的几类
 const OTHERS: [&str; 2] = ["Library", "Sources"];
 
@@ -245,7 +249,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     Ok(_) => {}
                     Err(e) => eprintln!("原件没扫完：{e}"),
                 },
-                "Sources" => {
+                "Sources" | UNSAVED => {
                     // 先认回挪过、改过名的原件（认回的新位置并进这一批），再对上原文层；没扫完这一批留着过一会儿再来
                     let cancel = &state.studio_watch.cancel;
                     let moved = match crate::sources::relocate(&db, data, cancel) {
@@ -265,8 +269,20 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                         crate::kb::layer::sync_paths(&db, &studio, &paths, cancel)
                     };
                     match result {
-                        Ok(()) => {
-                            failures.remove(class);
+                        Ok(failed) => {
+                            // 新来的一批没存全：从头数
+                            if class != UNSAVED || failed.is_empty() { failures.remove(UNSAVED); }
+                            failures.remove(if failed.is_empty() { class } else { "Sources" });
+                            if !failed.is_empty() {
+                                let mut paths: HashSet<_> = failed.into_iter().collect();
+                                paths.extend(pending.remove(UNSAVED).into_iter().flat_map(|p: Pending| p.paths));
+                                if failures.get(UNSAVED).is_some_and(|n| *n >= UNSAVED_TRIES) {
+                                    eprintln!("这几份原文试了 {UNSAVED_TRIES} 次没存进：{paths:?}");
+                                    failures.remove(UNSAVED);
+                                } else {
+                                    retry(&mut pending, &mut failures, UNSAVED, Pending { at: now, deadline: now, hold: None, paths });
+                                }
+                            }
                             changed("source-layer-synced");
                         }
                         Err(e) => {

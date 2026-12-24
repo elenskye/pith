@@ -34,7 +34,7 @@
         "items": {
           "type": "object",
           "properties": {
-            "kind": { "type": "string", "enum": ["placeholder", "simulated", "data", "unbound", "miscopied", "swapped", "outdated", "lost", "extra", "paragraph", "frozen", "cite_added"] },
+            "kind": { "type": "string", "enum": ["placeholder", "simulated", "data", "unbound", "miscopied", "swapped", "outdated", "lost", "extra", "paragraph", "frozen", "cite_added", "moved"] },
             "file": { "type": "string" },
             "line": { "type": "integer" },
             "excerpt": { "type": "string" },

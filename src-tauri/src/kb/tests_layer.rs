@@ -667,3 +667,26 @@ fn a_detached_pdf_keeps_its_physical_pages() {
     assert_eq!(passage.attachment, None);
     assert!(super::retrieve::physical_page(&passage, None).contains("物理第"));
 }
+
+/// 没存进的、一时读不了的路径交回去好重试；文件本身坏的不交
+#[test]
+fn paths_worth_another_try_are_handed_back() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = crate::db::tests::temp_dir("layer-failed-paths");
+    let state = AppState::init(crate::DataPaths::new(dir.join("data")));
+    let studio = state.studio();
+    fs::create_dir_all(studio.sources()).unwrap();
+    for (name, bytes) in [("好的.md", "# 原文\n\n一段话。"), ("锁着.md", "# 锁着\n\n一段话。"), ("坏的.docx", "不是 Word")] {
+        fs::write(studio.sources().join(name), bytes).unwrap();
+    }
+    let mode = |mode| fs::set_permissions(studio.sources().join("锁着.md"), fs::Permissions::from_mode(mode)).unwrap();
+    let sql = |sql: &str| state.with_db(|c| c.execute_batch(sql).map_err(|e| e.to_string())).unwrap();
+    let sync = || layer::sync_paths(&state, &studio, &["Sources"], &AtomicBool::new(false)).unwrap();
+    mode(0o000);
+    sql("CREATE TRIGGER stuck BEFORE INSERT ON kb_files BEGIN SELECT RAISE(FAIL, '写不进'); END");
+    assert_eq!(sync(), ["Sources/好的.md", "Sources/锁着.md"]);
+    sql("DROP TRIGGER stuck");
+    assert_eq!(sync(), ["Sources/锁着.md"]);
+    mode(0o644);
+    assert!(sync().is_empty());
+}

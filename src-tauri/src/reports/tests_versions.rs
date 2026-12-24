@@ -259,6 +259,23 @@ fn two_names_with_one_number_are_refused() {
     let read = readback::run(&studio, "新名", &ReadbackArgs::default(), &Cancel::new()).map(|out| out.data);
     assert!(matches!(&read, Err(Rejected::Refused(why)) if both(why)), "{read:?}");
     assert!(check(&studio, "新名").notices.iter().any(|n| n.contains("没法核对") && both(n)));
+
+    // 照提示只留下改过的那份：拿同号的那份留底比，照样拦、照样读得回
+    fs::remove_file(new.join("抽样报告-v1.docx")).unwrap();
+    assert!(check(&studio, "新名").notices.iter().any(|n| n.contains("没读回")));
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(1))));
+    assert!(matches!(go(&tmp, &studio, "新名"), Err(Rejected::Edited(1))));
+    let pristine = new.join(".pith/pristine/抽样报告-v1.docx");
+    let kept = fs::read(&pristine).unwrap();
+    // 留底也没了：不能当没有记录的旧稿放行
+    fs::remove_file(&pristine).unwrap();
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Refused(why)) if why.contains("新名-v1.docx")));
+    assert!(matches!(go(&tmp, &studio, "新名"), Err(Rejected::Refused(_))));
+    assert!(check(&studio, "新名").notices.iter().any(|n| n.contains("没法核对")));
+    fs::write(&pristine, kept).unwrap();
+    let read = read_back(&studio, "新名");
+    assert!(read["file"] == "Reports/新名/新名-v1.docx" && read.to_string().contains("另存改的"));
+    assert_eq!(sort(&studio, "新名").unwrap().path, "Reports/新名/新名-v2.docx");
 }
 
 /// 另存稿先借同名的留底：新名-v3 是从新名-v1 来的，不是旧名字的 v2
@@ -335,4 +352,58 @@ fn write_never_covers_a_save_it_did_not_read() {
             assert!(write(&tmp, &studio, &format!("Reports/{folder}"), file, "Agent 写的", "测试", "").is_ok());
         }
     }
+}
+
+/// 两个旧名字的同号留底都像原稿：定不了就退回
+#[test]
+fn an_ambiguous_origin_is_refused() {
+    let (_tmp, studio, dir) = fixture("versions-ambiguous");
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    sort(&studio, NAME).unwrap();
+    // 记录里还用过「乙」这个名字，号码登记到了 v9
+    let mut known = record::load(&dir).unwrap().unwrap();
+    let mut other = known.get(1).unwrap().clone();
+    (other.version, other.file) = (9, "乙-v9.docx".into());
+    let mut third = other.clone();
+    (third.version, third.file) = (1, "丙-v1.docx".into());
+    known.upsert(other);
+    known.upsert(third);
+    record::save_record(&dir, &known).unwrap();
+    let kept = dir.join(".pith/pristine");
+    fs::rename(kept.join("抽样报告-v1.docx"), kept.join("乙-v1.docx")).unwrap();
+    fs::copy(kept.join("乙-v1.docx"), kept.join("乙-v2.docx")).unwrap();
+    fs::copy(kept.join("乙-v1.docx"), kept.join("丙-v2.docx")).unwrap();
+    fs::rename(dir.join("抽样报告-v1.docx"), dir.join("抽样报告-v2.docx")).unwrap();
+    edit(&dir.join("抽样报告-v2.docx"), "原来的话", "改过");
+    let out = sort(&studio, NAME);
+    assert!(matches!(&out, Err(Rejected::Refused(why)) if why.contains("乙-v2.docx") && why.contains("丙-v2.docx")), "{out:?}");
+    assert!(check(&studio, NAME).notices.iter().any(|n| n.contains("没法核对")));
+}
+
+/// 比旧数据和读回照同一份原稿：新名-v3 是从新名-v1 来的，不拿旧名字的 v2 的数比
+#[test]
+fn outdated_numbers_come_from_the_same_origin_as_readback() {
+    let (_tmp, studio, dir) = fixture("versions-outdated-origin");
+    let metrics = |n: u32| put(&studio.root.join("Projects/m.json"), format!(r#"{{"schema": 1, "metrics": {{"k": {{"value": {n}}}}}}}"#));
+    put(&dir.join("大纲.md"), "---\n数据: Projects/m.json\n---\n- [一](01.md)\n");
+    put(&dir.join("01.md"), "# 引言\n\n数 {{m:k}}。");
+    metrics(11);
+    sort(&studio, NAME).unwrap();
+    metrics(22);
+    sort(&studio, NAME).unwrap();
+    let new = dir.with_file_name("新名");
+    fs::rename(&dir, &new).unwrap();
+    // 早先改名后从 v1 重排过
+    let mut known = record::load(&new).unwrap().unwrap();
+    let mut first = known.get(1).unwrap().clone();
+    first.file = "新名-v1.docx".into();
+    known.upsert(first);
+    record::save_record(&new, &known).unwrap();
+    fs::rename(new.join(".pith/pristine/抽样报告-v1.docx"), new.join(".pith/pristine/新名-v1.docx")).unwrap();
+    fs::rename(new.join("抽样报告-v1.docx"), new.join("新名-v3.docx")).unwrap();
+    metrics(33);
+    let found = check(&studio, "新名");
+    let old: Vec<_> = found.findings.iter().filter(|f| f.kind == "outdated").map(|f| f.message.as_str()).collect();
+    assert!(old.len() == 1 && old[0].contains("「11」") && old[0].contains("「33」"), "{old:?}");
+    assert_eq!(read_back(&studio, "新名")["compared_with"], 1);
 }

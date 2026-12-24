@@ -78,6 +78,7 @@ pub(crate) fn kind_name(kind: &str) -> &'static str {
         "lost" => "少了",
         "extra" => "多了",
         "cite_added" => "多出的引用",
+        "moved" => "数据变过",
         "paragraph" => "段落对不上",
         "frozen" => "不该改的改了",
         _ => "",

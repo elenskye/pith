@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, Metadata};
+use std::io::{ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -62,7 +63,7 @@ pub fn source_metadata(studio: &Studio, rel: &str) -> Option<Metadata> {
 }
 
 /// 启动或换库时全量同步。每份材料单独加锁、提交，文件读取和解析交给锁外的 Sources 扫描。
-pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<(), String> {
+pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<Vec<String>, String> {
     let (pdfs, books) = db.with(|c| {
         let mut st = c.prepare(&format!("SELECT attachment_id FROM ({}) x
             WHERE NOT EXISTS (SELECT 1 FROM kb_materials m WHERE m.source_kind = 'attachment'
@@ -75,7 +76,7 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<(), St
     })?;
     let now = crate::text::now_iso();
     for id in pdfs {
-        if cancel.load(Ordering::Relaxed) { return Ok(()) }
+        if cancel.load(Ordering::Relaxed) { return Ok(Vec::new()) }
         db.with(|c| {
             let tx = Tx::begin(c)?;
             if let Some(m) = pdf::ensure(&tx, id, &now)? && m.passages == 0 {
@@ -85,7 +86,7 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<(), St
         })?;
     }
     for uid in books {
-        if cancel.load(Ordering::Relaxed) { return Ok(()) }
+        if cancel.load(Ordering::Relaxed) { return Ok(Vec::new()) }
         db.with(|c| {
             let tx = Tx::begin(c)?;
             book(&tx, &uid, &now)?;
@@ -105,7 +106,7 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<(), St
         st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)
     })?;
     for (id, sha) in cuts {
-        if cancel.load(Ordering::Relaxed) { return Ok(()) }
+        if cancel.load(Ordering::Relaxed) { return Ok(Vec::new()) }
         db.with(|c| {
             let tx = Tx::begin(c)?;
             let current = tx.query_row(
@@ -127,14 +128,16 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<(), St
 const SEARCH_SNAPSHOTS: &str = "Sources/Web/search/";
 
 /// 普通事件只遍历受影响的路径。目录事件也处理该目录下已消失的文件。
-pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &AtomicBool) -> Result<(), String> {
+/// 交回没存进、一时读不了的路径，调用方过一会儿再来；文件本身坏的（格式读不出）只打印，等它再变
+pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &AtomicBool) -> Result<Vec<String>, String> {
+    let mut failed = Vec::new();
     let mut files = BTreeSet::new();
     // 名字要和磁盘上的一字不差（只改了大小写的旧名字不算在）
     let mut seen = std::collections::HashMap::new();
     for &rel in paths {
         let mut stack = if crate::sources::real_case(studio, rel, &mut seen) { vec![rel.to_string()] } else { Vec::new() };
         while let Some(rel) = stack.pop() {
-            if cancel.load(Ordering::Relaxed) { return Ok(()) }
+            if cancel.load(Ordering::Relaxed) { return Ok(failed) }
             if let Some(m) = source_metadata(studio, &rel) {
                 if m.is_dir() {
                     let path = studio.root.join(&rel);
@@ -142,6 +145,7 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
                         Ok(entries) => entries,
                         Err(e) => {
                             eprintln!("读不了 {}：{e}", path.display());
+                            if e.kind() != ErrorKind::NotFound { failed.push(rel); }
                             continue;
                         }
                     };
@@ -202,10 +206,11 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
         match files::read(&path, owned.map(|f| f.sha256.as_str())) {
             Ok(parsed) => {
                 if cancel.load(Ordering::Relaxed) { break }
-                db.with(|c| {
+                let saved = db.with(|c| {
                     if let Some(r) = parsed {
                         if let Err(e) = save(c, studio, &r, &rel, old.as_ref(), &now) {
                             eprintln!("原文「{rel}」存不进：{e}");
+                            return Ok(false);
                         }
                     } else if let Some(f) = owned {
                         c.execute("UPDATE kb_files SET missing_at = NULL, modified = ?2 WHERE id = ?1", params![f.id, modified]).map_err(err)?;
@@ -213,13 +218,20 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
                             crate::pdf::store::missing_back(c, &f.sha256)?;
                         }
                     }
-                    Ok(())
+                    Ok(true)
                 })?;
+                if !saved { failed.push(rel); }
             }
-            Err(e) => eprintln!("原文「{rel}」读取失败：{e}"),
+            Err(e) => {
+                eprintln!("原文「{rel}」读取失败：{e}");
+                // 字节都读不出的才值得再来
+                if fs::File::open(&path).and_then(|mut file| file.read(&mut [0])).is_err_and(|e| e.kind() != ErrorKind::NotFound) {
+                    failed.push(rel);
+                }
+            }
         }
     }
-    Ok(())
+    Ok(failed)
 }
 
 /// 存一份读好的文件：一个事务；提交了才删换下来的旧图，没提交删这一轮新写的

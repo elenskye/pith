@@ -131,27 +131,10 @@ pub(crate) fn run(
         ))
     })?;
     let filename = user_path.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;
-    let known = record.get(version).is_some_and(|entry| entry.file == filename);
-    // 另存稿固定用首次认定的留底。
-    let own = if record.get(version).is_some_and(|entry| entry.file == filename && entry.pristine_from.is_some()) {
-        None
-    } else {
-        record::read_pristine(&dir, filename)?
+    let Some(record::Origin { entry, pristine: Some(pristine_bytes), lower: against }) = record::origin(&dir, name, version, filename, &record, cancel)? else {
+        return Err(Rejected::Refused("这一版没有留底，没法读回。".into()));
     };
-    let (pristine_bytes, against) = match own {
-        Some(bytes) => {
-            if !known {
-                record.upsert(record::VersionRecord::recover(version, filename, &bytes, cancel)?);
-            }
-            (bytes, None)
-        }
-        None => {
-            let (entry, bytes, lower) = record::borrowed(&dir, name, version, filename, &record, cancel)?
-                .ok_or_else(|| Rejected::Refused("这一版没有留底，没法读回。".into()))?;
-            record.upsert(entry);
-            (bytes, Some(lower))
-        }
-    };
+    record.upsert(entry);
     let user_bytes = fs::read(&user_path)
         .map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?;
     let original_sha = zotero_import::util::sha256_hex(&pristine_bytes);

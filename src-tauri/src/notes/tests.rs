@@ -865,3 +865,30 @@ fn edits_without_a_rev_still_check_what_they_read() {
     assert!(super::supersede(&dir, &studio, &two.id, &one.id, "pith", None).is_err());
     assert_eq!(disk(&two.path), "外面刚存的");
 }
+
+/// 外部编辑器早就开着原文件，换完才原地写进来：写的是换下来的那份，不能跟着删
+#[test]
+fn a_write_into_the_replaced_file_is_kept() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-late-in-place");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let saved = store(&dir, &studio, Edit::Save(None), &note("甲", "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let path = studio.abs(&saved.path).unwrap();
+    let mut open = fs::OpenOptions::new().write(true).truncate(false).open(&path).unwrap();
+    super::BEFORE_CLEANUP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        use std::io::Write;
+        open.set_len(0).unwrap();
+        open.write_all("编辑器原地存的".as_bytes()).unwrap();
+    })));
+    let out = store(&dir, &studio, Edit::Save(Some(&saved.id)), &note("甲", "## 结论\n改了\n## 依据"), "pith", "", &local);
+    assert!(fs::read_to_string(&path).unwrap().contains("改了"));
+    let kept = fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().path()).find(|p| p != &path).expect("换下来的那份留着");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "编辑器原地存的");
+    assert!(format!("{:?}", out.unwrap_err()).contains(kept.file_name().unwrap().to_str().unwrap()));
+    // 写进去的那一回照常记着、撤得回
+    assert_eq!(log_list(&studio, 100).unwrap().len(), 2);
+}

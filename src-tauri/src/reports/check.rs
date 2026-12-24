@@ -55,8 +55,10 @@ pub(crate) struct Origin {
     pub(crate) at: String,
 }
 
-/// 多出来的引用只提醒（终稿也该补），不算要改的
+/// 只提醒、不算要改的：多出来的引用（终稿也该补）、建提交稿以后变了的数（重新通读）
 const ADDED: &str = "cite_added";
+const MOVED: &str = "moved";
+const REMINDERS: [&str; 2] = [ADDED, MOVED];
 /// 对照基准才有、要改的几种
 const AGAINST: [&str; 4] = ["lost", "extra", "paragraph", "frozen"];
 
@@ -66,17 +68,17 @@ impl Checked {
         let count = |kind: &str| self.counts.get(kind).copied().unwrap_or_default();
         let clean = self.base.is_some() && AGAINST.iter().all(|kind| count(kind) == 0);
         let mut out = self.base.as_ref().map(|base| format!("对照 {}，{} 建。\n", base.from, crate::text::local_day(&base.at))).unwrap_or_default();
-        out.push_str(&match self.total - count(ADDED) {
+        out.push_str(&match self.total - REMINDERS.iter().map(|kind| count(kind)).sum::<usize>() {
             0 if clean => "没有发现数字上的问题，对照基准也没有问题。".to_string(),
             0 => "没有发现数字上的问题。".to_string(),
             n => {
-                let counts: Vec<String> = self.counts.iter().filter(|(kind, _)| **kind != ADDED)
+                let counts: Vec<String> = self.counts.iter().filter(|(kind, _)| !REMINDERS.contains(kind))
                     .map(|(kind, n)| format!("{} {n}", numbers::kind_name(kind))).collect();
                 format!("{n} 处要看：{}。{}", counts.join("、"), if clean { "对照基准没有问题。" } else { "" })
             }
         });
-        if count(ADDED) > 0 {
-            out.push_str(&format!("另有{} {} 处，只是提醒，不算错。", numbers::kind_name(ADDED), count(ADDED)));
+        for kind in REMINDERS.into_iter().filter(|kind| count(kind) > 0) {
+            out.push_str(&format!("另有{} {} 处，只是提醒，不算错。", numbers::kind_name(kind), count(kind)));
         }
         for finding in &self.findings {
             let quote = if finding.excerpt.is_empty() { String::new() } else { format!("原文：{}", finding.excerpt) };
@@ -205,7 +207,7 @@ fn unread(dir: &Path, name: &str) -> Option<String> {
 }
 
 /// 对照时一并说的：终稿、数据后来变没变，术语写没写。`filler` 填过一遍稿子
-fn since_base(studio: &Studio, opened: &Opened, data: &Data, filler: &Filler<'_>, notices: &mut Vec<String>) {
+fn since_base(studio: &Studio, opened: &Opened, data: &Data, filler: &Filler<'_>, findings: &mut Vec<Finding>, notices: &mut Vec<String>) {
     let base = &opened.base;
     let day = crate::text::local_day(&base.at);
     if let Ok((name, dir)) = report_folder(studio, &base.from, false)
@@ -226,8 +228,12 @@ fn since_base(studio: &Studio, opened: &Opened, data: &Data, filler: &Filler<'_>
         && then.sha256 != now.sha256
     {
         let moved = moved(opened, &filler.used, &filler.lost);
-        let moved = if moved.is_empty() { "稿子用到的数都没变。".into() } else { format!("{}，请重新通读。", moved.join("、")) };
-        notices.push(format!("数据文件和建提交稿时的不一样了（{}）：{moved}", now.path));
+        let said = if moved.is_empty() { "稿子用到的数都没变".into() } else { format!("稿子用到的数变了 {} 个，逐条在「数据变过」里，请重新通读", moved.len()) };
+        notices.push(format!("数据文件和建提交稿时的不一样了（{}）：{said}。", now.path));
+        // 逐条进结果，多了能翻页
+        findings.extend(moved.into_iter().map(|message| Finding {
+            kind: MOVED, file: now.path.clone(), line: 0, excerpt: String::new(), message: format!("{message}。"), key: None, expect: None, write: None,
+        }));
     }
     if base.terms.is_empty() {
         notices.push("基准的大纲头里没写「术语」，没核对术语有没有丢。".into());
@@ -289,7 +295,7 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
             findings.splice(..0, wrong);
             findings.extend(added);
             notices.extend(found.notices);
-            since_base(studio, &base, &data, &filler, &mut notices);
+            since_base(studio, &base, &data, &filler, &mut findings, &mut notices);
             origin = Some(Origin { from: base.base.from, at: base.base.at });
         }
     }
@@ -340,9 +346,13 @@ fn outdated(dir: &Path, name: &str, data: &Data, findings: &mut Vec<Finding>, no
             return None;
         }
     };
-    // 站主另存的那版没有记录：数是从更低的那一版来的
-    let entry = record.versions.iter().filter(|entry| entry.version <= latest).max_by_key(|entry| entry.version);
-    let Some(entry) = entry else {
+    let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    // 站主另存的那版没有记录：数是从原稿来的，原稿照读回的认法
+    let Ok(origin) = record::origin(dir, name, latest, &file, &record, &Cancel::default()) else {
+        notices.push(format!("找不准 v{latest} 的原稿，没和数据比。"));
+        return None;
+    };
+    let Some(entry) = origin.map(|origin| origin.entry).filter(|entry| !entry.typeset_at.is_empty()) else {
         if data.ready().is_some() {
             notices.push(format!("v{latest} 没有排版记录，没法比是不是旧数据。"));
         }
@@ -354,8 +364,8 @@ fn outdated(dir: &Path, name: &str, data: &Data, findings: &mut Vec<Finding>, no
         }
         return None;
     };
-    if entry.version < latest {
-        notices.push(format!("v{latest} 是另存的，照 v{} 用的数据比。", entry.version));
+    if let Some(from) = &entry.pristine_from {
+        notices.push(format!("v{latest} 是另存的，照 {from} 用的数据比。"));
     }
     let Some(now) = data.ready() else {
         if matches!(data, Data::None) {
@@ -364,7 +374,6 @@ fn outdated(dir: &Path, name: &str, data: &Data, findings: &mut Vec<Finding>, no
         return Some(latest);
     };
     if now.sha256 != used.sha256 {
-        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         for (slot, old) in &used.filled {
             let key = slot.strip_suffix("|值").unwrap_or(slot);
             let new = metrics::shown_now(&now.metrics, slot);

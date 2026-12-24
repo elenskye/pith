@@ -465,15 +465,13 @@ fn touch(studio: &Studio, send: &mpsc::Sender<Message>, rel: &str) {
 fn a_batch_survives_a_failing_journal() {
     let (_dir, state, studio, send, changes, handle) = worker("studio-watch-log-error");
     let (log, aside) = (studio.root.join(".pith/log.jsonl"), studio.root.join(".pith/log-aside"));
-    let had = log.exists();
-    if had { fs::rename(&log, &aside).unwrap(); }
+    if log.exists() { fs::rename(&log, &aside).unwrap(); }
     fs::create_dir_all(&log).unwrap();
     fs::create_dir_all(studio.notes()).unwrap();
     fs::write(studio.notes().join("补记.md"), "日志坏着的时候写进来的笔记").unwrap();
     touch(&studio, &send, "Notes/补记.md");
     let early = heard(&changes, "studio-changed", DEBOUNCE * 2);
     fs::remove_dir(&log).unwrap();
-    if had { fs::rename(&aside, &log).unwrap(); }
     let again = heard(&changes, "studio-changed", Duration::from_secs(15));
     send.send(Message::Stop).unwrap();
     handle.join().unwrap();
@@ -511,6 +509,28 @@ fn a_sources_batch_survives_a_failing_sync() {
     assert_eq!(missing(), 1);
 }
 
+/// 只有几份没存进：那几份自己再来，不用等文件再变
+#[test]
+fn a_source_that_was_not_saved_is_tried_again() {
+    let (_dir, state, studio, send, changes, handle) = worker("studio-watch-source-unsaved");
+    while changes.recv_timeout(DEBOUNCE * 2).is_ok() {}
+    let sql = |sql: &str| state.with_db(|c| c.execute_batch(sql).map_err(|e| e.to_string())).unwrap();
+    let rows = || state.with_db(|c| c.query_row("SELECT COUNT(*) FROM kb_files", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())).unwrap();
+    sql("CREATE TRIGGER stuck BEFORE INSERT ON kb_files BEGIN SELECT RAISE(FAIL, '写不进'); END");
+    fs::create_dir_all(studio.sources()).unwrap();
+    fs::write(studio.sources().join("a.md"), "# 原文\n\n一段话。").unwrap();
+    touch(&studio, &send, "Sources/a.md");
+    let first = heard(&changes, "source-layer-synced", Duration::from_secs(10));
+    let before = rows();
+    sql("DROP TRIGGER stuck");
+    let again = heard(&changes, "source-layer-synced", Duration::from_secs(15));
+    send.send(Message::Stop).unwrap();
+    handle.join().unwrap();
+    first.unwrap();
+    again.unwrap();
+    assert_eq!((before, rows()), (0, 1));
+}
+
 /// 写锁报错（不是有人占着）的那一批留着，好了自己补上，不用等文件再变
 #[test]
 fn a_batch_survives_a_failing_write_lock() {
@@ -523,8 +543,8 @@ fn a_batch_survives_a_failing_write_lock() {
     fs::write(studio.notes().join("补上.md"), "写锁坏着的时候写进来的笔记").unwrap();
     touch(&studio, &send, "Notes/补上.md");
     assert!(heard(&changes, "studio-changed", DEBOUNCE * 2).is_err());
+    // 不放回原来的：线程随时可能重试、自己建一个
     fs::remove_file(&pith).unwrap();
-    fs::rename(&aside, &pith).unwrap();
     let again = heard(&changes, "studio-changed", Duration::from_secs(15));
     send.send(Message::Stop).unwrap();
     handle.join().unwrap();

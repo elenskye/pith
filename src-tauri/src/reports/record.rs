@@ -321,33 +321,72 @@ fn fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<String, Rejected> {
         }))
 }
 
-/// `file`（第 `version` 版）往下最近的一份留底：（版本号, 文件名）。同名的优先
+/// `file`（第 `version` 版）是从哪份留底来的：（版本号, 文件名）。先找同名更低的，再找别的名字同号的、更低的；
+/// 几份同样像、又分不出哪份登记过，就退回
 fn lower_pristine(dir: &Path, names: Names<'_>, version: u64, file: &str) -> Result<Option<(u64, String)>, Rejected> {
     let Some(pristine) = pristine_dir(dir)? else { return Ok(None) };
+    let called = |file: &Path| split_version(file).map(|(name, _)| name.to_string());
+    let own = called(Path::new(file));
     let read = || -> io::Result<_> {
-        let called = |file: &Path| split_version(file).map(|(name, _)| name.to_string());
-        let own = called(Path::new(file));
-        let mut best: Option<((bool, u64, bool), String)> = None;
+        let mut found = Vec::new();
         for entry in fs::read_dir(&pristine)? {
             let entry = entry?;
             let path = entry.path();
-            // 新旧两个名字各有一份同号的：认记录里的
-            if let Some(rank) = names.number(&path).filter(|&v| v < version).map(|v| (called(&path) == own, v, names.recorded(v, &path)))
-                && best.as_ref().is_none_or(|(b, _)| rank > *b)
+            let same = called(&path) == own;
+            if let Some(v) = names.number(&path).filter(|&v| v < version || v == version && !same)
                 && entry.file_type()?.is_file()
                 && let Some(file) = path.file_name().and_then(|s| s.to_str())
             {
-                best = Some((rank, file.to_string()));
+                found.push(((same, v, names.recorded(v, &path)), file.to_string()));
             }
         }
-        Ok(best.map(|((_, v, _), file)| (v, file)))
+        Ok(found)
     };
-    read().map_err(|_| Rejected::Failed("读不了报告留底。".into()))
+    let mut found = read().map_err(|_| Rejected::Failed("读不了报告留底。".into()))?;
+    found.sort();
+    let best = found.pop();
+    if let (Some((a, one)), Some((b, other))) = (&best, found.last())
+        && a == b
+    {
+        return Err(Rejected::Refused(format!("{file} 的原稿可能是 {other}，也可能是 {one}，定不了；改成原稿的名字、更高的版号再来。")));
+    }
+    Ok(best.map(|((_, v, _), file)| (v, file)))
 }
 
-/// 这一版没有留底、更低的版本有（站主另存为、手放的更高版号）：借最近那一版的留底和章节段号当原样，
-/// 交回（这一版的记录, 借来的留底, 借的哪一版）。整份报告都没有留底（早先排的旧稿）交回 `None`
-pub(super) fn borrowed(
+/// 一份成品 Word 是从哪来的
+pub(super) struct Origin {
+    pub(super) entry: VersionRecord,
+    /// 当原样的留底；登记过、留底丢了的没有
+    pub(super) pristine: Option<Vec<u8>>,
+    /// 留底是借哪一版的
+    pub(super) lower: Option<u64>,
+}
+
+/// 认第 `version` 版 `filename` 的记录和原样：读回、排版前核对、比旧数据都照这一处。没登记也没有留底（早先排的旧稿）是 `None`
+pub(super) fn origin(
+    dir: &Path, name: &str, version: u64, filename: &str, record: &Record, cancel: &Cancel,
+) -> Result<Option<Origin>, Rejected> {
+    let known = record.get(version).filter(|entry| entry.file == filename);
+    // 另存稿固定用首次认定的留底
+    if known.is_none_or(|entry| entry.pristine_from.is_none())
+        && let Some(pristine) = read_pristine(dir, filename)?
+    {
+        let entry = known.cloned().map_or_else(|| VersionRecord::recover(version, filename, &pristine, cancel), Ok)?;
+        return Ok(Some(Origin { entry, pristine: Some(pristine), lower: None }));
+    }
+    if let Some((entry, pristine, lower)) = borrowed(dir, name, version, filename, record, cancel)? {
+        return Ok(Some(Origin { entry, pristine: Some(pristine), lower: Some(lower) }));
+    }
+    // 这个号登记的是别的名字、留底又不在：不是没有记录的旧稿
+    if known.is_none() && let Some(other) = record.get(version) {
+        return Err(Rejected::Refused(format!("{filename} 找不到原稿的留底（v{version} 登记的是 {}），请站主核对后挪走。", other.file)));
+    }
+    Ok(known.map(|entry| Origin { entry: entry.clone(), pristine: None, lower: None }))
+}
+
+/// 这一版没有留底、别的有（站主另存为、手放的更高版号）：借 [`lower_pristine`] 那一版的留底和章节段号当原样，
+/// 交回（这一版的记录, 借来的留底, 借的哪一版）。没得借交回 `None`
+fn borrowed(
     dir: &Path, name: &str, version: u64, filename: &str, record: &Record, cancel: &Cancel,
 ) -> Result<Option<(VersionRecord, Vec<u8>, u64)>, Rejected> {
     let known = record.get(version).filter(|entry| entry.file == filename);
@@ -355,7 +394,7 @@ pub(super) fn borrowed(
         && let Some(file) = &entry.pristine_from
     {
         let lower = split_version(Path::new(file)).map(|(_, v)| v)
-            .filter(|&v| v < version && !file.contains(['/', '\\']))
+            .filter(|&v| (v < version || v == version && file != filename) && !file.contains(['/', '\\']))
             .ok_or_else(|| Rejected::Failed("另存稿的留底记录有误。".into()))?;
         return Ok(read_pristine(dir, file)?.map(|bytes| (entry.clone(), bytes, lower)));
     }
@@ -388,24 +427,8 @@ pub(super) fn check_before_typeset(
         return Err(Rejected::Locked(version));
     }
     let filename = path.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;
-    let own = read_pristine(dir, filename)?;
-    let known = record.get(version).is_some_and(|entry| entry.file == filename);
-    let original = match own {
-        Some(pristine) => {
-            if !known {
-                record.upsert(VersionRecord::recover(version, filename, &pristine, cancel)?);
-            }
-            Some(pristine)
-        }
-        None => match borrowed(dir, name, version, filename, record, cancel)? {
-            Some((entry, bytes, _)) => {
-                record.upsert(entry);
-                Some(bytes)
-            }
-            None if !known => return Ok(()),
-            None => None,
-        },
-    };
+    let Some(Origin { entry, pristine: original, .. }) = origin(dir, name, version, filename, record, cancel)? else { return Ok(()) };
+    record.upsert(entry);
     let entry = record.get_mut(version).unwrap();
     let bytes = fs::read(&path)
         .map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?;
@@ -482,10 +505,10 @@ pub(super) fn retire(data: &Path, dir: &Path, filename: &str, version: u64) -> R
             borrowed = true;
         }
     }
-    // 没登记的更高另存稿也可能靠这份
+    // 没登记的另存稿也可能靠这份
     for (v, path) in version_files(dir, names).map_err(said)? {
         let Some(file) = path.file_name().and_then(|s| s.to_str()) else { continue };
-        borrowed = borrowed || v > version && !names.recorded(v, &path) && read_pristine(dir, file).map_err(said)?.is_none()
+        borrowed = borrowed || (v > version || v == version && file != filename) && !names.recorded(v, &path) && read_pristine(dir, file).map_err(said)?.is_none()
             && lower_pristine(dir, names, v, file).map_err(said)?.is_some_and(|(_, file)| file == filename);
     }
     if !borrowed {

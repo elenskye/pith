@@ -648,18 +648,24 @@ fn typeset_lists_numbers_that_moved_since_the_base() {
     assert!(check(&studio, SUB).notices.iter().any(|n| n.contains("数据文件和建提交稿时的不一样") && n.contains("没变")));
     put(&file, metrics(0.5, 2.0));
     let word = typeset(&studio, SUB, TEMPLATE, &Cancel::new()).unwrap();
-    let said = moved(&word.reminders);
-    assert_eq!(said.len(), 1, "{:?}", word.reminders);
-    assert!(said[0].contains("「k1」从「1」变成「1.5」") && said[0].contains("7 个") && said[0].contains("重新通读"), "{said:?}");
-    assert!(!said[0].contains("k6") && !said[0].contains("same") && !said[0].contains("unused"), "{said:?}");
-    assert_eq!(moved(&word.notices), said);
+    let told = moved(&word.reminders);
+    assert_eq!(told.len(), 1, "{:?}", word.reminders);
+    assert!(told[0].contains("「k1」从「1」变成「1.5」") && told[0].contains("7 个") && told[0].contains("重新通读"), "{told:?}");
+    assert!(!told[0].contains("k6") && !told[0].contains("same") && !told[0].contains("unused"), "{told:?}");
+    assert_eq!(moved(&word.notices), told);
     let found = check(&studio, SUB);
-    assert!(found.notices.iter().any(|n| n.contains("数据文件和建提交稿时的不一样") && n.contains("「k1」从「1」变成「1.5」") && n.contains("「k7」从「7」变成「7.5」")), "{:?}", found.notices);
+    let said = |found: &check::Checked| found.findings.iter().filter(|f| f.kind == "moved").map(|f| f.message.clone()).collect::<Vec<_>>();
+    let all = said(&found);
+    assert!(all.len() == 7 && all[0].contains("「k1」从「1」变成「1.5」") && all[6].contains("「k7」从「7」变成「7.5」"), "{all:?}");
+    assert!(found.notices.iter().any(|n| n.contains("数据文件和建提交稿时的不一样") && n.contains("7 个") && !n.contains("没变")), "{:?}", found.notices);
+    // 只是提醒，不算要改的
+    assert!(found.text().contains("没有发现数字上的问题") && found.text().contains("数据变过 7 处"), "{}", found.text());
     // 用到的键没了、成了模拟数据：不能说没变
     put(&file, metrics(0.0, 1.0).replace(r#""k1": {"value": 1}, "#, "").replace(r#""k2": {"value": 2}"#, r#""k2": {"value": 2, "simulated": true}"#));
     let found = check(&studio, SUB);
-    let said = found.notices.iter().find(|n| n.contains("数据文件和建提交稿时的不一样")).unwrap();
-    assert!(said.contains("「k1」原来是「1」，现在的数据里没有") && said.contains("「k2」原来是「2」，现在是模拟数据") && !said.contains("没变") && !said.contains("k3"), "{said}");
+    let all = said(&found);
+    assert!(all.len() == 2 && all[0].contains("「k1」原来是「1」，现在的数据里没有") && all[1].contains("「k2」原来是「2」，现在是模拟数据"), "{all:?}");
+    assert!(!found.notices.iter().any(|n| n.contains("没变")));
     put(&file, metrics(0.5, 2.0));
     // 终稿自己排不提
     assert!(moved(&typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().reminders).is_empty());
