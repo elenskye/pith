@@ -1,9 +1,12 @@
 //! 按章排版报告，Word 每次另存一版；排版后留底并记指纹，支持读回站主改动。
+mod against;
+mod base;
 mod bib_match;
 pub(crate) mod bibtex;
 pub(crate) mod check;
 mod cite;
 pub(crate) mod data;
+pub(crate) mod fork;
 mod layout;
 mod metrics;
 mod numbers;
@@ -19,6 +22,8 @@ mod tests_bibtex;
 mod tests_bibtex_match;
 #[cfg(test)]
 mod tests_bibtex_refs;
+#[cfg(test)]
+mod tests_fork;
 #[cfg(test)]
 mod tests_metrics;
 
@@ -265,8 +270,8 @@ fn typeset_inner(
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
     let layout::Manuscript {
         sections, title, fields, format_notes, chapter_hashes,
-        citations, mut notices, mut warnings, data, numbers, mut reminders,
-    } = layout::manuscript(studio, scope, &root, name, &props, &mut options.media, &mut problems);
+        citations, mut notices, mut warnings, data, numbers, mut reminders, ..
+    } = layout::manuscript(studio, scope, &root, &base::title(&dir, name), &props, &mut options.media, &mut problems);
     let mut doc = Doc::default();
     let english = props.get("PithLang").is_some_and(|s| s == "en");
     if english {
@@ -408,6 +413,10 @@ fn typeset_inner(
     let unbound = check::reminders(&numbers);
     notices.extend(unbound.iter().cloned());
     reminders.extend(unbound);
+    if let Some(reminder) = check::base_reminder(&root) {
+        notices.push(reminder.clone());
+        reminders.push(reminder);
+    }
     record::publish(&dir, &bytes, &record, entry, cancel)?;
     let out = Typeset {
         path: format!("Reports/{name}/{filename}"),

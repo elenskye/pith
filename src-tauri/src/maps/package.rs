@@ -24,9 +24,9 @@ use crate::Studio;
 use crate::notes::{self, LogEntry, WriteGuard};
 use crate::project::undo::{self, Undone};
 
-const MAX_ENTRIES: usize = 20_000;
-const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
-const MAX_FILE: u64 = 200 * 1024 * 1024;
+pub(crate) const MAX_ENTRIES: usize = 20_000;
+pub(crate) const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 200 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Default, PartialEq)]
 pub struct ImportRow {

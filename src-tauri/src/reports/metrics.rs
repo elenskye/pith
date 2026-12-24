@@ -458,6 +458,7 @@ pub(super) struct Loaded {
     pub(super) path: String,
     pub(super) sha256: String,
     pub(super) metrics: Metrics,
+    pub(super) bytes: Vec<u8>,
 }
 
 impl Data {

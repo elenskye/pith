@@ -75,6 +75,11 @@ pub(crate) fn kind_name(kind: &str) -> &'static str {
         "miscopied" => "抄错",
         "swapped" => "张冠李戴",
         "outdated" => "旧数据",
+        "lost" => "少了",
+        "extra" => "多了",
+        "cite_added" => "多出的引用",
+        "paragraph" => "段落对不上",
+        "frozen" => "不该改的改了",
         _ => "",
     }
 }

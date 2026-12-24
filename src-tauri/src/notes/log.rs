@@ -548,6 +548,8 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
         crate::decks::undo(data, studio, entry, &mut log)?
     } else if entry.kind == "report" && entry.action == "typeset" {
         crate::reports::undo_typeset(data, studio, entry)?
+    } else if entry.kind == "report" && entry.action == "fork" {
+        crate::reports::fork::undo(data, studio, entry)?
     } else {
         undo::undo(data, Some(studio), round, false)?
     };

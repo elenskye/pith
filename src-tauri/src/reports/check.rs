@@ -1,22 +1,27 @@
-//! `pith_report_check`：核对一份报告的数字，只读。不拿报告锁（拿锁会建 `.pith/`），不写、不改名任何文件，不调模型。
+//! `pith_report_check`：核对一份报告的数字；提交稿另外对照建它时的基准。只读。不拿报告锁（拿锁会建 `.pith/`），不写、不改名任何文件，不调模型。
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 
 use serde::Serialize;
 
 use crate::Studio;
 
+use super::against;
+use super::base::{self, Base, Opened};
 use super::data::DataScope;
 use super::layout::{self, OUTLINE, REFERENCES};
 use super::metrics::{self, Data, Filler, Masked};
 use super::numbers::{self, Finding};
-use super::{Problem, Rejected, newest, record, report_folder};
+use super::{Problem, Rejected, fork, newest, record, report_folder};
 
 /// 一次最多交回几条
 const MOST: usize = 100;
 /// 排版结果里附几条手写数字
 const REMIND: usize = 5;
+/// 终稿后来改过的文件最多列几个
+const DRIFTED: usize = 8;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Checked {
@@ -27,6 +32,9 @@ pub(crate) struct Checked {
     /// 拿来比数据的那一版 Word
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<u64>,
+    /// 提交稿拿来对照的基准；不是提交稿、基准坏了是空
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) base: Option<Origin>,
     pub(crate) total: usize,
     pub(crate) truncated: bool,
     /// 每种几条
@@ -35,16 +43,35 @@ pub(crate) struct Checked {
     pub(crate) notices: Vec<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub(crate) struct Origin {
+    /// `Reports/<名>`
+    pub(crate) from: String,
+    pub(crate) at: String,
+}
+
+/// 多出来的引用只提醒（终稿也该补），不算要改的
+const ADDED: &str = "cite_added";
+/// 对照基准才有、要改的几种
+const AGAINST: [&str; 4] = ["lost", "extra", "paragraph", "frozen"];
+
 impl Checked {
     /// 给模型看的字
     pub(crate) fn text(&self) -> String {
-        let mut out = match self.total {
+        let count = |kind: &str| self.counts.get(kind).copied().unwrap_or_default();
+        let clean = self.base.is_some() && AGAINST.iter().all(|kind| count(kind) == 0);
+        let mut out = match self.total - count(ADDED) {
+            0 if clean => "没有发现数字上的问题，对照基准也没有问题。".to_string(),
             0 => "没有发现数字上的问题。".to_string(),
             n => {
-                let counts: Vec<String> = self.counts.iter().map(|(kind, n)| format!("{} {n}", numbers::kind_name(kind))).collect();
-                format!("{n} 处要看：{}。", counts.join("、"))
+                let counts: Vec<String> = self.counts.iter().filter(|(kind, _)| **kind != ADDED)
+                    .map(|(kind, n)| format!("{} {n}", numbers::kind_name(kind))).collect();
+                format!("{n} 处要看：{}。{}", counts.join("、"), if clean { "对照基准没有问题。" } else { "" })
             }
         };
+        if count(ADDED) > 0 {
+            out.push_str(&format!("另有{} {} 处，只是提醒，不算错。", numbers::kind_name(ADDED), count(ADDED)));
+        }
         for finding in &self.findings {
             let quote = if finding.excerpt.is_empty() { String::new() } else { format!("原文：{}", finding.excerpt) };
             out.push_str(&format!("\n- [{}] {}{}{quote}", numbers::kind_name(finding.kind), place(&finding.file, finding.line), finding.message));
@@ -78,6 +105,72 @@ pub(super) fn reminders(found: &[Finding]) -> Vec<String> {
     std::iter::once(head).chain(found.iter().take(REMIND).map(|f| format!("{}{}", place(&f.file, f.line), f.message))).collect()
 }
 
+/// 稿子现在的字：大纲、参考文献、各章照先后
+struct Draft {
+    outline: Option<String>,
+    references: Option<String>,
+    chapters: Vec<(String, String)>,
+}
+
+/// 和基准不一样的地方
+fn against_base(dir: &Path, draft: &Draft, base: &Opened) -> against::Compared {
+    let now = against::Side {
+        outline: draft.outline.as_deref(),
+        references: draft.references.as_deref(),
+        chapters: draft.chapters.iter().map(|(file, md)| (file.as_str(), md.as_str())).collect(),
+    };
+    let mut out = against::compare(&base.side(), &now, &base.base.terms);
+    for (file, sha256) in base.base.files.iter().filter(|(file, _)| !base.base.is_text(file)) {
+        let message = match base::sha(&dir.join(file)) {
+            Some(now) if now == *sha256 => continue,
+            Some(_) => "和基准里的不是同一张图，换回原来的。",
+            None => "基准里有这张图，现在没了，放回来。",
+        };
+        out.findings.push(Finding {
+            kind: "frozen", file: file.clone(), line: 0, excerpt: String::new(), message: message.into(), key: None, expect: None, write: None,
+        });
+    }
+    out
+}
+
+/// 排提交稿时的提醒：对照基准有几处要改。不是提交稿、都对得上是 `None`
+pub(super) fn base_reminder(root: &Path) -> Option<String> {
+    let base = match base::open(root)? {
+        Ok(base) => base,
+        Err(why) => return Some(format!("{why}。")),
+    };
+    let mut problems = Vec::new();
+    let outline = layout::read_optional(root, OUTLINE, "layout", &mut problems);
+    let references = layout::read_optional(root, REFERENCES, "cite", &mut problems);
+    let chapters = layout::outline(root, outline.as_deref(), &mut problems).chapters()
+        .filter_map(|(file, path)| Some((file.to_string(), fs::read_to_string(path).ok()?))).collect();
+    let found = against_base(root, &Draft { outline, references, chapters }, &base);
+    let count = found.findings.iter().filter(|finding| finding.kind != ADDED).count();
+    (count > 0).then(|| format!("对照基准有 {count} 处要改，用 pith_report_check 看。"))
+}
+
+/// 对照时一并说的：终稿、数据后来变没变，术语写没写
+fn since_base(studio: &Studio, base: &Base, data: &Data, notices: &mut Vec<String>) {
+    let day = base.at.get(..10).unwrap_or(&base.at);
+    match fork::drifted(studio, base) {
+        None => notices.push(format!("终稿 {} 不在了，照 {day} 的基准比。", base.from)),
+        Some(files) if !files.is_empty() => {
+            let more = if files.len() > DRIFTED { format!(" 等 {} 个文件", files.len()) } else { String::new() };
+            let files = files[..files.len().min(DRIFTED)].join("、");
+            notices.push(format!("终稿 {} 在 {day} 以后改过：{files}{more}。这里照旧拿基准比，要跟上得自己挪过来。", base.from));
+        }
+        Some(_) => {}
+    }
+    if let (Some(used), Some(now)) = (&base.data, data.ready())
+        && used.sha256 != now.sha256
+    {
+        notices.push(format!("数据文件和建提交稿时的不一样了：{}。", now.path));
+    }
+    if base.terms.is_empty() {
+        notices.push("基准的大纲头里没写「术语」，没核对术语有没有丢。".into());
+    }
+}
+
 pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str) -> Result<Checked, Rejected> {
     let (name, dir) = report_folder(studio, folder, false)?;
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
@@ -88,14 +181,16 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str) -> Result<Ch
     let outline_md = layout::read_optional(&root, OUTLINE, "layout", &mut problems);
     let outline = layout::outline(&root, outline_md.as_deref(), &mut problems);
     let data = outline.load_data(studio, scope, &mut problems);
-    if let Some(refs) = layout::read_optional(&root, REFERENCES, "cite", &mut problems) {
-        metrics::forbid(&refs, 1, REFERENCES, "参考文献里", &mut problems);
-        take(&mut problems, &mut findings, &mut notices, REFERENCES, &refs);
+    let refs = layout::read_optional(&root, REFERENCES, "cite", &mut problems);
+    if let Some(refs) = &refs {
+        metrics::forbid(refs, 1, REFERENCES, "参考文献里", &mut problems);
+        take(&mut problems, &mut findings, &mut notices, REFERENCES, refs);
     }
     take(&mut problems, &mut findings, &mut notices, OUTLINE, outline_md.as_deref().unwrap_or_default());
 
     let names = data.ready().map(|loaded| numbers::Names::new(&loaded.metrics));
     let mut filler = Filler::new(&data);
+    let mut chapters = Vec::new();
     for (file, path) in outline.chapters() {
         let Ok(md) = fs::read_to_string(path) else {
             notices.push(format!("读不了 {file}，没核对。"));
@@ -111,11 +206,28 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str) -> Result<Ch
         }
         here.sort_by_key(|finding| finding.line);
         findings.extend(here);
+        chapters.push((file.to_string(), md));
     }
     if matches!(data, Data::None) {
         notices.push("大纲.md 的头里没写「数据」，没有数据可对。".into());
     }
     let version = outdated(&dir, name, &data, &mut findings, &mut notices);
+
+    let mut origin = None;
+    match base::open(&root) {
+        None => {}
+        Some(Err(why)) => notices.push(format!("{why}。")),
+        Some(Ok(base)) => {
+            let found = against_base(&root, &Draft { outline: outline_md, references: refs, chapters }, &base);
+            // 对不上基准的在前；只提醒的在最后，列不下时先省它
+            let (added, wrong): (Vec<_>, Vec<_>) = found.findings.into_iter().partition(|finding| finding.kind == ADDED);
+            findings.splice(..0, wrong);
+            findings.extend(added);
+            notices.extend(found.notices);
+            since_base(studio, &base.base, &data, &mut notices);
+            origin = Some(Origin { from: base.base.from, at: base.base.at });
+        }
+    }
 
     let mut counts = BTreeMap::new();
     for finding in &findings {
@@ -126,7 +238,7 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str) -> Result<Ch
     Ok(Checked {
         folder: format!("Reports/{name}"),
         data: data.ready().map(|loaded| loaded.path.clone()),
-        version, total, truncated: total > MOST, counts, findings, notices,
+        version, base: origin, total, truncated: total > MOST, counts, findings, notices,
     })
 }
 
@@ -144,7 +256,7 @@ fn take(problems: &mut Vec<Problem>, findings: &mut Vec<Finding>, notices: &mut 
 }
 
 /// 最新一版 Word 填的数和现在的数据比。交回比的是哪一版
-fn outdated(dir: &std::path::Path, name: &str, data: &Data, findings: &mut Vec<Finding>, notices: &mut Vec<String>) -> Option<u64> {
+fn outdated(dir: &Path, name: &str, data: &Data, findings: &mut Vec<Finding>, notices: &mut Vec<String>) -> Option<u64> {
     let (latest, path) = match newest(dir, name) {
         Ok(found) => found?,
         Err(_) => {

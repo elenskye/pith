@@ -162,8 +162,14 @@ fn exact_case(studio: &Studio, rel: &str, seen: &mut HashMap<PathBuf, Vec<String
     Ok(true)
 }
 
+/// 这个路径在一份提交稿里（`Reports/<名>/.pith/base.json` 是实际文件）：内容和终稿几乎一样，整个不收，按路径照样读得到
+fn in_submission(studio: &Studio, rel: &str) -> io::Result<bool> {
+    let Some(name) = rel.strip_prefix("Reports/").and_then(|rest| rest.split('/').next()) else { return Ok(false) };
+    Ok(current(studio, &format!("Reports/{name}/.pith/base.json"))?.is_some_and(|(_, meta)| meta.is_file()))
+}
+
 pub(crate) fn collect(studio: &Studio, rel: &str, files: &mut BTreeMap<String, (PathBuf, fs::Metadata)>) -> io::Result<()> {
-    if !visible(rel) || files.contains_key(rel) {
+    if !visible(rel) || files.contains_key(rel) || in_submission(studio, rel)? {
         return Ok(());
     }
     let Some((path, meta)) = current(studio, rel)? else { return Ok(()) };
@@ -417,7 +423,8 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_links WHERE path = ?1", [&rel]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_files WHERE rowid = ?1", [before.rowid]).map_err(err)?;
-        if (external || reset) && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !renamed_old.contains(&rel) {
+        // 变成提交稿的文件还在，不记成删掉
+        if (external || reset) && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !renamed_old.contains(&rel) && !in_submission(studio, &rel).map_err(err)? {
             let own = crate::studio_watch::self_write(studio, &rel, None);
             went.push(Seen { kind: logged(&before.kind), title: before.title, note: before.note, hash: before.hash, fresh: true, own, path: rel });
         }

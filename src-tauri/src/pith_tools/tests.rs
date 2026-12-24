@@ -399,7 +399,7 @@ fn checkable(specs: &[engine_core::tool::ToolSpec]) -> Vec<engine_core::tool::To
 
 #[test]
 fn report_write_creates_updates_and_undoes_one_markdown() {
-    let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates", "pith_report_check", "pith_report_bibtex"]
+    let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates", "pith_report_check", "pith_report_bibtex", "pith_report_fork"]
         .into_iter()
         .map(|name| spec(name).unwrap().clone())
         .collect();
@@ -483,7 +483,7 @@ fn report_check_reads_registered_projects_only_on_this_mac() {
     let check_spec = spec("pith_report_check").unwrap();
     engine_core::tool::check_all(std::slice::from_ref(check_spec), &["pith_report_check"]).unwrap();
     // 单件预算（工具规范）：按需加载的不过 1000 token
-    for spec in [check_spec, spec("pith_report_typeset").unwrap()] {
+    for spec in [check_spec, spec("pith_report_typeset").unwrap(), spec("pith_report_fork").unwrap()] {
         let shown = spec.render(engine_core::tool::Detail::Full);
         let weight = engine_core::tool::estimate(&json!({"name": shown.name, "description": shown.description, "parameters": shown.params}).to_string());
         assert!(weight <= 1000, "{} 单件超预算：{weight}", spec.name);
