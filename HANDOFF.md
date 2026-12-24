@@ -2,41 +2,35 @@
 
 > 每轮开发结束更新（`CLAUDE.md` 规则 1）。只写当前状态：做过的看 `ROADMAP.md` 和 git，规矩在 `docs/`。要站主验收的在云端画布（`CLAUDE.md` 规则 3）。
 
-## 现在（2026-12-24，第 2 期没收尾，中途停下）
+## 现在（2026-12-24）
 
-3.7.0 第 2 期的代码都写完、合在分支 `v370-p2`（worktree `.claude/worktrees/p2`），**还没合回 `main`**。正式版还是 3.6.0，装着的 `engine` 还是 1.6.0。
+**3.7.0 第 1、2 期做完，引擎 1.7.0 也接好了。** 正式版还是 3.6.0，装着的 `engine` 还是 1.6.0：Pomelo 没接 1.7.0，先装会弄坏它的旧卡片，等两家都接完一起装（agent-engine `docs/plans/1.7.0-apps.md`）。
 
-剩下的，照顺序：
+## 第 2 期自己定了什么
 
-1. Codex Astra 复审修正（被打断，没有结论，要重跑）：任务书 `local/resume/briefs/rereview.md`，在干净 clone 里跑，clone 里放 `BASE`（内容 `0bdda82`）、`review-previous.md`（就是 `local/resume/review-all.out`）。提的问题改掉。
-2. 合并后的全量检查：只有 `tsc` 过了，前端测试、脚本测试、`cargo test --workspace`、clippy 都要跑（各部分在自己的分支上跑过、全过）。
-3. 真跑一遍：`local/resume/mcp.py <pith> <数据目录> <calls.json>` 走本机 MCP，测试数据在 `local/resume/acc/data`（Studio 是 `acc/studio`）；报告 `Reports/trust-review` 用新的匹配再导一次 `.bib`（7 条里最后一条是故意没入库的）；`local/resume/tex.sh <bib> <工作目录>` 用三种样式真编译。
-4. 把本文件改成第 2 期做完的样子（补「自己定了什么」、已知问题、下一轮是第 3 期），合回 `main`。
-5. 清理：worktree `p2`（连 `target/`、`local/resume/` 里的 TinyTeX）、分支 `v370-p2*`、软链接 `.claude/worktrees/agent-engine`、别的能清的磁盘占用。
+站主定的四件（当场查当场加、普通网址抓一次取题名、右键菜单导出、TeX 用完删）写在 `docs/decisions/library.md` 和简报里。其余：
 
-## 自己定了什么
-
-- **`metrics.json` 的写法**：格式只有 `number`、`grouped`、`percent`、`p`，占位符只有 `{{m:键}}`、`{{m:键|值}}`；全部字段在 `docs/schema.md`。小数照写出来的十进制舍入，不过浮点。
-- **核对宁可少报**：阈值和不报的情形写在 `reports/numbers.rs` 开头。占位符填出来会差数量级的（表头「亿元」、数据是元），只说对得上，不给写法。
-- **排版时的提醒**最多列 5 处加总数；核对一次最多 100 条；数据文件最多 4 MB。
-- **改稿工具的 `save_as` 撞上别的文件**也另存成「 (2)」（原来会盖掉）。
-- 正式 Studio 里的 `pith-thesis` 和改动前的内置版逐字一样，装新版时换掉不丢东西。
-
-替掉的旧东西都删了：手写的文件参数名单、本机识别的进程内排队（引擎有整机锁）。
+- `pith_library_add` 外部客户端默认关（和别的改文献库的工具一样），站主在设置 › 工具 › Pith 工具里打开；Pith 自己的对话默认「直接」。
+- `.bib` 宁可退回也不悄悄用错：对不上的写成只有著录文字的 `@misc` 并列出来；几条都说得通的按键用，但提醒。规则在 `reports/bib_match.rs` 开头和 `docs/decisions/report.md`。
+- 和简报不同：没入库的著录文字放 `title`，不放 `note`（gbt7714 样式不印 `note`）。
+- 引用键不写回库、每次现算，所以会随库变；稿子以著录文字为准。
+- 顺手修的老问题：补全题录时，附注里提到的别人的 arXiv 号不再当成本条的；Crossref 老 DOI 里的 `<…>` 不再丢。
 
 ## 测试
 
-- `source` 开发版引擎（`ENGINE_BIN` 指 agent-engine `local/bin/engine`）后全过：前端 298，Rust 主包 1379，其余各包全过（`pnpm check` 的各步分开并行跑的）；`cargo clippy --workspace --all-targets -- -D warnings` 干净。
-- 真的 1.7.0 引擎跑过合成图片、`say` 出的录音各工具和 MCP 那条；`?mock` 看过附件标签和「引擎工具」页。
-- 审核：Codex Astra 看整体、Sol 看数字核对，查出的改完后 Astra 复审了一遍；复审又提的也改了、补了测试，但改完的这一批没再请人看过。技能里的 Python 单独试过同名、改名、24 个脚本同时写、写坏的参数。
+- 合并后全过：`tsc`、前端 283（1 条跳过）、脚本 43（3.9 和 3.13 都跑）、Rust 主包 1452、其余各包、`cargo clippy --workspace --all-targets -- -D warnings`（`ENGINE_BIN` 指 agent-engine `local/bin/engine`；`pnpm check` 的各步分开跑的）。
+- 真联网加过二十来条（DOI、arXiv、ISBN、期刊页、政府网页，和重复、写错、打不开的），免费。真链路走过：加文献 → 拿键 → 写报告 → 导出 `.bib` → 排版成 Word；`.bib` 用 biber（gb7714-2015）和 bibtex（gbt7714、plain）真编过，PDF 看过。
+- 审核：Codex Astra 看了两遍整体、Sol 看了入库和最后一轮；查出的改完了。最后一批小改（机构全名、合写译者、刊名和 DOI 主机名）只有自己的回归用例，没再请人看。
+- 机器很忙时 `studio_watch` 的 `real_notify…` 会等系统文件通知超时，单独跑就过。
 
 ## 留给审核看的
 
-第 5 期真验收时走（要真窗口、真接口，这一期说好不做）：
+第 5 期真验收时走（要真窗口、真接口）：
 
 - 云端转写真调：百炼分说话人、OpenAI 英文各一小段；花钱卡、月用量里的那两行。
 - 真窗口：拖进 HEIC、录音，用 `image_prep`、`audio_prep`、`image_render_svg` 出新文件，再撤销这一回。
-- 真 Word 里看填出来的数字；真模型照 `pith-empirical`、`pith-thesis` 走一遍，看它会不会自己写占位符、调核对。
+- 真窗口：右键条目、集合导出 BibTeX，点系统的存储框（只在 `?mock` 里看过菜单，后端真写过）。
+- 真 Word 里看填出来的数字；真模型照 `pith-empirical`、`pith-thesis`、`pith-lit-review` 走一遍，看它会不会自己写占位符、调核对、加文献、拿键。
 - 真论文上跑 `pith_report_check`，看误报多不多（真样本只在本机、只用 Claude 自己）。
 - 刚开机、识别模型还没编译时，两处同时本机识别。
 
@@ -47,6 +41,10 @@
 - 核对只认写了 `label`、`aliases` 的指标；带引用的句子里恰好等于自己指标的数也会提示。
 - `metrics.py` 合并时照 Python 的浮点读写别的脚本的数，17 位以上的小数会改掉末位；报错的行号指到这个键的值，不到具体字段。
 - 站主另存的 Word 照编号最近的那版记录比数据，从更早一版另存的会比错（会说明照哪一版比）。
+- `.bib`：库里作者没填全、机构名写法不同、中文作者存成拼音的，没有 DOI 就对不上，会列出来；「题名. 副题. 刊名」这种句号分不出副题和刊名，照用不提醒；著录少写了后面的作者又没写「等」，不提醒。
+- 加文献：点停只到写库之前有效，提交那一瞬间点的不算；MCP 客户端自己发的取消不管用。
+- 加文献：同一批里一个 DOI 给了新旧两个编号，出卡后别的客户端又恰好加了同题名同年的另一篇，旧编号那行会说成和另一篇重名（不会加错）。
+- 导出再导入，作曲这类 BibTeX 没有的角色只能读回成贡献者。
 
 3.6.0：
 
@@ -68,7 +66,7 @@
 
 ## 下一轮
 
-站主说「进入下一期」后做 3.7.0 第 2 期（综述、BibTeX、体检脚本），照 `ROADMAP.md`「每版怎么做」和 `docs/brief-3.7.0.md`；开工前先查简报「开工前」第 2 期那几条。
+站主说「进入下一期」后做 3.7.0 第 3 期（提交稿），照 `ROADMAP.md`「每版怎么做」和 `docs/brief-3.7.0.md`；开工前先查简报「开工前」第 3 期那几条。
 
 - 开发用的 1.7.0 引擎在 agent-engine `local/bin/engine`；`ENGINE_BIN` 要写绝对路径，转写测试另设 `ENGINE_AUDIO_DIR` 指 `local/audio/engine`。
-- 3.7.0 第 2、4 期要用的真报告样本在 `local/samples/real-dedu/`、`real-aigc/`：含站主真名和论文原文，不进 Git、不进测试夹具、不交给外部子代理。
+- 第 4 期要用的真报告样本在 `local/samples/real-dedu/`、`real-aigc/`：含站主真名和论文原文，不进 Git、不进测试夹具、不交给外部子代理。
