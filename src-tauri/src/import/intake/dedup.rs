@@ -19,7 +19,7 @@ pub fn isbn10_of(isbn13: &str) -> Option<String> {
 }
 
 /// 这个字段写明的本条自己的 arXiv 号：提到别的论文的（「Related work: arXiv:…」）、别的网站的网址不算
-fn arxiv_of(field: &str, value: &str) -> Option<String> {
+pub fn arxiv_of(field: &str, value: &str) -> Option<String> {
     let line = match field {
         "archiveID" => value.trim(),
         "extra" => value.lines().map(str::trim).find(|l| l.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("arxiv:")))?,

@@ -406,7 +406,7 @@ pub fn plan_checked(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> boo
 /// 拿这条现在的样子去查：DOI / arXiv / ISBN，没有就靠题名（Crossref 认）
 fn found_of(now: &Now, page: &str) -> Found {
     let doi = now.get("DOI").and_then(|d| text::normalize_doi(&d)).or_else(|| intake::ids_in(page).0);
-    let arxiv = ["archiveID", "url", "extra"].iter().filter_map(|k| now.fields.get(*k)).find_map(|v| intake::arxiv_in(v));
+    let arxiv = ["archiveID", "url", "extra"].iter().find_map(|k| intake::arxiv_of(k, now.fields.get(*k)?));
     let isbn = now.fields.get("ISBN").and_then(|i| text::normalize_isbn(i));
     let mut record = Got { item_type: now.item_type.clone(), creators: now.creators.clone(), ..Default::default() };
     for f in ["title", "date"] {
@@ -420,6 +420,17 @@ fn found_of(now: &Now, page: &str) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arxiv_number_of_another_paper_is_not_looked_up() {
+        let arxiv = |field: &str, v: &str| {
+            let now = Now { item_type: "document".into(), fields: [(field.to_string(), v.to_string())].into(), creators: Vec::new(), sources: BTreeMap::new() };
+            found_of(&now, "").arxiv
+        };
+        assert_eq!(arxiv("extra", "Related work: arXiv:2101.00001"), None);
+        assert_eq!(arxiv("extra", "Citation Key: a\narXiv:2101.00001 [cs]").as_deref(), Some("2101.00001"));
+        assert_eq!(arxiv("url", "https://arxiv.org/abs/2101.00001v2").as_deref(), Some("2101.00001"));
+    }
 
     fn cr(family: Option<&str>, given: Option<&str>, literal: Option<&str>) -> CreatorInput {
         CreatorInput { role: "author".into(), family: family.map(Into::into), given: given.map(Into::into), literal: literal.map(Into::into) }
