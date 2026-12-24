@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""文风体检和重合定位。只用标准库；只读输入，不写任何文件；结果是 JSON。用法见 README.md。"""
+"""文风体检、重合定位、读检测报告、两轮对比。只用标准库；只读输入，带 --save 才往轮次文件夹里写。用法见 README.md。"""
 
 import sys
 
@@ -9,7 +9,10 @@ import argparse
 import json
 import os
 
+import compare
+import locate
 import overlap
+import report
 import style
 from documents import AuditError
 
@@ -32,9 +35,9 @@ def positive(text):
 
 
 def parser():
-    top = Parser(prog="text_audit.py", description="文风体检和重合定位，输出 JSON")
+    top = Parser(prog="text_audit.py", description="文风体检、重合定位、读检测报告、两轮对比，输出 JSON")
     commands = top.add_subparsers(dest="command", required=True, parser_class=Parser)
-    for module in (style, overlap):
+    for module in (style, overlap, report, locate, compare):
         module.add_command(commands, positive)
     return top
 
@@ -44,14 +47,16 @@ def main(argv=None):
         stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         args = parser().parse_args(argv)
-        result = {"command": args.command}
-        result.update(args.run(args))
+        result = args.run(args)
     except AuditError as e:
         print(e, file=sys.stderr)
         return 2
     try:
-        json.dump(result, sys.stdout, ensure_ascii=False, indent=1)
-        print(flush=True)
+        if isinstance(result, str):
+            print(result, end="", flush=True)  # compare 的 md、rows
+        else:
+            json.dump({"command": args.command, **result}, sys.stdout, ensure_ascii=False, indent=1)
+            print(flush=True)
     except BrokenPipeError:
         # 接在 head 后面：别再为冲不出去的缓冲报一遍
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
