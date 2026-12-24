@@ -142,6 +142,27 @@ fn journals_and_hosts_are_not_the_title() {
 }
 
 #[test]
+fn an_item_without_authors_needs_the_key_and_a_reminder() {
+    let (_tmp, state, dir) = setup("bib-match-no-author");
+    let gazette = add(&state, "webpage", "", json!({"title": "某年国民经济统计公报", "date": "2024"}));
+    for (key, entry, id) in [
+        ("k", "国家统计局. 某年国民经济统计公报[EB/OL]. (2024-02-29).", Some(gazette)),
+        ("k", "Smith, J. A. (2024). 某年国民经济统计公报. https://example.org", Some(gazette)),
+        ("other", "国家统计局. 某年国民经济统计公报[EB/OL]. (2024-02-29).", None),
+        ("k", "王五. 网上调查[J]. 某年国民经济统计公报, 2024.", None),
+        ("k", "王五. 网上调查. 某年国民经济统计公报, 2024.", None),
+        ("k", "Lee P. Online panels. 某年国民经济统计公报, 2024;3(1).", None),
+        ("k", "Lee, P. (2024). Online panels. 某年国民经济统计公报, 3(1).", None),
+    ] {
+        let extra = json!({"extra": "Citation Key: k"});
+        state.with_db(|c| edit::item_update(c, gazette, &serde_json::from_value(json!({"fields": extra})).unwrap()).map(|_| ())).unwrap();
+        let (out, _) = with_refs(&state, &dir, &[(key, entry)]);
+        assert_eq!(out.matched.first().map(|m| m.id), id, "{key} {entry} {:?}", out.unmatched);
+        assert!(id.is_none() || noticed(&out, key, "没有作者"), "{:?}", out.notices);
+    }
+}
+
+#[test]
 fn a_nearly_equal_title_needs_the_same_author_and_a_slip_of_the_pen() {
     let (_tmp, state, dir) = setup("bib-match-nearly");
     let mann = add(&state, "journalArticle", "Mann, Lee", json!({"title": "Clinical efficacy of treatment in adults", "date": "2024"}));

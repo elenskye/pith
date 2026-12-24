@@ -133,8 +133,12 @@ impl Library {
             [] => {}
             [(at, _), rest @ ..] if rest.is_empty() || by_key.contains(at) => {
                 let mut notes = Vec::new();
-                if let Some(Credit::Unsaid) = reference.credits(&self.items[*at].norm, &rows[*at]) && !reference.mentions(&rows[*at]) {
-                    notes.push("著录里没找到库里写的作者".into());
+                if let Some(Credit::Unsaid) = reference.credits(&self.items[*at].norm, &rows[*at]) {
+                    if rows[*at].people.is_empty() {
+                        notes.push("库里这条没有作者，核对一下".into());
+                    } else if !reference.mentions(&rows[*at]) {
+                        notes.push("著录里没找到库里写的作者".into());
+                    }
                 }
                 return Ok(self.used(&reference, &by_key, *at, "题名", notes.into_iter().chain(doi.map(|_| "库里这条没有 DOI".into())).collect()));
             }
@@ -213,7 +217,7 @@ struct Reference {
 enum Credit {
     /// 就是这一条的（两边都没有作者也算）
     Same,
-    /// 题名前面没写
+    /// 题名前面没写，或者库里没写
     Unsaid,
 }
 
@@ -259,7 +263,18 @@ impl Reference {
     /// 题名在著录里、确实是这一篇的题名，作者也没写成别人
     fn credits(&self, norm: &str, row: &Row) -> Option<Credit> {
         let names = Names::new(row);
-        self.places(norm).filter(|(from, to)| self.ends(*from, *to)).find_map(|(from, _)| names.lead(self, from))
+        self.places(norm).filter(|(from, to)| self.ends(*from, *to)).find_map(|(from, _)| {
+            names.lead(self, from).or_else(|| (names.words.is_empty() && self.one_part(from)).then_some(Credit::Unsaid))
+        })
+    }
+
+    /// 第 `from` 个词前面只有一段（署名）：有两段的，前一篇的题名多半夹在中间
+    fn one_part(&self, from: usize) -> bool {
+        let before: Vec<&Token> = self.tokens[..from].iter().filter(|t| !t.aside).collect();
+        before.windows(2).all(|w| {
+            let gap = &self.raw[w[0].raw.end..w[1].raw.start];
+            !gap.contains(['。', '：', ':', '《', '"', '“', '?', '!', '？', '！', '(', '（']) && (!gap.contains('.') || gap.contains([',', '，', ';', '&']) || w[1].raw.len() == 1)
+        })
     }
 
     /// 著录里有没有提到第一作者
