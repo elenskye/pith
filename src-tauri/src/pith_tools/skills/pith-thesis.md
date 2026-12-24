@@ -45,4 +45,23 @@ title: 写毕业论文
 - 逐条核过再改，不成立的写明为什么不改。动到论点和结论的先问站主。
 - 改完重新核对、排版。
 
-<!-- DISCLOSURE -->
+## 投外刊：AI 使用披露草稿
+
+站主要投外刊时才写。各家不同，也常改：下表核对于 2026-12-24，**交稿前打开目标期刊或会议的原页再对一遍**，它自己的要求比出版社的总规定更优先。
+
+平时就记下：用了什么工具和版本、哪天用的、做什么、涉及哪几节、站主怎么复核的。没记的问站主，不替他编。
+
+| 出版社 | 写在哪 | 写什么 | 只润色语言 |
+| --- | --- | --- | --- |
+| Elsevier | 参考文献前单独一节，标题用它建议的那句；研究方法里用的写进 Methods | 工具、用途、作者怎么把关；Methods 里加版本、开发商 | 基本的语法拼写检查不用；改了句子结构或段落组织的要写 |
+| IEEE | 致谢 | 哪个系统、哪几节、用到什么程度 | 不强制，建议写 |
+| Springer Nature | 研究用途写进 Methods，文末另加一段 AI 使用声明；写稿用途写进这段声明 | 系统、用途、程度、作者负全责；它的几个官方页说法不一致，照严的写，再加版本和日期 | 当作要写 |
+| Science | 投稿信里都要说；写代码、数据生成和分析写进 Methods；起草、翻译、编辑图写进致谢 | 模型名和版本 | 不用 |
+| ACM | 用在研究本身的写进 Methods | 设计、数据、代码、分析里具体怎么用的 | 写作辅助都不用 |
+| COPE（很多期刊照它） | Methods 或类似的一节 | 哪个工具、怎么用的 | 没写豁免，当作要写 |
+
+- AI 不列作者（IEEE 的页面没有明文，也照此办）。
+- 图最容易踩线：Science 不许用 AI 做示意图；Elsevier 的示意图可以、要在图注写明，原始研究图像不许动；Springer Nature 凭文字提示生成的图原则上不行。拿不准就不用 AI 出图。
+- 草稿用稿件的语言写：用了什么、为了什么、用在哪几节、站主审过改过并负全责。只写真做过的事，存成 `AI-disclosure.md` 放在报告文件夹里，不链进 `大纲.md`，交站主定稿后再放到该放的地方。
+
+原页：[Elsevier](https://www.elsevier.com/about/policies-and-standards/generative-ai-policies-for-journals)、[IEEE](https://journals.ieeeauthorcenter.ieee.org/become-an-ieee-journal-author/publishing-ethics/guidelines-and-policies/submission-and-peer-review-policies/)、[Springer Nature](https://www.springernature.com/gp/policies/editorial-policies/ai-manuscript-preparation)、[Science](https://www.science.org/content/page/science-journals-editorial-policies)、[ACM](https://www.acm.org/publications/policies/new-acm-policy-on-authorship)、[COPE](https://publicationethics.org/guidance/cope-position/authorship-and-ai-tools)。
