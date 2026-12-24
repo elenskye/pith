@@ -2,9 +2,17 @@
 
 > 每轮开发结束更新（`CLAUDE.md` 规则 1）。只写当前状态：做过的看 `ROADMAP.md` 和 git，规矩在 `docs/`。要站主验收的在云端画布（`CLAUDE.md` 规则 3）。
 
-## 现在（2026-12-24）
+## 现在（2026-12-24，第 2 期没收尾，中途停下）
 
-**3.7.0 第 1 期做完，引擎 1.7.0 也接好了。** 正式版还是 3.6.0，装着的 `engine` 还是 1.6.0：Pomelo 没接 1.7.0，先装会弄坏它的旧卡片，等两家都接完一起装（agent-engine `docs/plans/1.7.0-apps.md`）。
+3.7.0 第 2 期的代码都写完、合在分支 `v370-p2`（worktree `.claude/worktrees/p2`），**还没合回 `main`**。正式版还是 3.6.0，装着的 `engine` 还是 1.6.0。
+
+剩下的，照顺序：
+
+1. Codex Astra 复审修正（被打断，没有结论，要重跑）：任务书 `local/resume/briefs/rereview.md`，在干净 clone 里跑，clone 里放 `BASE`（内容 `0bdda82`）、`review-previous.md`（就是 `local/resume/review-all.out`）。提的问题改掉。
+2. 合并后的全量检查：只有 `tsc` 过了，前端测试、脚本测试、`cargo test --workspace`、clippy 都要跑（各部分在自己的分支上跑过、全过）。
+3. 真跑一遍：`local/resume/mcp.py <pith> <数据目录> <calls.json>` 走本机 MCP，测试数据在 `local/resume/acc/data`（Studio 是 `acc/studio`）；报告 `Reports/trust-review` 用新的匹配再导一次 `.bib`（7 条里最后一条是故意没入库的）；`local/resume/tex.sh <bib> <工作目录>` 用三种样式真编译。
+4. 把本文件改成第 2 期做完的样子（补「自己定了什么」、已知问题、下一轮是第 3 期），合回 `main`。
+5. 清理：worktree `p2`（连 `target/`、`local/resume/` 里的 TinyTeX）、分支 `v370-p2*`、软链接 `.claude/worktrees/agent-engine`、别的能清的磁盘占用。
 
 ## 自己定了什么
 
