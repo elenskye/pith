@@ -1,10 +1,12 @@
 """文风体检：列出套话、固定句式和读着费劲的长句在哪。只给位置，不打分、不下判断。"""
 
+import bisect
+import itertools
 import json
 import os
 import re
 
-from documents import CJK, HAN, HIDDEN, IS_CJK, AuditError, collect, read
+from documents import CJK, HAN, HIDDEN, IS_CJK, AuditError, read_all
 
 PATTERNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns.json")
 
@@ -13,6 +15,7 @@ TYPES = ("cliche", "not_but", "parallel", "enumeration", "lead_colon", "long_mod
 
 # 一句到哪为止；英文句点后面要有空白，免得切开小数和网址
 END = re.compile(r"[。！？；!?;…]+[”’\"』」）)]*|(?<=[A-Za-z0-9)\]”\"])\.[”’\")]*(?=\s|$)")
+VISIBLE = re.compile(f"[^{HIDDEN} \\t]")
 CLAUSE = re.compile(r"[^，,。；;：:！？!?、…—（）()“”\"「」『』《》\s]+")
 BRACKETS = re.compile(r"（[^（）]*）|\([^()]*\)|“[^“”]*”|「[^「」]*」|《[^《》]*》")
 ORDINAL = re.compile(
@@ -136,8 +139,8 @@ class Passage:
                 continue
             if char == "\n":
                 # 段内换行：挨着汉字的不算空格
-                near = text and IS_CJK.match(text[-1]) or IS_CJK.match(masked[i + 1:].lstrip(HIDDEN + " \t")[:1])
-                if near:
+                after = VISIBLE.search(masked, i + 1)
+                if text and IS_CJK.match(text[-1]) or after and IS_CJK.match(after.group()):
                     continue
                 char = " "
             text.append(char)
@@ -150,6 +153,8 @@ class Passage:
             self._sentence(start, m.end())
             start = m.end()
         self._sentence(start, len(self.text))
+        self.begins = [a for a, _ in self.sentences]
+        self.ends = [b for _, b in self.sentences]
 
     def _sentence(self, a, b):
         while a < b and self.text[a].isspace():
@@ -161,10 +166,11 @@ class Passage:
 
     def finding(self, kind, a, b, match=None, sentences=None):
         """[a, b) 是命中的字；`text` 是它所在的整句，太长就只留前后一截。"""
-        first = max((s for s, e in self.sentences if s <= a), default=a)
-        last = min((e for s, e in self.sentences if e >= b), default=b)
+        i, j = bisect.bisect_right(self.begins, a) - 1, bisect.bisect_left(self.ends, b)
+        first = self.begins[i] if i >= 0 else a
+        last = self.ends[j] if j < len(self.ends) else b
         first, last = max(first, a - 60), min(last, max(b, a + 60) + 60)
-        raw = self.doc.text[self.at[first]:self.at[last - 1] + 1]
+        raw = self.doc.raw(self.at[first], self.at[last - 1] + 1)
         out = {
             "type": kind,
             "file": self.doc.name,
@@ -193,12 +199,16 @@ def matches(passage, patterns):
 
 
 def find_phrases(passage, rules):
-    colons = matches(passage, rules["lead_colon"])
-    for a, b in colons:
-        yield passage.finding("lead_colon", a, b)
+    text = passage.text
+    reported = bytearray(len(text))
+    for a, b in matches(passage, rules["lead_colon"]):
+        # 前面还有字的不是空话：「数据缺失的原因很简单：」
+        if a == 0 or not re.match(f"[A-Za-z0-9{CJK}]", text[a - 1]):
+            reported[a:b] = b"\1" * (b - a)
+            yield passage.finding("lead_colon", a, b)
     for a, b in matches(passage, rules["cliche"]):
         # 「需要指出的是：」已经按提示语冒号报了
-        if not any(a < d and c < b for c, d in colons):
+        if not any(reported[a:b]):
             yield passage.finding("cliche", a, b)
     for a, b in matches(passage, rules["not_but"]):
         yield passage.finding("not_but", a, b)
@@ -213,7 +223,7 @@ def _start(sentence, rule):
 
 
 def _skeleton(sentence, rule):
-    body = re.sub(r"[。；！？.;!?\s]+$", "", BRACKETS.sub("", sentence))
+    body = BRACKETS.sub("", sentence).rstrip("。；！？.;!? \t")
     marks = [m.group().lower() for m in re.finditer(rule["markers"].pattern + "|[，,、：:]", body, re.IGNORECASE)]
     if sum(m not in "，,、：:" for m in marks) < rule["min_markers"]:
         return None
@@ -267,12 +277,16 @@ def find_long_modifier(passage, rules):
         ends = [m.start() for m in re.finditer(f"的(?=[{CJK}A-Za-z0-9])(?!是|话|确|士)", text)]
         if not ends:
             continue
+        # 到每个字为止有多长；一个英文词算两个字
+        width = [0] * len(text)
+        for m in re.finditer(r"[A-Za-z0-9.\-]+|.", text):
+            width[m.start()] = 2 if re.match(r"[A-Za-z0-9.\-]", m.group()) else 1
+        width = list(itertools.accumulate(width, initial=0))
+        breaks = [0] + [m.end() for m in rule["breaks"].finditer(text)]
         found = None
         for at in ends:
-            begin = max((m.end() for m in rule["breaks"].finditer(text, 0, at)), default=0)
-            # 一个英文词算两个字
-            size = len(re.sub(r"[A-Za-z0-9.\-]+", "字字", text[begin:at]))
-            if size > rule["max_chars"]:
+            begin = breaks[bisect.bisect_right(breaks, at) - 1]
+            if width[at] - width[begin] > rule["max_chars"]:
                 found = (begin, at + 1)
         if found is None and len(ends) > rule["max_de"]:
             found = (0, ends[-1] + 1)
@@ -283,11 +297,11 @@ def find_long_modifier(passage, rules):
 def run(args):
     rules = load_patterns(args.patterns)
     totals = dict.fromkeys(TYPES, 0)
-    findings, files, skipped = [], [], []
-    for path in collect(args.paths, deep=False):
-        doc = read(path)
-        files.append(doc.name)
-        skipped += doc.skipped
+    findings, skipped = [], []
+    docs = read_all(args.paths, False, skipped)
+    if not docs:
+        raise AuditError("稿件都读不了：" + skipped[0]["why"])
+    for doc in docs:
         here = []
         for block in doc.blocks:
             # 引用块是别人的话；标题、表格不成句
@@ -302,7 +316,7 @@ def run(args):
             if totals[finding["type"]] <= args.limit:
                 findings.append(finding)
     return {
-        "files": files,
+        "files": [d.name for d in docs],
         "skipped": skipped,
         "counts": {key: {"label": rules["labels"][key], "total": totals[key], "listed": min(totals[key], args.limit)}
                    for key in TYPES},

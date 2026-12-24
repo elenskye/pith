@@ -156,12 +156,12 @@ fn is_native_skill(folder: &str) -> bool {
     crate::reports::templates::native_skill(folder)
 }
 
-/// 启动时种入内置资源，换之前再核对磁盘。
-fn write_seed_if(studio: &Studio, folder: &str, text: &str, still: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+/// 启动时种入内置资源，换之前再核对磁盘；`fresh` 是本来没有的。
+fn write_seed_if(studio: &Studio, folder: &str, text: &str, fresh: bool, still: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
     if is_native_skill(folder) {
         return Err("原生模板的技能改不了。".into());
     }
-    let done = seeds::write_if(studio, &studio.skills(), folder, "SKILL.md", text, still)?;
+    let done = seeds::write_if(studio, &studio.skills(), folder, "SKILL.md", text, fresh, still)?;
     if done {
         crate::studio_watch::wrote(studio, &format!("Skills/{folder}/SKILL.md"), Some(crate::kb::index::sig(text)));
     }
@@ -310,7 +310,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
                     let absent = || class.join(name).join("SKILL.md").symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
                     Ok(on_disk(&class, name)? == seen || (seen == OnDisk::Missing && absent()))
                 };
-                if !write_seed_if(studio, name, &text, still)? {
+                if !write_seed_if(studio, name, &text, seen == OnDisk::Missing, still)? {
                     continue;
                 }
                 Some(plain_sha(content))

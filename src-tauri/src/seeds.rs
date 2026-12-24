@@ -3,6 +3,7 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use rusqlite::Connection;
 
@@ -91,9 +92,9 @@ thread_local! {
 #[cfg(test)]
 pub(crate) type Hook = Box<dyn FnOnce(&Path)>;
 
-/// 原子写 `<class>/<folder>/<file>`。外部编辑器不受 Studio 写锁约束，所以替换前用 `still` 再核对一次磁盘，变了就不写。
-/// 调用方持有 Studio 写锁
-pub(crate) fn write_if(studio: &Studio, class: &Path, folder: &str, file: &str, text: &str, still: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+/// 原子写 `<class>/<folder>/<file>`。外部编辑器不受 Studio 写锁约束，所以替换前用 `still` 再核对一次磁盘，变了就不写；
+/// `fresh`（本来没有的）那一下已经有了就算没写。调用方持有 Studio 写锁
+pub(crate) fn write_if(studio: &Studio, class: &Path, folder: &str, file: &str, text: &str, fresh: bool, still: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
     if [folder, file].iter().any(|n| matches!(*n, "" | "." | "..") || n.contains(['/', '\\'])) {
         return Err("位置不对。".into());
     }
@@ -108,30 +109,41 @@ pub(crate) fn write_if(studio: &Studio, class: &Path, folder: &str, file: &str, 
     if !dir.canonicalize().is_ok_and(|d| d.starts_with(&real_class)) {
         return Err("那个位置指到外面了，不写。".into());
     }
-    // 上次写到一半退出留下的
-    for left in std::fs::read_dir(&dir).map_err(crate::common::err)?.flatten() {
-        if is_temp(&left.file_name().to_string_lossy(), file) {
-            let _ = std::fs::remove_file(left.path());
-        }
-    }
-    let tmp = dir.join(format!(".{file}.pith-{}.tmp", std::process::id()));
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let tmp = dir.join(format!(".{file}.pith-{}-{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| format!("写不进去：{e}"))?;
     let fail = |e: String| {
         let _ = std::fs::remove_file(&tmp);
         e
     };
-    std::fs::write(&tmp, text).map_err(|e| fail(format!("写不进去：{e}")))?;
+    std::io::Write::write_all(&mut out, text.as_bytes()).map_err(|e| fail(format!("写不进去：{e}")))?;
     #[cfg(test)]
     BEFORE_WRITE.with(|hook| hook.take().map(|f| f(&dir.join(file))));
     if !still().map_err(fail)? {
         let _ = std::fs::remove_file(&tmp);
         return Ok(false);
     }
+    if fresh {
+        // 硬链接不盖已有的；磁盘格式不支持的照旧改名
+        let done = match std::fs::hard_link(&tmp, dir.join(file)) {
+            Ok(()) => Some(true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Some(false),
+            Err(_) => None,
+        };
+        if let Some(done) = done {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(done);
+        }
+    }
     std::fs::rename(&tmp, dir.join(file)).map_err(|e| fail(format!("写不进去：{e}")))?;
     Ok(true)
 }
 
+/// [`write_if`] 起的名字：`.<文件>.pith-<进程号>-<第几个>.tmp`
 fn is_temp(name: &str, file: &str) -> bool {
-    name.strip_prefix('.').and_then(|n| n.strip_prefix(file)).is_some_and(|rest| rest.starts_with(".pith-") && rest.ends_with(".tmp"))
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix('.').and_then(|n| n.strip_prefix(file)).and_then(|n| n.strip_prefix(".pith-")).and_then(|n| n.strip_suffix(".tmp"))
+        .and_then(|n| n.split_once('-')).is_some_and(|(pid, count)| number(pid) && number(count))
 }
 
 // ---------- 脚本 ----------
@@ -157,7 +169,6 @@ const SCRIPTS_KEY: &str = "scripts_seeded";
 /// 一步。`key` 是 `<Studio>|<文件夹>`（整个是站主自己的）或 `<Studio>|<文件夹>/<文件>`
 enum Step<'a> {
     Note { key: String, sha: Option<String> },
-    Forget { key: String },
     Write { key: String, folder: &'a str, file: &'a str, text: &'a str, seen: Found },
     /// 新版去掉了的
     Remove { key: String, folder: &'a str, file: String, seen: Found },
@@ -194,6 +205,42 @@ fn find(path: &Path) -> Result<Found, String> {
     }
 }
 
+/// 换文件之前先记下要换成的那份：`<key>|+<SHA-256>`。换完没来得及记就退出的，下次磁盘上是它也当 Pith 种的
+fn pending(key: &str, sha: &str) -> String {
+    format!("{key}|+{sha}")
+}
+
+/// 这一份的记录；磁盘上正是换到一半的那份时，按它算
+fn recorded<'a>(seeded: &'a [String], key: &str, seen: &'a Found) -> Option<Option<&'a str>> {
+    match seen {
+        Found::File(h) if seeded.contains(&pending(key, h)) => Some(Some(h)),
+        _ => entry(seeded, key),
+    }
+}
+
+/// 整个 Studio 挪了地方：旧位置没了、这里有一份和那边记的一样，就把记录带过来（删掉的才认得出）
+fn follow_move(studio: &Studio, scripts: &[Script], seeded: &mut Vec<String>) -> Result<bool, String> {
+    let mut moved = false;
+    for (folder, _) in scripts {
+        let base = format!("{}|{folder}", studio.root.display());
+        let dir = studio.scripts().join(folder);
+        if seeded.iter().any(|e| e.strip_prefix(base.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))) || !dir.is_dir() {
+            continue;
+        }
+        let tail = format!("|{folder}/");
+        let mut found = Vec::new();
+        for (root, rest) in seeded.iter().filter_map(|e| e.split_once(&tail)) {
+            let Some((file, h)) = rest.split_once('|') else { continue };
+            if !Path::new(root).exists() && find(&dir.join(file))? == Found::File(h.trim_start_matches('+').into()) {
+                found = seeded.iter().filter_map(|e| e.strip_prefix(root)?.strip_prefix(&tail)).map(|rest| format!("{base}/{rest}")).collect();
+            }
+        }
+        moved |= !found.is_empty();
+        seeded.extend(found);
+    }
+    Ok(moved)
+}
+
 /// 文件夹里除了 Pith 没写完的临时文件和 Finder 的记录，什么都没有
 fn untouched(dir: &Path, files: &[(&str, &str)]) -> Result<bool, String> {
     for item in std::fs::read_dir(dir).map_err(crate::common::err)? {
@@ -215,6 +262,7 @@ fn plan<'a>(studio: &Studio, scripts: &[Script<'a>], seeded: &[String]) -> Resul
         let known: Vec<(&str, Option<&str>)> = seeded.iter()
             .filter_map(|e| e.strip_prefix(base.as_str())?.strip_prefix('/'))
             .map(|rest| rest.split_once('|').map_or((rest, None), |(file, h)| (file, Some(h))))
+            .filter(|(_, h)| !h.is_some_and(|h| h.starts_with('+')))
             .collect();
         let dir = studio.scripts().join(folder);
         let there = match dir.symlink_metadata() {
@@ -231,7 +279,8 @@ fn plan<'a>(studio: &Studio, scripts: &[Script<'a>], seeded: &[String]) -> Resul
         let found = files.iter().map(|(file, _)| find(&dir.join(file))).collect::<Result<Vec<_>, _>>()?;
         if known.is_empty() {
             // 有一份和内置的一模一样：Pith 种过、没来得及记，或者库换过
-            let ours = !there || files.iter().zip(&found).any(|((_, text), f)| f.view() == OnDisk::File(&sha(text.as_bytes()))) || untouched(&dir, files)?;
+            let same = |((file, text), f): (&(&str, &str), &Found)| f.view() == OnDisk::File(&sha(text.as_bytes())) || recorded(seeded, &format!("{base}/{file}"), f).is_some();
+            let ours = !there || files.iter().zip(&found).any(same) || untouched(&dir, files)?;
             if !ours {
                 steps.push(Step::Note { key: base, sha: None });
                 continue;
@@ -248,19 +297,19 @@ fn plan<'a>(studio: &Studio, scripts: &[Script<'a>], seeded: &[String]) -> Resul
         }
         for (&(file, text), seen) in files.iter().zip(found) {
             let key = format!("{base}/{file}");
-            match action(&sha(text.as_bytes()), entry(seeded, &key), &seen.view(), |_| false) {
+            match action(&sha(text.as_bytes()), recorded(seeded, &key, &seen), &seen.view(), |_| false) {
                 Seed::Keep => {}
                 Seed::Note(sha) => steps.push(Step::Note { key, sha }),
                 Seed::Write => steps.push(Step::Write { key, folder, file, text, seen }),
             }
         }
-        for (file, was) in known.into_iter().filter(|(file, _)| !files.iter().any(|(f, _)| f == file)) {
+        // 新版去掉的：没改过的删；改过的、站主删了的连记录一起留着，以后又加回来也不种
+        for (file, _) in known.into_iter().filter(|(file, _)| !files.iter().any(|(f, _)| f == file)) {
             let key = format!("{base}/{file}");
             let seen = find(&dir.join(file))?;
-            steps.push(match (&seen, was) {
-                (Found::File(h), Some(was)) if h == was => Step::Remove { key, folder, file: file.into(), seen },
-                _ => Step::Forget { key },
-            });
+            if matches!((&seen, recorded(seeded, &key, &seen)), (Found::File(h), Some(Some(was))) if h == was) {
+                steps.push(Step::Remove { key, folder, file: file.into(), seen });
+            }
         }
     }
     Ok(steps)
@@ -278,19 +327,30 @@ fn seed(c: &Connection, studio: &Studio, scripts: &[Script]) -> Result<(), Strin
         _ => Err("Scripts 请用实际文件夹。".to_string()),
     };
     real()?;
-    if plan(studio, scripts, &load(c, SCRIPTS_KEY)?)?.is_empty() {
+    let mut seeded = load(c, SCRIPTS_KEY)?;
+    if !follow_move(studio, scripts, &mut seeded)? && plan(studio, scripts, &seeded)?.is_empty() {
         return Ok(());
     }
     let _guard = crate::notes::WriteGuard::take(studio)?;
     real()?;
-    let mut seeded = load(c, SCRIPTS_KEY)?;
+    seeded = load(c, SCRIPTS_KEY)?;
+    if follow_move(studio, scripts, &mut seeded)? {
+        save(c, SCRIPTS_KEY, &seeded)?;
+    }
     for step in plan(studio, scripts, &seeded)? {
         match step {
             Step::Note { key, sha } => note(&mut seeded, &key, sha),
-            Step::Forget { key } => forget(&mut seeded, &key),
             Step::Write { key, folder, file, text, seen } => {
-                let path = class.join(folder).join(file);
-                if !write_if(studio, &class, folder, file, text, || Ok(find(&path)? == seen))? {
+                let dir = class.join(folder);
+                // 上次写到一半退出留下的
+                for left in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    if is_temp(&left.file_name().to_string_lossy(), file) {
+                        let _ = std::fs::remove_file(left.path());
+                    }
+                }
+                seeded.push(pending(&key, &sha(text.as_bytes())));
+                save(c, SCRIPTS_KEY, &seeded)?;
+                if !write_if(studio, &class, folder, file, text, seen == Found::Missing, || Ok(find(&dir.join(file))? == seen))? {
                     continue;
                 }
                 note(&mut seeded, &key, Some(sha(text.as_bytes())));
@@ -480,16 +540,86 @@ mod tests {
     fn an_interrupted_first_seed_is_finished() {
         let b = Bench::new("seeds-interrupted");
         b.put("README.md", "说明一");
-        b.put(".main.py.pith-1.tmp", "半");
+        b.put(".main.py.pith-1-0.tmp", "半");
         b.seed(V1);
         assert_eq!(b.names(), ["README.md", "main.py", "words.json"]);
         b.seed(V2);
         assert_eq!(b.read("main.py").unwrap(), "二");
 
         let b = Bench::new("seeds-interrupted-empty");
-        b.put(".README.md.pith-1.tmp", "半");
+        b.put(".README.md.pith-1-0.tmp", "半");
         b.seed(V1);
         assert_eq!(b.names(), ["README.md", "main.py", "words.json"]);
+    }
+
+    /// 只清自己写到一半的，名字像的不动
+    #[test]
+    fn only_our_own_leftovers_are_cleared() {
+        let b = Bench::new("seeds-leftovers");
+        b.seed(V1);
+        for name in [".main.py.pith-backup.tmp", ".main.py.pith-1.tmp", ".main.py.pith-1-b.tmp", ".main.py.pith-1-2.tmp"] {
+            b.put(name, "x");
+        }
+        b.seed(V2);
+        assert_eq!(b.names(), [".main.py.pith-1-b.tmp", ".main.py.pith-1.tmp", ".main.py.pith-backup.tmp", "README.md", "extra.py", "main.py", "words.json"]);
+        // 技能走的那条一份都不清
+        b.put(".SKILL.md.pith-1-2.tmp", "x");
+        assert!(write_if(&b.studio, &b.studio.scripts(), "demo", "SKILL.md", "新", true, || Ok(true)).unwrap());
+        assert_eq!(b.read(".SKILL.md.pith-1-2.tmp").unwrap(), "x");
+    }
+
+    /// 删掉的文件，内置去掉又加回来也不复活
+    #[test]
+    fn a_deletion_outlives_a_withdrawn_file() {
+        let b = Bench::new("seeds-withdrawn");
+        b.seed(V2);
+        std::fs::remove_file(b.path("extra.py")).unwrap();
+        b.seed(V3);
+        b.seed(V2);
+        assert_eq!(b.names(), ["README.md", "main.py", "words.json"]);
+        // 改过的留了下来，后来再删，一样
+        b.put("words.json", "我的");
+        b.seed(V3);
+        std::fs::remove_file(b.path("words.json")).unwrap();
+        b.seed(V3);
+        b.seed(V2);
+        assert_eq!(b.names(), ["README.md", "main.py"]);
+    }
+
+    /// 文件换好了、没记成就退出，接着直接启动再新一版：照样跟新版
+    #[test]
+    fn a_replace_that_was_never_recorded_still_follows() {
+        const ONE: &[Script] = &[("demo", &[("main.py", "一")])];
+        // 升级、首次种入、首次种入而且一份都没记成：换好 main.py 之后库就写不进。`after` 是第几次改记录时断
+        for (before, now, after) in [(Some(V1), V2, 4), (None, V2, 5), (None, ONE, 1)] {
+            let b = Bench::new("seeds-unrecorded");
+            if let Some(before) = before {
+                b.seed(before);
+            }
+            b.c.execute_batch(&format!(
+                "CREATE TEMP TABLE saves (n INTEGER); INSERT INTO saves VALUES (0);
+                 CREATE TEMP TRIGGER stop BEFORE UPDATE ON main.settings WHEN NEW.key = '{SCRIPTS_KEY}'
+                 BEGIN UPDATE saves SET n = n + 1; SELECT RAISE(FAIL, '断了') WHERE (SELECT n FROM saves) >= {after}; END;"
+            )).unwrap();
+            assert!(seed(&b.c, &b.studio, now).is_err());
+            assert_eq!(b.read("main.py").unwrap(), if now == ONE { "一" } else { "二" });
+            b.c.execute_batch("DROP TRIGGER stop; DROP TABLE saves").unwrap();
+            b.seed(V3);
+            assert_eq!(b.read("main.py").unwrap(), "三", "{after}");
+        }
+    }
+
+    /// 最后一次核对之后才冒出来的文件：首次种入不盖
+    #[test]
+    fn a_first_write_never_replaces_an_existing_file() {
+        let b = Bench::new("seeds-exclusive");
+        let write = || write_if(&b.studio, &b.studio.scripts(), "demo", "main.py", "内置", true, || {
+            std::fs::write(b.path("main.py"), "刚存的").unwrap();
+            Ok(true)
+        });
+        assert!(!write().unwrap());
+        assert_eq!(b.names(), ["main.py"]);
+        assert_eq!(b.read("main.py").unwrap(), "刚存的");
     }
 
     #[test]
@@ -513,7 +643,10 @@ mod tests {
         // 整个 Studio 挪了地方：没改过的认回来，照样跟新版
         b.studio = Studio::new(b.dir.join("Moved"));
         std::fs::rename(&second.root, &b.studio.root).unwrap();
+        // 挪之前删了的，挪完也不补
+        std::fs::remove_file(b.path("extra.py")).unwrap();
         b.seed(V2);
+        assert_eq!(b.names(), ["README.md", "main.py", "words.json"]);
         b.seed(V3);
         assert_eq!(b.names(), ["README.md", "main.py"]);
         assert_eq!(b.read("main.py").unwrap(), "改过");

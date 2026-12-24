@@ -89,6 +89,8 @@ class Style(Case):
         self.assertEqual(self.one("差距不是来自天赋，而是来自时间。", "not_but")["match"], "不是来自天赋，而是")
         self.one("The gap is not about talent, it is about time.", "not_but")
         self.assertEqual(self.of("差距不是来自天赋。而是否来自时间，还要再看。", "not_but"), [])
+        self.assertEqual(self.of("结果还不是定论，而是否采纳仍待讨论。", "not_but"), [])
+        self.assertEqual(self.of("The rate is not zero; it is unchanged.", "not_but"), [])
 
     def test_parallel_openings_and_frames(self):
         found = self.one("先说背景。学生通过阅读积累词汇。学生通过写作练习表达。学生通过讨论学会倾听。", "parallel")
@@ -113,6 +115,8 @@ class Style(Case):
         self.assertEqual(self.of(text, "cliche"), [], "同一处不报两遍")
         self.one("**一言以蔽之：** 样本太小。", "lead_colon")
         self.assertEqual(self.of("样本分三组：对照组、阅读组和写作组。", "lead_colon"), [])
+        self.one("样本太小，原因很简单：没有经费。", "lead_colon")
+        self.assertEqual(self.of("数据出现缺失的原因很简单：传感器掉电。改革的关键在于：先定课表。", "lead_colon"), [])
 
     def test_long_modifier(self):
         text = "基于多源异构社交媒体数据与图神经网络表征学习框架的情感识别仍有困难。"
@@ -134,6 +138,38 @@ class Style(Case):
         self.assertEqual([(f["line"], f["paragraph"]) for f in found], [(25, 4), (33, 5)])
         self.assertEqual(found[0]["match"], "综上所述")
         self.assertIn("**综上**所述[@a; @b]，在这里。", found[0]["text"])
+
+    def test_code_in_lists_and_indented_fences(self):
+        for text, line in [
+            ("- ```\n  综上所述。\n  ```\n\n综上所述。", 5),
+            ("1. 步骤\n\n   ~~~\n   综上所述。\n   ~~~\n\n综上所述。", 7),
+            ("- ```\n  综上所述。\n综上所述。", 3),  # 没收尾：列表到头，代码也到头
+            ("第一段。\n\n    ```\n\n综上所述。", 5),  # 缩进四格的是代码，不是围栏
+            ("- 甲\n  - 乙\n\n综上所述。", 4),
+        ]:
+            self.assertEqual([f["line"] for f in self.of(text, "cliche")], [line], text)
+
+    def test_tables_without_outer_pipes(self):
+        text = "甲 | 乙\n--- | ---\n综上所述 | 丙\n\n综上所述。"
+        self.assertEqual([(f["line"], f["paragraph"]) for f in self.of(text, "cliche")], [(5, 2)])
+        # 分隔线、带竖线的平常句子不是表格
+        self.one("综上所述，取 a | b。\n\n---\n", "cliche")
+
+    def test_long_lines_stay_linear(self):
+        for text, kind, total in [
+            ("综上所述。" * 20000, "cliche", 20000),
+            ("需要指出的是：" * 20000, "lead_colon", None),
+            ("的" * 40000, "long_modifier", 1),
+            ("正文" + "<!--" * 40000, "cliche", 0),
+            ("正文" + "\\(" * 40000 + "{{" * 40000 + "![" * 40000 + "[^" * 40000, "cliche", 0),
+            ("# 题" + " " * 40000 + "目", "cliche", 0),
+            ("第一行\n" * 40000, "cliche", 0),
+        ]:
+            began = time.monotonic()
+            out = self.audit("style", "--limit", "1", self.file("稿.md", text))
+            self.assertLess(time.monotonic() - began, 5, text[:20])
+            if total is not None:
+                self.assertEqual(out["counts"][kind]["total"], total, text[:20])
 
     def test_txt_counts_a_line_as_a_paragraph(self):
         found = self.of("第一行。\n\n第二行，综上所述。\n参考文献\n综上所述\n", "cliche", "稿.txt")
@@ -310,6 +346,94 @@ class Overlap(Case):
         self.assertEqual((out["total"], out["listed"]), (3, 1))
         self.assertEqual(out["matches"][0]["manuscript"]["text"], SENTENCE)
 
+    def test_matches_may_share_an_edge(self):
+        text = "春夏秋冬东西南北日月山水火木金土风雨雷电江河湖海云"
+        a, b = self.file("a.txt", text[:13]), self.file("b.txt", text[12:])
+        out = self.audit("overlap", self.file("稿.md", text), "--against", a, b)
+        self.assertEqual([m["manuscript"]["text"] for m in out["matches"]], [text[:13], text[12:]])
+        out = self.audit("overlap", self.file("稿.md", text[12:] + "。\n\n" + text), "--against", a, b)
+        self.assertEqual([(m["manuscript"]["text"], m["repeats"]["total"]) for m in out["matches"]], [(text[12:], 1), (text[:13], 0)])
+
+    def test_the_longest_copy_wins_however_late_it_comes(self):
+        m = self.one("甲" * 14, ("甲" * 13 + "乙\n") * 9 + "甲" * 14)
+        self.assertEqual((m["chars"], m["source"]["line"]), (14, 10))
+
+    def test_every_exact_copy_is_found(self):
+        """和最笨的算法对：够长的逐字重合，没报到的部分不会过半，也不会够报一条。"""
+        for seed in range(12):
+            rng = random.Random(seed)
+            letters = "甲乙丙丁戊己庚辛"[:rng.choice([2, 3, 8])]
+            source = "".join(rng.choices(letters, k=300))
+            draft = ""
+            while len(draft) < 200:
+                at = rng.randrange(280)
+                draft += source[at:at + rng.randrange(5, 40)] + rng.choice(["", "壬"])
+            out = self.run_on("\n\n".join(["癸", draft]), source, "--limit", "9999", "--min", "12")
+            covered = set()
+            for m in out["matches"]:
+                # 一模一样的并成了一条，别处从原文里找回来
+                text = m["manuscript"]["text"]
+                for at in range(len(draft)):
+                    if draft.startswith(text, at):
+                        covered.update(range(at, at + len(text)))
+            reach = 0
+            for at in range(len(draft)):
+                end = max(at, reach)
+                while end < len(draft) and draft[at:end + 1] in source:
+                    end += 1
+                if end > reach and end - at >= 12:
+                    self.assertLessEqual(2 * len(set(range(at, end)) - covered), end - at, (seed, at, end))
+                reach = max(reach, end)
+
+    def test_also_points_at_the_same_passage(self):
+        one, two = "春天的操场上有一群学生在练习接力", "图书馆的灯一直亮到晚上十点才关掉"
+        a, b = self.file("a.txt", one + "\n" + two), self.file("b.txt", one + "\n" + two)
+        c = self.file("c.txt", "\n\n" + two)
+        out = self.audit("overlap", self.file("稿.md", one + "\n\n" + two), "--against", a, b, c)
+        self.assertEqual([m["source"]["line"] for m in out["matches"]], [1, 2])
+        self.assertEqual([m["also"] for m in out["matches"]],
+                         [[{"file": b, "line": 1}], [{"file": b, "line": 2}, {"file": c, "line": 3}]])
+
+    def test_a_bad_file_in_a_folder_does_not_hide_the_rest(self):
+        self.file("库/a.txt", SENTENCE)
+        bad = os.path.join(self.dir, "库", "b.txt")
+        with open(bad, "wb") as f:
+            f.write(b"\xff")
+        draft = self.file("稿.md", SENTENCE)
+        out = self.audit("overlap", draft, "--against", os.path.dirname(bad))
+        self.assertEqual(out["total"], 1)
+        self.assertEqual([s["file"] for s in out["skipped"]], [bad])
+        self.assertIn("编码", out["skipped"][0]["why"])
+        # 点名给的照旧报错
+        self.assertIn("编码", self.fails("overlap", draft, "--against", os.path.dirname(bad), bad))
+        self.assertIn("编码", self.fails("style", bad))
+
+    def test_unicode_punctuation_and_accents(self):
+        self.assertEqual(self.run_on("・" * 13, "・" * 13)["total"], 0)
+        text = "A naïve method can easily detect such duplication"
+        m = self.one(text, text.replace("ï", "i\u0308"))
+        self.assertEqual((m["words"], m["verbatim"]), (8, True))
+        self.assertIn("i\u0308ve", m["source"]["text"])
+
+    def test_crlf_text_is_the_original(self):
+        half = 13
+        m = self.one("一行。\r\n\r\n" + SENTENCE[:half] + "\r\n" + SENTENCE[half:], "无关\r\n" + SENTENCE)
+        self.assertEqual(m["manuscript"]["text"], SENTENCE[:half] + "\r\n" + SENTENCE[half:])
+        self.assertEqual((m["manuscript"]["line"], m["manuscript"]["end_line"], m["source"]["text"]), (3, 4, SENTENCE))
+
+    def test_memory_does_not_grow_with_the_threshold(self):
+        rng = random.Random(3)
+        draft, source = (self.file(n, "".join(chr(rng.randrange(0x4E00, 0x9000)) for _ in range(30000))) for n in ("稿.md", "对方.txt"))
+        code = "import resource, runpy, sys\nsys.argv = sys.argv[1:]\ntry: runpy.run_path(sys.argv[0], run_name='__main__')\n" \
+               "except SystemExit: print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, file=sys.stderr)"
+        used = []
+        for size in ("13", "2000"):
+            done = subprocess.run([sys.executable, "-B", "-c", "import os, sys\nsys.path.insert(0, os.path.dirname(sys.argv[1]))\n" + code,
+                                   os.path.join(SOURCE, "text_audit.py"), "overlap", draft, "--against", source, "--min", size],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+            used.append(int(done.stderr))
+        self.assertLess(used[1], used[0] * 1.5)
+
     def test_other_encodings(self):
         draft = self.file("稿.md", "\ufeff" + SENTENCE)
         out = self.audit("overlap", draft, "--against", self.file("旧.txt", SENTENCE, "gb18030"), self.file("新.txt", SENTENCE, "utf-16"))
@@ -360,9 +484,10 @@ class Errors(Case):
         self.assertIn("只收 Markdown 和 txt", self.fails("style", self.file("稿.docx", "x")))
         os.mkdir(os.path.join(self.dir, "空"))
         self.assertIn("没有能读的", self.fails("style", os.path.join(self.dir, "空")))
-        self.assertIn("没有别的文件", self.fails("overlap", draft, "--against", draft))
+        self.assertIn("没有别的能读的文件", self.fails("overlap", draft, "--against", draft))
         self.assertIn("最小是 5", self.fails("overlap", draft, "--against", draft, "--min", "2"))
         self.assertIn("参数不对", self.fails("overlap", draft))
+        self.assertIn("太大", self.fails("overlap", draft, "--against", draft, "--min-words", str(2 ** 64)))
         self.assertIn("参数不对", self.fails())
         self.assertIn("不是文字文件", self.fails("style", self.file("稿.txt", "a\x00b")))
 

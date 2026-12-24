@@ -14,10 +14,11 @@ import os
 import re
 import unicodedata
 
-from documents import CJK, HIDDEN, AuditError, collect, read
+from documents import CJK, HIDDEN, AuditError, read_all
 
 JOINT = "\ue003"
-TOKEN = re.compile(f"[{CJK}]+|(?:[^\\W_{CJK}]|{JOINT})+(?:['’][^\\W\\d_{CJK}]+)*")
+MARK = "\u0300-\u036f"  # 组合用的重音，跟着前面的字母
+TOKEN = re.compile(f"[{CJK}]+|(?:[^\\W_{CJK}]|{JOINT})(?:[^\\W_{CJK}]|{JOINT}|[{MARK}])*(?:['’][^\\W\\d_{CJK}][^\\W_{CJK}{MARK}]*)*")
 # 行尾断开的英文词：接口换成 JOINT，算一个词
 BROKEN = re.compile(f"(?<=[^\\W\\d_{CJK}])[-\u00ad\u2010\u2011][ \t]*\n[ \t]*(?=[^\\W\\d_{CJK}])")
 IS_CHARACTER = re.compile(f"[{CJK}]")
@@ -30,8 +31,7 @@ END_OF_DRAFT = "\ue002"
 
 SHORT = 6  # 短种子的长度
 MAX_GAP = 6  # 两段之间最多隔几个单位还算一处
-KEEP = 4  # 一个长种子最多跟几处
-KEEP_SHORT = 8
+KEEP = 8  # 一个短种子最多跟对方的几处
 PLACES = 20  # 稿件里反复出现的，除第一处外最多列几处
 STRIDE = 2000  # 短种子一次最多往前接多远：成片重复的字不会接成平方级
 
@@ -116,7 +116,7 @@ class Stream:
 
     def raw(self, a, b):
         start, end = self.span(a, b)
-        return self.docs[self.doc(a)].text[start:end]
+        return self.docs[self.doc(a)].raw(start, end)
 
 
 def whole(doc):
@@ -148,14 +148,6 @@ def common_prefix(a, i, b, j, limit):
     return low
 
 
-def common_suffix(a, i, b, j, limit):
-    """a[:i]、b[:j] 结尾相同的有多长。"""
-    n, limit = 0, min(limit, i, j)
-    while n < limit and a[i - n - 1] == b[j - n - 1]:
-        n += 1
-    return n
-
-
 class Weights:
     """够不够长：汉字按 --min、词按 --min-words 各占一份，中英混排加起来满一份就算。"""
 
@@ -167,38 +159,75 @@ class Weights:
         each = (self.word if c >= "\U00040000" or c == UNKNOWN else self.char for c in text)
         return array.array("Q", itertools.accumulate(each, initial=0))
 
-    def windows(self, text, sums):
-        """每个起点到刚好够长为止的那一截：（起点, 字）。"""
-        end, last = 0, len(text)
-        for at in range(last):
-            target = sums[at] + self.enough
-            while end <= last and sums[end] < target:
-                end += 1
-                if end > last:
-                    return
-            yield at, text[at:end]
+
+class Automaton:
+    """稿件的后缀自动机：拿对方从头走一遍，就知道稿件每个字往前最长能逐字对上多少、在对方哪里。"""
+
+    def __init__(self, text):
+        self.next, self.link, self.size = [{}], array.array("i", [-1]), array.array("I", [0])
+        self.ends = array.array("I", [0])  # 稿件的每个前缀落在哪个状态
+        last = 0
+        for char in text:
+            state, at = self._add({}, self.size[last] + 1), last
+            while at >= 0 and char not in self.next[at]:
+                self.next[at][char] = state
+                at = self.link[at]
+            if at < 0:
+                self.link[state] = 0
+            else:
+                old = self.next[at][char]
+                if self.size[old] != self.size[at] + 1:
+                    copy = self._add(dict(self.next[old]), self.size[at] + 1)
+                    self.link[copy] = self.link[old]
+                    self.link[old] = copy
+                    while at >= 0 and self.next[at].get(char) == old:
+                        self.next[at][char] = copy
+                        at = self.link[at]
+                    old = copy
+                self.link[state] = old
+            last = state
+            self.ends.append(state)
+
+    def _add(self, following, size):
+        self.next.append(following)
+        self.link.append(0)
+        self.size.append(size)
+        return len(self.next) - 1
+
+    def longest(self, source):
+        """交回（长度, 对方里到哪为止），一个状态一格。一样长的取对方最先出现的。"""
+        following, link, size = self.next, self.link, self.size
+        best, where = array.array("I", bytes(4 * len(size))), array.array("I", bytes(4 * len(size)))
+        state = length = 0
+        for end, char in enumerate(source, 1):
+            while state > 0 and char not in following[state]:
+                state = link[state]
+                length = size[state]
+            state = following[state].get(char, 0)
+            length = length + 1 if state else 0
+            if length > best[state]:
+                best[state], where[state] = length, end
+        order = sorted(range(1, len(size)), key=size.__getitem__)
+        # 长的对上了，它的后缀也都对上了
+        for state in reversed(order):
+            up = link[state]
+            if best[state] and up and (best[up] < size[up] or where[state] < where[up]):
+                best[up], where[up] = size[up], where[state]
+        for state in order:
+            if not best[state]:
+                best[state], where[state] = best[link[state]], where[link[state]]
+        return best, where
 
 
-def exact_runs(draft, source, weights, draft_sums, source_sums):
-    """所有够长的逐字重合：稿件从左往右走，每次接到最远，再从接不下去的地方前面找下一段。"""
-    seen = {gram: [] for _, gram in weights.windows(draft, draft_sums)}
-    for at, gram in weights.windows(source, source_sums):
-        places = seen.get(gram)
-        if places is not None and len(places) < KEEP:
-            places.append(at)
-    reach = 0
-    for at, gram in weights.windows(draft, draft_sums):
-        if at + len(gram) <= reach or not seen[gram]:
-            continue
-        best = None
-        for other in seen[gram]:
-            size = common_prefix(draft, at, source, other, len(draft))
-            back = common_suffix(draft, at, source, other, STRIDE)
-            run = (at - back, other - back, size + back)
-            if best is None or size > best[0]:
-                best = (size, run)
-            yield run
-        reach = at + best[0]
+def exact_runs(draft, source, enough, sums):
+    """所有够长的逐字重合，每处都接到最长；互相不包含，可以相交。"""
+    automaton = Automaton(draft)
+    best, where = automaton.longest(source)
+    ends = automaton.ends
+    for end in range(1, len(draft) + 1):
+        size = best[ends[end]]
+        if sums[end] - sums[end - size] >= enough and (end == len(draft) or best[ends[end + 1]] <= size):
+            yield end - size, where[ends[end]] - size, size
 
 
 def short_runs(draft, source, size):
@@ -211,7 +240,7 @@ def short_runs(draft, source, size):
             seen[gram] = []
     for at in range(len(source) - size + 1):
         places = seen.get(source[at:at + size])
-        if places is not None and len(places) < KEEP_SHORT:
+        if places is not None and len(places) < KEEP:
             places.append(at)
     reach = {}  # 对角线 → 已经接到稿件哪里
     for at in range(len(draft) - size + 1):
@@ -276,52 +305,47 @@ def clip(runs, low, high):
     return out
 
 
-def select(chains, weight, enough, length):
-    """稿件的同一处只留重合最多的那一份，别处也有的记在它名下。
+def select(candidates, weight, enough, length):
+    """稿件的同一处只留重合最多的那一份；两处可以搭着几个字，一多半已经报过的才不再报。
 
     每次取没报过的部分最长的；取出来时算的已经旧了就按新的放回去再排。
     """
     covered = bytearray(length)
-    owner = array.array("i", bytes(4 * length))
     picked = []
 
     def rest(runs):
-        """没报过、又够长的那几截。"""
+        """还该报的几截，和其中没报过的有多少。"""
         low, high = runs[0][0], runs[-1][0] + runs[-1][2]
         if not covered.count(1, low, high):
-            return [runs]
-        pieces = [clip(runs, *m.span()) for m in re.compile(b"\0+").finditer(covered, low, high)]
-        return [p for p in pieces if p and weight(p) >= enough]
+            return [runs], weight(runs)
+        fresh = [clip(runs, *m.span()) for m in re.compile(b"\0+").finditer(covered, low, high)]
+        pieces = [p for p in fresh if weight(p) >= enough]
+        if pieces:
+            return pieces, sum(map(weight, pieces))
+        left = sum(map(weight, fresh))
+        return ([runs], left) if 2 * left >= weight(runs) else ([], 0)
 
-    queue = [(-weight(runs), runs[0][0], runs) for runs in chains]
+    queue = [(-weight(runs), runs[0][0], runs) for runs in candidates]
     queue = [item for item in queue if -item[0] >= enough]
     heapq.heapify(queue)
     while queue:
         total, low, runs = heapq.heappop(queue)
-        pieces = rest(runs)
-        fresh = sum(map(weight, pieces))
-        if not pieces:
-            at, _, size = max(runs, key=lambda r: r[2])
-            who = owner[at + size // 2]
-            # 只碰上一小截的不算「别处也有」
-            if who and len(picked[who - 1][1]) < 50 and 2 * -total >= weight(picked[who - 1][0]):
-                picked[who - 1][1].append(runs[0][1])
-        elif fresh < -total:
-            heapq.heappush(queue, (-fresh, low, runs))
-        else:
-            for piece in pieces:
-                a, b = piece[0][0], piece[-1][0] + piece[-1][2]
-                picked.append((piece, []))
-                covered[a:b] = b"\1" * (b - a)
-                owner[a:b] = array.array("i", [len(picked)]) * (b - a)
+        pieces, left = rest(runs)
+        if pieces and left < -total:
+            heapq.heappush(queue, (-left, low, runs))
+            continue
+        for piece in pieces:
+            a, b = piece[0][0], piece[-1][0] + piece[-1][2]
+            picked.append(piece)
+            covered[a:b] = b"\1" * (b - a)
     return picked
 
 
 # ---------- 写成结果 ----------
 
-def by_paragraph(runs, draft, blocks, weight, enough):
+def by_paragraph(runs, draft, weight, enough):
     """跨了几段的按稿件的段切开；切出来不够长的并进前面那截。"""
-    starts = blocks[draft.doc(runs[0][0])]
+    starts = draft.docs[draft.doc(runs[0][0])].block_starts
     low, high = runs[0][0], runs[-1][0] + runs[-1][2]
     pieces = []
     at = low
@@ -359,23 +383,37 @@ def differences(runs, draft, source):
 
 
 def fold_repeats(pieces, draft):
-    """归一后一模一样的逐字重合（多半是稿件自己的术语）并到第一处。交回（片段, 对方别处, 稿件里别的几处）。"""
+    """归一后一模一样的逐字重合（多半是稿件自己的术语）并到第一处。交回（片段, 稿件里别的几处）。"""
     out, first = [], {}
-    for runs, also in sorted(pieces, key=lambda x: x[0][0]):
+    for runs in sorted(pieces, key=lambda runs: runs[0][0]):
         low, high = runs[0][0], runs[-1][0] + runs[-1][2]
-        same = sum(n for _, _, n in runs)
-        if same == high - low == runs[-1][1] + runs[-1][2] - runs[0][1]:
+        if sum(n for _, _, n in runs) == high - low == runs[-1][1] + runs[-1][2] - runs[0][1]:
             text = draft.text[low:high]
             if text in first:
-                _, others, repeats = first[text]
-                others += [runs[0][1], *also]
-                repeats.append((low, high))
+                first[text].append((low, high))
                 continue
-            first[text] = (runs, list(also), [])
-            out.append(first[text])
+            first[text] = []
+            out.append((runs, first[text]))
         else:
-            out.append((runs, also, []))
+            out.append((runs, []))
     return out
+
+
+def elsewhere(source, low, high):
+    """对方里同样的这一段还在哪几行出现，最多 3 处。"""
+    def spot(at):
+        doc = source.docs[source.doc(at)]
+        return doc.name, doc.line(source.starts[at])
+
+    text, here, out = source.text[low:high], spot(low), []
+    at = source.text.find(text)
+    for _ in range(100):
+        if at < 0 or len(out) == 3:
+            break
+        if spot(at) != here and spot(at) not in out:
+            out.append(spot(at))
+        at = source.text.find(text, at + 1)
+    return [{"file": name, "line": line} for name, line in out]
 
 
 def quote_marks(draft):
@@ -396,10 +434,10 @@ def quote_marks(draft):
 def place(stream, a, b):
     doc = stream.docs[stream.doc(a)]
     start, end = stream.span(a, b)
-    return {"file": doc.name, "line": doc.line(start), "end_line": doc.line(end - 1), "text": doc.text[start:end]}
+    return {"file": doc.name, "line": doc.line(start), "end_line": doc.line(end - 1), "text": doc.raw(start, end)}
 
 
-def describe(runs, others, repeats, draft, source, marks):
+def describe(runs, repeats, draft, source, marks):
     def quoted(a, b):
         return marks.count(1, a, b) >= 0.9 * (b - a)
 
@@ -414,16 +452,9 @@ def describe(runs, others, repeats, draft, source, marks):
     ratio = 2 * len(same) / (high - low + other_end - other)
     here = place(draft, low, high)
     doc = draft.docs[draft.doc(low)]
-    block = doc.blocks[bisect.bisect_right([b.start for b in doc.blocks], draft.starts[low]) - 1]
+    block = doc.blocks[bisect.bisect_right(doc.block_starts, draft.starts[low]) - 1]
     here["paragraph"] = block.paragraph
     there = place(source, other, other_end)
-    also, seen = [], {(there["file"], there["line"])}
-    for at in others:
-        where = source.docs[source.doc(at)]
-        key = (where.name, where.line(source.starts[at]))
-        if key not in seen and len(also) < 3:
-            seen.add(key)
-            also.append({"file": key[0], "line": key[1]})
     return {
         "manuscript": here,
         "source": there,
@@ -433,7 +464,7 @@ def describe(runs, others, repeats, draft, source, marks):
         "verbatim": not changes,
         "quoted": quoted(low, high),
         "differences": changes,
-        "also": also,
+        "also": elsewhere(source, other, other_end),
         "repeats": {"total": len(repeats), "places": [spot(a, b) for a, b in repeats[:PLACES]]},
     }
 
@@ -443,40 +474,30 @@ def run(args):
         raise AuditError("--min 最小是 5：再短哪都对得上。")
     if args.min_words < 4:
         raise AuditError("--min-words 最小是 4：再短哪都对得上。")
-    drafts = [read(p) for p in collect(args.paths, deep=False)]
-    mine = {os.path.realpath(d.name) for d in drafts}
-    skipped = [s for d in drafts for s in d.skipped]
-    others = []
-    for path in collect(args.against, deep=True):
-        if os.path.realpath(path) in mine:
-            skipped.append({"file": path, "why": "就是稿件"})
-            continue
-        doc = read(path)
-        others.append(doc)
-        skipped += doc.skipped
+    skipped = []
+    drafts = read_all(args.paths, False, skipped)
+    if not drafts:
+        raise AuditError("稿件都读不了：" + skipped[0]["why"])
+    others = read_all(args.against, True, skipped, {os.path.realpath(d.name) for d in drafts})
     if not others:
-        raise AuditError("--against 里除了稿件没有别的文件。")
+        raise AuditError("--against 里除了稿件没有别的能读的文件。")
 
     table, words = character_table(), {}
     draft = Stream(drafts, table, words, True, END_OF_DRAFT)
     source = Stream(others, table, words, False, END_OF_SOURCE)
     weights = Weights(args.min, args.min_words)
-    draft_sums, source_sums = weights.sums(draft.text), weights.sums(source.text)
+    sums = weights.sums(draft.text)
 
     def weight(runs):
-        return sum(draft_sums[a + n] - draft_sums[a] for a, _, n in runs)
+        return sum(sums[a + n] - sums[a] for a, _, n in runs)
 
     size = min(SHORT, args.min, args.min_words)
-    runs = merge_runs(itertools.chain(
-        exact_runs(draft.text, source.text, weights, draft_sums, source_sums),
-        short_runs(draft.text, source.text, size),
-    ))
-    picked = select(chain(runs, draft, source, size), weight, weights.enough, len(draft.text))
-    blocks = [[b.start for b in d.blocks] for d in drafts]
-    pieces = [(piece, also) for runs, also in picked for piece in by_paragraph(runs, draft, blocks, weight, weights.enough)]
-    pieces = fold_repeats(pieces, draft)
+    exact = list(exact_runs(draft.text, source.text, weights.enough, sums))
+    chains = chain(merge_runs(itertools.chain(exact, short_runs(draft.text, source.text, size))), draft, source, size)
+    picked = select(chains + [[run] for run in exact], weight, weights.enough, len(draft.text))
+    pieces = fold_repeats([p for runs in picked for p in by_paragraph(runs, draft, weight, weights.enough)], draft)
     total = len(pieces)
-    pieces.sort(key=lambda x: (-weight(x[0]), x[0][0]))
+    pieces.sort(key=lambda x: (-weight(x[0]), x[0][0][0]))
     pieces = sorted(pieces[:args.limit], key=lambda x: x[0][0])
     marks = quote_marks(draft)
     return {
@@ -487,5 +508,5 @@ def run(args):
         "min_words": args.min_words,
         "total": total,
         "listed": len(pieces),
-        "matches": [describe(piece, also, repeats, draft, source, marks) for piece, also, repeats in pieces],
+        "matches": [describe(piece, repeats, draft, source, marks) for piece, repeats in pieces],
     }

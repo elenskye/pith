@@ -1,5 +1,6 @@
 """读 Markdown / txt，分段，盖掉不算正文的字；位置始终能对回原文件。"""
 
+import array
 import bisect
 import os
 import re
@@ -18,12 +19,12 @@ NOT_BODY = ("大纲.md", "参考文献.md")
 HIDDEN = "\x00"
 
 HAN = "\u2e80-\u2fdf\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
-# 按字算的：汉字、假名、谚文
-CJK = HAN + "\u3040-\u30ff\u31f0-\u31ff\uac00-\ud7af"
+# 按字算的：汉字、假名（不含「・」这类标点）、谚文
+CJK = HAN + "\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u31f0-\u31ff\uac00-\ud7af"
 IS_CJK = re.compile(f"[{CJK}\u3000-\u303f\uff00-\uffef]")
 
 FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)$")
-HEADING = re.compile(r" {0,3}(#{1,6})(?:\s+(.*?))?(?:\s+#+)?\s*$")
+HEADING = re.compile(r" {0,3}(#{1,6})(?=\s|$)(.*)$")
 UNDERLINE = re.compile(r" {0,3}(=+|-{2,})\s*$")
 RULE = re.compile(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 QUOTE = re.compile(r" {0,3}>")
@@ -31,6 +32,8 @@ ITEM = re.compile(r"[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+")
 FOOTNOTE = re.compile(r" {0,3}\[\^[^\]]+\]:[ \t]*")
 LINK_DEFINITION = re.compile(r" {0,3}\[[^\]^][^\]]*\]:\s*\S+")
 TABLE = re.compile(r" {0,3}\|")
+# 表头下面那一行；行首的竖线可以省
+TABLE_RULE = re.compile(r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
 
 REFERENCES = re.compile(
     r"\W*(?:第?[\d一二三四五六七八九十]+[章节、.．]?[\s、.．]*)?"
@@ -40,20 +43,21 @@ REFERENCES = re.compile(
 AFTER_REFERENCES = re.compile(r"\W*(?:附\s*录|致\s*谢|后\s*记|appendi(?:x|ces)\b|acknowledge?ments?\b)", re.IGNORECASE)
 
 ESCAPE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|>~$])")
-# （模式，留下的那一组；None 是整个盖掉）
+# （模式，留下的那一组；None 是整个盖掉）。成对的记号写成（开, 收）：没收尾的一找就停，不用每个开头都扫到底
 CITED = [
-    (re.compile(r"\{\{.*?\}\}", re.DOTALL), None),
-    (re.compile(r"\[[^\[\]]*(?<![A-Za-z0-9.])@[^\[\]]+\]"), None),
+    ("{{", "}}"),
+    (re.compile(r"\[(?=[^\[\]]*\])[^\[\]]*(?<![A-Za-z0-9.])@[^\[\]]+\]"), None),
     (re.compile(r"[\[［]\s*\d+(?:\s*[,，、;；\-–—~～]\s*\d+)*\s*[\]］]"), None),
     (re.compile(r"https?://[^\s<>（）()\[\]【】《》，。；、“”\"]+"), None),
 ]
+MATH = [("$$", "$$"), ("\\(", "\\)"), ("\\[", "\\]")]
 INLINE = [
     (re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL), None),
-    (re.compile(r"<!--.*?-->", re.DOTALL), None),
-    (re.compile(r"\$\$.+?\$\$|\\\(.+?\\\)|\\\[.+?\\\]", re.DOTALL), None),
+    ("<!--", "-->"),
+    *MATH,
     (re.compile(r"\$(?![\s$])[^$]*?(?<!\s)\$(?!\d)"), None),
-    (re.compile(r"!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)(?:\{[^}]*\})?"), None),
-    (re.compile(r"\[\^[^\]]+\]"), None),
+    (re.compile(r"!\[[^\[\]]*\]\((?:[^()]|\([^()]*\))*\)(?:\{[^}]*\})?"), None),
+    (re.compile(r"\[\^[^\[\]]+\]"), None),
     (re.compile(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]+)\]\]"), 1),
     (re.compile(r"\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)"), 1),
     (re.compile(r"\[([^\[\]]+)\]\[[^\[\]]*\]"), 1),
@@ -79,14 +83,18 @@ class Block:
 
 
 class Document:
-    def __init__(self, name, text, markdown):
+    def __init__(self, name, original, markdown):
         self.name = name
-        self.text = text
+        self.original = original
+        # 解析只认 \n；换掉的 \r\n 记着位置，交回原文时照原样切
+        self.shrunk = array.array("I", (m.start() - i for i, m in enumerate(re.finditer("\r\n", original))))
+        text = self.text = original.replace("\r\n", "\n").replace("\r", "\n")
         self.starts = [0]
         for m in re.finditer("\n", text):
             self.starts.append(m.end())
         self.skipped = []
         self.blocks = _markdown(self) if markdown else _plain(self)
+        self.block_starts = [b.start for b in self.blocks]
         number = 0
         for block in self.blocks:
             if block.kind != "heading":
@@ -96,22 +104,37 @@ class Document:
     def line(self, offset):
         return bisect.bisect_right(self.starts, offset)
 
+    def raw(self, a, b):
+        """text[a:b] 在原文件里的样子。"""
+        return self.original[a + bisect.bisect_left(self.shrunk, a):b + bisect.bisect_left(self.shrunk, b)]
+
     def _skip_references(self, first, last):
         self.skipped.append({"file": self.name, "lines": [first + 1, last], "why": "参考文献"})
 
 
+def _pairs(scan, left, right):
+    at = 0
+    while True:
+        a = scan.find(left, at)
+        b = scan.find(right, a + len(left)) if a >= 0 else -1
+        if b < 0:
+            return
+        at = b + len(right)
+        yield a, at
+
+
 def _hide(scan, rules):
     for pattern, keep in rules:
-        found = list(pattern.finditer(scan))
+        if isinstance(pattern, str):
+            found = [(a, b, a, a) for a, b in _pairs(scan, pattern, keep)]
+        else:
+            found = [m.span() + (m.span(keep) if keep else (0, 0)) for m in pattern.finditer(scan)]
         if not found:
             continue
         chars = list(scan)
-        for m in found:
-            a, b = m.span()
+        for a, b, c, d in found:
             chars[a:b] = HIDDEN * (b - a)
-            if keep:
-                c, d = m.span(keep)
-                chars[c:d] = scan[c:d]
+            chars[c:d] = scan[c:d]
         scan = "".join(chars)
     return scan
 
@@ -125,7 +148,7 @@ def _mask(raw, prefix):
             # `\(`、`\[` 在前面没有配上对时才是转义；公式先认
             escaped.append((m.start() + 1, m.group(1)))
             return HIDDEN + "x"
-        scan = _hide(scan, INLINE[2:3])
+        scan = _hide(scan, MATH)
         scan = ESCAPE.sub(cover, scan)
     scan = _hide(scan, INLINE)
     if escaped:
@@ -150,6 +173,7 @@ def _markdown(doc):
     blocks = []
     open_block = []  # [种类, 第一行, 最后一行的下一行]
     references = None  # (标题的级, 哪一行起)
+    items = []  # 正在哪几层列表里：每层的正文从第几列起
 
     def close():
         if open_block:
@@ -180,11 +204,28 @@ def _markdown(doc):
             close()
             i += 1
             continue
-        fence = FENCE.match(line)
-        if fence and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
+        indent = _indent(line)
+        while items and indent < items[-1]:
+            items.pop()
+        inside = line[len(line) - len(line.lstrip()):]
+        base = items[-1] if items else 0
+        item = ITEM.match(line)
+        if item and not RULE.match(line):
+            base = _indent(re.sub(r"\S", " ", line[:item.end()]))
+            items.append(base)
+            inside, indent = line[item.end():], base
+        fence = FENCE.match(inside)
+        if fence and indent - base < 4 and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
             close()
             mark = fence.group(1)
-            i = until(i + 1, lambda s: set(s.strip()) == {mark[0]} and len(s.strip()) >= len(mark))
+            i += 1
+            while i < len(lines):
+                s = lines[i].strip()
+                if s and _indent(lines[i]) < base:
+                    break  # 列表到头了，没收尾的代码也到头
+                i += 1
+                if set(s) == {mark[0]} and len(s) >= len(mark):
+                    break
             continue
         if bare.startswith("$$") and bare.count("$$") == 1:
             close()
@@ -198,8 +239,7 @@ def _markdown(doc):
             close()
             i = until(i + 1, lambda s: "-->" in s)
             continue
-        if not open_block and re.match(r"(?: {4}|\t)", line) and not IS_CJK.search(line) \
-                and not ITEM.match(line) and not (blocks and blocks[-1].kind == "list"):
+        if not open_block and indent - base >= 4 and not IS_CJK.search(line):
             i += 1  # 缩进的代码；中文稿常拿空格缩进段首，有汉字的不算
             continue
         heading = HEADING.match(line)
@@ -211,12 +251,12 @@ def _markdown(doc):
                 open_block.clear()
             else:
                 close()
-                level, title, first = len(heading.group(1)), heading.group(2) or "", i
+                level, title, first = len(heading.group(1)), re.sub(r"(?:^|\s)#+$", "", heading.group(2).strip()), i
             if references and level <= references[0]:
                 doc._skip_references(references[1], first)
                 references = None
             if references is None:
-                if REFERENCES.match(title):
+                if len(title) < 60 and REFERENCES.match(title):
                     references = (level, first)
                 else:
                     open_block[:] = ["heading", first, first + 1]
@@ -230,10 +270,16 @@ def _markdown(doc):
         if LINK_DEFINITION.match(line) and not open_block:
             i += 1
             continue
-        kind = ("quote" if QUOTE.match(line) else "list" if ITEM.match(line)
+        if "|" in line and i + 1 < len(lines) and "|" in lines[i + 1] and TABLE_RULE.match(lines[i + 1]) \
+                and not (open_block and open_block[0] == "table"):
+            close()
+            open_block[:] = ["table", i, i + 2]
+            i += 2
+            continue
+        kind = ("quote" if QUOTE.match(line) else "list" if item
                 else "note" if FOOTNOTE.match(line) else "table" if TABLE.match(line) else "text")
         joins = open_block and (kind == "text" or (kind == open_block[0] and kind in ("quote", "table")))
-        if joins and not (open_block[0] == "table" and kind == "text"):
+        if joins:
             open_block[2] = i + 1
         else:
             close()
@@ -243,6 +289,12 @@ def _markdown(doc):
     if references:
         doc._skip_references(references[1], len(lines))
     return blocks
+
+
+def _indent(line):
+    """行首空白占几列。"""
+    space = line[:len(line) - len(line.lstrip(" \t"))]
+    return len(space.expandtabs(4))
 
 
 def _plain(doc):
@@ -264,7 +316,7 @@ def _plain(doc):
     return blocks
 
 
-def read(path, name=None):
+def read(path):
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -284,13 +336,15 @@ def read(path, name=None):
         raise AuditError(f"认不出 {path} 的文字编码，请存成 UTF-8。")
     if HIDDEN in text:
         raise AuditError(f"{path} 不是文字文件。")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return Document(name or str(path), text, str(path).lower().endswith(MARKDOWN))
+    return Document(str(path), text, str(path).lower().endswith(MARKDOWN))
 
 
-def collect(paths, deep):
-    """文件和文件夹 → 文件路径，去重。文件夹里跳过隐藏的、大纲和参考文献；`deep` 连子文件夹一起收。"""
-    found = []
+def read_all(paths, deep, skipped, but=()):
+    """读文件和文件夹，去重。文件夹里跳过隐藏的、大纲和参考文献；`deep` 连子文件夹一起收。
+
+    点名给的文件读不了就报错；文件夹里的记进 `skipped`，接着读别的。`but` 里的（真实路径）不读。
+    """
+    found = []  # (路径, 是不是点名给的)
     for path in paths:
         if os.path.isdir(path):
             here = []
@@ -300,17 +354,30 @@ def collect(paths, deep):
                          if n.lower().endswith(SUFFIXES) and not n.startswith((".", "~$")) and n not in NOT_BODY]
             if not here:
                 raise AuditError(f"文件夹里没有能读的 .md 或 .txt：{path}")
-            found += here
+            found += [(p, False) for p in here]
         elif not os.path.exists(path):
             raise AuditError(f"找不到：{path}")
         elif not path.lower().endswith(SUFFIXES):
             raise AuditError(f"只收 Markdown 和 txt：{path}")
         else:
-            found.append(path)
-    seen, unique = set(), []
-    for path in found:
+            found.append((path, True))
+    named = {os.path.realpath(p) for p, explicit in found if explicit}
+    seen, docs = set(), []
+    for path, _ in found:
         real = os.path.realpath(path)
-        if real not in seen:
-            seen.add(real)
-            unique.append(path)
-    return unique
+        if real in seen:
+            continue
+        seen.add(real)
+        if real in but:
+            skipped.append({"file": path, "why": "就是稿件"})
+            continue
+        try:
+            doc = read(path)
+        except AuditError as e:
+            if real in named:
+                raise
+            skipped.append({"file": path, "why": str(e)})
+            continue
+        docs.append(doc)
+        skipped += doc.skipped
+    return docs

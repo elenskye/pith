@@ -26,6 +26,8 @@ def positive(text):
         value = 0
     if value < 1:
         raise argparse.ArgumentTypeError(f"要正整数：{text}")
+    if value > 1000000:
+        raise argparse.ArgumentTypeError(f"太大了：{text}")
     return value
 
 

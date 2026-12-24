@@ -11,13 +11,13 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py style ~/Documents/St
 python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap ~/Documents/Studio/Reports/reading-time --against ~/Downloads/papers old-draft.md --min 13
 ```
 
-稿件收 Markdown、txt 或文件夹，能给几份。文件夹只读它自己里面的 `.md`、`.markdown`、`.txt`，不进子文件夹，跳过隐藏文件、`大纲.md`、`参考文献.md`；`--against` 的文件夹连子文件夹一起读。PDF、Word 先转成 txt 或 Markdown。
+稿件收 Markdown、txt 或文件夹，能给几份。文件夹只读它自己里面的 `.md`、`.markdown`、`.txt`，不进子文件夹，跳过隐藏文件、`大纲.md`、`参考文献.md`；`--against` 的文件夹连子文件夹一起读。文件夹里读不了的记进 `skipped`，接着读别的；点名给的读不了就报错。PDF、Word 先转成 txt 或 Markdown。
 
 两个子命令共用的规矩：
 
 - 不看：代码、公式、YAML 头、注释、图片、链接地址、`[@key]`、`[12]`、`{{m:…}}`。「参考文献」那一节也跳过，跳过了哪几行写在 `skipped`。
 - `line` 是原文件的行号。`paragraph` 是第几段：标题、代码、公式不算段，列表每条、表格、引用块各算一段；txt 一行一段。
-- `text` 是原文，标点和标记都在。
+- `text` 是原文，标点、标记和换行都在。
 
 ### style
 
@@ -55,10 +55,10 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap ~/Documents/
 | `verbatim` | 归一以后逐字相同 |
 | `differences` | 哪几个字不同，空的是对方多出或少了 |
 | `quoted` | 稿件里这一处在引号或引用块里 |
-| `also` | 对方别处还有的，最多 3 处 |
+| `also` | 对方别处还有同样这一段的，最多 3 处 |
 | `repeats` | 稿件里别的出现处：`total` 是除这一处外还有几处，`places` 列前 20 处的文件、行号、在不在引号里 |
 
-稿件的同一处只报重合最多的那一份。大量重复的句子只跟对方的前几次出现比。
+稿件的同一处只报重合最多的那一份；两处可以搭着几个字，一多半已经报过的不再报。改过字的重合，同样的 6 个字在对方出现很多遍时只跟前 8 遍比。
 
 ## 依赖
 
