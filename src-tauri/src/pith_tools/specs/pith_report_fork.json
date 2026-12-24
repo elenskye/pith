@@ -1,0 +1,49 @@
+{
+  "name": "pith_report_fork",
+  "title": "建提交稿",
+  "summary": "查重前另存提交稿",
+  "description": "为查重或文风修改，把终稿 Reports/<报告名>/ 另存成 Reports/<报告名>-submission/。以后只改提交稿，终稿一个字不动。",
+  "details": "复制大纲.md、大纲链到的各章（没有大纲的按文件名）、参考文献.md、images/ 和各章用到的图；不带 Word、.bib、没链进大纲的 Markdown。同时留一份不变的基准，改完用 pith_report_check 对照：段落、引用、占位符、公式、数字、大纲.md 头里「术语」列的词有没有少。建之前按排版的标准查一遍，有问题全部列出、不建；最新一版 Word 站主改过的先读回。提交稿照常用 pith_report_write 改、pith_report_typeset 排版；它不进搜索和脉，按路径读。已经有提交稿的退回，接着用那份。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "folder": { "type": "string", "description": "终稿的报告名或 Reports/<报告名>" },
+      "model": { "type": "string", "description": "本次所用模型的完整编号，带版本和型号（格式如 claude-opus-5-6）" }
+    },
+    "required": ["folder"]
+  },
+  "result": "提交稿文件夹、来自哪份、几章、几张图、要留意的（对话里另有 log_id，回答下面能撤销：提交稿没动过、没排过版才撤得掉）。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "path": { "type": "string" },
+      "from": { "type": "string" },
+      "chapters": { "type": "integer" },
+      "pictures": { "type": "integer" },
+      "notices": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["path", "from", "chapters", "pictures", "notices"]
+  },
+  "errors": [
+    { "kind": "invalid_args", "message": "工具参数不合规。", "hint": "请核对报告文件夹名。", "retry": true },
+    { "kind": "edited", "message": "最新一版站主改过，先读回。", "hint": "请先调 pith_report_readback 读回站主改动、写回终稿的章节 Markdown，再建提交稿。", "retry": true },
+    { "kind": "locked", "message": "Word 正开着最新一版。", "hint": "请先在 Word 里保存并关掉该版本。", "retry": true },
+    { "kind": "report_problems", "message": "终稿有问题，没建提交稿。", "hint": "请查阅 details.problems，在终稿里修正后再建。", "retry": true },
+    { "kind": "not_found", "message": "找不到报告文件夹。", "hint": "请核对 Studio/Reports 下的文件夹名。", "retry": true },
+    { "kind": "rejected", "message": "这份报告建不了提交稿。", "hint": "请照原因处理。", "retry": true },
+    { "kind": "failed", "message": "建提交稿失败。", "hint": "请检查 Studio 是否可写。", "retry": false }
+  ],
+  "cost": { "kind": "free" },
+  "confirm": { "kind": "never" },
+  "effects": { "network": false, "writes": "new_bytes" },
+  "examples": [
+    {
+      "args": { "folder": "Reports/抽样报告", "model": "gpt-6.2-sol" },
+      "expect": { "data": { "path": "Reports/抽样报告-submission", "from": "Reports/抽样报告", "chapters": 1 } }
+    },
+    {
+      "args": { "folder": "没有的报告" },
+      "expect": { "error": "not_found" }
+    }
+  ]
+}

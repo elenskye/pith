@@ -116,7 +116,11 @@ fn dispatch(event: Event, root: &Path, intake: &HashSet<PathBuf>, pending: &mut 
             }
         }
         let Ok(rel) = path.strip_prefix(root) else { continue };
-        let Some(rel) = rel.to_str().filter(|p| studio_index::visible(p)) else { continue };
+        let Some(rel) = rel.to_str() else { continue };
+        // 提交稿的基准出现或没了：隐藏的不进索引，但那个文件夹收不收要重看
+        let rel = rel.strip_suffix("/.pith/base.json").or_else(|| rel.strip_suffix("/.pith"))
+            .filter(|folder| folder.starts_with("Reports/") && folder.matches('/').count() == 1).unwrap_or(rel);
+        if !studio_index::visible(rel) { continue; }
         let head = rel.split('/').next().unwrap_or_default();
         if let Some(class) = studio_index::TREES.into_iter().chain(OTHERS).find(|p| *p == head) {
             if class == "Decks" {

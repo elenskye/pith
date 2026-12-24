@@ -39,6 +39,9 @@ pub(super) struct Manuscript {
     pub(super) warnings: Vec<String>,
     /// 用的数据和填了哪些；没写「数据」是 `None`
     pub(super) data: Option<DataRecord>,
+    /// 读到的那份数据的原文
+    pub(super) data_bytes: Vec<u8>,
+    pub(super) terms: Vec<String>,
     /// 手写的数字里要核对的（写了「数据」才查）
     pub(super) numbers: Vec<numbers::Finding>,
     /// 公式里的占位符（也在 `warnings` 里）
@@ -53,6 +56,8 @@ pub(super) struct Outline {
     sections: Vec<Section>,
     /// 头里的「数据」：（行号, 路径），值不是一行文字的已经列进问题、路径是 `None`
     data: Option<(usize, Option<String>)>,
+    /// 头里的「术语」：改提交稿时不许丢的词
+    pub(super) terms: Vec<String>,
 }
 
 impl Outline {
@@ -75,7 +80,7 @@ impl Outline {
             }
         };
         match metrics::parse(&bytes) {
-            Ok(metrics) => Data::Ready(Loaded { path: path.clone(), sha256: sha256_hex(&bytes), metrics }),
+            Ok(metrics) => Data::Ready(Loaded { path: path.clone(), sha256: sha256_hex(&bytes), metrics, bytes }),
             Err(bad) => {
                 problems.extend(bad.into_iter().map(|(line, message)| Problem::new(path, line, "data", message)));
                 Data::Bad
@@ -158,9 +163,29 @@ fn natural_order(a: &str, b: &str) -> Ordering {
 
 /// 大纲头里指数据文件的那一项：是配置，不当封面字段
 const DATA: &str = "数据";
+/// 降重、改文风时不许丢的词，同样是配置
+const TERMS: &str = "术语";
+
+/// 「术语」：一列词，或用顿号、逗号、分号隔开的一行字。不是词的交回 `None`
+fn terms(value: &Yaml) -> Option<Vec<String>> {
+    let words: Vec<&str> = match value {
+        Yaml::Null => Vec::new(),
+        Yaml::String(s) => s.split(['、', '，', ',', '；', ';', '\n']).collect(),
+        Yaml::Array(list) => list.iter().filter(|item| !matches!(item, Yaml::Null)).map(Yaml::as_str).collect::<Option<_>>()?,
+        _ => return None,
+    };
+    let mut out: Vec<String> = Vec::new();
+    for word in words.into_iter().map(str::trim).filter(|word| !word.is_empty()) {
+        if !out.iter().any(|seen| seen == word) {
+            out.push(word.into());
+        }
+    }
+    Some(out)
+}
 
 pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> Outline {
     let mut data = None;
+    let mut protected = Vec::new();
     let mut fields = BTreeMap::new();
     let mut format_notes = Vec::new();
     let mut sections = Vec::new();
@@ -173,10 +198,11 @@ pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>
                 match yaml(head) {
                     Err(message) => problems.push(Problem::new(OUTLINE, 1, "layout", message)),
                     Ok(yaml) => {
+                        let line_of = |key: &str| head.lines().position(|l| l.trim_start_matches(['"', '\'']).starts_with(key)).map_or(1, |i| i + 2);
                         for (key, value) in yaml.as_hash().into_iter().flatten() {
                             let Some(key) = key.as_str() else { continue };
                             if key == DATA {
-                                let line = head.lines().position(|l| l.trim_start_matches(['"', '\'']).starts_with(DATA)).map_or(1, |i| i + 2);
+                                let line = line_of(DATA);
                                 match value {
                                     Yaml::Null => {}
                                     Yaml::String(s) if s.trim().is_empty() => {}
@@ -185,6 +211,14 @@ pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>
                                         problems.push(Problem::new(OUTLINE, line, "data", "「数据」只写一个文件路径。"));
                                         data = Some((line, None));
                                     }
+                                }
+                                continue;
+                            }
+                            if key == TERMS {
+                                match terms(value) {
+                                    Some(words) => protected = words,
+                                    None => problems.push(Problem::new(OUTLINE, line_of(TERMS), "layout",
+                                        "「术语」写成一列词，或用顿号隔开的一行字；数字加引号。")),
                                 }
                                 continue;
                             }
@@ -262,7 +296,7 @@ pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>
     if !references {
         sections.push(Section::References);
     }
-    Outline { fields, format_notes, sections, data }
+    Outline { fields, format_notes, sections, data, terms: protected }
 }
 
 fn toc_item(events: &[(Event<'_>, Range<usize>)]) -> bool {
@@ -320,7 +354,7 @@ pub(super) fn manuscript(
     let names = data.ready().map(|loaded| numbers::Names::new(&loaded.metrics));
     let mut hand_written = Vec::new();
     let mut reminders = Vec::new();
-    let Outline { mut fields, format_notes, sections, .. } = outline;
+    let Outline { mut fields, format_notes, sections, terms, .. } = outline;
     let title = fields.get("title").filter(|s| !s.trim().is_empty())
         .or_else(|| fields.get("题目").filter(|s| !s.trim().is_empty())).cloned();
     if let Some(title) = &title {
@@ -375,13 +409,13 @@ pub(super) fn manuscript(
     }
     let used = filler.used;
     warnings.extend(reminders.iter().cloned());
+    let (data, data_bytes) = match data {
+        Data::Ready(Loaded { path, sha256, bytes, .. }) => (Some(DataRecord { path, sha256, filled: used }), bytes),
+        _ => (None, Vec::new()),
+    };
     Manuscript {
         sections: section_blocks, title, fields, format_notes, chapter_hashes,
-        citations, notices, warnings, numbers: hand_written, reminders,
-        data: match data {
-            Data::Ready(Loaded { path, sha256, .. }) => Some(DataRecord { path, sha256, filled: used }),
-            _ => None,
-        },
+        citations, notices, warnings, data, data_bytes, terms, numbers: hand_written, reminders,
     }
 }
 

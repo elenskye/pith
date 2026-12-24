@@ -14,6 +14,8 @@ use super::{Rejected, newest, version_number};
 const PITH_DIR: &str = ".pith";
 const PRISTINE_DIR: &str = "pristine";
 const RECORD_FILE: &str = "record.json";
+/// 相对报告文件夹
+pub(super) const PATH: &str = ".pith/record.json";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Record {

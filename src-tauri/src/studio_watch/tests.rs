@@ -415,3 +415,20 @@ fn report_and_map_events_are_queued() {
     assert!(pending["Maps"].paths.contains("Maps/偏差/content.json"));
     assert!(pending["Decks"].paths.contains("Decks"));
 }
+
+/// 提交稿的基准出现、没了：隐藏的路径照样换成重扫那个文件夹；别的隐藏路径照旧不管
+#[test]
+fn a_submission_base_requeues_its_folder() {
+    let root = PathBuf::from("/studio");
+    let queued = |path: &str| {
+        let mut pending = BTreeMap::new();
+        dispatch(Event::new(notify::EventKind::Any).add_path(root.join(path)), &root, &HashSet::new(), &mut pending);
+        pending.into_values().flat_map(|p| p.paths).collect::<Vec<_>>()
+    };
+    for path in ["Reports/调查-submission/.pith/base.json", "Reports/调查-submission/.pith"] {
+        assert_eq!(queued(path), ["Reports/调查-submission"], "{path}");
+    }
+    for path in ["Reports/调查/.pith/record.json", "Reports/.fork-x.pith-report.tmp/.pith/base.json", "Reports/a/b/.pith/base.json", "Notes/a/.pith/base.json", "Reports/.pith/base.json"] {
+        assert!(queued(path).is_empty(), "{path}");
+    }
+}

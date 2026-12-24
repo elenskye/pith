@@ -376,7 +376,7 @@ pub fn on_startup(c: &Connection, data: &Path) {
     clear_stages(&s);
 }
 
-/// 上次写到一半崩了留下的暂存（笔记的 `.pith/.write-…`、导图的 `.import-…`、`.duplicate-…`）。
+/// 上次写到一半崩了留下的暂存（笔记的 `.pith/.write-…`、导图的 `.import-…`、`.duplicate-…`、提交稿的 `.fork-…`）。
 /// 只在写锁空着时清（不等，别人正在写就下次再说）
 fn clear_stages(s: &Studio) {
     match crate::notes::WriteGuard::try_take(s) {
@@ -384,6 +384,9 @@ fn clear_stages(s: &Studio) {
             crate::notes::clear_stale_writes(s, &[]);
             if let Err(e) = crate::maps::package::clear_stages(s) {
                 eprintln!("导图的暂存没清掉：{e}");
+            }
+            if let Err(e) = crate::reports::fork::clear_stages(s) {
+                eprintln!("提交稿的暂存没清掉：{e}");
             }
         }
         Ok(None) => {}

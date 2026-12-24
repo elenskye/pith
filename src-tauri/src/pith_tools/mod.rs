@@ -167,6 +167,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         reports::bibtex,
     ),
     (
+        "pith_report_fork",
+        include_str!("specs/pith_report_fork.json"),
+        reports::fork,
+    ),
+    (
         "pith_report_readback",
         include_str!("specs/pith_report_readback.json"),
         reports::readback,

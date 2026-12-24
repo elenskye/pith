@@ -67,6 +67,32 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out { text, data: json!(result) }.with_log(ctx, Some(log_id)))
 }
 
+pub(super) fn fork(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let folder = args["folder"].as_str().unwrap_or_default();
+    let model = ctx.api_model().map(str::to_string)
+        .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))
+        .unwrap_or_default();
+    // 登记过的项目先从库里取出来：拿着报告锁时不碰库
+    let scope = reports::data::DataScope::load(ctx.state, ctx.origin)?;
+    let forked = crate::net::linked(ctx.cancel(), |cancel| {
+        reports::fork::run(&ctx.state.paths.root, &ctx.state.studio(), &scope, folder, &ctx.client.name, &model, cancel)
+    }).map_err(|error| match error {
+        Rejected::Invalid => Failure::Invalid("报告文件夹不合规".into()),
+        Rejected::Missing => Failure::Missing,
+        Rejected::Edited(v) => Failure::Edited(format!("v{v} 站主改过，先读回。")),
+        Rejected::Locked(v) => Failure::Locked(format!("先在 Word 里保存并关掉 v{v}。")),
+        Rejected::Refused(message) => Failure::Rejected(message),
+        Rejected::Problems(problems) => Failure::ReportProblems(problems),
+        Rejected::Failed(message) => Failure::Failed(message),
+    })?;
+    let mut text = format!("已建提交稿 {}：{} 章、{} 张图。只改这一份，改完用 pith_report_check 对照。", forked.path, forked.chapters, forked.pictures);
+    for line in &forked.notices {
+        text.push_str(&format!("\n- {line}"));
+    }
+    let log_id = forked.log_id.clone();
+    Ok(Out { text, data: json!(forked) }.with_log(ctx, Some(log_id)))
+}
+
 pub(super) fn bibtex(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let model = ctx.api_model().map(str::to_string)
         .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))
