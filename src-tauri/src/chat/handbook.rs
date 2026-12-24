@@ -266,6 +266,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
             include_str!("../pith_tools/skills/pith-review.md"),
         ),
         ("pith-empirical", include_str!("../pith_tools/skills/pith-empirical.md")),
+        ("pith-lit-review", include_str!("../pith_tools/skills/pith-lit-review.md")),
     ]
     .map(|(name, content)| (name, content, format!("{}|{name}", studio.root.display())));
     let class = studio.skills();

@@ -19,6 +19,8 @@ title: 写毕业论文
 
 ## 逐章起草
 
+综述章照 `pith-lit-review` 写：先有对比表和框架，再成章。
+
 一章一个 Markdown，一次只写或改一章。第一行用 `# 第1章 绪论` 这样的章标题，往下用 `##`、`###`，层级不跳。摘要、Abstract、致谢也各以自己的 `#` 标题开头。
 
 能直接写本机文件的照路径写。只连着 Pith MCP 的用 `pith_report_write` 按章存稿；图片由本机放入。
@@ -29,6 +31,7 @@ title: 写毕业论文
 
 - 有 `数据` 的先调 `pith_report_check`，照 `pith-empirical` 的「核对」处理。
 - 调 `pith_report_typeset`，`folder` 填 `Reports/<报告名>`，`template` 填 `毕业论文` 或派生模板名。按退回的问题修改 Markdown 再排。不自己排版、不改原生模板或站主改过的 Word。
+- 站主要看套话、固定句式，或和旧稿、别人文章字面重合的地方时，用 `Scripts/text-audit/`（照它的 `README.md`，给各章文件）。它只列位置：改不改由站主定，不为躲检测改写；和别人重合的，该加引号、加引用的加上。
 - 站主要照某校规范时，把原生模板复制到 Studio 的 `Projects/` 下，用 engine 的 Word 工具（如 `word_style`）改副本的样式和页面。用 `pith_report_templates` 的 `derive` 登记为 `毕业论文-<学校>`（`base: "毕业论文"`）。
 
 ## 站主改稿和写完以后

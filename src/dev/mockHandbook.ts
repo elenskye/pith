@@ -138,6 +138,7 @@ const skills: HandbookSkill[] = [
   { name: "pith-empirical", title: "做实证研究", editable: true, icon: "chart", auto: true, description: "从研究设计到论文里的数字", body: "# 做实证研究\n\n脚本把数字写进 metrics.json，稿子里写占位符，用 pith_report_check 核对。" },
   { name: "pith-forms", title: "待办和问卷", editable: true, icon: "list", auto: true, description: "写能勾的待办、能填的问卷", body: "# 待办和问卷\n\n用 pith_save_note 存，头部写 form。" },
   { name: "pith-lab", title: "做小实验", editable: true, icon: "tube", auto: true, description: "把抽象的机制做成能动手调的小实验", body: "# 做小实验\n\n先判断该不该做，再用 pith_lab_write 写。" },
+  { name: "pith-lit-review", title: "写文献综述", editable: true, icon: "bookmark", auto: true, description: "从检索、入库到对比表和综述章", body: "# 写文献综述\n\n用 pith_library_add 入库，每格都带出处。" },
   { name: "pith-maps", title: "画导图", editable: true, icon: "map", auto: true, description: "新建或修改导图", body: "# 画导图\n\n用 pith_map_read 读现有画布。" },
   { name: "pith-review", title: "修报告", editable: true, icon: "", auto: true, description: "核对报告稿件", body: "# 修报告\n\n用 pith_report_readback 核对 Word 中的改动。" },
   { name: "pith-scripts", title: "存脚本", editable: true, icon: "", auto: true, description: "会复用的脚本放 Scripts/", body: "# 存脚本\n\n一个脚本一个文件夹，带一份说明。" },
