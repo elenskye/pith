@@ -3,7 +3,7 @@
   "title": "开送检轮次",
   "summary": "开送检轮次",
   "description": "提交稿的 Word 送去查重或测 AI 率，拿到报告以后开一轮：建 rounds/<日期>-<平台>-<第几轮>/，存下送检那一版的各章原文，报告和记录都放进去。",
-  "details": "只收 pith_report_fork 建的、排过版的提交稿。各章取那一版排版时的原文，不是现在的；早先没留、后来又改过的取不到，会退回。同一版、同一天、同一平台已经开过的退回，接着用那一轮。开完把报告原件放进去，用 text_audit.py 读报告、定位出标出的段（marked.json），再改稿；pith_report_check 照它查只改标出的段。",
+  "details": "只收排过版的提交稿（pith_report_fork 建的）。存的是排版时的各章；没留下、后来又改过的会退回。送的是在 Word 里手改过的：先 pith_report_readback 读回、写进章节，再填 edited（只收最新一版）。开完放进报告原件，用 text_audit.py 定位标出的段（marked.json），再改稿；pith_report_check 照它查。",
   "params": {
     "type": "object",
     "properties": {
@@ -12,6 +12,7 @@
       "version": { "type": "integer", "minimum": 1, "description": "送检的是第几版 Word；省了是最新一版" },
       "date": { "type": "string", "description": "报告上的检测日期，YYYY-MM-DD；省了是今天" },
       "again": { "type": "boolean", "default": false, "description": "同一版同一天真的又送了一次才填 true" },
+      "edited": { "type": "boolean", "default": false, "description": "送检的是在 Word 里手改过的：已经读回、写进章节，按现在的章节存" },
       "model": { "type": "string", "description": "本次所用模型的完整编号，带版本和型号（格式如 claude-opus-5-6）" }
     },
     "required": ["folder", "platform"]

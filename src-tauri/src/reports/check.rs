@@ -60,12 +60,14 @@ pub(crate) struct Origin {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Rounds {
-    /// `rounds/<轮次>`
-    pub(crate) paths: Vec<String>,
-    /// 送检的是哪一版 Word
+    /// 拿来比的送检版在哪一轮：`rounds/<轮次>`
+    pub(crate) path: String,
+    /// 它是哪一版 Word
     pub(crate) version: u64,
-    /// 标出几段
+    /// 几家合起来标出几段
     pub(crate) marked: usize,
+    /// 每家的报告
+    pub(crate) reports: Vec<round::Used>,
 }
 
 /// 只提醒、不算要改的：多出来的引用（终稿也该补）、多出来但终稿别处有的数和占位符、站主自己要改的没标出的段、
@@ -84,7 +86,9 @@ impl Checked {
         let clean = self.base.is_some() && AGAINST.iter().all(|kind| count(kind) == 0);
         let mut out = self.base.as_ref().map(|base| format!("对照 {}，{} 建。\n", base.from, crate::text::local_day(&base.at))).unwrap_or_default();
         if let Some(rounds) = &self.rounds {
-            out.push_str(&format!("照 {} 查只改标出的段：标出 {} 段。\n", rounds.paths.join("、"), rounds.marked));
+            let reports: Vec<String> = rounds.reports.iter().map(|used| format!("{}（{}，v{}）", used.path, used.platform, used.version)).collect();
+            let sent = if rounds.reports.iter().any(|used| used.path == rounds.path) { String::new() } else { format!("，和 {} 的送检版比", rounds.path) };
+            out.push_str(&format!("照 {}查只改标出的段{sent}：标出 {} 段。\n", reports.join("、"), rounds.marked));
         }
         out.push_str(&match self.total - REMINDERS.iter().map(|kind| count(kind)).sum::<usize>() {
             0 if clean => "没有发现数字上的问题，对照基准也没有问题。".to_string(),
@@ -315,9 +319,9 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
             let found = against_base(&root, &Draft { outline: outline_md, references: refs, chapters }, &base, latest.as_ref().map(|latest| &latest.sent));
             // 对不上基准的在前；只提醒的在最后，列不下时先省它
             let (added, wrong): (Vec<_>, Vec<_>) = found.findings.into_iter().partition(|finding| REMINDERS.contains(&finding.kind));
-            rounds = latest.filter(|latest| !latest.used.is_empty()).map(|latest| Rounds { paths: latest.used, version: latest.version, marked: latest.marked });
+            rounds = latest.filter(|latest| !latest.used.is_empty()).map(|latest| Rounds { path: latest.path, version: latest.version, marked: latest.marked, reports: latest.used });
             if let Some(rounds) = &rounds && wrong.iter().any(|finding| finding.kind == UNMARKED) {
-                let place = &rounds.paths[0];
+                let place = &rounds.path;
                 notices.push(format!("没标出的照 {place}/sent/ 里的改回去；站主点头要改的，在 {place}/changes.json 里记一条 owner: true，行号用送检版的。"));
             }
             findings.splice(..0, wrong);

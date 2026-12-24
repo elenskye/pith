@@ -1,6 +1,7 @@
 //! 拿到报告以后的改动和送检版比：只该改报告标出的段。对齐、切块用 `against.rs` 的。
 //!
 //! - 没标出的块，字和送检版不一样的（行尾空白、换行符不算）是 `unmarked`，要改回来；站主自己要改的是 `kept`，只提醒。
+//!   表格一行一行看，行数、列数变了的整张看。
 //!   少了、多了、并了、拆了、挪了位置的，对照基准已经说过就不重复；说不到的（第一层里改过、现在又变回去）在这里说。
 //! - 标出的段里多出来的数、比例、占位符，基准的任一章有同样的一项，是 `borrowed`，只提醒；送检版里就带着的也算
 //!   （上一轮放进来的）。数量单位和 `against.rs` 同一套：人次件户这类一边写了一边没写的算一样（表里的 `12,480` 和「12,480 人」）。
@@ -10,11 +11,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::{Block, Body, Finding, Group, Item, MEASURES, Paired, Passage, Share, Side, Sort, blocks, bare, finding, head, order, rewritten, runs};
 use crate::reports::layout::OUTLINE;
 
-/// 最近一轮的送检版。几家送的是同一版，标出的段、站主要改的合在一起
+/// 拿来比的送检版，和各家报告在它上面标出的段、站主要改的段
 #[derive(Default)]
 pub(in crate::reports) struct Sent {
     /// （文件, 全文），照大纲的先后
     pub(in crate::reports) chapters: Vec<(String, String)>,
+    /// 先后准不准；不准就不查调没调过序
+    pub(in crate::reports) ordered: bool,
     /// 标出的行：文件 → （起, 止），含首尾。一份清单都还没有是 `None`，只认送检版里带着的数
     pub(in crate::reports) marks: Option<BTreeMap<String, Vec<(usize, usize)>>>,
     /// 站主自己要改的：文件 → 段里任意一行
@@ -25,6 +28,34 @@ impl Sent {
     fn text(&self, file: &str) -> Option<&str> {
         self.chapters.iter().find(|(name, _)| name == file).map(|(_, text)| text.as_str())
     }
+}
+
+/// 能单独标出的一处：一块，表格是一行
+pub(in crate::reports) struct Piece {
+    pub(in crate::reports) line: usize,
+    pub(in crate::reports) end: usize,
+    pub(in crate::reports) row: bool,
+    /// 哪一种块
+    pub(in crate::reports) class: u8,
+    /// 行尾的空白不要
+    pub(in crate::reports) text: String,
+}
+
+pub(in crate::reports) fn pieces(md: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for block in blocks(bare(md)) {
+        let class = block.class();
+        match &block.body {
+            Body::Table(rows) => out.extend(rows.iter().map(|(line, _)| Piece { line: *line, end: *line, row: true, class, text: row_text(&block, *line).into() })),
+            _ => out.push(Piece { line: block.line, end: block.end, row: false, class, text: block.raw.lines().map(str::trim_end).collect::<Vec<_>>().join("\n") }),
+        }
+    }
+    out
+}
+
+/// 表格里在原文第 `line` 行的那一行
+fn row_text(table: &Block, line: usize) -> &str {
+    table.raw.lines().nth(line - table.line).unwrap_or_default().trim()
 }
 
 /// 基准各章里出现过的数、比例、占位符
@@ -96,10 +127,19 @@ pub(super) struct Lend<'a> {
     finals: &'a Finals,
     /// 标出的段：终稿里有的都行。否则只认送检版里就多出来的，每样几个
     marked: bool,
+    /// 表格的每一行标没标出；不是表格、行对不上的是空的
+    rows: Vec<bool>,
     carried: HashMap<(Sort, String), usize>,
 }
 
 impl Lend<'_> {
+    /// 接着看表格的第几行
+    pub(super) fn row(&mut self, at: usize) {
+        if let Some(&marked) = self.rows.get(at) {
+            self.marked = marked;
+        }
+    }
+
     pub(super) fn take<'p>(&mut self, extra: &mut Vec<&'p Item>) -> Vec<&'p Item> {
         let mut out = Vec::new();
         extra.retain(|item| {
@@ -148,10 +188,15 @@ impl<'a> Since<'a> {
         let text = self.sent.text(file)?;
         let pair = Paired::new(text, new);
         let marks = self.sent.marks.as_ref().map(|marks| marks.get(file).map_or(&[][..], Vec::as_slice));
-        let marked: Vec<bool> = pair.base.iter()
-            .map(|block| marks.unwrap_or_default().iter().any(|(from, to)| *from <= block.end && block.line <= *to)).collect();
-        let owner = self.sent.owner.get(file).map_or(&[][..], Vec::as_slice);
-        let owner = pair.base.iter().map(|block| owner.iter().any(|line| (block.line..=block.end).contains(line))).collect();
+        let hit = |line: usize, end: usize| marks.unwrap_or_default().iter().any(|(from, to)| *from <= end && line <= *to);
+        let marked: Vec<bool> = pair.base.iter().map(|block| hit(block.line, block.end)).collect();
+        let lines = self.sent.owner.get(file).map_or(&[][..], Vec::as_slice);
+        let wanted = |line: usize, end: usize| lines.iter().any(|at| (line..=end).contains(at));
+        let owner = pair.base.iter().map(|block| wanted(block.line, block.end)).collect();
+        let rows = pair.base.iter().map(|block| match &block.body {
+            Body::Table(rows) => rows.iter().map(|(line, _)| (hit(*line, *line), wanted(*line, *line))).collect(),
+            _ => Vec::new(),
+        }).collect();
 
         let aligner = pair.aligner();
         let (all_sent, all_now) = aligner.bodies();
@@ -186,7 +231,7 @@ impl<'a> Since<'a> {
                 }
             }
         }
-        Some(Link { finals: &self.finals, text, known: marks.is_some(), pair, groups, marked, owner, from, swapped, gone })
+        Some(Link { finals: &self.finals, text, known: marks.is_some(), pair, groups, marked, owner, rows, from, swapped, gone })
     }
 
     /// 整章少了、多了、先后变了，对照基准说不到的
@@ -211,7 +256,7 @@ impl<'a> Since<'a> {
             order(from, now, &mut found);
             !found.is_empty()
         };
-        if changed(&sent) && !changed(base) {
+        if self.sent.ordered && changed(&sent) && !changed(base) {
             let files: Vec<&str> = sent.chapters.iter().map(|(file, _)| *file).collect();
             found.push(finding("unmarked", OUTLINE, 0, "", format!("章的先后和送检版不一样，送检版是：{}。改回去。", files.join("、"))));
         }
@@ -229,8 +274,11 @@ pub(super) struct Link<'a> {
     pair: Paired,
     /// 块数差得太多、对不上是 `None`
     groups: Option<Vec<Group>>,
+    /// 表格是有没有一行标出
     marked: Vec<bool>,
     owner: Vec<bool>,
+    /// 表格的每一行（标没标出, 是不是站主要改的）
+    rows: Vec<Vec<(bool, bool)>>,
     /// 现在的每一块是送检版的哪几块
     from: Vec<Vec<usize>>,
     /// 不像、照位置当作改写的：（送检版的, 现在的）
@@ -241,6 +289,13 @@ pub(super) struct Link<'a> {
 
 fn lines_same(a: &Block, b: &Block) -> bool {
     a.raw.lines().map(str::trim_end).eq(b.raw.lines().map(str::trim_end))
+}
+
+/// 行数、列数一样的两张表：一行行（送检版的行号, 现在的行号）
+fn same_shape(a: &Block, b: &Block) -> Option<Vec<(usize, usize)>> {
+    let (Body::Table(a), Body::Table(b)) = (&a.body, &b.body) else { return None };
+    let same = a.len() == b.len() && a.iter().zip(b).all(|((_, a), (_, b))| a.len() == b.len());
+    same.then(|| a.iter().zip(b).map(|((a, _), (b, _))| (*a, *b)).collect())
 }
 
 /// 几块合起来的字，不要空白
@@ -261,7 +316,11 @@ impl Link<'_> {
                 *n = n.saturating_sub(1);
             }
         }
-        Lend { finals: self.finals, marked: from.iter().any(|&s| self.marked[s]), carried }
+        let rows = match (from.iter().next(), now) {
+            (Some(&s), &[n]) if from.len() == 1 && same_shape(&self.pair.base[s], &self.pair.now[n]).is_some() => self.rows[s].iter().map(|(marked, _)| *marked).collect(),
+            _ => Vec::new(),
+        };
+        Lend { finals: self.finals, marked: from.iter().any(|&s| self.marked[s]), rows, carried }
     }
 
     /// 没标出的块动过的，逐块列出
@@ -276,14 +335,34 @@ impl Link<'_> {
             )));
             return;
         };
-        let mut say = |s: usize, line: usize, excerpt: &str, what: &str| {
-            let place = format!("送检版第 {} 行{}", sent[s].line, head(&sent[s].raw));
-            found.push(if self.owner[s] {
+        let mut tell = |owner: bool, was: (usize, &str), line: usize, excerpt: &str, what: &str| {
+            let place = format!("送检版第 {} 行{}", was.0, head(was.1));
+            found.push(if owner {
                 finding("kept", file, line, excerpt, format!("站主要改的，{place}{what}。"))
             } else {
                 finding("unmarked", file, line, excerpt, format!("报告没标出，{place}{what}。改回去。"))
             });
         };
+        // 行列没变的表已经一行行说过
+        let mut tables = HashSet::new();
+        for group in groups {
+            let (&[s], &[n]) = (&group.base[..], &group.now[..]) else { continue };
+            let Some(lines) = same_shape(&sent[s], &now[n]) else { continue };
+            let mut changed = false;
+            for ((was, line), (marked, owner)) in lines.into_iter().zip(&self.rows[s]) {
+                let (old, new) = (row_text(&sent[s], was), row_text(&now[n], line));
+                if old != new {
+                    changed = true;
+                    if !marked {
+                        tell(*owner, (was, old), line, new, "的字改了");
+                    }
+                }
+            }
+            if changed {
+                tables.insert(s);
+            }
+        }
+        let mut say = |s: usize, line: usize, excerpt: &str, what: &str| tell(self.owner[s], (sent[s].line, &sent[s].raw), line, excerpt, what);
         let mut last_moved = None;
         for group in groups {
             let clean: Vec<usize> = group.base.iter().copied().filter(|&s| !self.marked[s]).collect();
@@ -293,6 +372,9 @@ impl Link<'_> {
             if let (&[s], &[_]) = (&group.base[..], &group.now[..]) {
                 // 连着挪的只说一次
                 let follows = group.moved && last_moved.replace((s + 1, group.now[0] + 1)) == Some((s, group.now[0]));
+                if tables.contains(&s) {
+                    continue;
+                }
                 if !lines_same(&sent[s], n) {
                     say(s, n.line, &n.raw, "的字改了");
                 } else if group.moved && quiet && !follows {

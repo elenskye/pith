@@ -449,7 +449,7 @@ fn a_long_chapter_against_what_was_sent_stays_quick() {
     };
     let (old, sent, new) = (many(|pair| pair.0, ""), many(|pair| pair.1, ""), many(|pair| pair.1, "，后来又改过"));
     let side = |md| Side { outline: None, references: Some(REFS), chapters: vec![("03.md", md)] };
-    let sent = Sent { chapters: vec![("03.md".into(), sent.clone())], marks: Some(Default::default()), owner: Default::default() };
+    let sent = Sent { chapters: vec![("03.md".into(), sent.clone())], ordered: true, marks: Some(Default::default()), owner: Default::default() };
     let start = std::time::Instant::now();
     let found = compare(&side(&old), &side(&new), &[], Some(&sent)).findings;
     let took = start.elapsed();
@@ -476,7 +476,7 @@ fn scrambled_drafts_are_survived() {
         let lines = b.lines().count();
         assert!(one(&a, &b).findings.iter().all(|f| f.line <= lines + 1 && !f.message.is_empty()));
         // 送检版原样没动：不管和终稿差多少，都没有没标出的改动；改了的话行号照样在稿子里
-        let sent = Sent { chapters: vec![("03.md".into(), a.clone())], marks: Some(Default::default()), owner: Default::default() };
+        let sent = Sent { chapters: vec![("03.md".into(), a.clone())], ordered: true, marks: Some(Default::default()), owner: Default::default() };
         let since = |old: &str, new: &str| {
             let side = |md| Side { outline: None, references: Some(REFS), chapters: vec![("03.md", md)] };
             compare(&side(old), &side(new), &[], Some(&sent)).findings

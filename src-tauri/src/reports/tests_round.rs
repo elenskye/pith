@@ -64,11 +64,11 @@ fn sort(studio: &Studio) -> Result<Typeset, Rejected> {
 }
 
 fn ask(platform: &str) -> Ask<'_> {
-    Ask { folder: SUB, platform, version: None, date: Some("2026-05-13"), again: false }
+    Ask { folder: SUB, platform, version: None, date: Some("2026-05-13"), again: false, edited: false }
 }
 
 fn start(tmp: &Path, studio: &Studio, ask: Ask<'_>) -> Result<Opened, Rejected> {
-    round::run(tmp, studio, &ask, "测试", "test-model", &Cancel::new())
+    round::run(tmp, studio, &data::DataScope::studio_only(studio), &ask, "测试", "test-model", &Cancel::new())
 }
 
 fn refused(result: Result<Opened, Rejected>) -> String {
@@ -101,7 +101,7 @@ fn mark(sub: &Path, round: &str, marks: &[(&str, &str)]) {
         let at = line(&fs::read_to_string(folder.join("sent").join(file)).unwrap(), words);
         json!({"file": file, "line": at, "end_line": at, "rate": 0.8})
     }).collect();
-    let list = json!({"schema": 1, "round": round, "platform": "cnki", "chapters": chapters, "marks": marks, "unlocated": []});
+    let list = json!({"schema": 1, "round": round, "platform": info["platform"], "chapters": chapters, "marks": marks, "unlocated": []});
     fs::write(folder.join("marked.json"), list.to_string()).unwrap();
 }
 
@@ -288,7 +288,7 @@ fn a_word_changed_after_typesetting_is_mentioned() {
     assert_eq!(fs::read_to_string(studio.root.join(&out.path).join("sent").join(ONE)).unwrap(), FIRST);
     fs::write(&word, &bytes).unwrap();
     let out = start(&tmp, &studio, Ask { version: Some(1), ..ask("cnki") }).unwrap();
-    assert_eq!(out.notices, ["v1 的 Word 排完以后又改过，送检的字和这里存的可能不完全一样。"]);
+    assert!(out.notices.len() == 1 && ["v1 的 Word 排完以后又改过", "pith_report_readback", "edited: true"].iter().all(|part| out.notices[0].contains(part)), "{:?}", out.notices);
 }
 
 #[test]
@@ -312,9 +312,11 @@ fn only_marked_paragraphs_may_change() {
     let checked = check(&studio, SUB);
     assert_eq!(wrong(&checked), [("unmarked", line(FIRST, "调度员"))], "{:?}", checked.findings);
     let rounds = checked.rounds.as_ref().unwrap();
-    assert_eq!((rounds.paths.clone(), rounds.version, rounds.marked), (vec![format!("rounds/{round}")], 1, 2));
+    assert_eq!((rounds.path.clone(), rounds.version, rounds.marked, rounds.reports.len()), (format!("rounds/{round}"), 1, 2, 1));
+    let used = &rounds.reports[0];
+    assert_eq!((used.path.clone(), used.platform.as_str(), used.version, used.marked, used.stale), (format!("rounds/{round}"), "cnki", 1, 2, 0));
     let text = checked.text();
-    assert_eq!(text.lines().nth(1), Some(format!("照 rounds/{round} 查只改标出的段：标出 2 段。").as_str()), "{text}");
+    assert_eq!(text.lines().nth(1), Some(format!("照 rounds/{round}（cnki，v1）查只改标出的段：标出 2 段。").as_str()), "{text}");
     assert!(text.contains("1 处要看：没标出的改了 1。对照基准没有问题。") && text.contains(&format!("送检版第 {} 行", line(FIRST, "调度员"))), "{text}");
     assert!(sort(&studio).unwrap().reminders.iter().any(|r| r.contains("报告没标出的有 1 处")));
 
@@ -458,7 +460,7 @@ fn reports_on_the_same_version_count_together() {
     let checked = check(&studio, SUB);
     assert!(wrong(&checked).is_empty(), "{:?}", checked.findings);
     let rounds = checked.rounds.unwrap();
-    assert_eq!((rounds.paths.len(), rounds.marked), (2, 3));
+    assert_eq!((rounds.reports.len(), rounds.marked), (2, 3));
 }
 
 #[test]
@@ -480,6 +482,26 @@ fn lists_that_do_not_fit_are_not_used() {
     mark(&sub, &round, &[(ONE, "平台用工把")]);
     let good = fs::read_to_string(folder.join("marked.json")).unwrap();
     let sha = base::sha(&folder.join("sent").join(ONE)).unwrap();
+    // 少一章、多一章、别的轮次、别的平台、跨了几块、字段不齐
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut list: Value = serde_json::from_str(&good).unwrap();
+        change(&mut list);
+        fs::write(folder.join("marked.json"), list.to_string()).unwrap();
+    };
+    with(&|list| { list["chapters"].as_object_mut().unwrap().remove(TWO); });
+    skipped("对不上");
+    with(&|list| list["chapters"]["03.md"] = json!("0"));
+    skipped("对不上");
+    with(&|list| list["round"] = json!("2026-05-13-cnki-9"));
+    skipped("别的轮次");
+    with(&|list| list["platform"] = json!("fanyu"));
+    skipped("别的轮次");
+    with(&|list| list["marks"][0]["end_line"] = json!(5));
+    skipped("对不上");
+    with(&|list| list["marks"][0] = json!({"file": TWO, "line": 5, "end_line": 7}));
+    skipped("对不上");
+    with(&|list| { list.as_object_mut().unwrap().remove("round"); });
+    skipped("坏了");
     fs::write(folder.join("marked.json"), good.replace(&sha, &"0".repeat(64))).unwrap();
     skipped("对不上");
     fs::write(folder.join("marked.json"), good.replace("\"end_line\":3", "\"end_line\":300")).unwrap();
@@ -527,4 +549,338 @@ fn only_records_can_be_written_into_a_round() {
     // 不是提交稿的照旧
     put(&studio.root.join("Reports").join(NAME).join("rounds/a/round.json"), "{}");
     assert!(refused(&format!("Reports/{NAME}"), "rounds/a/record.md").contains("大纲"));
+}
+
+/// 换掉 Word 里的几个字，像站主手改过
+fn retouch(word: &Path, from: &str, to: &str) {
+    let mut pkg = engine_word::package::Package::read(&fs::read(word).unwrap()).unwrap();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    assert!(xml.contains(from), "{from}");
+    pkg.set("word/document.xml", xml.replace(from, to).into_bytes());
+    fs::write(word, pkg.write().unwrap()).unwrap();
+}
+
+fn info(sub: &Path, round: &str) -> Value {
+    serde_json::from_slice(&fs::read(sub.join("rounds").join(round).join("round.json")).unwrap()).unwrap()
+}
+
+/// `.pith/sent` 换成指到外面的链接：外面那份 `v<N>/` 不能删
+#[cfg(unix)]
+#[test]
+fn kept_texts_behind_a_link_are_not_ours_to_delete() {
+    let (tmp, studio, sub) = sent("round-linked-texts");
+    let outside = tmp.join("outside");
+    let swap = |version: &str| {
+        let _ = fs::remove_dir_all(sub.join(".pith/sent"));
+        put(&outside.join(version).join("稿.md"), "外面的");
+        std::os::unix::fs::symlink(&outside, sub.join(".pith/sent")).unwrap();
+    };
+    // 排版留不下原文，退回去
+    swap("v2");
+    let before = files(&sub);
+    assert!(matches!(sort(&studio), Err(Rejected::Failed(_))));
+    assert_eq!(files(&sub), before);
+    assert_eq!(fs::read_to_string(outside.join("v2/稿.md")).unwrap(), "外面的");
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    // 撤销一版
+    fs::remove_file(sub.join(".pith/sent")).unwrap();
+    let word = sort(&studio).unwrap();
+    let log = log_typeset(&studio, &word, "测试", "").unwrap();
+    assert!(word.path.ends_with("-v2.docx"));
+    swap("v2");
+    assert!(log_undo(&tmp, &studio, &log).unwrap());
+    assert_eq!(fs::read_to_string(outside.join("v2/稿.md")).unwrap(), "外面的");
+}
+
+/// 整个 `rounds/` 换成指到外面的链接：撤不了，外面的不动
+#[cfg(unix)]
+#[test]
+fn a_round_behind_a_link_is_not_taken_back() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-linked-undo");
+    let out = start(&tmp, &studio, ask("cnki")).unwrap();
+    let outside = tmp.join("outside");
+    fs::rename(sub.join("rounds"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, sub.join("rounds")).unwrap();
+    let before = files(&outside);
+    assert!(log_undo(&tmp, &studio, &out.log_id).is_err());
+    assert_eq!(files(&outside), before);
+}
+
+#[test]
+fn chapters_keep_the_order_of_the_outline() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-order");
+    // 空的章没有段落范围，夹在中间
+    let blank = "空.md";
+    put(&sub.join(blank), "");
+    edit(&sub.join("大纲.md"), &[(&format!("- [一]({ONE})\n- [二]({TWO})"), &format!("- [二]({TWO})\n- [空]({blank})\n- [一]({ONE})"))]);
+    sort(&studio).unwrap();
+    let order = |round: &str| info(&sub, round)["chapters"].as_array().unwrap().iter().map(|c| c["file"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let one = start(&tmp, &studio, ask("cnki")).unwrap();
+    assert_eq!(order(&one.name), [TWO, blank, ONE]);
+
+    // 早先的记录没有 `order`：大纲没动过，照大纲
+    let path = sub.join(".pith/record.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for entry in record["versions"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("order").unwrap();
+    }
+    fs::write(&path, record.to_string()).unwrap();
+    let two = start(&tmp, &studio, ask("fanyu")).unwrap();
+    assert_eq!(order(&two.name), [TWO, blank, ONE]);
+    assert!(two.notices.is_empty() && info(&sub, &two.name).get("unordered").is_none(), "{:?}", two.notices);
+
+    // 又调回终稿的先后：照送检版说
+    mark(&sub, &two.name, &[(ONE, "平台用工把")]);
+    edit(&sub.join("大纲.md"), &[(&format!("- [二]({TWO})\n- [空]({blank})\n- [一]({ONE})"), &format!("- [一]({ONE})\n- [空]({blank})\n- [二]({TWO})"))]);
+    let checked = check(&studio, SUB);
+    assert_eq!(of(&checked, "unmarked").iter().map(|f| f.file.as_str()).collect::<Vec<_>>(), ["大纲.md"], "{:?}", checked.findings);
+
+    // 大纲变过以后才开的：认不出那时的先后，不查调序
+    let three = start(&tmp, &studio, ask("other")).unwrap();
+    assert!(three.notices.iter().any(|n| n.contains("先后")), "{:?}", three.notices);
+    assert_eq!(info(&sub, &three.name)["unordered"], true);
+    mark(&sub, &three.name, &[(ONE, "平台用工把")]);
+    let checked = check(&studio, SUB);
+    assert!(checked.rounds.is_some() && of(&checked, "unmarked").is_empty(), "{:?}", checked.findings);
+}
+
+/// 早一版的报告后到：标出的段在新送检版里一字没变的还能改，变了的不算，也不要求改回旧样子
+#[test]
+fn a_late_report_counts_where_nothing_changed() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-late");
+    let late = start(&tmp, &studio, ask("fanyu")).unwrap().name;
+    let old = start(&tmp, &studio, ask("cnki")).unwrap().name;
+    mark(&sub, &old, &[(ONE, "调度员")]);
+    // 照知网改了一段，又在前面加了一段，再送知网
+    edit(&sub.join(ONE), &[("已有研究多从收入出发", "以往的研究多从收入出发"), ("# 绪论\n", "# 绪论\n\n先说几句题外的话。\n")]);
+    sort(&studio).unwrap();
+    let new = start(&tmp, &studio, Ask { date: Some("2026-05-20"), ..ask("cnki") }).unwrap().name;
+    mark(&sub, &new, &[(ONE, "平台用工把")]);
+    mark(&sub, &late, &[(ONE, "三个城市"), (ONE, "较少注意到"), (TWO, "41.7%")]);
+
+    let checked = check(&studio, SUB);
+    assert!(of(&checked, "unmarked").is_empty(), "后来改的不用改回去 {:?}", checked.findings);
+    let rounds = checked.rounds.as_ref().unwrap();
+    assert_eq!((rounds.path.clone(), rounds.version, rounds.marked), (format!("rounds/{new}"), 2, 3));
+    let used: Vec<_> = rounds.reports.iter().map(|used| (used.platform.as_str(), used.version, used.marked, used.stale)).collect();
+    assert_eq!(used, [("cnki", 2, 1, 0), ("fanyu", 1, 2, 1)]);
+    assert!(checked.notices.iter().any(|n| n.contains(&late) && n.contains("3 段里有 1 段")), "{:?}", checked.notices);
+
+    // 映射过来的能改；改过的那段、上一轮知网标出的那段都不再算
+    let now = fs::read_to_string(sub.join(ONE)).unwrap();
+    edit(&sub.join(ONE), &[("三个城市", "三座城市"), ("以往的研究", "过去的研究"), ("常被忽略", "容易被忽略")]);
+    edit(&sub.join(TWO), &[("经常在商圈里等单", "常常在商圈里等单")]);
+    let found: Vec<_> = of(&check(&studio, SUB), "unmarked").iter().map(|f| (f.file.clone(), f.line)).collect();
+    assert_eq!(found, [(ONE.to_string(), line(&now, "以往的研究")), (ONE.to_string(), line(&now, "调度员"))]);
+
+    // 迟到那一轮里站主要改的段也跟过来
+    let owned = json!({"changes": [{"file": ONE, "line": line(FIRST, "调度员"), "owner": true}]});
+    fs::write(sub.join("rounds").join(&late).join("changes.json"), owned.to_string()).unwrap();
+    let checked = check(&studio, SUB);
+    assert_eq!((of(&checked, "unmarked").len(), of(&checked, "kept").len()), (1, 1), "{:?}", checked.findings);
+}
+
+/// 字没变、填的数变了也是变了；同一版但数不一样的两轮不能直接合
+#[test]
+fn a_new_number_makes_the_paragraph_a_new_one() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-late-number");
+    let late = start(&tmp, &studio, ask("fanyu")).unwrap().name;
+    mark(&sub, &late, &[(TWO, "失业率为"), (TWO, "41.7%")]);
+    let metrics = studio.root.join("Projects/study/outputs/metrics.json");
+    let fresh = METRICS.replace("0.0534", "0.0544");
+    assert_ne!(fresh, METRICS);
+    fs::write(&metrics, fresh).unwrap();
+    sort(&studio).unwrap();
+    let new = start(&tmp, &studio, ask("cnki")).unwrap().name;
+    assert_ne!(info(&sub, &late)["filled"], info(&sub, &new)["filled"]);
+    assert_eq!(info(&sub, &late)["chapters"], info(&sub, &new)["chapters"]);
+    mark(&sub, &new, &[]);
+    let rounds = check(&studio, SUB).rounds.unwrap();
+    assert_eq!(rounds.reports.iter().map(|used| (used.platform.as_str(), used.marked, used.stale)).collect::<Vec<_>>(), [("cnki", 0, 0), ("fanyu", 1, 1)]);
+}
+
+/// 一样的段有几处：看同章、前后；分不清的不算
+#[test]
+fn repeated_paragraphs_are_told_apart_by_their_neighbours() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-twins");
+    let twin = "数据来源见附录。";
+    let first = format!("# 绪论\n\n甲的一段，讲的是等待。\n\n{twin}\n\n乙的一段，讲的是站点。\n\n{twin}\n");
+    fs::write(sub.join(ONE), &first).unwrap();
+    sort(&studio).unwrap();
+    let late = start(&tmp, &studio, ask("fanyu")).unwrap().name;
+    mark(&sub, &late, &[(ONE, twin)]);
+    let used = |checked: &Checked| checked.rounds.as_ref().unwrap().reports.iter().find(|used| used.platform == "fanyu").map(|used| (used.marked, used.stale)).unwrap();
+    // 只在末尾加一段：第一处的前后都没变
+    fs::write(sub.join(ONE), format!("{first}\n末尾新加的一段。\n")).unwrap();
+    sort(&studio).unwrap();
+    let new = start(&tmp, &studio, ask("cnki")).unwrap().name;
+    mark(&sub, &new, &[]);
+    assert_eq!(used(&check(&studio, SUB)), (1, 0));
+    edit(&sub.join(ONE), &[(&format!("等待。\n\n{twin}"), "等待。\n\n数据从哪来见附录。")]);
+    assert!(of(&check(&studio, SUB), "unmarked").is_empty());
+    // 前后都换了：分不清
+    fs::write(sub.join(ONE), format!("# 绪论\n\n丙的一段。\n\n{twin}\n\n丁的一段。\n\n{twin}\n\n戊的一段。\n")).unwrap();
+    sort(&studio).unwrap();
+    let new = start(&tmp, &studio, Ask { date: Some("2026-05-20"), ..ask("cnki") }).unwrap().name;
+    mark(&sub, &new, &[]);
+    assert_eq!(used(&check(&studio, SUB)), (0, 1));
+}
+
+/// 坏的一轮看编号：比最近的好轮新就不查，更早的不碍事
+#[test]
+fn a_broken_round_matters_only_when_it_is_the_latest() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-broken");
+    // 第 2 轮的检测日期比第 1 轮早：先后看编号
+    let one = start(&tmp, &studio, Ask { date: Some("2026-05-20"), ..ask("cnki") }).unwrap().name;
+    let two = start(&tmp, &studio, ask("cnki")).unwrap().name;
+    assert!(two < one && two.ends_with("-2"));
+    for round in [&one, &two] {
+        mark(&sub, round, &[(ONE, "平台用工把")]);
+    }
+    edit(&sub.join(ONE), &[("常被忽略", "容易被忽略")]);
+    let found = || {
+        let checked = check(&studio, SUB);
+        (checked.rounds.as_ref().map(|rounds| rounds.path.clone()), of(&checked, "unmarked").len(), checked.notices.join("\n"))
+    };
+    let file = |round: &str| sub.join("rounds").join(round).join("round.json");
+    let good = |round: &str| fs::read(file(round)).unwrap();
+    let (first, second) = (good(&one), good(&two));
+
+    fs::write(file(&one), "{}").unwrap();
+    let (path, wrong, notices) = found();
+    assert_eq!((path, wrong), (Some(format!("rounds/{two}")), 1));
+    assert!(!notices.contains(&one), "{notices}");
+    fs::write(file(&one), &first).unwrap();
+
+    fs::write(file(&two), "{}").unwrap();
+    let (path, wrong, notices) = found();
+    assert_eq!((path, wrong), (None, 0));
+    assert!(notices.contains(&two) && notices.contains("没查只改标出的段"), "{notices}");
+    // 只剩 `sent/` 的也算坏的
+    fs::remove_file(file(&two)).unwrap();
+    let (path, _, notices) = found();
+    assert!(path.is_none() && notices.contains(&two), "{notices}");
+    fs::write(file(&two), &second).unwrap();
+    assert_eq!(found().0, Some(format!("rounds/{two}")));
+}
+
+#[test]
+fn tables_are_checked_row_by_row() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-rows");
+    let words = SECOND.replace("| 甲 | 620 |", "| 甲城的骑手站点 | 620 |").replace("| 乙 | 380 |", "| 乙城的骑手站点 | 380 |");
+    // 终稿一起改，只看标没标出
+    fs::remove_dir_all(&sub).unwrap();
+    put(&studio.root.join("Reports").join(NAME).join(TWO), &words);
+    go(&tmp, &studio, NAME).unwrap();
+    sort(&studio).unwrap();
+    let round = start(&tmp, &studio, ask("cnki")).unwrap().name;
+    mark(&sub, &round, &[(TWO, "甲城")]);
+    let after = |from: &str, to: &str| {
+        fs::write(sub.join(TWO), &words).unwrap();
+        edit(&sub.join(TWO), &[(from, to)]);
+        let checked = check(&studio, SUB);
+        of(&checked, "unmarked").iter().map(|f| f.line).collect::<Vec<_>>()
+    };
+    assert!(after("甲城的骑手", "甲城的配送员").is_empty());
+    assert_eq!(after("乙城的骑手", "乙城的配送员"), [line(&words, "乙城")]);
+    assert_eq!(after("| 城市 |", "| 所在城市 |"), [line(&words, "| 城市")]);
+    // 站主要改的也是一行一行认
+    let owned = json!({"changes": [{"file": TWO, "line": line(&words, "乙城"), "owner": true}]});
+    fs::write(sub.join("rounds").join(&round).join("changes.json"), owned.to_string()).unwrap();
+    assert!(after("乙城的骑手", "乙城的配送员").is_empty());
+    assert_eq!(after("| 城市 |", "| 所在城市 |"), [line(&words, "| 城市")]);
+    // 多出来的数：标出的那一行里只提醒，没标出的照旧
+    fs::write(sub.join(TWO), &words).unwrap();
+    edit(&sub.join(TWO), &[("甲城的骑手站点", "甲城的骑手站点 1,240 名")]);
+    let checked = check(&studio, SUB);
+    assert_eq!((of(&checked, "extra").len(), of(&checked, "borrowed").len()), (0, 1), "{:?}", checked.findings);
+    fs::write(sub.join(TWO), &words).unwrap();
+    edit(&sub.join(TWO), &[("乙城的骑手站点", "乙城的骑手站点 1,240 名")]);
+    let checked = check(&studio, SUB);
+    assert_eq!((of(&checked, "extra").len(), of(&checked, "borrowed").len()), (1, 0), "{:?}", checked.findings);
+}
+
+/// 在 Word 里手改过再送检：读回、写进章节，存现在的
+#[test]
+fn a_hand_edited_word_is_kept_as_it_was_read_back() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-edited");
+    let edited = |platform| Ask { edited: true, ..ask(platform) };
+    assert!(refused(start(&tmp, &studio, edited("cnki"))).contains("不用填 edited"));
+    let word = sub.join(format!("{SUB}-v1.docx"));
+    retouch(&word, "访谈资料", "访谈记录");
+    assert!(refused(start(&tmp, &studio, edited("cnki"))).contains("pith_report_readback"));
+    readback::run(&studio, SUB, &Default::default(), &Cancel::new()).unwrap();
+    assert!(refused(start(&tmp, &studio, edited("cnki"))).contains("还没写进 Markdown"));
+    edit(&sub.join(ONE), &[("访谈资料", "访谈记录")]);
+    // 数据在排版以后变过
+    let metrics = studio.root.join("Projects/study/outputs/metrics.json");
+    fs::write(&metrics, METRICS.replace("0.0534", "0.0544")).unwrap();
+    let out = start(&tmp, &studio, edited("cnki")).unwrap();
+    assert_eq!((out.version, out.chapters), (1, 2));
+    assert!(out.notices.len() == 1 && out.notices[0].contains("5.3%") && out.notices[0].contains("5.4%"), "{:?}", out.notices);
+    let info = info(&sub, &out.name);
+    assert_eq!((&info["edited"], &info["filled"]["jobs.rate"]), (&json!(true), &json!("5.4%")));
+    let kept = sub.join("rounds").join(&out.name).join("sent").join(ONE);
+    assert!(fs::read_to_string(&kept).unwrap().contains("访谈记录"));
+    assert_eq!(info["chapters"][0]["sha256"].as_str(), base::sha(&kept).as_deref());
+
+    // 读回以后又改过：再读一次
+    retouch(&word, "访谈记录", "访谈笔记");
+    assert!(refused(start(&tmp, &studio, edited("fanyu"))).contains("pith_report_readback"));
+    // 又排了一版：早先那版不收
+    readback::run(&studio, SUB, &Default::default(), &Cancel::new()).unwrap();
+    sort(&studio).unwrap();
+    assert!(refused(start(&tmp, &studio, Ask { version: Some(1), ..edited("fanyu") })).contains("只收最新一版（v2）"));
+}
+
+/// 大纲本来就链到 `rounds/` 下的章照旧能写；真正的轮次里只收记录
+#[test]
+fn chapters_the_outline_links_under_rounds_can_be_written() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-own-chapters");
+    let round = start(&tmp, &studio, ask("cnki")).unwrap().name;
+    let own = ["rounds/01.md", "rounds/访谈/02.md", "rounds/访谈/深/03.md"];
+    let links: String = own.iter().map(|file| format!("- [章]({file})\n")).collect();
+    edit(&sub.join("大纲.md"), &[("- [文献]", &format!("{links}- [文献]"))]);
+    let save = |file: &str| write(&tmp, &studio, &format!("Reports/{SUB}"), file, "# 章\n\n一段。\n", "测试", "test-model");
+    for file in own {
+        put(&sub.join(file), "# 章\n");
+        save(file).unwrap();
+        assert!(fs::read_to_string(sub.join(file)).unwrap().contains("一段"), "{file}");
+    }
+    assert!(matches!(save("rounds/访谈/没链.md"), Err(Rejected::Refused(_))));
+    // 缺了 `round.json` 的轮次，送检版照样不能改
+    let kept = format!("rounds/{round}/sent/{ONE}");
+    edit(&sub.join("大纲.md"), &[("- [文献]", &format!("- [章]({kept})\n- [文献]"))]);
+    fs::remove_file(sub.join("rounds").join(&round).join("round.json")).unwrap();
+    assert!(matches!(save(&kept), Err(Rejected::Refused(_))));
+    assert_eq!(fs::read_to_string(sub.join(&kept)).unwrap(), FIRST);
 }

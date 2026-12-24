@@ -1,7 +1,7 @@
 //! 送检轮次 `rounds/<日期>-<平台>-<第几轮>/`：`pith_report_round` 建，里面 `sent/` 是送检那一版的各章原文。
 //! 报告原件、`marked.json`（标出的段）、`changes.json`（改法）后来放进去；[`latest`] 读它们，供核对「只改标出的段」。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path};
@@ -10,10 +10,11 @@ use engine_word::Cancel;
 use serde::{Deserialize, Serialize};
 use zotero_import::util::sha256_hex;
 
-use super::against::Sent;
-use super::layout::{OUTLINE, REFERENCES};
+use super::against::{Piece, Sent, pieces};
+use super::data::DataScope;
+use super::layout::{self, OUTLINE, REFERENCES};
 use super::record::{self, Origin, VersionRecord};
-use super::{Names, Rejected, ReportGuard, base, fork, report_folder, select_version, version_files};
+use super::{Names, Rejected, ReportGuard, base, fork, linked_chapter, metrics, report_folder, select_version, version_files};
 use crate::Studio;
 use crate::notes::{self, WriteGuard};
 use crate::project::undo::{self, Undone};
@@ -40,6 +41,12 @@ struct Round {
     chapters: Vec<Chapter>,
     /// 那一版填的数：`键` 或 `键|值` → 填出来的样子
     filled: BTreeMap<String, String>,
+    /// 送检的 Word 手改过：章节和填的数是读回以后的，不是排版时的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    edited: bool,
+    /// `chapters` 的先后不准：早先排的，认不出那时大纲的先后
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unordered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +64,8 @@ pub(crate) struct Ask<'a> {
     pub(crate) date: Option<&'a str>,
     /// 同一版同一天又送了一次
     pub(crate) again: bool,
+    /// 送检的 Word 手改过，已经读回、写进章节：存现在的章节
+    pub(crate) edited: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,7 +95,9 @@ fn split_name(name: &str) -> Option<(&str, u64)> {
     Some((platform, number.parse().ok()?))
 }
 
-pub(crate) fn run(data: &Path, studio: &Studio, ask: &Ask<'_>, client: &str, model: &str, cancel: &Cancel) -> Result<Opened, Rejected> {
+pub(crate) fn run(
+    data: &Path, studio: &Studio, scope: &DataScope, ask: &Ask<'_>, client: &str, model: &str, cancel: &Cancel,
+) -> Result<Opened, Rejected> {
     report_folder(studio, ask.folder, false)?;
     let refuse = |why: String| Err(Rejected::Refused(why));
     if !is_platform(ask.platform) {
@@ -106,7 +117,7 @@ pub(crate) fn run(data: &Path, studio: &Studio, ask: &Ask<'_>, client: &str, mod
     }
 
     let mut notices = Vec::new();
-    let (version, word, chapters, filled) = sent_version(&dir, name, ask.version, &mut notices, cancel)?;
+    let Version { version, word, texts, filled, ordered } = sent_version(studio, scope, &dir, name, ask, &mut notices, cancel)?;
 
     let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
     let home = dir.join(DIR);
@@ -122,13 +133,14 @@ pub(crate) fn run(data: &Path, studio: &Studio, ask: &Ask<'_>, client: &str, mod
     let round = Round {
         schema: 1, name: format!("{date}-{}-{number}", ask.platform), at: crate::text::now_iso(), date: date.into(),
         platform: ask.platform.into(), number, version, word,
-        chapters: chapters.iter().map(|(file, text)| Chapter { file: file.clone(), sha256: sha256_hex(text.as_bytes()) }).collect(), filled,
+        chapters: texts.iter().map(|(file, text)| Chapter { file: file.clone(), sha256: sha256_hex(text.as_bytes()) }).collect(), filled,
+        edited: ask.edited, unordered: !ordered,
     };
     let folder = home.join(&round.name);
     let json = serde_json::to_string_pretty(&round).map_err(|_| Rejected::Failed("生成不了 round.json。".into()))?;
     // `round.json` 放最后：有它才算一轮
     let new = |target, text| notes::Write { old: None, target, text: Some(text), expected: Some(None) };
-    let writes: Vec<_> = chapters.into_iter().map(|(file, text)| new(folder.join(SENT).join(file), text)).chain([new(folder.join(FILE), json)]).collect();
+    let writes: Vec<_> = texts.into_iter().map(|(file, text)| new(folder.join(SENT).join(file), text)).chain([new(folder.join(FILE), json)]).collect();
     let path = format!("Reports/{name}/{DIR}/{}", round.name);
     let entry = notes::LogEntry {
         id: crate::common::new_uid().map_err(Rejected::Failed)?, at: round.at.clone(), action: "round".into(), kind: "report".into(),
@@ -148,59 +160,148 @@ pub(crate) fn run(data: &Path, studio: &Studio, ask: &Ask<'_>, client: &str, mod
 /// 各章照先后：（文件, 原文）
 type Texts = Vec<(String, String)>;
 
-/// 送检那一版：（版号, Word 文件名, 照先后的各章和原文, 填的数）
-type Version = (u64, String, Texts, BTreeMap<String, String>);
+/// 送检那一版
+struct Version {
+    version: u64,
+    /// Word 文件名
+    word: String,
+    texts: Texts,
+    filled: BTreeMap<String, String>,
+    /// `texts` 的先后准
+    ordered: bool,
+}
 
-fn sent_version(dir: &Path, name: &str, wanted: Option<u64>, notices: &mut Vec<String>, cancel: &Cancel) -> Result<Version, Rejected> {
+fn sent_version(
+    studio: &Studio, scope: &DataScope, dir: &Path, name: &str, ask: &Ask<'_>, notices: &mut Vec<String>, cancel: &Cancel,
+) -> Result<Version, Rejected> {
+    let refuse = |why: String| Err(Rejected::Refused(why));
     let known = record::peek(dir).map_err(|why| Rejected::Refused(format!("{why}，取不到各版的章节。请站主看过再定，或再排一版、拿新的去送检。")))?.unwrap_or_default();
     let names = Names { name, record: &known };
-    let Some((version, path)) = select_version(dir, names, wanted)? else {
+    let Some((version, path)) = select_version(dir, names, ask.version)? else {
         let mut all: Vec<u64> = version_files(dir, names)?.into_iter().map(|(version, _)| version).collect();
         all.sort_unstable();
         all.dedup();
-        return Err(Rejected::Refused(match wanted {
+        return refuse(match ask.version {
             Some(wanted) if !all.is_empty() => format!("没有 v{wanted}，现有 {}。", all.iter().map(|v| format!("v{v}")).collect::<Vec<_>>().join("、")),
             _ => "这份提交稿还没排过版：先用 pith_report_typeset 排出来，拿排出来的 Word 去送检。".into(),
-        }));
+        });
     };
-    let word = path.file_name().and_then(|file| file.to_str()).ok_or(Rejected::Invalid)?;
-    let origin = record::origin(dir, name, version, word, &known, cancel)?.filter(|origin| !origin.entry.chapters.is_empty());
+    if ask.edited && ask.version.is_some() && let Some((last, _)) = select_version(dir, names, None)? && last != version {
+        return refuse(format!("edited 只收最新一版（v{last}）：v{version} 以后又排过，现在的章节不是它的。"));
+    }
+    let word = path.file_name().and_then(|file| file.to_str()).ok_or(Rejected::Invalid)?.to_string();
+    let origin = record::origin(dir, name, version, &word, &known, cancel)?.filter(|origin| !origin.entry.chapters.is_empty());
     let Some(Origin { entry, pristine, lower }) = origin else {
-        return Err(Rejected::Refused(format!("v{version} 没有排版记录，看不出它的章节是什么样。再排一版，拿新的去送检。")));
+        return refuse(format!("v{version} 没有排版记录，看不出它的章节是什么样。再排一版，拿新的去送检。"));
     };
-    let texts = texts(dir, lower.unwrap_or(version), &entry).map_err(|files| Rejected::Refused(format!(
+    let file_sha = sha256_hex(&fs::read(&path).map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?);
+    let same = record::untouched(&entry, pristine.as_deref(), &file_sha)
+        || match (&pristine, fs::read(&path)) {
+            (Some(pristine), Ok(bytes)) => record::same_content(pristine, &bytes, cancel),
+            _ => false,
+        };
+    if cancel.is_cancelled() {
+        return Err(Rejected::Failed("已取消。".into()));
+    }
+    if ask.edited {
+        if same {
+            return refuse(format!("v{version} 的 Word 排完以后没改过字，不用填 edited。"));
+        }
+        if entry.read_back.as_deref() != Some(&file_sha) {
+            return refuse(format!("v{version} 的 Word 改过，还没读回：先用 pith_report_readback 读回、写进章节，再来。"));
+        }
+        let (texts, filled) = present(studio, scope, dir, name, &entry, notices)?;
+        return Ok(Version { version, word, texts, filled, ordered: true });
+    }
+    let (order, ordered) = order(dir, &entry);
+    let texts = texts(dir, lower.unwrap_or(version), &entry, order).map_err(|files| Rejected::Refused(format!(
         "v{version} 的章节原文没留下，{} 后来又改过，取不到送检的那一版。改回那时的样子再来，或再排一版、拿新的去送检。", files.join("、"),
     )))?;
     if let Some(lower) = lower {
         notices.push(format!("v{version} 是另存的，不是 Pith 排的，存的是 v{lower} 排版时的章节。"));
     }
-    let bytes = fs::read(&path).map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?;
-    let same = record::untouched(&entry, pristine.as_deref(), &sha256_hex(&bytes))
-        || pristine.is_some_and(|pristine| record::same_content(&pristine, &bytes, cancel));
-    if cancel.is_cancelled() {
-        return Err(Rejected::Failed("已取消。".into()));
-    }
     if !same {
-        notices.push(format!("v{version} 的 Word 排完以后又改过，送检的字和这里存的可能不完全一样。"));
+        notices.push(format!(
+            "v{version} 的 Word 排完以后又改过，送检的字和这里存的可能不完全一样。送的就是改过的，先撤销这一轮，\
+             用 pith_report_readback 读回、写进章节，再填 edited: true 开（撤不了就再加 again: true）。",
+        ));
     }
-    Ok((version, word.into(), texts, entry.data.map(|data| data.filled).unwrap_or_default()))
+    if !ordered {
+        notices.push(format!("v{version} 是早先排的，认不出那时章的先后，以后不查调没调过序。"));
+    }
+    Ok(Version { version, word, texts, filled: entry.data.map(|data| data.filled).unwrap_or_default(), ordered })
+}
+
+/// 读回、写进来以后的章节，和照现在的数据填的数
+fn present(
+    studio: &Studio, scope: &DataScope, dir: &Path, name: &str, entry: &VersionRecord, notices: &mut Vec<String>,
+) -> Result<(Texts, BTreeMap<String, String>), Rejected> {
+    let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
+    let mut problems = Vec::new();
+    let mut draft = layout::manuscript(studio, scope, &root, name, &BTreeMap::new(), &mut BTreeMap::new(), &mut problems);
+    if !problems.is_empty() {
+        problems.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+        return Err(Rejected::Problems(problems));
+    }
+    if draft.chapter_hashes == entry.chapters {
+        return Err(Rejected::Refused("章节和排版时一字不差：站主在 Word 里改的还没写进 Markdown，照读回的写进去再来；改的只有封面这类不在章节里的，不用填 edited。".into()));
+    }
+    let filled = draft.data.map(|data| data.filled).unwrap_or_default();
+    let then = entry.data.as_ref().map(|data| &data.filled);
+    let moved: Vec<String> = filled.iter().filter_map(|(slot, now)| {
+        let was = then?.get(slot).filter(|was| *was != now)?;
+        Some(format!("「{}」从「{was}」变成「{now}」", slot.strip_suffix("|值").unwrap_or(slot)))
+    }).collect();
+    if !moved.is_empty() {
+        notices.push(format!("数据在排这一版以后变过：{}。这里存的是现在的数，送检的 Word 里是原来的。", moved.join("、")));
+    }
+    let texts = layout::order(&draft.sections).into_iter().filter_map(|file| draft.texts.remove(&file).map(|text| (file, text))).collect();
+    Ok((texts, filled))
+}
+
+/// 这一版各章照大纲的先后，和准不准。早先排的没记：每章都有段落范围就照它，大纲没动过就照大纲
+fn order(dir: &Path, entry: &VersionRecord) -> (Vec<String>, bool) {
+    let all: BTreeSet<&str> = entry.chapters.keys().map(String::as_str).filter(|file| !matches!(*file, OUTLINE | REFERENCES)).collect();
+    let whole = |mut files: Vec<String>| {
+        let mut seen = HashSet::new();
+        files.retain(|file| all.contains(file.as_str()) && seen.insert(file.clone()));
+        let complete = files.len() == all.len();
+        (files, complete)
+    };
+    let recorded = whole(entry.order.clone());
+    if recorded.1 {
+        return recorded;
+    }
+    let ranges = whole(entry.chapter_ranges.iter().map(|range| range.file.clone()).collect());
+    if ranges.1 {
+        return ranges;
+    }
+    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let outline = layout::read_optional(&root, OUTLINE, "layout", &mut Vec::new());
+    if outline.as_deref().map(|md| sha256_hex(md.as_bytes())) == entry.chapters.get(OUTLINE).cloned() {
+        let files = layout::outline(&root, outline.as_deref(), &mut Vec::new()).chapters().map(|(file, _)| file.to_string()).collect();
+        let now = whole(files);
+        if now.1 {
+            return now;
+        }
+    }
+    let (mut files, _) = ranges;
+    let rest: Vec<String> = all.iter().filter(|file| !files.iter().any(|other| other == *file)).map(|file| file.to_string()).collect();
+    files.extend(rest);
+    (files, false)
 }
 
 /// 这一版各章的原文：先取排版时留的，再看现在的章节是不是没变过。取不到的列出来
-fn texts(dir: &Path, version: u64, entry: &VersionRecord) -> Result<Texts, Vec<String>> {
-    // 段落范围照排版的先后；空的章没有范围，排在后面
-    let mut files: Vec<&String> = entry.chapter_ranges.iter().map(|range| &range.file).chain(entry.chapters.keys()).collect();
-    let mut seen = HashSet::new();
-    files.retain(|file| !matches!(file.as_str(), OUTLINE | REFERENCES) && seen.insert(*file));
+fn texts(dir: &Path, version: u64, entry: &VersionRecord, files: Vec<String>) -> Result<Texts, Vec<String>> {
     let kept = record::sent_dir(dir, version);
     let (mut out, mut lost) = (Vec::new(), Vec::new());
     for file in files {
-        let text = entry.chapters.get(file).filter(|_| is_inside(file)).and_then(|sha256| {
-            [&kept, dir].iter().find_map(|root| base::original(&root.join(file), sha256)).and_then(|bytes| String::from_utf8(bytes).ok())
+        let text = entry.chapters.get(&file).filter(|_| is_inside(&file)).and_then(|sha256| {
+            [&kept, dir].iter().find_map(|root| base::original(&root.join(&file), sha256)).and_then(|bytes| String::from_utf8(bytes).ok())
         });
         match text {
-            Some(text) => out.push((file.clone(), text)),
-            None => lost.push(file.clone()),
+            Some(text) => out.push((file, text)),
+            None => lost.push(file),
         }
     }
     if lost.is_empty() { Ok(out) } else { Err(lost) }
@@ -301,21 +402,33 @@ pub(crate) fn undo(data: &Path, studio: &Studio, entry: &notes::LogEntry, round:
     Ok(done)
 }
 
-/// `pith_report_write` 往提交稿的 `rounds/` 里写：只收已经开过的轮次里、正好这一层的 `.md`，交回盘上的相对路径。
-/// 不归这里管的交回 `None`，照章节的规矩
+/// 是不是一轮：缺了 `round.json`、还有 `sent/` 的也算，里面的不让当章节改
+fn is_round(folder: &Path) -> bool {
+    [FILE, SENT].iter().any(|part| folder.join(part).symlink_metadata().is_ok())
+}
+
+/// `pith_report_write` 往提交稿的 `rounds/` 里写：轮次里只收正好这一层的 `.md`，交回盘上的相对路径。
+/// 不是轮次的（大纲本来就链到 `rounds/` 下的章）照章节的规矩；不归这里管的交回 `None`
 pub(super) fn record_file(dir: &Path, file: &str) -> Option<Result<String, Rejected>> {
+    let root = dir.canonicalize().ok()?;
+    let real = fork::place(&root, file).ok();
+    let file = real.as_deref().unwrap_or(file);
     let mut parts = file.split('/');
     if !parts.next().is_some_and(|first| first.eq_ignore_ascii_case(DIR)) || !base::exists(dir) {
         return None;
     }
+    let (Some(round), Some(name)) = (parts.next(), parts.next()) else { return None };
     let refuse = |why: String| Some(Err(Rejected::Refused(why)));
-    let (Some(round), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+    let missing = || refuse(format!("没有 {DIR}/{round} 这一轮：先用 pith_report_round 开，用它交回的名字。"));
+    if !is_round(&root.join(DIR).join(round)) {
+        return linked_chapter(dir, file).ok().map(Ok).or_else(missing);
+    }
+    if parts.next().is_some() {
         return refuse(format!("{DIR}/ 里只能写某一轮的记录，如 {DIR}/<轮次>/record.md；「{file}」不收，送检版和别的不改。"));
-    };
-    let place = dir.canonicalize().ok().and_then(|root| fork::place(&root, &format!("{DIR}/{round}/{FILE}")).ok());
-    match place.as_deref().and_then(|place| place.strip_suffix(FILE)) {
+    }
+    match fork::place(&root, &format!("{DIR}/{round}/{FILE}")).ok().as_deref().and_then(|place| place.strip_suffix(FILE)) {
         Some(folder) => Some(Ok(format!("{folder}{name}"))),
-        None => refuse(format!("没有 {DIR}/{round} 这一轮：先用 pith_report_round 开，用它交回的名字。")),
+        None => missing(),
     }
 }
 
@@ -324,11 +437,14 @@ pub(super) fn record_file(dir: &Path, file: &str) -> Option<Result<String, Rejec
 #[derive(Deserialize)]
 struct Marked {
     schema: u32,
+    round: String,
+    platform: String,
     /// 文件 → 定位时 `sent/` 里那份的 SHA-256
     chapters: BTreeMap<String, String>,
     marks: Vec<Mark>,
 }
 
+/// 一块的起止行；表格一行一条
 #[derive(Deserialize)]
 struct Mark {
     file: String,
@@ -349,115 +465,246 @@ struct Change {
     owner: bool,
 }
 
-/// 核对拿来比的那几轮
+/// 一家的报告用了多少
+#[derive(Debug, Serialize)]
+pub(crate) struct Used {
+    /// `rounds/<轮次>`
+    pub(crate) path: String,
+    pub(crate) platform: String,
+    pub(crate) version: u64,
+    /// 标出、还算数的几段
+    pub(crate) marked: usize,
+    /// 送检以后那段又改过，不再算的几段
+    pub(crate) stale: usize,
+}
+
+/// 核对拿来比的送检版和各家的报告
 pub(super) struct Latest {
     pub(super) sent: Sent,
-    /// 用了哪几轮的清单（`rounds/<轮次>`）；一份都没有是空的
-    pub(super) used: Vec<String>,
+    /// 送检版在哪一轮
+    pub(super) path: String,
     pub(super) version: u64,
-    /// 标出几段
+    /// 用了哪几家的清单；一份都没有是空的
+    pub(super) used: Vec<Used>,
+    /// 几家合起来标出几段
     pub(super) marked: usize,
 }
 
-/// 最近一轮和送了同一版的别的轮次。只读；用不了的、没查的写进 `notices`
+/// 一轮的送检版，切成一处处
+struct Sheet {
+    folder: String,
+    round: Round,
+    texts: Texts,
+    pieces: Vec<Vec<Piece>>,
+    /// 每一处填好数以后的字，连同是哪一种块
+    keys: Vec<Vec<String>>,
+}
+
+/// （第几章, 章里第几处）
+type Spot = (usize, usize);
+
+impl Sheet {
+    fn open(home: &Path, folder: &str) -> Result<Self, String> {
+        let round = read(&home.join(folder))?.ok_or("没有 round.json")?;
+        if round.name != folder || split_name(folder) != Some((&round.platform, round.number)) {
+            return Err("round.json 和文件夹的名字对不上".into());
+        }
+        let mut texts = Texts::new();
+        for Chapter { file, sha256 } in &round.chapters {
+            let text = Some(file).filter(|file| is_inside(file))
+                .and_then(|file| base::original(&home.join(folder).join(SENT).join(file), sha256))
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .ok_or_else(|| format!("{SENT}/{file} 不在了或被改过"))?;
+            texts.push((file.clone(), text));
+        }
+        let pieces: Vec<Vec<Piece>> = texts.iter().map(|(_, text)| pieces(text)).collect();
+        let keys = pieces.iter().map(|pieces| pieces.iter().map(|piece| format!("{}{}", piece.class, metrics::rendered(&piece.text, &round.filled))).collect()).collect();
+        Ok(Self { folder: folder.into(), round, texts, pieces, keys })
+    }
+
+    fn chapters(&self) -> BTreeMap<&str, &str> {
+        self.round.chapters.iter().map(|chapter| (chapter.file.as_str(), chapter.sha256.as_str())).collect()
+    }
+
+    /// 送的字和数都一样
+    fn same(&self, other: &Self) -> bool {
+        self.chapters() == other.chapters() && self.round.filled == other.round.filled
+    }
+
+    fn chapter(&self, file: &str) -> Option<usize> {
+        self.texts.iter().position(|(name, _)| name == file)
+    }
+
+    /// 站主自己要改的几处
+    fn owned(&self, changes: Changes) -> Vec<Spot> {
+        changes.changes.into_iter().filter(|change| change.owner).filter_map(|change| Some((self.chapter(&change.file)?, change.line)))
+            .flat_map(|(at, line)| self.pieces[at].iter().enumerate().filter(move |(_, piece)| (piece.line..=piece.end).contains(&line)).map(move |(n, _)| (at, n)))
+            .collect()
+    }
+
+    /// 标出的几处；还没有、坏了、和 `sent/` 对不上的说为什么
+    fn marked(&self, home: &Path) -> Result<Vec<Spot>, String> {
+        let bad = |why: &str| format!("的标出清单（{MARKED}）{why}");
+        let bytes = read_file(&home.join(&self.folder).join(MARKED)).map_err(|()| bad("读不了"))?.ok_or_else(|| format!("还没有标出的清单（{MARKED}）"))?;
+        let marked: Marked = serde_json::from_slice(&bytes).map_err(|_| bad("坏了"))?;
+        if marked.schema != 1 {
+            return Err(bad("是更新的脚本写的"));
+        }
+        if marked.round != self.round.name || marked.platform != self.round.platform {
+            return Err(bad("是别的轮次的"));
+        }
+        let chapters: BTreeMap<&str, &str> = marked.chapters.iter().map(|(file, sha256)| (file.as_str(), sha256.as_str())).collect();
+        let spots = marked.marks.iter().map(|mark| self.hit(mark)).collect::<Option<Vec<_>>>();
+        match spots {
+            Some(spots) if chapters == self.chapters() => Ok(spots.into_iter().flatten().collect()),
+            _ => Err(bad(&format!("和 {SENT}/ 对不上"))),
+        }
+    }
+
+    /// 一条标出的是哪一处。跨了几块、整张表的不收；几块挤在同一行（句子中间的 `$$…$$`）分不开，一起算
+    fn hit(&self, mark: &Mark) -> Option<Vec<Spot>> {
+        let at = self.chapter(&mark.file)?;
+        let mut hit: Vec<(usize, &Piece)> = self.pieces[at].iter().enumerate().filter(|(_, piece)| mark.line <= piece.end && piece.line <= mark.end_line).collect();
+        hit.sort_by_key(|(_, piece)| (piece.line, piece.end));
+        let one = hit.windows(2).all(|two| two[1].1.line <= two[0].1.end) && !(mark.line != mark.end_line && hit.iter().any(|(_, piece)| piece.row));
+        (!hit.is_empty() && mark.line <= mark.end_line && one).then(|| hit.into_iter().map(|(n, _)| (at, n)).collect())
+    }
+}
+
+/// 早先送检版里的一处，在 `to` 里是哪一处：字和填的数都没变、唯一对得上才算
+struct Carry<'a> {
+    from: &'a Sheet,
+    to: &'a Sheet,
+    here: HashMap<&'a str, Vec<Spot>>,
+    there: HashMap<&'a str, Vec<Spot>>,
+}
+
+impl<'a> Carry<'a> {
+    fn new(from: &'a Sheet, to: &'a Sheet) -> Self {
+        let index = |sheet: &'a Sheet| {
+            let mut out: HashMap<&str, Vec<Spot>> = HashMap::new();
+            for (at, keys) in sheet.keys.iter().enumerate() {
+                keys.iter().enumerate().for_each(|(n, key)| out.entry(key).or_default().push((at, n)));
+            }
+            out
+        };
+        Self { from, to, here: index(from), there: index(to) }
+    }
+
+    /// 像在哪几样上：同一章、前一处、后一处
+    fn alike(&self, a: Spot, b: Spot) -> [bool; 3] {
+        let (here, there) = (&self.from.keys[a.0], &self.to.keys[b.0]);
+        let before = |keys: &'a [String], n: usize| n.checked_sub(1).map(|n| keys[n].as_str());
+        let after = |keys: &'a [String], n: usize| keys.get(n + 1).map(String::as_str);
+        [self.from.texts[a.0].0 == self.to.texts[b.0].0, before(here, a.1) == before(there, b.1), after(here, a.1) == after(there, b.1)]
+    }
+
+    fn find(&self, spot: Spot) -> Option<Spot> {
+        let key = self.from.keys[spot.0][spot.1].as_str();
+        // 整章没动：原地
+        if let Some(at) = self.to.chapter(&self.from.texts[spot.0].0).filter(|&at| self.to.keys[at] == self.from.keys[spot.0]) {
+            return Some((at, spot.1));
+        }
+        let (here, there) = (&self.here[key], self.there.get(key)?);
+        // 样样不差、至少一样更像，才分得清
+        let beats = |a: [bool; 3], b: [bool; 3]| a != b && a.iter().zip(b).all(|(a, b)| *a >= b);
+        let found = *there.iter().find(|&&at| there.iter().all(|&other| other == at || beats(self.alike(spot, at), self.alike(spot, other))))?;
+        here.iter().all(|&other| other == spot || beats(self.alike(spot, found), self.alike(other, found))).then_some(found)
+    }
+}
+
+/// 每个平台编号最大的那一轮。它坏了就整个不查：拿早先的比会满篇误报；更早的坏了不碍事
+fn newest(home: &Path, folders: Vec<String>) -> Result<Vec<Sheet>, String> {
+    let mut last: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    let mut odd = Vec::new();
+    for folder in folders {
+        let has = |part: &str| home.join(&folder).join(part).symlink_metadata().is_ok();
+        match split_name(&folder).map(|(platform, number)| (platform.to_string(), number)) {
+            Some((platform, number)) if has(FILE) || has(SENT) => {
+                if last.get(&platform).is_none_or(|(other, _)| number >= *other) {
+                    last.insert(platform, (number, folder));
+                }
+            }
+            None if has(FILE) => odd.push(folder),
+            _ => {}
+        }
+    }
+    // 名字改过的照 `round.json` 认是第几轮
+    for folder in odd {
+        let Ok(Some(round)) = read(&home.join(&folder)) else {
+            return Err(format!("{DIR}/{folder} 用不了，也看不出是第几轮"));
+        };
+        if last.get(&round.platform).is_none_or(|(other, _)| round.number > *other) {
+            last.insert(round.platform, (round.number, folder));
+        }
+    }
+    last.into_values().map(|(_, folder)| Sheet::open(home, &folder).map_err(|why| format!("最近一轮 {DIR}/{folder} 用不了：{why}"))).collect()
+}
+
+/// 拿来比的是各家最近一轮里版号最大的送检版；迟到的报告标出的段，在它上面一字没变的才算。只读；没用上的写进 `notices`
 pub(super) fn latest(dir: &Path, notices: &mut Vec<String>) -> Option<Latest> {
-    let folders = match folders(dir) {
-        Ok(folders) => folders,
-        Err(_) => {
-            notices.push(format!("{DIR}/ 读不了，没查只改标出的段。"));
+    let home = dir.join(DIR);
+    let sheets = folders(dir).map_err(|_| format!("{DIR}/ 读不了")).and_then(|folders| newest(&home, folders));
+    let sheets = match sheets {
+        Ok(sheets) => sheets,
+        Err(why) => {
+            notices.push(format!("{why}，没查只改标出的段。"));
             return None;
         }
     };
-    let home = dir.join(DIR);
-    let mut good: Vec<(String, Round, Texts)> = Vec::new();
-    // 用不了的：（文件夹, 开的时刻）
-    let mut bad: Vec<(String, Option<String>)> = Vec::new();
-    for folder in folders {
-        let round = match read(&home.join(&folder)) {
-            Ok(None) => continue,
-            Ok(Some(round)) => round,
-            Err(why) => {
-                notices.push(format!("{DIR}/{folder} 用不了：{why}。"));
-                bad.push((folder, None));
-                continue;
+    let last = sheets.iter().max_by_key(|sheet| (sheet.round.version, &sheet.round.at))?;
+    let (mut marks, mut owner) = (BTreeSet::new(), BTreeSet::new());
+    let (mut used, mut waiting) = (Vec::new(), Vec::new());
+    for sheet in &sheets {
+        let path = format!("{DIR}/{}", sheet.folder);
+        let carry = (!sheet.same(last)).then(|| Carry::new(sheet, last));
+        let carried = |spots: Vec<Spot>| -> BTreeSet<Spot> {
+            match &carry {
+                Some(carry) => spots.into_iter().filter_map(|spot| carry.find(spot)).collect(),
+                // 两轮的章可能排得不一样
+                None => spots.into_iter().filter_map(|(at, n)| Some((last.chapter(&sheet.texts[at].0)?, n))).collect(),
             }
         };
-        let text = |chapter: &Chapter| Some(&chapter.file).filter(|file| is_inside(file))
-            .and_then(|file| base::original(&home.join(&folder).join(SENT).join(file), &chapter.sha256))
-            .and_then(|bytes| String::from_utf8(bytes).ok()).map(|text| (chapter.file.clone(), text)).ok_or_else(|| chapter.file.clone());
-        match round.chapters.iter().map(text).collect::<Result<Vec<_>, _>>() {
-            Ok(texts) => good.push((folder, round, texts)),
-            Err(file) => {
-                notices.push(format!("{DIR}/{folder} 用不了：{SENT}/{file} 不在了或被改过。"));
-                bad.push((folder, Some(round.at)));
+        match sheet.marked(&home) {
+            Ok(mut spots) => {
+                spots.sort_unstable();
+                spots.dedup();
+                let all = spots.len();
+                let found = carried(spots);
+                let stale = all - found.len();
+                if stale > 0 {
+                    notices.push(format!("{path} 送的是 v{}，标出的 {all} 段里有 {stale} 段后来改过或分不清是哪一段，不再算标出。", sheet.round.version));
+                }
+                used.push(Used { path: path.clone(), platform: sheet.round.platform.clone(), version: sheet.round.version, marked: found.len(), stale });
+                marks.extend(found);
             }
+            Err(why) => waiting.push(format!("{path} {why}")),
         }
-    }
-    good.sort_by(|(_, a, _), (_, b, _)| (&a.at, a.version, a.number).cmp(&(&b.at, b.version, b.number)));
-    let (_, last, texts) = good.last()?;
-    // 坏的那轮更晚：拿早先的比会满篇误报
-    if let Some((folder, _)) = bad.iter().find(|(folder, at)| match at {
-        Some(at) => *at > last.at,
-        None => folder.get(..10).is_none_or(|date| date >= last.date.as_str()),
-    }) {
-        notices.push(format!("最近一轮 {DIR}/{folder} 用不了，没查只改标出的段。"));
-        return None;
-    }
-
-    let mut out = Latest { sent: Sent { chapters: texts.clone(), ..Default::default() }, used: Vec::new(), version: last.version, marked: 0 };
-    let mut marks: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
-    let mut waiting = Vec::new();
-    for (folder, round, texts) in good.iter().filter(|(_, round, _)| round.chapters == last.chapters) {
-        let place = format!("{DIR}/{folder}");
-        match marked(&home.join(folder), round, texts) {
-            Ok(list) => {
-                out.used.push(place.clone());
-                list.into_iter().for_each(|mark| marks.entry(mark.file).or_default().push((mark.line, mark.end_line)));
-            }
-            Err(why) => waiting.push(format!("{place} {why}")),
-        }
-        match read_file(&home.join(folder).join(CHANGES)).map(|bytes| bytes.map(|bytes| serde_json::from_slice::<Changes>(&bytes))) {
+        match read_file(&home.join(&sheet.folder).join(CHANGES)).map(|bytes| bytes.map(|bytes| serde_json::from_slice::<Changes>(&bytes))) {
             Ok(None) => {}
-            Ok(Some(Ok(list))) => for change in list.changes.into_iter().filter(|change| change.owner) {
-                out.sent.owner.entry(change.file).or_default().push(change.line);
-            },
-            _ => notices.push(format!("{place}/{CHANGES} 读不懂，没认站主要改的段。")),
+            Ok(Some(Ok(changes))) => owner.extend(carried(sheet.owned(changes))),
+            _ => notices.push(format!("{path}/{CHANGES} 读不懂，没认站主要改的段。")),
         }
     }
-    if out.used.is_empty() {
+    let lines = |spots: &BTreeSet<Spot>| {
+        let mut out: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+        for &(at, n) in spots {
+            let piece = &last.pieces[at][n];
+            out.entry(last.texts[at].0.clone()).or_default().push((piece.line, piece.end));
+        }
+        out
+    };
+    let known = !used.is_empty();
+    if known {
+        notices.extend(waiting.into_iter().map(|why| format!("{why}，照别的轮次标出的段查。")));
+    } else {
         notices.push(format!("{}，没查只改标出的段。", waiting.join("；")));
-        return Some(out);
     }
-    notices.extend(waiting.into_iter().map(|why| format!("{why}，照别的轮次标出的段查。")));
-    // 两家标了同一段的合成一段
-    for list in marks.values_mut() {
-        list.sort_unstable();
-        list.dedup_by(|next, last| {
-            let same = next.0 <= last.1;
-            if same {
-                last.1 = last.1.max(next.1);
-            }
-            same
-        });
-        out.marked += list.len();
-    }
-    out.sent.marks = Some(marks);
-    Some(out)
-}
-
-/// 标出的段；还没有、坏了、和 `sent/` 对不上的说为什么
-fn marked(folder: &Path, round: &Round, texts: &[(String, String)]) -> Result<Vec<Mark>, String> {
-    let bad = |why: &str| format!("的标出清单（{MARKED}）{why}");
-    let bytes = read_file(&folder.join(MARKED)).map_err(|()| bad("读不了"))?.ok_or_else(|| format!("还没有标出的清单（{MARKED}）"))?;
-    let marked: Marked = serde_json::from_slice(&bytes).map_err(|_| bad("坏了"))?;
-    if marked.schema != 1 {
-        return Err(bad("是更新的脚本写的"));
-    }
-    let same = |(file, sha256): (&String, &String)| round.chapters.iter().any(|chapter| chapter.file == *file && chapter.sha256 == *sha256);
-    let fits = |mark: &Mark| marked.chapters.contains_key(&mark.file) && 1 <= mark.line && mark.line <= mark.end_line
-        && texts.iter().any(|(file, text)| *file == mark.file && mark.end_line <= text.lines().count());
-    if !marked.chapters.iter().all(same) || !marked.marks.iter().all(fits) {
-        return Err(bad(&format!("和 {SENT}/ 对不上")));
-    }
-    Ok(marked.marks)
+    Some(Latest {
+        sent: Sent {
+            chapters: last.texts.clone(), ordered: !last.round.unordered, marks: known.then(|| lines(&marks)),
+            owner: lines(&owner).into_iter().map(|(file, lines)| (file, lines.into_iter().map(|(line, _)| line).collect())).collect(),
+        },
+        path: format!("{DIR}/{}", last.folder), version: last.round.version, used, marked: marks.len(),
+    })
 }

@@ -554,12 +554,15 @@ fn report_round_tool_opens_one_and_check_reads_it() {
 
     let folder = state.studio().root.join(&path);
     let info: serde_json::Value = serde_json::from_slice(&fs::read(folder.join("round.json")).unwrap()).unwrap();
-    let marked = json!({"schema": 1, "chapters": {"01.md": info["chapters"][0]["sha256"]}, "marks": [{"file": "01.md", "line": 1, "end_line": 1}]});
+    let marked = json!({"schema": 1, "round": info["name"], "platform": "cnki", "chapters": {"01.md": info["chapters"][0]["sha256"]}, "marks": [{"file": "01.md", "line": 1, "end_line": 1}]});
     fs::write(folder.join("marked.json"), marked.to_string()).unwrap();
     fs::write(state.studio().root.join(sub).join("01.md"), "# 抽样\n\n试访的记录。").unwrap();
     let out = call("pith_report_check", &json!({"folder": sub}), &ctx).unwrap();
     fits("pith_report_check", &out.data);
-    assert_eq!(out.data["rounds"], json!({"paths": ["rounds/2026-05-13-cnki-1"], "version": 1, "marked": 1}));
+    assert_eq!(out.data["rounds"], json!({
+        "path": "rounds/2026-05-13-cnki-1", "version": 1, "marked": 1,
+        "reports": [{"path": "rounds/2026-05-13-cnki-1", "platform": "cnki", "version": 1, "marked": 1, "stale": 0}],
+    }));
     assert_eq!(out.data["counts"], json!({"unmarked": 1}), "{}", out.text);
 }
 

@@ -57,7 +57,7 @@ use super::layout::{OUTLINE, REFERENCES, events};
 use super::metrics::{Dec, Masked, escaped, marks};
 use super::numbers::{self, EXPONENT, FRACTION, Finding, GROUPED, MULTI, OPAQUE, PLAIN, RANGE_SEP, Seg, TIMES_TEN, clip, normalize};
 
-pub(super) use since::Sent;
+pub(super) use since::{Piece, Sent, pieces};
 use since::{Lend, Since, Told};
 
 /// 一处最多列几样
@@ -1959,6 +1959,9 @@ fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&
                 }
                 what = "那张表";
                 for (r, ((_, old), (at, new))) in old.iter().zip(new).enumerate() {
+                    if let Some(lend) = &mut lend {
+                        lend.row(r);
+                    }
                     for (c, (a, b)) in old.iter().zip(new).enumerate() {
                         let before = diff.counts();
                         differ(&[a], &[b], terms, keys, &format!("第 {} 行第 {} 列", r + 1, c + 1), lend.as_mut(), &mut diff);

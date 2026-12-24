@@ -403,6 +403,14 @@ fn split(raw: &str) -> Option<(&str, bool)> {
     valid_key(key).then_some((key, bare))
 }
 
+/// 占位符照 `filled`（`键` 或 `键|值` → 填出来的样子）换成那时的字；没填过的留着原样
+pub(super) fn rendered(text: &str, filled: &BTreeMap<String, String>) -> String {
+    LIKE.replace_all(text, |found: &regex::Captures<'_>| {
+        let slot = split(&found[0]).map(|(key, bare)| format!("{key}{}", if bare { "|值" } else { "" }));
+        slot.and_then(|slot| filled.get(&slot).cloned()).unwrap_or_else(|| found[0].to_string())
+    }).into_owned()
+}
+
 /// 解析 Markdown 之前把占位符里的竖线（连同 `\|`）、下划线换成等长的字母：竖线会切开表格，下划线会被当成强调。
 /// 换成的字母在这一篇的占位符里都没有出现，所以能照原样换回；字节偏移、行号不变
 pub(super) struct Masked<'a> {
