@@ -7,11 +7,11 @@
 只读输入，不写任何文件。结果是 JSON，写到标准输出；出错时标准错误里一句中文，退出码不是 0。
 
 ```bash
-python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py style ~/Documents/Studio/Reports/reading-time
-python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap ~/Documents/Studio/Reports/reading-time --against ~/Downloads/papers old-draft.md --min 13
+python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py style ~/Documents/Studio/Reports/reading-time/0*.md
+python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap ~/Documents/Studio/Reports/reading-time/0*.md --against ~/Downloads/papers old-draft.md --min 13
 ```
 
-稿件收 Markdown、txt 或文件夹，能给几份。文件夹只读它自己里面的 `.md`、`.markdown`、`.txt`，不进子文件夹，跳过隐藏文件、`大纲.md`、`参考文献.md`；`--against` 的文件夹连子文件夹一起读。文件夹里读不了的记进 `skipped`，接着读别的；点名给的读不了就报错。PDF、Word 先转成 txt 或 Markdown。
+稿件收 Markdown、txt 或文件夹，能给几份。查报告就给各章文件，别给整个报告文件夹：里面还有文献对比表、检索记录。文件夹只读它自己里面的 `.md`、`.markdown`、`.txt`，不进子文件夹，跳过隐藏文件、`大纲.md`、`参考文献.md`；`--against` 的文件夹连子文件夹一起读。文件夹里读不了的记进 `skipped`，接着读别的；点名给的读不了就报错。PDF、Word 先转成 txt 或 Markdown。
 
 两个子命令共用的规矩：
 

@@ -7,7 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type CollectionNode } from "@/shared/ipc";
 import { childrenMap, useMutate, useUi } from "@/shared/ui";
 import { useWheelX } from "@/shared/controls";
-import { bibName, type Scope } from "./scope";
+import { exportBib } from "./exportBib";
+import type { Scope } from "./scope";
 
 export function Collections({ scope, onScope, includeChildren, extra }: { scope: Scope; onScope: (s: Scope) => void; includeChildren: boolean; extra?: React.ReactNode }) {
   const ui = useUi();
@@ -83,10 +84,7 @@ export function Collections({ scope, onScope, includeChildren, extra }: { scope:
       },
       {
         label: "导出 BibTeX…",
-        onClick: async () => {
-          const path = await api.pickSavePath("导出 BibTeX", bibName(n.name), "bib");
-          if (path) await mutate(() => api.bibtexExport(path, [], { kind: "collection", id: n.id, includeChildren }));
-        },
+        onClick: () => exportBib(ui.notify, n.name, [], { kind: "collection", id: n.id, includeChildren }),
       },
       "-",
       {

@@ -9,9 +9,9 @@ use crate::edit;
 use crate::import::formats::{Format, parse};
 use crate::paths::DataPaths;
 
-const NAME: &str = "信任研究";
+pub(super) const NAME: &str = "信任研究";
 
-fn setup(name: &str) -> (TempDir, AppState, PathBuf) {
+pub(super) fn setup(name: &str) -> (TempDir, AppState, PathBuf) {
     let tmp = temp_dir(name);
     let state = AppState::init(DataPaths::new(tmp.join("data")));
     let dir = state.studio().root.join("Reports").join(NAME);
@@ -19,14 +19,15 @@ fn setup(name: &str) -> (TempDir, AppState, PathBuf) {
     (tmp, state, dir)
 }
 
-fn add(state: &AppState, item_type: &str, author: &str, fields: Value) -> i64 {
+pub(super) fn add(state: &AppState, item_type: &str, author: &str, fields: Value) -> i64 {
     state.with_db(|c| {
         let id = edit::item_create(c, item_type, None)?;
-        let creator = match author.split_once(", ") {
-            Some((family, given)) => json!({"role": "author", "family": family, "given": given}),
-            None => json!({"role": "author", "literal": author}),
+        let creators = match author.split_once(", ") {
+            Some((family, given)) => json!([{"role": "author", "family": family, "given": given}]),
+            None if author.is_empty() => json!([]),
+            None => json!([{"role": "author", "literal": author}]),
         };
-        edit::item_update(c, id, &serde_json::from_value(json!({"fields": fields, "creators": [creator]})).unwrap())?;
+        edit::item_update(c, id, &serde_json::from_value(json!({"fields": fields, "creators": creators})).unwrap())?;
         Ok(id)
     }).unwrap()
 }
@@ -36,7 +37,7 @@ fn go(state: &AppState) -> Written {
 }
 
 /// 正文引用每个键一次，写出 .bib
-fn with_refs(state: &AppState, dir: &Path, refs: &[(&str, &str)]) -> (Written, String) {
+pub(super) fn with_refs(state: &AppState, dir: &Path, refs: &[(&str, &str)]) -> (Written, String) {
     let body: String = refs.iter().map(|(key, _)| format!("说法 [@{key}]。")).collect();
     fs::write(dir.join("01.md"), format!("# 引言\n\n{body}\n")).unwrap();
     fs::write(dir.join("参考文献.md"), refs.iter().map(|(key, entry)| format!("[@{key}] {entry}\n\n")).collect::<String>()).unwrap();
@@ -46,7 +47,7 @@ fn with_refs(state: &AppState, dir: &Path, refs: &[(&str, &str)]) -> (Written, S
     (out, text)
 }
 
-fn matched(out: &Written) -> Vec<(&str, i64)> {
+pub(super) fn matched(out: &Written) -> Vec<(&str, i64)> {
     out.matched.iter().map(|m| (m.key.as_str(), m.id)).collect()
 }
 
@@ -118,7 +119,7 @@ fn a_key_that_points_elsewhere_is_not_trusted() {
     // 差一个字的用，但要说；回收站里的、年份不同的也说
     state.with_db(|c| edit::trash(c, &[edit::Target::item(trust)])).unwrap();
     let (out, _) = with_refs(&state, &dir, &[
-        ("lindqvist2021", "Lindqvist, M. (2021). Civic attitudes in the panels. Journal of X."),
+        ("lindqvist2021", "Lindqvist, M. (2021). Civic attitude in panels. Journal of X."),
         ("zhang2019", "张三. 社会信任[J]. 某刊, 2020."),
     ]);
     assert_eq!(matched(&out), [("lindqvist2021", doi), ("zhang2019", trust)]);

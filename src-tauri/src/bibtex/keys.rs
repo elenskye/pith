@@ -1,5 +1,6 @@
 //! 引用键（`[@key]`、`\cite{key}` 里的那个）：库里写明的用写明的，没有的现算，不写回库。
 //! 现算的是「第一作者的姓 + 年」全小写 ASCII，重名按条目编号加 a、b…；回收站里的也占位，移进移出别人的键不变。
+//! 但库一改（来了写明同一个键的、改了作者年份、永久删了）现算的就可能换人：写进稿子的键只当候选（`reports/bib_match.rs`）。
 
 use std::collections::{HashMap, HashSet};
 
@@ -43,41 +44,65 @@ const STOP: &[&str] = &[
     "el", "la", "las", "los", "il", "lo", "le", "les", "l", "un", "una", "une", "uno", "der", "die", "das", "dem", "den", "ein", "eine", "des", "du", "de",
 ];
 
-/// 一条文献的键从哪来
-struct Row {
-    id: i64,
-    trashed: bool,
-    /// 库里写明的（`citationKey` 字段，或「额外」里的 `Citation Key: …` 行），原样
-    explicit: Option<String>,
-    key: String,
+pub struct Name {
+    pub family: Option<String>,
+    pub given: Option<String>,
+    pub literal: Option<String>,
 }
 
-/// 整个库的键：一次算齐，逐条不再查库
+/// 一条文献：键从哪来，和对著录要用的几样
+pub struct Row {
+    pub id: i64,
+    pub trashed: bool,
+    pub title: Option<String>,
+    pub year: Option<i64>,
+    pub doi: Option<String>,
+    pub people: Vec<Name>,
+    /// 第一作者是 `people` 里的哪个；没有作者的取第一位编者
+    first: Option<usize>,
+    /// 并进了哪一条（那一条的 `dc:replaces` 指着它）
+    merged_into: Option<i64>,
+    /// 库里写明的（`citationKey` 字段，或「额外」里的 `Citation Key: …` 行），原样
+    explicit: Option<String>,
+    pub key: String,
+}
+
+impl Row {
+    pub fn first_author(&self) -> Option<&Name> {
+        self.first.map(|i| &self.people[i])
+    }
+}
+
+/// 整个库的键：一次算齐，逐条不再查库。几次查询要出自同一刻，调用方包在一个事务里（别的进程也在写库）
 pub struct Keys {
-    rows: Vec<Row>,
+    pub rows: Vec<Row>,
     index: HashMap<i64, usize>,
 }
 
 impl Keys {
     pub fn load(c: &Connection) -> Result<Keys, String> {
-        let authors = first_authors(c)?;
+        let mut people = people(c)?;
         let explicit_field: HashMap<i64, String> = c
             .prepare("SELECT item_id, value FROM item_fields WHERE field = 'citationKey'")
             .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .map_err(err)?;
-        let mut st = c.prepare("SELECT id, title, year, extra, deleted_at IS NOT NULL FROM items ORDER BY id").map_err(err)?;
+        let merged: HashMap<i64, i64> = c
+            .prepare("SELECT o.id, r.item_id FROM item_relations r JOIN items o ON r.object = 'researchlab:item:' || o.uid WHERE r.predicate = 'dc:replaces' ORDER BY r.item_id")
+            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .map_err(err)?;
+        let mut st = c.prepare("SELECT id, title, year, extra, deleted_at IS NOT NULL, doi FROM items ORDER BY id").map_err(err)?;
         let mut found = st.query([]).map_err(err)?;
         let mut rows = Vec::new();
-        let mut bases = Vec::new();
         while let Some(r) = found.next().map_err(err)? {
             let id: i64 = r.get(0).map_err(err)?;
-            let title: Option<String> = r.get(1).map_err(err)?;
-            let year: Option<i64> = r.get(2).map_err(err)?;
             let extra: Option<String> = r.get(3).map_err(err)?;
             let explicit = explicit_field.get(&id).map(|k| k.trim().to_string()).or_else(|| extra.as_deref().and_then(extra_key));
-            let explicit = explicit.filter(|k| !safe(k).is_empty());
-            bases.push(if explicit.is_some() { String::new() } else { computed(authors.get(&id), title.as_deref(), year) });
-            rows.push(Row { id, trashed: r.get(4).map_err(err)?, explicit, key: String::new() });
+            let (people, first) = people.remove(&id).unwrap_or_default();
+            rows.push(Row {
+                id, trashed: r.get(4).map_err(err)?, title: r.get(1).map_err(err)?, year: r.get(2).map_err(err)?,
+                doi: r.get::<_, Option<String>>(5).map_err(err)?.map(|d| d.to_lowercase()), people, first,
+                merged_into: merged.get(&id).copied(), explicit: explicit.filter(|k| !safe(k).is_empty()), key: String::new(),
+            });
         }
         // BibTeX 的键不分大小写，占用也这样比。写明的先占，现算的让开
         let mut taken = HashSet::new();
@@ -87,9 +112,9 @@ impl Keys {
                 row.key = claim(&safe(k), &mut taken, &mut next);
             }
         }
-        for (row, base) in rows.iter_mut().zip(&bases) {
+        for row in &mut rows {
             if row.explicit.is_none() {
-                row.key = claim(base, &mut taken, &mut next);
+                row.key = claim(&computed(row.first_author(), row.title.as_deref(), row.year), &mut taken, &mut next);
             }
         }
         let index = rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
@@ -100,10 +125,20 @@ impl Keys {
         self.index.get(&id).map(|i| self.rows[*i].key.as_str())
     }
 
-    /// 报告里写的一个键可能指哪几条：先写明的，再现算的；同一档里没进回收站的在前。
-    pub fn find(&self, key: &str) -> Vec<i64> {
-        let mut out: Vec<(u8, bool, i64)> = Vec::new();
-        for r in &self.rows {
+    /// 并掉的一路跟到留下的那条；没并过、留下的也进了回收站，就是它自己
+    pub fn standing(&self, at: usize) -> usize {
+        let (mut now, mut left) = (at, self.rows.len());
+        while self.rows[now].trashed && left > 0 {
+            let Some(next) = self.rows[now].merged_into.and_then(|id| self.index.get(&id)) else { return at };
+            (now, left) = (*next, left - 1);
+        }
+        if self.rows[now].trashed { at } else { now }
+    }
+
+    /// 报告里写的一个键可能指哪几条（`rows` 里的位置）：先写明的，再现算的；同一档里没进回收站的在前。
+    pub fn find(&self, key: &str) -> Vec<usize> {
+        let mut out: Vec<(u8, bool, usize)> = Vec::new();
+        for (at, r) in self.rows.iter().enumerate() {
             let rank = match &r.explicit {
                 Some(k) if k == key => 0,
                 _ if r.key == key => if r.explicit.is_some() { 0 } else { 1 },
@@ -111,10 +146,10 @@ impl Keys {
                 _ if r.key.eq_ignore_ascii_case(key) => 3,
                 _ => continue,
             };
-            out.push((rank, r.trashed, r.id));
+            out.push((rank, r.trashed, at));
         }
         out.sort_unstable();
-        out.into_iter().map(|(_, _, id)| id).collect()
+        out.into_iter().map(|(_, _, at)| at).collect()
     }
 }
 
@@ -147,8 +182,12 @@ pub fn unsafe_char(c: char) -> bool {
     c.is_whitespace() || c.is_control() || matches!(c, '"' | '#' | '%' | '\'' | '(' | ')' | ',' | '=' | '{' | '}' | '~' | '\\' | '@' | ';' | '[' | ']')
 }
 
+/// 写明的键去掉不能用的字：BibTeX 不认的，和写进 Markdown 会被当成强调、公式、代码、标签、表格线拆开的
 fn safe(key: &str) -> String {
-    key.chars().filter(|c| !unsafe_char(*c)).collect()
+    let kept: Vec<char> = key.chars().filter(|c| !unsafe_char(*c) && !matches!(c, '*' | '$' | '`' | '<' | '>' | '|' | '&')).collect();
+    // 下划线夹在字中间才不算强调
+    let inside = |i: usize| i > 0 && kept[i - 1].is_alphanumeric() && kept.get(i + 1).is_some_and(|c| c.is_alphanumeric());
+    kept.iter().enumerate().filter(|(i, c)| **c != '_' || inside(*i)).map(|(_, c)| c).collect()
 }
 
 /// 「额外」里的 `Citation Key: smith2020`
@@ -159,23 +198,24 @@ pub fn extra_key(extra: &str) -> Option<String> {
     })
 }
 
-struct Name {
-    family: Option<String>,
-    literal: Option<String>,
-}
+/// 每条的署名，和第一作者是哪个
+type People = (Vec<Name>, Option<usize>);
 
-fn first_authors(c: &Connection) -> Result<HashMap<i64, Name>, String> {
+fn people(c: &Connection) -> Result<HashMap<i64, People>, String> {
     let mut st = c
-        .prepare("SELECT cr.item_id, i.item_type, cr.role, cr.family, cr.literal FROM creators cr JOIN items i ON i.id = cr.item_id ORDER BY cr.item_id, cr.position")
+        .prepare("SELECT cr.item_id, i.item_type, cr.role, cr.family, cr.given, cr.literal FROM creators cr JOIN items i ON i.id = cr.item_id ORDER BY cr.item_id, cr.position")
         .map_err(err)?;
     let mut rows = st.query([]).map_err(err)?;
-    let mut out: HashMap<i64, Name> = HashMap::new();
+    let mut out: HashMap<i64, People> = HashMap::new();
+    let mut authored = HashSet::new();
     while let Some(r) = rows.next().map_err(err)? {
         let id: i64 = r.get(0).map_err(err)?;
         let (ty, role): (String, String) = (r.get(1).map_err(err)?, r.get(2).map_err(err)?);
-        if !out.contains_key(&id) && super::is_author(&ty, &role) {
-            out.insert(id, Name { family: r.get(3).map_err(err)?, literal: r.get(4).map_err(err)? });
+        let (list, first) = out.entry(id).or_default();
+        if (super::is_author(&ty, &role) && authored.insert(id)) || (first.is_none() && role == "editor") {
+            *first = Some(list.len());
         }
+        list.push(Name { family: r.get(3).map_err(err)?, given: r.get(4).map_err(err)?, literal: r.get(5).map_err(err)? });
     }
     Ok(out)
 }
@@ -198,18 +238,24 @@ fn family_word(family: &str) -> String {
     if han.is_empty() { ascii(family) } else { surname(&han).filter(|(_, n)| *n == han.len()).map_or_else(|| pinyin(&han), |(p, _)| p) }
 }
 
+/// 「[美] 约翰·史密斯」「张三（Zhang San）」：括号里的不算
+pub fn unbracketed(name: &str) -> String {
+    let mut depth = 0i32;
+    name.chars().filter(|c| { let before = depth; depth = bracket(*c, depth); before == 0 && depth == 0 }).collect()
+}
+
+/// 过了这个字以后在几层括号里
+pub fn bracket(c: char, depth: i32) -> i32 {
+    match c {
+        '[' | '［' | '〔' | '【' | '(' | '（' => depth + 1,
+        ']' | '］' | '〕' | '】' | ')' | '）' => (depth - 1).max(0),
+        _ => depth,
+    }
+}
+
 /// 单栏的名字：中文人名取姓，译名（约翰·史密斯）取最后一段，机构取开头
 fn literal_word(name: &str) -> String {
-    // 「[美] 约翰·史密斯」「张三（Zhang San）」：括号里的不算
-    let mut depth = 0i32;
-    let plain: String = name
-        .chars()
-        .filter(|c| match c {
-            '[' | '［' | '〔' | '【' | '(' | '（' => { depth += 1; false }
-            ']' | '］' | '〕' | '】' | ')' | '）' => { depth = (depth - 1).max(0); false }
-            _ => depth == 0,
-        })
-        .collect();
+    let plain = unbracketed(name);
     let plain = if plain.trim().is_empty() { name } else { plain.as_str() };
     if hans(plain).is_empty() {
         return title_word(plain);
@@ -261,7 +307,7 @@ fn pinyin(han: &[char]) -> String {
 }
 
 /// 只留小写 ASCII 字母和数字：重音去掉，拆不开的字母照惯常写法换
-fn ascii(s: &str) -> String {
+pub fn ascii(s: &str) -> String {
     let mut out = String::new();
     for c in s.nfkd() {
         match c {
@@ -286,8 +332,8 @@ mod tests {
 
     #[test]
     fn surnames_and_titles_become_ascii() {
-        let family = |f: &str| computed(Some(&Name { family: Some(f.into()), literal: None }), None, Some(2019));
-        let literal = |l: &str| computed(Some(&Name { family: None, literal: Some(l.into()) }), None, Some(2019));
+        let family = |f: &str| computed(Some(&Name { family: Some(f.into()), given: None, literal: None }), None, Some(2019));
+        let literal = |l: &str| computed(Some(&Name { family: None, given: None, literal: Some(l.into()) }), None, Some(2019));
         for (name, key) in [
             ("张", "zhang2019"), ("曾", "zeng2019"), ("欧阳", "ouyang2019"), ("吕", "lv2019"), ("Müller", "muller2019"), ("van der Berg", "vanderberg2019"),
             ("O’Neil-Ford", "oneilford2019"), ("Ångström", "angstrom2019"), ("Łuczak", "luczak2019"), ("Groß", "gross2019"),

@@ -6,7 +6,7 @@ mod tex;
 #[cfg(test)]
 mod tests;
 
-pub use keys::{Keys, unsafe_char};
+pub use keys::{Keys, Name, Row, ascii, bracket, unbracketed, unsafe_char};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use tauri::State;
 
 use crate::AppState;
-use crate::common::err;
+use crate::common::{Tx, err};
 use crate::library::{self, Scope};
 use crate::text::{normalize_doi, parse_date};
 
@@ -158,7 +158,9 @@ impl Entry {
         out.text("language", self.first(&["language"]));
         out.text("copyright", self.first(&["rights"]));
         self.note(&mut out);
-        out.text("keywords", Some(self.tags.join(", ").as_str()));
+        // 标签自己带的逗号、分号单独括起来，和隔开标签的分得清（导入时认回来）
+        let tags: Vec<String> = self.tags.iter().map(|t| tex::text(t).replace(',', "{,}").replace(';', "{;}")).collect();
+        out.raw("keywords", tags.join(", "));
         out.text("abstract", self.first(&["abstractNote"]));
         // 导入时没有对应栏的原字段写回去
         for (name, value) in self.fields.iter().filter_map(|(k, v)| Some((k.strip_prefix("bibtex:")?, v))) {
@@ -264,8 +266,9 @@ pub fn bibtex_export(state: State<AppState>, path: String, ids: Vec<i64>, scope:
     export_to(&state, &PathBuf::from(path), ids, scope)
 }
 
-fn export_to(state: &AppState, path: &Path, ids: Vec<i64>, scope: Option<Scope>) -> Result<usize, String> {
+pub(crate) fn export_to(state: &AppState, path: &Path, ids: Vec<i64>, scope: Option<Scope>) -> Result<usize, String> {
     let (text, n) = state.with_db(|c| {
+        let c = &*Tx::begin(c)?;
         let ids = match scope {
             Some(scope) => library::items_list(c, &library::ListQuery::of(scope))?.into_iter().filter(|r| r.kind == "item").map(|r| r.id).collect(),
             None => ids,
@@ -275,6 +278,8 @@ fn export_to(state: &AppState, path: &Path, ids: Vec<i64>, scope: Option<Scope>)
     if n == 0 {
         return Err("没有文献可导出。".into());
     }
-    std::fs::write(path, text).map_err(|e| format!("存不了：{e}"))?;
+    // 选的是软链接就写它指的那份，不把链接换成文件
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    crate::maps::package::write_atomic(&path, text.as_bytes())?;
     Ok(n)
 }

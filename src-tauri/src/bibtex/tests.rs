@@ -192,8 +192,9 @@ fn keys_do_not_collide_and_stay_put() {
     edit::trash(&c, &[edit::Target::item(first)]).unwrap();
     assert_eq!(keys(), before, "进了回收站还占着");
     let loaded = Keys::load(&c).unwrap();
-    assert_eq!(loaded.find("zhang2019"), vec![first]);
-    assert_eq!(loaded.find("zhang2019b"), vec![fifth, claimed], "写明的原样优先，再不分大小写");
+    let find = |key: &str| loaded.find(key).into_iter().map(|at| loaded.rows[at].id).collect::<Vec<_>>();
+    assert_eq!(find("zhang2019"), vec![first]);
+    assert_eq!(find("zhang2019b"), vec![fifth, claimed], "写明的原样优先，再不分大小写");
     let later = zhang("张九", "庚", "");
     assert_eq!(keys(), before, "新来的排在后面");
     assert_eq!(Keys::load(&c).unwrap().get(later), Some("zhang2019d"));
@@ -237,6 +238,49 @@ fn a_collection_exports_what_its_list_shows() {
     let kept = std::fs::read(&out).unwrap();
     assert!(super::export_to(&state, &out, vec![], None).is_err());
     assert_eq!(std::fs::read(&out).unwrap(), kept, "没有可导出的不碰文件");
+}
+
+#[test]
+fn a_failed_save_keeps_the_old_file() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = temp_dir("bibtex-save");
+    let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+    let id = state.with_db(|c| Ok(add(c, "book", json!({"title": "One", "date": "2001"}), json!([])))).unwrap();
+    let kept = dir.join("论文");
+    std::fs::create_dir(&kept).unwrap();
+    let out = kept.join("references.bib");
+    std::fs::write(&out, "previous bibliography").unwrap();
+    // 旁边放不下临时文件：不能退回去直接改写原文件
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = super::export_to(&state, &out, vec![id], None);
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(failed.is_err());
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "previous bibliography");
+
+    let link = dir.join("link.bib");
+    symlink(&out, &link).unwrap();
+    assert_eq!(super::export_to(&state, &link, vec![id], None), Ok(1));
+    assert!(link.symlink_metadata().unwrap().is_symlink() && std::fs::read_to_string(&out).unwrap().starts_with("@book{"));
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1, "不留临时文件");
+}
+
+#[test]
+fn tags_and_contributors_come_back_whole() {
+    let c = memory_db();
+    let id = add(&c, "book", json!({"title": "One", "date": "2001"}), json!([
+        {"role": "author", "family": "Reed", "given": "Ann"}, {"role": "contributor", "family": "Chan", "given": "Li"}, {"role": "contributor", "literal": "World Bank"}]));
+    let tags = ["100% {x}", "D.C., USA", "a, b; c", "food;energy", "plain"];
+    for tag in tags {
+        edit::tags_add(&c, &[edit::Target::item(id)], tag).unwrap();
+    }
+    let text = export(&c, &[id]).unwrap();
+    let record = &read_back(&text)[0];
+    assert_eq!(record.tags, tags, "{text}");
+    let who: Vec<_> = record.creators.iter().map(|p| (p.role.as_str(), p.family.as_deref(), p.given.as_deref(), p.literal.as_deref())).collect();
+    assert_eq!(who, [("author", Some("Reed"), Some("Ann"), None), ("contributor", Some("Chan"), Some("Li"), None), ("contributor", None, None, Some("World Bank"))]);
+    assert!(!record.fields.keys().any(|k| k.contains("collaborator")));
+    // 普通的关键词列表照旧按逗号、分号切
+    assert_eq!(read_back("@book{k, title = {T}, keywords = {{a, b}; c {D}, e}}")[0].tags, ["a", "b", "c D", "e"]);
 }
 
 /// 给真的 bibtex、biber 编一遍用：PITH_BIB_SAMPLE=<路径> cargo test -p pith --lib write_bib_sample -- --ignored

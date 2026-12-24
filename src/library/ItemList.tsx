@@ -5,7 +5,8 @@ import { api, type ListQuery, type ListRow, type PdfHit, type RowKind, type Targ
 import { childrenMap, useMutate, useUi } from "@/shared/ui";
 import { useRead } from "@/reader/useRead";
 import { useMetadata } from "@/metadata/MetadataProvider";
-import { bibName, scopeKey, type Scope } from "./scope";
+import { exportBib } from "./exportBib";
+import { scopeKey, type Scope } from "./scope";
 import { NEW_ITEM_TYPES, contentTypeLabel, creatorsSummary, itemTypeLabel } from "./labels";
 import { localMinute } from "@/shared/format";
 import { offsetsOf, rangeOf, revealTop } from "./window";
@@ -330,10 +331,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
         ? [
             {
               label: items.length > 1 ? `导出 BibTeX（${items.length} 条）` : "导出 BibTeX…",
-              onClick: async () => {
-                const path = await api.pickSavePath("导出 BibTeX", bibName(items.length === 1 ? rows.find((r) => same(r, items[0]))?.title : null), "bib");
-                if (path) await mutate(() => api.bibtexExport(path, items.map((s) => s.id)));
-              },
+              onClick: () => exportBib(ui.notify, items.length === 1 ? rows.find((r) => same(r, items[0]))?.title : null, items.map((s) => s.id)),
             },
           ]
         : []),

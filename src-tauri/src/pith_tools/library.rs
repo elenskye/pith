@@ -136,6 +136,8 @@ pub(super) fn citation(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }
     let format = args["format"].as_str().unwrap();
     let (items, missing, keys) = ctx.state.with_db(|c| {
+        // 题录和键出自同一刻
+        let c = &*crate::common::Tx::begin(c)?;
         let mut uid = c
             .prepare_cached("SELECT uid FROM items WHERE id = ?1 AND deleted_at IS NULL")
             .map_err(err)?;

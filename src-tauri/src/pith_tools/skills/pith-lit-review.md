@@ -35,6 +35,7 @@ icon: bookmark
 
 ## 读原文
 
+- 先用 `pith_library_item` 按条目号拿 `pdfs`。
 - 有 PDF 的用 `pdf_read`、`pdf_find` 或 `pith_read_source` 读，至少读到问题、数据、方法、主要结果、局限这几处。
 - 没有 PDF 的：开放获取的网址用 `pith_web_fetch` 取；还取不到就请站主把 PDF 拖进文献库。
 - 引原文先核对，记下页码（PDF 写物理页，印刷页不同的两个都记）或段落号。
@@ -63,7 +64,14 @@ icon: bookmark
 ## 成章
 
 - 单独一份综述照 `pith-survey` 建报告；论文里的综述章照 `pith-thesis` 写。
-- 著录写进 `参考文献.md`，键用 `pith_citation` 交回的那个。正文写 `[@key, 12]`，带页码。
+- 著录写进 `参考文献.md`，键用 `pith_citation` 交回的 `keys`，按条目号取（如 `keys["128"]`）。正文写 `[@key, 12]`，带页码。著录每条之间空一行，连着写会并成一条：
+
+  ```markdown
+  [@zhang2019] 张三. 社会信任[M]. 北京: 示例出版社, 2019.
+
+  [@smith2021] Smith, J. (2021). Trial outcomes. Journal of Examples, 12(3), 45–67.
+  ```
+
 - 一段讲一个论点，几篇放在一起比，说清异同和为什么；转述用自己的话，直接引用加引号。
 - 只引读过的。转引的写明「转引自」。
 - 别人的数字照原文写、带引用，不用占位符。

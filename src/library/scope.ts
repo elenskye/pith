@@ -8,7 +8,4 @@ export type Scope =
   | { kind: "trash" }
   | { kind: "collection"; id: number; name: string };
 
-/** 导出 .bib 的默认文件名 */
-export const bibName = (title: string | null | undefined) => `${(title || "文献").replace(/[/:]/g, " ").slice(0, 80)}.bib`;
-
 export const scopeKey = (s: Scope) => (s.kind === "collection" ? `c${s.id}` : s.kind);

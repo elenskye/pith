@@ -136,6 +136,10 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
     let held: Vec<(usize, usize, String)> = own.v.fields.iter().enumerate()
         .filter(|(_, p)| !is_verbatim(&p.key.v.to_ascii_lowercase()))
         .flat_map(|(i, p)| p.value.v.iter().enumerate().filter_map(move |(j, c)| match c.v {
+            RawChunk::Normal(s) if p.key.v.eq_ignore_ascii_case("keywords") => {
+                let split = s.replace("{,}", COMMA).replace("{;}", SEMICOLON);
+                Some((i, j, hold_literals(&split).unwrap_or(split)))
+            }
             RawChunk::Normal(s) => hold_literals(s).map(|s| (i, j, s)),
             RawChunk::Abbreviation(_) => None,
         }))
@@ -180,7 +184,7 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
         r.fields.insert("citationKey".into(), key.to_string());
     }
 
-    for (role, field) in [("author", "author"), ("editor", "editor"), ("translator", "translator"), ("bookAuthor", "bookauthor")] {
+    for (role, field) in [("author", "author"), ("editor", "editor"), ("translator", "translator"), ("bookAuthor", "bookauthor"), ("contributor", "collaborator")] {
         if let Some(chunks) = e.get(field) {
             add_people(&mut r, role, &chunks.parse::<Vec<Person>>().unwrap_or_default());
         }
@@ -197,7 +201,7 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
         let raw_key = format!("bibtex:{name}");
         let f = &mut r.fields;
         let zotero = match name.as_str() {
-            "author" | "editor" | "translator" | "bookauthor" | "date" => continue,
+            "author" | "editor" | "translator" | "bookauthor" | "collaborator" | "date" => continue,
             "year" | "month" | "day" if !has_date => continue,
             "title" => Some("title"),
             "journal" | "journaltitle" => Some("publicationTitle"),
@@ -240,6 +244,9 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
             "abstract" => Some("abstractNote"),
             "keywords" => {
                 add_tags(&mut r.tags, &value, &[',', ';']);
+                for tag in &mut r.tags {
+                    *tag = tag.replace(COMMA, ",").replace(SEMICOLON, ";");
+                }
                 continue;
             }
             "note" => {
@@ -320,6 +327,9 @@ fn item_type(kind: &str) -> &'static str {
 /// 字面的 `~`、`\` 先换成私用区的字：biblatex 解出来和「不断行的空格」「没认出的命令」分不开，`strip_latex` 会当成那两样处理掉
 const TILDE: char = '\u{E000}';
 const BACKSLASH: char = '\u{E001}';
+/// 标签里自己带的逗号、分号（导出写成 `{,}`、`{;}`），不当隔开标签的
+const COMMA: &str = "\u{E002}";
+const SEMICOLON: &str = "\u{E003}";
 
 fn hold_literals(s: &str) -> Option<String> {
     static LITERAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\(?:textasciitilde|(textbackslash))(?:\{\}|\s+|\b)|\\~\{\}").unwrap());
@@ -344,6 +354,7 @@ fn add_people(r: &mut Record, role: &str, people: &[Person]) {
                 "author" => "作者",
                 "editor" => "编者",
                 "translator" => "译者",
+                "contributor" => "贡献者",
                 _ => "原书作者",
             };
             r.warnings.push(format!("{who}列表里的 others（等人）已忽略"));
