@@ -136,6 +136,8 @@ const manual = new Set<string>();
 const skills: HandbookSkill[] = [
   { name: "pith-format", title: "照规范排版", editable: true, icon: "ruler", auto: true, description: "提炼规范、出文档计划、应用排版", body: "# 照规范排版\n\n1. 用 pith_format_spec 提炼规范。\n2. 用 pith_format_plan 核对结构和预览。\n3. 用 pith_format_apply 排版副本。" },
   { name: "pith-curate", title: "整理 Studio", editable: true, icon: "", auto: true, description: "整理笔记和旧对话", body: "# 整理 Studio\n\n用 pith_search 核对已有笔记。" },
+  { name: "pith-deai", title: "去 AI 腔", editable: true, icon: "pen", auto: true, description: "在提交稿里删套话、改固定句式", body: "# 去 AI 腔\n\n用 pith_report_fork 建提交稿，每改完一章用 pith_report_check 核对。" },
+  { name: "pith-dedup", title: "降重", editable: true, icon: "scissors", auto: true, description: "在提交稿里补引用、改写转述的段落", body: "# 降重\n\n用 pith_report_fork 建提交稿，每改完一章用 pith_report_check 核对。" },
   { name: "pith-empirical", title: "做实证研究", editable: true, icon: "chart", auto: true, description: "从研究设计到论文里的数字", body: "# 做实证研究\n\n脚本把数字写进 metrics.json，稿子里写占位符，用 pith_report_check 核对。" },
   { name: "pith-forms", title: "待办和问卷", editable: true, icon: "list", auto: true, description: "写能勾的待办、能填的问卷", body: "# 待办和问卷\n\n用 pith_save_note 存，头部写 form。" },
   { name: "pith-lab", title: "做小实验", editable: true, icon: "tube", auto: true, description: "把抽象的机制做成能动手调的小实验", body: "# 做小实验\n\n先判断该不该做，再用 pith_lab_write 写。" },

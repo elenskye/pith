@@ -31,7 +31,7 @@ title: 写毕业论文
 
 - 有 `数据` 的先调 `pith_report_check`，照 `pith-empirical` 的「核对」处理。
 - 调 `pith_report_typeset`，`folder` 填 `Reports/<报告名>`，`template` 填 `毕业论文` 或派生模板名。按退回的问题修改 Markdown 再排。不自己排版、不改原生模板或站主改过的 Word。
-- 站主要看套话、固定句式，或和旧稿、别人文章字面重合的地方时，用 `Scripts/text-audit/`（照它的 `README.md`，给各章文件）。它只列位置：改不改由站主定，不为躲检测改写；和别人重合的，该加引号、加引用的加上。
+- 送查重、送 AIGC 检测之前：降重照 `pith-dedup`，去 AI 腔照 `pith-deai`，两样都做时先降重。都先另存一份提交稿，只改提交稿，终稿不动。
 - 站主要照某校规范时，把原生模板复制到 Studio 的 `Projects/` 下，用 engine 的 Word 工具（如 `word_style`）改副本的样式和页面。用 `pith_report_templates` 的 `derive` 登记为 `毕业论文-<学校>`（`base: "毕业论文"`）。
 
 ## 站主改稿和写完以后
