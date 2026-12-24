@@ -193,7 +193,7 @@ fn an_external_save_between_plan_and_replace_is_kept() {
     all.push(format!("{key}|{}", sha(old)));
     state.with_db(|c| crate::metadata::put_setting(c, "skills_seeded", Some(&serde_json::to_string(&all).unwrap()))).unwrap();
     let mine = "---\nname: pith-maps\n---\n\n外部编辑器刚存的\n";
-    handbook::BEFORE_SEED_WRITE.with(|hook| hook.set(Some(Box::new(move |path: &std::path::Path| std::fs::write(path, mine).unwrap()))));
+    crate::seeds::BEFORE_WRITE.with(|hook| hook.set(Some(Box::new(move |path: &std::path::Path| std::fs::write(path, mine).unwrap()))));
     seed();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "没盖掉");
     assert!(seeded().contains(&format!("{key}|{}", sha(old))), "记录照旧");

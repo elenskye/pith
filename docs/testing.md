@@ -2,7 +2,7 @@
 
 ## 一条命令
 
-`pnpm check`。它不含 clippy，另跑 `cargo clippy --workspace --all-targets`，要 0 警告。
+`pnpm check`。内置脚本的 Python 测试在 `src-tauri/tests/text_audit/`（`pnpm test:scripts`），改了再用 `/usr/bin/python3` 跑一遍，守住 3.9。它不含 clippy，另跑 `cargo clippy --workspace --all-targets`，要 0 警告。
 
 - 真调用引擎的测试要一个不比编进 Pith 的旧的 `engine`：在 agent-engine 编好 release 版，`ENGINE_BIN=<agent-engine>/target/release/engine pnpm check`。确实没有才设 `PITH_SKIP_ENGINE_TESTS=1`。
 - 认字的几条（`kb`、`pdf` 里）报「没取到字」：先看是不是别的程序占着系统的神经引擎（`ps` 里 AppleNeuralEngine 很忙）。每次重编都要等它给新程序编模型，等不到就当没认出来；闲了单独重跑。

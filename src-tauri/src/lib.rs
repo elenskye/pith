@@ -47,6 +47,7 @@ mod prompts;
 mod protocol;
 mod reader;
 mod search;
+mod seeds;
 mod snapshot;
 mod sources;
 mod store;

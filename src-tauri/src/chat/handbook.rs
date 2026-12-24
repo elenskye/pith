@@ -8,6 +8,7 @@ use tauri::State;
 
 use crate::AppState;
 use crate::harness::tools::TOOLS;
+use crate::seeds::{self, Seed};
 use crate::skills::{self, Skill};
 use crate::notes::{self, EditError, LogEntry, Write};
 use crate::studio::Studio;
@@ -160,34 +161,11 @@ fn write_seed_if(studio: &Studio, folder: &str, text: &str, still: impl FnOnce()
     if is_native_skill(folder) {
         return Err("原生模板的技能改不了。".into());
     }
-    if folder.is_empty() || folder.contains(['/', '\\']) || folder == "." || folder == ".." {
-        return Err("位置不对。".into());
+    let done = seeds::write_if(studio, &studio.skills(), folder, "SKILL.md", text, still)?;
+    if done {
+        crate::studio_watch::wrote(studio, &format!("Skills/{folder}/SKILL.md"), Some(crate::kb::index::sig(text)));
     }
-    let class = studio.skills();
-    studio.check_decks_write(&class.join(folder))?;
-    std::fs::create_dir_all(&class).map_err(|e| format!("建不了文件夹：{e}"))?;
-    let real_class = class.canonicalize().map_err(|e| format!("建不了文件夹：{e}"))?;
-    let dir = real_class.join(folder);
-    if dir.is_symlink() || dir.join("SKILL.md").is_symlink() {
-        return Err("那份技能是个软链接，不写。".into());
-    }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("建不了文件夹：{e}"))?;
-    if !dir.canonicalize().is_ok_and(|d| d.starts_with(&real_class)) {
-        return Err("那个位置指到外面了，不写。".into());
-    }
-    let tmp = dir.join(format!(".SKILL.md.pith-{}.tmp", std::process::id()));
-    let fail = |e: String| {
-        let _ = std::fs::remove_file(&tmp);
-        e
-    };
-    std::fs::write(&tmp, text).map_err(|e| fail(format!("写不进去：{e}")))?;
-    if !still().map_err(fail)? {
-        let _ = std::fs::remove_file(&tmp);
-        return Ok(false);
-    }
-    std::fs::rename(&tmp, dir.join("SKILL.md")).map_err(|e| fail(format!("写不进去：{e}")))?;
-    crate::studio_watch::wrote(studio, &format!("Skills/{folder}/SKILL.md"), Some(crate::kb::index::sig(text)));
-    Ok(true)
+    Ok(done)
 }
 
 /// 自带技能提交过的各版内容（SHA-256，取自 git 历史到 6f6394e，3.3.0 发版 8bc277e 那几份都在里面）：
@@ -216,16 +194,6 @@ enum OnDisk {
     File(String, String),
     /// 软链接、同名文件、文件夹里没有 `SKILL.md`：站主的东西，不碰
     Other,
-}
-
-/// 种技能这一回要做的
-#[derive(Debug, PartialEq)]
-enum Seed {
-    Keep,
-    /// 只改记录（`None` 是没记内容的老写法）
-    Note(Option<String>),
-    /// 写成内置的那份
-    Write,
 }
 
 /// 头里那一行 `icon:` 和拿掉它以后的整份；没有图标是 None
@@ -266,41 +234,15 @@ fn on_disk(class: &Path, name: &str) -> Result<OnDisk, String> {
     }
 }
 
-/// 记下的那一条：`<Studio>|<名字>`（老写法，没记内容）或 `<Studio>|<名字>|<种入时的 SHA-256>`
-fn seeded_entry<'a>(seeded: &'a [String], key: &str) -> Option<Option<&'a str>> {
-    seeded.iter().find_map(|e| {
-        if e == key {
-            return Some(None);
-        }
-        let h = e.strip_prefix(key)?.strip_prefix('|')?;
-        (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(Some(h))
-    })
-}
-
-/// 站主没改过（等于种入时的，没记就看是不是以前哪一版内置的）而内置的变了就换新；改过的、删了的不动
+/// 判断在 [`seeds::action`]；没记内容的老写法拿 [`OLD_SKILLS`] 认
 fn seed_action(name: &str, builtin: &str, entry: Option<Option<&str>>, disk: &OnDisk) -> Seed {
-    match (disk, entry) {
-        (OnDisk::Other, None) => Seed::Note(None),
-        (OnDisk::Missing, None) => Seed::Write,
-        (OnDisk::Other | OnDisk::Missing, Some(_)) => Seed::Keep,
-        (OnDisk::File(h, _), Some(Some(seeded))) if h == builtin && seeded == builtin => Seed::Keep,
-        (OnDisk::File(h, _), _) if h == builtin => Seed::Note(Some(builtin.into())),
-        (OnDisk::File(h, _), Some(Some(seeded))) if h == seeded => Seed::Write,
-        (OnDisk::File(..), Some(Some(_))) => Seed::Keep,
-        (OnDisk::File(h, _), _) if OLD_SKILLS.iter().any(|(n, old)| *n == name && old == h) => Seed::Write,
-        (OnDisk::File(..), None) => Seed::Note(None),
-        (OnDisk::File(..), Some(None)) => Seed::Keep,
-    }
+    let disk = match disk {
+        OnDisk::Missing => seeds::OnDisk::Missing,
+        OnDisk::File(h, _) => seeds::OnDisk::File(h),
+        OnDisk::Other => seeds::OnDisk::Other,
+    };
+    seeds::action(builtin, entry, &disk, |h| OLD_SKILLS.iter().any(|(n, old)| *n == name && *old == h))
 }
-
-#[cfg(test)]
-thread_local! {
-    /// 测试用：种技能算完动作、换新之前调一次（模拟外部编辑器这时存了一下）
-    pub(crate) static BEFORE_SEED_WRITE: std::cell::Cell<Option<SeedHook>> = std::cell::Cell::new(None);
-}
-
-#[cfg(test)]
-pub(crate) type SeedHook = Box<dyn FnOnce(&Path)>;
 
 /// 每个 Studio 种一次，站主既有的技能照原样留着；记下种入时的内容，站主没改过的跟着内置的换新版。
 pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
@@ -326,27 +268,21 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
         ("pith-empirical", include_str!("../pith_tools/skills/pith-empirical.md")),
     ]
     .map(|(name, content)| (name, content, format!("{}|{name}", studio.root.display())));
-    let read_seeded = || -> Result<Vec<String>, String> {
-        match crate::metadata::setting(c, KEY)? {
-            Some(value) => serde_json::from_str(&value).map_err(crate::common::err),
-            None => Ok(Vec::new()),
-        }
-    };
     let class = studio.skills();
     let plan = |seeded: &[String]| -> Result<Vec<(Seed, OnDisk)>, String> {
         skills.iter().map(|(name, content, key)| {
             let builtin = plain_sha(content);
             let disk = on_disk(&class, name)?;
-            Ok((seed_action(name, &builtin, seeded_entry(seeded, key), &disk), disk))
+            Ok((seed_action(name, &builtin, seeds::entry(seeded, key), &disk), disk))
         }).collect()
     };
     let pref_key = format!("{}|pith-ppt/偏好.md", studio.root.display());
-    let existing = read_seeded()?;
+    let existing = seeds::load(c, KEY)?;
     if existing.contains(&pref_key) && plan(&existing)?.iter().all(|(a, _)| *a == Seed::Keep) {
         return Ok(());
     }
     let _guard = crate::notes::WriteGuard::take(studio)?;
-    let mut seeded = read_seeded()?;
+    let mut seeded = seeds::load(c, KEY)?;
     if !class.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err("技能目录请用实际文件夹。".into());
     }
@@ -356,8 +292,6 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
             Seed::Keep => continue,
             Seed::Note(h) => h,
             Seed::Write => {
-                #[cfg(test)]
-                BEFORE_SEED_WRITE.with(|hook| hook.take().map(|f| f(&class.join(name).join("SKILL.md"))));
                 // 3.3.0 的 pith-format 是 0444：先放开再换，换完是平常的权限
                 let file = class.join(name).join("SKILL.md");
                 if let Some(m) = file.symlink_metadata().ok().filter(|m| m.is_file() && m.permissions().readonly()) {
@@ -381,13 +315,8 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
                 Some(plain_sha(content))
             }
         };
-        seeded.retain(|e| e != key && !e.strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with('|')));
-        seeded.push(match note {
-            Some(h) => format!("{key}|{h}"),
-            None => key.clone(),
-        });
-        let value = serde_json::to_string(&seeded).map_err(crate::common::err)?;
-        crate::metadata::put_setting(c, KEY, Some(&value))?;
+        seeds::note(&mut seeded, key, note);
+        seeds::save(c, KEY, &seeded)?;
     }
     if !seeded.contains(&pref_key) {
         let dir = class.join("pith-ppt");
@@ -400,8 +329,7 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
                 Err(e) => return Err(crate::common::err(e)),
             }
             seeded.push(pref_key);
-            let value = serde_json::to_string(&seeded).map_err(crate::common::err)?;
-            crate::metadata::put_setting(c, KEY, Some(&value))?;
+            seeds::save(c, KEY, &seeded)?;
         }
     }
     Ok(())

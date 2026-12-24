@@ -70,6 +70,10 @@ impl Studio {
     pub fn skills(&self) -> PathBuf {
         self.root.join("Skills")
     }
+    /// 会复用的脚本，一个一个文件夹；内置的由 `crate::seeds` 种
+    pub fn scripts(&self) -> PathBuf {
+        self.root.join("Scripts")
+    }
     /// 演示文稿
     pub fn decks(&self) -> PathBuf {
         self.root.join("Decks")
@@ -387,11 +391,14 @@ fn clear_stages(s: &Studio) {
     }
 }
 
-/// 启动、换位置时供应内置技能与模板。种的时候要拿 Studio 写锁，调用者不能持有主库锁。
+/// 启动、换位置时供应内置技能、脚本与模板。种的时候要拿 Studio 写锁，调用者不能持有主库锁。
 pub fn seed_resources(c: &Connection, data: &Path) {
     let s = resolve(c, data);
     if let Err(e) = crate::chat::handbook::seed_skills(c, &s) {
         eprintln!("Studio 技能没种好：{e}");
+    }
+    if let Err(e) = crate::seeds::seed_scripts(c, &s) {
+        eprintln!("Studio 脚本没种好：{e}");
     }
     if let Err(e) = crate::decks::templates::ensure(&s) {
         eprintln!("PPT 母版没种好：{e}");
@@ -823,6 +830,7 @@ mod tests {
         for name in ["pith-curate", "pith-scripts", "pith-format", "pith-ppt", "pith-maps", "pith-lab", "pith-forms", "pith-review", "pith-empirical", "pith-thesis", "pith-survey"] {
             assert!(studio.skills().join(name).join("SKILL.md").is_file(), "{name}");
         }
+        assert!(studio.scripts().join("text-audit/text_audit.py").is_file());
         let ppt = studio.skills().join("pith-ppt/templates/Pith 默认.pptx");
         let pref = studio.skills().join("pith-ppt/偏好.md");
         assert_eq!(std::fs::read(&pref).unwrap(), include_bytes!("pith_tools/skills/pith-ppt-preferences.md"));

@@ -93,7 +93,7 @@
 
 ## 技能
 
-- 供应原生模板、种入技能不进可撤销的日志。规则见[Studio 技能](decisions/agent.md#studio-技能)。
+- 供应原生模板、种入技能和脚本不进可撤销的日志，都拿 Studio 写锁，调用者不能拿着主库锁。规则见[Studio 技能](decisions/agent.md#studio-技能)。
 
 ## 项目和快照
 

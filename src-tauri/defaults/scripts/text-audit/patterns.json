@@ -1,0 +1,78 @@
+{
+  "cliche": {
+    "label": "套话",
+    "phrases": [
+      "综上所述", "总而言之", "众所周知", "不言而喻", "毋庸置疑", "毋庸讳言", "显而易见的是",
+      "值得注意的是", "值得一提的是", "值得强调的是", "需要指出的是", "需要强调的是", "需要说明的是", "必须指出的是", "应当指出的是",
+      "不容忽视", "不可忽视", "不可或缺", "至关重要", "前所未有", "举足轻重", "日新月异", "方兴未艾", "赋能",
+      "全方位、多层次", "多维度、多层次", "新的思路和方法",
+      "last but not least", "in conclusion", "needless to say", "in today's world", "in the realm of", "a testament to",
+      "a myriad of", "of paramount importance", "ever-evolving", "ever-changing", "rapidly evolving", "rich tapestry"
+    ],
+    "regexes": [
+      "在[^，。；！？、：]{2,30}背景下",
+      "随着[^，。；！？：]{2,24}(?:快速|不断|飞速|迅猛|蓬勃|深入|日益)的?(?:发展|推进|普及|提高|深入|演进)",
+      "(?:具有|有着)(?:十分|非常|极其)?(?:重要|重大|深远)的?(?:(?:理论|现实|实践|学术|战略)(?:和|与|、)?)*(?:的)?(?:意义|价值)",
+      "(?:起到?|起着|发挥)(?:了|着)?(?:十分|非常)?(?:重要|关键|积极|不可替代|决定性)的?作用",
+      "(?:奠定|打下)了?(?:坚实|良好|重要)的?基础",
+      "提供了?(?:强有力|有力|坚实|重要|有益)的?(?:支撑|保障|支持|参考|借鉴|启示)",
+      "日益(?:凸显|突出|重要)",
+      "受到了?(?:越来越多|广泛)(?:的|学者的|学界的)?关注",
+      "\\bit (?:is|should be) (?:important|worth|crucial|essential|noted|worthwhile)(?: to (?:note|mention|emphasi[sz]e|highlight)| noting| mentioning)?(?: that)?\\b",
+      "\\bplay(?:s|ed|ing)? an? (?:crucial|vital|pivotal|key|significant|important|essential|critical) role\\b",
+      "\\b(?:delv(?:e|es|ed|ing) into|pav(?:e|es|ed|ing) the way for|shed(?:s|ding)? (?:new )?light on)\\b",
+      "\\b(?:garnered|attracted|received) (?:significant|considerable|increasing|widespread|growing) (?:attention|interest)\\b",
+      "\\bunderscor(?:e|es|ed|ing) the (?:importance|need|significance) of\\b",
+      "\\bin (?:today's|an era of) (?:rapidly|fast|increasingly)[^.,;]{2,40}"
+    ]
+  },
+  "not_but": {
+    "label": "不是……而是……",
+    "regexes": [
+      "(?:并不是|并非|不是|而非|不仅仅是|不只是)[^。！？；]{1,40}?(?:，|,)?而(?:是|在于)",
+      "不在于[^。！？；]{1,40}?而在于",
+      "\\bnot (?:just|merely|simply|only about)\\b[^.!?;]{1,80}?\\bbut\\b",
+      "\\b(?:is|are|was|were)(?:n['’]t| not) (?:just |merely |simply |about )?[^.!?;]{1,60}?[,;—–-]+ ?(?:it|they|this|that)(?:['’]s|['’]re| is| are| was| were)\\b"
+    ]
+  },
+  "parallel": {
+    "label": "相邻句结构相同",
+    "min_sentences": 3,
+    "start_chars": 2,
+    "start_words": 2,
+    "min_markers": 3,
+    "markers": [
+      "不仅", "而且", "不但", "通过", "以及", "从而", "进而", "因此", "由于", "虽然", "但是", "既", "又", "还",
+      "是", "的", "在", "了", "对", "将", "把", "被", "让", "使", "以", "为", "与", "和", "从", "到", "向", "用", "则",
+      "by", "the", "of", "to", "and", "with", "from", "is", "are", "not", "but", "that", "which", "as", "for", "in", "on"
+    ]
+  },
+  "enumeration": {
+    "label": "顿号密集",
+    "max_marks": 5,
+    "max_groups": 2
+  },
+  "lead_colon": {
+    "label": "提示语冒号",
+    "regexes": [
+      "(?:这里|此外|同时|另外|因此)?(?:尤其|特别)?(?:值得|需要|应当|应该|必须|有必要)(?:特别|进一步)?(?:注意|指出|强调|说明|警惕|思考|一提|关注|承认)的(?:是|一点是)[：:]",
+      "(?:一言以蔽之|简而言之|简言之|总而言之|总的来说|总的来看|换言之|换句话说|也就是说|归根结底|归根到底|具体来说|具体而言|具体来看|不难发现|不难看出|由此可见|毫不夸张地说|更重要的是|更关键的是|有趣的是|真正的问题是)[，,]?[：:]",
+      "(?:原因|答案|道理|逻辑|结论|区别|差别)(?:其实)?(?:很|非常|十分)(?:简单|清楚|明显|直接|明确)[：:]",
+      "(?:关键|核心|问题|本质|重点|难点|症结)(?:就|恰恰|正)?在于[：:]",
+      "\\b(?:it is worth noting(?: that)?|the key (?:point|takeaway|insight)(?: here)?(?: is)?|the bottom line(?: is)?|the (?:answer|reason) is (?:simple|clear)|here(?:['’]s| is) (?:the (?:thing|catch|key)|why|what matters)|in other words|put simply|simply put|in short)[：:]"
+    ]
+  },
+  "long_modifier": {
+    "label": "前置定语过长",
+    "max_chars": 20,
+    "max_de": 3,
+    "breaks": [
+      "是", "为", "有", "了", "着", "把", "被", "将", "对", "在", "从", "向", "由", "使", "让", "给", "到", "等", "则", "即", "如", "可", "能", "会", "应", "需",
+      "以及", "并", "而", "但", "及其", "其", "这", "该", "此",
+      "利用", "使用", "采用", "采取", "运用", "应用", "分析", "研究", "探讨", "考察", "检验", "验证", "比较", "估计", "测量", "计算", "评估",
+      "提出", "发现", "表明", "显示", "说明", "认为", "指出", "报告", "记录", "描述", "解释", "讨论", "总结", "梳理", "回顾",
+      "构建", "建立", "形成", "产生", "引入", "提供", "获得", "得到", "包括", "包含", "涉及", "反映", "体现", "影响", "导致", "促进", "提高", "提升",
+      "降低", "减少", "增加", "改变", "改善", "决定", "选择", "选取", "控制", "剔除", "保留", "删除", "收集", "整理", "参考", "借鉴"
+    ]
+  }
+}

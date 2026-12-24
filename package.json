@@ -12,8 +12,9 @@
     "app:install": "bash scripts/install-app.sh",
     "app:icon": "bash scripts/app-icon.sh",
     "clean:build": "bash scripts/clean-build.sh",
-    "check": "bash scripts/clean-build.sh --auto && bash scripts/pdfium.sh && bash scripts/engine-web.sh && mkdir -p dist && tsc --noEmit && node --test 'src/**/*.test.ts' src/vendor/engine-pdf-web/source/tests/*.test.mjs && cargo test --workspace --quiet",
-    "test:web": "node --test 'src/**/*.test.ts' src/vendor/engine-pdf-web/source/tests/*.test.mjs"
+    "check": "bash scripts/clean-build.sh --auto && bash scripts/pdfium.sh && bash scripts/engine-web.sh && mkdir -p dist && tsc --noEmit && node --test 'src/**/*.test.ts' src/vendor/engine-pdf-web/source/tests/*.test.mjs && pnpm test:scripts && cargo test --workspace --quiet",
+    "test:web": "node --test 'src/**/*.test.ts' src/vendor/engine-pdf-web/source/tests/*.test.mjs",
+    "test:scripts": "python3 -B -m unittest discover -s src-tauri/tests/text_audit"
   },
   "dependencies": {
     "@elenskye/engine-pdf-web": "link:src/vendor/engine-pdf-web",

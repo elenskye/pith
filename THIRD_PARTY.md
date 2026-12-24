@@ -76,6 +76,7 @@
 
 - 引文样式与语言文件（`src/cite/csl/`、`src/cite/locales/`）：citation-style-language 官方仓库，CC BY-SA 3.0，来源与哈希见 `src/cite/SOURCES.md`。
 - pdfjs-dist 随包资源（打包进 `dist/pdfjs/`，许可证文件一并复制）：Adobe CMap（BSD-3-Clause）、Foxit 标准字体（BSD-3-Clause）、Liberation 字体（GPL-2.0 + 字体例外，只用来显示 PDF，不影响 App 许可）、openjpeg / jbig2 / qcms wasm（BSD / MIT）、ICC 配置（CC0-1.0）、自带标注图标（Apache-2.0）。不带 PDF 脚本解释器；可选依赖 `@napi-rs/canvas`（MIT）只在 Node 里装、不进 App。
+- 简繁字表 `src-tauri/defaults/scripts/text-audit/t2s.json`：OpenCC `ver.1.1.9` 的 `TSCharacters.txt`（Apache-2.0，https://github.com/BYVoid/OpenCC ），从 agent-engine 的 `core/src/find/data/` 导出，逐字折到首个简体字；随 App 种进 Studio。
 - 夹具文字：`crates/concept-engine/fixtures/wealth/` 的英文来自 Project Gutenberg #3300（公有领域），见该目录 README。
 
 ## 引擎（agent-engine）

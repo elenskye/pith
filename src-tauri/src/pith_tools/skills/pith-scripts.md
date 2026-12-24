@@ -56,3 +56,4 @@ Scripts/
 - 脚本只读写调用时给的路径，不碰 `Library/`、`Chats/`、`Notes/`、`LLM/`、`CLI/` 和各处的 `.pith/`（笔记、对话经 Pith 的 MCP 存）。
 - 能删、能覆盖用户文件的脚本，默认先另存，加参数才覆盖，README 里写清。
 - 改别人（别家客户端）写的脚本：照旧能改，在 README「改过」里记一行。
+- Pith 内置的（README「来历」的客户端写「Pith 内置」，如 `text-audit`）不直接改，要改另存一个文件夹：改了就不再跟着 Pith 更新。
