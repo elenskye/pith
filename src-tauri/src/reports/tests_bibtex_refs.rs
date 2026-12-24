@@ -34,6 +34,10 @@ const LIBRARY: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
     ("panel-k", "journalArticle", "Smith,John;King,Ann", "Efficient panel design", "2020", "", ""),
     ("child-ja", "journalArticle", "Smith,Jane", "Child development", "2020", "", "Journal of Childhood"),
     ("child-jo", "journalArticle", "Smith,John", "Child development", "2020", "", "Other Journal"),
+    ("coast-ja", "journalArticle", "Smith,Jane", "Science in coastal communities", "2020", "", "Journal of Coastal Studies"),
+    ("coast-jo", "journalArticle", "Smith,John", "Science in coastal communities", "2020", "", "Science"),
+    ("care", "report", "U.S. Department of Health & Human Services", "A guide to primary care", "2023", "", ""),
+    ("city", "book", "[英] 艾伦·格林", "城市比较方法", "2014", "", ""),
     ("men", "journalArticle", "Xu,Min", "Treatment in men", "2022", "", ""),
 ];
 
@@ -57,7 +61,11 @@ const REFERENCES: &[(&str, &str, &str, &str)] = &[
     ("season", "Smith, J. (2018). Seasonal variation. Journal.", "season", ""),
     ("muller", "Muller, Z. K. (2002). Education in Asia (2nd ed.). Press.", "muller", ""),
     ("theory", "Lee, John. (2016). Theory and practice. J.", "theory", ""),
+    ("care", "U.S. Department of Health & Human Services. (2023). A guide to primary care.", "care", ""),
+    ("care", "U.S. Department of Health and Human Services. A guide to primary care[R]. 2023.", "care", ""),
+    ("city", "[英]艾伦·格林 著，王欣、李琦 译. 城市比较方法[M]. 北京: 某社, 2014.", "city", ""),
     // 作者按人、按先后核
+    ("care", "Services. (2023). A guide to primary care.", "", "不是同一篇"),
     ("trust", "李四, 张三. 流动人口的社会信任[J]. 2019.", "", "不是同一篇"),
     ("trust", "张三, 赵七, 等. 流动人口的社会信任[J]. 2019.", "", "不是同一篇"),
     ("trust", "等. 流动人口的社会信任[J]. 2019.", "", "不是同一篇"),
@@ -68,7 +76,11 @@ const REFERENCES: &[(&str, &str, &str, &str)] = &[
     ("env", "（王五）. 环境保护[M]. 李四译, 2015.", "", "不是同一篇"),
     // 作者年份段写完了，后面的字是题名
     ("reed", "Reed, A. (2015). AI. *Survey methods, 4*(2), 1-2.", "", "不是同一篇"),
+    ("reed", "Reed, A. (2015). 1984. Survey methods, 4(2), 1–2.", "", "不是同一篇"),
+    // 刊名在题名里的不算
+    ("coast-jo", "Smith, J. (2020). Science in coastal communities. J. Coast. Stud.", "coast-jo", "库里还有编号"),
     // 类型
+    ("meet", "何宁. 社区治理的转型[D]. 上海: 某大学, 2018.", "", "不是同一篇"),
     ("welfare-m", "张三. 社会保障制度[J]. 社会学研究, 2019.", "welfare-j", "键对上的是"),
     ("welfare-j", "张三. 社会保障制度[M]. 上海: 甲社, 2019.", "welfare-m", "键对上的是"),
     ("env", "李四. 环境保护[J]. 期刊, 2015.", "", "不是同一篇"),
@@ -77,6 +89,11 @@ const REFERENCES: &[(&str, &str, &str, &str)] = &[
     ("data-2024", "江月. 年度数据报告[M/OL]. 2020[2024-12-01].", "data-2020", "键对上的是"),
     ("data-2024", "江月. 年度数据报告[M]. ２０２０: 2019-2024.", "data-2020", "键对上的是"),
     // 更长的题名
+    ("outcomes", "Taylor, S. (2017). Clinical outcomes (children aged 5–12). Journal of Medicine.", "outcomes", "children aged"),
+    ("draft", "Jones, D. (2021). Civic life today. DOI:https://doi.org/10.5555/final", "final", "照DOI用了"),
+    ("draft", "Jones, D. (2021). Civic life today. DOI：dx.doi.org/10.5555/final.", "final", "照DOI用了"),
+    ("draft", "Jones, D. (2021). Civic life today. https://a.example.org/doi.org/10.5555/final", "draft", "库里还有编号"),
+    ("final", "Jones, D. (2021). Civic life today. [Full text](https://a.example.org/doi.org/10.5555/other) https://doi.org/10.5555/final", "final", ""),
     ("chance", "周敏. 教育机会研究（下）. 2023.", "chance-2", "键对上的是"),
     ("chance", "周敏. 教育机会研究. 2023.", "chance", ""),
     ("outcomes", "Taylor, S. (2017). Clinical outcomes (children). Journal.", "outcomes-c", "键对上的是"),

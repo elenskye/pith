@@ -33,11 +33,13 @@ pub(super) fn plain(entry: &str) -> String {
 /// 著录里写的 DOI，小写。认 doi.org 的链接和直接写出来的；别家网址里带的不算，后面常接着别的路径。
 /// 不用入库认 PDF 首页的 `find_doi`：那个要在杂乱的正文里宁短勿长，会切断带尖括号的老 DOI
 fn doi_in(entry: &str) -> Option<String> {
-    static BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(\S*?doi\.org/[^\s"“”，。；：？！（）、》」]+)|(\S*?)\b(10\.\d{4,9}/[^\s"“”，。；：？！（）、》」]+)"#).unwrap());
+    static BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(\S*?)((?:https?://)?(?:dx\.|www\.)?doi\.org/[^\s"“”，。；：？！（）、》」]+)|(\S*?)\b(10\.\d{4,9}/[^\s"“”，。；：？！（）、》」]+)"#).unwrap());
     // 查询串和 # 后面的不是 DOI；DOI 自己带的这两个字在链接里是编过码的，所以先切再解
     let linked = |url: &str| {
-        let at = url.to_ascii_lowercase().find("doi.org/")? + "doi.org/".len();
-        Some(percent_decode(url[at..].split(['?', '#']).next()?)).filter(|doi| doi.starts_with("10."))
+        // 只看主机名，路径里夹着的不算
+        let (host, path) = url.split_once("://").map_or(url, |(_, rest)| rest).split_once('/')?;
+        let ours = ["doi.org", "dx.doi.org", "www.doi.org"].iter().any(|h| host.eq_ignore_ascii_case(h));
+        Some(percent_decode(path.split(['?', '#']).next()?)).filter(|doi| ours && doi.starts_with("10."))
     };
     let mut text = String::new();
     for (event, _) in layout::events(entry) {
@@ -56,11 +58,12 @@ fn doi_in(entry: &str) -> Option<String> {
     // 中文的句读留着，DOI 到那里为止
     let text: String = text.chars().map(|c| if "，；：？！（）".contains(c) { c } else { halfwidth(c) }).collect();
     BARE.captures_iter(&text).find_map(|m| {
-        let mut doi = match m.get(1) {
-            Some(url) => linked(url.as_str())?,
-            None if m[2].contains("://") => return None,
-            None => m[3].to_string(),
-        };
+        // 前面还有网址的，是别家网址里带的
+        let ahead = m.get(1).or(m.get(3)).map_or("", |a| a.as_str());
+        if ahead.contains("://") {
+            return None;
+        }
+        let mut doi = m.get(2).map_or_else(|| Some(m[4].to_string()), |url| linked(url.as_str()))?;
         // 句末的标点、配不上对的收尾括号去掉
         while let Some(last) = doi.chars().next_back() {
             let open = match last { ')' => '(', ']' => '[', '}' => '{', '>' => '<', _ => last };
@@ -154,7 +157,7 @@ impl Library {
         let narrow = |fits: &mut Vec<Fit>, keep: &dyn Fn(&Fit) -> bool| if fits.iter().any(keep) { fits.retain(keep) };
         narrow(&mut fits, &|f| reference.has_year(&rows[f.now]));
         narrow(&mut fits, &|f| f.credit == Credit::Same);
-        narrow(&mut fits, &|f| [f.at, f.now].iter().any(|at| self.items[*at].venues.iter().any(|v| reference.places(v).next().is_some())));
+        narrow(&mut fits, &|f| [f.at, f.now].iter().any(|at| self.items[*at].venues.iter().any(|v| reference.places(v).any(|(from, _)| from > f.place.1))));
         narrow(&mut fits, &|f| !rows[f.now].trashed);
         // 键指到的在前；几条并成一条的只算一条
         fits.sort_by_key(|f| by_key.iter().position(|k| *k == f.at).unwrap_or(usize::MAX));
@@ -291,10 +294,12 @@ impl Reference {
         row.year.is_some_and(|y| self.years.contains(&y))
     }
 
-    /// 期刊论文、书、学位论文写成了另一种；带 `//` 的、别的类型不判
+    /// 期刊论文、书写成了另一种，或者只有一边是学位论文；带 `//` 的、别的类型不判
     fn another_kind(&self, item_type: &str) -> bool {
-        let kind = match item_type { "journalArticle" => "J", "book" => "M", "thesis" => "D", _ => return false };
-        self.marker.as_ref().is_some_and(|(at, k)| matches!(k.as_str(), "J" | "M" | "D") && k != kind && !self.raw[at.end..].trim_start().starts_with("//"))
+        let kind = match item_type { "journalArticle" => "J", "book" => "M", "thesis" => "D", "conferencePaper" => "C", _ => return false };
+        self.marker.as_ref().is_some_and(|(at, k)| matches!(k.as_str(), "J" | "M" | "D" | "C") && k != kind
+            // 会议论文常写成 [J]、[M]
+            && ((kind == "D" || k == "D") || (kind != "C" && k != "C")) && !self.raw[at.end..].trim_start().starts_with("//"))
     }
 
     fn word(&self, at: usize) -> &str {
@@ -379,7 +384,7 @@ impl Reference {
 
     /// 题名后面括号里的话，版次、卷期、学位论文这些除外：可能是另一篇的题名（「（下）」「(children)」）
     fn trailing(&self, to: usize) -> Option<&str> {
-        static USUAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\d|版|本|论文|译|\b(?:eds?|edition|rev|thesis|dissertation|trans)\b").unwrap());
+        static USUAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\W*(?:第|vols?\b|nos?\b|pp?\b|ser\b)?\W*\d|版|本|论文|译|\b(?:eds?|edition|rev|thesis|dissertation|trans)\b").unwrap());
         let (more, _) = self.raw[self.tokens[to].raw.end..].trim_start().strip_prefix('(')?.split_once(')')?;
         (!USUAL.is_match(more)).then_some(more)
     }
@@ -457,6 +462,11 @@ fn person(name: &Name) -> Option<String> {
     if single {
         // 单栏的最后一段当姓：「[美] 约翰·史密斯」「Jane Smith」；机构名连着写全了也对得上
         let literal = name.literal.as_deref().unwrap_or_default();
+        if crate::import::complete::org_like(literal) {
+            // 机构要写全；「&」和 and、逗号混着写都行
+            let whole: Vec<String> = words(literal).into_iter().filter(|w| w != "and").collect();
+            return Some(whole.join("[ ,](?:and[ ,])?")).filter(|w| !w.is_empty());
+        }
         given = Some(words(&unbracketed(literal))).filter(|w| !w.is_empty()).unwrap_or_else(|| words(literal));
         family = vec![given.pop()?];
     }
@@ -487,17 +497,17 @@ impl Names {
         let mut leads = leads.into_iter().filter_map(person).take(60);
         let mut others: Vec<String> = others.into_iter().filter_map(person).take(20).collect();
         if others.is_empty() {
-            others.push("[一-鿿]{2,6}(?: [一-鿿]{2,6})?[ ,]?[译譯]".into());
+            others.push("[一-鿿]{2,6}(?:[ ,][一-鿿]{2,6})*[ ,]?[译譯]".into());
         }
         Names(leads.next().and_then(|first| {
             let rest: String = leads.map(|p| format!("(?:{AND}{p}{WROTE})?")).collect();
-            Regex::new(&format!("^{first}{WROTE}{rest}(?:(?:[ ,]et al|[ ,]and others|[ ,]?等){WROTE})?(?:{AND}(?:{}){WROTE}{HELPED})*(?:[ ,]?#)*$", others.join("|"))).ok()
+            Regex::new(&format!("^{first}{WROTE}{rest}(?:(?:[ ,]et al|[ ,]and others|[ ,]?等){WROTE})?(?:{AND}(?:{}){WROTE}{HELPED})*(?:[ ,]?#)?$", others.join("|"))).ok()
         }))
     }
 
     /// 题名从第 `from` 个词起，前面写的是谁；有一个字说不清就是 `None`
     fn lead(&self, reference: &Reference, from: usize) -> Option<Credit> {
-        static NOBODY: LazyLock<Regex> = LazyLock::new(|| Regex::new("^(?:佚名|anon|anonymous)?(?:[ ,]?#)*$").unwrap());
+        static NOBODY: LazyLock<Regex> = LazyLock::new(|| Regex::new("^(?:佚名|anon|anonymous)?(?:[ ,]?#)?$").unwrap());
         let byline = reference.byline(from);
         if NOBODY.is_match(&byline) {
             // 「（王五）. 题名」：有人，只是写在括号里
