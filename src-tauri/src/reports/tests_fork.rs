@@ -487,3 +487,29 @@ fn left_over_stages_are_cleared() {
     fork::clear_stages(&studio).unwrap();
     assert!(!stage.exists() && dir.is_dir() && reports.join(".fork-别的.pith-report.tmp/a.md").is_file() && reports.join(".别的/a.md").is_file());
 }
+
+/// 少一个引用、改一个数字、少一段：各说得出是哪一段，别的段不受牵连；终稿后来改了照旧拿基准比
+#[test]
+fn check_points_at_the_paragraph_that_lost_something() {
+    let (tmp, studio, dir) = full("fork-points");
+    put(&dir.join("01.md"), "# 引言\n\n失业率为 {{m:jobs.rate}} [@a]。\n\n样本有 1204 人，来自三个城市。\n\n社会信任在下降。\n\n最后一段照旧。\n");
+    go(&tmp, &studio, NAME).unwrap();
+    let sub = studio.root.join("Reports").join(SUB);
+    let good = fs::read_to_string(sub.join("01.md")).unwrap();
+    assert_eq!(check(&studio, SUB).total, 0);
+
+    put(&sub.join("01.md"), good.replace(" [@a]", "").replace("1204", "1240").replace("社会信任在下降。\n\n", ""));
+    // 终稿这时也丢了同一个引用：基准没变，照样报
+    put(&dir.join("01.md"), good.replace(" [@a]", ""));
+    let out = check(&studio, SUB);
+    let found: Vec<_> = out.findings.iter().map(|f| (f.kind, f.file.as_str(), f.line)).collect();
+    // 少掉的那段记在它前一段的行上
+    assert_eq!(found, [("lost", "01.md", 3), ("paragraph", "01.md", 5), ("lost", "01.md", 5)], "{out:?}");
+    for (finding, word) in out.findings.iter().zip(["[@a]", "社会信任", "1240"]) {
+        assert!(finding.message.contains(word), "{finding:?}");
+    }
+    assert!(out.notices.iter().any(|n| n.contains("01.md") && n.contains("改过")), "{:?}", out.notices);
+    // 排版照排，只提醒
+    let typed = typeset(&studio, SUB, TEMPLATE, &Cancel::new()).unwrap();
+    assert!(typed.reminders.iter().any(|r| r.contains("对照基准有 3 处")), "{:?}", typed.reminders);
+}
