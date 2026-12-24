@@ -65,7 +65,7 @@ fn head_only(web: &Web, url: &str, cancel: &AtomicBool) -> Option<PageMeta> {
 
 /// 网页 `<head>` 的 `<meta>` 里标的（DOI, arXiv 号）。正文里的不认：多半是引的别人的
 fn ids_of(html: &str) -> (Option<String>, Option<String>) {
-    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<!--.*?-->|<script\b.*?</script\s*>|<style\b.*?</style\s*>").expect("注释和脚本的正则"));
+    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<!--.*?-->|<script\b.*?</script\s*>|<style\b.*?</style\s*>|<title\b.*?</title\s*>|<template\b.*?</template\s*>").expect("注释和脚本的正则"));
     static BODY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</head\s*>|<body\b").expect("正文开头的正则"));
     static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>"#).expect("meta 的正则"));
     static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)([a-z][a-z:._-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#).expect("属性的正则"));
@@ -154,6 +154,7 @@ mod tests {
         assert_eq!(ids(r#"<meta name="citation_arxiv_id" content="2101.00001v2">"#, ""), (None, Some("2101.00001".into())));
         // 正文、注释、脚本、说明文字里的都不认
         assert_eq!(ids(r#"<!-- <meta name="citation_doi" content="10.5555/x"> --><script>'<meta name="citation_doi" content="10.5555/x">'</script>"#, ""), (None, None));
+        assert_eq!(ids(r#"<title>例 <meta name="citation_doi" content="10.5555/x"></title><template><meta name="citation_doi" content="10.5555/x"></template>"#, ""), (None, None));
         assert_eq!(ids(r#"<meta name="description" content="见 10.5555/x">"#, r#"<p>doi:10.5555/x</p><meta name="citation_doi" content="10.5555/x">"#), (None, None));
         assert_eq!(ids(r#"<meta name="dc.identifier" content="ISSN 1234-5678">"#, ""), (None, None));
     }
