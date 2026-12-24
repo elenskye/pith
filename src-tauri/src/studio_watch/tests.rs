@@ -234,14 +234,14 @@ fn case_only_renames_drop_the_old_spelling() {
 
 #[test]
 fn sources_retry_backs_off_and_new_events_keep_the_wait() {
-    assert_eq!(sources_retry(1), DEBOUNCE);
-    assert_eq!(sources_retry(2), DEBOUNCE * 2);
-    assert_eq!(sources_retry(5), DEBOUNCE * 16);
-    assert_eq!(sources_retry(40), SOURCES_RETRY_MAX);
-    assert!((1..60).all(|n| sources_retry(n) <= sources_retry(n + 1)));
+    assert_eq!(retry_after(1), DEBOUNCE);
+    assert_eq!(retry_after(2), DEBOUNCE * 2);
+    assert_eq!(retry_after(5), DEBOUNCE * 16);
+    assert_eq!(retry_after(40), RETRY_MAX);
+    assert!((1..60).all(|n| retry_after(n) <= retry_after(n + 1)));
 
     let now = Instant::now();
-    let hold = now + sources_retry(6);
+    let hold = now + retry_after(6);
     let mut pending = BTreeMap::new();
     pending.insert("Sources", Pending { at: hold, deadline: hold, hold: Some(hold), paths: HashSet::new() });
     queue(&mut pending, "Sources", "Sources/新放的.pdf", now);
@@ -431,4 +431,38 @@ fn a_submission_base_requeues_its_folder() {
     for path in ["Reports/调查/.pith/record.json", "Reports/.fork-x.pith-report.tmp/.pith/base.json", "Reports/a/b/.pith/base.json", "Notes/a/.pith/base.json", "Reports/.pith/base.json"] {
         assert!(queued(path).is_empty(), "{path}");
     }
+}
+
+/// 写锁报错（不是有人占着）的那一批留着，好了自己补上，不用等文件再变
+#[test]
+fn a_batch_survives_a_failing_write_lock() {
+    let dir = temp_dir("studio-watch-lock-error");
+    let state = Arc::new(AppState::init(DataPaths::new(dir.join("data"))));
+    let studio = state.studio();
+    let (send, recv) = mpsc::channel();
+    let (changed, changes) = mpsc::channel();
+    let worker = thread::spawn({
+        let (state, send) = (state.clone(), send.clone());
+        move || run::<notify::PollWatcher>(&state, send, recv, notify::Config::default().with_manual_polling(), |event| {
+            if event == "studio-changed" { let _ = changed.send(()); }
+        })
+    });
+    changes.recv_timeout(Duration::from_secs(10)).unwrap();
+    // `.pith` 换成文件：拿写锁报错
+    let (pith, aside) = (studio.root.join(".pith"), studio.root.join(".pith-aside"));
+    fs::rename(&pith, &aside).unwrap();
+    fs::write(&pith, "").unwrap();
+    fs::create_dir_all(studio.notes()).unwrap();
+    let note = studio.notes().join("补上.md");
+    fs::write(&note, "写锁坏着的时候写进来的笔记").unwrap();
+    send.send(Message::Event(Ok(Event::new(notify::EventKind::Any).add_path(crate::project::roots::real(&studio.root).join("Notes/补上.md"))))).unwrap();
+    assert!(changes.recv_timeout(DEBOUNCE * 2).is_err());
+    fs::remove_file(&pith).unwrap();
+    fs::rename(&aside, &pith).unwrap();
+    let again = changes.recv_timeout(Duration::from_secs(15));
+    send.send(Message::Stop).unwrap();
+    worker.join().unwrap();
+    again.unwrap();
+    let c = studio_index::open(&state.paths.root).unwrap();
+    assert_eq!(studio_index::query(&c, &studio, "写锁坏着", 10).unwrap()[0].path, "Notes/补上.md");
 }

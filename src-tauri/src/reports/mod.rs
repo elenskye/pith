@@ -28,6 +28,8 @@ mod tests_bibtex_refs;
 mod tests_fork;
 #[cfg(test)]
 mod tests_metrics;
+#[cfg(test)]
+mod tests_versions;
 
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
@@ -55,6 +57,9 @@ pub(crate) struct Typeset {
     /// `notices`、`warnings` 里和数据有关的几条，另写进给模型看的字
     #[serde(skip)]
     pub(crate) reminders: Vec<String>,
+    /// 这次排版的标识：版本记录里记着，日志拿它当编号
+    #[serde(skip)]
+    log_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -168,19 +173,25 @@ pub(crate) fn write(
     if name.trim().is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']) {
         return Err(Rejected::Refused(format!("报告名「{name}」不能为空、以 . 开头或含 /。")));
     }
-    if file.starts_with('.') || file.contains("..") || file.contains(['/', '\\', '\0'])
+    if file.contains("..") || file.contains(['\\', '\0']) || file.split('/').any(|part| part.is_empty() || part.starts_with('.'))
         || !Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
         || Path::new(file).file_stem().and_then(|s| s.to_str()).is_none_or(|s| s.trim().is_empty())
     {
-        return Err(Rejected::Refused(format!("file「{file}」不是单个 .md 文件名。")));
+        return Err(Rejected::Refused(format!("file「{file}」不是 .md 文件名，也不是大纲.md 里那样的章节路径。")));
     }
+    let nested = file.contains('/');
     if !studio.root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Err(Rejected::Invalid);
     }
     // 先拿报告锁再拿笔记写锁（排版、读回只拿报告锁），同一文件夹里排版写出的文件不会落进这次的快照前后
     let _report = ReportGuard::take(studio)?;
     let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
-    let (title, dir) = report_folder(studio, folder, true)?;
+    let (title, dir) = report_folder(studio, folder, !nested).map_err(|e| match e {
+        Rejected::Missing => Rejected::Refused(format!("没有 {folder}。")),
+        e => e,
+    })?;
+    let linked = nested.then(|| linked_chapter(&dir, file)).transpose()?;
+    let file = linked.as_deref().unwrap_or(file);
     let target = dir.join(file);
     let old = match target.symlink_metadata() {
         Ok(meta) if meta.is_file() => Some(target.clone()),
@@ -206,6 +217,18 @@ pub(crate) fn write(
     let log_id = entry.id.clone();
     notes::commit_files(data, studio, &dir, &writes, entry, true).map_err(Rejected::Failed)?;
     Ok((path, Some(log_id)))
+}
+
+/// 子文件夹里的稿件只收 大纲.md 已经链到、已经在的章，不经软链接。交回盘上真正的相对路径
+fn linked_chapter(dir: &Path, file: &str) -> Result<String, Rejected> {
+    let refuse = |why: &str| Rejected::Refused(format!("子文件夹里只能改 大纲.md 已经链到、已经在的章，「{file}」{why}"));
+    let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
+    let real = fork::place(&root, file).map_err(refuse)?;
+    let mut problems = Vec::new();
+    let outline = layout::read_optional(&root, layout::OUTLINE, "layout", &mut problems);
+    let linked = layout::outline(&root, outline.as_deref(), &mut problems).chapters()
+        .any(|(chapter, _)| fork::place(&root, chapter).is_ok_and(|chapter| chapter == real));
+    if outline.is_some() && linked { Ok(real) } else { Err(refuse("没链到。")) }
 }
 
 /// 只排版、不记日志（测试用；工具走 [`typeset_logged`]）
@@ -396,6 +419,8 @@ fn typeset_inner(
     }
     let version = record::next_version(&dir, name, &record)?;
     let filename = format!("{name}-v{version}.docx");
+    let against = check::base_reminders(&root, data.as_ref());
+    let log_id = crate::common::new_uid().map_err(Rejected::Failed)?;
     let entry = record::VersionRecord {
         version,
         file: filename.clone(),
@@ -411,14 +436,13 @@ fn typeset_inner(
         reading: None,
         pristine_from: None,
         data,
+        log: Some(log_id.clone()),
     };
     let unbound = check::reminders(&numbers);
     notices.extend(unbound.iter().cloned());
     reminders.extend(unbound);
-    if let Some(reminder) = check::base_reminder(&root) {
-        notices.push(reminder.clone());
-        reminders.push(reminder);
-    }
+    notices.extend(against.iter().cloned());
+    reminders.extend(against);
     record::publish(&dir, &bytes, &record, entry, cancel)?;
     let out = Typeset {
         path: format!("Reports/{name}/{filename}"),
@@ -430,6 +454,7 @@ fn typeset_inner(
         notices,
         warnings,
         reminders,
+        log_id,
     };
     published(&dir, &out)?;
     Ok(out)
@@ -441,7 +466,7 @@ pub(crate) fn log_typeset(studio: &Studio, out: &Typeset, client: &str, model: &
     let (folder, file) = out.path.rsplit_once('/').ok_or("报告位置有误。")?;
     let dir = studio.abs(folder).ok_or("报告位置有误。")?;
     let entry = notes::LogEntry {
-        id: crate::common::new_uid()?,
+        id: out.log_id.clone(),
         at: crate::text::now_iso(),
         action: "typeset".into(),
         kind: "report".into(), path: out.path.clone(), note: None,
@@ -466,11 +491,16 @@ pub(crate) fn log_typeset(studio: &Studio, out: &Typeset, client: &str, model: &
 pub(crate) fn undo_typeset(data: &Path, studio: &Studio, entry: &notes::LogEntry) -> Result<crate::project::undo::Undone, String> {
     use crate::project::undo::Undone;
     let (folder, file) = entry.path.rsplit_once('/').ok_or("报告日志的位置有误。")?;
-    let (name, dir) = report_folder(studio, folder, false).map_err(|_| "报告文件夹不在了，撤不了。")?;
-    let version = version_number(Path::new(file), name).ok_or("报告日志的位置有误。")?;
+    let (_, dir) = report_folder(studio, folder, false).map_err(|_| "报告文件夹不在了，撤不了。")?;
+    let (_, version) = split_version(Path::new(file)).ok_or("报告日志的位置有误。")?;
     let Some(_guard) = ReportGuard::try_take(studio).map_err(|_| "报告锁拿不到。")? else {
         return Err("正在排版或读回，等一下再撤。".into());
     };
+    // 文件夹删了重建，会又排出同名的一版。早先的记录没有标识，照旧
+    let known = record::peek(&dir).ok().flatten().unwrap_or_default();
+    if known.get(version).filter(|known| known.file == file).and_then(|known| known.log.as_ref()).is_some_and(|log| *log != entry.id) {
+        return Err(format!("现在的 v{version} 是后来重排的，不是这条日志排的，没动它。"));
+    }
     if crate::chat::opened::open_in_office(&dir.join(file)) {
         return Err(format!("先在 Word 里关掉 v{version}。"));
     }
@@ -556,24 +586,58 @@ fn chapter_ranges(
     Ok((pkg.write().map_err(failed)?, ranges))
 }
 
-fn version_number(path: &Path, name: &str) -> Option<u64> {
+/// `<名>-v<版号>.docx` 拆成（名, 版号）
+fn split_version(path: &Path) -> Option<(&str, u64)> {
     if !path.extension()?.eq_ignore_ascii_case("docx") {
         return None;
     }
-    let digits = path.file_stem()?.to_str()?.strip_prefix(name)?.strip_prefix("-v")?;
+    let (name, digits) = path.file_stem()?.to_str()?.rsplit_once("-v")?;
     if !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok().filter(|&n| n > 0)
+    digits.parse().ok().filter(|&n| n > 0).map(|n| (name, n))
 }
 
-fn version_files(dir: &Path, name: &str) -> Result<Vec<(u64, PathBuf)>, Rejected> {
+/// 认这份报告的成品和留底：叫文件夹现在的名字，或排版记录里用过的名字（文件夹改过名、是复制出来的，旧成品还叫旧名）。
+/// 只看文件名，都在自己的文件夹里找
+#[derive(Clone, Copy)]
+struct Names<'a> {
+    name: &'a str,
+    record: &'a record::Record,
+}
+
+impl Names<'_> {
+    fn number(self, path: &Path) -> Option<u64> {
+        let (name, version) = split_version(path)?;
+        let used = || self.record.versions.iter().flat_map(|entry| std::iter::once(&entry.file).chain(&entry.pristine_from))
+            .any(|file| split_version(Path::new(file)).is_some_and(|(old, _)| old == name));
+        (name == self.name || used()).then_some(version)
+    }
+
+    fn recorded(self, version: u64, path: &Path) -> bool {
+        self.record.get(version).is_some_and(|entry| path.file_name().is_some_and(|file| file == entry.file.as_str()))
+    }
+
+    /// 最新的是哪一版。一般是版号最大的；3.7.0 以前改名后会从 v1 排起，那种照排版时间认
+    fn latest(self, versions: &[(u64, PathBuf)]) -> Option<u64> {
+        let there = |entry: &&record::VersionRecord| versions.iter().any(|(v, path)| *v == entry.version && self.recorded(*v, path));
+        let named = |entry: &record::VersionRecord| split_version(Path::new(&entry.file)).map(|(name, _)| name.to_string());
+        let top = versions.iter().map(|(version, _)| *version).max()?;
+        let Some(last) = self.record.get(top).filter(there).filter(|entry| !entry.typeset_at.is_empty()) else { return Some(top) };
+        let later = self.record.versions.iter().filter(there)
+            .filter(|entry| entry.typeset_at > last.typeset_at && named(entry) != named(last))
+            .max_by(|a, b| a.typeset_at.cmp(&b.typeset_at));
+        Some(later.map_or(top, |entry| entry.version))
+    }
+}
+
+fn version_files(dir: &Path, names: Names<'_>) -> Result<Vec<(u64, PathBuf)>, Rejected> {
     let read = || -> std::io::Result<_> {
         let mut versions = Vec::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
-            if let Some(version) = version_number(&path, name)
+            if let Some(version) = names.number(&path)
                 && entry.file_type()?.is_file()
             {
                 versions.push((version, path));
@@ -584,26 +648,30 @@ fn version_files(dir: &Path, name: &str) -> Result<Vec<(u64, PathBuf)>, Rejected
     read().map_err(|_| Rejected::Failed("读不了报告版本。".into()))
 }
 
-fn newest(dir: &Path, name: &str) -> Result<Option<(u64, PathBuf)>, Rejected> {
-    select_version(dir, name, None)
+fn newest(dir: &Path, names: Names<'_>) -> Result<Option<(u64, PathBuf)>, Rejected> {
+    select_version(dir, names, None)
 }
 
-fn select_version(dir: &Path, name: &str, requested: Option<u64>) -> Result<Option<(u64, PathBuf)>, Rejected> {
-    let versions = version_files(dir, name)?;
-    let version = requested.or_else(|| versions.iter().map(|(version, _)| *version).max());
-    let mut found = versions.into_iter().filter(|(v, _)| Some(*v) == version);
-    let first = found.next();
-    if let Some((v, _)) = &first
-        && found.next().is_some()
-    {
-        return Err(Rejected::Refused(format!("有多个 v{v} 的 Word 文件，请保留一个。")));
+fn select_version(dir: &Path, names: Names<'_>, requested: Option<u64>) -> Result<Option<(u64, PathBuf)>, Rejected> {
+    let versions = version_files(dir, names)?;
+    let Some(version) = requested.or_else(|| names.latest(&versions)) else { return Ok(None) };
+    let mut found: Vec<_> = versions.into_iter().filter(|(v, _)| *v == version).collect();
+    // 新旧两个名字各有一份同号的：认记录里的，没有就认现在的名字
+    let called = |path: &Path| split_version(path).map(|(name, _)| name.to_string());
+    if found.iter().any(|(_, path)| called(path) != called(&found[0].1)) {
+        let ours = found.iter().find(|(v, path)| names.recorded(*v, path)).and_then(|(_, path)| called(path)).unwrap_or(names.name.into());
+        found.retain(|(_, path)| called(path).as_ref() == Some(&ours));
     }
-    Ok(first)
+    if found.len() > 1 {
+        return Err(Rejected::Refused(format!("有多个 v{version} 的 Word 文件，请保留一个。")));
+    }
+    Ok(found.pop())
 }
 
 pub(crate) fn latest(studio: &Studio, folder: &str) -> Option<PathBuf> {
     let (name, dir) = report_folder(studio, folder, false).ok()?;
-    newest(&dir, name).ok().flatten().map(|(_, path)| path)
+    let record = record::peek(&dir).ok().flatten().unwrap_or_default();
+    newest(&dir, Names { name, record: &record }).ok().flatten().map(|(_, path)| path)
 }
 
 #[tauri::command]

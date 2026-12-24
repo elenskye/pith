@@ -26,7 +26,7 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 pub(super) fn check(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
     let scope = reports::data::DataScope::load(ctx.state, ctx.origin)?;
-    let mut checked = reports::check::run(&studio, &scope, args["folder"].as_str().unwrap_or_default()).map_err(|error| match error {
+    let mut checked = reports::check::run(&studio, &scope, args["folder"].as_str().unwrap_or_default(), args["offset"].as_u64().unwrap_or(0) as usize).map_err(|error| match error {
         Rejected::Invalid => Failure::Invalid("报告文件夹不合规".into()),
         Rejected::Missing => Failure::Missing,
         Rejected::Failed(message) => Failure::Failed(message),

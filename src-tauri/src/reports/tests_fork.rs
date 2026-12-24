@@ -13,22 +13,26 @@ use super::*;
 use crate::db::tests::TempDir;
 use crate::notes::{log_list, log_undo};
 
-const SUB: &str = "抽样报告-submission";
-const METRICS: &str = r#"{"schema": 1, "metrics": {"jobs.rate": {"value": 0.0534, "decimals": 1, "format": "percent", "label": "失业率"}}}"#;
+pub(super) const SUB: &str = "抽样报告-submission";
+pub(super) const METRICS: &str = r#"{"schema": 1, "metrics": {"jobs.rate": {"value": 0.0534, "decimals": 1, "format": "percent", "label": "失业率"}}}"#;
 
 type Hook = Box<dyn FnOnce()>;
 thread_local! {
     /// 拼好提交稿、再核终稿之前跑一次
     pub(super) static BEFORE_RECHECK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    /// 撤销时：头一遍看过没动过、还没挪走
+    pub(super) static BEFORE_MOVE: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    /// 撤销时：挪开了、还没再核
+    pub(super) static AFTER_MOVE: RefCell<Option<Hook>> = const { RefCell::new(None) };
 }
 
-fn put(path: &Path, bytes: impl AsRef<[u8]>) {
+pub(super) fn put(path: &Path, bytes: impl AsRef<[u8]>) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
 }
 
 /// 带大纲、数据、术语、子文件夹里的章、图、参考文献的一份，旁边放些不该带走的
-fn full(name: &str) -> (TempDir, Studio, PathBuf) {
+pub(super) fn full(name: &str) -> (TempDir, Studio, PathBuf) {
     let (tmp, studio, dir) = fixture(name);
     let png = engine_word::samples::png_image(120, 60, None);
     put(&studio.root.join("Projects/study/outputs/metrics.json"), METRICS);
@@ -45,23 +49,23 @@ fn full(name: &str) -> (TempDir, Studio, PathBuf) {
     (tmp, studio, dir)
 }
 
-fn go(tmp: &Path, studio: &Studio, folder: &str) -> Result<Forked, Rejected> {
+pub(super) fn go(tmp: &Path, studio: &Studio, folder: &str) -> Result<Forked, Rejected> {
     fork::run(tmp, studio, &DataScope::studio_only(studio), folder, "测试", "test-model", &Cancel::new())
 }
 
-fn refused(tmp: &Path, studio: &Studio, folder: &str) -> String {
+pub(super) fn refused(tmp: &Path, studio: &Studio, folder: &str) -> String {
     match go(tmp, studio, folder).unwrap_err() {
         Rejected::Refused(why) => why,
         other => panic!("{other:?}"),
     }
 }
 
-fn check(studio: &Studio, folder: &str) -> check::Checked {
-    check::run(studio, &DataScope::studio_only(studio), folder).unwrap()
+pub(super) fn check(studio: &Studio, folder: &str) -> check::Checked {
+    check::run(studio, &DataScope::studio_only(studio), folder, 0).unwrap()
 }
 
 /// 每个文件的（SHA-256, 修改时间）、每个文件夹的修改时间
-fn tree(dir: &Path) -> BTreeMap<String, (Option<String>, SystemTime)> {
+pub(super) fn tree(dir: &Path) -> BTreeMap<String, (Option<String>, SystemTime)> {
     fn walk(dir: &Path, rel: &str, out: &mut BTreeMap<String, (Option<String>, SystemTime)>) {
         out.insert(format!("{rel}/"), (None, dir.metadata().unwrap().modified().unwrap()));
         for entry in fs::read_dir(dir).unwrap() {
@@ -83,7 +87,7 @@ fn names(dir: &Path) -> Vec<String> {
     tree(dir).into_keys().filter(|name| !name.ends_with('/')).map(|name| name[1..].to_string()).collect()
 }
 
-fn no_stage(studio: &Studio) {
+pub(super) fn no_stage(studio: &Studio) {
     let left: Vec<_> = fs::read_dir(studio.root.join("Reports")).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().starts_with('.')).collect();
     assert!(left.is_empty(), "{left:?}");
 }
@@ -303,7 +307,7 @@ fn check_compares_with_the_base_and_writes_nothing() {
     assert_eq!(tree(&studio.root), whole, "核对不写任何文件");
     assert!(lock.is_file());
     assert_eq!(found.base.as_ref().unwrap().from, "Reports/抽样报告");
-    assert_eq!(found.text(), "没有发现数字上的问题，对照基准也没有问题。");
+    assert!(found.text().ends_with(" 建。\n没有发现数字上的问题，对照基准也没有问题。"), "{}", found.text());
     // 终稿自己的核对照旧
     let own = check(&studio, NAME);
     assert!(own.base.is_none() && !own.text().contains("基准"), "{}", own.text());
@@ -374,16 +378,17 @@ fn check_text_keeps_added_citations_apart() {
         }
         check::Checked {
             folder: SUB.into(), data: None, version: None, base: Some(check::Origin { from: NAME.into(), at: String::new() }),
-            total: kinds.len(), truncated: false, counts, findings: kinds.iter().map(|kind| finding(kind)).collect(), notices: Vec::new(),
+            total: kinds.len(), offset: 0, next_offset: None, truncated: false, counts, findings: kinds.iter().map(|kind| finding(kind)).collect(), notices: Vec::new(),
         }
     };
-    let only = checked(&["cite_added"]).text();
+    let after_head = |text: String| text.split_once('\n').unwrap().1.to_string();
+    let only = after_head(checked(&["cite_added"]).text());
     assert!(only.starts_with("没有发现数字上的问题，对照基准也没有问题。另有多出的引用 1 处，只是提醒，不算错。\n- [多出的引用] 01.md:3："), "{only}");
     let mut mixed = checked(&["lost", "frozen", "unbound", "cite_added", "cite_added"]);
-    assert!(mixed.text().starts_with("3 处要看：不该改的改了 1、少了 1、该绑没绑 1。另有多出的引用 2 处"), "{}", mixed.text());
+    assert!(after_head(mixed.text()).starts_with("3 处要看：不该改的改了 1、少了 1、该绑没绑 1。另有多出的引用 2 处"), "{}", mixed.text());
     mixed.halve();
     assert!(mixed.findings.iter().all(|f| f.kind != "cite_added"));
-    assert!(checked(&["unbound"]).text().starts_with("1 处要看：该绑没绑 1。对照基准没有问题。\n"));
+    assert!(after_head(checked(&["unbound"]).text()).starts_with("1 处要看：该绑没绑 1。对照基准没有问题。\n"));
     for kind in ["lost", "extra", "cite_added", "paragraph", "frozen"] {
         assert!(!numbers::kind_name(kind).is_empty());
     }
@@ -512,4 +517,158 @@ fn check_points_at_the_paragraph_that_lost_something() {
     // 排版照排，只提醒
     let typed = typeset(&studio, SUB, TEMPLATE, &Cancel::new()).unwrap();
     assert!(typed.reminders.iter().any(|r| r.contains("对照基准有 3 处")), "{:?}", typed.reminders);
+}
+
+/// 已有的提交稿：基准坏了、是从别的终稿建的，都不能叫人接着用
+#[test]
+fn an_existing_submission_is_verified_before_it_is_reused() {
+    let (tmp, studio, dir) = full("fork-reuse");
+    let out = go(&tmp, &studio, NAME).unwrap();
+    assert!(refused(&tmp, &studio, NAME).contains("接着用它"));
+    let sub = studio.root.join(&out.path);
+    let kept = sub.join(".pith/base/01.md");
+    let good = fs::read(&kept).unwrap();
+    fs::remove_file(&kept).unwrap();
+    for folder in [NAME, SUB] {
+        let why = refused(&tmp, &studio, folder);
+        assert!(why.contains("基准坏了") && !why.contains("接着用"), "{why}");
+    }
+    fs::write(&kept, good).unwrap();
+    // 另一份同名的终稿：提交稿不是它的
+    fs::rename(&dir, dir.with_file_name("旧稿")).unwrap();
+    fs::rename(&sub, dir.with_file_name("新稿-submission")).unwrap();
+    fs::rename(dir.with_file_name("旧稿"), dir.with_file_name("新稿")).unwrap();
+    let why = refused(&tmp, &studio, "新稿");
+    assert!(why.contains("Reports/抽样报告") && !why.contains("接着用"), "{why}");
+}
+
+/// 挪开以后原处又冒出同名的：放不回去就说清东西在哪；重开时能放回就放回，不当垃圾清
+#[test]
+fn a_submission_set_aside_is_never_lost() {
+    let (tmp, studio, _dir) = full("fork-aside");
+    let out = go(&tmp, &studio, NAME).unwrap();
+    let sub = studio.root.join(&out.path);
+    let id = &out.log_id;
+    AFTER_MOVE.set(Some(Box::new({
+        let (sub, aside) = (sub.clone(), sub.with_file_name(format!(".unfork-{id}.pith-report.tmp")).join(SUB));
+        move || {
+            fs::write(aside.join("01.md"), "刚存的").unwrap();
+            put(&sub.join("占着.md"), "别的程序建的");
+        }
+    })));
+    let why = log_undo(&tmp, &studio, id).unwrap_err();
+    let aside = format!("Reports/.unfork-{id}.pith-report.tmp/{SUB}");
+    assert!(why.contains(&aside), "{why}");
+    assert_eq!(fs::read_to_string(studio.root.join(&aside).join("01.md")).unwrap(), "刚存的");
+    // 原处占着：重开也不动它
+    fork::clear_stages(&studio).unwrap();
+    assert!(studio.root.join(&aside).is_dir());
+    fs::remove_dir_all(&sub).unwrap();
+    fork::clear_stages(&studio).unwrap();
+    assert_eq!(fs::read_to_string(sub.join("01.md")).unwrap(), "刚存的");
+    no_stage(&studio);
+}
+
+/// 改名发布以后、日志写上之前断电：再建时补记，能接着用，也能撤
+#[test]
+fn a_submission_without_its_log_line_gets_one() {
+    let (tmp, studio, _dir) = full("fork-unlogged");
+    let out = go(&tmp, &studio, NAME).unwrap();
+    let forks = || log_list(&studio, 100).unwrap().into_iter().filter(|row| row.entry.action == "fork").collect::<Vec<_>>();
+    let log = studio.root.join(".pith/log.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    fs::write(&log, text.lines().filter(|line| !line.contains("\"fork\"")).map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    assert!(forks().is_empty());
+    let why = refused(&tmp, &studio, NAME);
+    assert!(why.contains("接着用它") && why.contains("补"), "{why}");
+    assert!(!refused(&tmp, &studio, NAME).contains("补"));
+    let rows = forks();
+    assert_eq!((rows.len(), rows[0].can_undo, rows[0].entry.path.as_str()), (1, true, "Reports/抽样报告-submission/大纲.md"));
+    assert!(log_undo(&tmp, &studio, &rows[0].entry.id).unwrap());
+    assert!(!studio.root.join(&out.path).exists());
+}
+
+#[test]
+fn fork_can_be_cancelled_up_to_the_last_moment() {
+    let (tmp, studio, _dir) = full("fork-cancel");
+    let cancel = Cancel::new();
+    let late = cancel.clone();
+    BEFORE_RECHECK.set(Some(Box::new(move || late.cancel())));
+    let out = fork::run(&tmp, &studio, &DataScope::studio_only(&studio), NAME, "测试", "", &cancel);
+    assert!(matches!(&out, Err(Rejected::Failed(why)) if why.contains("取消")), "{out:?}");
+    assert!(!studio.root.join("Reports").join(SUB).exists());
+    no_stage(&studio);
+}
+
+/// 看过没动过、挪走之前又存了一笔：放回原处、报冲突
+#[test]
+fn a_late_save_is_not_swept_into_the_trash() {
+    let (tmp, studio, _dir) = full("fork-late-save");
+    let out = go(&tmp, &studio, NAME).unwrap();
+    let sub = studio.root.join(&out.path);
+    let at = sub.join("01.md");
+    BEFORE_MOVE.set(Some(Box::new({ let at = at.clone(); move || fs::write(at, "刚存的").unwrap() })));
+    let why = log_undo(&tmp, &studio, &out.log_id).unwrap_err();
+    assert!(why.contains("01.md"), "{why}");
+    assert_eq!(fs::read_to_string(&at).unwrap(), "刚存的");
+    no_stage(&studio);
+}
+
+#[test]
+fn files_added_beside_the_originals_count_as_touched() {
+    let (tmp, studio, _dir) = full("fork-base-extra");
+    let out = go(&tmp, &studio, NAME).unwrap();
+    let extra = studio.root.join(&out.path).join(".pith/base/正文/我的.md");
+    put(&extra, "站主放的");
+    let why = log_undo(&tmp, &studio, &out.log_id).unwrap_err();
+    assert!(why.contains(".pith/base/正文/我的.md"), "{why}");
+    fs::remove_file(extra).unwrap();
+    assert!(log_undo(&tmp, &studio, &out.log_id).unwrap());
+}
+
+/// 建完提交稿数据又变了：照排，列出稿子用到、填出来不一样的
+#[test]
+fn typeset_lists_numbers_that_moved_since_the_base() {
+    let (tmp, studio, dir) = fixture("fork-moved-numbers");
+    let metrics = |shift: f64, unused: f64| {
+        let keys: Vec<String> = (1..=7).map(|n| format!(r#""k{n}": {{"value": {}}}"#, n as f64 + shift)).collect();
+        format!(r#"{{"schema": 1, "metrics": {{{}, "same": {{"value": 9}}, "unused": {{"value": {unused}}}}}}}"#, keys.join(", "))
+    };
+    let file = studio.root.join("Projects/m.json");
+    put(&file, metrics(0.0, 1.0));
+    put(&dir.join("大纲.md"), "---\n数据: Projects/m.json\n---\n- [一](01.md)\n");
+    put(&dir.join("01.md"), format!("# 引言\n\n{}同 {{{{m:same}}}}。", (1..=7).map(|n| format!("数 {{{{m:k{n}}}}}，")).collect::<String>()));
+    go(&tmp, &studio, NAME).unwrap();
+    let moved = |lines: &[String]| lines.iter().filter(|line| line.contains("从「")).cloned().collect::<Vec<_>>();
+    // 没用到的变了、用到的没变：不提哪个数
+    put(&file, metrics(0.0, 2.0));
+    assert!(moved(&typeset(&studio, SUB, TEMPLATE, &Cancel::new()).unwrap().reminders).is_empty());
+    assert!(check(&studio, SUB).notices.iter().any(|n| n.contains("数据文件和建提交稿时的不一样") && n.contains("没变")));
+    put(&file, metrics(0.5, 2.0));
+    let word = typeset(&studio, SUB, TEMPLATE, &Cancel::new()).unwrap();
+    let said = moved(&word.reminders);
+    assert_eq!(said.len(), 1, "{:?}", word.reminders);
+    assert!(said[0].contains("「k1」从「1」变成「1.5」") && said[0].contains("7 个") && said[0].contains("重新通读"), "{said:?}");
+    assert!(!said[0].contains("k6") && !said[0].contains("same") && !said[0].contains("unused"), "{said:?}");
+    assert_eq!(moved(&word.notices), said);
+    let found = check(&studio, SUB);
+    assert!(found.notices.iter().any(|n| n.contains("数据文件和建提交稿时的不一样") && n.contains("「k1」从「1」变成「1.5」")), "{:?}", found.notices);
+    // 终稿自己排不提
+    assert!(moved(&typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().reminders).is_empty());
+}
+
+#[test]
+fn check_says_what_it_compares_with_first() {
+    let (tmp, studio, dir) = full("fork-check-head");
+    go(&tmp, &studio, NAME).unwrap();
+    let head = |text: String| text.lines().next().unwrap().to_string();
+    let found = check(&studio, SUB);
+    let day = crate::text::local_day(&found.base.as_ref().unwrap().at);
+    assert_eq!(head(found.text()), format!("对照 Reports/抽样报告，{day} 建。"));
+    assert!(!check(&studio, NAME).text().contains("对照"));
+    // 终稿改了名：照基准比，说一声
+    fs::rename(&dir, dir.with_file_name("改了名")).unwrap();
+    let found = check(&studio, SUB);
+    assert_eq!(head(found.text()), format!("对照 Reports/抽样报告，{day} 建。"));
+    assert!(found.notices.iter().any(|n| n.contains("不在了")));
 }

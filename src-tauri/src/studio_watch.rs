@@ -18,12 +18,12 @@ const MAX_BATCH_DELAY: Duration = Duration::from_secs(5);
 const SELF_WRITE_TTL: Duration = Duration::from_secs(30);
 /// 词索引先可用，向量服务恢复后再补。
 const VECTOR_RETRY: Duration = Duration::from_secs(30);
-/// `Sources/` 一直认不回来时，重试的间隔从去抖的时长起每次翻倍，最长这么久
-const SOURCES_RETRY_MAX: Duration = Duration::from_secs(300);
+/// 一直做不成时（`Sources/` 认不回来、索引写不进），重试的间隔从去抖的时长起每次翻倍，最长这么久
+const RETRY_MAX: Duration = Duration::from_secs(300);
 
-/// 连着第 `failures` 次没扫完 `Sources/` 以后，隔多久再来
-fn sources_retry(failures: u32) -> Duration {
-    DEBOUNCE.saturating_mul(1 << failures.saturating_sub(1).min(16)).min(SOURCES_RETRY_MAX)
+/// 连着第 `failures` 次没做成以后，隔多久再来
+fn retry_after(failures: u32) -> Duration {
+    DEBOUNCE.saturating_mul(1 << failures.saturating_sub(1).min(16)).min(RETRY_MAX)
 }
 
 type Writes = HashMap<PathBuf, (Option<i64>, Instant)>;
@@ -90,6 +90,16 @@ fn queue(pending: &mut BTreeMap<&'static str, Pending>, class: &'static str, pat
     let next = pending.entry(class).or_insert_with(|| Pending { at, deadline: now + MAX_BATCH_DELAY, hold: None, paths: HashSet::new() });
     next.at = at.min(next.deadline).max(next.hold.unwrap_or(now));
     next.paths.insert(path.into());
+}
+
+/// 没做成的一批放回去，越隔越久再来
+fn retry(pending: &mut BTreeMap<&'static str, Pending>, failures: &mut HashMap<&'static str, u32>, class: &'static str, mut work: Pending) {
+    let failed = failures.entry(class).or_default();
+    *failed = failed.saturating_add(1);
+    work.at = Instant::now() + retry_after(*failed);
+    work.deadline = work.deadline.max(work.at);
+    work.hold = Some(work.at);
+    pending.insert(class, work);
 }
 
 /// 不进索引、各有各的做法的几类
@@ -165,7 +175,8 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
     let mut refresh = Instant::now();
     let mut vector_due = None;
     let mut vector_running = false;
-    let mut sources_failures = 0u32;
+    // 每一类连着几次没做成
+    let mut failures: HashMap<&'static str, u32> = HashMap::new();
     let mut epoch = state.epoch.load(Ordering::SeqCst);
     loop {
         let now = Instant::now();
@@ -206,7 +217,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                 root = real;
                 pending.clear();
                 vector_due = None;
-                sources_failures = 0;
+                failures.clear();
             }
             let current_epoch = state.epoch.load(Ordering::SeqCst);
             if new_root || current_epoch != epoch || (recovering && root_watched) {
@@ -239,17 +250,13 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     let cancel = &state.studio_watch.cancel;
                     let moved = match crate::sources::relocate(&db, data, cancel) {
                         Ok(moved) => {
-                            sources_failures = 0;
+                            failures.remove(class);
                             moved
                         }
                         Err(e) => {
                             // 一直扫不完（如 Sources 里文件太多）就越隔越久再来，不一直占着
-                            sources_failures = sources_failures.saturating_add(1);
-                            eprintln!("Sources 里的原件没扫完（第 {sources_failures} 次）：{e}");
-                            work.at = Instant::now() + sources_retry(sources_failures);
-                            work.deadline = work.deadline.max(work.at);
-                            work.hold = Some(work.at);
-                            pending.insert(class, work);
+                            eprintln!("Sources 里的原件没扫完：{e}");
+                            retry(&mut pending, &mut failures, class, work);
                             continue;
                         }
                     };
@@ -282,6 +289,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                         }
                         Err(e) => {
                             eprintln!("Studio 索引没写完：{e}");
+                            retry(&mut pending, &mut failures, class, work);
                             continue;
                         }
                     };
@@ -289,7 +297,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                         continue;
                     }
                     let reset = class == "studio";
-                    let paths: Vec<_> = work.paths.into_iter().collect();
+                    let paths: Vec<_> = work.paths.iter().cloned().collect();
                     let result = studio_index::open(data).and_then(|c| {
                         if (reset || class == crate::lab::TREE) && let Err(e) = crate::lab::twins::part_ways(data, &c, &studio) {
                             eprintln!("复制的实验没换编号：{e}");
@@ -303,12 +311,16 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     }
                     match result {
                         Ok(()) => {
+                            failures.remove(class);
                             changed("studio-changed");
                             if reset || class == "Notes" {
                                 vector_due = Some(now);
                             }
                         }
-                        Err(e) => eprintln!("Studio 索引没写完：{e}"),
+                        Err(e) => {
+                            eprintln!("Studio 索引没写完：{e}");
+                            retry(&mut pending, &mut failures, class, work);
+                        }
                     }
                 }
             }
