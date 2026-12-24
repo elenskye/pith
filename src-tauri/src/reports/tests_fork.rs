@@ -24,6 +24,8 @@ thread_local! {
     pub(super) static BEFORE_MOVE: RefCell<Option<Hook>> = const { RefCell::new(None) };
     /// 撤销时：挪开了、还没再核
     pub(super) static AFTER_MOVE: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    /// 建的时候：刚发布、还没记日志；跑过它，日志就记不上
+    pub(super) static AFTER_PUBLISH: RefCell<Option<Hook>> = const { RefCell::new(None) };
 }
 
 pub(super) fn put(path: &Path, bytes: impl AsRef<[u8]>) {
@@ -652,7 +654,13 @@ fn typeset_lists_numbers_that_moved_since_the_base() {
     assert!(!said[0].contains("k6") && !said[0].contains("same") && !said[0].contains("unused"), "{said:?}");
     assert_eq!(moved(&word.notices), said);
     let found = check(&studio, SUB);
-    assert!(found.notices.iter().any(|n| n.contains("数据文件和建提交稿时的不一样") && n.contains("「k1」从「1」变成「1.5」")), "{:?}", found.notices);
+    assert!(found.notices.iter().any(|n| n.contains("数据文件和建提交稿时的不一样") && n.contains("「k1」从「1」变成「1.5」") && n.contains("「k7」从「7」变成「7.5」")), "{:?}", found.notices);
+    // 用到的键没了、成了模拟数据：不能说没变
+    put(&file, metrics(0.0, 1.0).replace(r#""k1": {"value": 1}, "#, "").replace(r#""k2": {"value": 2}"#, r#""k2": {"value": 2, "simulated": true}"#));
+    let found = check(&studio, SUB);
+    let said = found.notices.iter().find(|n| n.contains("数据文件和建提交稿时的不一样")).unwrap();
+    assert!(said.contains("「k1」原来是「1」，现在的数据里没有") && said.contains("「k2」原来是「2」，现在是模拟数据") && !said.contains("没变") && !said.contains("k3"), "{said}");
+    put(&file, metrics(0.5, 2.0));
     // 终稿自己排不提
     assert!(moved(&typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().reminders).is_empty());
 }
@@ -671,4 +679,68 @@ fn check_says_what_it_compares_with_first() {
     let found = check(&studio, SUB);
     assert_eq!(head(found.text()), format!("对照 Reports/抽样报告，{day} 建。"));
     assert!(found.notices.iter().any(|n| n.contains("不在了")));
+}
+
+/// 日志没记上要撤回时，发布后别人写进来的不能跟着删
+#[test]
+fn a_failed_log_never_takes_later_edits_with_it() {
+    let (tmp, studio, _dir) = full("fork-log-fails");
+    let sub = studio.root.join("Reports").join(SUB);
+    AFTER_PUBLISH.set(Some(Box::new(|| {})));
+    assert!(matches!(go(&tmp, &studio, NAME), Err(Rejected::Failed(why)) if why.contains("没建")));
+    assert!(!sub.exists());
+    no_stage(&studio);
+    AFTER_PUBLISH.set(Some(Box::new({ let at = sub.join("01.md"); move || fs::write(at, "刚存的").unwrap() })));
+    let out = go(&tmp, &studio, NAME);
+    assert!(matches!(&out, Err(Rejected::Failed(why)) if why.contains("01.md") && why.contains(&format!("Reports/{SUB}"))), "{out:?}");
+    assert_eq!(fs::read_to_string(sub.join("01.md")).unwrap(), "刚存的");
+    no_stage(&studio);
+    // 再建时补记
+    assert!(refused(&tmp, &studio, NAME).contains("补"));
+}
+
+/// 撤销挪开的：编号对得上日志、基准好的提交稿才搬回，别的原样不动
+#[test]
+fn only_a_known_submission_is_put_back() {
+    let (tmp, studio, dir) = full("fork-put-back");
+    let out = go(&tmp, &studio, NAME).unwrap();
+    let sub = studio.root.join(&out.path);
+    let held = |id: &str| dir.with_file_name(format!(".unfork-{id}.pith-report.tmp"));
+    let ours = held(&out.log_id);
+    let stays = |name: &Path| {
+        let before = tree(&studio.root.join("Reports"));
+        fork::clear_stages(&studio).unwrap();
+        assert_eq!(tree(&studio.root.join("Reports")), before, "{}", name.display());
+    };
+    // 不认识的编号、名字不对的
+    let unknown = held(&crate::common::new_uid().unwrap());
+    put(&unknown.join("别的报告/01.md"), "别人的");
+    put(&ours.join("别的报告/01.md"), "别人的");
+    stays(&unknown);
+    // 基准坏了的
+    fs::rename(&sub, ours.join(SUB)).unwrap();
+    let kept = ours.join(SUB).join(".pith/base/01.md");
+    let good = fs::read(&kept).unwrap();
+    fs::remove_file(&kept).unwrap();
+    stays(&ours);
+    fs::write(&kept, good).unwrap();
+    // 软链接的
+    fs::rename(ours.join(SUB), tmp.join("真的")).unwrap();
+    std::os::unix::fs::symlink(tmp.join("真的"), ours.join(SUB)).unwrap();
+    fork::clear_stages(&studio).unwrap();
+    assert!(!sub.exists() && ours.join(SUB).is_symlink());
+    fs::remove_file(ours.join(SUB)).unwrap();
+    fs::rename(tmp.join("真的"), ours.join(SUB)).unwrap();
+    // 好的搬回，旁边别的留着
+    fork::clear_stages(&studio).unwrap();
+    assert!(sub.join("01.md").is_file() && ours.join("别的报告/01.md").is_file());
+    fs::remove_dir_all(&unknown).unwrap();
+    fs::remove_dir_all(&ours).unwrap();
+
+    // 启动时没轮到恢复的，再建之前补上
+    fs::create_dir(&ours).unwrap();
+    fs::rename(&sub, ours.join(SUB)).unwrap();
+    assert!(refused(&tmp, &studio, NAME).contains("接着用它"));
+    assert!(sub.join("01.md").is_file());
+    no_stage(&studio);
 }

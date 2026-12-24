@@ -249,10 +249,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     // 先认回挪过、改过名的原件（认回的新位置并进这一批），再对上原文层；没扫完这一批留着过一会儿再来
                     let cancel = &state.studio_watch.cancel;
                     let moved = match crate::sources::relocate(&db, data, cancel) {
-                        Ok(moved) => {
-                            failures.remove(class);
-                            moved
-                        }
+                        Ok(moved) => moved,
                         Err(e) => {
                             // 一直扫不完（如 Sources 里文件太多）就越隔越久再来，不一直占着
                             eprintln!("Sources 里的原件没扫完：{e}");
@@ -268,8 +265,14 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                         crate::kb::layer::sync_paths(&db, &studio, &paths, cancel)
                     };
                     match result {
-                        Ok(()) => changed("source-layer-synced"),
-                        Err(e) => eprintln!("原文同步失败：{e}"),
+                        Ok(()) => {
+                            failures.remove(class);
+                            changed("source-layer-synced");
+                        }
+                        Err(e) => {
+                            eprintln!("原文同步失败：{e}");
+                            retry(&mut pending, &mut failures, class, work);
+                        }
                     }
                 }
                 _ => {

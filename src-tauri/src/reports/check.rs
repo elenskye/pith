@@ -147,9 +147,9 @@ fn against_base(dir: &Path, draft: &Draft, base: &Opened) -> against::Compared {
     out
 }
 
-/// 稿子用到的数，填出来和建提交稿时不一样的（`now`：`键` 或 `键|值` → 现在填的）。都一样是 `None`
-fn moved(base: &Opened, now: &BTreeMap<String, String>) -> Option<String> {
-    let old = metrics::parse(base.data.as_deref()?).ok()?;
+/// 稿子用到的数，填出来和建提交稿时不一样的（`now`：`键` 或 `键|值` → 现在填的；`lost`：填不了的 → 为什么）
+fn moved(base: &Opened, now: &BTreeMap<String, String>, lost: &BTreeMap<String, &'static str>) -> Vec<String> {
+    let Some(old) = base.data.as_deref().and_then(|data| metrics::parse(data).ok()) else { return Vec::new() };
     let mut said: Vec<(&str, String)> = now.iter().filter_map(|(slot, now)| {
         let key = slot.strip_suffix("|值").unwrap_or(slot);
         match metrics::shown_now(&old, slot) {
@@ -157,11 +157,12 @@ fn moved(base: &Opened, now: &BTreeMap<String, String>) -> Option<String> {
             Some(was) => Some((key, format!("「{key}」从「{was}」变成「{now}」"))),
             None => Some((key, format!("「{key}」原来没有，现在是「{now}」"))),
         }
-    }).collect();
+    }).chain(lost.iter().filter_map(|(slot, why)| {
+        let key = slot.strip_suffix("|值").unwrap_or(slot);
+        Some((key, format!("「{key}」原来是「{}」，{why}", metrics::shown_now(&old, slot)?)))
+    })).collect();
     said.dedup_by_key(|(key, _)| *key);
-    let more = if said.len() > REMIND { format!(" 等 {} 个", said.len()) } else { String::new() };
-    let listed: Vec<String> = said.into_iter().take(REMIND).map(|(_, line)| line).collect();
-    (!listed.is_empty()).then(|| format!("{}{more}，请重新通读。", listed.join("、")))
+    said.into_iter().map(|(_, line)| line).collect()
 }
 
 /// 排提交稿时的提醒：对照基准有几处要改，这次填的数哪些和建的时候不一样。不是提交稿、都对得上是空的
@@ -178,22 +179,33 @@ pub(super) fn base_reminders(root: &Path, data: Option<&record::DataRecord>) -> 
         .filter_map(|(file, path)| Some((file.to_string(), fs::read_to_string(path).ok()?))).collect();
     let found = against_base(root, &Draft { outline, references, chapters }, &base);
     let count = found.findings.iter().filter(|finding| finding.kind != ADDED).count();
-    let moved = data.and_then(|data| moved(&base, &data.filled)).map(|moved| format!("数据在建提交稿以后变过：{moved}"));
+    let moved = data.map(|data| moved(&base, &data.filled, &BTreeMap::new())).unwrap_or_default();
+    let more = if moved.len() > REMIND { format!(" 等 {} 个（pith_report_check 列全部）", moved.len()) } else { String::new() };
+    let moved = (!moved.is_empty()).then(|| format!("数据在建提交稿以后变过：{}{more}，请重新通读。", moved[..moved.len().min(REMIND)].join("、")));
     (count > 0).then(|| format!("对照基准有 {count} 处要改，用 pith_report_check 看。")).into_iter().chain(moved).collect()
 }
 
-/// 最新一版 Word 站主改过没读回、正开着；只读，规矩同排版前那一遍
+/// 最新一版 Word 站主改过没读回、正开着、没法核对；只读，规矩同排版前那一遍
 fn unread(dir: &Path, name: &str) -> Option<String> {
-    let mut known = record::peek(dir).ok()?.unwrap_or_default();
-    match record::check_before_typeset(dir, name, &mut known, &Cancel::default()) {
-        Err(Rejected::Edited(v)) => Some(format!("v{v} 站主在 Word 里改过，还没读回。")),
-        Err(Rejected::Locked(v)) => Some(format!("v{v} 正在 Word 里开着，看不出改没改过。")),
-        _ => None,
-    }
+    let peeked = record::peek(dir);
+    let bad = peeked.as_ref().err().copied();
+    let mut known = peeked.ok().flatten().unwrap_or_default();
+    let checked = record::check_before_typeset(dir, name, &mut known, &Cancel::default())
+        .and_then(|()| newest(dir, Names { name, record: &known }));
+    let why = match checked {
+        Err(Rejected::Edited(v)) => return Some(format!("v{v} 站主在 Word 里改过，还没读回。")),
+        Err(Rejected::Locked(v)) => return Some(format!("v{v} 正在 Word 里开着，看不出改没改过。")),
+        Err(Rejected::Refused(why) | Rejected::Failed(why)) => why,
+        Err(_) => "读不了。".into(),
+        Ok(_) if bad.is_some() => format!("{}。", bad?),
+        Ok(Some((v, _))) if known.get(v).is_none() => format!("v{v} 没有记录和留底。"),
+        Ok(_) => return None,
+    };
+    Some(format!("Word 没法核对改没改过：{why}"))
 }
 
-/// 对照时一并说的：终稿、数据后来变没变，术语写没写。`used` 是稿子用到的数
-fn since_base(studio: &Studio, opened: &Opened, data: &Data, used: &BTreeMap<String, String>, notices: &mut Vec<String>) {
+/// 对照时一并说的：终稿、数据后来变没变，术语写没写。`filler` 填过一遍稿子
+fn since_base(studio: &Studio, opened: &Opened, data: &Data, filler: &Filler<'_>, notices: &mut Vec<String>) {
     let base = &opened.base;
     let day = crate::text::local_day(&base.at);
     if let Ok((name, dir)) = report_folder(studio, &base.from, false)
@@ -213,7 +225,8 @@ fn since_base(studio: &Studio, opened: &Opened, data: &Data, used: &BTreeMap<Str
     if let (Some(then), Some(now)) = (&base.data, data.ready())
         && then.sha256 != now.sha256
     {
-        let moved = moved(opened, used).unwrap_or_else(|| "稿子用到的数都没变。".into());
+        let moved = moved(opened, &filler.used, &filler.lost);
+        let moved = if moved.is_empty() { "稿子用到的数都没变。".into() } else { format!("{}，请重新通读。", moved.join("、")) };
         notices.push(format!("数据文件和建提交稿时的不一样了（{}）：{moved}", now.path));
     }
     if base.terms.is_empty() {
@@ -276,7 +289,7 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
             findings.splice(..0, wrong);
             findings.extend(added);
             notices.extend(found.notices);
-            since_base(studio, &base, &data, &filler.used, &mut notices);
+            since_base(studio, &base, &data, &filler, &mut notices);
             origin = Some(Origin { from: base.base.from, at: base.base.at });
         }
     }
@@ -316,7 +329,7 @@ fn outdated(dir: &Path, name: &str, data: &Data, findings: &mut Vec<Finding>, no
     let (latest, path) = match newest(dir, Names { name, record: known.as_ref().ok().and_then(Option::as_ref).unwrap_or(&blank) }) {
         Ok(found) => found?,
         Err(_) => {
-            notices.push("最新一版 Word 有重名的，没和数据比。".into());
+            notices.push("最新一版 Word 定不下是哪份，没和数据比。".into());
             return None;
         }
     };

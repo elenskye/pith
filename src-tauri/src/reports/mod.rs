@@ -199,6 +199,10 @@ pub(crate) fn write(
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(_) => return Err(Rejected::Failed("读不了报告稿件。".into())),
     };
+    let before = old.as_ref().map(|old| fs::read_to_string(old).map_err(|e| match e.kind() {
+        ErrorKind::InvalidData => Rejected::Refused(format!("{file} 不是 UTF-8 文字，请站主先转好。")),
+        _ => Rejected::Failed("读不了报告稿件。".into()),
+    })).transpose()?;
     let path = format!("{folder}/{file}");
     let entry = notes::LogEntry {
         id: crate::common::new_uid().map_err(Rejected::Failed)?,
@@ -208,12 +212,10 @@ pub(crate) fn write(
         client: client.into(), model: model.into(),
         deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default(),
     };
-    if let Some(previous) = &old
-        && fs::read(previous).is_ok_and(|bytes| bytes == markdown.as_bytes())
-    {
+    if before.as_deref() == Some(markdown) {
         return Ok((path, None));
     }
-    let writes = [notes::Write { expected: None, old, target, text: Some(markdown.into()) }];
+    let writes = [notes::Write { expected: Some(before), old, target, text: Some(markdown.into()) }];
     let log_id = entry.id.clone();
     notes::commit_files(data, studio, &dir, &writes, entry, true).map_err(Rejected::Failed)?;
     Ok((path, Some(log_id)))
@@ -656,16 +658,22 @@ fn select_version(dir: &Path, names: Names<'_>, requested: Option<u64>) -> Resul
     let versions = version_files(dir, names)?;
     let Some(version) = requested.or_else(|| names.latest(&versions)) else { return Ok(None) };
     let mut found: Vec<_> = versions.into_iter().filter(|(v, _)| *v == version).collect();
-    // 新旧两个名字各有一份同号的：认记录里的，没有就认现在的名字
-    let called = |path: &Path| split_version(path).map(|(name, _)| name.to_string());
-    if found.iter().any(|(_, path)| called(path) != called(&found[0].1)) {
-        let ours = found.iter().find(|(v, path)| names.recorded(*v, path)).and_then(|(_, path)| called(path)).unwrap_or(names.name.into());
-        found.retain(|(_, path)| called(path).as_ref() == Some(&ours));
+    if found.len() < 2 {
+        return Ok(found.pop());
     }
-    if found.len() > 1 {
-        return Err(Rejected::Refused(format!("有多个 v{version} 的 Word 文件，请保留一个。")));
+    // 几份同号的：别的都是排出来就没动过的，才认登记的那份
+    let untouched = |path: &Path| path.file_name().and_then(|file| file.to_str())
+        .and_then(|file| record::read_pristine(dir, file).ok()?)
+        .is_some_and(|kept| fs::read(path).is_ok_and(|now| now == kept));
+    let ours = found.iter().position(|(v, path)| names.recorded(*v, path));
+    if let Some(ours) = ours
+        && found.iter().enumerate().all(|(i, (_, path))| i == ours || untouched(path))
+    {
+        return Ok(Some(found.swap_remove(ours)));
     }
-    Ok(found.pop())
+    let mut files: Vec<_> = found.iter().filter_map(|(_, path)| path.file_name()?.to_str()).collect();
+    files.sort_unstable();
+    Err(Rejected::Refused(format!("有多个 v{version} 的 Word 文件（{}），请保留一个。", files.join("、"))))
 }
 
 pub(crate) fn latest(studio: &Studio, folder: &str) -> Option<PathBuf> {
