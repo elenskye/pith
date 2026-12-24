@@ -51,11 +51,15 @@ CITED = [
     (re.compile(r"https?://[^\s<>（）()\[\]【】《》，。；、“”\"]+"), None),
 ]
 MATH = [("$$", "$$"), ("\\(", "\\)"), ("\\[", "\\]")]
-INLINE = [
+# 代码、注释、公式：里面的 `{{m:…}}` 不是占位符
+LITERAL = [
     (re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL), None),
     ("<!--", "-->"),
     *MATH,
     (re.compile(r"\$(?![\s$])[^$]*?(?<!\s)\$(?!\d)"), None),
+]
+INLINE = [
+    *LITERAL,
     (re.compile(r"!\[[^\[\]]*\]\((?:[^()]|\([^()]*\))*\)(?:\{[^}]*\})?"), None),
     (re.compile(r"\[\^[^\[\]]+\]"), None),
     (re.compile(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]+)\]\]"), 1),
@@ -93,6 +97,7 @@ class Document:
         for m in re.finditer("\n", text):
             self.starts.append(m.end())
         self.skipped = []
+        self.images = []  # 单独成段的图：没有正文，图题在 Word 里看得见
         self.blocks = _markdown(self) if markdown else _plain(self)
         self.block_starts = [b.start for b in self.blocks]
         number = 0
@@ -123,7 +128,7 @@ def _pairs(scan, left, right):
         yield a, at
 
 
-def _hide(scan, rules):
+def hide(scan, rules):
     for pattern, keep in rules:
         if isinstance(pattern, str):
             found = [(a, b, a, a) for a, b in _pairs(scan, pattern, keep)]
@@ -148,9 +153,9 @@ def _mask(raw, prefix):
             # `\(`、`\[` 在前面没有配上对时才是转义；公式先认
             escaped.append((m.start() + 1, m.group(1)))
             return HIDDEN + "x"
-        scan = _hide(scan, MATH)
+        scan = hide(scan, MATH)
         scan = ESCAPE.sub(cover, scan)
-    scan = _hide(scan, INLINE)
+    scan = hide(scan, INLINE)
     if escaped:
         chars = list(scan)
         for at, char in escaped:
@@ -183,6 +188,8 @@ def _markdown(doc):
                 masked = _mask(doc.text[start:end], PREFIX.get(kind))
                 if masked.strip(HIDDEN + " \t\r\n"):
                     blocks.append(Block(kind, start, end, masked))
+                elif "![" in doc.text[start:end]:
+                    doc.images.append(Block("image", start, end, masked))
             open_block.clear()
 
     def until(i, done):
@@ -312,7 +319,7 @@ def _plain(doc):
     for i, line in enumerate(lines):
         if line.strip() and not first <= i < last:
             start = doc.starts[i]
-            blocks.append(Block("text", start, start + len(line), _hide(line, CITED)))
+            blocks.append(Block("text", start, start + len(line), hide(line, CITED)))
     return blocks
 
 
