@@ -47,7 +47,7 @@ fn lines(studio: &Studio, out: &Typeset) -> Vec<String> {
 }
 
 fn check(studio: &Studio) -> check::Checked {
-    check::run(studio, &DataScope::studio_only(studio), NAME).unwrap()
+    check::run(studio, &DataScope::studio_only(studio), NAME, 0).unwrap()
 }
 
 fn has(lines: &[String], text: &str) {
@@ -325,8 +325,8 @@ fn checking_never_touches_the_folder() {
         assert_eq!(tree(&tmp), before);
         assert!(!dir.join(".pith/record.json.bad").exists());
     }
-    assert!(matches!(check::run(&studio, &DataScope::studio_only(&studio), "没有"), Err(Rejected::Missing)));
-    assert!(matches!(check::run(&studio, &DataScope::studio_only(&studio), "../x"), Err(Rejected::Invalid)));
+    assert!(matches!(check::run(&studio, &DataScope::studio_only(&studio), "没有", 0), Err(Rejected::Missing)));
+    assert!(matches!(check::run(&studio, &DataScope::studio_only(&studio), "../x", 0), Err(Rejected::Invalid)));
 }
 
 #[test]

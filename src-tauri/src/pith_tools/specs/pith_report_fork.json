@@ -3,7 +3,7 @@
   "title": "建提交稿",
   "summary": "查重前另存提交稿",
   "description": "为查重或文风修改，把终稿 Reports/<报告名>/ 另存成 Reports/<报告名>-submission/。以后只改提交稿，终稿一个字不动。",
-  "details": "复制大纲.md、大纲链到的各章（没有大纲的按文件名）、参考文献.md、images/ 和各章用到的图；不带 Word、.bib、没链进大纲的 Markdown。同时留一份不变的基准，改完用 pith_report_check 对照：段落、引用、占位符、公式、数字、大纲.md 头里「术语」列的词有没有少。建之前按排版的标准查一遍，有问题全部列出、不建；最新一版 Word 站主改过的先读回。提交稿照常用 pith_report_write 改、pith_report_typeset 排版；它不进搜索和脉，按路径读。已经有提交稿的退回，接着用那份。",
+  "details": "复制大纲.md、大纲链到的各章（没有大纲的按文件名）、参考文献.md、images/ 和各章用到的图；不带 Word、.bib、没链进大纲的 Markdown。同时留一份不变的基准，改完用 pith_report_check 对照：段落、引用、占位符、公式、数字、大纲.md 头里「术语」列的词有没有少。建之前按排版的标准查一遍，有问题全部列出、不建；最新一版 Word 站主改过的先读回。提交稿照常用 pith_report_write 改、pith_report_typeset 排版；它不进搜索和脉，按路径读。已经有提交稿的退回：基准好的接着用那份，基准坏了、不是从这份终稿建的请站主处理。",
   "params": {
     "type": "object",
     "properties": {

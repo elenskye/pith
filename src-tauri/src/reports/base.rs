@@ -40,16 +40,15 @@ pub(super) struct BaseData {
 }
 
 impl Base {
-    /// `at`、`seal` 由 [`Base::sealed`] 定
+    /// `at`、`files` 由调用方填，`seal` 由 [`Base::sealed`] 定
     pub(super) fn new(from: String, chapters: Vec<String>, data: Option<BaseData>, terms: Vec<String>) -> Self {
         Self { schema: 1, from, chapters, data, terms, ..Default::default() }
     }
 
     /// 封好、写成 JSON
-    pub(super) fn sealed(mut self, at: &str) -> Result<Vec<u8>, String> {
-        self.at = at.into();
+    pub(super) fn sealed(&mut self) -> Result<Vec<u8>, String> {
         self.seal = self.sum()?;
-        serde_json::to_vec_pretty(&self).map_err(crate::common::err)
+        serde_json::to_vec_pretty(self).map_err(crate::common::err)
     }
 
     fn sum(&self) -> Result<String, String> {
@@ -67,6 +66,8 @@ impl Base {
 pub(super) struct Opened {
     pub(super) base: Base,
     texts: BTreeMap<String, String>,
+    /// 建的时候那份 `metrics.json`
+    pub(super) data: Option<Vec<u8>>,
 }
 
 impl Opened {
@@ -121,10 +122,8 @@ fn read(dir: &Path) -> Result<Opened, String> {
             .ok_or_else(|| bad(&format!("{file} 的原文被改过或不在了")))?;
         texts.insert(file.clone(), text);
     }
-    if base.data.as_ref().is_some_and(|data| original(&dir.join(DATA), &data.sha256).is_none()) {
-        return Err(bad("数据的原文被改过或不在了"));
-    }
-    Ok(Opened { base, texts })
+    let data = base.data.as_ref().map(|data| original(&dir.join(DATA), &data.sha256).ok_or_else(|| bad("数据的原文被改过或不在了"))).transpose()?;
+    Ok(Opened { base, texts, data })
 }
 
 fn original(path: &Path, sha256: &str) -> Option<Vec<u8>> {

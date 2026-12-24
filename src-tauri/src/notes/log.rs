@@ -476,13 +476,9 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
             }
             folder
         }
-        ("report", Some(("Reports", _))) => {
-            let (folder, _) = entry.path.rsplit_once('/').ok_or("报告日志的位置有误。")?;
-            if folder == "Reports" || folder["Reports/".len()..].contains('/') {
-                return Err("报告日志的位置有误。".into());
-            }
-            folder
-        }
+        // 章节可以在子文件夹里：快照拍的是整个报告文件夹
+        ("report", Some(("Reports", rest))) if rest.contains('/') => folder_of(&entry.path),
+        ("report", _) => return Err("报告日志的位置有误。".into()),
         ("lab", Some(("WonderLab", _))) => {
             let (folder, _) = entry.path.rsplit_once('/').ok_or("实验日志的位置有误。")?;
             if folder == "WonderLab" || folder["WonderLab/".len()..].contains('/') {

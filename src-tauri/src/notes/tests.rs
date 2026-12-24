@@ -15,7 +15,7 @@ fn studio_write_lock_serializes_independent_file_descriptors() {
     drop(first);
     flock(&second, libc::LOCK_EX | libc::LOCK_NB).unwrap();
     assert!(WriteGuard::try_take(&studio).unwrap().is_none());
-    drop(second);
+    second.unlock().unwrap();
     assert!(WriteGuard::try_take(&studio).unwrap().is_some());
 }
 

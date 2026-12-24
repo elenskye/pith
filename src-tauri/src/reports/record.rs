@@ -9,7 +9,7 @@ use engine_word::{Cancel, Document, readback};
 use serde::{Deserialize, Serialize};
 use zotero_import::util::sha256_hex;
 
-use super::{Rejected, newest, version_number};
+use super::{Names, Rejected, newest, split_version};
 
 const PITH_DIR: &str = ".pith";
 const PRISTINE_DIR: &str = "pristine";
@@ -61,6 +61,9 @@ pub(super) struct VersionRecord {
     /// 排这一版时用的数据；大纲没写「数据」的和 3.7.0 以前的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) data: Option<DataRecord>,
+    /// 这次排版那条 Studio 日志的编号，撤销时对一下。3.7.0 以前的、从留底补出来的、另存的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) log: Option<String>,
 }
 
 /// 一版 Word 是按哪份 `metrics.json` 填的
@@ -217,11 +220,12 @@ pub(super) fn save_record(dir: &Path, record: &Record) -> Result<(), Rejected> {
 }
 
 pub(super) fn next_version(dir: &Path, name: &str, record: &Record) -> Result<u64, Rejected> {
+    let names = Names { name, record };
     let scan = |dir: &Path| -> Result<u64, Rejected> {
         let read = || -> io::Result<_> {
             let mut max = 0;
             for entry in fs::read_dir(dir)? {
-                if let Some(version) = version_number(&entry?.path(), name) {
+                if let Some(version) = names.number(&entry?.path()) {
                     max = max.max(version);
                 }
             }
@@ -234,7 +238,7 @@ pub(super) fn next_version(dir: &Path, name: &str, record: &Record) -> Result<u6
         max = max.max(scan(&pristine)?);
     }
     for entry in &record.versions {
-        if version_number(Path::new(&entry.file), name) == Some(entry.version)
+        if split_version(Path::new(&entry.file)).is_some_and(|(_, version)| version == entry.version)
             && !entry.file.contains(['/', '\\'])
         {
             max = max.max(entry.version);
@@ -299,7 +303,7 @@ impl VersionRecord {
             fingerprint: fingerprint(pristine, cancel)?,
             template: String::new(), base: None, base_version: None,
             chapters: BTreeMap::new(), chapter_ranges: Vec::new(), typeset_at: String::new(),
-            read_back: None, reading: None, pristine_from: None, data: None,
+            read_back: None, reading: None, pristine_from: None, data: None, log: None,
         })
     }
 }
@@ -318,15 +322,16 @@ fn fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<String, Rejected> {
 }
 
 /// 比 `version` 低的最近一份留底：（版本号, 文件名）
-fn lower_pristine(dir: &Path, name: &str, version: u64) -> Result<Option<(u64, String)>, Rejected> {
+fn lower_pristine(dir: &Path, names: Names<'_>, version: u64) -> Result<Option<(u64, String)>, Rejected> {
     let Some(pristine) = pristine_dir(dir)? else { return Ok(None) };
     let read = || -> io::Result<_> {
         let mut best: Option<(u64, String)> = None;
         for entry in fs::read_dir(&pristine)? {
             let entry = entry?;
             let path = entry.path();
-            if let Some(v) = version_number(&path, name).filter(|&v| v < version)
-                && best.as_ref().is_none_or(|(b, _)| v > *b)
+            // 新旧两个名字各有一份同号的：认记录里的
+            if let Some(v) = names.number(&path).filter(|&v| v < version)
+                && best.as_ref().is_none_or(|(b, _)| v > *b || v == *b && names.recorded(v, &path))
                 && entry.file_type()?.is_file()
                 && let Some(file) = path.file_name().and_then(|s| s.to_str())
             {
@@ -347,12 +352,12 @@ pub(super) fn borrowed(
     if let Some(entry) = known
         && let Some(file) = &entry.pristine_from
     {
-        let lower = version_number(Path::new(file), name)
+        let lower = split_version(Path::new(file)).map(|(_, v)| v)
             .filter(|&v| v < version && !file.contains(['/', '\\']))
             .ok_or_else(|| Rejected::Failed("另存稿的留底记录有误。".into()))?;
         return Ok(read_pristine(dir, file)?.map(|bytes| (entry.clone(), bytes, lower)));
     }
-    let Some((lower, lower_file)) = lower_pristine(dir, name, version)? else { return Ok(None) };
+    let Some((lower, lower_file)) = lower_pristine(dir, Names { name, record }, version)? else { return Ok(None) };
     let Some(bytes) = read_pristine(dir, &lower_file)? else { return Ok(None) };
     let mut entry = match record.get(lower).filter(|entry| entry.file == lower_file) {
         Some(entry) => entry.clone(),
@@ -367,13 +372,14 @@ pub(super) fn borrowed(
     entry.read_back = previous.and_then(|old| old.read_back.clone());
     entry.reading = previous.and_then(|old| old.reading.clone());
     entry.pristine_from = Some(lower_file);
+    entry.log = None;
     Ok(Some((entry, bytes, lower)))
 }
 
 pub(super) fn check_before_typeset(
     dir: &Path, name: &str, record: &mut Record, cancel: &Cancel,
 ) -> Result<(), Rejected> {
-    let Some((version, path)) = newest(dir, name)? else {
+    let Some((version, path)) = newest(dir, Names { name, record })? else {
         return Ok(());
     };
     if crate::chat::opened::open_in_office(&path) {
@@ -456,16 +462,18 @@ pub(super) fn retire(data: &Path, dir: &Path, filename: &str, version: u64) -> R
     let name = dir.file_name().and_then(|s| s.to_str()).ok_or("报告文件夹名有误。")?;
     let fingerprint = record.get(version).map(|entry| entry.fingerprint.clone());
     let mut borrowed = false;
+    let known = record.clone();
+    let names = Names { name, record: &known };
     for entry in &mut record.versions {
         if entry.pristine_from.as_deref() == Some(filename) {
             borrowed = true;
         } else if entry.pristine_from.is_none()
             && entry.version > version
             && !entry.file.contains(['/', '\\'])
-            && version_number(Path::new(&entry.file), name) == Some(entry.version)
+            && names.number(Path::new(&entry.file)) == Some(entry.version)
             && (entry.reading.as_ref().is_some_and(|r| r.original_sha == pristine_sha)
                 || (fingerprint.as_ref() == Some(&entry.fingerprint)
-                    && lower_pristine(dir, name, entry.version).map_err(said)?.is_some_and(|(_, file)| file == filename)))
+                    && lower_pristine(dir, names, entry.version).map_err(said)?.is_some_and(|(_, file)| file == filename)))
             && read_pristine(dir, &entry.file).map_err(said)?.is_none()
         {
             entry.pristine_from = Some(filename.into());

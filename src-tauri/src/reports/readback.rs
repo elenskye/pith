@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::Studio;
 
 use super::record::{self, ChapterRange};
-use super::{Rejected, report_folder, select_version};
+use super::{Names, Rejected, report_folder, select_version};
 
 #[derive(Debug, Default)]
 pub(crate) struct ReadbackArgs {
@@ -123,14 +123,14 @@ pub(crate) fn run(
     if args.version == Some(0) {
         return Err(Rejected::Invalid);
     }
-    let (version, user_path) = select_version(&dir, name, args.version)?.ok_or_else(|| {
+    let mut record = record::load(&dir)?.unwrap_or_default();
+    let (version, user_path) = select_version(&dir, Names { name, record: &record }, args.version)?.ok_or_else(|| {
         Rejected::Refused(args.version.map_or_else(
             || "这份报告还没排过版，没法读回。".into(),
             |v| format!("找不到 v{v} 的 Word 文件。"),
         ))
     })?;
     let filename = user_path.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;
-    let mut record = record::load(&dir)?.unwrap_or_default();
     let known = record.get(version).is_some_and(|entry| entry.file == filename);
     // 另存稿固定用首次认定的留底。
     let own = if record.get(version).is_some_and(|entry| entry.file == filename && entry.pristine_from.is_some()) {

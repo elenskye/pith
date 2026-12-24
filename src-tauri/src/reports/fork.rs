@@ -14,7 +14,7 @@ use zotero_import::util::sha256_hex;
 use super::base::{self, Base, BaseData};
 use super::data::DataScope;
 use super::layout::{self, OUTLINE, REFERENCES};
-use super::{Problem, Rejected, ReportGuard, newest, record, report_folder};
+use super::{Names, Problem, Rejected, ReportGuard, newest, record, report_folder};
 use crate::Studio;
 use crate::maps::package::{MAX_ENTRIES, MAX_FILE, MAX_TOTAL};
 use crate::notes::{self, WriteGuard};
@@ -23,6 +23,8 @@ use crate::project::undo::{Change, Folder, Round, STUDIO, Undone};
 const SUFFIX: &str = "-submission";
 const IMAGES: &str = "images";
 const STAGE: (&str, &str) = (".fork-", ".pith-report.tmp");
+/// 撤销时先挪进 `Reports/.unfork-<日志编号>.pith-report.tmp/<原名>` 再核对；不是垃圾，启动时放回去
+const ASIDE: &str = ".unfork-";
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Forked {
@@ -43,12 +45,17 @@ pub(crate) fn run(
     report_folder(studio, folder, false)?;
     let _report = ReportGuard::take(studio)?;
     let (name, dir) = report_folder(studio, folder, false)?;
-    if base::exists(&dir) {
-        return Err(Rejected::Refused(format!("Reports/{name} 本身就是提交稿，接着用它。")));
+    match base::open(&dir) {
+        None => {}
+        Some(Ok(_)) => return Err(Rejected::Refused(format!("Reports/{name} 本身就是提交稿，接着用它。"))),
+        Some(Err(why)) => return Err(Rejected::Refused(format!("Reports/{name} 本身是提交稿，{why}，请站主看过再定。"))),
     }
+    let from = format!("Reports/{name}");
     let target_name = format!("{name}{SUFFIX}");
     let target = dir.with_file_name(&target_name);
-    vacant(&target, &target_name)?;
+    if target.symlink_metadata().is_ok() {
+        return Err(taken(studio, &target, &target_name, &from, client, model));
+    }
 
     let mut notices = Vec::new();
     unread_word(&dir, name, &mut notices, cancel)?;
@@ -69,39 +76,26 @@ pub(crate) fn run(
     let chapters: Vec<String> = draft.sections.iter().filter_map(|(file, _)| file.clone()).filter(|file| file != REFERENCES).collect();
     let out = Forked {
         path: format!("Reports/{target_name}"),
-        from: format!("Reports/{name}"),
+        from,
         chapters: chapters.len(),
         pictures: files.len() - draft.chapter_hashes.len(),
         notices,
         log_id: crate::common::new_uid().map_err(Rejected::Failed)?,
     };
-    let entry = notes::LogEntry {
-        id: out.log_id.clone(),
-        at: crate::text::now_iso(),
-        action: "fork".into(),
-        // 没有大纲时章节都在最外层
-        kind: "report".into(), path: format!("{}/{}", out.path, if files.contains(OUTLINE) { OUTLINE } else { &chapters[0] }),
-        note: None, title: target_name.clone(), client: client.into(), model: model.into(), deleted: false, skill_manual: None,
-        // 不拍快照：撤销时和基准比，见 [`undo`]
-        round: Some(Round {
-            project: STUDIO.into(),
-            folders: vec![Folder { root: target.to_string_lossy().into_owned(), before: String::new(), after: String::new(), at: 0 }],
-            files: files.iter().map(|file| Change { path: file.clone(), kind: "create".into() }).collect(),
-            undone: false,
-        }),
-        undoes: None, merged: None, hashes: Default::default(),
-    };
     let data_file = draft.data.map(|used| (BaseData { path: used.path, sha256: used.sha256 }, draft.data_bytes));
-    let base = Base::new(out.from.clone(), chapters, data_file.as_ref().map(|(data, _)| data.clone()), draft.terms);
+    let mut base = Base::new(out.from.clone(), chapters, data_file.as_ref().map(|(data, _)| data.clone()), draft.terms);
+    base.at = crate::text::now_iso();
 
     // 暂存、发布全程拿着写锁：别的进程启动时拿写锁清暂存
     let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
-    let stage = target.with_file_name(format!("{}{}{}", STAGE.0, entry.id, STAGE.1));
+    let stage = target.with_file_name(format!("{}{}{}", STAGE.0, out.log_id, STAGE.1));
     fs::create_dir(&stage).map_err(|_| Rejected::Failed("建不了提交稿的暂存。".into()))?;
-    let done = assemble(&root, &stage, &files, &draft.chapter_hashes, base, data_file.as_ref().map(|(_, bytes)| bytes.as_slice()), &entry.at, cancel)
-        .and_then(|()| {
-            vacant(&target, &target_name)?;
-            publish(studio, &stage, &target, &entry)
+    let done = assemble(&root, &stage, &files, &draft.chapter_hashes, base, data_file.as_ref().map(|(_, bytes)| bytes.as_slice()), cancel)
+        .and_then(|base| {
+            if target.symlink_metadata().is_ok() {
+                return Err(Rejected::Refused(format!("刚有了 {}，再试一次。", out.path)));
+            }
+            publish(studio, &stage, &target, &log_entry(out.log_id.clone(), &target, &target_name, &base, client, model))
         });
     if done.is_err() && let Err(e) = fs::remove_dir_all(&stage) {
         eprintln!("提交稿的暂存没清掉：{e}");
@@ -114,13 +108,48 @@ pub(crate) fn run(
     Ok(out)
 }
 
-fn vacant(target: &Path, name: &str) -> Result<(), Rejected> {
-    match target.symlink_metadata() {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(Rejected::Failed("读不了 Reports。".into())),
-        Ok(_) if base::exists(target) => Err(Rejected::Refused(format!(
-            "已经有 Reports/{name}，接着用它；要重来，先撤销建它的那一步或请站主删掉。"))),
-        Ok(_) => Err(Rejected::Refused(format!("已经有 Reports/{name}，但不是 Pith 建的提交稿，请站主改名或删掉。"))),
+/// 已经有同名的：基准好、是从这份终稿建的才叫接着用。建好了没来得及记日志就断电的，这时补记，能照常撤销
+fn taken(studio: &Studio, target: &Path, name: &str, from: &str, client: &str, model: &str) -> Rejected {
+    let base = match base::open(target) {
+        None => return Rejected::Refused(format!("已经有 Reports/{name}，但不是 Pith 建的提交稿，请站主改名或删掉。")),
+        Some(Err(why)) => return Rejected::Refused(format!("已经有 Reports/{name}，但{why}，请站主看过再改名或删掉。")),
+        Some(Ok(opened)) => opened.base,
+    };
+    if base.from != from {
+        return Rejected::Refused(format!("已经有 Reports/{name}，但它是从 {} 建的，不是这份终稿的，请站主看过再改名或删掉。", base.from));
+    }
+    let logged = (|| {
+        let _guard = WriteGuard::take(studio)?;
+        if notes::log::entries(studio)?.iter().any(|e| e.kind == "report" && e.action == "fork" && e.at == base.at && e.title == name) {
+            return Ok(false);
+        }
+        let mut journal = notes::log::open(studio)?;
+        notes::log::append(&mut journal, &log_entry(crate::common::new_uid()?, target, name, &base, client, model)).map(|()| true)
+    })();
+    let more = match logged {
+        Ok(true) => "它漏记了日志，已补上。",
+        Ok(false) => "",
+        Err(e) => {
+            eprintln!("提交稿漏记的日志没补上：{e}");
+            ""
+        }
+    };
+    Rejected::Refused(format!("已经有 Reports/{name}，接着用它；要重来，先撤销建它的那一步或请站主删掉。{more}"))
+}
+
+/// 建提交稿的那条日志。不拍快照：撤销时和基准比，见 [`undo`]
+fn log_entry(id: String, target: &Path, name: &str, base: &Base, client: &str, model: &str) -> notes::LogEntry {
+    let first = if base.files.contains_key(OUTLINE) { OUTLINE } else { base.chapters.first().map_or(OUTLINE, String::as_str) };
+    notes::LogEntry {
+        id, at: base.at.clone(), action: "fork".into(), kind: "report".into(), path: format!("Reports/{name}/{first}"),
+        note: None, title: name.into(), client: client.into(), model: model.into(), deleted: false, skill_manual: None,
+        round: Some(Round {
+            project: STUDIO.into(),
+            folders: vec![Folder { root: target.to_string_lossy().into_owned(), before: String::new(), after: String::new(), at: 0 }],
+            files: base.files.keys().map(|file| Change { path: file.clone(), kind: "create".into() }).collect(),
+            undone: false,
+        }),
+        undoes: None, merged: None, hashes: Default::default(),
     }
 }
 
@@ -131,7 +160,7 @@ fn unread_word(dir: &Path, name: &str, notices: &mut Vec<String>, cancel: &Cance
         None
     }).unwrap_or_default();
     record::check_before_typeset(dir, name, &mut known, cancel)?;
-    if let Some((version, _)) = newest(dir, name)?
+    if let Some((version, _)) = newest(dir, Names { name, record: &known })?
         && known.get(version).is_none()
     {
         notices.push(format!("v{version} 没有排版记录，看不出站主改没改过，没核对。"));
@@ -189,12 +218,12 @@ fn to_copy<'a>(
 }
 
 /// 磁盘上真正的相对路径（大小写照磁盘的）；经软链接的、不是文件的、在 `.pith/` 里的退回
-fn place(root: &Path, rel: &str) -> Result<String, &'static str> {
+pub(super) fn place(root: &Path, rel: &str) -> Result<String, &'static str> {
     let mut path = root.to_path_buf();
     for part in Path::new(rel).components().filter(|part| !matches!(part, Component::CurDir)) {
         path.push(part);
         if path.symlink_metadata().map_err(|_| "找不到文件。")?.is_symlink() {
-            return Err("是软链接，换成实际文件再复制。");
+            return Err("是软链接，请换成实际文件。");
         }
     }
     if !path.is_file() {
@@ -214,12 +243,11 @@ fn place(root: &Path, rel: &str) -> Result<String, &'static str> {
 
 const CHANGED: &str = "复制的时候终稿变了，停下来再建。";
 
-/// 在暂存里拼好提交稿和基准，再核一遍终稿没变
-#[allow(clippy::too_many_arguments)]
+/// 在暂存里拼好提交稿和基准，再核一遍终稿没变。交回写好的基准
 fn assemble(
     root: &Path, stage: &Path, files: &BTreeSet<String>, texts: &BTreeMap<String, String>,
-    mut base: Base, data: Option<&[u8]>, at: &str, cancel: &Cancel,
-) -> Result<(), Rejected> {
+    mut base: Base, data: Option<&[u8]>, cancel: &Cancel,
+) -> Result<Base, Rejected> {
     let failed = |e: std::io::Error| Rejected::Failed(format!("写不了提交稿：{e}"));
     let put = |rel: &str, bytes: &[u8], fixed: bool| -> std::io::Result<()> {
         let path = stage.join(rel);
@@ -233,11 +261,10 @@ fn assemble(
         }
         Ok(())
     };
+    let stopped = || if cancel.is_cancelled() { Err(Rejected::Failed("已取消。".into())) } else { Ok(()) };
     let mut total = 0;
     for rel in files {
-        if cancel.is_cancelled() {
-            return Err(Rejected::Failed("已取消。".into()));
-        }
+        stopped()?;
         let limit = MAX_FILE.min(MAX_TOTAL - total);
         let mut bytes = Vec::new();
         OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join(rel))
@@ -260,23 +287,26 @@ fn assemble(
     if let Some(bytes) = data {
         put(base::DATA, bytes, true).map_err(failed)?;
     }
-    let (copied, chapters) = (base.files.clone(), base.chapters.clone());
-    put(base::FILE, &base.sealed(at).map_err(Rejected::Failed)?, true).map_err(failed)?;
+    put(base::FILE, &base.sealed().map_err(Rejected::Failed)?, true).map_err(failed)?;
 
     // 链接经软链接指到别的名字的，在提交稿里就断了
     let stage = stage.canonicalize().map_err(failed)?;
     let mut problems = Vec::new();
     let outline_md = layout::read_optional(&stage, OUTLINE, "layout", &mut problems);
     let outline = layout::outline(&stage, outline_md.as_deref(), &mut problems);
-    if !problems.is_empty() || !outline.chapters().map(|(file, _)| file).eq(chapters.iter()) {
+    if !problems.is_empty() || !outline.chapters().map(|(file, _)| file).eq(base.chapters.iter()) {
         return Err(Rejected::Refused("大纲里有章节经软链接指到别的文件，换成实际文件再建。".into()));
     }
     #[cfg(test)]
     super::tests_fork::BEFORE_RECHECK.with_borrow_mut(|hook| if let Some(hook) = hook.take() { hook() });
-    if copied.iter().any(|(rel, sha256)| base::sha(&root.join(rel)).as_ref() != Some(sha256)) {
-        return Err(Rejected::Refused(CHANGED.into()));
+    for (rel, sha256) in &base.files {
+        stopped()?;
+        if base::sha(&root.join(rel)).as_ref() != Some(sha256) {
+            return Err(Rejected::Refused(CHANGED.into()));
+        }
     }
-    Ok(())
+    stopped()?;
+    Ok(base)
 }
 
 /// 一次改名发布，记日志；记不下就撤回。调用方拿着写锁
@@ -291,25 +321,70 @@ fn publish(studio: &Studio, stage: &Path, target: &Path, entry: &notes::LogEntry
 
 /// 撤销（`notes::log_undo` 调，已拿着笔记写锁）：什么都没动过才整个进废纸篓，动过的交回冲突
 pub(crate) fn undo(data: &Path, studio: &Studio, entry: &notes::LogEntry) -> Result<Undone, String> {
-    let (folder, _) = entry.path.rsplit_once('/').ok_or("报告日志的位置有误。")?;
-    let (_, dir) = report_folder(studio, folder, false).map_err(|_| "提交稿不在了，撤不了。")?;
+    let folder = notes::log::folder_of(&entry.path);
+    let (name, dir) = report_folder(studio, folder, false).map_err(|_| "提交稿不在了，撤不了。")?;
     let Some(_guard) = ReportGuard::try_take(studio).map_err(|_| "报告锁拿不到。")? else {
         return Err("正在排版或读回，等一下再撤。".into());
     };
-    let opened = match base::open(&dir) {
-        Some(Ok(opened)) => opened,
+    // 交回（几个文件, 动过的）
+    let look = |dir: &Path| -> Result<(usize, Vec<String>), String> {
         // 没有基准就看不出动没动过
-        _ => return Ok(Undone::Conflict(vec![format!("{folder}/{}", base::FILE)])),
+        let Some(Ok(base::Opened { base, .. })) = base::open(dir) else { return Ok((0, vec![format!("{folder}/{}", base::FILE)])) };
+        if base.at != entry.at {
+            return Err("这份提交稿是后来重建的，撤后面那一条。".into());
+        }
+        let touched = touched(dir, &base).map_err(|e| format!("读不了提交稿：{e}"))?;
+        Ok((base.files.len(), touched.into_iter().map(|file| format!("{folder}/{file}")).collect()))
     };
-    if opened.base.at != entry.at {
-        return Err("这份提交稿是后来重建的，撤后面那一条。".into());
-    }
-    let touched = touched(&dir, &opened.base).map_err(|e| format!("读不了提交稿：{e}"))?;
+    let (_, touched) = look(&dir)?;
     if !touched.is_empty() {
-        return Ok(Undone::Conflict(touched.into_iter().map(|file| format!("{folder}/{file}")).collect()));
+        return Ok(Undone::Conflict(touched));
     }
-    crate::originals::Trash::for_data(data).put(&dir)?;
-    Ok(Undone::Done(opened.base.files.len()))
+    #[cfg(test)]
+    super::tests_fork::BEFORE_MOVE.with_borrow_mut(|hook| if let Some(hook) = hook.take() { hook() });
+    // 看完到挪走之间还可能存进一笔：先挪开，别的程序照原路径写不到了，再看一遍
+    let holder = format!("{ASIDE}{}{}", entry.id, STAGE.1);
+    let aside = dir.with_file_name(&holder).join(name);
+    let held = aside.parent().unwrap_or(&aside);
+    fs::create_dir(held).or_else(|e| if e.kind() == ErrorKind::AlreadyExists { Ok(()) } else { Err(e) }).map_err(|e| format!("挪不开提交稿：{e}"))?;
+    if let Err(e) = fs::rename(&dir, &aside) {
+        let _ = fs::remove_dir(held);
+        return Err(format!("挪不开提交稿：{e}"));
+    }
+    #[cfg(test)]
+    super::tests_fork::AFTER_MOVE.with_borrow_mut(|hook| if let Some(hook) = hook.take() { hook() });
+    let done = look(&aside).and_then(|(count, touched)| {
+        if !touched.is_empty() {
+            return Ok(Undone::Conflict(touched));
+        }
+        crate::originals::Trash::for_data(data).put(&aside)?;
+        Ok(Undone::Done(count))
+    });
+    if matches!(done, Ok(Undone::Done(_))) {
+        let _ = fs::remove_dir(held);
+        return done;
+    }
+    put_back(&aside, &dir).map_err(|e| {
+        let why = match &done {
+            Ok(Undone::Conflict(files)) => format!("后来又改过：{}", files.join("、")),
+            Ok(Undone::Done(_)) => String::new(),
+            Err(why) => why.clone(),
+        };
+        format!("{why}；提交稿没放回原处（{e}），现在在 Reports/{holder}/{name}。")
+    })?;
+    done
+}
+
+/// 撤销时挪开的放回原处，空了的外层删掉。原处又有了同名的就不动
+fn put_back(aside: &Path, dir: &Path) -> Result<(), String> {
+    if dir.symlink_metadata().is_ok() {
+        return Err("原处又有了同名的".into());
+    }
+    fs::rename(aside, dir).map_err(crate::common::err)?;
+    if let Some(held) = aside.parent() {
+        let _ = fs::remove_dir(held);
+    }
+    Ok(())
 }
 
 /// 和刚建好时不一样的文件。`.pith/` 里的（排版记录、留底）只在没有别的时才列
@@ -322,8 +397,11 @@ fn touched(dir: &Path, base: &Base) -> std::io::Result<BTreeSet<String>> {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             if entry.file_type()?.is_dir() {
-                // 基准的原文 `base::open` 核过
-                if path != base::TEXTS { pending.push(path); }
+                pending.push(path);
+            } else if path.strip_prefix(base::TEXTS).and_then(|file| file.strip_prefix('/')).is_some_and(|file| base.files.contains_key(file) && base.is_text(file))
+                || path == base::DATA && base.data.is_some()
+            {
+                // 基准的原文，`base::open` 核过
             } else if name != ".DS_Store" && path != base::FILE {
                 now.insert(path);
             }
@@ -359,7 +437,8 @@ pub(super) fn drifted(studio: &Studio, base: &Base) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// 调用方持有写锁：上次没建成留下的暂存（`Reports/.fork-<编号>.pith-report.tmp`）。只清名字对得上的实际文件夹
+/// 调用方持有写锁：上次没建成留下的暂存（`Reports/.fork-<编号>.pith-report.tmp`）清掉，撤销到一半挪开的放回原处。
+/// 只认名字对得上的实际文件夹
 pub(crate) fn clear_stages(studio: &Studio) -> Result<(), String> {
     let reports = studio.root.join("Reports");
     if !reports.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
@@ -367,9 +446,21 @@ pub(crate) fn clear_stages(studio: &Studio) -> Result<(), String> {
     }
     for entry in fs::read_dir(&reports).map_err(crate::common::err)? {
         let entry = entry.map_err(crate::common::err)?;
-        let ours = entry.file_name().to_str().and_then(|name| name.strip_prefix(STAGE.0)?.strip_suffix(STAGE.1)).is_some_and(crate::common::is_uid);
-        if ours && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let ours = |start: &str| name.to_str().and_then(|name| name.strip_prefix(start)?.strip_suffix(STAGE.1)).is_some_and(crate::common::is_uid);
+        if ours(STAGE.0) {
             fs::remove_dir_all(entry.path()).map_err(crate::common::err)?;
+        } else if ours(ASIDE) {
+            for aside in fs::read_dir(entry.path()).map_err(crate::common::err)?.flatten() {
+                if let Err(e) = put_back(&aside.path(), &reports.join(aside.file_name())) {
+                    eprintln!("撤销到一半的提交稿没放回（{e}），还在 {}", aside.path().display());
+                }
+            }
+            // 已经进了废纸篓的只剩空壳
+            let _ = fs::remove_dir(entry.path());
         }
     }
     Ok(())
