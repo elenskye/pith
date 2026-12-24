@@ -249,4 +249,3 @@ class Units:
                 self.starts.append(a)
                 self.ends.append(b)
         self.text = "".join(parts)
-
