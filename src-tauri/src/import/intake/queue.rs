@@ -7,9 +7,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::common::{Tx, err, new_uid};
 use crate::edit::CreatorInput;
+use crate::import::commands::percent_decode;
 use crate::metadata::net;
 use crate::text;
 
+use super::identify::find_doi;
 use super::{EXTENSIONS, Found, Got, MAX_BYTES, QUEUED, SKIPPED, iso};
 
 // ---------------- 进队列 ----------------
@@ -296,10 +298,13 @@ pub fn id_of(tok: &str) -> Option<(&'static str, String)> {
         // 看主机名和路径：查询参数里夹着的（`?next=https://doi.org/…`）、后面跟的 `?utm_source=…` 都不算
         let Ok(u) = engine_web::check_url(&format!("{scheme}{tok}")) else { return Some(("url", tok.to_string())) };
         let host = u.host_str().unwrap_or_default().trim_start_matches("www.");
-        let path = crate::import::commands::percent_decode(u.path().trim_start_matches('/'));
+        let path = percent_decode(u.path().trim_matches('/'));
         let id = match host {
             "doi.org" | "dx.doi.org" => text::normalize_doi(&path).filter(|d| d.contains('/') && d.len() > 7).map(|d| ("doi", d)),
-            _ if host == "arxiv.org" || host.ends_with(".arxiv.org") => arxiv_in(&format!("arxiv.org/{path}")).map(|a| ("arxiv", a)),
+            _ if host == "arxiv.org" || host.ends_with(".arxiv.org") => {
+                let id = path.split_once('/').filter(|(p, _)| ["abs", "pdf", "html"].contains(p)).map_or(path.as_str(), |(_, id)| id);
+                arxiv_id(id.trim_end_matches(".pdf")).map(|a| ("arxiv", a))
+            }
             _ => None,
         };
         return Some(id.unwrap_or_else(|| ("url", tok.to_string())));
@@ -307,7 +312,8 @@ pub fn id_of(tok: &str) -> Option<(&'static str, String)> {
     if let Some(d) = text::normalize_doi(tok).filter(|d| d.contains('/') && d.len() > 7) {
         return Some(("doi", d));
     }
-    if let Some(a) = arxiv_in(tok).or_else(|| arxiv_bare(tok)) {
+    // 旧式的号光写着（hep-th/9901001）太像别的东西，要带「arXiv」
+    if let Some(a) = arxiv_id(tok).filter(|a| !a.contains('/') || low.starts_with("arxiv")) {
         return Some(("arxiv", a));
     }
     let isbn = low.strip_prefix("isbn:").or_else(|| low.strip_prefix("isbn")).unwrap_or(&low);
@@ -385,7 +391,8 @@ pub fn upload_jobs(intake_dir: &Path, name: &str, bytes: &[u8]) -> Result<Vec<Ne
 pub static ARXIV_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r"(?i)arxiv(?:\.org)?\s*[:/]?\s*(?:abs/|pdf/)?\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z\-]+(?:\.[a-z]{2})?/\d{7}(?:v\d+)?)(?:\D|$)").expect("arXiv 的正则")
 });
-pub static ARXIV_BARE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^(\d{4}\.\d{4,5})(v\d+)?$").expect("arXiv 号的正则"));
+pub static ARXIV_ID: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^(?:arxiv\s*[:/]?\s*)?(\d{4}\.\d{4,5}|[a-z][a-z\-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?$").expect("arXiv 号的正则"));
 pub static ISBN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)ISBN(?:-1[03])?\s*[:：]?\s*([0-9][0-9\- ]{8,16}[0-9Xx])").expect("ISBN 的正则"));
 
 /// 字里的 arXiv 号（带「arXiv」字样的；新旧两种写法；去掉版本号；数字多出来的是写错了，不截短）
@@ -393,14 +400,24 @@ pub fn arxiv_in(s: &str) -> Option<String> {
     ARXIV_RE.captures(s).and_then(|c| c.get(1)).map(|m| net::arxiv_base(m.as_str()))
 }
 
-/// 光一个新写法的号（「2301.01234v2」，文件名常这样）
-pub fn arxiv_bare(s: &str) -> Option<String> {
-    ARXIV_BARE.captures(s.trim()).and_then(|c| c.get(1)).map(|m| m.as_str().to_string())
+/// 整个就是一个 arXiv 号（带不带「arXiv:」、版本号都行；后面多出别的不认）。从大段字里找用 [`arxiv_in`]
+pub fn arxiv_id(s: &str) -> Option<String> {
+    ARXIV_ID.captures(s.trim()).and_then(|c| c.get(1)).map(|m| m.as_str().to_string())
+}
+
+/// 普通网页的网址里，这一页自己的（DOI, arXiv）：路径里的，和期刊常用的 `?id=10.…`、`?doi=10.…`。
+/// 别的查询参数（搜索词、要跳去的网址）和 `#…` 不算
+pub fn ids_of_url(url: &str) -> (Option<String>, Option<String>) {
+    let Ok(u) = engine_web::check_url(url) else { return (None, None) };
+    let path = percent_decode(u.path());
+    let doi = find_doi(&path).or_else(|| u.query_pairs().find(|(k, v)| (k.eq_ignore_ascii_case("id") || k.eq_ignore_ascii_case("doi")) && v.starts_with("10.")).and_then(|(_, v)| find_doi(&v)));
+    let arxiv = path.to_ascii_lowercase().rfind("arxiv").and_then(|i| arxiv_id(path[i..].trim_end_matches('/')));
+    (doi.and_then(|d| text::normalize_doi(&d)), arxiv)
 }
 
 /// 字里的（DOI, arXiv, ISBN）
 pub fn ids_in(s: &str) -> (Option<String>, Option<String>, Option<String>) {
-    let doi = crate::import::intake::identify::find_doi(s).and_then(|d| text::normalize_doi(&d));
+    let doi = find_doi(s).and_then(|d| text::normalize_doi(&d));
     let arxiv = arxiv_in(s);
     let isbn = ISBN_RE.captures_iter(s).filter_map(|c| c.get(1)).find_map(|m| crate::metadata::isbn_checked(&m.as_str().replace(' ', "")));
     (doi, arxiv, isbn)

@@ -377,7 +377,8 @@ pub fn step_back(c: &Connection, h: &mut History, redo: bool) -> Result<Done, St
             Err(e) => Err(e),
             Ok(cleared) => {
                 let done = Done { label: Some(s.label.clone()), refs: s.refs.clone() };
-                to.push(Arc::new(Step { id: s.id.clone(), label: s.label.clone(), forward: s.forward.clone(), refs: s.refs.clone(), cleared }));
+                let same = s.cleared == cleared;
+                to.push(if same { s } else { Arc::new(Step { id: s.id.clone(), label: s.label.clone(), forward: s.forward.clone(), refs: s.refs.clone(), cleared }) });
                 Ok(Ok(done))
             }
         }
@@ -404,6 +405,20 @@ mod tests {
 
     fn title(c: &Connection, id: i64) -> String {
         c.query_row("SELECT value FROM item_fields WHERE item_id = ?1 AND field = 'title'", [id], |r| r.get(0)).unwrap_or_default()
+    }
+
+    /// 没有附加行要存的步：整个挪过去，不复制
+    #[test]
+    fn a_plain_step_moves_without_copying() {
+        let c = crate::db::tests::memory_db();
+        let mut h = History::default();
+        let a = edit::item_create(&c, "book", None).unwrap();
+        step(&c, &mut h, "加标签", |c| edit::tags_add(c, &[Target::item(a)], "经济学").map(|_| ()));
+        let s = h.undo[0].clone();
+        undo(&c, &mut h).unwrap();
+        assert!(Arc::ptr_eq(&s, &h.redo[0]));
+        redo(&c, &mut h).unwrap();
+        assert!(Arc::ptr_eq(&s, &h.undo[0]));
     }
 
     #[test]

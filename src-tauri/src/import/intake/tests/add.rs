@@ -519,13 +519,70 @@ fn only_an_items_own_arxiv_number_counts() {
         ("extra", "Related work: arXiv:2101.00001", false),
         ("extra", "arXiv:2101.000019", false),
         ("extra", "tex.x: 1\narXiv: 2101.00001v3 [cs.CL]", true),
+        ("extra", "arXiv:2101.00001XYZ", false),
         ("archiveID", "arXiv:2101.00001", true),
+        ("archiveID", "2101.00001v2", true),
+        ("archiveID", "arXiv:2101.00001abc", false),
+        ("url", "https://arxiv.org/html/2101.00001v3", true),
+        ("url", "https://arxiv.org/abs/2101.00001not-it", false),
         ("url", "https://blog.example.invalid/notes-on-2101.00001", false),
         ("url", "https://blog.example.invalid/?ref=https://arxiv.org/abs/2101.00001", false),
         ("url", "http://www.arxiv.org/pdf/2101.00001v2.pdf", true),
     ] {
         assert_eq!(hit(field, value), same, "{field} {value}");
     }
+    // 旧式的号，不带「arXiv:」
+    for value in ["hep-th/9901001", "hep-th/9901001v2", "arXiv:hep-th/9901001"] {
+        let got = t.e.state.with_db(|c| {
+            c.execute("UPDATE item_fields SET field = 'archiveID', value = ?2 WHERE item_id = ?1", params![id, value]).map_err(err)?;
+            by_ids(c, &Found { arxiv: Some("hep-th/9901001".into()), ..Default::default() })
+        });
+        assert_eq!(got.unwrap(), Some(id), "{value}");
+    }
+}
+
+/// 出卡以后库变了：没上卡的那几行（已在、重名、同批重复）也照写的那一刻说
+#[test]
+fn lines_left_off_the_card_are_checked_again() {
+    let (second, third) = ("10.5555/rl.test.2", "10.5555/rl.test.3");
+    let t = tool("add-recheck");
+    t.e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    t.e.fake.on(&net::doi_url(second), &csl().replace(DOI, second), CROSSREF_FINAL);
+    t.e.fake.on(&net::doi_url(third), &csl().replace(DOI, third).replace(TITLE, "New paper"), CROSSREF_FINAL);
+    let p = t.plan(json!({ "ids": [DOI, DOI, second, third] }));
+    let id = t.add(&[second]).0[0];
+    for last in ["added", "exists"] {
+        let r = t.apply(&p).unwrap().results;
+        assert_eq!(status(&r), ["duplicate", "duplicate", "exists", last]);
+        assert_eq!((r[2].item, &r[0].candidates, &r[1].candidates), (Some(id), &vec![id], &vec![id]), "{r:?}");
+    }
+    // 计划时还在、写之前进了回收站的：不说「已在」，也不自己补建
+    t.page(REPORT, "<title>一份报告</title>", "");
+    let p = t.plan(json!({ "ids": [second, DOI, REPORT] }));
+    assert_eq!(status(&lines(&p)), ["exists", "duplicate"]);
+    t.e.state.with_db(|c| crate::edit::trash(c, &[crate::edit::Target::item(id)])).unwrap();
+    let r = t.apply(&p).unwrap().results;
+    assert_eq!(status(&r), ["removed", "removed", "added"]);
+    assert!(r[0].item.is_none() && r[1].candidates.is_empty() && r[0].note.contains("移走") && r[0].note.contains("再加一次"), "{r:?}");
+}
+
+/// 同一个编号的几行：题名、作者、年份是同一份最新的
+#[test]
+fn lines_of_one_number_show_the_same_record() {
+    let t = tool("add-one-record");
+    t.e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    let p = t.plan(json!({ "ids": [DOI, DOI] }));
+    let same = |r: &[Line]| assert_eq!((r[0].item, &r[0].title, &r[0].authors, r[0].year), (r[1].item, &r[1].title, &r[1].authors, r[1].year));
+    let id = t.add(&[DOI]).0[0];
+    t.e.state.with_db(|c| crate::edit::item_update(c, id, &serde_json::from_value(json!({ "fields": { "title": "Updated" } })).unwrap())).unwrap();
+    let r = t.apply(&p).unwrap().results;
+    assert_eq!((status(&r), r[1].title.as_deref()), (vec!["exists", "exists"], Some("Updated")));
+    same(&r);
+    // 正常加的也一样
+    t.e.state.with_db(|c| crate::edit::trash(c, &[crate::edit::Target::item(id)])).unwrap();
+    let r = t.apply(&p).unwrap().results;
+    assert_eq!(status(&r), ["added", "exists"]);
+    same(&r);
 }
 
 /// 编号认得准：写法不同的认，两个编号、写错的不认
@@ -544,11 +601,21 @@ fn numbers_are_read_exactly() {
         ("https://proxy.example.invalid/login?next=https%3A%2F%2Fdoi.org%2F10.5555%2Frl.test.1", "url", None),
         ("https://proxy.example.invalid/login?u=https://doi.org/10.5555/rl.test.1", "url", None),
         ("https://journal.example.invalid/article?id=10.5555/rl.test.1&x=1", "url", Some(DOI)),
+        ("https://journal.example.invalid/article?DOI=10.5555%2Frl.test.1#top", "url", Some(DOI)),
+        ("https://journal.example.invalid/doi/10.5555/rl.test.1?q=arXiv:2101.00001", "url", Some(DOI)),
+        ("https://blog.example.invalid/?q=arXiv:2101.00001", "url", None),
+        ("https://blog.example.invalid/?q=10.5555/rl.test.1", "url", None),
+        ("https://blog.example.invalid/x#10.5555/rl.test.1", "url", None),
+        ("https://arxiv.org/html/2101.00001v3", "arxiv", Some("2101.00001")),
+        ("https://arxiv.org/pdf/2101.00001v3.pdf", "arxiv", Some("2101.00001")),
+        ("https://arxiv.org/abs/hep-th/9901001v2/", "arxiv", Some("hep-th/9901001")),
+        ("https://arxiv.org/abs/2101.00001not-it", "url", None),
+        ("arXiv:2101.00001v2 [cs.CL]", "arxiv", Some("2101.00001")),
         ("https://shop.example.invalid/ISBN9780262035613", "url", None),
     ] {
         assert_eq!(one(input), Ok((kind.to_string(), id.map(String::from))), "{input}");
     }
-    for input in ["10.5555/a;10.5555/b", "10.5555/a；arXiv:2101.00001", "10.5555/a 10.5555/a", "arXiv:2101.000019", "2101.000019", "10.5555/a ISBN 978 0 262 03561 3"] {
+    for input in ["10.5555/a;10.5555/b", "10.5555/a；arXiv:2101.00001", "10.5555/a 10.5555/a", "arXiv:2101.000019", "2101.000019", "arXiv:2101.00001abc", "2101.00001v2x", "arXiv:hep-th/9901001x", "10.5555/a ISBN 978 0 262 03561 3"] {
         assert!(one(input).is_err(), "{input} {:?}", one(input));
     }
 }

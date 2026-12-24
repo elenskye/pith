@@ -8,7 +8,7 @@ use crate::edit::CreatorInput;
 use crate::metadata::Db as _;
 use crate::metadata::net::{self, Pacer};
 
-use super::{arxiv_bare, ids_in, iso, job_of, save, text_secs, Ids, Got, Job, Next, Guard, Deps, JOB_COLUMNS, PAGE_CHARS, MAX_BYTES, QUEUED, READING, DONE, FAILED, alive, dedup, lookup, search, model, write};
+use super::{arxiv_id, ids_in, ids_of_url, iso, job_of, save, text_secs, Ids, Got, Job, Next, Guard, Deps, JOB_COLUMNS, PAGE_CHARS, MAX_BYTES, QUEUED, READING, DONE, FAILED, alive, dedup, lookup, search, model, write};
 
 // ---------------- 后台的一步 ----------------
 
@@ -134,7 +134,7 @@ pub fn recognize(deps: &Deps, j: &mut Job) -> Result<(), String> {
             hay.extend(info.keywords.clone());
             let (doi, arxiv, isbn) = ids_in(&hay.join("\n"));
             j.found.doi = j.found.doi.take().or(doi);
-            j.found.arxiv = j.found.arxiv.take().or(arxiv).or_else(|| arxiv_bare(&j.stem()));
+            j.found.arxiv = j.found.arxiv.take().or(arxiv).or_else(|| arxiv_id(&j.stem()));
             j.found.isbn = j.found.isbn.take().or(isbn);
             let (doi, arxiv, isbn) = ids_in(&page);
             j.found.page_ids = Ids { doi, arxiv, isbn };
@@ -150,7 +150,7 @@ pub fn recognize(deps: &Deps, j: &mut Job) -> Result<(), String> {
             j.found.page = page.chars().take(PAGE_CHARS).collect();
         }
         "url" => {
-            let (doi, arxiv, _) = ids_in(&j.source);
+            let (doi, arxiv) = ids_of_url(&j.source);
             j.found.doi = j.found.doi.take().or(doi);
             j.found.arxiv = j.found.arxiv.take().or(arxiv);
             let mut file = Got { item_type: "webpage".into(), ..Default::default() };

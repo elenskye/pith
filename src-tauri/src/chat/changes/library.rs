@@ -282,15 +282,14 @@ pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) ->
         }
         let (fresh, refs, got) = write_tx(c, |c| {
             stopped()?;
-            let fresh = super::fresh(d, c, chosen, ops)?;
+            // 写之前核：写了以后会撞上这一批自己的
+            let (fresh, mut got) = if adding {
+                let news: Vec<&add::New> = ops.iter().filter_map(|o| if let Op::Add { add } = o { Some(&**add) } else { None }).collect();
+                add::recheck(c, plan, &news)?
+            } else {
+                (super::fresh(d, c, chosen, ops)?, Vec::new())
+            };
             let live: Vec<Op> = ops.iter().zip(&fresh).filter(|(_, f)| **f).map(|(o, _)| o.clone()).collect();
-            // 不加的那几项是撞上了哪一条：写之前认，写了以后会撞上这一批自己的
-            let mut got = Vec::new();
-            for (op, _) in ops.iter().zip(&fresh).filter(|(_, f)| !**f) {
-                if let Op::Add { add } = op {
-                    got.extend(add::taken(c, add)?);
-                }
-            }
             let refs = if live.is_empty() { Vec::new() } else { run_library(c, &live, &mut got)? };
             stopped()?;
             Ok((fresh, refs, got))

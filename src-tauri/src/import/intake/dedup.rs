@@ -8,7 +8,7 @@ use crate::common::err;
 use crate::metadata::Db as _;
 
 use super::merge::merge_into;
-use super::{arxiv_bare, arxiv_in, id_of, Found, Job, Guard, Next, save, SKIPPED, COMPLETING, DONE, before_write, write_tx, after_write, attach_files, drop_staged};
+use super::{arxiv_id, id_of, Found, Job, Guard, Next, save, SKIPPED, COMPLETING, DONE, before_write, write_tx, after_write, attach_files, drop_staged};
 
 /// ISBN-13（978 开头的）的 10 位写法
 pub fn isbn10_of(isbn13: &str) -> Option<String> {
@@ -20,11 +20,14 @@ pub fn isbn10_of(isbn13: &str) -> Option<String> {
 
 /// 这个字段写明的本条自己的 arXiv 号：提到别的论文的（「Related work: arXiv:…」）、别的网站的网址不算
 fn arxiv_of(field: &str, value: &str) -> Option<String> {
-    match field {
-        "archiveID" => arxiv_in(value).or_else(|| arxiv_bare(value)),
-        "extra" => value.lines().map(str::trim).find(|l| l.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("arxiv:"))).and_then(arxiv_in),
-        _ => id_of(value.trim()).filter(|(k, _)| *k == "arxiv").map(|(_, a)| a),
-    }
+    let line = match field {
+        "archiveID" => value.trim(),
+        "extra" => value.lines().map(str::trim).find(|l| l.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("arxiv:")))?,
+        _ => return id_of(value.trim()).filter(|(k, _)| *k == "arxiv").map(|(_, a)| a),
+    };
+    // 「arXiv: 2101.00001v3 [cs.CL]」：号后面隔开写的不看
+    let id = line.get(..5).filter(|p| p.eq_ignore_ascii_case("arxiv")).map_or(line, |_| line[5..].trim_start_matches([':', ' ']));
+    arxiv_id(id.split(|c: char| c.is_whitespace() || ",;([".contains(c)).next()?)
 }
 
 /// 同一个标识的条目已在库里（不在回收站）。只比信得过的标识（前两页里认到、没核过的不比）

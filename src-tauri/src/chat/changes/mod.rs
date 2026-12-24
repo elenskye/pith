@@ -128,8 +128,8 @@ fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, S
             crate::import::complete::names(&now)
         }
         Op::Preset { conversation, .. } => Some(preset_now(c, &preset_conv(d, conversation.as_deref())?)?.1),
-        Op::Add { add } => return Ok(add::taken(c, add)?.is_some()),
-        Op::CollCreate { .. } | Op::Merge { .. } => return Ok(false),
+        // 加文献的由 `add::recheck` 核，一次连结果一起拿
+        Op::Add { .. } | Op::CollCreate { .. } | Op::Merge { .. } => return Ok(false),
     };
     Ok(now.as_deref().map(str::trim) != item.before.as_deref().map(str::trim))
 }

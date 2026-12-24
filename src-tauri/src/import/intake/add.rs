@@ -4,7 +4,7 @@
 //! - **不重复建**：同编号、同网址的算已在；题名年份撞上的退回，`allow_duplicate` 才建；一批里的也互相比；
 //! - **网址**：网址里、页面 `<meta>` 里有编号的照编号入，都没有的抓一次网页取题名（`web::page_meta`）。界面贴网址照旧不取网页。
 //!
-//! 查好的（[`New`]）整份存在改库卡上，站主点头以后照它建，不再联网；建的那一刻在写事务里再比一次重（[`taken`]）。
+//! 查好的（[`New`]）整份存在改库卡上，站主点头以后照它建，不再联网；写之前在写事务里连不建的那几行再核一遍（[`recheck`]）。
 //! 不做「入库前」备份：⌘Z 已经兜住；而且每个 pith-mcp 进程都会备一次，把 App 自己留的那几份挤掉。
 
 use std::collections::BTreeMap;
@@ -14,12 +14,11 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::merge::merge_into;
-use super::{Found, Got, arxiv_in, by_ids, create, creator_of, dup_key, enrich, fetch, id_of, ids_in, title_dups, tokens, year_of};
+use super::{Found, Got, arxiv_id, by_ids, create, creator_of, dup_key, enrich, fetch, id_of, ids_in, ids_of_url, title_dups, tokens, year_of};
 use crate::AppState;
 use crate::common::err;
 use crate::edit::CreatorInput;
 use crate::harness::perms::Plan;
-use crate::import::commands::percent_decode;
 use crate::metadata::net::{self, Http, NetError, Pacer};
 use crate::metadata::openalex::OpenAlexEnv;
 use crate::search::DocRef;
@@ -35,6 +34,8 @@ const DUPLICATE: &str = "duplicate";
 const NOT_FOUND: &str = "not_found";
 const OFFLINE: &str = "offline";
 const INVALID: &str = "invalid";
+/// 查的时候在库里，写之前刚被移走
+const REMOVED: &str = "removed";
 /// 只在对话里有：卡上没勾的
 const UNCHECKED: &str = "unchecked";
 
@@ -75,6 +76,54 @@ pub struct Line {
     pub candidates: Vec<i64>,
     /// 和这一批里的第几个是同一篇
     pub same_as: Option<usize>,
+    /// 因为库里有、这一批里有才没建的：写之前照它再核一遍
+    pub key: Option<Key>,
+}
+
+/// 拿来比重的
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Key {
+    /// （种类, 小写的号）：给的和查到的题录里的都算，arXiv 发的 DOI 算成 arXiv 号
+    ids: Vec<(String, String)>,
+    /// 归一过的（[`url_key`]）
+    urls: Vec<String>,
+    /// 题名、年份；`allow_duplicate` 时不比，是空的
+    title: Option<(String, Option<i64>)>,
+}
+
+impl Key {
+    fn of(f: &Found, urls: &[String], allow_duplicate: bool) -> Self {
+        let looked = f.lookup.as_ref().and_then(|g| g.fields.get("DOI")).and_then(|d| text::normalize_doi(d));
+        let doi = f.doi.iter().chain(&looked).map(|d| arxiv_of_doi(d).map_or_else(|| ("doi", d.clone()), |a| ("arxiv", a)));
+        let all = doi.chain(f.arxiv.iter().map(|a| ("arxiv", a.clone()))).chain(f.isbn.iter().map(|i| ("isbn", i.clone())));
+        Key {
+            ids: all.map(|(k, id)| (k.to_string(), id.to_lowercase())).collect(),
+            urls: urls.iter().filter_map(|u| url_key(u)).collect(),
+            title: dup_key(f).filter(|_| !allow_duplicate),
+        }
+    }
+
+    /// 同一篇：编号或网址一样
+    fn same(&self, o: &Key) -> bool {
+        self.ids.iter().any(|x| o.ids.contains(x)) || self.urls.iter().any(|u| o.urls.contains(u))
+    }
+
+    /// 题名、年份一样
+    fn alike(&self, o: &Key) -> bool {
+        matches!((&self.title, &o.title), (Some((a, Some(x))), Some((b, Some(y)))) if x == y && text::title_norm(a) == text::title_norm(b))
+    }
+
+    /// 库里已有同一篇（不在回收站）
+    fn known(&self, c: &Connection) -> Result<Option<i64>, String> {
+        for (kind, id) in &self.ids {
+            let one = |k: &str| (k == kind).then(|| id.clone());
+            if let Some(i) = by_ids(c, &Found { doi: one("doi"), arxiv: one("arxiv"), isbn: one("isbn"), ..Default::default() })? {
+                return Ok(Some(i));
+            }
+        }
+        by_url(c, &self.urls)
+    }
 }
 
 /// 联网用的（正式的由 `chat::changes` 造；测试里给录好的回应）
@@ -140,11 +189,8 @@ pub(super) fn identify(input: &str) -> Result<(String, Found, Vec<String>), Stri
         "arxiv" => f.arxiv = Some(id),
         "isbn" => f.isbn = Some(id),
         _ => {
-            // 和队列认网址一样：网址里的编号照编号查，网址留在最低一层。查询参数里夹着的别的网址不看
-            let mut parts = id.split(['?', '&', '#']);
-            let mut own: Vec<&str> = parts.next().into_iter().collect();
-            own.extend(parts.filter(|q| !["://", "doi.org/"].iter().any(|x| percent_decode(q).to_lowercase().contains(x))));
-            (f.doi, f.arxiv, _) = ids_in(&own.join(" "));
+            // 和队列一样：网址里的编号照编号查，网址留在最低一层
+            (f.doi, f.arxiv) = ids_of_url(&id);
             f.file = Some(Got { item_type: "webpage".into(), fields: BTreeMap::from([("url".to_string(), id.clone())]), ..Default::default() });
             urls.push(id);
         }
@@ -156,7 +202,7 @@ pub(super) fn identify(input: &str) -> Result<(String, Found, Vec<String>), Stri
 /// arXiv 自己发的 DOI（10.48550/arXiv.…）对应的号
 fn arxiv_of_doi(doi: &str) -> Option<String> {
     let id = doi.get(..15).filter(|p| p.eq_ignore_ascii_case("10.48550/arxiv.")).map(|_| &doi[15..])?;
-    arxiv_in(&format!("arXiv:{id}"))
+    arxiv_id(id)
 }
 
 /// arXiv 发的 DOI 改按 arXiv 号查：arXiv 那边才有正式版的 DOI
@@ -176,8 +222,7 @@ pub(super) fn url_key(u: &str) -> Option<String> {
 }
 
 /// 同网址的条目已在库里（不在回收站）
-fn by_url(c: &Connection, urls: &[String]) -> Result<Option<i64>, String> {
-    let keys: Vec<String> = urls.iter().filter_map(|u| url_key(u)).collect();
+fn by_url(c: &Connection, keys: &[String]) -> Result<Option<i64>, String> {
     if keys.is_empty() {
         return Ok(None);
     }
@@ -192,39 +237,41 @@ fn by_url(c: &Connection, urls: &[String]) -> Result<Option<i64>, String> {
     Ok(None)
 }
 
-/// 拿来比的编号（种类, 小写的号）：给的和查到的题录里的都算，arXiv 发的 DOI 算成 arXiv 号
-fn numbers(f: &Found) -> Vec<(&'static str, String)> {
-    let looked = f.lookup.as_ref().and_then(|g| g.fields.get("DOI")).and_then(|d| text::normalize_doi(d));
-    let doi = f.doi.iter().chain(&looked).map(|d| arxiv_of_doi(d).map_or_else(|| ("doi", d.to_lowercase()), |a| ("arxiv", a.to_lowercase())));
-    doi.chain(f.arxiv.iter().map(|a| ("arxiv", a.to_lowercase()))).chain(f.isbn.iter().map(|i| ("isbn", i.clone()))).collect()
+/// 这一行（带着 `key`）库里已经有了：编号、网址一样的是已在，再看题名年份。交回照库里现在写好的那一行
+fn held(c: &Connection, l: &Line) -> Result<Option<Line>, String> {
+    let Some(key) = &l.key else { return Ok(None) };
+    let l = Line { item: None, candidates: Vec::new(), same_as: None, ..l.clone() };
+    if let Some(id) = key.known(c)? {
+        let d = crate::library::item_get(c, id)?;
+        let cs: Vec<CreatorInput> = d.creators.into_iter().map(|x| CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
+        let year = c.query_row("SELECT year FROM items WHERE id = ?1", [id], |r| r.get(0)).map_err(err)?;
+        let title = d.title.unwrap_or_default();
+        return Ok(Some(Line { status: EXISTS.into(), item: Some(id), note: format!("已经在库里：《{}》（条目 {id}）。", text::short(&title, 60)), title: Some(title), authors: who(&cs), year, ..l }));
+    }
+    let Some((title, year)) = &key.title else { return Ok(None) };
+    let dups = title_dups(c, title, *year)?;
+    let with = dups.iter().map(i64::to_string).collect::<Vec<_>>().join("、");
+    Ok((!dups.is_empty()).then(|| Line { status: DUPLICATE.into(), note: format!("题名、年份和条目 {with} 一样，没有加；{ALLOW}"), candidates: dups, ..l }))
 }
 
-/// 同一篇已在库里：编号或网址一样
-fn known(c: &Connection, f: &Found, urls: &[String]) -> Result<Option<i64>, String> {
-    for (kind, id) in numbers(f) {
-        let one = |k: &str| (k == kind).then(|| id.clone());
-        if let Some(i) = by_ids(c, &Found { doi: one("doi"), arxiv: one("arxiv"), isbn: one("isbn"), ..Default::default() })? {
-            return Ok(Some(i));
+/// 写之前在写事务里照库里现在的样子再核一遍：要建的哪几条还没有，和不建的那几行（刚被别处加了的、计划里就没上卡的）
+pub fn recheck(c: &Connection, plan: &Plan, news: &[&New]) -> Result<(Vec<bool>, Vec<Line>), String> {
+    let hits: Vec<Option<Line>> = news.iter().map(|n| held(c, &n.line(None))).collect::<Result<_, _>>()?;
+    let fresh = hits.iter().map(Option::is_none).collect();
+    let mut lines: Vec<Line> = hits.into_iter().flatten().collect();
+    for l in rest_of(plan).filter(|l| l.key.is_some()) {
+        match held(c, &l)? {
+            Some(now) => lines.push(now),
+            // 和这一批里的某条重的，看那条最后加没加（[`outcome`]）
+            None if l.same_as.is_some() => {}
+            None => lines.push(Line { status: REMOVED.into(), item: None, candidates: Vec::new(), note: "刚刚被移走了，没有加；要的话再加一次。".into(), ..l }),
         }
     }
-    by_url(c, urls)
+    Ok((fresh, lines))
 }
 
-/// 建之前在写事务里再比一次：查完到现在，别处已经加了同一篇（交回那一条的结果）
-pub fn taken(c: &Connection, a: &New) -> Result<Option<Line>, String> {
-    if let Some(id) = known(c, &a.found, &a.urls)? {
-        return existing(c, a.line(None), id).map(Some);
-    }
-    match dup_key(&a.found) {
-        Some((t, y)) if !a.allow_duplicate => Ok(Some(title_dups(c, &t, y)?).filter(|d| !d.is_empty()).map(|d| a.duplicate(d))),
-        _ => Ok(None),
-    }
-}
-
-/// 两条是同一篇
-fn same(a: &New, f: &Found, urls: &[String]) -> bool {
-    let (x, keys) = (numbers(&a.found), urls.iter().filter_map(|u| url_key(u)).collect::<Vec<_>>());
-    numbers(f).iter().any(|n| x.contains(n)) || a.urls.iter().filter_map(|u| url_key(u)).any(|k| keys.contains(&k))
+fn rest_of(plan: &Plan) -> impl Iterator<Item = Line> + '_ {
+    plan.rest.iter().filter_map(|l| serde_json::from_value(l.clone()).ok())
 }
 
 fn look_up(net: &Net, pacer: &mut Pacer, f: &mut Found) -> Result<Option<Got>, NetError> {
@@ -344,61 +391,56 @@ impl New {
     /// 这一条的结果：建成了的（`item`），或还没建、站主没勾的
     pub fn line(&self, item: Option<i64>) -> Line {
         let (status, note) = if item.is_some() { (ADDED, "加进来了。") } else { (UNCHECKED, "站主没勾，没有加。") };
-        Line {
-            n: self.n,
-            input: self.input.clone(),
-            status: status.into(),
-            item,
-            title: Some(self.title()),
-            authors: self.found.lookup.as_ref().and_then(|g| who(&g.creators)),
-            year: year_of(&self.found),
-            note: note.into(),
-            ..Default::default()
-        }
-    }
-
-    /// 题名、年份和库里的 `dups` 一样
-    fn duplicate(&self, dups: Vec<i64>) -> Line {
-        let with = dups.iter().map(i64::to_string).collect::<Vec<_>>().join("、");
-        Line { status: DUPLICATE.into(), note: format!("题名、年份和条目 {with} 一样，没有加；{ALLOW}"), candidates: dups, ..self.line(None) }
+        Line { status: status.into(), item, note: note.into(), ..line_of(self.n, &self.input, &self.found, &self.urls, self.allow_duplicate) }
     }
 }
 
-fn existing(c: &Connection, l: Line, id: i64) -> Result<Line, String> {
-    let d = crate::library::item_get(c, id)?;
-    let cs: Vec<CreatorInput> = d.creators.into_iter().map(|x| CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
-    let year = c.query_row("SELECT year FROM items WHERE id = ?1", [id], |r| r.get(0)).map_err(err)?;
-    let title = d.title.unwrap_or_default();
-    Ok(Line { status: EXISTS.into(), item: Some(id), note: format!("已经在库里：《{}》（条目 {id}）。", text::short(&title, 60)), title: Some(title), authors: who(&cs), year, ..l })
+/// 一行里和做没做成无关的那些
+fn line_of(n: usize, input: &str, f: &Found, urls: &[String], allow_duplicate: bool) -> Line {
+    Line {
+        n,
+        input: input.into(),
+        title: dup_key(f).map(|(t, _)| t),
+        authors: f.lookup.as_ref().and_then(|g| who(&g.creators)),
+        year: year_of(f),
+        key: Some(Key::of(f, urls, allow_duplicate)),
+        ..Default::default()
+    }
 }
 
 /// 逐条查、比重（联网不拿库锁）：交回要建的和不建的（带原因）
 pub fn find(state: &AppState, ids: &[String], allow_duplicate: bool, by: &str, net: &Net, pacer: &mut Pacer) -> Result<(Vec<New>, Vec<Line>), String> {
     let mut news: Vec<New> = Vec::new();
     let mut lines = Vec::new();
+    // 前面要建的那几条，拿来比
+    let mut batch: Vec<Line> = Vec::new();
     // 哪一种编号的服务连不上了
     let mut down: BTreeMap<String, String> = BTreeMap::new();
     // 停了整批都不要：已经查好的也不加
     let stopped = || if net.cancel.load(Ordering::SeqCst) { Err(STOPPED.to_string()) } else { Ok(()) };
     for (n, input) in ids.iter().enumerate() {
         stopped()?;
-        let base = Line { n, input: input.clone(), ..Default::default() };
+        let failed = |status: &str, note: String| Line { n, input: input.clone(), status: status.into(), note, ..Default::default() };
         let (kind, mut found, mut urls) = match identify(input) {
             Ok(x) => x,
             Err(note) => {
-                lines.push(Line { status: INVALID.into(), note, ..base });
+                lines.push(failed(INVALID, note));
                 continue;
             }
         };
+        // 查之前、查到以后各比一次重
         let mut looked = false;
         let line = loop {
-            if let Some(id) = state.with_db(|c| known(c, &found, &urls))? {
-                break Some(state.with_db(|c| existing(c, base, id))?);
+            let l = line_of(n, input, &found, &urls, allow_duplicate);
+            if let Some(l) = state.with_db(|c| held(c, &l))? {
+                break Some(l);
             }
-            if let Some(p) = news.iter().find(|p| same(p, &found, &urls)) {
-                break Some(Line { n, input: input.clone(), status: EXISTS.into(), same_as: Some(p.n), ..p.line(None) });
+            let twin = |f: fn(&Key, &Key) -> bool| batch.iter().find(|p| p.key.as_ref().zip(l.key.as_ref()).is_some_and(|(a, b)| f(a, b))).map(|p| p.n);
+            if let Some((same_as, status)) = twin(Key::same).map(|n| (n, EXISTS)).or_else(|| twin(Key::alike).map(|n| (n, DUPLICATE))) {
+                break Some(Line { status: status.into(), same_as: Some(same_as), ..l });
             }
             if looked {
+                batch.push(l);
                 break None;
             }
             let got = match down.get(&kind) {
@@ -407,30 +449,20 @@ pub fn find(state: &AppState, ids: &[String], allow_duplicate: bool, by: &str, n
             };
             match got {
                 Ok(()) => looked = true,
-                Err(Miss::None(note)) => break Some(Line { status: NOT_FOUND.into(), note: format!("{note}没有加。"), ..base }),
+                Err(Miss::None(note)) => break Some(failed(NOT_FOUND, format!("{note}没有加。"))),
                 Err(Miss::Offline { why, down: gone }) => {
                     if gone {
                         down.insert(kind.clone(), why.clone());
                     }
                     let why = why.trim_end_matches('。');
-                    break Some(Line { status: OFFLINE.into(), note: format!("{why}。没有加，过一会儿可以再试。"), ..base });
+                    break Some(failed(OFFLINE, format!("{why}。没有加，过一会儿可以再试。")));
                 }
             }
         };
-        if let Some(l) = line {
-            lines.push(l);
-            continue;
+        match line {
+            Some(l) => lines.push(l),
+            None => news.push(New { n, input: input.clone(), kind, found, urls, allow_duplicate, by: by.into() }),
         }
-        let new = New { n, input: input.clone(), kind, found, urls, allow_duplicate, by: by.into() };
-        if !allow_duplicate && let Some((t, y)) = dup_key(&new.found) {
-            let dups = state.with_db(|c| title_dups(c, &t, y))?;
-            let twin = news.iter().find(|p| y.is_some() && dup_key(&p.found).is_some_and(|(pt, py)| py == y && text::title_norm(&pt) == text::title_norm(&t)));
-            if !dups.is_empty() || twin.is_some() {
-                lines.push(Line { same_as: twin.filter(|_| dups.is_empty()).map(|p| p.n), ..new.duplicate(dups) });
-                continue;
-            }
-        }
-        news.push(new);
     }
     stopped()?;
     Ok((news, lines))
@@ -449,12 +481,12 @@ pub fn put(c: &Connection, a: &New) -> Result<(i64, Vec<DocRef>), String> {
     Ok((item, refs))
 }
 
-/// 每一项最后怎么样了，照给的先后。`got`：真去建的那几项各自的结果；计划里有、它里面没有的是站主没勾
-pub fn outcome(plan: &Plan, got: Vec<Line>) -> Vec<Line> {
-    let mut lines: Vec<Line> = plan.rest.iter().filter_map(|l| serde_json::from_value(l.clone()).ok()).chain(got).collect();
-    for new in plan.items.iter().filter_map(|i| serde_json::from_value::<New>(i.op["add"].clone()).ok()) {
-        if !lines.iter().any(|l| l.n == new.n) {
-            lines.push(new.line(None));
+/// 每一项最后怎么样了，照给的先后。`lines`：写的时候核过、建成的那几行；计划里有、它里面没有的是照旧的和站主没勾的
+pub fn outcome(plan: &Plan, mut lines: Vec<Line>) -> Vec<Line> {
+    let news = plan.items.iter().filter_map(|i| serde_json::from_value::<New>(i.op["add"].clone()).ok()).map(|n| n.line(None));
+    for l in rest_of(plan).chain(news) {
+        if !lines.iter().any(|x| x.n == l.n) {
+            lines.push(l);
         }
     }
     lines.sort_by_key(|l| l.n);
@@ -472,7 +504,9 @@ pub fn outcome(plan: &Plan, got: Vec<Line>) -> Vec<Line> {
             l.candidates = twin.item.into_iter().collect();
             l.note.push_str(ALLOW);
         } else {
-            (l.item, l.status, l.candidates) = (twin.item, if twin.item.is_some() { EXISTS.into() } else { twin.status.clone() }, twin.candidates.clone());
+            // 同一篇的几行，题录也用同一份
+            let status = if twin.item.is_some() { EXISTS.into() } else { twin.status.clone() };
+            *l = Line { n: l.n, input: std::mem::take(&mut l.input), note: std::mem::take(&mut l.note), same_as: l.same_as, status, ..twin.clone() };
         }
     }
     lines
