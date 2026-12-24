@@ -4,14 +4,16 @@
 //! 格式只来自 `metrics.json`，占位符没有别的写法（`docs/decisions/report.md`）。
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use pulldown_cmark::{Event, Tag, TagEnd};
+use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
 use regex::Regex;
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde_json::value::RawValue;
 
 use super::Problem;
 use super::cite::CITE;
@@ -99,6 +101,14 @@ impl Dec {
             out.point = 0;
         }
         out
+    }
+
+    /// 不管正负，比大小
+    pub(super) fn cmp_abs(&self, other: &Self) -> Ordering {
+        // 整数部分的位数（零算最小）
+        let whole = |d: &Self| if d.digits == "0" { i32::MIN } else { d.digits.len() as i32 - d.point };
+        let digits = |d: &Self| d.digits.trim_end_matches('0').to_string();
+        whole(self).cmp(&whole(other)).then_with(|| digits(self).cmp(&digits(other)))
     }
 
     /// 比 10 的 `-places` 次方小（只用在非负数上）
@@ -189,68 +199,62 @@ impl Metric {
 
 pub(super) type Metrics = BTreeMap<String, Metric>;
 
-/// 留着重复键的 JSON：serde 默认悄悄取后一个
-enum Json {
+/// 一层 JSON：数留着写出来的样子（先过一遍浮点，十进制的舍入就不准了），对象留着重复的键（serde 默认悄悄取后一个）
+enum Json<'a> {
     Null,
     Bool(bool),
-    Num(serde_json::Number),
+    Num(&'a str),
     Str(String),
-    List(Vec<Json>),
-    Map(Vec<(String, Json)>),
+    List(Vec<&'a RawValue>),
+    Map(Vec<(String, &'a RawValue)>),
 }
 
-impl<'de> Deserialize<'de> for Json {
+struct Pairs<'a>(Vec<(String, &'a RawValue)>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for Pairs<'a> {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         struct V;
         impl<'de> Visitor<'de> for V {
-            type Value = Json;
+            type Value = Vec<(String, &'de RawValue)>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("JSON")
             }
-            fn visit_unit<E>(self) -> Result<Json, E> {
-                Ok(Json::Null)
-            }
-            fn visit_bool<E>(self, v: bool) -> Result<Json, E> {
-                Ok(Json::Bool(v))
-            }
-            fn visit_i64<E>(self, v: i64) -> Result<Json, E> {
-                Ok(Json::Num(v.into()))
-            }
-            fn visit_u64<E>(self, v: u64) -> Result<Json, E> {
-                Ok(Json::Num(v.into()))
-            }
-            fn visit_f64<E>(self, v: f64) -> Result<Json, E> {
-                Ok(serde_json::Number::from_f64(v).map_or(Json::Null, Json::Num))
-            }
-            fn visit_str<E>(self, v: &str) -> Result<Json, E> {
-                Ok(Json::Str(v.into()))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
-                let mut out = Vec::new();
-                while let Some(item) = seq.next_element()? {
-                    out.push(item);
-                }
-                Ok(Json::List(out))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut out = Vec::new();
                 while let Some(entry) = map.next_entry()? {
                     out.push(entry);
                 }
-                Ok(Json::Map(out))
+                Ok(out)
             }
         }
-        de.deserialize_any(V)
+        de.deserialize_map(V).map(Pairs)
     }
 }
 
-/// 第 `nth` 次（从 0 起）把 `key` 当键写的那一行；找不到是 0
-fn key_line(text: &str, key: &str, nth: usize) -> usize {
-    let quoted = format!("\"{key}\"");
-    text.match_indices(&quoted)
-        .filter(|(at, _)| text[at + quoted.len()..].trim_start().starts_with(':'))
-        .nth(nth)
-        .map_or(0, |(at, _)| line_at(text, at))
+impl<'a> Json<'a> {
+    /// `text` 已经整份解析过一遍，这里不会再出错
+    fn open(text: &'a str) -> Self {
+        let text = text.trim();
+        match text.as_bytes().first() {
+            Some(b'{') => serde_json::from_str::<Pairs<'_>>(text).map_or(Json::Null, |pairs| Json::Map(pairs.0)),
+            Some(b'[') => serde_json::from_str(text).map_or(Json::Null, Json::List),
+            Some(b'"') => serde_json::from_str(text).map_or(Json::Null, Json::Str),
+            Some(b't' | b'f') => Json::Bool(text == "true"),
+            Some(b'-' | b'0'..=b'9') => Json::Num(text),
+            _ => Json::Null,
+        }
+    }
+}
+
+/// 有限的数；指数大到浮点装不下的（`1e999`、`1e-999`）不收
+fn number(text: &str) -> Option<Dec> {
+    let float: f64 = text.parse().ok()?;
+    let exact = Dec::parse(text)?;
+    let zero = exact.digits == "0";
+    if !float.is_finite() || (float == 0.0 && !zero) {
+        return None;
+    }
+    Some(if zero { Dec::new(false, "0", 0) } else { exact })
 }
 
 fn valid_key(key: &str) -> bool {
@@ -262,24 +266,26 @@ fn valid_key(key: &str) -> bool {
 pub(super) fn parse(bytes: &[u8]) -> Result<Metrics, Vec<(usize, String)>> {
     let text = std::str::from_utf8(bytes).map_err(|_| vec![(0, "数据文件不是 UTF-8。".to_string())])?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let json: Json = serde_json::from_str(text).map_err(|e| {
-        vec![(e.line(), "数据文件不是完整的 JSON（NaN、Infinity 和超出范围的数也不收）。".to_string())]
+    serde_json::from_str::<IgnoredAny>(text).map_err(|e| {
+        vec![(e.line(), "数据文件不是完整的 JSON（NaN、Infinity 也不收）。".to_string())]
     })?;
-    let Json::Map(top) = json else {
+    // 切出来的一段在 `text` 里：看它从哪开始就知道在第几行
+    let line = |raw: &RawValue| line_at(text, raw.get().as_ptr() as usize - text.as_ptr() as usize);
+    let Json::Map(top) = Json::open(text) else {
         return Err(vec![(1, "数据文件的最外层要是一个对象。".into())]);
     };
     let mut bad = Vec::new();
     let mut metrics = None;
     let mut schema = false;
-    for (name, value) in top {
-        match (name.as_str(), value) {
-            ("schema", Json::Num(n)) if !schema && n.as_u64() == Some(1) => schema = true,
+    for (name, raw) in top {
+        match (name.as_str(), Json::open(raw.get())) {
+            ("schema", Json::Num("1")) if !schema => schema = true,
             ("schema", _) => {
-                bad.push((key_line(text, "schema", 0), "schema 只认一个 1。".into()));
+                bad.push((line(raw), "schema 只认一个 1。".into()));
                 schema = true;
             }
             ("metrics", Json::Map(entries)) if metrics.is_none() => metrics = Some(entries),
-            ("metrics", _) => bad.push((key_line(text, "metrics", 0), "metrics 要是一个对象，只写一处。".into())),
+            ("metrics", _) => bad.push((line(raw), "metrics 要是一个对象，只写一处。".into())),
             _ => {}
         }
     }
@@ -287,34 +293,34 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Metrics, Vec<(usize, String)>> {
         bad.push((0, "数据文件缺少 schema，写 \"schema\": 1。".into()));
     }
     let mut out = Metrics::new();
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
     match metrics {
         None if bad.is_empty() => bad.push((0, "数据文件缺少 metrics。".into())),
         None => {}
-        Some(entries) => for (key, value) in entries {
-            let nth = seen.entry(key.clone()).or_default();
-            let line = key_line(text, &key, *nth);
-            *nth += 1;
-            if *nth > 1 {
-                bad.push((line, format!("键「{key}」重复。")));
+        Some(entries) => for (key, raw) in entries {
+            if !seen.insert(key.clone()) {
+                bad.push((line(raw), format!("键「{key}」重复。")));
                 continue;
             }
             if !valid_key(&key) {
-                bad.push((line, format!("键「{key}」写法不对：用小写英文、数字、下划线，点分，每段以字母或数字开头。")));
+                bad.push((line(raw), format!("键「{key}」写法不对：用小写英文、数字、下划线，点分，每段以字母或数字开头。")));
                 continue;
             }
-            match metric(&key, value) {
+            match metric(&key, Json::open(raw.get())) {
                 Ok(metric) => {
                     out.insert(key, metric);
                 }
-                Err(messages) => bad.extend(messages.into_iter().map(|m| (line, format!("键「{key}」：{m}")))),
+                Err(messages) => {
+                    let line = line(raw);
+                    bad.extend(messages.into_iter().map(|m| (line, format!("键「{key}」：{m}"))));
+                }
             }
         },
     }
     if bad.is_empty() { Ok(out) } else { Err(bad) }
 }
 
-fn metric(key: &str, value: Json) -> Result<Metric, Vec<String>> {
+fn metric(key: &str, value: Json<'_>) -> Result<Metric, Vec<String>> {
     let Json::Map(fields) = value else { return Err(vec!["要是一个对象，至少写 value。".into()]) };
     let mut bad = Vec::new();
     let mut seen = BTreeSet::new();
@@ -325,8 +331,11 @@ fn metric(key: &str, value: Json) -> Result<Metric, Vec<String>> {
             bad.push(format!("{name} 重复。"));
             continue;
         }
-        match (name.as_str(), field) {
-            ("value", Json::Num(n)) => value = n.as_f64().filter(|v| v.is_finite()).and_then(|_| Dec::parse(&n.to_string())),
+        match (name.as_str(), Json::open(field.get())) {
+            ("value", Json::Num(n)) => match number(n) {
+                Some(n) => value = Some(n),
+                None => bad.push("value 超出范围。".into()),
+            },
             ("value", _) => bad.push("value 要是数。".into()),
             ("format", Json::Str(s)) => match s.as_str() {
                 "number" => format = Format::Number,
@@ -336,13 +345,13 @@ fn metric(key: &str, value: Json) -> Result<Metric, Vec<String>> {
                 _ => bad.push("format 只有 number、grouped、percent、p。".into()),
             },
             ("format", _) => bad.push("format 只有 number、grouped、percent、p。".into()),
-            ("decimals", Json::Num(n)) if n.as_u64().is_some_and(|n| n <= MAX_DECIMALS) => decimals = n.as_u64().map(|n| n as usize),
+            ("decimals", Json::Num(n)) if n.parse().is_ok_and(|n: u64| n <= MAX_DECIMALS) => decimals = n.parse().ok(),
             ("decimals", _) => bad.push(format!("decimals 要是 0 到 {MAX_DECIMALS} 的整数。")),
             ("unit", Json::Str(s)) if !s.contains(|c: char| c.is_control()) => unit = s,
             ("unit", _) => bad.push("unit 要是一行文字。".into()),
             ("label", Json::Str(s)) => label = s,
             ("aliases", Json::List(list)) => for alias in list {
-                match alias {
+                match Json::open(alias.get()) {
                     Json::Str(s) => aliases.push(s),
                     _ => bad.push("aliases 里每一项要是文字。".into()),
                 }
@@ -394,7 +403,7 @@ fn split(raw: &str) -> Option<(&str, bool)> {
     valid_key(key).then_some((key, bare))
 }
 
-/// 解析 Markdown 之前把占位符里的竖线（连同 `\|`）、下划线换成等长的大写字母：竖线会切开表格，下划线会被当成强调。
+/// 解析 Markdown 之前把占位符里的竖线（连同 `\|`）、下划线换成等长的字母：竖线会切开表格，下划线会被当成强调。
 /// 换成的字母在这一篇的占位符里都没有出现，所以能照原样换回；字节偏移、行号不变
 pub(super) struct Masked<'a> {
     pub(super) text: Cow<'a, str>,
@@ -410,7 +419,7 @@ impl<'a> Masked<'a> {
         if !hits.iter().any(|m| m.as_str().contains(['|', '_'])) {
             return plain;
         }
-        let mut free = ('A'..='Z').filter(|c| !hits.iter().any(|m| m.as_str().contains(*c)));
+        let mut free = ('A'..='Z').chain('a'..='z').chain('0'..='9').filter(|c| !hits.iter().any(|m| m.as_str().contains(*c)));
         let (Some(pipe), Some(slash), Some(low)) = (free.next(), free.next(), free.next()) else { return plain };
         let text = LIKE.replace_all(md, |m: &regex::Captures<'_>| {
             m[0].replace("\\|", &format!("{slash}{pipe}")).replace('|', &pipe.to_string()).replace('_', &low.to_string())
@@ -478,13 +487,15 @@ pub(super) struct Filler<'a> {
 /// 相邻的文字事件合成一段：花括号、方括号可能单独成事件
 pub(super) fn text_runs(events: &[(Event<'_>, Range<usize>)]) -> Vec<Range<usize>> {
     let mut runs: Vec<Range<usize>> = Vec::new();
-    let mut code = false;
-    let mut joined = false;
+    let (mut code, mut address, mut joined) = (false, false, false);
     for (event, span) in events {
         match event {
             Event::Start(Tag::CodeBlock(_)) => code = true,
             Event::End(TagEnd::CodeBlock) => code = false,
-            Event::Text(_) if !code => {
+            // `<https://…>`：显示的字就是地址
+            Event::Start(Tag::Link { link_type: LinkType::Autolink | LinkType::Email, .. }) => address = true,
+            Event::End(TagEnd::Link) => address = false,
+            Event::Text(_) if !code && !address => {
                 match runs.last_mut().filter(|last| joined && last.end == span.start) {
                     Some(last) => last.end = span.end,
                     None => runs.push(span.clone()),
@@ -519,7 +530,7 @@ impl<'a> Filler<'a> {
             if !text.contains("{{") {
                 continue;
             }
-            let cites: Vec<_> = CITE.find_iter(text).map(|m| m.range()).collect();
+            let cites: Vec<_> = CITE.find_iter(text).map(|m| m.range()).filter(|cite| !escaped(&md.text, run.start + cite.start)).collect();
             let hits: Vec<_> = LIKE.find_iter(text).map(|m| m.range()).collect();
             for at in START.find_iter(text).map(|m| m.start()) {
                 if !hits.iter().any(|hit| hit.start == at) && !escaped(&md.text, run.start + at) {
@@ -645,6 +656,11 @@ mod tests {
             (r#"{"value": 0.001, "format": "p"}"#, "= 0.001", "0.001"),
             (r#"{"value": 0, "format": "p", "decimals": 2}"#, "< 0.01", "<0.01"),
             (r#"{"value": 1.0, "format": "p"}"#, "= 1.000", "1.000"),
+            // 浮点装不下的位数也照写的来
+            (r#"{"value": 1.00499999999999999, "decimals": 2}"#, "1.00", "1.00"),
+            (r#"{"value": 1.49999999999999999, "decimals": 0}"#, "1", "1"),
+            (r#"{"value": 12345678901234567890123}"#, "12345678901234567890123", "12345678901234567890123"),
+            (r#"{"value": 0e999999999, "decimals": 1}"#, "0.0", "0.0"),
         ] {
             let metric = one(body);
             assert_eq!((metric.shown(false).as_str(), metric.shown(true).as_str()), (full, bare), "{body}");

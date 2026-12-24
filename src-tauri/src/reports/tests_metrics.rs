@@ -118,6 +118,15 @@ fn placeholders_are_filled_everywhere_but_code_math_and_links() {
     assert_eq!(data.filled.len(), 13, "{:?}", data.filled);
 }
 
+/// `<网址>` 显示的字就是地址，里面的不填；转义的方括号不是引用
+#[test]
+fn bare_addresses_stay_and_escaped_brackets_are_not_citations() {
+    let (_tmp, studio, _) = report("metrics-autolink", "# 一\n\n见 <https://example.com/{{m:income_mean}}>。\n\n\\[@示例, {{m:jobs.rate}}]\n");
+    let text = lines(&studio, &run(&studio)).join("\n");
+    assert!(text.contains("https://example.com/{{m:income_mean}}"), "{text}");
+    assert!(text.contains("[@示例, 5.34%]"), "{text}");
+}
+
 #[test]
 fn every_bad_placeholder_is_listed_and_nothing_is_written() {
     let (_tmp, studio, dir) = report("metrics-bad", "# 甲\n\n{{m:nope}} 和 {{m:jobs.rate|百分}}。\n\n| a |\n| --- |\n| {{m:gone.key|值}} |\n\n{{ m:half }}、{{m：half}}、{{m:half。\n\n{{m:fake}} [@a, {{m:half}}]\n");

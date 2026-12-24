@@ -98,6 +98,15 @@ impl Files {
     }
 }
 
+/// 新建的文件被忽略、不在快照里：撤销这一回时不会删，说一声
+fn stays_note(f: &Files, created: &[PathBuf]) -> String {
+    let names: Vec<String> = created.iter().filter(|p| f.unsnapped(p)).map(|p| f.rel(p)).collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    format!("\n（{} 在被忽略的位置，不在快照里：撤销这一回时不会删掉。）", names.join("、"))
+}
+
 /// 换掉了快照不拍的文件：接在结果后面的一句
 pub fn unsnapped_note(f: &Files, changed: &[PathBuf]) -> String {
     let names: Vec<String> = changed.iter().filter(|p| f.unsnapped(p)).map(|p| f.rel(p)).collect();
@@ -109,7 +118,7 @@ pub fn unsnapped_note(f: &Files, changed: &[PathBuf]) -> String {
 
 /// 引擎出的新文件写进项目（`engines::Said::outputs`）：`save_as` 写了就另存到那里（几份时当文件夹）；没写、原文件在项目里能改的
 /// 文件夹里、只出一份、后缀一样：换掉原文件；别的存进主文件夹（同名的已经有了加「 (2)」）。项目外的文件从不改。
-/// 没有 `source` 的（清单没标 `revises`：新建、对比、拆拼、整理图片这类）从不盖已有的文件，`save_as` 撞名也加「 (2)」
+/// 除了被改的那份原文件，从不盖已有的：`save_as` 撞上别的文件也加「 (2)」
 pub fn place(
     f: &Files,
     outputs: &[crate::engines::Output],
@@ -160,9 +169,13 @@ pub fn place(
     };
     for o in outputs {
         let (path, replace) = match save_as {
-            Some(raw) if outputs.len() == 1 => (unique(f.resolve_write(raw)?, &targets, source.is_none()), false),
+            Some(raw) if outputs.len() == 1 => {
+                let path = f.resolve_write(raw)?;
+                let replace = own == Some(path.as_path());
+                (unique(path, &targets, !replace), replace)
+            }
             Some(raw) => (
-                unique(f.resolve_write(&format!("{}/{}", raw.trim_end_matches('/'), clean(&o.filename)))?, &targets, source.is_none()),
+                unique(f.resolve_write(&format!("{}/{}", raw.trim_end_matches('/'), clean(&o.filename)))?, &targets, true),
                 false,
             ),
             None => match own {
@@ -174,15 +187,15 @@ pub fn place(
         };
         targets.push((path, replace));
     }
-    let mut replaced = Vec::new();
+    let (mut replaced, mut created) = (Vec::new(), Vec::new());
     for (path, _) in &targets {
         match path.symlink_metadata() {
             Ok(meta) if meta.is_file() => replaced.push(path.clone()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => created.push(path.clone()),
             _ => return Err(format!("{} 不是可写回的文件。", f.rel(path))),
         }
     }
-    let note = unsnapped_note(f, &replaced);
+    let note = unsnapped_note(f, &replaced) + &stays_note(f, &created);
     before_change(&replaced)?;
     let files = targets
         .iter()
@@ -431,7 +444,7 @@ mod tests {
         let (a, b) = (f.root.join("a.txt"), f.root.join("b.txt"));
         std::fs::write(&a, "原件").unwrap();
         let err = place(&f, &[out("a.txt", b"new"), out("b.txt", b"new")], Some(&a), Some("."), &|replaced| {
-            assert_eq!(replaced, std::slice::from_ref(&a));
+            assert!(replaced.is_empty(), "另存到文件夹里撞上原件：加「 (2)」");
             std::fs::write(&b, "站主刚存的文件").unwrap();
             Ok(())
         }).unwrap_err();
@@ -442,6 +455,21 @@ mod tests {
         assert!(err.contains("b.txt"));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "原件");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "站主刚存的文件");
+    }
+
+    /// `save_as` 只有写着被改的那份才换掉它；撞上别的文件另起名字。进了忽略位置的新文件说一声撤销不会删
+    #[test]
+    fn save_as_never_covers_another_file() {
+        let (_a, _b, f) = project("w-save-as");
+        let (src, other) = (f.root.join("a.docx"), f.root.join("别的.docx"));
+        std::fs::write(&src, "old").unwrap();
+        std::fs::write(&other, "别的").unwrap();
+        let ok = |_: &[PathBuf]| Ok(());
+        let (text, paths) = place(&f, &[out("a.docx", b"new")], Some(&src), Some("别的.docx"), &ok).unwrap();
+        assert!(paths == ["别的 (2).docx"] && !text.contains("换掉了原文件"), "{text}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "别的");
+        let (text, paths) = place(&f, &[out("a.docx", b"new")], Some(&src), Some("a.docx"), &ok).unwrap();
+        assert!(paths == ["a.docx"] && text.contains("换掉了原文件") && std::fs::read(&src).unwrap() == b"new", "{text}");
     }
 
     #[test]

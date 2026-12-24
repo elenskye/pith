@@ -492,6 +492,7 @@ mod tests {
         let err = attachment_kept(&files, &json!({"file":"ATT-1"}), &said(&inside, None)).unwrap_err();
         assert!(err.contains("ATT-1 只读") && err.contains("`sub/a.txt`"), "{err}");
         assert!(attachment_kept(&files, &json!({"file":"ATT-1"}), &said(&inside, Some("c.txt"))).is_ok());
+        assert!(attachment_kept(&files, &json!({"file":"ATT-1"}), &said(&inside, Some("sub/a.txt"))).is_err(), "save_as 写着原件也不行");
         assert!(attachment_kept(&files, &json!({"file":"sub/a.txt"}), &said(&inside, None)).is_ok());
         let mut out = said(&outside, None);
         out.outputs[0].filename = "b.txt".into();

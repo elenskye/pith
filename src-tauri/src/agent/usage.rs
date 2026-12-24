@@ -507,6 +507,14 @@ impl Ledger {
             .filter(|(_, l)| !l.trim().is_empty())
             .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("用量账本第 {} 行读不懂（{}）：{e}", i + 1, self.path.display())))
             .collect::<Result<_, _>>()?;
+        // `Book::entries` 读不了时交回空的：在、却打不开的先报错，不当没花过
+        for path in self.engine.iter().filter_map(|b| b.book.path()) {
+            if let Err(e) = std::fs::File::open(path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("无法读引擎的用量账本 {}：{e}", path.display()));
+            }
+        }
         let engine = self.engine_calls();
         if !engine.is_empty() {
             calls.extend(engine);

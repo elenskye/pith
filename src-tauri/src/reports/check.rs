@@ -161,7 +161,15 @@ fn outdated(dir: &std::path::Path, name: &str, data: &Data, findings: &mut Vec<F
     };
     // 站主另存的那版没有记录：数是从更低的那一版来的
     let entry = record.versions.iter().filter(|entry| entry.version <= latest).max_by_key(|entry| entry.version)?;
-    let used = entry.data.as_ref()?;
+    let Some(used) = entry.data.as_ref() else {
+        if data.ready().is_some() {
+            notices.push(format!("v{latest} 没记下排版时用的数据，没法比是不是旧的。"));
+        }
+        return None;
+    };
+    if entry.version < latest {
+        notices.push(format!("v{latest} 是另存的，照 v{} 用的数据比。", entry.version));
+    }
     let Some(now) = data.ready() else {
         if matches!(data, Data::None) {
             notices.push(format!("v{latest} 排版时用了数据 {}，现在大纲里没写。", used.path));

@@ -14,12 +14,15 @@
 //! - **张冠李戴** `swapped`：对得上甲、够独特，而名字和它之间只有「为、是、约、达到」这类字（表格里是另一头没有别的限定），说的是乙。
 //! - **抄错** `miscopied`：说的是乙、对不上任何指标、单位说得通，并且下面有一条：
 //!   换了相邻两位（三位以上有效数字）或只差一位（四位以上）；
-//!   或名字和它之间只有「为、是」这类字，名字前面没有别的限定（「男性失业率」不算失业率），句子里没有年份，不止一位数。
+//!   或 p 的不等式和实际的 p 值反着；或名字和它之间只有「为、是」这类字，名字前面没有别的限定（「男性失业率」不算失业率），句子里没有年份，不止一位数。
 //!   这句里已经有乙的占位符或对得上的数、这个数是范围的一头，都不报。
+//!
+//! 占位符填出来的数和稿子那个位置差了数量级的（表头写「亿元」、数据是元），只说对得上，不给照抄的写法。
 //!
 //! 有 `[@key]` 的句子多半在说别人的数字，只报「该绑没绑」。整个跳过：引用、代码、公式、引用块、网址，图表、公式、章节、页码、
 //! 列表的编号，年份和日期，「第 N」，比值、时刻，字母后面的数（`COVID-19`），表注里的星号说明，置信水平和显著性水平，「超过 5%」这类粗略的界。
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -36,6 +39,8 @@ use super::metrics::{Dec, Format, Mark, Masked, Metric, Metrics, marks};
 const REACH: usize = 30;
 /// 原文片段最多几个字
 const EXCERPT: usize = 60;
+/// 判断数前面是什么，最多往回看几个字：每个数都从段首扫起，长段落会慢成平方级
+const LOOK_BACK: usize = 48;
 
 macro_rules! regex {
     ($name:ident, $text:expr) => {
@@ -177,13 +182,14 @@ impl<'a> Names<'a> {
                 return false;
             }
             return match n.op {
-                '=' => e.metric.value.round(n.places) == n.value,
+                // `2.34e-2`：先挪到同一个指数
+                '=' => e.metric.value.shift(-n.scale).round(n.places) == n.value,
                 '<' => e.metric.shown(true).strip_prefix('<').and_then(Dec::parse)
-                    .is_some_and(|least| least.round(n.places.max(least.point as usize)) == n.value.round(n.places.max(least.point as usize))),
+                    .is_some_and(|least| least.cmp_abs(&n.value.shift(n.scale)) == Ordering::Equal),
                 _ => false,
             };
         }
-        if n.percent && !e.percent || (n.unit_clash(e) && !n.percent) {
+        if n.percent && (!e.percent || n.points != e.unit_is_points()) || (n.unit_clash(e) && !n.percent) {
             return false;
         }
         let value = e.metric.value.shift(e.scale - n.scale).round(n.places);
@@ -205,7 +211,7 @@ impl<'a> Names<'a> {
     /// 抄错的样子：换了相邻两位（三位以上有效数字），或只差一位（四位以上）。
     /// 三位的只差一位不算：上一年、别的组的数常常就差这么一点
     fn near(&self, n: &Number, e: &Entry<'_>) -> bool {
-        let shift = if e.metric.format == Format::P { 0 } else { e.scale - n.scale };
+        let shift = if e.metric.format == Format::P { -n.scale } else { e.scale - n.scale };
         let right = e.metric.value.shift(shift).round(n.places).digits;
         let (a, b) = (right.as_bytes(), n.value.digits.as_bytes());
         if a.len() != b.len() || n.sig < 3 {
@@ -238,8 +244,13 @@ impl<'a> Names<'a> {
 
 impl Entry<'_> {
     fn unit_is_points(&self) -> bool {
-        self.metric.unit.contains("百分点") || self.metric.unit.contains("point") || self.metric.unit.trim() == "pp"
+        is_points(self.metric.unit.trim())
     }
+}
+
+/// 单位说的是百分点，不是百分数
+fn is_points(unit: &str) -> bool {
+    unit.contains("百分点") || unit.contains("point") || unit == "pp"
 }
 
 /// 名字认不认大小写、两边留不留空格都不较真；太短的不认
@@ -410,7 +421,7 @@ struct Number {
     bare: bool,
     /// 前面说的是下降，正数可以对负值
     falling: bool,
-    /// 后面的字（去掉空格）
+    /// 后面紧跟着的几十个字（去掉空格）
     after: String,
 }
 
@@ -423,6 +434,11 @@ impl Number {
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric()
+}
+
+/// 末尾的几个字
+fn tail(text: &str) -> &str {
+    text.char_indices().rev().nth(LOOK_BACK - 1).map_or(text, |(at, _)| &text[at..])
 }
 
 regex!(MULTI, r"^\d+(?:\.\d+){2,}");
@@ -474,7 +490,7 @@ fn header_scale(header: &str) -> Option<(i32, bool)> {
 }
 
 /// 一段里要核对的数。`blocked`：引用、占位符、说到的指标名占的位置
-fn numbers(seg: &Seg, blocked: &[Range<usize>], header: Option<(i32, bool)>, header_p: bool) -> Vec<Number> {
+fn numbers(seg: &Seg, blocked: &[Range<usize>], header: Option<(i32, bool)>, header_points: bool, header_p: bool) -> Vec<Number> {
     let text = seg.text.as_str();
     let mut skips: Vec<Range<usize>> = SKIP.find_iter(text).map(|m| m.range()).collect();
     skips.extend(blocked.iter().cloned());
@@ -523,7 +539,7 @@ fn numbers(seg: &Seg, blocked: &[Range<usize>], header: Option<(i32, bool)>, hea
         let spaces = text[number_end..].len() - text[number_end..].trim_start().len();
         let (mut scale, mut percent, unit) = unit_scale(&text[number_end + spaces..]);
         let mut end = if unit > 0 { number_end + spaces + unit } else { number_end };
-        let points = unit > 0 && text[number_end + spaces..end].contains(['点', 'p']);
+        let mut points = unit > 0 && is_points(&text[number_end + spaces..end]);
         let own = unit > 0;
         if !own && before.trim_end().ends_with("百分之") {
             (scale, percent) = (-2, true);
@@ -537,7 +553,7 @@ fn numbers(seg: &Seg, blocked: &[Range<usize>], header: Option<(i32, bool)>, hea
         let glued = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
         // `COVID-19`、`R2`、`GPT-4.1`
         let in_word = glued(previous) || (matches!(previous, Some('-')) && glued(before[..before.len() - 1].chars().next_back()));
-        let label = !percent && LABEL_BEFORE.is_match(before);
+        let label = !percent && LABEL_BEFORE.is_match(tail(before));
         let chained = labelled.is_some_and(|last| LIST_SEP.is_match(&text[last..start])) && !percent && !own;
         if label || chained {
             labelled = Some(end);
@@ -554,12 +570,15 @@ fn numbers(seg: &Seg, blocked: &[Range<usize>], header: Option<(i32, bool)>, hea
         {
             continue;
         }
-        let sign = matches!(previous, Some('-' | '+')) && !before[..before.len() - 1].ends_with(|c: char| is_word(c) || matches!(c, '%' | ')' | '）' | ']'));
+        // 「系数为-0.12」是负号；「4.1%-6.2%」「3 月-5 月」是连接号
+        let sign = matches!(previous, Some('-' | '+'))
+            && !before[..before.len() - 1].ends_with(|c: char| c.is_ascii_alphanumeric() || "%)）]年月日号元万亿千百人个点章节".contains(c));
         value.neg = sign && previous == Some('-') && value.digits != "0";
         let sig = value.digits.trim_start_matches('0').len();
         let mut p = false;
         let mut op = '=';
-        if let Some(m) = P_BEFORE.captures(before).filter(|_| !percent) {
+        let near = tail(before);
+        if let Some(m) = P_BEFORE.captures(near).filter(|_| !percent) {
             p = true;
             op = match m.get(1).map_or("", |m| m.as_str()) {
                 "<" | "≤" | "小于" | "低于" => '<',
@@ -567,32 +586,42 @@ fn numbers(seg: &Seg, blocked: &[Range<usize>], header: Option<(i32, bool)>, hea
                 _ => '=',
             };
             // 表注里的星号说明：`*** p < 0.001`
-            let mark = &before[..m.get(0).map_or(0, |m| m.start())];
+            let mark = &near[..m.get(0).map_or(0, |m| m.start())];
             if op == '<' && (m[0].starts_with('*') || mark.trim_end().ends_with('*')) {
                 continue;
             }
         } else if header_p && out.is_empty() {
             p = true;
-            op = if before.trim_end().ends_with(['<', '≤']) { '<' } else { '=' };
+            op = match before.trim_end().chars().next_back() {
+                Some('<' | '≤') => '<',
+                Some('>' | '≥') => '>',
+                _ => '=',
+            };
         }
-        if !p && sig < 3 && (ROUGH_BEFORE.is_match(before) || ROUGH_AFTER.is_match(after)) {
+        if !p && sig < 3 && (ROUGH_BEFORE.is_match(tail(before)) || ROUGH_AFTER.is_match(after)) {
             continue;
         }
         let mut from_header = false;
         if !own && !percent && !p && let Some((s, pc)) = header {
             (scale, percent, from_header) = (s, pc, true);
+            points = header_points;
         }
         let after = after.trim_start();
+        // 只留一小段：每个数都存到段尾，长段落会占平方级的内存
+        let after = after.char_indices().nth(LOOK_BACK).map_or(after, |(at, _)| &after[..at]);
         const LOOSE: [&str; 14] = ["左右", "的", "和", "与", "且", "而", "到", "至", "上", "以", "并", "，", "。", "、"];
         let bare = !after.starts_with(is_word) || LOOSE.iter().any(|w| after.starts_with(w))
             || (after.starts_with(|c: char| c.is_ascii_alphabetic()) && text[end..].starts_with(' '));
         let stat = before.trim_end().ends_with('±') || after.starts_with('±') || intervals.iter().any(|r| r.start <= start && end <= r.end);
         let mut ranged = false;
         if let Some(last) = out.last_mut()
-            && RANGE_SEP.is_match(&text[last.range.end..start])
+            && let between = &text[last.range.end..start]
+            && (RANGE_SEP.is_match(between) || between.trim() == "±")
         {
-            (ranged, last.ranged) = (true, true);
-            // 「3.2–4.5%」：前一个跟着后一个的单位
+            if between.trim() != "±" {
+                (ranged, last.ranged) = (true, true);
+            }
+            // 「3.2–4.5%」「5.34 ± 0.12%」：前一个跟着后一个的单位
             if own && last.scale == 0 && !last.p && !last.percent {
                 (last.scale, last.percent, last.points) = (scale, percent, points);
                 (last.after, last.bare) = (after.into(), bare);
@@ -626,6 +655,16 @@ struct Said {
     simple: bool,
     /// 名字前面没有别的限定（「男性失业率」说的不是失业率）
     clean: bool,
+}
+
+/// 表格里读过一遍的一格
+struct Cell {
+    numbers: Vec<Number>,
+    /// 写了数或占位符
+    filled: bool,
+    /// 已经写对了的指标
+    settled: BTreeSet<usize>,
+    cited: bool,
 }
 
 struct Checker<'a, 'b> {
@@ -704,7 +743,7 @@ impl Checker<'_, '_> {
         let mentions: Vec<_> = self.names.mentions(text).into_iter()
             .filter(|(range, _)| !blocked.iter().any(|b| b.start < range.end && range.start < b.end)).collect();
         blocked.extend(mentions.iter().map(|(range, _)| range.clone()));
-        let numbers = numbers(seg, &blocked, None, false);
+        let numbers = numbers(seg, &blocked, None, false, false);
         for sentence in sentences(text) {
             let within = |range: &Range<usize>| sentence.start <= range.start && range.start < sentence.end;
             let here: Vec<&Number> = numbers.iter().filter(|n| within(&n.range)).collect();
@@ -717,23 +756,26 @@ impl Checker<'_, '_> {
             let dated = YEAR.is_match(&text[sentence.clone()]);
             let in_order = IN_ORDER.is_match(&text[sentence.clone()]);
             let named: BTreeSet<usize> = said.iter().flat_map(|(_, ids)| ids).copied().collect();
-            // 这句里已经写对了的指标
-            let mut settled: BTreeSet<usize> = here.iter().flat_map(|n| self.names.agreeing(n)).collect();
+            let subjects: Vec<Option<Said>> = here.iter().enumerate().map(|(i, n)| if in_order && said.len() > 1 {
+                // 「甲和乙分别为 1 和 2」：几个名字对几个数，照顺序
+                (said.len() == here.len() && filled.is_empty() && said.iter().all(|(m, _)| m.end <= here[0].range.start))
+                    .then(|| Said { ids: said[i].1.clone(), simple: true, clean: true })
+            } else {
+                // 一个名字「分别为」几个数：说的是几个组
+                subject(text, sentence.start, n, &said, &here, &filled).map(|s| Said { clean: s.clean && !in_order, ..s })
+            }).collect();
+            // 这句里已经写对了的指标：说的就是它，或没说是谁
+            let mut settled: BTreeSet<usize> = here.iter().zip(&subjects).flat_map(|(n, subject)| {
+                self.names.agreeing(n).into_iter().filter(|id| subject.as_ref().is_none_or(|s| s.ids.contains(id))).collect::<Vec<_>>()
+            }).collect();
             settled.extend((0..self.names.entries.len()).filter(|&id| filled.iter().any(|(_, key)| *key == self.names.metric(id).key)));
             // 「*** p < 0.001，** p < 0.01」：显著性的说明
             let legend = here.iter().filter(|n| n.op == '<').count() > 1;
-            for (i, n) in here.iter().enumerate() {
-                if legend && n.op == '<' {
+            for (n, subject) in here.iter().zip(&subjects) {
+                let named_p = subject.as_ref().is_some_and(|s| s.ids.iter().any(|&id| self.names.metric(id).format == Format::P));
+                if legend && n.op == '<' && !named_p {
                     continue;
                 }
-                let subject = if in_order && said.len() > 1 {
-                    // 「甲和乙分别为 1 和 2」：几个名字对几个数，照顺序
-                    (said.len() == here.len() && filled.is_empty() && said.iter().all(|(m, _)| m.end <= here[0].range.start))
-                        .then(|| Said { ids: said[i].1.clone(), simple: true, clean: true })
-                } else {
-                    // 一个名字「分别为」几个数：说的是几个组
-                    subject(text, sentence.start, n, &said, &here, &filled).map(|s| Said { clean: s.clean && !in_order, ..s })
-                };
                 let excerpt = || {
                     let range = self.span(seg, sentence.clone());
                     clip_at(self.md.raw(range.clone()), seg.source(n.range.start) - range.start)
@@ -749,6 +791,10 @@ impl Checker<'_, '_> {
     fn table(&mut self, table: &Table) {
         let empty = Seg::default();
         let wide = table.rows.iter().map(Vec::len).max().unwrap_or(0) > 1;
+        // 每格先读一遍：核对一格要看同行同列别的格子
+        let grid: Vec<Vec<Cell>> = table.rows.iter().enumerate().map(|(r, row)| if r == 0 { Vec::new() } else {
+            row.iter().enumerate().map(|(c, seg)| self.read(seg, if wide { &row[0] } else { &empty }, table.rows[0].get(c).unwrap_or(&empty))).collect()
+        }).collect();
         for (r, row) in table.rows.iter().enumerate() {
             for (c, cell) in row.iter().enumerate() {
                 let own = !self.names.mentions(&cell.text).is_empty();
@@ -758,25 +804,30 @@ impl Checker<'_, '_> {
                 }
                 let side = if wide { &row[0] } else { &empty };
                 let top = table.rows[0].get(c).unwrap_or(&empty);
-                self.cell(table, (r, c), cell, side, top);
+                self.cell(&grid, (r, c), cell, side, top);
             }
         }
     }
 
-    fn cell(&mut self, table: &Table, (r, c): (usize, usize), cell: &Seg, side: &Seg, top: &Seg) {
+    fn read(&self, seg: &Seg, side: &Seg, top: &Seg) -> Cell {
         let (side, top) = (side.text.trim(), top.text.trim());
-        let read = |seg: &Seg, side: &str, top: &str| {
-            let (cites, marks) = self.blocked(&seg.text);
-            let blocked: Vec<_> = cites.iter().cloned().chain(marks.iter().map(|(r, _)| r.clone())).collect();
-            let header_p = P_HEADER.is_match(top) || P_HEADER.is_match(side);
-            let scale = header_scale(top).or_else(|| header_scale(side));
-            (numbers(seg, &blocked, scale, header_p), marks, !cites.is_empty())
-        };
-        let (numbers, _, cited) = read(cell, side, top);
+        let (cites, marks) = self.blocked(&seg.text);
+        let blocked: Vec<_> = cites.iter().cloned().chain(marks.iter().map(|(r, _)| r.clone())).collect();
+        let header_p = P_HEADER.is_match(top) || P_HEADER.is_match(side);
+        let (scale, unit) = header_scale(top).map(|s| (Some(s), top)).unwrap_or_else(|| (header_scale(side), side));
+        let numbers = numbers(seg, &blocked, scale, unit.contains("百分点"), header_p);
+        let mut settled = numbers.first().map(|n| self.names.agreeing(n)).unwrap_or_default();
+        settled.extend((0..self.names.entries.len()).filter(|&id| marks.iter().any(|(_, key)| *key == self.names.metric(id).key)));
+        Cell { filled: !numbers.is_empty() || !marks.is_empty(), settled, cited: !cites.is_empty(), numbers }
+    }
+
+    fn cell(&mut self, grid: &[Vec<Cell>], (r, c): (usize, usize), cell: &Seg, side: &Seg, top: &Seg) {
+        let (side, top) = (side.text.trim(), top.text.trim());
+        let Cell { numbers, cited, .. } = &grid[r][c];
         if numbers.is_empty() {
             return;
         }
-        let cited = cited || CITE.is_match(side) || CITE.is_match(top);
+        let cited = *cited || CITE.is_match(side) || CITE.is_match(top);
         let ids = |text: &str| -> BTreeSet<usize> { self.names.mentions(text).into_iter().flat_map(|(_, ids)| ids).collect() };
         let (by_side, by_top) = (ids(side), ids(top));
         // 「教育年限」那一行、「标准误」那一列，合起来是「教育年限的标准误」
@@ -807,18 +858,11 @@ impl Checker<'_, '_> {
         // 同一行（名字在行头）或同一列（名字在表头）里别的格子已经写对了的指标，和那里一共几个数
         let mut settled = BTreeSet::new();
         let mut rivals = 0;
-        for (i, row) in table.rows.iter().enumerate().skip(1) {
-            for (j, other) in row.iter().enumerate().skip(1) {
-                let along = (i == r && !by_side.is_empty()) || (j == c && !by_top.is_empty());
-                if !along || (i, j) == (r, c) {
-                    continue;
-                }
-                let head = table.rows[0].get(j).map_or("", |seg| seg.text.trim());
-                let (found, marks, _) = read(other, row[0].text.trim(), head);
-                rivals += usize::from(!found.is_empty() || !marks.is_empty());
-                settled.extend(found.first().map(|n| self.names.agreeing(n)).unwrap_or_default());
-                settled.extend((0..self.names.entries.len()).filter(|&id| marks.iter().any(|(_, key)| *key == self.names.metric(id).key)));
-            }
+        let row = grid[r].iter().enumerate().skip(1).filter(|&(j, _)| j != c && !by_side.is_empty()).map(|(_, cell)| cell);
+        let column = grid.iter().enumerate().filter(|&(i, _)| i != r && c > 0 && !by_top.is_empty()).filter_map(|(_, row)| row.get(c));
+        for other in row.chain(column) {
+            rivals += usize::from(other.filled);
+            settled.extend(&other.settled);
         }
         let named = ids.clone();
         let mut found = Vec::new();
@@ -846,13 +890,23 @@ impl Checker<'_, '_> {
         let agreeing = names.agreeing(n);
         let strong: BTreeSet<usize> = agreeing.iter().copied().filter(|&id| {
             // `p < 0.001` 到处都是：只有一个指标是它才说
-            names.distinctive(n, &names.entries[id]) && !(n.op == '<' && agreeing.len() > 1)
+            let e = &names.entries[id];
+            // 没写百分号的小数和百分数指标碰巧一样，要有名字才认
+            names.distinctive(n, e) && !(n.op == '<' && agreeing.len() > 1) && (!e.percent || n.percent)
         }).collect();
         let pick = |ids: BTreeSet<usize>| (!ids.is_empty()).then_some(("unbound", ids, None));
         if let Some(said) = said {
-            let hit: BTreeSet<usize> = agreeing.intersection(&said.ids).copied().collect();
+            // `Sample size in 2023`：是年份，不是样本量
+            let hit: BTreeSet<usize> = agreeing.intersection(&said.ids).copied().filter(|_| !n.year || said.simple).collect();
             if !hit.is_empty() {
                 return pick(hit);
+            }
+            // 「p < 0.05」是在说显著，不是在抄数：和实际的 p 值反着才算抄错
+            if n.op != '=' && said.ids.iter().any(|&id| names.metric(id).format == Format::P) {
+                let bound = n.value.shift(n.scale);
+                let against = if n.op == '<' { Ordering::Greater } else { Ordering::Less };
+                let wrong: BTreeSet<usize> = said.ids.iter().copied().filter(|&id| names.metric(id).value.cmp_abs(&bound) == against).collect();
+                return (!cited && !dated && said.simple && said.clean && said.ids.len() == 1 && !wrong.is_empty()).then_some(("miscopied", wrong, None));
             }
             if !strong.is_empty() {
                 if !cited && (said.simple || !strict) && let Some(&owner) = strong.first() {
@@ -860,8 +914,7 @@ impl Checker<'_, '_> {
                 }
                 return pick(strong);
             }
-            // 「p < 0.05」是在说显著，不是在抄数：真比它大才算抄错
-            if n.p && n.op != '=' {
+            if n.op != '=' {
                 return None;
             }
             let wrong: BTreeSet<usize> = said.ids.iter().copied().filter(|&id| {
@@ -892,10 +945,16 @@ impl Checker<'_, '_> {
         if n.value.neg {
             written.insert(0, '-');
         }
+        if n.p && n.op != '=' {
+            written = format!("{} {written}", n.op);
+        }
         // 稿子里单位不在数后面（写在表头、省了）的，用不带单位的那种
         let has_unit = entry.percent || !metric.unit.trim().is_empty() || metric.format == Format::P;
         let unit_here = !n.from_header && (n.percent || (!entry.unit.is_empty() && n.after.starts_with(&entry.unit)));
         let bare = has_unit && !unit_here && !(n.p && !self.in_cell(seg));
+        // 填出来的数带的数量级，和这个位置的（表头写了「亿元」「%」）对不上：照抄会差出几个零
+        let filled = if !bare { 0 } else if metric.format == Format::Percent { -2 } else { entry.scale };
+        let fits = n.p || filled == if n.from_header { n.scale } else { 0 };
         let write = format!("{{{{m:{}{}}}}}", metric.key, if bare { "|值" } else { "" });
         let write = if n.p && !bare { format!("p {write}") } else { write };
         let shown = metric.shown(bare);
@@ -906,6 +965,7 @@ impl Checker<'_, '_> {
         let mut message = match (kind, owner) {
             ("swapped", Some(owner)) => format!("「{written}」是{}的值，这里说的是{}，它是 {shown}。", name(owner), name(id)),
             ("miscopied", _) => format!("这里说的是{}，它是 {shown}，写成了「{written}」。", name(id)),
+            _ if !fits => format!("「{written}」和{}对得上，可占位符在这里填出来是「{shown}」，差了数量级：在脚本里把它的单位换成稿子用的，再写占位符。", name(id)),
             _ if written.replace(' ', "") == shown.replace(' ', "") => format!("「{written}」和{}对得上，写成 {write}。", name(id)),
             _ => format!("「{written}」和{}对得上，写成 {write}，填出来是「{shown}」。", name(id)),
         };
@@ -918,7 +978,7 @@ impl Checker<'_, '_> {
         }
         (at, Finding {
             kind, file: self.file.into(), line: line_at(&self.md.text, at), excerpt, message,
-            key: Some(metric.key.clone()), expect: Some(shown), write: (!metric.simulated).then_some(write),
+            key: Some(metric.key.clone()), expect: Some(shown), write: (!metric.simulated && fits).then_some(write),
         })
     }
 
@@ -929,7 +989,7 @@ impl Checker<'_, '_> {
 }
 
 regex!(ABBREVIATION, r"(?i)\b(?:pp?|e\.g|i\.e|figs?|eqs?|no|vs|al|cf|sec|ch|vol)$");
-regex!(YEAR, r"(?:1[5-9]|20)\d{2}");
+regex!(YEAR, r"(?:^|[^\d.,])(?:1[5-9]|20)\d{2}(?:$|[^\d.,]|[.,](?:\D|$))");
 regex!(P_HEADER, r"(?i)^p\s*(?:值|[- ]?values?)?$");
 regex!(HEADER_UNIT, r"\s+|（[^（）]*）|\([^()]*\)");
 regex!(PLAIN_HEADER, r"(?i)^(?:数值|值|估计值|结果|取值|均值|合计|总体|全样本|本文|全国|value|values|estimate|result|results|mean|total|all|)$");
@@ -950,9 +1010,9 @@ fn subject(
     if let Some((m, ids)) = before
         && clear(m.end..n.range.start)
     {
-        let gap = text[m.end..n.range.start].trim_end_matches(['-', '+', '<', '>', '≤', '≥']);
+        let gap = text[m.end..n.range.start].trim_end_matches([' ', '-', '+', '<', '>', '≤', '≥']);
         if gap.chars().count() <= REACH {
-            return Some(Said { ids: ids.clone(), simple: SIMPLE_GAP.is_match(gap), clean: CLEAN.is_match(&text[start..m.start]) });
+            return Some(Said { ids: ids.clone(), simple: SIMPLE_GAP.is_match(gap), clean: CLEAN.is_match(tail(&text[start..m.start])) });
         }
     }
     let (m, ids) = said.iter().find(|(m, _)| m.start >= n.range.end)?;
@@ -1159,13 +1219,59 @@ mod tests {
         }
     }
 
+    /// 单位、正负、不等式：审查时找出来的
+    #[test]
+    fn units_signs_and_bounds() {
+        each(&[
+            // 负号紧挨着汉字
+            ("教育年限为-0.087。", &["miscopied reg.edu {{m:reg.edu}}"]),
+            ("降幅为-12.7%。", &["unbound trend.drop {{m:trend.drop}}"]),
+            // 没说是谁的小数碰巧等于一个比例；没写百分号的，不给会差一百倍的写法
+            ("相关系数为 0.0534。", &[]),
+            ("失业率为 0.0534。", &["unbound jobs.rate "]),
+            // 百分数不是百分点
+            ("城乡差距为 3.42%。", &[]),
+            ("城乡差距为 3.42 个百分点。", &["unbound jobs.gap {{m:jobs.gap}}"]),
+            ("失业率为 5.34 percent。", &["unbound jobs.rate {{m:jobs.rate}}"]),
+            // p 值
+            ("教育年限的 p 值为 2.34e-2。", &["unbound reg.edu_p p {{m:reg.edu_p}}"]),
+            ("教育年限的 p 值 < 0.001。", &["miscopied reg.edu_p p {{m:reg.edu_p}}"]),
+            ("教育年限的 p 值 > 0.05。", &["miscopied reg.edu_p p {{m:reg.edu_p}}"]),
+            ("教育年限的 p 值 < 0.05，性别的 p 值 < 0.01。", &[]),
+            ("教育年限的 p 值 < 0.001，性别的 p 值 < 0.01。", &["miscopied reg.edu_p p {{m:reg.edu_p}}"]),
+            // ± 两边共用单位
+            ("失业率为 5.34 ± 0.12%。", &["unbound jobs.rate {{m:jobs.rate}}"]),
+            // 后一个数碰巧是失业率的值，不能盖住前面抄错的
+            ("失业率为 7.1%，劳动参与率为 5.34%。", &["miscopied jobs.rate {{m:jobs.rate}}", "swapped jobs.part {{m:jobs.part}}"]),
+            // 小数里的 2021 不是年份
+            ("教育年限为 0.2021。", &["miscopied reg.edu {{m:reg.edu}}"]),
+        ]);
+    }
+
+    /// 大表格、长段落不能越查越慢
+    #[test]
+    fn long_chapters_stay_quick() {
+        let row = "| 甲县 | 5.12 | 48,210 | 0.081 | 3.1 | 4.2 | 6.3 |\n";
+        let table = format!("| 地区 | 失业率（%） | 平均收入（元） | 教育年限 | 甲 | 乙 | 丙 |\n| --- | --- | --- | --- | --- | --- | --- |\n{}", row.repeat(400));
+        let text = "其他地方的比例是 7.12%，比上一年高 3.31，和平均收入没有关系，".repeat(400);
+        for (name, md) in [("表", table), ("段", text)] {
+            let started = std::time::Instant::now();
+            look(&md);
+            eprintln!("{name} {:?}", started.elapsed());
+            assert!(started.elapsed().as_secs() < 5, "{name} {:?}", started.elapsed());
+        }
+    }
+
     #[test]
     fn tables_read_both_headers() {
         each(&[
             ("| 指标 | 值 |\n| --- | --- |\n| 失业率 | 5.43% |\n| 样本量 | 12,873 |\n| 平均收入（元） | 52,341 |",
                 &["miscopied jobs.rate {{m:jobs.rate}}", "unbound sample.n {{m:sample.n}}", "unbound income.mean {{m:income.mean|值}}"]),
             ("| 地区 | 失业率（%） | 总收入（亿元） |\n| --- | --- | --- |\n| 全市 | 5.34 | 12.86 |",
-                &["unbound jobs.rate {{m:jobs.rate|值}}", "unbound income.total {{m:income.total}}"]),
+                &["unbound jobs.rate {{m:jobs.rate|值}}", "unbound income.total "]),
+            // 数据是元、表头是万元：照抄会大一万倍，不给写法
+            ("| 地区 | 平均收入（万元） |\n| --- | --- |\n| 全市 | 5.23 |", &["unbound income.mean "]),
+            ("| 变量 | p 值 |\n| --- | --- |\n| 教育年限 | > 0.05 |", &["miscopied reg.edu_p {{m:reg.edu_p|值}}"]),
             ("| 变量 | 系数 | 标准误 | p 值 |\n| --- | --- | --- | --- |\n| 教育年限 | 0.087 | 0.012 | 0.023 |",
                 &["unbound reg.edu {{m:reg.edu}}", "unbound reg.edu_se {{m:reg.edu_se}}", "unbound reg.edu_p {{m:reg.edu_p|值}}"]),
             ("| 变量 | 系数 | p |\n| --- | --- | --- |\n| 性别 | 0.51 | <0.001 |", &["unbound reg.sex_p {{m:reg.sex_p|值}}"]),

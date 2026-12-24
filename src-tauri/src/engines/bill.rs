@@ -1,6 +1,6 @@
 //! 花钱的引擎工具：先报价、占月上限、要问就问，再带着同意的上限调。对话和 MCP 都走这里。
 
-use engine_core::call::{Quote, Zeroizing};
+use engine_core::call::{Quote, ToolError, Zeroizing};
 use engine_core::runtime::{Called, Context, Engine, Options, Quoted};
 use serde_json::Value;
 
@@ -77,6 +77,17 @@ pub(crate) fn what(name: &str, label: &str, quote: Option<&Quote>) -> String {
     }
 }
 
+/// 报错之前已经花掉的钱（美元）
+pub(crate) fn spent(e: &ToolError) -> f64 {
+    e.usage.iter().map(|usage| usage.usd).chain(e.extra_usage.iter().map(|usage| usage.usd)).sum()
+}
+
+/// 接在错误后面的一句：花过钱的说清楚
+pub(crate) fn spent_note(e: &ToolError) -> String {
+    let usd = spent(e);
+    if usd > 0.0 { format!("（这次已经花了约 ${usd:.3}。）") } else { String::new() }
+}
+
 /// 问站主：报价（报不出是 None）、为什么问
 type Ask<'a> = dyn Fn(Option<&Quote>, &str) -> Result<(), String> + 'a;
 
@@ -97,7 +108,8 @@ impl Bill<'_> {
     /// 交回做完的或引擎报的错（不会是 [`Called::Quote`]）。引擎返回前已记账，占着的额度到这时才放
     ///
     /// 每次都带着这次报价当上限（`max_usd`）：调的时候变贵、过了门槛，引擎一分不花交回来，按新价重占、重问。
-    /// `denied`（预占撞上别的进程）也没发请求，重来一次
+    /// `denied`（预占撞上别的进程）没发过请求的重来一次；已经花了一部分的（长录音转到一半，实际比报价贵）照实退回：
+    /// 再调一次就按剩下的重新报价、重新过门槛
     pub(crate) fn run(&self) -> Result<Called, String> {
         let mut agreed: Option<f64> = None;
         let mut denied = false;
@@ -120,13 +132,17 @@ impl Bill<'_> {
             if confirm && !agreed.zip(usd).is_some_and(|(a, n)| n <= a) {
                 (self.ask)(quote.as_ref(), why.as_deref().unwrap_or(""))?;
                 agreed = usd;
+                // 卡片放了太久，占着的额度过期了：重新报价、重占，答应过的价不重问
+                if _hold.as_ref().is_some_and(|hold| !hold.is_live().unwrap_or(false)) {
+                    continue;
+                }
             }
             if (self.cancelled)() {
                 return Err("已叫停，没有调、没花钱。".into());
             }
             match self.engine.call(self.name, self.input, self.context, &options(confirm, usd))? {
                 Called::Quote { .. } => continue,
-                Called::Failed(e) if e.kind == "denied" && !denied => denied = true,
+                Called::Failed(e) if e.kind == "denied" && !denied && spent(&e) == 0.0 => denied = true,
                 done => return Ok(done),
             }
         }

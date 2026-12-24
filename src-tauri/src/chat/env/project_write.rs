@@ -164,13 +164,17 @@ impl ChatEnv<'_> {
     }
 }
 
-/// 经 `ATT-n` 调的写工具没写 save_as、会换掉原件：原件在项目能改的地方就退回（附件只读），说清它在项目里的路径。
+/// 经 `ATT-n` 调的写工具会换掉原件（没写 save_as，或 save_as 就写着原件）：原件在项目能改的地方就退回（附件只读），说清它在项目里的路径。
 /// 原件在项目外的照旧另存进主文件夹（`project::write::place`）
 pub(crate) fn attachment_kept(f: &crate::project::read::Files, input: &Value, said: &crate::engines::Said) -> Result<(), String> {
     let Some(id) = input.get("file").and_then(Value::as_str).map(str::trim).filter(|id| id.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("ATT-"))) else { return Ok(()) };
-    let Some(src) = said.source.as_deref().filter(|_| said.save_as.is_none() && said.outputs.len() == 1) else { return Ok(()) };
+    let Some(src) = said.source.as_deref().filter(|_| said.outputs.len() == 1) else { return Ok(()) };
     let ext = |p: &std::path::Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
-    if src.is_file() && ext(src) == ext(std::path::Path::new(&said.outputs[0].filename))
+    let onto = match said.save_as.as_deref() {
+        Some(raw) => f.resolve_write(raw).is_ok_and(|p| p == src),
+        None => ext(src) == ext(std::path::Path::new(&said.outputs[0].filename)),
+    };
+    if src.is_file() && onto
         && f.resolve_write(&src.to_string_lossy()).is_ok_and(|p| p == src)
     {
         return Err(format!("{id} 只读；它是项目里的 `{}`，要改用这个路径。", f.rel(src)));

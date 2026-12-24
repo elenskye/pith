@@ -241,7 +241,7 @@ impl Caller<'_> {
 
 fn said(e: &ToolError, files: &[(String, PathBuf)]) -> String {
     let s = if e.hint.trim().is_empty() { e.message.clone() } else { format!("{}（{}）", e.message, e.hint) };
-    back_to_ids(&s, files)
+    back_to_ids(&s, files) + &super::bill::spent_note(e)
 }
 
 /// 引擎的附件名「page-12.jpg」里的页码

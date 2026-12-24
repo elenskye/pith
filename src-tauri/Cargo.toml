@@ -23,7 +23,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip：导图正本里的小数原样读写（3.2.0 第 8 期，Agent 改导图）
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 rusqlite = { version = "0.41", features = ["bundled", "backup", "session"] }
 getrandom = "0.3"
 tauri-plugin-dialog = "2"

@@ -193,6 +193,35 @@ fn denied_is_quoted_again_once() {
     assert_eq!(fake.calls().len(), 4, "只重来一次");
 }
 
+/// 转到一半发现比报价贵（`denied` 带着已花的钱）：不自动接着花，照实说花了多少
+#[test]
+fn an_overrun_is_not_retried() {
+    let over = json!({"error": {"kind": "denied", "message": "实际用量比报价多，剩下的没有发，请重新报价", "hint": "", "retry": false,
+        "usage": {"service": "bailian", "unit": "second", "units": 60.0, "usd": 0.4, "estimated": false}}});
+    let fake = Fake::new("bill-overrun").quote(1.0, false).reply(over, 1).reply(done("不该看到"), 0);
+    let Some(caller) = fake.caller(BOTH, None) else { return };
+    let e = cloud(&caller, json!({"file": "ATT-1"}), None).unwrap_err();
+    assert!(e.contains("比报价多") && e.contains("$0.400"), "{e}");
+    assert_eq!(fake.calls().len(), 2);
+}
+
+/// 花钱卡放得太久、占着的额度过期：重新报价、重占再调，答应过的价不重问
+#[test]
+fn a_hold_that_expired_behind_the_card_is_taken_again() {
+    let fake = Fake::new("bill-expired").quote(3.5, true).reply(done("转好了"), 0);
+    let Some(caller) = fake.caller(BOTH, Some(30.0)) else { return };
+    let held = fake.dir.join("agent/usage-held.jsonl");
+    let asked = RefCell::new(0);
+    let ask = |_: &AskCard| {
+        *asked.borrow_mut() += 1;
+        std::fs::write(&held, "").unwrap();
+        true
+    };
+    assert_eq!(cloud(&caller, json!({"file": "ATT-1"}), Some(&ask)).unwrap().text, "转好了");
+    assert_eq!(asked.into_inner(), 1);
+    assert_eq!(fake.calls().iter().filter(|c| c.contains("--quote-only")).count(), 2);
+}
+
 /// 说不清付没付的（`result_unknown`）：不自动重试，编号和引擎的话原样给模型
 #[test]
 fn an_unknown_result_is_never_retried() {

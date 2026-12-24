@@ -27,6 +27,7 @@ icon: chart
 
 ```python
 """把指标写进 outputs/metrics.json。先逐个 metric()，脚本最后 save()。"""
+import fcntl
 import json
 import math
 import os
@@ -35,13 +36,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-PATH = Path(__file__).resolve().parents[1] / "outputs" / "metrics.json"
+ROOT = Path(__file__).resolve().parents[1]
+PATH = ROOT / "outputs" / "metrics.json"
 KEY = re.compile(r"[a-z0-9][a-z0-9_]*(\.[a-z0-9][a-z0-9_]*)*")
+FIELDS = {"format": str, "decimals": int, "unit": str, "label": str, "aliases": list, "kind": str, "simulated": bool}
 _new = {}
 
 
 def metric(key, value, **fields):
-    """fields：format、decimals、unit、label、aliases、kind、simulated"""
+    """fields 见 FIELDS"""
     if not KEY.fullmatch(key):
         raise ValueError(f"键的写法不对：{key}")
     if key in _new:
@@ -49,21 +52,45 @@ def metric(key, value, **fields):
     value = value.item() if hasattr(value, "item") else value
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{key} 不是有限的数：{value!r}")
+    for name, field in fields.items():
+        if name not in FIELDS or type(field) is not FIELDS[name]:
+            raise ValueError(f"{key} 的 {name} 写法不对：{field!r}")
+    if fields.get("format", "number") not in ("number", "grouped", "percent", "p"):
+        raise ValueError(f"{key} 的 format 只有 number、grouped、percent、p")
+    if not 0 <= fields.get("decimals", 1) <= 12:
+        raise ValueError(f"{key} 的 decimals 要在 0 到 12 之间")
     _new[key] = {"value": value, **fields}
 
 
-def save(path=PATH, source=None):
-    """换掉这个脚本上次写的键，别的脚本写的不动。"""
-    source = source or Path(sys.argv[0]).name
+def _script():
+    """这个脚本相对 scripts/ 的路径：不同文件夹里的 run.py 分得开"""
+    path = Path(sys.argv[0]).resolve()
+    folder = ROOT / "scripts"
+    return path.relative_to(folder).as_posix() if folder in path.parents else path.name
+
+
+def save(path=PATH, was=None):
+    """换掉这个脚本上次写的键，别的脚本写的不动。脚本改过名：第一次写 save(was="旧名.py")。"""
     path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        # 几个脚本同时写：排队，不互相盖
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        _merge(path, _script(), was)
+    finally:
+        os.close(folder)
+    _new.clear()
+
+
+def _merge(path, source, was):
     data = json.loads(path.read_text("utf-8")) if path.exists() else {"schema": 1, "metrics": {}}
-    kept = {k: v for k, v in data["metrics"].items() if v.get("source") != source}
+    kept = {k: v for k, v in data["metrics"].items() if v.get("source") not in (source, was or source)}
     taken = sorted(kept.keys() & _new.keys())
     if taken:
-        raise ValueError(f"别的脚本写过这些键：{', '.join(taken)}")
+        raise ValueError(f"别的脚本写过这些键（脚本改了名用 save(was=...)）：{', '.join(taken)}")
     kept.update((k, {**v, "source": source}) for k, v in _new.items())
     data["metrics"] = dict(sorted(kept.items()))
-    path.parent.mkdir(parents=True, exist_ok=True)
     handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".metrics-")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as file:
@@ -120,7 +147,7 @@ save()
 
 写完和每次重跑以后调 `pith_report_check`：
 
-- 该绑没绑：换成它给的占位符。
+- 该绑没绑：换成它给的占位符。没给的是单位差了数量级（数据是元、表头是亿元）：照它说的先改脚本里的单位。
 - 抄错、张冠李戴：先看脚本和数据谁对，再改稿子。
 - 旧数据：重新排版。
 

@@ -185,7 +185,7 @@ impl Catalogs {
 
     fn context(&self, family: Family) -> Context {
         Context {
-            app: Some("Pith".into()),
+            app: Some(crate::pdf::app_name().into()),
             caller: Some(family.slug().into()),
             ledger: self.ledger.clone(),
             ..Default::default()
@@ -313,6 +313,10 @@ impl Catalogs {
             return Ok(json!({"content":[{"type":"text","text":text}],"structuredContent":data,"isError":false}));
         }
 
+        // `word_compare` 接着读后面的页时不出文件，原来的 save_as 用不上
+        if name == "word_compare" && !input["after"].is_null() && let Some(input) = input.as_object_mut() {
+            input.remove(SAVE_AS);
+        }
         let save_as = if writes || mathpix {
             input
                 .as_object_mut()
@@ -393,7 +397,10 @@ impl Catalogs {
         };
         let done = match called.map_err(|e| engines::back_to_ids(&e, &aliases))? {
             Called::Done(done) => done,
-            Called::Failed(e) => return Err(engines::back_to_ids(&failed(e), &aliases)),
+            Called::Failed(e) => {
+                let spent = engines::spent_note(&e);
+                return Err(engines::back_to_ids(&failed(e), &aliases) + &spent);
+            }
             Called::Quote { quote, .. } => return Err(ask_owner(quote.map(|q| q.usd))),
         };
         let mut text = done.text.clone();
@@ -412,13 +419,13 @@ impl Catalogs {
                 fs::create_dir_all(&target).map_err(err)?;
             }
             for attachment in &done.attachments {
-                let path = save_file(
-                    name,
-                    context.read.first().map(PathBuf::as_path),
-                    &target,
-                    exact,
-                    attachment,
-                )?;
+                // 存到一半失败：这一次已经存下的删掉，不留半套；花过钱的说清楚，别再花一次
+                let path = save_file(name, context.read.first().map(PathBuf::as_path), &target, exact, attachment).map_err(|e| {
+                    let kept: Vec<&str> = saved.iter().map(String::as_str).filter(|path| fs::remove_file(path).is_err()).collect();
+                    let kept = if kept.is_empty() { String::new() } else { format!("已经存下、没能删掉的：{}。", kept.join("、")) };
+                    let paid = if paid { "识别已经做完、花过钱了，再调会重新付费。" } else { "" };
+                    format!("{e}{kept}{paid}")
+                })?;
                 saved.push(path.display().to_string());
                 if mathpix {
                     text.push_str(&format!(
@@ -449,7 +456,10 @@ impl Catalogs {
         if engines::TRANSCRIBE.contains(&name) && let Some(data) = data.as_object_mut() {
             data.remove("attachment");
         }
-        // 有的客户端（如 Claude Code）只把结构化数据给模型：存到哪也写进去
+        // 有的客户端（如 Claude Code）只把结构化数据给模型：接着调的参数、存到哪也写进去
+        if let Some(next) = &done.next && let Some(data) = data.as_object_mut() && !data.contains_key("next") {
+            data.insert("next".into(), next.clone());
+        }
         if !saved.is_empty() && let Some(data) = data.as_object_mut() {
             data.insert("saved".into(), json!(saved));
         }
