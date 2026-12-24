@@ -75,7 +75,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .filter(is_pith)
                 .count(),
             // 3.4.0 第 2 期：外部默认多 pith_library_item、pith_web_fetch、pith_web_find（搜和改文献库的默认关）
-            36
+            37
         );
         assert_eq!(
             request(&mut client, "tools/call", json!({"name":"pith_search","arguments":{"q":"抽样"}}))["result"]["isError"],
@@ -122,7 +122,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
         // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）、花钱的联网搜、改文献库的几个（3.4.0 第 2 期）
-        assert_eq!(tools.iter().filter(is_pith).count(), 36);
+        assert_eq!(tools.iter().filter(is_pith).count(), 37);
         let hidden = |name: &str| name == "pith_map_patch" || crate::pith_tools::spec(name).is_some_and(access::paid) || crate::pith_tools::LIBRARY_WRITES.contains(&name);
         assert!(!tools.iter().any(|t| hidden(t["name"].as_str().unwrap())));
         let shown = manifest().iter().filter(|s| !hidden(&s.name));
@@ -151,6 +151,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                     "pith_report_typeset",
                     "pith_report_bibtex",
                     "pith_report_fork",
+                    "pith_report_round",
                     "pith_report_readback",
                     "pith_report_templates",
                     "pith_format_spec",
@@ -223,7 +224,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         gui.with_db(|c| {
             // pith_map_read 多调了一次：给 pith_map_edit 的样例取 rev
             let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = CASE tool WHEN 'pith_map_read' THEN 2 ELSE 1 END AND last_at IS NOT NULL";
-            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 36);
+            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 37);
             Ok(())
         }).unwrap();
 
@@ -287,7 +288,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         let list = request(&mut client, "tools/list", json!({}));
         let list = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.iter().filter(is_pith).count(), 35);
+        assert_eq!(list.iter().filter(is_pith).count(), 36);
         assert!(list.iter().all(|tool| tool["name"] != "pith_save_note"));
         let off = request(
             &mut client,

@@ -12,6 +12,7 @@ mod metrics;
 mod numbers;
 pub(crate) mod readback;
 mod record;
+pub(crate) mod round;
 mod style_notes;
 pub(crate) mod templates;
 #[cfg(test)]
@@ -28,6 +29,8 @@ mod tests_bibtex_refs;
 mod tests_fork;
 #[cfg(test)]
 mod tests_metrics;
+#[cfg(test)]
+mod tests_round;
 #[cfg(test)]
 mod tests_versions;
 
@@ -190,7 +193,7 @@ pub(crate) fn write(
         Rejected::Missing => Rejected::Refused(format!("没有 {folder}。")),
         e => e,
     })?;
-    let linked = nested.then(|| linked_chapter(&dir, file)).transpose()?;
+    let linked = nested.then(|| round::record_file(&dir, file).unwrap_or_else(|| linked_chapter(&dir, file))).transpose()?;
     let file = linked.as_deref().unwrap_or(file);
     let target = dir.join(file);
     let old = match target.symlink_metadata() {

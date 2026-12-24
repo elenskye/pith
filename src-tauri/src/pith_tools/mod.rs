@@ -172,6 +172,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         reports::fork,
     ),
     (
+        "pith_report_round",
+        include_str!("specs/pith_report_round.json"),
+        reports::round,
+    ),
+    (
         "pith_report_readback",
         include_str!("specs/pith_report_readback.json"),
         reports::readback,

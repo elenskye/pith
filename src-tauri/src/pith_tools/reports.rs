@@ -93,6 +93,37 @@ pub(super) fn fork(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out { text, data: json!(forked) }.with_log(ctx, Some(log_id)))
 }
 
+pub(super) fn round(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let model = ctx.api_model().map(str::to_string)
+        .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))
+        .unwrap_or_default();
+    let ask = reports::round::Ask {
+        folder: args["folder"].as_str().unwrap_or_default(),
+        platform: args["platform"].as_str().unwrap_or_default(),
+        version: args["version"].as_u64(),
+        date: args["date"].as_str(),
+        again: args["again"].as_bool().unwrap_or(false),
+    };
+    let opened = crate::net::linked(ctx.cancel(), |cancel| {
+        reports::round::run(&ctx.state.paths.root, &ctx.state.studio(), &ask, &ctx.client.name, &model, cancel)
+    }).map_err(|error| match error {
+        Rejected::Invalid => Failure::Invalid("报告文件夹不合规".into()),
+        Rejected::Missing => Failure::Missing,
+        Rejected::Refused(message) => Failure::Rejected(message),
+        Rejected::Failed(message) => Failure::Failed(message),
+        Rejected::Edited(_) | Rejected::Locked(_) | Rejected::Problems(_) => Failure::Failed("开不了这一轮。".into()),
+    })?;
+    let mut text = format!(
+        "已开 {}，存了 v{} 的 {} 章。接着把报告原件放进去，跑 text_audit.py 的 report 和 locate，得出标出的段再改。",
+        opened.path, opened.version, opened.chapters,
+    );
+    for line in &opened.notices {
+        text.push_str(&format!("\n- {line}"));
+    }
+    let log_id = opened.log_id.clone();
+    Ok(Out { text, data: json!(opened) }.with_log(ctx, Some(log_id)))
+}
+
 pub(super) fn bibtex(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let model = ctx.api_model().map(str::to_string)
         .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))

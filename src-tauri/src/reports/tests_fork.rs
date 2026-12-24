@@ -379,7 +379,7 @@ fn check_text_keeps_added_citations_apart() {
             *counts.entry(*kind).or_default() += 1;
         }
         check::Checked {
-            folder: SUB.into(), data: None, version: None, base: Some(check::Origin { from: NAME.into(), at: String::new() }),
+            folder: SUB.into(), data: None, version: None, base: Some(check::Origin { from: NAME.into(), at: String::new() }), rounds: None,
             total: kinds.len(), offset: 0, next_offset: None, truncated: false, counts, findings: kinds.iter().map(|kind| finding(kind)).collect(), notices: Vec::new(),
         }
     };

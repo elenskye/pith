@@ -126,7 +126,8 @@ fn read(dir: &Path) -> Result<Opened, String> {
     Ok(Opened { base, texts, data })
 }
 
-fn original(path: &Path, sha256: &str) -> Option<Vec<u8>> {
+/// 实际文件，散列对得上才交回
+pub(super) fn original(path: &Path, sha256: &str) -> Option<Vec<u8>> {
     path.symlink_metadata().ok().filter(|meta| meta.is_file())?;
     fs::read(path).ok().filter(|bytes| sha256_hex(bytes) == sha256)
 }

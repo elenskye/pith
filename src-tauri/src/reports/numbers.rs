@@ -81,6 +81,9 @@ pub(crate) fn kind_name(kind: &str) -> &'static str {
         "moved" => "数据变过",
         "paragraph" => "段落对不上",
         "frozen" => "不该改的改了",
+        "unmarked" => "没标出的改了",
+        "kept" => "站主要改的",
+        "borrowed" => "终稿别处有的",
         _ => "",
     }
 }

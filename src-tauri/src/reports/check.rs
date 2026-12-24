@@ -1,4 +1,4 @@
-//! `pith_report_check`：核对一份报告的数字；提交稿另外对照建它时的基准。只读。不拿报告锁（拿锁会建 `.pith/`），不写、不改名任何文件，不调模型。
+//! `pith_report_check`：核对一份报告的数字；提交稿另外对照建它时的基准，开过送检轮次的再查只改标出的段。只读。不拿报告锁（拿锁会建 `.pith/`），不写、不改名任何文件，不调模型。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,7 +15,7 @@ use super::data::DataScope;
 use super::layout::{self, OUTLINE, REFERENCES};
 use super::metrics::{self, Data, Filler, Masked};
 use super::numbers::{self, Finding};
-use super::{Names, Problem, Rejected, fork, newest, record, report_folder};
+use super::{Names, Problem, Rejected, fork, newest, record, report_folder, round};
 
 /// 一次最多交回几条
 const MOST: usize = 100;
@@ -36,6 +36,9 @@ pub(crate) struct Checked {
     /// 提交稿拿来对照的基准；不是提交稿、基准坏了是空
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) base: Option<Origin>,
+    /// 拿来查「只改标出的段」的送检轮次；没开过、还没有标出的清单是空
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rounds: Option<Rounds>,
     pub(crate) total: usize,
     /// 从第几处起列（前面的跳过）；后面还有就给下次的 `offset`
     pub(crate) offset: usize,
@@ -55,10 +58,22 @@ pub(crate) struct Origin {
     pub(crate) at: String,
 }
 
-/// 只提醒、不算要改的：多出来的引用（终稿也该补）、建提交稿以后变了的数（重新通读）
-const ADDED: &str = "cite_added";
+#[derive(Debug, Serialize)]
+pub(crate) struct Rounds {
+    /// `rounds/<轮次>`
+    pub(crate) paths: Vec<String>,
+    /// 送检的是哪一版 Word
+    pub(crate) version: u64,
+    /// 标出几段
+    pub(crate) marked: usize,
+}
+
+/// 只提醒、不算要改的：多出来的引用（终稿也该补）、多出来但终稿别处有的数和占位符、站主自己要改的没标出的段、
+/// 建提交稿以后变了的数（重新通读）
 const MOVED: &str = "moved";
-const REMINDERS: [&str; 2] = [ADDED, MOVED];
+const REMINDERS: [&str; 4] = ["cite_added", "borrowed", "kept", MOVED];
+/// 报告没标出、和送检版不一样的，要改
+const UNMARKED: &str = "unmarked";
 /// 对照基准才有、要改的几种
 const AGAINST: [&str; 4] = ["lost", "extra", "paragraph", "frozen"];
 
@@ -68,6 +83,9 @@ impl Checked {
         let count = |kind: &str| self.counts.get(kind).copied().unwrap_or_default();
         let clean = self.base.is_some() && AGAINST.iter().all(|kind| count(kind) == 0);
         let mut out = self.base.as_ref().map(|base| format!("对照 {}，{} 建。\n", base.from, crate::text::local_day(&base.at))).unwrap_or_default();
+        if let Some(rounds) = &self.rounds {
+            out.push_str(&format!("照 {} 查只改标出的段：标出 {} 段。\n", rounds.paths.join("、"), rounds.marked));
+        }
         out.push_str(&match self.total - REMINDERS.iter().map(|kind| count(kind)).sum::<usize>() {
             0 if clean => "没有发现数字上的问题，对照基准也没有问题。".to_string(),
             0 => "没有发现数字上的问题。".to_string(),
@@ -128,14 +146,14 @@ struct Draft {
     chapters: Vec<(String, String)>,
 }
 
-/// 和基准不一样的地方
-fn against_base(dir: &Path, draft: &Draft, base: &Opened) -> against::Compared {
+/// 和基准、送检版不一样的地方
+fn against_base(dir: &Path, draft: &Draft, base: &Opened, sent: Option<&against::Sent>) -> against::Compared {
     let now = against::Side {
         outline: draft.outline.as_deref(),
         references: draft.references.as_deref(),
         chapters: draft.chapters.iter().map(|(file, md)| (file.as_str(), md.as_str())).collect(),
     };
-    let mut out = against::compare(&base.side(), &now, &base.base.terms);
+    let mut out = against::compare(&base.side(), &now, &base.base.terms, sent);
     for (file, sha256) in base.base.files.iter().filter(|(file, _)| !base.base.is_text(file)) {
         let message = match base::sha(&dir.join(file)) {
             Some(now) if now == *sha256 => continue,
@@ -167,7 +185,7 @@ fn moved(base: &Opened, now: &BTreeMap<String, String>, lost: &BTreeMap<String, 
     said.into_iter().map(|(_, line)| line).collect()
 }
 
-/// 排提交稿时的提醒：对照基准有几处要改，这次填的数哪些和建的时候不一样。不是提交稿、都对得上是空的
+/// 排提交稿时的提醒：对照基准、送检版有几处要改，这次填的数哪些和建的时候不一样。不是提交稿、都对得上是空的
 pub(super) fn base_reminders(root: &Path, data: Option<&record::DataRecord>) -> Vec<String> {
     let base = match base::open(root) {
         None => return Vec::new(),
@@ -179,12 +197,16 @@ pub(super) fn base_reminders(root: &Path, data: Option<&record::DataRecord>) -> 
     let references = layout::read_optional(root, REFERENCES, "cite", &mut problems);
     let chapters = layout::outline(root, outline.as_deref(), &mut problems).chapters()
         .filter_map(|(file, path)| Some((file.to_string(), fs::read_to_string(path).ok()?))).collect();
-    let found = against_base(root, &Draft { outline, references, chapters }, &base);
-    let count = found.findings.iter().filter(|finding| finding.kind != ADDED).count();
+    let latest = round::latest(root, &mut Vec::new());
+    let found = against_base(root, &Draft { outline, references, chapters }, &base, latest.as_ref().map(|latest| &latest.sent));
+    let unmarked = found.findings.iter().filter(|finding| finding.kind == UNMARKED).count();
+    let count = found.findings.iter().filter(|finding| !REMINDERS.contains(&finding.kind)).count() - unmarked;
     let moved = data.map(|data| moved(&base, &data.filled, &BTreeMap::new())).unwrap_or_default();
     let more = if moved.len() > REMIND { format!(" 等 {} 个（pith_report_check 列全部）", moved.len()) } else { String::new() };
     let moved = (!moved.is_empty()).then(|| format!("数据在建提交稿以后变过：{}{more}，请重新通读。", moved[..moved.len().min(REMIND)].join("、")));
-    (count > 0).then(|| format!("对照基准有 {count} 处要改，用 pith_report_check 看。")).into_iter().chain(moved).collect()
+    (count > 0).then(|| format!("对照基准有 {count} 处要改，用 pith_report_check 看。")).into_iter()
+        .chain((unmarked > 0).then(|| format!("报告没标出的有 {unmarked} 处和送检版不一样，用 pith_report_check 看。")))
+        .chain(moved).collect()
 }
 
 /// 最新一版 Word 站主改过没读回、正开着、没法核对；只读，规矩同排版前那一遍
@@ -284,14 +306,20 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
     let version = outdated(&dir, name, &data, &mut findings, &mut notices);
     notices.extend(unread(&dir, name));
 
-    let mut origin = None;
+    let (mut origin, mut rounds) = (None, None);
     match base::open(&root) {
         None => {}
         Some(Err(why)) => notices.push(format!("{why}。")),
         Some(Ok(base)) => {
-            let found = against_base(&root, &Draft { outline: outline_md, references: refs, chapters }, &base);
+            let latest = round::latest(&root, &mut notices);
+            let found = against_base(&root, &Draft { outline: outline_md, references: refs, chapters }, &base, latest.as_ref().map(|latest| &latest.sent));
             // 对不上基准的在前；只提醒的在最后，列不下时先省它
-            let (added, wrong): (Vec<_>, Vec<_>) = found.findings.into_iter().partition(|finding| finding.kind == ADDED);
+            let (added, wrong): (Vec<_>, Vec<_>) = found.findings.into_iter().partition(|finding| REMINDERS.contains(&finding.kind));
+            rounds = latest.filter(|latest| !latest.used.is_empty()).map(|latest| Rounds { paths: latest.used, version: latest.version, marked: latest.marked });
+            if let Some(rounds) = &rounds && wrong.iter().any(|finding| finding.kind == UNMARKED) {
+                let place = &rounds.paths[0];
+                notices.push(format!("没标出的照 {place}/sent/ 里的改回去；站主点头要改的，在 {place}/changes.json 里记一条 owner: true，行号用送检版的。"));
+            }
             findings.splice(..0, wrong);
             findings.extend(added);
             notices.extend(found.notices);
@@ -309,7 +337,7 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
     let mut out = Checked {
         folder: format!("Reports/{name}"),
         data: data.ready().map(|loaded| loaded.path.clone()),
-        version, base: origin, total, offset, next_offset: None, truncated: false, counts, findings: findings.split_off(offset), notices,
+        version, base: origin, rounds, total, offset, next_offset: None, truncated: false, counts, findings: findings.split_off(offset), notices,
     };
     out.cut(MOST);
     Ok(out)

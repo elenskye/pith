@@ -10,7 +10,7 @@ test("Pith permissions and external switches share the tools page", () => {
   const groups = matrix().groups;
   const cells = (name: string) => matrix().groups.flatMap((g) => g.tools).find((row) => row.name === name)!.cells;
   assert.deepEqual(groups.map((g) => g.title), ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网", "实验"]);
-  assert.equal(groups.reduce((n, g) => n + g.tools.length, 0), 53);
+  assert.equal(groups.reduce((n, g) => n + g.tools.length, 0), 54);
   // 联网八件：计费的六件外部各家默认关
   assert.equal(groups[5].tools.length, 8);
   assert.equal(cells("pith_web_crawl")[0].enabled, true);

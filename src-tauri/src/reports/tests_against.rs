@@ -1,6 +1,6 @@
 //! 提交稿对照基准。稿子全是合成的。
 
-use super::against::{Compared, Side, compare};
+use super::against::{Compared, Sent, Side, compare};
 use super::numbers::Finding;
 
 const REFS: &str = "# 参考文献\n\n[@wang2020] 王一. 数字经济与就业[J]. 经济研究, 2020, 55(3): 12-28.\n\n[@li_2019] 李二. 平台用工[M]. 北京: 某某出版社, 2019.\n\n[@smith] Smith J. Platform work[J]. Labour, 2018, 4(2): 1-20.\n";
@@ -46,7 +46,7 @@ fit <- feols(y ~ d | city + year, data = df)
 fn one(old: &str, new: &str) -> Compared {
     let terms: Vec<String> = TERMS.iter().map(|s| s.to_string()).collect();
     let side = |md| Side { outline: None, references: Some(REFS), chapters: vec![("03.md", md)] };
-    compare(&side(old), &side(new), &terms)
+    compare(&side(old), &side(new), &terms, None)
 }
 
 /// 照 `(原来, 现在)` 改 `CHAPTER`，每处都要正好出现一次
@@ -277,7 +277,7 @@ fn quotes_only_remind() {
 
 fn refs(new: Option<&str>) -> Vec<Finding> {
     let side = |references| Side { outline: None, references, chapters: Vec::new() };
-    compare(&side(Some(REFS)), &side(new), &[]).findings
+    compare(&side(Some(REFS)), &side(new), &[], None).findings
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn outline_head_and_chapter_order() {
     let old = "---\ntitle: 就业\n数据: Projects/a/metrics.json\n术语: [双重差分, 平台用工]\n---\n- [一](01.md)\n- [二](02.md)\n";
     let run = |outline: &str, chapters: Vec<(&str, &str)>| {
         let base = Side { outline: Some(old), references: None, chapters: vec![("01.md", "甲段的内容。"), ("02.md", "乙段的内容。")] };
-        compare(&base, &Side { outline: Some(outline), references: None, chapters }, &[]).findings
+        compare(&base, &Side { outline: Some(outline), references: None, chapters }, &[], None).findings
     };
     let both = || vec![("01.md", "甲段的内容。"), ("02.md", "乙段的内容。")];
     assert!(run(old, both()).is_empty());
@@ -362,7 +362,7 @@ fn rewrite(old: &[&str], new: &[&str]) -> Vec<Finding> {
     let terms: Vec<String> = REWRITE_TERMS.iter().map(|s| s.to_string()).collect();
     let (old, new) = (old.join("\n\n"), new.join("\n\n"));
     let side = |md| Side { outline: None, references: Some(&refs), chapters: vec![("04.md", md)] };
-    compare(&side(&old), &side(&new), &terms).findings
+    compare(&side(&old), &side(&new), &terms, None).findings
 }
 
 #[test]
@@ -441,6 +441,23 @@ fn a_long_chapter_stays_quick() {
     assert!(took.as_secs() < 10, "{took:?}");
 }
 
+/// 三份都不一样、一段没标：多比两遍也不慢，每段正好说一次
+#[test]
+fn a_long_chapter_against_what_was_sent_stays_quick() {
+    let many = |side: fn(&(&'static str, &'static str)) -> &'static str, tail: &str| -> String {
+        (0..600).map(|i| format!("{}编号 {i}{tail}。", side(&REWRITES[i % 20]))).collect::<Vec<_>>().join("\n\n")
+    };
+    let (old, sent, new) = (many(|pair| pair.0, ""), many(|pair| pair.1, ""), many(|pair| pair.1, "，后来又改过"));
+    let side = |md| Side { outline: None, references: Some(REFS), chapters: vec![("03.md", md)] };
+    let sent = Sent { chapters: vec![("03.md".into(), sent.clone())], marks: Some(Default::default()), owner: Default::default() };
+    let start = std::time::Instant::now();
+    let found = compare(&side(&old), &side(&new), &[], Some(&sent)).findings;
+    let took = start.elapsed();
+    let lines: Vec<_> = found.iter().filter(|f| f.kind == "unmarked").map(|f| f.line).collect();
+    assert_eq!(lines, (0..600).map(|i| i * 2 + 1).collect::<Vec<_>>());
+    assert!(took.as_secs() < 20, "{took:?}");
+}
+
 /// 随便剪、随便拼都不崩；自己和自己比永远没有问题
 #[test]
 fn scrambled_drafts_are_survived() {
@@ -458,6 +475,15 @@ fn scrambled_drafts_are_survived() {
         assert!(same.findings.is_empty(), "{a}\n{:#?}", same.findings);
         let lines = b.lines().count();
         assert!(one(&a, &b).findings.iter().all(|f| f.line <= lines + 1 && !f.message.is_empty()));
+        // 送检版原样没动：不管和终稿差多少，都没有没标出的改动；改了的话行号照样在稿子里
+        let sent = Sent { chapters: vec![("03.md".into(), a.clone())], marks: Some(Default::default()), owner: Default::default() };
+        let since = |old: &str, new: &str| {
+            let side = |md| Side { outline: None, references: Some(REFS), chapters: vec![("03.md", md)] };
+            compare(&side(old), &side(new), &[], Some(&sent)).findings
+        };
+        let same = since(&b, &a.replace('\n', "\r\n"));
+        assert!(same.iter().all(|f| f.kind != "unmarked"), "{a}\n{same:#?}");
+        assert!(since(&a, &b).iter().all(|f| f.line <= lines + 1));
     }
 }
 
@@ -574,7 +600,7 @@ fn overlapping_terms_are_checked_one_by_one() {
     let terms = ["平台经济".to_string(), "经济增长".to_string()];
     let run = |old: &str, new: &str| {
         let side = |md| Side { outline: None, references: None, chapters: vec![("03.md", md)] };
-        compare(&side(old), &side(new), &terms).findings
+        compare(&side(old), &side(new), &terms, None).findings
     };
     let found = run("平台经济增长很快。", "平台经济放缓了。");
     assert!(found.len() == 1 && found[0].message.contains("少了术语「经济增长」"), "{found:#?}");
@@ -627,7 +653,7 @@ fn unlisted_citations_ask_for_an_entry() {
         Side { outline: None, references: Some(references), chapters: vec![("03.md", md)] }
     }
     for refs in [REFS.to_string(), format!("{REFS}\n[@fresh]\n")] {
-        let found = compare(&side(REFS, "甲乙丙丁。"), &side(&refs, "甲乙丙丁 [@fresh]。"), &[]).findings;
+        let found = compare(&side(REFS, "甲乙丙丁。"), &side(&refs, "甲乙丙丁 [@fresh]。"), &[], None).findings;
         assert!(found.len() == 1 && found[0].kind == "extra", "{found:#?}");
         assert!(found[0].message.contains("先补著录") && !found[0].message.contains("删掉"), "{found:#?}");
     }

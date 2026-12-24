@@ -399,7 +399,7 @@ fn checkable(specs: &[engine_core::tool::ToolSpec]) -> Vec<engine_core::tool::To
 
 #[test]
 fn report_write_creates_updates_and_undoes_one_markdown() {
-    let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates", "pith_report_check", "pith_report_bibtex", "pith_report_fork"]
+    let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates", "pith_report_check", "pith_report_bibtex", "pith_report_fork", "pith_report_round"]
         .into_iter()
         .map(|name| spec(name).unwrap().clone())
         .collect();
@@ -483,10 +483,11 @@ fn report_check_reads_registered_projects_only_on_this_mac() {
     let check_spec = spec("pith_report_check").unwrap();
     engine_core::tool::check_all(std::slice::from_ref(check_spec), &["pith_report_check"]).unwrap();
     // 单件预算（工具规范）：按需加载的不过 1000 token
-    for spec in [check_spec, spec("pith_report_typeset").unwrap(), spec("pith_report_fork").unwrap()] {
+    for spec in [check_spec, spec("pith_report_typeset").unwrap(), spec("pith_report_fork").unwrap(), spec("pith_report_round").unwrap()] {
         let shown = spec.render(engine_core::tool::Detail::Full);
         let weight = engine_core::tool::estimate(&json!({"name": shown.name, "description": shown.description, "parameters": shown.params}).to_string());
-        assert!(weight <= 1000, "{} 单件超预算：{weight}", spec.name);
+        let most = if spec.name == "pith_report_round" { 500 } else { 1000 };
+        assert!(weight <= most, "{} 单件超预算：{weight}", spec.name);
     }
     let mut result = check_spec.clone();
     result.params = check_spec.result_schema.clone();
@@ -524,6 +525,42 @@ fn report_check_reads_registered_projects_only_on_this_mac() {
     let out = call("pith_report_typeset", &typeset, &local).unwrap();
     assert!(out.text.contains("有 1 处要核对") && out.text.contains("01.md:7："), "{}", out.text);
     assert_eq!(out.data["notices"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn report_round_tool_opens_one_and_check_reads_it() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-report-round", Mode::Off);
+    crate::reports::tests::example_report(&state.studio());
+    let ctx = context(&state);
+    let sub = "Reports/抽样报告-submission";
+    call("pith_report_fork", &json!({"folder": "抽样报告"}), &ctx).unwrap();
+    let args = json!({"folder": sub, "platform": "cnki", "date": "2026-05-13"});
+    assert_eq!(call("pith_report_round", &args, &ctx).unwrap_err().kind, "rejected");
+    call("pith_report_typeset", &json!({"folder": sub, "template": "测试模板"}), &ctx).unwrap();
+    let out = call("pith_report_round", &args, &ctx).unwrap();
+    let fits = |name: &str, data: &serde_json::Value| {
+        let mut result = spec(name).unwrap().clone();
+        result.params = result.result_schema.clone();
+        result.prepare_args(data).unwrap();
+    };
+    fits("pith_report_round", &out.data);
+    let path = format!("{sub}/rounds/2026-05-13-cnki-1");
+    assert_eq!((&out.data["path"], &out.data["chapters"]), (&json!(path), &json!(1)));
+    assert!(out.text.contains(&path) && out.text.contains("locate"), "{}", out.text);
+    assert_eq!(call("pith_report_round", &args, &ctx).unwrap_err().kind, "rejected");
+
+    let folder = state.studio().root.join(&path);
+    let info: serde_json::Value = serde_json::from_slice(&fs::read(folder.join("round.json")).unwrap()).unwrap();
+    let marked = json!({"schema": 1, "chapters": {"01.md": info["chapters"][0]["sha256"]}, "marks": [{"file": "01.md", "line": 1, "end_line": 1}]});
+    fs::write(folder.join("marked.json"), marked.to_string()).unwrap();
+    fs::write(state.studio().root.join(sub).join("01.md"), "# 抽样\n\n试访的记录。").unwrap();
+    let out = call("pith_report_check", &json!({"folder": sub}), &ctx).unwrap();
+    fits("pith_report_check", &out.data);
+    assert_eq!(out.data["rounds"], json!({"paths": ["rounds/2026-05-13-cnki-1"], "version": 1, "marked": 1}));
+    assert_eq!(out.data["counts"], json!({"unmarked": 1}), "{}", out.text);
 }
 
 #[test]

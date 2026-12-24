@@ -195,7 +195,7 @@ pub(crate) fn kind_of(fields: &Yaml) -> Option<Kind> {
     }
 }
 
-fn is_date(s: &str) -> bool {
+pub(crate) fn is_date(s: &str) -> bool {
     let part = |r: std::ops::Range<usize>| s.get(r).and_then(|p| p.parse::<u32>().ok());
     let (Some(y), Some(m), Some(d)) = (part(0..4), part(5..7), part(8..10)) else { return false };
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);

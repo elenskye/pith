@@ -689,12 +689,12 @@
     }
   },
   {
-    "description": "写入或覆盖报告里的一份 Markdown。文件夹不存在时新建。\n\n每次写一份全文，可写大纲.md、参考文献.md 或一章稿件。子文件夹里的只能改大纲.md 已经链到、已经在的章，照大纲里的路径写；新的章放最外层。写入记进 Studio 日志，可撤回。",
+    "description": "写入或覆盖报告里的一份 Markdown。文件夹不存在时新建。\n\n每次写一份全文，可写大纲.md、参考文献.md 或一章稿件。子文件夹里的只能改大纲.md 已经链到、已经在的章，照大纲里的路径写；新的章放最外层。提交稿的 rounds/<轮次>/ 里能写这一轮的记录（如 record.md），那一轮要先用 pith_report_round 开，里面的 sent/ 不能改。写入记进 Studio 日志，可撤回。",
     "name": "pith_report_write",
     "parameters": {
       "properties": {
         "file": {
-          "description": "Markdown 文件名，如 01-绪论.md；子文件夹里的章如 正文/02.md",
+          "description": "如 01-绪论.md、正文/02.md；送检记录如 rounds/<轮次>/record.md",
           "type": "string"
         },
         "folder": {
@@ -741,7 +741,7 @@
     }
   },
   {
-    "description": "报告写好、排版前后，或 metrics.json 重算过，核对稿件和最新 Word 里的数字；提交稿改完，再对照建它时的基准。只读，不改任何文件。\n\n拿大纲.md 头里「数据」指的 metrics.json 对各章 Markdown，查四样：占位符 {{m:键}}、{{m:键|值}} 的问题；手写的数字（该绑没绑：和某个键对得上却没写占位符；抄错：说的是某个指标、值对不上；张冠李戴：值是甲的、说的是乙）；用了模拟数据的键；最新一版 Word 填的数和现在的数据不一样。全由程序算，不调模型。说的是哪个指标，靠 metrics.json 里的 label、aliases 认，写全了才认得出。宁可少报：年份、引用号、图表和章节编号、代码、公式、引用块不查，没报不等于都对。该绑没绑的照 write 换成占位符；抄错、张冠李戴的先回去看数据和脚本再改。大纲没写「数据」时只说没有数据可对。提交稿（pith_report_fork 建的）另查：引用、占位符、公式、手写数字、术语少了多了，段落对不上，标题、表格、代码、图、参考文献这些不该改的改了；这几样都要改回来。多出的引用只是提醒，终稿也该补。终稿、数据后来改过会说，仍拿基准比。最新一版 Word 站主改过没读回的也说一声。",
+    "description": "报告写好、排版前后，或 metrics.json 重算过，核对稿件和最新 Word 里的数字；提交稿改完，再对照建它时的基准。只读，不改任何文件。\n\n拿大纲.md 头里「数据」指的 metrics.json 对各章 Markdown，查四样：占位符 {{m:键}}、{{m:键|值}} 的问题；手写的数字（该绑没绑：和某个键对得上却没写占位符；抄错：说的是某个指标、值对不上；张冠李戴：值是甲的、说的是乙）；用了模拟数据的键；最新一版 Word 填的数和现在的数据不一样。全由程序算，不调模型。说的是哪个指标，靠 metrics.json 里的 label、aliases 认，写全了才认得出。宁可少报：年份、引用号、图表和章节编号、代码、公式、引用块不查，没报不等于都对。该绑没绑的照 write 换成占位符；抄错、张冠李戴的先回去看数据和脚本再改。大纲没写「数据」时只说没有数据可对。提交稿（pith_report_fork 建的）另查：引用、占位符、公式、手写数字、术语少了多了，段落对不上，标题、表格、代码、图、参考文献这些不该改的改了；这几样都要改回来。多出的引用只是提醒，终稿也该补。开过送检轮次（pith_report_round）、有标出清单的，再和送检版比：报告没标出的段动过的要改回来，changes.json 里记了 owner: true 的只提醒；标出的段里多出来、终稿别处有的数和占位符只提醒。终稿、数据后来改过会说，仍拿基准比。最新一版 Word 站主改过没读回的也说一声。",
     "name": "pith_report_check",
     "parameters": {
       "properties": {
@@ -794,6 +794,45 @@
       },
       "required": [
         "folder"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "提交稿的 Word 送去查重或测 AI 率，拿到报告以后开一轮：建 rounds/<日期>-<平台>-<第几轮>/，存下送检那一版的各章原文，报告和记录都放进去。\n\n只收 pith_report_fork 建的、排过版的提交稿。各章取那一版排版时的原文，不是现在的；早先没留、后来又改过的取不到，会退回。同一版、同一天、同一平台已经开过的退回，接着用那一轮。开完把报告原件放进去，用 text_audit.py 读报告、定位出标出的段（marked.json），再改稿；pith_report_check 照它查只改标出的段。",
+    "name": "pith_report_round",
+    "parameters": {
+      "properties": {
+        "again": {
+          "default": false,
+          "description": "同一版同一天真的又送了一次才填 true",
+          "type": "boolean"
+        },
+        "date": {
+          "description": "报告上的检测日期，YYYY-MM-DD；省了是今天",
+          "type": "string"
+        },
+        "folder": {
+          "description": "提交稿的报告名或 Reports/<报告名>",
+          "type": "string"
+        },
+        "model": {
+          "description": "本次所用模型的完整编号，带版本和型号（格式如 claude-opus-5-6）",
+          "type": "string"
+        },
+        "platform": {
+          "description": "哪家的报告：知网 cnki、繁语 fanyu，别家用小写英文短名",
+          "type": "string"
+        },
+        "version": {
+          "description": "送检的是第几版 Word；省了是最新一版",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "folder",
+        "platform"
       ],
       "type": "object"
     }

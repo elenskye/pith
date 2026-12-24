@@ -34,7 +34,11 @@
 //! **已知的局限**：1、2、10 这类到处都有的数在句末、前面那个字又改了的，换成汉字会误报少了（「共有 2。」和「数目是二。」）；
 //! `0.5` 离「占、比例」这类字太远的，换成「一半」会误报；拆开以后多出来的东西只指到第一段。
 //!
+//! 拿到报告以后另和送检版比，标出的段里终稿别处有的数、占位符单列 `borrowed`，见 `against/since.rs`。
+//!
 //! 引用块里的字改了只提醒（多半是别人的原话）。大纲头里只看 `数据`、`术语`；参考文献只看原有的条目还在不在、变没变。
+
+mod since;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -52,6 +56,9 @@ use super::cite::{self, Bibliography, CITE};
 use super::layout::{OUTLINE, REFERENCES, events};
 use super::metrics::{Dec, Masked, escaped, marks};
 use super::numbers::{self, EXPONENT, FRACTION, Finding, GROUPED, MULTI, OPAQUE, PLAIN, RANGE_SEP, Seg, TIMES_TEN, clip, normalize};
+
+pub(super) use since::Sent;
+use since::{Lend, Since, Told};
 
 /// 一处最多列几样
 const LISTED: usize = 5;
@@ -89,8 +96,8 @@ pub(super) struct Compared {
     pub(super) notices: Vec<String>,
 }
 
-/// `terms`：基准大纲头里的术语
-pub(super) fn compare(base: &Side<'_>, now: &Side<'_>, terms: &[String]) -> Compared {
+/// `terms`：基准大纲头里的术语。`sent`：开过送检轮次的，最近那一轮的送检版
+pub(super) fn compare(base: &Side<'_>, now: &Side<'_>, terms: &[String], sent: Option<&Sent>) -> Compared {
     let mut out = Compared::default();
     outlines(base.outline.unwrap_or_default(), now.outline.unwrap_or_default(), &mut out);
     order(base, now, &mut out.findings);
@@ -99,19 +106,27 @@ pub(super) fn compare(base: &Side<'_>, now: &Side<'_>, terms: &[String]) -> Comp
     let mut terms: Vec<(String, &str)> = terms.iter().map(|term| (fold(term), term.trim())).filter(|(plain, _)| !plain.is_empty()).collect();
     terms.sort_by_key(|(plain, _)| std::cmp::Reverse(plain.len()));
     terms.dedup();
+    let since = sent.map(|sent| Since::new(sent, base));
+    let edited = |file: &str, new: &str| since.as_ref().is_some_and(|since| since.edited(file, new));
     for (file, old) in &base.chapters {
         let Some((_, new)) = now.chapters.iter().find(|(name, _)| name == file) else {
             out.findings.push(finding("paragraph", file, 0, "", "少了这一章。照终稿补回来。".into()));
             continue;
         };
-        if old != new {
-            chapter(file, old, new, &terms, &keys, &mut out);
+        if old != new || edited(file, new) {
+            chapter(file, old, new, &terms, &keys, since.as_ref(), &mut out);
         }
     }
-    for (file, _) in &now.chapters {
+    for (file, new) in &now.chapters {
         if !base.chapters.iter().any(|(name, _)| name == file) {
             out.findings.push(finding("paragraph", file, 0, "", "多了这一章，终稿里没有。".into()));
+            if let Some(link) = since.as_ref().filter(|_| edited(file, new)).and_then(|since| since.link(file, new)) {
+                link.unmarked(file, &Told::default(), &mut out.findings);
+            }
         }
+    }
+    if let Some(since) = &since {
+        since.chapters(base, now, &mut out.findings);
     }
     references(base.references, now.references, &mut out.findings);
     out
@@ -257,7 +272,7 @@ fn spots(text: &str, word: &str) -> Vec<Range<usize>> {
 
 // ---------- 保护项 ----------
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Sort {
     Cite,
     Mark,
@@ -316,11 +331,13 @@ struct Item {
     measure: Option<Measure>,
     /// 比例，和写了几倍、几成、百分之几的数
     share: Option<Share>,
+    /// 是编号的一截：整个编号（`表2-1`、`第3章`）
+    label: Option<String>,
 }
 
 impl Item {
     fn new(sort: Sort, key: String, shown: String) -> Self {
-        Self { sort, key, shown, cited: None, extra: None, beside: (None, None), end: 0, touching: None, over: false, dash: Dash::No, measure: None, share: None }
+        Self { sort, key, shown, cited: None, extra: None, beside: (None, None), end: 0, touching: None, over: false, dash: Dash::No, measure: None, share: None, label: None }
     }
 }
 
@@ -794,7 +811,8 @@ fn digits(text: &str, from: usize) -> Vec<Item> {
             out.push(Number { value: None, exp: 0, unit: "", own: false, shown: m.as_str().into(), end: at, sign: None, measure: None, touching: None, over: false, dash: Dash::No, part: false });
         }
     }
-    out.into_iter().map(|n| {
+    let labels = labels(text, &out);
+    out.into_iter().zip(labels).map(|(n, label)| {
         let mut share = None;
         let key = match n.value {
             None => n.shown.clone(),
@@ -819,8 +837,47 @@ fn digits(text: &str, from: usize) -> Vec<Item> {
             }
         };
         let start = n.end - n.shown.trim_start_matches('-').len();
-        Item { extra: n.sign.map(Into::into), beside: beside(&text[..start], &text[n.end..]), end: from + n.end, touching: n.touching, over: n.over, dash: n.dash, measure: n.measure, share, ..Item::new(Sort::Number, key, n.shown) }
+        Item { extra: n.sign.map(Into::into), beside: beside(&text[..start], &text[n.end..]), end: from + n.end, touching: n.touching, over: n.over, dash: n.dash, measure: n.measure, share, label, ..Item::new(Sort::Number, key, n.shown) }
     }).collect()
+}
+
+static LETTER_BEFORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z][-.–]?$").unwrap());
+
+/// 「表 2-1」「图 3.4、3.5」「第 3 章」这类编号：每个数是哪个编号的一截
+fn labels(text: &str, numbers: &[Number]) -> Vec<Option<String>> {
+    let start = |n: &Number| n.end - n.shown.trim_start_matches('-').len();
+    let mut out = vec![None; numbers.len()];
+    // 上一个编号的种类和它在哪儿结束
+    let mut last: Option<(String, usize)> = None;
+    let mut at = 0;
+    while at < numbers.len() {
+        let before = text[..start(&numbers[at])].trim_end_matches(['-', '–']);
+        let near = before.char_indices().rev().nth(20).map_or(before, |(i, _)| &before[i..]);
+        let letter = LETTER_BEFORE.find(near).map_or(near.len(), |m| m.start());
+        let kind = [near.len(), letter].into_iter().find_map(|cut| {
+            let word: String = numbers::LABEL_BEFORE.find(&near[..cut])?.as_str().chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+            // 「见表」的「见」是认的时候带上的
+            let word = if word.ends_with('表') { "表" } else { word.trim_end_matches('s') };
+            let word = match word { "figure" => "fig", "equation" => "eq", "section" => "sec", "chapter" => "ch", word => word };
+            Some(format!("{word}{}", near[cut..].trim_end_matches(['-', '.', '–'])))
+        });
+        let from = at;
+        at += 1;
+        let Some(kind) = kind.or_else(|| {
+            let (kind, end) = last.take()?;
+            let n = &numbers[from];
+            (n.unit.is_empty() && n.measure.is_none() && numbers::LIST_SEP.is_match(text.get(end..start(n))?)).then_some(kind)
+        }) else { continue };
+        while at < numbers.len() && matches!(text.get(numbers[at - 1].end..start(&numbers[at])), Some("-" | "–" | "—" | ".")) {
+            at += 1;
+        }
+        let end = numbers[at - 1].end;
+        let after = if kind == "第" { text[end..].trim_start_matches([' ', ')', '）']).chars().next() } else { None };
+        let label = format!("{kind}{}{}", text[start(&numbers[from])..end].replace(['–', '—'], "-"), after.map(String::from).unwrap_or_default());
+        out[from..at].fill(Some(label));
+        last = Some((kind, end));
+    }
+    out
 }
 
 static SPOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new("[零〇一二两三四五六七八九十百千万]+").unwrap());
@@ -850,13 +907,15 @@ struct Diff {
     cites: Vec<String>,
     /// 多出来的、著录表里没有的引用
     unlisted: Vec<String>,
+    /// 多出来的数、占位符，终稿别处有
+    borrowed: Vec<String>,
     /// 少了的第一样
     first: Option<String>,
 }
 
 impl Diff {
-    fn counts(&self) -> [usize; 4] {
-        [&self.lost, &self.extra, &self.unlisted, &self.cites].map(Vec::len)
+    fn counts(&self) -> [usize; 5] {
+        [&self.lost, &self.extra, &self.unlisted, &self.cites, &self.borrowed].map(Vec::len)
     }
 }
 
@@ -882,7 +941,7 @@ fn surplus<'p>(a: &[&'p Item], b: &[&Item]) -> Vec<&'p Item> {
 }
 
 /// `base`、`now` 各是对上的几段（并了、拆了的不止一段）
-fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &[&str], place: &str, out: &mut Diff) {
+fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &[&str], place: &str, mut lend: Option<&mut Lend<'_>>, out: &mut Diff) {
     let all = |side: &[&Passage]| side.iter().map(|passage| passage.plain.as_str()).collect::<Vec<_>>().join("\n");
     let (old_text, new_text) = (all(base), all(now));
     let mut lost_here = Vec::new();
@@ -940,6 +999,12 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
                 lost_here.extend(remeasured(&old, &new));
             }
             _ => {}
+        }
+        if let Some(lend) = lend.as_deref_mut() {
+            let borrowed = lend.take(&mut extra);
+            if !borrowed.is_empty() {
+                out.borrowed.push(format!("{place}多了{}{}", sort.name(), list(&borrowed)).replace(" 「", "「"));
+            }
         }
         if let Some(item) = lost.first() {
             out.first.get_or_insert_with(|| item.cited.as_deref().unwrap_or(item.shown.trim_matches(['「', '」'])).into());
@@ -1148,7 +1213,9 @@ enum Body {
 
 struct Block {
     body: Body,
+    /// 从第几行到第几行
     line: usize,
+    end: usize,
     /// 原文，换行一律 `\n`
     raw: String,
     /// 比相似度用的词的编号，排好、不重复
@@ -1221,8 +1288,10 @@ impl Cutter<'_> {
     }
 
     fn put(&mut self, body: Body, range: Range<usize>) {
-        let raw = self.md.raw(range.clone()).trim().replace('\r', "");
-        self.out.push(Block { body, line: self.line(range.start), raw, grams: Vec::new(), label: self.label.clone(), twin: false });
+        let text = self.md.raw(range.clone());
+        let (line, end) = (self.line(range.start), self.line(range.start + text.trim_end().len()));
+        let raw = text.trim().replace('\r', "");
+        self.out.push(Block { body, line, end, raw, grams: Vec::new(), label: self.label.clone(), twin: false });
     }
 
     fn reach(&mut self, span: &Range<usize>, in_picture: bool) {
@@ -1445,7 +1514,7 @@ struct Aligner<'a> {
     base: &'a [Block],
     now: &'a [Block],
     /// 每个词的分量：越少见越重，保护项加倍
-    weight: Vec<f32>,
+    weight: &'a [f32],
 }
 
 /// 对上的一组：一对一，或并了（基准几块）、拆了（现在几块）
@@ -1742,33 +1811,52 @@ fn piece(old: &str, first: &str, now: &[&str]) -> Option<usize> {
     spots.next().filter(|_| best > 0 && spots.next().is_none()).map(|(at, _)| at)
 }
 
-fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&str], out: &mut Compared) {
-    let (mut base, mut now) = (blocks(bare(old)), blocks(bare(new)));
-    let mut ids: HashMap<String, u32> = HashMap::new();
-    let mut seen: Vec<f32> = Vec::new();
-    let mut double: Vec<bool> = Vec::new();
-    for block in base.iter_mut().chain(&mut now) {
-        let list: Vec<u32> = grams(block).into_iter().map(|gram| {
-            let next = ids.len() as u32;
-            let protected = gram.starts_with('\0');
-            *ids.entry(gram).or_insert_with(|| {
-                seen.push(0.0);
-                double.push(protected);
-                next
-            })
-        }).collect();
-        block.grams = union(std::iter::once(&list));
-        for &id in &block.grams {
-            seen[id as usize] += 1.0;
+/// 两边的稿子切成块，备好对齐要的词和分量
+struct Paired {
+    base: Vec<Block>,
+    now: Vec<Block>,
+    weight: Vec<f32>,
+}
+
+impl Paired {
+    fn new(old: &str, new: &str) -> Self {
+        let (mut base, mut now) = (blocks(bare(old)), blocks(bare(new)));
+        let mut ids: HashMap<String, u32> = HashMap::new();
+        let mut seen: Vec<f32> = Vec::new();
+        let mut double: Vec<bool> = Vec::new();
+        for block in base.iter_mut().chain(&mut now) {
+            let list: Vec<u32> = grams(block).into_iter().map(|gram| {
+                let next = ids.len() as u32;
+                let protected = gram.starts_with('\0');
+                *ids.entry(gram).or_insert_with(|| {
+                    seen.push(0.0);
+                    double.push(protected);
+                    next
+                })
+            }).collect();
+            block.grams = union(std::iter::once(&list));
+            for &id in &block.grams {
+                seen[id as usize] += 1.0;
+            }
         }
+        let twins = |side: &[Block]| -> HashSet<(u8, String)> { side.iter().map(|block| (block.class(), block.raw.clone())).collect() };
+        let (mine, theirs) = (twins(&base), twins(&now));
+        base.iter_mut().for_each(|block| block.twin = theirs.contains(&(block.class(), block.raw.clone())));
+        now.iter_mut().for_each(|block| block.twin = mine.contains(&(block.class(), block.raw.clone())));
+        let count = (base.len() + now.len()) as f32;
+        let weight = seen.iter().zip(&double).map(|(n, double)| (1.0 + count / n).ln() * if *double { 2.0 } else { 1.0 }).collect();
+        Self { base, now, weight }
     }
-    let twins = |side: &[Block]| -> HashSet<(u8, String)> { side.iter().map(|block| (block.class(), block.raw.clone())).collect() };
-    let (mine, theirs) = (twins(&base), twins(&now));
-    base.iter_mut().for_each(|block| block.twin = theirs.contains(&(block.class(), block.raw.clone())));
-    now.iter_mut().for_each(|block| block.twin = mine.contains(&(block.class(), block.raw.clone())));
-    let count = (base.len() + now.len()) as f32;
-    let weight = seen.iter().zip(&double).map(|(n, double)| (1.0 + count / n).ln() * if *double { 2.0 } else { 1.0 }).collect();
-    let aligner = Aligner { base: &base, now: &now, weight };
+
+    fn aligner(&self) -> Aligner<'_> {
+        Aligner { base: &self.base, now: &self.now, weight: &self.weight }
+    }
+}
+
+fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&str], since: Option<&Since<'_>>, out: &mut Compared) {
+    let pair = Paired::new(old, new);
+    let link = since.and_then(|since| since.link(file, new));
+    let (aligner, base, now) = (pair.aligner(), &pair.base, &pair.now);
     let Some(groups) = aligner.groups() else {
         out.findings.push(finding("paragraph", file, 0, "", format!(
             "段落差得太多（终稿 {} 块，现在 {} 块），没法逐段对上，这一章没有核对。照终稿重来。", base.len(), now.len(),
@@ -1826,8 +1914,9 @@ fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&
         let again = |what: &str| format!("照终稿第 {} 行的{what}重来。", b.line);
         let mut frozen = |message: String| found.push(finding("frozen", file, n.line, &n.raw, message));
         let mut diff = Diff::default();
-        // 少了的、多了的、没著录的、多了引用的，各写自己第一处的行号
-        let mut spots = [n.line; 4];
+        // 少了的、多了的、没著录的、多了引用的、终稿别处有的，各写自己第一处的行号
+        let mut spots = [n.line; 5];
+        let mut lend = link.as_ref().map(|link| link.lend(group.base.iter().map(|&at| &base[at]), &group.now));
         let mut home = &n.raw;
         let mut whole = String::new();
         let mut what = "那一段";
@@ -1854,7 +1943,7 @@ fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&
                 for (r, ((_, old), (at, new))) in old.iter().zip(new).enumerate() {
                     for (c, (a, b)) in old.iter().zip(new).enumerate() {
                         let before = diff.counts();
-                        differ(&[a], &[b], terms, keys, &format!("第 {} 行第 {} 列", r + 1, c + 1), &mut diff);
+                        differ(&[a], &[b], terms, keys, &format!("第 {} 行第 {} 列", r + 1, c + 1), lend.as_mut(), &mut diff);
                         for (spot, (was, is)) in spots.iter_mut().zip(before.into_iter().zip(diff.counts())) {
                             if was == 0 && is > 0 {
                                 *spot = *at;
@@ -1868,7 +1957,7 @@ fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&
                     frozen(format!("图的地址从 {old} 变成了 {new}。改回去。"));
                 }
                 what = "那个图题";
-                differ(&[a], &[b], terms, keys, "", &mut diff);
+                differ(&[a], &[b], terms, keys, "", lend.as_mut(), &mut diff);
             }
             (Body::Prose(old, _), Body::Prose(new, _)) => {
                 let single = group.base.len() == 1 && group.now.len() == 1;
@@ -1880,7 +1969,7 @@ fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&
                 }
                 let old: Vec<&Passage> = group.base.iter().filter_map(|&at| base[at].passage()).collect();
                 let new: Vec<&Passage> = group.now.iter().filter_map(|&at| now[at].passage()).collect();
-                differ(&old, &new, terms, keys, "", &mut diff);
+                differ(&old, &new, terms, keys, "", lend.as_mut(), &mut diff);
                 if group.now.len() > 1 {
                     whole = format!("拆成的 {} 段合起来，", group.now.len());
                     let texts: Vec<&str> = group.now.iter().map(|&at| now[at].raw.as_str()).collect();
@@ -1911,6 +2000,18 @@ fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&
         if !diff.cites.is_empty() {
             found.push(finding("cite_added", file, spots[3], &n.raw, format!("{whole}{}。终稿也该补上。", short(&diff.cites))));
         }
+        if !diff.borrowed.is_empty() {
+            found.push(finding("borrowed", file, spots[4], &n.raw, format!("{whole}{}，终稿别处有。看看放在这里对不对。", short(&diff.borrowed))));
+        }
+    }
+    if let Some(link) = &link {
+        // 段落的事上面已经说过的：少了的、多了的、并了拆了的、挪了位置的
+        let shaped = || groups.iter().filter(|group| group.moved || group.base.len() + group.now.len() > 2);
+        link.unmarked(file, &Told {
+            old: Some(old),
+            base: free_base.iter().copied().chain(shaped().flat_map(|group| group.base.iter().copied())).collect(),
+            now: free_now.iter().copied().chain(shaped().flat_map(|group| group.now.iter().copied())).collect(),
+        }, &mut found);
     }
     if !quotes.is_empty() {
         out.notices.push(format!("{file} 第 {} 行：引用块里的字改了，是别人的原话就改回去。", quotes.join("、")));
