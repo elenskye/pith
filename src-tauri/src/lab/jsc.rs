@@ -182,10 +182,18 @@ impl Drop for Context {
     }
 }
 
-/// 推演几千轮，每轮的旧 `state` 要能回收
+/// 推演几千轮，每轮的旧 `state` 要能回收。量的是整个进程的内存，所以另起一个进程只跑这一条
 #[cfg(test)]
 #[test]
 fn old_values_are_collected() {
+    const ALONE: &str = "PITH_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "lab::jsc::old_values_are_collected"]).env(ALONE, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
     let ctx = Context::new();
     let echo = ctx.eval("({ echo: (text) => text + '.' })", "echo.js").unwrap();
     let big = "x".repeat(100_000);
