@@ -110,7 +110,7 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if name == Some("pith-ppt") {
         crate::decks::templates::ensure(&studio)?;
     }
-    let _guard = notes::WRITING
+    let _guard = notes::writing(&studio)
         .lock()
         .map_err(|_| "Studio 暂不能读，请重开 Pith。".to_string())?;
     let mut skills = Vec::new();
@@ -733,7 +733,7 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             Ok(crate::graph::Names::new(&files).with_log(&log).former(target).map(str::to_string))
         })?
     };
-    let _guard = notes::WRITING
+    let _guard = notes::writing(&studio)
         .lock()
         .map_err(|_| "Studio 暂不能读，请重开 Pith。".to_string())?;
     let mut found = None;
@@ -855,7 +855,7 @@ pub(super) fn unsorted_chats(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure
         .and_then(|slug| Family::ALL.iter().find(|family| family.slug() == slug))
         .map(|family| format!("Chats/{}/", family.folder()));
     let limit = args["limit"].as_u64().unwrap() as usize;
-    let _guard = notes::WRITING
+    let _guard = notes::writing(&studio)
         .lock()
         .map_err(|_| "Studio 暂不能读，请重开 Pith。".to_string())?;
     let mut linked = HashSet::new();

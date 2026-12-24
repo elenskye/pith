@@ -161,7 +161,7 @@ fn folder(studio: &Studio, name: &str, create: bool) -> Result<(String, PathBuf,
     }
 }
 
-pub(crate) struct DeckGuard { _file: File }
+pub(crate) struct DeckGuard { _file: crate::common::Flocked }
 
 /// 稿名锁挡不住 Finder 改名。握住原目录，核对目录身份和盘上的记录。
 struct DeckState {
@@ -232,7 +232,7 @@ impl DeckGuard {
         loop {
             if cancel.is_some_and(Cancel::is_cancelled) { return Err(Rejected::Failed("已取消。".into())); }
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                return Ok(Self { _file: file });
+                return Ok(Self { _file: crate::common::Flocked(file) });
             }
             let e = io::Error::last_os_error();
             if e.kind() == ErrorKind::Interrupted { continue; }

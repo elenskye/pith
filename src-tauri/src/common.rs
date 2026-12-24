@@ -6,6 +6,16 @@ pub fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// 拿着 `flock` 的文件，丢掉时明确解锁。只关文件不够：别的线程正起着子进程（git）时，子进程在 `exec` 之前
+/// 还有一份描述符，锁没真放开，紧接着「拿不到就不等」的那一方会误以为有人在写
+pub(crate) struct Flocked(pub(crate) std::fs::File);
+
+impl Drop for Flocked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// 只取一列整数的查询（不带参数）
 pub fn ids(c: &Connection, sql: &str) -> Result<Vec<i64>, String> {
     let mut st = c.prepare(sql).map_err(err)?;

@@ -959,8 +959,9 @@ fn text_rev_and_write_lock() {
         let now = sha("站主手改".as_bytes())[..12].to_string();
         assert!(matches!(write("新", Some(&first)), Err(Rejected::Conflict(m)) if m.contains(&now)));
         for point in ["before_record", "after_record", "before_log"] {
+            let locked = notes::writing(&studio);
             let result = with_hook(move |at| {
-                assert!(matches!(notes::WRITING.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+                assert!(matches!(locked.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
                 if at == point { return Err(Rejected::Failed("注入失败".into())); }
                 Ok(())
             }, || write("新", Some(&now)));
