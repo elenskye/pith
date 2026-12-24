@@ -16,8 +16,19 @@ fn studio_write_lock_serializes_independent_file_descriptors() {
     flock(&second, libc::LOCK_EX | libc::LOCK_NB).unwrap();
     assert!(WriteGuard::try_take(&studio).unwrap().is_none());
     drop(second);
-    // 进程内的那把锁是全局的，别的测试正写着时排队等
-    WriteGuard::take(&studio).unwrap();
+    assert!(WriteGuard::try_take(&studio).unwrap().is_some());
+}
+
+/// 起子进程的一瞬间描述符会多一份：主人放了手就得真放开，不等那一份关掉
+#[test]
+fn a_released_lock_is_free_even_while_a_child_holds_a_copy() {
+    let dir = temp_dir("studio-flock-copy");
+    let studio = Studio::new(dir.join("Studio"));
+    let guard = WriteGuard::take(&studio).unwrap();
+    let _copy = guard._file.0.try_clone().unwrap();
+    assert!(WriteGuard::try_take(&studio).unwrap().is_none());
+    drop(guard);
+    assert!(WriteGuard::try_take(&studio).unwrap().is_some());
 }
 
 fn note(claim: &str, body: &str) -> String {

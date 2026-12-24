@@ -18,6 +18,7 @@ use serde_json::json;
 use yaml_rust2::Yaml;
 
 use crate::Studio;
+use crate::common::Flocked;
 use crate::local::LocalModels;
 use crate::project::undo;
 use crate::{studio_index, studio_watch};
@@ -28,33 +29,47 @@ use markdown::{split_head, validate, yaml};
 
 /// 串行分配编号、拍快照和记日志。
 pub(crate) static WRITING: Mutex<()> = Mutex::new(());
+
+/// 这个 Studio 的进程内写锁。一个进程只有一个 Studio，就是 [`WRITING`]
+#[cfg(not(test))]
+pub(crate) fn writing(_: &Studio) -> &'static Mutex<()> {
+    &WRITING
+}
+
+/// 测试里几十个 Studio 同时在写，各用各的：共用一把的话，`try_take` 会一直抢不过别的测试
+#[cfg(test)]
+pub(crate) fn writing(studio: &Studio) -> &'static Mutex<()> {
+    static LOCKS: Mutex<BTreeMap<PathBuf, &'static Mutex<()>>> = Mutex::new(BTreeMap::new());
+    LOCKS.lock().unwrap_or_else(|e| e.into_inner()).entry(studio.root.clone()).or_insert_with(|| Box::leak(Box::default()))
+}
+
 const SCAN_BYTES: u64 = 8 * 1024;
 /// 头部比 `SCAN_BYTES` 还长的，再读到这么多
 const HEAD_BYTES: u64 = 256 * 1024;
 
 /// 先拿进程内的写锁，再拿 Studio 的文件锁。需要主库时，最后才拿库锁。
 pub(crate) struct WriteGuard {
-    _file: File,
+    _file: Flocked,
     _local: MutexGuard<'static, ()>,
 }
 
 impl WriteGuard {
     pub(crate) fn take(studio: &Studio) -> Result<Self, String> {
-        let local = WRITING.lock().map_err(|_| "Studio 暂不能写，请重开 Pith。")?;
+        let local = writing(studio).lock().map_err(|_| "Studio 暂不能写，请重开 Pith。")?;
         let file = Self::open_lock(studio)?;
         flock(&file, libc::LOCK_EX).map_err(|e| format!("Studio 写锁拿不到：{e}"))?;
-        Ok(Self { _file: file, _local: local })
+        Ok(Self { _file: Flocked(file), _local: local })
     }
 
     pub(crate) fn try_take(studio: &Studio) -> Result<Option<Self>, String> {
-        let local = match WRITING.try_lock() {
+        let local = match writing(studio).try_lock() {
             Ok(local) => local,
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Poisoned(_)) => return Err("Studio 暂不能写，请重开 Pith。".into()),
         };
         let file = Self::open_lock(studio)?;
         match flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
-            Ok(()) => Ok(Some(Self { _file: file, _local: local })),
+            Ok(()) => Ok(Some(Self { _file: Flocked(file), _local: local })),
             Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
             Err(e) => Err(format!("Studio 写锁拿不到：{e}")),
         }

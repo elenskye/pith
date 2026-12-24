@@ -29,7 +29,7 @@ mod tests_fork;
 #[cfg(test)]
 mod tests_metrics;
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -92,7 +92,7 @@ pub(crate) fn metrics_file_ok(bytes: &[u8]) -> bool {
 
 /// 同一 Studio 的报告排版和读回串行化，不占笔记写锁。
 pub(super) struct ReportGuard {
-    _file: File,
+    _file: crate::common::Flocked,
 }
 
 impl ReportGuard {
@@ -122,7 +122,7 @@ impl ReportGuard {
         loop {
             // 每次 open 独立持有 file description，同进程多线程与跨进程均靠 flock 串行。
             if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
-                return Ok(Some(Self { _file: file }));
+                return Ok(Some(Self { _file: crate::common::Flocked(file) }));
             }
             let error = std::io::Error::last_os_error();
             if error.kind() == ErrorKind::WouldBlock {
