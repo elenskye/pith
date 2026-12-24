@@ -127,7 +127,7 @@ python3 ../../Scripts/text-audit/text_audit.py style 01-绪论.md 02-文献综�
    python3 ../../Scripts/text-audit/text_audit.py locate rounds/<这一轮>/report.json --round rounds/<这一轮> --save
    ```
 
-   打印出来的只是摘要，全文在这一轮的 `report.json`、`marked.json`。`failed_checks` 不空、`notes` 有话的，先告诉站主。`unlocated` 是没对上的，`outside` 是真的（摘要、致谢这些不在稿子里的）不用管，其余一处一处看报告原件：在稿子里的，请站主认是哪一段（`candidates` 是像的几处），加 `--at <编号>=<文件>:<行号>` 重跑 `locate`；不在稿子里的，加 `--at <编号>=none`。不自己猜。
+   打印出来的只是摘要，全文在这一轮的 `report.json`、`marked.json`。`failed_checks` 不空、`notes` 有话的，先告诉站主。`unlocated` 是没对上的，`outside` 是真的（摘要、致谢这些不在稿子里的）不用管，其余一处一处看报告原件：在稿子里的，请站主认是哪一段（`candidates` 是像的几处），加 `--at <编号>=<文件>:<行号>` 重跑 `locate`，跨几段就写几个；不在稿子里的，加 `--at <编号>=none`。不自己猜。
 5. **挑要改的段**：读 `marked.json`，照下面「怎么改标出的段」定每段用哪种改法，列给站主过目再动手。只标了一两句的，先只改那一两句。标成「疑似」、不计入比例的，默认不改。
 6. **改，记下来**：这一轮改过的每一段记进这一轮的 `changes.json`，`line` 是 `sent/` 里那一段的行号，改法用固定的几个名字，才数得清：
 
@@ -158,7 +158,7 @@ python3 ../../Scripts/text-audit/text_audit.py style 01-绪论.md 02-文献综�
 >
 > 第 5 章标出的：教育年限在求职过程中发挥着较为重要的作用，因此有必要进一步关注其内在机制，从而更好地理解求职者的行为。
 >
-> 改后：表 3 里，教育年限每多一年，找到工作的时间缩短 1.2 周。它是怎么起作用的，还要接着看。
+> 改后：表 3 里，控制年龄和户籍后，教育年限每多一年，找到工作的时间缩短 1.2 周。它是怎么起作用的，还要接着看。
 
 ### 两轮对比
 
@@ -169,7 +169,7 @@ python3 ../../Scripts/text-audit/text_audit.py compare rounds/<前一轮> rounds
 python3 ../../Scripts/text-audit/text_audit.py compare rounds/<前一轮> rounds/<后一轮> --format rows
 ```
 
-- `--save` 写出 `compare.json` 和给人看的 `compare.md`。`cleared` 改了、标记没了；`still` 改了还在；`raised` 改了、反倒标上了；`drifted` 没改、标记却变了；`unsure` 说不准，不算数，先回头把 `unlocated` 定下来。
+- `--save` 写出 `compare.json` 和给人看的 `compare.md`。`cleared` 改了、标记没了；`still` 改了还在；`raised` 改了、反倒标上了；`drifted` 没改、标记却变了；`unsure` 说不准，不算数；`rows` 不肯出、说还有没定的，先回头把 `unlocated` 定下来。
 - 没改的段自己变了不少的，这一轮的改法不算有效，照实告诉站主。AIGC 检测常有这种波动，总数涨了也不一定是改坏了。
 - 自己写的放 `record.md`：这一轮为什么这样改，站主怎么说。
 - `rows` 的表格行接到 `Skills/pith-deai/有效改法.md` 后面，报告、改法、轮次都一样的不重复加；没有这份文件就新建，表头是：报告、平台、改法、试过、消失、对照段（没改自己消失／原来标出的没改段）、日期、轮次。用了几种改法的段，组合单独一行。开工前先读它：记录只说明当时那个平台，检测升级以后只作参考。
@@ -178,8 +178,8 @@ python3 ../../Scripts/text-audit/text_audit.py compare rounds/<前一轮> rounds
 
 ### 跑不了命令的
 
-先请站主把报告原件放进这一轮的文件夹，云端只读得到 Studio 里的文件。HTML 报告用 `txt_read` 读「疑似AIGC片段汇总」那张表；别家的 PDF 用 `pdf_read`，颜色读不出来的看页图。用 `pith_read` 读 `sent/` 里的各章，找到是哪几段，列给站主确认，再只改这几段。没有 `marked.json`，核对查不了有没有动别的段，自己拿 `sent/` 一段段对。
+先请站主把报告原件放进这一轮的文件夹，云端只读得到 Studio 里的文件。HTML 报告用 `txt_read` 读「疑似AIGC片段汇总」那张表；别家的 PDF 用 `pdf_read`，颜色读不出来的看页图。用 `pith_read` 读 `sent/` 里的各章，找到是哪几段，列给站主确认，再只改这几段。这一轮没有 `marked.json`，核对查不了有没有动别的段，自己拿 `sent/` 一段段对；别家的轮次有清单的，核对会照那一家查，把这份报告标出的段也说成「没标出的改了」：确实是站主照这份报告认过的，不改回去，在 `record.md` 里写明。
 
 改完用 `pith_report_write` 写进 `rounds/<这一轮>/record.md`，一段一条：`sent/` 里的文件和行号、改前、改后、改法（用上面的名字）、是不是站主自己要改的。`有效改法.md` 不写，不估数。
 
-能跑命令的 Agent 接手时：先补跑 `report`、`locate`，照 `record.md` 写出 `changes.json`，一条条和 `sent/`、现在的稿子对过，再对比。对不上的留在 `record.md` 里，不猜。
+能跑命令的 Agent 接手时：脚本不认的报告不用补，`record.md` 就是全部记录，也不进经验表。认的先补跑 `report`、`locate`，照 `record.md` 写出 `changes.json`，一条条和 `sent/`、现在的稿子对过，再对比。对不上的留在 `record.md` 里，不猜。
