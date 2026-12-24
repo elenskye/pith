@@ -185,7 +185,7 @@ const ORG_WORDS: [&str; 34] = [
 ];
 const ORG_CJK: [&str; 10] = ["大学", "学院", "研究所", "研究院", "中心", "委员会", "协会", "学会", "公司", "实验室"];
 
-fn org_like(s: &str) -> bool {
+pub(crate) fn org_like(s: &str) -> bool {
     let low = s.to_lowercase();
     low.split(|c: char| !c.is_alphanumeric()).any(|w| ORG_WORDS.contains(&w)) || ORG_CJK.iter().any(|w| s.contains(w))
 }

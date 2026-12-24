@@ -1,0 +1,171 @@
+{
+  "name": "pith_library_add",
+  "title": "加文献",
+  "summary": "按 DOI、arXiv、ISBN、网址加文献",
+  "description": "往文献库里加文献：给 DOI、arXiv 号、ISBN 或网址，当场联网查到题录才建条目，不花钱。已在库里的不重复建，查不到、连不上的不建，逐条说明结果。",
+  "details": "一次最多 10 条，每项只写一个编号或网址。不收文件、BibTeX / RIS 原文、光一个题名：先用 pith_web_search 找到 DOI 再加，编号不要凭记忆写。网址里或页面自己标了 DOI、arXiv 号的照编号加；普通网页（报告、新闻）抓一次取题名、作者、日期，存成「网页」条目。在 Pith 的对话里只取对话里出现过的网址。\n每条的状态：added 加了；exists 已经在库里；duplicate 题名、年份和已有的一样，核对过不是同一篇再带 allow_duplicate；not_found 没查到或网页取不到，请核对；offline 没连上，过一会儿再试；invalid 写法不对。照实告诉站主哪些没加。\n在 Pith 的对话里照站主设的权限：直接加（回答里留一行，能撤销），或先给站主一张改库卡、勾了哪几篇加哪几篇。外部客户端直接加，站主能在 Pith 里 ⌘Z 撤销。没收到结果可以原样再调一次，加过的会认出来。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 10,
+        "description": "每项一个 DOI、arXiv 号、ISBN 或 http(s) 网址"
+      },
+      "allow_duplicate": {
+        "type": "boolean",
+        "default": false,
+        "description": "题名年份和已有的一样也加（核对过不是同一篇才用）"
+      }
+    },
+    "required": [
+      "ids"
+    ]
+  },
+  "result": "逐条的结果：状态、条目号、题名、作者、年份、一句说明。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "changed": {
+        "type": "integer",
+        "description": "加了几条"
+      },
+      "undo": {
+        "type": "string",
+        "description": "Pith 窗口能否撤销这次改动"
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "results": {
+        "type": "array",
+        "description": "照 ids 的先后，每项一条",
+        "items": {
+          "type": "object",
+          "properties": {
+            "input": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "added",
+                "exists",
+                "duplicate",
+                "not_found",
+                "offline",
+                "invalid"
+              ]
+            },
+            "note": {
+              "type": "string"
+            },
+            "item": {
+              "type": "integer",
+              "description": "条目号"
+            },
+            "title": {
+              "type": "string"
+            },
+            "authors": {
+              "type": "string"
+            },
+            "year": {
+              "type": "integer"
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              },
+              "description": "题名、年份一样的已有条目"
+            }
+          },
+          "required": [
+            "input",
+            "status",
+            "note"
+          ]
+        }
+      }
+    },
+    "required": [
+      "changed",
+      "items",
+      "undo",
+      "results"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "没加。",
+      "hint": "照原因修正；联网补全没打开的，请站主打开。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "ids": [
+          "10.5555/pith.example.1"
+        ]
+      },
+      "expect": {
+        "contains": "加了 1 条",
+        "data": {
+          "changed": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "ids": [
+          "就业与技能"
+        ]
+      },
+      "expect": {
+        "contains": "只收 DOI",
+        "data": {
+          "changed": 0
+        }
+      }
+    },
+    {
+      "args": {
+        "ids": []
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    }
+  ]
+}

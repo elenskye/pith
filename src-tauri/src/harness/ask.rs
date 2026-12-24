@@ -36,6 +36,9 @@ pub struct AskCard {
     /// 改库卡做的时候还要花钱（花钱的卡另问）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend: Option<super::perms::Spend>,
+    /// 加文献的卡：没法加的那几条（界面不用，`perms::Plan::rest`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rest: Vec<serde_json::Value>,
     /// 改库卡只能整张要或不要（一项勾掉 = 全勾掉）：Word 开着的那份的改动卡，对不回请求里哪一项的时候
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,

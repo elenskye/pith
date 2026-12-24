@@ -157,9 +157,12 @@ pub fn write(g: &Guard, j: &mut Job, now: i64, home: &Path) -> Result<bool, Stri
     let refs = write_tx(g, j, &mut put, |c, j, put| {
         let (item, fresh) = match j.item_id {
             Some(i) if c.query_row("SELECT 1 FROM items WHERE id = ?1", [i], |_| Ok(())).optional().map_err(err)?.is_some() => (i, false),
-            _ => (create(c, j, &stamp)?, true),
+            _ => {
+                let meta = serde_json::json!({ "queue": j.uid, "via": j.kind, "raw": (j.kind == "record").then_some(&j.source) });
+                (create(c, &j.kind, &j.found, &meta, &stamp)?, true)
+            }
         };
-        let mut refs = merge_into(c, item, j, false, fallback.as_deref())?;
+        let mut refs = merge_into(c, item, &j.found, false, fallback.as_deref())?;
         refs.extend(attach_files(c, j, item, put)?);
         if fresh {
             add_tags(c, item, &j.found.tags)?;
@@ -183,15 +186,14 @@ pub fn next_try_of(c: &Connection, id: i64) -> Result<Option<String>, String> {
     c.query_row("SELECT next_try FROM import_queue WHERE id = ?1", [id], |r| r.get(0)).map_err(err)
 }
 
-/// 建一条空的（类型照最可信的来源），来源记「入库」
-pub fn create(c: &Connection, j: &Job, stamp: &str) -> Result<i64, String> {
-    let f = &j.found;
+/// 建一条空的（类型照最可信的来源），来源记「入库」；`meta` 记怎么进来的（队列的哪一行，或哪件工具、谁加的）
+pub fn create(c: &Connection, kind: &str, f: &Found, meta: &serde_json::Value, stamp: &str) -> Result<i64, String> {
     let ty = [f.record.as_ref(), f.lookup.as_ref(), f.model.as_ref(), f.file.as_ref()]
         .into_iter()
         .flatten()
         .map(|g| g.item_type.as_str())
         .find(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .unwrap_or(match j.kind.as_str() {
+        .unwrap_or(match kind {
             "isbn" => "book",
             "arxiv" => "preprint",
             "url" => "webpage",
@@ -199,8 +201,6 @@ pub fn create(c: &Connection, j: &Job, stamp: &str) -> Result<i64, String> {
         })
         .to_string();
     let id = edit::item_create(c, &ty, None)?;
-    let via = j.kind.as_str();
-    let meta = serde_json::json!({ "queue": j.uid, "via": via, "raw": (j.kind == "record").then_some(&j.source) });
     c.execute("UPDATE items SET source = 'intake', source_meta = ?2, updated_at = ?3 WHERE id = ?1", params![id, meta.to_string(), stamp]).map_err(err)?;
     Ok(id)
 }

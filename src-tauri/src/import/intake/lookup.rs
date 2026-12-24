@@ -1,10 +1,11 @@
 //! 文献入库：联网补全（lookup）。
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::edit::CreatorInput;
 use crate::metadata::Db as _;
 use crate::metadata::net::{self, Http, NetError, Outcome, Pacer};
+use crate::metadata::openalex::{self, OpenAlexEnv, OpenAlexOutcome, OpenAlexRecord};
 use crate::metadata::{FoundCreator, Identifier};
 use crate::text;
 use super::{BACKOFF_MIN, MAX_ATTEMPTS, COMPLETING, DONE, Deps, Found, Got, Guard, Job, Next, iso, save};
@@ -112,6 +113,24 @@ pub fn fetch(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Result<Option
     Ok(None)
 }
 
+/// 有 DOI 且填了 OpenAlex 密钥时，免费按 DOI 取一次单篇记录：补空着的字段、记参考文献。没取成的不挡
+pub fn enrich(oa: Option<&dyn OpenAlexEnv>, email: Option<&str>, cancel: &AtomicBool, pacer: &mut Pacer, f: &mut Found, mut got: Option<Got>) -> Option<Got> {
+    let (Some(doi), Some(oa)) = (f.doi.clone(), oa) else { return got };
+    let Some(key) = oa.key().filter(|_| !cancel.load(Ordering::SeqCst)) else { return got };
+    match crate::net::linked(cancel, |c| openalex::fetch_work(&key, email, oa.transport(), &oa.ledger(), pacer, &doi, c)) {
+        Ok(OpenAlexOutcome::Found { record, found }) => {
+            f.openalex = Some(record);
+            match &mut got {
+                Some(existing) => merge_got_from_openalex(existing, found),
+                None => got = Some(got_of_found(found)),
+            }
+        }
+        Ok(OpenAlexOutcome::NotFound { doi }) => f.openalex = Some(OpenAlexRecord::not_found(&doi)),
+        Err(_) => {}
+    }
+    got
+}
+
 /// 前两页里认到的标识一个个查：查到的题名在前两页上才认（不然多半是脚注里引的别人的），认了就当信得过的标识，交回查到的。
 /// 已经有信得过的标识、或一个都没认上：候选丢掉。断网、限流交回错（候选留着，回头补时再核）
 pub fn verify_page_ids(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Result<Option<Got>, NetError> {
@@ -203,29 +222,8 @@ pub fn lookup(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) 
         Err(e) => Err(e),
     };
     match fetched {
-        Ok(mut got) => {
-            // 有 DOI 且填了 OpenAlex 密钥时，免费按 DOI 取一次单篇记录补空字段并记参考文献
-            if let (Some(doi), Some(oa)) = (j.found.doi.clone(), deps.openalex)
-                && let Some(key) = oa.key()
-                && !deps.cancel.load(Ordering::SeqCst)
-            {
-                let res = crate::net::linked(deps.cancel, |cancel| {
-                    crate::metadata::openalex::fetch_work(&key, settings.email.as_deref(), oa.transport(), &oa.ledger(), pacer, &doi, cancel)
-                });
-                match res {
-                    Ok(crate::metadata::openalex::OpenAlexOutcome::Found { record, found }) => {
-                        j.found.openalex = Some(record);
-                        match &mut got {
-                            Some(existing) => merge_got_from_openalex(existing, found),
-                            None => got = Some(got_of_found(found)),
-                        }
-                    }
-                    Ok(crate::metadata::openalex::OpenAlexOutcome::NotFound { doi }) => {
-                        j.found.openalex = Some(crate::metadata::openalex::OpenAlexRecord::not_found(&doi));
-                    }
-                    Err(_) => {}
-                }
-            }
+        Ok(got) => {
+            let got = enrich(deps.openalex, settings.email.as_deref(), deps.cancel, pacer, &mut j.found, got);
             j.found.offline = false;
             if let Some(got) = got {
                 j.found.lookup = Some(got);

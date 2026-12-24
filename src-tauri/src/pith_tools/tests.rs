@@ -23,6 +23,22 @@ pub(super) fn fixture(name: &str, mode: Mode) -> (TempDir, AppState) {
     (dir, state)
 }
 
+/// 打开联网补全，每个 DOI 都查得到（录好的 Crossref 回应，题名里带着那个 DOI）；`10.5555/none` 查不到
+pub(super) fn online(state: &AppState) {
+    use crate::metadata::net::{Http, NetError, Response};
+    struct Crossref;
+    impl Http for Crossref {
+        fn get(&self, url: &str, _accept: &str, _contact: bool) -> Result<Response, NetError> {
+            let doi = url.strip_prefix("https://doi.org/").map_or_else(|| "10.5555/none".into(), crate::import::commands::percent_decode);
+            let body = json!({"type": "journal-article", "title": format!("合成的一篇 {doi}"), "author": [{"given": "Jane", "family": "Doe"}], "issued": {"date-parts": [[2024]]}, "DOI": doi}).to_string();
+            let status = if doi == "10.5555/none" { 404 } else { 200 };
+            Ok(Response { status, body, url: "https://api.crossref.org/v1/works/x/transform".into(), retry_after: None })
+        }
+    }
+    *state.intake.net.lock().unwrap() = Some(Arc::new(Crossref));
+    state.with_db(|c| crate::metadata::put_setting(c, "metadata.enabled", Some("1"))).unwrap();
+}
+
 fn context(state: &AppState) -> Ctx<'_> {
     Ctx::outside(state, Client::new("Claude-AI"), Origin::Local)
 }
@@ -151,6 +167,38 @@ fn local_mcp_library_edits_undo_in_the_app_in_order() {
     assert!(e.contains("撤不回"), "{e}");
     assert_eq!(title(a), "App 又改过");
     assert_eq!(steps(&app), 0);
+}
+
+/// 本机 MCP 加的文献：逐条结果照给的先后；App 里 ⌘Z 撤得掉、搜不到了；原样再调一次不重复建
+#[test]
+fn papers_added_by_the_local_mcp_undo_in_the_app() {
+    use crate::edit::commands::step_back;
+    let (_dir, app) = fixture("mcp-library-add", Mode::Off);
+    let mcp = AppState::open_for_tools(app.paths.clone()).unwrap();
+    online(&mcp);
+    let ctx = Ctx::outside(&mcp, Client::new("claude-ai"), Origin::Local);
+    let count = |sql: &str| app.with_db(|c| c.query_row(sql, [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap();
+    let args = json!({"ids": ["10.5555/none", "10.5555/ok.1", "随便一句", "https://doi.org/10.5555/OK.1", "10.5555/ok.2"]});
+    let out = call("pith_library_add", &args, &ctx).unwrap();
+    let r = out.data["results"].as_array().unwrap();
+    let status = |r: &[serde_json::Value]| r.iter().map(|l| l["status"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(status(r), ["not_found", "added", "invalid", "exists", "added"]);
+    assert_eq!((&out.data["changed"], &out.data["undo"]), (&json!(2), &json!("能在 Pith 里 ⌘Z 撤销")));
+    assert_eq!((&r[1]["title"], &r[1]["authors"], &r[1]["year"]), (&json!("合成的一篇 10.5555/ok.1"), &json!("Doe"), &json!(2024)));
+    assert!(r[1]["item"].is_i64() && r[3]["item"] == r[1]["item"], "同一批的重复指到新建的那条：{r:?}");
+    let title: String = app.with_db(|c| crate::library::item_get(c, r[4]["item"].as_i64().unwrap())).unwrap().title.unwrap();
+    assert_eq!(title, "合成的一篇 10.5555/ok.2");
+    // 没收到结果再调一次
+    let again = call("pith_library_add", &args, &ctx).unwrap();
+    assert_eq!(status(again.data["results"].as_array().unwrap()), ["not_found", "exists", "invalid", "exists", "exists"]);
+    assert_eq!((&again.data["changed"], &again.data["undo"]), (&json!(0), &json!("无改动")));
+    assert_eq!((count("SELECT COUNT(*) FROM items"), count("SELECT COUNT(*) FROM library_steps")), (2, 1));
+    // 一次调用一步
+    assert_eq!(step_back(&app, false).unwrap().label.as_deref(), Some("Claude · 加文献"));
+    for t in ["items", "item_fields", "creators", "field_sources", "library_steps"] {
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM {t}")), 0, "{t}");
+    }
+    assert_eq!(app.with_db(|c| crate::search::query(c, "合成的一篇")).unwrap().map_or(0, |m| m.len()), 0);
 }
 
 /// 整库恢复：本机 MCP 记下的步（备份里也有）对不上新库，恢复以后表是空的、App 那一摞也是空的
@@ -600,6 +648,7 @@ fn specs_and_examples() {
     }
     let (_dir, state) = fixture("pith-tools-examples", Mode::Off);
     example_data(&state);
+    online(&state);
     let ctx = context(&state);
     let studio = state.studio();
 

@@ -121,7 +121,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
 
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
-        // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）、花钱的联网搜、改文献库的六个（3.4.0 第 2 期）
+        // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）、花钱的联网搜、改文献库的几个（3.4.0 第 2 期）
         assert_eq!(tools.iter().filter(is_pith).count(), 34);
         let hidden = |name: &str| name == "pith_map_patch" || crate::pith_tools::spec(name).is_some_and(access::paid) || crate::pith_tools::LIBRARY_WRITES.contains(&name);
         assert!(!tools.iter().any(|t| hidden(t["name"].as_str().unwrap())));
@@ -693,7 +693,7 @@ fn wrapper_is_executable_and_only_replaced_on_content_change() {
     );
 }
 
-/// 两个真入口（本机、云端，外部的一家）逐件核：联网搜索和六件改库工具默认不列、直接调拒绝；站主打开后列出、能调
+/// 两个真入口（本机、云端，外部的一家）逐件核：联网搜索和七件改库工具默认不列、直接调拒绝；站主打开后列出、能调
 #[test]
 fn paid_search_and_library_writes_are_off_by_default_on_both_entries() {
     use super::super::access;
@@ -715,7 +715,9 @@ fn paid_search_and_library_writes_are_off_by_default_on_both_entries() {
             ("pith_library_complete", json!({"items": [items[0]]})),
             ("pith_library_merge", json!({"master": items[0], "others": [items[1]]})),
             ("pith_library_trash", json!({"items": [items[2]]})),
+            ("pith_library_add", json!({"ids": ["10.5555/pith.example.1"]})),
         ];
+        crate::pith_tools::tests::online(&state);
         let list = send("tools/list", json!({}));
         for (name, args) in &calls {
             assert!(!listed(&list, name), "{at} {name} 默认不列");
@@ -741,6 +743,8 @@ fn paid_search_and_library_writes_are_off_by_default_on_both_entries() {
         assert_eq!(after.title.as_deref(), Some("外部改的标题"));
         assert!(after.tags.contains(&"外部".to_string()));
         assert!(state.with_db(|c| crate::library::item_get(c, items[2])).unwrap().deleted_at.is_some());
+        let by: String = state.with_db(|c| c.query_row("SELECT json_extract(source_meta, '$.by') FROM items WHERE source_meta LIKE '%pith_library_add%'", [], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+        assert_eq!(by, "Claude", "{at} 看得出谁加的");
     }
 }
 

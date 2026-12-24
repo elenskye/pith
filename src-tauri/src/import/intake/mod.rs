@@ -58,6 +58,7 @@ use crate::edit;
 #[cfg(test)]
 use crate::metadata::net::{self, NetError, Pacer};
 
+pub(crate) mod add;
 pub(crate) mod identify;
 mod card;
 mod merge;

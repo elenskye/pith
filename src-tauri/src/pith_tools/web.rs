@@ -2,8 +2,6 @@
 //! 对话里用对话那份（只取这段对话出现过的网址、花钱弹卡，`Host::web`）；MCP 里每次造一份不限网址的，
 //! 取页只在本机取，花钱照 Pith 的门槛和月上限、记在 Pith 名下，要站主确认的不调、退回一句请站主在 Pith 里做。
 
-use std::sync::Arc;
-
 use serde_json::{Value, json};
 
 use super::{Ctx, Failure, Out};
@@ -15,16 +13,7 @@ fn with_web<R>(ctx: &Ctx<'_>, f: impl FnOnce(&Web) -> R) -> R {
     if let Some(host) = ctx.host {
         return f(host.web());
     }
-    let web = core::kit(&core::Setup {
-        root: &ctx.state.paths.root,
-        real: crate::agent::use_real_model(),
-        conversation: None,
-        seen: Vec::new(),
-        keys: Some(Arc::new(core::StoredKeys::of(ctx.state))),
-        approve: None,
-        any_url: true,
-    });
-    f(&web)
+    f(&core::outside(ctx.state))
 }
 
 fn backfill(ctx: &Ctx<'_>) {

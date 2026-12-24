@@ -11,15 +11,20 @@ use crate::AppState;
 use crate::common::{Tx, err};
 use crate::edit::{self, Target};
 use crate::harness::perms::{self, ChangeItem, Plan};
+use crate::import::intake::add;
 use crate::search::DocRef;
 
 /// 算计划，在回滚的事务里试一遍
 pub(super) fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
-    let p = if tool == "pith_library_complete" { complete_plan(d, input)? } else { d.state.with_db(|c| library_plan(c, tool, input))? };
+    let p = match tool {
+        "pith_library_complete" => complete_plan(d, input)?,
+        "pith_library_add" => add_plan(d, input)?,
+        _ => d.state.with_db(|c| library_plan(c, tool, input))?,
+    };
     // 试一遍：真做一次再回滚
     d.state.with_db(|c| {
         let tx = Tx::begin(c)?;
-        run_library(&tx, &ops_of(&p.items)?)?;
+        run_library(&tx, &ops_of(&p.items)?, &mut Vec::new())?;
         drop(tx);
         Ok(())
     })?;
@@ -112,6 +117,43 @@ fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
         return Err(crate::import::complete::nothing_to_add(&checked, stopped));
     }
     Ok(plan_of("pith_library_complete", items, None))
+}
+
+/// 加文献（`import::intake::add`）：当场查好（联网在库锁外），要建的每篇一个勾，建不了的带着原因放在 `rest`
+fn add_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
+    let ids: Vec<String> = input["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    if ids.is_empty() || ids.len() > add::MAX_IDS {
+        return Err(format!("ids 要写 1 到 {} 个编号或网址。", add::MAX_IDS));
+    }
+    let settings = d.state.with_db(|c| crate::metadata::settings_get(c))?;
+    if settings.enabled != Some(true) {
+        return Err("联网补全没打开，查不了：请站主在「设置 › 文献库」里打开「联网补全」。".into());
+    }
+    let http = crate::import::intake::http_for(d.state, &mut None);
+    let openalex = crate::AppOpenAlex::of(d.state);
+    let own = std::cell::OnceCell::new();
+    let page = |url: &str| {
+        let web = match d.web {
+            Some(web) => web(),
+            None => own.get_or_init(|| crate::web::outside(d.state)),
+        };
+        crate::web::page_meta(web, d.state, url, d.conversation, d.cancel)
+    };
+    let net = add::Net { http: http.as_ref(), openalex: Some(&openalex), email: settings.email.as_deref(), page: &page, cancel: d.cancel };
+    let allow = input["allow_duplicate"].as_bool().unwrap_or(false);
+    let (news, rest) = add::find(d.state, &ids, allow, who(d), &net, &mut crate::metadata::net::Pacer::default())?;
+    let items = news
+        .into_iter()
+        .enumerate()
+        .map(|(n, new)| change(n, crate::text::short(&new.title(), 80), "新条目", None, Some(new.head()), &Op::Add { add: Box::new(new) }))
+        .collect();
+    let rest = rest.iter().map(|l| serde_json::to_value(l).map_err(err)).collect::<Result<_, _>>()?;
+    Ok(Plan { rest, ..plan_of("pith_library_add", items, None) })
+}
+
+/// 对话里改的写「对话」，MCP 里改的写调用方（「Claude」）
+fn who<'a>(d: &Doer<'a>) -> &'a str {
+    if d.conversation.is_some() { "对话" } else { d.caller.unwrap_or("MCP") }
 }
 
 fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, String> {
@@ -226,28 +268,29 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
     Ok(plan_of(tool, items, None))
 }
 
-/// 照计划做：核旧值、筛掉卡出来以后又改过的、写入在同一个写事务里。交回（每项做没做, 怎么撤, 附一句）
-pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<bool>, Value, String), String> {
-    // 对话里改的写「对话」，MCP 里改的写调用方（「Claude」）；云端 MCP 和窗口共用这一摞，本机 MCP 记进表、App 收进来
-    let who = if d.conversation.is_some() { "对话" } else { d.caller.unwrap_or("MCP") };
+/// 照计划做：核旧值、筛掉卡出来以后又改过的、写入在同一个写事务里。交回（每项做没做, 怎么撤, 新建的条目）
+pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<bool>, Value, Vec<i64>), String> {
+    // 云端 MCP 和窗口共用这一摞，本机 MCP 记进表、App 收进来
+    let who = who(d);
     let label = format!("{who} · {}", perms::label(&plan.tool));
-    let ((fresh, refs), kept) = crate::undoable_kept(d.state, &label, who, |c| {
+    let ((fresh, refs, added), kept) = crate::undoable_kept(d.state, &label, who, |c| {
         if d.caller.is_none() && !crate::chat::perms::change_enabled(c, perms::canonical(&plan.tool))? {
             return Err(perms::disabled(&plan.tool));
         }
-        let (fresh, refs) = write_tx(c, |c| {
+        let (fresh, refs, added) = write_tx(c, |c| {
             let fresh = super::fresh(d, c, chosen, ops)?;
             let live: Vec<Op> = ops.iter().zip(&fresh).filter(|(_, f)| **f).map(|(o, _)| o.clone()).collect();
-            let refs = if live.is_empty() { Vec::new() } else { run_library(c, &live)? };
-            Ok((fresh, refs))
+            let mut added = Vec::new();
+            let refs = if live.is_empty() { Vec::new() } else { run_library(c, &live, &mut added)? };
+            Ok((fresh, refs, added))
         })?;
-        Ok(((fresh, refs.clone()), refs))
+        Ok(((fresh, refs.clone(), added), refs))
     })?;
     let undo = match kept {
         Some((step, bytes)) => json!({ "kind": "library", "step": step, "changeset": zotero_import::util::hex(&bytes), "refs": refs_json(&refs) }),
         None => Value::Null,
     };
-    Ok((fresh, undo, String::new()))
+    Ok((fresh, undo, added))
 }
 
 /// 这个集合还在（没进回收站，上面一层也没有）
@@ -293,8 +336,8 @@ fn refs_of(v: &Value) -> Vec<DocRef> {
         .collect()
 }
 
-/// 文献库的几项（在调用方的事务里）：交回要更新索引的文档
-fn run_library(c: &Connection, ops: &[Op]) -> Result<Vec<DocRef>, String> {
+/// 文献库的几项（在调用方的事务里）：交回要更新索引的文档；新加的文献记进 `added`
+fn run_library(c: &Connection, ops: &[Op], added: &mut Vec<i64>) -> Result<Vec<DocRef>, String> {
     let mut created: Option<i64> = None;
     let mut refs = Vec::new();
     for op in ops {
@@ -321,6 +364,11 @@ fn run_library(c: &Connection, ops: &[Op]) -> Result<Vec<DocRef>, String> {
             }
             Op::Merge { master, other } => refs.extend(edit::items_merge(c, *master, &[*other])?),
             Op::Trash { item } => refs.extend(edit::trash(c, &[Target::item(*item)])?),
+            Op::Add { add } => {
+                let (item, more) = add::put(c, add)?;
+                added.push(item);
+                refs.extend(more);
+            }
             _ => return Err("卡上的这一项不是文献库的改动。".into()),
         }
     }

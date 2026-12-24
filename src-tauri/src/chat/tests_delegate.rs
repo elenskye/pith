@@ -818,6 +818,7 @@ fn child_spend_confirm_explains_subagent_cannot_ask_owner() {
                     day_usd: 0.0,
                     what: "补全 20 条".into(),
                 }),
+                ..Default::default()
             })
         }
 

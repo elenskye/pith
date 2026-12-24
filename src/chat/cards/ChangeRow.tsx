@@ -6,7 +6,7 @@
 // 撤了以后照文献库的 ⌘Z 刷新全部查询。改文件的那一行（UndoRow）也是这一种行，放在最前面。
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { FolderPlus, Merge, PencilLine, SlidersHorizontal, Tag, Trash2, WandSparkles, type LucideIcon } from "lucide-react";
+import { BookPlus, FolderPlus, Merge, PencilLine, SlidersHorizontal, Tag, Trash2, WandSparkles, type LucideIcon } from "lucide-react";
 import { api, type ChatChange } from "@/shared/ipc";
 import { toolIcon } from "@/settings/tools";
 import { useNav } from "@/app/nav";
@@ -20,6 +20,7 @@ const LIBRARY: Record<string, LucideIcon> = {
   merge: Merge,
   trash: Trash2,
   complete: WandSparkles,
+  add: BookPlus,
 };
 const ICON: Record<string, LucideIcon> = {
   ...Object.fromEntries(Object.entries(LIBRARY).flatMap(([k, v]) => [[`pith_library_${k}`, v], [`library_${k}`, v]])),

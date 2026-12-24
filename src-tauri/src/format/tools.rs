@@ -115,7 +115,7 @@ pub fn inferred_plan(spec_name: &str, reqs: &[Requirement]) -> Option<PermPlan> 
         tool: "pith_format_spec".into(),
         title: format!("{spec_name} · 推断项 {} 条", items.len()),
         items,
-        spend: None,
+        ..Default::default()
     })
 }
 

@@ -353,7 +353,7 @@ impl crate::harness::tools::Env for InitEnv {
         use crate::harness::perms::{ChangeItem, Plan};
         Ok(Plan { tool: tool.into(), title: "起项目".into(), items: vec![ChangeItem {
             id: "1".into(), op: input.clone(), ..Default::default()
-        }], spend: None })
+        }], ..Default::default() })
     }
     fn project_init(&self, req: &Request) -> Result<String, String> {
         let c = self.c.lock().unwrap();

@@ -1,0 +1,123 @@
+//! 一页的题录：题名、作者、日期、网站名和页面自己在 `<meta>` 里标的 DOI、arXiv 号（工具 `pith_library_add` 收网址用）。
+//! 只取这几样：不存快照、不进原文层；只在本机取，不走付费后备。
+
+use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
+
+use regex::Regex;
+use serde_json::json;
+
+use super::{CallError, Web, bytes_of, call_metered};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PageMeta {
+    /// 跟过跳转以后的网址
+    pub url: String,
+    pub title: Option<String>,
+    pub byline: Option<String>,
+    pub published: Option<String>,
+    pub site: Option<String>,
+    pub lang: Option<String>,
+    pub doi: Option<String>,
+    pub arxiv: Option<String>,
+}
+
+/// 抓一次。对话那份只取这段对话里出现过的网址，网址的检查（内网、robots）都是引擎那一套
+pub(crate) fn page_meta(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option<&str>, cancel: &AtomicBool) -> Result<PageMeta, CallError> {
+    let args = json!({ "url": url, "via": "local", "max_chars": 500, "max_pages": 1 });
+    let out = call_metered(web, db, "web_fetch", &args, "联网取页", conversation, cancel)?;
+    let d = &out.data;
+    if d["not_web"].is_string() {
+        return Err(CallError::Other("这个网址是一份文件，不是网页；这里不收文件。".into()));
+    }
+    let a = &d["article"];
+    let get = |k: &str| a[k].as_str().or(d[k].as_str()).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty());
+    let att = out.attachments.into_iter().next();
+    let html = att.and_then(|x| bytes_of(x.content).ok().map(|b| engine_web::decode(&b, Some(&x.mime_type)).0)).unwrap_or_default();
+    let (doi, arxiv) = ids_of(&html);
+    Ok(PageMeta {
+        url: d["url"].as_str().unwrap_or(url).to_string(),
+        title: get("title"),
+        byline: get("byline"),
+        published: get("published"),
+        site: get("site"),
+        lang: get("lang"),
+        doi,
+        arxiv,
+    })
+}
+
+/// 网页 `<head>` 的 `<meta>` 里标的（DOI, arXiv 号）。正文里的不认：多半是引的别人的
+fn ids_of(html: &str) -> (Option<String>, Option<String>) {
+    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<!--.*?-->|<script\b.*?</script\s*>|<style\b.*?</style\s*>").expect("注释和脚本的正则"));
+    static BODY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</head\s*>|<body\b").expect("正文开头的正则"));
+    static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>"#).expect("meta 的正则"));
+    static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)([a-z][a-z:._-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#).expect("属性的正则"));
+    let html = HIDDEN.replace_all(html, " ");
+    let head = BODY.find(&html).map_or(&html[..], |m| &html[..m.start()]);
+    let tags: Vec<(String, String)> = META
+        .find_iter(head)
+        .filter_map(|m| {
+            let (mut name, mut content) = (None, None);
+            for a in ATTR.captures_iter(m.as_str()) {
+                let v = a.get(2).or(a.get(3)).or(a.get(4)).map_or("", |v| v.as_str());
+                match a[1].to_ascii_lowercase().as_str() {
+                    "name" | "property" => name = Some(v.trim().to_ascii_lowercase()),
+                    "content" => content = Some(entities(v).trim().to_string()),
+                    _ => {}
+                }
+            }
+            Some((name?, content?))
+        })
+        .collect();
+    let first = |names: &[&str], f: &dyn Fn(&str) -> Option<String>| names.iter().find_map(|n| tags.iter().filter(|(k, _)| k == n).find_map(|(_, v)| f(v)));
+    const DC: [&str; 4] = ["dc.identifier", "dc.identifier.doi", "dcterms.identifier", "dc:identifier"];
+    let doi = first(&["citation_doi", "prism.doi", "bepress_citation_doi"], &whole_doi).or_else(|| first(&DC, &whole_doi));
+    let arxiv = first(&["citation_arxiv_id"], &|v| crate::import::intake::arxiv_in(&format!("arXiv:{v}"))).or_else(|| first(&DC, &crate::import::intake::arxiv_in));
+    (doi, arxiv)
+}
+
+/// 整个值就是一个 DOI（带不带前缀都行）
+fn whole_doi(v: &str) -> Option<String> {
+    crate::text::normalize_doi(v).filter(|d| d.contains('/') && d.len() > 7 && !d.contains(char::is_whitespace))
+}
+
+/// 属性值里的字符实体（DOI 里会有 `&lt;`、`&#x2F;`）
+fn entities(s: &str) -> String {
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|(amp|lt|gt|quot|apos));").expect("字符实体的正则"));
+    RE.replace_all(s, |c: &regex::Captures| {
+        let code = c.get(1).map(|h| u32::from_str_radix(h.as_str(), 16)).or(c.get(2).map(|d| d.as_str().parse()));
+        match (code, c.get(3).map(|n| n.as_str())) {
+            (Some(n), _) => n.ok().and_then(char::from_u32).map_or_else(|| c[0].to_string(), String::from),
+            (_, Some("amp")) => "&".into(),
+            (_, Some("lt")) => "<".into(),
+            (_, Some("gt")) => ">".into(),
+            (_, Some("quot")) => "\"".into(),
+            _ => "'".into(),
+        }
+    })
+    .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ids_of;
+
+    #[test]
+    fn numbers_come_only_from_meta_tags_in_the_head() {
+        let ids = |head: &str, body: &str| ids_of(&format!("<html><head>{head}</head><body>{body}</body></html>"));
+        let doi = |s: &str| (Some(s.to_string()), None);
+        assert_eq!(ids(r#"<meta name="citation_doi" content="10.5555/a.1">"#, ""), doi("10.5555/a.1"));
+        assert_eq!(ids(r#"<META content='https://doi.org/10.5555/a.2' NAME='DC.Identifier' />"#, ""), doi("10.5555/a.2"));
+        assert_eq!(ids("<meta property=prism.doi content=doi:10.5555/a.3>", ""), doi("10.5555/a.3"));
+        // 老 DOI 里的尖括号、分号写成实体
+        assert_eq!(ids(r#"<meta name="citation_doi" content="10.1002/(SICI)1097&#x2F;1&lt;1::AID-X1&gt;3.0.CO;2-Q">"#, ""), doi("10.1002/(SICI)1097/1<1::AID-X1>3.0.CO;2-Q"));
+        // citation_doi 比 dc.identifier 可信（后者可能是整本刊的）
+        assert_eq!(ids(r#"<meta name="dc.identifier" content="10.5555/issue"><meta name="citation_doi" content="10.5555/a.4">"#, ""), doi("10.5555/a.4"));
+        assert_eq!(ids(r#"<meta name="citation_arxiv_id" content="2101.00001v2">"#, ""), (None, Some("2101.00001".into())));
+        // 正文、注释、脚本、说明文字里的都不认
+        assert_eq!(ids(r#"<!-- <meta name="citation_doi" content="10.5555/x"> --><script>'<meta name="citation_doi" content="10.5555/x">'</script>"#, ""), (None, None));
+        assert_eq!(ids(r#"<meta name="description" content="见 10.5555/x">"#, r#"<p>doi:10.5555/x</p><meta name="citation_doi" content="10.5555/x">"#), (None, None));
+        assert_eq!(ids(r#"<meta name="dc.identifier" content="ISSN 1234-5678">"#, ""), (None, None));
+    }
+}

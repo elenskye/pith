@@ -47,30 +47,34 @@ impl engine_web::Transport for MockOpenAlex {
     }
 }
 
-/// App 运行时的 OpenAlex 环境：走 `gateway::keys::load_cached` 只读内存缓存（绝不弹钥匙串框；文件模式实查文件）、共用账本；
+/// OpenAlex 环境：App 里只读内存缓存的密钥（绝不弹钥匙串框；文件模式实查文件）、共用账本；
 /// 真接口模式走引擎 `Ureq`，模拟模式（开发版）不联网（`MockOpenAlex`）
 pub(crate) struct AppOpenAlex {
-    app: AppHandle,
+    root: std::path::PathBuf,
+    /// 本机 MCP 是另一个进程，没有预热好的缓存：和它的联网工具一样照设置取（没填过的不碰钥匙串）
+    stored: Option<crate::web::StoredKeys>,
     transport: Box<dyn engine_web::Transport + Send + Sync>,
 }
 
 impl AppOpenAlex {
-    pub(crate) fn new(app: AppHandle) -> Self {
+    pub(crate) fn of(state: &AppState) -> Self {
         let transport: Box<dyn engine_web::Transport + Send + Sync> = if agent::use_real_model() { Box::new(engine_web::Ureq) } else { Box::new(MockOpenAlex(net::Fixtures { round: 1 })) };
-        Self { app, transport }
+        Self { root: state.paths.root.clone(), stored: state.apart.then(|| crate::web::StoredKeys::of(state)), transport }
     }
 }
 
 impl metadata::openalex::OpenAlexEnv for AppOpenAlex {
     fn key(&self) -> Option<String> {
-        gateway::keys::load_cached(&self.app, agent::secret::ApiKey::Openalex)
+        match &self.stored {
+            Some(keys) => crate::web::KeyStore::load(keys, "openalex").ok().flatten().map(|k| k.to_string()),
+            None => gateway::keys::gateway_secret(agent::secret::ApiKey::Openalex).load_cached().filter(|k| !k.trim().is_empty()),
+        }
     }
     fn transport(&self) -> &dyn engine_web::Transport {
         self.transport.as_ref()
     }
     fn ledger(&self) -> engine_web::engine_core::spend::Ledger {
-        let state = self.app.state::<AppState>();
-        net::ledger(&state.paths.root)
+        net::ledger(&self.root)
     }
 }
 
@@ -84,7 +88,7 @@ pub(crate) fn enqueue_lookups(app: &AppHandle, items: &[i64], trigger: &str) {
             let db = WorkerDb { app: Some(&app), state: &state, epoch: state.epoch.load(Ordering::SeqCst) };
             let email = state.with_db(|c| metadata::settings_get(c)).ok().and_then(|s| s.email);
             let http = metadata::net::Ureq::new(email.as_deref());
-            let oa = AppOpenAlex::new(app.clone());
+            let oa = AppOpenAlex::of(&state);
             metadata::work_with(&db, &http, Some(&oa), &mut metadata::net::Pacer::default(), &state.lookups, Some(&state.paths.backups));
         });
     }

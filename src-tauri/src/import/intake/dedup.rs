@@ -87,7 +87,7 @@ pub fn dedup(g: &Guard, j: &mut Job, stamp: &str, home: &Path) -> Result<bool, S
 pub fn attach_to(g: &Guard, j: &mut Job, item: i64, stamp: &str, home: &Path) -> Result<bool, String> {
     let mut put = before_write(g, j, home)?;
     let refs = write_tx(g, j, &mut put, |c, j, put| {
-        let mut refs = merge_into(c, item, j, true, None)?;
+        let mut refs = merge_into(c, item, &j.found, true, None)?;
         refs.extend(attach_files(c, j, item, put)?);
         if let Some(oa) = &j.found.openalex {
             crate::metadata::openalex::save(c, item, oa, stamp)?;

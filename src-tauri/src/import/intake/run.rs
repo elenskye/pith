@@ -118,7 +118,7 @@ pub fn start(app: &crate::AppHandle) {
                 next_scan = Instant::now() + delay;
             }
             let net = http_for(&state, &mut http);
-            let oa = crate::AppOpenAlex::new(app.clone());
+            let oa = crate::AppOpenAlex::of(&state);
             let deps = Deps {
                 home: &home,
                 http: net.as_ref(),

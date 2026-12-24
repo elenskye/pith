@@ -283,6 +283,27 @@ pub fn add_text(c: &Connection, input: &str, now: &str) -> Result<Vec<String>, S
     enqueue_all(c, jobs_of_text(input)?, now)
 }
 
+/// 一个词是哪种标识：（`doi` / `arxiv` / `isbn` / `url`, 归一的号或原样的网址）
+pub fn id_of(tok: &str) -> Option<(&'static str, String)> {
+    let low = tok.to_ascii_lowercase();
+    if low.starts_with("http://") || low.starts_with("https://") {
+        let (doi, arxiv, _) = ids_in(tok);
+        return Some(match (doi, arxiv) {
+            (Some(d), _) if low.contains("doi.org/") => ("doi", d),
+            (_, Some(a)) if low.contains("arxiv.org/") => ("arxiv", a),
+            _ => ("url", tok.to_string()),
+        });
+    }
+    if let Some(d) = text::normalize_doi(tok).filter(|d| d.contains('/') && d.len() > 7) {
+        return Some(("doi", d));
+    }
+    if let Some(a) = arxiv_in(tok).or_else(|| arxiv_bare(tok)) {
+        return Some(("arxiv", a));
+    }
+    let isbn = low.strip_prefix("isbn:").or_else(|| low.strip_prefix("isbn")).unwrap_or(&low);
+    crate::metadata::isbn_checked(isbn).map(|i| ("isbn", i))
+}
+
 pub fn jobs_of_text(input: &str) -> Result<Vec<NewJob>, String> {
     let t = input.trim();
     if t.is_empty() {
@@ -299,23 +320,7 @@ pub fn jobs_of_text(input: &str) -> Result<Vec<NewJob>, String> {
         if tok.is_empty() {
             continue;
         }
-        let low = tok.to_ascii_lowercase();
-        let job = if low.starts_with("http://") || low.starts_with("https://") {
-            let (doi, arxiv, _) = ids_in(tok);
-            match (doi, arxiv) {
-                (Some(d), _) if low.contains("doi.org/") => Some(("doi", d)),
-                (_, Some(a)) if low.contains("arxiv.org/") => Some(("arxiv", a)),
-                _ => Some(("url", tok.to_string())),
-            }
-        } else if let Some(d) = text::normalize_doi(tok).filter(|d| d.contains('/') && d.len() > 7) {
-            Some(("doi", d))
-        } else if let Some(a) = arxiv_in(tok).or_else(|| arxiv_bare(tok)) {
-            Some(("arxiv", a))
-        } else {
-            let isbn_tok = low.strip_prefix("isbn:").or_else(|| low.strip_prefix("isbn")).unwrap_or(&low).to_string();
-            crate::metadata::isbn_checked(&isbn_tok).map(|i| ("isbn", i))
-        };
-        if let Some((kind, id)) = job
+        if let Some((kind, id)) = id_of(tok)
             && seen.insert(format!("{kind}:{}", id.to_lowercase()))
         {
             let mut found = Found::default();

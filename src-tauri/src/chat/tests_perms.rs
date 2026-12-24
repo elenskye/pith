@@ -73,7 +73,7 @@ pub(super) type Answering = Box<dyn Fn(&AskCard) -> Reply + Send + Sync>;
 
 /// App 里的环境，站主怎么答卡由测试定；记下出过的卡、真做的计划、花钱的卡
 pub(super) struct Scripted<'a> {
-    inner: env::ChatEnv<'a>,
+    pub(super) inner: env::ChatEnv<'a>,
     answer: Answering,
     pub(super) cards: Mutex<Vec<AskCard>>,
     pub(super) applied: Mutex<Vec<(Plan, Vec<String>)>>,
@@ -519,11 +519,11 @@ struct Costly {
 impl Env for Costly {
     fn change_plan(&self, tool: &str, _input: &Value) -> Result<Plan, String> {
         let item = harness::perms::ChangeItem { id: "1".into(), target: "一篇".into(), field: "标签".into(), before: None, after: Some("就业".into()), op: json!({}) };
-        Ok(Plan { tool: tool.into(), title: "加减标签 · 1 项".into(), items: vec![item], spend: Some(Spend { usd: self.usd, what: "加减标签".into(), ..Default::default() }) })
+        Ok(Plan { tool: tool.into(), title: "加减标签 · 1 项".into(), items: vec![item], spend: Some(Spend { usd: self.usd, what: "加减标签".into(), ..Default::default() }), ..Default::default() })
     }
     fn change_apply(&self, plan: &Plan, _checked: &[String]) -> Result<Applied, String> {
         self.applied.fetch_add(1, Ordering::SeqCst);
-        Ok(Applied { row: harness::perms::Row { id: "r".into(), tool: plan.tool.clone(), summary: "开了".into(), undoable: false, ..Default::default() }, said: "开了".into(), artifacts: Vec::new(), items: plan.items.clone() })
+        Ok(Applied { row: harness::perms::Row { id: "r".into(), tool: plan.tool.clone(), summary: "开了".into(), undoable: false, ..Default::default() }, said: "开了".into(), artifacts: Vec::new(), items: plan.items.clone(), added: Vec::new() })
     }
     fn spend_ok(&self, card: &AskCard) -> bool {
         self.spend_cards.lock().unwrap().push(card.clone());

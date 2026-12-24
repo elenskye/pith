@@ -113,6 +113,7 @@
 ## 文献库、入库、备份
 
 - App 的 ⌘Z 是内存里的 SQLite session，MCP 的改动在 `library_steps`：撤销时两边在同一个写事务里按真实先后收步。冲突只丢那一步，失败整笔回滚，提交前查外键。
+- `pith_library_add` 和入库队列共用查（`lookup::fetch`、`enrich`）、比重、建（`write::create`、`merge_into`），不写 `import_queue`；走 `chat/changes` 的计划和撤销。
 - 题录里写着的附件，导入和入库共用 `import/attachments.rs`；队列要在第一次写条目的那个事务里收。
 - 恢复先在锁外升级、校验来源，锁内才停补全、清过程状态、备份当前库、替换。见[整库导出和恢复](decisions/data.md#整库导出和恢复)。
 

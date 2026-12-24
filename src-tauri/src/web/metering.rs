@@ -78,7 +78,7 @@ pub(crate) enum CallError {
     Denied(String),
     /// 过了花钱门槛、这一回不弹卡（`Gate::Later`）：没调，交回这一次最多花多少，由调用方去问站主
     Ask(f64),
-    /// 断网、超时、限流（引擎报的 `network`、`timeout`、`rate_limited`）：过一会儿再试可能就好了
+    /// 断网、超时、限流（引擎报的 `network`、`timeout`、`rate_limited`、`unknown_host`，取网页时网站回的 5xx、429）：过一会儿再试可能就好了
     Offline(String),
     Other(String),
 }
@@ -223,7 +223,10 @@ pub(crate) fn call_gated(
         drop(_hold);
         res.map_err(|e| {
             let said = said_with_key_err(&e, host.take_key_error());
-            if ["network", "timeout", "rate_limited"].contains(&e.kind.as_str()) { CallError::Offline(said) } else { CallError::Other(said) }
+            // 断了网多半是域名先解析不了；取网页时网站回的 5xx、429 也是过一会儿再试（付费的接口不算，免得重来一遍又花钱）
+            let busy = name == "web_fetch" && e.kind == "http_status" && ["HTTP 5", "HTTP 429"].iter().any(|s| e.message.contains(s));
+            let later = busy || ["network", "timeout", "rate_limited", "unknown_host"].contains(&e.kind.as_str());
+            if later { CallError::Offline(said) } else { CallError::Other(said) }
         })
     })
 }

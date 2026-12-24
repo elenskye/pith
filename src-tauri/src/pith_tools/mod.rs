@@ -269,16 +269,22 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         include_str!("specs/pith_library_complete.json"),
         library_write::complete,
     ),
+    (
+        "pith_library_add",
+        include_str!("specs/pith_library_add.json"),
+        library_write::add,
+    ),
 ];
 
 /// 改文献库的几件（对话里由 `harness::perms` 管：Ask 出改库卡、Auto 直接做；MCP 里直接做）
-pub(crate) const LIBRARY_WRITES: [&str; 6] = [
+pub(crate) const LIBRARY_WRITES: [&str; 7] = [
     "pith_library_update",
     "pith_library_tag",
     "pith_library_collect",
     "pith_library_merge",
     "pith_library_trash",
     "pith_library_complete",
+    "pith_library_add",
 ];
 
 pub(crate) fn manifest() -> &'static [ToolSpec] {

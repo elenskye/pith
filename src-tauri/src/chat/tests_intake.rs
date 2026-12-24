@@ -1,4 +1,4 @@
-//! 补全（工具 `pith_library_complete`）：走第 14 期的权限和改库卡；站主改过的字段不提；
+//! 补全、加文献（工具 `pith_library_complete`、`pith_library_add`）：走第 14 期的权限和改库卡；站主改过的字段不提；
 //! 做了以后 `field_sources` 照来源记；模拟模型听到「补全」就调它。不联网（录好的合成响应）。
 
 use std::collections::{BTreeMap, HashMap};
@@ -158,4 +158,65 @@ fn nothing_to_add_says_when_it_stopped_and_when_there_was_no_pdf() {
     assert!(one(false).line().ends_with("没联网，也没有 PDF 可对"));
     assert!(nothing_to_add(&[one(false)], false).starts_with("查了 1 条，没有能补的"));
     assert!(nothing_to_add(&[one(false), one(true)], true).starts_with("停了，查了前 2 条，没有能补的"));
+}
+
+/// 加文献：默认「直接」，回答里一行、撤得掉；改成「先问」出卡，看得见是哪一篇，勾了才加
+#[test]
+fn adding_a_paper_follows_the_permission_and_can_be_undone() {
+    const NEW: &str = "10.5555/rl.test.9";
+    let fx = fixture("add-perms");
+    let csl = csl().replace(DOI, NEW).replace("Political efficacy revisited", "Synthetic turnout");
+    *fx.state.intake.net.lock().unwrap() = Some(Arc::new(Fake(HashMap::from([(net::doi_url(NEW), csl)]))) as Arc<dyn Http>);
+    let cancel = AtomicBool::new(false);
+    let count = || fx.state.with_db(|c| c.query_row("SELECT COUNT(*) FROM items", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap();
+    let add = || calls(vec![("pith_library_add", json!({ "ids": [DOI, NEW] }))]);
+
+    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let (o, rows) = go(&env, &toolbox(&[]), add(), "加进文献库");
+    assert!(env.cards.lock().unwrap().is_empty(), "默认直接做");
+    assert_eq!((rows.len(), rows[0].summary.as_str(), rows[0].undoable), (1, "加文献 · 加了 1 条", true));
+    assert!(results(&o).iter().any(|r| r.contains("Synthetic turnout（条目") && r.contains(&format!("- {DOI}：已经在库里"))), "{:?}", results(&o));
+    assert_eq!(count(), 2);
+    edit::commands::step_back(&fx.state, false).unwrap();
+    assert_eq!(count(), 1);
+
+    // 先问：没勾就不加
+    let ask = toolbox(&[("pith_library_add", Level::Ask)]);
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(0)));
+    let (o, _) = go(&env, &ask, add(), "加进文献库");
+    let cards = env.cards.lock().unwrap().clone();
+    let i = &cards[0].changes[0];
+    assert_eq!((cards[0].changes.len(), i.target.as_str(), i.after.as_deref()), (1, "Synthetic turnout", Some("Doe · 2020")));
+    assert!(results(&o).iter().any(|r| r.contains("没要这张卡上的改动") && r.contains("已经在库里")), "{:?}", results(&o));
+    assert_eq!(count(), 1);
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
+    go(&env, &ask, add(), "加进文献库");
+    assert_eq!(count(), 2);
+    // 都在库里了：不出卡，逐条说
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
+    let (o, rows) = go(&env, &ask, add(), "加进文献库");
+    assert!(rows.is_empty() && env.cards.lock().unwrap().is_empty());
+    assert!(results(&o).iter().any(|r| r.contains("一条都没加") && r.contains(NEW)), "{:?}", results(&o));
+}
+
+/// 对话里只取对话中出现过的网址：模型自己编的不去取、不建
+#[test]
+fn a_page_the_conversation_never_mentioned_is_not_fetched() {
+    let fx = fixture("add-unseen");
+    let cancel = AtomicBool::new(false);
+    struct Closed;
+    impl engine_web::Transport for Closed {
+        fn resolve(&self, _: &str, _: u16) -> Result<Vec<std::net::IpAddr>, engine_web::Error> {
+            panic!("不该联网")
+        }
+        fn send(&self, _: &engine_web::transport::Request, _: &engine_web::engine_core::Cancel) -> Result<engine_web::transport::Response, engine_web::Error> {
+            panic!("不该联网")
+        }
+    }
+    let mut env = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let root = fx.state.paths.root.clone();
+    env.inner.make_web = Box::new(move |_| crate::web::mock(&root, Arc::new(engine_web::SeenUrls::new()), Arc::new(Closed)));
+    let (o, rows) = go(&env, &toolbox(&[]), calls(vec![("pith_library_add", json!({ "ids": ["https://made-up.example.invalid/report"] }))]), "加进文献库");
+    assert!(rows.is_empty());
+    assert!(results(&o).iter().any(|r| r.contains("一条都没加") && r.contains("made-up.example.invalid") && r.contains("出现过")), "{:?}", results(&o));
 }

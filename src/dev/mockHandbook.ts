@@ -58,13 +58,14 @@ const PITH_TOOLS = [
   ["pith_library_merge", "合并重复", 0],
   ["pith_library_trash", "移进回收站", 0],
   ["pith_library_complete", "补全条目", 0],
+  ["pith_library_add", "加文献", 0],
   ["pith_lab_read", "读实验", 0],
   ["pith_lab_write", "写实验", 0],
 ] as const;
 
 const CHAT_WRITES = [["chat_preset", "换预设"], ["project_init", "起项目"], ["deck_draft", "改演示草稿"]] as const;
 const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_read"];
-const LIBRARY_WRITES = new Set(["pith_library_update", "pith_library_tag", "pith_library_collect", "pith_library_merge", "pith_library_trash", "pith_library_complete"]);
+const LIBRARY_WRITES = new Set(["pith_library_update", "pith_library_tag", "pith_library_collect", "pith_library_merge", "pith_library_trash", "pith_library_complete", "pith_library_add"]);
 const AUTO = new Set([...LIBRARY_WRITES, "chat_preset", "pith_save_note", "pith_save_skill", "pith_save_chat", "pith_merge_notes", "pith_supersede", "pith_map_edit", "pith_map_patch", "pith_lab_write", "pith_report_write", "deck_draft", "pith_deck_write", "pith_deck_publish", "pith_deck_style"]);
 const ASK_ONLY = new Set(["project_init", "pith_format_spec", "pith_format_plan", "pith_format_apply", "pith_report_typeset", "pith_report_templates"]);
 

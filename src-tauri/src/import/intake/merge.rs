@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 
-use super::{Got, Job};
+use super::{Found, Got};
 use crate::common::err;
 use crate::edit::{self, By, CreatorInput, ItemPatch};
 use crate::search::DocRef;
@@ -26,6 +26,7 @@ fn fits(item_type: &str, field: &str, source: &str) -> bool {
         || crate::metadata::allowed(item_type, field)
         || ["url", "extra", "ISSN", "language", "abstractNote", "DOI", "ISBN", "publisher", "university", "reportNumber"].contains(&field)
         || (item_type == "preprint" && ["repository", "archiveID"].contains(&field))
+        || (item_type == "webpage" && field == "accessDate")
 }
 
 /// 虚拟名（title、date、container）落到这条的字段上；这种类型没有「期刊 / 书名」的是 None
@@ -40,8 +41,7 @@ fn resolve(name: &str, ty: &str, cur: &BTreeMap<String, String>) -> Option<Strin
 
 /// 把手里各来源的字段写进条目。`fill_only`：只补空的（并进别人的条目）；不然照来源的先后换（`user` 永远不动）。
 /// `fallback`：一个题名都没有时用的（文件名、标识），来源最低
-pub(super) fn merge_into(c: &Connection, item: i64, j: &Job, fill_only: bool, fallback: Option<&str>) -> Result<Vec<DocRef>, String> {
-    let f = &j.found;
+pub(super) fn merge_into(c: &Connection, item: i64, f: &Found, fill_only: bool, fallback: Option<&str>) -> Result<Vec<DocRef>, String> {
     // 标识：PDF 里、贴的、查到的（DOI 也会在查到的字段里）
     let mut ids = Got::default();
     if let Some(d) = &f.doi {

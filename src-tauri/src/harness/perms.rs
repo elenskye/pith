@@ -9,7 +9,7 @@
 //! - Auto：直接做，一次调用算一步；
 //! - 花钱的门槛是另一处（[`Spend`]）：Auto 也绕不过，确认了改库卡也照样再问一次花钱。
 //!
-//! 不给模型的：密钥、导入导出、备份恢复、清空回收站、删知识库、永久删除——这里根本没有这些工具。
+//! 不给模型的：密钥、导入导出（按编号、网址加条目的 `pith_library_add` 除外）、备份恢复、清空回收站、删知识库、永久删除——这里根本没有这些工具。
 
 use std::collections::BTreeMap;
 
@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::ask::{Answer, AskCard};
 use super::tools::{ToolOut, Toolbox, short};
 use super::{Ctx, Step};
+use crate::import::intake::add::left_text;
 
 /// 一档
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,17 +210,19 @@ pub struct Plan {
     pub title: String,
     pub items: Vec<ChangeItem>,
     pub spend: Option<Spend>,
+    /// 加文献：没法加的那几条和原因（`intake::add::Line`；不上卡，跟着结果交回模型）
+    pub rest: Vec<Value>,
 }
 
 impl Plan {
     /// 改库卡
     pub fn card(&self) -> AskCard {
-        AskCard { kind: CHANGE.into(), tool: self.tool.clone(), title: self.title.clone(), changes: self.items.clone(), spend: self.spend.clone(), ..Default::default() }
+        AskCard { kind: CHANGE.into(), tool: self.tool.clone(), title: self.title.clone(), changes: self.items.clone(), spend: self.spend.clone(), rest: self.rest.clone(), ..Default::default() }
     }
 
     /// 卡上存的那一份
     pub fn of_card(card: &AskCard) -> Plan {
-        Plan { tool: card.tool.clone(), title: card.title.clone(), items: card.changes.clone(), spend: card.spend.clone() }
+        Plan { tool: card.tool.clone(), title: card.title.clone(), items: card.changes.clone(), spend: card.spend.clone(), rest: card.rest.clone() }
     }
 }
 
@@ -271,6 +274,8 @@ pub struct Applied {
     pub artifacts: Vec<String>,
     /// 真做了的那几项（卡出来以后又改过、跳过的不在里面）
     pub items: Vec<ChangeItem>,
+    /// 加文献：`items` 各建成了哪一条
+    pub added: Vec<i64>,
 }
 
 /// 写的工具的一次调用（`Toolbox::run_one` 只把它们交到这里）
@@ -346,7 +351,7 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
             id: "1".into(), target: short(&target, 80), field: field.into(), op: input.clone(),
             after,
             ..Default::default()
-        }], spend: None })
+        }], ..Default::default() })
     } else {
         ctx.env.change_plan(name, input)
     };
@@ -354,6 +359,9 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
         Ok(p) => p,
         Err(e) => return ToolOut::error(format!("没改：{e}")),
     };
+    if plan.items.is_empty() && !plan.rest.is_empty() {
+        return ToolOut::ok(format!("一条都没加：\n{}", left_text(&plan.rest)), Step::new("lib", format!("{}：没加", label(name))));
+    }
     if plan.items.is_empty() {
         return ToolOut::ok("不用改：要的样子已经是这样了。", Step::new("lib", format!("{}：不用改", label(name))));
     }
@@ -443,7 +451,8 @@ pub fn settle(ctx: &Ctx, toolbox: &Toolbox, card: &AskCard, a: &Answer) -> (Stri
     let checked: Vec<String> = if a.skipped { Vec::new() } else { plan.items.iter().filter(|i| a.checked.contains(&i.id)).map(|i| i.id.clone()).collect() };
     let unchanged = if managed(&plan.tool) == Some(Undo::Library) { "库没改。" } else { "" };
     if checked.is_empty() {
-        return (format!("站主没要这张卡上的改动。{unchanged}别换个法子再改，要改先问清楚他要什么。"), false, None);
+        let rest = if plan.rest.is_empty() { String::new() } else { format!("\n另外这几条本来就没法加：\n{}", left_text(&plan.rest)) };
+        return (format!("站主没要这张卡上的改动。{unchanged}别换个法子再改，要改先问清楚他要什么。{rest}"), false, None);
     }
     let name = canonical(&plan.tool);
     match ctx.env.change_enabled(name) {
@@ -468,5 +477,6 @@ pub fn pending_text(a: &Answer) -> String {
 
 /// 回答里的那一行的字：「加标签 · 改了 3 条」
 pub fn summary(tool: &str, n: usize) -> String {
-    format!("{} · 改了 {n} 条", label(tool))
+    let did = if canonical(tool) == "pith_library_add" { "加了" } else { "改了" };
+    format!("{} · {did} {n} 条", label(tool))
 }

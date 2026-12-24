@@ -107,11 +107,13 @@ impl ChatEnv<'_> {
 
     /// 写的工具在 App 里怎么做（2.0.0 第 14 期）：交给 `super::changes`
     fn doing<T>(&self, f: impl FnOnce(&super::changes::Doer) -> T) -> T {
+        let web = || self.web(true);
         let d = super::changes::Doer {
             state: self.state,
             conversation: self.conversation.as_deref(),
             caller: None,
             cancel: self.cancel,
+            web: Some(&web),
         };
         f(&d)
     }
@@ -181,7 +183,7 @@ impl Env for ChatEnv<'_> {
             return Ok(harness::perms::Plan { tool: tool.into(), title: title.into(), items: vec![harness::perms::ChangeItem {
                 id: "1".into(), target: req.name.clone(), field: title.into(), after: Some(path),
                 op: serde_json::to_value(req).map_err(crate::common::err)?, ..Default::default()
-            }], spend: None });
+            }], ..Default::default() });
         }
         self.doing(|d| super::changes::plan(d, tool, input))
     }

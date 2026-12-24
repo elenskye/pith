@@ -15,8 +15,8 @@ pub(crate) fn paid(spec: &ToolSpec) -> bool {
 }
 
 /// 外部各家默认关着、站主在设置里打开才给的工具：改导图的改动单（3.2.0 第 8 期，外部 Agent 默认只拿 Markdown 那个）、
-/// 改文献库的六个（3.4.0 第 2 期）。计费联网工具也默认关着，见 [`enabled`]
-const OPT_IN: [&str; 7] = [
+/// 改文献库的几个（3.4.0 第 2 期）。计费联网工具也默认关着，见 [`enabled`]
+const OPT_IN: [&str; 8] = [
     "pith_map_patch",
     "pith_library_update",
     "pith_library_tag",
@@ -24,6 +24,7 @@ const OPT_IN: [&str; 7] = [
     "pith_library_merge",
     "pith_library_trash",
     "pith_library_complete",
+    "pith_library_add",
 ];
 
 /// 普通开关的默认值。Pith 的写工具单独读权限档。
@@ -44,8 +45,8 @@ pub(crate) fn writes(spec: &ToolSpec) -> bool {
 }
 
 /// 同样的参数再调一次，结果和只调一次一样：回话丢了可以放心重试。
-/// 中间别人又改过的，改笔记靠 `rev` 挡，没带的会盖回去（能撤）
-const REPEATABLE: [&str; 4] = ["pith_save_note", "pith_save_skill", "pith_save_chat", "pith_supersede"];
+/// 加文献再调一次会认出已在库里的。中间别人又改过的，改笔记靠 `rev` 挡，没带的会盖回去（能撤）
+const REPEATABLE: [&str; 5] = ["pith_save_note", "pith_save_skill", "pith_save_chat", "pith_supersede", "pith_library_add"];
 
 /// MCP 的工具标注。四样都写明：规范里 `destructiveHint` 不写就当真，客户端会把存笔记也当成破坏性操作去拦。
 /// 破坏性的只有撤不掉的，和文献库的合并、删除

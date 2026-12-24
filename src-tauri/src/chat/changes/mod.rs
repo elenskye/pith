@@ -17,6 +17,7 @@ use crate::AppState;
 use crate::edit;
 use crate::harness::perms::{self, Applied, ChangeItem, Plan, Row, Spend};
 
+use crate::import::intake::add::{self, New};
 use library::{coll_alive, field_value, item_head};
 use preset::{preset_conv, preset_now};
 
@@ -43,6 +44,8 @@ pub enum Op {
     CollRemove { coll: i64, item: i64 },
     Merge { master: i64, other: i64 },
     Trash { item: i64 },
+    /// 加一条文献：查到的整份在这里，做的时候不再联网
+    Add { add: Box<New> },
     /// 换这段对话的预设（2.0.0 第 15 期）：`from` 是原来这段对话换过的（空的 = 跟着默认预设）。
     /// 第 14 期卡上的 `project`、`slot` 不再认（读得进来，做的时候换的照旧是这段对话的）
     Preset {
@@ -61,6 +64,8 @@ pub struct Doer<'a> {
     pub caller: Option<&'a str>,
     /// 这一回点了停（一条条联网查的补全每条之前看它）
     pub cancel: &'a std::sync::atomic::AtomicBool,
+    /// 对话那份联网工具（加文献收网址时取一次页，只取出现过的网址）；MCP 里是 None，现造一份
+    pub web: Option<&'a (dyn Fn() -> &'a crate::web::Web + 'a)>,
 }
 
 fn change(n: usize, target: String, field: &str, before: Option<String>, after: Option<String>, op: &Op) -> ChangeItem {
@@ -69,7 +74,7 @@ fn change(n: usize, target: String, field: &str, before: Option<String>, after: 
 
 fn plan_of(tool: &str, items: Vec<ChangeItem>, spend: Option<Spend>) -> Plan {
     let title = format!("{} · {} 项", perms::label(tool), items.len());
-    Plan { tool: tool.into(), title, items, spend }
+    Plan { tool: tool.into(), title, items, spend, ..Default::default() }
 }
 
 fn ops_of(items: &[ChangeItem]) -> Result<Vec<Op>, String> {
@@ -123,6 +128,7 @@ fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, S
             crate::import::complete::names(&now)
         }
         Op::Preset { conversation, .. } => Some(preset_now(c, &preset_conv(d, conversation.as_deref())?)?.1),
+        Op::Add { add } => return add::taken(c, add),
         Op::CollCreate { .. } | Op::Merge { .. } => return Ok(false),
     };
     Ok(now.as_deref().map(str::trim) != item.before.as_deref().map(str::trim))
@@ -149,18 +155,34 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     // 卡上存的旧名（3.4.0 以前出的卡）照新名做。卡出来以后又改过的那几项不做：
     // 核旧值、筛出仍有效的、写入在各领域的同一个写事务里（[`fresh`]），核完到写入之间别处插不进来
     let tool = perms::canonical(&plan.tool);
+    let mut added = Vec::new();
     let (kept, undo, said): (Vec<bool>, Value, String) = match tool {
-        t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => library::apply(d, plan, &chosen, &ops)?,
+        t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => {
+            let (kept, undo, ids) = library::apply(d, plan, &chosen, &ops)?;
+            added = ids;
+            (kept, undo, String::new())
+        }
         "chat_preset" => preset::apply(d, &chosen, &ops)?,
         t => return Err(format!("{t} 不是改库的工具。")),
     };
     let skipped: Vec<String> = chosen.iter().zip(&kept).filter(|(_, k)| !**k).map(|(i, _)| format!("{}（{}）", i.target, i.field)).collect();
-    let chosen: Vec<ChangeItem> = chosen.into_iter().zip(kept).filter(|(_, k)| *k).map(|(i, _)| i).collect();
+    let mut chosen: Vec<ChangeItem> = chosen.into_iter().zip(kept).filter(|(_, k)| *k).map(|(i, _)| i).collect();
+    let adding = tool == "pith_library_add";
+    for (i, id) in chosen.iter_mut().zip(&added) {
+        i.target = format!("{}（条目 {id}）", i.target);
+    }
+    if chosen.is_empty() && adding {
+        return Err(format!("这几篇刚刚已经在库里了，没再加：{}。", skipped.join("、")));
+    }
     if chosen.is_empty() {
         return Err(format!("卡上的这几项在卡出来以后又改过，都没做：{}。要改先重新看一遍现在的样子。", skipped.join("、")));
     }
     if !skipped.is_empty() {
-        notes.push(format!("这几项在卡出来以后又改过，没做：{}。", skipped.join("、")));
+        let why = if adding { "这几篇刚刚已经在库里了，没再加" } else { "这几项在卡出来以后又改过，没做" };
+        notes.push(format!("{why}：{}。", skipped.join("、")));
+    }
+    if !plan.rest.is_empty() {
+        notes.push(format!("没加的：\n{}", add::left_text(&plan.rest)));
     }
     let undoable = !undo.is_null();
     let summary = perms::summary(tool, chosen.len());
@@ -174,7 +196,8 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
         };
         format!("{}：{} {ch}", i.target, i.field)
     }).collect();
-    let mut lines = vec![format!("{}：做了 {} 项。", perms::label(tool), chosen.len())];
+    let did = if adding { format!("加了 {} 条", chosen.len()) } else { format!("做了 {} 项", chosen.len()) };
+    let mut lines = vec![format!("{}：{did}。", perms::label(tool))];
     lines.extend(details.iter().take(20).map(|line| format!("- {line}")));
     if chosen.len() > 20 {
         lines.push(format!("……另 {} 项", chosen.len() - 20));
@@ -184,7 +207,7 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
         lines.push(said);
     }
     let artifacts = if undoable && crate::pith_tools::LIBRARY_WRITES.contains(&tool) { details } else { Vec::new() };
-    Ok(Applied { row, said: lines.join("\n"), artifacts, items: chosen })
+    Ok(Applied { row, said: lines.join("\n"), artifacts, items: chosen, added })
 }
 
 /// 每一项还算不算数（卡出来以后没改过）：在调用方的写事务里核（[`write_tx`]）
