@@ -1,0 +1,58 @@
+```json
+[
+  {
+    "DOI": "10.5555/rl.0001",
+    "author": [
+      {
+        "family": "Lindqvist",
+        "given": "Mara"
+      },
+      {
+        "family": "Okafor",
+        "given": "Daniel"
+      }
+    ],
+    "container-title": "Journal of Synthetic Social Science",
+    "id": "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+    "issue": "3",
+    "issued": {
+      "date-parts": [
+        [
+          2021,
+          6
+        ]
+      ]
+    },
+    "language": "en-US",
+    "note": "pmid: 1\ncitation-key: civic_2021",
+    "page": "45-67",
+    "title": "Civic attitudes in synthetic panels",
+    "type": "article-journal",
+    "volume": "12"
+  },
+  {
+    "author": [
+      {
+        "literal": "林青"
+      }
+    ],
+    "id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+    "issued": {
+      "date-parts": [
+        [
+          2024
+        ]
+      ]
+    },
+    "language": "zh-CN",
+    "publisher": "示例出版社",
+    "publisher-place": "北京",
+    "title": "抽样手册",
+    "type": "book"
+  }
+]
+```
+
+未找到条目 99999。
+===
+[{"DOI":"10.5555/rl.0001","author":[{"family":"Lindqvist","given":"Mara"},{"family":"Okafor","given":"Daniel"}],"container-title":"Journal of Synthetic Social Science","id":"01ARZ3NDEKTSV4RRFFQ69G5FA2","issue":"3","issued":{"date-parts":[[2021,6]]},"language":"en-US","note":"pmid: 1\ncitation-key: civic_2021","page":"45-67","title":"Civic attitudes in synthetic panels","type":"article-journal","volume":"12"},{"author":[{"literal":"林青"}],"id":"01ARZ3NDEKTSV4RRFFQ69G5FA1","issued":{"date-parts":[[2024]]},"language":"zh-CN","publisher":"示例出版社","publisher-place":"北京","title":"抽样手册","type":"book"}]

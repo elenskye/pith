@@ -135,7 +135,7 @@ pub(super) fn citation(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         return Err(Failure::Invalid("请至少给一个条目编号".into()));
     }
     let format = args["format"].as_str().unwrap();
-    let (items, missing) = ctx.state.with_db(|c| {
+    let (items, missing, keys) = ctx.state.with_db(|c| {
         let mut uid = c
             .prepare_cached("SELECT uid FROM items WHERE id = ?1 AND deleted_at IS NULL")
             .map_err(err)?;
@@ -156,6 +156,11 @@ pub(super) fn citation(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                 None => missing.push(id),
             }
         }
+        let all = crate::bibtex::Keys::load(c)?;
+        let keys: Vec<(i64, String)> = found
+            .iter()
+            .filter_map(|(id, _)| Some((*id, all.get(*id)?.to_string())))
+            .collect();
         let items = if format == "brief" {
             found
                 .into_iter()
@@ -178,7 +183,7 @@ pub(super) fn citation(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                 .filter_map(|(_, uid)| csl.remove(&uid))
                 .collect()
         };
-        Ok((items, missing))
+        Ok((items, missing, keys))
     })?;
     if items.is_empty() {
         return Err(Failure::Missing);
@@ -205,9 +210,13 @@ pub(super) fn citation(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                 .join("、")
         ));
     }
+    // 题录原样不动，键另起一段
+    let listed: Vec<String> = keys.iter().map(|(id, key)| format!("{id} → {key}")).collect();
+    text.push_str(&format!("\n\n引用键：{}", listed.join("；")));
+    let keys: serde_json::Map<String, Value> = keys.into_iter().map(|(id, key)| (id.to_string(), key.into())).collect();
     Ok(Out {
         text,
-        data: json!({ "format": format, "items": items, "missing": missing }),
+        data: json!({ "format": format, "items": items, "missing": missing, "keys": keys }),
     })
 }
 

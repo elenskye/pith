@@ -67,6 +67,27 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out { text, data: json!(result) }.with_log(ctx, Some(log_id)))
 }
 
+pub(super) fn bibtex(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let model = ctx.api_model().map(str::to_string)
+        .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))
+        .unwrap_or_default();
+    let written = reports::bibtex::run(ctx.state, args["folder"].as_str().unwrap_or_default(), &ctx.client.name, &model).map_err(|error| match error {
+        Rejected::Invalid => Failure::Invalid("报告文件夹不合规".into()),
+        Rejected::Missing => Failure::Missing,
+        Rejected::Problems(problems) => Failure::ReportProblems(problems),
+        Rejected::Refused(message) => Failure::Rejected(message),
+        Rejected::Failed(message) => Failure::Failed(message),
+        Rejected::Edited(_) | Rejected::Locked(_) => Failure::Failed("写不了 .bib。".into()),
+    })?;
+    // 放不进这次对话的单份上限：少列几条，全的在结构化数据里
+    let mut most = 100;
+    while !crate::harness::clear::fits(&written.text(most)) && most > 1 {
+        most /= 2;
+    }
+    let log_id = written.log_id.clone();
+    Ok(Out { text: written.text(most), data: json!(written) }.with_log(ctx, log_id))
+}
+
 pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = args["folder"].as_str().unwrap_or_default();
     let mut req = ReadbackArgs {

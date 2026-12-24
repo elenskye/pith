@@ -159,7 +159,7 @@ fn printed_article(item_type: &str, fields: &BTreeMap<String, String>) -> bool {
     matches!(item_type, "journalArticle" | "newspaperArticle" | "magazineArticle") && fields.get("pages").is_some_and(|p| !p.trim().is_empty())
 }
 
-fn csl_role(zotero: &str) -> &'static str {
+pub(crate) fn csl_role(zotero: &str) -> &'static str {
     match zotero {
         "author" | "artist" | "cartographer" | "inventor" | "podcaster" | "presenter" | "programmer" | "sponsor" | "interviewee" => "author",
         "editor" => "editor",

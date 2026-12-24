@@ -7,7 +7,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use biblatex::{Bibliography, ChunksExt, ChunksRef, Pair, ParseErrorKind, Person, RawBibliography, RawChunk, RawEntry, Spanned, Token};
 
 use super::common::{
@@ -131,6 +133,16 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
         }
         keep
     });
+    let held: Vec<(usize, usize, String)> = own.v.fields.iter().enumerate()
+        .filter(|(_, p)| !is_verbatim(&p.key.v.to_ascii_lowercase()))
+        .flat_map(|(i, p)| p.value.v.iter().enumerate().filter_map(move |(j, c)| match c.v {
+            RawChunk::Normal(s) => hold_literals(s).map(|s| (i, j, s)),
+            RawChunk::Abbreviation(_) => None,
+        }))
+        .collect();
+    for (i, j, s) in &held {
+        own.v.fields[*i].value.v[*j].v = RawChunk::Normal(s);
+    }
     let mut abbr = abbr.to_vec();
     let mut warnings = Vec::new();
     let e = loop {
@@ -305,10 +317,23 @@ fn item_type(kind: &str) -> &'static str {
     }
 }
 
+/// 字面的 `~`、`\` 先换成私用区的字：biblatex 解出来和「不断行的空格」「没认出的命令」分不开，`strip_latex` 会当成那两样处理掉
+const TILDE: char = '\u{E000}';
+const BACKSLASH: char = '\u{E001}';
+
+fn hold_literals(s: &str) -> Option<String> {
+    static LITERAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\(?:textasciitilde|(textbackslash))(?:\{\}|\s+|\b)|\\~\{\}").unwrap());
+    LITERAL.is_match(s).then(|| LITERAL.replace_all(s, |m: &regex::Captures| if m.get(1).is_some() { BACKSLASH } else { TILDE }.to_string()).into_owned())
+}
+
+fn is_verbatim(name: &str) -> bool {
+    matches!(name, "url" | "doi" | "file" | "pdf" | "eprint" | "urlraw")
+}
+
 /// 字段值 → 纯文本：biblatex 已处理转义和花括号，这里再剥掉格式命令外壳；网址、文件路径原样
 fn field_text(name: &str, chunks: ChunksRef<'_>) -> String {
     let s = chunks.format_verbatim();
-    if matches!(name, "url" | "doi" | "file" | "pdf" | "eprint" | "urlraw") { s.trim().to_string() } else { strip_latex(&s).trim().to_string() }
+    if is_verbatim(name) { s.trim().to_string() } else { strip_latex(&s).trim().to_string() }
 }
 
 fn add_people(r: &mut Record, role: &str, people: &[Person]) {
@@ -453,7 +478,7 @@ fn strip_latex(s: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    out.replace(TILDE, "~").replace(BACKSLASH, "\\")
 }
 
 /// 以 `{` 开头的分组 → （组内文字，组后剩余）；括号不配对返回 None

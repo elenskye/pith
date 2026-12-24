@@ -399,7 +399,7 @@ fn checkable(specs: &[engine_core::tool::ToolSpec]) -> Vec<engine_core::tool::To
 
 #[test]
 fn report_write_creates_updates_and_undoes_one_markdown() {
-    let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates", "pith_report_check"]
+    let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates", "pith_report_check", "pith_report_bibtex"]
         .into_iter()
         .map(|name| spec(name).unwrap().clone())
         .collect();

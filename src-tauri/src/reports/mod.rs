@@ -1,4 +1,5 @@
 //! 按章排版报告，Word 每次另存一版；排版后留底并记指纹，支持读回站主改动。
+pub(crate) mod bibtex;
 pub(crate) mod check;
 mod cite;
 pub(crate) mod data;
@@ -11,6 +12,8 @@ mod style_notes;
 pub(crate) mod templates;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tests_bibtex;
 #[cfg(test)]
 mod tests_metrics;
 

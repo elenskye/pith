@@ -37,6 +37,8 @@ sha2 = "0.11"
 unicode-normalization = "0.1"
 tiny_http = "0.12"
 biblatex = "0.12"
+# 引用键里的中文姓、题名转拼音（3.7.0，bibtex/keys.rs）
+pinyin = { version = "^0.11.0", default-features = false, features = ["plain"] }
 regex = "1"
 pulldown-cmark = { version = "^0.13.6", default-features = false }
 # 项目的只读工具（2.0.0 第 3 期，src/project/read.rs）：遍历守 .gitignore、进程内搜字（ripgrep 的库）、文件名的 glob

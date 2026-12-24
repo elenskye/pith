@@ -1143,6 +1143,11 @@ const handlers: Record<string, (a: Args) => unknown> = {
     review: reviewIds().filter((id) => !findItem(id).deletedAt).length,
   }),
   items_list: ({ query }) => list(query as ListQuery),
+  bibtex_export: ({ ids, scope }) => {
+    const n = scope ? list({ scope: scope as ListQuery["scope"], q: "", tags: [], itemType: null, sort: null, desc: false }).filter((r) => r.kind === "item").length : (ids as number[]).length;
+    if (!n) throw "没有文献可导出。";
+    return n;
+  },
   tags_list: () => {
     const counts = new Map<string, number>();
     for (const x of [...items, ...atts, ...notes].filter((x) => !x.deletedAt)) for (const tg of x.tags) counts.set(tg, (counts.get(tg) ?? 0) + 1);
@@ -1443,7 +1448,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   signatures_delete: ({ id }) => void signatures.splice(signatures.findIndex((x) => x.id === id), 1),
   "plugin:dialog|save": ({ options }) => {
     const dialog = options as { title?: string; defaultPath?: string } | undefined;
-    return dialog?.title === "导出" && dialog.defaultPath ? `/tmp/${dialog.defaultPath}` : "/tmp/模拟导出（带标注）.pdf";
+    return dialog?.title?.match(/^导出( BibTeX)?$/) && dialog.defaultPath ? `/tmp/${dialog.defaultPath}` : "/tmp/模拟导出（带标注）.pdf";
   },
   annotations_delete: ({ ids }) => (ids as number[]).forEach((id) => ((anns.find((x) => x.id === id) ?? fail("找不到这条标注")).deletedAt = now())),
   annotations_restore: ({ ids }) => (ids as number[]).forEach((id) => ((anns.find((x) => x.id === id) ?? fail("找不到这条标注")).deletedAt = null)),

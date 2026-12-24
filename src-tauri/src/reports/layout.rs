@@ -353,7 +353,7 @@ pub(super) fn manuscript(
                     if let Some(names) = &names {
                         hand_written.extend(numbers::check(&masked, &events, &file, names));
                     }
-                    let (blocks, notes) = chapter(&masked, &events, &fills, &file, root, &mut bib, media, sup, problems);
+                    let (blocks, notes) = chapter(&masked, &events, &fills, &file, root, &mut bib, Some(media), sup, problems);
                     warnings.extend(notes.into_iter().map(|note| format!("{file}：{note}")));
                     section_blocks.push((Some(file), blocks));
                 }
@@ -382,6 +382,40 @@ pub(super) fn manuscript(
             Data::Ready(Loaded { path, sha256, .. }) => Some(DataRecord { path, sha256, filled: used }),
             _ => None,
         },
+    }
+}
+
+/// 正文真引用过的文献，按引用先后；和排版走同一段代码，所以排版不算引用的（代码、公式里的）这里也不算
+#[derive(Default, PartialEq)]
+pub(super) struct Cited {
+    /// 键、著录文字（Markdown 原文）、在参考文献.md 的第几行
+    pub(super) entries: Vec<(String, String, usize)>,
+    pub(super) unused: Vec<String>,
+}
+
+pub(super) fn citations(root: &Path, problems: &mut Vec<Problem>) -> Cited {
+    let outline_md = read_optional(root, OUTLINE, "layout", problems);
+    let outline = outline(root, outline_md.as_deref(), problems);
+    let refs_md = read_optional(root, REFERENCES, "cite", problems);
+    let mut bib = Bibliography::read(refs_md.as_deref(), problems);
+    for (file, path) in outline.chapters() {
+        let Ok(md) = fs::read_to_string(path) else {
+            problems.push(Problem::new(file, 0, "layout", "读不了章节 Markdown。"));
+            continue;
+        };
+        let masked = Masked::new(&md);
+        let mut found = Vec::new();
+        chapter(&masked, &events(&masked.text), &[], file, root, &mut bib, None, false, &mut found);
+        // 图片、标题、HTML 的问题和参考文献无关，留给排版说
+        problems.extend(found.into_iter().filter(|p| p.kind == "cite"));
+    }
+    problems.retain(|p| matches!(p.kind, "cite" | "layout"));
+    let refs = refs_md.as_deref().unwrap_or_default();
+    let line = |key: &str| refs.find(&format!("[@{key}]")).map_or(0, |at| line_at(refs, at));
+    let (cited, unused) = bib.split();
+    Cited {
+        entries: cited.into_iter().map(|(key, entry)| (key.into(), entry.into(), line(key))).collect(),
+        unused: unused.into_iter().map(Into::into).collect(),
     }
 }
 
@@ -454,7 +488,7 @@ enum Replacement {
 fn chapter(
     masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], fills: &[Fill],
     file: &str, root: &Path, bib: &mut Bibliography<'_>,
-    media: &mut BTreeMap<String, Vec<u8>>, sup: bool, problems: &mut Vec<Problem>,
+    mut media: Option<&mut BTreeMap<String, Vec<u8>>>, sup: bool, problems: &mut Vec<Problem>,
 ) -> (Vec<Block>, Vec<String>) {
     let md = masked.text.as_ref();
     let raw = |text: &str| masked.restore(text, false).unwrap_or_else(|| text.into());
@@ -518,6 +552,8 @@ fn chapter(
                 if !alone {
                     problems.push(Problem::new(file, line, "image", "图片要单独成段。"));
                 }
+                // 只认引用的不读图
+                let Some(media) = media.as_deref_mut() else { continue };
                 match picture(root, &raw(dest_url), alt.trim(), media) {
                     Ok(block) if alone => edits.push((span.clone(), Replacement::Picture(block))),
                     Ok(_) => {}

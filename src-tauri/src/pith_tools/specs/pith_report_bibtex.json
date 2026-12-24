@@ -1,0 +1,60 @@
+{
+  "name": "pith_report_bibtex",
+  "title": "报告导出 .bib",
+  "summary": "报告引用导出成 .bib",
+  "description": "投稿要 .bib 时，把报告正文引用过的文献写成 Reports/<报告名>/<报告名>.bib。条目键就是稿子里的 [@键]，没对上文献库的只写著录文字并列出来。",
+  "details": "引用怎么算和排版一样：大纲里各章正文的 [@键]，代码、公式里的不算。每个键先按引用键找文献库的条目（写明的，再是 pith_citation 现算的），再和 参考文献.md 的著录核对题名和 DOI；键对上但著录是另一篇时改按 DOI、题名找。都对不上的写成 @misc，著录文字整段放进 title，不编字段；要补全就先把文献加进文献库再调一次。用经典字段名，bibtex 和 biber 都能编。再调一次覆盖自己上次写的；站主改过的不动，另存为 <报告名> (2).bib。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "folder": { "type": "string", "description": "报告名或 Reports/<报告名>" }
+    },
+    "required": ["folder"]
+  },
+  "result": "文件相对 Studio 的路径、条目数、对上的（键和条目编号）、没对上的（键和原因）、要核对的提醒（对话里另有 log_id，回答下面能撤销）。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "path": { "type": "string" },
+      "total": { "type": "integer" },
+      "matched": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": { "key": { "type": "string" }, "id": { "type": "integer" } },
+          "required": ["key", "id"]
+        }
+      },
+      "unmatched": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": { "key": { "type": "string" }, "reason": { "type": "string" } },
+          "required": ["key", "reason"]
+        }
+      },
+      "notices": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["path", "total", "matched", "unmatched", "notices"]
+  },
+  "errors": [
+    { "kind": "invalid_args", "message": "工具参数不合规。", "hint": "请核对报告文件夹名。", "retry": true },
+    { "kind": "not_found", "message": "找不到报告文件夹。", "hint": "请核对 Studio/Reports 下的文件夹名。", "retry": true },
+    { "kind": "report_problems", "message": "引用有问题，没写 .bib。", "hint": "请查阅 details.problems，修正稿子后再写。", "retry": true },
+    { "kind": "rejected", "message": "这份报告写不出 .bib。", "hint": "请照原因处理后再写。", "retry": true },
+    { "kind": "failed", "message": "写 .bib 失败。", "hint": "请检查 Studio 是否可写。", "retry": false }
+  ],
+  "cost": { "kind": "free" },
+  "confirm": { "kind": "never" },
+  "effects": { "network": false, "writes": "new_bytes" },
+  "examples": [
+    {
+      "args": { "folder": "Reports/抽样报告" },
+      "expect": { "error": "rejected" }
+    },
+    {
+      "args": { "folder": "没有的报告" },
+      "expect": { "error": "not_found" }
+    }
+  ]
+}

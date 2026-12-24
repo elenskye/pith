@@ -72,6 +72,7 @@
 ### 报告的文件
 
 - 稿件是 `大纲.md`（YAML 头、按顺序链到各章）、各章 `.md`、`参考文献.md`、`images/`；成品 `<名>-vN.docx`，站主改的就是它。
+- `<名>.bib` 是 `pith_report_bibtex` 写的，再写就覆盖；不是 Pith 上次写的那份（站主改过、别处放进来的）不动，另存 `<名> (2).bib`。认法是和 Studio 日志里这个路径最后一次的散列比。
 - `.pith/pristine/` 是刚排出来的原样副本，`.pith/record.json` 每版一条：
   - `pristine_from`：没有自己留底的另存稿固定借哪一份。
   - `read_back`：已读回的那份文件的 SHA-256，文件再变就要重读；读到一半的游标在 `reading`。

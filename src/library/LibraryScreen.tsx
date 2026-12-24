@@ -167,6 +167,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
       <Collections
         scope={scope}
         onScope={choose}
+        includeChildren={includeChildren}
         extra={
           scope.kind === "collection" && (
             <label className="lib-sub">

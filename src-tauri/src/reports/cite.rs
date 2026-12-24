@@ -142,6 +142,13 @@ impl<'a> Bibliography<'a> {
         }
     }
 
+    /// 引用过的（键, 著录文字），按引用先后；没引用的只给键
+    pub(super) fn split(self) -> (Vec<(&'a str, &'a str)>, Vec<&'a str>) {
+        let (mut cited, unused): (Vec<_>, Vec<_>) = self.entries.into_iter().partition(|(key, _)| self.numbers[key] > 0);
+        cited.sort_by_key(|(key, _)| self.numbers[key]);
+        (cited, unused.into_iter().map(|(key, _)| key).collect())
+    }
+
     pub(super) fn finish(self, title: &str, warnings: &mut Vec<String>) -> (Vec<Block>, Vec<String>) {
         let mut blocks = Vec::new();
         let mut notices = Vec::new();

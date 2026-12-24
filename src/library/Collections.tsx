@@ -1,15 +1,15 @@
 // 文献库的第二栏：集合，一栏左右滑的（pith-strip）。有子集合的点开，长出一小段枝桠：从它身上分出一根带叶的岔、
 // 底下一根茎，每个子集合下面一颗节点，茎的尽头一个芽（pith-strip-sub）；收起时倒着缩回去（is-closing）。
 // 选中的那条一路展开，别的收起；只有展开、收起时演，点已经长出来的子集合不重演。
-// 右键：新建子集合、改名、移动、移到回收站；最后一个是「＋ 集合」。
+// 右键：新建子集合、改名、移动、导出 BibTeX、移到回收站；最后一个是「＋ 集合」。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type CollectionNode } from "@/shared/ipc";
 import { childrenMap, useMutate, useUi } from "@/shared/ui";
 import { useWheelX } from "@/shared/controls";
-import type { Scope } from "./scope";
+import { bibName, type Scope } from "./scope";
 
-export function Collections({ scope, onScope, extra }: { scope: Scope; onScope: (s: Scope) => void; extra?: React.ReactNode }) {
+export function Collections({ scope, onScope, includeChildren, extra }: { scope: Scope; onScope: (s: Scope) => void; includeChildren: boolean; extra?: React.ReactNode }) {
   const ui = useUi();
   const mutate = useMutate();
   const list = useQuery({ queryKey: ["collections"], queryFn: api.collectionsList });
@@ -79,6 +79,13 @@ export function Collections({ scope, onScope, extra }: { scope: Scope; onScope: 
         onClick: async () => {
           const to = await ui.pickCollection({ title: `把「${n.name}」移到`, allowRoot: true, exclude: n.id, confirm: "移动" });
           if (to !== null) await mutate(() => api.collectionsMove(n.id, to === 0 ? null : to));
+        },
+      },
+      {
+        label: "导出 BibTeX…",
+        onClick: async () => {
+          const path = await api.pickSavePath("导出 BibTeX", bibName(n.name), "bib");
+          if (path) await mutate(() => api.bibtexExport(path, [], { kind: "collection", id: n.id, includeChildren }));
         },
       },
       "-",

@@ -14,9 +14,10 @@ title: 写事实调研
 
 稿子里不写双链 `[[…]]`，Word 里不显示、排版会退回；要提到笔记就写成文字，文献用 `[@key]`。
 
-- 引文先用 `pith_library_search` 找，再用 `pith_citation` 的 `brief` 取题录。中文默认照 GB/T 7714 写进 `参考文献.md`，每条 `[@key] 著录文字`。正文写 `[@key]`、`[@a; @b]`，带页码写 `[@key, 12]`。
+- 引文先用 `pith_library_search` 找，再用 `pith_citation` 的 `brief` 取题录。中文默认照 GB/T 7714 写进 `参考文献.md`，每条 `[@key] 著录文字`，键用 `pith_citation` 给的。正文写 `[@key]`、`[@a; @b]`，带页码写 `[@key, 12]`。
 - 图片放 `images/`，单独一段写 `![图题](images/x.png)`。收 PNG、JPEG、GIF。
 - 调 `pith_report_typeset`，`folder` 填 `Reports/<报告名>`，`template` 填 `事实调研` 或派生模板名。按退回的问题修改 Markdown 再排。不自己排版、不改原生模板或站主改过的 Word。
+- 投稿要 .bib 时调 `pith_report_bibtex`；没对上文献库的它会列出来，先入库再调一次。
 
 ## 英文报告
 

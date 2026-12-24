@@ -1365,6 +1365,8 @@ export const api = {
   notesLogUndo: (entry: string) => invoke<void>("notes_log_undo", { entry }),
   overview: () => invoke<Overview>("library_overview"),
   itemsList: (query: ListQuery) => invoke<ListRow[]>("items_list", { query }),
+  /** 导出 BibTeX：选中的几条（ids），或一个集合（scope，和列表里看到的一样）；交回写了几条 */
+  bibtexExport: (path: string, ids: number[], scope: Scope | null = null) => invoke<number>("bibtex_export", { path, ids, scope }),
   tagsList: () => invoke<TagCount[]>("tags_list"),
   itemsCreate: (itemType: string, collectionId: number | null) => invoke<number>("items_create", { itemType, collectionId }),
   itemsUpdate: (id: number, patch: ItemPatch) => invoke<void>("items_update", { id, patch }),
@@ -1452,7 +1454,7 @@ export const api = {
   signaturesUsed: (id: number) => invoke<void>("signatures_used", { id }),
   signaturesDelete: (id: number) => invoke<void>("signatures_delete", { id }),
   /** 存文件对话框；取消是 null */
-  pickSavePath: (title: string, defaultPath: string) => save({ title, defaultPath, filters: [{ name: "PDF", extensions: ["pdf"] }] }),
+  pickSavePath: (title: string, defaultPath: string, ext = "pdf") => save({ title, defaultPath, filters: [{ name: ext === "bib" ? "BibTeX" : "PDF", extensions: [ext] }] }),
   annotationsDelete: (ids: number[]) => invoke<void>("annotations_delete", { ids }),
   annotationsRestore: (ids: number[]) => invoke<void>("annotations_restore", { ids }),
   collectionsList: () => invoke<CollectionNode[]>("collections_list"),

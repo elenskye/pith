@@ -15,6 +15,7 @@
 | xxhash-rust（notify 间接依赖） | 0.8.21 | BSL-1.0 | notify 轮询监听器的文件内容哈希 | https://github.com/DoumanAsh/xxhash-rust |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | ULID 随机部分 | https://github.com/rust-random/getrandom |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 | 解析 BibTeX | https://github.com/typst/biblatex |
+| pinyin（plain） | 0.11.0 | MIT | 引用键里的中文转拼音 | https://github.com/mozillazg/rust-pinyin |
 | sha2 | 0.11.1 | MIT OR Apache-2.0 | 附件的 SHA-256 | https://github.com/RustCrypto/hashes |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | 演示稿文件夹名、Office 锁文件名 Unicode 归一 | https://github.com/unicode-rs/unicode-normalization |
 | tiny_http | 0.12.0 | MIT OR Apache-2.0 | 云端 MCP 的本机 HTTP | https://github.com/tiny-http/tiny-http |

@@ -9,6 +9,7 @@ mod agent;
 mod aside;
 mod autostart;
 mod backup;
+mod bibtex;
 mod chat;
 mod cli_tools;
 mod common;
@@ -407,6 +408,7 @@ pub fn run() {
             autostart::autostart_set,
             library_overview,
             items_list,
+            bibtex::bibtex_export,
             tags_list,
             items_get,
             edit::commands::items_create,

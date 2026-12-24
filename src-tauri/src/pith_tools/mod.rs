@@ -18,6 +18,8 @@ mod studio;
 pub(crate) use studio::source_entry;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_citation;
 mod web;
 
 
@@ -158,6 +160,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         "pith_report_check",
         include_str!("specs/pith_report_check.json"),
         reports::check,
+    ),
+    (
+        "pith_report_bibtex",
+        include_str!("specs/pith_report_bibtex.json"),
+        reports::bibtex,
     ),
     (
         "pith_report_readback",

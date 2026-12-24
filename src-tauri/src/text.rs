@@ -28,7 +28,7 @@ pub fn halfwidth(c: char) -> char {
     }
 }
 
-fn is_han(c: char) -> bool {
+pub fn is_han(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x20000..=0x2A6DF | 0xF900..=0xFAFF)
 }
 fn is_kana(c: char) -> bool {

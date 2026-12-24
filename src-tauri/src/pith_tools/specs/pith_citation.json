@@ -2,8 +2,8 @@
   "name": "pith_citation",
   "title": "拿题录",
   "summary": "按条目号取题录供参考文献或引文使用",
-  "description": "按文献库条目编号取 CSL-JSON 或简短题录。部分缺失时仍交回找到的条目，缺的列在 missing；全缺则报错。正式参考文献样式由 Word 处理。",
-  "details": "最多给 50 个编号。部分找不到时仍交回能找到的条目，缺的列在 missing；全找不到时报错。",
+  "description": "按文献库条目编号取 CSL-JSON 或简短题录，带引用键（写 参考文献.md 用它）。部分缺失仍交回找到的，全缺报错。正式样式由 Word 处理。",
+  "details": "最多给 50 个编号。部分找不到时仍交回能找到的条目，缺的列在 missing；全找不到时报错。引用键（keys，编号 → 键）取文献库里写明的，没有的按「第一作者姓 + 年」算，同一条每次一样。",
   "params": {
     "type": "object",
     "properties": {
@@ -32,7 +32,7 @@
       "ids"
     ]
   },
-  "result": "指定格式的题录数组和找不到的编号。",
+  "result": "指定格式的题录数组、每个编号的引用键和找不到的编号。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -47,12 +47,16 @@
         "items": {
           "type": "integer"
         }
+      },
+      "keys": {
+        "type": "object"
       }
     },
     "required": [
       "format",
       "items",
-      "missing"
+      "missing",
+      "keys"
     ]
   },
   "errors": [
