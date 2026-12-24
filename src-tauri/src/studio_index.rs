@@ -441,13 +441,13 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             (s, hashes)
         }));
     }
-    tx.commit()?;
     if !entries.is_empty() {
         match log::recent_hashes(studio) {
             Ok(recent) => entries.retain(|(_, hashes)| hashes.iter().any(|(path, hash)| recent.get(path) != Some(hash))),
             Err(e) => eprintln!("Studio 日志没法核对近期写入：{e}"),
         }
     }
+    // 先记日志再提交索引：记不上就整批退回，调用方重试时还看得出变了什么；记了一半的靠上面的核对不重记
     if !entries.is_empty() {
         let mut journal = log::open(studio)?;
         for (Seen { kind, path, title, note, .. }, hashes) in entries {
@@ -457,7 +457,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             })?;
         }
     }
-    Ok(())
+    tx.commit()
 }
 
 /// 笔记里某一栏的字（小标题中英都认，`notes::markdown::section_key`；结构照 `notes::markdown::structure`，和笔记校验同一套）

@@ -241,3 +241,98 @@ fn check_pages_through_every_finding() {
     let past = crate::pith_tools::call("pith_report_check", &serde_json::json!({"folder": super::tests_bibtex::NAME, "offset": 999}), &ctx).unwrap();
     assert!(past.data["findings"].as_array().unwrap().is_empty() && past.data["truncated"] == false);
 }
+
+/// 新旧两个名字各有一份 v1、都可能是最新的：退回，列出文件名
+#[test]
+fn two_names_with_one_number_are_refused() {
+    let (tmp, studio, dir) = fixture("versions-same-number");
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    sort(&studio, NAME).unwrap();
+    let new = dir.with_file_name("新名");
+    fs::rename(&dir, &new).unwrap();
+    fs::copy(new.join("抽样报告-v1.docx"), new.join("新名-v1.docx")).unwrap();
+    edit(&new.join("新名-v1.docx"), "原来的话", "另存改的");
+    let both = |why: &str| why.contains("抽样报告-v1.docx") && why.contains("新名-v1.docx");
+    let sorted = sort(&studio, "新名");
+    assert!(matches!(&sorted, Err(Rejected::Refused(why)) if both(why)), "{sorted:?}");
+    assert!(matches!(go(&tmp, &studio, "新名"), Err(Rejected::Refused(why)) if both(&why)));
+    let read = readback::run(&studio, "新名", &ReadbackArgs::default(), &Cancel::new()).map(|out| out.data);
+    assert!(matches!(&read, Err(Rejected::Refused(why)) if both(why)), "{read:?}");
+    assert!(check(&studio, "新名").notices.iter().any(|n| n.contains("没法核对") && both(n)));
+}
+
+/// 另存稿先借同名的留底：新名-v3 是从新名-v1 来的，不是旧名字的 v2
+#[test]
+fn a_saved_copy_borrows_from_its_own_name_first() {
+    let (_tmp, studio, dir) = fixture("versions-borrow-name");
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    sort(&studio, NAME).unwrap();
+    sort(&studio, NAME).unwrap();
+    let new = dir.with_file_name("新名");
+    fs::rename(&dir, &new).unwrap();
+    for at in ["", ".pith/pristine/"] {
+        fs::copy(new.join(format!("{at}抽样报告-v1.docx")), new.join(format!("{at}新名-v1.docx"))).unwrap();
+    }
+    fs::copy(new.join("新名-v1.docx"), new.join("新名-v3.docx")).unwrap();
+    edit(&new.join("新名-v3.docx"), "原来的话", "另存改的");
+    assert_eq!(read_back(&studio, "新名")["compared_with"], 1);
+}
+
+/// 没登记的另存稿靠 v1 的留底：撤销 v1 时留底和旧名都留着
+#[test]
+fn undoing_a_typeset_keeps_what_an_unrecorded_copy_needs() {
+    let (tmp, studio, dir) = fixture("versions-undo-borrowed");
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    let v1 = sort(&studio, NAME).unwrap();
+    let id = log_typeset(&studio, &v1, "测试", "").unwrap();
+    fs::copy(dir.join("抽样报告-v1.docx"), dir.join("抽样报告-v5.docx")).unwrap();
+    edit(&dir.join("抽样报告-v5.docx"), "原来的话", "另存改的");
+    assert!(log_undo(&tmp, &studio, &id).unwrap());
+    assert!(!dir.join("抽样报告-v1.docx").exists());
+    fs::rename(&dir, dir.with_file_name("新名")).unwrap();
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(5))));
+    assert_eq!(read_back(&studio, "新名")["compared_with"], 1);
+}
+
+/// 没法核对 Word 的，核对时说出来
+#[test]
+fn check_says_when_the_word_cannot_be_verified() {
+    let (_tmp, studio, dir) = fixture("versions-unverifiable");
+    sort(&studio, NAME).unwrap();
+    let said = || check(&studio, NAME).notices.into_iter().filter(|n| n.contains("没法核对")).collect::<Vec<_>>();
+    assert!(said().is_empty());
+    let record = dir.join(".pith/record.json");
+    let good = fs::read(&record).unwrap();
+    fs::write(&record, "{").unwrap();
+    assert!(said().len() == 1 && said()[0].contains("版本记录坏了"), "{:?}", said());
+    fs::write(&record, good).unwrap();
+    // 留底读不了
+    let kept = dir.join(".pith/pristine/抽样报告-v1.docx");
+    fs::remove_file(&kept).unwrap();
+    fs::create_dir(&kept).unwrap();
+    assert!(said().len() == 1 && said()[0].contains("原样副本"), "{:?}", said());
+    // 记录、留底都没有
+    fs::remove_dir_all(dir.join(".pith")).unwrap();
+    assert!(said().len() == 1 && said()[0].contains("v1"), "{:?}", said());
+}
+
+/// 写章时外部编辑器又存了一笔：不盖，退回
+#[test]
+fn write_never_covers_a_save_it_did_not_read() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, _dir) = full("versions-write-race");
+    go(&tmp, &studio, NAME).unwrap();
+    for folder in [NAME, SUB] {
+        for file in ["01.md", "正文/02.md", "新的.md"] {
+            let at = studio.root.join("Reports").join(folder).join(file);
+            crate::notes::AFTER_SNAPSHOT.set(Some(Box::new({ let at = at.clone(); move || fs::write(at, "外面刚存的").unwrap() })));
+            let out = write(&tmp, &studio, &format!("Reports/{folder}"), file, "Agent 写的", "测试", "");
+            assert!(matches!(&out, Err(Rejected::Failed(_))), "{folder}/{file}：{out:?}");
+            assert_eq!(fs::read_to_string(&at).unwrap(), "外面刚存的", "{folder}/{file}");
+            // 重读以后写得进
+            assert!(write(&tmp, &studio, &format!("Reports/{folder}"), file, "Agent 写的", "测试", "").is_ok());
+        }
+    }
+}

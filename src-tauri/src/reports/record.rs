@@ -9,7 +9,7 @@ use engine_word::{Cancel, Document, readback};
 use serde::{Deserialize, Serialize};
 use zotero_import::util::sha256_hex;
 
-use super::{Names, Rejected, newest, split_version};
+use super::{Names, Rejected, newest, split_version, version_files};
 
 const PITH_DIR: &str = ".pith";
 const PRISTINE_DIR: &str = "pristine";
@@ -321,24 +321,26 @@ fn fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<String, Rejected> {
         }))
 }
 
-/// 比 `version` 低的最近一份留底：（版本号, 文件名）
-fn lower_pristine(dir: &Path, names: Names<'_>, version: u64) -> Result<Option<(u64, String)>, Rejected> {
+/// `file`（第 `version` 版）往下最近的一份留底：（版本号, 文件名）。同名的优先
+fn lower_pristine(dir: &Path, names: Names<'_>, version: u64, file: &str) -> Result<Option<(u64, String)>, Rejected> {
     let Some(pristine) = pristine_dir(dir)? else { return Ok(None) };
     let read = || -> io::Result<_> {
-        let mut best: Option<(u64, String)> = None;
+        let called = |file: &Path| split_version(file).map(|(name, _)| name.to_string());
+        let own = called(Path::new(file));
+        let mut best: Option<((bool, u64, bool), String)> = None;
         for entry in fs::read_dir(&pristine)? {
             let entry = entry?;
             let path = entry.path();
             // 新旧两个名字各有一份同号的：认记录里的
-            if let Some(v) = names.number(&path).filter(|&v| v < version)
-                && best.as_ref().is_none_or(|(b, _)| v > *b || v == *b && names.recorded(v, &path))
+            if let Some(rank) = names.number(&path).filter(|&v| v < version).map(|v| (called(&path) == own, v, names.recorded(v, &path)))
+                && best.as_ref().is_none_or(|(b, _)| rank > *b)
                 && entry.file_type()?.is_file()
                 && let Some(file) = path.file_name().and_then(|s| s.to_str())
             {
-                best = Some((v, file.to_string()));
+                best = Some((rank, file.to_string()));
             }
         }
-        Ok(best)
+        Ok(best.map(|((_, v, _), file)| (v, file)))
     };
     read().map_err(|_| Rejected::Failed("读不了报告留底。".into()))
 }
@@ -357,7 +359,7 @@ pub(super) fn borrowed(
             .ok_or_else(|| Rejected::Failed("另存稿的留底记录有误。".into()))?;
         return Ok(read_pristine(dir, file)?.map(|bytes| (entry.clone(), bytes, lower)));
     }
-    let Some((lower, lower_file)) = lower_pristine(dir, Names { name, record }, version)? else { return Ok(None) };
+    let Some((lower, lower_file)) = lower_pristine(dir, Names { name, record }, version, filename)? else { return Ok(None) };
     let Some(bytes) = read_pristine(dir, &lower_file)? else { return Ok(None) };
     let mut entry = match record.get(lower).filter(|entry| entry.file == lower_file) {
         Some(entry) => entry.clone(),
@@ -473,12 +475,18 @@ pub(super) fn retire(data: &Path, dir: &Path, filename: &str, version: u64) -> R
             && names.number(Path::new(&entry.file)) == Some(entry.version)
             && (entry.reading.as_ref().is_some_and(|r| r.original_sha == pristine_sha)
                 || (fingerprint.as_ref() == Some(&entry.fingerprint)
-                    && lower_pristine(dir, names, entry.version).map_err(said)?.is_some_and(|(_, file)| file == filename)))
+                    && lower_pristine(dir, names, entry.version, &entry.file).map_err(said)?.is_some_and(|(_, file)| file == filename)))
             && read_pristine(dir, &entry.file).map_err(said)?.is_none()
         {
             entry.pristine_from = Some(filename.into());
             borrowed = true;
         }
+    }
+    // 没登记的更高另存稿也可能靠这份
+    for (v, path) in version_files(dir, names).map_err(said)? {
+        let Some(file) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        borrowed = borrowed || v > version && !names.recorded(v, &path) && read_pristine(dir, file).map_err(said)?.is_none()
+            && lower_pristine(dir, names, v, file).map_err(said)?.is_some_and(|(_, file)| file == filename);
     }
     if !borrowed {
         record.versions.retain(|entry| entry.version != version);

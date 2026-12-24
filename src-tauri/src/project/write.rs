@@ -332,6 +332,25 @@ pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Content)>) -> Res
     Ok(())
 }
 
+/// 改名、不盖已有的。不支持的盘（exFAT、网盘）先看一眼再改
+pub(crate) fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
+    let (source, target) = (name(from)?, name(to)?);
+    // 两个路径在调用期间有效。
+    if unsafe { libc::renamex_np(source.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+        return Err(e);
+    }
+    if to.symlink_metadata().is_ok() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
 /// 新文件落位、不盖已有的：先硬链接（原子的）；盘不支持硬链接（exFAT、网盘）就独占新建再写进去
 pub(crate) fn link_new(temp: &Path, path: &Path) -> std::io::Result<()> {
     match std::fs::hard_link(temp, path) {

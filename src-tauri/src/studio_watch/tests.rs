@@ -433,35 +433,101 @@ fn a_submission_base_requeues_its_folder() {
     }
 }
 
-/// 写锁报错（不是有人占着）的那一批留着，好了自己补上，不用等文件再变
-#[test]
-fn a_batch_survives_a_failing_write_lock() {
-    let dir = temp_dir("studio-watch-lock-error");
+type Worker = (crate::db::tests::TempDir, Arc<AppState>, Studio, mpsc::Sender<Message>, mpsc::Receiver<String>, JoinHandle<()>);
+
+/// 手动喂事件的监听线程，头一遍已经同步完
+fn worker(name: &str) -> Worker {
+    let dir = temp_dir(name);
     let state = Arc::new(AppState::init(DataPaths::new(dir.join("data"))));
     let studio = state.studio();
     let (send, recv) = mpsc::channel();
     let (changed, changes) = mpsc::channel();
-    let worker = thread::spawn({
+    let handle = thread::spawn({
         let (state, send) = (state.clone(), send.clone());
-        move || run::<notify::PollWatcher>(&state, send, recv, notify::Config::default().with_manual_polling(), |event| {
-            if event == "studio-changed" { let _ = changed.send(()); }
-        })
+        move || run::<notify::PollWatcher>(&state, send, recv, notify::Config::default().with_manual_polling(), |event| { let _ = changed.send(event.to_string()); })
     });
-    changes.recv_timeout(Duration::from_secs(10)).unwrap();
+    heard(&changes, "studio-changed", Duration::from_secs(10)).unwrap();
+    (dir, state, studio, send, changes, handle)
+}
+
+fn heard(changes: &mpsc::Receiver<String>, event: &str, wait: Duration) -> Result<(), mpsc::RecvTimeoutError> {
+    let until = Instant::now() + wait;
+    while changes.recv_timeout(until.saturating_duration_since(Instant::now()))? != event {}
+    Ok(())
+}
+
+fn touch(studio: &Studio, send: &mpsc::Sender<Message>, rel: &str) {
+    send.send(Message::Event(Ok(Event::new(notify::EventKind::Any).add_path(crate::project::roots::real(&studio.root).join(rel))))).unwrap();
+}
+
+/// 日志记不上的那一批：索引也不算写成，好了一起补上
+#[test]
+fn a_batch_survives_a_failing_journal() {
+    let (_dir, state, studio, send, changes, handle) = worker("studio-watch-log-error");
+    let (log, aside) = (studio.root.join(".pith/log.jsonl"), studio.root.join(".pith/log-aside"));
+    let had = log.exists();
+    if had { fs::rename(&log, &aside).unwrap(); }
+    fs::create_dir_all(&log).unwrap();
+    fs::create_dir_all(studio.notes()).unwrap();
+    fs::write(studio.notes().join("补记.md"), "日志坏着的时候写进来的笔记").unwrap();
+    touch(&studio, &send, "Notes/补记.md");
+    let early = heard(&changes, "studio-changed", DEBOUNCE * 2);
+    fs::remove_dir(&log).unwrap();
+    if had { fs::rename(&aside, &log).unwrap(); }
+    let again = heard(&changes, "studio-changed", Duration::from_secs(15));
+    send.send(Message::Stop).unwrap();
+    handle.join().unwrap();
+    assert!(early.is_err());
+    again.unwrap();
+    let c = studio_index::open(&state.paths.root).unwrap();
+    assert_eq!(studio_index::query(&c, &studio, "日志坏着", 10).unwrap()[0].path, "Notes/补记.md");
+    let logged = notes::log_list(&studio, 100).unwrap();
+    assert_eq!(logged.iter().filter(|row| row.entry.action == "external" && row.entry.path == "Notes/补记.md").count(), 1);
+}
+
+/// 原文层没写成的那一批留着，好了自己补上
+#[test]
+fn a_sources_batch_survives_a_failing_sync() {
+    let (_dir, state, studio, send, changes, handle) = worker("studio-watch-sources-error");
+    let file = studio.root.join("Sources/a.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "# 原文\n\n一段话。").unwrap();
+    let missing = || state.with_db(|c| c.query_row("SELECT COUNT(*) FROM kb_files WHERE copy_path = 'Sources/a.md' AND missing_at IS NOT NULL", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())).unwrap();
+    touch(&studio, &send, "Sources/a.md");
+    wait_for(|| state.with_db(|c| c.query_row("SELECT COUNT(*) FROM kb_files WHERE copy_path = 'Sources/a.md'", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())).unwrap() == 1);
+    heard(&changes, "source-layer-synced", Duration::from_secs(10)).unwrap();
+    while changes.recv_timeout(DEBOUNCE).is_ok() {}
+    let sql = |sql: &str| state.with_db(|c| c.execute_batch(sql).map_err(|e| e.to_string())).unwrap();
+    sql("CREATE TRIGGER stuck BEFORE UPDATE OF missing_at ON kb_files BEGIN SELECT RAISE(FAIL, '写不进'); END");
+    fs::remove_file(&file).unwrap();
+    touch(&studio, &send, "Sources/a.md");
+    let early = heard(&changes, "source-layer-synced", DEBOUNCE * 2);
+    sql("DROP TRIGGER stuck");
+    let again = heard(&changes, "source-layer-synced", Duration::from_secs(15));
+    send.send(Message::Stop).unwrap();
+    handle.join().unwrap();
+    assert!(early.is_err());
+    again.unwrap();
+    assert_eq!(missing(), 1);
+}
+
+/// 写锁报错（不是有人占着）的那一批留着，好了自己补上，不用等文件再变
+#[test]
+fn a_batch_survives_a_failing_write_lock() {
+    let (_dir, state, studio, send, changes, handle) = worker("studio-watch-lock-error");
     // `.pith` 换成文件：拿写锁报错
     let (pith, aside) = (studio.root.join(".pith"), studio.root.join(".pith-aside"));
     fs::rename(&pith, &aside).unwrap();
     fs::write(&pith, "").unwrap();
     fs::create_dir_all(studio.notes()).unwrap();
-    let note = studio.notes().join("补上.md");
-    fs::write(&note, "写锁坏着的时候写进来的笔记").unwrap();
-    send.send(Message::Event(Ok(Event::new(notify::EventKind::Any).add_path(crate::project::roots::real(&studio.root).join("Notes/补上.md"))))).unwrap();
-    assert!(changes.recv_timeout(DEBOUNCE * 2).is_err());
+    fs::write(studio.notes().join("补上.md"), "写锁坏着的时候写进来的笔记").unwrap();
+    touch(&studio, &send, "Notes/补上.md");
+    assert!(heard(&changes, "studio-changed", DEBOUNCE * 2).is_err());
     fs::remove_file(&pith).unwrap();
     fs::rename(&aside, &pith).unwrap();
-    let again = changes.recv_timeout(Duration::from_secs(15));
+    let again = heard(&changes, "studio-changed", Duration::from_secs(15));
     send.send(Message::Stop).unwrap();
-    worker.join().unwrap();
+    handle.join().unwrap();
     again.unwrap();
     let c = studio_index::open(&state.paths.root).unwrap();
     assert_eq!(studio_index::query(&c, &studio, "写锁坏着", 10).unwrap()[0].path, "Notes/补上.md");

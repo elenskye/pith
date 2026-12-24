@@ -483,6 +483,8 @@ pub(super) struct Filler<'a> {
     data: &'a Data,
     /// 占位符去掉花括号和 `m:`（`键` 或 `键|值`）→ 填出来的样子
     pub(super) used: BTreeMap<String, String>,
+    /// 同上，填不了的 → 为什么（键没了、是模拟数据）
+    pub(super) lost: BTreeMap<String, &'static str>,
 }
 
 /// 相邻的文字事件合成一段：花括号、方括号可能单独成事件
@@ -517,7 +519,7 @@ pub(super) fn escaped(md: &str, at: usize) -> bool {
 
 impl<'a> Filler<'a> {
     pub(super) fn new(data: &'a Data) -> Self {
-        Self { data, used: BTreeMap::new() }
+        Self { data, used: BTreeMap::new(), lost: BTreeMap::new() }
     }
 
     /// 一章里要填的几处，按位置排好。问题带行号进 `problems`；公式里的只提醒
@@ -578,14 +580,17 @@ impl<'a> Filler<'a> {
             Data::Bad => return None,
             Data::Ready(loaded) => loaded,
         };
+        let slot = format!("{key}{}", if bare { "|值" } else { "" });
         let Some(metric) = loaded.metrics.get(key) else {
+            self.lost.insert(slot, "现在的数据里没有");
             return problem("placeholder", format!("数据里没有「{key}」。"), Some(key));
         };
         if metric.simulated {
+            self.lost.insert(slot, "现在是模拟数据");
             return problem("simulated", format!("「{key}」是模拟数据，不能写进报告。"), Some(key));
         }
         let shown = metric.shown(bare);
-        self.used.insert(format!("{key}{}", if bare { "|值" } else { "" }), shown.clone());
+        self.used.insert(slot, shown.clone());
         Some(shown)
     }
 }

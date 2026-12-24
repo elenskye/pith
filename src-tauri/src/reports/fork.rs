@@ -18,12 +18,13 @@ use super::{Names, Problem, Rejected, ReportGuard, newest, record, report_folder
 use crate::Studio;
 use crate::maps::package::{MAX_ENTRIES, MAX_FILE, MAX_TOTAL};
 use crate::notes::{self, WriteGuard};
+use crate::project::write::rename_new;
 use crate::project::undo::{Change, Folder, Round, STUDIO, Undone};
 
 const SUFFIX: &str = "-submission";
 const IMAGES: &str = "images";
 const STAGE: (&str, &str) = (".fork-", ".pith-report.tmp");
-/// 撤销时先挪进 `Reports/.unfork-<日志编号>.pith-report.tmp/<原名>` 再核对；不是垃圾，启动时放回去
+/// 撤回时先挪进 `Reports/.unfork-<日志编号>.pith-report.tmp/<原名>` 再核对；不是垃圾，启动时、再建之前放回去
 const ASIDE: &str = ".unfork-";
 
 #[derive(Debug, Serialize)]
@@ -44,6 +45,13 @@ pub(crate) fn run(
 ) -> Result<Forked, Rejected> {
     report_folder(studio, folder, false)?;
     let _report = ReportGuard::take(studio)?;
+    // 启动时写锁被占着就没恢复，这里补上
+    {
+        let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
+        if let Err(e) = clear_stages(studio) {
+            eprintln!("提交稿的暂存没清掉：{e}");
+        }
+    }
     let (name, dir) = report_folder(studio, folder, false)?;
     match base::open(&dir) {
         None => {}
@@ -92,12 +100,9 @@ pub(crate) fn run(
     fs::create_dir(&stage).map_err(|_| Rejected::Failed("建不了提交稿的暂存。".into()))?;
     let done = assemble(&root, &stage, &files, &draft.chapter_hashes, base, data_file.as_ref().map(|(_, bytes)| bytes.as_slice()), cancel)
         .and_then(|base| {
-            if target.symlink_metadata().is_ok() {
-                return Err(Rejected::Refused(format!("刚有了 {}，再试一次。", out.path)));
-            }
             publish(studio, &stage, &target, &log_entry(out.log_id.clone(), &target, &target_name, &base, client, model))
         });
-    if done.is_err() && let Err(e) = fs::remove_dir_all(&stage) {
+    if done.is_err() && let Err(e) = fs::remove_dir_all(&stage) && e.kind() != ErrorKind::NotFound {
         eprintln!("提交稿的暂存没清掉：{e}");
     }
     done?;
@@ -309,82 +314,108 @@ fn assemble(
     Ok(base)
 }
 
-/// 一次改名发布，记日志；记不下就撤回。调用方拿着写锁
+/// 一次改名发布，记日志；记不下就挪回暂存（调用方清），发布后有人动过的留着。调用方拿着写锁
 fn publish(studio: &Studio, stage: &Path, target: &Path, entry: &notes::LogEntry) -> Result<(), Rejected> {
     let mut journal = notes::log::open(studio).map_err(Rejected::Failed)?;
-    fs::rename(stage, target).map_err(|e| Rejected::Failed(format!("放不进 Reports：{e}")))?;
-    notes::log::append(&mut journal, entry).map_err(|e| Rejected::Failed(match fs::rename(target, stage) {
-        Ok(()) => format!("{e}，提交稿没建。"),
-        Err(back) => format!("{e}，提交稿也撤不回：{back}")
+    let folder = notes::log::folder_of(&entry.path);
+    rename_new(stage, target).map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => Rejected::Refused(format!("刚有了 {folder}，再试一次。")),
+        _ => Rejected::Failed(format!("放不进 Reports：{e}")),
+    })?;
+    #[cfg(test)]
+    super::tests_fork::AFTER_PUBLISH.with_borrow_mut(|hook| if let Some(hook) = hook.take() {
+        hook();
+        journal = fs::File::open("/dev/null").unwrap();
+    });
+    notes::log::append(&mut journal, entry).map_err(|e| Rejected::Failed(match withdraw(target, entry, |aside| fs::rename(aside, stage).map_err(crate::common::err)) {
+        Ok(Undone::Done(_)) => format!("{e}，提交稿没建。"),
+        Ok(Undone::Conflict(files)) => format!("{e}。发布后有人改过 {}，提交稿留在 {folder}，再建一次会补记日志。", files.join("、")),
+        Err(back) => format!("{e}。{back}"),
     }))
+}
+
+/// 建好以后动过的：（几个文件, 动过的）
+fn look(dir: &Path, entry: &notes::LogEntry) -> Result<(usize, Vec<String>), String> {
+    let folder = notes::log::folder_of(&entry.path);
+    // 没有基准就看不出动没动过
+    let Some(Ok(base::Opened { base, .. })) = base::open(dir) else { return Ok((0, vec![format!("{folder}/{}", base::FILE)])) };
+    if base.at != entry.at {
+        return Err("这份提交稿是后来重建的，撤后面那一条。".into());
+    }
+    let touched = touched(dir, &base).map_err(|e| format!("读不了提交稿：{e}"))?;
+    Ok((base.files.len(), touched.into_iter().map(|file| format!("{folder}/{file}")).collect()))
+}
+
+/// 看过没动过到挪走之间还可能存进一笔：先挪开，别的程序照原路径写不到了，再看一遍。没动过才 `gone`，动过的放回原处
+fn withdraw(dir: &Path, entry: &notes::LogEntry, gone: impl FnOnce(&Path) -> Result<(), String>) -> Result<Undone, String> {
+    let name = dir.file_name().and_then(|name| name.to_str()).ok_or("提交稿的名字认不出。")?;
+    let holder = format!("{ASIDE}{}{}", entry.id, STAGE.1);
+    let held = dir.with_file_name(&holder);
+    let aside = held.join(name);
+    match fs::create_dir(&held) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists || !held.symlink_metadata().is_ok_and(|meta| meta.is_dir()) => return Err(format!("挪不开提交稿：{e}")),
+        _ => {}
+    }
+    if let Err(e) = rename_new(dir, &aside) {
+        let _ = fs::remove_dir(&held);
+        return Err(format!("挪不开提交稿：{e}"));
+    }
+    #[cfg(test)]
+    super::tests_fork::AFTER_MOVE.with_borrow_mut(|hook| if let Some(hook) = hook.take() { hook() });
+    let done = look(&aside, entry).and_then(|(count, touched)| {
+        if !touched.is_empty() {
+            return Ok(Undone::Conflict(touched));
+        }
+        gone(&aside).map(|()| Undone::Done(count))
+    });
+    if !matches!(done, Ok(Undone::Done(_))) {
+        put_back(&aside, dir).map_err(|e| {
+            let why = match &done {
+                Ok(Undone::Conflict(files)) => format!("后来又改过：{}", files.join("、")),
+                Ok(Undone::Done(_)) => String::new(),
+                Err(why) => why.clone(),
+            };
+            format!("{why}；提交稿没放回原处（{e}），现在在 Reports/{holder}/{name}。")
+        })?;
+    }
+    let _ = fs::remove_dir(&held);
+    done
 }
 
 /// 撤销（`notes::log_undo` 调，已拿着笔记写锁）：什么都没动过才整个进废纸篓，动过的交回冲突
 pub(crate) fn undo(data: &Path, studio: &Studio, entry: &notes::LogEntry) -> Result<Undone, String> {
-    let folder = notes::log::folder_of(&entry.path);
-    let (name, dir) = report_folder(studio, folder, false).map_err(|_| "提交稿不在了，撤不了。")?;
+    let (_, dir) = report_folder(studio, notes::log::folder_of(&entry.path), false).map_err(|_| "提交稿不在了，撤不了。")?;
     let Some(_guard) = ReportGuard::try_take(studio).map_err(|_| "报告锁拿不到。")? else {
         return Err("正在排版或读回，等一下再撤。".into());
     };
-    // 交回（几个文件, 动过的）
-    let look = |dir: &Path| -> Result<(usize, Vec<String>), String> {
-        // 没有基准就看不出动没动过
-        let Some(Ok(base::Opened { base, .. })) = base::open(dir) else { return Ok((0, vec![format!("{folder}/{}", base::FILE)])) };
-        if base.at != entry.at {
-            return Err("这份提交稿是后来重建的，撤后面那一条。".into());
-        }
-        let touched = touched(dir, &base).map_err(|e| format!("读不了提交稿：{e}"))?;
-        Ok((base.files.len(), touched.into_iter().map(|file| format!("{folder}/{file}")).collect()))
-    };
-    let (_, touched) = look(&dir)?;
+    let (_, touched) = look(&dir, entry)?;
     if !touched.is_empty() {
         return Ok(Undone::Conflict(touched));
     }
     #[cfg(test)]
     super::tests_fork::BEFORE_MOVE.with_borrow_mut(|hook| if let Some(hook) = hook.take() { hook() });
-    // 看完到挪走之间还可能存进一笔：先挪开，别的程序照原路径写不到了，再看一遍
-    let holder = format!("{ASIDE}{}{}", entry.id, STAGE.1);
-    let aside = dir.with_file_name(&holder).join(name);
-    let held = aside.parent().unwrap_or(&aside);
-    fs::create_dir(held).or_else(|e| if e.kind() == ErrorKind::AlreadyExists { Ok(()) } else { Err(e) }).map_err(|e| format!("挪不开提交稿：{e}"))?;
-    if let Err(e) = fs::rename(&dir, &aside) {
-        let _ = fs::remove_dir(held);
-        return Err(format!("挪不开提交稿：{e}"));
-    }
-    #[cfg(test)]
-    super::tests_fork::AFTER_MOVE.with_borrow_mut(|hook| if let Some(hook) = hook.take() { hook() });
-    let done = look(&aside).and_then(|(count, touched)| {
-        if !touched.is_empty() {
-            return Ok(Undone::Conflict(touched));
-        }
-        crate::originals::Trash::for_data(data).put(&aside)?;
-        Ok(Undone::Done(count))
-    });
-    if matches!(done, Ok(Undone::Done(_))) {
-        let _ = fs::remove_dir(held);
-        return done;
-    }
-    put_back(&aside, &dir).map_err(|e| {
-        let why = match &done {
-            Ok(Undone::Conflict(files)) => format!("后来又改过：{}", files.join("、")),
-            Ok(Undone::Done(_)) => String::new(),
-            Err(why) => why.clone(),
-        };
-        format!("{why}；提交稿没放回原处（{e}），现在在 Reports/{holder}/{name}。")
-    })?;
-    done
+    withdraw(&dir, entry, |aside| crate::originals::Trash::for_data(data).put(aside).map(|_| ()))
 }
 
-/// 撤销时挪开的放回原处，空了的外层删掉。原处又有了同名的就不动
+/// 挪开的放回原处。原处又有了同名的就不动
 fn put_back(aside: &Path, dir: &Path) -> Result<(), String> {
-    if dir.symlink_metadata().is_ok() {
-        return Err("原处又有了同名的".into());
+    rename_new(aside, dir).map_err(|e| if e.kind() == ErrorKind::AlreadyExists { "原处又有了同名的".into() } else { e.to_string() })
+}
+
+/// 撤到一半留下的：编号对得上建它的日志、名字和基准都对的才放回，别的不动
+fn restore(studio: &Studio, held: &Path, id: &str) -> Result<(), String> {
+    let entries = notes::log::entries(studio)?;
+    let entry = entries.iter().find(|e| e.id == id && e.kind == "report" && e.action == "fork").ok_or("日志里没有这个编号")?;
+    let name = notes::log::folder_of(&entry.path).strip_prefix("Reports/").filter(|name| !name.starts_with('.')).ok_or("日志的位置有误")?;
+    let aside = held.join(name);
+    if !aside.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Err(format!("里面没有 {name}"));
     }
-    fs::rename(aside, dir).map_err(crate::common::err)?;
-    if let Some(held) = aside.parent() {
-        let _ = fs::remove_dir(held);
+    match base::open(&aside) {
+        Some(Ok(opened)) if opened.base.at == entry.at => put_back(&aside, &studio.root.join("Reports").join(name)),
+        Some(Err(why)) => Err(why),
+        _ => Err("不是这条日志建的提交稿".into()),
     }
-    Ok(())
 }
 
 /// 和刚建好时不一样的文件。`.pith/` 里的（排版记录、留底）只在没有别的时才列
@@ -450,17 +481,18 @@ pub(crate) fn clear_stages(studio: &Studio) -> Result<(), String> {
             continue;
         }
         let name = entry.file_name();
-        let ours = |start: &str| name.to_str().and_then(|name| name.strip_prefix(start)?.strip_suffix(STAGE.1)).is_some_and(crate::common::is_uid);
-        if ours(STAGE.0) {
+        let ours = |start: &str| name.to_str().and_then(|name| name.strip_prefix(start)?.strip_suffix(STAGE.1)).filter(|id| crate::common::is_uid(id));
+        if ours(STAGE.0).is_some() {
             fs::remove_dir_all(entry.path()).map_err(crate::common::err)?;
-        } else if ours(ASIDE) {
-            for aside in fs::read_dir(entry.path()).map_err(crate::common::err)?.flatten() {
-                if let Err(e) = put_back(&aside.path(), &reports.join(aside.file_name())) {
-                    eprintln!("撤销到一半的提交稿没放回（{e}），还在 {}", aside.path().display());
-                }
+        } else if let Some(id) = ours(ASIDE) {
+            // 空壳：里面的已经进了废纸篓
+            if fs::remove_dir(entry.path()).is_ok() {
+                continue;
             }
-            // 已经进了废纸篓的只剩空壳
-            let _ = fs::remove_dir(entry.path());
+            match restore(studio, &entry.path(), id) {
+                Ok(()) => { let _ = fs::remove_dir(entry.path()); }
+                Err(e) => eprintln!("撤到一半的提交稿没放回（{e}），还在 {}", entry.path().display()),
+            }
         }
     }
     Ok(())
