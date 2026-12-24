@@ -262,6 +262,23 @@ fn a_failed_save_keeps_the_old_file() {
     assert_eq!(super::export_to(&state, &link, vec![id], None), Ok(1));
     assert!(link.symlink_metadata().unwrap().is_symlink() && std::fs::read_to_string(&out).unwrap().starts_with("@book{"));
     assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1, "不留临时文件");
+
+    // 盖掉的那份是什么权限还是什么权限；只读的不写
+    let mode = || std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+    for (old, path, done) in [(0o600, &out, true), (0o640, &link, true), (0o444, &out, false)] {
+        std::fs::write(&out, "previous bibliography").unwrap();
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(old)).unwrap();
+        assert_eq!(super::export_to(&state, path, vec![id], None).is_ok(), done, "{old:o}");
+        assert_eq!((mode(), std::fs::read_to_string(&out).unwrap().starts_with("@book{")), (old, done), "{old:o}");
+    }
+    // 失效的、指着自己的链接：报错，链接留着，不在它指的地方新建
+    for (name, target) in [("broken.bib", "论文/missing.bib"), ("loop.bib", "loop.bib")] {
+        let bad = dir.join(name);
+        symlink(target, &bad).unwrap();
+        assert!(super::export_to(&state, &bad, vec![id], None).is_err_and(|e| e.contains("链接")), "{name}");
+        assert_eq!(std::fs::read_link(&bad).unwrap(), std::path::Path::new(target));
+    }
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1);
 }
 
 #[test]

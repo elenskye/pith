@@ -278,8 +278,12 @@ pub(crate) fn export_to(state: &AppState, path: &Path, ids: Vec<i64>, scope: Opt
     if n == 0 {
         return Err("没有文献可导出。".into());
     }
-    // 选的是软链接就写它指的那份，不把链接换成文件
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    // 选的是软链接就写它指的那份，不把链接换成文件；指的不在就不写
+    let path = if path.is_symlink() { path.canonicalize().map_err(|_| "选的是失效的链接，请换个位置。")? } else { path.to_path_buf() };
+    // 换名会绕过只读，先试一下能不能写
+    if path.exists() && std::fs::OpenOptions::new().write(true).open(&path).is_err() {
+        return Err("选的文件是只读的，请换个位置。".into());
+    }
     crate::maps::package::write_atomic(&path, text.as_bytes())?;
     Ok(n)
 }

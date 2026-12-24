@@ -18,6 +18,8 @@ mod tests_bibtex;
 #[cfg(test)]
 mod tests_bibtex_match;
 #[cfg(test)]
+mod tests_bibtex_refs;
+#[cfg(test)]
 mod tests_metrics;
 
 use std::fs::{self, File, OpenOptions};

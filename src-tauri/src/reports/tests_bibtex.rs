@@ -116,14 +116,14 @@ fn a_key_that_points_elsewhere_is_not_trusted() {
     assert!(out.unmatched[1].reason.contains("中国社会调查手册") && out.unmatched[4].reason == "文献库里没有。", "{:?}", out.unmatched);
     assert!(out.notices.iter().any(|n| n.starts_with("zhang2019：") && n.contains("《社会信任：流动人口的证据》")), "换了条目要说：{:?}", out.notices);
     assert!(text.contains("@article{civic,") && text.contains("@article{trust-a,"), "键用稿子里的\n{text}");
-    // 差一个字的用，但要说；回收站里的、年份不同的也说
+    // 差一个字的不用，说是哪条；回收站里的、年份不同的用，也说
     state.with_db(|c| edit::trash(c, &[edit::Target::item(trust)])).unwrap();
     let (out, _) = with_refs(&state, &dir, &[
         ("lindqvist2021", "Lindqvist, M. (2021). Civic attitude in panels. Journal of X."),
         ("zhang2019", "张三. 社会信任[J]. 某刊, 2020."),
     ]);
-    assert_eq!(matched(&out), [("lindqvist2021", doi), ("zhang2019", trust)]);
-    assert!(out.notices.iter().any(|n| n.starts_with("lindqvist2021：") && n.contains("不完全一样")), "{:?}", out.notices);
+    assert_eq!(matched(&out), [("zhang2019", trust)]);
+    assert!(out.unmatched[0].reason.contains("《Civic attitudes in panels》差一两个字"), "{:?}", out.unmatched);
     assert!(out.notices.iter().any(|n| n.starts_with("zhang2019：") && n.contains("回收站") && n.contains("2019")), "{:?}", out.notices);
 
     // 库里两条一样的：分不清就不猜

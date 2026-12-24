@@ -163,27 +163,24 @@ fn an_item_without_authors_needs_the_key_and_a_reminder() {
 }
 
 #[test]
-fn a_nearly_equal_title_needs_the_same_author_and_a_slip_of_the_pen() {
+fn a_nearly_equal_title_is_sent_back_by_name() {
     let (_tmp, state, dir) = setup("bib-match-nearly");
-    let mann = add(&state, "journalArticle", "Mann, Lee", json!({"title": "Clinical efficacy of treatment in adults", "date": "2024"}));
-    let move_ = add(&state, "journalArticle", "张三", json!({"title": "流动人口社会信任的变迁", "date": "2019"}));
-    let short = add(&state, "journalArticle", "张四", json!({"title": "社会信任", "date": "2018"}));
-    for (key, entry, id) in [
-        ("mann2024", "Other. Clinical efficacy of treatment in infants. 2024.", None),
-        ("mann2024", "Mann, L. (2024). Clinical efficacy of treatment in infants. J. Trials.", None),
-        ("mann2024", "Other, P. (2024). Clinical efficacy of treatments in adults. J. Trials.", None),
-        ("mann2024", "Mann, L. (2024). Clinical efficacy of treatments in adults. J. Trials.", Some(mann)),
-        ("elsewhere", "Mann, L. (2024). Clinical efficacy of treatments in adults. J. Trials.", None),
-        ("zhang2019", "张三. 流动人口社会信任的变化[J]. 某刊, 2019.", Some(move_)),
-        ("zhang2019", "张三. 流动人口社会资本的变化[J]. 某刊, 2019.", None),
-        ("zhang2018", "张四. 社会资本[J]. 某刊, 2018.", None),
+    add(&state, "journalArticle", "Mann, Lee", json!({"title": "Clinical efficacy of treatment in adults", "date": "2024"}));
+    add(&state, "journalArticle", "张三", json!({"title": "流动人口社会信任的变迁", "date": "2019"}));
+    add(&state, "journalArticle", "张四", json!({"title": "社会信任", "date": "2018"}));
+    for (key, entry, reason) in [
+        ("mann2024", "Other. Clinical efficacy of treatment in infants. 2024.", "键对上的是"),
+        ("mann2024", "Mann, L. (2024). Clinical efficacy of treatment in infants. J. Trials.", "键对上的是"),
+        ("mann2024", "Other, P. (2024). Clinical efficacy of treatments in adults. J. Trials.", "键对上的是"),
+        ("mann2024", "Mann, L. (2024). Clinical efficacy of treatments in adults. J. Trials.", "《Clinical efficacy of treatment in adults》差一两个字"),
+        ("elsewhere", "Mann, L. (2024). Clinical efficacy of treatments in adults. J. Trials.", "文献库里没有"),
+        ("zhang2019", "张三. 流动人口社会信任的变化[J]. 某刊, 2019.", "《流动人口社会信任的变迁》差一两个字"),
+        ("zhang2019", "张三. 流动人口社会资本的变化[J]. 某刊, 2019.", "键对上的是"),
+        ("zhang2018", "张四. 社会资本[J]. 某刊, 2018.", "键对上的是"),
     ] {
         let (out, _) = with_refs(&state, &dir, &[(key, entry)]);
-        assert_eq!(out.matched.first().map(|m| m.id), id, "{entry} {:?}", out.unmatched);
-        assert!(id.is_none() || noticed(&out, key, "不完全一样"), "{:?}", out.notices);
-        assert!(id.is_some() || key == "elsewhere" || out.unmatched[0].reason.contains("键对上的是"), "{:?}", out.unmatched);
+        assert!(matched(&out).is_empty() && out.unmatched[0].reason.contains(reason), "{entry} {:?}", out.unmatched);
     }
-    assert!(short > move_);
 }
 
 #[test]

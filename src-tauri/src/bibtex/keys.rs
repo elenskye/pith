@@ -48,18 +48,19 @@ pub struct Name {
     pub family: Option<String>,
     pub given: Option<String>,
     pub literal: Option<String>,
+    /// 0 作者、1 编者、2 译者等别的人
+    pub rank: u8,
 }
 
 /// 一条文献：键从哪来，和对著录要用的几样
 pub struct Row {
     pub id: i64,
+    pub item_type: String,
     pub trashed: bool,
     pub title: Option<String>,
     pub year: Option<i64>,
     pub doi: Option<String>,
     pub people: Vec<Name>,
-    /// 第一作者是 `people` 里的哪个；没有作者的取第一位编者
-    first: Option<usize>,
     /// 并进了哪一条（那一条的 `dc:replaces` 指着它）
     merged_into: Option<i64>,
     /// 库里写明的（`citationKey` 字段，或「额外」里的 `Citation Key: …` 行），原样
@@ -68,8 +69,9 @@ pub struct Row {
 }
 
 impl Row {
+    /// 没有作者的取第一位编者
     pub fn first_author(&self) -> Option<&Name> {
-        self.first.map(|i| &self.people[i])
+        self.people.iter().filter(|n| n.rank < 2).min_by_key(|n| n.rank)
     }
 }
 
@@ -90,17 +92,16 @@ impl Keys {
             .prepare("SELECT o.id, r.item_id FROM item_relations r JOIN items o ON r.object = 'researchlab:item:' || o.uid WHERE r.predicate = 'dc:replaces' ORDER BY r.item_id")
             .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .map_err(err)?;
-        let mut st = c.prepare("SELECT id, title, year, extra, deleted_at IS NOT NULL, doi FROM items ORDER BY id").map_err(err)?;
+        let mut st = c.prepare("SELECT id, title, year, extra, deleted_at IS NOT NULL, doi, item_type FROM items ORDER BY id").map_err(err)?;
         let mut found = st.query([]).map_err(err)?;
         let mut rows = Vec::new();
         while let Some(r) = found.next().map_err(err)? {
             let id: i64 = r.get(0).map_err(err)?;
             let extra: Option<String> = r.get(3).map_err(err)?;
             let explicit = explicit_field.get(&id).map(|k| k.trim().to_string()).or_else(|| extra.as_deref().and_then(extra_key));
-            let (people, first) = people.remove(&id).unwrap_or_default();
             rows.push(Row {
-                id, trashed: r.get(4).map_err(err)?, title: r.get(1).map_err(err)?, year: r.get(2).map_err(err)?,
-                doi: r.get::<_, Option<String>>(5).map_err(err)?.map(|d| d.to_lowercase()), people, first,
+                id, item_type: r.get(6).map_err(err)?, trashed: r.get(4).map_err(err)?, title: r.get(1).map_err(err)?, year: r.get(2).map_err(err)?,
+                doi: r.get::<_, Option<String>>(5).map_err(err)?.map(|d| d.to_lowercase()), people: people.remove(&id).unwrap_or_default(),
                 merged_into: merged.get(&id).copied(), explicit: explicit.filter(|k| !safe(k).is_empty()), key: String::new(),
             });
         }
@@ -198,24 +199,17 @@ pub fn extra_key(extra: &str) -> Option<String> {
     })
 }
 
-/// 每条的署名，和第一作者是哪个
-type People = (Vec<Name>, Option<usize>);
-
-fn people(c: &Connection) -> Result<HashMap<i64, People>, String> {
+fn people(c: &Connection) -> Result<HashMap<i64, Vec<Name>>, String> {
     let mut st = c
         .prepare("SELECT cr.item_id, i.item_type, cr.role, cr.family, cr.given, cr.literal FROM creators cr JOIN items i ON i.id = cr.item_id ORDER BY cr.item_id, cr.position")
         .map_err(err)?;
     let mut rows = st.query([]).map_err(err)?;
-    let mut out: HashMap<i64, People> = HashMap::new();
-    let mut authored = HashSet::new();
+    let mut out: HashMap<i64, Vec<Name>> = HashMap::new();
     while let Some(r) = rows.next().map_err(err)? {
-        let id: i64 = r.get(0).map_err(err)?;
         let (ty, role): (String, String) = (r.get(1).map_err(err)?, r.get(2).map_err(err)?);
-        let (list, first) = out.entry(id).or_default();
-        if (super::is_author(&ty, &role) && authored.insert(id)) || (first.is_none() && role == "editor") {
-            *first = Some(list.len());
-        }
-        list.push(Name { family: r.get(3).map_err(err)?, given: r.get(4).map_err(err)?, literal: r.get(5).map_err(err)? });
+        let rank = if super::is_author(&ty, &role) { 0 } else if role == "editor" { 1 } else { 2 };
+        let name = Name { family: r.get(3).map_err(err)?, given: r.get(4).map_err(err)?, literal: r.get(5).map_err(err)?, rank };
+        out.entry(r.get(0).map_err(err)?).or_default().push(name);
     }
     Ok(out)
 }
@@ -332,8 +326,8 @@ mod tests {
 
     #[test]
     fn surnames_and_titles_become_ascii() {
-        let family = |f: &str| computed(Some(&Name { family: Some(f.into()), given: None, literal: None }), None, Some(2019));
-        let literal = |l: &str| computed(Some(&Name { family: None, given: None, literal: Some(l.into()) }), None, Some(2019));
+        let family = |f: &str| computed(Some(&Name { family: Some(f.into()), given: None, literal: None, rank: 0 }), None, Some(2019));
+        let literal = |l: &str| computed(Some(&Name { family: None, given: None, literal: Some(l.into()), rank: 0 }), None, Some(2019));
         for (name, key) in [
             ("张", "zhang2019"), ("曾", "zeng2019"), ("欧阳", "ouyang2019"), ("吕", "lv2019"), ("Müller", "muller2019"), ("van der Berg", "vanderberg2019"),
             ("O’Neil-Ford", "oneilford2019"), ("Ångström", "angstrom2019"), ("Łuczak", "luczak2019"), ("Groß", "gross2019"),
