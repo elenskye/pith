@@ -16,6 +16,8 @@ import tempfile
 from documents import IS_CJK, AuditError
 from rounds import BREAK, GAP, normalize
 
+INTERFACE = 1
+
 CONTEXT = 60  # 每一处前后各带的字数
 SLACK = 4  # 前后文的字数差这么几个还算对得上
 RETURN = 2  # 报告把一次换段算成两个字

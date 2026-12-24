@@ -16,6 +16,8 @@ import unicodedata
 
 from documents import CJK, HIDDEN, AuditError, read_all
 
+INTERFACE = 1
+
 JOINT = "\ue003"
 MARK = "\u0300-\u036f"  # 组合用的重音，跟着前面的字母
 TOKEN = re.compile(f"[{CJK}]+|(?:[^\\W_{CJK}]|{JOINT})(?:[^\\W_{CJK}]|{JOINT}|[{MARK}])*(?:['’][^\\W\\d_{CJK}][^\\W_{CJK}{MARK}]*)*")

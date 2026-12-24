@@ -5,7 +5,19 @@ import os
 import cnki
 import fanyu
 from documents import AuditError, read_all
-from rounds import DAY, PLATFORMS, SCHEMA, Flat, Round, sha256
+from rounds import DAY, PLATFORMS, SCHEMA, Flat, Round, load_json, sha256, shaped
+
+INTERFACE = 1
+
+REPORT = {
+    "command": str, "schema": int, "platform": str,
+    "report": {"number": (str, None), "date": (str, None), "sha256": str},
+    "totals": dict,
+    "chapters": [{"name": str}],
+    "fragments": [{"id": int, "chapter": (str, None), "chars": int, "text": str, "cited": bool,
+                   "before?": (str, None), "after?": (str, None)}],
+    "checks": [{"what": str, "ok": bool}],
+}
 
 
 def add_command(commands, positive):
@@ -44,11 +56,23 @@ def read_report(path, flat):
     return {"command": "report", "schema": SCHEMA, **found}
 
 
+def load_report(path):
+    """report 存下的结果，样子核过。"""
+    found = load_json(path, "报告的解析结果")
+    if not shaped(found, {"command": str, "schema": int}) or (found["command"], found["schema"]) != ("report", SCHEMA):
+        raise AuditError(f"不是 report 存下的结果：{path}")
+    if not shaped(found, REPORT) or not all(shaped(v, (int, float, None)) for v in found["totals"].values()) \
+            or len({f["id"] for f in found["fragments"]}) < len(found["fragments"]):
+        raise AuditError(f"report 的结果缺了东西或写坏了，重跑一遍 report --save：{path}")
+    return found
+
+
 def against_round(found, here):
-    """报告和这一轮的说明对不上的地方。"""
-    notes = []
+    """报告不是这个平台的不收；检测日期对不上的说一声。"""
     if found["platform"] != here.platform:
-        notes.append(f"报告是{PLATFORMS[found['platform']]}（{found['platform']}）的，这一轮开的是 {here.platform}，多半放错了文件夹。")
+        name = PLATFORMS.get(found["platform"], found["platform"])
+        raise AuditError(f"报告是{name}（{found['platform']}）的，这一轮开的是 {here.platform}，放错了文件夹。")
+    notes = []
     day = (found["report"].get("date") or "")[:10]
     if DAY.match(day) and day != here.date:
         notes.append(f"报告的检测日期是 {day}，这一轮写的是 {here.date}。")

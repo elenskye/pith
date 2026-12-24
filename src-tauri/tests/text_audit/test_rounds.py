@@ -9,11 +9,14 @@ import json
 import os
 import random
 import re
+import shutil
 import stat
+import subprocess
 import sys
+import time
 import unittest
 
-from test_text_audit import SOURCE, Case
+from test_text_audit import HERE, SOURCE, Case
 
 FILLED = {"walk.b": "0.27", "walk.n": "1,386 人", "walk.n|值": "1,386"}
 
@@ -102,7 +105,7 @@ class Rounds(Case):
         date, platform, number = re.match(r"(\d+-\d+-\d+)-(.+)-(\d+)$", name).groups()
         chapters = chapters or CHAPTERS
         for file, text in chapters.items():
-            self.file(f"rounds/{name}/sent/{file}", text)
+            self.file(f"walk-submission/rounds/{name}/sent/{file}", text)
         data = {
             "schema": 1, "name": name, "at": f"{date}T0{number}:00:00.000Z", "date": date, "platform": platform,
             "number": int(number), "version": int(number), "word": f"walk-submission-v{number}.docx",
@@ -110,8 +113,8 @@ class Rounds(Case):
             "filled": filled,
         }
         data.update(changes)
-        self.file(f"rounds/{name}/round.json", json.dumps(data, ensure_ascii=False))
-        return os.path.join(self.dir, "rounds", name)
+        self.file(f"walk-submission/rounds/{name}/round.json", json.dumps(data, ensure_ascii=False))
+        return os.path.join(self.dir, "walk-submission", "rounds", name)
 
     def load(self, folder, name):
         with open(os.path.join(folder, name), encoding="utf-8") as f:
@@ -421,8 +424,9 @@ class Aigc(Rounds):
         found = {"正文/02-结果.md": ["各城区傍晚步行量的分布", "东城区沿河一带\n7120\n三十五米\n西城区老街一带\n6480\n五十米",
                                  "沿河步道的使用集中在晚饭以后的一个半小时"]}
         out = self.audit("locate", self.aigc(self.sections(found)), "--round", self.round())
-        self.assertEqual([(m["line"], m["end_line"], m["paragraph"]) for m in out["marks"]], [(11, 11, None), (13, 16, 4), (18, 18, 5)])
+        self.assertEqual([(m["line"], m["end_line"], m["paragraph"]) for m in out["marks"]], [(11, 11, None), (15, 15, 4), (16, 16, 4), (18, 18, 5)])
         self.assertEqual(out["marks"][0]["text"], "各城区傍晚步行量的分布")
+        self.assertEqual((out["marks"][1]["text"], out["marks"][1]["chars"], out["marks"][1]["total"]), ("东城区沿河一带 | 7120 | 三十五米", 15, 15))
 
     def test_two_fragments_in_one_paragraph_are_one_mark(self):
         found = {"正文/02-结果.md": ["平均每天走七千步上下", "年龄之间的差别很明显"]}
@@ -462,22 +466,23 @@ class Folder(Rounds):
         self.assertIn("round.json", self.fails("locate", report, "--round", self.bin))
         self.assertIn("找不到", self.fails("locate", report, "--round", os.path.join(self.dir, "没有")))
         here = self.round()
-        self.file("rounds/2026-03-02-fanyu-1/sent/03-结论.md", END + "又改了一句。\n")
+        self.file("walk-submission/rounds/2026-03-02-fanyu-1/sent/03-结论.md", END + "又改了一句。\n")
         self.assertIn("被改过", self.fails("locate", report, "--round", here))
         self.assertIn("第 2 版", self.fails("locate", report, "--round", self.round(schema=2)))
         here = self.round()
         data = self.load(here, "round.json")
         data["chapters"][0]["file"] = "../01-引言.md"
-        self.file("rounds/2026-03-02-fanyu-1/round.json", json.dumps(data))
+        self.file("walk-submission/rounds/2026-03-02-fanyu-1/round.json", json.dumps(data))
         self.assertIn("路径不对", self.fails("locate", report, "--round", here))
-        self.file("rounds/2026-03-02-fanyu-1/round.json", "{")
+        self.file("walk-submission/rounds/2026-03-02-fanyu-1/round.json", "{")
         self.assertIn("JSON", self.fails("locate", report, "--round", here))
 
     def test_the_wrong_platform_or_day_is_said(self):
         report = self.aigc(self.sections({"03-结论.md": [BENCH]}))
-        out = self.audit("locate", report, "--round", self.round("2026-03-05-cnki-1"))
-        self.assertIn("放错了文件夹", out["notes"][0])
-        self.assertIn("2026-03-02", out["notes"][1])
+        for command in ("report", "locate"):
+            self.assertIn("放错了文件夹", self.fails(command, report, "--round", self.round("2026-03-05-cnki-1")))
+        out = self.audit("locate", report, "--round", self.round("2026-03-05-fanyu-1"))
+        self.assertIn("2026-03-02", out["notes"][0])
 
     def test_saving_is_all_or_nothing(self):
         report = self.aigc(self.sections({"03-结论.md": [BENCH]}))
@@ -518,7 +523,7 @@ class Compare(Rounds):
             self.audit("report", report, "--round", folder, "--save")
             self.audit("locate", os.path.join(folder, "report.json"), "--round", folder, "--save")
         if changes is not None:
-            self.file("rounds/2026-03-02-fanyu-1/changes.json", json.dumps({"changes": changes}, ensure_ascii=False))
+            self.file("walk-submission/rounds/2026-03-02-fanyu-1/changes.json", json.dumps({"changes": changes}, ensure_ascii=False))
         return first, second
 
     EDITS = (
@@ -553,8 +558,9 @@ class Compare(Rounds):
         self.assertIn("忽略了傍晚", still["before"]["text"])
         self.assertIn("天黑以后", still["after"]["text"])
         self.assertTrue(out["raised"][0]["owner"])
-        self.assertEqual(out["by_method"], [{"method": "改写转述", "tried": 2, "cleared": 1, "still": 1},
-                                            {"method": "调整语序", "tried": 1, "cleared": 1, "still": 0}])
+        # 用了两种的单独一行，不分到两种名下
+        self.assertEqual(out["by_method"], [{"method": "改写转述", "tried": 1, "cleared": 0, "still": 1},
+                                            {"method": "改写转述＋调整语序", "tried": 1, "cleared": 1, "still": 0}])
         self.assertEqual((out["control"]["marked"], out["control"]["gone"], out["control"]["appeared"]), (2, 2, 0))
         self.assertEqual(out["counts"]["changed"] + out["counts"]["unchanged"], out["counts"]["paragraphs"])
         self.assertEqual(out["before"]["checked_at"], "2026-03-02 10:00:00")
@@ -565,21 +571,26 @@ class Compare(Rounds):
         first, second = self.sample()
         shown = self.call("compare", first, second, "--format", "md").stdout.decode()
         self.assertTrue(shown.startswith("# 2026-03-02-fanyu-1 → 2026-03-02-fanyu-2\n"))
-        for text in ("学校 AIGC 系统（fanyu）", "## 改了，标记没了（1 段）", "标出 23 字 → 0 字；改法：改写转述、调整语序",
-                     "> 夏天有没有树荫差别很大", "改法：站主改的", "| 改写转述 | 2 | 1 | 1 |", "原来标出的 2 段，自己没了的 2 段"):
+        for text in ("学校 AIGC 系统（fanyu）", "## 改了，标记没了（1 段）", "标出 23 字 → 0 字；改法：改写转述＋调整语序",
+                     "> 夏天有没有树荫差别很大", "改法：站主改的", "| 改写转述＋调整语序 | 1 | 1 | 0 |", "原来标出的 2 段，自己没了的 2 段"):
             self.assertIn(text, shown)
         self.assertNotIn("有效", shown)
         rows = self.call("compare", first, second, "--format", "rows").stdout.decode().splitlines()
         self.assertEqual(rows, [
-            "| 学校 AIGC 系统（fanyu） | 改写转述 | 2 | 1 | 2／2 | 2026-03-02 | 2026-03-02-fanyu-1 → 2026-03-02-fanyu-2 |",
-            "| 学校 AIGC 系统（fanyu） | 调整语序 | 1 | 1 | 2／2 | 2026-03-02 | 2026-03-02-fanyu-1 → 2026-03-02-fanyu-2 |"])
+            "| walk-submission | 学校 AIGC 系统（fanyu） | 改写转述 | 1 | 0 | 2／2 | 2026-03-02 | 2026-03-02-fanyu-1 → 2026-03-02-fanyu-2 |",
+            "| walk-submission | 学校 AIGC 系统（fanyu） | 改写转述＋调整语序 | 1 | 1 | 2／2 | 2026-03-02 | 2026-03-02-fanyu-1 → 2026-03-02-fanyu-2 |"])
 
     def test_two_rounds_on_one_day_stay_apart(self):
         first, second = self.sample()
         names = {f: {n: self.load(f, n) for n in ("round.json", "report.json", "marked.json")} for f in (first, second)}
         self.assertNotEqual(names[first]["marked.json"], names[second]["marked.json"])
+        record = self.file(os.path.join(second, "record.md"), "站主写的。\n")
         done = self.audit("compare", first, second, "--save")
-        self.assertEqual(done["saved"], os.path.join(second, "compare.json"))
+        self.assertEqual(done["saved"], [os.path.join(second, n) for n in ("compare.json", "compare.md")])
+        with open(done["saved"][1], encoding="utf-8") as f:
+            self.assertEqual(f.read(), self.call("compare", first, second, "--format", "md").stdout.decode())
+        with open(record, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "站主写的。\n", "人写的记录不碰")
         self.assertFalse(os.path.exists(os.path.join(first, "compare.json")))
         saved = self.load(second, "compare.json")
         self.assertEqual(saved["counts"], done["counts"])
@@ -598,7 +609,7 @@ class Compare(Rounds):
         first, second = self.two({"01-引言.md": [CROSS]}, [
             {"file": "正文/02-结果.md", "line": 5, "methods": ["改写转述"]}, {"file": "正文/02-结果.md", "line": 999, "methods": ["改写转述"]}], self.EDITS[:1])
         notes = "\n".join(self.audit("compare", first, second)["notes"])
-        self.assertIn("没写改法的有 1 段：正文/02-结果.md 第 9 行", notes)
+        self.assertIn("没记改法的有 1 段：正文/02-结果.md 第 9 行", notes)
         self.assertIn("第 999 行", notes)
         self.assertIn("第 5 行在 changes.json 里写了改过", notes)
 
@@ -615,7 +626,8 @@ class Compare(Rounds):
         self.assertIn("写在前面", self.fails("compare", second, first))
         self.assertIn("写了改法", self.fails("compare", first, second, "--format", "rows"))
         self.assertIn("不是同一个平台", self.fails("compare", first, self.other(first)))
-        self.file("rounds/2026-03-02-fanyu-1/changes.json", '{"changes": [{"line": 3}]}')
+        self.assertIn("fanyu）的", self.fails("compare", first, self.other(first, platform="fanyu")))
+        self.file("walk-submission/rounds/2026-03-02-fanyu-1/changes.json", '{"changes": [{"line": 3}]}')
         self.assertIn("changes.json", self.fails("compare", first, second))
         marked = self.load(second, "marked.json")
         marked["chapters"]["03-结论.md"] = "0" * 64
@@ -624,11 +636,421 @@ class Compare(Rounds):
         os.remove(os.path.join(second, "marked.json"))
         self.assertIn("后一轮还没有 marked.json", self.fails("compare", first, second))
 
-    def other(self, first):
+    def other(self, first, **changes):
         folder = self.round("2026-03-03-cnki-2")
-        marked = self.load(first, "marked.json")
+        marked = {**self.load(first, "marked.json"), "round": "2026-03-03-cnki-2", "platform": "cnki", **changes}
         self.file(os.path.join(folder, "marked.json"), json.dumps(marked))
         return folder
+
+
+class Boundaries(Rounds):
+    """块的边界和 Rust 核对时用的一样：两边读同一份 blocks.json。"""
+
+    def test_blocks_match_the_shared_cases(self):
+        with open(os.path.join(HERE, "blocks.json"), encoding="utf-8") as f:
+            cases = json.load(f)
+        self.assertGreater(len(cases), 10)
+        self.file("read.py", f"""
+import json, sys
+sys.path.insert(0, {SOURCE!r})
+sys.dont_write_bytecode = True
+import documents, rounds
+out = []
+for case in json.load(open(sys.argv[1], encoding="utf-8")):
+    doc = documents.Document("a.md", case["markdown"], True)
+    out.append([[doc.line(b.start), doc.line(b.end - 1), "text" if b.kind == "note" else b.kind] for b in rounds.blocks(doc)])
+print(json.dumps(out))
+""")
+        got = json.loads(subprocess.run([sys.executable, os.path.join(self.dir, "read.py"), os.path.join(HERE, "blocks.json")],
+                                        stdout=subprocess.PIPE, check=True).stdout)
+        for case, blocks in zip(cases, got):
+            self.assertEqual(blocks, case["blocks"], case["name"])
+
+    def lines(self, text, hit, rows=None):
+        out = self.audit("locate", self.aigc([("1 设计", rows or word(text), [hit])]), "--round", self.round(chapters={"01.md": text}))
+        return [(m["line"], m["end_line"]) for m in out["marks"]]
+
+    def test_the_paragraph_next_to_a_formula_is_not_marked(self):
+        text = "# 1 设计\n\n下面给出本文的估计结果。\n$$x=1$$\n受访的人平均年龄比较低。\n"
+        self.assertEqual(self.lines(text, "下面给出本文的估计结果。", "1 设计\n下面给出本文的估计结果。\n受访的人平均年龄比较低。"), [(3, 3)])
+
+    def test_the_next_paragraph_of_a_quote_is_not_marked(self):
+        text = "# 1 设计\n\n> 引来的第一段说的是步道。\n>\n> 引来的第二段说的是路灯。\n"
+        self.assertEqual(self.lines(text, "引来的第一段说的是步道。", "1 设计\n引来的第一段说的是步道。\n引来的第二段说的是路灯。"), [(3, 3)])
+
+    def test_only_the_marked_row_of_a_table(self):
+        text = "# 1 设计\r\n\r\n| 组别 | 说法 |\r\n| --- | --- |\r\n| 甲组 | 走路的人明显变多了 |\r\n| 乙组 | 别的内容都没有变化 |\r\n"
+        rows = "1 设计\n组别\n说法\n甲组\n走路的人明显变多了\n乙组\n别的内容都没有变化"
+        self.assertEqual(self.lines(text, "走路的人明显变多了", rows), [(5, 5)])
+
+
+class Doubt(Rounds):
+    """定位拿不准的不标。"""
+
+    TWICE = "# 1 引言\n\n同样的一段话写在这里。\n\n同样的一段话写在这里。\n"
+
+    def locate(self, chapters, sections, *more, blind=False):
+        """`blind`：报告里没有前后文。"""
+        here = self.round(chapters=chapters)
+        self.audit("report", self.aigc(sections), "--round", here, "--save")
+        if blind:
+            report = self.load(here, "report.json")
+            for fragment in report["fragments"]:
+                fragment.update(before="", after="")
+            self.file(os.path.join(here, "report.json"), json.dumps(report))
+        self.audit("locate", os.path.join(here, "report.json"), "--round", here, "--save", *more)
+        return here, self.load(here, "marked.json")
+
+    def test_words_the_report_puts_in_the_abstract(self):
+        line = "样本来自三个城市的走访资料。"
+        body = {"01.md": f"# 1 引言\n\n先说为什么要做这件事情，再说怎么做。\n\n{line}\n\n后面几章依次写数据和结果两个部分。\n"}
+        abstract = f"摘要\n这篇文章看的是步道修好以后有没有人走。\n{line}\n结论是路灯比长度要紧得多。"
+        _, out = self.locate(body, [("摘要", abstract, [line]), ("1 引言", word(body["01.md"]), [])])
+        self.assertEqual(out["marks"], [])
+        lost, = out["unlocated"]
+        self.assertEqual((lost["fragment"], lost["chapter"], lost["outside"]), (1, "摘要", True))
+        self.assertEqual(lost["candidates"], [{"file": "01.md", "line": 5, "end_line": 5, "text": line}])
+        self.assertIn("摘要", lost["why"])
+
+    def test_one_candidate_in_the_wrong_place(self):
+        """章名对得上，前后文完全不是那回事。"""
+        line = "样本来自三个城市的走访资料。"
+        body = {"01.md": f"# 1 引言\n\n先说为什么要做这件事情，再说怎么做。\n\n{line}\n\n后面几章依次写数据和结果两个部分。\n"}
+        other = f"1 引言\n稿子里早就删掉的一段旧话还留在报告里面。\n{line}\n这里跟着的也是另外一段早就不要了的旧话。"
+        _, out = self.locate(body, [("1 引言", other, [line])])
+        self.assertEqual((out["marks"], len(out["unlocated"][0]["candidates"]), out["unlocated"][0]["outside"]), ([], 1, False))
+        self.assertIn("前后文", out["unlocated"][0]["why"])
+
+    def test_an_appendix_the_report_counts_into_the_last_chapter(self):
+        """报告的分章和稿子不一样，前后文都符合的照样认得。"""
+        appendix = "# 附录\n\n问卷一共有二十四道题目，分成三组。\n\n每道题都请受访的人当面回答。\n\n没有回答的题目按照缺失处理，不补。\n"
+        body = {"01.md": "# 1 结论\n\n照明比长度更要紧一些。\n", "02.md": appendix}
+        _, out = self.locate(body, [("1 结论", word(body["01.md"]) + "\n" + word(appendix), ["每道题都请受访的人当面回答。"])])
+        self.assertEqual([(m["file"], m["line"]) for m in out["marks"]], [("02.md", 5)])
+
+    def test_an_english_abstract_without_its_heading(self):
+        """英文的前后文按词比。"""
+        lines = ["We followed the walkers of three districts for two weeks.", "Street lamps mattered more than the length of the path.",
+                 "Shade was only useful in the hottest months of the year."]
+        chinese = "这项研究看的是步道修好以后有没有人走。"
+        _, out = self.locate({"01.md": "\n\n".join(["# 摘要", chinese, *lines]) + "\n"},
+                             [("摘要", f"摘要\n{chinese}", []), ("Abstract", "\n".join(["Abstract", *lines]), [lines[1]])])
+        self.assertEqual([m["line"] for m in out["marks"]], [7])
+
+    def test_two_places_that_cannot_be_told_apart(self):
+        _, out = self.locate({"01.md": self.TWICE}, [("1 引言", "1 引言\n同样的一段话写在这里。", ["同样的一段话写在这里。"])], blind=True)
+        self.assertEqual(out["marks"], [])
+        self.assertEqual([(c["file"], c["line"], c["end_line"]) for c in out["unlocated"][0]["candidates"]], [("01.md", 3, 3), ("01.md", 5, 5)])
+        self.assertIn("分不出", out["unlocated"][0]["why"])
+
+    def test_both_of_two_places_marked(self):
+        _, out = self.locate({"01.md": self.TWICE}, [("1 引言", word(self.TWICE), ["同样的一段话写在这里。\n同样的一段话写在这里。"])])
+        self.assertEqual([m["line"] for m in out["marks"]], [3, 5])
+
+    def test_no_paragraph_has_enough(self):
+        for found, text in (("研究方法", "# 1 引言\n\n### 研究方法\n\n下面分开来说。\n"),
+                            ("结果表明\n差异显著", "# 1 引言\n\n研究结果表明\n\n差异显著可见\n"),
+                            ("four plain", "# 1 引言\n\nOnly four plain words\n")):
+            _, out = self.locate({"01.md": text}, [("1 引言", word(text), [found])])
+            self.assertEqual((out["marks"], len(out["unlocated"])), ([], 1), found)
+            self.assertEqual(out["unlocated"][0]["candidates"][0]["file"], "01.md")
+        text = "# 1 引言\n\n这一段的后半句落在了标记里面。\n\n接着一段只沾到两个字而已。\n"
+        _, out = self.locate({"01.md": text}, [("1 引言", word(text), ["后半句落在了标记里面。\n接着"])])
+        self.assertEqual([m["line"] for m in out["marks"]], [3])
+
+    def test_pointing_at_a_place(self):
+        sections = [("1 引言", "1 引言\n同样的一段话写在这里。", ["同样的一段话写在这里。"])]
+        here, out = self.locate({"01.md": self.TWICE}, sections, "--at", "1=01.md:5", blind=True)
+        self.assertEqual([(m["line"], m["by_hand"], m["fragments"]) for m in out["marks"]], [(5, True, [1])])
+        self.assertEqual(out["unlocated"], [])
+        # 再跑一遍还在，换一处就跟着换
+        report = os.path.join(here, "report.json")
+        self.audit("locate", report, "--round", here, "--save")
+        self.assertEqual(self.load(here, "marked.json")["marks"], out["marks"])
+        self.audit("locate", report, "--round", here, "--save", "--at", "1=01.md:3")
+        self.assertEqual([m["line"] for m in self.load(here, "marked.json")["marks"]], [3])
+        self.audit("locate", report, "--round", here, "--save", "--at", "1=none")
+        for _ in range(2):
+            again = self.load(here, "marked.json")
+            self.assertEqual((again["marks"], again["unlocated"]), ([], []))
+            self.audit("locate", report, "--round", here, "--save")
+
+    def test_pointing_at_the_wrong_place(self):
+        text = "# 1 引言\n\n同样的一段话写在这里。\n\n同样的一段话写在这里。\n\n完全是别的事情，和它没有关系。\n\n$$\ny = a\n$$\n"
+        here, _ = self.locate({"01.md": text}, [("1 引言", "1 引言\n同样的一段话写在这里。", ["同样的一段话写在这里。"])])
+        report = os.path.join(here, "report.json")
+        for at, said in (("1=01.md:7", "对不上"), ("2=01.md:3", "没有"), ("1=01.md:4", "不是一段文字"), ("1=01.md:10", "不是一段文字"),
+                         ("1=02.md:3", "不是一段文字"), ("1:3", "编号=文件:行")):
+            done = self.call("locate", report, "--round", here, "--at", at)
+            self.assertEqual(done.returncode, 2, at)
+            self.assertIn(said, done.stderr.decode(), at)
+
+    def test_a_pointer_that_no_longer_fits_is_dropped(self):
+        here, _ = self.locate({"01.md": self.TWICE}, [("1 引言", "1 引言\n同样的一段话写在这里。", ["同样的一段话写在这里。"])], "--at", "1=01.md:5", blind=True)
+        marked = self.load(here, "marked.json")
+        marked["at"][0]["text"] = "报告换过，这个编号以前是别的字。"
+        self.file(os.path.join(here, "marked.json"), json.dumps(marked))
+        out = self.audit("locate", os.path.join(here, "report.json"), "--round", here)
+        self.assertEqual((out["marks"], len(out["unlocated"])), ([], 1))
+        self.assertIn("第 1 个片段现在对不上了", out["notes"][-1])
+
+    def test_the_rest_of_a_fragment_is_said_to_be_elsewhere(self):
+        tail = "致谢里另外写的一长段话，感谢参加计步的每一位受访者。"
+        sections = self.sections({})[:2] + [("3 结论", word(END) + "\n" + tail, ["后续研究可以补上冬季傍晚的数据。\n" + tail])]
+        _, out = self.locate(None, sections, "--at", "1=none")
+        self.assertEqual(([m["line"] for m in out["marks"]], out["unlocated"]), ([5], []))
+
+    def test_english_is_counted_in_words(self):
+        """和报告一个数法，加起来对得上。"""
+        text = "# 1 Setting\n\nEvery respondent wore a step-counter for two full weeks.\n\nThe diary was short.\n"
+        _, out = self.locate({"01.md": text}, [("1 Setting", word(text), ["Every respondent wore a step-counter for two full weeks."])])
+        self.assertEqual([(m["chars"], m["total"]) for m in out["marks"]], [(9, 9)])
+        _, out = self.locate(None, self.sections({"03-结论.md": [ENGLISH]}))
+        self.assertEqual(out["marks"][0]["chars"], 19)
+        self.assertGreater(out["marks"][0]["total"], 40, "段里有汉字的，整段按字")
+
+    def test_broken_json(self):
+        here, _ = self.locate({"01.md": self.TWICE}, [("1 引言", word(self.TWICE), [])])
+        report = os.path.join(here, "report.json")
+        good = self.load(here, "report.json")
+        fragment = {"id": 1, "chapter": None, "chars": 3, "text": "字", "cited": False}
+        for bad in ("null", "[]", '"字"', "[" * 100000, *(json.dumps({**good, **change}) for change in (
+                {"fragments": [None]}, {"fragments": None}, {"fragments": "字"}, {"fragments": [{}]}, {"schema": "1"},
+                {"fragments": [{**fragment, "id": "1"}]}, {"fragments": [{**fragment, "text": None}]}, {"fragments": [fragment, fragment]},
+                {"chapters": [None]}, {"report": None}, {"checks": [1]}, {"totals": []}))):
+            self.file(report, bad)
+            done = self.call("locate", report, "--round", here)
+            self.assertEqual((done.returncode, b"Traceback" in done.stderr), (2, False), bad[:80])
+        for change in ({"filled": {"a": 1}}, {"filled": None}, {"version": None}, {"number": "1"}, {"number": True}, {"at": None}):
+            self.assertIn("写坏了", self.fails("locate", report, "--round", self.round(chapters={"01.md": self.TWICE}, **change)))
+
+    def test_repeats_do_not_blow_up(self):
+        text = "甲" * 10000
+        begun = time.time()
+        _, out = self.locate({"01.md": f"# 1 引言\n\n{text}\n"}, [("1 引言", "1 引言\n" + text, ["甲" * 100, "甲" * 100, "甲" * 100])])
+        self.assertEqual(out["marks"], [])
+        self.assertLessEqual(len(out["unlocated"][0]["candidates"]), 5)
+        self.assertLess(time.time() - begun, 20)
+
+    def test_a_file_from_another_version(self):
+        script = os.path.join(self.dir, "script")
+        shutil.copytree(SOURCE, script, ignore=shutil.ignore_patterns("__pycache__"))
+        draft = self.file("稿.md", INTRO)
+        with open(os.path.join(script, "documents.py"), encoding="utf-8") as f:
+            text = f.read()
+        self.file("script/documents.py", text.replace("INTERFACE = 1\n", "").replace("self.others", "self.pictures"))
+        for args in (("locate", "x.json", "--round", self.bin), ("compare", self.bin, self.bin), ("report", "x.html")):
+            done = self.call(*args, script=script)
+            self.assertEqual((done.returncode, b"Traceback" in done.stderr), (2, False))
+            self.assertIn(os.path.join(script, "documents.py"), done.stderr.decode())
+        self.assertEqual(self.call("style", draft, script=script).returncode, 0, "改过的老命令照样能用")
+        os.remove(os.path.join(script, "documents.py"))
+        self.file("script/documents.py", text)
+        os.remove(os.path.join(script, "cnki.py"))
+        self.assertIn("cnki.py", self.call("report", "x.html", script=script).stderr.decode())
+
+
+class Pairs(Rounds):
+    """两轮的段怎么对上、哪些数说不准。"""
+
+    def make(self, first, second, found, later, changes=None, names=("2026-03-02-fanyu-1", "2026-03-02-fanyu-2")):
+        """`found`、`later`：文件 → 标出的字。"""
+        folders = []
+        for name, chapters, marked in zip(names, (first, second), (found, later)):
+            here = self.round(name, chapters=chapters)
+            report = self.aigc(self.sections(marked, chapters), name=f"{name}.html")
+            self.audit("report", report, "--round", here, "--save")
+            self.audit("locate", os.path.join(here, "report.json"), "--round", here, "--save")
+            folders.append(here)
+        if changes is not None:
+            self.changes(folders[0], changes)
+        return folders
+
+    def changes(self, folder, changes):
+        self.file(os.path.join(folder, "changes.json"), json.dumps({"changes": changes}, ensure_ascii=False))
+
+    SAME = "两处一样的说明文字放在这里。"
+    NEW = "头一处改成了另外一种说法。"
+    HOW = [{"file": "01.md", "line": 3, "methods": ["改写转述"]}]
+
+    def chapter(self, *paragraphs, title="1 引言"):
+        return "\n\n".join([f"# {title}", *paragraphs]) + "\n"
+
+    def first_marked(self, folder, lines):
+        """把标出的改成这几行：重复的段落报告分不清是哪一处。"""
+        path = os.path.join(folder, "marked.json")
+        marked = self.load(folder, "marked.json")
+        marked["unlocated"] = []
+        marked["marks"] = [{"file": f, "line": n, "end_line": n, "paragraph": None, "chars": 13, "total": 13, "fragments": [1],
+                            "text": self.SAME, "cited": False} for f, n in lines]
+        self.file(path, json.dumps(marked, ensure_ascii=False))
+
+    def test_the_first_of_two_alike_is_the_one_that_changed(self):
+        first, second = self.make({"01.md": self.chapter(self.SAME, self.SAME)}, {"01.md": self.chapter(self.NEW, self.SAME)}, {}, {}, self.HOW)
+        self.first_marked(first, [("01.md", 3)])
+        out = self.audit("compare", first, second)
+        self.assertEqual([(i["before"]["line"], i["after"]["line"]) for i in out["cleared"]], [(3, 3)])
+        self.assertEqual((out["counts"]["changed"], out["counts"]["removed"], out["counts"]["added"]), (1, 0, 0))
+        self.assertEqual(out["by_method"], [{"method": "改写转述", "tried": 1, "cleared": 1, "still": 0}])
+        self.assertEqual((out["control"]["marked"], out["control"]["gone"]), (0, 0))
+
+    def test_the_same_paragraph_in_two_chapters(self):
+        one, two = self.chapter("第一章的开头说的是背景。", self.SAME), self.chapter(self.SAME, "第二章的结尾说的是数据。", title="2 数据")
+        first, second = self.make({"01.md": one, "02.md": two}, {"01.md": one.replace(self.SAME, self.NEW), "02.md": two}, {}, {}, [
+            {"file": "01.md", "line": 5, "methods": ["改写转述"]}])
+        self.first_marked(first, [("01.md", 5)])
+        out = self.audit("compare", first, second)
+        self.assertEqual([(i["before"]["file"], i["after"]["file"]) for i in out["cleared"]], [("01.md", "01.md")])
+        self.assertEqual((out["counts"]["removed"], out["counts"]["added"], out["control"]["gone"]), (0, 0, 0))
+
+    def test_repeats_with_paragraphs_added_and_removed(self):
+        a, b, c = "头一段讲城市里的步道。", "中间一段讲晚上的路灯。", "最后一段讲夏天的树荫。"
+        first, second = self.make(
+            {"01.md": self.chapter(self.SAME, a, self.SAME, b, self.SAME, c)},
+            {"01.md": self.chapter("开头新添了一段别的话。", self.SAME, a, self.NEW, b, c)}, {}, {})
+        out = self.audit("compare", first, second)
+        self.assertEqual([p["line"] for p in out["added"]], [3])
+        self.assertEqual([p["line"] for p in out["removed"]], [11])
+        self.assertEqual([(i["before"]["line"], i["after"]["line"]) for i in out["quiet"]], [(7, 9)])
+
+    def test_a_chapter_with_a_new_name_and_a_moved_paragraph(self):
+        moved = "这一段后来挪到了另外一章里。"
+        first, second = self.make({"01.md": self.chapter("引言里原来的一段话。", moved), "02.md": self.chapter("数据来自三个城区的计步。", title="2 数据")},
+                                  {"01.md": self.chapter("引言里原来的一段话。"), "02-数据.md": self.chapter("数据来自三个城区的计步。", moved, title="2 数据")}, {}, {})
+        out = self.audit("compare", first, second)
+        self.assertEqual((out["counts"]["unchanged"], out["counts"]["changed"], out["counts"]["removed"], out["counts"]["added"]), (5, 0, 0, 0))
+
+    def test_one_of_two_alike_is_gone(self):
+        first, second = self.make({"01.md": self.chapter(self.SAME, self.SAME)}, {"01.md": self.chapter(self.SAME)}, {}, {})
+        self.first_marked(first, [("01.md", 3)])
+        out = self.audit("compare", first, second)
+        self.assertEqual((out["counts"]["drifted"], out["counts"]["unsure"], out["control"]["marked"]), (0, 1, 0))
+        self.assertIn("分不清", out["unsure"][0]["why"])
+
+    A, B, C = "头一段讲的是城市里的步道有多长。", "中间一段讲的是晚上的路灯有多亮。", "最后一段讲的是夏天的树荫有多大。"
+
+    def lost(self, folder, candidates, outside=False):
+        marked = self.load(folder, "marked.json")
+        marked["unlocated"] = [{"fragment": 7, "chapter": None, "chars": 9, "text": "没找到的字", "why": "找不到", "outside": outside,
+                                "candidates": [{"file": "01.md", "line": n, "end_line": n, "text": "…"} for n in candidates]}]
+        self.file(os.path.join(folder, "marked.json"), json.dumps(marked, ensure_ascii=False))
+
+    def sample(self):
+        """甲、乙都标出、都改了，丙标出没改；后一轮三段都没标出。"""
+        return self.make({"01.md": self.chapter(self.A, self.B, self.C)},
+                         {"01.md": self.chapter("步道有多长，放在头一段来讲清楚。", "路灯有多亮，放在中间一段讲清楚。", self.C)},
+                         {"01.md": [self.A, self.B, self.C]}, {},
+                         [{"file": "01.md", "line": 3, "methods": ["改写转述"]}, {"file": "01.md", "line": 5, "methods": ["调整语序"]}])
+
+    def test_a_lost_fragment_only_doubts_its_candidates(self):
+        first, second = self.sample()
+        self.lost(second, [3, 7])
+        out = self.audit("compare", first, second)
+        self.assertEqual([(i["change"], i["before"]["line"]) for i in out["unsure"]], [("cleared", 3), ("gone", 7)])
+        self.assertIn("第 7 个片段", out["unsure"][0]["why"])
+        self.assertEqual([i["before"]["line"] for i in out["cleared"]], [5])
+        self.assertEqual([r["method"] for r in out["by_method"]], ["调整语序"])
+        self.assertEqual((out["control"]["marked"], out["control"]["gone"], out["undecided"]), (0, 0, []))
+        rows = self.call("compare", first, second, "--format", "rows")
+        self.assertEqual((rows.returncode, rows.stdout.decode().count("\n")), (0, 1))
+
+    def test_a_lost_fragment_that_could_be_anywhere(self):
+        first, second = self.sample()
+        self.lost(second, [])
+        out = self.audit("compare", first, second)
+        self.assertEqual((out["counts"]["unsure"], out["counts"]["cleared"], out["by_method"], out["control"]["gone"]), (3, 0, [], 0))
+        done = self.call("compare", first, second, "--format", "rows")
+        self.assertEqual((done.returncode, done.stdout), (2, b""))
+        self.assertIn("--at 7=", done.stderr.decode())
+        self.assertIn("## 说不准，不算进下面的数（3 段）", self.call("compare", first, second, "--format", "md").stdout.decode())
+        self.lost(second, [], outside=True)  # 摘要里的
+        out = self.audit("compare", first, second)
+        self.assertEqual((out["counts"]["unsure"], out["counts"]["cleared"], out["control"]["gone"]), (0, 2, 1))
+
+    def test_a_report_that_does_not_add_up(self):
+        first, second = self.sample()
+        report = self.load(second, "report.json")
+        report["checks"][0]["ok"] = False
+        self.file(os.path.join(second, "report.json"), json.dumps(report))
+        self.assertEqual(self.audit("compare", first, second)["counts"]["cleared"], 0)
+        self.assertIn(report["checks"][0]["what"], self.fails("compare", first, second, "--format", "rows"))
+        os.remove(os.path.join(second, "report.json"))
+        self.assertIn("report --save", self.fails("compare", first, second, "--format", "rows"))
+
+    def test_methods_must_be_a_list(self):
+        first, second = self.sample()
+        good = {"file": "01.md", "line": 3, "methods": ["改写转述"]}
+        for bad in ({"methods": "改写转述"}, {"methods": None}, {"methods": [1]}, {"methods": [" "]}, {"line": "3"}, {"line": True},
+                    {"line": 0}, {"file": None}, {"owner": "是"}):
+            self.changes(first, [good, {**good, **bad}])
+            done = self.call("compare", first, second)
+            self.assertEqual(done.returncode, 2, bad)
+            self.assertIn("第 2 条", done.stderr.decode(), bad)
+        for bad in ("[]", "{}", '{"changes": {}}', "null"):
+            self.file(os.path.join(first, "changes.json"), bad)
+            self.assertIn("改法记录", self.fails("compare", first, second))
+
+    def test_a_repeated_method_counts_once(self):
+        first, second = self.sample()
+        self.changes(first, [{"file": "01.md", "line": 3, "methods": ["写具体", " 写具体"]}, {"file": "01.md", "line": 3, "methods": ["写具体"]},
+                             {"file": "01.md", "line": 5, "methods": ["拆长句", "写具体", "拆长句"]}])
+        self.assertEqual([(r["method"], r["tried"]) for r in self.audit("compare", first, second)["by_method"]], [("写具体", 1), ("拆长句＋写具体", 1)])
+
+    def test_every_change_without_a_method_is_listed(self):
+        first, second = self.sample()
+        self.changes(first, [])
+        self.assertIn("没记改法的有 2 段：01.md 第 3、5 行", "\n".join(self.audit("compare", first, second)["notes"]))
+        os.remove(os.path.join(first, "changes.json"))
+        self.assertIn("没记改法的有 2 段：01.md 第 3、5 行", "\n".join(self.audit("compare", first, second)["notes"]))
+
+    def test_methods_of_the_other_platform_on_the_same_text(self):
+        first, second = self.sample()
+        text = {"01.md": self.chapter(self.A, self.B, self.C)}
+        other = self.round("2026-03-02-cnki-1", chapters=text, at="2026-03-02T01:30:00.000Z")
+        self.changes(other, [{"file": "01.md", "line": 3, "methods": ["拆长句"]}])
+        out = self.audit("compare", first, second)
+        self.assertEqual([(r["method"], r["tried"]) for r in out["by_method"]], [("改写转述＋拆长句", 1), ("调整语序", 1)])
+        self.assertEqual(out["changes_from"], ["2026-03-02-fanyu-1", "2026-03-02-cnki-1"])
+        self.assertEqual([i["from"] for i in out["cleared"]], [out["changes_from"], ["2026-03-02-fanyu-1"]])
+        # 送的字不一样的、后一轮开了以后才开的，都不是这一回改的
+        for change in ({"at": "2026-03-04T00:00:00.000Z"}, {"at": "2026-03-02T01:30:00.000Z", "filled": {"walk.b": "0.5"}}):
+            self.round("2026-03-02-cnki-1", chapters=text, **change)
+            self.assertEqual(self.audit("compare", first, second)["changes_from"], ["2026-03-02-fanyu-1"])
+        self.file(os.path.join(other, "round.json"), "{")
+        self.assertIn("2026-03-02-cnki-1", "\n".join(self.audit("compare", first, second)["notes"]))
+
+    def test_a_change_nobody_marked_is_kept(self):
+        new = self.C.replace("有多大", "到底有多大")
+        first, second = self.make({"01.md": self.chapter(self.A, self.C)}, {"01.md": self.chapter(self.A, new)}, {}, {},
+                                  [{"file": "01.md", "line": 5, "owner": True}])
+        out = self.audit("compare", first, second)
+        self.assertEqual([(i["before"]["text"], i["after"]["text"], i["owner"]) for i in out["quiet"]], [(self.C, new, True)])
+        self.assertEqual((out["counts"]["quiet"], out["by_method"]), (1, []))
+        shown = self.call("compare", first, second, "--format", "md").stdout.decode()
+        self.assertIn("## 改了，前后都没标（1 段）", shown)
+        self.assertIn(f"> {new}", shown)
+
+    def test_marks_must_belong_to_the_round_and_the_report(self):
+        first, second = self.sample()
+        good = self.load(second, "marked.json")
+        for change in ({"round": "2026-03-02-fanyu-1"}, {"platform": "cnki"}, {"chapters": {}}, {"schema": 2}, {"marks": [None]}, {"marks": None},
+                       {"unlocated": [{}]}, {"report": None}, {"report": {**good["report"], "sha256": "0" * 64}}):
+            self.file(os.path.join(second, "marked.json"), json.dumps({**good, **change}))
+            done = self.call("compare", first, second)
+            self.assertEqual((done.returncode, b"Traceback" in done.stderr), (2, False), change)
+            self.assertIn("locate --save", done.stderr.decode(), change)
+        self.assertEqual(good["report"]["number"], "0f0f0f")
+
+    def test_five_thousand_paragraphs(self):
+        rng = random.Random(5)
+        old = ["".join(rng.choice("步道路灯树荫行人傍晚城区计步问卷长椅周末") for _ in range(40)) for _ in range(5000)]
+        new = [p[:30] + "".join(rng.sample(p[30:], 10)) + "改" for p in old]
+        first, second = self.make({"01.md": self.chapter(*old)}, {"01.md": self.chapter(*new)}, {}, {})
+        begun = time.time()
+        out = self.audit("compare", first, second)
+        self.assertLess(time.time() - begun, 20)
+        self.assertEqual(out["counts"]["changed"], 5000)
+        self.assertTrue(all(i["before"]["line"] == i["after"]["line"] for i in out["quiet"]))
 
 
 if __name__ == "__main__":

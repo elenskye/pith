@@ -17,7 +17,7 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap 01-intro.md 
 `style`、`overlap` 共用的规矩：
 
 - 不看：代码、公式、YAML 头、注释、图片、链接地址、`[@key]`、`[12]`、`{{m:…}}`。「参考文献」那一节也跳过，跳过了哪几行写在 `skipped`。
-- `line` 是原文件的行号。`paragraph` 是第几段：标题、代码、公式不算段，列表每条、表格、引用块各算一段；txt 一行一段。
+- `line` 是原文件的行号。`paragraph` 是第几段：标题、代码、公式不算段；列表每条、表格、引用块里的每段各算一段；`$$…$$` 把前后的字分成两段；txt 一行一段。
 - `text` 是原文，标点、标记和换行都在。
 
 ### style
@@ -70,7 +70,7 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py locate 2026-05-13-cn
 python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py compare 2026-05-13-cnki-1 2026-05-20-cnki-2 --save
 ```
 
-轮次文件夹由 `pith_report_round` 建，里面有 `round.json` 和送检版 `sent/`。送检版改过一个字就不收。占位符 `{{m:键}}` 照 `round.json` 的 `filled` 换成送检时的样子再比。`--save` 整份写好才换上去，标准输出只留摘要。
+轮次文件夹由 `pith_report_round` 建，里面有 `round.json` 和送检版 `sent/`。送检版改过一个字就不收。占位符 `{{m:键}}` 照 `round.json` 的 `filled` 换成送检时的样子再比。`--save` 整份写好才换上去，标准输出只留摘要。报告的平台和这一轮的不一样，不收。
 
 ### report
 
@@ -96,31 +96,47 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py compare 2026-05-13-c
 
 ### locate
 
-报告给原件或 `report.json` 都行。存成 `marked.json`：
+报告给原件或 `report.json` 都行。标出的段才许改，所以拿不准的不标。存成 `marked.json`：
 
-- `marks`：一段一条，同一段的几个片段并在一起。`line`、`end_line` 是 `sent/` 里那份的行号；`chars`、`total` 是标出几个字、这一段几个字；`fragments` 是哪几个片段；`cited` 是这一段的片段全都已引证。
-- `unlocated`：没对回去的，`why` 是原因。摘要、致谢这些不在章节里的会在这里。
-- 一个片段跨几段的，每段够 6 个汉字或 4 个英文词才算。标题、图题、表格、列表都可能被标。
-- 引用标注、标点、占位符写得不一样都对得上。同样的字稿子里有几处的，看前后文、章节和先后定；还分不出就取前面的，写进 `notes`。
+- `marks`：一段一条，表格一行一条，几个片段落在同一段的并在一起。`line`、`end_line` 是 `sent/` 里那份的行号；`chars`、`total` 是标出多少、这一段多少，照平台的数法（AIGC 报告里全是英文的片段按词，别的按字），引用编号、公式不在内；`fragments` 是哪几个片段；`cited` 是这一段的片段全都已引证；`by_hand` 是人指定的。
+- `unlocated`：没标的片段。`why` 是原因；`candidates` 是可能的几处（文件、行号、原文，最多 5 处）；`outside` 是报告写明的那一章确实不在送检版里，如摘要、致谢。
+- `report`：报告的编号和散列。换了报告就要重跑。
+- `at`：人指定过的，重跑时照着沿用。要撤就重新指定，或者删掉 `marked.json` 再跑。
+
+什么算拿得准：一段里标出的够 6 个汉字或 4 个英文词（表格整张够数的，整行都标出的短行也算）；报告写明的章节、前后文和这一处不矛盾；同样的字有几处的，看前后文、章节和先后分得出是哪一处。引用标注、标点、占位符写得不一样都对得上。标题、图题、表格、列表都可能被标。
+
+剩下的看着报告原件找，站主点头以后用 `--at` 指定，能给几次：
+
+```bash
+python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py locate 2026-05-13-cnki-1/report.json --round 2026-05-13-cnki-1 --save --at 3=01-intro.md:12 --at 5=none
+```
+
+- `编号=文件:行`：第几个片段在哪一段，写段里任意一行；表格写那一行。片段的字和那一段对不上就退回。跨几段的，每段给一次。
+- `编号=none`：不在正文里。只有一截没对上的，说的是那一截。
 
 ### compare
 
-两个文件夹要同一个平台、前一轮写在前面、都有 `marked.json`。总数取自各自的 `report.json`，改法取自前一轮的 `changes.json`。`--save` 存进后一轮。
+两个文件夹要同一个平台、前一轮写在前面、都有 `marked.json`。总数取自各自的 `report.json`，改法取自 `changes.json`。`--save` 往后一轮存两份：`compare.json`，和给人看的 `compare.md`。不碰 `record.md`。
+
+`changes.json` 写成 `{"changes": [{"file": "01-intro.md", "line": 12, "methods": ["改写转述", "拆长句"]}, {"file": "01-intro.md", "line": 30, "owner": true}]}`。`methods` 要是一列字串。同一版送了几家的，后一轮开之前开的那几轮里的 `changes.json` 合起来算，用了哪几轮写在 `changes_from`，每段的写在 `from`。
 
 | 字段 | 哪些段 |
 | --- | --- |
 | `cleared` | 改了，标记没了 |
 | `still` | 改了，标记还在 |
 | `raised` | 改了，原来没标、现在标了 |
+| `quiet` | 改了，前后都没标（多半是站主要改的，或者别家标出的） |
 | `drifted` | 没改，标记变了：`change` 是 `gone`、`appeared`、`resized`（字数变了一半以上） |
+| `unsure` | 像是标记没了，其实说不准；`change` 是 `cleared` 或 `gone`，`why` 是原因 |
 | `added`、`removed` | 后一轮多出来的、少掉的段 |
-| `by_method` | 每种改法试过几段（只数原来标出的）、`cleared` 几段、`still` 几段；一段用几种的各算一次 |
+| `by_method` | 每种改法试过几段（只数原来标出的）、`cleared` 几段、`still` 几段；一段用了几种的，组合单独一行，如 `改写转述＋拆长句` |
 | `control` | 没改的段：原来标出的 `marked` 几段、自己没了的 `gone` 几段；原来没标的 `unmarked` 几段、冒出来的 `appeared` 几段 |
 
-`control` 是检测自己的波动，看改法的数要对着它看。
-
-- `--format md`：给人看的记录，`record.md` 用它起头。
-- `--format rows`：给 `有效改法.md` 的表格行，每种改法一行：`| 平台 | 改法 | 试过 | 消失 | 对照段（没改自己消失／原来标出的没改段） | 日期 | 轮次 |`。只追加；同样的「轮次」已经在表里就别再加。
+- `control` 是检测自己的波动，看改法的数要对着它看。
+- `unsure` 不进 `by_method` 和 `control`。后一轮有片段没对回段落的，它的候选几段说不准；没有候选、报告的数核不上、没有 `report.json` 的，整轮都说不准，原因列在 `undecided`。先用 `locate --at` 定下来再比。
+- 改了却没记改法的，文件和行号都在 `notes`。
+- `--format md`：就是 `compare.md` 的内容。
+- `--format rows`：给 `有效改法.md` 的表格行，每种改法一行：`| 报告 | 平台 | 改法 | 试过 | 消失 | 对照段（没改自己消失／原来标出的没改段） | 日期 | 轮次 |`。「报告」是提交稿的文件夹名。只追加；「报告」「轮次」「改法」都一样的已经在表里就别再加。`undecided` 不空时不出，退出码 2。
 
 ## 依赖
 
@@ -134,4 +150,4 @@ Python 3.9 以上，macOS 自带的 `/usr/bin/python3` 就行；不用装包。�
 - 模型：claude-opus-5-6
 - 写于：2026-12-24
 
-Pith 升级时，没改过的文件跟着换新；改过的、删掉的不动。
+Pith 升级时，没改过的文件跟着换新；改过的、删掉的不动。几个 `.py` 要配套：留下来的旧文件和新的配不上时，`report`、`locate`、`compare` 会说是哪一份。要改就另存一个脚本文件夹。

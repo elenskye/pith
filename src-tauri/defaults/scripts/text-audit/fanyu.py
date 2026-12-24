@@ -5,7 +5,9 @@ from html.parser import HTMLParser
 
 from documents import IS_CJK, AuditError
 
-CONTEXT = 40  # 片段前后各带几个字，给 locate 认重复的段落
+INTERFACE = 1
+
+CONTEXT, LETTERS = 40, 150  # 片段前后各带几个字，给 locate 认位置；英文的按字母，要多带些
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 LINE = {"br", "div", "p", "table", "td", "tr"}
 WORDS = re.compile(r"[^\W_]+(?:['’\-][^\W_]+)*")
@@ -154,10 +156,15 @@ def into_chapters(chapters, fragments, notes):
 
 def around(page, fragments, notes):
     """从「文字标注」的全文里找每个片段前后的字。"""
-    parts = [(squash(t), on) for t, on in zip(page.body, page.marked)]
-    body = "".join(t for t, _ in parts)
-    marked = "".join("1" * len(t) if on else "0" * len(t) for t, on in parts)
+    whole = "".join(page.body)
+    flags = "".join("1" * len(t) if on else "0" * len(t) for t, on in zip(page.body, page.marked))
+    places = [i for i, c in enumerate(whole) if not c.isspace()]  # 去掉空白以后的第几个字在哪
+    body, marked = "".join(whole[i] for i in places), "".join(flags[i] for i in places)
     at = 0
+
+    def cut(a, b):
+        return whole[places[a]:places[b - 1] + 1].strip() if a < b else ""
+
     for f in fragments:
         text = squash(f["text"])
         found = body.find(text, at)
@@ -167,7 +174,8 @@ def around(page, fragments, notes):
             notes.append(f"第 {f['id']} 个片段在报告的「文字标注」里没找到一样的字，前后文空着。")
             continue
         at = found + len(text)
-        f["before"], f["after"] = body[max(0, found - CONTEXT):found], body[at:at + CONTEXT]
+        size = CONTEXT if IS_CJK.search(text) else LETTERS
+        f["before"], f["after"] = cut(max(0, found - size), found), cut(at, min(len(body), at + size))
 
 
 def count(text):
