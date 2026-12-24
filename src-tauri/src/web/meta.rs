@@ -4,10 +4,12 @@
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 
+use engine_web::FetchOptions;
 use regex::Regex;
 use serde_json::json;
 
 use super::{CallError, Web, bytes_of, call_metered};
+use crate::net;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PageMeta {
@@ -25,7 +27,10 @@ pub(crate) struct PageMeta {
 /// 抓一次。对话那份只取这段对话里出现过的网址，网址的检查（内网、robots）都是引擎那一套
 pub(crate) fn page_meta(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option<&str>, cancel: &AtomicBool) -> Result<PageMeta, CallError> {
     let args = json!({ "url": url, "via": "local", "max_chars": 3000, "max_pages": 1 });
-    let out = call_metered(web, db, "web_fetch", &args, "联网取页", conversation, cancel)?;
+    let out = match call_metered(web, db, "web_fetch", &args, "联网取页", conversation, cancel) {
+        Err(CallError::NoArticle(why)) => return head_only(web, url, cancel).ok_or(CallError::NoArticle(why)),
+        out => out?,
+    };
     let d = &out.data;
     if d["not_web"].is_string() {
         return Err(CallError::Other("这个网址是一份文件，不是网页；这里不收文件。".into()));
@@ -46,6 +51,16 @@ pub(crate) fn page_meta(web: &Web, db: &impl crate::kb::Db, url: &str, conversat
         doi,
         arxiv,
     })
+}
+
+/// 没有正文的页（只有 `<head>` 写了题录）：同一个网址再取原件（正式的有缓存，不多抓），只看头部。网址出现过没有，前面查过了
+fn head_only(web: &Web, url: &str, cancel: &AtomicBool) -> Option<PageMeta> {
+    let base = if web.real { FetchOptions { cache: Some(net::page_cache()), ..net::options() } } else { net::mock_options() };
+    let opts = FetchOptions { origin: engine_web::Origin::Model, ..base };
+    let got = net::linked(cancel, |c| engine_web::fetch(url, &opts, web.transport.as_ref(), c)).ok()?;
+    let a = engine_web::extract(&got.bytes, got.content_type.as_deref(), &got.url, &Default::default()).ok().filter(|a| a.bot_check.is_none())?;
+    let (doi, arxiv) = ids_of(&engine_web::decode(&got.bytes, got.content_type.as_deref()).0);
+    Some(PageMeta { url: got.url, title: a.title, byline: a.byline, published: a.published, site: a.site, lang: a.lang, doi, arxiv })
 }
 
 /// 网页 `<head>` 的 `<meta>` 里标的（DOI, arXiv 号）。正文里的不认：多半是引的别人的

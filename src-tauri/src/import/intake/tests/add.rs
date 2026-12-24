@@ -21,6 +21,9 @@ struct Site {
     pages: Mutex<HashMap<String, String>>,
     fetched: Mutex<Vec<String>>,
     down: AtomicBool,
+    /// 取哪一页的时候站主点了停
+    stop_at: Mutex<Option<String>>,
+    stop: AtomicBool,
 }
 
 impl engine_web::Transport for Site {
@@ -30,6 +33,9 @@ impl engine_web::Transport for Site {
     fn send(&self, req: &WebReq, _: &Cancel) -> Result<WebResp, engine_web::Error> {
         if self.down.load(Ordering::SeqCst) {
             return Err(engine_web::Error::UnknownHost);
+        }
+        if self.stop_at.lock().unwrap().as_ref() == Some(&req.url) {
+            self.stop.store(true, Ordering::SeqCst);
         }
         if !req.url.ends_with("/robots.txt") {
             self.fetched.lock().unwrap().push(req.url.clone());
@@ -63,9 +69,8 @@ fn tool(name: &str) -> Tool {
 
 impl Tool {
     fn doing<T>(&self, f: impl FnOnce(&Doer) -> T) -> T {
-        let cancel = AtomicBool::new(false);
         let web = || &self.web;
-        f(&Doer { state: &self.e.state, conversation: None, caller: Some("Claude"), cancel: &cancel, web: Some(&web) })
+        f(&Doer { state: &self.e.state, conversation: None, caller: Some("Claude"), cancel: &self.site.stop, web: Some(&web) })
     }
 
     fn plan(&self, args: Value) -> Plan {
@@ -80,7 +85,7 @@ impl Tool {
     fn add(&self, ids: &[&str]) -> (Vec<i64>, Vec<Line>) {
         let p = self.plan(json!({ "ids": ids }));
         let rest = lines(&p);
-        (if p.items.is_empty() { Vec::new() } else { self.apply(&p).unwrap().added }, rest)
+        (if p.items.is_empty() { Vec::new() } else { built(&self.apply(&p).unwrap()) }, rest)
     }
 
     fn page(&self, url: &str, head: &str, body: &str) {
@@ -106,6 +111,11 @@ impl Tool {
     fn ty(&self, id: i64) -> String {
         self.e.item(id).item_type
     }
+}
+
+/// 真建了的那几条
+fn built(a: &Applied) -> Vec<i64> {
+    a.results.iter().filter(|l| l.status == add::ADDED).filter_map(|l| l.item).collect()
 }
 
 fn lines(p: &Plan) -> Vec<Line> {
@@ -248,7 +258,7 @@ fn duplicates_are_returned_and_only_built_when_allowed() {
     assert_eq!(p.items.len(), 1);
     assert_eq!(status(&lines(&p)), ["exists", "duplicate"]);
     assert_eq!(lines(&p)[0].same_as, Some(0));
-    let id = t.apply(&p).unwrap().added[0];
+    let id = built(&t.apply(&p).unwrap())[0];
     assert_eq!(all_items(&t.e), 1);
     // 库里已有：列出编号、不建
     let (ids, rest) = t.add(&[other]);
@@ -257,7 +267,7 @@ fn duplicates_are_returned_and_only_built_when_allowed() {
     assert!(rest[0].note.contains(&format!("条目 {id}")) && rest[0].note.contains("allow_duplicate"), "{}", rest[0].note);
     assert_eq!(all_items(&t.e), 1);
     let p = t.plan(json!({ "ids": [other], "allow_duplicate": true }));
-    assert_eq!(t.apply(&p).unwrap().added.len(), 1);
+    assert_eq!(built(&t.apply(&p).unwrap()).len(), 1);
     // 点了头也不重复建同一个编号的
     assert_eq!(status(&lines(&t.plan(json!({ "ids": [other], "allow_duplicate": true })))), ["exists"]);
     // 都进了回收站：能再加
@@ -320,10 +330,13 @@ fn part_of_a_batch_still_goes_in() {
     let done = t.apply(&p).unwrap();
     assert_eq!(t.e.fake.calls().len(), calls, "真做的时候不再联网");
     assert_eq!(done.row.summary, "加文献 · 加了 1 条");
-    assert!(done.said.contains(&format!("{TITLE}（条目 {}）", done.added[0])) && done.said.contains("- 10.5555/nope：没查到"), "{}", done.said);
+    assert!(done.said.contains(&format!("{TITLE}（条目 {}）", built(&done)[0])) && done.said.contains("- 10.5555/nope：没查到"), "{}", done.said);
     // 同一张卡再做一次（别处已经加了同一篇）：跳过，不重复建
-    let e = t.apply(&p).unwrap_err();
-    assert!(e.contains("已经在库里") && !e.contains("又改过"), "{e}");
+    let id = built(&done)[0];
+    let again = t.apply(&p).unwrap();
+    assert!(built(&again).is_empty() && again.items.is_empty() && !again.row.undoable);
+    assert_eq!((status(&again.results), again.results[1].item), (vec!["not_found", "exists"], Some(id)));
+    assert!(again.said.contains("加了 0 条") && again.said.contains(&format!("已经在库里：《{TITLE}》（条目 {id}）")), "{}", again.said);
     assert_eq!(all_items(&t.e), 1);
 }
 
@@ -335,13 +348,21 @@ fn undo_takes_the_whole_item_away() {
     let found = || t.e.state.with_db(|c| crate::search::query(c, "efficacy")).unwrap().map_or(0, |m| m.len());
     let id = t.add(&[DOI]).0[0];
     assert_eq!(found(), 1);
-    assert!(!t.e.sources(id).is_empty());
+    // 模拟服务没接 OpenAlex：补一行，和字段来源一起看重做回不回得来
+    t.e.state.with_db(|c| c.execute("INSERT INTO item_openalex (item_id, doi, openalex_id, refs, fetched_at) VALUES (?1, ?2, 'W777', '[\"W1\"]', '2026-12-24T00:00:00.000Z')", params![id, DOI]).map_err(err)).unwrap();
+    let before = whole(&t.e, id);
+    assert!(!t.e.sources(id).is_empty() && !before["openalex"].is_null());
     let done = crate::edit::commands::step_back(&t.e.state, false).unwrap();
     assert_eq!(done.label.as_deref(), Some("Claude · 加文献"));
     assert_eq!(found(), 0);
     t.untouched();
-    crate::edit::commands::step_back(&t.e.state, true).unwrap();
-    assert_eq!((all_items(&t.e), found()), (1, 1));
+    for _ in 0..2 {
+        crate::edit::commands::step_back(&t.e.state, true).unwrap();
+        assert_eq!((all_items(&t.e), found()), (1, 1));
+        assert_eq!(whole(&t.e, id), before, "字段来源、OpenAlex 记录也回来");
+        crate::edit::commands::step_back(&t.e.state, false).unwrap();
+        t.untouched();
+    }
 }
 
 /// 标志 7：普通网页取题名、作者、日期、网站名；正文里的 DOI 不认；不存快照
@@ -417,4 +438,152 @@ fn a_wrong_page_language_gives_way_to_the_title() {
     t.site.pages.lock().unwrap().insert(url.into(), format!("<!doctype html><html lang=\"en\"><head><title>年度统计公报</title></head><body><article>{}</article></body></html>", "<p>这一段多写一些字，让正文够长，全年就业形势总体稳定，技能人才的需求继续增加。</p>".repeat(4)));
     let (ids, _) = t.add(&[url]);
     assert_eq!(t.e.state.with_db(|c| crate::fields::load(c, ids[0])).unwrap().get("language").map(String::as_str), Some("zh"));
+}
+
+/// 站主点了停：查好的也一条不加；点头以后、写之前停的也一样
+#[test]
+fn stopping_leaves_the_whole_batch_out() {
+    let t = tool("add-stop");
+    t.e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    t.page(REPORT, "<title>一份报告</title>", "");
+    let ready = t.plan(json!({ "ids": [DOI] }));
+    *t.site.stop_at.lock().unwrap() = Some(REPORT.into());
+    let e = t.doing(|d| changes::plan(d, "pith_library_add", &json!({ "ids": [DOI, REPORT] }))).unwrap_err();
+    assert_eq!(e, add::STOPPED);
+    assert_eq!(t.apply(&ready).unwrap_err(), add::STOPPED);
+    t.untouched();
+    // 没停：照样能加
+    t.site.stop.store(false, Ordering::SeqCst);
+    assert_eq!(built(&t.apply(&ready).unwrap()).len(), 1);
+}
+
+/// 一批里有一条写不进去：整批退回，什么都不留
+#[test]
+fn one_failure_rolls_the_whole_batch_back() {
+    let t = tool("add-rollback");
+    t.e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    t.page(REPORT, "<title>写不进去的一份</title>", "");
+    let p = t.plan(json!({ "ids": [DOI, REPORT] }));
+    assert_eq!(p.items.len(), 2);
+    t.e.state.with_db(|c| c.execute_batch("CREATE TRIGGER no_second BEFORE INSERT ON item_fields WHEN NEW.value = '写不进去的一份' BEGIN SELECT RAISE(ABORT, 'no'); END;").map_err(err)).unwrap();
+    assert!(t.apply(&p).is_err());
+    t.untouched();
+    assert_eq!(t.e.state.with_db(|c| crate::search::query(c, "efficacy")).unwrap().map_or(0, |m| m.len()), 0);
+}
+
+/// 给的 DOI、题录里的 DOI、arXiv 号都拿来比：预印本和正式版两个先后、同批和分批
+#[test]
+fn a_preprint_and_its_published_version_are_one_paper() {
+    const AS_DOI: &str = "https://doi.org/10.48550/arXiv.2101.00001";
+    for (name, first, second) in [("pre", "2101.00001", DOI), ("pub", DOI, "2101.00001"), ("doi", AS_DOI, DOI), ("doi-last", DOI, AS_DOI)] {
+        for batch in [true, false] {
+            let t = tool(&format!("add-versions-{name}-{batch}"));
+            t.e.fake.on(ARXIV_API, &arxiv_atom(), ARXIV_API);
+            t.e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+            // 带着 allow_duplicate：靠的是编号，不是题名年份
+            let calls: Vec<Value> = if batch { vec![json!([first, second])] } else { vec![json!([first]), json!([second])] };
+            let mut last = Vec::new();
+            for ids in calls {
+                let p = t.plan(json!({ "ids": ids, "allow_duplicate": true }));
+                last = if p.items.is_empty() { lines(&p) } else { t.apply(&p).unwrap().results };
+            }
+            let l = last.last().unwrap();
+            assert_eq!((l.status.as_str(), l.item.is_some(), all_items(&t.e)), ("exists", true, 1), "{name} {batch} {last:?}");
+        }
+    }
+    // 旧 DOI 查到的题录写着现在的 DOI
+    const ALIAS: &str = "10.5555/old.alias";
+    let t = tool("add-alias");
+    t.e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    t.e.fake.on(&net::doi_url(ALIAS), &csl(), CROSSREF_FINAL);
+    // 两份计划先后做：第二份提交前认出来，带上条目号
+    let (a, b) = (t.plan(json!({ "ids": [DOI], "allow_duplicate": true })), t.plan(json!({ "ids": [ALIAS], "allow_duplicate": true })));
+    let id = built(&t.apply(&a).unwrap())[0];
+    let r = t.apply(&b).unwrap().results;
+    assert_eq!((status(&r), r[0].item, all_items(&t.e)), (vec!["exists"], Some(id), 1));
+}
+
+/// 库里那条只是提到这个 arXiv 号的不算同一篇；自己写明的算
+#[test]
+fn only_an_items_own_arxiv_number_counts() {
+    let t = tool("add-arxiv-own");
+    let id = t.e.state.with_db(|c| crate::edit::item_create(c, "report", None)).unwrap();
+    let hit = |field: &str, value: &str| {
+        t.e.state.with_db(|c| {
+            c.execute("DELETE FROM item_fields WHERE item_id = ?1", [id]).map_err(err)?;
+            c.execute("INSERT INTO item_fields (item_id, field, value) VALUES (?1, ?2, ?3)", params![id, field, value]).map_err(err)?;
+            by_ids(c, &Found { arxiv: Some("2101.00001".into()), ..Default::default() })
+        }).unwrap().is_some()
+    };
+    for (field, value, same) in [
+        ("extra", "Related work: arXiv:2101.00001", false),
+        ("extra", "arXiv:2101.000019", false),
+        ("extra", "tex.x: 1\narXiv: 2101.00001v3 [cs.CL]", true),
+        ("archiveID", "arXiv:2101.00001", true),
+        ("url", "https://blog.example.invalid/notes-on-2101.00001", false),
+        ("url", "https://blog.example.invalid/?ref=https://arxiv.org/abs/2101.00001", false),
+        ("url", "http://www.arxiv.org/pdf/2101.00001v2.pdf", true),
+    ] {
+        assert_eq!(hit(field, value), same, "{field} {value}");
+    }
+}
+
+/// 编号认得准：写法不同的认，两个编号、写错的不认
+#[test]
+fn numbers_are_read_exactly() {
+    let one = |s: &str| add::identify(s).map(|(k, f, _)| (k, f.doi.or(f.arxiv).or(f.isbn)));
+    for (input, kind, id) in [
+        ("https://DOI.ORG/10.5555/rl.test.1?utm_source=x#top", "doi", Some(DOI)),
+        ("ＤＯＩ：１０．５５５５／ｒｌ．ｔｅｓｔ．１", "doi", Some(DOI)),
+        ("10.5555/rl.test.1。", "doi", Some(DOI)),
+        ("10.5555/rl.test.1.", "doi", Some(DOI)),
+        ("arXiv:2101.00001V2", "arxiv", Some("2101.00001")),
+        ("2101.00001V2", "arxiv", Some("2101.00001")),
+        ("10.48550/ARXIV.2101.00001", "arxiv", Some("2101.00001")),
+        ("arXiv:hep-th/9901001", "arxiv", Some("hep-th/9901001")),
+        ("https://proxy.example.invalid/login?next=https%3A%2F%2Fdoi.org%2F10.5555%2Frl.test.1", "url", None),
+        ("https://proxy.example.invalid/login?u=https://doi.org/10.5555/rl.test.1", "url", None),
+        ("https://journal.example.invalid/article?id=10.5555/rl.test.1&x=1", "url", Some(DOI)),
+        ("https://shop.example.invalid/ISBN9780262035613", "url", None),
+    ] {
+        assert_eq!(one(input), Ok((kind.to_string(), id.map(String::from))), "{input}");
+    }
+    for input in ["10.5555/a;10.5555/b", "10.5555/a；arXiv:2101.00001", "10.5555/a 10.5555/a", "arXiv:2101.000019", "2101.000019", "10.5555/a ISBN 978 0 262 03561 3"] {
+        assert!(one(input).is_err(), "{input} {:?}", one(input));
+    }
+}
+
+/// 比网址：查询参数末尾的斜杠是参数的一部分，默认端口不算
+#[test]
+fn urls_are_compared_without_losing_the_query() {
+    let key = |u: &str| add::url_key(u).unwrap();
+    assert_eq!(key("http://a.example.invalid:80/x/#p"), key("https://a.example.invalid:443/x"));
+    assert_ne!(key("https://a.example.invalid/x?u=/a/"), key("https://a.example.invalid/x?u=/a"));
+    assert_ne!(key("https://a.example.invalid:8443/x"), key("https://a.example.invalid/x"));
+}
+
+/// 只有 `<head>` 写了题录、正文是空的页：照样取得到题名和编号
+#[test]
+fn a_page_with_only_a_head_still_gives_its_title() {
+    let t = tool("add-head-only");
+    t.e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    let shell = |head: &str| format!("<!doctype html><html><head><meta charset=\"utf-8\">{head}</head><body></body></html>");
+    let other = "https://stats.example.invalid/app";
+    t.site.pages.lock().unwrap().insert(REPORT.into(), shell("<title>只有头部的报告</title>"));
+    t.site.pages.lock().unwrap().insert(other.into(), shell(&format!("<title>页面</title><meta name=\"citation_doi\" content=\"{DOI}\">")));
+    let (ids, rest) = t.add(&[REPORT, other]);
+    assert!(rest.is_empty(), "{rest:?}");
+    assert_eq!((t.ty(ids[0]).as_str(), t.e.field(ids[0], "title").as_deref()), ("webpage", Some("只有头部的报告")));
+    assert_eq!(t.ty(ids[1]), "journalArticle");
+}
+
+/// 署名里的后缀留给前一个人
+#[test]
+fn a_suffix_in_a_byline_stays_with_its_name() {
+    let t = tool("add-suffix");
+    t.page(REPORT, "<title>一份报告</title><meta name=\"author\" content=\"Martin King, Jr., Jane Doe, John Smith III\">", "");
+    let (ids, _) = t.add(&[REPORT]);
+    let got: Vec<_> = t.e.item(ids[0]).creators.into_iter().map(|c| (c.family.unwrap_or_default(), c.given.unwrap_or_default())).collect();
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(got[0].0.contains("King") && format!("{:?}", got[0]).contains("Jr") && got[1] == ("Doe".into(), "Jane".into()) && got[2].0.contains("Smith"), "{got:?}");
 }

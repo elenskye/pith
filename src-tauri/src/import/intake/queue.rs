@@ -283,16 +283,26 @@ pub fn add_text(c: &Connection, input: &str, now: &str) -> Result<Vec<String>, S
     enqueue_all(c, jobs_of_text(input)?, now)
 }
 
+/// 贴的字切成一个个词（空白、逗号、分号、顿号隔开，两头的标点去掉）
+pub fn tokens(t: &str) -> impl Iterator<Item = &str> {
+    t.split(|c: char| c.is_whitespace() || ",，;；、".contains(c)).map(|x| x.trim_matches(|c: char| "。.\"“”'‘’()（）<>《》".contains(c))).filter(|x| !x.is_empty())
+}
+
 /// 一个词是哪种标识：（`doi` / `arxiv` / `isbn` / `url`, 归一的号或原样的网址）
 pub fn id_of(tok: &str) -> Option<(&'static str, String)> {
     let low = tok.to_ascii_lowercase();
-    if low.starts_with("http://") || low.starts_with("https://") {
-        let (doi, arxiv, _) = ids_in(tok);
-        return Some(match (doi, arxiv) {
-            (Some(d), _) if low.contains("doi.org/") => ("doi", d),
-            (_, Some(a)) if low.contains("arxiv.org/") => ("arxiv", a),
-            _ => ("url", tok.to_string()),
-        });
+    let scheme = if low.starts_with("doi.org/") || low.starts_with("arxiv.org/") { "https://" } else { "" };
+    if !scheme.is_empty() || low.starts_with("http://") || low.starts_with("https://") {
+        // 看主机名和路径：查询参数里夹着的（`?next=https://doi.org/…`）、后面跟的 `?utm_source=…` 都不算
+        let Ok(u) = engine_web::check_url(&format!("{scheme}{tok}")) else { return Some(("url", tok.to_string())) };
+        let host = u.host_str().unwrap_or_default().trim_start_matches("www.");
+        let path = crate::import::commands::percent_decode(u.path().trim_start_matches('/'));
+        let id = match host {
+            "doi.org" | "dx.doi.org" => text::normalize_doi(&path).filter(|d| d.contains('/') && d.len() > 7).map(|d| ("doi", d)),
+            _ if host == "arxiv.org" || host.ends_with(".arxiv.org") => arxiv_in(&format!("arxiv.org/{path}")).map(|a| ("arxiv", a)),
+            _ => None,
+        };
+        return Some(id.unwrap_or_else(|| ("url", tok.to_string())));
     }
     if let Some(d) = text::normalize_doi(tok).filter(|d| d.contains('/') && d.len() > 7) {
         return Some(("doi", d));
@@ -316,10 +326,7 @@ pub fn jobs_of_text(input: &str) -> Result<Vec<NewJob>, String> {
     }
     let mut out: Vec<NewJob> = Vec::new();
     let mut seen = HashSet::new();
-    for tok in t.split(|c: char| c.is_whitespace() || ",，;；".contains(c)).map(|x| x.trim_matches(|c: char| "。.\"“”'‘’()（）<>《》".contains(c))) {
-        if tok.is_empty() {
-            continue;
-        }
+    for tok in tokens(t) {
         if let Some((kind, id)) = id_of(tok)
             && seen.insert(format!("{kind}:{}", id.to_lowercase()))
         {
@@ -376,12 +383,12 @@ pub fn upload_jobs(intake_dir: &Path, name: &str, bytes: &[u8]) -> Result<Vec<Ne
 // ---------------- 认标识 ----------------
 
 pub static ARXIV_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"(?i)arxiv(?:\.org)?\s*[:/]?\s*(?:abs/|pdf/)?\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z\-]+(?:\.[a-z]{2})?/\d{7}(?:v\d+)?)").expect("arXiv 的正则")
+    regex::Regex::new(r"(?i)arxiv(?:\.org)?\s*[:/]?\s*(?:abs/|pdf/)?\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z\-]+(?:\.[a-z]{2})?/\d{7}(?:v\d+)?)(?:\D|$)").expect("arXiv 的正则")
 });
-pub static ARXIV_BARE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(\d{4}\.\d{4,5})(v\d+)?$").expect("arXiv 号的正则"));
+pub static ARXIV_BARE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^(\d{4}\.\d{4,5})(v\d+)?$").expect("arXiv 号的正则"));
 pub static ISBN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)ISBN(?:-1[03])?\s*[:：]?\s*([0-9][0-9\- ]{8,16}[0-9Xx])").expect("ISBN 的正则"));
 
-/// 字里的 arXiv 号（带「arXiv」字样的；新旧两种写法；去掉版本号）
+/// 字里的 arXiv 号（带「arXiv」字样的；新旧两种写法；去掉版本号；数字多出来的是写错了，不截短）
 pub fn arxiv_in(s: &str) -> Option<String> {
     ARXIV_RE.captures(s).and_then(|c| c.get(1)).map(|m| net::arxiv_base(m.as_str()))
 }

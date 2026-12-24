@@ -23,7 +23,8 @@ use crate::common::{Tx, err};
 use crate::search::DocRef;
 
 const LIMIT: usize = 100;
-/// 不是文献库的数据（界面的设置、补全的记录……），不记。字段的来源（`field_sources`）也不记：⌘Z 撤字段时它不跟着撤；
+/// 不是文献库的数据（界面的设置、补全的记录……），不记。字段的来源（`field_sources`）也不记：⌘Z 撤字段时它不跟着撤
+/// （撤掉的是新建的条目时，它和 `item_openalex` 随条目清掉，重做时放回来）；
 /// 入库的队列、盯着的文件夹是过程数据（2.0.0 第 17 期）
 /// 本机 MCP 记下的步（`library_steps`）自己也不记
 const SKIP: &[&str] = &["settings", "metadata_lookups", "item_openalex", "reader_states", "local_reader_states", "field_sources", "import_queue", "library_watch", "library_steps"];
@@ -35,6 +36,8 @@ struct Step {
     /// 正向的 changeset（这一步做了什么）
     forward: Vec<u8>,
     refs: Vec<DocRef>,
+    /// 撤掉新建的条目时跟着清掉的字段来源、OpenAlex 记录（changeset），重做时放回来
+    cleared: Vec<u8>,
 }
 
 #[derive(Clone, Default)]
@@ -52,7 +55,7 @@ impl History {
     /// 压一步，交回它的号
     pub fn push(&mut self, label: &str, forward: Vec<u8>, refs: Vec<DocRef>) -> String {
         let id = crate::common::new_uid().unwrap_or_else(|_| format!("{}-{}", label, self.undo.len()));
-        self.undo.push(Arc::new(Step { id: id.clone(), label: label.into(), forward, refs }));
+        self.undo.push(Arc::new(Step { id: id.clone(), label: label.into(), forward, refs, cleared: Vec::new() }));
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
         }
@@ -177,8 +180,8 @@ pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: V
     if bytes.is_empty() {
         return Err("这一步没有记下改了什么，撤不回。".into());
     }
-    let done = write_without_fk(c, |c| match apply(c, &invert(bytes)?) {
-        Ok(()) => Ok(Reverted::Done(at.map_or(refs, |i| h.undo[i].refs.clone()))),
+    let done = write_without_fk(c, |c| match apply(c, &invert(bytes)?, &[]) {
+        Ok(_) => Ok(Reverted::Done(at.map_or(refs, |i| h.undo[i].refs.clone()))),
         // 退出 App 或清掉重做栈以后，试放正向的一步来判定是否已撤。
         Err(e) if e == CHANGED && at.is_none() && fits(c, bytes)? => Ok(Reverted::Already),
         Err(e) if e == CHANGED => Err(REVERT_CHANGED.into()),
@@ -225,8 +228,9 @@ fn write_without_fk<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, 
 }
 
 /// 有任何冲突 = 数据变了 → 整步不做。外键关着放，放完查一遍：没记下的写入在这一步的行下面挂了东西
-/// （新建的集合里又按 DOI 加了条目、新建的条目标了「不是重复」），撤掉它会留下指向不存在的行，也当数据变了、整步不做
-fn apply(c: &Connection, changeset: &[u8]) -> Result<(), String> {
+/// （新建的集合里又按 DOI 加了条目、新建的条目标了「不是重复」），撤掉它会留下指向不存在的行，也当数据变了、整步不做。
+/// `cleared`：重做时一起放回来的、上次撤销清掉的那几行；交回这一次清掉的
+fn apply(c: &Connection, changeset: &[u8], cleared: &[u8]) -> Result<Vec<u8>, String> {
     let before = dangling(c)?;
     let tx = Tx::begin(c)?;
     let stamps = stamps(c)?;
@@ -236,17 +240,28 @@ fn apply(c: &Connection, changeset: &[u8]) -> Result<(), String> {
         let key = &stamps[&table].key_name;
         c.execute(&format!("UPDATE \"{table}\" SET updated_at = ?1 WHERE \"{key}\" = ?2"), rusqlite::params![now, id]).map_err(err)?;
     }
+    if !cleared.is_empty() {
+        apply_rows(c, &invert(cleared)?, &stamps)?;
+    }
     // 不记的那几张挂在条目下的（字段的来源、入库的队列）：条目撤没了就跟着清掉，不算悬空
+    let mut s = Session::new(c).map_err(err)?;
+    for t in ["field_sources", "item_openalex"] {
+        s.attach(Some(t)).map_err(err)?;
+    }
     c.execute_batch(
             "DELETE FROM field_sources WHERE item_id NOT IN (SELECT id FROM items);
              DELETE FROM item_openalex WHERE item_id NOT IN (SELECT id FROM items);
              UPDATE import_queue SET item_id = NULL WHERE item_id IS NOT NULL AND item_id NOT IN (SELECT id FROM items);",
         )
         .map_err(err)?;
+    let mut gone = Vec::new();
+    s.changeset_strm(&mut gone).map_err(err)?;
+    drop(s);
     if !dangling(c)?.is_subset(&before) {
         return Err(CHANGED.into());
     }
-    tx.commit()
+    tx.commit()?;
+    Ok(gone)
 }
 
 /// 带修改时间的表：`updated_at` 是第几列、整数主键是第几列和它的名字
@@ -356,13 +371,13 @@ pub fn step_back(c: &Connection, h: &mut History, redo: bool) -> Result<Done, St
         let Some(s) = from.pop() else { return Ok(Ok(Done { label: None, refs: vec![] })) };
         let inverse;
         let bytes = if redo { &s.forward } else { inverse = invert(&s.forward)?; &inverse };
-        match apply(c, bytes) {
+        match apply(c, bytes, if redo { &s.cleared } else { &[] }) {
             // 只丢弃冲突的这一步。数据库错误则回滚整笔，也不改内存。
             Err(e) if e == CHANGED => Ok(Err(if redo { e.replace("撤不回", "重做不了") } else { e })),
             Err(e) => Err(e),
-            Ok(()) => {
+            Ok(cleared) => {
                 let done = Done { label: Some(s.label.clone()), refs: s.refs.clone() };
-                to.push(s);
+                to.push(Arc::new(Step { id: s.id.clone(), label: s.label.clone(), forward: s.forward.clone(), refs: s.refs.clone(), cleared }));
                 Ok(Ok(done))
             }
         }
@@ -689,7 +704,7 @@ mod tests {
         assert_eq!(count(&c), 100);
         let mut h = History::default();
         h.push("App 的", vec![], vec![]);
-        h.redo.push(Arc::new(Step { id: "r".into(), label: "重做的".into(), forward: vec![], refs: vec![] }));
+        h.redo.push(Arc::new(Step { id: "r".into(), label: "重做的".into(), forward: vec![], refs: vec![], cleared: vec![] }));
         let got = unstash(&c).unwrap();
         assert_eq!(count(&c), 0);
         assert_eq!(got[0].label, "Claude · 5", "最早的 5 行挤掉了");

@@ -17,6 +17,9 @@ use crate::gateway::mock::{MockModel, Turn};
 use crate::metadata::net::Response;
 use crate::paths::DataPaths;
 
+/// 工具 `pith_library_add`：同一套查、同一套建，不进队列
+mod add;
+
 const DOI: &str = "10.5555/rl.test.1";
 const CROSSREF_FINAL: &str = "https://api.crossref.org/v1/works/10.5555%2Frl.test.1/transform";
 const TITLE: &str = "Political efficacy revisited";

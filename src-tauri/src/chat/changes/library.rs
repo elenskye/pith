@@ -268,29 +268,40 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
     Ok(plan_of(tool, items, None))
 }
 
-/// 照计划做：核旧值、筛掉卡出来以后又改过的、写入在同一个写事务里。交回（每项做没做, 怎么撤, 新建的条目）
-pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<bool>, Value, Vec<i64>), String> {
+/// 照计划做：核旧值、筛掉卡出来以后又改过的、写入在同一个写事务里。交回（每项做没做, 怎么撤, 加文献时每项的结果）
+pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<bool>, Value, Vec<add::Line>), String> {
     // 云端 MCP 和窗口共用这一摞，本机 MCP 记进表、App 收进来
     let who = who(d);
     let label = format!("{who} · {}", perms::label(&plan.tool));
-    let ((fresh, refs, added), kept) = crate::undoable_kept(d.state, &label, who, |c| {
+    // 加文献查得久，站主点了停的一条都不要：写之前、提交前各看一次
+    let adding = perms::canonical(&plan.tool) == "pith_library_add";
+    let stopped = || if adding && d.cancel.load(std::sync::atomic::Ordering::SeqCst) { Err(add::STOPPED.to_string()) } else { Ok(()) };
+    let ((fresh, refs, got), kept) = crate::undoable_kept(d.state, &label, who, |c| {
         if d.caller.is_none() && !crate::chat::perms::change_enabled(c, perms::canonical(&plan.tool))? {
             return Err(perms::disabled(&plan.tool));
         }
-        let (fresh, refs, added) = write_tx(c, |c| {
+        let (fresh, refs, got) = write_tx(c, |c| {
+            stopped()?;
             let fresh = super::fresh(d, c, chosen, ops)?;
             let live: Vec<Op> = ops.iter().zip(&fresh).filter(|(_, f)| **f).map(|(o, _)| o.clone()).collect();
-            let mut added = Vec::new();
-            let refs = if live.is_empty() { Vec::new() } else { run_library(c, &live, &mut added)? };
-            Ok((fresh, refs, added))
+            // 不加的那几项是撞上了哪一条：写之前认，写了以后会撞上这一批自己的
+            let mut got = Vec::new();
+            for (op, _) in ops.iter().zip(&fresh).filter(|(_, f)| !**f) {
+                if let Op::Add { add } = op {
+                    got.extend(add::taken(c, add)?);
+                }
+            }
+            let refs = if live.is_empty() { Vec::new() } else { run_library(c, &live, &mut got)? };
+            stopped()?;
+            Ok((fresh, refs, got))
         })?;
-        Ok(((fresh, refs.clone(), added), refs))
+        Ok(((fresh, refs.clone(), got), refs))
     })?;
     let undo = match kept {
         Some((step, bytes)) => json!({ "kind": "library", "step": step, "changeset": zotero_import::util::hex(&bytes), "refs": refs_json(&refs) }),
         None => Value::Null,
     };
-    Ok((fresh, undo, added))
+    Ok((fresh, undo, got))
 }
 
 /// 这个集合还在（没进回收站，上面一层也没有）
@@ -336,8 +347,8 @@ fn refs_of(v: &Value) -> Vec<DocRef> {
         .collect()
 }
 
-/// 文献库的几项（在调用方的事务里）：交回要更新索引的文档；新加的文献记进 `added`
-fn run_library(c: &Connection, ops: &[Op], added: &mut Vec<i64>) -> Result<Vec<DocRef>, String> {
+/// 文献库的几项（在调用方的事务里）：交回要更新索引的文档；新加的文献各一条结果，放进 `got`
+fn run_library(c: &Connection, ops: &[Op], got: &mut Vec<add::Line>) -> Result<Vec<DocRef>, String> {
     let mut created: Option<i64> = None;
     let mut refs = Vec::new();
     for op in ops {
@@ -366,7 +377,7 @@ fn run_library(c: &Connection, ops: &[Op], added: &mut Vec<i64>) -> Result<Vec<D
             Op::Trash { item } => refs.extend(edit::trash(c, &[Target::item(*item)])?),
             Op::Add { add } => {
                 let (item, more) = add::put(c, add)?;
-                added.push(item);
+                got.push(add.line(Some(item)));
                 refs.extend(more);
             }
             _ => return Err("卡上的这一项不是文献库的改动。".into()),

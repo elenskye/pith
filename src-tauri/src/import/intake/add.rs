@@ -12,14 +12,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::merge::merge_into;
-use super::{Found, Got, arxiv_in, by_ids, create, creator_of, dup_key, enrich, fetch, id_of, ids_in, jobs_of_text, title_dups, year_of};
+use super::{Found, Got, arxiv_in, by_ids, create, creator_of, dup_key, enrich, fetch, id_of, ids_in, title_dups, tokens, year_of};
 use crate::AppState;
 use crate::common::err;
 use crate::edit::CreatorInput;
-use crate::metadata::net::{Http, NetError, Pacer};
+use crate::harness::perms::Plan;
+use crate::import::commands::percent_decode;
+use crate::metadata::net::{self, Http, NetError, Pacer};
 use crate::metadata::openalex::OpenAlexEnv;
 use crate::search::DocRef;
 use crate::text;
@@ -34,6 +35,11 @@ const DUPLICATE: &str = "duplicate";
 const NOT_FOUND: &str = "not_found";
 const OFFLINE: &str = "offline";
 const INVALID: &str = "invalid";
+/// 只在对话里有：卡上没勾的
+const UNCHECKED: &str = "unchecked";
+
+pub const STOPPED: &str = "停了，一条都没有加。";
+const ALLOW: &str = "核对过不是同一篇，再带 allow_duplicate: true 加。";
 
 /// 查好了、要建的一条（存在改库卡的那一项里）
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,66 +100,79 @@ impl From<NetError> for Miss {
 }
 
 /// 认一条：只收一个 DOI、arXiv 号、ISBN 或网址
-fn identify(input: &str) -> Result<(String, Found, Vec<String>), String> {
+pub(super) fn identify(input: &str) -> Result<(String, Found, Vec<String>), String> {
     const ONLY: &str = "只收 DOI、arXiv 号、ISBN 和 http(s) 网址，一项写一个。";
-    let mut t = input.trim().trim_matches(|c: char| "。\"“”‘’<>《》".contains(c)).trim();
+    // 全角的写法换成半角（网址原样）
+    let half: String = if input.trim_start().starts_with("http") { input.into() } else { input.chars().map(text::halfwidth).collect() };
+    let mut t = half.trim_matches(|c: char| c.is_whitespace() || "。.,;\"“”‘’<>《》".contains(c));
     // 「DOI: 10.…」
-    if t.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("doi")) && t[3..].trim_start_matches([':', '：', ' ']).starts_with("10.") {
-        t = t[3..].trim_start_matches([':', '：', ' ']);
+    if t.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("doi")) && t[3..].trim_start_matches([':', ' ']).starts_with("10.") {
+        t = t[3..].trim_start_matches([':', ' ']);
     }
     if t.is_empty() {
         return Err(format!("是空的。{ONLY}"));
     }
-    let low = t.to_ascii_lowercase();
-    // 整串先当一个认：DOI、网址里可以有逗号、分号，`jobs_of_text` 会在那里切开；ISBN 中间可以有空格
-    let several = [',', ';', '，', '；'].iter().any(|s| ["10.", "doi:", "http"].iter().any(|p| low.contains(&format!("{s}{p}"))));
-    let one = if !t.contains(char::is_whitespace) && !several && ["http://", "https://", "10.", "doi.org/"].iter().any(|p| low.starts_with(p)) {
-        let link = low.split_once("://").is_some_and(|(_, r)| r.starts_with("doi.org/") || r.starts_with("dx.doi.org/"));
-        let doi = link.then(|| text::normalize_doi(&crate::import::commands::percent_decode(t))).flatten().filter(|d| d.contains('/') && d.len() > 7);
-        doi.map(|d| ("doi", d)).or_else(|| id_of(t))
-    } else {
-        let digits: String = low.strip_prefix("isbn").unwrap_or(&low).trim_start_matches([':', '：', ' ']).split_whitespace().collect();
-        crate::metadata::isbn_checked(&digits).map(|i| ("isbn", i))
-    };
-    let (kind, id) = match one {
-        Some((k, id)) => (k.to_string(), id),
-        None => {
-            let mut jobs = jobs_of_text(t).map_err(|_| format!("认不出编号。{ONLY}"))?;
-            match (jobs.len(), jobs.pop()) {
-                (_, Some(j)) if j.kind == "record" => return Err(format!("不收 BibTeX、RIS 原文。{ONLY}")),
-                // 夹在话里的网址不知道到哪里为止
-                (1, Some(j)) if j.kind == "url" => return Err(format!("网址要单独写，前后不带别的字。{ONLY}")),
-                (1, Some(j)) => (j.kind, j.source),
-                _ => return Err(format!("这一项里不止一个编号。{ONLY}")),
-            }
-        }
+    if crate::import::formats::detect_format("", t).is_some() {
+        return Err(format!("不收 BibTeX、RIS 原文。{ONLY}"));
+    }
+    let mut ids: Vec<_> = tokens(t).filter_map(id_of).collect();
+    // ISBN 中间可以有空格
+    if !ids.iter().any(|(k, _)| ["isbn", "url"].contains(k))
+        && let Some(i) = crate::metadata::isbn_checked(&t.replace(' ', "")).or_else(|| ids_in(t).2)
+    {
+        ids.push(("isbn", i));
+    }
+    if ids.len() > 1 {
+        return Err(format!("这一项里不止一个编号。{ONLY}"));
+    }
+    let (kind, id) = ids.pop().ok_or_else(|| format!("认不出编号。{ONLY}"))?;
+    // 中间没有空白的整串算一个：DOI、网址里可以有逗号、分号
+    let (kind, id) = match id_of(t) {
+        Some(one) if !t.contains(char::is_whitespace) => one,
+        // 夹在话里的网址不知道到哪里为止
+        _ if kind == "url" => return Err(format!("网址要单独写，前后不带别的字。{ONLY}")),
+        _ => (kind, id),
     };
     let mut f = Found::default();
     let mut urls = Vec::new();
-    match kind.as_str() {
+    match kind {
         "doi" => f.doi = Some(id),
         "arxiv" => f.arxiv = Some(id),
         "isbn" => f.isbn = Some(id),
         _ => {
-            // 和队列认网址一样：网址里的编号照编号查，网址留在最低一层
-            (f.doi, f.arxiv, _) = ids_in(&id);
+            // 和队列认网址一样：网址里的编号照编号查，网址留在最低一层。查询参数里夹着的别的网址不看
+            let mut parts = id.split(['?', '&', '#']);
+            let mut own: Vec<&str> = parts.next().into_iter().collect();
+            own.extend(parts.filter(|q| !["://", "doi.org/"].iter().any(|x| percent_decode(q).to_lowercase().contains(x))));
+            (f.doi, f.arxiv, _) = ids_in(&own.join(" "));
             f.file = Some(Got { item_type: "webpage".into(), fields: BTreeMap::from([("url".to_string(), id.clone())]), ..Default::default() });
             urls.push(id);
         }
     }
-    Ok((kind, f, urls))
+    let kind = if by_arxiv(&mut f) && kind == "doi" { "arxiv" } else { kind };
+    Ok((kind.into(), f, urls))
 }
 
-/// 比网址用的写法：不分 http 和 https，去掉 `#…` 和末尾的 `/`，主机名不分大小写
-fn url_key(u: &str) -> Option<String> {
-    let u = u.trim().split('#').next()?;
-    let (scheme, rest) = u.split_once("://")?;
-    if !["http", "https"].contains(&scheme.to_ascii_lowercase().as_str()) {
-        return None;
+/// arXiv 自己发的 DOI（10.48550/arXiv.…）对应的号
+fn arxiv_of_doi(doi: &str) -> Option<String> {
+    let id = doi.get(..15).filter(|p| p.eq_ignore_ascii_case("10.48550/arxiv.")).map(|_| &doi[15..])?;
+    arxiv_in(&format!("arXiv:{id}"))
+}
+
+/// arXiv 发的 DOI 改按 arXiv 号查：arXiv 那边才有正式版的 DOI
+fn by_arxiv(f: &mut Found) -> bool {
+    let own = f.doi.as_deref().and_then(arxiv_of_doi);
+    if own.is_some() {
+        (f.doi, f.arxiv) = (None, own);
     }
-    let at = rest.find(['/', '?']).unwrap_or(rest.len());
-    let (host, path) = rest.split_at(at);
-    Some(format!("{}{}", host.to_ascii_lowercase(), path.trim_end_matches('/')))
+    f.arxiv.is_some()
+}
+
+/// 比网址用的写法：不分 http 和 https，去掉 `#…`、默认端口和路径末尾的 `/`（查询参数照原样）
+pub(super) fn url_key(u: &str) -> Option<String> {
+    let u = engine_web::check_url(u).ok()?;
+    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("{}{port}{}?{}", u.host_str()?, u.path().trim_end_matches('/'), u.query().unwrap_or_default()))
 }
 
 /// 同网址的条目已在库里（不在回收站）
@@ -173,38 +192,39 @@ fn by_url(c: &Connection, urls: &[String]) -> Result<Option<i64>, String> {
     Ok(None)
 }
 
-/// 拿来比的编号：查到的字段里的 DOI、arXiv 自己发的 DOI（10.48550/arXiv.…）对应的号也算
-fn numbers(f: &Found) -> Found {
-    let doi = f.doi.clone().or_else(|| f.lookup.as_ref().and_then(|g| g.fields.get("DOI")).and_then(|d| text::normalize_doi(d)));
-    let own = doi.as_deref().and_then(|d| d.get(..15).filter(|p| p.eq_ignore_ascii_case("10.48550/arxiv.")).and_then(|_| arxiv_in(&format!("arXiv:{}", &d[15..]))));
-    Found { arxiv: f.arxiv.clone().or(own), isbn: f.isbn.clone(), doi, ..Default::default() }
+/// 拿来比的编号（种类, 小写的号）：给的和查到的题录里的都算，arXiv 发的 DOI 算成 arXiv 号
+fn numbers(f: &Found) -> Vec<(&'static str, String)> {
+    let looked = f.lookup.as_ref().and_then(|g| g.fields.get("DOI")).and_then(|d| text::normalize_doi(d));
+    let doi = f.doi.iter().chain(&looked).map(|d| arxiv_of_doi(d).map_or_else(|| ("doi", d.to_lowercase()), |a| ("arxiv", a.to_lowercase())));
+    doi.chain(f.arxiv.iter().map(|a| ("arxiv", a.to_lowercase()))).chain(f.isbn.iter().map(|i| ("isbn", i.clone()))).collect()
 }
 
 /// 同一篇已在库里：编号或网址一样
 fn known(c: &Connection, f: &Found, urls: &[String]) -> Result<Option<i64>, String> {
-    match by_ids(c, &numbers(f))? {
-        Some(i) => Ok(Some(i)),
-        None => by_url(c, urls),
+    for (kind, id) in numbers(f) {
+        let one = |k: &str| (k == kind).then(|| id.clone());
+        if let Some(i) = by_ids(c, &Found { doi: one("doi"), arxiv: one("arxiv"), isbn: one("isbn"), ..Default::default() })? {
+            return Ok(Some(i));
+        }
     }
+    by_url(c, urls)
 }
 
-/// 建之前在写事务里再比一次：查完到现在，别处已经加了同一篇
-pub fn taken(c: &Connection, a: &New) -> Result<bool, String> {
-    if known(c, &a.found, &a.urls)?.is_some() {
-        return Ok(true);
+/// 建之前在写事务里再比一次：查完到现在，别处已经加了同一篇（交回那一条的结果）
+pub fn taken(c: &Connection, a: &New) -> Result<Option<Line>, String> {
+    if let Some(id) = known(c, &a.found, &a.urls)? {
+        return existing(c, a.line(None), id).map(Some);
     }
     match dup_key(&a.found) {
-        Some((t, y)) if !a.allow_duplicate => Ok(!title_dups(c, &t, y)?.is_empty()),
-        _ => Ok(false),
+        Some((t, y)) if !a.allow_duplicate => Ok(Some(title_dups(c, &t, y)?).filter(|d| !d.is_empty()).map(|d| a.duplicate(d))),
+        _ => Ok(None),
     }
 }
 
 /// 两条是同一篇
 fn same(a: &New, f: &Found, urls: &[String]) -> bool {
-    let (x, y) = (numbers(&a.found), numbers(f));
-    let eq = |p: &Option<String>, q: &Option<String>| matches!((p, q), (Some(p), Some(q)) if p.eq_ignore_ascii_case(q));
-    let keys: Vec<_> = urls.iter().filter_map(|u| url_key(u)).collect();
-    eq(&x.doi, &y.doi) || eq(&x.arxiv, &y.arxiv) || eq(&x.isbn, &y.isbn) || a.urls.iter().filter_map(|u| url_key(u)).any(|k| keys.contains(&k))
+    let (x, keys) = (numbers(&a.found), urls.iter().filter_map(|u| url_key(u)).collect::<Vec<_>>());
+    numbers(f).iter().any(|n| x.contains(n)) || a.urls.iter().filter_map(|u| url_key(u)).any(|k| keys.contains(&k))
 }
 
 fn look_up(net: &Net, pacer: &mut Pacer, f: &mut Found) -> Result<Option<Got>, NetError> {
@@ -239,6 +259,7 @@ fn resolve(net: &Net, pacer: &mut Pacer, kind: &str, f: &mut Found, urls: &mut V
         urls.push(page.url.clone());
     }
     (f.doi, f.arxiv, f.openalex) = (page.doi.clone(), page.arxiv.clone(), None);
+    by_arxiv(f);
     if (f.doi.is_some() || f.arxiv.is_some())
         && let Some(got) = look_up(net, pacer, f)?
     {
@@ -287,12 +308,17 @@ fn authors_of(byline: &str) -> Vec<CreatorInput> {
     {
         return vec![creator_of(s)];
     }
-    s.replace(" and ", ";")
-        .replace(" & ", ";")
-        .split([';', '；', '、', '，', ',', '|'])
-        .map(str::trim)
-        .filter(|x| x.chars().any(char::is_alphabetic))
-        .map(|x| if crate::import::complete::org_like(x) { CreatorInput { role: "author".into(), family: None, given: None, literal: Some(x.into()) } } else { creator_of(x) })
+    let mut names: Vec<String> = Vec::new();
+    for x in s.replace(" and ", ";").replace(" & ", ";").split([';', '；', '、', '，', ',', '|']).map(str::trim).filter(|x| x.chars().any(char::is_alphabetic)) {
+        match names.last_mut() {
+            // 「King, Jr.」的后缀留给前一个人
+            Some(last) if net::is_suffix(x) => last.push_str(&format!(", {x}")),
+            _ => names.push(x.into()),
+        }
+    }
+    names
+        .iter()
+        .map(|x| if crate::import::complete::org_like(x) { CreatorInput { role: "author".into(), family: None, given: None, literal: Some(x.clone()) } } else { creator_of(x) })
         .collect()
 }
 
@@ -315,9 +341,9 @@ impl New {
         if head.is_empty() { text::short(&self.input, 80) } else { head.join(" · ") }
     }
 
-    /// 建成了的（`item`）或刚被别处加了的那一条结果
+    /// 这一条的结果：建成了的（`item`），或还没建、站主没勾的
     pub fn line(&self, item: Option<i64>) -> Line {
-        let (status, note) = if item.is_some() { (ADDED, "加进来了。") } else { (EXISTS, "刚刚已经在库里了，没再加。") };
+        let (status, note) = if item.is_some() { (ADDED, "加进来了。") } else { (UNCHECKED, "站主没勾，没有加。") };
         Line {
             n: self.n,
             input: self.input.clone(),
@@ -329,6 +355,12 @@ impl New {
             note: note.into(),
             ..Default::default()
         }
+    }
+
+    /// 题名、年份和库里的 `dups` 一样
+    fn duplicate(&self, dups: Vec<i64>) -> Line {
+        let with = dups.iter().map(i64::to_string).collect::<Vec<_>>().join("、");
+        Line { status: DUPLICATE.into(), note: format!("题名、年份和条目 {with} 一样，没有加；{ALLOW}"), candidates: dups, ..self.line(None) }
     }
 }
 
@@ -346,7 +378,10 @@ pub fn find(state: &AppState, ids: &[String], allow_duplicate: bool, by: &str, n
     let mut lines = Vec::new();
     // 哪一种编号的服务连不上了
     let mut down: BTreeMap<String, String> = BTreeMap::new();
+    // 停了整批都不要：已经查好的也不加
+    let stopped = || if net.cancel.load(Ordering::SeqCst) { Err(STOPPED.to_string()) } else { Ok(()) };
     for (n, input) in ids.iter().enumerate() {
+        stopped()?;
         let base = Line { n, input: input.clone(), ..Default::default() };
         let (kind, mut found, mut urls) = match identify(input) {
             Ok(x) => x,
@@ -361,13 +396,12 @@ pub fn find(state: &AppState, ids: &[String], allow_duplicate: bool, by: &str, n
                 break Some(state.with_db(|c| existing(c, base, id))?);
             }
             if let Some(p) = news.iter().find(|p| same(p, &found, &urls)) {
-                break Some(Line { same_as: Some(p.n), note: format!("和这一批里的「{}」是同一篇，只建一条。", p.input), ..Line { n, input: input.clone(), ..p.line(None) } });
+                break Some(Line { n, input: input.clone(), status: EXISTS.into(), same_as: Some(p.n), ..p.line(None) });
             }
             if looked {
                 break None;
             }
             let got = match down.get(&kind) {
-                _ if net.cancel.load(Ordering::SeqCst) => Err(Miss::Offline { why: "停了，没查".into(), down: false }),
                 Some(why) => Err(Miss::Offline { why: why.clone(), down: true }),
                 None => resolve(net, pacer, &kind, &mut found, &mut urls),
             };
@@ -391,19 +425,14 @@ pub fn find(state: &AppState, ids: &[String], allow_duplicate: bool, by: &str, n
         if !allow_duplicate && let Some((t, y)) = dup_key(&new.found) {
             let dups = state.with_db(|c| title_dups(c, &t, y))?;
             let twin = news.iter().find(|p| y.is_some() && dup_key(&p.found).is_some_and(|(pt, py)| py == y && text::title_norm(&pt) == text::title_norm(&t)));
-            let with = match (dups.is_empty(), twin) {
-                (false, _) => Some(format!("条目 {}", dups.iter().map(i64::to_string).collect::<Vec<_>>().join("、"))),
-                (_, Some(p)) => Some(format!("这一批里的「{}」", p.input)),
-                _ => None,
-            };
-            if let Some(with) = with {
-                let note = format!("题名、年份和{with}一样，没有加；核对过不是同一篇，再带 allow_duplicate: true 加。");
-                lines.push(Line { status: DUPLICATE.into(), note, candidates: dups, same_as: twin.map(|p| p.n), ..new.line(None) });
+            if !dups.is_empty() || twin.is_some() {
+                lines.push(Line { same_as: twin.filter(|_| dups.is_empty()).map(|p| p.n), ..new.duplicate(dups) });
                 continue;
             }
         }
         news.push(new);
     }
+    stopped()?;
     Ok((news, lines))
 }
 
@@ -420,7 +449,36 @@ pub fn put(c: &Connection, a: &New) -> Result<(i64, Vec<DocRef>), String> {
     Ok((item, refs))
 }
 
-/// 没建的那几条写成给模型看的字（没有是空的）
-pub fn left_text(rest: &[Value]) -> String {
-    rest.iter().map(|l| format!("- {}：{}", l["input"].as_str().unwrap_or_default(), l["note"].as_str().unwrap_or_default())).collect::<Vec<_>>().join("\n")
+/// 每一项最后怎么样了，照给的先后。`got`：真去建的那几项各自的结果；计划里有、它里面没有的是站主没勾
+pub fn outcome(plan: &Plan, got: Vec<Line>) -> Vec<Line> {
+    let mut lines: Vec<Line> = plan.rest.iter().filter_map(|l| serde_json::from_value(l.clone()).ok()).chain(got).collect();
+    for new in plan.items.iter().filter_map(|i| serde_json::from_value::<New>(i.op["add"].clone()).ok()) {
+        if !lines.iter().any(|l| l.n == new.n) {
+            lines.push(new.line(None));
+        }
+    }
+    lines.sort_by_key(|l| l.n);
+    // 和这一批里的某条是同一篇（或题名年份一样）的，看那条最后加没加
+    let ends: BTreeMap<usize, Line> = lines.iter().map(|l| (l.n, l.clone())).collect();
+    for l in &mut lines {
+        let Some(twin) = l.same_as.and_then(|n| ends.get(&n)) else { continue };
+        let alike = if l.status == DUPLICATE { "题名、年份一样" } else { "是同一篇" };
+        let end = match twin.item {
+            Some(id) => format!("那条是条目 {id}"),
+            None => "那条没有加".into(),
+        };
+        l.note = format!("和这一批里的「{}」{alike}，{end}；这一项没有另外加。", twin.input);
+        if l.status == DUPLICATE {
+            l.candidates = twin.item.into_iter().collect();
+            l.note.push_str(ALLOW);
+        } else {
+            (l.item, l.status, l.candidates) = (twin.item, if twin.item.is_some() { EXISTS.into() } else { twin.status.clone() }, twin.candidates.clone());
+        }
+    }
+    lines
+}
+
+/// 没加的那几条写成给模型看的字（没有是空的）
+pub fn left_text(lines: &[Line]) -> String {
+    lines.iter().filter(|l| l.status != ADDED).map(|l| format!("- {}：{}", l.input, l.note)).collect::<Vec<_>>().join("\n")
 }

@@ -199,6 +199,24 @@ fn adding_a_paper_follows_the_permission_and_can_be_undone() {
     assert!(results(&o).iter().any(|r| r.contains("一条都没加") && r.contains(NEW)), "{:?}", results(&o));
 }
 
+/// 只勾一部分：没勾的说清楚，和没勾的那条是同一篇的也不说成「已在库里」
+#[test]
+fn a_partly_checked_card_names_what_was_left_out() {
+    const NEW: &str = "10.5555/rl.test.9";
+    const OTHER: &str = "10.5555/rl.test.10";
+    let fx = fixture("add-part-checked");
+    let of = |doi: &str, title: &str| (net::doi_url(doi), csl().replace(DOI, doi).replace("Political efficacy revisited", title));
+    *fx.state.intake.net.lock().unwrap() = Some(Arc::new(Fake(HashMap::from([of(NEW, "Synthetic turnout"), of(OTHER, "Synthetic trust")]))) as Arc<dyn Http>);
+    let cancel = AtomicBool::new(false);
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(1)));
+    let twin = format!("https://doi.org/{OTHER}");
+    let (o, rows) = go(&env, &toolbox(&[("pith_library_add", Level::Ask)]), calls(vec![("pith_library_add", json!({ "ids": [NEW, OTHER, twin] }))]), "加进文献库");
+    assert_eq!(rows.len(), 1);
+    let r = results(&o);
+    let r = r.iter().find(|r| r.contains("只勾了 1 项")).unwrap_or_else(|| panic!("{r:?}"));
+    assert!(r.contains(&format!("- {OTHER}：站主没勾")) && r.contains(&format!("- {twin}：和这一批里的「{OTHER}」是同一篇，那条没有加")), "{r}");
+}
+
 /// 对话里只取对话中出现过的网址：模型自己编的不去取、不建
 #[test]
 fn a_page_the_conversation_never_mentioned_is_not_fetched() {

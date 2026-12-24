@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::ask::{Answer, AskCard};
 use super::tools::{ToolOut, Toolbox, short};
 use super::{Ctx, Step};
-use crate::import::intake::add::left_text;
+use crate::import::intake::add;
 
 /// 一档
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,8 +274,8 @@ pub struct Applied {
     pub artifacts: Vec<String>,
     /// 真做了的那几项（卡出来以后又改过、跳过的不在里面）
     pub items: Vec<ChangeItem>,
-    /// 加文献：`items` 各建成了哪一条
-    pub added: Vec<i64>,
+    /// 加文献：给的每一项最后怎么样了，照给的先后
+    pub results: Vec<add::Line>,
 }
 
 /// 写的工具的一次调用（`Toolbox::run_one` 只把它们交到这里）
@@ -360,7 +360,7 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
         Err(e) => return ToolOut::error(format!("没改：{e}")),
     };
     if plan.items.is_empty() && !plan.rest.is_empty() {
-        return ToolOut::ok(format!("一条都没加：\n{}", left_text(&plan.rest)), Step::new("lib", format!("{}：没加", label(name))));
+        return ToolOut::ok(format!("一条都没加：\n{}", add::left_text(&add::outcome(&plan, Vec::new()))), Step::new("lib", format!("{}：没加", label(name))));
     }
     if plan.items.is_empty() {
         return ToolOut::ok("不用改：要的样子已经是这样了。", Step::new("lib", format!("{}：不用改", label(name))));
@@ -435,8 +435,9 @@ fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Res
         let row = Row { id, tool: name.into(), summary: if matches!(name, "pith_deck_write" | "pith_deck_publish") { plan.title.clone() } else { label(name).into() }, undoable: !undo.is_null(), lab, undo, undone: false };
         return Ok((out.text, Some(row), artifacts));
     }
-    let Applied { row, said, artifacts, .. } = ctx.env.change_apply(plan, checked)?;
-    Ok((said, Some(row), artifacts))
+    let Applied { row, said, artifacts, items, .. } = ctx.env.change_apply(plan, checked)?;
+    // 一项都没做成的（要加的都已经在库里了）没有可撤的，回答里不留那一行
+    Ok((said, (!items.is_empty()).then_some(row), artifacts))
 }
 
 pub(crate) fn disabled(name: &str) -> String {
@@ -450,11 +451,11 @@ pub fn settle(ctx: &Ctx, toolbox: &Toolbox, card: &AskCard, a: &Answer) -> (Stri
     let plan = Plan::of_card(card);
     let checked: Vec<String> = if a.skipped { Vec::new() } else { plan.items.iter().filter(|i| a.checked.contains(&i.id)).map(|i| i.id.clone()).collect() };
     let unchanged = if managed(&plan.tool) == Some(Undo::Library) { "库没改。" } else { "" };
+    let name = canonical(&plan.tool);
     if checked.is_empty() {
-        let rest = if plan.rest.is_empty() { String::new() } else { format!("\n另外这几条本来就没法加：\n{}", left_text(&plan.rest)) };
+        let rest = if name == "pith_library_add" { format!("\n{}", add::left_text(&add::outcome(&plan, Vec::new()))) } else { String::new() };
         return (format!("站主没要这张卡上的改动。{unchanged}别换个法子再改，要改先问清楚他要什么。{rest}"), false, None);
     }
-    let name = canonical(&plan.tool);
     match ctx.env.change_enabled(name) {
         Ok(true) if toolbox.level(name).is_some_and(|l| l != Level::Never) => {}
         Ok(_) => return (format!("{}没做。{unchanged}别换个法子再改。", disabled(name)), true, None),

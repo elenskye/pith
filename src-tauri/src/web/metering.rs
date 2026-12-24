@@ -80,13 +80,15 @@ pub(crate) enum CallError {
     Ask(f64),
     /// 断网、超时、限流（引擎报的 `network`、`timeout`、`rate_limited`、`unknown_host`，取网页时网站回的 5xx、429）：过一会儿再试可能就好了
     Offline(String),
+    /// 网页抓到了，没读到正文
+    NoArticle(String),
     Other(String),
 }
 
 impl CallError {
     pub(crate) fn message(self) -> String {
         match self {
-            Self::Budget(m) | Self::Denied(m) | Self::Offline(m) | Self::Other(m) => m,
+            Self::Budget(m) | Self::Denied(m) | Self::Offline(m) | Self::NoArticle(m) | Self::Other(m) => m,
             Self::Ask(usd) => format!("这一次最多约 ${usd:.3}，要站主先同意，没有调用。"),
         }
     }
@@ -226,7 +228,11 @@ pub(crate) fn call_gated(
             // 断了网多半是域名先解析不了；取网页时网站回的 5xx、429 也是过一会儿再试（付费的接口不算，免得重来一遍又花钱）
             let busy = name == "web_fetch" && e.kind == "http_status" && ["HTTP 5", "HTTP 429"].iter().any(|s| e.message.contains(s));
             let later = busy || ["network", "timeout", "rate_limited", "unknown_host"].contains(&e.kind.as_str());
-            if later { CallError::Offline(said) } else { CallError::Other(said) }
+            match e.kind.as_str() {
+                _ if later => CallError::Offline(said),
+                "no_article" | "render_failed" => CallError::NoArticle(said),
+                _ => CallError::Other(said),
+            }
         })
     })
 }

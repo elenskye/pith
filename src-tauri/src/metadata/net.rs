@@ -270,7 +270,12 @@ fn from_csl(r: Record, source: &str) -> Found {
     let mut fields = BTreeMap::new();
     for k in TAKE {
         if let Some(v) = r.fields.get(*k) {
-            let v = if *k == "abstractNote" { abstract_text(v) } else { plain(v) };
+            let v = match *k {
+                "abstractNote" => abstract_text(v),
+                // 老 DOI 里的「<1661::AID-SIM968>」不是标签
+                "DOI" => v.trim().to_string(),
+                _ => plain(v),
+            };
             if !v.is_empty() {
                 fields.insert(k.to_string(), v);
             }
@@ -343,6 +348,11 @@ fn names(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// 名字的后缀（「Jr.」「III」）
+pub fn is_suffix(s: &str) -> bool {
+    ["jr", "sr", "ii", "iii"].contains(&s.trim_end_matches('.').to_lowercase().as_str())
+}
+
 /// 「Jane Doe」→ 姓 Doe、名 Jane；「Doe, Jane」同；含中日文的不拆（单栏）
 pub fn split_name(name: &str) -> FoundCreator {
     let name = name.trim();
@@ -356,7 +366,7 @@ pub fn split_name(name: &str) -> FoundCreator {
         return author(None, None, Some(name));
     }
     // 后缀写在名后面（「John, Jr.」），和导入、Zotero 的约定一样
-    if let Some((rest, suffix)) = name.rsplit_once([' ', ',']).filter(|(_, s)| ["jr", "sr", "ii", "iii"].contains(&s.trim_end_matches('.').to_lowercase().as_str())) {
+    if let Some((rest, suffix)) = name.rsplit_once([' ', ',']).filter(|(_, s)| is_suffix(s)) {
         let mut a = split_name(rest.trim_end_matches([' ', ',']));
         if let Some(g) = &mut a.given {
             g.push_str(&format!(", {suffix}"));
@@ -451,7 +461,7 @@ fn xml_all(body: &str, tag: &str) -> Vec<String> {
 /// 去掉 arXiv 号的版本号（2301.01234v2 → 2301.01234）
 pub fn arxiv_base(id: &str) -> String {
     let id = id.trim();
-    match id.rfind('v') {
+    match id.rfind(['v', 'V']) {
         Some(i) if i > 0 && id[i + 1..].chars().all(|c| c.is_ascii_digit()) && !id[i + 1..].is_empty() && id[..i].chars().last().is_some_and(|c| c.is_ascii_digit()) => id[..i].to_string(),
         _ => id.to_string(),
     }

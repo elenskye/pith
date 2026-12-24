@@ -523,7 +523,7 @@ impl Env for Costly {
     }
     fn change_apply(&self, plan: &Plan, _checked: &[String]) -> Result<Applied, String> {
         self.applied.fetch_add(1, Ordering::SeqCst);
-        Ok(Applied { row: harness::perms::Row { id: "r".into(), tool: plan.tool.clone(), summary: "开了".into(), undoable: false, ..Default::default() }, said: "开了".into(), artifacts: Vec::new(), items: plan.items.clone(), added: Vec::new() })
+        Ok(Applied { row: harness::perms::Row { id: "r".into(), tool: plan.tool.clone(), summary: "开了".into(), undoable: false, ..Default::default() }, said: "开了".into(), artifacts: Vec::new(), items: plan.items.clone(), results: Vec::new() })
     }
     fn spend_ok(&self, card: &AskCard) -> bool {
         self.spend_cards.lock().unwrap().push(card.clone());

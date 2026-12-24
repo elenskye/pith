@@ -128,7 +128,7 @@ fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, S
             crate::import::complete::names(&now)
         }
         Op::Preset { conversation, .. } => Some(preset_now(c, &preset_conv(d, conversation.as_deref())?)?.1),
-        Op::Add { add } => return add::taken(c, add),
+        Op::Add { add } => return Ok(add::taken(c, add)?.is_some()),
         Op::CollCreate { .. } | Op::Merge { .. } => return Ok(false),
     };
     Ok(now.as_deref().map(str::trim) != item.before.as_deref().map(str::trim))
@@ -155,11 +155,14 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     // 卡上存的旧名（3.4.0 以前出的卡）照新名做。卡出来以后又改过的那几项不做：
     // 核旧值、筛出仍有效的、写入在各领域的同一个写事务里（[`fresh`]），核完到写入之间别处插不进来
     let tool = perms::canonical(&plan.tool);
-    let mut added = Vec::new();
+    let adding = tool == "pith_library_add";
+    let mut results = Vec::new();
     let (kept, undo, said): (Vec<bool>, Value, String) = match tool {
         t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => {
-            let (kept, undo, ids) = library::apply(d, plan, &chosen, &ops)?;
-            added = ids;
+            let (kept, undo, got) = library::apply(d, plan, &chosen, &ops)?;
+            if adding {
+                results = add::outcome(plan, got);
+            }
             (kept, undo, String::new())
         }
         "chat_preset" => preset::apply(d, &chosen, &ops)?,
@@ -167,22 +170,17 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     };
     let skipped: Vec<String> = chosen.iter().zip(&kept).filter(|(_, k)| !**k).map(|(i, _)| format!("{}（{}）", i.target, i.field)).collect();
     let mut chosen: Vec<ChangeItem> = chosen.into_iter().zip(kept).filter(|(_, k)| *k).map(|(i, _)| i).collect();
-    let adding = tool == "pith_library_add";
-    for (i, id) in chosen.iter_mut().zip(&added) {
-        i.target = format!("{}（条目 {id}）", i.target);
-    }
-    if chosen.is_empty() && adding {
-        return Err(format!("这几篇刚刚已经在库里了，没再加：{}。", skipped.join("、")));
-    }
-    if chosen.is_empty() {
+    if adding {
+        for i in &mut chosen {
+            if let Some(id) = results.iter().find(|l| i.op["add"]["n"] == l.n).and_then(|l| l.item) {
+                i.target = format!("{}（条目 {id}）", i.target);
+            }
+        }
+        notes.extend(Some(add::left_text(&results)).filter(|t| !t.is_empty()).map(|t| format!("没加的：\n{t}")));
+    } else if chosen.is_empty() {
         return Err(format!("卡上的这几项在卡出来以后又改过，都没做：{}。要改先重新看一遍现在的样子。", skipped.join("、")));
-    }
-    if !skipped.is_empty() {
-        let why = if adding { "这几篇刚刚已经在库里了，没再加" } else { "这几项在卡出来以后又改过，没做" };
-        notes.push(format!("{why}：{}。", skipped.join("、")));
-    }
-    if !plan.rest.is_empty() {
-        notes.push(format!("没加的：\n{}", add::left_text(&plan.rest)));
+    } else if !skipped.is_empty() {
+        notes.push(format!("这几项在卡出来以后又改过，没做：{}。", skipped.join("、")));
     }
     let undoable = !undo.is_null();
     let summary = perms::summary(tool, chosen.len());
@@ -207,7 +205,7 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
         lines.push(said);
     }
     let artifacts = if undoable && crate::pith_tools::LIBRARY_WRITES.contains(&tool) { details } else { Vec::new() };
-    Ok(Applied { row, said: lines.join("\n"), artifacts, items: chosen, added })
+    Ok(Applied { row, said: lines.join("\n"), artifacts, items: chosen, results })
 }
 
 /// 每一项还算不算数（卡出来以后没改过）：在调用方的写事务里核（[`write_tx`]）

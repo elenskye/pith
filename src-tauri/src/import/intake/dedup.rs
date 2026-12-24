@@ -8,7 +8,7 @@ use crate::common::err;
 use crate::metadata::Db as _;
 
 use super::merge::merge_into;
-use super::{Found, Job, Guard, Next, save, SKIPPED, COMPLETING, DONE, before_write, write_tx, after_write, attach_files, drop_staged};
+use super::{arxiv_bare, arxiv_in, id_of, Found, Job, Guard, Next, save, SKIPPED, COMPLETING, DONE, before_write, write_tx, after_write, attach_files, drop_staged};
 
 /// ISBN-13（978 开头的）的 10 位写法
 pub fn isbn10_of(isbn13: &str) -> Option<String> {
@@ -16,6 +16,15 @@ pub fn isbn10_of(isbn13: &str) -> Option<String> {
     let sum: u32 = core.bytes().enumerate().map(|(i, b)| (b - b'0') as u32 * (10 - i as u32)).sum();
     let check = (11 - sum % 11) % 11;
     Some(format!("{core}{}", if check == 10 { "X".to_string() } else { check.to_string() }))
+}
+
+/// 这个字段写明的本条自己的 arXiv 号：提到别的论文的（「Related work: arXiv:…」）、别的网站的网址不算
+fn arxiv_of(field: &str, value: &str) -> Option<String> {
+    match field {
+        "archiveID" => arxiv_in(value).or_else(|| arxiv_bare(value)),
+        "extra" => value.lines().map(str::trim).find(|l| l.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("arxiv:"))).and_then(arxiv_in),
+        _ => id_of(value.trim()).filter(|(k, _)| *k == "arxiv").map(|(_, a)| a),
+    }
 }
 
 /// 同一个标识的条目已在库里（不在回收站）。只比信得过的标识（前两页里认到、没核过的不比）
@@ -26,18 +35,21 @@ pub fn by_ids(c: &Connection, f: &Found) -> Result<Option<i64>, String> {
         return Ok(Some(i));
     }
     if let Some(a) = &f.arxiv {
-        let hit: Option<i64> = c
-            .query_row(
-                "SELECT f.item_id FROM item_fields f JOIN items i ON i.id = f.item_id WHERE i.deleted_at IS NULL
-                   AND ((f.field = 'archiveID' AND lower(f.value) = lower('arXiv:' || ?1)) OR (f.field IN ('extra', 'url') AND lower(f.value) LIKE '%' || lower(?1) || '%'))
-                 ORDER BY f.item_id LIMIT 1",
-                [a],
-                |r| r.get(0),
+        if let Some(i) = crate::import::intake::identify::item_by_doi(c, &format!("10.48550/arXiv.{a}"))? {
+            return Ok(Some(i));
+        }
+        let mut st = c
+            .prepare_cached(
+                "SELECT f.item_id, f.field, f.value FROM item_fields f JOIN items i ON i.id = f.item_id
+                 WHERE i.deleted_at IS NULL AND f.field IN ('archiveID', 'extra', 'url') AND lower(f.value) LIKE '%' || lower(?1) || '%' ORDER BY f.item_id",
             )
-            .optional()
             .map_err(err)?;
-        if hit.is_some() {
-            return Ok(hit);
+        let rows = st.query_map([a], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(err)?;
+        for row in rows {
+            let (id, field, value) = row.map_err(err)?;
+            if arxiv_of(&field, &value).is_some_and(|x| x.eq_ignore_ascii_case(a)) {
+                return Ok(Some(id));
+            }
         }
     }
     if let Some(i) = &f.isbn {
