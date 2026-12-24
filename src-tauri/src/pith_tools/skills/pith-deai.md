@@ -127,7 +127,7 @@ python3 ../../Scripts/text-audit/text_audit.py style 01-绪论.md 02-文献综�
    python3 ../../Scripts/text-audit/text_audit.py locate rounds/<这一轮>/report.json --round rounds/<这一轮> --save
    ```
 
-   打印出来的只是摘要，全文在这一轮的 `report.json`、`marked.json`。`failed_checks` 不空、`notes` 有话的，先告诉站主。`unlocated` 是没对上的，`outside` 是真的（摘要、致谢这些不在稿子里的）不用管，其余一处一处看报告原件：在稿子里的，请站主认是哪一段（`candidates` 是像的几处），加 `--at <编号>=<文件>:<行号>` 重跑 `locate`，跨几段就写几个；不在稿子里的，加 `--at <编号>=none`。不自己猜。
+   打印出来的只是摘要，全文在这一轮的 `report.json`、`marked.json`。`failed_checks` 不空、`notes` 有话的，先告诉站主。`unlocated` 是没对上的，`outside` 是真的，多半是摘要、致谢这些不在稿子里的，不用管（稿子里其实有的照下面指）；其余一处一处看报告原件：在稿子里的，请站主认是哪一段（`candidates` 是像的几处），加 `--at <编号>=<文件>:<行号>` 重跑 `locate`，跨几段就写几个；不在稿子里的，加 `--at <编号>=none`。不自己猜。
 5. **挑要改的段**：读 `marked.json`，照下面「怎么改标出的段」定每段用哪种改法，列给站主过目再动手。只标了一两句的，先只改那一两句。标成「疑似」、不计入比例的，默认不改。
 6. **改，记下来**：这一轮改过的每一段记进这一轮的 `changes.json`，`line` 是 `sent/` 里那一段的行号，改法用固定的几个名字，才数得清：
 
