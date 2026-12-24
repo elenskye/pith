@@ -34,6 +34,8 @@ pub(super) struct Manuscript {
     pub(super) fields: BTreeMap<String, String>,
     pub(super) format_notes: Vec<FormatNote>,
     pub(super) chapter_hashes: BTreeMap<String, String>,
+    /// 读进来的各章原文，不含大纲和参考文献
+    pub(super) texts: BTreeMap<String, String>,
     pub(super) citations: usize,
     pub(super) notices: Vec<String>,
     pub(super) warnings: Vec<String>,
@@ -375,6 +377,7 @@ pub(super) fn manuscript(
     let sup = props.get("PithCite").is_some_and(|s| s == "sup");
     let mut warnings = Vec::new();
     let mut section_blocks: Vec<(Option<String>, Vec<Block>)> = Vec::new();
+    let mut texts = BTreeMap::new();
     let mut refs_slot = None;
     for section in sections {
         match section {
@@ -389,7 +392,8 @@ pub(super) fn manuscript(
                     }
                     let (blocks, notes) = chapter(&masked, &events, &fills, &file, root, &mut bib, Some(media), sup, problems);
                     warnings.extend(notes.into_iter().map(|note| format!("{file}：{note}")));
-                    section_blocks.push((Some(file), blocks));
+                    section_blocks.push((Some(file.clone()), blocks));
+                    texts.insert(file, md);
                 }
                 Err(_) => problems.push(Problem::new(&file, 0, "layout", "读不了章节 Markdown。")),
             }
@@ -414,7 +418,7 @@ pub(super) fn manuscript(
         _ => (None, Vec::new()),
     };
     Manuscript {
-        sections: section_blocks, title, fields, format_notes, chapter_hashes,
+        sections: section_blocks, title, fields, format_notes, chapter_hashes, texts,
         citations, notices, warnings, data, data_bytes, terms, numbers: hand_written, reminders,
     }
 }

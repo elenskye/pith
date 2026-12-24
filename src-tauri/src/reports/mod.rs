@@ -296,7 +296,7 @@ fn typeset_inner(
     let mut options = create::Options { template: raw_template.clone(), ..Default::default() };
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
     let layout::Manuscript {
-        sections, title, fields, format_notes, chapter_hashes,
+        sections, title, fields, format_notes, chapter_hashes, texts,
         citations, mut notices, mut warnings, data, numbers, mut reminders, ..
     } = layout::manuscript(studio, scope, &root, &base::title(&dir, name), &props, &mut options.media, &mut problems);
     let mut doc = Doc::default();
@@ -445,7 +445,8 @@ fn typeset_inner(
     reminders.extend(unbound);
     notices.extend(against.iter().cloned());
     reminders.extend(against);
-    record::publish(&dir, &bytes, &record, entry, cancel)?;
+    let sent = base::exists(&dir).then_some(&texts);
+    record::publish(&dir, &bytes, &record, entry, sent, cancel)?;
     let out = Typeset {
         path: format!("Reports/{name}/{filename}"),
         version,

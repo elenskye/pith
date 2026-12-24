@@ -10,12 +10,15 @@ use serde::{Deserialize, Serialize};
 use zotero_import::util::sha256_hex;
 
 use super::{Names, Rejected, newest, split_version, version_files};
+use crate::project::write::rename_new;
 
 const PITH_DIR: &str = ".pith";
 const PRISTINE_DIR: &str = "pristine";
 const RECORD_FILE: &str = "record.json";
 /// 相对报告文件夹
 pub(super) const PATH: &str = ".pith/record.json";
+/// 提交稿每一版排版时读进来的各章原文：`v<N>/<章的相对路径>`，开送检轮次时取（`round.rs`）
+const SENT_DIR: &str = "sent";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Record {
@@ -247,10 +250,55 @@ pub(super) fn next_version(dir: &Path, name: &str, record: &Record) -> Result<u6
     max.checked_add(1).ok_or_else(|| Rejected::Failed("报告版本号已用尽。".into()))
 }
 
-/// 先存独立留底和记录，再发布外层 Word。调用方持有 Studio 写锁。
+/// 第 `version` 版各章的原文留在哪
+pub(super) fn sent_dir(dir: &Path, version: u64) -> PathBuf {
+    dir.join(PITH_DIR).join(SENT_DIR).join(format!("v{version}"))
+}
+
+fn remove_tree(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// 整个文件夹拼好再改名上去。调用方拿着报告锁、版号是新的：同名的、暂存都是上次断在半路的
+fn keep_texts(dir: &Path, version: u64, texts: &BTreeMap<String, String>) -> io::Result<()> {
+    let target = sent_dir(dir, version);
+    let sent = dir.join(PITH_DIR).join(SENT_DIR);
+    ensure_real_dir(&sent)?;
+    let stage = sent.join(".stage");
+    remove_tree(&stage)?;
+    remove_tree(&target)?;
+    let result = (|| {
+        fs::create_dir(&stage)?;
+        for (file, text) in texts {
+            let path = stage.join(file);
+            fs::create_dir_all(path.parent().unwrap_or(&stage))?;
+            let mut out = fs::File::create_new(&path)?;
+            out.write_all(text.as_bytes())?;
+            out.sync_all()?;
+        }
+        rename_new(&stage, &target)
+    })();
+    if result.is_err() {
+        let _ = remove_tree(&stage);
+    }
+    result
+}
+
+fn drop_texts(dir: &Path, version: u64) -> io::Result<()> {
+    remove_tree(&sent_dir(dir, version))?;
+    // 空了才删得掉
+    let _ = fs::remove_dir(dir.join(PITH_DIR).join(SENT_DIR));
+    Ok(())
+}
+
+/// 先存独立留底和记录，再发布外层 Word。`sent`：提交稿这一版各章的原文，一起留。调用方持有报告锁。
 pub(super) fn publish(
-    dir: &Path, bytes: &[u8], record: &Record, entry: VersionRecord, cancel: &Cancel,
+    dir: &Path, bytes: &[u8], record: &Record, entry: VersionRecord, sent: Option<&BTreeMap<String, String>>, cancel: &Cancel,
 ) -> Result<(), Rejected> {
+    let version = entry.version;
     let pith = dir.join(PITH_DIR);
     let pristine = pith.join(PRISTINE_DIR);
     ensure_real_dir(&pith).map_err(|_| Rejected::Failed("建不了 .pith 文件夹。".into()))?;
@@ -278,6 +326,9 @@ pub(super) fn publish(
         let _ = fs::remove_file(&copy_stage);
         staged.map_err(|_| Rejected::Failed("写不了报告留底。".into()))?;
         let result = (|| {
+            if let Some(texts) = sent {
+                keep_texts(dir, version, texts).map_err(|_| Rejected::Failed("留不下这一版的章节原文。".into()))?;
+            }
             let mut next = record.clone();
             next.upsert(entry);
             save_record(dir, &next)?;
@@ -289,6 +340,9 @@ pub(super) fn publish(
         })();
         if result.is_err() {
             let _ = fs::remove_file(&backup);
+            if sent.is_some() {
+                let _ = drop_texts(dir, version);
+            }
         }
         result
     })();
@@ -417,6 +471,19 @@ fn borrowed(
     Ok(Some((entry, bytes, lower)))
 }
 
+/// 照散列看，Word 还是排出来那份，或早先认过内容没变
+pub(super) fn untouched(entry: &VersionRecord, original: Option<&[u8]>, file_sha: &str) -> bool {
+    original.is_some_and(|b| sha256_hex(b) == file_sha)
+        || original.is_none() && file_sha == entry.sha256
+        || entry.same_as.as_deref() == Some(file_sha)
+}
+
+/// 只动了排版、内容和留底一样。指纹不含列宽、图片尺寸等排版改动，用读回结果逐项判断。
+pub(super) fn same_content(original: &[u8], file: &[u8], cancel: &Cancel) -> bool {
+    let (Ok(original), Ok(file)) = (Document::open(original), Document::open(file)) else { return false };
+    readback::run(&original, &file, &Default::default(), cancel).is_ok_and(|r| r.same_content)
+}
+
 pub(super) fn check_before_typeset(
     dir: &Path, name: &str, record: &mut Record, cancel: &Cancel,
 ) -> Result<(), Rejected> {
@@ -433,20 +500,13 @@ pub(super) fn check_before_typeset(
     let bytes = fs::read(&path)
         .map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?;
     let file_sha = sha256_hex(&bytes);
-    if original.as_ref().is_some_and(|b| sha256_hex(b) == file_sha)
-        || original.is_none() && file_sha == entry.sha256
-        || entry.same_as.as_ref() == Some(&file_sha)
-    {
+    if untouched(entry, original.as_deref(), &file_sha) {
         return Ok(());
     }
     if entry.read_back.as_deref() == Some(file_sha.as_str()) {
         return Ok(());
     }
-    // 指纹不含列宽、图片尺寸等排版改动，用读回结果逐项判断。
-    if let Some(original) = original
-        && let (Ok(original), Ok(file)) = (Document::open(&original), Document::open(&bytes))
-        && readback::run(&original, &file, &Default::default(), cancel).is_ok_and(|r| r.same_content)
-    {
+    if original.is_some_and(|original| same_content(&original, &bytes, cancel)) {
         entry.same_as = Some(file_sha.clone());
         entry.sha256 = file_sha;
         return Ok(());
@@ -528,7 +588,7 @@ pub(super) fn retire(data: &Path, dir: &Path, filename: &str, version: u64) -> R
     }
     if !borrowed {
         let backup = dir.join(PITH_DIR).join(PRISTINE_DIR).join(filename);
-        fs::remove_file(backup).map_err(|e| format!("Word 已挪进废纸篓，留底没删掉：{e}"))?;
+        fs::remove_file(backup).and_then(|()| drop_texts(dir, version)).map_err(|e| format!("Word 已挪进废纸篓，留底没删掉：{e}"))?;
     }
     Ok(true)
 }
