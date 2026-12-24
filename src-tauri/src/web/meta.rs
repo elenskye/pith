@@ -24,7 +24,7 @@ pub(crate) struct PageMeta {
 
 /// 抓一次。对话那份只取这段对话里出现过的网址，网址的检查（内网、robots）都是引擎那一套
 pub(crate) fn page_meta(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option<&str>, cancel: &AtomicBool) -> Result<PageMeta, CallError> {
-    let args = json!({ "url": url, "via": "local", "max_chars": 500, "max_pages": 1 });
+    let args = json!({ "url": url, "via": "local", "max_chars": 3000, "max_pages": 1 });
     let out = call_metered(web, db, "web_fetch", &args, "联网取页", conversation, cancel)?;
     let d = &out.data;
     if d["not_web"].is_string() {
@@ -35,11 +35,12 @@ pub(crate) fn page_meta(web: &Web, db: &impl crate::kb::Db, url: &str, conversat
     let att = out.attachments.into_iter().next();
     let html = att.and_then(|x| bytes_of(x.content).ok().map(|b| engine_web::decode(&b, Some(&x.mime_type)).0)).unwrap_or_default();
     let (doi, arxiv) = ids_of(&html);
+    let (byline, published) = if d["kind"] == "markdown" { front_of(d["markdown"].as_str().unwrap_or_default()) } else { Default::default() };
     Ok(PageMeta {
         url: d["url"].as_str().unwrap_or(url).to_string(),
         title: get("title"),
-        byline: get("byline"),
-        published: get("published"),
+        byline: get("byline").or(byline),
+        published: get("published").or(published),
         site: get("site"),
         lang: get("lang"),
         doi,
@@ -77,6 +78,18 @@ fn ids_of(html: &str) -> (Option<String>, Option<String>) {
     (doi, arxiv)
 }
 
+/// 有的网站给程序回 Markdown：作者、日期在它的 YAML 头里
+fn front_of(md: &str) -> (Option<String>, Option<String>) {
+    let Some((head, _)) = md.strip_prefix("---\n").and_then(|t| t.split_once("\n---")) else { return Default::default() };
+    let Ok(y) = crate::notes::markdown::yaml(head) else { return Default::default() };
+    let text = |v: &yaml_rust2::Yaml| v.as_str().or(v["name"].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let names = |v: &yaml_rust2::Yaml| match v.as_vec() {
+        Some(list) => Some(list.iter().filter_map(text).collect::<Vec<_>>().join("; ")).filter(|s| !s.is_empty()),
+        None => text(v),
+    };
+    (names(&y["authors"]).or_else(|| names(&y["author"])), ["date", "published", "datePublished"].iter().find_map(|k| text(&y[*k])))
+}
+
 /// 整个值就是一个 DOI（带不带前缀都行）
 fn whole_doi(v: &str) -> Option<String> {
     crate::text::normalize_doi(v).filter(|d| d.contains('/') && d.len() > 7 && !d.contains(char::is_whitespace))
@@ -101,7 +114,16 @@ fn entities(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ids_of;
+    use super::{front_of, ids_of};
+
+    #[test]
+    fn markdown_pages_carry_authors_and_date_in_the_header() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(front_of("---\n\"title\": \"T\"\n\"date\": \"2025-12-04\"\n\"authors\":\n  -\n    \"name\": \"Ann Reed\"\n  -\n    \"name\": \"Bo Lin\"\n---\n\n正文"), (some("Ann Reed; Bo Lin"), some("2025-12-04")));
+        assert_eq!(front_of("---\nauthor: Ann Reed\npublished: 2025-12-04\n---\n"), (some("Ann Reed"), some("2025-12-04")));
+        assert_eq!(front_of("# 没有头\n---\n"), (None, None));
+        assert_eq!(front_of("---\nauthor: [没收尾\n---\n"), (None, None));
+    }
 
     #[test]
     fn numbers_come_only_from_meta_tags_in_the_head() {

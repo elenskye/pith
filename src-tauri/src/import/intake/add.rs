@@ -261,7 +261,9 @@ fn webpage(p: &PageMeta) -> Option<Got> {
     fields.insert("accessDate".into(), text::local_day(&text::now_iso()));
     // 发布时间常带时分，只留到日
     let day = p.published.as_deref().map(|d| d.get(..10).filter(|x| x.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })).unwrap_or(d).to_string());
-    for (k, v) in [("date", &day), ("websiteTitle", &p.site), ("language", &p.lang)] {
+    // 网站的 lang 常是模板里没改的「en」：题名是中日韩文字的以题名为准
+    let lang = crate::text::detect_lang(p.title.as_deref()?).filter(|l| *l != "en" && !p.lang.as_deref().is_some_and(|x| x.to_lowercase().starts_with(l))).map(String::from).or_else(|| p.lang.clone());
+    for (k, v) in [("date", &day), ("websiteTitle", &p.site), ("language", &lang)] {
         if let Some(v) = v {
             fields.insert(k.into(), v.clone());
         }

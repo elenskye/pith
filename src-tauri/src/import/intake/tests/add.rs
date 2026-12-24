@@ -408,3 +408,13 @@ fn pages_without_a_title_or_out_of_reach_are_not_added() {
     assert_eq!(status(&rest), ["offline"], "{rest:?}");
     t.untouched();
 }
+
+/// 网站把 lang 写成 en 的中文网页：语言以题名为准
+#[test]
+fn a_wrong_page_language_gives_way_to_the_title() {
+    let t = tool("add-lang");
+    let url = "https://stats.example/gb";
+    t.site.pages.lock().unwrap().insert(url.into(), format!("<!doctype html><html lang=\"en\"><head><title>年度统计公报</title></head><body><article>{}</article></body></html>", "<p>这一段多写一些字，让正文够长，全年就业形势总体稳定，技能人才的需求继续增加。</p>".repeat(4)));
+    let (ids, _) = t.add(&[url]);
+    assert_eq!(t.e.state.with_db(|c| crate::fields::load(c, ids[0])).unwrap().get("language").map(String::as_str), Some("zh"));
+}
