@@ -28,7 +28,9 @@ AIGC 检测多是把整段文字交给神经网络分类器打分，各家算法
 
 ## 建提交稿
 
-1. **终稿先收尾**：调 `pith_report_check` 核对、`pith_report_typeset` 排版；站主改过 Word 的先用 `pith_report_readback` 读回、写进 Markdown。
+先看 `Reports/<报告名>-submission/` 在不在。在，就接着用它，直接到「定位」：终稿不再排版、不再改，也不另建。不在，才照下面建。
+
+1. **终稿先收尾**：站主改过 Word 的先用 `pith_report_readback` 读回、写进 Markdown，再调 `pith_report_check` 核对。不用为这个重排终稿。
 2. **写术语**：在终稿 `大纲.md` 的 YAML 头里加 `术语`，列出改写时不许动的词：专业术语、变量名、机构名、法规名、固定说法。你先提一份，站主过目再写进去。要在建提交稿之前写好，建完再改，核对会报出来。
 
    ```yaml
@@ -37,21 +39,21 @@ AIGC 检测多是把整段文字交给神经网络分类器打分，各家算法
      - 双重差分法
    ```
 
-3. **建提交稿**：调 `pith_report_fork`，`folder` 填 `Reports/<报告名>`，得到 `Reports/<报告名>-submission/`。退回的照它说的处理。已经有提交稿就接着用，不另建。
+3. **建提交稿**：调 `pith_report_fork`，`folder` 填 `Reports/<报告名>`，得到 `Reports/<报告名>-submission/`。退回的照它说的处理。
 
 还要降重的，先照 `pith-dedup` 做完，再来改同一份提交稿。这个先后是经验，没有实测依据。
 
 ## 定位
 
 ```bash
-cd ~/Documents/Studio/Reports/<报告名>-submission
-python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py style 01-绪论.md 02-文献综述.md
+cd <Studio 文件夹>/Reports/<报告名>-submission
+python3 ../../Scripts/text-audit/text_audit.py style 01-绪论.md 02-文献综述.md
 ```
 
-- 照 `大纲.md` 逐个列各章文件，不写 `0*.md`。报哪几类、字段是什么见 `Scripts/text-audit/README.md`。
+- Studio 默认在 `~/Documents/Studio`，站主可能挪过，先认准再跑。照 `大纲.md` 逐个列各章文件，不写 `0*.md`。报哪几类、字段是什么见 `Scripts/text-audit/README.md`。
 - 它只列位置，不判断是不是 AI 写的。报出来的逐处看，写得对的留着；报得多不等于检测分数高。
 
-跑不了命令的：用 `pith_read` 一章一章读，套话用 `txt_find` 找，句式自己看。
+跑不了命令的：用 `pith_read` 一章一章读完，套话和句式都在读到的文字里找。
 
 ## 怎么改：中文论文
 
@@ -88,11 +90,11 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py style 01-绪论.md 0
 >
 > 改后：Each additional year of education shortens the job search by {{m:reg.edu.weeks}}.
 
-能写本机文件的直接改提交稿那一章；只连着 Pith MCP 的用 `pith_report_write` 交回整章，`folder` 填提交稿，没改的段落原样带上。
+能写本机文件的直接改提交稿那一章；只连着 Pith MCP 的用 `pith_report_write` 交回整章，`folder` 填提交稿，没改的段落原样带上。大纲没链到的文件别往子文件夹里写。
 
 ## 每改完一章
 
-调 `pith_report_check`，`folder` 填提交稿：
+调 `pith_report_check`，`folder` 填提交稿；一次列不完的照结果里写的接着取，取完再改：
 
 - 少了、多了、段落对不上、不该改的改了：那一段照终稿抄回来，重新改，不在改坏的上面补。做过降重的段落，抄回来以后降重那步也要重做。
 - 多出的引用：不算错。去 AI 腔用不着加引用，除非是降重时补的；逐条请站主确认，并提醒终稿同一处也该补。
@@ -104,7 +106,7 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py style 01-绪论.md 0
 
 1. 按章列出改了哪几段，改前、改后、为什么；空话太多、要站主补内容的地方单列。
 2. 站主通读提交稿。站主说不对的，照终稿重来。
-3. 通读过了再调 `pith_report_typeset`，`folder` 填提交稿，`template` 和终稿一样，排出送检的 Word。送检由站主自己做。
+3. 通读过了再调 `pith_report_typeset`，`folder` 填提交稿，`template` 和终稿一样，排出送检的 Word。它提醒数据变了的，把变了的数列给站主，请站主重新通读那几处。站主在这份 Word 里又改过的，先读回、写进提交稿的 Markdown，再核对一次。送检由站主自己做。
 
 提交稿不拆成笔记，以后写东西也不从它引，都用终稿。
 

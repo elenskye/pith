@@ -24,7 +24,9 @@ icon: scissors
 
 ## 建提交稿
 
-1. **终稿先收尾**：调 `pith_report_check` 核对、`pith_report_typeset` 排版；站主改过 Word 的先用 `pith_report_readback` 读回、写进 Markdown。这时就看得出的缺引用、缺引号、缺页码，请站主同意后先在终稿补好。
+先看 `Reports/<报告名>-submission/` 在不在。在，就接着用它，直接到「定位」：终稿不再排版、不再改，也不另建。不在，才照下面建。
+
+1. **终稿先收尾**：站主改过 Word 的先用 `pith_report_readback` 读回、写进 Markdown，再调 `pith_report_check` 核对。不用为这个重排终稿。这时就看得出的缺引用、缺引号、缺页码，请站主同意后先在终稿补好。
 2. **写术语**：在终稿 `大纲.md` 的 YAML 头里加 `术语`，列出改写时不许动的词：专业术语、变量名、机构名、法规名、固定说法。你先提一份，站主过目再写进去。要在建提交稿之前写好，建完再改，核对会报出来。
 
    ```yaml
@@ -33,7 +35,7 @@ icon: scissors
      - 双重差分法
    ```
 
-3. **建提交稿**：调 `pith_report_fork`，`folder` 填 `Reports/<报告名>`，得到 `Reports/<报告名>-submission/`。退回的照它说的处理。已经有提交稿就接着用，不另建。
+3. **建提交稿**：调 `pith_report_fork`，`folder` 填 `Reports/<报告名>`，得到 `Reports/<报告名>-submission/`。退回的照它说的处理。
 
 还要去 AI 腔的，先降重，再照 `pith-deai` 改同一份提交稿。这个先后是经验，没有实测依据。
 
@@ -42,11 +44,11 @@ icon: scissors
 和两类东西比：站主的旧稿，稿子里综述、转述过的原文。都先放成 txt 或 Markdown；PDF 用 `pdf_read` 读出文字，存进 `Projects/` 那件活里。
 
 ```bash
-cd ~/Documents/Studio/Reports/<报告名>-submission
-python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap 01-绪论.md 02-文献综述.md --against <旧稿或原文，文件、文件夹都行>
+cd <Studio 文件夹>/Reports/<报告名>-submission
+python3 ../../Scripts/text-audit/text_audit.py overlap 01-绪论.md 02-文献综述.md --against <旧稿或原文，文件、文件夹都行>
 ```
 
-- 照 `大纲.md` 逐个列各章文件，不写 `0*.md`。参数和结果的字段见 `Scripts/text-audit/README.md`。
+- Studio 默认在 `~/Documents/Studio`，站主可能挪过，先认准再跑。照 `大纲.md` 逐个列各章文件，不写 `0*.md`。参数和结果的字段见 `Scripts/text-audit/README.md`。
 - 中文默认连着 13 个字算一处，英文 8 个词，用 `--min`、`--min-words` 调。13 只是默认值，不是哪家查重的规则。
 - `quoted` 为真的已在引号里，只看有没有引用；`repeats` 多的多半是术语，不用改。
 - 它只比你给的这几份，没报出来不等于查重不报。
@@ -61,11 +63,13 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap 01-绪论.md
 | --- | --- |
 | 照抄原文，原话重要 | 加引号，加 `[@key, 页码]`；引号里逐字和原文一样，先核对 |
 | 定义、法条、量表题目、固定说法 | 引用，不硬改 |
-| 转述别人，没标出处 | 先补 `[@key]`，再看要不要改写 |
+| 转述别人，没标出处 | 先补引用，再看要不要改写 |
 | 几篇说的是同一个意思 | 合成一句，归并标注 `[@a; @b]` |
 | 转述别人，已标出处，字面太像 | 改写 |
 | 和站主旧稿重合 | 发表过的照样引；没发表的问站主 |
 | 术语、机构名、方法的固定叫法 | 不动 |
+
+补引用先在提交稿的 `参考文献.md` 加上这一条的完整著录（原有的条目不动），再在正文写 `[@key]`；反过来，核对会说还没有著录。
 
 原来的引用缺页码、建了提交稿才发现的：提交稿里不加，核对会当成改了引用；记下来请站主在终稿补。
 
@@ -89,14 +93,14 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap 01-绪论.md
 
 英文稿对应 Turnitin、iThenticate：加了引号、规范引注的可以设成不计，先把引号和引注补全。改写照英文学术写法，不逐词换。
 
-能写本机文件的直接改提交稿那一章；只连着 Pith MCP 的用 `pith_report_write` 交回整章，`folder` 填提交稿，没改的段落原样带上。
+能写本机文件的直接改提交稿那一章；只连着 Pith MCP 的用 `pith_report_write` 交回整章，`folder` 填提交稿，没改的段落原样带上。大纲没链到的文件别往子文件夹里写。
 
 ## 每改完一章
 
-调 `pith_report_check`，`folder` 填提交稿：
+调 `pith_report_check`，`folder` 填提交稿；一次列不完的照结果里写的接着取，取完再改：
 
 - 少了、多了、段落对不上、不该改的改了：那一段照终稿抄回来，重新改，不在改坏的上面补。
-- 多出的引用：不算错。逐条请站主确认，并提醒终稿同一处也该补。新加的著录写进 `参考文献.md`，原有的条目不动。
+- 多出的引用：不算错。逐条请站主确认，并提醒终稿同一处也该补，连同著录。
 - 提醒终稿后来改过：告诉站主改了哪几个文件，由站主定是把改动挪进提交稿，还是重建一份。核对比的一直是建提交稿那时的原文（在提交稿的 `.pith/base/`，只读），抄回来也照它；碰不到本机文件、终稿那一段又改过的，请站主贴给你。
 
 再跑一次 `overlap`，看改过的几处还在不在。还在的先想是不是该引用，不为了消掉它反复改。
@@ -105,7 +109,7 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap 01-绪论.md
 
 1. 按章列出改了哪几段，改前、改后、为什么；补的引用单列。
 2. 站主通读提交稿。站主说不对的，照终稿重来。
-3. 通读过了再调 `pith_report_typeset`，`folder` 填提交稿，`template` 和终稿一样，排出送检的 Word。送检由站主自己做。
+3. 通读过了再调 `pith_report_typeset`，`folder` 填提交稿，`template` 和终稿一样，排出送检的 Word。它提醒数据变了的，把变了的数列给站主，请站主重新通读那几处。站主在这份 Word 里又改过的，先读回、写进提交稿的 Markdown，再核对一次。送检由站主自己做。
 
 提交稿不拆成笔记，以后写东西也不从它引，都用终稿。
 
