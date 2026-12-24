@@ -113,5 +113,20 @@
     "name": "引用里的列表",
     "markdown": "> 引文列了两点：\n> - 其一。\n> - 其二。\n\n正文。\n",
     "blocks": [[1, 1, "quote"], [2, 2, "quote"], [3, 3, "quote"], [5, 5, "text"]]
+  },
+  {
+    "name": "公式从一行中间开始，收尾那一行接着写字",
+    "markdown": "头 $$\nx\n$$ 尾\n接着\n\n下一段。\n",
+    "blocks": [[1, 1, "text"], [1, 3, "formula"], [3, 4, "text"], [6, 6, "text"]]
+  },
+  {
+    "name": "公式从行首开始，收尾那一行接着写字",
+    "markdown": "$$\ny = a\n$$ 是估计式，\n下面解释。\n",
+    "blocks": [[1, 3, "formula"], [3, 4, "text"]]
+  },
+  {
+    "name": "引用块后面紧跟公式",
+    "markdown": "> 引来的话。\n$$\ny = a\n$$\n接着写的话。\n",
+    "blocks": [[1, 1, "quote"], [2, 4, "formula"], [5, 5, "quote"]]
   }
 ]

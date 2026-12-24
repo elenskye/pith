@@ -68,6 +68,14 @@ def sha256(path):
         raise AuditError(f"读不了 {path}：{e.strerror}。")
 
 
+def usable(path):
+    """能不能当路径：空字符、拆散的代理对，系统不收。"""
+    try:
+        return b"\0" not in os.fsencode(path)
+    except ValueError:
+        return False
+
+
 ROUND = {"schema": int, "name": str, "at": str, "date": str, "platform": str, "number": int, "version": int,
          "chapters": [{"file": str, "sha256": str}], "filled": dict}
 
@@ -96,8 +104,8 @@ class Round:
         self.chapters = {c["file"]: c["sha256"] for c in data["chapters"]}
         self.docs = []
         for file, expected in self.chapters.items():
-            if os.path.isabs(file) or ".." in file.split("/"):
-                raise AuditError(f"round.json 里的章节路径不对：{file}")
+            if os.path.isabs(file) or ".." in file.split("/") or not usable(file):
+                raise AuditError(f"round.json 里的章节路径不对：{file!r}")
             sent = os.path.join(folder, "sent", *file.split("/"))
             if sha256(sent) != expected:
                 raise AuditError(f"送检版被改过，和 round.json 对不上：{sent}。重新开一轮，或者把它换回来。")

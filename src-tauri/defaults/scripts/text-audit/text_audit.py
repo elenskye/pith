@@ -14,9 +14,15 @@ import re
 INTERFACE = 1  # 几个文件要配套，每份都写着这一行；它们之间的约定变了，一起加一
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OLDER = ("style", "overlap")
-NEWER = ("report", "locate", "compare")
-FILES = ("documents", "overlap", "rounds", "cnki", "fanyu", *NEWER)  # 后三个用到的
+REPORT = ("documents", "overlap", "rounds", "cnki", "fanyu", "report")
+# 每个命令用到哪几份
+NEEDS = {
+    "style": ("documents", "style"),
+    "overlap": ("documents", "overlap"),
+    "report": REPORT,
+    "locate": (*REPORT, "locate"),
+    "compare": (*REPORT, "locate", "compare"),
+}
 
 
 class BadArguments(Exception):
@@ -28,16 +34,17 @@ class Parser(argparse.ArgumentParser):
         raise BadArguments(f"参数不对（{message}），加 -h 看用法。")
 
 
-def unmatched():
-    """和这一份配不上的文件。Pith 升级时不换改过的，留下来的旧文件会缺东西。"""
-    for name in FILES:
+def unmatched(commands):
+    """这几个命令用到的里面，缺的、和这一份配不上的文件。Pith 升级时不换改过的、不补删掉的。"""
+    strict = commands not in (["style"], ["overlap"])  # 这两个用改过的旧文件也行
+    for name in dict.fromkeys(name for command in commands for name in NEEDS[command]):
         path = os.path.join(HERE, f"{name}.py")
         try:
             with open(path, encoding="utf-8") as f:
                 found = re.search(r"^INTERFACE = (\d+)", f.read(), re.MULTILINE)
         except (OSError, ValueError):
             return f"缺了 {path}，或者读不了"
-        if not found or int(found.group(1)) != INTERFACE:
+        if strict and (not found or int(found.group(1)) != INTERFACE):
             return f"{path} 和别的文件不是一版的，多半是改过，Pith 升级时留着没换"
     return ""
 
@@ -54,11 +61,11 @@ def positive(text):
     return value
 
 
-def parser(modules):
+def parser(names):
     top = Parser(prog="text_audit.py", description="文风体检、重合定位、读检测报告、两轮对比，输出 JSON")
     commands = top.add_subparsers(dest="command", required=True, parser_class=Parser)
-    for module in modules:
-        importlib.import_module(module).add_command(commands, positive)
+    for name in names:
+        importlib.import_module(name).add_command(commands, positive)
     return top
 
 
@@ -66,16 +73,16 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     argv = sys.argv[1:] if argv is None else argv
-    # 只跑体检的不用等别的文件配齐
-    modules = argv[:1] if argv[:1] and argv[0] in OLDER else OLDER + NEWER
-    why = "" if len(modules) == 1 else unmatched()
+    # 只读这个命令用到的，别的缺了不碍事
+    names = argv[:1] if argv[:1] and argv[0] in NEEDS else list(NEEDS)
+    why = unmatched(names)
     if why:
         print(f"{why}。先把你的改动另存到别的脚本文件夹，再把这一份换成 Pith 自带的"
               f"（源在 Pith 仓库的 src-tauri/defaults/scripts/text-audit/）。", file=sys.stderr)
         return 2
     from documents import AuditError
     try:
-        args = parser(modules).parse_args(argv)
+        args = parser(names).parse_args(argv)
         result = args.run(args)
     except (AuditError, BadArguments) as e:
         print(e, file=sys.stderr)
