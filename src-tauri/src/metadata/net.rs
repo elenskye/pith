@@ -355,6 +355,14 @@ pub fn split_name(name: &str) -> FoundCreator {
     if text::detect_lang(name).is_some_and(|l| l != "en") {
         return author(None, None, Some(name));
     }
+    // 后缀写在名后面（「John, Jr.」），和导入、Zotero 的约定一样
+    if let Some((rest, suffix)) = name.rsplit_once([' ', ',']).filter(|(_, s)| ["jr", "sr", "ii", "iii"].contains(&s.trim_end_matches('.').to_lowercase().as_str())) {
+        let mut a = split_name(rest.trim_end_matches([' ', ',']));
+        if let Some(g) = &mut a.given {
+            g.push_str(&format!(", {suffix}"));
+            return a;
+        }
+    }
     if let Some((f, g)) = name.split_once(',') {
         return author(Some(f.trim()), Some(g.trim()).filter(|g| !g.is_empty()), None);
     }

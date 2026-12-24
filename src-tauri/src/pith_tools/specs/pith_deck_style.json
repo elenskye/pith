@@ -1,7 +1,7 @@
 {
   "name": "pith_deck_style",
   "title": "演示样式",
-  "summary": "查看母版偏好、派生母版或存偏好",
+  "summary": "查看或派生母版、存偏好",
   "description": "列母版及偏好。先问站主再 derive 或 prefer；派生母版只新建，偏好可追加或按原文替换。",
   "params": {
     "type": "object",

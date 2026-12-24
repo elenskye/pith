@@ -112,6 +112,21 @@ fn found_of(f: Result<Fetched, NetError>) -> Found {
 // ---------------- 解析与联网层 ----------------
 
 #[test]
+fn name_suffixes_stay_with_the_given_name() {
+    let of = |n: &str| {
+        let c = net::split_name(n);
+        (c.family.unwrap_or_default(), c.given.unwrap_or_default())
+    };
+    let pair = |f: &str, g: &str| (f.to_string(), g.to_string());
+    assert_eq!(of("George C. Clark Jr."), pair("Clark", "George C., Jr."));
+    assert_eq!(of("George C. Clark, Jr."), pair("Clark", "George C., Jr."));
+    assert_eq!(of("Clark, George C., Jr."), pair("Clark", "George C., Jr."));
+    assert_eq!(of("John Smith III"), pair("Smith", "John, III"));
+    assert_eq!(of("Doe, Jane"), pair("Doe", "Jane"));
+    assert_eq!(of("Jane Doe"), pair("Doe", "Jane"));
+}
+
+#[test]
 fn identifiers_from_pasted_text() {
     let (ids, bad) = parse_identifiers("https://doi.org/10.1038/nature14539, doi:10.5555/ABC.1；ISBN 978-0-00-000000-2\n0-306-40615-2 9780000000002 10.1038/NATURE14539 2021 hello 9780000000003 10.5");
     assert_eq!(

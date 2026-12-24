@@ -1,7 +1,7 @@
 {
   "name": "pith_lab_read",
   "title": "读实验",
-  "summary": "列出小实验，或读一个的声明、代码和检查结果",
+  "summary": "列小实验，或读一个的代码和检查结果",
   "description": "不给 name 列出 Studio/WonderLab 里全部小实验；给 name 读这一个的 spec.json、canvas.js、检查结果和 rev。",
   "details": "改实验前先读：rev 原样交给 pith_lab_write。检查结果是对磁盘上现在这两份的，没查过就当场查，要几秒。",
   "params": {
