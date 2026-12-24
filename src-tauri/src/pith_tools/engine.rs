@@ -367,6 +367,10 @@ impl Catalogs {
             None if writes || mathpix => {
                 let dir = project::roots::real(&studio.projects().join("Pith Engine"));
                 check_save_path(&home, &root, &dir, true)?;
+                // 花钱之前先看存不存得了
+                if paid {
+                    fs::create_dir_all(&dir).map_err(err)?;
+                }
                 Some((dir, false))
             }
             None => None,
@@ -457,8 +461,9 @@ impl Catalogs {
             data.remove("attachment");
         }
         // 有的客户端（如 Claude Code）只把结构化数据给模型：接着调的参数、存到哪也写进去
-        if let Some(next) = &done.next && let Some(data) = data.as_object_mut() && !data.contains_key("next") {
-            data.insert("next".into(), next.clone());
+        if let Some(next) = &done.next && let Some(data) = data.as_object_mut() && data.get("next") != Some(next) {
+            // 有的工具自己的 `next` 只是个游标：另放一份能直接并进参数的
+            data.insert(if data.contains_key("next") { "next_args" } else { "next" }.into(), next.clone());
         }
         if !saved.is_empty() && let Some(data) = data.as_object_mut() {
             data.insert("saved".into(), json!(saved));

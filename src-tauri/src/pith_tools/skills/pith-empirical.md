@@ -57,8 +57,15 @@ def metric(key, value, **fields):
             raise ValueError(f"{key} 的 {name} 写法不对：{field!r}")
     if fields.get("format", "number") not in ("number", "grouped", "percent", "p"):
         raise ValueError(f"{key} 的 format 只有 number、grouped、percent、p")
-    if not 0 <= fields.get("decimals", 1) <= 12:
-        raise ValueError(f"{key} 的 decimals 要在 0 到 12 之间")
+    is_p = fields.get("format") == "p"
+    if not (1 if is_p else 0) <= fields.get("decimals", 1) <= 12:
+        raise ValueError(f"{key} 的 decimals 要在 0 到 12 之间，p 值至少 1")
+    if is_p and not 0 <= value <= 1:
+        raise ValueError(f"{key} 是 p 值，要在 0 到 1 之间：{value!r}")
+    if any(type(alias) is not str for alias in fields.get("aliases", [])):
+        raise ValueError(f"{key} 的 aliases 里只能是文字")
+    if not fields.get("unit", "").isprintable():
+        raise ValueError(f"{key} 的 unit 要是一行文字")
     _new[key] = {"value": value, **fields}
 
 
@@ -70,7 +77,7 @@ def _script():
 
 
 def save(path=PATH, was=None):
-    """换掉这个脚本上次写的键，别的脚本写的不动。脚本改过名：第一次写 save(was="旧名.py")。"""
+    """换掉这个脚本上次写的键，别的脚本写的不动。脚本改过名：第一次写 save(was="旧名.py")，跑完去掉。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     folder = os.open(path.parent, os.O_RDONLY)
@@ -84,7 +91,10 @@ def save(path=PATH, was=None):
 
 
 def _merge(path, source, was):
-    data = json.loads(path.read_text("utf-8")) if path.exists() else {"schema": 1, "metrics": {}}
+    data = json.loads(path.read_text("utf-8-sig")) if path.exists() else {"schema": 1, "metrics": {}}
+    sources = {v.get("source") for v in data["metrics"].values()}
+    if was and {source, was} <= sources:
+        raise ValueError(f"{source} 和 {was} 都写过指标：去掉 was，或先跑占着旧名字的那个脚本")
     kept = {k: v for k, v in data["metrics"].items() if v.get("source") not in (source, was or source)}
     taken = sorted(kept.keys() & _new.keys())
     if taken:
@@ -147,7 +157,7 @@ save()
 
 写完和每次重跑以后调 `pith_report_check`：
 
-- 该绑没绑：换成它给的占位符。没给的是单位差了数量级（数据是元、表头是亿元）：照它说的先改脚本里的单位。
+- 该绑没绑：换成它给的占位符。没给的看它说的原因：单位差了数量级（数据是元、表头是亿元）先改脚本里的单位，正负号反着的改写句子。
 - 抄错、张冠李戴：先看脚本和数据谁对，再改稿子。
 - 旧数据：重新排版。
 

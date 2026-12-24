@@ -510,7 +510,7 @@ pub(super) fn text_runs(events: &[(Event<'_>, Range<usize>)]) -> Vec<Range<usize
     runs
 }
 
-fn escaped(md: &str, at: usize) -> bool {
+pub(super) fn escaped(md: &str, at: usize) -> bool {
     md.as_bytes()[..at].iter().rev().take_while(|&&b| b == b'\\').count() % 2 != 0
 }
 

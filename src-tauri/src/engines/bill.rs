@@ -98,7 +98,7 @@ pub(crate) struct Bill<'a> {
     pub input: &'a Value,
     pub context: &'a Context,
     pub cancelled: &'a (dyn Fn() -> bool + Sync),
-    /// 照报价占月上限（开发版不占，交回 `None`）
+    /// 照报价占月上限（模拟的不占，交回 `None`）
     pub reserve: &'a dyn Fn(&Quote) -> Result<Option<Hold>, String>,
     /// 引擎说要先问：报价（算不出是 `None`）和为什么。站主答应了是 `Ok`，不答应、问不了是 `Err`
     pub ask: &'a Ask<'a>,
@@ -132,8 +132,8 @@ impl Bill<'_> {
             if confirm && !agreed.zip(usd).is_some_and(|(a, n)| n <= a) {
                 (self.ask)(quote.as_ref(), why.as_deref().unwrap_or(""))?;
                 agreed = usd;
-                // 卡片放了太久，占着的额度过期了：重新报价、重占，答应过的价不重问
-                if _hold.as_ref().is_some_and(|hold| !hold.is_live().unwrap_or(false)) {
+                // 占着的额度从现在重新计时；卡片放了太久、已经过期的：重新报价、重占，答应过的价不重问
+                if let Some(hold) = &_hold && !hold.renew()? {
                     continue;
                 }
             }

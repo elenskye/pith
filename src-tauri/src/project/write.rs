@@ -469,6 +469,8 @@ mod tests {
         assert!(paths == ["别的 (2).docx"] && !text.contains("换掉了原文件"), "{text}");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "别的");
         let (text, paths) = place(&f, &[out("a.docx", b"new")], Some(&src), Some("a.docx"), &ok).unwrap();
+        let target = |raw| crate::chat::opened::target(&f, Some(&src), Some(raw));
+        assert!(target("别的.docx").is_none() && target("a.docx").is_some(), "Word 开着的检查只看会被换掉的那份");
         assert!(paths == ["a.docx"] && text.contains("换掉了原文件") && std::fs::read(&src).unwrap() == b"new", "{text}");
     }
 

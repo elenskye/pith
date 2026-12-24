@@ -60,12 +60,10 @@ impl Caller<'_> {
             input
                 .as_object_mut()
                 .and_then(|o| o.remove(SAVE_AS))
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
+                .filter(|v| !v.is_null())
+                // 写坏的不能当没写：没写会换掉原文件
+                .map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).ok_or("save_as 要写路径；不另存就别带这一项。"))
+                .transpose()?
         } else {
             None
         };

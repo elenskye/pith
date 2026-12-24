@@ -41,12 +41,11 @@ pub fn ppt_locked(path: &Path) -> String {
     format!("先在 PowerPoint 里保存并关掉「{}」。", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
-/// 这次写工具会换掉的那份（Office 写工具）：`save_as` 写了是另存的那份，没写是原文件（在能改的地方才会被换掉）
+/// 这次写工具会换掉的那份（Office 写工具）：只可能是原文件（在能改的地方才会被换掉）；`save_as` 写了别处的不换任何文件
 pub fn target(f: &crate::project::read::Files, source: Option<&Path>, save_as: Option<&str>) -> Option<std::path::PathBuf> {
-    match save_as.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => f.resolve_write(raw).ok(),
-        None => source.filter(|s| s.is_file() && f.resolve_write(&s.to_string_lossy()).is_ok_and(|p| p == *s)).map(Path::to_path_buf),
-    }
+    let own = source.filter(|s| s.is_file() && f.resolve_write(&s.to_string_lossy()).is_ok_and(|p| p == *s))?;
+    let onto = save_as.map(str::trim).filter(|s| !s.is_empty()).is_none_or(|raw| f.resolve_write(raw).is_ok_and(|p| p == own));
+    onto.then(|| own.to_path_buf())
 }
 
 /// 逐段对照（`check_only` 的 `data`）做成改动卡。`label` 是文件名；`said` 是预览的文字（没有逐段对照时取第一行）

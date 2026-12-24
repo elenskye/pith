@@ -234,6 +234,14 @@ mod flight {
             self.held.iter().any(|h| h.pid == std::process::id() && h.id == id && h.call.is_none())
         }
 
+        /// 自己占着的一笔从现在重新计时；不在了是 `false`
+        pub(super) fn renew(&mut self, id: u64) -> Result<bool, String> {
+            let Some(held) = self.held.iter_mut().find(|h| h.pid == std::process::id() && h.id == id && h.call.is_none()) else { return Ok(false) };
+            held.at = now();
+            self.save()?;
+            Ok(true)
+        }
+
         /// 留在这里、还没记上账本的（哪个进程留的都算）：（进程, 编号, 那一笔）
         pub(super) fn unrecorded(&self) -> Vec<(u32, u64, super::Call)> {
             self.held.iter().filter_map(|h| h.call.clone().map(|c| (h.pid, h.id, c))).collect()
@@ -294,6 +302,11 @@ pub struct Hold {
 impl Hold {
     pub(crate) fn is_live(&self) -> Result<bool, String> {
         Ok(flight::lock(&self.path)?.contains(self.id))
+    }
+
+    /// 还占着就从现在重新计时（站主看卡片用掉的时间不算进这一次请求）；已经过期的交回 `false`
+    pub(crate) fn renew(&self) -> Result<bool, String> {
+        flight::lock(&self.path)?.renew(self.id)
     }
 }
 
@@ -507,9 +520,9 @@ impl Ledger {
             .filter(|(_, l)| !l.trim().is_empty())
             .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("用量账本第 {} 行读不懂（{}）：{e}", i + 1, self.path.display())))
             .collect::<Result<_, _>>()?;
-        // `Book::entries` 读不了时交回空的：在、却打不开的先报错，不当没花过
+        // `Book::entries` 读不了时交回空的：在、却读不了的先报错，不当没花过
         for path in self.engine.iter().filter_map(|b| b.book.path()) {
-            if let Err(e) = std::fs::File::open(path)
+            if let Err(e) = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut [0; 1]))
                 && e.kind() != std::io::ErrorKind::NotFound
             {
                 return Err(format!("无法读引擎的用量账本 {}：{e}", path.display()));
