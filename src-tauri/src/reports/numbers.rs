@@ -44,7 +44,7 @@ const LOOK_BACK: usize = 48;
 
 macro_rules! regex {
     ($name:ident, $text:expr) => {
-        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($text).unwrap());
+        pub(super) static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($text).unwrap());
     };
 }
 
@@ -98,7 +98,7 @@ pub(super) struct Names<'a> {
 }
 
 /// 单位开头的数量级：（数量级, 是百分数, 占几个字节）
-fn unit_scale(unit: &str) -> (i32, bool, usize) {
+pub(super) fn unit_scale(unit: &str) -> (i32, bool, usize) {
     const SCALES: [(&str, i32, bool); 18] = [
         ("%", -2, true), ("‰", -3, false), ("个百分点", -2, true), ("百分点", -2, true),
         ("percentage points", -2, true), ("percentage point", -2, true), ("percent", -2, true), ("pp", -2, true),
@@ -249,7 +249,7 @@ impl Entry<'_> {
 }
 
 /// 单位说的是百分点，不是百分数
-fn is_points(unit: &str) -> bool {
+pub(super) fn is_points(unit: &str) -> bool {
     unit.contains("百分点") || unit.contains("point") || unit == "pp"
 }
 
@@ -278,7 +278,7 @@ fn name_regex(name: &str) -> Option<Regex> {
 // ---------- 一段字 ----------
 
 /// 全角的数字和符号换成半角，别的照旧。逗号不换：全角逗号是断句，不是千分位
-fn normalize(text: &str, mut put: impl FnMut(char, usize)) {
+pub(super) fn normalize(text: &str, mut put: impl FnMut(char, usize)) {
     for (at, c) in text.char_indices() {
         put(match c {
             '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
@@ -297,22 +297,22 @@ fn normalize(text: &str, mut put: impl FnMut(char, usize)) {
 
 /// 一段、一个标题、一格：看得见的字，每个字节对着原文里的位置
 #[derive(Clone, Default)]
-struct Seg {
-    text: String,
+pub(super) struct Seg {
+    pub(super) text: String,
     at: Vec<usize>,
     heading: bool,
 }
 
 /// 代码、公式、脚注号占的位置
-const OPAQUE: char = '\u{fffc}';
+pub(super) const OPAQUE: char = '\u{fffc}';
 
 impl Seg {
-    fn push(&mut self, c: char, at: usize) {
+    pub(super) fn push(&mut self, c: char, at: usize) {
         self.text.push(c);
         self.at.resize(self.text.len(), at);
     }
 
-    fn source(&self, at: usize) -> usize {
+    pub(super) fn source(&self, at: usize) -> usize {
         self.at.get(at).or(self.at.last()).copied().unwrap_or(0)
     }
 }
@@ -476,7 +476,7 @@ regex!(SKIP, r"(?x)
     | \d+(?:\.\d+)?\s?[:/：]\s?\d+(?:\.\d+)?(?:\s?[:/：]\s?\d+)*");
 regex!(INTERVAL, r"[\[（(]\s*[+-]?[\d.]+%?\s*[,，~–—]\s*[+-]?[\d.]+%?\s*[\])）]");
 
-fn superscript(text: &str) -> Option<i32> {
+pub(super) fn superscript(text: &str) -> Option<i32> {
     text.chars().map(|c| match c {
         '⁺' => '+',
         '⁻' => '-',

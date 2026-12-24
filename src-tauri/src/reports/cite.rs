@@ -16,9 +16,24 @@ fn valid_key(key: &str) -> bool {
     !key.is_empty() && !key.contains(|c: char| c.is_whitespace() || matches!(c, ';' | ',' | ']'))
 }
 
+/// 方括号里的几处引用：（键, 页码那半截）；写法不对是 `None`
+pub(super) fn keys(source: &str) -> Option<Vec<(&str, Option<&str>)>> {
+    let mut from = 0;
+    let ends = source.match_indices(';').filter_map(|(end, _)| {
+        source[end + 1..].trim_start().starts_with('@').then_some(end)
+    }).chain(std::iter::once(source.len()));
+    ends.map(|end| {
+        let part = source[from..end].trim_start().strip_prefix('@')?;
+        from = end + 1;
+        let (key, locator) = part.split_once(',').map_or((part, None), |(key, loc)| (key, Some(loc.trim_start())));
+        let key = key.trim_end();
+        valid_key(key).then_some((key, locator))
+    }).collect()
+}
+
 #[derive(Default)]
 pub(super) struct Bibliography<'a> {
-    entries: Vec<(&'a str, &'a str)>,
+    pub(super) entries: Vec<(&'a str, &'a str)>,
     numbers: BTreeMap<&'a str, usize>,
     cited: usize,
     pub(super) count: usize,
@@ -95,18 +110,7 @@ impl<'a> Bibliography<'a> {
             if slashes % 2 != 0 {
                 continue;
             }
-            let source = &found.as_str()[1..found.len() - 1];
-            let mut from = 0;
-            let ends = source.match_indices(';').filter_map(|(end, _)| {
-                source[end + 1..].trim_start().starts_with('@').then_some(end)
-            }).chain(std::iter::once(source.len()));
-            let Some(keys) = ends.map(|end| {
-                let part = source[from..end].trim_start().strip_prefix('@')?;
-                from = end + 1;
-                let (key, locator) = part.split_once(',').map_or((part, None), |(key, loc)| (key, Some(loc.trim_start())));
-                let key = key.trim_end();
-                valid_key(key).then_some((key, locator))
-            }).collect::<Option<Vec<_>>>() else {
+            let Some(keys) = keys(&found.as_str()[1..found.len() - 1]) else {
                 problems.push(Problem::new(file, line_at(md, start), "cite", format!(
                     "引用「{}」写法不对：每个键以 @ 开头、键里不带空格，几处合引用「; @」隔开。", found.as_str(),
                 )));
