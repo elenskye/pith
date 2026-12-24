@@ -672,6 +672,8 @@ thread_local! {
     static MIDWAY: Hook = const { std::cell::RefCell::new(None) };
     /// 测试用：原地换之前，已经核对过原文
     static BEFORE_PUT: Hook = const { std::cell::RefCell::new(None) };
+    /// 测试用：写好、记完日志，还没清换下来的那份
+    static BEFORE_CLEANUP: Hook = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -965,9 +967,23 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
             }
         }
     }
+    #[cfg(test)]
+    run_hook(&BEFORE_CLEANUP);
+    // 外部编辑器早就开着原文件、换完才原地写进来的：写的是换下来的这份，另存在旁边
+    let mut late: Vec<PathBuf> = Vec::new();
     for (i, new) in &adjacent {
         // 换到一半出错的，里面可能是外面改过的那份：不是自己写的、也不是读过的，放回去
         let change = &writes[*i];
+        if done.is_ok() && matches!(&change.expected, Some(Some(read)) if fs::read(new).is_ok_and(|now| now != read.as_bytes())) {
+            match put_back(new, &change.target) {
+                Ok(other) => late.push(other.unwrap_or_else(|| change.target.clone())),
+                Err(e) => {
+                    eprintln!("外面改过的那份没另存 {}：{e}", new.display());
+                    late.push(new.clone());
+                }
+            }
+            continue;
+        }
         let known = done.is_ok() || *i >= applied
             || fs::read(new).map_or_else(|e| e.kind() == ErrorKind::NotFound, |bytes| change.text.iter().chain(change.expected.iter().flatten()).any(|t| t.as_bytes() == bytes));
         if !known {
@@ -1001,6 +1017,10 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
     let indexed = reindex(data, studio, &paths);
     if let Err(e) = &indexed {
         eprintln!("文件没建好索引：{e}");
+    }
+    if !late.is_empty() {
+        let at: Vec<_> = late.iter().map(|p| p.display().to_string()).collect();
+        return Err(format!("已经写进去了，但外部编辑器同时也存了一份，另存在：{}。请读过两份再合并。", at.join("、")));
     }
     Ok(indexed.ok())
 }
