@@ -50,6 +50,11 @@ pub(super) struct Manuscript {
     pub(super) reminders: Vec<String>,
 }
 
+/// 各章照大纲的先后，空的也在；不含参考文献
+pub(super) fn order(sections: &[(Option<String>, Vec<Block>)]) -> Vec<String> {
+    sections.iter().filter_map(|(file, _)| file.clone()).filter(|file| file != REFERENCES).collect()
+}
+
 /// 大纲读出来的
 #[derive(Default)]
 pub(super) struct Outline {

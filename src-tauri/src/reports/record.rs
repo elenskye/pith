@@ -51,6 +51,9 @@ pub(super) struct VersionRecord {
     pub(super) base: Option<String>,
     pub(super) base_version: Option<u32>,
     pub(super) chapters: BTreeMap<String, String>,
+    /// 各章照大纲的先后，不含大纲和参考文献；早先排的没有
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) order: Vec<String>,
     #[serde(default)]
     pub(super) chapter_ranges: Vec<ChapterRange>,
     pub(super) typeset_at: String,
@@ -287,10 +290,15 @@ fn keep_texts(dir: &Path, version: u64, texts: &BTreeMap<String, String>) -> io:
     result
 }
 
+/// 中间隔着软链接的不是我们建的，不动
 fn drop_texts(dir: &Path, version: u64) -> io::Result<()> {
+    let sent = dir.join(PITH_DIR).join(SENT_DIR);
+    if ![&dir.join(PITH_DIR), &sent].into_iter().all(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir())) {
+        return Ok(());
+    }
     remove_tree(&sent_dir(dir, version))?;
     // 空了才删得掉
-    let _ = fs::remove_dir(dir.join(PITH_DIR).join(SENT_DIR));
+    let _ = fs::remove_dir(sent);
     Ok(())
 }
 
@@ -325,9 +333,11 @@ pub(super) fn publish(
         })();
         let _ = fs::remove_file(&copy_stage);
         staged.map_err(|_| Rejected::Failed("写不了报告留底。".into()))?;
+        let mut kept = false;
         let result = (|| {
             if let Some(texts) = sent {
                 keep_texts(dir, version, texts).map_err(|_| Rejected::Failed("留不下这一版的章节原文。".into()))?;
+                kept = true;
             }
             let mut next = record.clone();
             next.upsert(entry);
@@ -340,7 +350,7 @@ pub(super) fn publish(
         })();
         if result.is_err() {
             let _ = fs::remove_file(&backup);
-            if sent.is_some() {
+            if kept {
                 let _ = drop_texts(dir, version);
             }
         }
@@ -356,7 +366,7 @@ impl VersionRecord {
             version, file: file.into(), sha256: sha256_hex(pristine), same_as: None,
             fingerprint: fingerprint(pristine, cancel)?,
             template: String::new(), base: None, base_version: None,
-            chapters: BTreeMap::new(), chapter_ranges: Vec::new(), typeset_at: String::new(),
+            chapters: BTreeMap::new(), order: Vec::new(), chapter_ranges: Vec::new(), typeset_at: String::new(),
             read_back: None, reading: None, pristine_from: None, data: None, log: None,
         })
     }

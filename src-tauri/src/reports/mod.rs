@@ -324,6 +324,7 @@ fn typeset_inner(
         return Err(Rejected::Failed("排版已取消。".into()));
     }
     let mut boundaries = Vec::new();
+    let order = layout::order(&sections);
     for (file, blocks) in sections.into_iter().filter(|(_, blocks)| !blocks.is_empty()) {
         let padding = matches!((doc.blocks.last(), blocks.first()), (Some(Block::Table { .. }), Some(Block::Table { .. })));
         let bookmark = format!("PithChapter{}", boundaries.len());
@@ -435,6 +436,7 @@ fn typeset_inner(
         base: props.get("PithBase").cloned(),
         base_version: props.get("PithBaseVersion").and_then(|v| v.parse().ok()),
         chapters: chapter_hashes,
+        order,
         chapter_ranges,
         typeset_at: crate::text::now_iso(),
         read_back: None,

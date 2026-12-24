@@ -81,7 +81,7 @@ pub(crate) fn run(
     if draft.terms.is_empty() {
         notices.push("大纲.md 的头里没写「术语」，以后核对不出术语有没有丢；要核对就先撤销，写上再建。".into());
     }
-    let chapters: Vec<String> = draft.sections.iter().filter_map(|(file, _)| file.clone()).filter(|file| file != REFERENCES).collect();
+    let chapters: Vec<String> = layout::order(&draft.sections);
     let out = Forked {
         path: format!("Reports/{target_name}"),
         from,
