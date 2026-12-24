@@ -648,3 +648,88 @@ fn oversized_input_ends_soon_and_says_so() {
     assert_eq!(one(&line("<"), &(20_000..40_000).map(|i| format!("p<{i}")).collect::<Vec<_>>().join("，")).findings.len(), 1);
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
+
+#[test]
+fn a_minus_after_a_formula_is_a_sign_or_a_range() {
+    told("取值为 $x$-5。", "取值为 $x$+5。", &["lost"], "-5");
+    told("取值为 $x$-5。", "取值为 $x$、5。", &["lost"], "-5");
+    // 占位符后面的也可能是范围，换个写法不算
+    quiet("提高 {{m:low}}-5%。", "提高 {{m:low}} 至 5%。");
+    quiet("提高 {{m:low}}—5%。", "提高 {{m:low}}-5%。");
+    quiet("取值为 $x$-5。", "取的值是 $x$ - 5。");
+}
+
+#[test]
+fn clipped_spoken_numbers_are_not_exact() {
+    told("共 103 人。", "共一百三人。", &["lost"], "103");
+    told("共 1005 人。", "共一千五人。", &["lost"], "1005");
+    told("共 10003 人。", "共一万三人。", &["lost"], "10003");
+    quiet("共 103 人。", "共一百零三人。");
+    quiet("共 135 人。", "共一百三十五人。");
+    quiet("共 25000 人。", "共两万五千人。");
+}
+
+#[test]
+fn bare_decimals_need_a_share_beside_them() {
+    told("占一半。", "编号为 0.5。", &["lost"], "一半");
+    told("占一半。", "占比不高，编号为 0.5。", &["lost"], "一半");
+    quiet("占一半。", "占比为 0.5。");
+    quiet("这类企业的比例是一半。", "这类企业的比例是 0.5。");
+}
+
+#[test]
+fn fractions_pair_where_they_are_written() {
+    told("占三分之一，另记 1/3。", "占 1/3，另记 1、3。", &["lost"], "三分之一");
+    told("占三分之一。", "占 1、3。", &["lost"], "三分之一");
+    quiet("占三分之一，另记 1/3。", "占 1/3，另记 1/3。");
+    quiet("占三分之一，另记 1、3。", "占 1/3，另记 1、3。");
+    quiet("占 1/3，另记 1、3。", "另记 1、3，占三分之一。");
+}
+
+#[test]
+fn footnotes_stay_out_of_the_body() {
+    // 脚注再多，也不耽误认正文里挪了位置的
+    let notes = |from: usize| (from..from + 2_100).map(|i| format!("[^n{i}]: 见第 {i} 条。")).collect::<Vec<_>>().join("\n\n");
+    let (a, b) = (REWRITES[0].0, REWRITES[12].0);
+    let found = one(&format!("{a}\n\n{b}\n\n{}", notes(0)), &format!("{b}\n\n{a}\n\n{}", notes(5_000))).findings;
+    assert!(found.len() == 3 && found[0].message.contains("位置变了"), "{:#?}", &found[..found.len().min(4)]);
+    // 正文最后一段改得几乎不像，脚注又换了先后
+    let old = "前面一段没有动过。\n\n受访者普遍认为收入波动较大，因此倾向于同时从事两份以上的工作，占平台用工的多数。\n\n[^a]: 甲书。\n\n[^b]: 乙书。";
+    let new = "前面一段没有动过。\n\n赚多赚少每个月不一样，很多人索性兼职，好让日子过得稳当些。\n\n[^b]: 乙书。\n\n[^a]: 甲书。";
+    told(old, new, &["lost"], "平台用工");
+    // 脚注夹在两段中间，照样看得出并了
+    let (a, b) = (REWRITES[3], REWRITES[4]);
+    told(&format!("{}\n\n[^a]: 甲书。\n\n{}", a.0, b.0), &format!("{}{}\n\n[^a]: 甲书。", a.1, b.1), &["paragraph"], "2 段并成");
+    // 正文末段和第一条脚注都少了，各说各的
+    told("甲段没有动。\n\n乙段讲数据。\n\n[^a]: 甲书。", "甲段没有动。", &["paragraph", "paragraph"], "乙段讲数据");
+}
+
+#[test]
+fn regrouped_and_closing_numbers() {
+    quiet("差额为 -12345 元。", "差额为 -12 345 元。");
+    quiet("差额为 -1 234 567 元。", "差额为 -1234567 元。");
+    told("差额为 -12345 元。", "差额为 12 345 元。", &["lost"], "-12345");
+    quiet("样本共 2。", "样本共二。");
+    quiet("分组有二；样本共 10。", "分组有 2；样本共十。");
+    told("取值为 1。", "这是原因之一。", &["lost"], "少了数字 1");
+    told("样本共 2，都有效。", "其二，样本都有效。", &["lost"], "少了数字 2");
+}
+
+#[test]
+fn a_split_points_at_the_piece_that_lost_something() {
+    let old = "本文首先说明样本的来源和抽样办法，调查在三个城市进行。随后讨论平台规则怎样改变骑手的劳动时间 [@smith]。";
+    let new = "本文先说明样本从哪里来、怎样抽样，调查在三个城市进行。\n\n随后讨论平台规则如何改变骑手的劳动时间。";
+    let found = one(old, new).findings;
+    let lost = found.iter().find(|f| f.kind == "lost").unwrap();
+    assert!(lost.line == 3 && lost.message.contains("2 段合起来"), "{found:#?}");
+    let found = one(&old.replace(" [@smith]", "").replace("进行。", "进行 [@smith]。"), new).findings;
+    assert_eq!(found.iter().find(|f| f.kind == "lost").unwrap().line, 1, "{found:#?}");
+}
+
+#[test]
+fn each_kind_in_a_table_has_its_own_line() {
+    let found = after(&[("| 政策 |", "| 政策 [@smith] |"), ("0.231", "0.213"), ("| 样本量 |", "| 样本量 [@nobody] |")]);
+    let line = |kind: &str| found.iter().find(|f| f.kind == kind).unwrap().line;
+    let first = line("cite_added");
+    assert_eq!((found.len(), line("lost"), line("extra")), (3, first + 1, first + 2), "{found:#?}");
+}
