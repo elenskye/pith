@@ -32,6 +32,7 @@
   "errors": [
     { "kind": "invalid_args", "message": "工具参数不合规。", "hint": "请核对报告文件夹名。", "retry": true },
     { "kind": "not_found", "message": "找不到报告文件夹。", "hint": "请核对 Studio/Reports 下的文件夹名。", "retry": true },
+    { "kind": "report_problems", "message": "稿件有问题，这一轮没开。", "hint": "请查阅 details.problems，修正后再开。", "retry": true },
     { "kind": "rejected", "message": "这一轮开不了。", "hint": "请照原因处理。", "retry": true },
     { "kind": "failed", "message": "开送检轮次失败。", "hint": "请检查 Studio 是否可写。", "retry": false }
   ],

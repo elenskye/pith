@@ -36,7 +36,7 @@ pub(in crate::reports) struct Piece {
     pub(in crate::reports) end: usize,
     pub(in crate::reports) row: bool,
     /// 哪一种块
-    pub(in crate::reports) class: u8,
+    pub(in crate::reports) kind: u8,
     /// 行尾的空白不要
     pub(in crate::reports) text: String,
 }
@@ -44,10 +44,10 @@ pub(in crate::reports) struct Piece {
 pub(in crate::reports) fn pieces(md: &str) -> Vec<Piece> {
     let mut out = Vec::new();
     for block in blocks(bare(md)) {
-        let class = block.class();
+        let kind = block.kind();
         match &block.body {
-            Body::Table(rows) => out.extend(rows.iter().map(|(line, _)| Piece { line: *line, end: *line, row: true, class, text: row_text(&block, *line).into() })),
-            _ => out.push(Piece { line: block.line, end: block.end, row: false, class, text: block.raw.lines().map(str::trim_end).collect::<Vec<_>>().join("\n") }),
+            Body::Table(rows) => out.extend(rows.iter().map(|(line, _)| Piece { line: *line, end: *line, row: true, kind, text: row_text(&block, *line).into() })),
+            _ => out.push(Piece { line: block.line, end: block.end, row: false, kind, text: block.raw.lines().map(str::trim_end).collect::<Vec<_>>().join("\n") }),
         }
     }
     out
@@ -200,7 +200,7 @@ impl<'a> Since<'a> {
 
         let aligner = pair.aligner();
         let (all_sent, all_now) = aligner.bodies();
-        let groups = aligner.groups();
+        let groups = pair.in_step().or_else(|| aligner.groups());
         let mut from: Vec<Vec<usize>> = vec![Vec::new(); pair.now.len()];
         let mut swapped = Vec::new();
         let mut gone = Vec::new();

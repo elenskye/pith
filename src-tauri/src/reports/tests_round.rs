@@ -500,6 +500,12 @@ fn lists_that_do_not_fit_are_not_used() {
     skipped("对不上");
     with(&|list| list["marks"][0] = json!({"file": TWO, "line": 5, "end_line": 7}));
     skipped("对不上");
+    // 只和最后一块有一段相交：超出了行数、起止不是块的边界
+    let last = FIRST.lines().count();
+    with(&|list| list["marks"][0] = json!({"file": ONE, "line": last, "end_line": 999}));
+    skipped("对不上");
+    with(&|list| list["marks"][0] = json!({"file": ONE, "line": last - 1, "end_line": last}));
+    skipped("对不上");
     with(&|list| { list.as_object_mut().unwrap().remove("round"); });
     skipped("坏了");
     fs::write(folder.join("marked.json"), good.replace(&sha, &"0".repeat(64))).unwrap();
@@ -867,7 +873,7 @@ fn chapters_the_outline_links_under_rounds_can_be_written() {
     }
     let (tmp, studio, sub) = sent("round-own-chapters");
     let round = start(&tmp, &studio, ask("cnki")).unwrap().name;
-    let own = ["rounds/01.md", "rounds/访谈/02.md", "rounds/访谈/深/03.md"];
+    let own = ["rounds/01.md", "rounds/访谈/02.md", "rounds/访谈/深/03.md", "rounds/访谈/sent/04.md"];
     let links: String = own.iter().map(|file| format!("- [章]({file})\n")).collect();
     edit(&sub.join("大纲.md"), &[("- [文献]", &format!("{links}- [文献]"))]);
     let save = |file: &str| write(&tmp, &studio, &format!("Reports/{SUB}"), file, "# 章\n\n一段。\n", "测试", "test-model");
@@ -883,4 +889,80 @@ fn chapters_the_outline_links_under_rounds_can_be_written() {
     fs::remove_file(sub.join("rounds").join(&round).join("round.json")).unwrap();
     assert!(matches!(save(&kept), Err(Rejected::Refused(_))));
     assert_eq!(fs::read_to_string(sub.join(&kept)).unwrap(), FIRST);
+}
+
+/// 甲章那段改掉了，乙章同时换成一样的字：不把甲的标记给乙
+#[test]
+fn a_mark_never_moves_to_another_chapter() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-other-chapter");
+    let (x, y, z) = ("等待的时间没有报酬，平台也不记录。", "没有单子的时候，骑手只能白白耗着。", "站点的分布和商圈并不重合。");
+    let set = |one: &str, two: &str| {
+        fs::write(sub.join(ONE), format!("# 甲\n\n{one}\n")).unwrap();
+        fs::write(sub.join(TWO), format!("# 乙\n\n{two}\n")).unwrap();
+        sort(&studio).unwrap();
+    };
+    set(x, z);
+    let late = start(&tmp, &studio, ask("fanyu")).unwrap().name;
+    mark(&sub, &late, &[(ONE, x)]);
+    set(y, x);
+    let new = start(&tmp, &studio, ask("cnki")).unwrap().name;
+    mark(&sub, &new, &[]);
+    let used = || check(&studio, SUB).rounds.unwrap().reports.into_iter().find(|used| used.platform == "fanyu").map(|used| (used.marked, used.stale)).unwrap();
+    assert_eq!(used(), (0, 1));
+    fs::write(sub.join(TWO), format!("# 乙\n\n{y}\n")).unwrap();
+    assert_eq!(of(&check(&studio, SUB), "unmarked").len(), 1);
+
+    // 甲章整个换了文件名：还认得
+    let moved = "正文/甲.md";
+    fs::write(sub.join(ONE), format!("# 甲\n\n{x}\n")).unwrap();
+    fs::rename(sub.join(ONE), sub.join(moved)).unwrap();
+    edit(&sub.join("大纲.md"), &[(ONE, moved)]);
+    fs::write(sub.join(TWO), format!("# 乙\n\n{z}\n")).unwrap();
+    sort(&studio).unwrap();
+    let new = start(&tmp, &studio, Ask { date: Some("2026-05-20"), ..ask("cnki") }).unwrap().name;
+    mark(&sub, &new, &[]);
+    assert_eq!(used(), (1, 0));
+}
+
+/// 段数没变就按位置对：标出的段和相邻没标出的段一起重写，各算各的
+#[test]
+fn chapters_with_the_same_shape_are_matched_by_position() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-position");
+    let round = start(&tmp, &studio, ask("cnki")).unwrap().name;
+    mark(&sub, &round, &[(ONE, "三个城市")]);
+    // 标出的第二段改得认不出，没标出的第三段换成它原来的字
+    let two = "本文使用三个城市的访谈资料，讨论平台规则怎样改变骑手的日常安排。";
+    let three = "已有研究多从收入出发，较少注意到等待时间的分配问题 [@b]。";
+    fs::write(sub.join(ONE), FIRST.replace(three, "\u{0}").replace(two, "谁来决定一天怎么过，要看系统怎么派活。").replace('\u{0}', two)).unwrap();
+    let found: Vec<_> = of(&check(&studio, SUB), "unmarked").iter().map(|f| f.line).collect();
+    assert_eq!(found, [line(FIRST, "已有研究")]);
+}
+
+/// 名字被占了就往后数，不顺着链接写到外面
+#[cfg(unix)]
+#[test]
+fn a_taken_name_is_never_written_through() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-taken");
+    let outside = tmp.join("outside");
+    fs::create_dir_all(outside.join("空")).unwrap();
+    fs::create_dir(sub.join("rounds")).unwrap();
+    let name = |n: usize| sub.join(format!("rounds/2026-05-13-cnki-{n}"));
+    std::os::unix::fs::symlink(&outside, name(1)).unwrap();
+    std::os::unix::fs::symlink(tmp.join("没有"), name(2)).unwrap();
+    fs::write(name(3), "占着").unwrap();
+    let out = start(&tmp, &studio, ask("cnki")).unwrap();
+    assert_eq!(out.name, "2026-05-13-cnki-4");
+    assert!(files(&outside).is_empty());
+    assert!(!tmp.join("没有").exists());
+    assert!(log_undo(&tmp, &studio, &out.log_id).unwrap());
+    assert!(outside.join("空").is_dir() && name(1).symlink_metadata().is_ok() && fs::read_to_string(name(3)).unwrap() == "占着");
 }

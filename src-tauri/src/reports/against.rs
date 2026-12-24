@@ -1240,6 +1240,14 @@ impl Block {
         }
     }
 
+    /// 哪一种块，列表、引用、脚注也分开
+    fn kind(&self) -> u8 {
+        match self.body {
+            Body::Prose(prose, _) => 10 + prose as u8,
+            _ => self.class(),
+        }
+    }
+
     fn name(&self) -> &'static str {
         ["段", "个标题", "张表", "张图", "块代码", "个独立公式", "块 HTML"][self.class() as usize]
     }
@@ -1864,6 +1872,12 @@ impl Paired {
         let count = (base.len() + now.len()) as f32;
         let weight = seen.iter().zip(&double).map(|(n, double)| (1.0 + count / n).ln() * if *double { 2.0 } else { 1.0 }).collect();
         Self { base, now, weight }
+    }
+
+    /// 块数一样、每块的种类一样：第几块就对第几块，不找相似的；结构变了是 `None`
+    fn in_step(&self) -> Option<Vec<Group>> {
+        let same = self.base.len() == self.now.len() && self.base.iter().zip(&self.now).all(|(a, b)| a.kind() == b.kind());
+        same.then(|| (0..self.base.len()).map(|at| Group { base: vec![at], now: vec![at], moved: false, doubtful: false }).collect())
     }
 
     fn aligner(&self) -> Aligner<'_> {

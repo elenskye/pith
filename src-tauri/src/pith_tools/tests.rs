@@ -564,6 +564,21 @@ fn report_round_tool_opens_one_and_check_reads_it() {
         "reports": [{"path": "rounds/2026-05-13-cnki-1", "platform": "cnki", "version": 1, "marked": 1, "stale": 0}],
     }));
     assert_eq!(out.data["counts"], json!({"unmarked": 1}), "{}", out.text);
+
+    // 手改过、读回了，写进来的章节有问题：照声明的错误说，带上哪里不对
+    let word = state.studio().root.join(sub).join("抽样报告-submission-v1.docx");
+    let doc = engine_word::Document::open(&fs::read(&word).unwrap()).unwrap();
+    let para = doc.read(&engine_word::read::ReadOptions::ALL).unwrap().paras.into_iter().rfind(|p| !p.plain.is_empty()).unwrap();
+    let changed = engine_word::edit::apply(&doc, &[engine_word::edit::Edit {
+        place: engine_word::edit::In::Body, note: None, id: None, section: None, kind: None,
+        para: para.para, starts_with: para.plain.chars().take(2).collect(), text: "站主改过的一段。".into(),
+    }]).unwrap().bytes;
+    fs::write(&word, changed).unwrap();
+    call("pith_report_readback", &json!({"folder": sub}), &ctx).unwrap();
+    fs::write(state.studio().root.join(sub).join("01.md"), "# 抽样\n\n站主改过的一段 [@没有]。").unwrap();
+    let error = call("pith_report_round", &json!({"folder": sub, "platform": "fanyu", "edited": true}), &ctx).unwrap_err();
+    assert_eq!((error.kind.as_str(), error.retry), ("report_problems", true));
+    assert!(!error.details.unwrap()["problems"].as_array().unwrap().is_empty());
 }
 
 #[test]

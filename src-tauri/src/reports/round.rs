@@ -129,9 +129,12 @@ pub(crate) fn run(
             return refuse(format!("v{version} {date} 在 {} 的这一轮已经开过：Reports/{name}/{DIR}/{folder}，接着用它。真的又送了一次，填 again: true。", ask.platform));
         }
     }
-    let number = last.checked_add(1).ok_or_else(|| Rejected::Refused("轮次编号已用尽。".into()))?;
+    // 名字已经被占了（文件、链接，悬空的也算）就再往后数
+    let (number, round_name) = (last..u64::MAX).map(|n| (n + 1, format!("{date}-{}-{}", ask.platform, n + 1)))
+        .find(|(_, name)| home.join(name).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound))
+        .ok_or_else(|| Rejected::Refused("轮次编号已用尽。".into()))?;
     let round = Round {
-        schema: 1, name: format!("{date}-{}-{number}", ask.platform), at: crate::text::now_iso(), date: date.into(),
+        schema: 1, name: round_name, at: crate::text::now_iso(), date: date.into(),
         platform: ask.platform.into(), number, version, word,
         chapters: texts.iter().map(|(file, text)| Chapter { file: file.clone(), sha256: sha256_hex(text.as_bytes()) }).collect(), filled,
         edited: ask.edited, unordered: !ordered,
@@ -148,6 +151,15 @@ pub(crate) fn run(
         deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default(),
     };
     let log_id = entry.id.clone();
+    // 自己建出来的文件夹才往里写、出错时才收
+    match fs::create_dir(&home) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(Rejected::Failed(format!("建不了 {DIR}/：{e}"))),
+        _ => {}
+    }
+    if let Err(e) = fs::create_dir(&folder) {
+        let _ = fs::remove_dir(&home);
+        return Err(Rejected::Failed(format!("建不了 {DIR}/{}：{e}", round.name)));
+    }
     if let Err(e) = notes::commit_files(data, studio, &dir, &writes, entry, true) {
         // 文件已经收走，剩空的文件夹
         prune(&folder);
@@ -402,9 +414,10 @@ pub(crate) fn undo(data: &Path, studio: &Studio, entry: &notes::LogEntry, round:
     Ok(done)
 }
 
-/// 是不是一轮：缺了 `round.json`、还有 `sent/` 的也算，里面的不让当章节改
-fn is_round(folder: &Path) -> bool {
-    [FILE, SENT].iter().any(|part| folder.join(part).symlink_metadata().is_ok())
+/// `rounds/` 下的这个文件夹是不是一轮：有 `round.json` 的；缺了它，名字是轮次的、还有 `sent/` 的也算
+fn is_round(folder: &Path, name: &str) -> bool {
+    let has = |part: &str| folder.join(part).symlink_metadata().is_ok();
+    has(FILE) || split_name(name).is_some() && has(SENT)
 }
 
 /// `pith_report_write` 往提交稿的 `rounds/` 里写：轮次里只收正好这一层的 `.md`，交回盘上的相对路径。
@@ -420,7 +433,7 @@ pub(super) fn record_file(dir: &Path, file: &str) -> Option<Result<String, Rejec
     let (Some(round), Some(name)) = (parts.next(), parts.next()) else { return None };
     let refuse = |why: String| Some(Err(Rejected::Refused(why)));
     let missing = || refuse(format!("没有 {DIR}/{round} 这一轮：先用 pith_report_round 开，用它交回的名字。"));
-    if !is_round(&root.join(DIR).join(round)) {
+    if !is_round(&root.join(DIR).join(round), round) {
         return linked_chapter(dir, file).ok().map(Ok).or_else(missing);
     }
     if parts.next().is_some() {
@@ -518,7 +531,7 @@ impl Sheet {
             texts.push((file.clone(), text));
         }
         let pieces: Vec<Vec<Piece>> = texts.iter().map(|(_, text)| pieces(text)).collect();
-        let keys = pieces.iter().map(|pieces| pieces.iter().map(|piece| format!("{}{}", piece.class, metrics::rendered(&piece.text, &round.filled))).collect()).collect();
+        let keys = pieces.iter().map(|pieces| pieces.iter().map(|piece| format!("{}{}", piece.kind, metrics::rendered(&piece.text, &round.filled))).collect()).collect();
         Ok(Self { folder: folder.into(), round, texts, pieces, keys })
     }
 
@@ -561,55 +574,69 @@ impl Sheet {
         }
     }
 
-    /// 一条标出的是哪一处。跨了几块、整张表的不收；几块挤在同一行（句子中间的 `$$…$$`）分不开，一起算
+    /// 一条标出的是哪一处：起止要正好是一块（表格是一行）的。几块挤在同一行（句子中间的 `$$…$$`）分不开，一起算
     fn hit(&self, mark: &Mark) -> Option<Vec<Spot>> {
         let at = self.chapter(&mark.file)?;
-        let mut hit: Vec<(usize, &Piece)> = self.pieces[at].iter().enumerate().filter(|(_, piece)| mark.line <= piece.end && piece.line <= mark.end_line).collect();
-        hit.sort_by_key(|(_, piece)| (piece.line, piece.end));
-        let one = hit.windows(2).all(|two| two[1].1.line <= two[0].1.end) && !(mark.line != mark.end_line && hit.iter().any(|(_, piece)| piece.row));
-        (!hit.is_empty() && mark.line <= mark.end_line && one).then(|| hit.into_iter().map(|(n, _)| (at, n)).collect())
+        let pieces = &self.pieces[at];
+        pieces.iter().any(|piece| (piece.line, piece.end) == (mark.line, mark.end_line))
+            .then(|| (0..pieces.len()).filter(|&n| mark.line <= pieces[n].end && pieces[n].line <= mark.end_line).map(|n| (at, n)).collect())
+    }
+
+    /// 两章的结构一样：处数、每处的种类都一样
+    fn in_step(&self, at: usize, other: &Self, there: usize) -> bool {
+        let shape = |pieces: &[Piece]| pieces.iter().map(|piece| (piece.kind, piece.row)).collect::<Vec<_>>();
+        shape(&self.pieces[at]) == shape(&other.pieces[there])
+    }
+
+    /// `at` 这一章和另一份的 `there` 过半是一样的字
+    fn alike(&self, at: usize, other: &Self, there: usize) -> bool {
+        let (here, there) = (&self.keys[at], &other.keys[there]);
+        let mut left: HashMap<&str, usize> = HashMap::new();
+        there.iter().for_each(|key| *left.entry(key).or_default() += 1);
+        let shared = here.iter().filter(|key| left.get_mut(key.as_str()).is_some_and(|n| n.checked_sub(1).map(|less| *n = less).is_some())).count();
+        shared * 2 > here.len().max(there.len())
     }
 }
 
-/// 早先送检版里的一处，在 `to` 里是哪一处：字和填的数都没变、唯一对得上才算
+/// 早先送检版里的一处，在 `to` 里是哪一处：字和填的数都没变才算
 struct Carry<'a> {
     from: &'a Sheet,
     to: &'a Sheet,
-    here: HashMap<&'a str, Vec<Spot>>,
-    there: HashMap<&'a str, Vec<Spot>>,
+    /// `from` 的每一章是 `to` 的哪一章
+    chapters: Vec<Option<usize>>,
 }
 
 impl<'a> Carry<'a> {
     fn new(from: &'a Sheet, to: &'a Sheet) -> Self {
-        let index = |sheet: &'a Sheet| {
-            let mut out: HashMap<&str, Vec<Spot>> = HashMap::new();
-            for (at, keys) in sheet.keys.iter().enumerate() {
-                keys.iter().enumerate().for_each(|(n, key)| out.entry(key).or_default().push((at, n)));
-            }
-            out
+        // 同名的就是它；两边都没有同名的，字过半一样、只有一对才当作换了文件名
+        let only = |sheet: &Sheet, other: &Sheet| (0..sheet.texts.len()).filter(|&at| other.chapter(&sheet.texts[at].0).is_none()).collect::<Vec<_>>();
+        let (old, new) = (only(from, to), only(to, from));
+        let renamed = |at: usize| {
+            let mut there = new.iter().copied().filter(|&there| from.alike(at, to, there));
+            let found = there.next().filter(|_| there.next().is_none())?;
+            (old.iter().filter(|&&other| from.alike(other, to, found)).count() == 1).then_some(found)
         };
-        Self { from, to, here: index(from), there: index(to) }
+        let chapters = (0..from.texts.len()).map(|at| to.chapter(&from.texts[at].0).or_else(|| renamed(at))).collect();
+        Self { from, to, chapters }
     }
 
-    /// 像在哪几样上：同一章、前一处、后一处
-    fn alike(&self, a: Spot, b: Spot) -> [bool; 3] {
-        let (here, there) = (&self.from.keys[a.0], &self.to.keys[b.0]);
-        let before = |keys: &'a [String], n: usize| n.checked_sub(1).map(|n| keys[n].as_str());
-        let after = |keys: &'a [String], n: usize| keys.get(n + 1).map(String::as_str);
-        [self.from.texts[a.0].0 == self.to.texts[b.0].0, before(here, a.1) == before(there, b.1), after(here, a.1) == after(there, b.1)]
-    }
-
-    fn find(&self, spot: Spot) -> Option<Spot> {
-        let key = self.from.keys[spot.0][spot.1].as_str();
-        // 整章没动：原地
-        if let Some(at) = self.to.chapter(&self.from.texts[spot.0].0).filter(|&at| self.to.keys[at] == self.from.keys[spot.0]) {
-            return Some((at, spot.1));
+    fn find(&self, (at, n): Spot) -> Option<Spot> {
+        let there = self.chapters[at]?;
+        let (old, new) = (&self.from.keys[at], &self.to.keys[there]);
+        if self.from.in_step(at, self.to, there) {
+            return (old[n] == new[n]).then_some((there, n));
         }
-        let (here, there) = (&self.here[key], self.there.get(key)?);
-        // 样样不差、至少一样更像，才分得清
-        let beats = |a: [bool; 3], b: [bool; 3]| a != b && a.iter().zip(b).all(|(a, b)| *a >= b);
-        let found = *there.iter().find(|&&at| there.iter().all(|&other| other == at || beats(self.alike(spot, at), self.alike(spot, other))))?;
-        here.iter().all(|&other| other == spot || beats(self.alike(spot, found), self.alike(other, found))).then_some(found)
+        // 结构变了：同一章里唯一对得上的。一样的有几处就看前后，样样不差、至少一样更像才分得清
+        let near = |keys: &'a [String], n: usize| [n.checked_sub(1).map(|n| keys[n].as_str()), keys.get(n + 1).map(String::as_str)];
+        let like = |a: usize, b: usize| {
+            let (a, b) = (near(old, a), near(new, b));
+            [a[0] == b[0], a[1] == b[1]]
+        };
+        let beats = |a: [bool; 2], b: [bool; 2]| a != b && a.iter().zip(b).all(|(a, b)| *a >= b);
+        let same = |keys: &[String]| (0..keys.len()).filter(|&at| keys[at] == old[n]).collect::<Vec<_>>();
+        let (here, places) = (same(old), same(new));
+        let found = *places.iter().find(|&&at| places.iter().all(|&other| other == at || beats(like(n, at), like(n, other))))?;
+        here.iter().all(|&other| other == n || beats(like(n, found), like(other, found))).then_some((there, found))
     }
 }
 
@@ -617,16 +644,14 @@ impl<'a> Carry<'a> {
 fn newest(home: &Path, folders: Vec<String>) -> Result<Vec<Sheet>, String> {
     let mut last: BTreeMap<String, (u64, String)> = BTreeMap::new();
     let mut odd = Vec::new();
-    for folder in folders {
-        let has = |part: &str| home.join(&folder).join(part).symlink_metadata().is_ok();
+    for folder in folders.into_iter().filter(|folder| is_round(&home.join(folder), folder)) {
         match split_name(&folder).map(|(platform, number)| (platform.to_string(), number)) {
-            Some((platform, number)) if has(FILE) || has(SENT) => {
+            Some((platform, number)) => {
                 if last.get(&platform).is_none_or(|(other, _)| number >= *other) {
                     last.insert(platform, (number, folder));
                 }
             }
-            None if has(FILE) => odd.push(folder),
-            _ => {}
+            None => odd.push(folder),
         }
     }
     // 名字改过的照 `round.json` 认是第几轮
