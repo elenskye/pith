@@ -121,7 +121,7 @@ fn each_protected_item_points_at_its_own_paragraph() {
     // 多出来的
     only(&[("并没有主导", "并没有在 95% 的情形下主导")], "extra", "进一步加", &["多了数字 95%"]);
     only(&[("更加明显", "更加明显（{{m:jobs.part}}）")], "extra", "机制检验", &["多了占位符"]);
-    only(&[("更加明显", "更加明显 [@nobody]")], "extra", "机制检验", &["[@nobody]", "参考文献.md 里没有"]);
+    only(&[("更加明显", "更加明显 [@nobody]")], "extra", "机制检验", &["[@nobody]", "参考文献.md 里还没有"]);
     only(&[("更加明显", "更加明显 [@wang2020]")], "cite_added", "机制检验", &["[@wang2020]", "终稿"]);
     // 少的、多的合成一条
     only(&[("0.053", "0.058"), ("[@li_2019; @smith]", "[@smith]"), ("主导", "在 3 个方面主导")], "lost", "进一步加", &["0.053", "[@li_2019]", "0.058、3"]);
@@ -222,7 +222,7 @@ fn paragraphs_must_pair_up() {
     // 换成了完全不相干的一段
     let found = after(&[("机制检验表明，政策主要通过降低搜寻成本起作用，调节效应在东部地区更加明显，数据处理脚本见 `scripts/clean.R`。",
         "未来可以沿着这个方向收集更多访谈材料，从劳动者自身的角度理解平台规则怎样改变他们的生活。")]);
-    assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), ["paragraph", "paragraph"], "{found:#?}");
+    assert!(found.len() == 1 && found[0].kind == "lost" && found[0].message.contains("调节效应"), "{found:#?}");
     // 开头少一段
     let found = one("甲段说明研究的背景。\n\n乙段说明数据的来源。", "乙段说明数据的来源。").findings;
     assert!(found.len() == 1 && found[0].line == 0 && found[0].message.starts_with("开头少了一段"), "{found:?}");
@@ -437,7 +437,7 @@ fn a_long_chapter_stays_quick() {
     let start = std::time::Instant::now();
     let found = one(&old, &new).findings;
     let took = start.elapsed();
-    assert!(found.iter().all(|f| f.message.contains("参考文献.md 里没有") || f.kind != "paragraph"), "{found:#?}");
+    assert!(found.iter().all(|f| f.kind != "paragraph"), "{found:#?}");
     assert!(took.as_secs() < 10, "{took:?}");
 }
 
@@ -518,4 +518,133 @@ fn spoken_shares_compare_by_value() {
         let found = one(old, new).findings;
         assert!(found.len() == 1 && found[0].kind == "lost" && found[0].message.contains(words), "{old} → {new}：{found:#?}");
     }
+}
+
+/// 报了几条、都是哪种、第一条里有没有这几个字
+#[track_caller]
+fn told(old: &str, new: &str, kinds: &[&str], words: &str) {
+    let found = one(old, new).findings;
+    assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), kinds, "{old} → {new}：{found:#?}");
+    assert!(found.iter().any(|f| f.message.contains(words)), "「{words}」 {old} → {new}：{found:#?}");
+}
+
+#[test]
+fn spoken_numbers_are_read_whole() {
+    told("共 3 个样本。", "共三十个样本。", &["lost"], "少了数字 3");
+    told("共 3 个样本。", "共十三个样本。", &["lost"], "少了数字 3");
+    told("共 30 个样本。", "共三十多个样本。", &["lost"], "少了数字 30");
+    told("共 100 个样本。", "共数百个样本。", &["lost"], "少了数字 100");
+    told("共 3 个样本，三个地区。", "共有样本，三类地区。", &["lost"], "少了数字 3");
+    told("持续 3 年。", "持续三个月。", &["lost"], "少了数字 3");
+    quiet("共 30 多个样本。", "样本有三十多个。");
+    quiet("共 1200 个样本。", "共一千二百个样本。");
+    quiet("一方面，取 1 组样本。", "取一组样本。");
+}
+
+#[test]
+fn split_digits_join_only_when_they_touch() {
+    told("共 1200 人。", "共 1 组，200 人。", &["lost"], "1200");
+    told("共 12345 人。", "共 12 人和 345 人。", &["lost"], "12345");
+    told("共 12345 人。", "共 12、345 人。", &["lost"], "12345");
+    quiet("共 1234567 人。", "共 1 234 567 人。");
+    quiet("共 12，345 人。", "共 12345 人。");
+}
+
+#[test]
+fn signs_beside_range_marks() {
+    told("区间为 -5--3。", "区间为 -5-3。", &["lost"], "-3");
+    told("区间为 -5%–-3%。", "区间为 -5%–3%。", &["lost"], "-3%");
+    told("系数依次是 0.3 -0.5。", "系数依次是 0.3 0.5。", &["lost"], "-0.5");
+    quiet("区间为 -5--3。", "区间为 −5~−3。");
+    quiet("提高 3-5%。", "提高 3 -5%。");
+    quiet("提高 3 -5%。", "提高 3 至 5%。");
+    quiet("见第 3--5 页。", "见第 3-5 页。");
+}
+
+#[test]
+fn footnotes_pair_by_label() {
+    told("甲[^a]，乙[^b]。\n\n[^a]: 10 人\n\n[^b]: 20 人", "甲[^a]，乙[^b]。\n\n[^b]: 10 人\n\n[^a]: 20 人", &["lost", "lost"], "10 成了 20");
+    // 只是先后换了，排出来一样
+    quiet("甲[^a]，乙[^b]。\n\n[^a]: 10 人\n\n[^b]: 20 人", "甲[^a]，乙[^b]。\n\n[^b]: 20 人\n\n[^a]: 10 人");
+    told("甲[^a]。\n\n[^a]: 见某书。\n\n[^b]: 见另一本书。", "甲[^a]。\n\n[^a]: 见某书。", &["paragraph"], "见另一本书");
+}
+
+#[test]
+fn overlapping_terms_are_checked_one_by_one() {
+    let terms = ["平台经济".to_string(), "经济增长".to_string()];
+    let run = |old: &str, new: &str| {
+        let side = |md| Side { outline: None, references: None, chapters: vec![("03.md", md)] };
+        compare(&side(old), &side(new), &terms).findings
+    };
+    let found = run("平台经济增长很快。", "平台经济放缓了。");
+    assert!(found.len() == 1 && found[0].message.contains("少了术语「经济增长」"), "{found:#?}");
+    assert!(run("平台经济增长很快。", "平台经济带动了经济增长。").is_empty());
+}
+
+#[test]
+fn markup_inside_an_item_breaks_it() {
+    // 排版只认连着的一段原文
+    told("甲乙 [@smith]。", "甲乙 [@**smith**]。", &["lost"], "少了引用 [@smith]");
+    told("甲乙 [@smith]。", "甲乙 [\\@smith]。", &["lost"], "少了引用 [@smith]");
+    told("为 {{m:n}}。", "为 {{**m**:n}}。", &["lost"], "少了占位符 {{m:n}}");
+    told("![图一 [@smith]](a.png)", "![图一 [@*smith*]](a.png)", &["lost"], "少了引用 [@smith]");
+    quiet("甲乙 [@smith]，为 {{m:a_b}}。", "甲乙 **[@smith]**，为 *{{m:a_b}}*。");
+    // 前半截拆坏了，不连累后面那处
+    quiet("甲 [@**x** 乙 [@smith]。", "乙 [@**x** 甲 [@smith]。");
+}
+
+#[test]
+fn identical_paragraphs_pair_first() {
+    told("甲乙甲。\n\n乙甲乙。", "乙甲乙。\n\n甲乙甲。", &["paragraph"], "位置变了");
+    // 没动的那段挪到了改写过的前面：只说一次位置变了
+    let (a, b) = (REWRITES[0], REWRITES[12]);
+    let still = "这一句前后都一样。";
+    let refs = rewrite(&[a.0, b.0, still], &[still, a.1, b.1]);
+    assert!(refs.len() == 1 && refs[0].message.contains("位置变了"), "{refs:#?}");
+}
+
+#[test]
+fn a_lone_rewrite_between_anchors_is_compared() {
+    let old = "前面一段没有动过。\n\n受访者普遍认为收入波动较大，因此倾向于同时从事两份以上的工作，占平台用工的多数。\n\n后面一段也没有动过。";
+    let new = "前面一段没有动过。\n\n赚多赚少每个月不一样，很多人索性兼职，好让日子过得稳当些。\n\n后面一段也没有动过。";
+    // 保护项丢了：照丢了的报
+    told(old, new, &["lost"], "平台用工");
+    // 没有保护项可比（也可能是删一段、加一段无关的）：不算错，提醒看一眼
+    let out = one(&old.replace("平台用工", "其中"), new);
+    assert!(out.findings.is_empty(), "{:#?}", out.findings);
+    assert!(out.notices.len() == 1 && out.notices[0].contains("第 3 行"), "{:?}", out.notices);
+    // 在开头、结尾也一样
+    let tail = |md: &str| md.split_once("\n\n").unwrap().1.to_string();
+    told(&tail(old), &tail(new), &["lost"], "平台用工");
+    // 旁边还少了一段，或邻居自己也对不稳：说不准谁对谁，照旧报
+    let more = old.replace("后面一段", "中间另有一段讲抽样的办法，和前后两段的意思都不一样。\n\n后面一段");
+    assert!(one(&more, new).findings.iter().any(|f| f.kind == "paragraph"));
+}
+
+#[test]
+fn unlisted_citations_ask_for_an_entry() {
+    fn side<'a>(references: &'a str, md: &'a str) -> Side<'a> {
+        Side { outline: None, references: Some(references), chapters: vec![("03.md", md)] }
+    }
+    for refs in [REFS.to_string(), format!("{REFS}\n[@fresh]\n")] {
+        let found = compare(&side(REFS, "甲乙丙丁。"), &side(&refs, "甲乙丙丁 [@fresh]。"), &[]).findings;
+        assert!(found.len() == 1 && found[0].kind == "extra", "{found:#?}");
+        assert!(found[0].message.contains("先补著录") && !found[0].message.contains("删掉"), "{found:#?}");
+    }
+}
+
+#[test]
+fn oversized_input_ends_soon_and_says_so() {
+    let many = |n: usize, word: &str| (0..n).map(|i| format!("{word}{i}。")).collect::<Vec<_>>().join("\n\n");
+    let start = std::time::Instant::now();
+    let found = one(&many(20_000, "甲"), &many(10_000, "乙")).findings;
+    assert!(found.len() == 1 && found[0].kind == "paragraph" && found[0].message.contains("20000"), "{:#?}", &found[..found.len().min(3)]);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    // 一段里几万个比较号
+    let start = std::time::Instant::now();
+    let line = |sign: &str| (0..20_000).map(|i| format!("p{sign}{i}")).collect::<Vec<_>>().join("，");
+    let found = one(&line("<"), &line(">")).findings;
+    assert_eq!((found.len(), found[0].kind), (1, "lost"));
+    assert_eq!(one(&line("<"), &(20_000..40_000).map(|i| format!("p<{i}")).collect::<Vec<_>>().join("，")).findings.len(), 1);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
