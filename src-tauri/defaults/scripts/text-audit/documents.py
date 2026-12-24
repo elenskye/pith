@@ -5,6 +5,8 @@ import bisect
 import os
 import re
 
+INTERFACE = 1
+
 
 class AuditError(Exception):
     """给用的人看的一句话。"""
@@ -97,7 +99,7 @@ class Document:
         for m in re.finditer("\n", text):
             self.starts.append(m.end())
         self.skipped = []
-        self.images = []  # 单独成段的图：没有正文，图题在 Word 里看得见
+        self.others = []  # 没有正文的块：单独成段的图（图题在 Word 里看得见）、公式、代码
         self.blocks = _markdown(self) if markdown else _plain(self)
         self.block_starts = [b.start for b in self.blocks]
         number = 0
@@ -165,6 +167,13 @@ def _mask(raw, prefix):
     return scan
 
 
+def _formulas(raw):
+    """一段里的 `$$…$$` 各在哪；代码、注释里的和转义的不算。"""
+    if "$$" not in raw:
+        return []
+    return list(_pairs(hide(raw, LITERAL[:2]).replace("\\$", HIDDEN * 2), "$$", "$$"))
+
+
 PREFIX = {
     "heading": re.compile(r"\A {0,3}#{1,6}|\s#+\s*\Z"),
     "quote": re.compile(r"^ {0,3}(?:>[ \t]?)+", re.MULTILINE),
@@ -180,17 +189,40 @@ def _markdown(doc):
     references = None  # (标题的级, 哪一行起)
     items = []  # 正在哪几层列表里：每层的正文从第几列起
 
+    def put(kind, start, end, masked):
+        if masked.strip(HIDDEN + " \t\r\n"):
+            blocks.append(Block(kind, start, end, masked))
+        elif "![" in doc.text[start:end]:
+            other("image", start, end)
+
+    def other(kind, start, end):
+        if references is None:
+            doc.others.append(Block(kind, start, end, HIDDEN * (end - start)))
+
     def close():
         if open_block:
             kind, first, last = open_block
             if references is None:
-                start, end = doc.starts[first], doc.starts[last - 1] + len(lines[last - 1])
-                masked = _mask(doc.text[start:end], PREFIX.get(kind))
-                if masked.strip(HIDDEN + " \t\r\n"):
-                    blocks.append(Block(kind, start, end, masked))
-                elif "![" in doc.text[start:end]:
-                    doc.images.append(Block("image", start, end, masked))
+                start, end = doc.starts[first], ending(last)
+                raw = doc.text[start:end]
+                masked = _mask(raw, PREFIX.get(kind))
+                formulas = _formulas(raw) if kind not in ("table", "heading") else []
+                at = 0
+                for a, b in [*formulas, (len(raw), len(raw))] if formulas else []:
+                    # 夹在公式前后的字各成一段
+                    low, high = at + len(raw[at:a]) - len(raw[at:a].lstrip()), at + len(raw[at:a].rstrip())
+                    if low < high:
+                        put(kind, start + low, start + high, masked[low:high])
+                    if a < b:
+                        other("formula", start + a, start + b)
+                    at = b
+                if not formulas:
+                    put(kind, start, end, masked)
             open_block.clear()
+
+    def ending(last):
+        """第 last 行（从 1 起）的末尾。"""
+        return doc.starts[last - 1] + len(lines[last - 1])
 
     def until(i, done):
         """从第 i 行往下找第一行 `done` 的，交回它的下一行；没有就到文件末尾。"""
@@ -224,7 +256,7 @@ def _markdown(doc):
         fence = FENCE.match(inside)
         if fence and indent - base < 4 and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
             close()
-            mark = fence.group(1)
+            mark, first = fence.group(1), i
             i += 1
             while i < len(lines):
                 s = lines[i].strip()
@@ -233,10 +265,12 @@ def _markdown(doc):
                 i += 1
                 if set(s) == {mark[0]} and len(s) >= len(mark):
                     break
+            other("code", doc.starts[first], ending(i))
             continue
         if bare.startswith("$$") and bare.count("$$") == 1:
             close()
-            i = until(i + 1, lambda s: "$$" in s)
+            first, i = i, until(i + 1, lambda s: "$$" in s)
+            other("formula", doc.starts[first], ending(i))
             continue
         if bare.startswith("\\[") and "\\]" not in bare:
             close()
@@ -285,12 +319,21 @@ def _markdown(doc):
             continue
         kind = ("quote" if QUOTE.match(line) else "list" if item
                 else "note" if FOOTNOTE.match(line) else "table" if TABLE.match(line) else "text")
+        if kind == "quote":
+            quoted = PREFIX["quote"].sub("", line, 1)
+            if not quoted.strip():
+                close()  # 只有 `>` 的行：前后是两段
+                i += 1
+                continue
+            if ITEM.match(quoted):
+                close()
         joins = open_block and (kind == "text" or (kind == open_block[0] and kind in ("quote", "table")))
         if joins:
             open_block[2] = i + 1
         else:
             close()
-            open_block[:] = [kind, i, i + 1]
+            # 一条里另起的段也算列表的
+            open_block[:] = ["list" if kind == "text" and items else kind, i, i + 1]
         i += 1
     close()
     if references:

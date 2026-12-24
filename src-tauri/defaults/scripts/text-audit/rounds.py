@@ -12,6 +12,8 @@ import documents
 from documents import HIDDEN, AuditError
 from overlap import IS_CHARACTER, TOKEN, WORD, character_table, fold_word
 
+INTERFACE = 1
+
 SCHEMA = 1
 PLATFORMS = {"cnki": "知网查重", "fanyu": "学校 AIGC 系统"}
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
@@ -33,8 +35,29 @@ def load_json(path, what):
             return json.load(f)
     except OSError as e:
         raise AuditError(f"读不了{what} {path}：{e.strerror}。")
-    except ValueError:
+    except (ValueError, RecursionError):
         raise AuditError(f"{what}不是完整的 JSON：{path}")
+
+
+def shaped(value, shape):
+    """值是不是这个样子。`{键: 样子}`（键后面带 `?` 的可以没有）、`[每一项的样子]`、`(几样都行)`、类型、None。"""
+    if isinstance(shape, dict):
+        return isinstance(value, dict) and all(
+            shaped(value[key.rstrip("?")], inner) if key.rstrip("?") in value else key.endswith("?")
+            for key, inner in shape.items())
+    if isinstance(shape, list):
+        return isinstance(value, list) and all(shaped(v, shape[0]) for v in value)
+    if isinstance(shape, tuple):
+        return any(shaped(value, one) for one in shape)
+    if shape is None:
+        return value is None
+    # True 也是 int 的一种
+    return isinstance(value, shape) and (shape is bool or not isinstance(value, bool))
+
+
+def texts(value):
+    """字串到字串的一张表。"""
+    return isinstance(value, dict) and all(isinstance(v, str) for v in value.values())
 
 
 def sha256(path):
@@ -45,30 +68,34 @@ def sha256(path):
         raise AuditError(f"读不了 {path}：{e.strerror}。")
 
 
+ROUND = {"schema": int, "name": str, "at": str, "date": str, "platform": str, "number": int, "version": int,
+         "chapters": [{"file": str, "sha256": str}], "filled": dict}
+
+
+def read_round(folder):
+    """round.json 的内容，样子核过。"""
+    path = os.path.join(folder, "round.json")
+    if not os.path.isfile(path):
+        raise AuditError(f"不是轮次文件夹（没有 round.json）：{folder}。先用 pith_report_round 开一轮。")
+    data = load_json(path, "轮次说明")
+    if shaped(data, {"schema": int}) and data["schema"] != SCHEMA:
+        raise AuditError(f"round.json 是第 {data['schema']} 版的格式，这份脚本只认第 {SCHEMA} 版。")
+    if not shaped(data, ROUND) or not texts(data["filled"]):
+        raise AuditError(f"round.json 缺了东西或写坏了：{path}")
+    return data
+
+
 class Round:
     def __init__(self, folder):
         if not os.path.isdir(folder):
             raise AuditError(f"找不到轮次文件夹：{folder}")
-        path = os.path.join(folder, "round.json")
-        if not os.path.isfile(path):
-            raise AuditError(f"不是轮次文件夹（没有 round.json）：{folder}。先用 pith_report_round 开一轮。")
-        data = load_json(path, "轮次说明")
+        data = read_round(folder)
         self.folder = folder
-        try:
-            if data["schema"] != SCHEMA:
-                raise AuditError(f"round.json 是第 {data['schema']} 版的格式，这份脚本只认第 {SCHEMA} 版。")
-            self.name, self.platform, self.date = data["name"], data["platform"], data["date"]
-            self.number, self.version = data["number"], data["version"]
-            self.filled = dict(data.get("filled") or {})
-            chapters = [(c["file"], c["sha256"]) for c in data["chapters"]]
-            if not all(isinstance(x, str) for c in chapters for x in c) or not all(
-                    isinstance(x, str) for x in (self.name, self.platform, self.date, *self.filled.values())):
-                raise TypeError
-        except (KeyError, TypeError, ValueError):
-            raise AuditError(f"round.json 缺了东西或写坏了：{path}")
-        self.chapters = dict(chapters)
+        self.name, self.platform, self.date, self.at = data["name"], data["platform"], data["date"], data["at"]
+        self.number, self.version, self.filled = data["number"], data["version"], data["filled"]
+        self.chapters = {c["file"]: c["sha256"] for c in data["chapters"]}
         self.docs = []
-        for file, expected in chapters:
+        for file, expected in self.chapters.items():
             if os.path.isabs(file) or ".." in file.split("/"):
                 raise AuditError(f"round.json 里的章节路径不对：{file}")
             sent = os.path.join(folder, "sent", *file.split("/"))
@@ -78,6 +105,10 @@ class Round:
             doc.name = file
             self.docs.append(doc)
 
+    def same_text(self, data):
+        """另一轮（round.json 的内容）送的是不是同一份字。"""
+        return {c["file"]: c["sha256"] for c in data["chapters"]} == self.chapters and data["filled"] == self.filled
+
     def path(self, name):
         return os.path.join(self.folder, name)
 
@@ -85,13 +116,12 @@ class Round:
         return PLACEHOLDER.sub(lambda m: lookup(self.filled, m.group(1)) or m.group(), text)
 
     def save(self, name, result):
-        """整份写好才换上去；半路失败不留东西，原来那份也还在。"""
+        """整份写好才换上去；半路失败不留东西，原来那份也还在。`result` 是字串的照写，别的存成 JSON。"""
         target, temporary = self.path(name), None
         try:
             handle, temporary = tempfile.mkstemp(prefix=f".{name}-", suffix=".tmp", dir=self.folder)
-            with os.fdopen(handle, "w", encoding="utf-8") as f:
-                json.dump(result, f, ensure_ascii=False, indent=1)
-                f.write("\n")
+            with os.fdopen(handle, "w", encoding="utf-8", errors="backslashreplace") as f:
+                f.write(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=1) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
             os.chmod(temporary, 0o644)
@@ -111,14 +141,14 @@ def lookup(filled, inner):
 
 
 def blocks(doc):
-    """正文各段，加上单独成段的图（图题也会被标）。"""
-    return sorted(doc.blocks + doc.images, key=lambda b: b.start)
+    """文件里的每一块：正文各段，加上单独成段的图、公式、代码。块的边界和 Pith 核对时用的一样。"""
+    return sorted(doc.blocks + doc.others, key=lambda b: b.start)
 
 
 class Flat:
     """几份稿子接成一串字：去掉记号，占位符换成填出来的样子，看不出写成什么的地方留一个 GAP。
 
-    一格一个字，`spans[i]` 是它在哪份文件的哪几个字。
+    一格一个字，`starts[i]`、`ends[i]` 是它在文件里的哪几个字；`seen` 和 `text` 一样长，字没有归一。
     """
 
     def __init__(self, docs, filled=None):
@@ -127,16 +157,19 @@ class Flat:
         self.blocks = []  # (第几份文件, 段)
         self.first = []  # 每段从第几格起
         self.starts, self.ends = array.array("I"), array.array("I")
-        out = []
+        out, self.seen = [], []
         for number, doc in enumerate(docs):
             for block in blocks(doc):
+                if block.kind in ("formula", "code"):
+                    continue  # 看不出在报告里是什么字
                 self._add(out, BREAK, block.start, block.start)
                 self.blocks.append((number, block))
                 self.first.append(len(self.starts))
                 self._block(out, doc.text[block.start:block.end], block)
-        self.text = "".join(out)
+        self.text, self.seen = "".join(out), "".join(self.seen)
 
-    def _add(self, out, chars, start, end, each=False):
+    def _add(self, out, chars, start, end, each=False, seen=None):
+        self.seen.append(chars if seen is None else seen)
         for i, char in enumerate(chars):
             out.append(char)
             self.starts.append(start + i if each else start)
@@ -150,14 +183,14 @@ class Flat:
                 shown = normalize(raw[a:b], self.table)
                 if block.kind == "table":
                     shown = TABLE_RULE.sub(lambda r: " " * len(r.group()), shown).replace("|", GAP)
-                self._add(out, shown, block.start + a, 0, each=True)
+                self._add(out, shown, block.start + a, 0, each=True, seen=raw[a:b])
                 continue
             if literal is None:
                 literal = documents.hide(raw, documents.LITERAL)
             at = a
             for low, high, text, each in self._shown(literal, raw, a, b):
                 self._hidden(out, raw, block.start, at, low)
-                self._add(out, normalize(text, self.table), block.start + low, block.start + high, each)
+                self._add(out, normalize(text, self.table), block.start + low, block.start + high, each, seen=text)
                 at = high
             self._hidden(out, raw, block.start, at, b)
 
@@ -181,6 +214,10 @@ class Flat:
     def block_at(self, i):
         """第 i 格在第几段。"""
         return bisect.bisect_right(self.first, i) - 1
+
+    def shown(self, a, b):
+        """第 a 到第 b 格在 Word 里看得见的字，没有归一。"""
+        return "".join(" " if n in (GAP, BREAK, " ") else c for n, c in zip(self.text[a:b], self.seen[a:b]))
 
     def raw(self, a, b):
         """第 a 到第 b 格（同一段里）在原文件里的样子。"""
@@ -213,7 +250,3 @@ class Units:
                 self.ends.append(b)
         self.text = "".join(parts)
 
-
-def visible(text):
-    """看得见的字有几个。"""
-    return sum(1 for c in text if not c.isspace() and c not in (GAP, BREAK, HIDDEN))
