@@ -1460,6 +1460,24 @@ fn blocks(md: &str) -> Vec<Block> {
     out
 }
 
+/// 切出来的块：起止行和种类，照行号排
+#[cfg(test)]
+pub(super) fn outline_of(md: &str) -> Vec<(usize, usize, &'static str)> {
+    let mut out: Vec<_> = blocks(bare(md)).iter().map(|block| (block.line, block.end, match &block.body {
+        Body::Prose(Prose::Item, _) => "list",
+        Body::Prose(Prose::Quote, _) => "quote",
+        Body::Prose(..) => "text",
+        Body::Heading(..) => "heading",
+        Body::Table(_) => "table",
+        Body::Picture(..) => "image",
+        Body::Code(_) => "code",
+        Body::Math(_) => "formula",
+        Body::Html(_) => "html",
+    })).collect();
+    out.sort_by_key(|(line, ..)| *line);
+    out
+}
+
 // ---------- 对齐 ----------
 
 /// 汉字两两成组，西文按词

@@ -780,3 +780,14 @@ fn regrouped_numbers_keep_their_unit_and_sign() {
     // 拼掉的几截不再和别处一样的数搅在一起
     quiet("甲组 345 人，共 12345 元。", "甲组 345 人，共 12 345 元。");
 }
+
+/// 块的边界和 `text_audit.py` 共用一份：它写的行号要落在这里切出来的块上
+#[test]
+fn blocks_fall_where_the_shared_cases_say() {
+    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../tests/text_audit/blocks.json")).unwrap();
+    assert!(cases.len() >= 15);
+    for case in &cases {
+        let cut = super::against::outline_of(case["markdown"].as_str().unwrap());
+        assert_eq!(serde_json::json!(cut), case["blocks"], "{}", case["name"]);
+    }
+}
