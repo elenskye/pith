@@ -761,13 +761,11 @@ mod tests {
             on_startup(&c, &data);
             assert!(import.is_dir() && duplicate.is_dir() && write.is_dir(), "写锁有人拿着时不清");
         }
-        // 进程里的写锁是全局的，别的测试正写着时再来一次
+        // 进程里的写锁是全局的：排队等到别的测试写完，放开就试；被抢先了再来一次
         let cleared = (0..200).any(|_| {
+            drop(crate::notes::WriteGuard::take(&s).unwrap());
             on_startup(&c, &data);
-            !import.exists() || {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                false
-            }
+            !import.exists()
         });
         assert!(cleared && !duplicate.exists() && !write.exists());
     }
