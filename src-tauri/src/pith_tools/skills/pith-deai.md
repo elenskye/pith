@@ -28,7 +28,7 @@ AIGC 检测多是把整段文字交给神经网络分类器打分，各家算法
 
 ## 建提交稿
 
-先看 `Reports/<报告名>-submission/` 在不在。在，就接着用它，直接到「定位」：终稿不再排版、不再改，也不另建。不在，才照下面建。
+先看 `Reports/<报告名>-submission/` 在不在。在，先调 `pith_report_check`，`folder` 填它：第一行说「对照 Reports/<报告名>」的才是这份终稿的提交稿，接着用，直接到「定位」，终稿不再排版、不再改；没有这一行、写的是别的报告、说基准坏了的，停下来告诉站主，不往里改。它提醒 Word 改过还没读回的，先读回、写进对应的 Markdown。不在，才照下面建。
 
 1. **终稿先收尾**：站主改过 Word 的先用 `pith_report_readback` 读回、写进 Markdown，再调 `pith_report_check` 核对。不用为这个重排终稿。
 2. **写术语**：在终稿 `大纲.md` 的 YAML 头里加 `术语`，列出改写时不许动的词：专业术语、变量名、机构名、法规名、固定说法。你先提一份，站主过目再写进去。要在建提交稿之前写好，建完再改，核对会报出来。
@@ -50,7 +50,7 @@ cd <Studio 文件夹>/Reports/<报告名>-submission
 python3 ../../Scripts/text-audit/text_audit.py style 01-绪论.md 02-文献综述.md
 ```
 
-- Studio 默认在 `~/Documents/Studio`，站主可能挪过，先认准再跑。照 `大纲.md` 逐个列各章文件，不写 `0*.md`。报哪几类、字段是什么见 `Scripts/text-audit/README.md`。
+- Studio 默认在 `~/Documents/Studio`，站主可能挪过，先认准再跑。照 `大纲.md` 逐个列各章文件，不写 `0*.md`。报哪几类、字段是什么见 `Scripts/text-audit/README.md`。默认只列前一批：`listed` 比 `total` 少就加大 `--limit`，或一章一章跑，列全了再看。
 - 它只列位置，不判断是不是 AI 写的。报出来的逐处看，写得对的留着；报得多不等于检测分数高。
 
 跑不了命令的：用 `pith_read` 一章一章读完，套话和句式都在读到的文字里找。

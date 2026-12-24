@@ -24,7 +24,7 @@ icon: scissors
 
 ## 建提交稿
 
-先看 `Reports/<报告名>-submission/` 在不在。在，就接着用它，直接到「定位」：终稿不再排版、不再改，也不另建。不在，才照下面建。
+先看 `Reports/<报告名>-submission/` 在不在。在，先调 `pith_report_check`，`folder` 填它：第一行说「对照 Reports/<报告名>」的才是这份终稿的提交稿，接着用，直接到「定位」，终稿不再排版、不再改；没有这一行、写的是别的报告、说基准坏了的，停下来告诉站主，不往里改。它提醒 Word 改过还没读回的，先读回、写进对应的 Markdown。不在，才照下面建。
 
 1. **终稿先收尾**：站主改过 Word 的先用 `pith_report_readback` 读回、写进 Markdown，再调 `pith_report_check` 核对。不用为这个重排终稿。这时就看得出的缺引用、缺引号、缺页码，请站主同意后先在终稿补好。
 2. **写术语**：在终稿 `大纲.md` 的 YAML 头里加 `术语`，列出改写时不许动的词：专业术语、变量名、机构名、法规名、固定说法。你先提一份，站主过目再写进去。要在建提交稿之前写好，建完再改，核对会报出来。
@@ -48,7 +48,7 @@ cd <Studio 文件夹>/Reports/<报告名>-submission
 python3 ../../Scripts/text-audit/text_audit.py overlap 01-绪论.md 02-文献综述.md --against <旧稿或原文，文件、文件夹都行>
 ```
 
-- Studio 默认在 `~/Documents/Studio`，站主可能挪过，先认准再跑。照 `大纲.md` 逐个列各章文件，不写 `0*.md`。参数和结果的字段见 `Scripts/text-audit/README.md`。
+- Studio 默认在 `~/Documents/Studio`，站主可能挪过，先认准再跑。照 `大纲.md` 逐个列各章文件，不写 `0*.md`。参数和结果的字段见 `Scripts/text-audit/README.md`。默认只列前一批：`listed` 比 `total` 少就加大 `--limit`，或一章一章跑，列全了再看。
 - 中文默认连着 13 个字算一处，英文 8 个词，用 `--min`、`--min-words` 调。13 只是默认值，不是哪家查重的规则。
 - `quoted` 为真的已在引号里，只看有没有引用；`repeats` 多的多半是术语，不用改。
 - 它只比你给的这几份，没报出来不等于查重不报。
