@@ -933,8 +933,9 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
                 dashed(&mut lost, &mut extra);
                 rewritten(&mut lost, &old_text, &new_text);
                 rewritten(&mut extra, &new_text, &old_text);
-                regrouped(&mut lost, &mut extra);
-                regrouped(&mut extra, &mut lost);
+                let joined_new = regrouped(&mut lost, &mut extra);
+                let joined_old = regrouped(&mut extra, &mut lost);
+                let (old, new) = (rejoined(&old, &joined_old), rejoined(&new, &joined_new));
                 lost_here.extend(turned(&old, &new));
                 lost_here.extend(remeasured(&old, &new));
             }
@@ -1031,8 +1032,9 @@ fn dashed(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>) {
     extra.retain(|_| !gone.contains(&at.next().unwrap_or(0)));
 }
 
-/// `12 345`、`12，345` 认成了几个数：在原文里挨着、只隔一个空格或逗号，拼起来和另一边的一个数一样，两边都放过
-fn regrouped(whole: &mut Vec<&Item>, pieces: &mut Vec<&Item>) {
+/// `12 345`、`12，345` 认成了几个数：在原文里挨着、只隔一个空格或逗号，拼起来和另一边的一个数一样，两边都放过。
+/// 交回拼好的数（第一截的比较号、末一截的单位）和拼它的那几截，单位、比较号照整个数去比
+fn regrouped<'p>(whole: &mut Vec<&Item>, pieces: &mut Vec<&'p Item>) -> Vec<(Item, Vec<&'p Item>)> {
     let lead = |item: &Item| item.shown.trim_start_matches('-').bytes().take_while(u8::is_ascii_digit).count();
     let mut joined: HashMap<String, Vec<Range<usize>>> = HashMap::new();
     for (from, first) in pieces.iter().enumerate().filter(|(_, item)| (1..=3).contains(&lead(item))) {
@@ -1047,15 +1049,27 @@ fn regrouped(whole: &mut Vec<&Item>, pieces: &mut Vec<&Item>) {
         }
     }
     let mut gone = vec![false; pieces.len()];
+    let mut out = Vec::new();
     whole.retain(|item| {
-        let spot = joined.get(&item.shown.replace([',', ' '], "")).and_then(|spots| spots.iter().find(|spot| !gone[(*spot).clone()].contains(&true)));
+        let text = item.shown.replace([',', ' '], "");
+        let spot = joined.get(&text).and_then(|spots| spots.iter().find(|spot| !gone[(*spot).clone()].contains(&true)));
         spot.is_none_or(|spot| {
             gone[spot.clone()].fill(true);
+            let used = pieces[spot.clone()].to_vec();
+            let (extra, measure) = (used[0].extra.clone(), used[used.len() - 1].measure);
+            out.push((Item { extra, measure, ..Item::new(Sort::Number, item.key.clone(), text.clone()) }, used));
             false
         })
     });
     let mut gone = gone.into_iter();
     pieces.retain(|_| !gone.next().unwrap_or(false));
+    out
+}
+
+/// 一边所有的数，拼好的换掉拼它的那几截
+fn rejoined<'p>(all: &[&'p Item], joined: &'p [(Item, Vec<&'p Item>)]) -> Vec<&'p Item> {
+    let used: HashSet<*const Item> = joined.iter().flat_map(|(_, used)| used).map(|item| std::ptr::from_ref(*item)).collect();
+    all.iter().copied().filter(|item| !used.contains(&std::ptr::from_ref(*item))).chain(joined.iter().map(|(item, _)| item)).collect()
 }
 
 /// 数还在，前面的比较号反了
