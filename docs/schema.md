@@ -84,6 +84,8 @@
 - 提交稿是 `<名>-submission/`，格式同上，由 `pith_report_fork` 从终稿复制。**有 `.pith/base.json` 的就是提交稿**，`studio_index` 照它整个不收。基准建好以后不改，文件设成只读：
   - `base.json`：`schema`、`from`、`at`、`files`（复制的每个文件 → SHA-256）、`chapters`（照大纲的先后）、`data`（大纲里写的路径和 SHA-256，没有是 `null`）、`terms`、`seal`（前面几样的 SHA-256，改过就对不上）。
   - `base/`：大纲、各章、参考文献和 `metrics.json` 的原文；图只记散列。
+- 提交稿的 `.pith/sent/v<N>/` 是第 N 版排版时读进来的各章原文（散列同 `record.json` 的 `chapters`），撤销那一版就跟着删；还有另存稿借着它的留底时，和留底一起留着。
+- `rounds/<YYYY-MM-DD>-<平台>-<第几轮>/` 是提交稿送检一次的东西，第几轮按平台数、跨日期接着数。`round.json`（最后写，有它才算一轮）和 `sent/`（送检那一版各章的原文，不改）由 `pith_report_round` 写；报告原件、`marked.json`（标出的段）、`changes.json`（改法，`owner: true` 是站主自己要改的没标出的段）、`record.md` 后来放进去。`marked.json`、`changes.json` 的行号都是 `sent/` 里那份的，从 1 起；`marked.json` 的 `chapters` 和 `sent/` 的散列对不上，整份不用。放进了别的东西，这一轮就撤不掉。
 - `Reports/` 下两种隐藏的暂存，启动时处理：`.fork-<编号>.pith-report.tmp` 是没建成的提交稿，清掉；`.unfork-<日志编号>.pith-report.tmp/<名>-submission/` 是撤销到一半挪开的，**不是垃圾**，编号对得上日志、里面是基准好的提交稿才放回原处（启动时、再建提交稿之前），别的原样留着。
 
 `metrics.json` 是 `{"schema": 1, "metrics": {"<键>": {…}}}`，由研究项目的脚本写（技能 `pith-empirical`）。键用小写英文、数字、下划线，点分，每段以字母或数字开头。
