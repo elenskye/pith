@@ -15,6 +15,10 @@
 //!   小数末尾的零算变了（`5.30` 和 `5.3`），`%` 和百分点不一样，负号算数的一部分。`3-5%` 和 `3%-5%` 一样。
 //!   一百以内的整数改成汉字、反过来（`3 个` 和 `三个`）不算变。
 //!   只比有哪些数，一段里两个数对调看不出来。数一样、前面的 `<`、`>`、`=`（和「低于、超过」这类字）反了，也报。
+//! - 数字后面紧跟的单位：只认 `MEASURES` 里那些，同义的算一样（`kg`、千克、公斤）。换了、没了都报；人次件户这类只报互相换错，
+//!   改成别的量词不算。年份后面的「年」不管，原来没单位、现在有了不报。`3、5 元` 和 `3 元、5 元` 一样。
+//! - 汉字写的比例：几成、几分之几、一半（半数、过半、减半）、几倍、翻几番。换算后一样的算没变（`三成` 和 `30%`、`两倍` 和 `2 倍`）；
+//!   翻一番和一倍、两倍都算对得上。别的汉字数词不管。
 //! - 链接的地址、脚注号。
 //! - 术语：这段有过的还得有，次数不管；西文认整词（复数的 s 放过），中西文之间空不空格都一样。
 //!
@@ -245,6 +249,7 @@ enum Sort {
     Mark,
     Formula,
     Number,
+    Ratio,
     Code,
     Link,
     Note,
@@ -258,6 +263,7 @@ impl Sort {
             Self::Mark => "占位符",
             Self::Formula => "公式",
             Self::Number => "数字",
+            Self::Ratio => "比例",
             Self::Code => "代码",
             Self::Link => "链接",
             Self::Note => "脚注",
@@ -277,11 +283,14 @@ struct Item {
     extra: Option<String>,
     /// 数字后面的那个字
     next: Option<char>,
+    measure: Option<Measure>,
+    /// 比例，和写了几倍、几成、百分之几的数
+    share: Option<Share>,
 }
 
 impl Item {
     fn new(sort: Sort, key: String, shown: String) -> Self {
-        Self { sort, key, shown, cited: None, extra: None, next: None }
+        Self { sort, key, shown, cited: None, extra: None, next: None, measure: None, share: None }
     }
 }
 
@@ -339,6 +348,7 @@ impl Passage {
         }
         plain.push_str(&text[last..]);
         items.extend(digits(&plain));
+        items.extend(ratios(&plain));
         Self { plain, items }
     }
 }
@@ -347,6 +357,238 @@ static LESS_MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
     r"(?i)(?:(<=?|≤|小于或?等于|不超过|不高于|不大于|不多于|小于|低于|少于|不足|不到|至多|less than|below|at most)|(>=?|≥|大于或?等于|不低于|不小于|不少于|大于|高于|多于|超过|至少|greater than|more than|above|at least)|(=|等于|equals?))\s*$",
 ).unwrap());
 static RAISED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+").unwrap());
+
+// ---------- 单位 ----------
+
+/// （同一个单位的几种写法, 是不是数人数件的）
+type Unit = (&'static [&'static str], bool);
+
+const MEASURES: [Unit; 60] = [
+    (&["千米", "公里", "km"], false), (&["米", "m"], false), (&["厘米", "公分", "cm"], false), (&["毫米", "mm"], false),
+    (&["微米", "μm", "µm", "um"], false), (&["纳米", "nm"], false), (&["英里"], false), (&["英尺"], false), (&["英寸"], false),
+    (&["平方米", "平米", "㎡", "m²", "m2"], false), (&["平方千米", "平方公里", "km²", "km2"], false), (&["公顷", "ha", "hm²"], false), (&["亩"], false),
+    (&["立方米", "m³", "m3"], false), (&["升", "L"], false), (&["毫升", "ml", "mL"], false),
+    (&["千克", "公斤", "kg"], false), (&["克", "g"], false), (&["毫克", "mg"], false), (&["微克", "μg", "µg", "ug"], false),
+    (&["吨", "t"], false), (&["斤"], false),
+    (&["年", "years", "year"], false), (&["个月", "months", "month"], false), (&["个季度"], false),
+    (&["周", "个星期", "星期", "weeks", "week"], false), (&["天", "days", "day"], false), (&["个工作日", "工作日"], false),
+    (&["小时", "个小时", "个钟头", "hours", "hour", "h"], false), (&["分钟", "minutes", "minute", "min"], false),
+    (&["秒", "秒钟", "seconds", "second", "s"], false), (&["毫秒", "ms"], false), (&["岁", "周岁"], false),
+    (&["元", "元人民币", "人民币", "块钱", "RMB", "CNY"], false), (&["美元", "美金", "USD", "dollars", "dollar"], false), (&["欧元", "EUR"], false),
+    (&["英镑", "GBP"], false), (&["日元", "JPY"], false), (&["港元", "港币", "HKD"], false), (&["韩元"], false),
+    (&["千瓦时", "kWh"], false), (&["兆瓦时", "MWh"], false), (&["千瓦", "kW"], false), (&["兆瓦", "MW"], false), (&["吉瓦", "GW"], false),
+    (&["摄氏度", "℃", "°C"], false), (&["华氏度", "℉", "°F"], false),
+    (&["KB", "kB"], false), (&["MB"], false), (&["GB"], false), (&["TB"], false),
+    (&["倍"], false), (&["成"], false), (&["番"], false),
+    (&["人", "名", "位", "个人"], true), (&["人次"], true), (&["件"], true), (&["户"], true), (&["次", "回", "遍"], true), (&["例"], true),
+];
+
+/// 后面跟着这些字就不是单位（「3 升至 5」「3 元模型」「3 回归」）
+const NOT_UNITS: [(&str, &str); 17] = [
+    ("升", "至到高级为值幅降"), ("元", "模组线素方"), ("成", NOT_SHARE), ("克", "隆朗"), ("年", "代级生"), ("周", "期边围"), ("次", "方级"),
+    ("回", "归到答"), ("位", "于数置"), ("名", "义称"), ("户", "籍"), ("人", "民均"), ("天", "津"), ("例", "如外"), ("米", "尔"), ("件", "套"), ("星期", "一二三四五六日天"),
+];
+const NOT_SHARE: &str = "功员分为本立果长熟不了型绩都就";
+
+#[derive(Clone, Copy)]
+struct Measure {
+    unit: usize,
+    written: &'static str,
+}
+
+impl Measure {
+    fn read(rest: &str) -> Option<Self> {
+        let rest = rest.trim_start();
+        // `12-month`
+        let rest = rest.strip_prefix('-').filter(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic())).unwrap_or(rest);
+        let (unit, written) = MEASURES.iter().enumerate().flat_map(|(unit, (words, _))| words.iter().map(move |word| (unit, *word)))
+            .filter(|(_, word)| rest.starts_with(word)).max_by_key(|(_, word)| word.len())?;
+        let next = rest[written.len()..].chars().next();
+        let glued = written.ends_with(|c: char| c.is_ascii_alphanumeric()) && next.is_some_and(|c| c.is_ascii_alphanumeric() || "²³".contains(c));
+        let other = NOT_UNITS.iter().any(|(word, after)| *word == written && next.is_some_and(|c| after.contains(c)));
+        (!glued && !other).then_some(Self { unit, written })
+    }
+
+    fn is(self, word: &str) -> bool {
+        MEASURES[self.unit].0[0] == word
+    }
+
+    fn counts(self) -> bool {
+        MEASURES[self.unit].1
+    }
+}
+
+/// 数还在，紧跟的单位换了、没了
+fn remeasured(old: &[&Item], new: &[&Item]) -> Vec<String> {
+    let mut keys: Vec<&str> = old.iter().filter(|item| item.measure.is_some()).map(|item| item.key.as_str()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let mut out = Vec::new();
+    for key in keys {
+        let mut left: Vec<Option<Measure>> = new.iter().filter(|item| item.key == key).map(|item| item.measure).collect();
+        let mut before: Vec<&Item> = old.iter().copied().filter(|item| item.key == key).collect();
+        before.retain(|item| match left.iter().position(|m| m.map(|m| m.unit) == item.measure.map(|m| m.unit)) {
+            Some(at) => {
+                left.remove(at);
+                false
+            }
+            None => true,
+        });
+        // 有单位的先配，剩下的才算没了；次数少了的另外报
+        left.sort_by_key(|m| m.is_none());
+        for (item, now) in before.into_iter().filter(|item| item.measure.is_some()).zip(left) {
+            let Some(was) = item.measure else { continue };
+            match now {
+                Some(now) => out.push(format!("数字 {} 的单位从「{}」成了「{}」", item.shown, was.written, now.written)),
+                None if !was.counts() => out.push(format!("数字 {} 后面的单位「{}」没了", item.shown, was.written)),
+                None => {}
+            }
+        }
+    }
+    out
+}
+
+// ---------- 汉字写的比例 ----------
+
+#[derive(Clone, Copy)]
+enum Share {
+    Of(f64),
+    /// 翻几番
+    Doubled(f64),
+}
+
+impl Share {
+    fn same(self, other: Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs());
+        match (self, other) {
+            (Self::Of(a), Self::Of(b)) | (Self::Doubled(a), Self::Doubled(b)) => near(a, b),
+            // 翻一番：是原来的两倍，也是多了一倍
+            (Self::Doubled(n), Self::Of(x)) | (Self::Of(x), Self::Doubled(n)) => near(n.exp2(), x) || near(n.exp2() - 1.0, x),
+        }
+    }
+}
+
+static SHARE: LazyLock<Regex> = LazyLock::new(|| {
+    const N: &str = "[零〇一二两三四五六七八九十百千万点]+";
+    const TO: &str = "(?:到|至|-|–|—|~|～)";
+    Regex::new(&format!(
+        "(?P<den>{N})分之(?P<num>{N})|(?P<half>一半|过半|半数|减半|折半)|翻了?(?:近|约)?(?P<turn>{N})?(?P<how>番|倍)\
+         |(?:(?P<low>{N}){TO})?(?P<high>{N})(?P<unit>[成倍])(?P<rest>[一二三四五六七八九半])?"
+    )).unwrap()
+});
+
+/// 汉字写的数；不是一个数的（「三四」）是 `None`
+fn spoken(text: &str) -> Option<f64> {
+    let digit = |c: char| "零一二三四五六七八九".chars().position(|d| d == c || (d == '零' && c == '〇') || (d == '二' && c == '两'));
+    let (whole, part) = text.split_once('点').map_or((text, None), |(a, b)| (a, Some(b)));
+    let (mut total, mut last) = (0.0, None);
+    for c in whole.chars() {
+        let unit = match c {
+            '十' => 10.0,
+            '百' => 100.0,
+            '千' => 1000.0,
+            '万' => {
+                total = (total + last.take().unwrap_or(0) as f64).max(1.0) * 10000.0;
+                continue;
+            }
+            c => {
+                if last.is_some_and(|n| n > 0) {
+                    return None;
+                }
+                last = Some(digit(c)?);
+                continue;
+            }
+        };
+        total += last.take().unwrap_or(1) as f64 * unit;
+    }
+    total += last.unwrap_or(0) as f64;
+    if let Some(part) = part {
+        let digits = part.chars().map(|c| digit(c).map(|n| n.to_string())).collect::<Option<String>>().filter(|s| !s.is_empty())?;
+        total += format!("0.{digits}").parse::<f64>().ok()?;
+    }
+    (!whole.is_empty()).then_some(total)
+}
+
+/// 一段字里汉字写的比例
+fn ratios(text: &str) -> Vec<Item> {
+    let mut out = Vec::new();
+    let mut put = |written: &str, share: Option<Share>, fraction: Option<String>| {
+        let key = match share {
+            Some(Share::Of(n)) => format!("{n:.9}"),
+            Some(Share::Doubled(n)) => format!("翻{n}"),
+            None => written.into(),
+        };
+        out.push(Item { share, extra: fraction, ..Item::new(Sort::Ratio, key, format!("「{written}」")) });
+    };
+    let mut at = 0;
+    while let Some(m) = SHARE.captures_at(text, at) {
+        let all = m.get(0).map_or(at..at, |all| all.range());
+        at = all.end;
+        let get = |name: &str| m.name(name).map(|m| m.as_str());
+        if let (Some(den), Some(num)) = (get("den"), get("num")) {
+            // 后面的字也像数的（「三分之一一直」）：从尾巴去掉几个
+            let fit = num.char_indices().map(|(i, c)| i + c.len_utf8()).rev().find_map(|end| spoken(&num[..end]).map(|n| (end, n)));
+            if let (Some((end, n)), Some(d)) = (fit, spoken(den).filter(|d| *d > 0.0)) {
+                let end = all.end - (num.len() - end);
+                put(&text[all.start..end], Some(Share::Of(n / d)), Some(format!("{n}/{d}")));
+            }
+        } else if m.name("half").is_some() {
+            put(&text[all], Some(Share::Of(0.5)), None);
+        } else if let Some(how) = get("how") {
+            let n = get("turn").map_or(Some(1.0), spoken);
+            put(&text[all], n.map(|n| if how == "番" || n == 1.0 { Share::Doubled(n) } else { Share::Of(n) }), None);
+        } else if let (Some(high), Some(unit)) = (m.name("high"), get("unit")) {
+            let (end, tenth) = (high.end() + unit.len(), unit == "成");
+            let (before, after) = (text[..all.start].chars().next_back(), text[end..].chars().next());
+            at = end;
+            // 「统一成」「第三成」「一成不变」；「百倍」是虚指
+            if tenth && (before.is_some_and(|c| "统单唯专同之第其".contains(c)) || after.is_some_and(|c| NOT_SHARE.contains(c)))
+                || matches!(high.as_str(), "百" | "千" | "万" | "点")
+            {
+                continue;
+            }
+            let scale = if tenth { 0.1 } else { 1.0 };
+            if let Some(low) = m.name("low") {
+                put(&format!("{}{unit}", low.as_str()), spoken(low.as_str()).map(|n| Share::Of(n * scale)), None);
+            }
+            // 「三成五」；「三成一线城市」的「一」不是
+            let rest = m.name("rest").filter(|rest| tenth && {
+                let next = text[rest.end()..].chars().next().filter(|c| c.is_alphanumeric());
+                if rest.as_str() == "一" { next.is_none_or(|c| "左以的".contains(c)) } else { !next.is_some_and(|c| "个年月名位家人种".contains(c)) }
+            });
+            let more = rest.map_or(Some(0.0), |rest| if rest.as_str() == "半" { Some(0.5) } else { spoken(rest.as_str()).map(|n| n / 10.0) });
+            let end = rest.map_or(end, |rest| rest.end());
+            at = end;
+            put(&text[high.start()..end], spoken(high.as_str()).zip(more).map(|(n, more)| Share::Of((n + more) * scale)), None);
+        }
+    }
+    out
+}
+
+/// 同一个比例换了写法（`三成` 和 `30%`、`三分之一` 和 `1/3`）：两边都放过
+fn converted(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>, there: &str) {
+    lost.retain(|item| {
+        let Some(share) = item.share else { return true };
+        let same = extra.iter().position(|other| {
+            // 都是数字、单位也一样的不算：`5.30%` 和 `5.3%`
+            let changed = item.sort == Sort::Ratio || other.sort == Sort::Ratio || item.measure.map(|m| m.unit) != other.measure.map(|m| m.unit);
+            changed && other.share.is_some_and(|other| share.same(other))
+        });
+        if let Some(at) = same {
+            extra.remove(at);
+            return false;
+        }
+        let Some((a, b)) = item.extra.as_deref().filter(|_| item.sort == Sort::Ratio).and_then(|f| f.split_once('/')) else { return true };
+        let pair = extra.windows(2).position(|two| two[0].shown == a && two[1].shown == b);
+        match pair.filter(|_| there.contains(&format!("{a}/{b}"))) {
+            Some(at) => {
+                extra.drain(at..at + 2);
+                false
+            }
+            None => true,
+        }
+    });
+}
 
 struct Number {
     /// `3.2.1` 这种不是一个数的，照原样比
@@ -359,7 +601,10 @@ struct Number {
     shown: String,
     end: usize,
     sign: Option<&'static str>,
+    measure: Option<Measure>,
 }
+
+static LISTED_WITH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:、|和|与|及|以及|或)\s*$").unwrap());
 
 /// 一段字里写的每个数
 fn digits(text: &str) -> Vec<Item> {
@@ -375,7 +620,7 @@ fn digits(text: &str) -> Vec<Item> {
         }
         if let Some(m) = MULTI.find(rest) {
             at += m.end();
-            out.push(Number { value: None, exp: 0, unit: "", own: false, shown: m.as_str().into(), end: at, sign: None });
+            out.push(Number { value: None, exp: 0, unit: "", own: false, shown: m.as_str().into(), end: at, sign: None, measure: None });
             continue;
         }
         let grouped = GROUPED.find(rest).filter(|m| !rest[m.end()..].starts_with(|c: char| c.is_ascii_digit()));
@@ -422,19 +667,46 @@ fn digits(text: &str) -> Vec<Item> {
                 last.exp += if percent { 0 } else { scale };
             }
         }
+        let year = !own && len == 4 && ("1500".."2100").contains(&&rest[..4]);
+        let measure = Measure::read(&text[end..]).filter(|m| unit.is_empty() && !(year && (m.written == "年" || m.written == "s")))
+            .or_else(|| before.ends_with(['¥', '￥']).then(|| Measure::read("元")).flatten());
+        // 「3 至 5 元」「3、5 元」：前面几个跟着后一个的单位
+        if measure.is_some() {
+            let mut next = at;
+            for last in out.iter_mut().rev() {
+                let between = &text[last.end..next];
+                if last.measure.is_some() || !last.unit.is_empty() || !(RANGE_SEP.is_match(between) || between.trim() == "±" || LISTED_WITH.is_match(between)) {
+                    break;
+                }
+                last.measure = measure;
+                next = last.end - last.shown.trim_start_matches('-').len();
+            }
+        }
         let shown = format!("{}{}", if neg { "-" } else { "" }, &text[at..end]);
-        out.push(Number { value, exp: exp + if percent { 0 } else { scale }, unit, own, shown, end, sign });
+        out.push(Number { value, exp: exp + if percent { 0 } else { scale }, unit, own, shown, end, sign, measure });
         at = end;
         // `10⁻⁵`：上标另算一个数
         if let Some(m) = RAISED.find(&text[at..]) {
             at += m.end();
-            out.push(Number { value: None, exp: 0, unit: "", own: false, shown: m.as_str().into(), end: at, sign: None });
+            out.push(Number { value: None, exp: 0, unit: "", own: false, shown: m.as_str().into(), end: at, sign: None, measure: None });
         }
     }
     out.into_iter().map(|n| {
+        let mut share = None;
         let key = match n.value {
             None => n.shown.clone(),
             Some(value) => {
+                let plain = value.digits.parse::<f64>().unwrap_or(0.0) * 10f64.powi(n.exp - value.point) * if value.neg { -1.0 } else { 1.0 };
+                share = match n.measure {
+                    Some(m) if m.is("成") => Some(Share::Of(plain / 10.0)),
+                    Some(m) if m.is("番") => Some(Share::Doubled(plain)),
+                    Some(m) if !m.is("倍") => None,
+                    _ => match n.unit {
+                        "pp" => None,
+                        "%" => Some(Share::Of(plain / 100.0)),
+                        _ => Some(Share::Of(plain)),
+                    },
+                };
                 let (mut digits, mut point) = (value.digits, value.point - n.exp);
                 while point <= 0 && digits.len() > 1 && digits.ends_with('0') {
                     digits.pop();
@@ -444,26 +716,32 @@ fn digits(text: &str) -> Vec<Item> {
             }
         };
         let next = text[n.end..].trim_start().chars().next().filter(|c| c.is_alphanumeric());
-        Item { extra: n.sign.map(Into::into), next, ..Item::new(Sort::Number, key, n.shown) }
+        Item { extra: n.sign.map(Into::into), next, measure: n.measure, share, ..Item::new(Sort::Number, key, n.shown) }
     }).collect()
 }
 
-/// 一百以内的整数、百分数写成汉字；别的是空。「一、两、十」到处都是，要连着后面那个字才认
+/// 一百以内的整数写成汉字；别的是空。有单位的连着单位认，「一、两、十」到处都是，要连着后面那个字才认
 fn spelled(item: &Item) -> Vec<String> {
     let shown = item.shown.as_str();
     const HAN: [&str; 11] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
-    let (number, prefix) = shown.strip_suffix('%').map_or((shown, ""), |number| (number.trim_end(), "百分之"));
-    let Some(n) = number.parse::<usize>().ok().filter(|n| *n < 100 && number.len() <= 2) else { return Vec::new() };
+    let Some(n) = shown.parse::<usize>().ok().filter(|n| *n < 100 && shown.len() <= 2) else { return Vec::new() };
     let word = match n {
         0..=10 => HAN[n].to_string(),
         _ => format!("{}十{}", if n < 20 { "" } else { HAN[n / 10] }, if n % 10 == 0 { "" } else { HAN[n % 10] }),
     };
-    let mut out = vec![format!("{prefix}{word}")];
-    if prefix.is_empty() && matches!(n, 0..=2 | 10) {
-        let Some(next) = item.next else { return Vec::new() };
-        if n == 2 {
-            out.push("两".into());
+    let mut out = vec![word];
+    if n == 2 {
+        out.push("两".into());
+    }
+    if let Some(measure) = item.measure.filter(|m| !m.counts()) {
+        // 几倍、几成归「比例」管
+        if ["倍", "成", "番"].iter().any(|word| measure.is(word)) {
+            return Vec::new();
         }
+        return out.iter().flat_map(|word| MEASURES[measure.unit].0.iter().map(move |unit| format!("{word}{unit}"))).collect();
+    }
+    if matches!(n, 0..=2 | 10) {
+        let Some(next) = item.next else { return Vec::new() };
         out.iter_mut().for_each(|word| word.push(next));
     }
     out
@@ -507,9 +785,20 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
     fn of<'p>(side: &[&'p Passage], sort: Sort) -> Vec<&'p Item> {
         side.iter().flat_map(|passage| &passage.items).filter(|item| item.sort == sort).collect()
     }
-    for sort in [Sort::Cite, Sort::Mark, Sort::Formula, Sort::Number, Sort::Code, Sort::Link, Sort::Note, Sort::Picture] {
+    for sort in [Sort::Cite, Sort::Mark, Sort::Formula, Sort::Number, Sort::Ratio, Sort::Code, Sort::Link, Sort::Note, Sort::Picture] {
         let (old, new) = (of(base, sort), of(now, sort));
         let (mut lost, mut extra) = (surplus(&old, &new), surplus(&new, &old));
+        if matches!(sort, Sort::Number | Sort::Ratio) {
+            // 数字和汉字写的比例互相换：连着另一种一起看，看完只留这一种的
+            let other = if sort == Sort::Number { Sort::Ratio } else { Sort::Number };
+            let (more_old, more_new) = (of(base, other), of(now, other));
+            lost.extend(surplus(&more_old, &more_new));
+            extra.extend(surplus(&more_new, &more_old));
+            converted(&mut lost, &mut extra, &new_text);
+            converted(&mut extra, &mut lost, &old_text);
+            lost.retain(|item| item.sort == sort);
+            extra.retain(|item| item.sort == sort);
+        }
         match sort {
             Sort::Cite => {
                 // 键没变，只是页码不一样
@@ -539,6 +828,7 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
                 regrouped(&mut lost, &mut extra);
                 regrouped(&mut extra, &mut lost);
                 lost_here.extend(turned(&old, &new));
+                lost_here.extend(remeasured(&old, &new));
             }
             _ => {}
         }
@@ -557,8 +847,10 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
     if !gone.is_empty() {
         lost_here.push(format!("少了术语「{}」", gone.join("」「")));
     }
-    out.lost.extend(lost_here.into_iter().map(|text| format!("{place}{text}")));
-    out.extra.extend(extra_here.into_iter().map(|text| format!("{place}{text}")));
+    // 带引号的两边不空格
+    let tidy = |text: String| format!("{place}{}", text.replace(" 「", "「").replace("」 ", "」"));
+    out.lost.extend(lost_here.into_iter().map(tidy));
+    out.extra.extend(extra_here.into_iter().map(tidy));
 }
 
 /// 换成汉字写的数不算少：另一边多出来几处汉字，就放过几个
