@@ -17,6 +17,8 @@ pub(crate) mod templates;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
+mod tests_against;
+#[cfg(test)]
 mod tests_bibtex;
 #[cfg(test)]
 mod tests_bibtex_match;
