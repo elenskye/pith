@@ -320,7 +320,7 @@ struct Item {
     shown: String,
     /// 引用的键
     cited: Option<String>,
-    /// 引用的页码；数字前面的比较号
+    /// 引用的页码；数字、占位符前面的比较号
     extra: Option<String>,
     beside: Beside,
     /// 数字在原文的哪儿结束；和前一个数只隔一个空格或逗号时，前一个在哪儿结束
@@ -354,14 +354,13 @@ struct Passage {
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s，。；、（）《》<>"“”]+"#).unwrap());
 
 impl Passage {
-    /// `cuts`：原文里不挨着的地方。排版只在挨着的一段原文里认引用和占位符，中间夹了格式标记的认不出，这里照样
-    fn new(seg: &Seg, cuts: &[usize], mut items: Vec<Item>, md: &Masked<'_>) -> Self {
+    /// `runs`：原文里连着的几段。引用和占位符和排版一样在原文上认：中间夹了格式标记的、写成 `&#91;` 的不算，键的全角半角照原样
+    fn new(seg: &Seg, runs: &[Range<usize>], mut items: Vec<Item>, md: &Masked<'_>) -> Self {
         let text = seg.text.as_str();
         let mut holes: Vec<Range<usize>> = Vec::new();
-        let runs = || std::iter::once(0).chain(cuts.iter().copied()).zip(cuts.iter().copied().chain(std::iter::once(text.len())));
-        let cites = runs().flat_map(|(from, to)| CITE.find_iter(&text[from..to]).map(move |m| (from + m.start(), m)));
-        for (start, found) in cites.filter(|(start, _)| !escaped(&md.text, seg.source(*start))) {
-            holes.push(start..start + found.len());
+        let cites = runs.iter().flat_map(|run| CITE.find_iter(&md.text[run.clone()]).map(move |m| (run.start + m.start(), m)));
+        for (start, found) in cites.filter(|(start, _)| !escaped(&md.text, *start)) {
+            holes.push(seg.within(start..start + found.len()));
             let source = &found.as_str()[1..found.len() - 1];
             let Some(keys) = cite::keys(source) else {
                 items.push(Item { cited: Some(source.into()), ..Item::new(Sort::Cite, source.into(), found.as_str().into()) });
@@ -373,15 +372,16 @@ impl Passage {
                 items.push(Item { cited: Some(key.into()), extra: page, ..Item::new(Sort::Cite, shown.clone(), shown) });
             }
         }
-        let placed = runs().flat_map(|(from, to)| marks(&text[from..to], md).into_iter().map(move |(range, _)| from + range.start..from + range.end));
+        let placed = runs.iter().flat_map(|run| marks(&md.text[run.clone()], md).into_iter().map(move |(range, _)| run.start + range.start..run.start + range.end));
         for range in placed {
-            if holes.iter().any(|hole| hole.start < range.end && range.start < hole.end) {
+            let hole = seg.within(range.clone());
+            if holes.iter().any(|other| other.start < hole.end && hole.start < other.end) {
                 continue;
             }
-            let raw = md.restore(&text[range.clone()], true).unwrap_or_else(|| text[range.clone()].into()).replace("\\|", "|");
-            let raw = if escaped(&md.text, seg.source(range.start)) { format!("\\{raw}") } else { raw };
-            items.push(Item::new(Sort::Mark, raw.clone(), raw));
-            holes.push(range);
+            let slash = if escaped(&md.text, range.start) { "\\" } else { "" };
+            let raw = format!("{slash}{}", md.raw(range).replace("\\|", "|"));
+            items.push(Item { extra: sign(&text[..hole.start]).map(Into::into), ..Item::new(Sort::Mark, raw.clone(), raw) });
+            holes.push(hole);
         }
         for found in URL.find_iter(text) {
             let url = found.as_str().trim_end_matches(['.', ',', ';', ')', ']', ':']);
@@ -409,6 +409,13 @@ impl Passage {
 static LESS_MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
     r"(?i)(?:(<=?|≤|小于或?等于|不超过|不高于|不大于|不多于|小于|低于|少于|不足|不到|至多|less than|below|at most)|(>=?|≥|大于或?等于|不低于|不小于|不少于|大于|高于|多于|超过|至少|greater than|more than|above|at least)|(=|等于|equals?))\s*$",
 ).unwrap());
+
+/// 紧跟在后面的数，前面的比较号
+fn sign(before: &str) -> Option<&'static str> {
+    let near = before.char_indices().rev().nth(20).map_or(before, |(i, _)| &before[i..]);
+    LESS_MORE.captures(near).map(|m| if m.get(1).is_some() { "<" } else if m.get(2).is_some() { ">" } else { "=" })
+}
+
 static RAISED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+").unwrap());
 
 // ---------- 单位 ----------
@@ -781,7 +788,7 @@ fn digits(text: &str, from: usize) -> Vec<Item> {
             value.neg = neg && value.digits != "0";
         }
         let near = if neg { near.trim_end_matches(['-', '–']) } else { near };
-        let sign = LESS_MORE.captures(near).map(|m| if m.get(1).is_some() { "<" } else if m.get(2).is_some() { ">" } else { "=" });
+        let sign = sign(near);
         if let Some(last) = out.last_mut().filter(|last| own && !last.own && last.unit.is_empty()) {
             let between = &text[last.end..at];
             if RANGE_SEP.is_match(between) || between.trim() == "±" {
@@ -1018,6 +1025,7 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
                 lost_here.extend(turned(&old, &new));
                 lost_here.extend(remeasured(&old, &new));
             }
+            Sort::Mark => lost_here.extend(turned(&old, &new)),
             _ => {}
         }
         if let Some(lend) = lend.as_deref_mut() {
@@ -1157,7 +1165,7 @@ fn rejoined<'p>(all: &[&'p Item], joined: &'p [(Item, Vec<&'p Item>)]) -> Vec<&'
     all.iter().copied().filter(|item| !used.contains(&std::ptr::from_ref(*item))).chain(joined.iter().map(|(item, _)| item)).collect()
 }
 
-/// 数还在，前面的比较号反了
+/// 数、占位符还在，前面的比较号反了
 fn turned(old: &[&Item], new: &[&Item]) -> Vec<String> {
     const SIGNS: [&str; 3] = ["<", ">", "="];
     let mut counts: HashMap<&str, [i64; 3]> = HashMap::new();
@@ -1172,7 +1180,7 @@ fn turned(old: &[&Item], new: &[&Item]) -> Vec<String> {
     for item in old {
         let Some(count) = counts.get_mut(item.key.as_str()) else { continue };
         if let (Some(was), Some(now)) = (count.iter().position(|n| *n > 0), count.iter().position(|n| *n < 0)) {
-            out.push(format!("数字 {} 前面的「{}」成了「{}」", item.shown, SIGNS[was], SIGNS[now]));
+            out.push(format!("{} {} 前面的「{}」成了「{}」", item.sort.name(), item.shown, SIGNS[was], SIGNS[now]));
         }
         // 一个数只说一次
         *count = [0; 3];
@@ -1284,9 +1292,8 @@ impl Block {
 #[derive(Default)]
 struct Draft {
     seg: Seg,
-    /// 这几处前后的字在原文里不挨着；`last` 是上一段字在原文里的结尾
-    cuts: Vec<usize>,
-    last: usize,
+    /// 原文里连着的几段字
+    runs: Vec<Range<usize>>,
     items: Vec<Item>,
     range: Option<Range<usize>>,
     /// 图的地址
@@ -1329,9 +1336,9 @@ impl Cutter<'_> {
     }
 
     fn passage(&mut self) -> Passage {
-        let Draft { seg, cuts, mut items, pictures, .. } = std::mem::take(&mut self.draft);
+        let Draft { seg, runs, mut items, pictures, .. } = std::mem::take(&mut self.draft);
         items.extend(pictures.into_iter().map(|url| Item::new(Sort::Picture, url.clone(), url)));
-        Passage::new(&seg, &cuts, items, self.md)
+        Passage::new(&seg, &runs, items, self.md)
     }
 
     fn flush(&mut self) {
@@ -1438,13 +1445,15 @@ impl Cutter<'_> {
                     address = matches!(link_type, LinkType::Autolink | LinkType::Email);
                 }
                 Event::End(TagEnd::Link) => address = false,
+                // 包住一整段的 `~~`、`**` 也在原文范围里；算不算图以外的东西照里面的字
+                Event::Start(Tag::Strikethrough | Tag::Strong | Tag::Emphasis) => self.reach(span, true),
                 Event::Text(_) if address => {}
                 Event::Text(text) => {
                     self.reach(span, picture > 0);
-                    if self.draft.last != span.start && !self.draft.seg.text.is_empty() {
-                        self.draft.cuts.push(self.draft.seg.text.len());
+                    match self.draft.runs.last_mut().filter(|run| run.end == span.start) {
+                        Some(run) => run.end = span.end,
+                        None => self.draft.runs.push(span.clone()),
                     }
-                    self.draft.last = span.end;
                     // 转义的字（`&amp;`）和原文不一样长，整个指到它开头
                     let same = self.md.text.get(span.clone()) == Some(text.as_ref());
                     normalize(text, |c, at| self.draft.seg.push(c, if same { span.start + at } else { span.start }));
@@ -1898,9 +1907,9 @@ impl Paired {
         Self { base, now, weight }
     }
 
-    /// 块数一样、每块的种类一样：第几块就对第几块，不找相似的；结构变了是 `None`
+    /// 块数一样、每块的种类（脚注连标签）一样：第几块就对第几块，不找相似的；结构变了是 `None`
     fn in_step(&self) -> Option<Vec<Group>> {
-        let same = self.base.len() == self.now.len() && self.base.iter().zip(&self.now).all(|(a, b)| a.kind() == b.kind());
+        let same = self.base.len() == self.now.len() && self.base.iter().zip(&self.now).all(|(a, b)| a.kind() == b.kind() && a.label == b.label);
         same.then(|| (0..self.base.len()).map(|at| Group { base: vec![at], now: vec![at], moved: false, doubtful: false }).collect())
     }
 

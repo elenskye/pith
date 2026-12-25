@@ -321,8 +321,19 @@ impl Seg {
         self.at.resize(self.text.len(), at);
     }
 
+    /// 解析出来的一段字原样接上；转义的字（`&amp;`）和原文不一样长，整个指到它开头
+    pub(super) fn text_at(&mut self, text: &str, span: &Range<usize>, md: &str) {
+        let same = md.get(span.clone()) == Some(text);
+        text.char_indices().for_each(|(at, c)| self.push(c, if same { span.start + at } else { span.start }));
+    }
+
     pub(super) fn source(&self, at: usize) -> usize {
         self.at.get(at).or(self.at.last()).copied().unwrap_or(0)
+    }
+
+    /// 原文里的这一段是这里的哪几个字节
+    pub(super) fn within(&self, source: Range<usize>) -> Range<usize> {
+        self.at.partition_point(|&at| at < source.start)..self.at.partition_point(|&at| at < source.end)
     }
 }
 

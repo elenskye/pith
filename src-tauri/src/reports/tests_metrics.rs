@@ -350,3 +350,30 @@ fn records_from_before_data_still_read() {
     assert!(record.get(3).unwrap().data.is_some());
     assert!(record.versions.iter().filter(|v| v.version < 3).all(|v| v.data.is_none()));
 }
+
+/// 排不进 Word 的字不能悄悄没了：表格多出来的格子、图题里的公式和脚注
+#[test]
+fn text_word_would_lose_is_sent_back() {
+    let (_tmp, studio, dir) = report("metrics-dropped", "|指标|值|\n|---|---|\n|失业率|{{m:jobs.rate}}|补充 {{m:fake}} 999 |\n|甲|乙||\n|甲 \\| 乙|`a\\|b`|\n");
+    let found = problems(&studio, TEMPLATE);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].line == 3 && found[0].message.contains("补充 {{m:fake}} 999"), "{found:#?}");
+    no_output(&dir);
+    assert!(check(&studio).text().contains("补充 {{m:fake}} 999"));
+
+    fs::write(dir.join("a.png"), engine_word::samples::png_image(40, 20, None)).unwrap();
+    put(&dir.join("01.md"), "![回归 $R^2$ 为 {{m:half}}](a.png)\n\n![趋势[^n]](a.png)\n\n[^n]: 注。\n");
+    let found: Vec<_> = problems(&studio, TEMPLATE).into_iter().map(|p| (p.line, p.kind, p.message)).collect();
+    assert!(matches!(&found[..], [(1, "image", math), (3, "image", note)] if math.contains("$R^2$") && note.contains("[^n]")), "{found:#?}");
+}
+
+/// 图题里有占位符、引用时，旁边的实体照样是那个字
+#[test]
+fn a_caption_with_a_value_keeps_the_words_around_it() {
+    let (_tmp, studio, dir) = report("metrics-caption", "![A&amp;B 的 R² 为 {{m:half}} &lt; 2，见 [@a]](a.png)");
+    put(&dir.join("参考文献.md"), "[@a] 甲文献。\n");
+    fs::write(dir.join("a.png"), engine_word::samples::png_image(40, 20, None)).unwrap();
+    let out = run(&studio);
+    let shown = lines(&studio, &out);
+    assert!(shown.iter().any(|line| line.contains("A&B 的 R² 为 1.01 < 2，见[1]")), "{shown:#?}");
+}

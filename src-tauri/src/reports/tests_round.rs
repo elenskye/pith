@@ -946,6 +946,39 @@ fn chapters_with_the_same_shape_are_matched_by_position() {
 
 /// 名字被占了就往后数，不顺着链接写到外面
 #[cfg(unix)]
+/// 脚注按标签认：两条定义互换了标签，正文引到的就是另一条
+#[test]
+fn footnotes_that_trade_labels_are_noticed() {
+    let (tmp, studio, dir) = fixture("round-notes");
+    let md = "甲组[^a]。乙组[^b]。\n\n[^a]: 治疗有效。\n\n[^b]: 治疗无效。\n";
+    put(&dir.join(ONE), md);
+    go(&tmp, &studio, NAME).unwrap();
+    sort(&studio).unwrap();
+    let sub = studio.root.join("Reports").join(SUB);
+    let round = start(&tmp, &studio, ask("cnki")).unwrap();
+    mark(&sub, &round.name, &[]);
+    put(&sub.join(ONE), "甲组[^a]。乙组[^b]。\n\n[^b]: 治疗有效。\n\n[^a]: 治疗无效。\n");
+    assert_eq!(wrong(&check(&studio, SUB)), [("unmarked", 3), ("unmarked", 5)]);
+    // 只换先后、标签跟着走的不算
+    put(&sub.join(ONE), "甲组[^a]。乙组[^b]。\n\n[^b]: 治疗无效。\n\n[^a]: 治疗有效。\n");
+    assert_eq!(wrong(&check(&studio, SUB)), []);
+}
+
+/// 包住整段的删除线、加粗也是改了
+#[test]
+fn marks_around_a_whole_paragraph_are_changes() {
+    let (tmp, studio, sub) = sent("round-strike");
+    let round = start(&tmp, &studio, ask("cnki")).unwrap();
+    mark(&sub, &round.name, &[]);
+    let text = fs::read_to_string(sub.join(ONE)).unwrap();
+    for around in ["~~", "**", "*"] {
+        edit(&sub.join(ONE), &[("本文使用", &format!("{around}本文使用")), ("日常安排。", &format!("日常安排。{around}"))]);
+        assert_eq!(wrong(&check(&studio, SUB)), [("unmarked", line(&text, "本文使用"))], "{around}");
+        put(&sub.join(ONE), &text);
+    }
+    assert_eq!(wrong(&check(&studio, SUB)), []);
+}
+
 #[test]
 fn a_taken_name_is_never_written_through() {
     if !crate::project::undo::git_for_tests() {

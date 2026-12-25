@@ -167,6 +167,7 @@ fn report_folder<'a>(studio: &Studio, folder: &'a str, create: bool) -> Result<(
     Ok((name, path))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write(
     data: &Path, studio: &Studio, folder: &str, file: &str, markdown: &str, seen: Option<&str>, client: &str, model: &str,
 ) -> Result<(String, Option<String>), Rejected> {

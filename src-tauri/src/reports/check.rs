@@ -296,6 +296,7 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
         let events = layout::events(&masked.text);
         let mut here = Vec::new();
         filler.scan(&masked, &events, file, &mut problems, &mut notices);
+        layout::dropped(&masked, &events, file, &mut problems);
         take(&mut problems, &mut here, &mut notices, file, &md);
         if let Some(names) = &names {
             here.extend(numbers::check(&masked, &events, file, names));

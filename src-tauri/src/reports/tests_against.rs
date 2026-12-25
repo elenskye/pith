@@ -793,6 +793,24 @@ fn regrouped_numbers_keep_their_unit_and_sign() {
     quiet("甲组 345 人，共 12345 元。", "甲组 345 人，共 12 345 元。");
 }
 
+/// 引用、占位符在原文上认，和排版一样：换了键、写成实体的都看得见
+#[test]
+fn citations_are_read_the_way_typesetting_reads_them() {
+    told("结论 [@smith]。", "结论 [@ｓmith]。", &["extra", "lost"], "[@smith]");
+    told("结论 [@smith1]。", "结论 [@smith１]。", &["extra", "lost"], "[@smith１]");
+    told("结论 [@smith]。", "结论 &#91;@smith]。", &["lost"], "少了引用 [@smith]");
+    told("结论 {{m:a.b}}。", "结论 {&#123;m:a.b}}。", &["lost"], "少了占位符");
+    // 旁边有实体、全角字的照样认得出
+    quiet("甲 &amp; 乙１２ [@smith, 7] 是 {{m:a_b|值}}。", "１２ 甲和乙 [@smith, 7]：{{m:a_b|值}}。");
+}
+
+#[test]
+fn a_placeholder_keeps_the_sign_before_it() {
+    told("处理组的比例低于 {{m:jobs.rate}}。", "处理组的比例高于 {{m:jobs.rate}}。", &["lost"], "占位符 {{m:jobs.rate}} 前面的「<」成了「>」");
+    quiet("处理组的比例低于 {{m:jobs.rate}}。", "处理组的比例不到 {{m:jobs.rate}}。");
+    quiet("处理组的比例低于 {{m:jobs.rate}}。", "处理组只有 {{m:jobs.rate}}。");
+}
+
 /// 块的边界和 `text_audit.py` 共用一份：它写的行号要落在这里切出来的块上
 #[test]
 fn blocks_fall_where_the_shared_cases_say() {

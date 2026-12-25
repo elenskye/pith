@@ -20,7 +20,7 @@ use super::Problem;
 use super::cite::Bibliography;
 use super::data::DataScope;
 use super::metrics::{self, Data, Filler, Fill, Loaded, Masked};
-use super::numbers;
+use super::numbers::{self, Seg};
 use super::record::DataRecord;
 use zotero_import::util::sha256_hex;
 use super::style_notes::{self, FormatNote};
@@ -109,6 +109,35 @@ pub(super) fn events(md: &str) -> Vec<(Event<'_>, Range<usize>)> {
     let broken_image = |link: BrokenLink<'_>| (md[link.span.clone()].starts_with("![") && !md[link.span].starts_with("![@"))
         .then_some((CowStr::Borrowed("\0"), CowStr::Borrowed("")));
     Parser::new_with_broken_link_callback(md, opts, Some(broken_image)).into_offset_iter().collect()
+}
+
+/// 照 Markdown 的规矩会悄悄不见、走样的：表格一行比表头多出来的格子、图题里的公式和脚注号。逐处退回
+pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], file: &str, problems: &mut Vec<Problem>) {
+    let md = masked.text.as_ref();
+    let (mut picture, mut cell, mut opened) = (0, 0, false);
+    for (event, span) in events {
+        match event {
+            Event::Start(Tag::TableCell) => cell = span.end,
+            Event::End(TagEnd::TableRow) => {
+                let rest = masked.raw(cell..span.end).trim_matches(|c: char| c == '|' || c.is_whitespace());
+                if !rest.is_empty() {
+                    problems.push(Problem::new(file, line_at(md, span.start), "layout", format!(
+                        "表格这一行比表头多出格子，多的排不进 Word：「{}」。补上表头，或把格子里的竖线写成 \\|。", numbers::clip(rest),
+                    )));
+                }
+            }
+            Event::Start(Tag::Image { .. }) => picture += 1,
+            Event::End(TagEnd::Image) => picture -= 1,
+            Event::InlineMath(_) | Event::DisplayMath(_) if picture > 0 => problems.push(Problem::new(file, line_at(md, span.start), "image",
+                format!("图题里排不了公式 {}，改成普通的字，或移到正文里。", masked.raw(span.clone())))),
+            // 图题里有脚注号，整张图都不认，`![` 成了字
+            Event::Start(Tag::Paragraph) => opened = false,
+            Event::Text(text) if **text == *"![" => opened = true,
+            Event::FootnoteReference(_) if opened && md[span.end..].lines().next().is_some_and(|rest| rest.contains("](")) => problems.push(Problem::new(file, line_at(md, span.start), "image",
+                format!("图题里挂不了脚注 {}，移到正文里。", masked.raw(span.clone())))),
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn line_at(md: &str, at: usize) -> usize {
@@ -484,29 +513,26 @@ fn swaps(
     out
 }
 
-/// 图题的一段原文写成字：双链退回，引用换成编号，占位符填值
+/// 图题里连着的一段字：双链退回，引用换成编号，占位符填值
 fn caption(
-    md: &str, range: Range<usize>, text: &str, fills: &[Fill], file: &str, bib: &mut Bibliography<'_>,
+    md: &str, range: Range<usize>, seg: &Seg, fills: &[Fill], file: &str, bib: &mut Bibliography<'_>,
     problems: &mut Vec<Problem>,
 ) -> String {
     if md[range.clone()].contains("[[") {
         problems.push(Problem::new(file, line_at(md, range.start), "link",
             "双链 [[…]] 在 Word 里不显示，改成文字或 [@key] 引用。"));
     }
-    let swaps = swaps(md, range.clone(), fills, file, bib, problems);
-    if swaps.is_empty() {
-        return text.into();
-    }
     let mut alt = String::new();
-    let mut last = range.start;
-    for (span, swap) in swaps {
-        alt.push_str(&md[last..span.start]);
+    let mut last = 0;
+    for (span, swap) in swaps(md, range, fills, file, bib, problems) {
+        let hole = seg.within(span);
+        alt.push_str(&seg.text[last..hole.start]);
         if let Replacement::Citation(text) | Replacement::Text(text) = &swap {
             alt.push_str(text);
         }
-        last = span.end;
+        last = hole.end;
     }
-    alt.push_str(&md[last..range.end]);
+    alt.push_str(&seg.text[last..]);
     alt
 }
 
@@ -535,6 +561,7 @@ fn chapter(
 ) -> (Vec<Block>, Vec<String>) {
     let md = masked.text.as_ref();
     let raw = |text: &str| masked.restore(text, false).unwrap_or_else(|| text.into());
+    dropped(masked, events, file, problems);
     let mut edits = Vec::new();
     let (mut previous, mut depth, mut i) = (0, 0, 0);
     while let Some((event, span)) = events.get(i) {
@@ -563,24 +590,28 @@ fn chapter(
                 let start = i;
                 let mut alt = String::new();
                 // 图题里相邻的文字连成一段原文再查双链、给引用编号（方括号可能单独成事件）
-                let mut run: Option<(Range<usize>, String)> = None;
+                let mut run: Option<(Range<usize>, Seg)> = None;
                 i += 1;
                 let mut nesting = 1;
                 while nesting > 0 {
                     let (event, at) = &events[i];
                     match (event, &mut run) {
-                        (Event::Text(t), Some((range, text))) if range.end == at.start => {
+                        (Event::Text(t), Some((range, seg))) if range.end == at.start => {
                             range.end = at.end;
-                            text.push_str(t);
+                            seg.text_at(t, at, md);
                         }
                         _ => {
-                            if let Some((range, text)) = run.take() {
-                                alt.push_str(&caption(md, range, &text, fills, file, bib, problems));
+                            if let Some((range, seg)) = run.take() {
+                                alt.push_str(&caption(md, range, &seg, fills, file, bib, problems));
                             }
                             match event {
                                 Event::Start(Tag::Image { .. }) => nesting += 1,
                                 Event::End(TagEnd::Image) => nesting -= 1,
-                                Event::Text(t) => run = Some((at.clone(), t.to_string())),
+                                Event::Text(t) => {
+                                    let mut seg = Seg::default();
+                                    seg.text_at(t, at, md);
+                                    run = Some((at.clone(), seg));
+                                }
                                 Event::Code(t) => alt.push_str(&raw(t)),
                                 Event::SoftBreak | Event::HardBreak => alt.push(' '),
                                 _ => {}

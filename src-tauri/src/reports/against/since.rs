@@ -37,7 +37,7 @@ pub(in crate::reports) struct Piece {
     pub(in crate::reports) row: bool,
     /// 哪一种块
     pub(in crate::reports) kind: u8,
-    /// 行尾的空白不要
+    /// 行尾的空白不要；脚注前面带标签
     pub(in crate::reports) text: String,
 }
 
@@ -47,7 +47,11 @@ pub(in crate::reports) fn pieces(md: &str) -> Vec<Piece> {
         let kind = block.kind();
         match &block.body {
             Body::Table(rows) => out.extend(rows.iter().map(|(line, _)| Piece { line: *line, end: *line, row: true, kind, text: row_text(&block, *line).into() })),
-            _ => out.push(Piece { line: block.line, end: block.end, row: false, kind, text: block.raw.lines().map(str::trim_end).collect::<Vec<_>>().join("\n") }),
+            _ => {
+                let text = block.raw.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+                let text = block.label.as_ref().map_or(text.clone(), |label| format!("[^{label}]: {text}"));
+                out.push(Piece { line: block.line, end: block.end, row: false, kind, text });
+            }
         }
     }
     out

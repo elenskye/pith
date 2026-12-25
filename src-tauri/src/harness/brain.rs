@@ -223,13 +223,14 @@ fn attach_turn(req: &Request, q: &str, done: &[(String, String)]) -> Option<Turn
     if !pictures.is_empty() {
         return Some(Turn::text(format!("（模拟）收到 {} 张图：{}。模拟模型看不了图。", pictures.len(), pictures.join("、"))));
     }
-    // 附件说明：ATT-n「名字」（pdf 文档，用 pdf_read，file 写 ATT-n。）
+    // 附件说明：ATT-n「名字」（pdf 文档，用 pdf_read，file 写 ATT-n。）；录音是（录音，file 写 ATT-n：audio_info …）
     let (tool, file) = users.iter().rev().find_map(|m| {
         let text = m.text();
-        let (_, rest) = text.rsplit_once("文档，用 ")?;
-        let (tool, rest) = rest.split_once("，file 写 ")?;
-        let (file, _) = rest.split_once('。')?;
-        Some((tool.trim().to_string(), file.trim().to_string()))
+        let at = text.rfind("，file 写 ")?;
+        let (before, after) = (&text[..at], &text[at + "，file 写 ".len()..]);
+        let file = after.split(['。', '：']).next()?.trim().to_string();
+        let tool = if before.ends_with("录音") { "audio_info" } else { before.rsplit_once("文档，用 ")?.1.trim() };
+        Some((tool.to_string(), file))
     })?;
     if !(q.contains("什么") && req.tools.iter().any(|t| t.name == tool)) {
         return None;
@@ -502,6 +503,10 @@ mod tests {
         let done = [("word_read".to_string(), "暗号是 X-1。".to_string())];
         assert!(attach_turn(&req, &question(&req), &done).unwrap().text.contains("X-1"));
         assert!(attach_turn(&Request { messages: vec![Message::user("（今天）\n\n讲了什么？")], ..Default::default() }, "讲了什么？", &[]).is_none());
+        let third = Message::user("（今天是 2026-12-21。）\n（站主附了：ATT-3「c.m4a」（录音，file 写 ATT-3：audio_info 看有没有转好的稿，有就 audio_read 读，没有先 audio_transcribe 转。））\n\n这段录音讲了什么？");
+        let req = Request { messages: vec![Message::user("（站主附了：ATT-1「a.pdf」（pdf 文档，用 pdf_read，file 写 ATT-1。））\n\n写了什么？"), third], tools: vec![tool("pdf_read"), tool("audio_info")], ..Default::default() };
+        let t = attach_turn(&req, &question(&req), &[]).unwrap();
+        assert_eq!((t.calls[0].0.as_str(), &t.calls[0].1["file"]), ("audio_info", &json!("ATT-3")));
         assert_eq!(draft_ref("好了\n\n草稿引用：`Decks/汇报/草稿-r2.pptx`（底稿 v1）。").as_deref(), Some("Decks/汇报/草稿-r2.pptx"));
     }
 }
