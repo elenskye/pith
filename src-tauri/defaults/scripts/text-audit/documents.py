@@ -204,7 +204,8 @@ def _markdown(doc):
     blocks = []
     open_block = []  # [种类, 第一行, 最后一行的下一行, 它在的那一层从第几列起]
     references = None  # (标题的级, 哪一行起)
-    items = []  # 正在哪几层列表里：每层的正文从第几列起
+    items = []  # 正在哪几层列表里：每层的正文从第几列起；在脚注里的，最外一层是脚注
+    noted = False  # 最外一层是不是脚注
 
     def trimmed(start, end):
         """末尾的空白不算：全角空格也能占着一行。"""
@@ -289,9 +290,9 @@ def _markdown(doc):
             text = line[quoted.end():] if quoted else line
             at, text = _indent(text), text.lstrip(" \t")
             # 还在同一层（列表项、引用块）里；不在的也可能是省了缩进、`>` 的续行
-            here = at >= column and (quoted or kind not in ("quote", "note"))
+            here = at >= column and (quoted or kind != "quote")
             deep = at - max((c for c in ([column] if quoted else items) if c <= at), default=0) >= 4
-            if here and not deep and kind in ("text", "list") and UNDERLINE.match(text):
+            if here and not deep and kind not in ("quote", "table") and UNDERLINE.match(text):
                 open_block.clear()
                 heading(1 if text[0] == "=" else 2, " ".join(lines[first:i]).strip(), first, i)
                 i += 1
@@ -307,6 +308,7 @@ def _markdown(doc):
             close()
         while items and indent < items[-1]:
             items.pop()
+        noted = noted and bool(items)
         text = line.lstrip(" \t")
         base = items[-1] if items else 0
         item = None if RULE.match(text) else ITEM.match(line)
@@ -350,8 +352,15 @@ def _markdown(doc):
             open_block[:] = ["table", i, i + 2, base]
             i += 2
             continue
+        note = FOOTNOTE.match(bare)
+        if note and not items:
+            items.append(4)
+            base, noted = 4, True
+        if note and not bare[note.end():].strip(" \t"):
+            i += 1  # 正文从下一行起
+            continue
         # 一条里另起的段也算列表的
-        kind = "quote" if QUOTE.match(bare) else "note" if FOOTNOTE.match(bare) else "list" if items else "text"
+        kind = "quote" if QUOTE.match(bare) else "note" if note else "list" if len(items) > noted else "text"
         if kind == "quote":
             quoted = PREFIX["quote"].sub("", line, 1)
             item = ITEM.match(quoted)
