@@ -14,6 +14,8 @@ import re
 INTERFACE = 1  # 几个文件要配套，每份都写着这一行；它们之间的约定变了，一起加一
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)  # `python3 -I` 不放脚本所在的文件夹
 REPORT = ("documents", "overlap", "rounds", "cnki", "fanyu", "report")
 # 每个命令用到哪几份
 NEEDS = {

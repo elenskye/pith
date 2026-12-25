@@ -533,6 +533,15 @@ class Errors(Case):
         self.assertEqual((done.returncode, done.stdout), (2, b""))
         self.assertIn("找不到", done.stderr.decode("utf-8"))
 
+    def test_isolated_mode_finds_its_own_files(self):
+        """`python3 -I` 不把脚本所在的文件夹放进 sys.path；当前文件夹里同名的也不能顶上来。"""
+        self.file("documents.py", "raise SystemExit('拿错了')\n")
+        draft = self.file("稿.md", SENTENCE)
+        for args in (["style", draft], ["overlap", draft, "--against", self.file("对方.txt", SENTENCE)]):
+            done = subprocess.run([sys.executable, "-I", os.path.join(SOURCE, "text_audit.py"), *args], cwd=self.dir,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual((done.returncode, done.stderr), (0, b""))
+
     def test_a_missing_file_only_stops_the_commands_that_need_it(self):
         copy, draft = os.path.join(self.dir, "text-audit"), self.file("稿.md", SENTENCE)
         shutil.copytree(SOURCE, copy, ignore=shutil.ignore_patterns("__pycache__"))
