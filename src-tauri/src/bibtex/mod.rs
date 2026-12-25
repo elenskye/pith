@@ -16,7 +16,7 @@ use tauri::State;
 
 use crate::AppState;
 use crate::common::{Tx, err};
-use crate::import::intake::{arxiv_id, arxiv_of};
+use crate::import::intake::{arxiv_head, arxiv_id};
 use crate::library::{self, Scope};
 use crate::text::{normalize_doi, parse_date};
 
@@ -154,8 +154,8 @@ impl Entry {
             };
             out.text("howpublished", self.first(&["bibtex:howpublished"]).or(how).or(container).or(event).or(publisher));
         }
-        if self.item_type == "preprint" && let Some(id) = self.first(&["archiveID"]).and_then(|v| arxiv_of("archiveID", v)) {
-            out.arxiv(&id);
+        if self.item_type == "preprint" && let Some(id) = self.first(&["archiveID"]).and_then(arxiv_head) {
+            out.arxiv(id);
         }
         if no_degree || matches!(self.item_type.as_str(), "webpage" | "preprint") {
             out.text(TYPE_FIELD, Some(&self.item_type));
@@ -223,6 +223,8 @@ impl Entry {
     fn note(&self, out: &mut Out) {
         const IDS: [(&str, &str); 5] = [("pmid", "pmid"), ("pmcid", "pmcid"), ("mr", "mrnumber"), ("zbl", "zmnumber"), ("lccn", "lccn")];
         let mut rest = Vec::new();
+        // `eprint` 只装得下一个，读回时预印本的算 `archiveID`：已经有主的，「额外」里的 arXiv 号照原样留在 `note`
+        let mut taken = self.first(&["bibtex:eprint"]).is_some() || (self.item_type == "preprint" && self.first(&["archiveID"]).is_some());
         for line in self.first(&["extra"]).unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()) {
             let (k, v) = line.split_once(':').map_or(("", ""), |(k, v)| (k.trim(), v.trim()));
             let k = k.to_ascii_lowercase();
@@ -231,7 +233,10 @@ impl Entry {
             }
             match IDS.iter().find(|(name, _)| *name == k) {
                 Some((_, field)) if !v.is_empty() => out.text(field, Some(v)),
-                None if k == "arxiv" && arxiv_id(v).is_some() => out.arxiv(v),
+                None if k == "arxiv" && !taken && arxiv_id(v).is_some() => {
+                    out.arxiv(v);
+                    taken = true;
+                }
                 _ => rest.push(tex::text(line)),
             }
         }

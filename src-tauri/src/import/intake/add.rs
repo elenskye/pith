@@ -167,9 +167,9 @@ pub(super) fn identify(input: &str) -> Result<(String, Found, Vec<String>), Stri
     let pieces = pieces(t);
     let alone = pieces.len() == 1;
     let mut ids: Vec<_> = pieces.into_iter().filter_map(|(_, id)| id).collect();
-    // ISBN 中间可以有空格
+    // 「书号ISBN978…」这样和字连着写的
     if !ids.iter().any(|(k, _)| ["isbn", "url"].contains(k))
-        && let Some(i) = crate::metadata::isbn_checked(&t.replace(' ', "")).or_else(|| ids_in(t).2)
+        && let Some(i) = ids_in(t).2
     {
         ids.push(("isbn", i));
     }

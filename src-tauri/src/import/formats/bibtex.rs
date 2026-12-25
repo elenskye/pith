@@ -18,7 +18,7 @@ use super::common::{
 };
 use super::{Parsed, Record, RecordCreator, RecordDate};
 use crate::bibtex::{NO_DEGREE, TYPE_FIELD};
-use crate::import::intake::{arxiv_id, arxiv_of};
+use crate::import::intake::{arxiv_head, arxiv_id, arxiv_versioned};
 
 pub(super) fn parse(text: &str) -> Result<Parsed, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -142,6 +142,11 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
                 let split = s.replace("{,}", COMMA).replace("{;}", SEMICOLON);
                 Some((i, j, hold_literals(&split).unwrap_or(split)))
             }
+            // 「额外」一行是一项，换行留着；缩进的是编辑器折的行，照旧接上
+            RawChunk::Normal(s) if p.key.v.eq_ignore_ascii_case("note") => {
+                let lines = NEW_LINE.replace_all(s, format!("{LINE}$1"));
+                Some((i, j, hold_literals(&lines).unwrap_or_else(|| lines.into_owned())))
+            }
             RawChunk::Normal(s) => hold_literals(s).map(|s| (i, j, s)),
             RawChunk::Abbreviation(_) => None,
         }))
@@ -180,8 +185,12 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
     // 导出时记下的原来的类型；arXiv 自己给的、以前导出的 `@misc` 照 arXiv 号认
     let mark = text(TYPE_FIELD);
     let from_arxiv = ["archiveprefix", "eprinttype"].iter().any(|n| text(n).is_some_and(|v| v.eq_ignore_ascii_case("arxiv")));
-    let eprint = text("eprint").filter(|v| from_arxiv && arxiv_id(v).is_some()).map(|v| v.get(6..).filter(|_| v[..6].eq_ignore_ascii_case("arxiv:")).unwrap_or(&v).trim().to_string());
-    let how_arxiv = text("howpublished").is_some_and(|v| v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("arxiv")) && arxiv_of("archiveID", &v).is_some());
+    let eprint = text("eprint").filter(|_| from_arxiv).and_then(|v| arxiv_versioned(&v).map(str::to_string));
+    let how = text("howpublished");
+    let how_id = how.as_deref().filter(|v| !v.contains("://")).and_then(arxiv_head);
+    let how_arxiv = how_id.is_some() && how.as_deref().and_then(|v| v.get(..5)).is_some_and(|p| p.eq_ignore_ascii_case("arxiv"));
+    // 导出的预印本：编号写在 howpublished。有 `eprint` 而这里不是 arXiv 号的，是原来就有的出处
+    let how_archive = mark.is_some() && (eprint.is_none() || how_id.is_some());
     let item_type = match (kind.as_str(), mark.as_deref()) {
         ("misc", Some("webpage")) => "webpage",
         ("misc", Some("preprint")) => "preprint",
@@ -239,7 +248,7 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
             // 没有网站名、编号的，导出时拿出版者顶上的
             "howpublished" if mark.is_some() && text("publisher").as_ref() == Some(&value) => continue,
             "howpublished" if item_type == "webpage" && mark.is_some() => Some("websiteTitle"),
-            "howpublished" if item_type == "preprint" && (mark.is_some() || how_arxiv) => Some("archiveID"),
+            "howpublished" if item_type == "preprint" && (how_archive || how_arxiv) => Some("archiveID"),
             "eprint" | "archiveprefix" | "eprinttype" if eprint.is_some() => continue,
             TYPE_FIELD => continue,
             "address" | "location" => Some("place"),
@@ -300,10 +309,14 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
         put(&mut r.fields, &k, &v, &k);
     }
     if let Some(id) = eprint {
-        if item_type == "preprint" {
-            r.fields.entry("archiveID".into()).or_insert_with(|| format!("arXiv:{id}"));
-        } else {
-            append(&mut r.fields, "extra", &format!("arXiv: {id}"));
+        let own = r.fields.get("archiveID").and_then(|v| arxiv_head(v));
+        if item_type == "preprint" && own.is_none() {
+            r.fields.insert("archiveID".into(), format!("arXiv:{id}"));
+        } else if own.is_none_or(|own| own != id && arxiv_id(own).as_ref() != Some(&id)) {
+            // 放在最前：查重只认「额外」里的第一个 arXiv 号，导出时先写进 `eprint` 的也是它
+            let rest = r.fields.remove("extra");
+            r.fields.insert("extra".into(), format!("arXiv: {id}"));
+            append(&mut r.fields, "extra", &rest.unwrap_or_default());
         }
     }
     if item_type == "preprint" && mark.is_none() {
@@ -363,6 +376,9 @@ const BACKSLASH: char = '\u{E001}';
 /// 标签里自己带的逗号、分号（导出写成 `{,}`、`{;}`），不当隔开标签的
 const COMMA: &str = "\u{E002}";
 const SEMICOLON: &str = "\u{E003}";
+/// `note` 里的换行：biblatex 会并成空格
+const LINE: char = '\u{E004}';
+static NEW_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r?\n(\S)").unwrap());
 
 fn hold_literals(s: &str) -> Option<String> {
     static LITERAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\(?:textasciitilde|(textbackslash))(?:\{\}|\s+|\b)|\\~\{\}").unwrap());
@@ -522,7 +538,7 @@ fn strip_latex(s: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.replace(TILDE, "~").replace(BACKSLASH, "\\")
+    out.replace(TILDE, "~").replace(BACKSLASH, "\\").replace(LINE, "\n")
 }
 
 /// 以 `{` 开头的分组 → （组内文字，组后剩余）；括号不配对返回 None

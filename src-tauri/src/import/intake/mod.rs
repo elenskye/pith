@@ -156,6 +156,8 @@ pub struct Found {
     pub page: String,
     /// 题名年份撞上的已有条目
     pub dup: Vec<i64>,
+    /// 站主说过不并进去的条目：以后不再问，也不悄悄并进去
+    pub declined: Vec<i64>,
     /// 站主在「要你看」里答的：merge:<条目> / new / read / noread（读第一页）/ search（付费联网搜，连读第一页一起同意；
     /// 不同意记 noread）/ nosearch（3.4.0 第 5 期旧行：只不搜付费的）
     pub answer: Option<String>,

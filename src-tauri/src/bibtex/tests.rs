@@ -339,10 +339,15 @@ fn webpages_and_preprints_come_back_as_they_were() {
         ("preprint", json!({"title": "Trust in panels", "repository": "PsyArXiv", "archiveID": "osf.io/ab_1"})),
         ("preprint", json!({"title": "Only a server", "repository": "SocArXiv"})),
         ("preprint", json!({"title": "Nothing else"})),
+        ("preprint", json!({"title": "A version", "repository": "arXiv", "archiveID": "arXiv:2101.00001v3", "extra": "arXiv: 2101.00001v2\narXiv: 2101.00002"})),
+        ("preprint", json!({"title": "Two servers", "repository": "PsyArXiv", "archiveID": "osf.io/abc", "extra": "arXiv: 2101.00001v2"})),
+        ("preprint", json!({"title": "Printed elsewhere", "repository": "arXiv", "archiveID": "arXiv:2101.00001", "bibtex:howpublished": "CD-ROM"})),
+        ("journalArticle", json!({"title": "Two numbers", "extra": "arXiv: 2101.00001v2\nBox 3\narXiv: 2101.00002v1"})),
+        ("journalArticle", json!({"title": "Another archive", "extra": "arXiv: 2101.00001v2", "bibtex:eprint": "123", "bibtex:eprinttype": "jstor"})),
     ] {
         let id = add(&c, ty, fields.clone(), json!([]));
         let text = export(&c, &[id]).unwrap();
-        assert!(text.starts_with("@misc{"), "{text}");
+        assert!(text.starts_with(if ty == "journalArticle" { "@article{" } else { "@misc{" }), "{text}");
         let record = &read_back(&text)[0];
         assert_eq!(record.item_type, ty, "{text}");
         let mut got = record.fields.clone();
@@ -353,6 +358,8 @@ fn webpages_and_preprints_come_back_as_they_were() {
     for line in ["howpublished = {arXiv:2101.00001}", "publisher = {arXiv}", "eprint = {2101.00001}", "archiveprefix = {arXiv}"] {
         assert!(text.contains(&format!("\t{line},\n")), "{line}\n{text}");
     }
+    let text = export(&c, &[8]).unwrap();
+    assert!(text.contains("\teprint = {2101.00001v3},\n"), "别的软件只读 eprint，版本号写在那里\n{text}");
     // 别处来的：arXiv 自己给的、biblatex 的写法、以前导出的、大小写不一的
     for source in [
         "@misc{a, title={T}, eprint={2101.00001}, archivePrefix={arXiv}, primaryClass={cs.CL}}",

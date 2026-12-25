@@ -614,10 +614,12 @@ fn numbers_are_read_exactly() {
         ("https://arxiv.org/abs/2101.00001not-it", "url", None),
         ("arXiv:2101.00001v2 [cs.CL]", "arxiv", Some("2101.00001")),
         ("https://shop.example.invalid/ISBN9780262035613", "url", None),
+        ("978 0 262 03561 3", "isbn", Some("9780262035613")),
+        ("https://proxy.example.invalid/q?ids=10.5555/a,10.5555/b", "url", None),
     ] {
         assert_eq!(one(input), Ok((kind.to_string(), id.map(String::from))), "{input}");
     }
-    for input in ["10.5555/a;10.5555/b", "10.5555/a；arXiv:2101.00001", "10.5555/a 10.5555/a", "arXiv:2101.000019", "2101.000019", "arXiv:2101.00001abc", "2101.00001v2x", "arXiv:hep-th/9901001x", "10.5555/a ISBN 978 0 262 03561 3"] {
+    for input in ["10.5555/a;10.5555/b", "10.5555/a；arXiv:2101.00001", "10.5555/a 10.5555/a", "arXiv:2101.000019", "2101.000019", "arXiv:2101.00001abc", "2101.00001v2x", "arXiv:hep-th/9901001x", "10.5555/a ISBN 978 0 262 03561 3", "https://doi.org/10.5555/a,10.5555/b", "https://arxiv.org/abs/2101.00001,2101.00002", "ISBN 978 0 262 03561 3 / ISBN 0 306 40615 2"] {
         assert!(one(input).is_err(), "{input} {:?}", one(input));
     }
 }

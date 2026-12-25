@@ -2355,6 +2355,21 @@ fn pasted_numbers_and_links_keep_their_own_punctuation() {
         ("DOI: https://doi.org/10.5555/a", vec![("doi", "10.5555/a")]),
         ("arXiv：https://arxiv.org/abs/2101.00001v2", vec![("arxiv", "2101.00001")]),
         ("ISBN 978 0 262 03561 3", vec![("isbn", "9780262035613")]),
+        // doi.org、arxiv.org 的网址和裸编号一样，后面接着的又是编号就分开；带查询串的、别家的网址不拆
+        ("https://doi.org/10.5555/a,10.5555/b", vec![("doi", "10.5555/a"), ("doi", "10.5555/b")]),
+        ("(https://doi.org/10.5555/a;b);(arXiv:2101.00001v2)", vec![("doi", "10.5555/a;b"), ("arxiv", "2101.00001")]),
+        ("https://arxiv.org/abs/2101.00001,2101.00002v3;ISBN 978 0 262 03561 3", vec![("arxiv", "2101.00001"), ("arxiv", "2101.00002"), ("isbn", "9780262035613")]),
+        ("https://doi.org/10.1002/(SICI)1097-0258(19980815)17:15<1661::AID-SIM968>3.0.CO;2-2", vec![("doi", OLD)]),
+        ("https://arxiv.org/a/b?ids=2101.00001,2101.00002", vec![("url", "https://arxiv.org/a/b?ids=2101.00001,2101.00002")]),
+        ("https://doi.org/10.5555/a?from=10.5555/x,10.5555/b", vec![("doi", "10.5555/a")]),
+        ("(https://example.org/q?ids=2101.00001,2101.00002)", vec![("url", "https://example.org/q?ids=2101.00001,2101.00002")]),
+        ("https://example.org/a,10.5555/b", vec![("url", "https://example.org/a,10.5555/b")]),
+        // 带空格的 ISBN 和别的编号写在一行
+        ("10.5555/a, ISBN 978 0 262 03561 3", vec![("doi", "10.5555/a"), ("isbn", "9780262035613")]),
+        ("ISBN-13: 978 0 262 03561 3,10.5555/a", vec![("isbn", "9780262035613"), ("doi", "10.5555/a")]),
+        ("10.5555/1 978 0 262 03561 3 0 306 40615 2；2101.00001", vec![("doi", "10.5555/1"), ("isbn", "9780262035613"), ("isbn", "9780306406157"), ("arxiv", "2101.00001")]),
+        // 校验位不对的那个跳过，别的照收
+        ("10.5555/a, ISBN 978 0 262 03561 4", vec![("doi", "10.5555/a")]),
         ("https://example.org/doi\nhttps://example.org/arxiv https://example.org/x", vec![("url", "https://example.org/doi"), ("url", "https://example.org/arxiv"), ("url", "https://example.org/x")]),
     ] {
         let want: Vec<(String, String)> = want.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
@@ -2485,6 +2500,63 @@ fn a_late_lookup_that_finds_another_item_asks() {
             assert_eq!(e.state.with_db(|c| by_ids(c, &Found { arxiv: Some("2101.00001".into()), ..Default::default() }, &[])).unwrap(), Some(own));
         }
     }
+}
+
+/// 回头查到的 DOI 库里有两条：一张卡列全，都不要就不再问；之后又冒出来的那条只问它，说过不要的不重提
+#[test]
+fn an_item_the_owner_declined_is_not_offered_again() {
+    let e = env("intake-declined");
+    e.lookups(true);
+    e.fake.offline.store(true, Ordering::SeqCst);
+    let uid = e.text("arXiv:2101.00001");
+    let t0 = now_secs();
+    e.drain_at(t0);
+    let own = e.row(&uid[0]).item_id.unwrap();
+    let twin = || e.state.with_db(|c| {
+        let id = edit::item_create(c, "journalArticle", None)?;
+        edit::items_set_field(c, &[id], "DOI", DOI)?;
+        Ok(id)
+    }).unwrap();
+    let offered = || {
+        let r = e.row(&uid[0]);
+        assert_eq!((r.status.as_str(), r.reason.as_deref()), (NEEDS_YOU, Some("duplicate")), "{r:?}");
+        e.state.with_db(|c| card(c, &uid[0])).unwrap().changes.into_iter().map(|i| i.id).collect::<Vec<_>>()
+    };
+    let decline = || e.state.with_db(|c| answer(c, &uid[0], &Answer { kind: "change".into(), ..Default::default() }, &text::now_iso())).unwrap();
+    let (a, b) = (twin(), twin());
+    e.fake.offline.store(false, Ordering::SeqCst);
+    e.fake.on("https://export.arxiv.org/api/query?id_list=2101.00001", &arxiv_atom(), "https://export.arxiv.org/api/query?id_list=2101.00001");
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    e.drain_at(t0 + 3600);
+    assert_eq!(offered(), [format!("merge:{a}"), format!("merge:{b}")]);
+    decline();
+    // 答了还没写，别处又加了一条
+    let late = twin();
+    e.drain_at(t0 + 3600);
+    assert_eq!(offered(), [format!("merge:{late}")]);
+    decline();
+    // 每一步都从库里重读这一行，重开 App 也是这样接着来
+    e.drain_at(t0 + 3600);
+    assert_eq!((e.row(&uid[0]).status.as_str(), e.row(&uid[0]).item_id), (DONE, Some(own)));
+    assert_eq!(e.items(), vec![own, a, b, late]);
+    assert_eq!(e.field(own, "DOI").as_deref(), Some(DOI));
+}
+
+/// 题名年份的重复说了另起一条，动手写之前那条补上了同一个 DOI：照站主说的另建，不悄悄并进去
+#[test]
+fn a_declined_item_is_not_merged_into_when_it_gains_the_number() {
+    let e = env("intake-declined-id");
+    let old = e.text(&format!("@article{{x, title={{{TITLE}}}, year={{2021}}}}"));
+    e.drain();
+    let existing = e.row(&old[0]).item_id.unwrap();
+    let uid = e.text(&format!("@article{{y, title={{{TITLE}}}, year={{2021}}, doi={{{DOI}}}}}"));
+    e.drain();
+    assert_eq!(e.row(&uid[0]).reason.as_deref(), Some("duplicate"));
+    e.state.with_db(|c| answer(c, &uid[0], &Answer { kind: "change".into(), ..Default::default() }, &text::now_iso())).unwrap();
+    e.state.with_db(|c| edit::items_set_field(c, &[existing], "DOI", DOI)).unwrap();
+    e.drain();
+    assert_eq!((e.row(&uid[0]).status.as_str(), e.items().len()), (DONE, 2));
+    assert_ne!(e.row(&uid[0]).item_id, Some(existing));
 }
 
 /// 导出的 .bib 再贴回来：没有网址的预印本按 arXiv 号认出是同一篇

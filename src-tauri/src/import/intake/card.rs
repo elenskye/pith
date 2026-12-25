@@ -78,7 +78,11 @@ pub fn answer(c: &Connection, uid: &str, a: &Answer, now: &str) -> Result<Intake
             let merge = a.checked.iter().filter_map(|k| k.strip_prefix("merge:")).filter_map(|x| x.parse::<i64>().ok()).find(|x| j.found.dup.contains(x));
             j.found.answer = Some(match merge {
                 Some(x) if !a.skipped => format!("merge:{x}"),
-                _ => "new".into(),
+                _ => {
+                    let dup = j.found.dup.clone();
+                    j.found.declined.extend(dup);
+                    "new".into()
+                }
             });
             "write"
         }

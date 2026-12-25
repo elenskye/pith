@@ -5,11 +5,11 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::common::err;
-use crate::metadata::Db as _;
+use crate::metadata::{Db as _, net};
 use crate::search::DocRef;
 
 use super::merge::merge_into;
-use super::{arxiv_id, id_of, Found, Job, Guard, Next, save, SKIPPED, COMPLETING, DONE, before_write, write_tx, after_write, attach_files, drop_staged, WriteFiles};
+use super::{arxiv_versioned, id_of, Found, Job, Guard, Next, save, SKIPPED, COMPLETING, DONE, before_write, write_tx, after_write, attach_files, drop_staged, WriteFiles};
 
 /// ISBN-13（978 开头的）的 10 位写法
 pub fn isbn10_of(isbn13: &str) -> Option<String> {
@@ -26,9 +26,14 @@ pub fn arxiv_of(field: &str, value: &str) -> Option<String> {
         "extra" => value.lines().map(str::trim).find(|l| l.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("arxiv:")))?,
         _ => return id_of(value.trim()).filter(|(k, _)| *k == "arxiv").map(|(_, a)| a),
     };
-    // 「arXiv: 2101.00001v3 [cs.CL]」：号后面隔开写的不看
+    arxiv_head(line).map(net::arxiv_base)
+}
+
+/// 一行开头的 arXiv 号，留着版本号。「arXiv: 2101.00001v3 [cs.CL]」：号后面隔开写的不看
+pub fn arxiv_head(line: &str) -> Option<&str> {
+    let line = line.trim();
     let id = line.get(..5).filter(|p| p.eq_ignore_ascii_case("arxiv")).map_or(line, |_| line[5..].trim_start_matches([':', ' ']));
-    arxiv_id(id.split(|c: char| c.is_whitespace() || ",;([".contains(c)).next()?)
+    arxiv_versioned(id.split(|c: char| c.is_whitespace() || ",;([".contains(c)).next()?)
 }
 
 /// 同一个标识的条目已在库里（不在回收站）。只比信得过的标识（前两页里认到、没核过的不比）；`skip` 里的不算

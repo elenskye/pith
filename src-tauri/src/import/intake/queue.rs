@@ -293,31 +293,26 @@ pub type Piece = (String, Option<(&'static str, String)>);
 /// 贴的字切成一个个。编号、网址里可以有逗号、分号、括号：空白隔开的一串先整个当一个，后面接着的又是一个编号、网址才切开
 pub fn pieces(input: &str) -> Vec<Piece> {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)(^|[\s,，;；、(（])(doi|arxiv|isbn)(?:-1[03])?(?:[ \t]*[:：][ \t]*|[ \t]+)").unwrap());
+    const MARKS: [char; 5] = [',', '，', ';', '；', '、'];
+    let web = |s: &str| s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("http")) && s.contains("://");
+    // 这里能不能算完：裸的编号能。网址里常列着几个号，只有认得出编号、又没带查询串的 doi.org、arxiv.org 网址能
+    let whole = |s: &str| !web(s) || (!s.contains(['?', '#']) && id_of(s).is_some_and(|(kind, _)| kind != "url"));
     let mut out = Vec::new();
     let mut add = |s: &str| {
-        let s = trim_tail(s.trim_start_matches(|c: char| ",，;；、。\"“'‘(（[【<《「".contains(c)));
-        // 「DOI: https://doi.org/…」
-        let s = s.split_once(':').filter(|(label, link)| ["doi", "arxiv"].iter().any(|p| label.eq_ignore_ascii_case(p)) && link.starts_with("http")).map_or(s, |(_, link)| link);
+        let s = bare(s);
         if !s.is_empty() {
             out.push((s.to_string(), id_of(s)));
         }
     };
     // 「arXiv: 2101.00001」：前缀和号连成一个
     for line in LABEL.replace_all(input, "$1$2:").lines() {
-        // ISBN 中间可以有空格
-        let joined: String = trim_tail(line.trim()).split([' ', '\t']).collect();
-        if matches!(id_of(&joined), Some(("isbn", _))) {
-            add(&joined);
-            continue;
-        }
-        for chunk in line.split_whitespace() {
+        for chunk in join_isbn(line).split_whitespace() {
             let mut from = 0;
-            for (at, mark) in chunk.match_indices([',', '，', ';', '；', '、']) {
+            for (at, mark) in chunk.match_indices(MARKS) {
                 let next = &chunk[at + mark.len()..];
-                let one = trim_tail(next.split([',', '，', ';', '；', '、']).next().unwrap_or_default());
-                let web = |s: &str| s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("http")) && s.contains("://");
-                // 网址的查询串里常列着几个号：后面还是网址、或用全角标点隔开的才算完
-                if web(next) || ((!web(&chunk[from..at]) || !mark.is_ascii()) && (id_of(one).is_some() || id_like(one))) {
+                let one = bare(next.split(MARKS).next().unwrap_or_default());
+                // 后面还是网址、或用全角标点隔开的，前面的不管是什么都算完
+                if web(bare(next)) || ((!mark.is_ascii() || whole(bare(&chunk[from..at]))) && (id_of(one).is_some() || id_like(one))) {
                     add(&chunk[from..at]);
                     from = at + mark.len();
                 }
@@ -326,6 +321,32 @@ pub fn pieces(input: &str) -> Vec<Piece> {
         }
     }
     out
+}
+
+/// 去掉外面包的括号、引号、句末标点，和网址前面的「DOI:」
+fn bare(s: &str) -> &str {
+    let s = trim_tail(s.trim_start_matches(|c: char| ",，;；、。\"“'‘(（[【<《「".contains(c)));
+    s.split_once(':').filter(|(label, link)| ["doi", "arxiv"].iter().any(|p| label.eq_ignore_ascii_case(p)) && link.starts_with("http")).map_or(s, |(_, link)| link)
+}
+
+/// 用空格断开的 ISBN 连成一段。没写着「ISBN」的，校验位对才算
+fn join_isbn(line: &str) -> String {
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(isbn:)?((?:97[89][\s-]*)?(?:\d[\s-]*){9}[\dx])").unwrap());
+    let mut out = String::new();
+    let (mut done, mut at) = (0, 0);
+    while let Some(m) = RE.captures_at(line, at) {
+        let (all, digits) = (m.get(0).unwrap(), m.get(2).unwrap());
+        let joined: String = digits.as_str().split_whitespace().collect();
+        let apart = !line[..all.start()].ends_with(|c: char| c.is_alphanumeric() || "/.-_=:".contains(c)) && !line[all.end()..].starts_with(|c: char| c.is_alphanumeric() || "/-_".contains(c));
+        if apart && (m.get(1).is_some() || crate::metadata::isbn_checked(&joined).is_some()) {
+            out.push_str(&line[done..digits.start()]);
+            out.push_str(&joined);
+            (done, at) = (all.end(), all.end());
+        } else {
+            at = all.start() + 1;
+        }
+    }
+    out + &line[done..]
 }
 
 /// 看样子是个编号，只是写错了（校验位不对的 ISBN、多了数字的 arXiv 号）
@@ -447,7 +468,7 @@ pub static ARXIV_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::ne
     regex::Regex::new(r"(?i)arxiv(?:\.org)?\s*[:/]?\s*(?:abs/|pdf/)?\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z\-]+(?:\.[a-z]{2})?/\d{7}(?:v\d+)?)(?:\D|$)").expect("arXiv 的正则")
 });
 pub static ARXIV_ID: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^(?:arxiv\s*[:/]?\s*)?(\d{4}\.\d{4,5}|[a-z][a-z\-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?$").expect("arXiv 号的正则"));
+    std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^(?:arxiv\s*[:/]?\s*)?((?:\d{4}\.\d{4,5}|[a-z][a-z\-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?)$").expect("arXiv 号的正则"));
 pub static ISBN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)ISBN(?:-1[03])?\s*[:：]?\s*([0-9][0-9\- ]{8,16}[0-9Xx])").expect("ISBN 的正则"));
 
 /// 字里的 arXiv 号（带「arXiv」字样的；新旧两种写法；去掉版本号；数字多出来的是写错了，不截短）
@@ -455,9 +476,14 @@ pub fn arxiv_in(s: &str) -> Option<String> {
     ARXIV_RE.captures(s).and_then(|c| c.get(1)).map(|m| net::arxiv_base(m.as_str()))
 }
 
-/// 整个就是一个 arXiv 号（带不带「arXiv:」、版本号都行；后面多出别的不认）。从大段字里找用 [`arxiv_in`]
+/// 整个就是一个 arXiv 号（带不带「arXiv:」、版本号都行；后面多出别的不认），去掉版本号。从大段字里找用 [`arxiv_in`]
 pub fn arxiv_id(s: &str) -> Option<String> {
-    ARXIV_ID.captures(s.trim()).and_then(|c| c.get(1)).map(|m| m.as_str().to_string())
+    arxiv_versioned(s).map(net::arxiv_base)
+}
+
+/// 同 [`arxiv_id`]，留着版本号
+pub fn arxiv_versioned(s: &str) -> Option<&str> {
+    ARXIV_ID.captures(s.trim()).and_then(|c| c.get(1)).map(|m| m.as_str())
 }
 
 /// 普通网页的网址里，这一页自己的（DOI, arXiv）：路径里的，和期刊常用的 `?id=10.…`、`?doi=10.…`。
