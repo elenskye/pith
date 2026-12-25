@@ -224,6 +224,7 @@ impl Entry {
         const IDS: [(&str, &str); 5] = [("pmid", "pmid"), ("pmcid", "pmcid"), ("mr", "mrnumber"), ("zbl", "zmnumber"), ("lccn", "lccn")];
         let mut rest = Vec::new();
         // `eprint` 只装得下一个，读回时预印本的算 `archiveID`：已经有主的，「额外」里的 arXiv 号照原样留在 `note`
+        let own = self.first(&["archiveID"]).and_then(arxiv_head).filter(|_| self.item_type == "preprint");
         let mut taken = self.first(&["bibtex:eprint"]).is_some() || (self.item_type == "preprint" && self.first(&["archiveID"]).is_some());
         for line in self.first(&["extra"]).unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()) {
             let (k, v) = line.split_once(':').map_or(("", ""), |(k, v)| (k.trim(), v.trim()));
@@ -233,15 +234,28 @@ impl Entry {
             }
             match IDS.iter().find(|(name, _)| *name == k) {
                 Some((_, field)) if !v.is_empty() => out.text(field, Some(v)),
-                None if k == "arxiv" && !taken && arxiv_id(v).is_some() => {
-                    out.arxiv(v);
-                    taken = true;
-                }
-                _ => rest.push(tex::text(line)),
+                _ => match arxiv_line(v).filter(|(id, _)| k == "arxiv" && (!taken || own == Some(*id))) {
+                    Some((id, class)) => {
+                        // 写过的不重写：自己的号已经在上面了
+                        out.arxiv(id);
+                        out.text("primaryclass", class);
+                        taken = true;
+                    }
+                    None => rest.push(tex::text(line)),
+                },
             }
         }
         out.raw("note", rest.join("\n"));
     }
+}
+
+/// 「额外」里 arXiv 那一行的号和分类：Zotero 写成 `2101.00001 [cs]`
+fn arxiv_line(v: &str) -> Option<(&str, Option<&str>)> {
+    if arxiv_id(v).is_some() {
+        return Some((arxiv_head(v)?, None));
+    }
+    let (id, class) = v.strip_suffix(']')?.split_once(" [")?;
+    (arxiv_id(id).is_some() && !class.contains(['[', ']', ' '])).then_some((arxiv_head(id)?, Some(class)))
 }
 
 #[derive(Default)]

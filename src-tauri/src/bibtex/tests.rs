@@ -376,6 +376,13 @@ fn webpages_and_preprints_come_back_as_they_were() {
     assert!(text.contains("\tnote = {Box 3},\n") && text.contains("\teprint = {2101.00001v2},\n\tarchiveprefix = {arXiv},\n"), "{text}");
     let record = &read_back(&text)[0];
     assert_eq!((record.item_type.as_str(), crate::import::intake::arxiv_of("extra", &record.fields["extra"]).as_deref()), ("journalArticle", Some("2101.00001")), "{text}");
+    // Zotero 默认带着分类；预印本自己的号又写了一遍的不印进 note
+    let id = add(&c, "journalArticle", json!({"title": "T", "extra": "arXiv:2101.00001 [cs]"}), json!([]));
+    let text = export(&c, &[id]).unwrap();
+    assert!(text.contains("\teprint = {2101.00001},\n") && text.contains("\tprimaryclass = {cs},\n") && !text.contains("note"), "{text}");
+    let id = add(&c, "preprint", json!({"title": "T", "repository": "arXiv", "archiveID": "arXiv:2101.00001", "extra": "arXiv:2101.00001 [cs]"}), json!([]));
+    let text = export(&c, &[id]).unwrap();
+    assert!(text.matches("eprint = ").count() == 1 && text.contains("\tprimaryclass = {cs},\n") && !text.contains("note"), "{text}");
     // 不是 arXiv 的照旧是普通文档，原字段留着
     for source in ["@misc{a, title={T}, howpublished={CD-ROM}}", "@misc{a, title={T}, eprint={2101.1_2}}", "@misc{a, title={T}, eprint={123}, eprinttype={jstor}}", "@misc{a, title={T}, howpublished={See arXiv:2101.00001 for more}}"] {
         assert_eq!(read_back(source)[0].item_type, "document", "{source}");
