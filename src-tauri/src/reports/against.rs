@@ -11,12 +11,12 @@
 //! **一段里比什么**（都按次数，术语除外）：
 //!
 //! - 引用：键加页码；只有页码不一样的说页码变了。写法不对的照原样比。和排版一样只认连着的一段原文：中间夹了加粗、转义的不算（占位符也是）。
-//! - 占位符：连 `|值`；前面有反斜杠的另算一种。
+//! - 占位符：连 `|值` 和前面的负号；前面有反斜杠的另算一种。
 //! - 公式、行内代码：连续空白算一个，别的逐字。里面的数字、引用不另算。
 //! - 数字：年份、编号、日期都算。全角、千分位、`百分之`、科学计数、万和亿换算后一样的算没变（`3.5 万` 和 `35000`）；
 //!   小数末尾的零算变了（`5.30` 和 `5.3`），`%` 和百分点不一样，负号算数的一部分。`3-5%` 和 `3%-5%` 一样。
-//!   `-5--3` 的右端是负数，`3--5` 是连接号；`3 -5%` 和紧跟在公式、占位符后面的横线说不准，
-//!   和 `3-5%` 算一样，和没有横线的不一样。
+//!   `-5--3` 的右端是负数，`3--5`、`{{m:a}}–{{m:b}}` 是连接号；`3 -5%`、「总和 - 5%」、紧跟在公式和占位符后面的横线说不准，
+//!   和 `3-5%` 算一样，和没有横线的不一样。怎么读一个数、横线算不算负号，和核对手写数字同一套，见 `numbers/written.rs`。
 //!   整数改成汉字、反过来（`3 个` 和 `三个`）不算变，按整个数词比；「数百」「三十多」和省了一位的「一百三」不是一个准数。
 //!   只比有哪些数，一段里两个数对调看不出来。数一样、前面的 `<`、`>`、`=`（和「低于、超过」这类字）反了，也报。
 //! - 数字后面紧跟的单位：只认 `MEASURES` 里那些，同义的算一样（`kg`、千克、公斤）。换了、没了都报；人次件户这类只报互相换错，
@@ -24,6 +24,7 @@
 //! - 汉字写的比例：几成、几分之几、一半（半数、过半、减半）、几倍、翻几番。换算后一样的算没变（`三成` 和 `30%`、`两倍` 和 `2 倍`）；
 //!   翻一番和一倍、两倍都算对得上；光写一个小数的（`0.5`），前面几个字里有占、比例、率这类才换算。别的汉字数词不管。
 //! - 链接的地址、脚注号。
+//! - 引用、脚注一样不少，可两处标的话对调了的，只提醒：改写时句子换先后很平常，跟着原来的话一起挪的不说。看的是每处旁边那几个字。
 //! - 术语：这段有过的还得有，次数不管；整个裹在更长的术语里的短词不另查，只搭上一截的各查各的；西文认整词（复数的 s 放过），中西文之间空不空格都一样。
 //!
 //! 一段的问题合成一条：有少的、改了的是 `lost`，只有多的是 `extra`。多出来的引用另起一条：著录表里有的是 `cite_added`，
@@ -32,7 +33,10 @@
 //! 表格行列数没变就逐格比，整张表合成一条；变了只报 `frozen`。图题照段落比，地址不许变。
 //!
 //! **已知的局限**：1、2、10 这类到处都有的数在句末、前面那个字又改了的，换成汉字会误报少了（「共有 2。」和「数目是二。」）；
-//! `0.5` 离「占、比例」这类字太远的，换成「一半」会误报；拆开以后多出来的东西只指到第一段。
+//! `0.5` 离「占、比例」这类字太远的，换成「一半」会误报；拆开以后多出来的东西只指到第一段；
+//! 段首 `– 5%` 这样隔着空格的横线当列表符（`−` 不当），紧跟在字母后面的（`A-5`）当编号，去掉了都不报；
+//! 当破折号用的横线（「总和 - 5%」）换成别的标点会误报少了负号；单位自己的指数（`L⁻¹`）不比；
+//! 对调的两处引用旁边的字几乎一样，或两处都改得没有原来的字，看不出来。
 //!
 //! 拿到报告以后另和送检版比，标出的段里终稿别处有的数、占位符单列 `borrowed`，见 `against/since.rs`。
 //!
@@ -55,7 +59,7 @@ use crate::text::halfwidth;
 use super::cite::{self, Bibliography, CITE};
 use super::layout::{OUTLINE, REFERENCES, events};
 use super::metrics::{Dec, Masked, escaped, marks};
-use super::numbers::{self, EXPONENT, FRACTION, Finding, GROUPED, MULTI, OPAQUE, PLAIN, RANGE_SEP, Seg, TIMES_TEN, clip, normalize};
+use super::numbers::{self, DASHES, FILLED, Finding, Line, Minus, OPAQUE, RANGE_SEP, Seg, begins, chain, clip, normalize, ranged, undashed};
 
 pub(super) use since::{Piece, Sent, pieces};
 use since::{Lend, Since, Told};
@@ -78,6 +82,8 @@ const MOVED: f32 = 0.12;
 const GAIN: f32 = 0.02;
 /// 或者它的字有这么多在对面、相似度也没低多少（拆出来的一句改得多，两边一比反而略低）
 const COVER: f32 = 0.15;
+/// 一处引用原来的字，和另一处现在的字比和自己的还像这么些，才算对调
+const SWAPPED: f32 = 0.1;
 /// 对齐时最多偏离对角线几块
 const BAND: usize = 80;
 /// 对齐表最多几格，超了这一章不比、明说
@@ -309,8 +315,19 @@ enum Dash {
     No,
     /// 连着前一个数（`3-5`、`3 至 5`）
     Range,
-    /// 当负号认了，可前面隔着空格就是一个数（`3 -5`），也可能是连接号
+    /// 当负号认了，也可能是连接号、减号、破折号（`3 -5`、「总和 - 5」）
     Either,
+}
+
+impl Dash {
+    fn read(minus: Minus, before: &str) -> Self {
+        match minus {
+            Minus::Yes => Self::No,
+            Minus::Likely | Minus::Unsure => Self::Either,
+            Minus::No if ranged(before) => Self::Range,
+            Minus::No => Self::No,
+        }
+    }
 }
 
 struct Item {
@@ -328,8 +345,10 @@ struct Item {
     touching: Option<usize>,
     /// 和前一个数只隔一个 `/`
     over: bool,
-    /// 数字前面的横线
+    /// 数字、占位符前面的横线
     dash: Dash,
+    /// 引用、脚注在 `plain` 的哪儿
+    at: usize,
     measure: Option<Measure>,
     /// 比例，和写了几倍、几成、百分之几的数
     share: Option<Share>,
@@ -339,7 +358,7 @@ struct Item {
 
 impl Item {
     fn new(sort: Sort, key: String, shown: String) -> Self {
-        Self { sort, key, shown, cited: None, extra: None, beside: (None, None), end: 0, touching: None, over: false, dash: Dash::No, measure: None, share: None, label: None }
+        Self { sort, key, shown, cited: None, extra: None, beside: (None, None), end: 0, touching: None, over: false, dash: Dash::No, at: 0, measure: None, share: None, label: None }
     }
 }
 
@@ -361,17 +380,19 @@ impl Passage {
         let cites = runs.iter().flat_map(|run| CITE.find_iter(&md.text[run.clone()]).map(move |m| (run.start + m.start(), m)));
         for (start, found) in cites.filter(|(start, _)| !escaped(&md.text, *start)) {
             holes.push(seg.within(start..start + found.len()));
+            let hole = holes[holes.len() - 1].start;
             let source = &found.as_str()[1..found.len() - 1];
             let Some(keys) = cite::keys(source) else {
-                items.push(Item { cited: Some(source.into()), ..Item::new(Sort::Cite, source.into(), found.as_str().into()) });
+                items.push(Item { cited: Some(source.into()), at: hole, ..Item::new(Sort::Cite, source.into(), found.as_str().into()) });
                 continue;
             };
             for (key, page) in keys {
                 let page = page.map(fold).filter(|page| !page.is_empty());
                 let shown = page.as_ref().map_or_else(|| format!("[@{key}]"), |page| format!("[@{key}, {page}]"));
-                items.push(Item { cited: Some(key.into()), extra: page, ..Item::new(Sort::Cite, shown.clone(), shown) });
+                items.push(Item { cited: Some(key.into()), extra: page, at: hole, ..Item::new(Sort::Cite, shown.clone(), shown) });
             }
         }
+        let mut filled = Vec::new();
         let placed = runs.iter().flat_map(|run| marks(&md.text[run.clone()], md).into_iter().map(move |(range, _)| run.start + range.start..run.start + range.end));
         for range in placed {
             let hole = seg.within(range.clone());
@@ -380,7 +401,7 @@ impl Passage {
             }
             let slash = if escaped(&md.text, range.start) { "\\" } else { "" };
             let raw = format!("{slash}{}", md.raw(range).replace("\\|", "|"));
-            items.push(Item { extra: sign(&text[..hole.start]).map(Into::into), ..Item::new(Sort::Mark, raw.clone(), raw) });
+            filled.push((hole.start, raw));
             holes.push(hole);
         }
         for found in URL.find_iter(text) {
@@ -398,7 +419,7 @@ impl Passage {
         let mut from = vec![(0, 0)];
         for hole in holes {
             plain.push_str(&text[last..hole.start]);
-            plain.push(OPAQUE);
+            plain.push(if filled.iter().any(|(at, _)| *at == hole.start) { FILLED } else { OPAQUE });
             last = hole.end;
             from.push((plain.len(), last));
         }
@@ -407,7 +428,27 @@ impl Passage {
             let (start, there) = from[from.partition_point(|&(start, _)| start <= at) - 1];
             md.text[seg.source(there + at - start)..].starts_with('−')
         };
-        items.extend(digits(&plain, seg.source(0), math));
+        // `text` 里的位置到了 `plain` 的哪儿；换掉的那几处，是占位的那个字
+        let moved = |at: usize| {
+            let (start, there) = from[from.partition_point(|&(_, there)| there <= at) - 1];
+            start + at - there
+        };
+        items.iter_mut().filter(|item| matches!(item.sort, Sort::Cite | Sort::Note)).for_each(|item| item.at = moved(item.at));
+        let line = Line { text: &plain, open: seg.open, math: &math, unit: &|_| true };
+        for (at, raw) in filled {
+            let at = moved(at);
+            let before = &plain[..at];
+            let minus = match line.minus(at, at + FILLED.len_utf8()) {
+                // 两个占位符中间的是连接号
+                Minus::Likely if before.trim_end_matches(DASHES).ends_with(FILLED) => Minus::No,
+                minus => minus,
+            };
+            let (dash, neg) = (Dash::read(minus, before), minus != Minus::No);
+            let raw = if neg { format!("-{raw}") } else { raw };
+            let sign = sign(if neg { undashed(before) } else { before });
+            items.push(Item { extra: sign.map(Into::into), dash, ..Item::new(Sort::Mark, raw.clone(), raw) });
+        }
+        items.extend(digits(&line, seg.source(0)));
         items.extend(ratios(&plain));
         Self { plain, items }
     }
@@ -727,83 +768,49 @@ fn beside(before: &str, after: &str) -> Beside {
 static PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:占|比例|比重|份额|率)[^，。；、,;]{0,6}$").unwrap());
 static LISTED_WITH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:、|和|与|及|以及|或)\s*$").unwrap());
 
-/// 一段字里写的每个数。`from`：这段字在原文里从哪儿开始；`math`：这个位置的横线在原文里是不是 U+2212
-fn digits(text: &str, from: usize, math: impl Fn(usize) -> bool) -> Vec<Item> {
+/// 一段字里写的每个数。`from`：这段字在原文里从哪儿开始
+fn digits(line: &Line<'_>, from: usize) -> Vec<Item> {
+    let text = line.text;
     let mut out: Vec<Number> = Vec::new();
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
-        let (before, rest) = (&text[..at], &text[at..]);
-        let previous = before.chars().next_back();
-        // `.05` 的点前面有字的是句点（`Fig.3`）
-        if !(c.is_ascii_digit() || c == '.' && FRACTION.is_match(rest) && !previous.is_some_and(char::is_alphanumeric)) {
+        if !begins(text, at) {
             at += c.len_utf8();
             continue;
         }
-        if let Some(m) = MULTI.find(rest) {
-            at += m.end();
-            out.push(Number { value: None, exp: 0, unit: "", own: false, shown: m.as_str().into(), end: at, sign: None, measure: None, touching: None, over: false, dash: Dash::No, part: false });
+        if let Some(end) = chain(text, at) {
+            out.push(Number { value: None, exp: 0, unit: "", own: false, shown: text[at..end].into(), end, sign: None, measure: None, touching: None, over: false, dash: Dash::No, part: false });
+            at = end;
             continue;
         }
-        let grouped = GROUPED.find(rest).filter(|m| !rest[m.end()..].starts_with(|c: char| c.is_ascii_digit()));
-        let mut len = grouped.or_else(|| PLAIN.find(rest)).map_or(1, |m| m.end());
-        if grouped.is_some() && let Some(m) = FRACTION.find(&rest[len..]) {
-            len += m.end();
-        }
-        let mantissa = rest[..len].replace(',', "");
-        let mut exp = 0;
-        if let Some(m) = EXPONENT.captures(&rest[len..]).filter(|m| !rest[len + m[0].len()..].starts_with(|c: char| c.is_ascii_alphanumeric())) {
-            exp = m[1].parse().unwrap_or(0);
-            len += m[0].len();
-        } else if let Some(m) = TIMES_TEN.captures(&rest[len..]) {
-            exp = m.get(1).and_then(|e| e.as_str().parse().ok()).or_else(|| m.get(2).and_then(|e| numbers::superscript(e.as_str()))).unwrap_or(0);
-            len += m[0].len();
-        }
-        let tail = rest[len..].trim_start();
-        let (scale, percent, wide) = numbers::unit_scale(tail);
-        let own = wide > 0;
-        let end = if own { text.len() - tail.len() + wide } else { at + len };
-        let mut unit = match (percent, numbers::is_points(&tail[..wide])) {
+        let n = line.read(at);
+        let (own, end, scale) = (n.own, n.end, if n.percent { 0 } else { n.scale });
+        let unit = match (n.percent, n.points) {
             (true, true) => "pp",
             (true, false) => "%",
             _ => "",
         };
-        if !own && before.trim_end().ends_with("百分之") {
-            unit = "%";
-        }
-        // 「系数为-0.12」是负号；「3-5」「3 月-5 月」「COVID-19」是连接号
-        let joint = |text: &str| text.ends_with(|c: char| {
-            c.is_ascii_alphanumeric() || "%)）]—年月日号元万亿千百人个点章节".contains(c) || c == OPAQUE
-        });
-        let neg = before.strip_suffix(['-', '–']).is_some_and(|rest| match rest.strip_suffix(['-', '–']) {
-            // 「-5--3」「-5–-3」：前一条是连接号，后一条是负号；「3--5」是 LaTeX 的连接号
-            Some(left) if joint(left) => rest.ends_with('–') && before.ends_with('-') || out.last().is_some_and(|n| n.end == left.len() && n.shown.starts_with('-')),
-            Some(left) => !joint(left.trim_end_matches(['-', '–'])),
-            // 公式后面的多半是减号
-            None => rest.ends_with(OPAQUE) || !joint(rest),
-        }) || numbers::spaced_minus(text, at, before.trim_end().strip_suffix('-').is_some_and(|left| math(left.len())));
+        let neg = n.minus != Minus::No;
+        let before = &text[..at];
         let between = out.last().map_or("", |last| &text[last.end..at]);
-        let near = before.char_indices().rev().nth(20).map_or(before, |(i, _)| &before[i..]);
-        // 前面是公式、占位符的，从它那儿看起
-        let hole = near.rsplit_once(OPAQUE).map(|(_, gap)| gap).filter(|gap| out.is_empty() || gap.len() < between.len());
-        let gap = hole.unwrap_or(between);
-        let dash = if gap.is_empty() || !RANGE_SEP.is_match(gap) { Dash::No } else if !neg { Dash::Range }
-            else if (hole.is_some() || gap.starts_with(' ')) && gap.trim().chars().count() == 1 { Dash::Either } else { Dash::No };
+        let dash = Dash::read(n.minus, before);
         let over = between == "/";
         let touching = out.last().filter(|_| matches!(between, " " | "," | "，")).map(|last| from + last.end);
-        let mut value = Dec::parse(&mantissa);
+        let mut value = Dec::parse(&n.mantissa);
         if let Some(value) = &mut value {
             value.neg = neg && value.digits != "0";
         }
-        let near = if neg { near.trim_end().trim_end_matches(['-', '–']) } else { near };
+        let before = if neg { undashed(before) } else { before };
+        let near = before.char_indices().rev().nth(20).map_or(before, |(i, _)| &before[i..]);
         let sign = sign(near);
         if let Some(last) = out.last_mut().filter(|last| own && !last.own && last.unit.is_empty()) {
             let between = &text[last.end..at];
             if RANGE_SEP.is_match(between) || between.trim() == "±" {
                 (last.unit, last.own) = (unit, true);
-                last.exp += if percent { 0 } else { scale };
+                last.exp += scale;
             }
         }
-        let year = !own && len == 4 && ("1500".."2100").contains(&&rest[..4]);
+        let year = !own && !n.sci && n.mantissa.len() == 4 && ("1500".."2100").contains(&n.mantissa.as_str());
         let measure = Measure::read(&text[end..]).filter(|m| unit.is_empty() && !(year && (m.written == "年" || m.written == "s")))
             .or_else(|| before.ends_with(['¥', '￥']).then(|| Measure::read("元")).flatten());
         // 「3 至 5 元」「3、5 元」：前面几个跟着后一个的单位
@@ -819,7 +826,7 @@ fn digits(text: &str, from: usize, math: impl Fn(usize) -> bool) -> Vec<Item> {
             }
         }
         let shown = format!("{}{}", if neg { "-" } else { "" }, &text[at..end]);
-        out.push(Number { value, exp: exp + if percent { 0 } else { scale }, unit, own, shown, end, sign, measure, touching, over, dash, part: PART.is_match(near) });
+        out.push(Number { value, exp: n.exponent + scale, unit, own, shown, end, sign, measure, touching, over, dash, part: PART.is_match(near) });
         at = end;
         // `10⁻⁵`：上标另算一个数
         if let Some(m) = RAISED.find(&text[at..]) {
@@ -943,6 +950,8 @@ struct Diff {
     unlisted: Vec<String>,
     /// 多出来的数、占位符，终稿别处有
     borrowed: Vec<String>,
+    /// 对调了位置的引用、脚注
+    swapped: Vec<String>,
     /// 少了的第一样
     first: Option<String>,
 }
@@ -1000,6 +1009,7 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
         }
         match sort {
             Sort::Cite => {
+                out.swapped.extend(swapped(base, now, Sort::Cite));
                 // 键没变，只是页码不一样
                 lost.retain(|item| {
                     let Some(at) = extra.iter().position(|other| other.cited == item.cited) else { return true };
@@ -1032,7 +1042,11 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
                 lost_here.extend(turned(&old, &new));
                 lost_here.extend(remeasured(&old, &new));
             }
-            Sort::Mark => lost_here.extend(turned(&old, &new)),
+            Sort::Mark => {
+                dashed(&mut lost, &mut extra);
+                lost_here.extend(turned(&old, &new));
+            }
+            Sort::Note => out.swapped.extend(swapped(base, now, Sort::Note)),
             _ => {}
         }
         if let Some(lend) = lend.as_deref_mut() {
@@ -1170,6 +1184,84 @@ fn regrouped<'p>(whole: &mut Vec<&Item>, pieces: &mut Vec<&'p Item>) -> Vec<(Ite
 fn rejoined<'p>(all: &[&'p Item], joined: &'p [(Item, Vec<&'p Item>)]) -> Vec<&'p Item> {
     let used: HashSet<*const Item> = joined.iter().flat_map(|(_, used)| used).map(|item| std::ptr::from_ref(*item)).collect();
     all.iter().copied().filter(|item| !used.contains(&std::ptr::from_ref(*item))).chain(joined.iter().map(|(item, _)| item)).collect()
+}
+
+/// 引用、脚注标在哪些字上：前面到上一处为止的那几个字；句子以它开头的，看后面到下一处的
+fn marked<'p>(side: &[&'p Passage], sort: Sort) -> Vec<(&'p Item, HashSet<String>)> {
+    const ENDS: [char; 8] = ['。', '！', '？', '；', '!', '?', ';', '\n'];
+    let wordy = |text: &str| text.contains(|c: char| c.is_alphanumeric());
+    let mut out = Vec::new();
+    for passage in side {
+        let text = passage.plain.as_str();
+        // 挨着的算一处
+        let mut spots: Vec<(Range<usize>, Vec<&Item>)> = Vec::new();
+        let mut items: Vec<&Item> = passage.items.iter().filter(|item| item.sort == sort).collect();
+        items.sort_by_key(|item| item.at);
+        for item in items {
+            let end = item.at + OPAQUE.len_utf8();
+            match spots.last_mut().filter(|(range, _)| range.end >= end || !text[range.end..item.at].contains(|c: char| c.is_alphanumeric() || ENDS.contains(&c))) {
+                Some((range, list)) => {
+                    range.end = end;
+                    list.push(item);
+                }
+                None => spots.push((item.at..end, vec![item])),
+            }
+        }
+        let mut leads = false;
+        for (at, (range, list)) in spots.iter().enumerate() {
+            let from = at.checked_sub(1).map_or(0, |at| spots[at].0.end);
+            let before = &text[from..range.start];
+            let sentence = before.rfind(ENDS).map(|end| &before[end..]);
+            if at == 0 || sentence.is_some() {
+                leads = !wordy(sentence.unwrap_or(before));
+            }
+            let words = if leads {
+                let after = &text[range.end..spots.get(at + 1).map_or(text.len(), |(next, _)| next.start)];
+                &after[..after.find(ENDS).unwrap_or(after.len())]
+            } else {
+                sentence.unwrap_or(before)
+            };
+            let mut grams = Vec::new();
+            pairs_of(words, &mut grams);
+            grams.extend(words.chars().filter(|c| c.is_alphanumeric() && !c.is_ascii()).map(String::from));
+            let grams = HashSet::from_iter(grams);
+            out.extend(list.iter().map(|item| (*item, HashSet::clone(&grams))));
+        }
+    }
+    out
+}
+
+/// 一样不少，可标的那句话对调了：原来跟着它的字，现在跟着另一个。跟着话一起挪的不算。写成一句话
+fn swapped(base: &[&Passage], now: &[&Passage], sort: Sort) -> Option<String> {
+    let (old, new) = (marked(base, sort), marked(now, sort));
+    let same = base.iter().map(|passage| &passage.plain).eq(now.iter().map(|passage| &passage.plain))
+        && old.iter().map(|(item, _)| &item.key).eq(new.iter().map(|(item, _)| &item.key));
+    if same || old.len().saturating_mul(new.len()) > CELLS {
+        return None;
+    }
+    let like = |a: &HashSet<String>, b: &HashSet<String>| 2.0 * a.intersection(b).count() as f32 / (a.len() + b.len()).max(1) as f32;
+    // 谁的话 → 现在跟着谁
+    let mut went: BTreeMap<&str, HashSet<&str>> = BTreeMap::new();
+    for (item, words) in &old {
+        let (own, others): (Vec<_>, Vec<_>) = new.iter().map(|(other, now)| (like(words, now), other.key.as_str())).partition(|(_, key)| *key == item.key);
+        let Some(own) = own.into_iter().map(|(like, _)| like).reduce(f32::max) else { continue };
+        let to: Vec<&str> = others.into_iter().filter(|(like, _)| *like > own + SWAPPED).map(|(_, key)| key).collect();
+        if !to.is_empty() {
+            went.entry(&item.key).or_default().extend(to);
+        }
+    }
+    let keys: Vec<&str> = went.iter().filter(|(_, to)| to.iter().any(|key| went.contains_key(key))).map(|(key, _)| *key).collect();
+    if keys.len() < 2 {
+        return None;
+    }
+    let mut shown: Vec<&str> = Vec::new();
+    for (item, _) in old.iter().filter(|(item, _)| keys.contains(&item.key.as_str())) {
+        if !shown.contains(&item.shown.as_str()) {
+            shown.push(&item.shown);
+        }
+    }
+    let more = if shown.len() > LISTED { format!("等 {} 个", shown.len()) } else { String::new() };
+    Some(format!("{} {}{more}", sort.name(), shown[..shown.len().min(LISTED)].join("、")))
 }
 
 /// 数、占位符还在，前面的比较号反了
@@ -1342,9 +1434,11 @@ impl Cutter<'_> {
         self.draft.outside |= !in_picture;
     }
 
-    fn passage(&mut self) -> Passage {
-        let Draft { seg, runs, mut items, pictures, .. } = std::mem::take(&mut self.draft);
+    /// `open`：表格的一格、列表的一条
+    fn passage(&mut self, open: bool) -> Passage {
+        let Draft { mut seg, runs, mut items, pictures, .. } = std::mem::take(&mut self.draft);
         items.extend(pictures.into_iter().map(|url| Item::new(Sort::Picture, url.clone(), url)));
+        seg.open = open;
         Passage::new(&seg, &runs, items, self.md)
     }
 
@@ -1352,7 +1446,7 @@ impl Cutter<'_> {
         let Some(range) = self.draft.range.clone() else { return };
         if !self.draft.outside && self.draft.pictures.len() == 1 {
             let url = self.draft.pictures.remove(0);
-            let passage = self.passage();
+            let passage = self.passage(self.depth[2] > 0);
             return self.put(Body::Picture(url, passage), range);
         }
         let kind = match self.depth {
@@ -1361,7 +1455,7 @@ impl Cutter<'_> {
             [0, ..] => Prose::Note,
             _ => Prose::Quote,
         };
-        let passage = self.passage();
+        let passage = self.passage(self.depth[2] > 0);
         if !passage.plain.trim().is_empty() || !passage.items.is_empty() {
             self.put(Body::Prose(kind, passage), range);
         }
@@ -1406,7 +1500,7 @@ impl Cutter<'_> {
                     }
                 }
                 Event::End(TagEnd::TableCell) => {
-                    let passage = self.passage();
+                    let passage = self.passage(true);
                     if let Some((_, row)) = table.as_mut().and_then(|rows| rows.last_mut()) {
                         row.push(passage);
                     }
@@ -1481,8 +1575,9 @@ impl Cutter<'_> {
                 }
                 Event::FootnoteReference(label) => {
                     self.reach(span, picture > 0);
+                    let at = self.draft.seg.text.len();
                     self.draft.seg.push(OPAQUE, span.start);
-                    self.draft.items.push(Item::new(Sort::Note, label.to_string(), format!("[^{label}]")));
+                    self.draft.items.push(Item { at, ..Item::new(Sort::Note, label.to_string(), format!("[^{label}]")) });
                 }
                 // 引用不跨行，照排版的规矩
                 Event::SoftBreak | Event::HardBreak | Event::InlineHtml(_) => self.draft.seg.push('\n', span.start),
@@ -1963,6 +2058,7 @@ fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&
         found.push(finding("paragraph", file, first.line, &first.raw, message));
     }
     let mut quotes = Vec::new();
+    let mut crossed = Vec::new();
     let mut doubtful = Vec::new();
     let mut last_moved = None;
     for group in &groups {
@@ -2062,6 +2158,9 @@ fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&
         if group.doubtful && diff.lost.is_empty() && diff.extra.is_empty() {
             doubtful.push(format!("第 {} 行（终稿第 {} 行）", n.line, b.line));
         }
+        if !diff.swapped.is_empty() {
+            crossed.push(format!("第 {} 行的{}", n.line, diff.swapped.join("、")));
+        }
         if !diff.unlisted.is_empty() {
             let message = format!("{whole}{}，{REFERENCES} 里还没有这一条的著录。先补著录。", short(&diff.unlisted));
             found.push(finding("extra", file, spots[2], &n.raw, message));
@@ -2090,6 +2189,9 @@ fn chapter(file: &str, old: &str, new: &str, terms: &[(String, &str)], keys: &[&
     }
     if !quotes.is_empty() {
         out.notices.push(format!("{file} 第 {} 行：引用块里的字改了，是别人的原话就改回去。", quotes.join("、")));
+    }
+    if !crossed.is_empty() {
+        out.notices.push(format!("{file} {}：好像对调了，看看各自标的还是不是原来那句话。", crossed.join("；")));
     }
     if !doubtful.is_empty() {
         out.notices.push(format!("{file} {}：和终稿那一段几乎没有一样的字，看看说的还是不是一回事。", doubtful.join("、")));

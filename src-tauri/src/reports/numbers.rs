@@ -45,9 +45,13 @@ const LOOK_BACK: usize = 48;
 
 macro_rules! regex {
     ($name:ident, $text:expr) => {
-        pub(super) static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($text).unwrap());
+        pub(in crate::reports) static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($text).unwrap());
     };
 }
+
+mod written;
+
+pub(super) use written::{DASHES, FILLED, Line, Minus, begins, chain, ranged, undashed};
 
 /// 核对出来的一处
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -268,7 +272,7 @@ impl Entry<'_> {
 }
 
 /// 单位说的是百分点，不是百分数
-pub(super) fn is_points(unit: &str) -> bool {
+fn is_points(unit: &str) -> bool {
     unit.contains("百分点") || unit.contains("point") || unit == "pp"
 }
 
@@ -304,7 +308,8 @@ pub(super) fn normalize(text: &str, mut put: impl FnMut(char, usize)) {
             '％' => '%',
             '．' => '.',
             '＋' => '+',
-            '－' | '−' => '-',
+            // 不断行的连字符、Word 里插的短横
+            '－' | '−' | '‐' | '‑' | '‒' | '﹣' => '-',
             '＜' => '<',
             '＞' => '>',
             '＝' => '=',
@@ -320,6 +325,8 @@ pub(super) struct Seg {
     pub(super) text: String,
     at: Vec<usize>,
     heading: bool,
+    /// 表格的一格、列表的一条
+    pub(super) open: bool,
 }
 
 /// 代码、公式、脚注号占的位置
@@ -361,7 +368,7 @@ fn parts(md: &str, events: &[(Event<'_>, Range<usize>)]) -> Vec<Part> {
     let mut out = Vec::new();
     let mut seg = Seg::default();
     let mut table: Option<Table> = None;
-    let (mut quote, mut skip) = (0, false);
+    let (mut quote, mut list, mut skip) = (0, 0, false);
     fn flush(seg: &mut Seg, out: &mut Vec<Part>) {
         let done = std::mem::take(seg);
         if !done.text.trim().is_empty() {
@@ -405,9 +412,16 @@ fn parts(md: &str, events: &[(Event<'_>, Range<usize>)]) -> Vec<Part> {
                 flush(&mut seg, &mut out);
                 seg.heading = true;
             }
-            Event::Start(Tag::Paragraph | Tag::Item | Tag::List(_) | Tag::FootnoteDefinition(_))
-            | Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::Heading(_) | TagEnd::FootnoteDefinition) => flush(&mut seg, &mut out),
+            Event::Start(tag @ (Tag::Paragraph | Tag::Item | Tag::List(_) | Tag::FootnoteDefinition(_))) => {
+                flush(&mut seg, &mut out);
+                list += usize::from(matches!(tag, Tag::Item));
+            }
+            Event::End(tag @ (TagEnd::Paragraph | TagEnd::Item | TagEnd::Heading(_) | TagEnd::FootnoteDefinition)) => {
+                flush(&mut seg, &mut out);
+                list -= usize::from(matches!(tag, TagEnd::Item));
+            }
             Event::Text(text) => {
+                seg.open = list > 0 || table.is_some();
                 // 转义的字（`&amp;`）和原文不一样长，整个指到它开头
                 let same = md.get(span.clone()) == Some(text.as_ref());
                 normalize(text, |c, at| seg.push(c, if same { span.start + at } else { span.start }));
@@ -480,13 +494,7 @@ fn tail(text: &str) -> &str {
     text.char_indices().rev().nth(LOOK_BACK - 1).map_or(text, |(at, _)| &text[at..])
 }
 
-regex!(MULTI, r"^\d+(?:\.\d+){2,}");
-regex!(GROUPED, r"^\d{1,3}(?:,\d{3})+");
-regex!(PLAIN, r"^(?:\d+(?:\.\d+)?|\.\d+)");
-regex!(FRACTION, r"^\.\d+");
-regex!(EXPONENT, r"^[eE]([+-]?\d{1,3})");
-regex!(TIMES_TEN, r"^\s*[×xX*]\s*10\s*(?:\^\s*[({]?\s*([+-]?\d{1,3})\s*[)}]?|([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}))");
-regex!(RANGE_SEP, r"^\s*(?:-|–|—|~|～|至|到|to)\s*(?:[+-]\s*)?$");
+regex!(RANGE_SEP, r"^\s*(?:-|–|—|~|～|至|到|to)\s*(?:[+\-–]\s*)?$");
 regex!(LIST_SEP, r"^\s*(?:、|,|，|和|与|及|以及|至|到|and|&|-|–|—|~)\s*$");
 regex!(LABEL_BEFORE, r"(?i)(?:(?:^|[^代发])表|图|式|方程|附录|模型|假设|命题|定理|引理|注|第|§|#|编号|\b(?:No|Figs?|Eqs?|Sec|Ch|Vol|pp?)\.|\b(?:Figures?|Tables?|Equations?|Sections?|Chapters?|Appendix|Models?|Hypothes[ie]s|Panel|Column|Step|Page|Part))\s*[（(]?\s*$");
 regex!(PLACE_AFTER, r"^\s*(?:章|节|小节|页|条|款)");
@@ -494,7 +502,7 @@ regex!(DATE_AFTER, r"^\s*(?:年|月|日|号|时|点|期|版|卷|届|世纪|周�
 regex!(LEVEL_AFTER, r"(?i)^\s*(?:的)?\s*(?:置信|显著|水平|分位|CI\b|confidence|significan|level|percentile)");
 regex!(ROUGH_BEFORE, r"(?i)(?:超过|不足|低于|高于|至少|至多|不到|接近|多于|少于|大于|小于|将近|<|>|≤|≥|\b(?:over|under|below|above|than|least|most|nearly)|[<>]=)\s*$");
 regex!(ROUGH_AFTER, r"^\s*(?:以上|以下|以内|多|余|左右)");
-regex!(P_BEFORE, r"(?i)(?:^|[^a-z])p\s*(?:值|[- ]?values?)?\s*(?:均|都)?\s*(为|是|=|<=|>=|<|>|≤|≥|小于|低于|大于|高于|is|was|of)?\s*$");
+regex!(P_BEFORE, r"(?i)(?:^|[^a-z])p\s*(?:值|[- ]?values?)?\s*(?:均|都)?\s*(为|是|等于|=|<=|>=|<|>|≤|≥|小于|低于|大于|高于|is|was|of)?\s*$");
 regex!(FALL, r"降|减|跌|缩|少|低|负|(?i:\b(?:fell|drop|decreas|declin|lower|reduc|less))");
 regex!(HEADING_NUMBER, r"^\s*(?:\d+(?:[.\-]\d+)*[.、．)）]?|[（(]\d+[)）])(?:\s|$|[^\d%.])");
 regex!(ITEM_NUMBER, r"^\s*(?:[（(]\d{1,2}[)）]|\d{1,2}[)）、]|\d{1,2}\.\s)");
@@ -504,23 +512,7 @@ regex!(SKIP, r"(?x)
     | \[\s*\d{1,3}(?:\s*[-–—~,，、]\s*\d{1,3})*\s*\] | [（(]\s*\d{1,2}\s*[)）]
     | \b(?:1[5-9]|20)\d{2}[-/.](?:0?[1-9]|1[0-2])(?:[-/.]\d{1,2})?\b
     | \d+(?:\.\d+)?\s?[:/：]\s?\d+(?:\.\d+)?(?:\s?[:/：]\s?\d+)*");
-// 后面该接一个值的：`为 - 0.12`、`[0.1, - 0.12`。「创新行为 - 5.3%」「总和 - 5.3%」的横线是破折号
-regex!(EXPECTS_VALUE, r"(?i)(?:(?:^|[^行])为|大约|\d[%‰)）]?\s*[和与]|[是于至到从、，,:：=≈±<>≤≥(（\[]|\b(?:was|is|were|are|be|of|to|from|by|at|and|about|around|approximately|equals?|between))$");
-// 一般的字：前面没有数的汉字（「5 公里」不算）、三个字母以上的词（`A`、`20 years` 不算）
-regex!(PLAIN_WORD, r"(?:(?:^|[^\d\s\p{Han}])\s*\p{Han}+|\p{Han}{4,}|(?:^|[^\d\s]\s+|[^\w\s])[A-Za-z]{3,})$");
 regex!(INTERVAL, r"[\[（(]\s*[+-]?[\d.]+%?\s*[,，~–—]\s*[+-]?[\d.]+%?\s*[\])）]");
-
-pub(super) fn superscript(text: &str) -> Option<i32> {
-    text.chars().map(|c| match c {
-        '⁺' => '+',
-        '⁻' => '-',
-        '⁰' => '0',
-        '¹' => '1',
-        '²' => '2',
-        '³' => '3',
-        c => char::from_u32(c as u32 - '⁴' as u32 + '4' as u32).unwrap_or('x'),
-    }).collect::<String>().parse().ok()
-}
 
 /// 表头末尾括号里、斜线后面的单位；没有是空的
 fn header_unit(header: &str) -> &str {
@@ -535,25 +527,6 @@ fn header_scale(header: &str) -> Option<(i32, bool)> {
     }
     let (scale, percent, len) = unit_scale(header_unit(header));
     (len > 0).then_some((scale, percent))
-}
-
-/// `at` 处的数前面空着格的横线是不是负号（「为 − 0.12」）。紧挨着数字的不归这里管，交回假。
-/// `text` 是 `normalize` 过的；`math`：那条横线在原文里是 U+2212。
-///
-/// 前面在等一个值的（「为」、`was`、`=`、`(`、逗号）才算；U+2212 不当破折号用，前面是一般的字也算。
-/// 前面是数、单位、括号、单个字母、公式的是连接号或减号；开头的，整段只有数才算（表格里的一格），不然是列表符
-pub(super) fn spaced_minus(text: &str, at: usize, math: bool) -> bool {
-    let Some(before) = text[..at].trim_end().strip_suffix('-').filter(|_| text[..at].ends_with(char::is_whitespace)) else { return false };
-    let before = tail(before.trim_end());
-    if before.is_empty() {
-        return !text.chars().any(char::is_alphabetic);
-    }
-    EXPECTS_VALUE.is_match(before) || (math && !before.ends_with(joins) && PLAIN_WORD.is_match(before))
-}
-
-/// 横线前面是它的，多半是连接号：「4.1%-6.2%」「3 月-5 月」
-fn joins(c: char) -> bool {
-    c.is_ascii_digit() || "%)）]年月日号元万亿千百人个点章节".contains(c)
 }
 
 /// 数前面的比较号：（`<`、`>`、`=`，是不是严格的）
@@ -578,6 +551,8 @@ fn numbers(names: &Names<'_>, md: &str, seg: &Seg, blocked: &[Range<usize>], hea
     let lead = if seg.heading { &HEADING_NUMBER } else { &ITEM_NUMBER };
     // 开头的编号后面还有字才算编号：整格就一个数的不是
     let lead = lead.find(text).filter(|m| m.end() < text.len()).map_or(0, |m| m.end());
+    let math = |at: usize| md[seg.source(at)..].starts_with('−');
+    let line = Line { text, open: seg.open, math: &math, unit: &|next| names.unit_starts(next) };
     let mut out: Vec<Number> = Vec::new();
     // 上一个数是不是编号（「表 3.1、3.2」后面那个也是）
     let mut labelled: Option<usize> = None;
@@ -587,50 +562,18 @@ fn numbers(names: &Names<'_>, md: &str, seg: &Seg, blocked: &[Range<usize>], hea
         let c = rest.chars().next().unwrap_or(' ');
         let before = &text[..at];
         let previous = before.chars().next_back();
-        let digit = c.is_ascii_digit() || (c == '.' && FRACTION.is_match(rest));
-        if !digit {
+        if !begins(text, at) {
             at += c.len_utf8();
             continue;
         }
-        if let Some(m) = MULTI.find(rest) {
-            labelled = Some(at + m.end());
-            at += m.end();
+        if let Some(end) = chain(text, at) {
+            labelled = Some(end);
+            at = end;
             continue;
         }
-        let grouped = GROUPED.find(rest).filter(|m| !rest[m.end()..].starts_with(|c: char| c.is_ascii_digit()));
-        let mut len = grouped.or_else(|| PLAIN.find(rest)).map_or(c.len_utf8(), |m| m.end());
-        if grouped.is_some() && let Some(m) = FRACTION.find(&rest[len..]) {
-            len += m.end();
-        }
-        let mantissa = rest[..len].replace(',', "");
-        let mut exponent = 0;
-        let mut sci = false;
-        // `1.23e-3mg/L`：后面紧跟着字母的，是单位才认
-        if let Some(m) = EXPONENT.captures(&rest[len..]).filter(|m| {
-            let next = &rest[len + m[0].len()..];
-            !next.starts_with(|c: char| c.is_ascii_alphanumeric()) || names.unit_starts(next)
-        }) {
-            exponent = m[1].parse().unwrap_or(0);
-            sci = true;
-            len += m[0].len();
-        } else if let Some(m) = TIMES_TEN.captures(&rest[len..]) {
-            exponent = m.get(1).and_then(|e| e.as_str().parse().ok()).or_else(|| m.get(2).and_then(|e| superscript(e.as_str()))).unwrap_or(0);
-            sci = true;
-            len += m[0].len();
-        }
         let start = at;
-        let number_end = at + len;
-        let spaces = text[number_end..].len() - text[number_end..].trim_start().len();
-        let (mut scale, mut percent, unit) = unit_scale(&text[number_end + spaces..]);
-        let mut end = if unit > 0 { number_end + spaces + unit } else { number_end };
-        let mut points = unit > 0 && is_points(&text[number_end + spaces..end]);
-        let own = unit > 0;
-        // 「百分之 5.34」：整个算这个数
-        let mut from = start;
-        if !own && let Some(head) = before.trim_end().strip_suffix("百分之") {
-            (scale, percent, from) = (-2, true, head.len());
-        }
-        at = end.max(number_end);
+        let written::Written { mantissa, grouped, exponent, sci, minus, start: from, end, mut scale, mut percent, mut points, own } = line.read(at);
+        at = end;
         let Some(mut value) = Dec::parse(&mantissa) else { continue };
         let places = mantissa.split_once('.').map_or(0, |(_, frac)| frac.len());
         let whole = places == 0 && !sci;
@@ -638,7 +581,7 @@ fn numbers(names: &Names<'_>, md: &str, seg: &Seg, blocked: &[Range<usize>], hea
         let after = &text[end..];
         let glued = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
         // `COVID-19`、`R2`、`GPT-4.1`
-        let in_word = glued(previous) || (matches!(previous, Some('-')) && glued(before[..before.len() - 1].chars().next_back()));
+        let in_word = glued(previous) || (matches!(previous, Some('-' | '–' | '.')) && glued(before.trim_end_matches(['-', '–', '.']).chars().next_back()));
         let label = !percent && LABEL_BEFORE.is_match(tail(before));
         let chained = labelled.is_some_and(|last| LIST_SEP.is_match(&text[last..start])) && !percent && !own;
         if label || chained {
@@ -646,7 +589,7 @@ fn numbers(names: &Names<'_>, md: &str, seg: &Seg, blocked: &[Range<usize>], hea
             continue;
         }
         labelled = None;
-        let year = whole && !own && grouped.is_none() && value.digits.len() == 4 && ("1500".."2100").contains(&value.digits.as_str());
+        let year = whole && !own && !grouped && value.digits.len() == 4 && ("1500".."2100").contains(&value.digits.as_str());
         if in_word || start < lead || skips.iter().any(|s| s.start < end && start < s.end)
             || (!own && !percent && PLACE_AFTER.is_match(after))
             || (whole && !own && DATE_AFTER.is_match(after))
@@ -656,11 +599,7 @@ fn numbers(names: &Names<'_>, md: &str, seg: &Seg, blocked: &[Range<usize>], hea
         {
             continue;
         }
-        // 「系数为-0.12」是负号；「4.1%-6.2%」「3 月-5 月」是连接号
-        let math = before.trim_end().strip_suffix('-').is_some_and(|left| md[seg.source(left.len())..].starts_with('−'));
-        let minus = before.strip_suffix('-').is_some_and(|left| !left.ends_with(|c: char| c.is_ascii_alphabetic() || joins(c)))
-            || spaced_minus(text, start, math);
-        value.neg = minus && value.digits != "0";
+        value.neg = matches!(minus, Minus::Yes | Minus::Likely) && value.digits != "0";
         let sig = value.digits.trim_start_matches('0').len();
         let mut p = false;
         let (mut op, mut strict) = ('=', true);
@@ -709,9 +648,6 @@ fn numbers(names: &Names<'_>, md: &str, seg: &Seg, blocked: &[Range<usize>], hea
         }
         let clause = before.rfind(['，', '。', '；', ',', ';']).map_or(before, |i| &before[i..]);
         let falling = FALL.is_match(clause);
-        if sci && own {
-            end = number_end + spaces + unit;
-        }
         out.push(Number {
             range: from..end, value, places, sig, scale: scale + exponent, sci, percent, points, own, header: from_header, p, op, strict,
             year, stat, ranged, bare, falling, after: after.into(),
@@ -1063,7 +999,7 @@ impl Checker<'_, '_> {
                 // 数据里没写单位的，抄错的样子对得上就不较真单位
                 let loose = e.unit.is_empty() && !n.p && !n.percent && !e.percent && e.metric.format != Format::P;
                 (names.near(n, e) && (loose || names.comparable(n, e)))
-                    || (said.simple && said.clean && !dated && !n.year && (n.sig > 1 || n.places > 0) && names.comparable(n, e))
+                    || (said.simple && said.clean && !dated && !n.year && (n.sig > 1 || n.places > 0 || n.p && n.value.digits == "0") && names.comparable(n, e))
             }).collect();
             // 一个名字对着几个键，说不准是哪个
             return (!cited && agreeing.is_empty() && wrong.len() == 1).then_some(("miscopied", wrong, None));
@@ -1152,7 +1088,8 @@ fn subject(
     if let Some((m, ids)) = before
         && clear(m.end..n.range.start)
     {
-        let gap = text[m.end..n.range.start].trim_end_matches([' ', '-', '+', '<', '>', '≤', '≥']);
+        let gap = &text[m.end..n.range.start];
+        let gap = if n.value.neg { undashed(gap) } else { gap }.trim_end_matches([' ', '-', '+', '<', '>', '≤', '≥']);
         let gap = ["小于", "低于", "大于", "高于", "<=", ">="].iter().find_map(|word| gap.strip_suffix(word).filter(|_| n.p)).unwrap_or(gap);
         if gap.chars().count() <= REACH {
             return Some(Said { ids: ids.clone(), simple: SIMPLE_GAP.is_match(gap), clean: CLEAN.is_match(tail(&text[start..m.start])) });
@@ -1411,6 +1348,14 @@ mod tests {
             ("性别的 p 值为 0.000。", &["miscopied reg.sex_p p {{m:reg.sex_p}}"]),
             ("性别的 p 值 = .000。", &["miscopied reg.sex_p p {{m:reg.sex_p}}"]),
             ("| 变量 | p 值 |\n| --- | --- |\n| 性别 | 0.000 |", &["miscopied reg.sex_p {{m:reg.sex_p|值}}"]),
+            // 写成整数零的一样
+            ("教育年限的 p 值 = 0。", &["miscopied reg.edu_p p {{m:reg.edu_p}}"]),
+            ("性别的 p 值为 0。", &["miscopied reg.sex_p p {{m:reg.sex_p}}"]),
+            ("性别的 p 值等于 0，差别显著。", &["miscopied reg.sex_p p {{m:reg.sex_p}}"]),
+            ("| 变量 | p 值 |\n| --- | --- |\n| 性别 | 0 |\n| 教育年限 | 0 |", &["miscopied reg.sex_p {{m:reg.sex_p|值}}", "miscopied reg.edu_p {{m:reg.edu_p|值}}"]),
+            ("两组有差别（p = 0）。", &[]),
+            ("| 变量 | p 值 |\n| --- | --- |\n| 年龄 | 0 |", &[]),
+            ("已有研究里性别的 p 值为 0 [@a]。", &[]),
             // 写得出有效数字的照旧，没说是谁的零不报
             ("性别的 p 值为 0.00002。", &["unbound reg.sex_p p {{m:reg.sex_p}}"]),
             ("性别的 p 值 < 0.001。", &["unbound reg.sex_p p {{m:reg.sex_p}}"]),
@@ -1443,7 +1388,13 @@ mod tests {
             ("教育年限 − 0.087。", &["miscopied reg.edu {{m:reg.edu}}"]),
             ("变化为 − 12.7%。", &["unbound trend.drop {{m:trend.drop}}"]),
             ("| 指标 | 值 |\n| --- | --- |\n| 降幅 | − 12.7% |\n| 教育年限 | - 0.087 |", &["unbound trend.drop {{m:trend.drop}}", "miscopied reg.edu {{m:reg.edu}}"]),
+            // 格子里后面跟着单位的；短横、不断行的连字符
+            ("| 指标 | 值 |\n| --- | --- |\n| 平均收入 | − 52,341 元 |", &["miscopied income.mean {{m:income.mean}}"]),
+            ("教育年限为 –0.087。", &["miscopied reg.edu {{m:reg.edu}}"]),
+            ("变化为 – 12.7%。", &["unbound trend.drop {{m:trend.drop}}"]),
+            ("变化为 ‑12.7%。", &["unbound trend.drop {{m:trend.drop}}"]),
             // 横线当破折号用的
+            ("失业率–5.34%", &["unbound jobs.rate {{m:jobs.rate}}"]),
             ("- 失业率 - 5.34%", &["unbound jobs.rate {{m:jobs.rate}}"]),
             // 区间
             ("失业率在 4.1% - 6.2% 之间。", &[]),
@@ -1451,6 +1402,7 @@ mod tests {
             ("教育年限为 −0.12 至 −0.08。", &[]),
             ("教育年限为 − 0.12 至 − 0.08。", &[]),
             ("失业率的调查分 3 - 5 轮。", &[]),
+            ("在 5.34%--61.3% 之间。", &["unbound jobs.rate {{m:jobs.rate}}", "unbound jobs.part {{m:jobs.part}}"]),
             // 列表符
             ("- 5.34% 的人没有工作。", &["unbound jobs.rate {{m:jobs.rate}}"]),
             ("− 5.34% 的人没有工作。", &["unbound jobs.rate {{m:jobs.rate}}"]),
@@ -1464,22 +1416,32 @@ mod tests {
 
     /// `at` 是最后一段数字开头
     #[test]
-    fn spaced_minus_needs_a_place_for_a_value() {
+    fn a_minus_needs_a_place_for_a_value() {
         let read = |text: &str| {
-            let math = text.contains('−');
-            let mut plain = String::new();
-            normalize(text, |c, _| plain.push(c));
-            let at = plain.rfind(|c: char| !c.is_ascii_digit() && c != '.').map_or(0, |i| i + plain[i..].chars().next().unwrap().len_utf8());
-            spaced_minus(&plain, at, math)
+            let mut seg = Seg::default();
+            normalize(text, |c, at| seg.push(c, at));
+            let plain = seg.text.as_str();
+            let end = plain.trim_end_matches('%').len();
+            let at = plain[..end].rfind(|c: char| !c.is_ascii_digit() && c != '.').map_or(0, |i| i + plain[i..].chars().next().unwrap().len_utf8());
+            Line { text: plain, open: false, math: &|at| text[seg.source(at)..].starts_with('−'), unit: &|_| false }.minus(at, end)
         };
-        for yes in ["为 - 0.12", "β = - 0.12", "(- 0.12", "[0.1, - 0.12", "由 0.3 降至 - 0.12", "0.3 到 - 0.12", "effect of - 0.12", "- 0.12", "− 0.12", "系数 − 0.12", "coefficient − 0.12", "0.3 ± - 0.12", "为 - 0.1 和 - 0.12"] {
-            assert!(read(yes), "{yes}");
-        }
-        for no in [
-            "4.1% - 6.2", "4.1% − 6.2", "3 - 5", "3 − 5", "表 3 - 2", "A - 0.5", "A − 0.5", "β − 0.5", "(a) − 0.5", "3 月 − 5", "5 公里 − 3", "20 mg − 5", "20 years − 5",
-            "系数 - 0.12", "coefficient - 0.12", "创新行为 - 0.12", "总和 - 0.12", "为-0.12", "为 0.12", "为 + 0.12", "上文。− 0.12", "\u{fffc} − 0.12",
+        for yes in [
+            "为 - 0.12", "β = - 0.12", "(- 0.12", "[0.1, - 0.12", "由 0.3 降至 - 0.12", "0.3 到 - 0.12", "effect of - 0.12", "- 0.12", "− 0.12", "系数 − 0.12", "coefficient − 0.12", "0.3 ± - 0.12", "为 - 0.1 和 - 0.12",
+            "为-0.12", "为–0.12", "为 – 0.12", "系数-0.12", "上月-0.12", "-5--3", "-5–-3", "-5—-3", "5 – -3", "5 - − 3", "10^-3",
         ] {
-            assert!(!read(no), "{no}");
+            assert_eq!(read(yes), Minus::Yes, "{yes}");
+        }
+        for likely in ["3 -5", "\u{fffc}-0.12", "(a)-0.5", "2023 年-0.12"] {
+            assert_eq!(read(likely), Minus::Likely, "{likely}");
+        }
+        for unsure in [
+            "A - 0.5", "A − 0.5", "β − 0.5", "(a) − 0.5", "3 月 − 5", "5 公里 − 3", "4.1% - 6.2", "20 mg − 5", "20 years − 5", "系数 - 0.12", "系数–0.12",
+            "coefficient - 0.12", "创新行为 - 0.12", "总和 - 0.12", "上文。− 0.12", "\u{fffc} − 0.12",
+        ] {
+            assert_eq!(read(unsure), Minus::Unsure, "{unsure}");
+        }
+        for no in ["4.1% - 6.2%", "3 - 5", "3 − 5", "3–5", "3--5", "3 -- 5", "表 3 - 2", "COVID-19", "为 0.12", "为 + 0.12", "– 0.12 的人"] {
+            assert_eq!(read(no), Minus::No, "{no}");
         }
     }
 
@@ -1490,6 +1452,9 @@ mod tests {
             ("Concentration was 1.23e-3mg/L.", &["unbound lab.conc {{m:lab.conc}}"]),
             ("Concentration was 1.23e-3 mg/L.", &["unbound lab.conc {{m:lab.conc}}"]),
             ("Concentration was 1.23×10⁻³ mg/L.", &["unbound lab.conc {{m:lab.conc}}"]),
+            ("Concentration was 1.23e–3mg/L.", &["unbound lab.conc {{m:lab.conc}}"]),
+            ("扩散系数为 10⁻⁵。", &["unbound tiny {{m:tiny}}"]),
+            ("扩散系数为 10⁻⁴。", &[]),
             ("Concentration was 1.23e-2mg/L.", &["miscopied lab.conc {{m:lab.conc}}"]),
             ("城乡差距为 3.42e0pp。", &["unbound jobs.gap {{m:jobs.gap}}"]),
             ("Concentration in sample 1.23e-3mga was low.", &[]),

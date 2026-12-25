@@ -820,6 +820,112 @@ fn a_minus_with_a_space_after_it_is_still_a_sign() {
     quiet("范围是 3.2 - 4.5。", "范围是 3.2–4.5。");
 }
 
+/// 终稿里的负号、指数的负号，提交稿里没了：不管怎么写、写在哪儿都要报。横线换一种写法不算
+#[test]
+fn a_dropped_minus_is_told_wherever_it_stands() {
+    const DASHES: [&str; 8] = ["-", "−", "–", "－", "- ", "− ", "– ", "－ "];
+    const VALUES: [&str; 11] = [
+        "5", "0.12", ".12", "12,345", "1.2e5", "1.2E-5", "3×10^4", "3×10⁻⁴", "10^{-4}", "{{m:half}}", "{{m:half|值}}",
+    ];
+    // （前面的字, 后面的字, 空格的横线在这里算不算：`- ` 开头的是列表，`– ` 开头的多半也是）
+    const PLACES: [(&str, &str, bool); 13] = [
+        ("系数为 ", "。", true), ("系数为", "，不显著。", true), ("系数 ", "，不显著。", true), ("系数（", "）不显著。", true), ("结果如下。", " 是两组的差额。", true),
+        ("家访[@smith]的影响，", " 左右。", true), ("2023 年 ", "，比上年低。", true), ("The coefficient was ", " in total.", true),
+        ("| 系数 |\n| --- |\n| ", " |", true), ("| 系数 | 组 |\n| --- | --- |\n| 甲 | ", "（基准） |", true), ("- 系数为 ", "。", true),
+        ("- ", "，方向相反。", false), ("", " 是两组的差额。", false),
+    ];
+    let mut wrong = String::new();
+    for (before, after, spaced) in PLACES {
+        for value in VALUES {
+            for unit in ["", "%", " 元", "元", " mg/L", " 个百分点"] {
+                let write = |dash: &str| format!("{before}{dash}{value}{unit}{after}");
+                for dash in DASHES.into_iter().filter(|dash| spaced || !dash.ends_with(' ') || *dash == "− ") {
+                    if one(&write(dash), &write("")).findings.is_empty() {
+                        wrong.push_str(&format!("没报：{}\n", write(dash)));
+                    }
+                    let same = one(&write(dash), &write("-")).findings;
+                    if !same.is_empty() {
+                        wrong.push_str(&format!("误报：{} {}\n", write(dash), same[0].message));
+                    }
+                }
+            }
+        }
+    }
+    for (small, large) in [
+        ("1.23e-3", "1.23e3"), ("1.23E−3", "1.23E3"), ("1.23e–3", "1.23e3"), ("１.２３ｅ－３", "１.２３ｅ３"), ("12,345e-3", "12,345e3"),
+        ("1.23×10^-3", "1.23×10^3"), ("1.23 × 10^{−3}", "1.23 × 10^{3}"), ("1.23×10^(- 3)", "1.23×10^(3)"), ("1.23×10⁻³", "1.23×10³"),
+        ("1.23×10<sup>-3</sup>", "1.23×10<sup>3</sup>"), ("10⁻³", "10³"), ("10^–3", "10^3"),
+        ("{{m:half}}e-3", "{{m:half}}e3"), ("{{m:half}}×10^-3", "{{m:half}}×10^3"), ("{{m:half}} × 10⁻³", "{{m:half}} × 10³"),
+    ] {
+        for (before, after, _) in PLACES {
+            for unit in ["", "%", "元", "mg/L", " mg/L", " 个百分点"] {
+                for dash in ["", "-"] {
+                    let write = |value: &str| format!("{before}{dash}{value}{unit}{after}");
+                    if one(&write(small), &write(large)).findings.is_empty() {
+                        wrong.push_str(&format!("没报：{}\n", write(small)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{wrong}");
+    told("实测浓度为 1.23e-3mg/L。", "实测浓度为 1.23e3mg/L。", &["lost"], "数字 1.23e-3 成了 1.23e3");
+    told("差值为 − {{m:half}}。", "差值为 {{m:half}}。", &["lost"], "占位符 -{{m:half}} 成了 {{m:half}}");
+    told("差值低于 −{{m:half}}。", "差值高于 −{{m:half}}。", &["lost"], "「<」成了「>」");
+    told("差额为 -¥300。", "差额为 ¥300。", &["lost"], "-300");
+    told("差额为 ¥-300。", "差额为 ¥300。", &["lost"], "-300");
+    quiet("差额为 -¥300。", "差额为 -300 元。");
+    told("变化是 -百分之 5。", "变化是百分之 5。", &["lost"], "-5");
+    told("区间为 -5—-3。", "区间为 -5—3。", &["lost"], "-3");
+    quiet("实测浓度为 1.23e-3mg/L。", "实测浓度为 1.23×10⁻³ mg/L。");
+}
+
+/// 区间的横线、列表符号、编号不是负号
+#[test]
+fn range_marks_and_bullets_are_not_minus_signs() {
+    for (old, new) in [
+        ("占 3–5%。", "占 3 至 5%。"), ("占 3% - 5%。", "占 3%至 5%。"), ("占 3%–5%。", "占 3%、5%。"), ("用时 5 公里-8 公里。", "用时 5 至 8 公里。"),
+        ("重 5 mg - 8 mg。", "重 5–8 mg。"), ("从 3 月-5 月。", "从 3 月到 5 月。"), ("从 2019 年-2020 年。", "从 2019 年到 2020 年。"),
+        ("2023 年 5 月-2024 年。", "从 2023 年 5 月起，到 2024 年。"), ("见第 3--5 页。", "见第 3、5 页。"), ("3 元 -5 元。", "3–5 元。"),
+        ("在 {{m:a}}–{{m:b}} 之间。", "在 {{m:a}} 和 {{m:b}} 之间。"), ("在 {{m:a}} - {{m:b}} 之间。", "在 {{m:a}} 至 {{m:b}} 之间。"),
+        ("在 {{m:a}} 元–{{m:b}} 元之间。", "在 {{m:a}} 元到 {{m:b}} 元之间。"), ("在 3–{{m:b}} 之间。", "在 3 到 {{m:b}} 之间。"),
+        ("在 {{m:a}} –{{m:b}} 之间。", "在 {{m:a}} 至 {{m:b}} 之间。"), ("在 {{m:a}}--{{m:b}} 之间。", "在 {{m:a}} 到 {{m:b}} 之间。"),
+        ("- 5% 的人没有工作。\n- {{m:a}} 的人失业。", "* 5% 的人没有工作。\n* {{m:a}} 的人失业。"), ("– 5% 的人没有工作。", "5% 的人没有工作。"),
+        ("COVID-19 以后，见表 2-1。", "COVID 19 以后，见表 2–1。"),
+    ] {
+        quiet(old, new);
+    }
+}
+
+/// 一段里的引用、脚注对调了，只提醒；跟着原来的话一起挪的不说
+#[test]
+fn swapped_references_are_mentioned() {
+    let notes = "\n\n[^a]: 治疗有效。\n\n[^b]: 治疗无效。";
+    let out = one(&format!("甲组[^a]。乙组[^b]。{notes}"), &format!("甲组[^b]。乙组[^a]。{notes}"));
+    assert!(out.findings.is_empty() && out.notices.len() == 1, "{:?} {:?}", out.findings, out.notices);
+    assert!(out.notices[0].contains("第 1 行") && out.notices[0].contains("[^a]、[^b]"), "{:?}", out.notices);
+    for (old, new) in [
+        ("就业率上升了 [@smith]，工资却下降了 [@li_2019]。", "就业率上升了 [@li_2019]，工资却下降了 [@smith]。"),
+        ("[@smith] 认为就业率上升，[@li_2019] 认为工资下降。", "[@li_2019] 认为就业率上升，[@smith] 认为工资下降。"),
+        ("就业率上升了 [@smith]，工资却下降了 [@li_2019]。", "工资出现下降 [@smith]，就业率则有所上升 [@li_2019]。"),
+        ("就业率上升 [@smith; @li_2019]，工资下降 [@wang2020]。", "就业率上升 [@wang2020; @li_2019]，工资下降 [@smith]。"),
+        ("| 甲组[^a]。乙组[^b]。 |\n| --- |\n| 无 |", "| 甲组[^b]。乙组[^a]。 |\n| --- |\n| 无 |"),
+    ] {
+        let out = one(&format!("{old}{notes}"), &format!("{new}{notes}"));
+        assert!(out.findings.is_empty() && out.notices.len() == 1 && out.notices[0].contains("对调"), "{old} → {new}：{:?} {:?}", out.findings, out.notices);
+    }
+    for (old, new) in [
+        ("就业率上升了 [@smith]，工资却下降了 [@li_2019]。", "工资出现下降 [@li_2019]，就业率则有所上升 [@smith]。"),
+        ("就业率上升 [@smith; @li_2019]。", "就业率有所上升 [@li_2019][@smith]。"),
+        ("就业率上升了 [@smith]。工资也上升 [@smith]。", "工资上升 [@smith]。就业率也上升了 [@smith]。"),
+        ("甲组[^a]。乙组[^b]。", "乙组[^b]。甲组[^a]。"),
+        ("就业率上升了 [@smith]，工资却下降了 [@li_2019]。", "[@smith] 认为就业率上升，[@li_2019] 认为工资下降。"),
+    ] {
+        let out = one(&format!("{old}{notes}"), &format!("{new}{notes}"));
+        assert!(out.findings.is_empty() && out.notices.is_empty(), "{old} → {new}：{:?} {:?}", out.findings, out.notices);
+    }
+}
+
 /// 块的边界和 `text_audit.py` 共用一份：它写的行号要落在这里切出来的块上
 #[test]
 fn blocks_fall_where_the_shared_cases_say() {
