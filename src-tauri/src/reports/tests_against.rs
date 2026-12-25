@@ -811,6 +811,15 @@ fn a_placeholder_keeps_the_sign_before_it() {
     quiet("处理组的比例低于 {{m:jobs.rate}}。", "处理组只有 {{m:jobs.rate}}。");
 }
 
+#[test]
+fn a_minus_with_a_space_after_it_is_still_a_sign() {
+    let lost = |base: &str, now: &str| assert!(!one(base, now).findings.is_empty(), "{base} → {now}");
+    lost("家访[@li2020]的系数为 − 0.123。", "家访[@li2020]的系数为 0.123。");
+    lost("家访[@li2020]的影响 − 0.123，方向相反。", "家访[@li2020]的影响 0.123，方向相反。");
+    quiet("家访的系数为 − 0.123。", "家访的系数为 -0.123。");
+    quiet("范围是 3.2 - 4.5。", "范围是 3.2–4.5。");
+}
+
 /// 块的边界和 `text_audit.py` 共用一份：它写的行号要落在这里切出来的块上
 #[test]
 fn blocks_fall_where_the_shared_cases_say() {

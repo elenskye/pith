@@ -394,13 +394,20 @@ impl Passage {
         holes.sort_by_key(|hole| hole.start);
         let mut plain = String::with_capacity(text.len());
         let mut last = 0;
+        // `plain` 里从哪儿起，对着 `text` 的哪儿
+        let mut from = vec![(0, 0)];
         for hole in holes {
             plain.push_str(&text[last..hole.start]);
             plain.push(OPAQUE);
             last = hole.end;
+            from.push((plain.len(), last));
         }
         plain.push_str(&text[last..]);
-        items.extend(digits(&plain, seg.source(0)));
+        let math = |at: usize| {
+            let (start, there) = from[from.partition_point(|&(start, _)| start <= at) - 1];
+            md.text[seg.source(there + at - start)..].starts_with('−')
+        };
+        items.extend(digits(&plain, seg.source(0), math));
         items.extend(ratios(&plain));
         Self { plain, items }
     }
@@ -720,8 +727,8 @@ fn beside(before: &str, after: &str) -> Beside {
 static PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:占|比例|比重|份额|率)[^，。；、,;]{0,6}$").unwrap());
 static LISTED_WITH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:、|和|与|及|以及|或)\s*$").unwrap());
 
-/// 一段字里写的每个数。`from`：这段字在原文里从哪儿开始
-fn digits(text: &str, from: usize) -> Vec<Item> {
+/// 一段字里写的每个数。`from`：这段字在原文里从哪儿开始；`math`：这个位置的横线在原文里是不是 U+2212
+fn digits(text: &str, from: usize, math: impl Fn(usize) -> bool) -> Vec<Item> {
     let mut out: Vec<Number> = Vec::new();
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
@@ -773,7 +780,7 @@ fn digits(text: &str, from: usize) -> Vec<Item> {
             Some(left) => !joint(left.trim_end_matches(['-', '–'])),
             // 公式后面的多半是减号
             None => rest.ends_with(OPAQUE) || !joint(rest),
-        });
+        }) || numbers::spaced_minus(text, at, before.trim_end().strip_suffix('-').is_some_and(|left| math(left.len())));
         let between = out.last().map_or("", |last| &text[last.end..at]);
         let near = before.char_indices().rev().nth(20).map_or(before, |(i, _)| &before[i..]);
         // 前面是公式、占位符的，从它那儿看起
@@ -787,7 +794,7 @@ fn digits(text: &str, from: usize) -> Vec<Item> {
         if let Some(value) = &mut value {
             value.neg = neg && value.digits != "0";
         }
-        let near = if neg { near.trim_end_matches(['-', '–']) } else { near };
+        let near = if neg { near.trim_end().trim_end_matches(['-', '–']) } else { near };
         let sign = sign(near);
         if let Some(last) = out.last_mut().filter(|last| own && !last.own && last.unit.is_empty()) {
             let between = &text[last.end..at];
