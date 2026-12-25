@@ -17,7 +17,7 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py overlap 01-intro.md 
 `style`、`overlap` 共用的规矩：
 
 - 不看：代码、公式、YAML 头、注释、图片、链接地址、`[@key]`、`[12]`、`{{m:…}}`。「参考文献」那一节也跳过，跳过了哪几行写在 `skipped`。
-- `line` 是原文件的行号。`paragraph` 是第几段：标题、代码、公式不算段；列表每条、表格、引用块里的每段各算一段；`$$…$$` 把前后的字分成两段；txt 一行一段。
+- `line` 是原文件的行号。`paragraph` 是第几段：标题、代码、公式不算段；列表每条、表格、引用块里的每段各算一段；`$$…$$`、单独一行的注释把前后的字分成两段；txt 一行一段。一段到哪为止和 Pith 核对时切的一样；只有空四格起头的中文段，Pith 当代码，这里照样当正文。
 - `text` 是原文，标点、标记和换行都在。
 
 ### style
@@ -120,11 +120,11 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py locate 2026-05-13-cn
 
 ### compare
 
-两个文件夹要同一个平台、前一轮写在前面、都有 `marked.json`。总数取自各自的 `report.json`，改法取自 `changes.json`。`--save` 往后一轮存两份：`compare.json`，和给人看的 `compare.md`。不碰 `record.md`。
+两个文件夹要在同一份提交稿的 `rounds/` 里、同一个平台、前一轮写在前面、都有 `marked.json`。总数取自各自的 `report.json`，改法取自 `changes.json`。`--save` 往后一轮存两份：`compare.json`，和给人看的 `compare.md`。不碰 `record.md`。
 
 `changes.json` 写成 `{"changes": [{"file": "01-intro.md", "line": 12, "methods": ["改写转述", "拆长句"]}, {"file": "01-intro.md", "line": 30, "owner": true}]}`。`methods` 要是一列字串；表格写那一行。同一版送了几家的，别家在后一轮开之前开的那一轮（有几轮的取最近一轮）里的 `changes.json` 合起来算；同一家更早的不合。用了哪几轮写在 `changes_from`，每段的写在 `from`。
 
-两版的段这样对：同一章块数一样、每块的种类一样，就照位置一对一，不看像不像；结构变了的章才找像的，段数变了又不像的算说不准。表格一行算一段。
+两版的段这样对：同一章块数一样、每块的种类一样，就照位置一对一，不看像不像；结构变了的章才找像的，段数变了又不像的算说不准。换了文件名的章，字过半一样、只有一种对法才当同一章；认不出是哪一章的合起来找像的，不照位置。表格一行算一段。
 
 | 字段 | 哪些段 |
 | --- | --- |
@@ -133,13 +133,13 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py locate 2026-05-13-cn
 | `raised` | 改了，原来没标、现在标了 |
 | `quiet` | 改了，前后都没标（多半是站主要改的，或者别家标出的） |
 | `drifted` | 没改，标记变了：`change` 是 `gone`、`appeared`、`resized`（标出的字数变了一半以上，照报告的数法） |
-| `unsure` | 原来标出的段，标记没没了、是不是对上的那一段，说不准；`change` 是看起来的样子：`cleared`、`still`、`gone`，没改也还标着的是 `kept`；`why` 是原因 |
+| `unsure` | 两轮里标没标出、是不是对上的那一段，说不准；`change` 是看起来的样子：`cleared`、`still`、`raised`、`quiet`、`gone`、`appeared`，没改也还标着的是 `kept`，没改、两轮都没标的是 `unmarked`；`why` 是原因 |
 | `added`、`removed` | 后一轮多出来的、少掉的段 |
 | `by_method` | 每种改法试过几段（只数原来标出的）、`cleared` 几段、`still` 几段；一段用了几种的，组合单独一行，如 `改写转述＋拆长句` |
 | `control` | 没改的段：原来标出的 `marked` 几段、自己没了的 `gone` 几段；原来没标的 `unmarked` 几段、冒出来的 `appeared` 几段 |
 
 - `control` 是检测自己的波动，看改法的数要对着它看。
-- `unsure` 不进 `by_method` 和 `control`。后一轮有片段没对回段落的，它的 `spots` 那几段说不准；`spots` 空着、报告的数核不上、没有 `report.json` 的，整轮都说不准，原因列在 `undecided`。先用 `locate --at` 定下来再比。
+- `unsure` 不进 `by_method` 和 `control`。哪一轮有片段没对回段落，它的 `spots` 那几段就说不准，`spots` 空着的，那一轮没标出的段都说不准；报告的数核不上、没有 `report.json` 的，整轮都说不准。后两种的原因列在 `undecided`，写明是哪一轮；没改、两轮都没标的段太多，只因为它们说不准的不列进 `unsure`。先用 `locate --at` 定下来、把报告核对清楚再比。
 - `waiting`：定下来以后会改变 `by_method`、`control` 的片段，哪一轮的第几个。
 - 改了却没记改法的，文件和行号都在 `notes`。
 - `--format md`：就是 `compare.md` 的内容。

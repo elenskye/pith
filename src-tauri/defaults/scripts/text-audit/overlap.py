@@ -20,7 +20,8 @@ INTERFACE = 1
 
 JOINT = "\ue003"
 MARK = "\u0300-\u036f"  # 组合用的重音，跟着前面的字母
-TOKEN = re.compile(f"[{CJK}]+|(?:[^\\W_{CJK}]|{JOINT})(?:[^\\W_{CJK}]|{JOINT}|[{MARK}])*(?:['’][^\\W\\d_{CJK}][^\\W_{CJK}{MARK}]*)*")
+REST = f"(?:[^\\W_{CJK}]|{JOINT}|[{MARK}])*"
+TOKEN = re.compile(f"[{CJK}]+|(?:[^\\W_{CJK}]|{JOINT}){REST}(?:['’][^\\W\\d_{CJK}]{REST})*")
 # 行尾断开的英文词：接口换成 JOINT，算一个词
 BROKEN = re.compile(f"(?<=[^\\W\\d_{CJK}])[-\u00ad\u2010\u2011][ \t]*\n[ \t]*(?=[^\\W\\d_{CJK}])")
 IS_CHARACTER = re.compile(f"[{CJK}]")

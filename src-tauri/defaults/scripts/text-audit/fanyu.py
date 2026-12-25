@@ -3,7 +3,7 @@
 import re
 from html.parser import HTMLParser
 
-from documents import IS_CJK, AuditError
+from documents import IS_CJK, AuditError, squash
 
 INTERFACE = 1
 
@@ -11,11 +11,6 @@ CONTEXT, LETTERS = 40, 150  # 片段前后各带几个字，给 locate 认位置
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 LINE = {"br", "div", "p", "table", "td", "tr"}
 WORDS = re.compile(r"[^\W_]+(?:['’\-][^\W_]+)*")
-SPACE = re.compile(r"\s+")
-
-
-def squash(text):
-    return SPACE.sub("", text)
 
 
 class Page(HTMLParser):
@@ -135,7 +130,7 @@ def percent(text):
 
 def chapter(row):
     marked, chars = row[2].split("/")
-    return {"name": SPACE.sub(" ", row[1]).strip(), "chars": int(chars), "marked": int(marked), "share": percent(row[3])}
+    return {"name": " ".join(row[1].split()), "chars": int(chars), "marked": int(marked), "share": percent(row[3])}
 
 
 def into_chapters(chapters, fragments, notes):

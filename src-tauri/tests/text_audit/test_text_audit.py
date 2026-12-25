@@ -162,6 +162,14 @@ class Style(Case):
         ]:
             self.assertEqual([f["line"] for f in self.of(text, "cliche")], [line], text)
 
+    def test_paragraphs_indented_by_four_spaces(self):
+        """中文稿常拿空格缩进段首：照样是正文，Word 里会不会变成代码由排版管。"""
+        self.assertEqual([f["line"] for f in self.of("第一段。\n\n    综上所述，步道要修。\n\n    # 综上所述，路灯要亮。\n", "cliche")], [3, 5])
+
+    def test_a_comment_line_splits_a_paragraph(self):
+        found = self.of("第一行，\n<!-- 综上所述 -->\n综上所述，接着写。", "cliche")
+        self.assertEqual([(f["line"], f["paragraph"]) for f in found], [(3, 2)])
+
     def test_tables_without_outer_pipes(self):
         text = "甲 | 乙\n--- | ---\n综上所述 | 丙\n\n综上所述。"
         self.assertEqual([(f["line"], f["paragraph"]) for f in self.of(text, "cliche")], [(5, 2)])
@@ -427,6 +435,11 @@ class Overlap(Case):
         m = self.one(text, text.replace("ï", "i\u0308"))
         self.assertEqual((m["words"], m["verbatim"]), (8, True))
         self.assertIn("i\u0308ve", m["source"]["text"])
+        # 撇号后面的词也一样，行尾断开也接得上
+        text = "The model is based on l’échelle of adaptation"
+        for other in (text.replace("é", "e\u0301"), text.replace("échelle", "éche-\nlle")):
+            m = self.one(text, other, other="对方.md")
+            self.assertEqual((m["words"], m["verbatim"], m["source"]["text"]), (8, True, other))
 
     def test_crlf_text_is_the_original(self):
         half = 13

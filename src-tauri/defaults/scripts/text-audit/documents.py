@@ -12,6 +12,11 @@ class AuditError(Exception):
     """给用的人看的一句话。"""
 
 
+def squash(text):
+    """去掉所有空白。"""
+    return "".join(text.split())
+
+
 MARKDOWN = (".md", ".markdown")
 SUFFIXES = MARKDOWN + (".txt",)
 # 报告文件夹里不是正文的
@@ -25,15 +30,17 @@ HAN = "\u2e80-\u2fdf\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U000200
 CJK = HAN + "\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u31f0-\u31ff\uac00-\ud7af"
 IS_CJK = re.compile(f"[{CJK}\u3000-\u303f\uff00-\uffef]")
 
-FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)$")
+FENCE = re.compile(r"(`{3,}(?=[^`]*$)|~{3,})")
 HEADING = re.compile(r" {0,3}(#{1,6})(?=\s|$)(.*)$")
-UNDERLINE = re.compile(r" {0,3}(=+|-{2,})\s*$")
+UNDERLINE = re.compile(r"(?:=+|-+)\s*$")
 RULE = re.compile(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 QUOTE = re.compile(r" {0,3}>")
-ITEM = re.compile(r"[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+")
+ITEM = re.compile(r"[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)")
+# 打得断一段话的列表：后面有字，编号从 1 起
+FIRST_ITEM = re.compile(r"(?:[-*+]|0*1[.)])[ \t]+\S")
 FOOTNOTE = re.compile(r" {0,3}\[\^[^\]]+\]:[ \t]*")
+COMMENT = re.compile("<!--")
 LINK_DEFINITION = re.compile(r" {0,3}\[[^\]^][^\]]*\]:\s*\S+")
-TABLE = re.compile(r" {0,3}\|")
 # 表头下面那一行；行首的竖线可以省
 TABLE_RULE = re.compile(r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
 
@@ -177,40 +184,47 @@ def _formulas(raw):
     return list(_pairs(_dollars(raw), "$$", "$$"))
 
 
-def _lone(lines):
-    """这几行里有没有一个 `$$` 还没收尾。"""
-    return sum(_dollars(line).count("$$") for line in lines) % 2 == 1
+def _cells(line):
+    """表格的一行有几格。"""
+    line = re.sub(r"\\.", "", line).strip()
+    return line.count("|") + 1 - line.startswith("|") - line.endswith("|")
 
 
 PREFIX = {
-    "heading": re.compile(r"\A {0,3}#{1,6}|\s#+\s*\Z"),
-    "quote": re.compile(r"^ {0,3}(?:>[ \t]?)+", re.MULTILINE),
+    "heading": re.compile(r"\A[ \t]*#{1,6}|\s#+\s*\Z"),
+    "quote": re.compile(r"^[ \t]*(?:>[ \t]?)+", re.MULTILINE),
     "list": re.compile(r"\A[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?"),
     "note": re.compile(r"\A {0,3}\[\^[^\]]+\]:[ \t]*"),
 }
 
 
 def _markdown(doc):
+    """块的边界照 Pith 核对时用的（`reports/against.rs`，解析是 pulldown-cmark）；两边的测试共用 `blocks.json`。"""
     lines = doc.text.split("\n")
     blocks = []
-    open_block = []  # [种类, 第一行, 最后一行的下一行]
-    unclosed = False  # 开着的这一段里有个 `$$` 还没收尾
+    open_block = []  # [种类, 第一行, 最后一行的下一行, 它在的那一层从第几列起]
     references = None  # (标题的级, 哪一行起)
     items = []  # 正在哪几层列表里：每层的正文从第几列起
 
+    def trimmed(start, end):
+        """末尾的空白不算：全角空格也能占着一行。"""
+        return start + len(doc.text[start:end].rstrip())
+
     def put(kind, start, end, masked):
-        if masked.strip(HIDDEN + " \t\r\n"):
-            blocks.append(Block(kind, start, end, masked))
+        end = trimmed(start, end)
+        if masked.replace(HIDDEN, "").strip():
+            blocks.append(Block(kind, start, end, masked[:end - start]))
         elif "![" in doc.text[start:end]:
             other("image", start, end)
 
     def other(kind, start, end):
         if references is None:
+            end = trimmed(start, end)
             doc.others.append(Block(kind, start, end, HIDDEN * (end - start)))
 
     def close():
         if open_block:
-            kind, first, last = open_block
+            kind, first, last, _ = open_block
             if references is None:
                 start, end = doc.starts[first], ending(last)
                 raw = doc.text[start:end]
@@ -239,6 +253,23 @@ def _markdown(doc):
             i += 1
         return min(i + 1, len(lines))
 
+    def heading(level, title, first, last):
+        nonlocal references
+        if references and level <= references[0]:
+            doc._skip_references(references[1], first)
+            references = None
+        if references is None:
+            if len(title) < 60 and REFERENCES.match(title):
+                references = (level, first)
+            else:
+                open_block[:] = ["heading", first, last, 0]
+                close()
+
+    def table(i, text, column):
+        """第 i 行（内容是 `text`）是不是表头：下一行是分隔线，在同一层里，格数一样。"""
+        rule = lines[i + 1] if i + 1 < len(lines) else ""
+        return "|" in text and "|" in rule and TABLE_RULE.match(rule) and _indent(rule) >= column and _cells(text) == _cells(rule)
+
     i = 0
     if lines[0].rstrip() == "---":
         end = until(1, lambda s: s.rstrip() in ("---", "..."))
@@ -247,24 +278,47 @@ def _markdown(doc):
             i = end
     while i < len(lines):
         line = lines[i]
-        bare = line.strip()
-        if not bare:
+        if not line.strip(" \t"):  # 全角空格不算空白，只有它的行分不开段
             close()
             i += 1
             continue
         indent = _indent(line)
+        if open_block:
+            kind, first, _, column = open_block
+            quoted = PREFIX["quote"].match(line) if kind == "quote" else None
+            text = line[quoted.end():] if quoted else line
+            at, text = _indent(text), text.lstrip(" \t")
+            # 还在同一层（列表项、引用块）里；不在的也可能是省了缩进、`>` 的续行
+            here = at >= column and (quoted or kind not in ("quote", "note"))
+            deep = at - max((c for c in ([column] if quoted else items) if c <= at), default=0) >= 4
+            if here and not deep and kind in ("text", "list") and UNDERLINE.match(text):
+                open_block.clear()
+                heading(1 if text[0] == "=" else 2, " ".join(lines[first:i]).strip(), first, i)
+                i += 1
+                continue
+            breaks = FIRST_ITEM.match(text) or ITEM.match(text) and (not here or kind == "table")
+            if not quoted:
+                breaks = breaks or any(p.match(text) for p in (RULE, HEADING, FENCE, QUOTE, FOOTNOTE, COMMENT)) \
+                    or here and kind != "table" and text[0] == "|" and table(i, text, column)
+            if text and (here and not breaks if kind == "table" else deep or not breaks):
+                open_block[2] = i + 1
+                i += 1
+                continue
+            close()
         while items and indent < items[-1]:
             items.pop()
-        inside = line[len(line) - len(line.lstrip()):]
+        text = line.lstrip(" \t")
         base = items[-1] if items else 0
-        item = ITEM.match(line)
-        if item and not RULE.match(line):
-            base = _indent(re.sub(r"\S", " ", line[:item.end()]))
+        item = None if RULE.match(text) else ITEM.match(line)
+        if item:
+            text = line[item.end():]
+            base = indent = _width(line[:item.end()] if text else item.group().rstrip() + " ")
             items.append(base)
-            inside, indent = line[item.end():], base
-        fence = FENCE.match(inside)
-        if fence and indent - base < 4 and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
-            close()
+            if not text:
+                i += 1  # 空的一条
+                continue
+        fence = FENCE.match(text)
+        if fence and indent - base < 4:
             mark, first = fence.group(1), i
             i += 1
             while i < len(lines):
@@ -276,83 +330,34 @@ def _markdown(doc):
                     break
             other("code", doc.starts[first], ending(i))
             continue
-        if bare.startswith("$$") and _lone([bare]) and not (open_block and unclosed):
-            end = until(i + 1, lambda s: "$$" in _dollars(s) or not s.strip())
-            # 空行之前没有收尾的不是公式
-            if end - 1 > i and "$$" in _dollars(lines[end - 1]):
-                # 前后紧挨着的字和它是一段，收的时候再切开
-                if open_block and open_block[0] not in ("table", "heading"):
-                    open_block[2] = end
-                else:
-                    close()
-                    open_block[:] = ["list" if items else "text", i, end]
-                unclosed = _lone(lines[i:end])
-                i = end
-                continue
-        if bare.startswith("\\[") and "\\]" not in bare:
-            close()
-            i = until(i + 1, lambda s: "\\]" in s)
+        if COMMENT.match(text):
+            i = until(i, lambda s: "-->" in s)
             continue
-        if bare.startswith("<!--") and "-->" not in bare:
-            close()
-            i = until(i + 1, lambda s: "-->" in s)
-            continue
-        if not open_block and indent - base >= 4 and not IS_CJK.search(line):
+        if indent - base >= 4 and not IS_CJK.search(line):
             i += 1  # 缩进的代码；中文稿常拿空格缩进段首，有汉字的不算
             continue
-        heading = HEADING.match(line)
-        under = open_block and open_block[0] == "text" and open_block[2] - open_block[1] == 1 and UNDERLINE.match(line)
-        if heading or under:
-            if under:
-                level, title = (1 if bare[0] == "=" else 2), lines[i - 1]
-                first = i - 1
-                open_block.clear()
-            else:
-                close()
-                level, title, first = len(heading.group(1)), re.sub(r"(?:^|\s)#+$", "", heading.group(2).strip()), i
-            if references and level <= references[0]:
-                doc._skip_references(references[1], first)
-                references = None
-            if references is None:
-                if len(title) < 60 and REFERENCES.match(title):
-                    references = (level, first)
-                else:
-                    open_block[:] = ["heading", first, first + 1]
-                    close()
+        # 列表符号后面的、缩进太多的不再当标题、引用这些
+        bare = "" if item or indent - base >= 4 else text
+        title = HEADING.match(bare)
+        if title:
+            heading(len(title.group(1)), re.sub(r"(?:^|\s)#+$", "", title.group(2).strip()), i, i + 1)
             i += 1
             continue
-        if RULE.match(line):
-            close()
+        if RULE.match(bare) or LINK_DEFINITION.match(bare):
             i += 1
             continue
-        if LINK_DEFINITION.match(line) and not open_block:
-            i += 1
-            continue
-        if "|" in line and i + 1 < len(lines) and "|" in lines[i + 1] and TABLE_RULE.match(lines[i + 1]) \
-                and not (open_block and open_block[0] == "table"):
-            close()
-            open_block[:] = ["table", i, i + 2]
+        if table(i, text, base):
+            open_block[:] = ["table", i, i + 2, base]
             i += 2
             continue
-        kind = ("quote" if QUOTE.match(line) else "list" if item
-                else "note" if FOOTNOTE.match(line) else "table" if TABLE.match(line) else "text")
+        # 一条里另起的段也算列表的
+        kind = "quote" if QUOTE.match(bare) else "note" if FOOTNOTE.match(bare) else "list" if items else "text"
         if kind == "quote":
             quoted = PREFIX["quote"].sub("", line, 1)
-            if not quoted.strip():
-                close()  # 只有 `>` 的行：前后是两段
-                i += 1
-                continue
-            if ITEM.match(quoted):
-                close()
-        joins = open_block and (kind == "text" or (kind == open_block[0] and kind in ("quote", "table")))
-        if joins:
-            open_block[2] = i + 1
-            unclosed ^= _lone([line])
-        else:
-            close()
-            # 一条里另起的段也算列表的
-            open_block[:] = ["list" if kind == "text" and items else kind, i, i + 1]
-            unclosed = _lone([line])
+            item = ITEM.match(quoted)
+            base = _width(item.group()) if item else 0
+        if kind != "quote" or quoted.strip(" \t"):  # 只有 `>` 的行：前后是两段
+            open_block[:] = [kind, i, i + 1, base]
         i += 1
     close()
     if references:
@@ -364,6 +369,11 @@ def _indent(line):
     """行首空白占几列。"""
     space = line[:len(line) - len(line.lstrip(" \t"))]
     return len(space.expandtabs(4))
+
+
+def _width(prefix):
+    """列表符号连同后面的空白占几列。"""
+    return _indent(re.sub(r"\S", " ", prefix))
 
 
 def _plain(doc):

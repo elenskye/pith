@@ -5,8 +5,7 @@ import collections
 import itertools
 import os
 
-from documents import TABLE_RULE, AuditError
-from fanyu import squash
+from documents import TABLE_RULE, AuditError, squash
 from locate import load_marked, not_of
 from report import load_report
 from rounds import PLATFORMS, SCHEMA, Round, blocks, load_json, read_round, shaped
@@ -18,7 +17,8 @@ LONG = 4000  # 太长的段只比开头这么多字像不像
 SLACK = 3  # 段落本来一一对应，只在错开几段以内找
 CELLS = 600_000  # 对齐表最多几格
 PAIRED = 0.05  # 一点不像的两段，位置对得上也比空着强这么多
-LIKE = 0.2  # 段数变了的地方，比这还不像的两段不敢说是同一段改的
+LIKE = 0.2  # 段数变了、换了章的地方，比这还不像的两段不敢说是同一段改的
+RENAMED = 0.5  # 过半一样的两章才当作只换了文件名
 TEXT = ("text", "list", "quote", "note")
 
 CHANGES = [{"file": str, "line": int, "methods?": [str], "owner?": bool}]
@@ -79,7 +79,8 @@ class Side:
     """一轮：各段、每段标了几个字、报告的总数。"""
 
     def __init__(self, folder, notes, name):
-        self.round = here = Round(folder)
+        self.round, self.name = Round(folder), name
+        here = self.round
         self.paragraphs = [p for doc in here.docs for p in split(here, doc)]
         self.files = {}
         for p in self.paragraphs:
@@ -106,6 +107,9 @@ class Side:
                 raise AuditError(f"{name}的 marked.json 和 report.json 不是同一份报告的，先重跑一遍 locate --save。")
         else:
             notes.append(f"{name}没有 report.json，总数空着：跑 report --save 补上。")
+        # 报告核不了、核不上，标出的就靠不住
+        self.broken = [f"{name} {here.name} 没有 report.json，核不了报告的数：先跑 report --save"] if not self.report else [
+            f"{name} {here.name} 报告的「{c['what']}」和解析出来的对不上：先看报告原件" for c in self.report["checks"] if not c["ok"]]
         # 摘要、致谢这些本来就不在稿子里的不算
         self.lost = [u for u in marked["unlocated"] if not u["outside"]]
         self.nowhere = sorted({u["fragment"] for u in self.lost if not u["spots"]})  # 可能在哪一段都说不出来的片段
@@ -124,15 +128,21 @@ class Side:
         starts, ends = self.ends.get(file, ((), ()))
         return self.files.get(file, [])[bisect.bisect_left(ends, line):bisect.bisect_right(starts, end_line or line)]
 
-    def doubts(self):
+    def undecided(self):
         """整轮的标记都说不准的原因。"""
-        whole = []
-        if not self.report:
-            whole.append("后一轮没有 report.json，核不了报告的数：先跑 report --save")
-        else:
-            whole += [f"后一轮报告的「{c['what']}」和解析出来的对不上：先看报告原件" for c in self.report["checks"] if not c["ok"]]
-        return whole + [f"后一轮第 {n} 个片段没对回段落，在哪都有可能：先用 locate --at {n}=<文件>:<行> 定下来，不在正文里的写 {n}=none"
-                        for n in self.nowhere]
+        return self.broken + [
+            f"{self.name} {self.round.name} 第 {n} 个片段没对回段落，在哪都有可能：先用 locate --at {n}=<文件>:<行> 定下来，不在正文里的写 {n}=none"
+            for n in self.nowhere]
+
+    def doubt(self, p):
+        """这一轮标没标出这一段，说不准的原因。"""
+        if self.broken:
+            return f"{self.name}整轮都说不准"
+        if p.marked or not (p.asked or self.nowhere):
+            return ""
+        if p.asked:
+            return f"{self.name}第 {'、'.join(map(str, p.asked))} 个片段没对回段落，可能就是这一段"
+        return f"{self.name}有片段没对回段落，在哪都有可能"
 
     def describe(self):
         report = self.report["report"] if self.report else {}
@@ -145,12 +155,12 @@ class Side:
 
 def pair(before, after):
     """两版的段一对一对上；多出来、少掉的另列。先按章，章里照先后。"""
-    shared = [file for file in before.files if file in after.files]
-    # 改了名、拆了并了的章合起来当一章
-    parts = [(before.files[file], after.files[file]) for file in shared]
-    parts.append(tuple([p for p in side.paragraphs if p.file not in shared] for side in (before, after)))
-    pairs, loose = [], []
-    for left, right in parts:
+    names = {file: file for file in before.files if file in after.files}
+    names.update(renamed(before, after))
+    # 对不上是哪一章的（拆了、并了、大改又换了名）合起来当一章，不照位置对
+    rest = [p for p in before.paragraphs if p.file not in names], [p for p in after.paragraphs if p.file not in names.values()]
+    pairs, loose = [], [rest]
+    for left, right in ((before.files[old], after.files[new]) for old, new in names.items()):
         # 提交稿的段落一一对应：结构没变的章照位置对，不看像不像
         left_blocks, right_blocks = in_blocks(left), in_blocks(right)
         if [b[0].kind for b in left_blocks] != [b[0].kind for b in right_blocks]:
@@ -168,11 +178,30 @@ def pair(before, after):
             pairs.append((p, there[key]))
             moved |= {id(p), id(there[key])}
     for part in loose:
-        pairs += align(*([p for p in side if id(p) not in moved] for side in part))
+        pairs += align(*([p for p in side if id(p) not in moved] for side in part), part is rest)
     order = {id(p): i for i, p in enumerate(before.paragraphs)}
     pairs.sort(key=lambda both: order[id(both[0])])
     used = {id(p) for both in pairs for p in both}
     return pairs, [p for p in before.paragraphs if id(p) not in used], [p for p in after.paragraphs if id(p) not in used]
+
+
+def renamed(before, after):
+    """只换了文件名的章：{原来的名字: 现在的名字}。先认全文一样的，再认过半一样的；有两种对法的不认。"""
+    def whole(a, b):
+        return [p.key for p in a] == [p.key for p in b]
+
+    def mostly(a, b):
+        a, b = (frozenset().union(*(p.pairs() for p in side)) for side in (a, b))
+        return dice(a, b) > RENAMED
+
+    out = {}
+    for same in (whole, mostly):
+        old = [file for file in before.files if file not in after.files and file not in out]
+        new = [file for file in after.files if file not in before.files and file not in out.values()]
+        found = [(a, b) for a in old for b in new if same(before.files[a], after.files[b])]
+        count = collections.Counter(file for both in found for file in set(both))
+        out.update((a, b) for a, b in found if count[a] == count[b] == 1)
+    return out
 
 
 def in_blocks(paragraphs):
@@ -180,8 +209,8 @@ def in_blocks(paragraphs):
     return [list(group) for _, group in itertools.groupby(paragraphs, key=lambda p: p.block)]
 
 
-def align(left, right):
-    """结构变了的一章：只出现一次又一字没变的先对上，剩下的夹在它们中间对。"""
+def align(left, right, strangers=False):
+    """结构变了的一章：只出现一次又一字没变的先对上，剩下的夹在它们中间对。`strangers`：两边是不是同一章都不知道。"""
     count = [collections.Counter((p.kind, p.key) for p in side) for side in (left, right)]
     there = {(p.kind, p.key): j for j, p in enumerate(right)}
     sure = [(i, there[p.kind, p.key]) for i, p in enumerate(left) if count[0][p.kind, p.key] == count[1][p.kind, p.key] == 1]
@@ -194,8 +223,8 @@ def align(left, right):
         old, new = [left[n] for n in range(a, i) if n not in gone], [right[n] for n in range(b, j) if n not in come]
         uneven = len(old) != len(new)
         for p, q in between(old, new):
-            if uneven and alike(p, q) < PAIRED + LIKE:
-                q.loose = "这里的段数变了，分不清它是不是这一段改的"
+            if (uneven or strangers) and alike(p, q) < PAIRED + LIKE:
+                q.loose = f"{'这一章对不上是原来的哪一章' if strangers else '这里的段数变了'}，分不清它是不是这一段改的"
             pairs.append((p, q))
         a, b = i + 1, j + 1
     unclear(left, right, pairs)
@@ -221,8 +250,12 @@ def alike(p, q):
         return 0
     if p.key == q.key:
         return PAIRED + 1
-    a, b = p.pairs(), q.pairs()
-    return PAIRED + (2 * len(a & b) / (len(a) + len(b)) if a and b else 0)
+    return PAIRED + dice(p.pairs(), q.pairs())
+
+
+def dice(a, b):
+    """两个集合有多像，1 是一样。"""
+    return 2 * len(a & b) / (len(a) + len(b)) if a and b else 0
 
 
 def between(left, right):
@@ -343,6 +376,9 @@ def run(args):
     before, after = Side(args.before, notes, "前一轮"), Side(args.after, notes, "后一轮")
     if before.round.platform != after.round.platform:
         raise AuditError(f"两轮不是同一个平台（{before.round.platform}、{after.round.platform}），比不了。")
+    homes = [os.path.dirname(os.path.realpath(side.round.folder)) for side in (before, after)]
+    if homes[0] != homes[1]:
+        raise AuditError(f"两轮不是同一份提交稿的，比不了：{homes[0]}；{homes[1]}。")
     if before.round.number >= after.round.number:
         raise AuditError(f"前一轮要写在前面：{before.round.name} 不比 {after.round.name} 早。")
     result = {"command": "compare", **compare(before, after, notes)}
@@ -359,7 +395,7 @@ def run(args):
 
 def compare(before, after, notes):
     pairs, removed, added = pair(before, after)
-    undecided = after.doubts()
+    undecided = before.undecided() + after.undecided()
     waiting = {before: set(), after: set()}  # 定下来以后会改变改法、对照的数的片段
     changes, used = read_changes(before, after.round, notes)
     lists = {key: [] for key in ("cleared", "still", "raised", "quiet", "drifted", "unsure")}
@@ -372,15 +408,20 @@ def compare(before, after, notes):
         item = {"before": old.place(), "after": new.place(), **record}
         was, now, same = bool(old.marked), bool(new.marked), old.key == new.key
         counts["unchanged" if same else "changed"] += 1
-        # 前一轮标没标出还不知道的
-        if not was and (record["methods"] or same):
-            waiting[before].update(old.asked + before.nowhere)
-        doubt = new.loose if was else ""
-        if was and not now and not doubt and (new.asked or undecided):
-            waiting[after].update(new.asked)
-            doubt = f"后一轮第 {'、'.join(map(str, new.asked))} 个片段没对回段落，可能就是这一段" if new.asked else "后一轮标出的没认全"
-        if doubt:
-            lists["unsure"].append({"change": ("kept" if same else "still") if now else "gone" if same else "cleared", "why": doubt, **item})
+        # 标没标出还不知道的；定下来也不改变改法、对照的数的，不管
+        early = before.doubt(old) if before.broken or same or record["methods"] else ""
+        late = after.doubt(new) if after.broken or same or was or early else ""
+        doubt = new.loose if was or early else ""
+        if not doubt and (early or late):
+            doubt = "；".join(filter(None, (early, late)))
+            for side, why, p in ((before, early, old), (after, late, new)):
+                if why and not side.broken:
+                    waiting[side].update(p.asked)
+        # 只因为整轮说不准、两轮都没标也没改的不列：几乎每一段都是
+        if doubt and (was or now or old.asked or new.asked or not same):
+            change = (("kept" if now else "gone") if was else "appeared" if now else "unmarked") if same else \
+                (("still" if now else "cleared") if was else "raised" if now else "quiet")
+            lists["unsure"].append({"change": change, "why": doubt, **item})
         if same:
             if before.round.name in record["from"]:
                 idle.append(old)
@@ -494,7 +535,7 @@ def markdown(result):
         for item in result[key]:
             old, new = item["before"], item["after"]
             how = "＋".join(item["methods"]) or ("站主改的" if item["owner"] else "没写")
-            same = key == "drifted" or item.get("change") in ("gone", "kept")
+            same = key == "drifted" or item.get("change") in ("gone", "kept", "appeared", "unmarked")
             out += ["", f"### {old['file']} 第 {old['line']} 行 → {new['file']} 第 {new['line']} 行", "",
                     f"标出 {old['marked']} 字 → {new['marked']} 字" + ("" if same else f"；改法：{how}")
                     + (f"；{item['why']}" if key == "unsure" else ""), ""]

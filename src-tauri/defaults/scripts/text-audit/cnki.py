@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import tempfile
 
-from documents import IS_CJK, AuditError
+from documents import IS_CJK, AuditError, squash
 from rounds import BREAK, GAP, normalize
 
 INTERFACE = 1
@@ -32,11 +32,6 @@ ROW = re.compile(r"([\d.]+)%\((\d+)\)\s*([\d.]+)%\((\d+)\)\s*(.+?)（总(\d+)字
 SHARE = re.compile(r"\s*[\d.]+%\s*[（(]\d+[）)]\s*$")
 ORIGIN = re.compile(r"-\s*《([^《》]+)》\s*-\s*(\d{4}-\s*\d{2}-\s*\d{2})")
 CITED = re.compile(r"是否引证：\s*([是否])")
-SPACE = re.compile(r"\s+")
-
-
-def squash(text):
-    return SPACE.sub("", text)
 
 
 # ---------- 取字 ----------
@@ -115,7 +110,7 @@ def parse(path, flat):
     chapters = head.pop("chapters")
     starts = chapter_starts(lines, chapters)
     finder = Finder(flat) if flat else None
-    fragments = []
+    fragments, got = [], [0] * len(chapters)  # 各章解析出几个字；章名会重，照第几章记
     for number, chapter in enumerate(chapters):
         low = starts[number]
         high = next((s for s in starts[number + 1:] if s is not None), len(lines))
@@ -128,6 +123,7 @@ def parse(path, flat):
             fragment["chapter"] = chapter["name"]
         settle_cited(chapter, "\n".join(lines[low:high]), found, notes)
         fragments += found
+        got[number] = sum(f["chars"] for f in found)
     if not flat and fragments:
         notes.append("没给送检稿，分不开左右两栏，各处的文字空着；加 --round <轮次文件夹> 再跑。")
     totals = head["totals"]
@@ -138,9 +134,15 @@ def parse(path, flat):
         "totals": totals,
         "chapters": chapters,
         "fragments": fragments,
-        "checks": checks(totals, chapters, fragments),
+        "checks": checks(totals, chapters, fragments, got),
         "notes": notes,
     }
+
+
+def percent(text, name):
+    if not re.fullmatch(r"\d+(?:\.\d+)?", text):
+        raise AuditError(f"报告单里「{name}」写着 {text}%，不是一个数，多半是 PDF 的字没取好或知网改了版式。")
+    return float(text)
 
 
 def head_of(text):
@@ -148,10 +150,13 @@ def head_of(text):
         m = re.search(pattern, text)
         return convert(m.group(1).strip()) if m else None
 
+    def share(name):
+        return field(rf"{name}：\s*([\d.]+)%", lambda number: percent(number, name))
+
     totals = {
-        "share": field(r"总文字复制比：\s*([\d.]+)%", float),
-        "share_without_cited": field(r"去除引用文献复制比：\s*([\d.]+)%", float),
-        "share_without_own": field(r"去除本人文献复制比：\s*([\d.]+)%", float),
+        "share": share("总文字复制比"),
+        "share_without_cited": share("去除引用文献复制比"),
+        "share_without_own": share("去除本人文献复制比"),
         "marked": field(r"(?<!最大)重复字符数：\[(\d+)\]", int),
         "chars": field(r"总字符数：\[(\d+)\]", int),
     }
@@ -159,6 +164,11 @@ def head_of(text):
         raise AuditError("这份报告单的第 1 页读不出总数，多半是知网改了版式，脚本要跟着改。")
     end = re.search(r"（注释：|\n1\. ", text)
     rows = ROW.findall(text[text.index("总字符数：["):end.start() if end else len(text)])
+    chapters = []
+    for _, _, part, marked, name, size in rows:
+        name = " ".join(name.replace("\n", "").split())
+        chapters.append({"name": name, "chars": int(size), "marked": int(marked), "marked_without_cited": None,
+                         "share": percent(part, name)})
     return {
         "report": {
             "number": field(r"报告编号:\s*(\S+)"),
@@ -167,9 +177,7 @@ def head_of(text):
             "type": field(r"检测类型:\s*(.+)"),
         },
         "totals": totals,
-        "chapters": [{"name": SPACE.sub(" ", name.replace("\n", "")).strip(), "chars": int(size),
-                      "marked": int(marked), "marked_without_cited": None, "share": float(share)}
-                     for _, _, share, marked, name, size in rows],
+        "chapters": chapters,
     }
 
 
@@ -313,7 +321,7 @@ def settle_cited(chapter, text, fragments, notes):
         fragment["kind"] = "cited" if fragment["cited"] else "copied"
 
 
-def checks(totals, chapters, fragments):
+def checks(totals, chapters, fragments, got):
     def check(what, said, got):
         return {"what": what, "said": said, "got": got, "ok": said == got}
 
@@ -327,8 +335,7 @@ def checks(totals, chapters, fragments):
         check("各章相似字数之和", totals["marked"], sum(c["marked"] for c in chapters)),
         check("各处相似字数之和", totals["marked"], marked),
     ]
-    out += [check(f"「{c['name']}」各处相似字数之和", c["marked"],
-                  sum(f["chars"] for f in fragments if f["chapter"] == c["name"])) for c in chapters if c["marked"]]
+    out += [check(f"「{c['name']}」各处相似字数之和", c["marked"], size) for c, size in zip(chapters, got) if c["marked"]]
     out.append(check("总文字复制比", totals["share"], share(marked)))
     if totals["share_without_cited"] is not None:
         out.append(check("去除引用文献复制比", totals["share_without_cited"],

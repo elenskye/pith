@@ -327,6 +327,22 @@ class Cnki(Rounds):
         self.assertEqual(out["fragments"][0]["sources"][0]["where"], "《虚构学报》2019-04-11")
         self.assertIn("第2章第1之1篇", out["fragments"][0]["sources"][0]["title"])
 
+    def test_two_chapters_with_the_same_name(self):
+        hit = "平均每天走七千步上下，周末比工作日少一成"
+        text = word(RESULT)
+        report = self.cnki([("1 引言", word(INTRO), [(CROSS, False)]), ("1 引言", text[text.index("2.1"):], [(hit, False)])])
+        out = self.audit("report", report, "--round", self.round("2026-03-02-cnki-1"))
+        self.assertEqual([c for c in out["checks"] if not c["ok"]], [])
+        self.assertEqual([c["got"] for c in out["checks"] if "「1 引言」" in c["what"]], [len(CROSS) + 1, len(hit)])
+
+    def test_a_number_that_is_not_one(self):
+        report = self.cnki(self.sample())
+        with open(os.path.join(self.bin, "pages.json"), encoding="utf-8") as f:
+            first, *rest = json.load(f)["pages"]
+        for pattern, name in ((r"(总文字复制比： [\d.]+)%", "总文字复制比"), (r"([\d.]+)%(?=\(\d+\) 1 引言)", "1 引言")):
+            self.engine([re.sub(pattern, r"\1..2%", first), *rest])
+            self.assertIn(f"「{name}」", self.fails("report", report))
+
     def test_locate_goes_back_to_lines(self):
         here = self.round("2026-03-02-cnki-1")
         self.audit("report", self.cnki(self.sample()), "--round", here, "--save")
@@ -697,7 +713,8 @@ print(json.dumps(out))
         got = json.loads(subprocess.run([sys.executable, os.path.join(self.dir, "read.py"), os.path.join(HERE, "blocks.json")],
                                         stdout=subprocess.PIPE, check=True).stdout)
         for case, blocks in zip(cases, got):
-            self.assertEqual(blocks, case["blocks"], case["name"])
+            # Rust 那边 HTML 块也算一块，这里跳过
+            self.assertEqual(blocks, [b for b in case["blocks"] if b[2] != "html"], case["name"])
 
     def lines(self, text, hit, rows=None):
         out = self.audit("locate", self.aigc([("1 设计", rows or word(text), [hit])]), "--round", self.round(chapters={"01.md": text}))
@@ -715,6 +732,14 @@ print(json.dumps(out))
         text = "# 1 设计\r\n\r\n| 组别 | 说法 |\r\n| --- | --- |\r\n| 甲组 | 走路的人明显变多了 |\r\n| 乙组 | 别的内容都没有变化 |\r\n"
         rows = "1 设计\n组别\n说法\n甲组\n走路的人明显变多了\n乙组\n别的内容都没有变化"
         self.assertEqual(self.lines(text, "走路的人明显变多了", rows), [(5, 5)])
+
+
+    def test_an_underlined_title_of_two_lines_is_a_chapter(self):
+        text = "第一章 城市步道\n和它的路灯\n===\n\n受访的人平均年龄比较低。\n"
+        hit = "受访的人平均年龄比较低。"
+        shown = f"第一章 城市步道和它的路灯\n{hit}"
+        out = self.audit("locate", self.aigc([("第一章 城市步道和它的路灯", shown, [hit])]), "--round", self.round(chapters={"01.md": text}))
+        self.assertEqual([m["line"] for m in out["marks"]], [5])
 
 
 class Doubt(Rounds):
@@ -848,6 +873,27 @@ class Doubt(Rounds):
     def test_both_of_two_places_marked(self):
         _, out = self.locate({"01.md": self.TWICE}, [("1 引言", word(self.TWICE), ["同样的一段话写在这里。\n同样的一段话写在这里。"])])
         self.assertEqual([m["line"] for m in out["marks"]], [3, 5])
+
+    def test_a_fragment_over_two_of_three_repeated_sentences(self):
+        """标的是后两遍：头两遍也对得上，搭着中间那一遍。"""
+        line = "各项指标采用相同方法计算。"
+        chapters = {"01.md": f"# 1 引言\n\n{line}\n\n{line}\n\n{line}\n"}
+        report = self.aigc([("1 引言", word(chapters["01.md"]), [f"{line}\n{line}"])])
+        with open(report, encoding="utf-8") as f:
+            page = f.read()
+        # 报告里标的是头两遍，挪到后两遍
+        shown = re.search(r"　　(<a.*?</a>)<br/>　　(<a.*?</a>)<br/>　　(.*?)(?=</div>|<br/>)", page)
+        moved = f"　　{shown.group(3)}<br/>　　{shown.group(1)}<br/>　　{shown.group(2)}"
+        self.file("report.html", page.replace(shown.group(), moved))
+        here = self.round(chapters=chapters)
+        out = self.audit("locate", report, "--round", here)
+        self.assertEqual(([m["line"] for m in out["marks"]], out["unlocated"]), ([5, 7], []))
+        # 没有前后文就分不清：列出来等人指定
+        _, out = self.locate(chapters, [("1 引言", word(chapters["01.md"]), [f"{line}\n{line}"])], blind=True)
+        self.assertEqual(out["marks"], [])
+        self.assertEqual([u["spots"] for u in out["unlocated"]], [[["01.md", 3], ["01.md", 5], ["01.md", 7]]])
+        _, out = self.locate(chapters, [("1 引言", word(chapters["01.md"]), [f"{line}\n{line}"])], "--at", "1=01.md:5", "--at", "1=01.md:7", blind=True)
+        self.assertEqual(([m["line"] for m in out["marks"]], out["unlocated"]), ([5, 7], []))
 
     def test_no_paragraph_has_enough(self):
         for found, text in (("研究方法", "# 1 引言\n\n### 研究方法\n\n下面分开来说。\n"),
@@ -1096,6 +1142,30 @@ class Pairs(Rounds):
         out = self.audit("compare", first, second)
         self.assertEqual((out["counts"]["unchanged"], out["counts"]["changed"], out["counts"]["removed"], out["counts"]["added"]), (5, 0, 0, 0))
 
+    def test_two_chapters_that_swap_places_under_new_names(self):
+        """字一个没动，只换了文件名和先后：不能按位置把甲章对到乙章。"""
+        one, two = self.chapter(self.A, title="结果"), self.chapter(self.B, title="结果")
+        how = [{"file": "甲.md", "line": 3, "methods": ["改写转述"]}]
+        first, second = self.make({"甲.md": one, "乙.md": two}, {"乙新.md": two, "甲新.md": one}, {"甲.md": [self.A]}, {"甲新.md": [self.A]}, how)
+        out = self.audit("compare", first, second)
+        self.assertEqual((out["counts"]["changed"], out["by_method"], out["control"]),
+                         (0, [], {"marked": 1, "gone": 0, "unmarked": 3, "appeared": 0}))
+        # 甲章还改了几个字，照样认得出
+        first, second = self.make({"甲.md": self.chapter(self.A, self.C), "乙.md": two},
+                                  {"乙新.md": two, "甲新.md": self.chapter(self.NEW, self.C)}, {"甲.md": [self.A]}, {}, how)
+        out = self.audit("compare", first, second)
+        self.assertEqual([(i["before"]["file"], i["after"]["file"]) for i in out["cleared"]], [("甲.md", "甲新.md")])
+
+    def test_chapters_nobody_can_tell_apart(self):
+        """两章都换了名又整章重写：哪一段是哪一段改的说不准。"""
+        how = [{"file": "甲.md", "line": 3, "methods": ["改写转述"]}]
+        first, second = self.make({"甲.md": self.chapter(self.A, title="结果"), "乙.md": self.chapter(self.B, title="数据")},
+                                  {"丙.md": self.chapter("问卷由两位访员当面填写。", title="结果"), "丁.md": self.chapter("所有数字都四舍五入。", title="数据")},
+                                  {"甲.md": [self.A]}, {}, how)
+        out = self.audit("compare", first, second)
+        self.assertEqual(([i["change"] for i in out["unsure"]], out["by_method"], out["waiting"]), (["cleared"], [], []))
+        self.assertIn("哪一章", out["unsure"][0]["why"])
+
     def test_one_of_two_alike_is_gone(self):
         first, second = self.make({"01.md": self.chapter(self.SAME, self.SAME)}, {"01.md": self.chapter(self.SAME)}, {}, {})
         self.first_marked(first, [("01.md", 3)])
@@ -1144,7 +1214,24 @@ class Pairs(Rounds):
         self.first_marked(first, [("01.md", 3)])
         self.lost(first, [5])
         self.assertIn("2026-03-02-fanyu-1 第 7 个", self.fails("compare", first, second, "--format", "rows"))
+        out = self.audit("compare", first, second)
+        self.assertEqual([(i["change"], i["before"]["line"]) for i in out["unsure"]], [("quiet", 5)])
+        self.assertIn("前一轮第 7 个片段", out["unsure"][0]["why"])
         self.lost(first, [3])  # 本来就标了的，定不定都一样
+        self.assertEqual(self.call("compare", first, second, "--format", "rows").returncode, 0)
+
+    def test_a_lost_fragment_in_a_paragraph_nobody_touched(self):
+        """原来没标、也没改的段，后一轮也许标了：定下来之前不算「没冒出来」。"""
+        first, second = self.sample()
+        self.first_marked(first, [("01.md", 3)])
+        self.lost(second, [7])
+        out = self.audit("compare", first, second)
+        self.assertEqual([(i["change"], i["before"]["line"]) for i in out["unsure"]], [("unmarked", 7)])
+        self.assertEqual((out["control"]["unmarked"], out["waiting"]), (1, [{"round": "2026-03-02-fanyu-2", "fragments": [7]}]))
+        self.assertIn("2026-03-02-fanyu-2 第 7 个", self.fails("compare", first, second, "--format", "rows"))
+        # 改了、原来也没标的，标没标出都不进改法和对照
+        self.lost(second, [5])
+        self.changes(first, self.HOW)
         self.assertEqual(self.call("compare", first, second, "--format", "rows").returncode, 0)
 
     def test_a_lost_fragment_that_could_be_anywhere(self):
@@ -1169,6 +1256,30 @@ class Pairs(Rounds):
         self.assertIn(report["checks"][0]["what"], self.fails("compare", first, second, "--format", "rows"))
         os.remove(os.path.join(second, "report.json"))
         self.assertIn("report --save", self.fails("compare", first, second, "--format", "rows"))
+
+    def test_a_first_report_that_does_not_add_up(self):
+        """前一轮的数核不上，照它改的、没改的都不能数。"""
+        first, second = self.sample()
+        report = self.load(first, "report.json")
+        report["checks"][0]["ok"] = False
+        self.file(os.path.join(first, "report.json"), json.dumps(report))
+        out = self.audit("compare", first, second)
+        self.assertEqual((out["counts"]["cleared"], out["by_method"], out["control"]["marked"], out["control"]["unmarked"]), (0, [], 0, 0))
+        self.assertEqual([i["before"]["line"] for i in out["unsure"]], [3, 5, 7])
+        why = self.fails("compare", first, second, "--format", "rows")
+        self.assertIn(f"前一轮 2026-03-02-fanyu-1 报告的「{report['checks'][0]['what']}」", why)
+        self.assertNotIn("后一轮", why)
+        os.remove(os.path.join(first, "report.json"))
+        self.assertIn("前一轮 2026-03-02-fanyu-1 没有 report.json", self.fails("compare", first, second, "--format", "rows"))
+
+    def test_rounds_of_two_submissions(self):
+        first, second = self.sample()
+        other = os.path.join(self.dir, "other-submission", "rounds", os.path.basename(second))
+        shutil.copytree(second, other)
+        why = self.fails("compare", first, other, "--save")
+        self.assertIn("other-submission", why)
+        self.assertIn("walk-submission", why)
+        self.assertFalse(os.path.exists(os.path.join(other, "compare.json")))
 
     def test_methods_must_be_a_list(self):
         first, second = self.sample()

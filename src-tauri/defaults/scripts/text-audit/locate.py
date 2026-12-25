@@ -12,7 +12,7 @@ import os
 import re
 
 import fanyu
-from documents import AuditError
+from documents import AuditError, squash
 from overlap import WORD, common_prefix
 from report import against_round, load_report, read_report
 from rounds import BREAK, GAP, SCHEMA, Flat, Round, Units, load_json, normalize, shaped, texts
@@ -95,6 +95,14 @@ class Chain:
         self.start, self.end = runs[0][1], runs[-1][1] + runs[-1][2]
         self.low, self.high = runs[0][0], runs[-1][0] + runs[-1][2]
 
+    def meets(self, other):
+        return self.start < other.end and other.start < self.end
+
+    def shares(self, other):
+        """有没有一截是片段的同几个字对着稿子的同几个字。"""
+        return any(d - f == d2 - f2 and d < d2 + n2 and d2 < d + n
+                   for f, d, n in self.runs for f2, d2, n2 in other.runs)
+
 
 class Index:
     """稿子里每几个单位出现在哪。"""
@@ -137,8 +145,8 @@ class Index:
         return sorted(out)
 
 
-def chains(fragment, index, low, high):
-    """稿子 [low, high) 里的几条，长的在前，互相不重叠。"""
+def chains(fragment, index, low, high, reach):
+    """稿子 [low, high) 里的几条，长的在前。互相搭着的只留一条，除非对法不同、落的段也不同（重复的句子挨着写）。"""
     runs = index.runs(fragment, low, high)
     longest = max((n for _, _, n in runs), default=0)
     best = []  # (分, 上一截, 这一截去掉重叠的头几个)
@@ -168,7 +176,7 @@ def chains(fragment, index, low, high):
         chain = Chain(found[::-1])
         if out and chain.same < 0.9 * out[0].same or len(out) >= PLACES:
             break
-        if all(chain.end <= c.start or c.end <= chain.start for c in out):
+        if all(not chain.meets(c) or not chain.shares(c) and reach(chain) != reach(c) for c in out):
             out.append(chain)
     return out
 
@@ -230,8 +238,10 @@ class Locator:
 
     def _level(self, i):
         number, block = self.flat.blocks[i]
-        raw = self.flat.docs[number].text[block.start:block.end].lstrip()
-        return len(raw) - len(raw.lstrip("#")) or (1 if raw.rstrip()[-1] == "=" else 2)
+        text = self.flat.docs[number].text
+        raw = text[block.start:block.end].lstrip()
+        # 没有 `#` 的看下一行画的是什么线
+        return len(raw) - len(raw.lstrip("#")) or (1 if text[block.end:].lstrip().startswith("=") else 2)
 
     # ---------- 段 ----------
     # 一处是（第几段, 表格的第几行）；不是表格的行写 0
@@ -287,10 +297,16 @@ class Locator:
             return units, self.exact(units.text)
         found = self.found.get(units.text)
         if found is None:
-            found = self.found[units.text] = chains(units.text, self.index, 0, len(self.draft.text))
+            found = self.found[units.text] = self.chains(units.text, 0, len(self.draft.text))
         # 长片段可能只有一截在稿子里；但几个字的术语哪都有，不能算
         need = ENOUGH * size if size < 2 * PIECE else max(PIECE, 0.3 * size)
         return units, [c for c in found if c.same >= need and c.same >= ENOUGH * (c.high - c.low)]
+
+    def chains(self, fragment, low, high):
+        def reach(chain):
+            """从哪一处到哪一处。"""
+            return [self.place_of(self.draft.starts[unit]) for unit in (chain.start, chain.end - 1)]
+        return chains(fragment, self.index, low, high, reach)
 
     def exact(self, text, low=0, high=None):
         """起不了头的短片段，一字不差才算。"""
@@ -436,16 +452,18 @@ class Locator:
                 else:
                     tied.setdefault(tuple((c.start, c.end) for c in left), []).append((entry, left))
             for group in tied.values():
-                # 一样的几处全都标了的，照先后一一对上
-                if len(group) == len(group[0][1]) and all(not entry.chain for entry, _ in group):
-                    for (entry, _), chain in zip(group, sorted(group[0][1], key=lambda c: c.start)):
+                # 一样的几处全都标了的，照先后一一对上；几处搭着的不行
+                places = sorted(group[0][1], key=lambda c: c.start)
+                if len(group) == len(places) and all(not entry.chain for entry, _ in group) \
+                        and not any(c.meets(d) for c, d in zip(places, places[1:])):
+                    for (entry, _), chain in zip(group, places):
                         choose(entry, chain)
                     changed = True
 
     def refine(self, fragment, chain):
         """在选定的那一处附近再对一遍：先前没拿来起头的常见词，在这里不多了。"""
         room = len(fragment) + GAP_UNITS
-        near = chains(fragment, self.index, max(0, chain.start - room), min(len(self.draft.text), chain.end + room))
+        near = self.chains(fragment, max(0, chain.start - room), min(len(self.draft.text), chain.end + room))
         return max([chain, *(c for c in near if c.start <= chain.start and chain.end <= c.end)], key=lambda c: c.same)
 
     def rest(self, units, chain):
@@ -455,7 +473,7 @@ class Locator:
                                 (chain.high, len(units.text), chain.end, min(len(self.draft.text), chain.end + APART))):
             if b - a < PIECE:
                 continue
-            found = [c for c in chains(units.text[a:b], self.index, low, high) if c.same >= ENOUGH * (b - a)]
+            found = [c for c in self.chains(units.text[a:b], low, high) if c.same >= ENOUGH * (b - a)]
             if found:
                 # 离得近的那一处
                 near = max(found, key=lambda c: c.start) if a == 0 else min(found, key=lambda c: c.start)
@@ -517,7 +535,7 @@ class Locator:
             here = self.draft.text[low:high]
             at = text.find(here)
             return Chain([(at, low, high - low)]) if at >= 0 else next(iter(self.exact(text, low, high)), None)
-        best = next(iter(chains(text, self.index, low, high)), None)
+        best = next(iter(self.chains(text, low, high)), None)
         if not best or best.same < ENOUGH * (best.high - best.low):
             return None
         # 跨段的片段只沾到这一段的头或尾
@@ -701,7 +719,7 @@ def locate(locator, found, at, notes):
 
 def size(text, platform):
     """平台的数法：AIGC 报告里没有汉字的按词，别的按字。跨段的片段切开以后各数各的。"""
-    return fanyu.count(text) if platform == "fanyu" else len(fanyu.squash(text))
+    return fanyu.count(text) if platform == "fanyu" else len(squash(text))
 
 
 def describe(locator, place, spans, platform, cited):
