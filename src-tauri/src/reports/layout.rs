@@ -105,13 +105,14 @@ enum Section {
     References,
 }
 
+const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_FOOTNOTES).union(Options::ENABLE_MATH);
+
 pub(super) fn events(md: &str) -> Vec<(Event<'_>, Range<usize>)> {
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES | Options::ENABLE_MATH;
     // `![@key]` 是叹号后面跟引用，不当图片
     let broken_image = |link: BrokenLink<'_>| (md[link.span.clone()].starts_with("![") && !md[link.span].starts_with("![@"))
         .then_some((CowStr::Borrowed("\0"), CowStr::Borrowed("")));
-    Parser::new_with_broken_link_callback(md, opts, Some(broken_image)).into_offset_iter().collect()
+    Parser::new_with_broken_link_callback(md, OPTIONS, Some(broken_image)).into_offset_iter().collect()
 }
 
 /// 照 Markdown 的规矩会悄悄不见、走样的：表格一行比表头多出来的格子、图题里的公式和脚注号、没认成表格的表格、被切断的公式。逐处退回
@@ -176,8 +177,8 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
                     let address = || match rest.strip_prefix('(').and_then(|rest| rest.split_once(')')) {
                         Some((to, _)) => {
                             let to = to.split_whitespace().next().unwrap_or_default();
-                            let file = to.rsplit_once('.').is_some_and(|(_, kind)| (2..=5).contains(&kind.len()) && kind.chars().all(|c| c.is_ascii_alphanumeric()) && kind.contains(|c: char| c.is_ascii_alphabetic()));
-                            to.contains("://") || to.starts_with(['#', '/', '.']) || to.starts_with("mailto:") || file
+                            let file = to.split(['#', '?']).next().and_then(|path| path.rsplit_once('.')).is_some_and(|(_, kind)| (2..=5).contains(&kind.len()) && kind.chars().all(|c| c.is_ascii_alphanumeric()) && kind.contains(|c: char| c.is_ascii_alphabetic()));
+                            to.contains("://") || ["#", "/", "./", "../"].iter().any(|head| to.starts_with(head)) || to.starts_with("mailto:") || file
                         }
                         // `[说明][site]`：下面写了这个名字的地址才是链接
                         None => rest.strip_prefix('[').and_then(|rest| rest.split_once(']')).is_some_and(|(label, _)| !label.starts_with(['^', '@']) && defined(md, label)),
@@ -201,10 +202,10 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
     }
 }
 
-/// 有没有 `[名字]: 地址` 这一行
+/// 有没有 `[名字]: 地址` 这一行，代码块里的不算
 fn defined(md: &str, label: &str) -> bool {
     let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    md.lines().filter_map(|line| line.trim_start_matches([' ', '>']).strip_prefix('[')?.split_once("]:")).any(|(name, _)| fold(name) == fold(label))
+    Parser::new_ext(md, OPTIONS).reference_definitions().iter().any(|(name, _)| fold(name) == fold(label))
 }
 
 fn escaped(md: &str, at: usize) -> bool {

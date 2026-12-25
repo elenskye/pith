@@ -400,10 +400,15 @@ fn a_footnote_in_any_caption_is_sent_back() {
         run(&studio);
     }
     // 链接的文字也一样，整条链接会变成一串字
-    for link in ["(https://example.org)", "[Data Site]", "(data.html)", "(../附录.md \"附录\")"] {
-        write(&format!("前文。\n\n见[说明[^a]]{link}[^b]。\n\n[data  site]: https://example.org"));
+    for link in ["(https://example.org)", "[Data Site]", "(data.html)", "(docs/data.html#sec)", "(data.csv?raw=1)", "[单子]", "(../附录.md \"附录\")"] {
+        write(&format!("前文。\n\n见[说明[^a]]{link}[^b]。\n\n[data  site]: https://example.org\n\n- [单子]: https://example.org"));
         let found: Vec<_> = problems(&studio, TEMPLATE).into_iter().map(|p| (p.line, p.kind, p.message)).collect();
         assert!(found.len() == 1 && found[0].0 == 3 && found[0].1 == "layout" && found[0].2.contains("链接的文字里挂不了脚注 [^a]"), "{link} {found:#?}");
+    }
+    // 括号里是普通的字，代码块里的不是地址
+    for link in ["(.05 ≤ p < .10)", "(见下)", "[乙]"] {
+        write(&format!("前文。\n\n见甲组[甲[^a]]{link}[^b]。\n\n```\n[乙]: https://example.org\n```"));
+        run(&studio);
     }
 }
 

@@ -352,13 +352,20 @@ struct Item {
     measure: Option<Measure>,
     /// 比例，和写了几倍、几成、百分之几的数
     share: Option<Share>,
+    /// 汉字写的比例前面的比较号
+    toward: Option<&'static str>,
     /// 是编号的一截：整个编号（`表2-1`、`第3章`）
     label: Option<String>,
 }
 
 impl Item {
     fn new(sort: Sort, key: String, shown: String) -> Self {
-        Self { sort, key, shown, cited: None, extra: None, beside: (None, None), end: 0, touching: None, over: false, dash: Dash::No, at: 0, measure: None, share: None, label: None }
+        Self { sort, key, shown, cited: None, extra: None, beside: (None, None), end: 0, touching: None, over: false, dash: Dash::No, at: 0, measure: None, share: None, toward: None, label: None }
+    }
+
+    /// 数、比例前面的比较号
+    fn sign(&self) -> Option<&str> {
+        if self.sort == Sort::Ratio { self.toward } else { self.extra.as_deref() }
     }
 }
 
@@ -641,13 +648,13 @@ fn spoken(text: &str) -> Option<f64> {
 /// 一段字里汉字写的比例
 fn ratios(text: &str) -> Vec<Item> {
     let mut out = Vec::new();
-    let mut put = |written: &str, share: Option<Share>, fraction: Option<String>| {
+    let mut put = |start: usize, written: &str, share: Option<Share>, fraction: Option<String>| {
         let key = match share {
             Some(Share::Of(n)) => format!("{n:.9}"),
             Some(Share::Doubled(n)) => format!("翻{n}"),
             None => written.into(),
         };
-        out.push(Item { share, extra: fraction, ..Item::new(Sort::Ratio, key, format!("「{written}」")) });
+        out.push(Item { share, extra: fraction, toward: sign(&text[..start]), ..Item::new(Sort::Ratio, key, format!("「{written}」")) });
     };
     let mut at = 0;
     while let Some(m) = SHARE.captures_at(text, at) {
@@ -659,13 +666,13 @@ fn ratios(text: &str) -> Vec<Item> {
             let fit = num.char_indices().map(|(i, c)| i + c.len_utf8()).rev().find_map(|end| spoken(&num[..end]).map(|n| (end, n)));
             if let (Some((end, n)), Some(d)) = (fit, spoken(den).filter(|d| *d > 0.0)) {
                 let end = all.end - (num.len() - end);
-                put(&text[all.start..end], Some(Share::Of(n / d)), Some(format!("{n}/{d}")));
+                put(all.start, &text[all.start..end], Some(Share::Of(n / d)), Some(format!("{n}/{d}")));
             }
         } else if m.name("half").is_some() {
-            put(&text[all], Some(Share::Of(0.5)), None);
+            put(all.start, &text[all], Some(Share::Of(0.5)), None);
         } else if let Some(how) = get("how") {
             let n = get("turn").map_or(Some(1.0), spoken);
-            put(&text[all], n.map(|n| if how == "番" || n == 1.0 { Share::Doubled(n) } else { Share::Of(n) }), None);
+            put(all.start, &text[all], n.map(|n| if how == "番" || n == 1.0 { Share::Doubled(n) } else { Share::Of(n) }), None);
         } else if let (Some(high), Some(unit)) = (m.name("high"), get("unit")) {
             let (end, tenth) = (high.end() + unit.len(), unit == "成");
             let (before, after) = (text[..all.start].chars().next_back(), text[end..].chars().next());
@@ -678,7 +685,7 @@ fn ratios(text: &str) -> Vec<Item> {
             }
             let scale = if tenth { 0.1 } else { 1.0 };
             if let Some(low) = m.name("low") {
-                put(&format!("{}{unit}", low.as_str()), spoken(low.as_str()).map(|n| Share::Of(n * scale)), None);
+                put(low.start(), &format!("{}{unit}", low.as_str()), spoken(low.as_str()).map(|n| Share::Of(n * scale)), None);
             }
             // 「三成五」；「三成一线城市」的「一」不是
             let rest = m.name("rest").filter(|rest| tenth && {
@@ -688,7 +695,7 @@ fn ratios(text: &str) -> Vec<Item> {
             let more = rest.map_or(Some(0.0), |rest| if rest.as_str() == "半" { Some(0.5) } else { spoken(rest.as_str()).map(|n| n / 10.0) });
             let end = rest.map_or(end, |rest| rest.end());
             at = end;
-            put(&text[high.start()..end], spoken(high.as_str()).zip(more).map(|(n, more)| Share::Of((n + more) * scale)), None);
+            put(high.start(), &text[high.start()..end], spoken(high.as_str()).zip(more).map(|(n, more)| Share::Of((n + more) * scale)), None);
         }
     }
     out
@@ -703,8 +710,9 @@ fn fractions<'p>(numbers: &[&'p Item]) -> HashMap<(&'p str, &'p str), usize> {
     out
 }
 
-/// 同一个比例换了写法（`三成` 和 `30%`、`三分之一` 和 `1/3`）：两边都放过。`here`、`there`：两边所有的数
-fn converted(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>, here: &[&Item], there: &[&Item]) {
+/// 同一个比例换了写法（`三成` 和 `30%`、`三分之一` 和 `1/3`）：两边都放过，前面的比较号反了的交回。`here`、`there`：两边所有的数
+fn converted(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>, here: &[&Item], there: &[&Item]) -> Vec<String> {
+    let mut turned = Vec::new();
     let mut index: HashMap<String, Vec<usize>> = HashMap::new();
     for (at, item) in extra.iter().enumerate() {
         for key in item.share.into_iter().flat_map(Share::keys) {
@@ -720,7 +728,12 @@ fn converted(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>, here: &[&Item], ther
             let changed = item.sort == Sort::Ratio || other.sort == Sort::Ratio || item.measure.map(|m| m.unit) != other.measure.map(|m| m.unit);
             !gone[at] && changed && other.share.is_some_and(|other| share.same(other))
         });
-        same.is_none_or(|at| std::mem::replace(&mut gone[at], true))
+        let Some(at) = same else { return true };
+        gone[at] = true;
+        if let (Some(was), Some(now)) = (item.sign(), extra[at].sign().filter(|now| Some(*now) != item.sign())) {
+            turned.push(format!("{} {} 前面的「{was}」成了「{now}」", item.sort.name(), item.shown));
+        }
+        false
     });
     let mut gone = gone.into_iter();
     extra.retain(|_| !gone.next().unwrap_or(false));
@@ -736,6 +749,7 @@ fn converted(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>, here: &[&Item], ther
         extra.remove(first.min(second));
         false
     });
+    turned
 }
 
 struct Number {
@@ -1005,7 +1019,11 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
             lost.extend(surplus(&more_old, &more_new));
             extra.extend(surplus(&more_new, &more_old));
             let (here, there) = if sort == Sort::Number { (&old, &new) } else { (&more_old, &more_new) };
-            converted(&mut lost, &mut extra, here, there);
+            let turned = converted(&mut lost, &mut extra, here, there);
+            // 两种一起看的，只说一次
+            if sort == Sort::Number {
+                lost_here.extend(turned);
+            }
             converted(&mut extra, &mut lost, there, here);
             lost.retain(|item| item.sort == sort);
             extra.retain(|item| item.sort == sort);
@@ -1049,6 +1067,7 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
                 dashed(&mut lost, &mut extra);
                 lost_here.extend(turned(&old, &new));
             }
+            Sort::Ratio => lost_here.extend(turned(&old, &new)),
             Sort::Note => out.swapped.extend(swapped(base, now, Sort::Note)),
             _ => {}
         }
@@ -1273,7 +1292,7 @@ fn turned(old: &[&Item], new: &[&Item]) -> Vec<String> {
     let mut counts: HashMap<&str, [i64; 3]> = HashMap::new();
     for (side, step) in [(old, 1), (new, -1)] {
         for item in side {
-            if let Some(at) = SIGNS.iter().position(|sign| item.extra.as_deref() == Some(sign)) {
+            if let Some(at) = SIGNS.iter().position(|sign| item.sign() == Some(sign)) {
                 counts.entry(&item.key).or_default()[at] += step;
             }
         }

@@ -109,6 +109,13 @@ impl Record {
         }
     }
 
+    /// 这一版照哪份留底比：另存的是原稿那份，不管有没有记下来
+    fn pristine_file<'a>(&'a self, entry: &'a VersionRecord) -> &'a str {
+        entry.pristine_from.as_deref()
+            .or_else(|| self.source(entry).and_then(|version| self.get(version)).map(|from| from.file.as_str()))
+            .unwrap_or(&entry.file)
+    }
+
     /// 这一版是 Pith 自己排的，留底丢了也不借别版的
     fn typeset_here(&self, entry: &VersionRecord) -> bool {
         !entry.typeset_at.is_empty() && self.source(entry).is_none()
@@ -461,20 +468,24 @@ pub(super) fn origin(
     }
     let source = match known.filter(|entry| record.typeset_here(entry)) {
         // 早先登记的另存稿，原稿那条记录后来被重排的换掉了，看着像自己排的：散列就是借来那份的。
-        // 光看散列不行：内容没变，前后两版排出来一字节不差
+        // 光看散列不行：内容没变，前后两版排出来一字节不差。章节、时间都用它自己记的，原稿的已经没了
         Some(entry) => borrowed(dir, name, version, filename, record, cancel).ok().flatten().filter(|(copy, pristine, lower)| {
             sha256_hex(pristine) == entry.sha256
                 && record.get(*lower).is_some_and(|there| copy.pristine_from.as_ref().is_some_and(|file| !same_name(file, &there.file)))
-        }),
+        }).map(|(copy, pristine, lower)| (VersionRecord { pristine_from: copy.pristine_from, ..entry.clone() }, pristine, lower)),
         None => borrowed(dir, name, version, filename, record, cancel)?,
     };
     if let Some((entry, pristine, lower)) = source
-        && (known.is_some() || !skips(dir, record, version, filename, lower)?)
+        && match known {
+            // 看得出是从哪版另存的，只借那一版的
+            Some(entry) => record.source(entry).is_none_or(|from| from == lower),
+            None => !skips(dir, record, version, filename, lower)?,
+        }
     {
         return Ok(Some(Origin { entry, pristine: Some(pristine), lower: Some(lower) }));
     }
     if let Some(entry) = known {
-        return Ok(Some(Origin { entry: entry.clone(), pristine: None, lower: None }));
+        return Ok(Some(Origin { entry: entry.clone(), pristine: None, lower: record.source(entry) }));
     }
     // 登记过不高于它的版本，就不是没有记录的旧稿，是留底丢了的另存稿：和登记过的哪版一字不差才认，别的说不准
     let mut sources = record.versions.iter().rev().filter(|entry| entry.version <= version).peekable();
@@ -488,10 +499,11 @@ pub(super) fn origin(
         )))?;
     let entry = VersionRecord {
         version, file: filename.into(), reading: None, log: None,
-        pristine_from: source.pristine_from.clone().or_else(|| Some(source.file.clone())),
+        pristine_from: Some(record.pristine_file(source).into()),
         ..source.clone()
     };
-    Ok(Some(Origin { entry, pristine: None, lower: Some(source.version) }))
+    // 照着另存稿又另存的，章节留在最早那版名下
+    Ok(Some(Origin { entry, pristine: None, lower: Some(record.source(source).unwrap_or(source.version)) }))
 }
 
 /// 借的那版和这份另存稿中间，还有登记过、留底却丢了的一版：多半是从那版另存的，借更早的会把两版的差别当成站主改的
@@ -500,7 +512,7 @@ fn skips(dir: &Path, record: &Record, version: u64, filename: &str, lower: u64) 
         .filter(|entry| entry.version > lower && entry.version <= version && !same_name(&entry.file, filename))
         .max_by_key(|entry| entry.version);
     let Some(entry) = nearest else { return Ok(false) };
-    Ok(read_pristine(dir, entry.pristine_from.as_deref().unwrap_or(&entry.file))?.is_none())
+    Ok(read_pristine(dir, record.pristine_file(entry))?.is_none())
 }
 
 /// 这一版没有留底、别的有（站主另存为、手放的更高版号）：借 [`lower_pristine`] 那一版的留底和章节段号当原样，

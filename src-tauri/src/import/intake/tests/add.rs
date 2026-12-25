@@ -692,7 +692,7 @@ fn adding_by_hand_goes_the_same_way() {
     assert_eq!(t.e.items().len(), 3);
 
     // 跟着写的中文说明不算编号里的，也不发出去查
-    for (text, rest) in [(format!("{DOI}，页码：16-32"), "页码：16-32"), (format!("DOI：{DOI}。另见附录"), "另见附录"), (format!("https://doi.org/{DOI}；第三章"), "第三章")] {
+    for (text, rest) in [(format!("{DOI}，页码：16-32"), "页码：16-32"), (format!("DOI：{DOI}。另见附录"), "另见附录"), (format!("https://doi.org/{DOI}；第三章"), "第三章"), (format!("{DOI}（见附录）"), "见附录")] {
         let r = add(&text).unwrap();
         assert_eq!((r.existing.len(), r.offline.len(), r.invalid), (1, 0, vec![rest.to_string()]), "{text}");
     }
@@ -700,4 +700,21 @@ fn adding_by_hand_goes_the_same_way() {
     assert_eq!(crate::edit::commands::step_back(&t.e.state, false).unwrap().label.as_deref(), Some("按编号添加"));
     assert_eq!((t.e.items().len(), filed()), (0, 0));
     assert!(add("随手写的").is_err() && add("@article{a, title={T}, doi={10.5555/x}}").is_err() && add(&(0..51).map(|i| format!("10.5555/{i}00 ")).collect::<String>()).is_err());
+}
+
+/// 编号后面跟着中文说明的只查编号；写成全角的 DOI、网址里的查询串不切断
+#[test]
+fn a_remark_after_an_id_is_cut_and_the_id_stays_whole() {
+    const SICI: &str = "10.1002/(SICI)1097-0258(19980815)17:15<1661::AID-SIM968>3.0.CO;2-2";
+    let doi = |s: &str| add::identify(s).map(|(_, f, _)| f.doi.unwrap_or_default());
+    for tail in ["，见附录", "；第三章", "（见附录）", "。", "、第 3 页"] {
+        assert_eq!(doi(&format!("10.5555/rl.x{tail}")).as_deref(), Ok("10.5555/rl.x"), "{tail}");
+        assert_eq!(pieces(&format!("10.5555/rl.x{tail}"))[0].1, Some(("doi", "10.5555/rl.x".into())), "{tail}");
+    }
+    for (written, id) in [(SICI.replace(';', "；"), SICI), ("10.1016/S0140-6736（05）66978-5".into(), "10.1016/S0140-6736(05)66978-5")] {
+        assert_eq!(doi(&written).as_deref(), Ok(id));
+        assert_eq!(pieces(&written), [(written.clone(), Some(("doi", id.to_string())))]);
+    }
+    let link = "https://doi.org/10.5555/a?title=甲，乙";
+    assert_eq!(pieces(link), [(link.to_string(), Some(("doi", "10.5555/a".into())))]);
 }

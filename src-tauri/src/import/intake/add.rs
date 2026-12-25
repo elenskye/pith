@@ -152,8 +152,10 @@ impl From<NetError> for Miss {
 /// 认一条：只收一个 DOI、arXiv 号、ISBN 或网址
 pub(super) fn identify(input: &str) -> Result<(String, Found, Vec<String>), String> {
     const ONLY: &str = "只收 DOI、arXiv 号、ISBN 和 http(s) 网址，一项写一个。";
-    // 全角的写法换成半角（网址原样）
-    let half: String = if input.trim_start().starts_with("http") { input.into() } else { input.chars().map(text::halfwidth).collect() };
+    // 全角的写法换成半角（网址原样）。标点留着：编号到哪儿为止要看它（[`pieces`]）
+    let half: String = if input.trim_start().starts_with("http") { input.into() } else {
+        input.chars().map(|c| if "，；（）".contains(c) { c } else { text::halfwidth(c) }).collect()
+    };
     let mut t = half.trim_matches(|c: char| c.is_whitespace() || "。.,;\"“”‘’<>《》".contains(c));
     // 「DOI: 10.…」
     if t.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("doi")) && t[3..].trim_start_matches([':', ' ']).starts_with("10.") {

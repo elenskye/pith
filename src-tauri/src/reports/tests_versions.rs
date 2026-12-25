@@ -250,6 +250,15 @@ fn a_restarted_version_that_replaced_the_original_record_hides_nothing() {
     let args = ReadbackArgs { version: Some(2), ..Default::default() };
     let read = readback::run(&studio, "新名", &args, &Cancel::new()).unwrap().data;
     assert!(read["compared_with"] == 1 && read.to_string().contains("又改了"), "{read}");
+    // 它自己的时间、章节还在；读回了这份，新名那份改了照样拦
+    let known = record::load(&new).unwrap().unwrap();
+    let entry = known.get(2).unwrap();
+    assert!(!entry.typeset_at.is_empty() && !entry.chapters.is_empty() && entry.pristine_from.as_deref() == Some("抽样报告-v1.docx"));
+    let first = new.join("新名-v1.docx");
+    let clean = fs::read(&first).unwrap();
+    edit(&first, "原来的话", "新名改的");
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(1))));
+    fs::write(&first, clean).unwrap();
     assert_eq!(sort(&studio, "新名").unwrap().version, 3);
 }
 
@@ -269,8 +278,24 @@ fn a_copy_is_not_compared_with_an_older_pristine() {
     assert_eq!(found(3).unwrap().unwrap().lower, Some(2));
     edit(&copy, "三座城市", "三座大城市");
     assert!(matches!(found(3), Err(Rejected::Refused(why)) if why.contains("挪走")));
+    // 登记过的（早先的记录没写借谁的）也一样：认得出是 v2，留底没了就不比
+    let mut known = record.clone();
+    let mut entry = known.get(2).unwrap().clone();
+    (entry.version, entry.file) = (3, "抽样报告-v3.docx".into());
+    known.upsert(entry);
+    let old = record::origin(&dir, NAME, 3, "抽样报告-v3.docx", &known, &Cancel::new()).unwrap().unwrap();
+    assert!(old.lower == Some(2) && old.pristine.is_none());
+    // 照着它又另存的：一字没动的认 v2 的章节；v2 的留底在，改过的也照 v2 比
+    let next = dir.join("抽样报告-v4.docx");
+    fs::copy(dir.join("抽样报告-v2.docx"), &next).unwrap();
+    let fourth = || record::origin(&dir, NAME, 4, "抽样报告-v4.docx", &known, &Cancel::new());
+    assert_eq!(fourth().unwrap().unwrap().lower, Some(2));
     // 没丢的照旧
     fs::write(dir.join(".pith/pristine/抽样报告-v2.docx"), fs::read(dir.join("抽样报告-v2.docx")).unwrap()).unwrap();
+    edit(&next, "三座城市", "三座小城市");
+    let found = fourth().unwrap().unwrap();
+    assert!(found.lower == Some(2) && found.pristine.is_some());
+    fs::remove_file(next).unwrap();
     assert!(matches!(sort(&studio, NAME), Err(Rejected::Edited(3))));
 }
 

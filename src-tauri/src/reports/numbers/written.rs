@@ -25,7 +25,7 @@ static TIMES_TEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^\s*[
 static POWER_OF_TEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^{POWER}")).unwrap());
 
 /// 数后面常跟的单位：两个数中间隔着它，横线才可能是连接号（「3 月-5 月」「5 mg-8 mg」）
-const UNIT: &str = r"(?:[%‰]|[年月日号时分秒天周岁元人名位户件次例倍成万亿千百个点章节页期米里克斤吨升顷亩钟度平方立公毫厘微纳小美欧港]{1,4}|[A-Za-zμµ°℃℉][A-Za-zμ/·²³]{0,11})";
+const UNIT: &str = r"(?:[%‰]|[年月日号时分秒天周岁元人名位户件次例倍成万亿千百个点章节页期米里克斤吨升顷亩钟度平方立公毫厘微纳小美欧港摄氏华瓦兆吉英寸尺韩]{1,4}|[A-Za-zμµ°℃℉][A-Za-zμ/·²³]{0,11})";
 static COUNTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(
     r"(?:(?:[\d⁰¹²³⁴⁵⁶⁷⁸⁹{FILLED}]|\}}\}})\s*(?P<unit>{UNIT})?|[一二三四五六七八九十](?P<said>{UNIT}))$"
 )).unwrap());
@@ -175,9 +175,11 @@ impl Line<'_> {
         // 「-5--3」「-5–-3」：前一条是连接号，后一条是负号；「3--5」是 LaTeX 的连接号
         let inner = left.trim_end_matches(DASHES);
         if inner.len() < left.len() {
+            // 「-5℃ -- 3℃」：两边都空着的是一个连接号
+            let alone = !glued && inner.ends_with(char::is_whitespace);
             let inner = tail(inner.trim_end());
             let joined = COUNTED.is_match(inner) || inner.ends_with(closes) || inner.ends_with(|c: char| c.is_ascii_alphanumeric());
-            let second = left.ends_with('–') && before.ends_with('-') || NEGATIVE.is_match(inner);
+            let second = !alone && (left.ends_with('–') && before.ends_with('-') || NEGATIVE.is_match(inner));
             return if !joined || second { Minus::Yes } else { Minus::No };
         }
         let ahead = left.trim_end();
