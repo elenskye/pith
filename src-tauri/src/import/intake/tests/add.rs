@@ -691,6 +691,12 @@ fn adding_by_hand_goes_the_same_way() {
     assert_eq!((again.created.len(), again.offline), (0, vec!["10.5555/other".to_string(), "arXiv:2101.00001v2".into()]));
     assert_eq!(t.e.items().len(), 3);
 
+    // 跟着写的中文说明不算编号里的，也不发出去查
+    for (text, rest) in [(format!("{DOI}，页码：16-32"), "页码：16-32"), (format!("DOI：{DOI}。另见附录"), "另见附录"), (format!("https://doi.org/{DOI}；第三章"), "第三章")] {
+        let r = add(&text).unwrap();
+        assert_eq!((r.existing.len(), r.offline.len(), r.invalid), (1, 0, vec![rest.to_string()]), "{text}");
+    }
+
     assert_eq!(crate::edit::commands::step_back(&t.e.state, false).unwrap().label.as_deref(), Some("按编号添加"));
     assert_eq!((t.e.items().len(), filed()), (0, 0));
     assert!(add("随手写的").is_err() && add("@article{a, title={T}, doi={10.5555/x}}").is_err() && add(&(0..51).map(|i| format!("10.5555/{i}00 ")).collect::<String>()).is_err());

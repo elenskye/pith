@@ -872,6 +872,12 @@ fn a_dropped_minus_is_told_wherever_it_stands() {
     told("实测浓度为 1.23e-3mg/L。", "实测浓度为 1.23e3mg/L。", &["lost"], "数字 1.23e-3 成了 1.23e3");
     told("差值为 − {{m:half}}。", "差值为 {{m:half}}。", &["lost"], "占位符 -{{m:half}} 成了 {{m:half}}");
     told("系数为负 0.12。", "系数为 0.12。", &["lost"], "-0.12");
+    told("气温在 -5℃--3℃ 之间。", "气温在 -5℃-3℃ 之间。", &["lost"], "-3");
+    told("差值介于 -5 个百分点--3 个百分点之间。", "差值介于 -5 个百分点-3 个百分点之间。", &["lost"], "-3");
+    told("差值介于负 5 mg--3 mg 之间。", "差值介于负 5 mg-3 mg 之间。", &["lost"], "-3");
+    quiet("用时 5 mg--8 mg。", "用时 5 至 8 mg。");
+    told("增幅低于百分之 5。", "增幅高于百分之 5。", &["lost"], "「<」成了「>」");
+    told("增幅低于负百分之 5。", "增幅高于负百分之 5。", &["lost"], "「<」成了「>」");
     told("差值为负 {{m:half}}。", "差值为 {{m:half}}。", &["lost"], "占位符 -{{m:half}} 成了 {{m:half}}");
     told("差值低于 −{{m:half}}。", "差值高于 −{{m:half}}。", &["lost"], "「<」成了「>」");
     told("差额为 -¥300。", "差额为 ¥300。", &["lost"], "-300");
@@ -896,6 +902,16 @@ fn range_marks_and_bullets_are_not_minus_signs() {
         ("COVID-19 以后，见表 2-1。", "COVID 19 以后，见表 2–1。"),
     ] {
         quiet(old, new);
+    }
+}
+
+/// 网址后面紧跟着脚注：脚注不算网址的，网址长短变了也不乱
+#[test]
+fn a_note_right_after_a_bare_link_is_not_part_of_it() {
+    let notes = "\n\n[^a]: 说明。\n\n[^b]: 又一条。";
+    for text in ["数据见 https://example.org/data[^a]。", "数据见 https://example.org/data[^a][^b]，另见 https://example.org/more[^b]。"] {
+        quiet(&format!("{text}{notes}"), &format!("{}{notes}", text.replace("数据见", "数据来自")));
+        told(&format!("{text}{notes}"), &format!("{}{notes}", text.replace("/data", "/date")), &["lost"], "https://example.org/date");
     }
 }
 

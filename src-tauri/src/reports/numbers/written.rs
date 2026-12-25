@@ -35,7 +35,7 @@ static RANGED: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(
 )).unwrap());
 // 前面那个数自己是负的：「-5--3」
 static NEGATIVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(
-    r"(?:^|[^0-9A-Za-z%)）\]])[-–]\s?(?:[\d.,]+(?:[eE][+\-–]?\d+)?|{FILLED})\s?%?$"
+    r"(?:(?:^|[^0-9A-Za-z%)）\]])[-–]|负)\s?(?:[\d.,]+(?:[eE][+\-–]?\d+)?|{FILLED})\s?{UNIT}?$"
 )).unwrap());
 // `{{m:a}}e-3`：占位符后面的指数
 static MANTISSA: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?:\d|{FILLED}|\}}\}})[eEｅＥ]$")).unwrap());

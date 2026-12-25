@@ -494,7 +494,7 @@ fn tail(text: &str) -> &str {
     text.char_indices().rev().nth(LOOK_BACK - 1).map_or(text, |(at, _)| &text[at..])
 }
 
-regex!(RANGE_SEP, r"^\s*(?:-|–|—|~|～|至|到|to)\s*(?:[+\-–]\s*)?$");
+regex!(RANGE_SEP, r"^\s*(?:-|–|—|~|～|至|到|to)\s*(?:[+\-–负]\s*)?$");
 regex!(LIST_SEP, r"^\s*(?:、|,|，|和|与|及|以及|至|到|and|&|-|–|—|~)\s*$");
 regex!(LABEL_BEFORE, r"(?i)(?:(?:^|[^代发])表|图|式|方程|附录|模型|假设|命题|定理|引理|注|第|§|#|编号|\b(?:No|Figs?|Eqs?|Sec|Ch|Vol|pp?)\.|\b(?:Figures?|Tables?|Equations?|Sections?|Chapters?|Appendix|Models?|Hypothes[ie]s|Panel|Column|Step|Page|Part))\s*[（(]?\s*$");
 regex!(PLACE_AFTER, r"^\s*(?:章|节|小节|页|条|款)");
@@ -1397,6 +1397,9 @@ mod tests {
             ("失业率–5.34%", &["unbound jobs.rate {{m:jobs.rate}}"]),
             ("教育年限为负 0.087。", &["miscopied reg.edu {{m:reg.edu}}"]),
             ("变化为负 12.7%。", &["unbound trend.drop {{m:trend.drop}}"]),
+            // 区间两头是上下限，不当成抄错的估计值
+            ("教育年限为 -0.12 至 -0.08。", &[]),
+            ("教育年限为负 0.12 至负 0.08。", &[]),
             ("- 失业率 - 5.34%", &["unbound jobs.rate {{m:jobs.rate}}"]),
             // 区间
             ("失业率在 4.1% - 6.2% 之间。", &[]),

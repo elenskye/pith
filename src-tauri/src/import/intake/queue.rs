@@ -293,7 +293,7 @@ pub type Piece = (String, Option<(&'static str, String)>);
 /// 贴的字切成一个个。编号、网址里可以有逗号、分号、括号：空白隔开的一串先整个当一个，后面接着的又是一个编号、网址才切开
 pub fn pieces(input: &str) -> Vec<Piece> {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)(^|[\s,，;；、(（])(doi|arxiv|isbn)(?:-1[03])?(?:[ \t]*[:：][ \t]*|[ \t]+)").unwrap());
-    const MARKS: [char; 5] = [',', '，', ';', '；', '、'];
+    const MARKS: [char; 6] = [',', '，', ';', '；', '、', '。'];
     let web = |s: &str| s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("http")) && s.contains("://");
     // 这里能不能算完：裸的编号能。网址里常列着几个号，只有认得出编号、又没带查询串的 doi.org、arxiv.org 网址能
     let whole = |s: &str| !web(s) || (!s.contains(['?', '#']) && id_of(s).is_some_and(|(kind, _)| kind != "url"));
@@ -311,8 +311,10 @@ pub fn pieces(input: &str) -> Vec<Piece> {
             for (at, mark) in chunk.match_indices(MARKS) {
                 let next = &chunk[at + mark.len()..];
                 let one = bare(next.split(MARKS).next().unwrap_or_default());
+                // 「10.5555/x，见附录」：编号里没有全角标点，后面不管是什么都算完
+                let ended = !mark.is_ascii() && id_of(bare(&chunk[from..at])).is_some_and(|(kind, _)| kind != "url");
                 // 后面还是网址、或用全角标点隔开的，前面的不管是什么都算完
-                if web(bare(next)) || ((!mark.is_ascii() || whole(bare(&chunk[from..at]))) && (id_of(one).is_some() || id_like(one))) {
+                if ended || web(bare(next)) || ((!mark.is_ascii() || whole(bare(&chunk[from..at]))) && (id_of(one).is_some() || id_like(one))) {
                     add(&chunk[from..at]);
                     from = at + mark.len();
                 }

@@ -400,9 +400,11 @@ fn a_footnote_in_any_caption_is_sent_back() {
         run(&studio);
     }
     // 链接的文字也一样，整条链接会变成一串字
-    write("前文。\n\n见[说明[^a]](https://example.org)[^b]。");
-    let found: Vec<_> = problems(&studio, TEMPLATE).into_iter().map(|p| (p.line, p.kind, p.message)).collect();
-    assert!(found.len() == 1 && found[0].0 == 3 && found[0].1 == "layout" && found[0].2.contains("链接的文字里挂不了脚注 [^a]"), "{found:#?}");
+    for link in ["(https://example.org)", "[Data Site]", "(data.html)", "(../附录.md \"附录\")"] {
+        write(&format!("前文。\n\n见[说明[^a]]{link}[^b]。\n\n[data  site]: https://example.org"));
+        let found: Vec<_> = problems(&studio, TEMPLATE).into_iter().map(|p| (p.line, p.kind, p.message)).collect();
+        assert!(found.len() == 1 && found[0].0 == 3 && found[0].1 == "layout" && found[0].2.contains("链接的文字里挂不了脚注 [^a]"), "{link} {found:#?}");
+    }
 }
 
 /// 图题里有占位符、引用时，旁边的实体照样是那个字

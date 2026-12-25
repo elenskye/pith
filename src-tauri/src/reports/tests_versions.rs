@@ -221,6 +221,59 @@ fn a_registered_copy_does_not_hide_a_restarted_version() {
     assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(3))));
 }
 
+/// 早先登记的另存稿，原稿那条记录又被改名后重排的 v1 换掉了：看不出它是另存的，也要拦
+#[test]
+fn a_restarted_version_that_replaced_the_original_record_hides_nothing() {
+    let (tmp, studio, dir) = fixture("versions-restarted-replaced");
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    sort(&studio, NAME).unwrap();
+    fs::copy(dir.join("抽样报告-v1.docx"), dir.join("抽样报告-v2.docx")).unwrap();
+    edit(&dir.join("抽样报告-v2.docx"), "原来的话", "另存改的");
+    read_back(&studio, NAME);
+    let new = dir.with_file_name("新名");
+    fs::rename(&dir, &new).unwrap();
+    let mut known = record::load(&new).unwrap().unwrap();
+    known.get_mut(2).unwrap().pristine_from = None;
+    let mut entry = known.get(1).unwrap().clone();
+    (entry.file, entry.typeset_at) = ("新名-v1.docx".into(), "2099-01-01T00:00:00Z".into());
+    known.upsert(entry);
+    record::save_record(&new, &known).unwrap();
+    for at in ["", ".pith/pristine/"] {
+        fs::copy(new.join(".pith/pristine/抽样报告-v1.docx"), new.join(format!("{at}新名-v1.docx"))).unwrap();
+    }
+    fs::remove_file(new.join("抽样报告-v1.docx")).unwrap();
+    let copy = new.join("抽样报告-v2.docx");
+    edit(&copy, "另存改的", "又改了");
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(2))));
+    assert!(matches!(go(&tmp, &studio, "新名"), Err(Rejected::Edited(2))));
+    assert!(check(&studio, "新名").notices.iter().any(|n| n.contains("v2") && n.contains("没读回")));
+    let args = ReadbackArgs { version: Some(2), ..Default::default() };
+    let read = readback::run(&studio, "新名", &args, &Cancel::new()).unwrap().data;
+    assert!(read["compared_with"] == 1 && read.to_string().contains("又改了"), "{read}");
+    assert_eq!(sort(&studio, "新名").unwrap().version, 3);
+}
+
+/// 另存稿的原稿丢了留底、更早的还在：不拿更早的顶替。一字没动的认原稿那版，改过的说不准，退回
+#[test]
+fn a_copy_is_not_compared_with_an_older_pristine() {
+    let (_tmp, studio, dir) = fixture("versions-copy-skipped-pristine");
+    put(&dir.join("01.md"), "# 引言\n\n三个城市。");
+    sort(&studio, NAME).unwrap();
+    put(&dir.join("01.md"), "# 引言\n\n三座城市。");
+    sort(&studio, NAME).unwrap();
+    let copy = dir.join("抽样报告-v3.docx");
+    fs::copy(dir.join("抽样报告-v2.docx"), &copy).unwrap();
+    fs::remove_file(dir.join(".pith/pristine/抽样报告-v2.docx")).unwrap();
+    let record = record::load(&dir).unwrap().unwrap();
+    let found = |version| record::origin(&dir, NAME, version, "抽样报告-v3.docx", &record, &Cancel::new());
+    assert_eq!(found(3).unwrap().unwrap().lower, Some(2));
+    edit(&copy, "三座城市", "三座大城市");
+    assert!(matches!(found(3), Err(Rejected::Refused(why)) if why.contains("挪走")));
+    // 没丢的照旧
+    fs::write(dir.join(".pith/pristine/抽样报告-v2.docx"), fs::read(dir.join("抽样报告-v2.docx")).unwrap()).unwrap();
+    assert!(matches!(sort(&studio, NAME), Err(Rejected::Edited(3))));
+}
+
 /// 没有记录的旧文件照原来的认法：只认现在的名字
 #[test]
 fn files_without_a_record_go_by_the_folder_name() {

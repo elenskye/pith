@@ -663,7 +663,10 @@ impl Names<'_> {
             .filter(|entry| entry.typeset_at > last.typeset_at && named(entry) != named(last)).collect();
         let Some(newest) = later.iter().max_by(|a, b| a.typeset_at.cmp(&b.typeset_at)).map(|entry| entry.version) else { return vec![top] };
         match self.record.source(last) {
-            None => vec![newest],
+            // 自己有留底的是 Pith 排的；没有的也可能是早先的另存稿，原稿那条记录被重排的换掉了
+            None if versions.iter().find(|(v, _)| *v == top).and_then(|(_, path)| path.parent())
+                .is_some_and(|dir| record::read_pristine(dir, &last.file).is_ok_and(|kept| kept.is_some())) => vec![newest],
+            None => vec![newest, top],
             // 比原稿排得晚、号却不比它大：从头编过号
             Some(source) if later.iter().any(|entry| entry.version <= source) => vec![newest, top],
             Some(_) => vec![top, newest],

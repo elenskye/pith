@@ -173,8 +173,15 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
                 "]" => {
                     let rest = &md[span.end..];
                     // 链接只认后面真是地址的：`[甲[^1]](见下)` 是普通的字
-                    let address = || rest.strip_prefix('(').and_then(|rest| rest.split_once(')'))
-                        .is_some_and(|(to, _)| to.contains("://") || to.starts_with('#') || to.starts_with("mailto:"));
+                    let address = || match rest.strip_prefix('(').and_then(|rest| rest.split_once(')')) {
+                        Some((to, _)) => {
+                            let to = to.split_whitespace().next().unwrap_or_default();
+                            let file = to.rsplit_once('.').is_some_and(|(_, kind)| (2..=5).contains(&kind.len()) && kind.chars().all(|c| c.is_ascii_alphanumeric()) && kind.contains(|c: char| c.is_ascii_alphabetic()));
+                            to.contains("://") || to.starts_with(['#', '/', '.']) || to.starts_with("mailto:") || file
+                        }
+                        // `[说明][site]`：下面写了这个名字的地址才是链接
+                        None => rest.strip_prefix('[').and_then(|rest| rest.split_once(']')).is_some_and(|(label, _)| !label.starts_with(['^', '@']) && defined(md, label)),
+                    };
                     let found = match open.pop() {
                         Some((at, true)) if rest.starts_with('(') || rest.starts_with('[') && !rest.starts_with("[^") && !rest.starts_with("[@") => Some((at, "image", "图题")),
                         Some((at, false)) if address() => Some((at, "layout", "链接的文字")),
@@ -192,6 +199,12 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
             _ => {}
         }
     }
+}
+
+/// 有没有 `[名字]: 地址` 这一行
+fn defined(md: &str, label: &str) -> bool {
+    let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    md.lines().filter_map(|line| line.trim_start_matches([' ', '>']).strip_prefix('[')?.split_once("]:")).any(|(name, _)| fold(name) == fold(label))
 }
 
 fn escaped(md: &str, at: usize) -> bool {

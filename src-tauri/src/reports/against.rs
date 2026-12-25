@@ -370,7 +370,7 @@ struct Passage {
     items: Vec<Item>,
 }
 
-static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s，。；、（）《》<>"“”]+"#).unwrap());
+static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r#"https?://[^\s，。；、（）《》<>"“”{OPAQUE}{FILLED}]+"#)).unwrap());
 
 impl Passage {
     /// `runs`：原文里连着的几段。引用和占位符和排版一样在原文上认：中间夹了格式标记的、写成 `&#91;` 的不算，键的全角半角照原样
@@ -430,8 +430,10 @@ impl Passage {
         };
         // `text` 里的位置到了 `plain` 的哪儿；换掉的那几处，是占位的那个字
         let moved = |at: usize| {
-            let (start, there) = from[from.partition_point(|&(_, there)| there <= at) - 1];
-            start + at - there
+            let next = from.partition_point(|&(_, there)| there <= at);
+            let (start, there) = from[next - 1];
+            // 落在换掉的一处中间的，算那一处
+            from.get(next).map_or(usize::MAX, |(end, _)| end - OPAQUE.len_utf8()).min(start + at - there)
         };
         items.iter_mut().filter(|item| matches!(item.sort, Sort::Cite | Sort::Note)).for_each(|item| item.at = moved(item.at));
         let line = Line { text: &plain, open: seg.open, math: &math, unit: &|_| true };
@@ -791,7 +793,8 @@ fn digits(line: &Line<'_>, from: usize) -> Vec<Item> {
             _ => "",
         };
         let neg = n.minus != Minus::No;
-        let before = &text[..at];
+        // 「低于百分之 5」：从「百分之」前面看起
+        let before = &text[..n.start];
         let between = out.last().map_or("", |last| &text[last.end..at]);
         let dash = Dash::read(n.minus, before);
         let over = between == "/";
