@@ -37,7 +37,7 @@ use crate::gateway::{Part, Provider};
 use crate::harness::ask::{Answer, AskCard, Picked};
 use crate::harness::perms::Level;
 
-const SCENES: [&str; 15] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research", "attach", "decks", "labs", "forms", "media", "paper"];
+const SCENES: [&str; 16] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research", "attach", "decks", "labs", "forms", "media", "cloud", "paper"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
 fn ok<T>(what: &str, r: Result<T, String>) -> T {
@@ -242,7 +242,9 @@ impl Driver {
         if self.real {
             use crate::agent::secret::ApiKey;
             assert!(crate::gateway::keys::load(&self.h(), ApiKey::Anthropic).is_ok(), "PITH_API_KEY_FILE 里没有 Anthropic 的密钥");
-            for k in [ApiKey::Openai, ApiKey::Deepseek, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Mathpix] {
+            // 云端转写要这两把；格子上面已经核过都是 Anthropic
+            let audio = |k: &ApiKey| std::env::var("PITH_SCENES").is_ok_and(|s| s == "cloud") && matches!(k, ApiKey::Openai | ApiKey::Aliyun);
+            for k in [ApiKey::Openai, ApiKey::Deepseek, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Mathpix].into_iter().filter(|k| !audio(k)) {
                 if crate::gateway::keys::load(&self.h(), k).is_ok() {
                     bad.push(format!("密钥文件里有 {} 的", k.label()));
                 }
@@ -1207,8 +1209,36 @@ impl Driver {
         println!("{}", self.reply_text(&uid));
     }
 
+    /// 云端转写（3.7.0）：百炼分说话人、OpenAI 转英文各一小段，花费进月用量。
+    /// `PITH_MEDIA` 指放着 talk.m4a（两个人说中文）、en.m4a 的文件夹，密钥文件要有 `aliyun=`、`openai=`
+    fn cloud(&self) {
+        let p = self.project("work", "验收 云端转写");
+        let from = path_of("PITH_MEDIA");
+        for name in ["talk.m4a", "en.m4a"] {
+            std::fs::copy(from.join(name), Path::new(&p.root).join(name)).unwrap();
+        }
+        let uid = self.start("用百炼在云端转写 talk.m4a，要分说话人，告诉我几个人、各说了什么。", Some(&p.uid), None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        println!("{}", self.reply_text(&uid));
+        self.say(&uid, "再用 OpenAI 在云端转写 en.m4a，把原话给我。", None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        println!("{}", self.reply_text(&uid));
+        let done = self.calls(&uid).iter().filter(|c| c.name == crate::engines::CLOUD_TRANSCRIBE && !c.error).count();
+        self.expect(done >= 2, "两家各转了一次");
+        let calls = crate::agent::usage::Ledger::new(&self.root).all().unwrap_or_default();
+        for provider in ["aliyun", "openai"] {
+            let cost: f64 = calls.iter().filter(|c| c.provider == provider).map(|c| c.cost_usd).sum();
+            self.note(format!("{provider} 记账 ${cost:.6}"));
+            self.expect(cost > 0.0, &format!("{provider} 的花费进了月用量"));
+        }
+    }
+
     /// 写论文（3.7.0）：项目里有脚本算好的 `metrics.json`，模型照技能写一章，看它会不会自己写占位符、拿键、加文献、核对
     fn paper(&self) {
+        // 真跑才联网查题录
+        self.db("联网补全", |c| crate::metadata::settings_set(c, &crate::metadata::SettingsPatch { enabled: Some(self.real), ..Default::default() }));
         let p = self.project("research", "验收 论文");
         let root = Path::new(&p.root);
         let metrics = serde_json::json!({"schema": 1, "metrics": {
@@ -1363,6 +1393,7 @@ fn real_app_acceptance() {
             "labs" => d.labs(),
             "forms" => d.forms(),
             "media" => d.media(),
+            "cloud" => d.cloud(),
             "paper" => d.paper(),
             _ => unreachable!(),
         }
