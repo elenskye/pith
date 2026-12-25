@@ -1295,8 +1295,8 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-core"
-version = "1.7.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.0#fecd71244d2c3d2ce1c7fffafcd16e77e9c5ec85"
+version = "1.7.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.1#50a392c39cf7af23cf866b91cadae9bf5332fcea"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1312,8 +1312,8 @@ dependencies = [
 
 [[package]]
 name = "engine-excel"
-version = "1.7.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.0#fecd71244d2c3d2ce1c7fffafcd16e77e9c5ec85"
+version = "1.7.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.1#50a392c39cf7af23cf866b91cadae9bf5332fcea"
 dependencies = [
  "calamine",
  "encoding_rs",
@@ -1329,8 +1329,8 @@ dependencies = [
 
 [[package]]
 name = "engine-image"
-version = "1.7.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.0#fecd71244d2c3d2ce1c7fffafcd16e77e9c5ec85"
+version = "1.7.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.1#50a392c39cf7af23cf866b91cadae9bf5332fcea"
 dependencies = [
  "engine-core",
  "flate2",
@@ -1349,8 +1349,8 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "1.7.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.0#fecd71244d2c3d2ce1c7fffafcd16e77e9c5ec85"
+version = "1.7.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.1#50a392c39cf7af23cf866b91cadae9bf5332fcea"
 dependencies = [
  "engine-core",
  "engine-image",
@@ -1373,8 +1373,8 @@ dependencies = [
 
 [[package]]
 name = "engine-ppt"
-version = "1.7.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.0#fecd71244d2c3d2ce1c7fffafcd16e77e9c5ec85"
+version = "1.7.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.1#50a392c39cf7af23cf866b91cadae9bf5332fcea"
 dependencies = [
  "engine-core",
  "engine-excel",
@@ -1390,8 +1390,8 @@ dependencies = [
 
 [[package]]
 name = "engine-txt"
-version = "1.7.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.0#fecd71244d2c3d2ce1c7fffafcd16e77e9c5ec85"
+version = "1.7.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.1#50a392c39cf7af23cf866b91cadae9bf5332fcea"
 dependencies = [
  "encoding_rs",
  "engine-core",
@@ -1403,8 +1403,8 @@ dependencies = [
 
 [[package]]
 name = "engine-web"
-version = "1.7.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.0#fecd71244d2c3d2ce1c7fffafcd16e77e9c5ec85"
+version = "1.7.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.1#50a392c39cf7af23cf866b91cadae9bf5332fcea"
 dependencies = [
  "chardetng",
  "dom_query",
@@ -1422,8 +1422,8 @@ dependencies = [
 
 [[package]]
 name = "engine-word"
-version = "1.7.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.0#fecd71244d2c3d2ce1c7fffafcd16e77e9c5ec85"
+version = "1.7.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.1#50a392c39cf7af23cf866b91cadae9bf5332fcea"
 dependencies = [
  "engine-core",
  "engine-image",
@@ -3728,7 +3728,7 @@ dependencies = [
  "console_log",
  "itertools",
  "js-sys",
- "libloading 0.7.4",
+ "libloading 0.8.9",
  "log",
  "maybe-owned",
  "once_cell",
@@ -5474,7 +5474,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
