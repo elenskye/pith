@@ -523,6 +523,28 @@ class Folder(Rounds):
         out = self.audit("locate", report, "--round", self.round("2026-03-05-fanyu-1"))
         self.assertIn("2026-03-02", out["notes"][0])
 
+    def test_a_report_with_another_title_is_said(self):
+        here = self.round()
+        reports = self.aigc(self.sections({"03-结论.md": [BENCH]})), self.cnki(self.sections({}))
+
+        def said(head, report=reports[0], folder=here, command="report"):
+            self.file("walk-submission/大纲.md", head)
+            notes = self.audit(command, report, "--round", folder)["notes"]
+            self.assertNotIn("某某", "".join(notes))
+            return [n for n in notes if "题目" in n]
+
+        wrong = "---\n题目: 家访次数与初中生成绩\n作者: 某某\n---\n\n- [引言](01-引言.md)\n"
+        self.assertIn("「家访次数与初中生成绩」", said(wrong)[0])
+        self.assertEqual(len(said("\ufeff" + wrong.replace("\n", "\r\n"), command="locate")), 1)
+        self.assertEqual(len(said(wrong, reports[1], self.round("2026-03-02-cnki-1"))), 1)
+        # 写法不一样、多一个副标题、报告上是英文题目：都算一样。大纲没写、写成别的样子：不说
+        for title in ("题目: 步道、路灯和树荫", "'题目': \"步道，路燈和樹蔭\"", "题目: 步道、路灯和树荫——三个城区的证据  # 定稿", "title: 步道 路灯 和树荫",
+                      "题目: 家访\n英文题目: 步道、路灯和树荫", "题目:", "题目: |\n  家访次数", "作者: 某某"):
+            self.assertEqual(said(f"---\n{title}\n---\n"), [], title)
+        self.assertEqual(said("题目: 家访次数\n"), [])
+        os.remove(os.path.join(self.dir, "walk-submission", "大纲.md"))
+        self.assertEqual(self.audit("report", reports[0], "--round", here)["notes"], [])
+
     def test_saving_is_all_or_nothing(self):
         report = self.aigc(self.sections({"03-结论.md": [BENCH]}))
         self.assertIn("--round", self.fails("report", report, "--save"))

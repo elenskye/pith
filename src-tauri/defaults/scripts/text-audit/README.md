@@ -88,7 +88,7 @@ python3 ~/Documents/Studio/Scripts/text-audit/text_audit.py compare 2026-05-13-c
 | `totals`、`chapters` | 报告自己写的数。`share` 都是百分数；知网另有 `share_without_cited`（去除引用文献复制比）、`share_without_own`，各章另有 `marked_without_cited` |
 | `fragments` | 每一处：`id`、`chapter`、`chars`（报告写的字数）、`text`、`kind`（`copied`、`cited`、`aigc`）、`cited`、`sources`、`exact`、`before`、`after`（前后文） |
 | `checks` | 报告写的数 `said` 和解析出来的 `got`；`ok: false` 的先看报告原件 |
-| `notes` | 哪里没认准 |
+| `notes` | 哪里没认准；检测日期和这一轮的、题目和提交稿 `大纲.md` 里写的对不上，也在这里说（`locate` 也说），先看是不是拿错了报告 |
 
 - `cited` 是报告有没有把这一处从「去除引用文献复制比」里减掉。一处有几个来源、只有一个引证过的，知网也减；每个来源引证没有看 `sources[].cited`。
 - `exact: false` 是起止定不准，给的是最可能的一段，`locate` 不自动标它；`text` 空着是稿子里找不到。

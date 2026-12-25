@@ -1,23 +1,29 @@
 """把一份检测报告解析成统一的结构。各家的版式在 cnki.py（知网 PDF）、fanyu.py（学校 AIGC 系统 HTML）。"""
 
 import os
+import re
 
 import cnki
 import fanyu
-from documents import AuditError, read_all
-from rounds import DAY, PLATFORMS, SCHEMA, Flat, Round, load_json, sha256, shaped
+from documents import AuditError, read, read_all
+from overlap import character_table
+from rounds import DAY, PLATFORMS, SCHEMA, Flat, Round, load_json, normalize, sha256, shaped
 
 INTERFACE = 1
 
 REPORT = {
     "command": str, "schema": int, "platform": str,
-    "report": {"number": (str, None), "date": (str, None), "sha256": str},
+    "report": {"number": (str, None), "date": (str, None), "title?": (str, None), "sha256": str},
     "totals": dict,
     "chapters": [{"name": str}],
     "fragments": [{"id": int, "chapter": (str, None), "chars": int, "text": str, "cited": bool, "exact": bool,
                    "before?": (str, None), "after?": (str, None)}],
     "checks": [{"what": str, "ok": bool}],
 }
+
+HEAD = re.compile(r"---[ \t]*\n(.*?)^(?:---|\.\.\.)[ \t]*$", re.DOTALL | re.MULTILINE)
+# 只认写在一行里的
+TITLE = re.compile(r"""^["']?(题目|title|英文题目)["']?[ \t]*:[ \t]+(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"'|>\[{&*!#].*?))[ \t]*(?:[ \t]#.*)?$""", re.MULTILINE)
 
 
 def add_command(commands, positive):
@@ -68,7 +74,7 @@ def load_report(path):
 
 
 def against_round(found, here):
-    """报告不是这个平台的不收；检测日期对不上的说一声。"""
+    """报告不是这个平台的不收；检测日期、题目对不上的说一声。"""
     if found["platform"] != here.platform:
         name = PLATFORMS.get(found["platform"], found["platform"])
         raise AuditError(f"报告是{name}（{found['platform']}）的，这一轮开的是 {here.platform}，放错了文件夹。")
@@ -76,7 +82,28 @@ def against_round(found, here):
     day = (found["report"].get("date") or "")[:10]
     if DAY.match(day) and day != here.date:
         notes.append(f"报告的检测日期是 {day}，这一轮写的是 {here.date}。")
+    mine = titles(here)
+    if mine and found["report"].get("title"):
+        table = character_table()
+        said, *ours = (re.sub(r"[\W_]+", "", normalize(t, table)) for t in (found["report"]["title"], *mine))
+        # 送检时常不填副标题，长题目在报告里会折行：一个是另一个的一截就算一样
+        if said and all(ours) and not any(said in t or t in said for t in ours):
+            notes.append(f"报告上的题目和稿子的「{mine[0]}」不一样，先看看是不是拿错了报告。")
     return notes
+
+
+def titles(here):
+    """提交稿的大纲里写的题目，中文的在前；没有大纲、没写的是空的。"""
+    home = os.path.dirname(os.path.abspath(here.folder))
+    path = os.path.join(os.path.dirname(home), "大纲.md")
+    if os.path.basename(home) != "rounds" or not os.path.isfile(path):
+        return []
+    try:
+        head = HEAD.match(read(path).text)
+    except AuditError:
+        return []
+    found = {m[1]: m[2] or m[3] or m[4] for m in TITLE.finditer(head[1])} if head else {}
+    return [found[key] for key in ("题目", "title", "英文题目") if key in found]
 
 
 def run(args):
