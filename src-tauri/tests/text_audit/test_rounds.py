@@ -1172,6 +1172,19 @@ class Pairs(Rounds):
         out = self.audit("compare", first, second)
         self.assertEqual((out["counts"]["drifted"], out["counts"]["unsure"], out["control"]["marked"]), (0, 1, 0))
         self.assertIn("分不清", out["unsure"][0]["why"])
+        # 原来标出的是哪一段、现在标没标，都不改变分不清这件事
+        nothing = {"marked": 0, "gone": 0, "unmarked": 1, "appeared": 0}  # 只有标题
+        for was, now, change in ((3, [3], "kept"), (3, [], "gone"), (5, [3], "appeared"), (5, [], "unmarked")):
+            self.first_marked(first, [("01.md", was)])
+            self.first_marked(second, [("01.md", n) for n in now])
+            out = self.audit("compare", first, second)
+            self.assertEqual((out["control"], out["drifted"], [i["change"] for i in out["unsure"]]), (nothing, [], [change]))
+        # 反过来，后一轮多出一段一样的
+        first, second = self.make({"01.md": self.chapter(self.SAME)}, {"01.md": self.chapter(self.SAME, self.SAME)}, {}, {})
+        for now in (3, 5):
+            self.first_marked(second, [("01.md", now)])
+            out = self.audit("compare", first, second)
+            self.assertEqual((out["control"], out["drifted"], out["counts"]["unsure"]), (nothing, [], 1))
 
     A, B, C = "头一段讲的是城市里的步道有多长。", "中间一段讲的是晚上的路灯有多亮。", "最后一段讲的是夏天的树荫有多大。"
 

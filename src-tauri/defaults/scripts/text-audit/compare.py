@@ -411,14 +411,15 @@ def compare(before, after, notes):
         # 标没标出还不知道的；定下来也不改变改法、对照的数的，不管
         early = before.doubt(old) if before.broken or same or record["methods"] else ""
         late = after.doubt(new) if after.broken or same or was or early else ""
-        doubt = new.loose if was or early else ""
+        # 改过、原来又没标的，对错了也不改变那两样数；一字没改的，留下的可能是标出的那一段
+        doubt = new.loose if was or early or same else ""
         if not doubt and (early or late):
             doubt = "；".join(filter(None, (early, late)))
             for side, why, p in ((before, early, old), (after, late, new)):
                 if why and not side.broken:
                     waiting[side].update(p.asked)
         # 只因为整轮说不准、两轮都没标也没改的不列：几乎每一段都是
-        if doubt and (was or now or old.asked or new.asked or not same):
+        if doubt and (was or now or old.asked or new.asked or new.loose or not same):
             change = (("kept" if now else "gone") if was else "appeared" if now else "unmarked") if same else \
                 (("still" if now else "cleared") if was else "raised" if now else "quiet")
             lists["unsure"].append({"change": change, "why": doubt, **item})
