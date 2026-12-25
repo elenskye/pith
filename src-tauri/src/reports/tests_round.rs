@@ -497,7 +497,7 @@ fn lists_that_do_not_fit_are_not_used() {
     with(&|list| list["platform"] = json!("fanyu"));
     skipped("别的轮次");
     with(&|list| list["marks"][0]["end_line"] = json!(5));
-    skipped("对不上");
+    skipped("第 3–5 行不是正好一段");
     with(&|list| list["marks"][0] = json!({"file": TWO, "line": 5, "end_line": 7}));
     skipped("对不上");
     // 只和最后一块有一段相交：超出了行数、起止不是块的边界

@@ -581,11 +581,14 @@ impl Sheet {
             return Err(bad("是别的轮次的"));
         }
         let chapters: BTreeMap<&str, &str> = marked.chapters.iter().map(|(file, sha256)| (file.as_str(), sha256.as_str())).collect();
-        let spots = marked.marks.iter().map(|mark| self.hit(mark)).collect::<Option<Vec<_>>>();
-        match spots {
-            Some(spots) if chapters == self.chapters() => Ok(spots.into_iter().flatten().collect()),
-            _ => Err(bad(&format!("和 {SENT}/ 对不上"))),
+        if chapters != self.chapters() {
+            return Err(bad(&format!("和 {SENT}/ 对不上")));
         }
+        let mut spots = Vec::new();
+        for mark in &marked.marks {
+            spots.extend(self.hit(mark).ok_or_else(|| bad(&format!("和 {SENT}/ 对不上：{} 第 {}–{} 行不是正好一段", mark.file, mark.line, mark.end_line)))?);
+        }
+        Ok(spots)
     }
 
     /// 一条标出的是哪一处：起止要正好是一块（表格是一行）的。几块挤在同一行（句子中间的 `$$…$$`）分不开，一起算
