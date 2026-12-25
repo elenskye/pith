@@ -648,13 +648,15 @@ fn spoken(text: &str) -> Option<f64> {
 /// 一段字里汉字写的比例
 fn ratios(text: &str) -> Vec<Item> {
     let mut out = Vec::new();
+    // 「过半」自己就说了大于
+    let toward = |start: usize| if text[start..].starts_with("过半") && !text[..start].ends_with(['不', '未', '没']) { Some(">") } else { sign(&text[..start]) };
     let mut put = |start: usize, written: &str, share: Option<Share>, fraction: Option<String>| {
         let key = match share {
             Some(Share::Of(n)) => format!("{n:.9}"),
             Some(Share::Doubled(n)) => format!("翻{n}"),
             None => written.into(),
         };
-        out.push(Item { share, extra: fraction, toward: sign(&text[..start]), ..Item::new(Sort::Ratio, key, format!("「{written}」")) });
+        out.push(Item { share, extra: fraction, toward: toward(start), ..Item::new(Sort::Ratio, key, format!("「{written}」")) });
     };
     let mut at = 0;
     while let Some(m) = SHARE.captures_at(text, at) {
@@ -669,7 +671,9 @@ fn ratios(text: &str) -> Vec<Item> {
                 put(all.start, &text[all.start..end], Some(Share::Of(n / d)), Some(format!("{n}/{d}")));
             }
         } else if m.name("half").is_some() {
-            put(all.start, &text[all], Some(Share::Of(0.5)), None);
+            // 「超过半数」：说的是半数，「过」是前面那个词的
+            let start = if text[all.clone()].starts_with('过') && text[..all.start].ends_with('超') { all.start + '过'.len_utf8() } else { all.start };
+            put(start, &text[start..all.end], Some(Share::Of(0.5)), None);
         } else if let Some(how) = get("how") {
             let n = get("turn").map_or(Some(1.0), spoken);
             put(all.start, &text[all], n.map(|n| if how == "番" || n == 1.0 { Share::Doubled(n) } else { Share::Of(n) }), None);
@@ -710,9 +714,15 @@ fn fractions<'p>(numbers: &[&'p Item]) -> HashMap<(&'p str, &'p str), usize> {
     out
 }
 
-/// 同一个比例换了写法（`三成` 和 `30%`、`三分之一` 和 `1/3`）：两边都放过，前面的比较号反了的交回。`here`、`there`：两边所有的数
-fn converted(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>, here: &[&Item], there: &[&Item]) -> Vec<String> {
+/// 比较号反了的一处
+type Turned = (String, String, String);
+
+/// 同一个比例换了写法（`三成` 和 `30%`、`三分之一` 和 `1/3`）：两边都放过，前面的比较号反了的交回（原来的写法, 原来的, 现在的）。`here`、`there`：两边所有的数
+fn converted(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>, here: &[&Item], there: &[&Item]) -> Vec<Turned> {
     let mut turned = Vec::new();
+    let mut compare = |item: &Item, other: &Item| if let (Some(was), Some(now)) = (item.sign(), other.sign()) && was != now {
+        turned.push((format!("{} {}", item.sort.name(), item.shown), was.to_string(), now.to_string()));
+    };
     let mut index: HashMap<String, Vec<usize>> = HashMap::new();
     for (at, item) in extra.iter().enumerate() {
         for key in item.share.into_iter().flat_map(Share::keys) {
@@ -730,9 +740,7 @@ fn converted(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>, here: &[&Item], ther
         });
         let Some(at) = same else { return true };
         gone[at] = true;
-        if let (Some(was), Some(now)) = (item.sign(), extra[at].sign().filter(|now| Some(*now) != item.sign())) {
-            turned.push(format!("{} {} 前面的「{was}」成了「{now}」", item.sort.name(), item.shown));
-        }
+        compare(item, extra[at]);
         false
     });
     let mut gone = gone.into_iter();
@@ -745,6 +753,7 @@ fn converted(lost: &mut Vec<&Item>, extra: &mut Vec<&Item>, here: &[&Item], ther
         let Some(first) = extra.iter().position(|other| other.shown == a) else { return true };
         let Some(second) = extra.iter().enumerate().position(|(at, other)| at != first && other.shown == b) else { return true };
         *n -= 1;
+        compare(item, extra[first]);
         extra.remove(first.max(second));
         extra.remove(first.min(second));
         false
@@ -985,19 +994,22 @@ fn list(items: &[&Item]) -> String {
     format!(" {}{more}", shown.join("、"))
 }
 
-/// `a` 比 `b` 多出来的，按出现的先后
+/// `a` 比 `b` 多出来的，按出现的先后。先抵前面的比较号（引用是页码）也一样的，剩下的才是真变了的那个
 fn surplus<'p>(a: &[&'p Item], b: &[&Item]) -> Vec<&'p Item> {
-    let mut left: HashMap<&str, usize> = HashMap::new();
+    let mut left: HashMap<&str, Vec<Option<&str>>> = HashMap::new();
     for item in b {
-        *left.entry(&item.key).or_default() += 1;
+        left.entry(&item.key).or_default().push(item.sign());
     }
-    a.iter().copied().filter(|item| match left.get_mut(item.key.as_str()) {
-        Some(n) if *n > 0 => {
-            *n -= 1;
+    let mut rest: Vec<&Item> = a.to_vec();
+    for exact in [true, false] {
+        rest.retain(|item| {
+            let Some(signs) = left.get_mut(item.key.as_str()) else { return true };
+            let Some(at) = signs.iter().position(|sign| !exact || *sign == item.sign()) else { return true };
+            signs.remove(at);
             false
-        }
-        _ => true,
-    }).collect()
+        });
+    }
+    rest
 }
 
 /// `base`、`now` 各是对上的几段（并了、拆了的不止一段）
@@ -1021,10 +1033,11 @@ fn differ(base: &[&Passage], now: &[&Passage], terms: &[(String, &str)], keys: &
             let (here, there) = if sort == Sort::Number { (&old, &new) } else { (&more_old, &more_new) };
             let turned = converted(&mut lost, &mut extra, here, there);
             // 两种一起看的，只说一次
+            let back = converted(&mut extra, &mut lost, there, here);
             if sort == Sort::Number {
-                lost_here.extend(turned);
+                let back = back.into_iter().map(|(what, now, was)| (what, was, now));
+                lost_here.extend(turned.into_iter().chain(back).map(|(what, was, now)| format!("{what} 前面的「{was}」成了「{now}」")));
             }
-            converted(&mut extra, &mut lost, there, here);
             lost.retain(|item| item.sort == sort);
             extra.retain(|item| item.sort == sort);
         }

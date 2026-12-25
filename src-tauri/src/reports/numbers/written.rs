@@ -25,7 +25,7 @@ static TIMES_TEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^\s*[
 static POWER_OF_TEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^{POWER}")).unwrap());
 
 /// 数后面常跟的单位：两个数中间隔着它，横线才可能是连接号（「3 月-5 月」「5 mg-8 mg」）
-const UNIT: &str = r"(?:[%‰]|[年月日号时分秒天周岁元人名位户件次例倍成万亿千百个点章节页期米里克斤吨升顷亩钟度平方立公毫厘微纳小美欧港摄氏华瓦兆吉英寸尺韩]{1,4}|[A-Za-zμµ°℃℉][A-Za-zμ/·²³]{0,11})";
+const UNIT: &str = r"(?:[%‰]|[年月日号时分秒天周岁元人名位户件次例倍成万亿千百个点章节页期米里克斤吨升顷亩钟度平方立公毫厘微纳小美欧港摄氏华瓦兆吉英寸尺韩镑民币]{1,4}|[A-Za-zμµ°℃℉][A-Za-zμ/·²³]{0,11})";
 static COUNTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(
     r"(?:(?:[\d⁰¹²³⁴⁵⁶⁷⁸⁹{FILLED}]|\}}\}})\s*(?P<unit>{UNIT})?|[一二三四五六七八九十](?P<said>{UNIT}))$"
 )).unwrap());

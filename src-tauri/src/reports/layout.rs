@@ -178,7 +178,7 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
                         Some((to, _)) => {
                             let to = to.split_whitespace().next().unwrap_or_default();
                             let file = to.split(['#', '?']).next().and_then(|path| path.rsplit_once('.')).is_some_and(|(_, kind)| (2..=5).contains(&kind.len()) && kind.chars().all(|c| c.is_ascii_alphanumeric()) && kind.contains(|c: char| c.is_ascii_alphabetic()));
-                            to.contains("://") || ["#", "/", "./", "../"].iter().any(|head| to.starts_with(head)) || to.starts_with("mailto:") || file
+                            to.contains("://") || ["#", "/", "./", "../"].iter().any(|head| to.starts_with(head)) || to.strip_prefix('.').is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic())) || to.starts_with("mailto:") || file
                         }
                         // `[说明][site]`：下面写了这个名字的地址才是链接
                         None => rest.strip_prefix('[').and_then(|rest| rest.split_once(']')).is_some_and(|(label, _)| !label.starts_with(['^', '@']) && defined(md, label)),

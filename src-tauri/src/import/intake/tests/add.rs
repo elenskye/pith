@@ -707,7 +707,7 @@ fn adding_by_hand_goes_the_same_way() {
 fn a_remark_after_an_id_is_cut_and_the_id_stays_whole() {
     const SICI: &str = "10.1002/(SICI)1097-0258(19980815)17:15<1661::AID-SIM968>3.0.CO;2-2";
     let doi = |s: &str| add::identify(s).map(|(_, f, _)| f.doi.unwrap_or_default());
-    for tail in ["，见附录", "；第三章", "（见附录）", "。", "、第 3 页"] {
+    for tail in ["，见附录", "；第三章", "（见附录）", "（2024年修订）", "。", "、第 3 页"] {
         assert_eq!(doi(&format!("10.5555/rl.x{tail}")).as_deref(), Ok("10.5555/rl.x"), "{tail}");
         assert_eq!(pieces(&format!("10.5555/rl.x{tail}"))[0].1, Some(("doi", "10.5555/rl.x".into())), "{tail}");
     }
@@ -715,6 +715,9 @@ fn a_remark_after_an_id_is_cut_and_the_id_stays_whole() {
         assert_eq!(doi(&written).as_deref(), Ok(id));
         assert_eq!(pieces(&written), [(written.clone(), Some(("doi", id.to_string())))]);
     }
+    assert_eq!(doi("DOI: https://doi.org/10.1016/S0140-6736（05）66978-5").as_deref(), Ok("10.1016/S0140-6736(05)66978-5"));
+    let link = "https://example.org/?q=论文（10.5555/abc）";
+    assert_eq!(pieces(link), [(link.to_string(), Some(("url", link.to_string())))]);
     let link = "https://doi.org/10.5555/a?title=甲，乙";
     assert_eq!(pieces(link), [(link.to_string(), Some(("doi", "10.5555/a".into())))]);
 }

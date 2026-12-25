@@ -312,12 +312,12 @@ pub fn pieces(input: &str) -> Vec<Piece> {
                 let next = &chunk[at + mark.len()..];
                 let one = bare(next.split(MARKS).next().unwrap_or_default());
                 let before = bare(&chunk[from..at]);
-                // 「10.5555/x，见附录」：编号后面有全角标点，再后面不管是什么都算完。括号里不是汉字的、
+                // 「10.5555/x，见附录」：编号后面有全角标点，再后面不管是什么都算完。括号里全是半角字的、
                 // SICI 式 DOI 的结尾（`3.0.CO；2-2`）是编号自己的，只是写成了全角
-                let own = if mark == "（" { next.starts_with(|c: char| c.is_ascii()) } else { before.to_ascii_uppercase().ends_with(".CO") && next.starts_with("2-") };
+                let own = if mark == "（" { next.split(['）', ')']).next().is_some_and(str::is_ascii) } else { before.to_ascii_uppercase().ends_with(".CO") && next.starts_with("2-") };
                 let ended = !mark.is_ascii() && !own && whole(before) && id_of(before).is_some_and(|(kind, _)| kind != "url");
                 // 后面还是网址、或用全角标点隔开的，前面的不管是什么都算完
-                if ended || web(bare(next)) || ((!mark.is_ascii() || whole(before)) && (id_of(one).is_some() || id_like(one))) {
+                if ended || web(bare(next)) || ((!mark.is_ascii() && mark != "（" || whole(before)) && (id_of(one).is_some() || id_like(one))) {
                     add(&chunk[from..at]);
                     from = at + mark.len();
                 }
@@ -363,6 +363,7 @@ fn id_like(s: &str) -> bool {
 
 /// 一个词是哪种标识：（`doi` / `arxiv` / `isbn` / `url`, 归一的号或原样的网址）
 pub fn id_of(tok: &str) -> Option<(&'static str, String)> {
+    let half = |doi: String| doi.chars().map(text::halfwidth).collect::<String>();
     let low = tok.to_ascii_lowercase();
     let scheme = if low.starts_with("doi.org/") || low.starts_with("arxiv.org/") { "https://" } else { "" };
     if !scheme.is_empty() || low.starts_with("http://") || low.starts_with("https://") {
@@ -371,7 +372,7 @@ pub fn id_of(tok: &str) -> Option<(&'static str, String)> {
         let host = u.host_str().unwrap_or_default().trim_start_matches("www.");
         let path = percent_decode(u.path().trim_matches('/'));
         let id = match host {
-            "doi.org" | "dx.doi.org" => text::normalize_doi(&path).filter(|d| d.contains('/') && d.len() > 7).map(|d| ("doi", d)),
+            "doi.org" | "dx.doi.org" => text::normalize_doi(&path).map(half).filter(|d| d.contains('/') && d.len() > 7).map(|d| ("doi", d)),
             _ if host == "arxiv.org" || host.ends_with(".arxiv.org") => {
                 let id = path.split_once('/').filter(|(p, _)| ["abs", "pdf", "html"].contains(p)).map_or(path.as_str(), |(_, id)| id);
                 arxiv_id(id.trim_end_matches(".pdf")).map(|a| ("arxiv", a))
@@ -380,7 +381,7 @@ pub fn id_of(tok: &str) -> Option<(&'static str, String)> {
         };
         return Some(id.unwrap_or_else(|| ("url", tok.to_string())));
     }
-    if let Some(d) = text::normalize_doi(tok).map(|d| d.chars().map(text::halfwidth).collect::<String>()).filter(|d| d.contains('/') && d.len() > 7) {
+    if let Some(d) = text::normalize_doi(tok).map(half).filter(|d| d.contains('/') && d.len() > 7) {
         return Some(("doi", d));
     }
     // 旧式的号光写着（hep-th/9901001）太像别的东西，要带「arXiv」
