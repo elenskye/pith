@@ -357,6 +357,13 @@ impl Env for ChatEnv<'_> {
         let ppt = caller.catalog.get(name).is_some_and(|t| t.engine == "ppt");
         // 会换掉已有文件的只有标了 `revises` 的；别的一律另存，不用问
         let revises = caller.catalog.get(name).filter(|t| t.writes).and_then(|t| t.spec.revises.as_deref());
+        // 报告的成品从章节排出来，改它会和章节对不上
+        if let Some(param) = revises
+            && let Some(path) = input.get(param).and_then(Value::as_str).and_then(|id| (caller.resolve)(id.trim()).ok())
+            && crate::engines::report_only(&self.state.studio(), self.files.as_deref(), &path)
+        {
+            return Err("Reports/ 里的只能读。要改报告：改章节的 Markdown，再用 pith_report_typeset 排一版。".into());
+        }
         let target = self.files.as_deref().filter(|_| (word || ppt) && !preview).zip(revises).and_then(|(f, param)| {
             let source = input.get(param).and_then(Value::as_str).and_then(|id| (caller.resolve)(id.trim()).ok());
             let save_as = input.get(crate::engines::SAVE_AS).and_then(Value::as_str);
@@ -992,6 +999,52 @@ exit "$status"
 
     /// 普通对话的 `undo_round`：撤上一回写进 Studio 的那几行（草稿、交稿），交稿后照撤稿的规矩；
     /// 接着答的一回（ASK 卡之后）接着改同一份草稿并进原来那一条，中间被别家改过的另起一条
+    /// `Reports/` 里的文件：对话里只读，项目内外都一样；改稿的工具不收，`.pith/` 照样读不到
+    #[test]
+    fn report_files_are_read_only_in_chat() {
+        let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else { return };
+        let dir = crate::db::tests::temp_dir("env-report-files");
+        let state = AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+        let studio = state.studio();
+        let report = studio.root.join("Reports/visits");
+        std::fs::create_dir_all(report.join(".pith/pristine")).unwrap();
+        crate::chat::acceptance_app::tiny_docx(&report.join("visits-v1.docx"), &["家访三十户"]);
+        let word = std::fs::read(report.join("visits-v1.docx")).unwrap();
+        std::fs::write(report.join(".pith/pristine/visits-v1.docx"), &word).unwrap();
+        std::fs::write(report.join("visits.bib"), "@misc{a, title = {甲}}").unwrap();
+        let project = studio.projects().join("study");
+        std::fs::create_dir_all(&project).unwrap();
+        let files = Arc::new(crate::project::read::Files::new(vec![(project.canonicalize().unwrap(), true)]));
+        let cancel = AtomicBool::new(false);
+        let catalog = Arc::new(catalog);
+        for files in [None, Some(files)] {
+            let scope = crate::engines::Scope { files: files.clone(), decks: Some(studio.clone()), attachments: Vec::new() };
+            let env = ChatEnv {
+                state: &state, app: None, conversation: None, cancel: &cancel,
+                backfill: Box::new(|| {}), make_web: Box::new(|_| panic!("不该调 web")),
+                web: Default::default(), silent_web: Default::default(),
+                make_engine: Box::new(|| crate::engines::Caller {
+                    catalog: catalog.clone(), resolve: Box::new(|id| state.with_db(|c| crate::engines::resolve(c, &state.paths, &scope, id))),
+                    key: Box::new(|_| Ok(None)), meter: None, images: dir.join("images"), ledger: Some("off".into()),
+                }),
+                engine: Default::default(), project: None, files: files.clone(), gate: None, undo: None,
+                pen: Default::default(), file_write: Default::default(), deck_entries: Default::default(), title: "报告".into(),
+            };
+            let call = |tool: &str, args: Value| env.engine(tool, &args, false, false, "test");
+            for file in ["Reports/visits/visits-v1.docx".to_string(), report.join("visits-v1.docx").display().to_string()] {
+                assert!(call("word_read", json!({"file": file})).unwrap().text.contains("家访三十户"));
+            }
+            assert!(call("txt_read", json!({"file": "Reports/visits/visits.bib"})).unwrap().text.contains("甲"));
+            for bad in ["Reports/visits/.pith/pristine/visits-v1.docx", "Reports/../Notes/a.md", "Reports/visits/visits-v9.docx", "Notes/a.md"] {
+                assert!(call("word_read", json!({"file": bad})).is_err(), "{bad}");
+            }
+            let why = call("word_edit", json!({"file": "Reports/visits/visits-v1.docx", "edits": [], "save_as": "copy.docx"})).unwrap_err();
+            assert!(files.is_none() || why.contains("只能读"), "{why}");
+        }
+        assert_eq!(std::fs::read(report.join("visits-v1.docx")).unwrap(), word);
+        assert_eq!(std::fs::read_dir(&project).unwrap().count(), 0);
+    }
+
     #[test]
     fn plain_chat_undo_round_and_resumed_drafts_merge() {
         use harness::perms::Level;

@@ -365,6 +365,13 @@ fn text_word_would_lose_is_sent_back() {
     put(&dir.join("01.md"), "![回归 $R^2$ 为 {{m:half}}](a.png)\n\n![趋势[^n]](a.png)\n\n[^n]: 注。\n");
     let found: Vec<_> = problems(&studio, TEMPLATE).into_iter().map(|p| (p.line, p.kind, p.message)).collect();
     assert!(matches!(&found[..], [(1, "image", math), (3, "image", note)] if math.contains("$R^2$") && note.contains("[^n]")), "{found:#?}");
+
+    // 被切断的公式、没认成表格的表格：各说一次。代码里的、写成 `\$` 的、认出来的不说
+    put(&dir.join("01.md"), "$$\na\n- b\n$$\n\n- 条目\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n\n|丙|丁|\n|---|---|---|\n|3|4|\n");
+    let found: Vec<_> = problems(&studio, TEMPLATE).into_iter().map(|p| (p.line, p.message)).collect();
+    assert!(matches!(&found[..], [(1, a), (8, b), (12, c)] if a.contains("公式") && b.contains("表格") && c.contains("表格")), "{found:#?}");
+    put(&dir.join("01.md"), "$$\na = b\n$$\n\n行内 $$x$$ 的。\\$\\$ 是字。`$$`\n\n```\n$$\n|a|b|\n|---|---|\n```\n\n|丙|丁|\n|---|---|\n|3|4|\n\n甲 | 乙\n");
+    run(&studio);
 }
 
 /// 图题里有占位符、引用时，旁边的实体照样是那个字

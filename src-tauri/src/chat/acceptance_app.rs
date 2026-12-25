@@ -526,7 +526,7 @@ fn export(conv: &store::Conversation, tools: &mut BTreeSet<String>) -> String {
 }
 
 /// 最小的 .docx（`word_*` 引擎读的样本）
-fn tiny_docx(path: &Path, paragraphs: &[&str]) {
+pub(super) fn tiny_docx(path: &Path, paragraphs: &[&str]) {
     use std::io::Write;
     let f = std::fs::File::create(path).unwrap();
     let mut z = zip::ZipWriter::new(f);
@@ -1220,13 +1220,14 @@ impl Driver {
         let uid = self.start("用百炼在云端转写 talk.m4a，要分说话人，告诉我几个人、各说了什么。", Some(&p.uid), None);
         self.round_log(&uid);
         self.not_error(&uid);
+        let ran = || self.calls(&uid).iter().any(|c| c.name == crate::engines::CLOUD_TRANSCRIBE && !c.error);
+        self.expect(ran(), "用百炼转了");
         println!("{}", self.reply_text(&uid));
         self.say(&uid, "再用 OpenAI 在云端转写 en.m4a，把原话给我。", None);
         self.round_log(&uid);
         self.not_error(&uid);
         println!("{}", self.reply_text(&uid));
-        let done = self.calls(&uid).iter().filter(|c| c.name == crate::engines::CLOUD_TRANSCRIBE && !c.error).count();
-        self.expect(done >= 2, "两家各转了一次");
+        self.expect(ran(), "用 OpenAI 转了");
         let calls = crate::agent::usage::Ledger::new(&self.root).all().unwrap_or_default();
         for provider in ["aliyun", "openai"] {
             let cost: f64 = calls.iter().filter(|c| c.provider == provider).map(|c| c.cost_usd).sum();

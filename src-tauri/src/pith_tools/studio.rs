@@ -759,6 +759,12 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if studio_index::is_ppt(&path) {
         return Err(Failure::Rejected("用 ppt_read。".into()));
     }
+    if path.starts_with("Reports/") && studio_index::visible(&path)
+        && let Some((_, ext)) = path.rsplit_once('.')
+        && let Some(tool) = [("docx", "word_read"), ("bib", "txt_read"), ("pdf", "pdf_read")].iter().find_map(|(e, tool)| ext.eq_ignore_ascii_case(e).then_some(tool))
+    {
+        return Err(Failure::Rejected(format!("用 {tool}。")));
+    }
     if !studio_index::visible(&path)
         || studio.abs(&path).is_none()
         || !readable_path(&path)

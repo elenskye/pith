@@ -114,11 +114,36 @@ pub(super) fn events(md: &str) -> Vec<(Event<'_>, Range<usize>)> {
     Parser::new_with_broken_link_callback(md, opts, Some(broken_image)).into_offset_iter().collect()
 }
 
-/// 照 Markdown 的规矩会悄悄不见、走样的：表格一行比表头多出来的格子、图题里的公式和脚注号。逐处退回
+/// 照 Markdown 的规矩会悄悄不见、走样的：表格一行比表头多出来的格子、图题里的公式和脚注号、没认成表格的表格、被切断的公式。逐处退回
 pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], file: &str, problems: &mut Vec<Problem>) {
     let md = masked.text.as_ref();
+    static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>]*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$").unwrap());
     let (mut picture, mut cell, mut opened) = (0, 0, false);
+    // 落在正文里的 `$$`：单数的是开头，双数的是收尾，一个公式只说一次
+    let (mut code, mut dollars, mut ruled) = (false, 0, 0);
     for (event, span) in events {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(TagEnd::CodeBlock) => code = false,
+            _ => {}
+        }
+        if let Event::Text(_) = event && !code {
+            let from = span.start - usize::from(md[..span.start].ends_with('$'));
+            for (at, _) in md[from..span.end].match_indices("$$") {
+                dollars += 1;
+                if dollars % 2 == 1 {
+                    problems.push(Problem::new(file, line_at(md, from + at), "layout",
+                        "这个 $$ 公式没认出来，会排成一串字。中间别空行，行首别写 -、+、#、>、1. 或单独的 =，挪到上一行末尾。"));
+                }
+            }
+            let start = md[..span.start].rfind('\n').map_or(0, |at| at + 1);
+            let line = md[start..].lines().next().unwrap_or_default();
+            let above = md[..start].trim_end_matches('\n').rsplit('\n').next().unwrap_or_default();
+            if start != ruled && start > 0 && line.contains('|') && above.contains('|') && RULE.is_match(line) {
+                ruled = start;
+                problems.push(Problem::new(file, line_at(md, start), "layout", "这张表格没认出来，会排成一段字。表格前面空一行，分隔行的格数和表头写成一样。"));
+            }
+        }
         match event {
             Event::Start(Tag::TableCell) => cell = span.end,
             Event::End(TagEnd::TableRow) => {

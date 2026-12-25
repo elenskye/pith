@@ -80,6 +80,7 @@
 - 按调用方配工具，含 Pith、Pomelo 和各家外部客户端。存放位置和付费规则见[引擎](engine.md)。
 - 经 MCP 转出时，清单和调用都交 `caller: <那家>`、`app: "Pith"`。
 - 检查的是解析后的路径。所有来路都禁用 `~/Pith`；`~/Zotero` 只给正式版读，谁都不能往里存；非正式版也禁用 `~/Documents/Studio`。
+- 对话里的引擎工具另认 `Reports/` 里的文件，只读（站主定）：排完版要能读回来看；改稿的工具不收，成品只从章节排。
 - 写工具只交回新文件，不能盖已有的。Studio 里只有 `Projects/`、`Sources/`、`Reports/`、`Scripts/` 这类能存，有受控入口或归站主的那几个和任何层级的 `.pith/` 不行；云端只读 Studio 里的文件，只能存到前三个。不填 `save_as` 时写进 `Studio/Projects/Pith Engine/`。独立出新文件的图片、音频工具也照这条。
 
 ## 云端 MCP

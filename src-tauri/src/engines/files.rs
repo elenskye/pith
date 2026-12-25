@@ -89,7 +89,7 @@ pub struct Scope {
 }
 
 /// App 里：模型写的编号 → 能给引擎读的路径。`PDF-12`：文献库里的 PDF；`FILE-3`：知识库里存进来的本机文件；
-/// 项目里的对话另认项目里的路径（相对主文件夹，挂的文件夹写完整路径；走不出项目的文件夹）
+/// 项目里的对话另认项目里的路径（相对主文件夹，挂的文件夹写完整路径；走不出项目的文件夹）；`Reports/` 里的只读
 pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope: &Scope, id: &str) -> Result<PathBuf, String> {
     if Path::new(id.trim()).iter().any(|p| p.eq_ignore_ascii_case(".pith")) { return Err("不能读受保护目录。".into()); }
     if let Some(studio) = &scope.decks && id.trim().starts_with("Decks/") {
@@ -146,14 +146,32 @@ fn resolve_other(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scop
             return found.map(|l| l.path).map_err(|e| e.to_string());
         }
     }
+    let report = || scope.decks.as_ref().and_then(|studio| report_file(studio, s));
     match &scope.files {
         Some(f) => {
-            let real = f.resolve(s)?;
+            let real = match f.resolve(s) {
+                Ok(real) => real,
+                Err(why) => return report().ok_or(why),
+            };
             if real.is_dir() {
                 return Err(format!("{s} 是文件夹，用 list_directory 看。"));
             }
             Ok(real)
         }
-        None => Err(bad()),
+        None => report().ok_or_else(bad),
     }
+}
+
+/// `Reports/` 里的文件（Word 成品、`.bib`、送检的报告），只读：改稿的工具在 `ChatEnv::engine` 里拦。写成相对路径、`~/…`、完整路径都行
+fn report_file(studio: &crate::Studio, raw: &str) -> Option<PathBuf> {
+    let given = raw.strip_prefix("~/").map_or_else(|| PathBuf::from(raw), |rest| crate::project::home().join(rest));
+    let rel = if given.is_absolute() { studio.rel(&given)? } else { raw.to_string() };
+    studio.abs(&rel).filter(|_| rel.starts_with("Reports/"))?;
+    let (path, meta) = crate::studio_index::current(studio, &rel).ok()??;
+    meta.is_file().then_some(path)
+}
+
+/// 在 `Reports/` 里、又不在这个项目里的：只读
+pub fn report_only(studio: &crate::Studio, files: Option<&crate::project::read::Files>, path: &Path) -> bool {
+    studio.rel(path).is_some_and(|rel| rel.starts_with("Reports/")) && !files.is_some_and(|f| f.inside(path))
 }
