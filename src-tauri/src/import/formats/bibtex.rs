@@ -17,6 +17,8 @@ use super::common::{
     publisher_field, put, raw_date, structured_date,
 };
 use super::{Parsed, Record, RecordCreator, RecordDate};
+use crate::bibtex::{NO_DEGREE, TYPE_FIELD};
+use crate::import::intake::{arxiv_id, arxiv_of};
 
 pub(super) fn parse(text: &str) -> Result<Parsed, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -174,7 +176,19 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
     };
 
     let kind = entry.v.kind.v.to_ascii_lowercase();
-    let item_type = item_type(&kind);
+    let text = |name: &str| e.get(name).map(|c| field_text(name, c)).filter(|s| !s.is_empty());
+    // 导出时记下的原来的类型；arXiv 自己给的、以前导出的 `@misc` 照 arXiv 号认
+    let mark = text(TYPE_FIELD);
+    let from_arxiv = ["archiveprefix", "eprinttype"].iter().any(|n| text(n).is_some_and(|v| v.eq_ignore_ascii_case("arxiv")));
+    let eprint = text("eprint").filter(|v| from_arxiv && arxiv_id(v).is_some()).map(|v| v.get(6..).filter(|_| v[..6].eq_ignore_ascii_case("arxiv:")).unwrap_or(&v).trim().to_string());
+    let how_arxiv = text("howpublished").is_some_and(|v| v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("arxiv")) && arxiv_of("archiveID", &v).is_some());
+    let item_type = match (kind.as_str(), mark.as_deref()) {
+        ("misc", Some("webpage")) => "webpage",
+        ("misc", Some("preprint")) => "preprint",
+        ("misc", None) if eprint.is_some() || how_arxiv => "preprint",
+        _ => item_type(&kind),
+    };
+    let no_degree = item_type == "thesis" && mark.as_deref() == Some("thesis") && text("type").as_deref() == Some(NO_DEGREE);
     let raw = raw.unwrap_or_else(|| e.to_bibtex_string().unwrap_or_else(|_| e.to_biblatex_string()));
     let mut r = new_record(item_type, raw);
     r.warnings = warnings;
@@ -190,7 +204,6 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
         }
     }
 
-    let text = |name: &str| e.get(name).map(|c| field_text(name, c)).filter(|s| !s.is_empty());
     let has_date = text("date").is_some();
     r.date = entry_date(text("date"), text("year"), text("month"), text("day"));
 
@@ -221,7 +234,14 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
             "issue" => Some("issue"),
             "edition" => Some("edition"),
             "series" => Some("series"),
+            "publisher" if item_type == "preprint" => Some("repository"),
             "publisher" => Some(publisher_field(item_type)),
+            // 没有网站名、编号的，导出时拿出版者顶上的
+            "howpublished" if mark.is_some() && text("publisher").as_ref() == Some(&value) => continue,
+            "howpublished" if item_type == "webpage" && mark.is_some() => Some("websiteTitle"),
+            "howpublished" if item_type == "preprint" && (mark.is_some() || how_arxiv) => Some("archiveID"),
+            "eprint" | "archiveprefix" | "eprinttype" if eprint.is_some() => continue,
+            TYPE_FIELD => continue,
             "address" | "location" => Some("place"),
             "school" => Some(if item_type == "report" { "institution" } else { "university" }),
             "institution" => match item_type {
@@ -258,7 +278,10 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
                 continue;
             }
             "language" | "langid" => Some("language"),
+            "type" if no_degree => continue,
             "type" => match item_type {
+                "webpage" => Some("websiteType"),
+                "preprint" => Some("genre"),
                 "thesis" => Some("thesisType"),
                 "report" => Some("reportType"),
                 _ => None,
@@ -276,12 +299,22 @@ fn convert<'s>(entry: &Spanned<RawEntry<'s>>, abbr: &[Pair<'s>], raw: Option<Str
         let k = format!("bibtex:{k}");
         put(&mut r.fields, &k, &v, &k);
     }
+    if let Some(id) = eprint {
+        if item_type == "preprint" {
+            r.fields.entry("archiveID".into()).or_insert_with(|| format!("arXiv:{id}"));
+        } else {
+            append(&mut r.fields, "extra", &format!("arXiv: {id}"));
+        }
+    }
+    if item_type == "preprint" && mark.is_none() {
+        r.fields.entry("repository".into()).or_insert_with(|| "arXiv".into());
+    }
     let default_thesis = match kind.as_str() {
         "phdthesis" => Some("PhD thesis"),
         "mastersthesis" => Some("Master's thesis"),
         _ => None,
     };
-    if let Some(t) = default_thesis {
+    if let Some(t) = default_thesis.filter(|_| !no_degree) {
         r.fields.entry("thesisType".into()).or_insert_with(|| t.into());
     }
     Ok(r)

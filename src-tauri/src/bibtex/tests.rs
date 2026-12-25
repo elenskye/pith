@@ -124,7 +124,7 @@ fn every_type_maps_and_reads_back() {
         for (name, value) in fields.as_object().unwrap() {
             let value = value.as_str().unwrap();
             let expected = match name.as_str() {
-                "date" | "extra" | "number" | "manuscriptType" | "country" | "thesisType" => continue,
+                "date" | "extra" | "number" | "manuscriptType" | "country" => continue,
                 "pages" => value.replace('–', "-"),
                 "accessDate" => value[..10].to_string(),
                 _ => value.to_string(),
@@ -298,6 +298,81 @@ fn tags_and_contributors_come_back_whole() {
     assert!(!record.fields.keys().any(|k| k.contains("collaborator")));
     // 普通的关键词列表照旧按逗号、分号切
     assert_eq!(read_back("@book{k, title = {T}, keywords = {{a, b}; c {D}, e}}")[0].tags, ["a", "b", "c D", "e"]);
+}
+
+/// 学位没写的不替它编一个：导出照样是学位论文（样式排成 [D]），读回还是空的
+#[test]
+fn a_thesis_keeps_the_degree_it_was_given() {
+    let c = memory_db();
+    for (given, kind, line) in [
+        (None, "phdthesis", Some("type = {Thesis}")),
+        (Some("PhD thesis"), "phdthesis", None),
+        (Some("博士学位论文"), "phdthesis", Some("type = {博士学位论文}")),
+        (Some("Master's thesis"), "mastersthesis", None),
+        (Some("本科毕业论文"), "mastersthesis", Some("type = {本科毕业论文}")),
+        (Some("Thesis"), "phdthesis", Some("type = {Thesis}")),
+    ] {
+        let id = add(&c, "thesis", json!({"title": "流动人口的社会信任", "university": "示例大学", "date": "2019", "thesisType": given.unwrap_or("")}), json!([]));
+        let text = export(&c, &[id]).unwrap();
+        assert!(text.starts_with(&format!("@{kind}{{")), "{given:?}\n{text}");
+        assert_eq!(text.lines().find(|l| l.starts_with("\ttype =")).map(|l| l.trim().trim_end_matches(',')), line, "{text}");
+        let record = &read_back(&text)[0];
+        assert_eq!((record.item_type.as_str(), record.fields.get("thesisType").map(String::as_str)), ("thesis", given), "{text}");
+        assert!(!record.fields.keys().any(|k| k.starts_with("bibtex:")), "{:?}", record.fields);
+    }
+    // 站主后来在 .bib 里写上了学位的照他写的
+    let edited = "@phdthesis{k, title = {T}, type = {Habilitation}, pithtype = {thesis}}";
+    assert_eq!(read_back(edited)[0].fields["thesisType"], "Habilitation");
+    // 别处来的照旧：@phdthesis 就是博士
+    assert_eq!(read_back("@phdthesis{k, title = {T}}")[0].fields["thesisType"], "PhD thesis");
+}
+
+/// 网页、预印本写成 @misc，读回还是原来的类型、字段在原来的栏
+#[test]
+fn webpages_and_preprints_come_back_as_they_were() {
+    let c = memory_db();
+    for (ty, fields) in [
+        ("webpage", json!({"title": "统计公报", "websiteTitle": "国家统计局", "websiteType": "公报", "url": "https://example.org/gb"})),
+        ("webpage", json!({"title": "没有网站名的一页"})),
+        ("preprint", json!({"title": "Attention to trust", "repository": "arXiv", "archiveID": "arXiv:2101.00001", "genre": "Preprint"})),
+        ("preprint", json!({"title": "Old numbers", "archiveID": "hep-th/9901001v2"})),
+        ("preprint", json!({"title": "Trust in panels", "repository": "PsyArXiv", "archiveID": "osf.io/ab_1"})),
+        ("preprint", json!({"title": "Only a server", "repository": "SocArXiv"})),
+        ("preprint", json!({"title": "Nothing else"})),
+    ] {
+        let id = add(&c, ty, fields.clone(), json!([]));
+        let text = export(&c, &[id]).unwrap();
+        assert!(text.starts_with("@misc{"), "{text}");
+        let record = &read_back(&text)[0];
+        assert_eq!(record.item_type, ty, "{text}");
+        let mut got = record.fields.clone();
+        got.remove("citationKey");
+        assert_eq!(serde_json::to_value(&got).unwrap(), fields, "{text}");
+    }
+    let text = export(&c, &[3]).unwrap();
+    for line in ["howpublished = {arXiv:2101.00001}", "publisher = {arXiv}", "eprint = {2101.00001}", "archiveprefix = {arXiv}"] {
+        assert!(text.contains(&format!("\t{line},\n")), "{line}\n{text}");
+    }
+    // 别处来的：arXiv 自己给的、biblatex 的写法、以前导出的、大小写不一的
+    for source in [
+        "@misc{a, title={T}, eprint={2101.00001}, archivePrefix={arXiv}, primaryClass={cs.CL}}",
+        "@misc{a, title={T}, eprint={2101.00001}, eprinttype={arxiv}}",
+        "@misc{a, title={T}, howpublished={arXiv:2101.00001}, publisher={arXiv}}",
+        "@misc{a, title={T}, howpublished={arXiv:2101.00001}}",
+    ] {
+        let record = &read_back(source)[0];
+        assert_eq!((record.item_type.as_str(), record.fields["archiveID"].as_str(), record.fields["repository"].as_str()), ("preprint", "arXiv:2101.00001", "arXiv"), "{source}");
+    }
+    // 正式发表的带着 arXiv 号（「额外」里的一行）：不印进 note，读回还在那一行
+    let id = add(&c, "journalArticle", json!({"title": "T", "extra": "arXiv: 2101.00001v2\nBox 3"}), json!([]));
+    let text = export(&c, &[id]).unwrap();
+    assert!(text.contains("\tnote = {Box 3},\n") && text.contains("\teprint = {2101.00001v2},\n\tarchiveprefix = {arXiv},\n"), "{text}");
+    let record = &read_back(&text)[0];
+    assert_eq!((record.item_type.as_str(), crate::import::intake::arxiv_of("extra", &record.fields["extra"]).as_deref()), ("journalArticle", Some("2101.00001")), "{text}");
+    // 不是 arXiv 的照旧是普通文档，原字段留着
+    for source in ["@misc{a, title={T}, howpublished={CD-ROM}}", "@misc{a, title={T}, eprint={2101.1_2}}", "@misc{a, title={T}, eprint={123}, eprinttype={jstor}}", "@misc{a, title={T}, howpublished={See arXiv:2101.00001 for more}}"] {
+        assert_eq!(read_back(source)[0].item_type, "document", "{source}");
+    }
 }
 
 /// 给真的 bibtex、biber 编一遍用：PITH_BIB_SAMPLE=<路径> cargo test -p pith --lib write_bib_sample -- --ignored

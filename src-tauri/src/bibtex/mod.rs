@@ -16,11 +16,18 @@ use tauri::State;
 
 use crate::AppState;
 use crate::common::{Tx, err};
+use crate::import::intake::{arxiv_id, arxiv_of};
 use crate::library::{self, Scope};
 use crate::text::{normalize_doi, parse_date};
 
 /// 字段名要原样写的（BibTeX 和 biber 都按字面读，不能转义）
 const VERBATIM: &[&str] = &["doi", "url", "eprint", "pdf", "urlraw", "verba", "verbb", "verbc"];
+
+/// 经典 BibTeX 装不下、读回要用的：原来的类型。样式都不认识它，不影响排印。`@misc` 上是网页、预印本；
+/// 学位论文上有它，是说学位没写、`type` 只是占位的（[`NO_DEGREE`]）
+pub const TYPE_FIELD: &str = "pithtype";
+/// 学位没写的论文在 `type` 里写这个：不写的话，样式照条目类型印成「博士论文」
+pub const NO_DEGREE: &str = "Thesis";
 
 /// 署名里算作者的：CSL 归到 author 的，加上影视、录音这些没有「作者」的类型的主创
 fn is_author(item_type: &str, role: &str) -> bool {
@@ -134,7 +141,9 @@ impl Entry {
         out.text("version", self.first(&["versionNumber"]));
         let default_type = match kind { "phdthesis" => "PhD thesis", "mastersthesis" => "Master's thesis", _ => "" };
         let types = ["thesisType", "reportType", "genre", "websiteType", "letterType", "manuscriptType", "mapType", "presentationType", "postType", "type"];
-        out.title("type", self.first(&types).filter(|t| *t != default_type));
+        let named = self.first(&types);
+        let no_degree = self.item_type == "thesis" && named.is_none();
+        out.title("type", named.or(no_degree.then_some(NO_DEGREE)).filter(|t| *t != default_type));
         out.text(match kind { "phdthesis" | "mastersthesis" => "school", "techreport" => "institution", _ => "publisher" }, publisher);
         if kind == "misc" {
             // 经典样式的 @misc 只印 howpublished：标准放编号，预印本放 arXiv 号，其余放出处
@@ -144,6 +153,12 @@ impl Entry {
                 _ => None,
             };
             out.text("howpublished", self.first(&["bibtex:howpublished"]).or(how).or(container).or(event).or(publisher));
+        }
+        if self.item_type == "preprint" && let Some(id) = self.first(&["archiveID"]).and_then(|v| arxiv_of("archiveID", v)) {
+            out.arxiv(&id);
+        }
+        if no_degree || matches!(self.item_type.as_str(), "webpage" | "preprint") {
+            out.text(TYPE_FIELD, Some(&self.item_type));
         }
         out.text("address", self.first(&["place"]));
         out.text("assignee", self.first(&["assignee"]));
@@ -204,7 +219,7 @@ impl Entry {
         }
     }
 
-    /// 「额外」：引用键、DOI 已经写在别处；文摘库的编号照 Zotero 拆成单独的字段
+    /// 「额外」：引用键、DOI 已经写在别处；arXiv 号、文摘库的编号拆成单独的字段
     fn note(&self, out: &mut Out) {
         const IDS: [(&str, &str); 5] = [("pmid", "pmid"), ("pmcid", "pmcid"), ("mr", "mrnumber"), ("zbl", "zmnumber"), ("lccn", "lccn")];
         let mut rest = Vec::new();
@@ -216,6 +231,7 @@ impl Entry {
             }
             match IDS.iter().find(|(name, _)| *name == k) {
                 Some((_, field)) if !v.is_empty() => out.text(field, Some(v)),
+                None if k == "arxiv" && arxiv_id(v).is_some() => out.arxiv(v),
                 _ => rest.push(tex::text(line)),
             }
         }
@@ -249,6 +265,11 @@ impl Out {
     }
     fn verbatim(&mut self, name: &str, value: Option<&str>) {
         self.raw(name, tex::verbatim(value.unwrap_or("")));
+    }
+    /// arXiv 自己给的 BibTeX 也这么写；biber 当 `eprinttype`
+    fn arxiv(&mut self, id: &str) {
+        self.verbatim("eprint", Some(id));
+        self.text("archiveprefix", Some("arXiv"));
     }
 }
 
