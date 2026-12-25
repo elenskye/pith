@@ -1,6 +1,6 @@
 [
   {
-    "description": "按名加载工具，下一轮可调用；重复加载无副作用。\nPith\npith_web_paper：已知 DOI 等编号时查论文题录\npith_web_citations：查指定论文引用了谁或被谁引用\npith_web_crawl：从已知网址批量获取站内网页正文\npith_web_map：列出网站内链接供挑选页面",
+    "description": "按名加载工具，下一轮可调用；重复加载无副作用。\nPith\npith_web_paper：已知 DOI 等编号时查论文题录\npith_web_citations：查论文引用了谁、被谁引用\npith_web_crawl：从一个网址批量取站内正文\npith_web_map：列出网站内链接供挑选页面",
     "name": "load_tools",
     "parameters": {
       "properties": {
@@ -105,7 +105,7 @@
     }
   },
   {
-    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。笔记、待办、问卷带 rev，改稿时交回。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。实验填 WonderLab/<名>，改过名的旧名也认，给的是文字版（目标、参数、假设、依据、快照），完整的声明和代码用 pith_lab_read。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
+    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。笔记、待办、问卷、报告带 rev，改稿时交回。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。实验填 WonderLab/<名>，改过名的旧名也认，给的是文字版（目标、参数、假设、依据、快照），完整的声明和代码用 pith_lab_read。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
     "name": "pith_read",
     "parameters": {
       "properties": {

@@ -413,10 +413,13 @@ fn report_write_creates_updates_and_undoes_one_markdown() {
     let ctx = context(&state);
     let folder = "Reports/抽样";
     let path = studio.root.join("Reports/抽样/大纲.md");
+    let mut rev = String::new();
     for markdown in ["# 初稿", "# 改稿", "# 改稿"] {
         let out = call("pith_report_write", &json!({
-            "folder": folder, "file": "大纲.md", "markdown": markdown, "model": "GPT-6.2-SOL"
+            "folder": folder, "file": "大纲.md", "markdown": markdown, "rev": rev, "model": "GPT-6.2-SOL"
         }), &ctx).unwrap();
+        rev = out.data["rev"].as_str().unwrap().into();
+        assert_eq!(call("pith_read", &json!({"target": "Reports/抽样/大纲.md"}), &ctx).unwrap().data["rev"], rev);
         assert_eq!(out.data["path"], "Reports/抽样/大纲.md");
         assert_eq!(fs::read_to_string(&path).unwrap(), markdown);
     }

@@ -93,7 +93,7 @@ python3 ../../Scripts/text-audit/text_audit.py overlap 01-绪论.md 02-文献综
 
 英文稿对应 Turnitin、iThenticate：加了引号、规范引注的可以设成不计，先把引号和引注补全。改写照英文学术写法，不逐词换。
 
-能写本机文件的直接改提交稿那一章；只连着 Pith MCP 的用 `pith_report_write` 交回整章，`folder` 填提交稿，没改的段落原样带上。大纲没链到的文件别往子文件夹里写。
+能写本机文件的直接改提交稿那一章；只连着 Pith MCP 的用 `pith_report_write` 交回整章，`folder` 填提交稿，带上刚读到的 `rev`，没改的段落原样带上。大纲没链到的文件别往子文件夹里写。
 
 ## 每改完一章
 

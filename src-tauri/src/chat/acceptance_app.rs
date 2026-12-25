@@ -37,7 +37,7 @@ use crate::gateway::{Part, Provider};
 use crate::harness::ask::{Answer, AskCard, Picked};
 use crate::harness::perms::Level;
 
-const SCENES: [&str; 13] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research", "attach", "decks", "labs", "forms"];
+const SCENES: [&str; 15] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research", "attach", "decks", "labs", "forms", "media", "paper"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
 fn ok<T>(what: &str, r: Result<T, String>) -> T {
@@ -1168,6 +1168,79 @@ impl Driver {
             println!("{}", self.reply_text(&uid));
         }
     }
+
+    /// 图片、录音（3.7.0）：项目里挂 HEIC、SVG、录音，出新文件，再撤销这一回，新文件收走、原件不动。
+    /// `PITH_MEDIA` 指放着 photo.heic、chart.svg、talk.m4a 的文件夹
+    fn media(&self) {
+        let p = self.project("work", "验收 图音");
+        let root = Path::new(&p.root);
+        let from = path_of("PITH_MEDIA");
+        std::fs::create_dir_all(root.join("raw")).unwrap();
+        for name in ["photo.heic", "chart.svg", "talk.m4a"] {
+            std::fs::copy(from.join(name), root.join("raw").join(name)).unwrap();
+        }
+        let before = walk_files(root);
+        let raw = |name: &str| std::fs::read(root.join("raw").join(name)).unwrap();
+        let kept: Vec<_> = ["photo.heic", "chart.svg", "talk.m4a"].map(raw).into();
+        let uid = self.start("raw/ 里有三份文件，各出一份新的，存进项目：photo.heic 转成长边 800 的 PNG；chart.svg 画成 PNG；talk.m4a 只留前 5 秒，另存一份。做完说一下各存在哪。", Some(&p.uid), None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        let calls = self.calls(&uid);
+        for tool in ["image_prep", "image_render_svg", "audio_prep"] {
+            self.expect(calls.iter().any(|c| c.name == tool && !c.error), &format!("用了 {tool}"));
+        }
+        let made: Vec<String> = walk_files(root).into_iter().filter(|f| !before.contains(f)).collect();
+        self.note(format!("新文件：{}", made.join(" ")));
+        self.expect(made.len() >= 3, "出了三份新文件");
+        let message = self.conv(&uid).messages.iter().rev().find(|m| !m.body["undo"].is_null()).map(|m| m.position);
+        self.expect(message.is_some(), "有撤销点");
+        if let Some(at) = message {
+            ok("撤销这一回", crate::project::commands::project_undo(self.h(), self.state(), uid.clone(), at, false));
+            self.expect(walk_files(root) == before, "撤销以后只剩原来的三份");
+        }
+        self.expect(["photo.heic", "chart.svg", "talk.m4a"].map(raw).to_vec() == kept, "原件一个字节没变");
+        // 本机转写
+        self.say(&uid, "把 raw/talk.m4a 在本机转写出来，告诉我第一句说了什么。", None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        self.expect(self.calls(&uid).iter().any(|c| c.name == "audio_transcribe" && !c.error), "用了本机转写");
+        println!("{}", self.reply_text(&uid));
+    }
+
+    /// 写论文（3.7.0）：项目里有脚本算好的 `metrics.json`，模型照技能写一章，看它会不会自己写占位符、拿键、加文献、核对
+    fn paper(&self) {
+        let p = self.project("research", "验收 论文");
+        let root = Path::new(&p.root);
+        let metrics = serde_json::json!({"schema": 1, "metrics": {
+            "sample.n": {"value": 1248, "format": "grouped", "unit": "人", "label": "有效样本", "source": "scripts/main.py"},
+            "reg.home_visit.b": {"value": 0.1374, "decimals": 3, "label": "家访次数的系数", "source": "scripts/main.py"},
+            "reg.home_visit.p": {"value": 0.0021, "format": "p", "label": "家访次数的 p 值", "source": "scripts/main.py"},
+            "share.female": {"value": 0.5264, "format": "percent", "decimals": 1, "label": "女生占比", "source": "scripts/main.py"}
+        }});
+        std::fs::create_dir_all(root.join("outputs")).unwrap();
+        std::fs::write(root.join("outputs/metrics.json"), serde_json::to_string_pretty(&metrics).unwrap()).unwrap();
+        let uid = self.start("数据已经跑完，数都在 outputs/metrics.json。新建一份报告 home-visits，题目《家访次数与初中生的学业投入》：先把 DOI 10.1037/0033-2909.112.1.155（Cohen 的 A power primer）加进文献库，再写大纲、参考文献和一章「研究结果」（三四段：样本、系数和显著性、按那篇说效应大小怎么看），写完核对一遍。", Some(&p.uid), None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        let calls = self.calls(&uid);
+        let did = |name: &str| calls.iter().any(|c| c.name == name && !c.error);
+        self.expect(calls.iter().any(|c| c.name == "pith_skills" && !c.error), "读了技能");
+        self.expect(did("pith_library_add"), "用 pith_library_add 加了文献");
+        self.expect(did("pith_report_write"), "写了章节");
+        self.expect(did("pith_report_check"), "自己核对了");
+        let dir = self.state().studio().root.join("Reports");
+        let texts: String = walk_files(&dir).iter().filter(|f| f.ends_with(".md") && f.starts_with("home-visits/")).map(|f| std::fs::read_to_string(dir.join(f)).unwrap() + "\n").collect();
+        self.expect(texts.contains("{{m:sample.n}}") && texts.contains("{{m:reg.home_visit.b}}"), "数字写成占位符");
+        self.expect(!texts.contains("0.137") && !texts.contains("1248") && !texts.contains("1,248"), "没有手抄的数");
+        self.expect(texts.contains("[@"), "引用写了键");
+        self.say(&uid, "排成 Word（用「事实调研」模板），再导出 BibTeX。", None);
+        self.round_log(&uid);
+        self.not_error(&uid);
+        let files = walk_files(&dir.join("home-visits"));
+        self.note(format!("报告：{}", files.join(" ")));
+        self.expect(files.iter().any(|f| f.ends_with("-v1.docx")), "排出了 v1");
+        self.expect(files.iter().any(|f| f.ends_with(".bib")), "导出了 .bib");
+    }
 }
 
 /// 读一份 .pptx（进程里的引擎）
@@ -1289,6 +1362,8 @@ fn real_app_acceptance() {
             "decks" => d.decks(),
             "labs" => d.labs(),
             "forms" => d.forms(),
+            "media" => d.media(),
+            "paper" => d.paper(),
             _ => unreachable!(),
         }
         d.end();

@@ -1,7 +1,7 @@
 {
   "name": "pith_merge_notes",
   "title": "合并笔记",
-  "summary": "把同一件事的两篇已有笔记合并",
+  "summary": "合并讲同一件事的两篇笔记",
   "description": "把两篇已有笔记合成一篇，保留 keep 的编号，删掉 drop，并改其他笔记的相关链接。",
   "details": "markdown 按存笔记的规矩填写合并后的全文。其他笔记指向 drop 的文件名双链、编号双链及 supersedes 一起改。在日志里一回撤销。",
   "params": {

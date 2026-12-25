@@ -1,7 +1,7 @@
 {
   "name": "pith_unsorted_chats",
   "title": "列未整理的旧对话",
-  "summary": "找出尚未整理进笔记的对话摘要",
+  "summary": "找还没整理进笔记的对话",
   "description": "按时间从早到晚列出还没有笔记双链指向的对话，可按客户端家族筛选。",
   "details": "笔记请用 Studio 相对路径写双链，如 [[Chats/Claude/2026-12-13 标题]]，带 .md 也认。只写文件名时，须在 Chats 的所有子文件夹里唯一。匹配时忽略锚点和显示文字。时间依次取头部 started、date、saved 或文件修改时间。用 pith_read 读对话文件。",
   "params": {

@@ -12,6 +12,7 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         folder,
         file,
         args["markdown"].as_str().unwrap(),
+        args["rev"].as_str(),
         &ctx.client.name,
         &ctx.model(args),
     ).map_err(|error| match error {
@@ -20,7 +21,8 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         Rejected::Failed(message) => Failure::Failed(message),
         _ => Failure::Failed("写不了报告稿件。".into()),
     })?;
-    Ok(Out { text: format!("已存 `{path}`。"), data: json!({"path": path}) }.with_log(ctx, log_id))
+    let rev = crate::notes::form::rev(args["markdown"].as_str().unwrap());
+    Ok(Out { text: format!("已存 `{path}` · rev `{rev}`。"), data: json!({"path": path, "rev": rev}) }.with_log(ctx, log_id))
 }
 
 pub(super) fn check(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

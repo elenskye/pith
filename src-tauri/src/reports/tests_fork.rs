@@ -462,7 +462,8 @@ fn submissions_stay_out_of_the_index_but_read_by_path() {
     assert!(call("pith_read", json!({"target": "Reports/信任研究/01.md"})).text.contains("流动人口"));
     // 经工具写提交稿也不进
     if crate::project::undo::git_for_tests() {
-        call("pith_report_write", json!({"folder": folder, "file": "01.md", "markdown": "# 引言\n\n又改。", "model": "test-model"}));
+        let rev = call("pith_read", json!({"target": file})).data["rev"].clone();
+        call("pith_report_write", json!({"folder": folder, "file": "01.md", "markdown": "# 引言\n\n又改。", "rev": rev, "model": "test-model"}));
         assert_eq!(rows(), own);
     }
 

@@ -1,7 +1,7 @@
 {
   "name": "pith_web_paper_pdf",
   "title": "取论文全文",
-  "summary": "下载 OpenAlex 缓存的开放论文全文",
+  "summary": "下 OpenAlex 存的开放全文",
   "description": "取 OpenAlex 缓存的开放获取 PDF，按页存原件和原文，交回带 [W..] 的段落。",
   "details": "一篇约 $0.01；没有缓存 PDF 时可试开放获取网址。花费过 Pith 月上限和花钱门槛，超过门槛要站主确认；外部客户端问不了站主时请在 Pith 里做。引用有编号的结果时写编号。",
   "params": {

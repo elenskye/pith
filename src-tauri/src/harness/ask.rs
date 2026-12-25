@@ -294,7 +294,7 @@ pub fn asked_since_user(msgs: &[Message]) -> usize {
 }
 
 /// 工具说明和参数（照 Claude Code）
-pub const DESCRIPTION: &str = "给站主一张 ASK 卡，问 1 到 4 题，每题 2 到 4 个选项（卡上自带「其他」，站主也能跳过）。只在真要他拍板时用：几个方向选一个、缺关键信息、要他点头的提议；小事自己判断。推荐的选项放第一个，label 末尾写「（推荐）」。header 是页签，12 个字以内。选项的 description 写选了会怎样；要对比具体样子（几种写法、几种结构）时给 preview（Markdown）。调了以后等站主回答，回答作为这个工具的结果回来，接着做。一回最多问 5 次。";
+pub const DESCRIPTION: &str = "给站主一张 ASK 卡，问 1 到 4 题，每题 2 到 4 个选项（卡上自带「其他」，站主也能跳过）。只在真要他拍板时用：几个方向选一个、缺关键信息、要他点头的提议；小事自己判断。推荐的选项放第一个，label 末尾写「（推荐）」；要对比具体样子（几种写法、几种结构）时给 preview。站主的回答作为这个工具的结果回来，接着做。一回最多问 5 次。";
 
 pub fn schema() -> Value {
     serde_json::json!({ "type": "object", "properties": {

@@ -68,6 +68,8 @@ const PAIRED: f32 = 0.02;
 const UNLIKE: f32 = 0.08;
 /// 多少个字以上才拿 `UNLIKE` 说话
 const LONG: usize = 25;
+/// 短一些的，要连一组相同的字都没有才说
+const SHORT: usize = 10;
 /// 低于这个相似度的一对，先看看是不是旁边那段拆出来、并进来的
 const WEAK: f32 = 0.25;
 /// 挪了位置的至少这么像（不相干的两段在 0.05 上下，认真改写过的多在 0.15 以上）
@@ -880,13 +882,31 @@ fn labels(text: &str, numbers: &[Number]) -> Vec<Option<String>> {
     out
 }
 
+fn is_spoken(c: char) -> bool {
+    "零〇○一二两三四五六七八九十百千万".contains(c)
+}
+
 static SPOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new("[零〇一二两三四五六七八九十百千万]+").unwrap());
+
+/// 一位一位念的年份：`二〇二〇年`
+static SPOKEN_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new("[一二][零〇○一二三四五六七八九]{3}").unwrap());
 
 /// 汉字写的整数：值 →（旁边的字, 单位）→ 几处。「三四个」「数百」「三十多」「三分之一」「三点五」不是一个准数，不收
 type Spoken = BTreeMap<u64, BTreeMap<(Beside, Option<usize>), usize>>;
 
 fn spoken_in(text: &str) -> Spoken {
     let mut out = Spoken::new();
+    for m in SPOKEN_YEAR.find_iter(text) {
+        let (before, after) = (&text[..m.start()], &text[m.end()..]);
+        // 「二〇一九—二〇二〇年」前一个后面没有「年」
+        let year = Measure::read(after).filter(|m| m.is("年"));
+        if before.ends_with(is_spoken) || after.starts_with(is_spoken) || year.is_none() && !after.trim_start().starts_with(['-', '–', '—', '~', '～', '至', '到']) {
+            continue;
+        }
+        let digits = m.as_str().chars().filter_map(|c| "零一二三四五六七八九".chars().position(|d| d == c || d == '零' && "〇○".contains(c)));
+        let value = digits.fold(0, |sum, digit| sum * 10 + digit as u64);
+        *out.entry(value).or_default().entry((beside(before, after), year.map(|m| m.unit))).or_default() += 1;
+    }
     for m in SPOKEN.find_iter(text) {
         let (before, after) = (&text[..m.start()], &text[m.end()..]);
         let Some(value) = spoken(m.as_str()) else { continue };
@@ -1710,9 +1730,13 @@ impl Aligner<'_> {
             if better > like.max(COVER) + 0.1 {
                 return 1;
             }
-            let long = |block: &Block| block.passage().is_some_and(|p| p.plain.chars().filter(|c| c.is_alphanumeric()).count() >= LONG);
-            if like >= UNLIKE || !long(&self.base[b]) || !long(&self.now[n]) {
+            let size = |block: &Block| block.passage().map_or(0, |p| p.plain.chars().filter(|c| c.is_alphanumeric()).count());
+            let size = size(&self.base[b]).min(size(&self.now[n]));
+            if like >= UNLIKE || size < SHORT {
                 return 0;
+            }
+            if size < LONG {
+                return if like == 0.0 { 2 } else { 0 };
             }
             // 紧挨着的前后两块（或者就是开头、结尾）都稳稳对上，中间正好一对一
             let firm = |other: Option<&Group>, b: usize, n: usize| other.is_some_and(|other| {

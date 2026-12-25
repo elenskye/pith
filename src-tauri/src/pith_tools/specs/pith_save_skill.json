@@ -1,7 +1,7 @@
 {
   "name": "pith_save_skill",
   "title": "存技能",
-  "summary": "将可复用的做法保存为完整技能",
+  "summary": "把做法存成完整技能",
   "description": "用完整 SKILL.md 新建或覆写站主的技能，自带技能不能改。",
   "details": "name 用小写字母、数字、连字符，最长 64 个，连字符不能在首尾。SKILL.md 的 YAML name 要对应，正文写清何时用和怎么用。文件最多 64 KB。站主可以在日志里撤回修改。",
   "params": {

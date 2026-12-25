@@ -90,7 +90,7 @@ python3 ../../Scripts/text-audit/text_audit.py style 01-绪论.md 02-文献综�
 >
 > 改后：Each additional year of education shortens the job search by {{m:reg.edu.weeks}}.
 
-能写本机文件的直接改提交稿那一章；只连着 Pith MCP 的用 `pith_report_write` 交回整章，`folder` 填提交稿，没改的段落原样带上。大纲没链到的文件别往子文件夹里写。
+能写本机文件的直接改提交稿那一章；只连着 Pith MCP 的用 `pith_report_write` 交回整章，`folder` 填提交稿，带上刚读到的 `rev`，没改的段落原样带上。大纲没链到的文件别往子文件夹里写。
 
 ## 每改完一章
 

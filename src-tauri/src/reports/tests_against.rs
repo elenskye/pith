@@ -565,6 +565,18 @@ fn spoken_numbers_are_read_whole() {
     quiet("共 30 多个样本。", "样本有三十多个。");
     quiet("共 1200 个样本。", "共一千二百个样本。");
     quiet("一方面，取 1 组样本。", "取一组样本。");
+    quiet("二〇二〇年起推行。", "自 2020 年推行。");
+    quiet("2019—2020 年的数据。", "二〇一九年至二零二〇年的数据。");
+    quiet("2019—2020 年的数据。", "二〇一九—二〇二〇年的数据。");
+    told("2020 年起推行。", "二〇二一年起推行。", &["lost"], "2020");
+}
+
+/// 短段整个换成了别的，只提醒看一眼；改写过、还有相同字的不说
+#[test]
+fn a_short_paragraph_replaced_whole_is_mentioned() {
+    let out = one("访谈对象来自三所乡村小学。", "模型估计采用稳健标准误差。");
+    assert!(out.findings.is_empty() && out.notices.len() == 1 && out.notices[0].contains("几乎没有一样的字"), "{:?}", out.notices);
+    assert!(one("访谈对象来自乡村的小学。", "受访者都在乡村小学任教。").notices.is_empty());
 }
 
 #[test]

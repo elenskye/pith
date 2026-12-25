@@ -780,7 +780,7 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         Some(name) => lab::net::page(&studio, &name).map_err(lab_failure)?,
         None => fs::read_to_string(file).map_err(err)?,
     };
-    let rev = (studio_index::kind(&path) == Some("note")).then(|| notes::form::rev(&text));
+    let rev = matches!(studio_index::kind(&path), Some("note" | "report")).then(|| notes::form::rev(&text));
     let total = text.chars().count();
     let offset = args["offset"].as_u64().unwrap().min(total as u64) as usize;
     let limit = args["limit"].as_u64().unwrap() as usize;

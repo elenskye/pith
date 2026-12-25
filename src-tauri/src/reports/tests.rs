@@ -45,6 +45,11 @@ pub(super) fn fixture(name: &str) -> (TempDir, Studio, PathBuf) {
     (tmp, studio, dir)
 }
 
+/// 现在盘上那份的 rev，没有就 `None`
+pub(super) fn rev_of(studio: &Studio, folder: &str, file: &str) -> Option<String> {
+    fs::read_to_string(studio.root.join(folder).join(file)).ok().map(|text| crate::notes::form::rev(&text))
+}
+
 pub(super) fn problems(studio: &Studio, template: &str) -> Vec<Problem> {
     match typeset(studio, NAME, template, &Cancel::new()).unwrap_err() {
         Rejected::Problems(problems) => problems,

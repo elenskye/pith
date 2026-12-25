@@ -2,23 +2,24 @@
   "name": "pith_report_write",
   "title": "写报告稿件",
   "summary": "写报告的 Markdown 章节稿",
-  "description": "写入或覆盖报告里的一份 Markdown。文件夹不存在时新建。",
-  "details": "每次写一份全文，可写大纲.md、参考文献.md 或一章稿件。子文件夹里的只能改大纲.md 已经链到、已经在的章，照大纲里的路径写；新的章放最外层。提交稿的 rounds/<轮次>/ 里能写这一轮的记录（如 record.md），那一轮要先用 pith_report_round 开，里面的 sent/ 不能改。写入记进 Studio 日志，可撤回。",
+  "description": "写入报告里的一份 Markdown，已有的整份换掉。文件夹不存在时新建。",
+  "details": "每次写一份全文，可写大纲.md、参考文献.md 或一章稿件。子文件夹里的只能改大纲.md 已经链到、已经在的章，照大纲里的路径写；新的章放最外层。提交稿的 rounds/<轮次>/ 里能写这一轮的记录（如 record.md），那一轮要先用 pith_report_round 开，里面的 sent/ 不能改。已有的要带 rev：站主后来改过的会退回，读最新的再改。写入记进 Studio 日志，可撤回。",
   "params": {
     "type": "object",
     "properties": {
       "folder": { "type": "string", "description": "Reports/<报告名>" },
       "file": { "type": "string", "description": "如 01-绪论.md、正文/02.md；送检记录如 rounds/<轮次>/record.md" },
       "markdown": { "type": "string", "description": "Markdown 全文" },
+      "rev": { "type": "string", "description": "换掉已有的必填：pith_read 或上次写完给的 rev" },
       "model": { "type": "string", "description": "本次所用模型的完整编号，带版本和型号（格式如 claude-opus-5-6）；拿不准就只写知道的部分" }
     },
     "required": ["folder", "file", "markdown", "model"]
   },
-  "result": "写入文件的 Studio 相对路径。",
+  "result": "写入文件的 Studio 相对路径和新的 rev。",
   "result_schema": {
     "type": "object",
-    "properties": { "path": { "type": "string" } },
-    "required": ["path"]
+    "properties": { "path": { "type": "string" }, "rev": { "type": "string" } },
+    "required": ["path", "rev"]
   },
   "errors": [
     { "kind": "invalid_args", "message": "报告路径不合规。", "hint": "请填写 Reports/<报告名> 和 .md 文件名；子文件夹里只能改大纲.md 已经链到的章，或提交稿已开轮次的记录 rounds/<轮次>/<名字>.md。", "retry": true },

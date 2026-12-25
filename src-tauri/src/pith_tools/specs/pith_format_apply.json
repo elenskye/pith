@@ -1,7 +1,7 @@
 {
   "name": "pith_format_apply",
   "title": "应用排版",
-  "summary": "排版计划核对完后生成论文副本并校验",
+  "summary": "照核对过的计划排出论文副本",
   "description": "按已保存的排版计划对论文副本应用规范并独立校验，通过后在论文旁写出新文件和报告。",
   "details": "只改副本、不改原稿、不覆盖已有文件。论文、规范或路径权限在出计划后变化时退回。新文件写在论文旁边；论文是入库原件、Studio 的 Sources/ 或 Library/ 里的文件、或附进对话的项目外文件时写进 Studio/Projects/Formatted/。独立保真校验不通过不会写出文件。",
   "params": {

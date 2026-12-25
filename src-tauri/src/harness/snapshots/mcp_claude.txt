@@ -188,7 +188,7 @@
     }
   },
   {
-    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。笔记、待办、问卷带 rev，改稿时交回。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。实验填 WonderLab/<名>，改过名的旧名也认，给的是文字版（目标、参数、假设、依据、快照），完整的声明和代码用 pith_lab_read。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
+    "description": "按编号或 Studio 相对路径读笔记、对话、报告、演示说明、项目文本、技能或实验。偏移从 0 算，长文件按返回的下一页位置继续读。笔记、待办、问卷、报告带 rev，改稿时交回。原文段落用 pith_read_source。\n\n可读 Notes、Chats、Reports、Decks 的 Markdown，Projects 下的文本文件（如 .md、.txt、.json），以及 Skills 的 SKILL.md。实验填 WonderLab/<名>，改过名的旧名也认，给的是文字版（目标、参数、假设、依据、快照），完整的声明和代码用 pith_lab_read。PPT 用 ppt_read。跳过的字符从零开始计数。返回下一页位置，全文已读完时省略。",
     "name": "pith_read",
     "parameters": {
       "properties": {
@@ -689,7 +689,7 @@
     }
   },
   {
-    "description": "写入或覆盖报告里的一份 Markdown。文件夹不存在时新建。\n\n每次写一份全文，可写大纲.md、参考文献.md 或一章稿件。子文件夹里的只能改大纲.md 已经链到、已经在的章，照大纲里的路径写；新的章放最外层。提交稿的 rounds/<轮次>/ 里能写这一轮的记录（如 record.md），那一轮要先用 pith_report_round 开，里面的 sent/ 不能改。写入记进 Studio 日志，可撤回。",
+    "description": "写入报告里的一份 Markdown，已有的整份换掉。文件夹不存在时新建。\n\n每次写一份全文，可写大纲.md、参考文献.md 或一章稿件。子文件夹里的只能改大纲.md 已经链到、已经在的章，照大纲里的路径写；新的章放最外层。提交稿的 rounds/<轮次>/ 里能写这一轮的记录（如 record.md），那一轮要先用 pith_report_round 开，里面的 sent/ 不能改。已有的要带 rev：站主后来改过的会退回，读最新的再改。写入记进 Studio 日志，可撤回。",
     "name": "pith_report_write",
     "parameters": {
       "properties": {
@@ -707,6 +707,10 @@
         },
         "model": {
           "description": "本次所用模型的完整编号，带版本和型号（格式如 claude-opus-5-6）；拿不准就只写知道的部分",
+          "type": "string"
+        },
+        "rev": {
+          "description": "换掉已有的必填：pith_read 或上次写完给的 rev",
           "type": "string"
         }
       },

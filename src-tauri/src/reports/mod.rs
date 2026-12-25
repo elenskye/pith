@@ -168,7 +168,7 @@ fn report_folder<'a>(studio: &Studio, folder: &'a str, create: bool) -> Result<(
 }
 
 pub(crate) fn write(
-    data: &Path, studio: &Studio, folder: &str, file: &str, markdown: &str, client: &str, model: &str,
+    data: &Path, studio: &Studio, folder: &str, file: &str, markdown: &str, seen: Option<&str>, client: &str, model: &str,
 ) -> Result<(String, Option<String>), Rejected> {
     let Some(name) = folder.strip_prefix("Reports/") else {
         return Err(Rejected::Refused(format!("folder「{folder}」不在 Reports/ 下。")));
@@ -217,6 +217,13 @@ pub(crate) fn write(
     };
     if before.as_deref() == Some(markdown) {
         return Ok((path, None));
+    }
+    // 站主（或别的 Agent）后来改过的不能整章盖掉：没读过、读的是旧的都退回
+    if let Some(now) = &before && seen != Some(notes::form::rev(now).as_str()) {
+        return Err(Rejected::Refused(format!(
+            "{file} {}，没有写。用 pith_read 读 `{path}`（长的读到底），改好再带上它给的 rev 写。",
+            if seen.is_some() { "后来又改过" } else { "已经有了" },
+        )));
     }
     let writes = [notes::Write { expected: Some(before), old, target, text: Some(markdown.into()) }];
     let log_id = entry.id.clone();
