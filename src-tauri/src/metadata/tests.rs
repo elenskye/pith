@@ -127,23 +127,6 @@ fn name_suffixes_stay_with_the_given_name() {
 }
 
 #[test]
-fn identifiers_from_pasted_text() {
-    let (ids, bad) = parse_identifiers("https://doi.org/10.1038/nature14539, doi:10.5555/ABC.1；ISBN 978-0-00-000000-2\n0-306-40615-2 9780000000002 10.1038/NATURE14539 2021 hello 9780000000003 10.5");
-    assert_eq!(
-        ids,
-        vec![
-            Identifier::Doi("10.1038/nature14539".into()),
-            Identifier::Doi("10.5555/ABC.1".into()),
-            Identifier::Isbn("9780000000002".into()),
-            Identifier::Isbn("9780306406157".into()),
-        ],
-        "大小写不同的同一 DOI、同一 ISBN 去重；ISBN-10 转 13 位"
-    );
-    assert_eq!(bad, vec!["2021", "hello", "9780000000003", "10.5"], "年份、普通词、校验位错的 ISBN、残缺的 DOI 认不出");
-    assert_eq!(Identifier::Doi("10.1/AB".into()).key(), "doi:10.1/ab");
-}
-
-#[test]
 fn doi_goes_into_the_path_safely() {
     assert_eq!(net::doi_url("10.1002/(SICI)1097-0258<2>3.0.CO;2-#"), "https://doi.org/10.1002/%28SICI%291097-0258%3C2%3E3.0.CO%3B2-%23");
     assert_eq!(net::doi_url("10.5555/a b?c"), "https://doi.org/10.5555/a%20b%3Fc");
@@ -443,13 +426,13 @@ fn edit_trigger_skips_unchanged_identifier() {
     assert_eq!(prepare(&c, 1, "edit").unwrap(), Some(vec![Identifier::Doi("10.5555/other".into())]));
 }
 
-// ---------------- 设置与新建 ----------------
+// ---------------- 设置 ----------------
 
 #[test]
 fn settings_and_consent() {
     let c = setup();
     assert_eq!(settings_get(&c).unwrap(), Settings { enabled: None, auto: true, email: None });
-    assert!(add_prepare(&c, DOI).unwrap_err().contains("确认联网范围"), "没同意前不联网");
+    assert!(require_enabled(&c).unwrap_err().contains("确认联网范围"), "没同意前不联网");
     let s = settings_set(&c, &SettingsPatch { enabled: Some(true), email: Some(" someone@example.org ".into()), ..Default::default() }).unwrap();
     assert_eq!(s, Settings { enabled: Some(true), auto: true, email: Some("someone@example.org".into()) });
     assert!(settings_set(&c, &SettingsPatch { email: Some("not an email".into()), ..Default::default() }).is_err());
@@ -457,33 +440,7 @@ fn settings_and_consent() {
     let s = settings_set(&c, &SettingsPatch { auto: Some(false), email: Some(String::new()), ..Default::default() }).unwrap();
     assert_eq!((s.auto, s.email), (false, None));
     settings_set(&c, &SettingsPatch { enabled: Some(false), ..Default::default() }).unwrap();
-    assert!(add_prepare(&c, DOI).unwrap_err().contains("已关闭"));
-}
-
-#[test]
-fn add_by_identifier() {
-    let c = setup();
-    settings_set(&c, &SettingsPatch { enabled: Some(true), ..Default::default() }).unwrap();
-    let (todo, report) = add_prepare(&c, &format!("{} 10.5555/new.2 978-1-11-111111-3 junk", DOI.to_lowercase())).unwrap();
-    assert_eq!(todo, vec![Identifier::Doi("10.5555/new.2".into()), Identifier::Isbn("9781111111113".into())]);
-    assert_eq!(report.existing, vec![Existing { identifier: format!("DOI {}", DOI.to_lowercase()), item_id: 1, title: Some("Political efficacy revisited".into()) }]);
-    assert_eq!(report.invalid, vec!["junk"]);
-    assert!(add_prepare(&c, "junk").unwrap_err().contains("认不出"));
-
-    let f = found();
-    let (id, refs) = add_create(&c, None, &Identifier::Doi("10.5555/new.2".into()), &f).unwrap();
-    assert_eq!(refs, vec![DocRef::item(id)]);
-    let (ty, source, title, doi, year): (String, String, String, String, i64) = c
-        .query_row("SELECT item_type, source, title, doi, year FROM items WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-        .unwrap();
-    assert_eq!((ty.as_str(), source.as_str(), doi.as_str(), year), ("journalArticle", "lookup", "10.5555/new.2", 2021));
-    assert!(title.starts_with("Political efficacy revisited"));
-    let n: i64 = c.query_row("SELECT COUNT(*) FROM creators WHERE item_id = ?1", [id], |r| r.get(0)).unwrap();
-    assert_eq!(n, 2);
-    assert_eq!(latest(&c, id).unwrap().unwrap().trigger, "add");
-    // 再加同一个 DOI：认出已在库里
-    let (todo, report) = add_prepare(&c, "https://doi.org/10.5555/NEW.2").unwrap();
-    assert!(todo.is_empty() && report.existing[0].item_id == id);
+    assert!(require_enabled(&c).unwrap_err().contains("已关闭"));
 }
 
 // ---------------- 后台排队 ----------------

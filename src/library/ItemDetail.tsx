@@ -132,7 +132,7 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
         <F label="集合">
           <CollectionsEditor collections={d.collections} target={target} disabled={locked} />
         </F>
-        {d.source && d.source !== "manual" && <F label="来源">{sourceLabel(d.source)} 导入</F>}
+        {d.source && d.source !== "manual" && <F label="来源">{d.source === "intake" ? sourceLabel(d.source) : `${sourceLabel(d.source)} 导入`}</F>}
       </Grid>
       <TagEditor tags={d.tags} target={target} disabled={locked} />
       <MetadataBox itemId={d.id} hasIdentifier={!!(d.doi || d.isbn)} locked={locked} />

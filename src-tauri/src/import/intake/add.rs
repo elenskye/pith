@@ -5,6 +5,7 @@
 //! - **网址**：网址里、页面 `<meta>` 里有编号的照编号入，都没有的抓一次网页取题名（`web::page_meta`）。界面贴网址照旧不取网页。
 //!
 //! 查好的（[`New`]）整份存在改库卡上，站主点头以后照它建，不再联网；写之前在写事务里连不建的那几行再核一遍（[`recheck`]）。
+//! 文献库「新建 › 按编号添加」也走这里（[`by_hand`]）：不上卡，查好就建。
 //! 不做「入库前」备份：⌘Z 已经兜住；而且每个 pith-mcp 进程都会备一次，把 App 自己留的那几份挤掉。
 
 use std::collections::BTreeMap;
@@ -455,6 +456,85 @@ pub fn put(c: &Connection, a: &New) -> Result<(i64, Vec<DocRef>), String> {
     }
     refs.push(DocRef::item(item));
     Ok((item, refs))
+}
+
+/// 「按编号添加」那个框一次最多几个
+const MAX_BY_HAND: usize = 50;
+
+/// 「按编号添加」的结果
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub created: Vec<i64>,
+    pub existing: Vec<Existing>,
+    /// 没查到的、没连上的、认不出的：站主写的原样
+    pub not_found: Vec<String>,
+    pub offline: Vec<String>,
+    pub invalid: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Existing {
+    pub item_id: i64,
+    pub title: Option<String>,
+}
+
+/// 文献库「按编号添加」：切开、查、建，新建的放进 `collection`，一起算撤销的一步。
+/// 题名年份撞上的照样建：站主自己写的编号，「可能重复」里看得到
+pub fn by_hand(state: &AppState, input: &str, collection: Option<i64>, net: &Net, pacer: &mut Pacer) -> Result<Report, String> {
+    if crate::import::formats::detect_format("", input.trim()).is_some() {
+        return Err("BibTeX、RIS 直接贴进文献库。".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::new();
+    let mut known = 0;
+    for (s, id) in pieces(input) {
+        // 单独一个「DOI」是编号前面的标签
+        if ["doi", "isbn", "arxiv"].iter().any(|l| s.eq_ignore_ascii_case(l)) || !seen.insert(id.clone().map_or_else(|| s.clone(), |(_, id)| id)) {
+            continue;
+        }
+        known += usize::from(id.is_some());
+        ids.push(s);
+    }
+    if known == 0 {
+        return Err("没有认得出的编号。".into());
+    }
+    if known > MAX_BY_HAND {
+        return Err(format!("一次最多 {MAX_BY_HAND} 个。"));
+    }
+    let (news, mut lines) = find(state, &ids, true, "文献库", net, pacer)?;
+    // 和这一批里前面那条是同一篇的，看那一条
+    lines.retain(|l| l.same_as.is_none());
+    lines.extend(crate::undoable(state, "按编号添加", |c| {
+        let (mut got, mut refs) = (Vec::new(), Vec::new());
+        for n in &news {
+            if let Some(l) = held(c, &n.line(None))? {
+                got.push(l);
+                continue;
+            }
+            let (item, more) = put(c, n)?;
+            if let Some(coll) = collection {
+                crate::edit::collection_add(c, coll, &[crate::edit::Target::item(item)])?;
+            }
+            refs.extend(more);
+            got.push(n.line(Some(item)));
+        }
+        Ok((got, refs))
+    })?);
+    lines.sort_by_key(|l| l.n);
+    let mut r = Report::default();
+    for l in lines {
+        match (l.status.as_str(), l.item) {
+            (ADDED, Some(id)) => r.created.push(id),
+            (_, Some(id)) if r.created.contains(&id) || r.existing.iter().any(|e| e.item_id == id) => {}
+            (_, Some(id)) => r.existing.push(Existing { item_id: id, title: l.title }),
+            (OFFLINE, _) => r.offline.push(l.input),
+            (INVALID, _) => r.invalid.push(l.input),
+            _ => r.not_found.push(l.input),
+        }
+    }
+    Ok(r)
 }
 
 /// 每一项最后怎么样了，照给的先后。`lines`：写的时候核过、建成的那几行；计划里有、它里面没有的是照旧的和站主没勾的

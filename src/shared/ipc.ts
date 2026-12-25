@@ -415,12 +415,13 @@ export type LookupView = {
   updatedAt: string;
 };
 
+/** 「按编号添加」的结果；后三样是没成的，照写的原样 */
 export type AddReport = {
   created: number[];
-  existing: { identifier: string; itemId: number; title: string | null }[];
-  notFound: { identifier: string; message: string }[];
+  existing: { itemId: number; title: string | null }[];
+  notFound: string[];
+  offline: string[];
   invalid: string[];
-  failed: string | null;
 };
 
 // ---------- Word 集成 ----------
@@ -1395,6 +1396,8 @@ export const api = {
   // 文献入库（2.0.0 第 17 期）：入口只往队列写一行，后台一步步做；进度听 `intake-changed`
   /** 文件对话框选的、贴的标识（DOI / ISBN / arXiv / 网址）或 BibTeX / RIS 原文；贴的字不像能入库的交回空的 */
   intakeAdd: (input: { paths?: string[]; text?: string }) => invoke<IntakeRow[]>("intake_add", input),
+  /** 按 DOI / arXiv / ISBN / 网址当场查、当场建，新建的放进这个集合；不进队列 */
+  intakeByIds: (text: string, collectionId: number | null) => invoke<AddReport>("intake_by_ids", { text, collectionId }),
   /** 拖进来的文件：字节走原始字节 IPC，名字放头里 */
   intakeUpload: (name: string, bytes: Uint8Array) => invoke<IntakeRow>("intake_upload", bytes, { headers: { "x-name": encodeURIComponent(name) } }),
   /** 没做完的、要你看的、失败的，加最近 10 秒内做完的 */
@@ -1419,7 +1422,6 @@ export const api = {
   metadataLatest: (itemId: number) => invoke<LookupView | null>("metadata_latest", { itemId }),
   metadataResolve: (lookupId: number, field: string, accept: boolean) => invoke<LookupView>("metadata_resolve", { lookupId, field, accept }),
   metadataUndo: (lookupId: number) => invoke<{ lookup: LookupView; reverted: number }>("metadata_undo", { lookupId }),
-  metadataAdd: (text: string, collectionId: number | null) => invoke<AddReport>("metadata_add", { text, collectionId }),
   itemsGet: (id: number) => invoke<ItemDetail>("items_get", { id }),
   attachmentsGet: (id: number) => invoke<AttachmentDetail>("attachments_get", { id }),
   attachmentsOpen: (id: number) => invoke<void>("attachments_open", { id }),

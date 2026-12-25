@@ -658,3 +658,40 @@ fn a_suffix_in_a_byline_stays_with_its_name() {
     assert_eq!(got.len(), 3, "{got:?}");
     assert!(got[0].0.contains("King") && format!("{:?}", got[0]).contains("Jr") && got[1] == ("Doe".into(), "Jane".into()) && got[2].0.contains("Smith"), "{got:?}");
 }
+
+/// 文献库「按编号添加」：和工具同一套切、查、建；没成的不留空条目；放进当前集合；一次撤回
+#[test]
+fn adding_by_hand_goes_the_same_way() {
+    let t = tool("add-by-hand");
+    const BAD: &str = "10.5555/rl.missing";
+    t.e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    t.e.fake.on(BOOK_API, &book(), BOOK_API);
+    t.miss(&net::doi_url(BAD));
+    t.page(REPORT, "<title>一份报告</title>", "");
+    let coll = t.e.state.with_db(|c| crate::edit::collection_create(c, "新书", None)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let page = |u: &str| crate::web::page_meta(&t.web, &t.e.state, u, None, &cancel);
+    let net = add::Net { http: t.e.fake.as_ref(), openalex: None, email: None, page: &page, cancel: &cancel };
+    let add = |s: &str| add::by_hand(&t.e.state, s, Some(coll), &net, &mut Pacer::immediate());
+    // 查到了写不进去（集合没了）：一条都不留
+    assert!(add::by_hand(&t.e.state, DOI, Some(coll + 9), &net, &mut Pacer::immediate()).is_err());
+    assert_eq!(t.e.items(), Vec::<i64>::new());
+
+    let r = add(&format!("DOI\n{DOI}，https://doi.org/{}, ISBN 978 0 262 03561 3 {REPORT} {BAD},{BAD} arXiv:2101.000019 随手写的", DOI.to_uppercase())).unwrap();
+    assert_eq!((r.created.len(), r.existing.len()), (3, 0), "{r:?}");
+    assert_eq!((r.not_found, r.offline, r.invalid), (vec![BAD.to_string()], vec![], vec!["arXiv:2101.000019".to_string(), "随手写的".into()]));
+    assert_eq!(r.created.iter().map(|i| t.ty(*i)).collect::<Vec<_>>(), ["journalArticle", "book", "webpage"]);
+    let filed = || t.count(&format!("SELECT COUNT(*) FROM collection_items WHERE collection_id = {coll}"));
+    assert_eq!((t.e.items().len(), filed()), (3, 3));
+
+    // 已有的认出来，断网的不建
+    t.e.fake.offline.store(true, Ordering::SeqCst);
+    let again = add(&format!("{DOI} 9780262035613 978-0-262-03561-3 10.5555/other arXiv:2101.00001v2")).unwrap();
+    assert_eq!(again.existing.iter().map(|e| e.item_id).collect::<Vec<_>>(), r.created[..2]);
+    assert_eq!((again.created.len(), again.offline), (0, vec!["10.5555/other".to_string(), "arXiv:2101.00001v2".into()]));
+    assert_eq!(t.e.items().len(), 3);
+
+    assert_eq!(crate::edit::commands::step_back(&t.e.state, false).unwrap().label.as_deref(), Some("按编号添加"));
+    assert_eq!((t.e.items().len(), filed()), (0, 0));
+    assert!(add("随手写的").is_err() && add("@article{a, title={T}, doi={10.5555/x}}").is_err() && add(&(0..51).map(|i| format!("10.5555/{i}00 ")).collect::<String>()).is_err());
+}

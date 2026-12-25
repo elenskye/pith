@@ -441,7 +441,7 @@ p.mock-tag { margin-bottom: 20px; }
 .pd-btn.is-danger { color: var(--color-second); }
 .pd-btn--s { height: 24px; padding: 0 8px; font-size: var(--text-tiny); }
 .pd-btn > svg { flex: none; margin-right: 3px; }
-/* 联网补全（同意、按 DOI 添加、详情里的那一块） */
+/* 联网补全（同意、按编号添加、详情里的那一块） */
 .md-consent { display: flex; flex-direction: column; gap: 14px; font-size: var(--text-small); line-height: 1.6; }
 .md-send { padding: 8px 12px; border-radius: var(--radius-m); background: var(--color-tint); color: var(--color-text-3); }
 .md-field { display: flex; flex-direction: column; gap: 4px; color: var(--color-text-3); }

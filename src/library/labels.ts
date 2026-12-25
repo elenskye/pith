@@ -78,7 +78,7 @@ export function contentTypeLabel(t: string | null): string {
   return t;
 }
 
-const SOURCES: Record<string, string> = { zotero: "Zotero", bibtex: "BibTeX", ris: "RIS", "csl-json": "CSL JSON", manual: "手动", lookup: "DOI / ISBN 联网", kb: "原文", intake: "文件" };
+const SOURCES: Record<string, string> = { zotero: "Zotero", bibtex: "BibTeX", ris: "RIS", "csl-json": "CSL JSON", manual: "手动", lookup: "编号", kb: "原文", intake: "入库" };
 export const sourceLabel = (s: string | null) => (s ? (SOURCES[s] ?? s) : "");
 
 /** 编辑时可选的文献类型（常用的在前） */

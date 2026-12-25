@@ -49,6 +49,19 @@ pub fn intake_add(app: AppHandle, state: State<AppState>, paths: Option<Vec<Stri
     rows(&state, &uids)
 }
 
+/// 文献库「按编号添加」：当场查、当场建，不进队列（断网、查不到的不留空条目）
+#[tauri::command(async)]
+pub fn intake_by_ids(state: State<AppState>, text: String, collection_id: Option<i64>) -> Result<intake::add::Report, String> {
+    let settings = state.with_db(|c| crate::metadata::require_enabled(c))?;
+    let http = intake::http_for(&state, &mut None);
+    let openalex = crate::AppOpenAlex::of(&state);
+    let web = crate::web::outside(&state);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let page = |url: &str| crate::web::page_meta(&web, &*state, url, None, &cancel);
+    let net = intake::add::Net { http: http.as_ref(), openalex: Some(&openalex), email: settings.email.as_deref(), page: &page, cancel: &cancel };
+    intake::add::by_hand(&state, &text, collection_id, &net, &mut crate::metadata::net::Pacer::default())
+}
+
 /// 拖进来、但拿不到路径的文件：请求体是文件的字节，头 `x-name` 是 encodeURIComponent 过的文件名。
 /// BibTeX / RIS 里有几条就进几行，交回第一行
 #[tauri::command(async)]

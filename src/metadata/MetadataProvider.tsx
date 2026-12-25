@@ -1,7 +1,7 @@
 // 联网补全的界面部分（规则都在 Rust：src-tauri/src/metadata/）：
 // - 第一次联网前说明范围、征得同意（需求 L3）；
 // - 看着后台队列的进度，一轮结束时有没找到、失败、待确认的才提示（几个数字）；
-// - 「按 DOI / ISBN 添加」对话框。
+// - 「按编号添加」对话框（查和建在 src-tauri/src/import/intake/add.rs）。
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
@@ -14,7 +14,7 @@ type MetadataApi = {
   ensureConsent: () => Promise<boolean>;
   /** 手动联网补全这些文献（后台排队） */
   lookup: (ids: number[]) => Promise<void>;
-  /** 按 DOI / ISBN 新建；返回新建的文献 id（取消为 null） */
+  /** 按编号、网址新建；返回新建的和已有的文献 id（取消为 null） */
   addByIdentifier: (collectionId: number | null) => Promise<number[] | null>;
   /** 导入完成后：还没问过就问；同意了就把这次导入的文献排进队列（已打开自动补全的，后端已经排好） */
   afterImport: (runId: number) => Promise<void>;
@@ -154,6 +154,7 @@ function ConsentDialog({ initialEmail, onDone }: { initialEmail: string; onDone:
       <div className="md-consent">
         <ul className="md-send">
           <li>DOI、邮箱 → doi.org · Crossref · DataCite</li>
+          <li>arXiv 号 → arxiv.org</li>
           <li>ISBN → openlibrary.org</li>
           <li>DOI、题名 → OpenAlex</li>
           <li>题名、作者 → 联网搜索</li>
@@ -179,20 +180,21 @@ function ConsentDialog({ initialEmail, onDone }: { initialEmail: string; onDone:
   );
 }
 
-/** 粘贴 DOI / ISBN（可以多个）→ 联网查 → 新建文献；库里已有的不重复建。都成了就关上，有没找到、认不出、失败的才留下来列出 */
+/** 贴编号、网址（可以多个）→ 联网查 → 新建文献；库里已有的不重复建。都成了就关上，有没成的才留下来列出 */
 function AddDialog({ collectionId, onClose }: { collectionId: number | null; onClose: (ids: number[] | null) => void }) {
   const qc = useQueryClient();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<AddReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const itemsOf = (r: AddReport) => [...r.created, ...r.existing.map((e) => e.itemId)];
   const run = async () => {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.metadataAdd(text, collectionId);
+      const r = await api.intakeByIds(text, collectionId);
       for (const k of ["items", "overview", "collections", "tags", "metadata"]) qc.invalidateQueries({ queryKey: [k] });
-      if (!r.notFound.length && !r.invalid.length && !r.failed) return onClose([...r.created, ...r.existing.map((e) => e.itemId)]);
+      if (!r.notFound.length && !r.offline.length && !r.invalid.length) return onClose(itemsOf(r));
       setReport(r);
     } catch (e) {
       setError(String(e));
@@ -200,9 +202,9 @@ function AddDialog({ collectionId, onClose }: { collectionId: number | null; onC
       setBusy(false);
     }
   };
-  const done = () => onClose(report ? [...report.created, ...report.existing.map((e) => e.itemId)] : null);
+  const lines: [string, string[]][] = report ? [["已有", report.existing.map((e) => e.title || `${e.itemId}`)], ["没找到", report.notFound], ["没连上", report.offline], ["认不出", report.invalid]] : [];
   return (
-    <Modal title="按 DOI / ISBN 添加" onClose={busy ? () => {} : done} width="w-[460px]">
+    <Modal title="按编号添加" onClose={busy ? () => {} : () => onClose(report && itemsOf(report))} width="w-[460px]">
       {!report ? (
         <>
           <textarea
@@ -210,7 +212,7 @@ function AddDialog({ collectionId, onClose }: { collectionId: number | null; onC
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={5}
-            placeholder="DOI / ISBN"
+            placeholder="DOI / arXiv / ISBN / 网址"
             className="pith-field is-mono selectable"
           />
           {error && <p className="selectable st-err">{error}</p>}
@@ -222,23 +224,14 @@ function AddDialog({ collectionId, onClose }: { collectionId: number | null; onC
           </div>
         </>
       ) : (
-        <>
-          <ul className="selectable md-report">
-            {report.created.length > 0 && <li>新建 {report.created.length}</li>}
-            {report.existing.length > 0 && (
-              <li>
-                已有 {report.existing.length}：<span className="text-muted-foreground">{report.existing.map((e) => e.title || e.identifier).join("；")}</span>
-              </li>
-            )}
-            {report.notFound.length > 0 && (
-              <li>
-                没找到 {report.notFound.length}：<span className="text-muted-foreground">{report.notFound.map((n) => `${n.identifier}（${n.message}）`).join("；")}</span>
-              </li>
-            )}
-            {report.invalid.length > 0 && <li className="text-muted-foreground">认不出：{report.invalid.join("、")}</li>}
-            {report.failed && <li className="text-destructive">{report.failed}</li>}
-          </ul>
-        </>
+        <ul className="selectable md-report">
+          {report.created.length > 0 && <li>新建 {report.created.length}</li>}
+          {lines.filter(([, of]) => of.length).map(([label, of]) => (
+            <li key={label} className="break-words">
+              {label} {of.length}：<span className="text-muted-foreground">{of.join("；")}</span>
+            </li>
+          ))}
+        </ul>
       )}
     </Modal>
   );

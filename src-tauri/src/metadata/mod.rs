@@ -46,13 +46,6 @@ impl Identifier {
             Identifier::Isbn(i) => format!("isbn:{i}"),
         }
     }
-    /// 给人看：`DOI 10.1/x`
-    pub fn label(&self) -> String {
-        match self {
-            Identifier::Doi(d) => format!("DOI {d}"),
-            Identifier::Isbn(i) => format!("ISBN {i}"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,32 +182,6 @@ pub fn identifiers_of(c: &Connection, item_id: i64) -> Result<Vec<Identifier>, S
         out.push(Identifier::Isbn(i));
     }
     Ok(out)
-}
-
-/// 用户粘贴的一段文字 → 标识（按空白、逗号、分号分开；DOI 可带 https://doi.org/、doi: 前缀；ISBN 可带连字符）。
-/// 返回认出的（去重）和认不出的片段。
-pub fn parse_identifiers(input: &str) -> (Vec<Identifier>, Vec<String>) {
-    let mut ids: Vec<Identifier> = Vec::new();
-    let mut bad = Vec::new();
-    for tok in input.split(|c: char| c.is_whitespace() || c == ',' || c == '，' || c == ';' || c == '；').map(|t| t.trim_matches(['.', '。', '"', '“', '”'])) {
-        if tok.is_empty() {
-            continue;
-        }
-        let tok_l = tok.to_ascii_lowercase();
-        let isbn_tok = tok_l.strip_prefix("isbn:").or_else(|| tok_l.strip_prefix("isbn")).unwrap_or(&tok_l).to_string();
-        let id = if let Some(d) = text::normalize_doi(tok).filter(|d| d.contains('/') && d.len() > 7) {
-            Some(Identifier::Doi(d))
-        } else {
-            isbn_checked(&isbn_tok).map(Identifier::Isbn)
-        };
-        match id {
-            Some(id) if !ids.iter().any(|x| x.key() == id.key()) => ids.push(id),
-            Some(_) => {}
-            None if tok.eq_ignore_ascii_case("isbn") || tok.eq_ignore_ascii_case("doi") => {}
-            None => bad.push(tok.to_string()),
-        }
-    }
-    (ids, bad)
 }
 
 /// 用户输入的 ISBN：只由数字、连字符、X 组成，校验位对，统一成 13 位
@@ -550,118 +517,6 @@ pub fn prepare(c: &Connection, item_id: i64, trigger: &str) -> Result<Option<Vec
         _ => false,
     };
     Ok((!skip).then_some(ids))
-}
-
-// ---------------- 按 DOI / ISBN 新建文献 ----------------
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Existing {
-    pub identifier: String,
-    pub item_id: i64,
-    pub title: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Missed {
-    pub identifier: String,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AddReport {
-    pub created: Vec<i64>,
-    /// 库里已经有（没有重复添加）
-    pub existing: Vec<Existing>,
-    pub not_found: Vec<Missed>,
-    /// 认不出是 DOI 还是 ISBN 的片段
-    pub invalid: Vec<String>,
-    /// 联网失败（后面的没有再查）
-    pub failed: Option<String>,
-}
-
-/// 一次最多添加多少个
-pub const MAX_ADD: usize = 50;
-
-/// 第一步（读库）：认出标识，库里已有的挑出来。返回要联网查的和报告的开头。
-pub fn add_prepare(c: &Connection, input: &str) -> Result<(Vec<Identifier>, AddReport), String> {
-    require_enabled(c)?;
-    let (ids, invalid) = parse_identifiers(input);
-    if ids.is_empty() {
-        return Err(if invalid.is_empty() { "没有输入 DOI 或 ISBN".into() } else { format!("认不出 DOI 或 ISBN：{}", invalid.join("、")) });
-    }
-    if ids.len() > MAX_ADD {
-        return Err(format!("一次最多添加 {MAX_ADD} 个"));
-    }
-    let mut report = AddReport { invalid, ..Default::default() };
-    let mut todo = Vec::new();
-    for id in ids {
-        let hit: Option<(i64, Option<String>)> = match &id {
-            Identifier::Doi(d) => c.query_row("SELECT id, title FROM items WHERE deleted_at IS NULL AND lower(doi) = ?1", [d.to_lowercase()], |r| Ok((r.get(0)?, r.get(1)?))),
-            Identifier::Isbn(i) => c.query_row("SELECT id, title FROM items WHERE deleted_at IS NULL AND isbn = ?1", [i], |r| Ok((r.get(0)?, r.get(1)?))),
-        }
-        .optional()
-        .map_err(err)?;
-        match hit {
-            Some((item_id, title)) => report.existing.push(Existing { identifier: id.label(), item_id, title }),
-            None => todo.push(id),
-        }
-    }
-    Ok((todo, report))
-}
-
-/// 第三步（写库）：按查到的记录新建一条文献（来源记为 lookup），记一行补全记录。
-#[cfg(test)]
-pub fn add_create(c: &Connection, collection: Option<i64>, id: &Identifier, found: &Found) -> Result<(i64, Vec<DocRef>), String> {
-    add_create_with_openalex(c, collection, id, found, None)
-}
-
-/// 同 [`add_create`]，在同一事务里一并保存 OpenAlex 记录。
-pub fn add_create_with_openalex(
-    c: &Connection,
-    collection: Option<i64>,
-    id: &Identifier,
-    found: &Found,
-    oa: Option<&openalex::OpenAlexRecord>,
-) -> Result<(i64, Vec<DocRef>), String> {
-    let tx = Tx::begin(c)?;
-    let now = text::now_iso();
-    let item_id = edit::item_create(&tx, &found.item_type, collection)?;
-    let mut patch = ItemPatch { creators: Some(creator_inputs(&found.creators)), ..Default::default() };
-    for (k, v) in found.fields.iter().filter(|(k, _)| allowed(&found.item_type, k)) {
-        patch.fields.insert(k.clone(), v.clone());
-    }
-    // 标识本身：DOI 字段（没有 DOI 字段的类型 Zotero 也照样存）；ISBN
-    match id {
-        Identifier::Doi(d) => {
-            patch.fields.insert("DOI".into(), d.clone());
-        }
-        Identifier::Isbn(i) => {
-            patch.fields.entry("ISBN".into()).or_insert_with(|| i.clone());
-        }
-    }
-    edit::item_update_by(&tx, item_id, &patch, &edit::By::of(edit::By::LOOKUP, Some(&found.source)))?;
-    let meta = serde_json::json!({ "identifier": id.key(), "source": found.source });
-    tx.execute("UPDATE items SET source = 'lookup', source_key = ?1, source_meta = ?2 WHERE id = ?3", params![id.key(), meta.to_string(), item_id])
-        .map_err(err)?;
-    let changes: Vec<Change> = patch
-        .fields
-        .iter()
-        .map(|(k, v)| Change { field: k.clone(), current: None, found: v.clone(), kind: "fill".into(), state: "applied".into() })
-        .collect();
-    tx.execute(
-        "INSERT INTO metadata_lookups (item_id, identifier, trigger, status, source, record, changes, created_at, updated_at)
-         VALUES (?1, ?2, 'add', 'found', ?3, ?4, ?5, ?6, ?6)",
-        params![item_id, id.key(), found.source, serde_json::to_string(found).map_err(err)?, serde_json::to_string(&changes).map_err(err)?, now],
-    )
-    .map_err(err)?;
-    if let Some(oa) = oa {
-        openalex::save(&tx, item_id, oa, &now)?;
-    }
-    tx.commit()?;
-    Ok((item_id, vec![DocRef::item(item_id)]))
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ import { sampleImage, sampleImagePath, sampleSheet } from "@/tmap/sample";
 import { newId, newSheet, type XmindSheet } from "@/tmap/xmind";
 import { mergeOrder } from "@/tmap/library";
 import type {
+  AddReport,
   Annotation,
   AnnotationPatch,
   AppInfo,
@@ -1277,33 +1278,36 @@ const handlers: Record<string, (a: Args) => unknown> = {
     }
     return { lookup: l, reverted };
   },
-  metadata_add: ({ text, collectionId }) => {
+  intake_by_ids: ({ text, collectionId }) => {
     requireEnabled();
-    const report = { created: [] as number[], existing: [] as { identifier: string; itemId: number; title: string | null }[], notFound: [] as { identifier: string; message: string }[], invalid: [] as string[], failed: null };
+    const report: AddReport = { created: [], existing: [], notFound: [], offline: [], invalid: [] };
     for (const tok of String(text).split(/[\s,，;；]+/).filter(Boolean)) {
       const doi = /^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:)?(10\.\d+\/\S+)$/i.exec(tok)?.[1];
-      const isbn = /^[\d-]{10,17}[\dXx]?$/.test(tok) ? tok.replace(/-/g, "") : null;
-      if (!doi && !isbn) {
+      const arxiv = /^(?:https?:\/\/arxiv\.org\/abs\/|arxiv:)?(\d{4}\.\d{4,5})(?:v\d+)?$/i.exec(tok)?.[1];
+      const isbn = /^[\d-]{10,17}[\dXx]?$/.test(tok) ? tok.replace(/-/g, "") : undefined;
+      const url = !doi && !arxiv && /^https?:\/\//i.test(tok) ? tok : undefined;
+      if (!doi && !arxiv && !isbn && !url) {
         report.invalid.push(tok);
         continue;
       }
-      const label = doi ? `DOI ${doi}` : `ISBN ${isbn}`;
-      const hit = items.find((i) => !i.deletedAt && (doi ? i.fields.DOI?.toLowerCase() === doi.toLowerCase() : i.fields.ISBN?.replace(/-/g, "") === isbn));
+      const hit = items.find((i) => !i.deletedAt && (doi ? i.fields.DOI?.toLowerCase() === doi.toLowerCase() : arxiv ? i.fields.archiveID === `arXiv:${arxiv}` : isbn ? i.fields.ISBN?.replace(/-/g, "") === isbn : i.fields.url === url));
       if (hit) {
-        report.existing.push({ identifier: label, itemId: hit.id, title: hit.fields.title ?? null });
+        report.existing.push({ itemId: hit.id, title: hit.fields.title ?? null });
         continue;
       }
       if (tok.includes("missing")) {
-        report.notFound.push({ identifier: label, message: "doi.org 上没有这个 DOI（可能写错了）" });
+        report.notFound.push(tok);
         continue;
       }
+      const [itemType, fields]: [string, Record<string, string>] = doi
+        ? ["journalArticle", { title: `联网添加的示例文章（${doi}）`, DOI: doi, date: "2022-05", publicationTitle: "Journal of Synthetic Studies", volume: "12", issue: "4", pages: "101-120" }]
+        : arxiv
+          ? ["preprint", { title: `联网添加的示例预印本（${arxiv}）`, archiveID: `arXiv:${arxiv}`, repository: "arXiv", date: "2021" }]
+          : isbn
+            ? ["book", { title: "联网添加的示例图书", ISBN: isbn, date: "2018", publisher: "Synthetic Press", place: "London" }]
+            : ["webpage", { title: "联网添加的示例网页", url: url! }];
       const id = nextId++;
-      items.push({
-        id, uid: `L${id}`, itemType: doi ? "journalArticle" : "book",
-        fields: doi ? { title: `联网添加的示例文章（${doi}）`, DOI: doi, date: "2022-05", publicationTitle: "Journal of Synthetic Studies", volume: "12", issue: "4", pages: "101-120" } : { title: "联网添加的示例图书", ISBN: isbn!, date: "2018", publisher: "Synthetic Press", place: "London" },
-        creators: [person("Doe", "Jane")], tags: [], collectionIds: collectionId ? [collectionId as number] : [], source: "lookup", createdAt: now(), updatedAt: now(), deletedAt: null,
-      });
-      lookups.set(id, { id: lookupSeq++, itemId: id, identifier: doi ? `doi:${doi.toLowerCase()}` : `isbn:${isbn}`, trigger: "add", status: "found", source: doi ? "crossref" : "openlibrary", message: null, changes: [], createdAt: now(), updatedAt: now() });
+      items.push({ id, uid: `L${id}`, itemType, fields, creators: [person("Doe", "Jane")], tags: [], collectionIds: collectionId ? [collectionId as number] : [], source: "intake", createdAt: now(), updatedAt: now(), deletedAt: null });
       report.created.push(id);
     }
     return report;

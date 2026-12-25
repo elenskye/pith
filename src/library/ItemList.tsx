@@ -357,7 +357,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
         },
       })),
       {
-        label: "按 DOI / ISBN 添加…",
+        label: "按编号添加…",
         onClick: async () => {
           const ids = await metadata.addByIdentifier(cid);
           if (ids?.length) {

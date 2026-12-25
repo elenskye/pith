@@ -228,7 +228,7 @@ fn write_without_fk<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, 
 }
 
 /// 有任何冲突 = 数据变了 → 整步不做。外键关着放，放完查一遍：没记下的写入在这一步的行下面挂了东西
-/// （新建的集合里又按 DOI 加了条目、新建的条目标了「不是重复」），撤掉它会留下指向不存在的行，也当数据变了、整步不做。
+/// （新建的集合里又有别处加的条目、新建的条目标了「不是重复」），撤掉它会留下指向不存在的行，也当数据变了、整步不做。
 /// `cleared`：重做时一起放回来的、上次撤销清掉的那几行；交回这一次清掉的
 fn apply(c: &Connection, changeset: &[u8], cleared: &[u8]) -> Result<Vec<u8>, String> {
     let before = dangling(c)?;
@@ -641,7 +641,7 @@ mod tests {
         let c = crate::db::tests::memory_db();
         let now = "2026-12-04T08:00:00.000Z";
         let dangling = |c: &Connection| n(c, "SELECT count(*) FROM pragma_foreign_key_check");
-        // 新建集合 → 按 DOI 加进这个集合（`metadata_add` 走 mutate，不记）→ 撤销新建集合
+        // 新建集合 → 没记下的写入往里加了一条 → 撤销新建集合
         let mut h = History::default();
         let item = edit::item_create(&c, "book", None).unwrap();
         let mut coll = 0;
