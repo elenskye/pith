@@ -20,6 +20,8 @@ type Hook = Box<dyn FnOnce()>;
 thread_local! {
     /// 拼好提交稿、再核终稿之前跑一次
     pub(super) static BEFORE_RECHECK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    /// 排版时：Word 拼好了、还没发布
+    pub(super) static BEFORE_PUBLISH: RefCell<Option<Hook>> = const { RefCell::new(None) };
     /// 撤销时：头一遍看过没动过、还没挪走
     pub(super) static BEFORE_MOVE: RefCell<Option<Hook>> = const { RefCell::new(None) };
     /// 撤销时：挪开了、还没再核

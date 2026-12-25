@@ -131,8 +131,12 @@ pub(crate) fn run(
         ))
     })?;
     let filename = user_path.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;
-    let Some(record::Origin { entry, pristine: Some(pristine_bytes), lower: against }) = record::origin(&dir, name, version, filename, &record, cancel)? else {
-        return Err(Rejected::Refused("这一版没有留底，没法读回。".into()));
+    let (entry, pristine_bytes, against) = match record::origin(&dir, name, version, filename, &record, cancel)? {
+        Some(record::Origin { entry, pristine: Some(pristine), lower }) => (entry, pristine, lower),
+        Some(_) => return Err(Rejected::Refused(format!(
+            "v{version} 的留底不在了，没法读回：站主在 Word 里改过的，照着写进 Markdown，再请站主把这份 Word 挪走或改名。",
+        ))),
+        None => return Err(Rejected::Refused("这一版没有留底，没法读回。".into())),
     };
     record.upsert(entry);
     let user_bytes = fs::read(&user_path)

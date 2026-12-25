@@ -143,21 +143,9 @@ pub(super) fn reminders(found: &[Finding]) -> Vec<String> {
     std::iter::once(head).chain(found.iter().take(REMIND).map(|f| format!("{}{}", place(&f.file, f.line), f.message))).collect()
 }
 
-/// 稿子现在的字：大纲、参考文献、各章照先后
-struct Draft {
-    outline: Option<String>,
-    references: Option<String>,
-    chapters: Vec<(String, String)>,
-}
-
-/// 和基准、送检版不一样的地方
-fn against_base(dir: &Path, draft: &Draft, base: &Opened, sent: Option<&against::Sent>) -> against::Compared {
-    let now = against::Side {
-        outline: draft.outline.as_deref(),
-        references: draft.references.as_deref(),
-        chapters: draft.chapters.iter().map(|(file, md)| (file.as_str(), md.as_str())).collect(),
-    };
-    let mut out = against::compare(&base.side(), &now, &base.base.terms, sent);
+/// `now` 是稿子现在的字：和基准、送检版不一样的地方
+fn against_base(dir: &Path, now: &against::Side<'_>, base: &Opened, sent: Option<&against::Sent>) -> against::Compared {
+    let mut out = against::compare(&base.side(), now, &base.base.terms, sent);
     for (file, sha256) in base.base.files.iter().filter(|(file, _)| !base.base.is_text(file)) {
         let message = match base::sha(&dir.join(file)) {
             Some(now) if now == *sha256 => continue,
@@ -189,20 +177,15 @@ fn moved(base: &Opened, now: &BTreeMap<String, String>, lost: &BTreeMap<String, 
     said.into_iter().map(|(_, line)| line).collect()
 }
 
-/// 排提交稿时的提醒：对照基准、送检版有几处要改，这次填的数哪些和建的时候不一样。不是提交稿、都对得上是空的
-pub(super) fn base_reminders(root: &Path, data: Option<&record::DataRecord>) -> Vec<String> {
+/// 排提交稿时的提醒：排进去的这一稿（`now`）对照基准、送检版有几处要改，这次填的数哪些和建的时候不一样。不是提交稿、都对得上是空的
+pub(super) fn base_reminders(root: &Path, now: &against::Side<'_>, data: Option<&record::DataRecord>) -> Vec<String> {
     let base = match base::open(root) {
         None => return Vec::new(),
         Some(Ok(base)) => base,
         Some(Err(why)) => return vec![format!("{why}。")],
     };
-    let mut problems = Vec::new();
-    let outline = layout::read_optional(root, OUTLINE, "layout", &mut problems);
-    let references = layout::read_optional(root, REFERENCES, "cite", &mut problems);
-    let chapters = layout::outline(root, outline.as_deref(), &mut problems).chapters()
-        .filter_map(|(file, path)| Some((file.to_string(), fs::read_to_string(path).ok()?))).collect();
     let latest = round::latest(root, &mut Vec::new());
-    let found = against_base(root, &Draft { outline, references, chapters }, &base, latest.as_ref().map(|latest| &latest.sent));
+    let found = against_base(root, now, &base, latest.as_ref().map(|latest| &latest.sent));
     let unmarked = found.findings.iter().filter(|finding| finding.kind == UNMARKED).count();
     let count = found.findings.iter().filter(|finding| !REMINDERS.contains(&finding.kind)).count() - unmarked;
     let moved = data.map(|data| moved(&base, &data.filled, &BTreeMap::new())).unwrap_or_default();
@@ -317,7 +300,11 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
         Some(Err(why)) => notices.push(format!("{why}。")),
         Some(Ok(base)) => {
             let latest = round::latest(&root, &mut notices);
-            let found = against_base(&root, &Draft { outline: outline_md, references: refs, chapters }, &base, latest.as_ref().map(|latest| &latest.sent));
+            let now = against::Side {
+                outline: outline_md.as_deref(), references: refs.as_deref(),
+                chapters: chapters.iter().map(|(file, md)| (file.as_str(), md.as_str())).collect(),
+            };
+            let found = against_base(&root, &now, &base, latest.as_ref().map(|latest| &latest.sent));
             // 对不上基准的在前；只提醒的在最后，列不下时先省它
             let (added, wrong): (Vec<_>, Vec<_>) = found.findings.into_iter().partition(|finding| REMINDERS.contains(&finding.kind));
             rounds = latest.filter(|latest| !latest.used.is_empty()).map(|latest| Rounds { path: latest.path, version: latest.version, marked: latest.marked, reports: latest.used });

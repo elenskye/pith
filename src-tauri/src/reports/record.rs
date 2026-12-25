@@ -9,7 +9,7 @@ use engine_word::{Cancel, Document, readback};
 use serde::{Deserialize, Serialize};
 use zotero_import::util::sha256_hex;
 
-use super::{Names, Rejected, newest, split_version, version_files};
+use super::{Names, Rejected, newest, same_name, split_version, version_files};
 use crate::project::write::rename_new;
 
 const PITH_DIR: &str = ".pith";
@@ -97,6 +97,12 @@ impl Record {
 
     pub(super) fn get_mut(&mut self, version: u64) -> Option<&mut VersionRecord> {
         self.versions.iter_mut().find(|entry| entry.version == version)
+    }
+
+    /// 这一版是 Pith 自己排的，留底丢了也不借别版的。早先的另存稿没记借了哪份，记录是从原稿那版抄的，排版时刻一样
+    fn typeset_here(&self, entry: &VersionRecord) -> bool {
+        entry.pristine_from.is_none() && !entry.typeset_at.is_empty()
+            && !self.versions.iter().any(|other| other.version < entry.version && other.typeset_at == entry.typeset_at)
     }
 
     pub(super) fn upsert(&mut self, entry: VersionRecord) {
@@ -389,14 +395,13 @@ fn fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<String, Rejected> {
 /// 几份同样像、又分不出哪份登记过，就退回
 fn lower_pristine(dir: &Path, names: Names<'_>, version: u64, file: &str) -> Result<Option<(u64, String)>, Rejected> {
     let Some(pristine) = pristine_dir(dir)? else { return Ok(None) };
-    let called = |file: &Path| split_version(file).map(|(name, _)| name.to_string());
-    let own = called(Path::new(file));
+    let own = split_version(Path::new(file)).map(|(name, _)| name);
     let read = || -> io::Result<_> {
         let mut found = Vec::new();
         for entry in fs::read_dir(&pristine)? {
             let entry = entry?;
             let path = entry.path();
-            let same = called(&path) == own;
+            let same = split_version(&path).zip(own).is_some_and(|((name, _), own)| same_name(name, own));
             if let Some(v) = names.number(&path).filter(|&v| v < version || v == version && !same)
                 && entry.file_type()?.is_file()
                 && let Some(file) = path.file_name().and_then(|s| s.to_str())
@@ -420,25 +425,34 @@ fn lower_pristine(dir: &Path, names: Names<'_>, version: u64, file: &str) -> Res
 /// 一份成品 Word 是从哪来的
 pub(super) struct Origin {
     pub(super) entry: VersionRecord,
-    /// 当原样的留底；登记过、留底丢了的没有
+    /// 当原样的留底；登记过、留底丢了的没有，要用它的（读回）自己退回
     pub(super) pristine: Option<Vec<u8>>,
     /// 留底是借哪一版的
     pub(super) lower: Option<u64>,
 }
 
-/// 认第 `version` 版 `filename` 的记录和原样：读回、排版前核对、比旧数据都照这一处。没登记也没有留底（早先排的旧稿）是 `None`
+/// 认第 `version` 版 `filename` 的记录和原样：读回、排版前核对、开轮、比旧数据都照这一处。先后是：登记过借谁的、
+/// 自己排的（留底丢了也认自己的记录）、没登记的另存稿。没登记也没有留底（早先排的旧稿）是 `None`
 pub(super) fn origin(
     dir: &Path, name: &str, version: u64, filename: &str, record: &Record, cancel: &Cancel,
 ) -> Result<Option<Origin>, Rejected> {
-    let known = record.get(version).filter(|entry| entry.file == filename);
+    let known = record.get(version).filter(|entry| same_name(&entry.file, filename));
     // 另存稿固定用首次认定的留底
-    if known.is_none_or(|entry| entry.pristine_from.is_none())
-        && let Some(pristine) = read_pristine(dir, filename)?
+    if let Some(entry) = known
+        && let Some(file) = &entry.pristine_from
     {
+        let lower = split_version(Path::new(file)).map(|(_, v)| v)
+            .filter(|&v| (v < version || v == version && !same_name(file, filename)) && !file.contains(['/', '\\']))
+            .ok_or_else(|| Rejected::Failed("另存稿的留底记录有误。".into()))?;
+        return Ok(Some(Origin { entry: entry.clone(), pristine: read_pristine(dir, file)?, lower: Some(lower) }));
+    }
+    if let Some(pristine) = read_pristine(dir, filename)? {
         let entry = known.cloned().map_or_else(|| VersionRecord::recover(version, filename, &pristine, cancel), Ok)?;
         return Ok(Some(Origin { entry, pristine: Some(pristine), lower: None }));
     }
-    if let Some((entry, pristine, lower)) = borrowed(dir, name, version, filename, record, cancel)? {
+    if !known.is_some_and(|entry| record.typeset_here(entry))
+        && let Some((entry, pristine, lower)) = borrowed(dir, name, version, filename, record, cancel)?
+    {
         return Ok(Some(Origin { entry, pristine: Some(pristine), lower: Some(lower) }));
     }
     // 这个号登记的是别的名字、留底又不在：不是没有记录的旧稿
@@ -453,18 +467,9 @@ pub(super) fn origin(
 fn borrowed(
     dir: &Path, name: &str, version: u64, filename: &str, record: &Record, cancel: &Cancel,
 ) -> Result<Option<(VersionRecord, Vec<u8>, u64)>, Rejected> {
-    let known = record.get(version).filter(|entry| entry.file == filename);
-    if let Some(entry) = known
-        && let Some(file) = &entry.pristine_from
-    {
-        let lower = split_version(Path::new(file)).map(|(_, v)| v)
-            .filter(|&v| (v < version || v == version && file != filename) && !file.contains(['/', '\\']))
-            .ok_or_else(|| Rejected::Failed("另存稿的留底记录有误。".into()))?;
-        return Ok(read_pristine(dir, file)?.map(|bytes| (entry.clone(), bytes, lower)));
-    }
     let Some((lower, lower_file)) = lower_pristine(dir, Names { name, record }, version, filename)? else { return Ok(None) };
     let Some(bytes) = read_pristine(dir, &lower_file)? else { return Ok(None) };
-    let mut entry = match record.get(lower).filter(|entry| entry.file == lower_file) {
+    let mut entry = match record.get(lower).filter(|entry| same_name(&entry.file, &lower_file)) {
         Some(entry) => entry.clone(),
         None => VersionRecord::recover(lower, &lower_file, &bytes, cancel)?,
     };
@@ -473,7 +478,7 @@ fn borrowed(
     entry.sha256 = sha256_hex(&bytes);
     entry.same_as = None;
     // 旧记录没有留底文件名。只在基准一致时保留读回状态，章节段号从同一份留底取。
-    let previous = known.filter(|old| old.fingerprint == entry.fingerprint);
+    let previous = record.get(version).filter(|old| same_name(&old.file, filename) && old.fingerprint == entry.fingerprint);
     entry.read_back = previous.and_then(|old| old.read_back.clone());
     entry.reading = previous.and_then(|old| old.reading.clone());
     entry.pristine_from = Some(lower_file);
@@ -560,15 +565,16 @@ pub(super) fn retire(data: &Path, dir: &Path, filename: &str, version: u64) -> R
     let known = record.clone();
     let names = Names { name, record: &known };
     for entry in &mut record.versions {
-        if entry.pristine_from.as_deref() == Some(filename) {
+        if entry.pristine_from.as_deref().is_some_and(|file| same_name(file, filename)) {
             borrowed = true;
         } else if entry.pristine_from.is_none()
+            && !known.typeset_here(entry)
             && entry.version > version
             && !entry.file.contains(['/', '\\'])
             && names.number(Path::new(&entry.file)) == Some(entry.version)
             && (entry.reading.as_ref().is_some_and(|r| r.original_sha == pristine_sha)
                 || (fingerprint.as_ref() == Some(&entry.fingerprint)
-                    && lower_pristine(dir, names, entry.version, &entry.file).map_err(said)?.is_some_and(|(_, file)| file == filename)))
+                    && lower_pristine(dir, names, entry.version, &entry.file).map_err(said)?.is_some_and(|(_, file)| same_name(&file, filename))))
             && read_pristine(dir, &entry.file).map_err(said)?.is_none()
         {
             entry.pristine_from = Some(filename.into());
@@ -578,8 +584,8 @@ pub(super) fn retire(data: &Path, dir: &Path, filename: &str, version: u64) -> R
     // 没登记的另存稿也可能靠这份
     for (v, path) in version_files(dir, names).map_err(said)? {
         let Some(file) = path.file_name().and_then(|s| s.to_str()) else { continue };
-        borrowed = borrowed || (v > version || v == version && file != filename) && !names.recorded(v, &path) && read_pristine(dir, file).map_err(said)?.is_none()
-            && lower_pristine(dir, names, v, file).map_err(said)?.is_some_and(|(_, file)| file == filename);
+        borrowed = borrowed || (v > version || v == version && !same_name(file, filename)) && !names.recorded(v, &path) && read_pristine(dir, file).map_err(said)?.is_none()
+            && lower_pristine(dir, names, v, file).map_err(said)?.is_some_and(|(_, file)| same_name(&file, filename));
     }
     if !borrowed {
         record.versions.retain(|entry| entry.version != version);

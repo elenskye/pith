@@ -43,8 +43,9 @@ use std::path::{Path, PathBuf};
 use engine_word::{Cancel, Document, Error, NS_W, create, fill, neutral::{Block, Doc}, read::ReadOptions};
 use pith_word::report::front::{has_front, prepend_front};
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
 
-use crate::{Studio, notes::{self, WriteGuard}};
+use crate::{Studio, notes::{self, WriteGuard}, project::undo::{self, Undone}};
 use data::DataScope;
 
 #[derive(Debug, Serialize)]
@@ -108,9 +109,9 @@ impl ReportGuard {
         Self::lock(studio, true)?.ok_or_else(|| Rejected::Failed("报告锁拿不到。".into()))
     }
 
-    /// 拿不到就交回 `None`，不等：撤销时已经拿着笔记写锁，等报告锁会和写章（先报告锁再笔记锁）互相等
-    fn try_take(studio: &Studio) -> Result<Option<Self>, Rejected> {
-        Self::lock(studio, false)
+    /// 撤销时用，拿不到就报错、不等：已经拿着笔记写锁，等报告锁会和写章（先报告锁再笔记锁）互相等
+    fn for_undo(studio: &Studio) -> Result<Self, String> {
+        Self::lock(studio, false).map_err(|_| "报告锁拿不到。")?.ok_or_else(|| "报告正在排版、读回或改写，等一下再撤。".into())
     }
 
     fn lock(studio: &Studio, wait: bool) -> Result<Option<Self>, Rejected> {
@@ -307,7 +308,7 @@ fn typeset_inner(
     let mut options = create::Options { template: raw_template.clone(), ..Default::default() };
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
     let layout::Manuscript {
-        sections, title, fields, format_notes, chapter_hashes, texts,
+        sections, title, fields, format_notes, chapter_hashes, outline, references, texts,
         citations, mut notices, mut warnings, data, numbers, mut reminders, ..
     } = layout::manuscript(studio, scope, &root, &base::title(&dir, name), &props, &mut options.media, &mut problems);
     let mut doc = Doc::default();
@@ -428,12 +429,21 @@ fn typeset_inner(
         })?
         .value;
 
+    #[cfg(test)]
+    tests_fork::BEFORE_PUBLISH.with_borrow_mut(|hook| if let Some(hook) = hook.take() { hook() });
     if let Some((base, old, current)) = templates::newer_base(&props, natives) {
         notices.push(format!("{template_name} 派生自 {base} 第 {old} 版，原生已到第 {current} 版"));
     }
+    // 拿排进去的这一稿对照，不重读：盘上的可能又变了
+    let now = against::Side {
+        outline: outline.as_deref(), references: references.as_deref(),
+        chapters: order.iter().filter_map(|file| Some((file.as_str(), texts.get(file)?.as_str()))).collect(),
+    };
+    let against = check::base_reminders(&root, &now, data.as_ref());
+    // 排的时候站主可能又存了一笔：发布以后最新的是新版，旧版上的改动就没人拦了
+    record::check_before_typeset(&dir, name, &mut record, cancel)?;
     let version = record::next_version(&dir, name, &record)?;
     let filename = format!("{name}-v{version}.docx");
-    let against = check::base_reminders(&root, data.as_ref());
     let log_id = crate::common::new_uid().map_err(Rejected::Failed)?;
     let entry = record::VersionRecord {
         version,
@@ -503,18 +513,21 @@ pub(crate) fn log_typeset(studio: &Studio, out: &Typeset, client: &str, model: &
     Ok(entry.id)
 }
 
+/// 撤销写章、写 `.bib`（`notes::log_undo` 调，已拿着笔记写锁）：排版、读回时不换稿子
+pub(crate) fn undo_write(data: &Path, studio: &Studio, round: &undo::Round) -> Result<Undone, String> {
+    let _guard = ReportGuard::for_undo(studio)?;
+    undo::undo(data, Some(studio), round, false)
+}
+
 /// 撤销一次排版（`notes::log_undo` 调，已拿着笔记写锁）：Word 还是排出来那份才删，动过的交回冲突
-pub(crate) fn undo_typeset(data: &Path, studio: &Studio, entry: &notes::LogEntry) -> Result<crate::project::undo::Undone, String> {
-    use crate::project::undo::Undone;
+pub(crate) fn undo_typeset(data: &Path, studio: &Studio, entry: &notes::LogEntry) -> Result<Undone, String> {
     let (folder, file) = entry.path.rsplit_once('/').ok_or("报告日志的位置有误。")?;
     let (_, dir) = report_folder(studio, folder, false).map_err(|_| "报告文件夹不在了，撤不了。")?;
     let (_, version) = split_version(Path::new(file)).ok_or("报告日志的位置有误。")?;
-    let Some(_guard) = ReportGuard::try_take(studio).map_err(|_| "报告锁拿不到。")? else {
-        return Err("正在排版或读回，等一下再撤。".into());
-    };
+    let _guard = ReportGuard::for_undo(studio)?;
     // 文件夹删了重建，会又排出同名的一版。早先的记录没有标识，照旧
     let known = record::peek(&dir).ok().flatten().unwrap_or_default();
-    if known.get(version).filter(|known| known.file == file).and_then(|known| known.log.as_ref()).is_some_and(|log| *log != entry.id) {
+    if known.get(version).filter(|known| same_name(&known.file, file)).and_then(|known| known.log.as_ref()).is_some_and(|log| *log != entry.id) {
         return Err(format!("现在的 v{version} 是后来重排的，不是这条日志排的，没动它。"));
     }
     if crate::chat::opened::open_in_office(&dir.join(file)) {
@@ -602,6 +615,11 @@ fn chapter_ranges(
     Ok((pkg.write().map_err(failed)?, ranges))
 }
 
+/// 报告名、成品和留底的文件名是不是同一个：é 有合成、拆开两种写法，看着一样、APFS 上也打开同一份，字节不一样
+fn same_name(a: &str, b: &str) -> bool {
+    a.nfc().eq(b.nfc())
+}
+
 /// `<名>-v<版号>.docx` 拆成（名, 版号）
 fn split_version(path: &Path) -> Option<(&str, u64)> {
     if !path.extension()?.eq_ignore_ascii_case("docx") {
@@ -626,18 +644,18 @@ impl Names<'_> {
     fn number(self, path: &Path) -> Option<u64> {
         let (name, version) = split_version(path)?;
         let used = || self.record.versions.iter().flat_map(|entry| std::iter::once(&entry.file).chain(&entry.pristine_from))
-            .any(|file| split_version(Path::new(file)).is_some_and(|(old, _)| old == name));
-        (name == self.name || used()).then_some(version)
+            .any(|file| split_version(Path::new(file)).is_some_and(|(old, _)| same_name(old, name)));
+        (same_name(name, self.name) || used()).then_some(version)
     }
 
     fn recorded(self, version: u64, path: &Path) -> bool {
-        self.record.get(version).is_some_and(|entry| path.file_name().is_some_and(|file| file == entry.file.as_str()))
+        self.record.get(version).is_some_and(|entry| path.file_name().and_then(|file| file.to_str()).is_some_and(|file| same_name(file, &entry.file)))
     }
 
     /// 最新的是哪一版。一般是版号最大的；3.7.0 以前改名后会从 v1 排起，那种照排版时间认
     fn latest(self, versions: &[(u64, PathBuf)]) -> Option<u64> {
         let there = |entry: &&record::VersionRecord| versions.iter().any(|(v, path)| *v == entry.version && self.recorded(*v, path));
-        let named = |entry: &record::VersionRecord| split_version(Path::new(&entry.file)).map(|(name, _)| name.to_string());
+        let named = |entry: &record::VersionRecord| split_version(Path::new(&entry.file)).map(|(name, _)| name.nfc().collect::<String>());
         let top = versions.iter().map(|(version, _)| *version).max()?;
         let Some(last) = self.record.get(top).filter(there).filter(|entry| !entry.typeset_at.is_empty()) else { return Some(top) };
         let later = self.record.versions.iter().filter(there)

@@ -14,7 +14,7 @@ use zotero_import::util::sha256_hex;
 use super::base::{self, Base, BaseData};
 use super::data::DataScope;
 use super::layout::{self, OUTLINE, REFERENCES};
-use super::{Names, Problem, Rejected, ReportGuard, newest, record, report_folder};
+use super::{Names, Problem, Rejected, ReportGuard, newest, record, report_folder, same_name};
 use crate::Studio;
 use crate::maps::package::{MAX_ENTRIES, MAX_FILE, MAX_TOTAL};
 use crate::notes::{self, WriteGuard};
@@ -66,7 +66,7 @@ pub(crate) fn run(
     }
 
     let mut notices = Vec::new();
-    unread_word(&dir, name, &mut notices, cancel)?;
+    let mut known = unread_word(&dir, name, &mut notices, cancel)?;
 
     // 和排版同一套检查：缺章、坏链接、数据和占位符的问题一次列全
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
@@ -100,6 +100,8 @@ pub(crate) fn run(
     fs::create_dir(&stage).map_err(|_| Rejected::Failed("建不了提交稿的暂存。".into()))?;
     let done = assemble(&root, &stage, &files, &draft.chapter_hashes, base, data_file.as_ref().map(|(_, bytes)| bytes.as_slice()), cancel)
         .and_then(|base| {
+            // 复制的时候站主可能又在 Word 里存了一笔
+            record::check_before_typeset(&dir, name, &mut known, cancel)?;
             publish(studio, &stage, &target, &log_entry(out.log_id.clone(), &target, &target_name, &base, client, model))
         });
     if done.is_err() && let Err(e) = fs::remove_dir_all(&stage) && e.kind() != ErrorKind::NotFound {
@@ -120,12 +122,12 @@ fn taken(studio: &Studio, target: &Path, name: &str, from: &str, client: &str, m
         Some(Err(why)) => return Rejected::Refused(format!("已经有 Reports/{name}，但{why}，请站主看过再改名或删掉。")),
         Some(Ok(opened)) => opened.base,
     };
-    if base.from != from {
+    if !same_name(&base.from, from) {
         return Rejected::Refused(format!("已经有 Reports/{name}，但它是从 {} 建的，不是这份终稿的，请站主看过再改名或删掉。", base.from));
     }
     let logged = (|| {
         let _guard = WriteGuard::take(studio)?;
-        if notes::log::entries(studio)?.iter().any(|e| e.kind == "report" && e.action == "fork" && e.at == base.at && e.title == name) {
+        if notes::log::entries(studio)?.iter().any(|e| e.kind == "report" && e.action == "fork" && e.at == base.at && same_name(&e.title, name)) {
             return Ok(false);
         }
         let mut journal = notes::log::open(studio)?;
@@ -158,8 +160,8 @@ fn log_entry(id: String, target: &Path, name: &str, base: &Base, client: &str, m
     }
 }
 
-/// 最新一版 Word 站主改过、没读回的退回；和排版同一套规矩，但不写记录
-fn unread_word(dir: &Path, name: &str, notices: &mut Vec<String>, cancel: &Cancel) -> Result<(), Rejected> {
+/// 最新一版 Word 站主改过、没读回的退回；和排版同一套规矩，但不写记录。交回核对用的记录
+fn unread_word(dir: &Path, name: &str, notices: &mut Vec<String>, cancel: &Cancel) -> Result<record::Record, Rejected> {
     let mut known = record::peek(dir).unwrap_or_else(|why| {
         notices.push(format!("{why}，照留底核对的最新一版 Word。"));
         None
@@ -170,7 +172,7 @@ fn unread_word(dir: &Path, name: &str, notices: &mut Vec<String>, cancel: &Cance
     {
         notices.push(format!("v{version} 没有排版记录，看不出站主改没改过，没核对。"));
     }
-    Ok(())
+    Ok(known)
 }
 
 /// 要复制的文件（报告文件夹里的相对路径）：稿件、`images/` 整个、各章用到的别处的图
@@ -385,9 +387,7 @@ fn withdraw(dir: &Path, entry: &notes::LogEntry, gone: impl FnOnce(&Path) -> Res
 /// 撤销（`notes::log_undo` 调，已拿着笔记写锁）：什么都没动过才整个进废纸篓，动过的交回冲突
 pub(crate) fn undo(data: &Path, studio: &Studio, entry: &notes::LogEntry) -> Result<Undone, String> {
     let (_, dir) = report_folder(studio, notes::log::folder_of(&entry.path), false).map_err(|_| "提交稿不在了，撤不了。")?;
-    let Some(_guard) = ReportGuard::try_take(studio).map_err(|_| "报告锁拿不到。")? else {
-        return Err("正在排版或读回，等一下再撤。".into());
-    };
+    let _guard = ReportGuard::for_undo(studio)?;
     let (_, touched) = look(&dir, entry)?;
     if !touched.is_empty() {
         return Ok(Undone::Conflict(touched));

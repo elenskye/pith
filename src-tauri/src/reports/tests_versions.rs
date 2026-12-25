@@ -2,7 +2,7 @@
 
 use super::readback::ReadbackArgs;
 use super::tests::{NAME, TEMPLATE, fixture, rev_of};
-use super::tests_fork::{SUB, check, full, go, put, tree};
+use super::tests_fork::{BEFORE_PUBLISH, BEFORE_RECHECK, SUB, check, full, go, put, refused, tree};
 use super::*;
 use crate::notes::{log_list, log_undo};
 
@@ -426,4 +426,88 @@ fn outdated_numbers_come_from_the_same_origin_as_readback() {
     let old: Vec<_> = found.findings.iter().filter(|f| f.kind == "outdated").map(|f| f.message.as_str()).collect();
     assert!(old.len() == 1 && old[0].contains("「11」") && old[0].contains("「33」"), "{old:?}");
     assert_eq!(read_back(&studio, "新名")["compared_with"], 1);
+}
+
+/// 把文件或文件夹改成等价的另一种写法（合成的 é ↔ 拆开的 é）：先挪开再挪回，磁盘上才真换
+fn respell(from: &Path, to: &Path) {
+    let aside = from.with_file_name("挪开");
+    fs::rename(from, &aside).unwrap();
+    fs::rename(&aside, to).unwrap();
+}
+
+/// 同一个名字的两种 Unicode 写法是一份：没读回的照样拦，编号、撤销、提交稿都接得上
+#[test]
+fn a_name_spelled_with_decomposed_accents_is_the_same_report() {
+    let (tmp, studio, old) = fixture("versions-nfd");
+    let (nfc, nfd) = ("Caf\u{e9}", "Cafe\u{301}");
+    let dir = old.with_file_name(nfc);
+    fs::rename(&old, &dir).unwrap();
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    let v1 = sort(&studio, nfc).unwrap();
+    let log = log_typeset(&studio, &v1, "测试", "").unwrap();
+    let word = dir.join(format!("{nfd}-v1.docx"));
+    respell(&dir.join(format!("{nfc}-v1.docx")), &word);
+    assert_eq!(latest(&studio, nfc), Some(word.clone()));
+    // 没动过的：核对不多说
+    assert!(check(&studio, nfc).notices.iter().all(|n| !n.contains("v1")), "{:?}", check(&studio, nfc).notices);
+    let clean = fs::read(&word).unwrap();
+    edit(&word, "原来的话", "站主的话");
+    assert!(matches!(go(&tmp, &studio, nfc), Err(Rejected::Edited(1))));
+    assert!(matches!(sort(&studio, nfc), Err(Rejected::Edited(1))));
+    let read = read_back(&studio, nfc);
+    assert!(read.get("compared_with").is_none() && read["text"][0]["chapter"] == "01.md", "{read}");
+    go(&tmp, &studio, nfc).unwrap();
+    // 报告文件夹自己换了写法：还是那份终稿的提交稿
+    respell(&dir, &dir.with_file_name(nfd));
+    assert!(refused(&tmp, &studio, nfd).contains("接着用它"));
+    assert_eq!(sort(&studio, nfd).unwrap().version, 2);
+    fs::write(&word, clean).unwrap();
+    assert!(log_undo(&tmp, &studio, &log).unwrap());
+    assert!(!word.exists());
+}
+
+/// 建提交稿、排版的中途站主在 Word 里存了一笔：发布前再核一次，停下来
+#[test]
+fn a_word_saved_midway_stops_the_fork_and_the_typeset() {
+    let (tmp, studio, dir) = fixture("versions-midway");
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    let word = studio.root.join(sort(&studio, NAME).unwrap().path);
+    let clean = fs::read(&word).unwrap();
+    let late = || Some(Box::new({ let word = word.clone(); move || edit(&word, "原来的话", "刚存的话") }) as Box<dyn FnOnce()>);
+
+    BEFORE_RECHECK.set(late());
+    let out = go(&tmp, &studio, NAME);
+    assert!(matches!(out, Err(Rejected::Edited(1))), "{out:?}");
+    assert!(!studio.root.join("Reports").join(SUB).exists());
+    super::tests_fork::no_stage(&studio);
+
+    fs::write(&word, clean).unwrap();
+    BEFORE_PUBLISH.set(late());
+    let out = sort(&studio, NAME);
+    assert!(matches!(out, Err(Rejected::Edited(1))), "{out:?}");
+    assert!(!dir.join("抽样报告-v2.docx").exists() && !dir.join(".pith/pristine/抽样报告-v2.docx").exists());
+    // 读回以后照常
+    read_back(&studio, NAME);
+    assert_eq!(sort(&studio, NAME).unwrap().version, 2);
+    assert!(go(&tmp, &studio, NAME).unwrap().notices.iter().all(|n| !n.contains("Word")));
+}
+
+/// 正在排版时撤不了写章，免得排进去的和核对的不是同一稿；排完再撤照常
+#[test]
+fn a_chapter_write_is_not_undone_while_the_report_is_busy() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, dir) = fixture("versions-undo-busy");
+    let folder = format!("Reports/{NAME}");
+    let was = fs::read_to_string(dir.join("01.md")).unwrap();
+    let (_, id) = write(&tmp, &studio, &folder, "01.md", "# 引言\n\n新写的。", rev_of(&studio, &folder, "01.md").as_deref(), "测试", "").unwrap();
+    let id = id.unwrap();
+    let busy = ReportGuard::take(&studio).unwrap();
+    let out = log_undo(&tmp, &studio, &id);
+    assert!(matches!(&out, Err(why) if why.contains("等一下再撤")), "{out:?}");
+    assert_eq!(fs::read_to_string(dir.join("01.md")).unwrap(), "# 引言\n\n新写的。");
+    drop(busy);
+    assert!(log_undo(&tmp, &studio, &id).unwrap());
+    assert_eq!(fs::read_to_string(dir.join("01.md")).unwrap(), was);
 }

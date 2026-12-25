@@ -999,3 +999,99 @@ fn a_taken_name_is_never_written_through() {
     assert!(log_undo(&tmp, &studio, &out.log_id).unwrap());
     assert!(outside.join("空").is_dir() && name(1).symlink_metadata().is_ok() && fs::read_to_string(name(3)).unwrap() == "占着");
 }
+
+/// 自己排的那一版留底丢了：开轮存的还是它自己的章节，不借旧版的；读不回，说清楚，记录不动
+#[test]
+fn a_version_without_its_pristine_keeps_its_own_chapters() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-lost-pristine");
+    edit(&sub.join(ONE), &[("访谈资料", "访谈记录")]);
+    sort(&studio).unwrap();
+    fs::remove_file(sub.join(format!(".pith/pristine/{SUB}-v2.docx"))).unwrap();
+    let out = start(&tmp, &studio, ask("cnki")).unwrap();
+    assert!(out.version == 2 && out.notices.is_empty(), "{:?}", out.notices);
+    assert!(fs::read_to_string(studio.root.join(&out.path).join("sent").join(ONE)).unwrap().contains("访谈记录"));
+
+    let record = sub.join(".pith/record.json");
+    let before = fs::read(&record).unwrap();
+    let read = readback::run(&studio, SUB, &Default::default(), &Cancel::new());
+    assert!(matches!(&read, Err(Rejected::Refused(why)) if why.contains("v2 的留底不在了")), "{:?}", read.map(|out| out.text));
+    assert_eq!(fs::read(&record).unwrap(), before);
+
+    // Word 又改过：存的照旧是自己的，不叫人去读回；填 edited 也读不回
+    let word = sub.join(format!("{SUB}-v2.docx"));
+    let clean = fs::read(&word).unwrap();
+    retouch(&word, "访谈记录", "访谈笔记");
+    let out = start(&tmp, &studio, ask("fanyu")).unwrap();
+    assert!(out.notices.len() == 1 && out.notices[0].contains("留底也不在了") && !out.notices[0].contains("pith_report_readback"), "{:?}", out.notices);
+    assert!(refused(start(&tmp, &studio, Ask { edited: true, ..ask("fanyu") })).contains("留底也不在了"));
+    assert!(matches!(sort(&studio), Err(Rejected::Edited(2))));
+    // 没改过的照常往下排
+    fs::write(&word, clean).unwrap();
+    assert_eq!(sort(&studio).unwrap().version, 3);
+
+    // 登记过的另存稿，借的那份留底丢了：存的还是原稿那一版的章节
+    let copy = sub.join(format!("{SUB}-v4.docx"));
+    fs::copy(sub.join(format!("{SUB}-v3.docx")), &copy).unwrap();
+    retouch(&copy, "访谈记录", "访谈笔记");
+    readback::run(&studio, SUB, &Default::default(), &Cancel::new()).unwrap();
+    fs::remove_file(sub.join(format!(".pith/pristine/{SUB}-v3.docx"))).unwrap();
+    edit(&sub.join(ONE), &[("访谈记录", "访谈材料")]);
+    let out = start(&tmp, &studio, ask("vip")).unwrap();
+    assert!(out.version == 4 && out.notices[0].contains("存的是 v3 排版时的章节"), "{:?}", out.notices);
+    assert!(fs::read_to_string(studio.root.join(&out.path).join("sent").join(ONE)).unwrap().contains("访谈记录"));
+}
+
+/// 留底丢了的那一版和前一版内容一样：撤前一版时，不把它记成从前一版另存的
+#[test]
+fn undoing_a_version_never_claims_a_later_one_as_its_copy() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-undo-same");
+    let v2 = sort(&studio).unwrap();
+    let log = log_typeset(&studio, &v2, "测试", "").unwrap();
+    sort(&studio).unwrap();
+    fs::remove_file(sub.join(format!(".pith/pristine/{SUB}-v3.docx"))).unwrap();
+    assert!(log_undo(&tmp, &studio, &log).unwrap());
+    let known = record::load(&sub).unwrap().unwrap();
+    assert!(known.get(2).is_none() && known.get(3).unwrap().pristine_from.is_none());
+    let out = start(&tmp, &studio, ask("cnki")).unwrap();
+    assert!(out.version == 3 && out.notices.is_empty(), "{:?}", out.notices);
+}
+
+/// 只改了大纲、参考文献：站主在 Word 里改的还没写进章节，照样拦；章调了先后算写回了
+#[test]
+fn an_outline_edit_does_not_count_as_writing_back() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, studio, sub) = sent("round-outline-only");
+    retouch(&sub.join(format!("{SUB}-v1.docx")), "访谈资料", "访谈记录");
+    readback::run(&studio, SUB, &Default::default(), &Cancel::new()).unwrap();
+    let edited = || start(&tmp, &studio, Ask { edited: true, ..ask("cnki") });
+    edit(&sub.join("大纲.md"), &[("等待的劳动", "劳动")]);
+    edit(&sub.join("参考文献.md"), &[("骑手收入", "骑手的收入")]);
+    assert!(refused(edited()).contains("还没写进 Markdown"));
+    assert!(!sub.join("rounds").exists());
+    edit(&sub.join("大纲.md"), &[(&format!("- [一]({ONE})\n- [二]({TWO})"), &format!("- [二]({TWO})\n- [一]({ONE})"))]);
+    assert_eq!(edited().unwrap().chapters, 2);
+}
+
+/// 排到一半盘上的章变了：提醒说的是排进 Word 的那一稿
+#[test]
+fn typeset_reminders_describe_the_draft_that_was_typeset() {
+    let (_tmp, studio, sub) = sent("round-reminders-draft");
+    edit(&sub.join(ONE), &[("控制 [@a]", "控制")]);
+    let chapter = sub.join(ONE);
+    super::tests_fork::BEFORE_PUBLISH.set(Some(Box::new(move || fs::write(chapter, FIRST).unwrap())));
+    let out = sort(&studio).unwrap();
+    assert!(out.reminders.iter().any(|r| r.contains("对照基准有 1 处要改")), "{:?}", out.reminders);
+    // 反过来：排的是对得上的，不替后来的改动说话
+    let chapter = sub.join(ONE);
+    super::tests_fork::BEFORE_PUBLISH.set(Some(Box::new(move || edit(&chapter, &[("控制 [@a]", "控制")]))));
+    let out = sort(&studio).unwrap();
+    assert!(out.reminders.iter().all(|r| !r.contains("对照基准")), "{:?}", out.reminders);
+}

@@ -215,11 +215,17 @@ fn sent_version(
     if cancel.is_cancelled() {
         return Err(Rejected::Failed("已取消。".into()));
     }
+    // 改过、没读回，留底又丢了：读不回了
+    let read = entry.read_back.as_deref() == Some(&file_sha);
+    let lost = !same && !read && pristine.is_none();
     if ask.edited {
         if same {
             return refuse(format!("v{version} 的 Word 排完以后没改过字，不用填 edited。"));
         }
-        if entry.read_back.as_deref() != Some(&file_sha) {
+        if lost {
+            return refuse(format!("v{version} 的 Word 改过，留底也不在了，没法读回：照着写进章节，再排一版、拿新的去送检。"));
+        }
+        if !read {
             return refuse(format!("v{version} 的 Word 改过，还没读回：先用 pith_report_readback 读回、写进章节，再来。"));
         }
         let (texts, filled) = present(studio, scope, dir, name, &entry, notices)?;
@@ -232,7 +238,9 @@ fn sent_version(
     if let Some(lower) = lower {
         notices.push(format!("v{version} 是另存的，不是 Pith 排的，存的是 v{lower} 排版时的章节。"));
     }
-    if !same {
+    if lost {
+        notices.push(format!("v{version} 的 Word 排完以后又改过，留底也不在了，看不出改了哪里：送检的字和这里存的可能不完全一样。"));
+    } else if !same {
         notices.push(format!(
             "v{version} 的 Word 排完以后又改过，送检的字和这里存的可能不完全一样。送的就是改过的，先撤销这一轮，\
              用 pith_report_readback 读回、写进章节，再填 edited: true 开（撤不了就再加 again: true）。",
@@ -255,8 +263,11 @@ fn present(
         problems.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
         return Err(Rejected::Problems(problems));
     }
-    if draft.chapter_hashes == entry.chapters {
-        return Err(Rejected::Refused("章节和排版时一字不差：站主在 Word 里改的还没写进 Markdown，照读回的写进去再来；改的只有封面这类不在章节里的，不用填 edited。".into()));
+    // 只看存进 `sent/` 的：大纲改个标题、著录改个字不算写回了
+    let now = layout::order(&draft.sections);
+    let (then, ordered) = order(dir, entry);
+    if chapters(&draft.chapter_hashes).eq(chapters(&entry.chapters)) && (!ordered || now == then) {
+        return Err(Rejected::Refused("章节和排版时一字不差：站主在 Word 里改的还没写进 Markdown，照读回的写进去再来；改的只有封面、参考文献这类不在章节里的，不用填 edited。".into()));
     }
     let filled = draft.data.map(|data| data.filled).unwrap_or_default();
     let then = entry.data.as_ref().map(|data| &data.filled);
@@ -267,13 +278,18 @@ fn present(
     if !moved.is_empty() {
         notices.push(format!("数据在排这一版以后变过：{}。这里存的是现在的数，送检的 Word 里是原来的。", moved.join("、")));
     }
-    let texts = layout::order(&draft.sections).into_iter().filter_map(|file| draft.texts.remove(&file).map(|text| (file, text))).collect();
+    let texts = now.into_iter().filter_map(|file| draft.texts.remove(&file).map(|text| (file, text))).collect();
     Ok((texts, filled))
+}
+
+/// 只要各章的散列，不含大纲和参考文献
+fn chapters(hashes: &BTreeMap<String, String>) -> impl Iterator<Item = (&String, &String)> {
+    hashes.iter().filter(|(file, _)| !matches!(file.as_str(), OUTLINE | REFERENCES))
 }
 
 /// 这一版各章照大纲的先后，和准不准。早先排的没记：每章都有段落范围就照它，大纲没动过就照大纲
 fn order(dir: &Path, entry: &VersionRecord) -> (Vec<String>, bool) {
-    let all: BTreeSet<&str> = entry.chapters.keys().map(String::as_str).filter(|file| !matches!(*file, OUTLINE | REFERENCES)).collect();
+    let all: BTreeSet<&str> = chapters(&entry.chapters).map(|(file, _)| file.as_str()).collect();
     let whole = |mut files: Vec<String>| {
         let mut seen = HashSet::new();
         files.retain(|file| all.contains(file.as_str()) && seen.insert(file.clone()));
@@ -386,9 +402,7 @@ fn walk(folder: &Path, rel: &str, out: &mut Vec<String>) -> std::io::Result<()> 
 /// 撤销开一轮（`notes::log_undo` 调，已拿着笔记写锁）：后来放进了别的（报告、记录）就不撤，免得剩一个没有 `round.json` 的壳
 pub(crate) fn undo(data: &Path, studio: &Studio, entry: &notes::LogEntry, round: &undo::Round) -> Result<Undone, String> {
     let (_, dir) = report_folder(studio, notes::log::folder_of(&entry.path), false).map_err(|_| "报告文件夹不在了，撤不了。")?;
-    let Some(_guard) = ReportGuard::try_take(studio).map_err(|_| "报告锁拿不到。")? else {
-        return Err("正在排版或读回，等一下再撤。".into());
-    };
+    let _guard = ReportGuard::for_undo(studio)?;
     let name = entry.path.split('/').nth(3).ok_or("报告日志的位置有误。")?;
     let (home, rel) = (dir.join(DIR), format!("{DIR}/{name}"));
     let folder = home.join(name);

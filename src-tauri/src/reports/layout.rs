@@ -34,6 +34,9 @@ pub(super) struct Manuscript {
     pub(super) fields: BTreeMap<String, String>,
     pub(super) format_notes: Vec<FormatNote>,
     pub(super) chapter_hashes: BTreeMap<String, String>,
+    /// 读进来的大纲、参考文献原文
+    pub(super) outline: Option<String>,
+    pub(super) references: Option<String>,
     /// 读进来的各章原文，不含大纲和参考文献
     pub(super) texts: BTreeMap<String, String>,
     pub(super) citations: usize,
@@ -452,7 +455,7 @@ pub(super) fn manuscript(
         _ => (None, Vec::new()),
     };
     Manuscript {
-        sections: section_blocks, title, fields, format_notes, chapter_hashes, texts,
+        sections: section_blocks, title, fields, format_notes, chapter_hashes, outline: outline_md, references: refs_md, texts,
         citations, notices, warnings, data, data_bytes, terms, numbers: hand_written, reminders,
     }
 }
