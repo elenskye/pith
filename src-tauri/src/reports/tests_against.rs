@@ -871,6 +871,8 @@ fn a_dropped_minus_is_told_wherever_it_stands() {
     assert!(wrong.is_empty(), "\n{wrong}");
     told("实测浓度为 1.23e-3mg/L。", "实测浓度为 1.23e3mg/L。", &["lost"], "数字 1.23e-3 成了 1.23e3");
     told("差值为 − {{m:half}}。", "差值为 {{m:half}}。", &["lost"], "占位符 -{{m:half}} 成了 {{m:half}}");
+    told("系数为负 0.12。", "系数为 0.12。", &["lost"], "-0.12");
+    told("差值为负 {{m:half}}。", "差值为 {{m:half}}。", &["lost"], "占位符 -{{m:half}} 成了 {{m:half}}");
     told("差值低于 −{{m:half}}。", "差值高于 −{{m:half}}。", &["lost"], "「<」成了「>」");
     told("差额为 -¥300。", "差额为 ¥300。", &["lost"], "-300");
     told("差额为 ¥-300。", "差额为 ¥300。", &["lost"], "-300");

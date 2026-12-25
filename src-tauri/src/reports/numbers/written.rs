@@ -166,6 +166,10 @@ impl Line<'_> {
     /// `at` 处的数、占位符前面的横线。`end`：它（不带单位）到哪儿结束
     pub(in crate::reports) fn minus(&self, at: usize, end: usize) -> Minus {
         let before = self.text[..at].trim_end();
+        // 「系数为负 0.12」
+        if let Some(left) = before.strip_suffix('负') {
+            return if left.ends_with(BURDEN) { Minus::No } else { Minus::Yes };
+        }
         let Some(left) = before.strip_suffix(DASHES) else { return Minus::No };
         let glued = before.len() == at;
         // 「-5--3」「-5–-3」：前一条是连接号，后一条是负号；「3--5」是 LaTeX 的连接号
@@ -209,6 +213,8 @@ impl Line<'_> {
     }
 }
 
+/// 「正负 0.5」「担负 3 项」「胜负 3 比 2」：不是负号
+const BURDEN: [char; 10] = ['正', '担', '肩', '背', '自', '抱', '胜', '欠', '不', '应'];
 const DATE: [char; 4] = ['年', '月', '日', '号'];
 
 /// 右括号、引用、公式：后面的横线多半是连接号、减号
@@ -223,5 +229,6 @@ pub(in crate::reports) fn ranged(before: &str) -> bool {
 
 /// 去掉末尾的负号
 pub(in crate::reports) fn undashed(before: &str) -> &str {
-    before.trim_end().trim_end_matches(DASHES)
+    let before = before.trim_end();
+    before.strip_suffix('负').unwrap_or_else(|| before.trim_end_matches(DASHES))
 }
