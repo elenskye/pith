@@ -652,16 +652,22 @@ impl Names<'_> {
         self.record.get(version).is_some_and(|entry| path.file_name().and_then(|file| file.to_str()).is_some_and(|file| same_name(file, &entry.file)))
     }
 
-    /// 最新的是哪一版。一般是版号最大的；3.7.0 以前改名后会从 v1 排起，那种照排版时间认
-    fn latest(self, versions: &[(u64, PathBuf)]) -> Option<u64> {
+    /// 最新的是哪一版，一般是版号最大的；3.7.0 以前改名后会从 v1 排起，那种照排版时间认。
+    /// 另存稿的时间是从原稿抄的，不知道哪份更晚：两份都交回，头一份最像
+    fn latest(self, versions: &[(u64, PathBuf)]) -> Vec<u64> {
         let there = |entry: &&record::VersionRecord| versions.iter().any(|(v, path)| *v == entry.version && self.recorded(*v, path));
         let named = |entry: &record::VersionRecord| split_version(Path::new(&entry.file)).map(|(name, _)| name.nfc().collect::<String>());
-        let top = versions.iter().map(|(version, _)| *version).max()?;
-        let Some(last) = self.record.get(top).filter(there).filter(|entry| !entry.typeset_at.is_empty()) else { return Some(top) };
-        let later = self.record.versions.iter().filter(there)
-            .filter(|entry| entry.typeset_at > last.typeset_at && named(entry) != named(last))
-            .max_by(|a, b| a.typeset_at.cmp(&b.typeset_at));
-        Some(later.map_or(top, |entry| entry.version))
+        let Some(top) = versions.iter().map(|(version, _)| *version).max() else { return Vec::new() };
+        let Some(last) = self.record.get(top).filter(there).filter(|entry| !entry.typeset_at.is_empty()) else { return vec![top] };
+        let later: Vec<_> = self.record.versions.iter().filter(there)
+            .filter(|entry| entry.typeset_at > last.typeset_at && named(entry) != named(last)).collect();
+        let Some(newest) = later.iter().max_by(|a, b| a.typeset_at.cmp(&b.typeset_at)).map(|entry| entry.version) else { return vec![top] };
+        match self.record.source(last) {
+            None => vec![newest],
+            // 比原稿排得晚、号却不比它大：从头编过号
+            Some(source) if later.iter().any(|entry| entry.version <= source) => vec![newest, top],
+            Some(_) => vec![top, newest],
+        }
     }
 }
 
@@ -688,7 +694,7 @@ fn newest(dir: &Path, names: Names<'_>) -> Result<Option<(u64, PathBuf)>, Reject
 
 fn select_version(dir: &Path, names: Names<'_>, requested: Option<u64>) -> Result<Option<(u64, PathBuf)>, Rejected> {
     let versions = version_files(dir, names)?;
-    let Some(version) = requested.or_else(|| names.latest(&versions)) else { return Ok(None) };
+    let Some(version) = requested.or_else(|| names.latest(&versions).first().copied()) else { return Ok(None) };
     let mut found: Vec<_> = versions.into_iter().filter(|(v, _)| *v == version).collect();
     if found.len() < 2 {
         return Ok(found.pop());

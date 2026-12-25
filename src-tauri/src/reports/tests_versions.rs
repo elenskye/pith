@@ -78,6 +78,77 @@ fn a_copy_saved_under_the_old_name_is_still_the_newest() {
     assert_eq!(sort(&studio, "新名").unwrap().version, 3);
 }
 
+/// 改名后又从旧名字那版另存了更高的一版：登记过的，再改也照样拦，默认读回的也是它
+#[test]
+fn a_registered_copy_under_the_old_name_is_checked_again() {
+    let (tmp, studio, dir) = fixture("versions-saved-again");
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    sort(&studio, NAME).unwrap();
+    let new = dir.with_file_name("新名");
+    fs::rename(&dir, &new).unwrap();
+    sort(&studio, "新名").unwrap();
+    let copy = new.join("抽样报告-v3.docx");
+    fs::copy(new.join("抽样报告-v1.docx"), &copy).unwrap();
+    edit(&copy, "原来的话", "另存改的");
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(3))));
+    read_back(&studio, "新名");
+    edit(&copy, "另存改的", "又改了");
+    assert_eq!(latest(&studio, "新名"), Some(copy.clone()));
+    let out = sort(&studio, "新名");
+    assert!(matches!(out, Err(Rejected::Edited(3))), "{out:?}");
+    assert!(matches!(go(&tmp, &studio, "新名"), Err(Rejected::Edited(3))));
+    assert!(check(&studio, "新名").notices.iter().any(|n| n.contains("v3") && n.contains("没读回")));
+    // 早先的记录没记借了哪份，照样认得
+    let mut known = record::load(&new).unwrap().unwrap();
+    known.get_mut(3).unwrap().pristine_from = None;
+    record::save_record(&new, &known).unwrap();
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(3))));
+    let read = read_back(&studio, "新名");
+    assert!(read["version"] == 3 && read["compared_with"] == 1 && read.to_string().contains("又改了"), "{read}");
+    // 排版中途又存的一笔也拦得住
+    BEFORE_PUBLISH.set(Some(Box::new({ let copy = copy.clone(); move || edit(&copy, "又改了", "刚存的") })));
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(3))));
+    read_back(&studio, "新名");
+    assert_eq!(sort(&studio, "新名").unwrap().path, "Reports/新名/新名-v4.docx");
+}
+
+/// 原稿的留底没了：没登记的另存稿不当成早先的旧稿放行，说清哪份、怎么办；原样复制的照样过
+#[test]
+fn an_unrecorded_copy_without_its_pristine_is_not_an_old_draft() {
+    let (tmp, studio, dir) = fixture("versions-copy-lost-pristine");
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    sort(&studio, NAME).unwrap();
+    let new = dir.with_file_name("新名");
+    fs::rename(&dir, &new).unwrap();
+    let copy = new.join("抽样报告-v3.docx");
+    fs::copy(new.join("抽样报告-v1.docx"), &copy).unwrap();
+    fs::remove_file(new.join(".pith/pristine/抽样报告-v1.docx")).unwrap();
+    // 一个字节没动
+    go(&tmp, &studio, "新名").unwrap();
+    fs::remove_dir_all(new.with_file_name("新名-submission")).unwrap();
+    let clean = fs::read(&copy).unwrap();
+    edit(&copy, "原来的话", "另存改的");
+    let says = |why: &str| why.contains("抽样报告-v3.docx") && why.contains("留底") && why.contains("挪走");
+    let out = sort(&studio, "新名");
+    assert!(matches!(&out, Err(Rejected::Refused(why)) if says(why)), "{out:?}");
+    assert!(matches!(go(&tmp, &studio, "新名"), Err(Rejected::Refused(why)) if says(&why)));
+    let read = readback::run(&studio, "新名", &ReadbackArgs::default(), &Cancel::new()).map(|out| out.data);
+    assert!(matches!(&read, Err(Rejected::Refused(why)) if says(why)), "{read:?}");
+    assert!(check(&studio, "新名").notices.iter().any(|n| n.contains("没法核对") && says(n)));
+    // 照着挪走就能往下排
+    let aside = tmp.join("挪走.docx");
+    fs::rename(&copy, &aside).unwrap();
+    assert_eq!(sort(&studio, "新名").unwrap().version, 2);
+
+    // 原样复制的排过一次就登记了，以后再改照样拦
+    fs::write(&copy, clean).unwrap();
+    fs::remove_dir_all(new.join(".pith/pristine")).unwrap();
+    assert_eq!(sort(&studio, "新名").unwrap().version, 4);
+    fs::remove_file(new.join("新名-v4.docx")).unwrap();
+    edit(&copy, "原来的话", "另存改的");
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(3))));
+}
+
 /// 复制出来的一份有同样的记录：各看各文件夹里的
 #[test]
 fn a_copied_report_only_looks_at_its_own_files() {
@@ -117,7 +188,37 @@ fn a_report_restarted_at_v1_by_older_versions_is_sorted_out() {
     edit(&new.join("新名-v1.docx"), "原来的话", "改过");
     assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(1))));
     assert_eq!(read_back(&studio, "新名")["file"], "Reports/新名/新名-v1.docx");
+    // 旧名字的 v2 是 Pith 排的，准知道不是最新的，动过也不拦
+    edit(&new.join("抽样报告-v2.docx"), "原来的话", "旧稿上改的");
     assert_eq!(sort(&studio, "新名").unwrap().version, 3);
+}
+
+/// 改名前有登记过的另存稿、改名后从 v1 重排（3.7.0 以前）：最新的是重排的那版，两份改了都拦
+#[test]
+fn a_registered_copy_does_not_hide_a_restarted_version() {
+    let (_tmp, studio, dir) = fixture("versions-restarted-copy");
+    put(&dir.join("01.md"), "# 引言\n\n原来的话。");
+    sort(&studio, NAME).unwrap();
+    sort(&studio, NAME).unwrap();
+    fs::copy(dir.join("抽样报告-v2.docx"), dir.join("抽样报告-v3.docx")).unwrap();
+    edit(&dir.join("抽样报告-v3.docx"), "原来的话", "另存改的");
+    read_back(&studio, NAME);
+    let new = dir.with_file_name("新名");
+    fs::rename(&dir, &new).unwrap();
+    let mut known = record::load(&new).unwrap().unwrap();
+    let mut entry = known.get(2).unwrap().clone();
+    (entry.version, entry.file, entry.typeset_at) = (1, "新名-v1.docx".into(), "2099-01-01T00:00:00Z".into());
+    known.upsert(entry);
+    record::save_record(&new, &known).unwrap();
+    for at in ["", ".pith/pristine/"] {
+        fs::copy(new.join(".pith/pristine/抽样报告-v2.docx"), new.join(format!("{at}新名-v1.docx"))).unwrap();
+    }
+    assert_eq!(latest(&studio, "新名"), Some(new.join("新名-v1.docx")));
+    edit(&new.join("新名-v1.docx"), "原来的话", "改过");
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(1))));
+    read_back(&studio, "新名");
+    edit(&new.join("抽样报告-v3.docx"), "另存改的", "又改了");
+    assert!(matches!(sort(&studio, "新名"), Err(Rejected::Edited(3))));
 }
 
 /// 没有记录的旧文件照原来的认法：只认现在的名字

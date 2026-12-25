@@ -9,7 +9,7 @@ use engine_word::{Cancel, Document, readback};
 use serde::{Deserialize, Serialize};
 use zotero_import::util::sha256_hex;
 
-use super::{Names, Rejected, newest, same_name, split_version, version_files};
+use super::{Names, Rejected, same_name, select_version, split_version, version_files};
 use crate::project::write::rename_new;
 
 const PITH_DIR: &str = ".pith";
@@ -99,10 +99,19 @@ impl Record {
         self.versions.iter_mut().find(|entry| entry.version == version)
     }
 
-    /// 这一版是 Pith 自己排的，留底丢了也不借别版的。早先的另存稿没记借了哪份，记录是从原稿那版抄的，排版时刻一样
+    /// 另存稿是从哪一版来的。早先的没记借了哪份，记录是从原稿那版抄的，排版时刻一样
+    pub(super) fn source(&self, entry: &VersionRecord) -> Option<u64> {
+        match &entry.pristine_from {
+            Some(file) => split_version(Path::new(file)).map(|(_, version)| version),
+            None => self.versions.iter()
+                .find(|other| other.version < entry.version && !entry.typeset_at.is_empty() && other.typeset_at == entry.typeset_at)
+                .map(|other| other.version),
+        }
+    }
+
+    /// 这一版是 Pith 自己排的，留底丢了也不借别版的
     fn typeset_here(&self, entry: &VersionRecord) -> bool {
-        entry.pristine_from.is_none() && !entry.typeset_at.is_empty()
-            && !self.versions.iter().any(|other| other.version < entry.version && other.typeset_at == entry.typeset_at)
+        !entry.typeset_at.is_empty() && self.source(entry).is_none()
     }
 
     pub(super) fn upsert(&mut self, entry: VersionRecord) {
@@ -432,7 +441,7 @@ pub(super) struct Origin {
 }
 
 /// 认第 `version` 版 `filename` 的记录和原样：读回、排版前核对、开轮、比旧数据都照这一处。先后是：登记过借谁的、
-/// 自己排的（留底丢了也认自己的记录）、没登记的另存稿。没登记也没有留底（早先排的旧稿）是 `None`
+/// 自己排的（留底丢了也认自己的记录）、没登记的另存稿。早先排的旧稿（没登记，也没有别版的记录）是 `None`
 pub(super) fn origin(
     dir: &Path, name: &str, version: u64, filename: &str, record: &Record, cancel: &Cancel,
 ) -> Result<Option<Origin>, Rejected> {
@@ -455,11 +464,25 @@ pub(super) fn origin(
     {
         return Ok(Some(Origin { entry, pristine: Some(pristine), lower: Some(lower) }));
     }
-    // 这个号登记的是别的名字、留底又不在：不是没有记录的旧稿
-    if known.is_none() && let Some(other) = record.get(version) {
-        return Err(Rejected::Refused(format!("{filename} 找不到原稿的留底（v{version} 登记的是 {}），请站主核对后挪走。", other.file)));
+    if let Some(entry) = known {
+        return Ok(Some(Origin { entry: entry.clone(), pristine: None, lower: None }));
     }
-    Ok(known.map(|entry| Origin { entry: entry.clone(), pristine: None, lower: None }))
+    // 登记过不高于它的版本，就不是没有记录的旧稿，是留底丢了的另存稿：和登记过的哪版一字不差才认，别的说不准
+    let mut sources = record.versions.iter().rev().filter(|entry| entry.version <= version).peekable();
+    if sources.peek().is_none() {
+        return Ok(None);
+    }
+    let file_sha = sha256_hex(&fs::read(dir.join(filename)).map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?);
+    let source = sources.find(|entry| untouched(entry, None, &file_sha) || entry.read_back.as_ref() == Some(&file_sha))
+        .ok_or_else(|| Rejected::Refused(format!(
+            "{filename} 没有排版记录，原稿的留底也不在了，看不出站主改没改过。改过的先写进 Markdown，再请站主挪走这份。",
+        )))?;
+    let entry = VersionRecord {
+        version, file: filename.into(), reading: None, log: None,
+        pristine_from: source.pristine_from.clone().or_else(|| Some(source.file.clone())),
+        ..source.clone()
+    };
+    Ok(Some(Origin { entry, pristine: None, lower: Some(source.version) }))
 }
 
 /// 这一版没有留底、别的有（站主另存为、手放的更高版号）：借 [`lower_pristine`] 那一版的留底和章节段号当原样，
@@ -502,7 +525,15 @@ pub(super) fn same_content(original: &[u8], file: &[u8], cancel: &Cancel) -> boo
 pub(super) fn check_before_typeset(
     dir: &Path, name: &str, record: &mut Record, cancel: &Cancel,
 ) -> Result<(), Rejected> {
-    let Some((version, path)) = newest(dir, Names { name, record })? else {
+    let names = Names { name, record };
+    for version in names.latest(&version_files(dir, names)?) {
+        check_version(dir, name, version, record, cancel)?;
+    }
+    Ok(())
+}
+
+fn check_version(dir: &Path, name: &str, version: u64, record: &mut Record, cancel: &Cancel) -> Result<(), Rejected> {
+    let Some((version, path)) = select_version(dir, Names { name, record }, Some(version))? else {
         return Ok(());
     };
     if crate::chat::opened::open_in_office(&path) {

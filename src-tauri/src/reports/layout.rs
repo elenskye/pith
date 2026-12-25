@@ -118,18 +118,26 @@ pub(super) fn events(md: &str) -> Vec<(Event<'_>, Range<usize>)> {
 pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], file: &str, problems: &mut Vec<Problem>) {
     let md = masked.text.as_ref();
     static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\s>]*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$").unwrap());
-    let (mut picture, mut cell, mut opened) = (0, 0, false);
+    let (mut picture, mut table, mut cell) = (0, false, 0);
+    // 没配成链接、图片的左括号（在哪, 是不是 `![`），和这一段里的脚注号
+    let (mut open, mut notes) = (Vec::new(), Vec::new());
     // 落在正文里的 `$$`：单数的是开头，双数的是收尾，一个公式只说一次
     let (mut code, mut dollars, mut ruled) = (false, 0, 0);
     for (event, span) in events {
         match event {
             Event::Start(Tag::CodeBlock(_)) => code = true,
             Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Start(Tag::Table(_)) => table = true,
+            Event::End(TagEnd::Table) => table = false,
+            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::TableCell) => {
+                open.clear();
+                notes.clear();
+            }
             _ => {}
         }
         if let Event::Text(_) = event && !code {
             let from = span.start - usize::from(md[..span.start].ends_with('$'));
-            for (at, _) in md[from..span.end].match_indices("$$") {
+            for (at, _) in md[from..span.end].match_indices("$$").filter(|(at, _)| !escaped(md, from + at)) {
                 dollars += 1;
                 if dollars % 2 == 1 {
                     problems.push(Problem::new(file, line_at(md, from + at), "layout",
@@ -139,7 +147,7 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
             let start = md[..span.start].rfind('\n').map_or(0, |at| at + 1);
             let line = md[start..].lines().next().unwrap_or_default();
             let above = md[..start].trim_end_matches('\n').rsplit('\n').next().unwrap_or_default();
-            if start != ruled && start > 0 && line.contains('|') && above.contains('|') && RULE.is_match(line) {
+            if !table && start != ruled && start > 0 && line.contains('|') && above.contains('|') && RULE.is_match(line) {
                 ruled = start;
                 problems.push(Problem::new(file, line_at(md, start), "layout", "这张表格没认出来，会排成一段字。表格前面空一行，分隔行的格数和表头写成一样。"));
             }
@@ -158,14 +166,30 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
             Event::End(TagEnd::Image) => picture -= 1,
             Event::InlineMath(_) | Event::DisplayMath(_) if picture > 0 => problems.push(Problem::new(file, line_at(md, span.start), "image",
                 format!("图题里排不了公式 {}，改成普通的字，或移到正文里。", masked.raw(span.clone())))),
-            // 图题里有脚注号，整张图都不认，`![` 成了字
-            Event::Start(Tag::Paragraph) => opened = false,
-            Event::Text(text) if **text == *"![" => opened = true,
-            Event::FootnoteReference(_) if opened && md[span.end..].lines().next().is_some_and(|rest| rest.contains("](")) => problems.push(Problem::new(file, line_at(md, span.start), "image",
-                format!("图题里挂不了脚注 {}，移到正文里。", masked.raw(span.clone())))),
+            // 图题里有脚注号，整张图都不认，两头的方括号成了字：自己配对，后面跟着地址或引用名的才是图
+            Event::FootnoteReference(_) => notes.push(span),
+            Event::Text(text) if !escaped(md, span.start) => match text.as_ref() {
+                mark @ ("[" | "![") => open.push((span.start, mark == "![")),
+                "]" => {
+                    let rest = &md[span.end..];
+                    if let Some((at, true)) = open.pop()
+                        && (rest.starts_with('(') || rest.starts_with('[') && !rest.starts_with("[^") && !rest.starts_with("[@"))
+                    {
+                        for note in notes.split_off(notes.partition_point(|note| note.start < at)) {
+                            problems.push(Problem::new(file, line_at(md, note.start), "image",
+                                format!("图题里挂不了脚注 {}，移到正文里。", masked.raw(note.clone()))));
+                        }
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
+}
+
+fn escaped(md: &str, at: usize) -> bool {
+    md[..at].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
 }
 
 pub(super) fn line_at(md: &str, at: usize) -> usize {

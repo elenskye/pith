@@ -372,6 +372,33 @@ fn text_word_would_lose_is_sent_back() {
     assert!(matches!(&found[..], [(1, a), (8, b), (12, c)] if a.contains("公式") && b.contains("表格") && c.contains("表格")), "{found:#?}");
     put(&dir.join("01.md"), "$$\na = b\n$$\n\n行内 $$x$$ 的。\\$\\$ 是字。`$$`\n\n```\n$$\n|a|b|\n|---|---|\n```\n\n|丙|丁|\n|---|---|\n|3|4|\n\n甲 | 乙\n");
     run(&studio);
+    // 用短横线表示缺的值，照样是认出来的表格，在引用、列表、脚注里也一样
+    put(&dir.join("01.md"), "|甲|乙|\n|---|---|\n| - | - |\n|1|2|\n\n> |甲|乙|\n> |---|---|\n> |--|--|\n\n- 条目\n\n  |甲|乙|\n  |---|---|\n  | - | - |\n\n价 \\$$5。[^n]\n\n[^n]: 注。\n\n    |甲|乙|\n    |---|---|\n    | - | - |\n");
+    run(&studio);
+}
+
+/// 图题里挂了脚注，图不管怎么写都会变成一串字：引用式的、图题跨行的也退回；图题外的脚注不算
+#[test]
+fn a_footnote_in_any_caption_is_sent_back() {
+    let (_tmp, studio, dir) = report("metrics-caption-notes", "");
+    fs::write(dir.join("a.png"), engine_word::samples::png_image(40, 20, None)).unwrap();
+    let write = |body: &str| put(&dir.join("01.md"), &format!("{body}\n\n[img]: a.png\n\n[^a]: 说明。\n\n[^b]: 又一条。\n"));
+    for (body, expected) in [
+        ("![图注[^a]][img]", &[(1, "[^a]")][..]),
+        ("![图注[^a]\n续文](a.png)", &[(1, "[^a]")]),
+        ("![图注\n续[^a]文\n[又]续[^b]][img]", &[(2, "[^a]"), (3, "[^b]")]),
+        ("> ![图注[^a]\n> 续文][img]", &[(1, "[^a]")]),
+        ("前文[^b]。![图注[^a]](a.png)", &[(1, "[^a]")]),
+    ] {
+        write(body);
+        let found: Vec<_> = problems(&studio, TEMPLATE).into_iter().map(|p| (p.line, p.kind, p.message)).collect();
+        assert!(found.len() == expected.len() && found.iter().zip(expected).all(|((line, kind, message), (at, note))|
+            line == at && *kind == "image" && message.contains("挂不了脚注") && message.contains(note)), "{body}\n{found:#?}");
+    }
+    for body in ["![图注][img]\n\n正文[^a]，见[链接](https://example.org)[^b]。", "真的![见注[^a]]，再看[链接](https://example.org)。", "真的![见注[^a]][^b]"] {
+        write(body);
+        run(&studio);
+    }
 }
 
 /// 图题里有占位符、引用时，旁边的实体照样是那个字
