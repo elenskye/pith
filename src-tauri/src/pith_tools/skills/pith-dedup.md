@@ -169,7 +169,7 @@ python3 ../../Scripts/text-audit/text_audit.py compare rounds/<前一轮> rounds
 python3 ../../Scripts/text-audit/text_audit.py compare rounds/<前一轮> rounds/<后一轮> --format rows
 ```
 
-- `--save` 写出 `compare.json` 和给人看的 `compare.md`。`cleared` 改了、标记没了；`still` 改了还在；`raised` 改了、反倒标上了；`drifted` 没改、标记却变了；`unsure` 说不准，不算数；`rows` 不肯出、说还有没定的，先回头把 `unlocated` 定下来。
+- `--save` 写出 `compare.json` 和给人看的 `compare.md`。`cleared` 改了、标记没了；`still` 改了还在；`raised` 改了、反倒标上了；`drifted` 没改、标记却变了；`unsure` 说不准，不算数；`rows` 不肯出的，照它说的那一轮去补：还有没定的，把 `unlocated` 定下来；报告的数核不上的，看报告原件，核不清就不记进经验表。
 - 没改的段自己变了不少的，这一轮的改法不算有效，照实告诉站主。
 - 自己写的放 `record.md`：这一轮为什么这样改，站主怎么说。
 - `rows` 的表格行接到 `Skills/pith-dedup/有效改法.md` 后面，报告、改法、轮次都一样的不重复加；没有这份文件就新建，表头是：报告、平台、改法、试过、消失、对照段（没改自己消失／原来标出的没改段）、日期、轮次。用了几种改法的段，组合单独一行。开工前先读它：记录只说明当时那个平台，检测升级以后只作参考。
