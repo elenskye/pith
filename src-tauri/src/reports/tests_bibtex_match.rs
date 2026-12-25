@@ -183,6 +183,36 @@ fn a_nearly_equal_title_is_sent_back_by_name() {
     }
 }
 
+/// 题名归一以后一样、只差 `+`、`#` 的是另一篇；DOI 相同的照用但提醒
+#[test]
+fn signs_after_a_word_tell_titles_apart() {
+    let (_tmp, state, dir) = setup("bib-match-signs");
+    let plus = add(&state, "journalArticle", "Smith, John", json!({"title": "Learning C++", "date": "2024"}));
+    let done = add(&state, "journalArticle", "Reed, Ann", json!({"title": "Notes on F#", "date": "2020", "DOI": "10.5555/fs"}));
+    let cells = add(&state, "journalArticle", "Hale, Iris", json!({"title": "Counting CD4<sup>+</sup> cells", "date": "2021"}));
+    let salt = add(&state, "journalArticle", "Vance, Noor", json!({"title": "Trust + turnout in panels", "date": "2022"}));
+    let (out, _) = with_refs(&state, &dir, &[
+        ("smith2024", "Smith, J. Learning C#[J]. Example Journal, 2024."),
+        ("c-plain", "Smith, J. (2024). Learning C. Example Journal."),
+        ("c-sharp", "Smith, J. (2024). Learning C#. Example Journal."),
+        ("c-plus", "Smith, J. Learning C++[J]. Example Journal, 2024."),
+        ("c-plus-apa", "Smith, J. (2024). Learning C++. Example Journal."),
+        ("c-plus-wide", "Smith, J. Learning C＋＋[J]. Example Journal, 2024."),
+        ("same-doi", "Reed, A. (2020). Notes on F. https://doi.org/10.5555/fs"),
+        ("cells", "Hale I. Counting CD4+ cells. Example Journal. 2021."),
+        // 两边空着的加号只是「和」
+        ("salt", "Vance, N. Trust & turnout in panels[J]. Example Journal, 2022."),
+    ]);
+    assert_eq!(matched(&out), [("c-plus", plus), ("c-plus-apa", plus), ("c-plus-wide", plus), ("same-doi", done), ("cells", cells), ("salt", salt)], "{:?}", out.unmatched);
+    assert_eq!(unmatched(&out), ["smith2024", "c-plain", "c-sharp"]);
+    assert!(out.unmatched[0].reason.contains("《Learning C++》"), "{:?}", out.unmatched);
+    assert!(noticed(&out, "same-doi", "不完全一样"), "{:?}", out.notices);
+    // 两种都在库里：各对各的
+    let sharp = add(&state, "journalArticle", "Smith, John", json!({"title": "Learning C#", "date": "2024"}));
+    let (out, _) = with_refs(&state, &dir, &[("smith2024", "Smith, J. Learning C#[J]. Example Journal, 2024."), ("x", "Smith, J. Learning C++[J]. Example Journal, 2024.")]);
+    assert_eq!(matched(&out), [("smith2024", sharp), ("x", plus)], "{:?}", out.unmatched);
+}
+
 #[test]
 fn a_merged_item_gives_way_to_the_one_kept() {
     let (_tmp, state, dir) = setup("bib-match-merged");
