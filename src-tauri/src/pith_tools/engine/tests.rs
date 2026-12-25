@@ -53,6 +53,9 @@ fn reads_and_saves_respect_real_paths_and_studio_zones() {
     for folder in ["Projects", "Sources", "Reports"] {
         assert!(check_save_path(&home, &root, &root.join(folder).join("new.txt"), true).is_ok());
     }
+    for (path, cloud, ok) in [("rounds/cnki-1", true, false), ("rounds/cnki-1", false, true), ("images", true, true)] {
+        assert_eq!(check_save_path(&home, &root, &root.join("Reports/稿").join(path).join("marked.json"), cloud).is_ok(), ok);
+    }
 }
 
 #[test]

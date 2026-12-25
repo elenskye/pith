@@ -622,6 +622,10 @@ fn check_save_path(home: &Path, root: &Path, path: &Path, cloud: bool) -> Result
     if cloud && !["Projects", "Sources", "Reports"].contains(&top) {
         return Err("云端只能存到 Studio 的 Projects、Sources 或 Reports。".into());
     }
+    // 送检轮次里云端只经 pith_report_write 写记录：多一份 marked.json，核对就成了摆设
+    if cloud && top == "Reports" && relative.iter().skip(2).any(|name| name.eq_ignore_ascii_case("rounds")) {
+        return Err("云端不能往送检轮次（rounds/）里另存。".into());
+    }
     Ok(())
 }
 
