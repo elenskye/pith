@@ -172,12 +172,18 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
                 mark @ ("[" | "![") => open.push((span.start, mark == "![")),
                 "]" => {
                     let rest = &md[span.end..];
-                    if let Some((at, true)) = open.pop()
-                        && (rest.starts_with('(') || rest.starts_with('[') && !rest.starts_with("[^") && !rest.starts_with("[@"))
-                    {
+                    // 链接只认后面真是地址的：`[甲[^1]](见下)` 是普通的字
+                    let address = || rest.strip_prefix('(').and_then(|rest| rest.split_once(')'))
+                        .is_some_and(|(to, _)| to.contains("://") || to.starts_with('#') || to.starts_with("mailto:"));
+                    let found = match open.pop() {
+                        Some((at, true)) if rest.starts_with('(') || rest.starts_with('[') && !rest.starts_with("[^") && !rest.starts_with("[@") => Some((at, "image", "图题")),
+                        Some((at, false)) if address() => Some((at, "layout", "链接的文字")),
+                        _ => None,
+                    };
+                    if let Some((at, kind, place)) = found {
                         for note in notes.split_off(notes.partition_point(|note| note.start < at)) {
-                            problems.push(Problem::new(file, line_at(md, note.start), "image",
-                                format!("图题里挂不了脚注 {}，移到正文里。", masked.raw(note.clone()))));
+                            problems.push(Problem::new(file, line_at(md, note.start), kind,
+                                format!("{place}里挂不了脚注 {}，{}。", masked.raw(note.clone()), if kind == "image" { "移到正文里" } else { "挪到链接后面" })));
                         }
                     }
                 }

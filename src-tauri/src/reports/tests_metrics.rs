@@ -395,10 +395,14 @@ fn a_footnote_in_any_caption_is_sent_back() {
         assert!(found.len() == expected.len() && found.iter().zip(expected).all(|((line, kind, message), (at, note))|
             line == at && *kind == "image" && message.contains("挂不了脚注") && message.contains(note)), "{body}\n{found:#?}");
     }
-    for body in ["![图注][img]\n\n正文[^a]，见[链接](https://example.org)[^b]。", "真的![见注[^a]]，再看[链接](https://example.org)。", "真的![见注[^a]][^b]"] {
+    for body in ["![图注][img]\n\n正文[^a]，见[链接](https://example.org)[^b]。", "真的![见注[^a]]，再看[链接](https://example.org)。", "真的![见注[^a]][^b]", "数组[甲[^a]](见下)"] {
         write(body);
         run(&studio);
     }
+    // 链接的文字也一样，整条链接会变成一串字
+    write("前文。\n\n见[说明[^a]](https://example.org)[^b]。");
+    let found: Vec<_> = problems(&studio, TEMPLATE).into_iter().map(|p| (p.line, p.kind, p.message)).collect();
+    assert!(found.len() == 1 && found[0].0 == 3 && found[0].1 == "layout" && found[0].2.contains("链接的文字里挂不了脚注 [^a]"), "{found:#?}");
 }
 
 /// 图题里有占位符、引用时，旁边的实体照样是那个字
