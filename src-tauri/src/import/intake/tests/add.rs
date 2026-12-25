@@ -512,7 +512,7 @@ fn only_an_items_own_arxiv_number_counts() {
         t.e.state.with_db(|c| {
             c.execute("DELETE FROM item_fields WHERE item_id = ?1", [id]).map_err(err)?;
             c.execute("INSERT INTO item_fields (item_id, field, value) VALUES (?1, ?2, ?3)", params![id, field, value]).map_err(err)?;
-            by_ids(c, &Found { arxiv: Some("2101.00001".into()), ..Default::default() })
+            by_ids(c, &Found { arxiv: Some("2101.00001".into()), ..Default::default() }, &[])
         }).unwrap().is_some()
     };
     for (field, value, same) in [
@@ -535,7 +535,7 @@ fn only_an_items_own_arxiv_number_counts() {
     for value in ["hep-th/9901001", "hep-th/9901001v2", "arXiv:hep-th/9901001"] {
         let got = t.e.state.with_db(|c| {
             c.execute("UPDATE item_fields SET field = 'archiveID', value = ?2 WHERE item_id = ?1", params![id, value]).map_err(err)?;
-            by_ids(c, &Found { arxiv: Some("hep-th/9901001".into()), ..Default::default() })
+            by_ids(c, &Found { arxiv: Some("hep-th/9901001".into()), ..Default::default() }, &[])
         });
         assert_eq!(got.unwrap(), Some(id), "{value}");
     }
@@ -592,6 +592,8 @@ fn numbers_are_read_exactly() {
     for (input, kind, id) in [
         ("https://DOI.ORG/10.5555/rl.test.1?utm_source=x#top", "doi", Some(DOI)),
         ("ＤＯＩ：１０．５５５５／ｒｌ．ｔｅｓｔ．１", "doi", Some(DOI)),
+        ("DOI: https://doi.org/10.5555/rl.test.1", "doi", Some(DOI)),
+        ("https://doi.org/10.5555/sample(2024)", "doi", Some("10.5555/sample(2024)")),
         ("10.5555/rl.test.1。", "doi", Some(DOI)),
         ("10.5555/rl.test.1.", "doi", Some(DOI)),
         ("arXiv:2101.00001V2", "arxiv", Some("2101.00001")),
@@ -623,7 +625,7 @@ fn numbers_are_read_exactly() {
 /// 比网址：查询参数末尾的斜杠是参数的一部分，默认端口不算
 #[test]
 fn urls_are_compared_without_losing_the_query() {
-    let key = |u: &str| add::url_key(u).unwrap();
+    let key = |u: &str| url_key(u).unwrap();
     assert_eq!(key("http://a.example.invalid:80/x/#p"), key("https://a.example.invalid:443/x"));
     assert_ne!(key("https://a.example.invalid/x?u=/a/"), key("https://a.example.invalid/x?u=/a"));
     assert_ne!(key("https://a.example.invalid:8443/x"), key("https://a.example.invalid/x"));

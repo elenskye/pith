@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::common::err;
@@ -13,16 +13,25 @@ use crate::gateway::{Message, Model, Request, SystemBlock};
 
 const FIRST_PAGE_CHARS: usize = 3000;
 
+/// 去掉句末的标点、引号和配不上对的收尾括号；配得上的是它自己的（`10.5555/a(2024)`）
+pub fn trim_tail(s: &str) -> &str {
+    let mut s = s;
+    while let Some(last) = s.chars().next_back() {
+        let open = match last { ')' => '(', ']' => '[', '}' => '{', '>' => '<', '）' => '（', '》' => '《', '】' => '【', '」' => '「', _ => last };
+        let loose = open != last && s.matches(open).count() < s.matches(last).count();
+        if !loose && !".,;:'\"。，；：、”’".contains(last) {
+            break;
+        }
+        s = &s[..s.len() - last.len_utf8()];
+    }
+    s
+}
+
 /// 字里的第一个 DOI（去掉句末的标点、括号）
 pub fn find_doi(text: &str) -> Option<String> {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)\b10\.\d{4,9}/[^\s"'<>，。；（）、]+"#).expect("DOI 的正则"));
-    let m = RE.find(text)?;
-    let mut d = m.as_str().trim_end_matches(['.', ',', ';', ':', ')', ']', '}', '>']).to_string();
-    // 括号配不上的收尾括号去掉（「(doi: 10.1/x)」）
-    while d.ends_with(')') && d.matches('(').count() < d.matches(')').count() {
-        d.pop();
-    }
-    (d.len() > 7).then_some(d)
+    let d = trim_tail(RE.find(text)?.as_str());
+    (d.len() > 7).then(|| d.to_string())
 }
 
 /// 现读第一、二页（后台还没读到时；扫描页本机识别第一页）
@@ -157,6 +166,9 @@ pub fn meta_of_json(reply: &str) -> Option<Meta> {
     Some(Meta { item_type, fields, creators })
 }
 
-pub fn item_by_doi(c: &Connection, doi: &str) -> Result<Option<i64>, String> {
-    c.query_row("SELECT id FROM items WHERE deleted_at IS NULL AND lower(doi) = ?1 ORDER BY id LIMIT 1", [doi.trim().to_lowercase()], |r| r.get(0)).optional().map_err(err)
+/// 这个 DOI 的条目（不在回收站）；`skip` 里的不算
+pub fn item_by_doi(c: &Connection, doi: &str, skip: &[i64]) -> Result<Option<i64>, String> {
+    let mut st = c.prepare_cached("SELECT id FROM items WHERE deleted_at IS NULL AND lower(doi) = ?1 ORDER BY id").map_err(err)?;
+    let ids: Vec<i64> = st.query_map([doi.trim().to_lowercase()], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    Ok(ids.into_iter().find(|i| !skip.contains(i)))
 }

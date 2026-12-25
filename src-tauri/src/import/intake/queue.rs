@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::common::{Tx, err, new_uid};
@@ -11,8 +13,8 @@ use crate::import::commands::percent_decode;
 use crate::metadata::net;
 use crate::text;
 
-use super::identify::find_doi;
-use super::{EXTENSIONS, Found, Got, MAX_BYTES, QUEUED, SKIPPED, iso};
+use super::identify::{find_doi, trim_tail};
+use super::{EXTENSIONS, Found, Got, MAX_BYTES, QUEUED, SKIPPED, arxiv_of, iso, url_key};
 
 // ---------------- 进队列 ----------------
 
@@ -165,8 +167,8 @@ pub fn records_of(name: &str, text: &str) -> Result<Vec<NewJob>, String> {
             let mut found = Found { record: Some(got), tags: r.tags.clone(), ..Default::default() };
             found.doi = r.fields.get("DOI").and_then(|d| text::normalize_doi(d));
             found.isbn = r.fields.get("ISBN").and_then(|i| text::normalize_isbn(i)).and_then(|i| text::isbn13(&i));
-            let hay = ["extra", "url", "bibtex:eprint", "archiveID"].iter().filter_map(|k| r.fields.get(*k)).cloned().collect::<Vec<_>>().join("\n");
-            found.arxiv = arxiv_in(&hay);
+            let hay = ["extra", "url", "bibtex:eprint"].iter().filter_map(|k| r.fields.get(*k)).cloned().collect::<Vec<_>>().join("\n");
+            found.arxiv = r.fields.get("archiveID").and_then(|a| arxiv_of("archiveID", a)).or_else(|| arxiv_in(&hay));
             NewJob { kind: "record".into(), source: r.raw.clone(), label, found, ..Default::default() }
         })
         .collect())
@@ -285,9 +287,52 @@ pub fn add_text(c: &Connection, input: &str, now: &str) -> Result<Vec<String>, S
     enqueue_all(c, jobs_of_text(input)?, now)
 }
 
-/// 贴的字切成一个个词（空白、逗号、分号、顿号隔开，两头的标点去掉）
-pub fn tokens(t: &str) -> impl Iterator<Item = &str> {
-    t.split(|c: char| c.is_whitespace() || ",，;；、".contains(c)).map(|x| x.trim_matches(|c: char| "。.\"“”'‘’()（）<>《》".contains(c))).filter(|x| !x.is_empty())
+/// 贴的字里的一个：原来的写法，和它是哪个编号、网址（[`id_of`]）；认不出的是 `None`
+pub type Piece = (String, Option<(&'static str, String)>);
+
+/// 贴的字切成一个个。编号、网址里可以有逗号、分号、括号：空白隔开的一串先整个当一个，后面接着的又是一个编号、网址才切开
+pub fn pieces(input: &str) -> Vec<Piece> {
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)(^|[\s,，;；、(（])(doi|arxiv|isbn)(?:-1[03])?(?:[ \t]*[:：][ \t]*|[ \t]+)").unwrap());
+    let mut out = Vec::new();
+    let mut add = |s: &str| {
+        let s = trim_tail(s.trim_start_matches(|c: char| ",，;；、。\"“'‘(（[【<《「".contains(c)));
+        // 「DOI: https://doi.org/…」
+        let s = s.split_once(':').filter(|(label, link)| ["doi", "arxiv"].iter().any(|p| label.eq_ignore_ascii_case(p)) && link.starts_with("http")).map_or(s, |(_, link)| link);
+        if !s.is_empty() {
+            out.push((s.to_string(), id_of(s)));
+        }
+    };
+    // 「arXiv: 2101.00001」：前缀和号连成一个
+    for line in LABEL.replace_all(input, "$1$2:").lines() {
+        // ISBN 中间可以有空格
+        let joined: String = trim_tail(line.trim()).split([' ', '\t']).collect();
+        if matches!(id_of(&joined), Some(("isbn", _))) {
+            add(&joined);
+            continue;
+        }
+        for chunk in line.split_whitespace() {
+            let mut from = 0;
+            for (at, mark) in chunk.match_indices([',', '，', ';', '；', '、']) {
+                let next = &chunk[at + mark.len()..];
+                let one = trim_tail(next.split([',', '，', ';', '；', '、']).next().unwrap_or_default());
+                let web = |s: &str| s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("http")) && s.contains("://");
+                // 网址的查询串里常列着几个号：后面还是网址、或用全角标点隔开的才算完
+                if web(next) || ((!web(&chunk[from..at]) || !mark.is_ascii()) && (id_of(one).is_some() || id_like(one))) {
+                    add(&chunk[from..at]);
+                    from = at + mark.len();
+                }
+            }
+            add(&chunk[from..]);
+        }
+    }
+    out
+}
+
+/// 看样子是个编号，只是写错了（校验位不对的 ISBN、多了数字的 arXiv 号）
+fn id_like(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    let labelled = ["doi", "arxiv", "isbn"].iter().filter_map(|p| low.strip_prefix(p)).any(|rest| rest.trim_start_matches(':').starts_with(|c: char| c.is_ascii_digit()));
+    labelled || (low.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | 'x')) && text::normalize_isbn(&low).is_some())
 }
 
 /// 一个词是哪种标识：（`doi` / `arxiv` / `isbn` / `url`, 归一的号或原样的网址）
@@ -320,21 +365,31 @@ pub fn id_of(tok: &str) -> Option<(&'static str, String)> {
     crate::metadata::isbn_checked(isbn).map(|i| ("isbn", i))
 }
 
+/// 贴的字最多多长、最多几个编号：再多的多半不是贴来入库的
+const MAX_TEXT: usize = 2_000_000;
+const MAX_PIECES: usize = 200;
+
+/// 贴的字 → 要进队列的几行。随手贴的话、混着别的字的一条都不收（交回空的）；写错了的编号跳过，全是写错的才报
 pub fn jobs_of_text(input: &str) -> Result<Vec<NewJob>, String> {
     let t = input.trim();
-    if t.is_empty() {
-        return Err("没有贴东西。".into());
+    if t.chars().count() > MAX_TEXT {
+        return Ok(Vec::new());
     }
     if let Some(f) = crate::import::formats::detect_format("", t)
         && f != crate::import::formats::Format::CslJson
     {
         return records_of("贴的", t);
     }
+    let pieces = pieces(t);
+    if pieces.is_empty() || pieces.len() > MAX_PIECES || pieces.iter().any(|(s, id)| id.is_none() && !id_like(s)) {
+        return Ok(Vec::new());
+    }
     let mut out: Vec<NewJob> = Vec::new();
     let mut seen = HashSet::new();
-    for tok in tokens(t) {
-        if let Some((kind, id)) = id_of(tok)
-            && seen.insert(format!("{kind}:{}", id.to_lowercase()))
+    for (_, id) in pieces {
+        // 编号不分大小写；网址只有主机名不分
+        if let Some((kind, id)) = id
+            && seen.insert((kind, if kind == "url" { url_key(&id).unwrap_or_else(|| id.clone()) } else { id.to_lowercase() }))
         {
             let mut found = Found::default();
             match kind {

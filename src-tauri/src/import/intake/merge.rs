@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 
-use super::{Found, Got};
+use super::{Found, Got, arxiv_of};
 use crate::common::err;
 use crate::edit::{self, By, CreatorInput, ItemPatch};
 use crate::search::DocRef;
@@ -50,6 +50,31 @@ pub(super) fn merge_into(c: &Connection, item: i64, f: &Found, fill_only: bool, 
     if let Some(i) = &f.isbn {
         ids.fields.insert("ISBN".into(), i.clone());
     }
+    let mut refs = Vec::new();
+    let srcs = edit::sources(c, item)?;
+    let user_any = srcs.values().any(|(s, _)| s == By::USER);
+    let mut ty: String = c.query_row("SELECT item_type FROM items WHERE id = ?1", [item], |r| r.get(0)).map_err(err)?;
+    // 自己建的条目：查到的类型更准就换（站主改过的条目、记录给了类型的不换）
+    if !fill_only
+        && !user_any
+        && f.record.is_none()
+        && let Some(l) = f.lookup.as_ref().filter(|l| !l.item_type.is_empty() && l.item_type != ty && l.item_type.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        // 查到是正式发表的：断网时先记的 arXiv 号，新类型没有这一栏（下面看要不要记进「额外」）
+        let gone = srcs.get("archiveID").is_some_and(|(s, _)| s == By::FILE).then(|| ("archiveID".to_string(), String::new()));
+        refs.extend(edit::item_update_by(c, item, &ItemPatch { item_type: Some(l.item_type.clone()), fields: gone.into_iter().collect(), ..Default::default() }, &By::of(By::LOOKUP, l.detail.as_deref()))?);
+        ty = l.item_type.clone();
+    }
+    let cur = crate::fields::load(c, item)?;
+    // arXiv 号：预印本有自己的栏；别的类型没有，条目和各来源都没写着它才记进「额外」
+    if let Some(a) = &f.arxiv {
+        let said = |fields: &BTreeMap<String, String>| ["archiveID", "extra", "url"].iter().any(|k| fields.get(*k).and_then(|v| arxiv_of(k, v)).is_some_and(|x| x.eq_ignore_ascii_case(a)));
+        if ty == "preprint" {
+            ids.fields.insert("archiveID".into(), format!("arXiv:{a}"));
+        } else if ![Some(&cur), f.file.as_ref().map(|g| &g.fields), f.lookup.as_ref().map(|g| &g.fields), f.record.as_ref().map(|g| &g.fields)].into_iter().flatten().any(said) {
+            ids.fields.insert("extra".into(), format!("arXiv: {a}"));
+        }
+    }
     let user_title = f.user_title.as_ref().map(|t| Got { fields: BTreeMap::from([("title".to_string(), t.clone())]), ..Default::default() });
     let named = fallback.map(|t| Got { fields: BTreeMap::from([("title".to_string(), t.to_string())]), ..Default::default() });
     let layers: Vec<(&Got, By)> = [
@@ -65,20 +90,6 @@ pub(super) fn merge_into(c: &Connection, item: i64, f: &Found, fill_only: bool, 
     .into_iter()
     .filter_map(|(g, b)| g.map(|g| (g, b)))
     .collect();
-    let mut refs = Vec::new();
-    let srcs = edit::sources(c, item)?;
-    let user_any = srcs.values().any(|(s, _)| s == By::USER);
-    let mut ty: String = c.query_row("SELECT item_type FROM items WHERE id = ?1", [item], |r| r.get(0)).map_err(err)?;
-    // 自己建的条目：查到的类型更准就换（站主改过的条目、记录给了类型的不换）
-    if !fill_only
-        && !user_any
-        && f.record.is_none()
-        && let Some(l) = f.lookup.as_ref().filter(|l| !l.item_type.is_empty() && l.item_type != ty && l.item_type.bytes().all(|b| b.is_ascii_alphanumeric()))
-    {
-        refs.extend(edit::item_update_by(c, item, &ItemPatch { item_type: Some(l.item_type.clone()), ..Default::default() }, &By::of(By::LOOKUP, l.detail.as_deref()))?);
-        ty = l.item_type.clone();
-    }
-    let cur = crate::fields::load(c, item)?;
     // 每个字段要的值：来源越高越优先（同级后来的换掉先来的）
     let mut want: BTreeMap<String, (String, By)> = BTreeMap::new();
     for (g, by) in &layers {

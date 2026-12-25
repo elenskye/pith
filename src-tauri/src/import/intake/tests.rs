@@ -2326,3 +2326,184 @@ fn a_paid_search_that_was_offline_is_tried_again_later() {
     assert_eq!((e.oa_searches(), e.web_searches(), e.asked.load(Ordering::SeqCst)), (1, 1, 1), "OpenAlex 搜过的不再搜");
     assert_eq!(r.note, None);
 }
+
+/// 贴的字 →（种类, 归一的号或原样的网址）
+fn pasted(s: &str) -> Vec<(String, String)> {
+    jobs_of_text(s).unwrap().into_iter().map(|j| (j.kind, j.source)).collect()
+}
+
+/// DOI、网址自己带的括号、逗号、分号留着，外面包的、句末的去掉；一行几个的照样分开
+#[test]
+fn pasted_numbers_and_links_keep_their_own_punctuation() {
+    const OLD: &str = "10.1002/(SICI)1097-0258(19980815)17:15<1661::AID-SIM968>3.0.CO;2-2";
+    for (input, want) in [
+        ("https://doi.org/10.5555/sample(2024)", vec![("doi", "10.5555/sample(2024)")]),
+        ("https://journal.example.org/article/10.5555/sample(2024)", vec![("url", "https://journal.example.org/article/10.5555/sample(2024)")]),
+        ("https://example.org/Study_(2024)", vec![("url", "https://example.org/Study_(2024)")]),
+        ("(https://example.org/Study_(2024)).", vec![("url", "https://example.org/Study_(2024)")]),
+        ("（10.5555/a）", vec![("doi", "10.5555/a")]),
+        ("<https://example.org/a>，", vec![("url", "https://example.org/a")]),
+        ("“10.5555/a.”", vec![("doi", "10.5555/a")]),
+        ("https://example.org/a,b", vec![("url", "https://example.org/a,b")]),
+        ("https://example.org/甲、乙", vec![("url", "https://example.org/甲、乙")]),
+        ("https://example.org/q?ids=2101.00001,2101.00002", vec![("url", "https://example.org/q?ids=2101.00001,2101.00002")]),
+        (OLD, vec![("doi", OLD)]),
+        ("https://example.org/a,b,https://example.org/c;d", vec![("url", "https://example.org/a,b"), ("url", "https://example.org/c;d")]),
+        ("10.5555/a,10.5555/b；2101.00001", vec![("doi", "10.5555/a"), ("doi", "10.5555/b"), ("arxiv", "2101.00001")]),
+        ("https://example.org/a, 10.5555/b", vec![("url", "https://example.org/a"), ("doi", "10.5555/b")]),
+        ("doi: 10.5555/a\narXiv: 2101.00001v2\nISBN 978-0-262-03561-3", vec![("doi", "10.5555/a"), ("arxiv", "2101.00001"), ("isbn", "9780262035613")]),
+        ("DOI: https://doi.org/10.5555/a", vec![("doi", "10.5555/a")]),
+        ("arXiv：https://arxiv.org/abs/2101.00001v2", vec![("arxiv", "2101.00001")]),
+        ("ISBN 978 0 262 03561 3", vec![("isbn", "9780262035613")]),
+        ("https://example.org/doi\nhttps://example.org/arxiv https://example.org/x", vec![("url", "https://example.org/doi"), ("url", "https://example.org/arxiv"), ("url", "https://example.org/x")]),
+    ] {
+        let want: Vec<(String, String)> = want.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        assert_eq!(pasted(input), want, "{input}");
+    }
+    let j = &jobs_of_text("https://journal.example.org/article/10.5555/sample(2024)").unwrap()[0];
+    assert_eq!(ids_of_url(&j.source).0.as_deref(), Some("10.5555/sample(2024)"));
+}
+
+/// 同一批里：路径、查询串大小写不同的是两页；主机名、DOI 不分大小写
+#[test]
+fn a_batch_only_drops_real_repeats() {
+    let n = |s: &str| pasted(s).len();
+    assert_eq!(n("https://example.org/Trial\nhttps://example.org/trial"), 2);
+    assert_eq!(n("https://example.org/x?id=Ab\nhttps://example.org/x?id=aB"), 2);
+    assert_eq!(n("https://Example.org/Trial\nhttp://example.ORG/Trial/"), 1);
+    assert_eq!(n("10.5555/ABC\nhttps://doi.org/10.5555/abc"), 1);
+}
+
+/// 随手贴的话、混着别的字的一条都不进；全是编号、只是写错了的才报
+#[test]
+fn pasted_prose_does_not_go_in() {
+    for s in ["这篇文章很好 10.5555/xyz", "hello world", "12345", "[1, 2]", "见 https://example.org/a 这一页"] {
+        assert_eq!(pasted(s), [], "{s}");
+    }
+    assert_eq!(pasted(&"10.5555/a ".repeat(201)), []);
+    assert!(jobs_of_text("9780262035614").is_err());
+    assert_eq!(pasted("9780262035614\n10.5555/a"), [("doi".to_string(), "10.5555/a".to_string())]);
+}
+
+/// 认不出题名的那一行：写上题名
+fn give_title(e: &Env, uid: &str, title: &str) {
+    assert_eq!((e.row(uid).status.as_str(), e.row(uid).reason.as_deref()), (NEEDS_YOU, Some("unrecognized")));
+    let a: Answer = serde_json::from_value(json!({ "items": [{ "other": title }] })).unwrap();
+    e.state.with_db(|c| answer(c, uid, &a, &text::now_iso())).unwrap();
+    e.drain();
+}
+
+#[test]
+fn the_same_page_pasted_again_is_not_added_twice() {
+    let e = env("intake-url-twice");
+    let url = "https://example.org/paper/42";
+    // 都还在等题名：先写进去的算数，后面的并进它
+    let (first, early) = (e.text(url), e.text(url));
+    e.drain();
+    give_title(&e, &first[0], "Panels and trust");
+    give_title(&e, &early[0], "Panels and trust");
+    let id = e.row(&first[0]).item_id.unwrap();
+    // 写法差一点的也是同一页；路径不同的不是
+    let again = e.text("http://EXAMPLE.org/paper/42/#top");
+    let other = e.text("https://example.org/Paper/42");
+    e.drain();
+    for uid in [&early[0], &again[0]] {
+        assert_eq!((e.row(uid).status.as_str(), e.row(uid).item_id), (DONE, Some(id)));
+    }
+    assert_eq!(e.row(&other[0]).status, NEEDS_YOU);
+    assert_eq!(e.items(), vec![id]);
+}
+
+/// 没联网查：贴的 arXiv 号写进条目，换个版本号再贴认得出
+#[test]
+fn an_arxiv_number_is_kept_without_a_lookup() {
+    let e = env("intake-arxiv-kept");
+    let first = e.text("arXiv:2101.00001v2");
+    e.drain();
+    give_title(&e, &first[0], "Political efficacy revisited");
+    let id = e.row(&first[0]).item_id.unwrap();
+    assert_eq!((e.item(id).item_type.as_str(), e.field(id, "archiveID").as_deref()), ("preprint", Some("arXiv:2101.00001")));
+    let again = e.text("2101.00001v3");
+    e.drain();
+    assert_eq!((e.row(&again[0]).status.as_str(), e.row(&again[0]).item_id), (DONE, Some(id)));
+    // 文件名是 arXiv 号、读出来是期刊论文的：没有预印本的栏，记在「额外」
+    *e.page.lock().unwrap() = "A Quiet Valley\nJane Doe".into();
+    *e.reply.lock().unwrap() = Some(model_json("A Quiet Valley"));
+    let pdf = e.add(&[&e.pdf("2102.00002v1.pdf", &["A Quiet Valley"])]);
+    e.drain();
+    let id = e.row(&pdf[0]).item_id.unwrap();
+    assert_eq!((e.item(id).item_type.as_str(), e.field(id, "extra").as_deref()), ("journalArticle", Some("arXiv: 2102.00002")));
+    let again = e.text("2102.00002");
+    e.drain();
+    assert_eq!(e.row(&again[0]).item_id, Some(id));
+    assert_eq!(e.items().len(), 2);
+}
+
+/// 断网先入库的，回头查到的 DOI 已经在另一条上：问合不合，不悄悄留两条一样的
+#[test]
+fn a_late_lookup_that_finds_another_item_asks() {
+    for merge in [true, false] {
+        let e = env(&format!("intake-late-dup-{merge}"));
+        e.lookups(true);
+        e.fake.offline.store(true, Ordering::SeqCst);
+        let uid = e.text("arXiv:2101.00001");
+        let t0 = now_secs();
+        e.drain_at(t0);
+        let own = e.row(&uid[0]).item_id.expect("条目先进库");
+        // 等着的时候站主加了标签，别的入口加了正式发表的那篇
+        let other = e.state.with_db(|c| {
+            edit::tags_add(c, &[edit::Target::item(own)], "要读")?;
+            let id = edit::item_create(c, "journalArticle", None)?;
+            edit::items_set_field(c, &[id], "title", TITLE)?;
+            edit::items_set_field(c, &[id], "DOI", DOI)?;
+            Ok(id)
+        }).unwrap();
+        e.fake.offline.store(false, Ordering::SeqCst);
+        e.fake.on("https://export.arxiv.org/api/query?id_list=2101.00001", &arxiv_atom(), "https://export.arxiv.org/api/query?id_list=2101.00001");
+        e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+        e.drain_at(t0 + 3600);
+        let r = e.row(&uid[0]);
+        assert_eq!((r.status.as_str(), r.reason.as_deref(), r.item_id), (NEEDS_YOU, Some("duplicate"), Some(own)), "{r:?}");
+        assert_eq!(e.field(own, "DOI"), None, "没点头之前不动");
+        let card = e.state.with_db(|c| card(c, &uid[0])).unwrap();
+        let key = format!("merge:{other}");
+        assert_eq!(card.changes.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [key.as_str()]);
+        let a = Answer { kind: "change".into(), checked: if merge { vec![key] } else { vec![] }, ..Default::default() };
+        e.state.with_db(|c| answer(c, &uid[0], &a, &text::now_iso())).unwrap();
+        e.drain_at(t0 + 3600);
+        let r = e.row(&uid[0]);
+        assert_eq!(r.status, DONE, "{r:?}");
+        if merge {
+            assert_eq!((e.items(), r.item_id), (vec![other], Some(other)));
+            assert_eq!(e.item(other).tags.len(), 1, "站主加的带过来");
+            assert_eq!(e.field(other, "volume").as_deref(), Some("36"));
+        } else {
+            assert_eq!((e.items(), r.item_id), (vec![own, other], Some(own)));
+            assert_eq!(e.field(own, "DOI").as_deref(), Some(DOI));
+            // 成了期刊论文：预印本的栏不留，号还在网址里
+            assert_eq!((e.item(own).item_type.as_str(), e.field(own, "archiveID").filter(|v| !v.is_empty())), ("journalArticle", None));
+            assert_eq!(e.state.with_db(|c| by_ids(c, &Found { arxiv: Some("2101.00001".into()), ..Default::default() }, &[])).unwrap(), Some(own));
+        }
+    }
+}
+
+/// 导出的 .bib 再贴回来：没有网址的预印本按 arXiv 号认出是同一篇
+#[test]
+fn a_preprint_without_a_link_is_recognised_from_bibtex() {
+    let e = env("intake-bib-preprint");
+    let id = e.state.with_db(|c| {
+        let id = edit::item_create(c, "preprint", None)?;
+        edit::item_update(c, id, &serde_json::from_value(json!({ "fields": { "title": TITLE, "repository": "arXiv", "archiveID": "arXiv:2101.00001" } })).unwrap())?;
+        Ok(id)
+    }).unwrap();
+    let bib = e.state.with_db(|c| crate::bibtex::export(c, &[id])).unwrap();
+    // 现在的写法，和以前只写 howpublished 的（旧式的号不带「arXiv」也认）
+    let old = "@misc{h, title = {A Quiet Valley}, howpublished = {hep-th/9901001}, publisher = {arXiv}, pithtype = {preprint}}";
+    assert_eq!(jobs_of_text(old).unwrap()[0].found.arxiv.as_deref(), Some("hep-th/9901001"));
+    for (i, text) in [bib, format!("@misc{{old, title = {{{TITLE}}}, howpublished = {{arXiv:2101.00001}}, publisher = {{arXiv}}}}")].iter().enumerate() {
+        let uid = e.text(text);
+        e.drain();
+        assert_eq!((e.row(&uid[0]).status.as_str(), e.row(&uid[0]).item_id), (DONE, Some(id)), "{i} {text}");
+    }
+    assert_eq!(e.items(), vec![id]);
+}

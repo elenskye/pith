@@ -9,7 +9,7 @@ import { api, type AskAnswer, type ChangeAnswer, type IntakeRow } from "@/shared
 import { useNav } from "@/app/nav";
 import { ChangePanel } from "@/chat/ChangePanel";
 import { AskPanel } from "@/chat/AskPanel";
-import { MAX_UPLOAD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, searching, shownRows, stuck, walkEntries, type EntryLike, type LocalRow, type ShownRow } from "./intake";
+import { MAX_UPLOAD, acceptName, capRows, dotOf, markSeen, mergeOrder, needsPoll, nextTick, searching, shownRows, stuck, walkEntries, type EntryLike, type LocalRow, type ShownRow } from "./intake";
 import { composing } from "@/shared/ime";
 
 let localSeq = 0;
@@ -95,11 +95,9 @@ export function useIntake(): Intake {
   );
 
   const addText = useCallback(
-    async (raw: string) => {
-      const text = intakeText(raw);
-      if (!text) return false;
+    async (text: string) => {
       try {
-        await api.intakeAdd({ text });
+        if (!(await api.intakeAdd({ text })).length) return false;
       } catch (e) {
         nav.say(String(e));
       }
@@ -203,7 +201,7 @@ export function useIntakeDrop(intake: Intake) {
   };
 }
 
-/** 在文献库按 ⌘V：输入框里有焦点、开着弹窗、在读 PDF 时不抢；贴的是文件就送文件，是字就看像不像标识 */
+/** 在文献库按 ⌘V：输入框里有焦点、开着弹窗、在读 PDF 时不抢；贴的是文件就送文件，是字就交给后端认，不像标识的一行都不进 */
 export function useIntakePaste({ upload, addText }: Intake) {
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -218,10 +216,7 @@ export function useIntakePaste({ upload, addText }: Intake) {
         return;
       }
       const text = e.clipboardData?.getData("text/plain") ?? "";
-      if (intakeText(text)) {
-        e.preventDefault();
-        void addText(text);
-      }
+      if (text.trim()) void addText(text);
     };
     document.addEventListener("paste", onPaste);
     return () => document.removeEventListener("paste", onPaste);

@@ -26,7 +26,7 @@ fn rows(state: &AppState, uids: &[String]) -> Result<Vec<IntakeRow>, String> {
     state.with_db(|c| uids.iter().map(|u| intake::row(c, u)).collect())
 }
 
-/// 拖进来的文件 / 文件夹（`paths`）、贴的 BibTeX / RIS / 标识（`text`）
+/// 拖进来的文件 / 文件夹（`paths`）、贴的 BibTeX / RIS / 标识（`text`）。贴的字不像能入库的：一行都不进，交回空的
 #[tauri::command(async)]
 pub fn intake_add(app: AppHandle, state: State<AppState>, paths: Option<Vec<String>>, text: Option<String>) -> Result<Vec<IntakeRow>, String> {
     let home = home(&app)?;
@@ -38,11 +38,12 @@ pub fn intake_add(app: AppHandle, state: State<AppState>, paths: Option<Vec<Stri
         let jobs = intake::jobs_of_paths(&p, &home, &state.paths.root, &studio)?;
         uids.extend(state.with_db(|c| intake::enqueue_all(c, jobs, &now))?);
     }
+    let pasted = text.is_some();
     if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
         uids.extend(state.with_db(|c| intake::add_text(c, &t, &now))?);
     }
     if uids.is_empty() {
-        return Err("没有能收的东西。".into());
+        return if pasted { Ok(Vec::new()) } else { Err("没有能收的东西。".into()) };
     }
     changed(&app, &state);
     rows(&state, &uids)

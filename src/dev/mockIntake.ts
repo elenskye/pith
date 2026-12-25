@@ -119,20 +119,19 @@ function seedIntake() {
   wake();
 }
 
-/** 贴的字：BibTeX、RIS 一条一行；别的一行一个标识 */
+/** 贴的字：BibTeX、RIS 一条一行；别的一行一个标识，有一个不像就都不收（真的规则在 Rust `queue.rs`） */
 function fromText(text: string): MRow[] {
   const bib = [...text.matchAll(/@\w+\s*\{[^,]*,([\s\S]*?)(?=\n@|$)/g)];
   if (bib.length) return bib.map((m, i) => row(`BibTeX · ${i + 1}`, "record", "ok", { title: /title\s*=\s*[{"]([^}"]+)/i.exec(m[1])?.[1] ?? `BibTeX 记录 ${i + 1}`, creator: "", year: /year\s*=\s*[{"]?(\d{4})/i.exec(m[1])?.[1] ?? "" }, { t0: now() + i * 400 }));
   const ris = text.split(/^ER {2}-.*$/m).filter((x) => /^TY {2}- /m.test(x));
   if (ris.length) return ris.map((x, i) => row(`RIS · ${i + 1}`, "record", "ok", { title: /^TI {2}- (.+)$/m.exec(x)?.[1] ?? `RIS 记录 ${i + 1}`, creator: "", year: /^PY {2}- (\d{4})/m.exec(x)?.[1] ?? "" }, { t0: now() + i * 400 }));
-  return text
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((tok, i) => {
-      const kind = /^https?:/i.test(tok) ? "url" : /10\.\d+\//.test(tok) ? "doi" : /arxiv|^\d{4}\.\d{4,5}/i.test(tok) ? "arxiv" : "isbn";
-      const fail = tok.includes("missing");
-      return row(tok, kind, fail ? "fail" : "ok", { title: kind === "isbn" ? "联网认出的示例图书（合成）" : `联网认出的示例文章（${tok.slice(0, 24)}）`, creator: "Doe", year: "2022" }, { t0: now() + i * 400 });
-    });
+  const toks = text.split(/\s+/).filter(Boolean);
+  if (!toks.every((t) => /^https?:|10\.\d+\/|arxiv|^\d{4}\.\d{4,5}|^[\dxX-]{10,17}$/i.test(t))) return [];
+  return toks.map((tok, i) => {
+    const kind = /^https?:/i.test(tok) ? "url" : /10\.\d+\//.test(tok) ? "doi" : /arxiv|^\d{4}\.\d{4,5}/i.test(tok) ? "arxiv" : "isbn";
+    const fail = tok.includes("missing");
+    return row(tok, kind, fail ? "fail" : "ok", { title: kind === "isbn" ? "联网认出的示例图书（合成）" : `联网认出的示例文章（${tok.slice(0, 24)}）`, creator: "Doe", year: "2022" }, { t0: now() + i * 400 });
+  });
 }
 
 const watches: WatchFolder[] = [

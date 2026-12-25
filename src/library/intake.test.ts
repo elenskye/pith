@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { IntakeRow } from "@/shared/ipc";
-import { DONE_HOLD, FADE, MAX_SHOWN, POLL_AHEAD, SKIP_HOLD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, searching, shownRows, stuck, walkEntries, type EntryLike } from "./intake.ts";
+import { DONE_HOLD, FADE, MAX_SHOWN, POLL_AHEAD, SKIP_HOLD, acceptName, capRows, dotOf, markSeen, mergeOrder, needsPoll, nextTick, searching, shownRows, stuck, walkEntries, type EntryLike } from "./intake.ts";
 
 test("only PDF, BibTeX and RIS; hidden files are skipped", () => {
   assert.equal(acceptName("Smith 2020.pdf"), true);
@@ -42,26 +42,6 @@ test("folders are walked all the way down, in name order, keeping only PDF / bib
   const loose = entry("e.pdf", "e.pdf");
   assert.deepEqual(await walkEntries([dropped, loose]), ["论文/2021/deep/c.ris", "论文/2021/deep/d.PDF", "论文/2021/refs.bib", "论文/a.pdf", "论文/b.pdf", "e.pdf"]);
   assert.equal((await walkEntries([dropped], 2)).length, 2);
-});
-
-test("pasted text goes in only when every token looks like an identifier, a URL or a citation record", () => {
-  assert.equal(intakeText("10.1000/xyz123"), "10.1000/xyz123");
-  assert.equal(intakeText("  https://doi.org/10.1000/abc  "), "https://doi.org/10.1000/abc");
-  assert.equal(intakeText("doi: 10.1000/abc"), "doi:10.1000/abc");
-  assert.equal(intakeText("arXiv: 2101.00001v2"), "arXiv:2101.00001v2");
-  assert.equal(intakeText("2101.00001"), "2101.00001");
-  assert.equal(intakeText("hep-th/9901001"), "hep-th/9901001");
-  assert.equal(intakeText("ISBN 978-7-108-01234-5"), "ISBN:978-7-108-01234-5");
-  assert.equal(intakeText("9780000000002\n10.1000/a, 10.1000/b"), "9780000000002\n10.1000/a\n10.1000/b");
-  const bib = "@article{key,\n  title = {A Title},\n  year = {2020}\n}";
-  assert.equal(intakeText(bib), bib);
-  const ris = "TY  - JOUR\nTI  - A Title\nER  - ";
-  assert.equal(intakeText(ris), ris.trim());
-  // 随手贴的一句话、混着别的字的不进
-  assert.equal(intakeText("这篇文章很好 10.1000/xyz"), null);
-  assert.equal(intakeText("hello world"), null);
-  assert.equal(intakeText("12345"), null);
-  assert.equal(intakeText("   "), null);
 });
 
 const row = (uid: string, status: IntakeRow["status"]): IntakeRow => ({ uid, label: `${uid}.pdf`, kind: "pdf", status, step: "lookup", reason: null, error: null, note: null, itemId: null, title: null, updatedAt: "2026-12-06T08:00:00Z", nextTry: null });

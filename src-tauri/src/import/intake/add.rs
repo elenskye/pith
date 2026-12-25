@@ -14,7 +14,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::merge::merge_into;
-use super::{Found, Got, arxiv_id, by_ids, create, creator_of, dup_key, enrich, fetch, id_of, ids_in, ids_of_url, title_dups, tokens, year_of};
+use super::{Found, Got, arxiv_id, by_ids, by_url, create, creator_of, dup_key, enrich, fetch, ids_in, ids_of_url, pieces, title_dups, url_key, year_of};
 use crate::AppState;
 use crate::common::err;
 use crate::edit::CreatorInput;
@@ -118,11 +118,11 @@ impl Key {
     fn known(&self, c: &Connection) -> Result<Option<i64>, String> {
         for (kind, id) in &self.ids {
             let one = |k: &str| (k == kind).then(|| id.clone());
-            if let Some(i) = by_ids(c, &Found { doi: one("doi"), arxiv: one("arxiv"), isbn: one("isbn"), ..Default::default() })? {
+            if let Some(i) = by_ids(c, &Found { doi: one("doi"), arxiv: one("arxiv"), isbn: one("isbn"), ..Default::default() }, &[])? {
                 return Ok(Some(i));
             }
         }
-        by_url(c, &self.urls)
+        by_url(c, &self.urls, &[])
     }
 }
 
@@ -164,7 +164,9 @@ pub(super) fn identify(input: &str) -> Result<(String, Found, Vec<String>), Stri
     if crate::import::formats::detect_format("", t).is_some() {
         return Err(format!("不收 BibTeX、RIS 原文。{ONLY}"));
     }
-    let mut ids: Vec<_> = tokens(t).filter_map(id_of).collect();
+    let pieces = pieces(t);
+    let alone = pieces.len() == 1;
+    let mut ids: Vec<_> = pieces.into_iter().filter_map(|(_, id)| id).collect();
     // ISBN 中间可以有空格
     if !ids.iter().any(|(k, _)| ["isbn", "url"].contains(k))
         && let Some(i) = crate::metadata::isbn_checked(&t.replace(' ', "")).or_else(|| ids_in(t).2)
@@ -175,13 +177,10 @@ pub(super) fn identify(input: &str) -> Result<(String, Found, Vec<String>), Stri
         return Err(format!("这一项里不止一个编号。{ONLY}"));
     }
     let (kind, id) = ids.pop().ok_or_else(|| format!("认不出编号。{ONLY}"))?;
-    // 中间没有空白的整串算一个：DOI、网址里可以有逗号、分号
-    let (kind, id) = match id_of(t) {
-        Some(one) if !t.contains(char::is_whitespace) => one,
-        // 夹在话里的网址不知道到哪里为止
-        _ if kind == "url" => return Err(format!("网址要单独写，前后不带别的字。{ONLY}")),
-        _ => (kind, id),
-    };
+    // 夹在话里的网址不知道到哪里为止
+    if kind == "url" && !alone {
+        return Err(format!("网址要单独写，前后不带别的字。{ONLY}"));
+    }
     let mut f = Found::default();
     let mut urls = Vec::new();
     match kind {
@@ -212,29 +211,6 @@ fn by_arxiv(f: &mut Found) -> bool {
         (f.doi, f.arxiv) = (None, own);
     }
     f.arxiv.is_some()
-}
-
-/// 比网址用的写法：不分 http 和 https，去掉 `#…`、默认端口和路径末尾的 `/`（查询参数照原样）
-pub(super) fn url_key(u: &str) -> Option<String> {
-    let u = engine_web::check_url(u).ok()?;
-    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
-    Some(format!("{}{port}{}?{}", u.host_str()?, u.path().trim_end_matches('/'), u.query().unwrap_or_default()))
-}
-
-/// 同网址的条目已在库里（不在回收站）
-fn by_url(c: &Connection, keys: &[String]) -> Result<Option<i64>, String> {
-    if keys.is_empty() {
-        return Ok(None);
-    }
-    let mut st = c.prepare_cached("SELECT f.item_id, f.value FROM item_fields f JOIN items i ON i.id = f.item_id WHERE i.deleted_at IS NULL AND f.field = 'url' ORDER BY f.item_id").map_err(err)?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
-    for row in rows {
-        let (id, url) = row.map_err(err)?;
-        if url_key(&url).is_some_and(|k| keys.contains(&k)) {
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
 }
 
 /// 这一行（带着 `key`）库里已经有了：编号、网址一样的是已在，再看题名年份。交回照库里现在写好的那一行

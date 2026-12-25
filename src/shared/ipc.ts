@@ -1393,7 +1393,7 @@ export const api = {
   trashEmpty: () => invoke<DeleteReport>("trash_empty"),
   searchRebuild: () => invoke<number>("search_rebuild"),
   // 文献入库（2.0.0 第 17 期）：入口只往队列写一行，后台一步步做；进度听 `intake-changed`
-  /** 文件对话框选的、贴的标识（DOI / ISBN / arXiv / 网址）或 BibTeX / RIS 原文 */
+  /** 文件对话框选的、贴的标识（DOI / ISBN / arXiv / 网址）或 BibTeX / RIS 原文；贴的字不像能入库的交回空的 */
   intakeAdd: (input: { paths?: string[]; text?: string }) => invoke<IntakeRow[]>("intake_add", input),
   /** 拖进来的文件：字节走原始字节 IPC，名字放头里 */
   intakeUpload: (name: string, bytes: Uint8Array) => invoke<IntakeRow>("intake_upload", bytes, { headers: { "x-name": encodeURIComponent(name) } }),

@@ -20,42 +20,6 @@ export function acceptName(name: string): boolean {
   return (INTAKE_EXT as readonly string[]).includes(extOf(name));
 }
 
-const DOI = /\b10\.\d{4,9}\/\S+/;
-const ARXIV = /(?:arxiv:\s*|arxiv\.org\/(?:abs|pdf)\/)?\b(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z]{2})?\/\d{7}(?:v\d+)?)\b/i;
-const ARXIV_STRICT = /(?:arxiv[:\s]|arxiv\.org\/)/i;
-const NEW_ARXIV = /^\d{4}\.\d{4,5}(?:v\d+)?$/;
-const OLD_ARXIV = /^[a-z-]+(?:\.[a-z]{2})?\/\d{7}(?:v\d+)?$/i;
-const ISBN = /^(?:isbn[:\s]*)?(?:97[89][-\s]?)?\d[-\s]?(?:\d[-\s]?){7,8}[\dx]$/i;
-const URL_RE = /^https?:\/\/\S+$/i;
-const BIBTEX = /@[a-z]+\s*\{/i;
-const RIS = /^TY {2}- /m;
-
-/** 贴进来、拖进来的字像不像能入库的东西：DOI、arXiv 号、ISBN、网址、BibTeX、RIS。像就交回整理过的字（交给 intake_add），不像是 null（随手贴的一句话不进队列） */
-export function intakeText(raw: string): string | null {
-  const s = raw.replace(/\r\n?/g, "\n").trim();
-  if (!s || s.length > 2_000_000) return null;
-  if (BIBTEX.test(s) || RIS.test(s)) return s;
-  // 「arXiv: 2101.00001」「ISBN 978…」「doi: 10.…」：前缀和号连成一个
-  const t = s.replace(/\b(arxiv|doi|isbn)\s*:?[ \t]+(?=\S)/gi, "$1:");
-  // 一行一个、或空白逗号隔开：每一个都得像标识或网址
-  const tokens = t.split(/[\s,，;；]+/).filter(Boolean);
-  if (tokens.length > 200) return null;
-  const ok = tokens.every((t) => looksLikeId(t));
-  return ok ? tokens.join("\n") : null;
-}
-
-function looksLikeId(t: string): boolean {
-  if (URL_RE.test(t)) return true;
-  if (/^doi:\s*/i.test(t) || DOI.test(t)) return DOI.test(t);
-  if (ARXIV_STRICT.test(t)) return ARXIV.test(t);
-  if (NEW_ARXIV.test(t) || OLD_ARXIV.test(t)) return true;
-  if (ISBN.test(t)) {
-    const digits = t.replace(/^isbn[:\s]*/i, "").replace(/[-\s]/g, "");
-    return digits.length === 10 || digits.length === 13;
-  }
-  return false;
-}
-
 // ---------- 拖进来的文件夹（webkitGetAsEntry 往下走） ----------
 
 /** FileSystemEntry 用到的那一点（测试里用假的） */

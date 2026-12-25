@@ -13,7 +13,7 @@ use crate::text;
 
 use super::merge::merge_into;
 use super::super::attachments::{Attach, Ready};
-use super::{COMPLETING, DONE, Found, Job, Guard, Next, save, iso, best_title, year_of, by_ids, attach_to};
+use super::{COMPLETING, DONE, Found, Job, Guard, Next, save, iso, best_title, year_of, attach_to, join, known};
 
 /// 这一步要挂的附件：PDF 在锁外复制，题录附件在写库时准备；放好的文件留到事务成功
 pub struct WriteFiles<'a> {
@@ -118,8 +118,8 @@ pub fn write(g: &Guard, j: &mut Job, now: i64, home: &Path) -> Result<bool, Stri
     let stamp = iso(now);
     let merge_to = j.found.answer.as_deref().and_then(|a| a.strip_prefix("merge:")).and_then(|x| x.parse::<i64>().ok());
     if j.item_id.is_none() && merge_to.is_none() {
-        // 查到 DOI 以后：同一个标识的已在
-        if let Some(item) = g.with(|c| by_ids(c, &j.found))? {
+        // 查到 DOI 以后：同一个标识（或网址）的已在
+        if let Some(item) = g.with(|c| known(c, j, &[]))? {
             return attach_to(g, j, item, &stamp, home);
         }
         // 题名年份的重复：站主在重复的卡上答过（另起一条）才不比；答的是花钱的卡（读 / 不读）照样比
@@ -138,9 +138,11 @@ pub fn write(g: &Guard, j: &mut Job, now: i64, home: &Path) -> Result<bool, Stri
         if g.with(|c| alive(c, item))? {
             return attach_to(g, j, item, &stamp, home);
         }
-        // 要并进的那条在站主答之前进了回收站、删了：重比一遍，还有撞上的再问，没有就另起一条
+        // 要并进的那条在站主答之前进了回收站、删了：重比一遍，还有撞上的再问，没有就另起一条（先入了库的写自己那条）
         j.found.answer = None;
-        if let Some((t, y)) = dup_key(&j.found) {
+        if j.item_id.is_none()
+            && let Some((t, y)) = dup_key(&j.found)
+        {
             let dups = g.with(|c| title_dups(c, &t, y))?;
             if !dups.is_empty() {
                 j.found.dup = dups;
@@ -155,6 +157,16 @@ pub fn write(g: &Guard, j: &mut Job, now: i64, home: &Path) -> Result<bool, Stri
     let mut put = before_write(g, j, home)?;
     let offline = j.found.offline;
     let refs = write_tx(g, j, &mut put, |c, j, put| {
+        // 联网、复制文件的时候别处可能加了同一篇：还没入库的并进去，先入了库的问站主。`dup` 里的问过了，站主说不是同一篇
+        let skip: Vec<i64> = j.item_id.iter().flat_map(|own| [&[*own], j.found.dup.as_slice()].concat()).collect();
+        if let Some(other) = known(c, j, &skip)? {
+            if j.item_id.is_none() {
+                return join(c, j, put, other, &stamp);
+            }
+            j.found.dup = vec![other];
+            save(c, j, &Next::ask("duplicate", "write"), &stamp)?;
+            return Ok(Vec::new());
+        }
         let (item, fresh) = match j.item_id {
             Some(i) if c.query_row("SELECT 1 FROM items WHERE id = ?1", [i], |_| Ok(())).optional().map_err(err)?.is_some() => (i, false),
             _ => {

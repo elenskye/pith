@@ -6,7 +6,7 @@
 //! - **recognize**：PDF 算 sha256；DOI、arXiv（去版本号）、ISBN 从文件名、PDF 属性里找；前两页的字（没字的第一页本机识别）里找到的
 //!   只当候选（可能是脚注里引的别人的），lookup 查到、查到的题名在前两页上才认。PDF 属性里像样的题名记成 `file` 来源。
 //!   同一行连着进来 3 次都没认完（读这个文件让 App 崩了、卡死了）→ `failed`。
-//! - **dedup**：同一份文件已在库里 → `skipped`（`same_file`）；同 DOI / arXiv / ISBN 的条目已在 → 附件挂上那条，`done`（候选的标识不比）。
+//! - **dedup**：同一份文件已在库里 → `skipped`（`same_file`）；同 DOI / arXiv / ISBN、同网址（贴的网址）的条目已在 → 附件挂上那条，`done`（候选的标识不比）。
 //! - **lookup**（不花钱，`metadata.enabled` 关着跳过）：DOI → doi.org；arXiv → Atom 接口（有正式 DOI 再查 DOI）；ISBN → Open Library；
 //!   都没有、有可信的题名 → Crossref 按题名搜前 3 条，只认题名完全相同、第一作者或年份对得上的那条；有 DOI、填了 OpenAlex 密钥 →
 //!   再按 DOI 取 OpenAlex 单篇（免费）。断网、限流 → `next_try` 往后推（1、5、15、60 分钟），先往下走到 write 用手里有的入库，回头补空的。
@@ -29,7 +29,8 @@
 //!   `intake`（含 search 花的）加上这次超过 $20 → `needs_you`（`spend`）。读不出题名 → `needs_you`（`unrecognized`）。
 //!   断网、限流：不记 `model_tried`，记 `offline` 和 `next_try`，先入库、回头补时再读。
 //! - 断网先入库的（lookup、search、model 哪一步断的都算）：write 以后回 lookup 等 `next_try`，回头补完还缺的再来 search、model。
-//! - **write**：题名（归一）+ 年份撞上已有的 → `needs_you`（`duplicate`）。不然建条目（`source = 'intake'`）或补已有的；
+//! - **write**：在写事务里再查一次同标识、同网址的：还没入库的并进那条；断网先入了库、回头才查到是另一条的 → `needs_you`（`duplicate`），
+//!   答并进就整条合过去，答不是就各留各的、不再问。题名（归一）+ 年份撞上已有的 → `needs_you`（`duplicate`）。不然建条目（`source = 'intake'`）或补已有的；
 //!   字段照来源的先后（`user` 永远不动；`lookup` 换得掉 `file`、`model`；`model` 换得掉 `file`），记进 `field_sources`。
 //!   PDF 在库锁外先复制进文件库（原文件不动），题录里的附件和导入文件共用收法。写库失败撤掉这一步放好的文件。一次打开只在第一次写库前备一份（`before-intake`，和「导入前」分开留）。
 //!   不进 ⌘Z（和别的导入一样，条目照常能删）。
