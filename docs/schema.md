@@ -150,7 +150,7 @@
 ## 约定
 
 - 设置键、磁盘路径用过就不改名：旧库、旧备份、整库导出按名字读。
-- migration 只加不删的例外（`migrations_only_add` 跳过它们，各有自己的升级测试）：`0022` 重建 `passages`、`0032` 删旧事实调查、`0033` 清库（只留设置、提示词、签名）、`0037` 角色并进设置、`0038` 知识库并成一层原文。
+- migration 只加不删的例外（`migrations_only_add` 跳过它们，各有自己的升级测试）：`0022` 重建 `passages`、`0032` 删旧事实调查、`0033` 清库（只留设置、提示词、签名）、`0037` 角色并进设置、`0038` 知识库并成一层原文、`0042` 重建 `tags`、`creators`。
 - 主键整数，另有文本 `uid`（ULID）。表之间用整数关联；Word 引文、整库导出、项目文件夹里的记录只认 `uid`。
 - 全部 `STRICT`；时间是 UTC ISO 字符串，精确到毫秒，Zotero 导入的保留原值（`.000Z`）；枚举值在 Rust 里校验，不用 CHECK。
 - 库里记的 Studio 位置一律相对 Studio，站主挪动后认回来时更新；例外是 `kb_files.path`（绝对路径，和 `copy_path` 指同一份）。
@@ -162,9 +162,10 @@
 - `metadata_lookups` 一条文献有几条时，详情和「待确认」要用同一个判定（`metadata::latest`、`REVIEW_IDS`）：OpenAlex 的记录挤不掉 doi.org / Open Library 还待确认的，也不在那几处另起待确认。联网回来先核对站主没改 DOI、条目没进回收站（`still_asked`）再写。设置 `metadata.enabled` 没有值是「还没问过」，不是关。
 - `item_openalex.doi` 是发请求时问的那个，和条目现在的 DOI 对不上就不用；`openalex_id` 空着是查过、没收录，防止重复查。
 - `field_sources` 优先级：站主 > 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。
+- `tags`、`creators` 的编号永不重用：撤销按编号认行。整库导出带着各表用到的最大编号（`sequences`），恢复后接着排。3.7.0 以前存在对话里的改库步没有 `stableIds`，标签对不准的不撤。
 - ⌘Z 不记 `edit/undo.rs` 的 `SKIP` 里那些表；加了派生、过程、阅读状态这类新表要列进去。
 - 原文层：`passages` 的编号永不重用（`[P123]`、`kb_fts` 的 rowid、`kb_vecs` 都按它）。`(source_kind, source_ref)` 唯一由代码保证，没有约束。附件永久删除后来源改成 `attachment_gone`，块和页码留着；`passages.attachment_id` 因此不挂外键。`kb_files.meta.cut` 记本机 PDF 的段落切自哪份内容，和 `sha256` 不一样时旧段落不开新文件。`kb_materials.chunking` 是旧材料（0 按空行）和引擎切法（1）的分界，换切法会让旧编号对不上。
-- Studio 索引：`studio_links` 存原样写法，脉现算时才解析成点。`SEARCH_VERSION` 清空整个 `search.db`（连原文向量一起重算）；只变 Studio 内容规则的加 `studio_content` 的版本。
+- Studio 索引：`studio_links` 存原样写法，脉现算时才解析成点。`SEARCH_VERSION` 清空整个 `search.db`（连原文向量一起重算）；只变 Studio 内容规则的加 `studio_content` 的版本；折叠规则见[文献库](decisions/library.md#搜索)，`folds` 记各表重写到哪。
 - `as_of` 只认 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`，写坏的按没填处理。
 - 网页：`(final_url, sha256)` 只存一页；`web_blocks.key` 是 engine-web 的段落编号，内容变了是新的一页、同一段 `key` 不变。`web_pages.conversation_id` 只记第一段用到它的对话。
 - 书：重新解析保持 `concept_texts` 的 id、uid。对齐是派生的，`concept_alignments.algorithm` 比 App 旧就重算；一对多写成多行 `concept_aligned_pairs`。
