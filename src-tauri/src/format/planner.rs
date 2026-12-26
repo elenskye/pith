@@ -56,7 +56,7 @@ pub(super) fn open_thesis(path: &Path) -> Result<(Thesis, Package, Vec<u8>), Str
         return Err(format!("{name} 不是 .docx。旧版 .doc 请先在 Word 里另存为 .docx。"));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("读不了 {name}：{e}"))?;
-    let pkg = Package::read(&bytes).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?;
+    let pkg = engine_word::Document::open(&bytes).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?.into_package();
     let outline = outline::read(&pkg).map_err(|e| format!("读不了 {name}：{e}"))?;
     let total_chars: usize = outline.paragraphs.iter().map(|p| p.chars()).sum();
     if total_chars > MAX_THESIS_CHARS {

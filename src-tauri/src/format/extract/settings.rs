@@ -74,6 +74,7 @@ pub const PROPS: &[(&str, &str)] = &[
     ("number_right", "公式居中、编号靠右"),
     ("depth", "收几级标题"),
     ("title", "目录标题"),
+    ("lang", "目录语言"),
 ];
 
 const PAGE_PROPS: &[&str] = &["paper", "margin_top", "margin_bottom", "margin_left", "margin_right", "gutter", "header_distance", "footer_distance", "mirror_margins"];
@@ -90,7 +91,7 @@ fn props_of(target: &str) -> Vec<&'static str> {
         "table" => vec!["three_line", "four_line", "four_line_rule", "total_labels"],
         "footnote_separator" => vec!["length", "width", "continuation"],
         "equation" => vec!["number_right"],
-        "toc_build" => vec!["depth", "title"],
+        "toc_build" => vec!["depth", "title", "lang"],
         "footnote_number" => vec!["format", "restart"],
         "heading2" | "heading3" | "heading4" => TEXT_PROPS.iter().copied().chain(["tight_after_parent"]).collect(),
         _ => TEXT_PROPS.to_vec(),
@@ -291,6 +292,7 @@ pub fn parse_setting(target: &str, prop: &str, value: &str) -> Result<Parsed, St
             }
         }
         "depth" => v.trim_end_matches('级').trim().parse::<f64>().ok().filter(|x| (1.0..=9.0).contains(x) && x.fract() == 0.0).map(Parsed::Number).ok_or_else(|| "目录收几级标题写 1–9".to_string()),
+        "lang" => one_of(&[("zh", &["zh", "中文"]), ("en", &["en", "英文"])], "目录语言选 zh 或 en"),
         "title" => {
             if v.is_empty() || v.chars().count() > 20 || v.contains(['\n', '\t']) {
                 Err("目录标题空着、太长或带换行".into())

@@ -27,9 +27,22 @@ pub struct Raw {
     pub journal: Option<(String, From)>,
 }
 
-/// 读 PDF 自带的题录。引擎 1.7.2 起有接口：钉上以后只改这一个函数，现在交回空的（文档信息另从 `Document::info` 取，见 [`Info`]）
-pub fn read(_: &Path) -> Raw {
-    Raw::default()
+/// 引擎按 XMP、文档信息的顺序给候选，保留来源供清洗时取舍。
+pub fn read(path: &Path) -> Raw {
+    let Ok(doc) = engine_pdf::Document::open(path) else { return Raw::default() };
+    let bib = doc.bibliography();
+    let usable = |v: &engine_pdf::BibliographicValue| !v.suspect;
+    let sourced = |v: engine_pdf::BibliographicValue| {
+        let from = if v.source.starts_with("Info:") { From::Info } else { From::Xmp };
+        (v.value, from)
+    };
+    Raw {
+        title: bib.title.into_iter().find(usable).map(sourced),
+        creators: bib.authors.into_iter().filter(usable).map(sourced).collect(),
+        doi: bib.doi.into_iter().find(usable).map(sourced),
+        date: bib.date.into_iter().find(usable).map(sourced),
+        journal: bib.journal.into_iter().find(usable).map(sourced),
+    }
 }
 
 /// 文档信息里用得上的：XMP 里没有的（或洗掉了的）从这里补
@@ -81,7 +94,7 @@ pub fn clean(raw: Raw, info: Info, stem: &str) -> (Got, Hint) {
     let title = raw.title.and_then(|(t, _)| usable(t)).or_else(|| info.title.and_then(usable));
     // 文档信息里的作者：题名不能用时多半也是排版软件写的
     let mut names = raw.creators;
-    if let Some(author) = info.author {
+    if !names.iter().any(|(_, from)| *from == From::Info) && let Some(author) = info.author {
         names.extend(author.split([';', '；', '、']).map(|a| (a.to_string(), From::Info)));
     }
     for source in [From::Xmp, From::Info] {

@@ -307,15 +307,18 @@ fn typeset_inner(
         problems.push(Problem::new("", 0, "template", message));
     }).ok();
     let props = raw_template.as_deref().map(templates::template_props).unwrap_or_default();
-    let mut options = create::Options { template: raw_template.clone(), ..Default::default() };
+    let mut options = create::Options {
+        template: raw_template.clone(),
+        lang: if props.get("PithLang").is_some_and(|s| s == "en") { engine_word::lang::Lang::En } else { engine_word::lang::Lang::Zh },
+        ..Default::default()
+    };
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
     let layout::Manuscript {
         sections, title, fields, format_notes, chapter_hashes, outline, references, texts,
         citations, mut notices, mut warnings, data, numbers, mut reminders, ..
     } = layout::manuscript(studio, scope, &root, &base::title(&dir, name), &props, &mut options.media, &mut problems);
     let mut doc = Doc::default();
-    let english = props.get("PithLang").is_some_and(|s| s == "en");
-    if english {
+    if options.lang == engine_word::lang::Lang::En {
         // 模板没定义的样式由引擎补，行内代码也可能直接指定字体。
         doc.look.fonts.heading = doc.look.fonts.body.clone();
         doc.look.fonts.code = doc.look.fonts.body.latin.clone();
@@ -370,7 +373,7 @@ fn typeset_inner(
         problems.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
         return Err(Rejected::Problems(problems));
     };
-    let (mut bytes, mut chapter_ranges) = chapter_ranges(&created.bytes, &boundaries, english)?;
+    let (mut bytes, mut chapter_ranges) = chapter_ranges(&created.bytes, &boundaries)?;
     let mut front_paras = 0;
     if let Some(template) = raw_template.as_deref().filter(|bytes| has_front(bytes)) {
         let failed = |e: Error| Rejected::Failed(format!("填不了前置页：{e}"));
@@ -544,7 +547,7 @@ pub(crate) fn undo_typeset(data: &Path, studio: &Studio, entry: &notes::LogEntry
 
 // 用生成稿中的临时书签取实际段号，目录与表格均按 Word 里的段落计。
 fn chapter_ranges(
-    bytes: &[u8], boundaries: &[(String, Option<String>, bool)], english: bool,
+    bytes: &[u8], boundaries: &[(String, Option<String>, bool)],
 ) -> Result<(Vec<u8>, Vec<record::ChapterRange>), Rejected> {
     let failed = |e: Error| Rejected::Failed(format!("算不出各章段落范围：{e}"));
     let invalid = || Rejected::Failed("找不到报告章节边界。".into());
@@ -589,26 +592,6 @@ fn chapter_ranges(
         && start <= para
     {
         ranges.push(record::ChapterRange { file, start, end: para });
-    }
-    if english {
-        // 引擎固定的空目录域结果、图片对象名；保留稿件里的原文。
-        for node in body.descendants() {
-            if matches!(node.tag_name().name(), "docPr" | "cNvPr")
-                && let Some(attr) = node.attribute_node("name")
-                && attr.value().starts_with("图片 ")
-            {
-                let start = attr.range_value().start;
-                changes.push((start..start + "图片".len(), "Picture"));
-            }
-            if node.has_tag_name((NS_W, "p"))
-                && node.descendants().any(|n| n.has_tag_name((NS_W, "instrText")) && n.text().is_some_and(|t| t.trim_start().starts_with("TOC ")))
-                && let Some(text) = node.descendants().find(|n| n.has_tag_name((NS_W, "t")) && n.text() == Some("（没有标题；在 Word 里更新域后显示目录）"))
-                && let Some(text) = text.first_child()
-            {
-                changes.push((text.range(), "(No headings; update the field in Word to display the contents.)"));
-            }
-        }
-        changes.sort_by_key(|(range, _)| range.start);
     }
     for (range, replacement) in changes.into_iter().rev() {
         source.replace_range(range, replacement);

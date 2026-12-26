@@ -9,7 +9,7 @@
 //!
 //! Mathpix 和云端转写（百炼、OpenAI）由引擎调：钱记在引擎所有 App 共用的账本（agent-engine `CLAUDE.md`「五」「花钱的规矩」），Pith 不另记；
 //! `Ledger::all` 把那里 Pith 自己名字的行（`pdf::app_name`）一起读进来，月上限、用量圈照样算到。
-//! 只经 `Book::entries` 读：转写先记估值、再补差额，同一次请求的两行要并起来才是真花的，自己逐行加会算错。
+//! 只经 `Book::try_entries` 读：转写先记估值、再补差额，同一次请求的两行要并起来才是真花的，自己逐行加会算错。
 //! 引擎账本里 Tavily 那份不读：爬站、列网址的花费和其他联网工具一样已经记在 Pith 账中。
 //! 账本文件本身不删、不改。
 
@@ -440,28 +440,29 @@ impl Ledger {
         }
     }
 
-    /// engine 账本里这个 App 的行
-    fn engine_calls(&self) -> Vec<Call> {
-        self.engine
-            .iter()
-            .flat_map(|b| b.book.entries(std::time::UNIX_EPOCH).into_iter().map(move |e| (b, e)))
-            .filter(|(_, e)| e.app == self.app)
-            .map(|(b, e)| Call {
-                at: crate::text::iso_from_unix(e.at as i64, 0),
-                purpose: b.purpose.into(),
-                provider: b.provider.into(),
-                kind: "convert".into(),
-                searches: e.units.max(0.0).round() as u64,
-                model: b.model.into(),
-                tokens: Tokens::default(),
-                cost_usd: e.usd,
-                estimated: e.estimated,
-                mock: false,
-                note: Some(b.note.into()),
-                request_id: None,
-                conversation: None,
-            })
-            .collect()
+    /// 引擎账本里这个 App 的行
+    fn engine_calls(&self) -> Result<Vec<Call>, String> {
+        let mut calls = Vec::new();
+        for b in &self.engine {
+            let entries = b.book.try_entries(std::time::UNIX_EPOCH)
+                .map_err(|e| format!("无法读引擎的用量账本（{}）：{e}", b.provider))?;
+            calls.extend(entries.into_iter().filter(|e| e.app == self.app).map(|e| Call {
+                    at: crate::text::iso_from_unix(e.at as i64, 0),
+                    purpose: b.purpose.into(),
+                    provider: b.provider.into(),
+                    kind: "convert".into(),
+                    searches: e.units.max(0.0).round() as u64,
+                    model: b.model.into(),
+                    tokens: Tokens::default(),
+                    cost_usd: e.usd,
+                    estimated: e.estimated,
+                    mock: false,
+                    note: Some(b.note.into()),
+                    request_id: None,
+                    conversation: None,
+                }));
+        }
+        Ok(calls)
     }
 
     /// 记一笔。写不进账本（磁盘满、没权限）不丢：这一笔先写进占额文件（各进程算上限时看得见、退出也不丢），
@@ -520,15 +521,7 @@ impl Ledger {
             .filter(|(_, l)| !l.trim().is_empty())
             .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("用量账本第 {} 行读不懂（{}）：{e}", i + 1, self.path.display())))
             .collect::<Result<_, _>>()?;
-        // `Book::entries` 读不了时交回空的：在、却读不了的先报错，不当没花过
-        for path in self.engine.iter().filter_map(|b| b.book.path()) {
-            if let Err(e) = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut [0; 1]))
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(format!("无法读引擎的用量账本 {}：{e}", path.display()));
-            }
-        }
-        let engine = self.engine_calls();
+        let engine = self.engine_calls()?;
         if !engine.is_empty() {
             calls.extend(engine);
             calls.sort_by(|a, b| a.at.cmp(&b.at));
@@ -822,6 +815,16 @@ mod tests {
         assert_eq!(l.all().unwrap().len(), 1);
         assert!((l.month_total(&crate::text::now_iso()[..7]).unwrap() - 0.5).abs() < 1e-9);
         assert_eq!(book.entries(std::time::UNIX_EPOCH).len(), 2, "账本文件不改");
+    }
+
+    #[test]
+    fn unreadable_engine_book_blocks_budget_check() {
+        let dir = temp_dir("usage-unreadable-engine");
+        let book = crate::net::ledger(&dir).book("audio", "openai");
+        let ledger = Ledger::new(&dir);
+        assert!(ledger.all().unwrap().is_empty());
+        std::fs::create_dir_all(book.path().unwrap()).unwrap();
+        assert!(ledger.all().unwrap_err().to_lowercase().contains("openai"));
     }
 
     /// 云端转写的两本账：只算 Pith 的行，同一次请求的估值和补的差额（负的）并成一笔；和 Mathpix、Pith 自己记的不重

@@ -34,8 +34,8 @@ title: 提炼排版规范
 | 表下面的注 | `table_note` 的字体、字号、对齐。只排紧跟在表格下面、「注：」「资料来源：」开头的 |
 | 脚注上面那条线 | `footnote_separator` 的 `length` = `5cm` 或 `1/4`（版心宽度的几分之几），`width` = `0.5pt`；跨页脚注的线默认一起改，不改时 `continuation` = `false` |
 | 公式居中、编号写在最右边 | `equation` 的 `number_right` = `true`。只挪位置，不改编号 |
-| 目录自动生成、收到几级 | `toc_build` 的 `depth` = `3`、`title` = `目  录`。目录里各级的字体字号写 `toc` |
+| 目录自动生成、收到几级 | `toc_build` 的 `depth` = `3`、`title` = `目  录`，英文目录用 `lang` = `en`。目录里各级的字体字号写 `toc` |
 | 双面印刷、左右页边距对称（内侧、外侧） | `page` 的 `mirror_margins` = `true`，内侧写 `margin_left`，外侧写 `margin_right` |
 | 全文不少于一万字 | `check` 的 `kind` = `word_count`，`min` = `10000`。照 Word「字数统计」的算法 |
 
-目录生成和对称页边距现在还排不了：照样记下来，`set` 成不启用，存好后告诉站主这两样在 Word 里手动做。
+规范要求自动生成目录或对称页边距时，照原文启用。目录页码由 Word 打开时更新。

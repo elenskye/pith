@@ -10,3 +10,11 @@ publish = false
 debug = false
 
 # 开发期间要改用到的引擎、还没推 tag 时，在这里加 `[patch."<引擎的 git 地址>"]` 指本机的仓库；装正式版前拿掉、钉推上去的 tag（CLAUDE.md 规则 10）
+[patch."https://github.com/elenskye/agent-engine"]
+engine-core = { path = "../engine/core" }
+engine-pdf = { path = "../engine/engines/pdf" }
+engine-web = { path = "../engine/engines/web" }
+engine-txt = { path = "../engine/engines/txt" }
+engine-excel = { path = "../engine/engines/excel" }
+engine-word = { path = "../engine/engines/word" }
+engine-ppt = { path = "../engine/engines/ppt" }

@@ -153,12 +153,13 @@ impl<'a> Bibliography<'a> {
         (cited, unused.into_iter().map(|(key, _)| key).collect())
     }
 
-    pub(super) fn finish(self, title: &str, warnings: &mut Vec<String>) -> (Vec<Block>, Vec<String>) {
+    pub(super) fn finish(self, lang: engine_word::lang::Lang, warnings: &mut Vec<String>) -> (Vec<Block>, Vec<String>) {
         let mut blocks = Vec::new();
         let mut notices = Vec::new();
         if self.entries.is_empty() {
             return (blocks, notices);
         }
+        let title = if lang == engine_word::lang::Lang::En { "References" } else { "参考文献" };
         blocks.push(Block::Heading { level: 1, inlines: vec![Inline::text(title)], bookmark: None });
         let mut entries = self.entries;
         entries.sort_by_key(|(key, _)| match self.numbers[key] {
@@ -170,7 +171,7 @@ impl<'a> Bibliography<'a> {
                 notices.push(format!("参考文献「{key}」未被引用。"));
             }
             let prefix = format!("[{}] ", i + 1);
-            let (doc, notes) = neutral::from_markdown_noted(&format!("{prefix}{entry}"), &[]);
+            let (doc, notes) = neutral::from_markdown_in(&format!("{prefix}{entry}"), &[], lang);
             warnings.extend(notes.into_iter().map(|note| format!("{REFERENCES}：{note}")));
             blocks.extend(doc.blocks);
         }

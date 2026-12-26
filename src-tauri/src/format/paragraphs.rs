@@ -24,6 +24,7 @@
 //! 实在对不上的如实报「未核对」。
 use std::collections::{BTreeMap, BTreeSet};
 
+use engine_word::para_map::ParaMap;
 use engine_word::equation_numbers::{self, Kind, is_blank, is_leader};
 use engine_word::format::{FIGURE_STYLE, TABLE_NOTE_STYLE, TABLE_TEXT_STYLE};
 use engine_word::outline::{self, Outline, Para};
@@ -437,6 +438,7 @@ fn edit_paras<'a>(el: &mut El, w: &str, m: Option<&str>, edits: &mut impl Iterat
 
 pub(super) struct DirectFormatting {
     pub frozen: BTreeSet<usize>,
+    map: ParaMap,
     stories: Vec<String>,
     rules: Rules,
     tight_levels: Vec<u8>,
@@ -455,15 +457,6 @@ pub(super) struct DirectFormatting {
     pub kept: Vec<usize>,
 }
 
-/// 排版前第几段 → 排版后第几段（都从 0 起）；`None`：排版时删掉了（旧目录的条目）。
-/// 生成目录会加、删段落，要用引擎交回的段号对应；引擎给出之前，段落数一样就是逐段对应，不一样不猜。
-fn paragraph_map(path: &str, old: usize, new: usize) -> Result<Vec<Option<usize>>, String> {
-    if old != new {
-        return Err(format!("{path} 的段落数改变，无法核对直接格式。"));
-    }
-    Ok((0..old).map(Some).collect())
-}
-
 /// 一段排版前后各是哪一段（段号从 0 起）
 struct Pair<'a, 's> {
     old: usize,
@@ -473,12 +466,18 @@ struct Pair<'a, 's> {
 }
 
 /// 一个 story 排版前后对得上的段落，和排版后一共几段
-fn story_paragraphs<'a, 's>(path: &str, before: &'a Document<'s>, after: &'a Document<'s>) -> Result<(Vec<Pair<'a, 's>>, usize), String> {
+fn story_paragraphs<'a, 's>(path: &str, before: &'a Document<'s>, after: &'a Document<'s>, map: &ParaMap) -> Result<(Vec<Pair<'a, 's>>, usize), String> {
     let (old, new) = (paragraphs(before), paragraphs(after));
-    let map = paragraph_map(path, old.len(), new.len())?;
-    let pairs = map.iter().zip(&old).enumerate()
-        .filter_map(|(i, (to, &old_p))| to.map(|j| Pair { old: i, new: j, old_p, new_p: new[j] }))
-        .collect();
+    let main = path == "word/document.xml";
+    if !main && old.len() != new.len() {
+        return Err(format!("{path} 的段落数改变，无法核对直接格式。"));
+    }
+    let mut pairs = Vec::new();
+    for (i, &old_p) in old.iter().enumerate() {
+        let Some(n) = (if main { map.old_to_new(i + 1) } else { Some(i + 1) }) else { continue };
+        let new_p = *new.get(n - 1).ok_or("正文段号与排版结果不符。")?;
+        pairs.push(Pair { old: i, new: n - 1, old_p, new_p });
+    }
     Ok((pairs, new.len()))
 }
 
@@ -521,7 +520,7 @@ fn sorted_parts(pkg: &Package) -> Vec<String> {
 
 impl DirectFormatting {
     /// `after` 是引擎（总开关关着）排好的包；就地去掉规范规定了的属性上的旧覆盖。
-    pub fn apply(original: &Package, after: &mut Package, outline: &Outline, plan: &Plan, assembled: &Assembled, preserve: &BTreeSet<usize>) -> Result<Self, String> {
+    pub fn apply(original: &Package, after: &mut Package, outline: &Outline, plan: &Plan, assembled: &Assembled, preserve: &BTreeSet<usize>, map: &ParaMap) -> Result<Self, String> {
         let mut rules = Rules::new(plan, assembled, outline);
         rules.preserve.extend(preserve);
         let tight_levels = assembled.spec.structure.tight_headings.clone();
@@ -533,6 +532,7 @@ impl DirectFormatting {
         let (before_names, after_names) = (style_names(original)?, style_names(after)?);
         let (before_chars, after_chars) = (char_indents(original)?, char_indents(after)?);
         let mut result = Self {
+            map: map.clone(),
             frozen: BTreeSet::new(),
             stories: Vec::new(),
             rules,
@@ -551,7 +551,7 @@ impl DirectFormatting {
             let after_xml = after.get_str(&path).map_err(|e| e.to_string())?;
             let before_doc = Document::parse(&before_xml).map_err(|e| e.to_string())?;
             let after_doc = Document::parse(&after_xml).map_err(|e| e.to_string())?;
-            let (pairs, count) = story_paragraphs(&path, &before_doc, &after_doc)?;
+            let (pairs, count) = story_paragraphs(&path, &before_doc, &after_doc, map)?;
             let main = path == "word/document.xml";
             let rules = &result.rules;
             let mut edits: Vec<Edit> = (0..count).map(|_| Edit::default()).collect();
@@ -667,14 +667,14 @@ impl DirectFormatting {
         let mut problems = Vec::new();
         let mut left = 0;
         let mut unchecked = Vec::new();
-        problems.extend(super::protected::verify(original, after, &self.frozen)?);
+        problems.extend(super::protected::verify(original, after, &self.frozen, &self.map)?);
         for path in &self.stories {
             let problem = |detail: String| Problem { part: path.clone(), kind: "段落直接格式".into(), detail };
             let before_xml = original.get_str(path).map_err(|e| e.to_string())?;
             let after_xml = after.get_str(path).map_err(|e| e.to_string())?;
             let before_doc = Document::parse(&before_xml).map_err(|e| e.to_string())?;
             let after_doc = Document::parse(&after_xml).map_err(|e| e.to_string())?;
-            let Ok((pairs, _)) = story_paragraphs(path, &before_doc, &after_doc) else {
+            let Ok((pairs, _)) = story_paragraphs(path, &before_doc, &after_doc, &self.map) else {
                 problems.push(problem("段落数改变".into()));
                 continue;
             };

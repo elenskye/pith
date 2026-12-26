@@ -267,44 +267,15 @@ pub struct Job<'a> {
     pub bytes: &'a [u8],
 }
 
-/// 引擎还接不上的
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Unsupported {
-    Toc,
-    MirrorMargins,
-}
-
-/// 规范里有没有引擎还接不上的：是哪一样、哪几条要求
-pub fn unsupported(assembled: &extract::Assembled) -> Option<(Unsupported, Vec<String>)> {
-    let by = |target: &str, prop: Option<&str>| {
-        let ids: BTreeSet<&String> = assembled.lines.iter().filter(|l| l.target == target && prop.is_none_or(|p| l.prop == p)).filter_map(|l| l.requirement.as_ref()).collect();
-        ids.into_iter().cloned().collect()
-    };
-    if assembled.spec.structure.toc.is_some() {
-        return Some((Unsupported::Toc, by("toc_build", None)));
-    }
-    assembled.mirror_margins.then(|| (Unsupported::MirrorMargins, by("page", Some("mirror_margins"))))
-}
-
-/// 说清楚关哪一条，不排一半
-fn check_supported(assembled: &extract::Assembled) -> Result<(), String> {
-    match unsupported(assembled) {
-        None => Ok(()),
-        Some((Unsupported::Toc, by)) => Err(format!("目录生成还没有接上排版引擎。先把规范里的 {} 关掉再排，目录在 Word 里插入、更新。", by.join("、"))),
-        Some((Unsupported::MirrorMargins, by)) => Err(format!("双面对称页边距还没有接上排版引擎。先把规范里的 {} 关掉再排，页边距在 Word 的页面设置里改成「对称页边距」。", by.join("、"))),
-    }
-}
-
 pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) -> Result<ApplyResult, String> {
     let &Job { spec_name, reqs, extra, draft, thesis, out_dir, bytes } = job;
     let name = thesis.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let original = Package::read(bytes).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?;
+    let mut original = engine_word::Document::open(bytes).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?.into_package();
     let mut assembled = extract::assemble_with(spec_name, reqs, extra);
     assembled.spec.validate().map_err(|e| e.to_string())?;
     if assembled.lines.iter().all(|l| l.requirement.is_none()) {
         return Err("要求清单里没有一条能自动应用的设置（都关掉了，或值读不懂），没有可排的。".into());
     }
-    check_supported(&assembled)?;
     let roles = draft.to_plan(&name)?;
     let mut plan = draft.execution_plan(&name, &assembled)?;
     if plan.layout.total_labels.is_empty() {
@@ -312,6 +283,22 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     }
 
     let original_outline = outline::read(&original).map_err(|e| e.to_string())?;
+    // 基础 Strict 正文没有样式和设置部件，排版器需要二者。
+    if !original.changed_parts().is_empty() {
+        original.write().map_err(|e| e.to_string())?;
+        original.set("word/styles.xml", format!(r#"<w:styles xmlns:w="{NS_W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#).into_bytes());
+        original.set("word/settings.xml", format!(r#"<w:settings xmlns:w="{NS_W}"/>"#).into_bytes());
+        original.set("word/_rels/document.xml.rels", br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>"#.to_vec());
+        let mut types = xml::parse(&original.get_str("[Content_Types].xml").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        for part in ["styles", "settings"] {
+            let name = format!("/word/{part}.xml");
+            if !types.root.els().any(|e| e.attr("PartName") == Some(&name)) {
+                let ct = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{part}+xml");
+                types.root.children.push(xml::Node::El(xml::El::new("Override").with_attr("PartName", &name).with_attr("ContentType", &ct)));
+            }
+        }
+        original.set("[Content_Types].xml", types.to_xml().into_bytes());
+    }
     let mut pkg = original.clone();
     let paper = assembled.lines.iter().find(|l| l.target == "page" && l.prop == "paper").and_then(|l| match l.value.as_str() {
         "Letter" => Some(("Letter", (12240, 15840))),
@@ -372,8 +359,8 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
             preserve.insert(p.index);
         }
     }
-    let direct = DirectFormatting::apply(&original, &mut pkg, &original_outline, &plan, &assembled, &preserve)?;
-    protected::restore(&original, &mut pkg, &direct.frozen, &plan, &assembled.spec)?;
+    let direct = DirectFormatting::apply(&original, &mut pkg, &original_outline, &plan, &assembled, &preserve, &rep.para_map)?;
+    protected::restore(&original, &mut pkg, &direct.frozen, &rep.para_map, &plan, &assembled.spec)?;
     rep.figure_paragraphs = rep.figure_paragraphs.saturating_sub(direct.figure_styles_reverted);
     rep.paragraphs_cleaned = direct.paragraphs_cleaned;
     rep.runs_cleaned = direct.runs_cleaned;
@@ -381,6 +368,7 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     // 从写出的字节重新读，用另一套解析器核对
     let after = Package::read(&out_bytes).map_err(|e| format!("排版结果读不回来：{e}"))?;
     let (mut problems, mut spec_checks) = verify::verify_all(&original, &after, &assembled.spec, &plan).map_err(|e| e.to_string())?;
+    problems.extend(verify::check_para_map(&original, &after, &rep.para_map).map_err(|e| e.to_string())?);
     let (direct_problems, direct_check, unaligned) = direct.verify(&original, &after)?;
     problems.extend(direct_problems);
     spec_checks.retain(|c| c.item != "正文：冲突的直接字体 / 字号已清除");
@@ -392,7 +380,7 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     let mut skipped = BTreeSet::new();
     for &section in &plan.protect_sections {
         let start = original_outline.paragraphs.iter().find(|p| p.section == section);
-        let mapped = start.and_then(|p| after_outline.paragraphs.get(p.index - 1)).map_or(section, |p| p.section);
+        let mapped = start.and_then(|p| rep.para_map.old_to_new(p.index)).and_then(|i| after_outline.paragraphs.get(i - 1)).map_or(section, |p| p.section);
         skipped.insert(mapped);
     }
     spec_checks.retain(|c| !skipped.iter().any(|i| {
@@ -400,10 +388,24 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     }));
     // 整段保留的（声明、没把握的）还是原来的样式，不算没映射
     if after_outline.paragraphs.iter().filter(|p| !p.is_empty() && plan.style_map.contains_key(&p.style.to_lowercase())).all(|p| {
-        direct.frozen.contains(&p.index) || plan.is_protected(p.section) || plan.rule_for(&p.text).is_some()
+        rep.para_map.new_to_old(p.index).is_none_or(|i| {
+            let old = &original_outline.paragraphs[i - 1];
+            direct.frozen.contains(&i) || plan.is_protected(old.section) || plan.rule_for(&old.text).is_some()
+        })
     }) {
         for c in spec_checks.iter_mut().filter(|c| !c.ok && c.item == "排版计划：需映射的样式已不再使用") {
             (c.ok, c.detail) = (true, "只剩整段保留的段落".into());
+        }
+    }
+    // 目录项复用了标题文字，文字规则只约束原稿中的段落。
+    if !rep.para_map.is_identity() && after_outline.paragraphs.iter().all(|p| {
+        rep.para_map.new_to_old(p.index).is_none_or(|i| {
+            let old = &original_outline.paragraphs[i - 1];
+            plan.is_protected(old.section) || plan.rule_for(&old.text).is_none_or(|style| style.eq_ignore_ascii_case(&p.style))
+        })
+    }) {
+        for c in spec_checks.iter_mut().filter(|c| !c.ok && c.item == "排版计划：按文字识别的段落已套用目标样式") {
+            (c.ok, c.detail) = (true, "原稿命中的段落均已套用目标样式".into());
         }
     }
     if let Some((label, dims)) = paper {
@@ -419,10 +421,12 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     // 摘要和文献表的终点要看下一道标题，核对时只在大纲里标角色。
     if reqs.iter().any(|r| r.enabled && r.handling == Handling::Check) {
         for p in &mut after_outline.paragraphs {
-            if roles.is_protected(p.section) || direct.frozen.contains(&p.index) {
+            let Some(i) = rep.para_map.new_to_old(p.index) else { continue };
+            let old = &original_outline.paragraphs[i - 1];
+            if roles.is_protected(old.section) || direct.frozen.contains(&i) {
                 continue;
             }
-            if let Some(role) = roles.rule_for(&p.text).or_else(|| roles.style_map.get(&p.style.to_lowercase()).cloned()) {
+            if let Some(role) = roles.rule_for(&old.text).or_else(|| roles.style_map.get(&old.style.to_lowercase()).cloned()) {
                 p.style = role;
             }
         }

@@ -146,7 +146,7 @@ fn cleaned(pkg: &Package, settings: Value) -> (Package, super::paragraphs::Direc
     let mut after = pkg.clone();
     engine_word::format::apply_with_plan(&mut after, &assembled.spec, &plan).unwrap();
     let outline = engine_word::outline::read(pkg).unwrap();
-    let direct = super::paragraphs::DirectFormatting::apply(pkg, &mut after, &outline, &plan, &assembled, &Default::default()).unwrap();
+    let direct = super::paragraphs::DirectFormatting::apply(pkg, &mut after, &outline, &plan, &assembled, &Default::default(), &Default::default()).unwrap();
     (after, direct)
 }
 
@@ -323,18 +323,7 @@ fn one_step_takes_extra_settings_and_a_partial_draft() {
     assert!(matches!(tools::apply_plan(&json!({ "thesis": thesis }), &ctx), Err(ToolErr::Invalid(_))));
 }
 
-/// 引擎还接不上的两样：不排一半，说清楚关哪一条
 #[test]
-fn unsupported_settings_are_refused_with_the_requirement_to_turn_off() {
-    for (name, settings, word) in [("format-toc-off", json!([set("toc_build", "depth", "2")]), "目录"), ("format-mirror-off", json!([set("page", "mirror_margins", true)]), "对称")] {
-        let Err(ToolErr::Rejected(e)) = apply(name, fixture::build_extras(), settings, &[], json!({})) else { panic!("{name}") };
-        assert!(e.contains(word) && e.contains("A1"), "{e}");
-    }
-}
-
-/// 目录：引擎公开「排版前段号 → 排版后段号」以后去掉 `ignore`（`paragraphs::paragraph_map`、`apply::check_supported`）
-#[test]
-#[ignore = "等引擎公开段号对应"]
 fn a_missing_toc_is_generated_before_the_body() {
     let toc = json!([set("toc_build", "depth", "2"), set("toc_build", "title", "目  录"), set("body", "size", "12pt"), set("body", "align", "both")]);
     let (_, pkg, report) = applied("format-toc", fixture::build_extras(), toc, &[], json!({}));
@@ -345,9 +334,7 @@ fn a_missing_toc_is_generated_before_the_body() {
     assert!(report.contains("目录"));
 }
 
-/// 双面对称页边距：引擎有 `Page.mirror_margins` 以后去掉 `ignore`
 #[test]
-#[ignore = "等引擎加对称页边距"]
 fn mirrored_margins_are_written_to_settings() {
     let (_, pkg, _) = applied("format-mirror", fixture::build_extras(), json!([set("page", "mirror_margins", true)]), &[], json!({}));
     assert!(pkg.get_str("word/settings.xml").unwrap().contains("mirrorMargins"));
@@ -366,6 +353,25 @@ fn a_separator_does_not_own_alignment_or_the_other_runs() {
     assert!(!direct.verify(&pkg, &bad).unwrap().0.is_empty());
     bad.set("word/footnotes.xml", xml.replace("<w:t>甲</w:t>", "<w:t>乙</w:t>").into_bytes());
     assert!(direct.verify(&pkg, &bad).unwrap().2 > 0);
+}
+
+#[test]
+fn toc_preserves_cover_statement_and_unsure_body() {
+    let before = super::auto_tests::unstyled();
+    let settings = json!([set("toc_build", "depth", "2"), set("toc_build", "lang", "en"), set("body", "size", "11pt")]);
+    let (_, pkg, _) = applied("format-toc-frozen", before.clone(), settings, &[], json!({}));
+    let old = engine_word::outline::read(&before).unwrap();
+    let new = engine_word::outline::read(&pkg).unwrap();
+    let toc = at(&pkg, engine_word::lang::Lang::En.contents());
+    let body = new.paragraphs.iter().rposition(|p| p.text == "第1章 绪论").unwrap();
+    assert!(body > toc);
+    let texts = new.paragraphs.iter().take(toc).chain(&new.paragraphs[body..]).map(|p| &p.text);
+    assert!(texts.eq(old.paragraphs.iter().map(|p| &p.text)));
+    with_paragraphs(&pkg, |ps| {
+        for (text, size) in [("学    号", "32"), ("2.3 跳了号的", "24"), ("本人声明", "24")] {
+            assert_eq!(w_attr(ps[at(&pkg, text)], &["r","rPr","sz"], "val").as_deref(), Some(size), "{text}");
+        }
+    });
 }
 
 #[test]
@@ -389,14 +395,14 @@ fn shared_cover_and_statement_keep_inherited_size() {
         }
     });
     let keep = [3, 7].into_iter().collect();
-    assert!(super::protected::verify(&before, &pkg, &keep).unwrap().is_empty());
+    assert!(super::protected::verify(&before, &pkg, &keep, &Default::default()).unwrap().is_empty());
     let mut broken = pkg.clone();
     edit_paragraph(&mut broken, "专业：控制工程", |p| {
         let at = p.find("<w:sz ").unwrap();
         let end = at + p[at..].find("/>").unwrap() + 2;
         format!(r#"{}<w:sz w:val="38"/>{}"#, &p[..at], &p[end..])
     });
-    assert!(!super::protected::verify(&before, &broken, &keep).unwrap().is_empty());
+    assert!(!super::protected::verify(&before, &broken, &keep, &Default::default()).unwrap().is_empty());
 }
 
 #[test]
@@ -459,5 +465,21 @@ fn body_alone_leaves_tables_figures_and_toc() {
     let (_, after, _) = applied("format-body-alone", pkg.clone(), reqs, &[], json!({}));
     let names = |p: &Package| engine_word::outline::read(p).unwrap().paragraphs.into_iter().filter(|p| alone.contains(&p.index)).map(|p| p.style).collect::<Vec<_>>();
     assert_eq!(names(&after), names(&pkg));
-    assert_eq!(super::protected::verify(&pkg, &after, &alone).unwrap().len(), 0);
+    assert_eq!(super::protected::verify(&pkg, &after, &alone, &Default::default()).unwrap().len(), 0);
+}
+
+#[test]
+fn formats_simple_strict_docx() {
+    let mut pkg = fixture::build();
+    let extra: Vec<_> = pkg.names().into_iter().filter(|n| !matches!(*n, "[Content_Types].xml" | "_rels/.rels" | "word/document.xml")).map(str::to_owned).collect();
+    for name in extra {
+        pkg.remove(&name);
+    }
+    let rels = pkg.get_str("_rels/.rels").unwrap().replace("http://schemas.openxmlformats.org/officeDocument/2006/relationships/", "http://purl.oclc.org/ooxml/officeDocument/relationships/");
+    pkg.set("_rels/.rels", rels.into_bytes());
+    let body = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body><w:p><w:r><w:t>研究正文。</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#;
+    pkg.set("word/document.xml", body.as_bytes().to_vec());
+    let (_, out, _) = applied("format-strict", pkg, json!([set("body", "size", "12pt")]), &[], json!({}));
+    let doc = engine_word::Document::open(&out.write().unwrap()).unwrap();
+    assert_eq!(engine_word::outline::read(doc.package()).unwrap().paragraphs[0].text, "研究正文。");
 }

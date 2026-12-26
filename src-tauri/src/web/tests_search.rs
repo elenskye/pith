@@ -550,10 +550,29 @@ fn worst_case_budget_counts_pricier_fallback_services() {
         None,
     );
     let args = json!({ "url": target, "max_chars": 500, "via": "auto" });
+    // 直接给工具包传密钥，覆盖引擎的两条自动提取路线。App 只在爬站时交 Tavily。
+    use engine_web::engine_core::call::{Ctx, Prices};
+    use std::sync::Mutex;
+    let prices = Prices::new();
+    let host = Host { web: &web_fetch_both, key_error: Mutex::new(None), what: "联网取页", tool: "web_fetch", cancel: &never };
+    let batch = json!({ "urls": [target, target], "via": "auto" });
+    net::linked(&never, |c| {
+        for (keys, expected) in [
+            (OnlyKeys(&["parallel", "deepseek"]), 0.00175),
+            (OnlyKeys(&["tavily", "parallel", "deepseek"]), 0.008),
+        ] {
+            let progress = |_| {};
+            let ctx = Ctx { cancel: c, keys: &keys, files: &host, approve: &host, prices: &prices, progress: &progress };
+            let prepared = web_fetch_both.kit.prepare("web_fetch", &batch, &ctx).unwrap_or_else(|e| panic!("{}", e.message));
+            let worst = super::metering::worst_usd(&web_fetch_both.kit, &prepared, &keys, &prices);
+            assert!((worst - expected).abs() < 1e-9, "{worst}");
+        }
+    });
     let err = call_metered(&web_fetch_both, &state2, "web_fetch", &args, "联网取页", None, &never).unwrap_err();
     assert!(matches!(err, CallError::Budget(_)), "同时有 Parallel 与 DeepSeek 后备时应按两家之和 $0.00175 占额被挡: {err:?}");
     // 而外层 fetch() 被月上限挡住后会自动退回免费本机抓取并成功
     assert!(fetch(&web_fetch_both, &state2, target, None, FetchArgs::default(), &never).is_ok());
+
 }
 
 #[test]

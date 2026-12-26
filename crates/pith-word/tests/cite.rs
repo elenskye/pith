@@ -766,7 +766,8 @@ fn paragraphs(xml: &str) -> Vec<String> {
 /// 控件和数据部件都没了，字、格式、别人的东西一样不少
 #[test]
 fn final_copy_keeps_the_text_and_drops_every_trace_of_pith() {
-    let src = everywhere();
+    let fields = r#"<w:p><w:bookmarkStart w:id="79" w:name="eq_test"/><w:fldSimple w:instr=" SEQ Equation "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:bookmarkEnd w:id="79"/></w:p><w:p><w:fldSimple w:instr=" REF eq_test "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>"#;
+    let src = with_doc_xml(&everywhere(), |doc| doc.replacen("<w:body>", &format!("<w:body>{fields}"), 1));
     let before = Package::read(&src).unwrap();
     let after = Package::read(&flatten(&src).unwrap()).unwrap();
     for part in [docx::DOCUMENT, FOOTNOTES, ENDNOTES, HEADER] {
@@ -778,6 +779,7 @@ fn final_copy_keeps_the_text_and_drops_every_trace_of_pith() {
         }
     }
     let doc = after.get_str(docx::DOCUMENT).unwrap();
+    assert!(doc.contains(" SEQ Equation ") && doc.contains(" REF eq_test "));
     assert_eq!(doc.matches("<w:sdt>").count(), 1, "别人的控件留着");
     assert!(doc.contains(r#"<w:tag w:val="other"/>"#) && doc.contains("[内]"));
     assert_eq!(before.names().into_iter().filter(|n| after.get(n).is_none()).collect::<Vec<_>>(), ["customXml/item1.xml", "customXml/itemProps1.xml", "customXml/_rels/item1.xml.rels"]);
@@ -898,7 +900,7 @@ fn final_copy_refuses_what_it_cannot_do() {
     assert_eq!(flatten(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1]), Err(FlattenError::NotDocx));
     assert_eq!(flatten(b"plain text"), Err(FlattenError::NotDocx));
     let strict = with_doc_xml(&fixture::seed("apa", false), |x| x.replace(pith_word::NS_W, "http://purl.oclc.org/ooxml/wordprocessingml/main"));
-    assert_eq!(flatten(&strict), Err(FlattenError::Strict));
+    assert!(matches!(flatten(&strict), Err(FlattenError::Damaged(e)) if e.contains("Strict")));
     let broken = with_doc_xml(&fixture::seed("apa", false), |x| x.replacen("</w:p>", "", 1));
     assert!(matches!(flatten(&broken), Err(FlattenError::Damaged(_))));
 }
@@ -941,4 +943,20 @@ fn final_copy_of_real_files() {
     }
     assert!(n > 0);
     println!("{n} 份");
+}
+
+#[test]
+fn strict_final_copy_reopens() {
+    let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
+    let extra: Vec<_> = pkg.names().into_iter().filter(|n| !matches!(*n, "[Content_Types].xml" | "_rels/.rels" | "word/document.xml")).map(str::to_owned).collect();
+    for name in extra {
+        pkg.remove(&name);
+    }
+    let rels = pkg.get_str("_rels/.rels").unwrap().replace("http://schemas.openxmlformats.org/officeDocument/2006/relationships/", "http://purl.oclc.org/ooxml/officeDocument/relationships/");
+    pkg.set("_rels/.rels", rels.into_bytes());
+    let body = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body><w:p><w:r><w:t>Final text</w:t></w:r></w:p></w:body></w:document>"#;
+    pkg.set(docx::DOCUMENT, body.as_bytes().to_vec());
+    let out = flatten(&pkg.write().unwrap()).unwrap();
+    let doc = engine_word::Document::open(&out).unwrap();
+    assert!(doc.package().get_str(docx::DOCUMENT).unwrap().contains("Final text"));
 }

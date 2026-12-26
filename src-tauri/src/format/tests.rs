@@ -1040,7 +1040,7 @@ fn letter_legal_and_unrequested_direct_properties_survive_remapping() {
         let mut edited = result.clone();
         let (saved, assembled) = store::load_spec(&studio, paper).unwrap();
         let plan = store::load_plan(&data, out.data["plan"].as_str().unwrap()).unwrap().draft.to_plan(&saved.name).unwrap();
-        let policy = super::paragraphs::DirectFormatting::apply(&pkg, &mut edited, &old.outline, &plan, &assembled, &Default::default()).unwrap();
+        let policy = super::paragraphs::DirectFormatting::apply(&pkg, &mut edited, &old.outline, &plan, &assembled, &Default::default(), &Default::default()).unwrap();
         let corrupt = edited.get_str("word/document.xml").unwrap().replacen(r#"<w:jc w:val="center"/>"#, "", 1);
         edited.set("word/document.xml", corrupt.into_bytes());
         assert!(policy.verify(&pkg, &edited).unwrap().0.iter().any(|p| p.kind == "段落直接格式"));
@@ -1303,7 +1303,7 @@ fn front_matter_before_body_start_keeps_direct_formatting() {
     });
 
     let mut edited = result.clone();
-    let policy = super::paragraphs::DirectFormatting::apply(&pkg, &mut edited, &old.outline, &plan, &assembled, &Default::default()).unwrap();
+    let policy = super::paragraphs::DirectFormatting::apply(&pkg, &mut edited, &old.outline, &plan, &assembled, &Default::default(), &Default::default()).unwrap();
     let (problems, check, _) = policy.verify(&pkg, &edited).unwrap();
     assert!(problems.is_empty() && check.ok, "{problems:?} {}", check.detail);
     let xml = edited.get_str("word/document.xml").unwrap();
@@ -1363,7 +1363,7 @@ fn run_count_changes_are_aligned_by_text_or_reported_unchecked() {
     // 一个 run 拆成两个，各带原来的直接格式
     let mut split = pkg.clone();
     split.set("word/document.xml", xml.replacen(piece, &format!(r#"<w:t xml:space="preserve">政治效</w:t></w:r><w:r>{rpr}<w:t xml:space="preserve">能感（</w:t>"#), 1).into_bytes());
-    let policy = DirectFormatting::apply(&pkg, &mut split, &old.outline, &plan, &assembled, &Default::default()).unwrap();
+    let policy = DirectFormatting::apply(&pkg, &mut split, &old.outline, &plan, &assembled, &Default::default(), &Default::default()).unwrap();
     with_paragraphs(&split, |ps| {
         let runs: Vec<_> = ps[control - 1].children().filter(|n| n.has_tag_name((engine_word::NS_W, "r"))).take(2).collect();
         for r in runs {
@@ -1387,7 +1387,7 @@ fn run_count_changes_are_aligned_by_text_or_reported_unchecked() {
     // 文字变了、run 对不上：如实报未核对
     let mut changed = pkg.clone();
     changed.set("word/document.xml", xml.replacen(piece, r#"<w:t xml:space="preserve">政治效能感(</w:t>"#, 1).into_bytes());
-    let policy = DirectFormatting::apply(&pkg, &mut changed, &old.outline, &plan, &assembled, &Default::default()).unwrap();
+    let policy = DirectFormatting::apply(&pkg, &mut changed, &old.outline, &plan, &assembled, &Default::default(), &Default::default()).unwrap();
     let (_, check, unchecked) = policy.verify(&pkg, &changed).unwrap();
     assert!(unchecked > 0 && check.detail.contains("未核对") && check.detail.contains(&format!("¶{control}")), "{}", check.detail);
 }

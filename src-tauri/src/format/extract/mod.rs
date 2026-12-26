@@ -10,7 +10,6 @@ use std::sync::atomic::AtomicBool;
 
 use engine_word::checks;
 use engine_word::outline;
-use engine_word::package::Package;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zotero_import::util::sha256_hex;
@@ -63,7 +62,7 @@ pub(crate) fn read_text(path: &Path) -> Result<String, String> {
     let bytes = || std::fs::read(path).map_err(|e| format!("读不了 {name}：{e}"));
     match ext.as_str() {
         "docx" => {
-            let pkg = Package::read(&bytes()?).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?;
+            let pkg = engine_word::Document::open(&bytes()?).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?.into_package();
             outline::doc_text(&pkg).map_err(|e| format!("读不了 {name}：{e}"))
         }
         "txt" | "md" => engine_txt::decode(&bytes()?, None).map(|d| d.text).map_err(|e| format!("读不了 {name}：{e}")),

@@ -33,8 +33,6 @@ pub struct Assembled {
     pub problems: Vec<String>,
     /// 合计行的字（引擎从计划里认，不在规范里）；空着用引擎默认的
     pub total_labels: Vec<String>,
-    /// 双面印制时左右页边距对称。引擎的规范还没有这一项，应用时先退回
-    pub mirror_margins: bool,
 }
 
 /// 只对这一次有效的设置（`extra`）在来历里写的名字
@@ -84,6 +82,7 @@ fn put(spec: &mut Spec, target: &str, prop: &str, v: &Parsed) {
     if target == "page" {
         let p = &mut spec.page;
         match prop {
+            "mirror_margins" => p.mirror_margins = flag,
             "paper" => p.paper = text.filter(|t| t == "A4"),
             "margin_top" => p.margins_cm.top = num,
             "margin_bottom" => p.margins_cm.bottom = num,
@@ -159,7 +158,11 @@ fn put(spec: &mut Spec, target: &str, prop: &str, v: &Parsed) {
         }
         ("toc_build", p) => {
             let t = st.toc.get_or_insert_with(Default::default);
-            if p == "depth" { t.depth = num.map(|n| n as u8) } else { t.title = text }
+            match p {
+                "depth" => t.depth = num.map(|n| n as u8),
+                "lang" => t.lang = Some(if text.as_deref() == Some("en") { engine_word::lang::Lang::En } else { engine_word::lang::Lang::Zh }),
+                _ => t.title = text,
+            }
             return;
         }
         ("footnote_number", p) => {
@@ -389,7 +392,6 @@ pub fn assemble_with(name: &str, requirements: &[Requirement], extra: &[Setting]
         }
     }
     let mut total_labels = Vec::new();
-    let mut mirror_margins = false;
     let mut lines = Vec::new();
     for (target, target_label) in TARGETS {
         for (prop, prop_label) in PROPS {
@@ -399,7 +401,6 @@ pub fn assemble_with(name: &str, requirements: &[Requirement], extra: &[Setting]
             }
             match (*prop, parsed) {
                 ("total_labels", Parsed::List(v)) => total_labels = v.clone(),
-                ("mirror_margins", Parsed::Flag(b)) => mirror_margins = *b,
                 _ => put(&mut spec, target, prop, parsed),
             }
             lines.push(SpecLine { target: target.to_string(), prop: prop.to_string(), target_label: target_label.to_string(), prop_label: prop_label.to_string(), value: parsed.display(prop), requirement: Some(by.clone()), certainty: Some(*cert), note: None });
@@ -412,5 +413,5 @@ pub fn assemble_with(name: &str, requirements: &[Requirement], extra: &[Setting]
     if let Err(e) = spec.validate() {
         problems.push(format!("生成的规范有问题：{e}"));
     }
-    Assembled { spec, lines, problems, total_labels, mirror_margins }
+    Assembled { spec, lines, problems, total_labels }
 }

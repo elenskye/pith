@@ -2912,3 +2912,25 @@ fn year_suffix_requires_confirmation() {
     assert_eq!(r.reason.as_deref(), Some("duplicate"), "{r:?}");
     assert!(e.item(other).attachments.is_empty());
 }
+
+
+#[test]
+fn xmp_only_pdf_supplies_bibliography() {
+    let e = env("intake-xmp-only");
+    let path = e.home.join("paper.pdf");
+    let xml = r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/">
+        <dc:title>A Study of Quiet Valleys</dc:title>
+        <dc:creator><rdf:Seq><rdf:li>Ann Hill</rdf:li><rdf:li>Jo Lee</rdf:li></rdf:Seq></dc:creator>
+        <prism:doi>10.1234/valley</prism:doi><prism:publicationName>Valley Studies</prism:publicationName>
+        <dc:date>2019-05-01</dc:date>
+    </rdf:Description>"#;
+    let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xml}\nendstream", xml.len());
+    let bytes = engine_pdf::samples::raw_pdf_with_objects("/Metadata 6 0 R", &[("/MediaBox [0 0 100 100]", "")], &[&stream]);
+    std::fs::write(&path, bytes).unwrap();
+    let raw = embedded::read(&path);
+    assert_eq!(raw.title, xmp("A Study of Quiet Valleys"));
+    assert_eq!(raw.creators, [("Ann Hill".into(), embedded::From::Xmp), ("Jo Lee".into(), embedded::From::Xmp)]);
+    assert_eq!(raw.doi, xmp("10.1234/valley"));
+    assert_eq!(raw.journal, xmp("Valley Studies"));
+    assert_eq!(raw.date, xmp("2019-05-01"));
+}

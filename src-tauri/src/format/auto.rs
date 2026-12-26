@@ -97,9 +97,12 @@ struct Styles {
 
 impl Styles {
     fn read(pkg: &Package) -> Result<Self, String> {
+        let mut out = Styles { by_id: HashMap::new(), default: None, half_points: None };
+        if pkg.get("word/styles.xml").is_none() {
+            return Ok(out);
+        }
         let xml = pkg.get_str("word/styles.xml").map_err(|e| e.to_string())?;
         let doc = Document::parse(&xml).map_err(|e| e.to_string())?;
-        let mut out = Styles { by_id: HashMap::new(), default: None, half_points: None };
         out.half_points = doc.descendants().find(|n| n.has_tag_name((NS_W, "rPrDefault"))).and_then(|d| word(d, "rPr")).and_then(|r| val(r, "sz")).and_then(|v| v.parse().ok());
         for s in doc.descendants().filter(|n| n.has_tag_name((NS_W, "style"))) {
             let Some(id) = s.attribute((NS_W, "styleId")) else { continue };

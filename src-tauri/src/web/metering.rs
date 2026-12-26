@@ -122,7 +122,7 @@ fn rate_usd(spec: &ToolSpec, prices: &Prices, service: &str, unit: &str) -> Opti
 }
 
 /// 这一次调用最多可能花多少：除了主报价，把引擎会自动走到的付费后备（前提是交了那家密钥）也算进来
-fn worst_usd(kit: &Toolkit<engine_web::tools::Web>, prepared: &Prepared, keys: &dyn Keys, prices: &Prices) -> f64 {
+pub(super) fn worst_usd(kit: &Toolkit<engine_web::tools::Web>, prepared: &Prepared, keys: &dyn Keys, prices: &Prices) -> f64 {
     let base = prepared.quote().map_or(0.0, |q| q.usd);
     let Some(spec) = kit.manifest().iter().find(|s| s.name == prepared.tool()) else {
         return base;
@@ -138,9 +138,10 @@ fn worst_usd(kit: &Toolkit<engine_web::tools::Web>, prepared: &Prepared, keys: &
             let qianfan = rate_usd(spec, prices, "qianfan", "request").unwrap_or(0.0);
             base.max(qianfan)
         }
-        // web_fetch via=auto 本机取不到时依次试已配置的 Parallel、DeepSeek（两家都可能扣费，按合计算）
-        "web_fetch" if args["via"].as_str() == Some("auto") => {
-            let n = args["urls"].as_array().map_or(1, Vec::len) as f64;
+        // 自动提取有 Tavily 时只走它，否则 Parallel、DeepSeek 都可能扣费。
+        "web_fetch" if args["via"].as_str() == Some("auto") && !keys.contains("tavily") => {
+            // 主报价已按去重后的网址数计量，两家都按网址逐个提取。
+            let n = prepared.quote().map_or(0.0, |q| q.units);
             let mut sum = 0.0;
             if keys.contains("parallel") {
                 sum += n * rate_usd(spec, prices, "parallel", "url").unwrap_or(0.0);

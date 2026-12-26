@@ -9,13 +9,12 @@ use std::collections::BTreeSet;
 use engine_word::package::{relationships, Package};
 use roxmltree::{Document, Node as RoNode, ParsingOptions};
 
-use super::docx::{is_w, q, tag_of, CONTENT_TYPES, DOCUMENT};
+use super::docx::{is_w, q, tag_of, CONTENT_TYPES};
 use super::is_ours;
 use super::store::{is_store, part_text, STORE_NS};
 use crate::xml::{self, El, Node};
 use crate::NS_W;
 
-const NS_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 /// 旧的 .doc 和加了密码的 .docx 都是 OLE 复合文件
 const OLE: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0];
 const CUSTOM_XML: &str = "customXml/";
@@ -24,8 +23,6 @@ const CUSTOM_XML: &str = "customXml/";
 pub enum FlattenError {
     /// 不是 .docx（旧的 .doc，或加了密码）
     NotDocx,
-    /// Strict Open XML
-    Strict,
     /// 文档里没有 Pith 的东西
     NoPith,
     /// 读不懂
@@ -38,7 +35,6 @@ impl FlattenError {
     pub fn zh(&self) -> String {
         match self {
             Self::NotDocx => "不是 .docx（旧的 .doc 或加了密码）".into(),
-            Self::Strict => "是 Strict Open XML 格式".into(),
             Self::NoPith => "文档里没有 Pith 引文".into(),
             Self::Damaged(e) => format!("文档读不懂：{e}"),
             Self::Mismatch(p) => format!("副本和原稿对不上，没有交付：{}", p.join("；")),
@@ -49,8 +45,8 @@ impl FlattenError {
     pub fn en(&self) -> String {
         match self {
             Self::NotDocx => "Final Copy needs a .docx file without a password. Save this document as Word Document (.docx) first.",
-            Self::Strict => "Final Copy cannot read the Strict Open XML format. Save this document as Word Document (.docx) first.",
             Self::NoPith => "This document has no Pith citations.",
+            Self::Damaged(e) if e.contains("Strict") => "Save this Strict Open XML document as Word Document (.docx) first.",
             Self::Damaged(_) => "Pith could not read this document.",
             Self::Mismatch(_) => "The copy did not match the original, so Pith did not save it.",
         }
@@ -154,11 +150,10 @@ pub fn flatten(bytes: &[u8]) -> Result<Vec<u8>, FlattenError> {
     if bytes.starts_with(OLE) {
         return Err(FlattenError::NotDocx);
     }
-    let before = Package::read(bytes).map_err(|_| FlattenError::NotDocx)?;
-    let main = before.get_str(DOCUMENT).map_err(damaged)?;
-    if main.contains(NS_STRICT) {
-        return Err(FlattenError::Strict);
-    }
+    let before = engine_word::Document::open(bytes).map_err(|e| match e {
+        engine_word::Error::NotDocx { .. } | engine_word::Error::Locked => FlattenError::NotDocx,
+        _ => damaged(e),
+    })?.into_package();
     let mut pkg = before.clone();
     let mut controls = 0;
     for name in before.names().into_iter().filter(|n| is_story(n)) {
@@ -176,7 +171,8 @@ pub fn flatten(bytes: &[u8]) -> Result<Vec<u8>, FlattenError> {
         }
     }
     let gone = data_parts(&before);
-    if controls == 0 && gone.is_empty() {
+    // Strict 即使没有引文也要写出常规副本，能否转换由引擎写回时判断。
+    if controls == 0 && gone.is_empty() && before.changed_parts().is_empty() {
         return Err(FlattenError::NoPith);
     }
     if !gone.is_empty() {
@@ -396,6 +392,7 @@ fn differences(before: &Package, after: &Package) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::docx::DOCUMENT;
     use super::*;
 
     #[test]
@@ -430,7 +427,7 @@ mod tests {
         let mut lost = good.clone();
         lost.remove("word/settings.xml");
         assert!(differences(&before, &lost).iter().any(|p| p.contains("不见了")));
-        for e in [FlattenError::NotDocx, FlattenError::Strict, FlattenError::NoPith, FlattenError::Damaged("坏".into()), FlattenError::Mismatch(vec![])] {
+        for e in [FlattenError::NotDocx, FlattenError::NoPith, FlattenError::Damaged("坏".into()), FlattenError::Mismatch(vec![])] {
             assert!(e.en().is_ascii() && !e.zh().is_empty());
         }
     }

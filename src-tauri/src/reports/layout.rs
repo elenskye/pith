@@ -479,7 +479,7 @@ pub(super) fn manuscript(
         metrics::forbid(md, 1, REFERENCES, "参考文献里", problems);
     }
     let mut bib = Bibliography::read(refs_md.as_deref(), problems);
-    let english = props.get("PithLang").is_some_and(|s| s == "en");
+    let lang = if props.get("PithLang").is_some_and(|s| s == "en") { engine_word::lang::Lang::En } else { engine_word::lang::Lang::Zh };
     let sup = props.get("PithCite").is_some_and(|s| s == "sup");
     let mut warnings = Vec::new();
     let mut section_blocks: Vec<(Option<String>, Vec<Block>)> = Vec::new();
@@ -496,14 +496,14 @@ pub(super) fn manuscript(
                     if let Some(names) = &names {
                         hand_written.extend(numbers::check(&masked, &events, &file, names));
                     }
-                    let (blocks, notes) = chapter(&masked, &events, &fills, &file, root, &mut bib, Some(media), sup, problems);
+                    let (blocks, notes) = chapter(&masked, &events, &fills, &file, root, &mut bib, Some(media), sup, lang, problems);
                     warnings.extend(notes.into_iter().map(|note| format!("{file}：{note}")));
                     section_blocks.push((Some(file.clone()), blocks));
                     texts.insert(file, md);
                 }
                 Err(_) => problems.push(Problem::new(&file, 0, "layout", "读不了章节 Markdown。")),
             }
-            Section::Toc => section_blocks.push((None, vec![Block::Toc { title: english.then(|| "Contents".into()) }])),
+            Section::Toc => section_blocks.push((None, vec![Block::Toc { title: None }])),
             Section::References => {
                 refs_slot = Some(section_blocks.len());
                 section_blocks.push((Some(REFERENCES.into()), Vec::new()));
@@ -511,7 +511,7 @@ pub(super) fn manuscript(
         }
     }
     let citations = bib.count;
-    let (references, notices) = bib.finish(if english { "References" } else { "参考文献" }, &mut warnings);
+    let (references, notices) = bib.finish(lang, &mut warnings);
     if let Some(slot) = refs_slot {
         section_blocks[slot].1 = references;
     } else if !references.is_empty() {
@@ -549,7 +549,7 @@ pub(super) fn citations(root: &Path, problems: &mut Vec<Problem>) -> Cited {
         };
         let masked = Masked::new(&md);
         let mut found = Vec::new();
-        chapter(&masked, &events(&masked.text), &[], file, root, &mut bib, None, false, &mut found);
+        chapter(&masked, &events(&masked.text), &[], file, root, &mut bib, None, false, engine_word::lang::Lang::Zh, &mut found);
         // 图片、标题、HTML 的问题和参考文献无关，留给排版说
         problems.extend(found.into_iter().filter(|p| p.kind == "cite"));
     }
@@ -629,7 +629,7 @@ enum Replacement {
 fn chapter(
     masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], fills: &[Fill],
     file: &str, root: &Path, bib: &mut Bibliography<'_>,
-    mut media: Option<&mut BTreeMap<String, Vec<u8>>>, sup: bool, problems: &mut Vec<Problem>,
+    mut media: Option<&mut BTreeMap<String, Vec<u8>>>, sup: bool, lang: engine_word::lang::Lang, problems: &mut Vec<Problem>,
 ) -> (Vec<Block>, Vec<String>) {
     let md = masked.text.as_ref();
     let raw = |text: &str| masked.restore(text, false).unwrap_or_else(|| text.into());
@@ -764,7 +764,7 @@ fn chapter(
         last = span.end;
     }
     source.push_str(&md[last..]);
-    let (mut doc, warnings) = neutral::from_markdown_noted(&source, &[]);
+    let (mut doc, warnings) = neutral::from_markdown_in(&source, &[], lang);
     for block in &mut doc.blocks {
         match block {
             Block::Para { inlines, .. } => {
