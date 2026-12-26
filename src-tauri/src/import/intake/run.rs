@@ -126,6 +126,7 @@ pub fn start(app: &crate::AppHandle) {
                 web: Some(&web),
                 make_model: &make_model,
                 read_pages: &read_pages,
+                read_embedded: &super::embedded::read,
                 now: &now,
                 cancel: &rt.cancel,
                 keys_ready: &crate::agent::secret::cache_ready,

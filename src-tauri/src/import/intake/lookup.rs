@@ -62,7 +62,7 @@ pub fn first_family(f: &Found) -> Option<String> {
 }
 
 pub fn year_of(f: &Found) -> Option<i64> {
-    [f.lookup.as_ref(), f.record.as_ref(), f.model.as_ref()].into_iter().flatten().find_map(|g| g.fields.get("date")).and_then(|d| text::parse_date(d).year.map(i64::from))
+    [f.lookup.as_ref(), f.record.as_ref(), f.model.as_ref(), f.file.as_ref()].into_iter().flatten().find_map(|g| g.fields.get("date")).and_then(|d| text::parse_date(d).year.map(i64::from))
 }
 
 /// 联网查：DOI → arXiv（有 DOI 再查 DOI）→ ISBN → 有可信的题名时 Crossref 认 DOI。查到的交回；也会补上认到的 DOI
@@ -131,27 +131,29 @@ pub fn enrich(oa: Option<&dyn OpenAlexEnv>, email: Option<&str>, cancel: &Atomic
     got
 }
 
-/// 前两页里认到的标识一个个查：查到的题名在前两页上才认（不然多半是脚注里引的别人的），认了就当信得过的标识，交回查到的。
+/// PDF 自带的 DOI（照 `Hint::fits` 认）、前两页里认到的标识一个个查：查到的题名在前两页上才认（不然多半是脚注里引的别人的），认了就当信得过的标识，交回查到的。
 /// 已经有信得过的标识、或一个都没认上：候选丢掉。断网、限流交回错（候选留着，回头补时再核）
 pub fn verify_page_ids(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Result<Option<Got>, NetError> {
     let cand = std::mem::take(&mut f.page_ids);
+    let hint = std::mem::take(&mut f.embedded);
     if f.doi.is_some() || f.arxiv.is_some() || f.isbn.is_some() {
         return Ok(None);
     }
     let tries = [
-        Found { doi: cand.doi.clone(), ..Default::default() },
+        Found { doi: hint.doi.clone(), ..Default::default() },
+        Found { doi: cand.doi.clone().filter(|d| hint.doi.as_ref() != Some(d)), ..Default::default() },
         Found { arxiv: cand.arxiv.clone(), ..Default::default() },
         Found { isbn: cand.isbn.clone(), ..Default::default() },
     ];
-    for mut t in tries.into_iter().filter(|t| t.doi.is_some() || t.arxiv.is_some() || t.isbn.is_some()) {
+    for (n, mut t) in tries.into_iter().enumerate().filter(|(_, t)| t.doi.is_some() || t.arxiv.is_some() || t.isbn.is_some()) {
         let got = match fetch(http, pacer, &mut t) {
             Ok(g) => g,
             Err(e) => {
-                f.page_ids = cand;
+                (f.page_ids, f.embedded) = (cand, hint);
                 return Err(e);
             }
         };
-        if let Some(got) = got.filter(|g| g.fields.get("title").is_some_and(|x| on_page(&f.page, x))) {
+        if let Some(got) = got.filter(|g| if n == 0 { hint.fits(&f.page, g) } else { g.fields.get("title").is_some_and(|x| on_page(&f.page, x)) }) {
             (f.doi, f.arxiv, f.isbn) = (t.doi, t.arxiv, t.isbn);
             return Ok(Some(got));
         }

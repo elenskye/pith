@@ -8,7 +8,7 @@ use crate::edit::CreatorInput;
 use crate::metadata::Db as _;
 use crate::metadata::net::{self, Pacer};
 
-use super::{arxiv_id, ids_in, ids_of_url, iso, job_of, save, text_secs, Ids, Got, Job, Next, Guard, Deps, JOB_COLUMNS, PAGE_CHARS, MAX_BYTES, QUEUED, READING, DONE, FAILED, alive, dedup, lookup, search, model, write};
+use super::{arxiv_id, ids_in, ids_of_url, iso, job_of, save, text_secs, Ids, Got, Job, Next, Guard, Deps, JOB_COLUMNS, PAGE_CHARS, MAX_BYTES, QUEUED, READING, DONE, FAILED, alive, dedup, embedded, lookup, search, model, write};
 
 // ---------------- 后台的一步 ----------------
 
@@ -138,15 +138,17 @@ pub fn recognize(deps: &Deps, j: &mut Job) -> Result<(), String> {
             j.found.isbn = j.found.isbn.take().or(isbn);
             let (doi, arxiv, isbn) = ids_in(&page);
             j.found.page_ids = Ids { doi, arxiv, isbn };
-            let mut file = Got::default();
-            if let Some(t) = info.title.as_deref().map(str::trim).filter(|t| crate::kb::files::pdf_title_usable(t)) {
-                file.fields.insert("title".into(), t.to_string());
-                // 题名能用时作者也照属性记（不能用的属性多半是排版软件写的）
-                if let Some(a) = info.author.as_deref() {
-                    file.creators = a.split([';', '；', '、']).map(str::trim).filter(|x| !x.is_empty()).map(creator_of).collect();
-                }
+            // PDF 自带的题录：XMP 里没有的看文档信息
+            let mut raw = (deps.read_embedded)(&path);
+            if raw.title.is_none() {
+                raw.title = info.title.clone().map(|t| (t, embedded::From::Info));
             }
+            if raw.creators.is_empty() {
+                raw.creators = info.author.iter().flat_map(|a| a.split([';', '；', '、'])).map(|a| (a.to_string(), embedded::From::Info)).collect();
+            }
+            let (file, hint) = embedded::clean(raw, &j.stem());
             j.found.file = Some(file);
+            j.found.embedded = hint;
             j.found.page = page.chars().take(PAGE_CHARS).collect();
         }
         "url" => {

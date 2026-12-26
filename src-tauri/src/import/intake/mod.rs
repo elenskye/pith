@@ -4,7 +4,8 @@
 //! 后台一个线程（照 `metadata::work` 的样子：联网、读模型时不拿库锁；库被整个换掉以后这一步不再写），一次做一行的一步，
 //! 每步写回 `step`、`found`、`status`，App 重开从 `step` 接着来（六步：recognize → dedup → lookup → search → model → write）：
 //! - **recognize**：PDF 算 sha256；DOI、arXiv（去版本号）、ISBN 从文件名、PDF 属性里找；前两页的字（没字的第一页本机识别）里找到的
-//!   只当候选（可能是脚注里引的别人的），lookup 查到、查到的题名在前两页上才认。PDF 属性里像样的题名记成 `file` 来源。
+//!   只当候选（可能是脚注里引的别人的），lookup 查到、查到的题名在前两页上才认。PDF 自带的题录（`embedded.rs`）洗过记成 `file` 来源，
+//!   只补空的；里面的 DOI 也只当候选（可能是错的、整本期刊的），排在页上认到的前面。
 //!   同一行连着进来 3 次都没认完（读这个文件让 App 崩了、卡死了）→ `failed`。
 //! - **dedup**：同一份文件已在库里 → `skipped`（`same_file`）；同 DOI / arXiv / ISBN、同网址（贴的网址）的条目已在 → 附件挂上那条，`done`（候选的标识不比）。
 //! - **lookup**（不花钱，`metadata.enabled` 关着跳过）：DOI → doi.org；arXiv → Atom 接口（有正式 DOI 再查 DOI）；ISBN → Open Library；
@@ -71,6 +72,7 @@ pub use run::{http_for, start};
 mod queue;
 mod worker;
 mod dedup;
+pub(crate) mod embedded;
 mod lookup;
 mod search;
 mod model;
@@ -142,7 +144,9 @@ pub struct Found {
     pub isbn: Option<String>,
     /// 前两页的字里认到、还没核过的
     pub page_ids: Ids,
-    /// PDF 属性（题名能用才有）、文件名
+    /// PDF 自带的题录里的 DOI（还没核过）和核对用的题名、刊名
+    pub embedded: embedded::Hint,
+    /// PDF 自带的题录（洗过的）、文件名
     pub file: Option<Got>,
     /// BibTeX / RIS 的这一条
     pub record: Option<Got>,
@@ -390,6 +394,8 @@ pub struct Deps<'a> {
     pub make_model: &'a dyn Fn() -> Result<(Box<dyn Model>, Meter), String>,
     /// 前两页的字（没字的第一页本机识别）
     pub read_pages: &'a dyn Fn(&Path) -> String,
+    /// PDF 自带的题录（原样的）
+    pub read_embedded: &'a dyn Fn(&Path) -> embedded::Raw,
     /// 现在（Unix 秒）
     pub now: &'a dyn Fn() -> i64,
     pub cancel: &'a AtomicBool,

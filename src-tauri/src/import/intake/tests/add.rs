@@ -183,7 +183,7 @@ fn the_tool_and_the_queue_make_the_same_item() {
         let (http, cancel) = (queue.fake.clone(), AtomicBool::new(false));
         let ready = || true;
         let (make, read, now) = (|| -> Result<(Box<dyn Model>, Meter), String> { Err("没设模型".into()) }, |_: &Path| String::new(), now_secs);
-        let deps = Deps { home: &queue.home, http: http.as_ref(), openalex: Some(&OaOne), web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &ready };
+        let deps = Deps { home: &queue.home, http: http.as_ref(), openalex: Some(&OaOne), web: None, make_model: &make, read_pages: &read, read_embedded: &embedded::read, now: &now, cancel: &cancel, keys_ready: &ready };
         while step(&queue.state, &deps, &mut Pacer::immediate()).unwrap().is_some() {}
         let want = whole(&queue, queue.row(&uid[0]).item_id.unwrap());
 

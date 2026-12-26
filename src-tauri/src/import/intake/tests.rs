@@ -98,6 +98,8 @@ struct Env {
     unpriced: AtomicBool,
     /// 读前两页时 panic（畸形的 PDF 让读 PDF 的库崩了）
     panic_read: AtomicBool,
+    /// 假的 PDF 自带题录
+    embedded: Mutex<embedded::Raw>,
     /// 读了几次前两页
     reads: AtomicUsize,
     /// 假的 OpenAlex（按题名搜交回录好的几篇；None = 没接）
@@ -133,6 +135,7 @@ fn env(name: &str) -> Env {
         home,
         unpriced: AtomicBool::new(false),
         panic_read: AtomicBool::new(false),
+        embedded: Mutex::default(),
         reads: AtomicUsize::new(0),
         oa: None,
         web: None,
@@ -208,11 +211,12 @@ impl Env {
             }
             self.page.lock().unwrap().clone()
         };
+        let meta = |_: &Path| self.embedded.lock().unwrap().clone();
         let now = move || at;
         let cancel = AtomicBool::new(false);
         let oa = self.oa.as_ref().map(|o| o as &dyn crate::metadata::openalex::OpenAlexEnv);
         let ready = || self.keys_ready.load(Ordering::SeqCst);
-        let deps = Deps { home: &self.home, http: self.fake.as_ref(), openalex: oa, web: self.web.as_ref(), make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &ready };
+        let deps = Deps { home: &self.home, http: self.fake.as_ref(), openalex: oa, web: self.web.as_ref(), make_model: &make, read_pages: &read, read_embedded: &meta, now: &now, cancel: &cancel, keys_ready: &ready };
         let mut pacer = Pacer::immediate();
         for n in 0..max {
             if step(&self.state, &deps, &mut pacer).unwrap().is_none() {
@@ -490,18 +494,18 @@ fn after_a_restart_the_queue_goes_on_from_its_step() {
         let read = |_: &Path| "A Quiet Valley".to_string();
         let now = now_secs;
         let cancel = AtomicBool::new(false);
-        let deps = Deps { home: &e.home, http: e.fake.as_ref(), openalex: None, web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &|| true };
+        let deps = Deps { home: &e.home, http: e.fake.as_ref(), openalex: None, web: None, make_model: &make, read_pages: &read, read_embedded: &embedded::read, now: &now, cancel: &cancel, keys_ready: &|| true };
         step(&e.state, &deps, &mut Pacer::immediate()).unwrap();
     }
     let stepped: String = e.state.with_db(|c| c.query_row("SELECT step FROM import_queue WHERE uid = ?1", [&uid[0]], |r| r.get(0)).map_err(err)).unwrap();
     assert_eq!(stepped, "dedup");
     // 关了再开
-    let Env { dir, state, fake, page, reply, asked, home, unpriced, panic_read, reads, .. } = e;
+    let Env { dir, state, fake, page, reply, asked, home, unpriced, panic_read, embedded, reads, .. } = e;
     state.close();
     drop(state);
     let state = AppState::init(DataPaths::new(dir.join("data")));
     *state.intake.net.lock().unwrap() = Some(fake.clone());
-    let e = Env { dir, state, fake, page, reply, asked, home, unpriced, panic_read, reads, oa: None, web: None, web_hits: Arc::default(), prompts: Arc::default(), keys_ready: AtomicBool::new(true), model_offline: Arc::default(), web_offline: Arc::default() };
+    let e = Env { dir, state, fake, page, reply, asked, home, unpriced, panic_read, embedded, reads, oa: None, web: None, web_hits: Arc::default(), prompts: Arc::default(), keys_ready: AtomicBool::new(true), model_offline: Arc::default(), web_offline: Arc::default() };
     e.drain();
     let r = e.row(&uid[0]);
     assert_eq!(r.status, DONE);
@@ -1468,7 +1472,7 @@ fn crossref_title_lookup_enriches_from_openalex_and_stores_refs() {
     let read = |_: &Path| String::new();
     let now = now_secs;
     let cancel = AtomicBool::new(false);
-    let deps = Deps { home: &e.home, http: e.fake.as_ref(), openalex: Some(&oa), web: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel, keys_ready: &|| true };
+    let deps = Deps { home: &e.home, http: e.fake.as_ref(), openalex: Some(&oa), web: None, make_model: &make, read_pages: &read, read_embedded: &embedded::read, now: &now, cancel: &cancel, keys_ready: &|| true };
     let mut pacer = Pacer::immediate();
     for _ in 0..20 {
         if step(&e.state, &deps, &mut pacer).unwrap().is_none() {
@@ -2578,4 +2582,103 @@ fn a_preprint_without_a_link_is_recognised_from_bibtex() {
         assert_eq!((e.row(&uid[0]).status.as_str(), e.row(&uid[0]).item_id), (DONE, Some(id)), "{i} {text}");
     }
     assert_eq!(e.items(), vec![id]);
+}
+
+fn xmp(s: &str) -> Option<(String, embedded::From)> {
+    Some((s.to_string(), embedded::From::Xmp))
+}
+
+#[test]
+fn an_embedded_doi_is_followed_when_the_title_matches() {
+    let e = env("intake-xmp-doi");
+    e.lookups(true);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    // 前两页没有 DOI，题名也认不出来（封面图）
+    *e.embedded.lock().unwrap() = embedded::Raw { title: xmp("Political Efficacy Revisited: A Subtitle"), doi: xmp(&format!("https://doi.org/{DOI}")), ..Default::default() };
+    let uid = e.add(&[&e.pdf("scan.pdf", &["Cover"])]);
+    e.drain();
+    let id = e.row(&uid[0]).item_id.unwrap();
+    assert_eq!(e.field(id, "DOI").as_deref(), Some(DOI));
+    assert_eq!(e.item(id).title.as_deref(), Some(TITLE), "联网查到的盖过自带的");
+    assert_eq!(e.asked.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_embedded_doi_of_something_else_is_dropped() {
+    let e = env("intake-xmp-wrong-doi");
+    e.lookups(true);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    let search = format!("https://api.crossref.org/works?query.bibliographic={}&rows=3&select=DOI,title,author,issued", net::query_escape("A Study of Quiet Valleys"));
+    e.fake.on(&search, &json!({ "message": { "items": [] } }).to_string(), &search);
+    *e.embedded.lock().unwrap() = embedded::Raw {
+        title: xmp("A Study of Quiet Valleys"),
+        creators: vec![("Ann Hill".into(), embedded::From::Xmp), ("Bo Lake".into(), embedded::From::Xmp)],
+        doi: xmp(DOI),
+        date: xmp("2019-05-01"),
+        journal: xmp("Valley Studies"),
+    };
+    *e.page.lock().unwrap() = "A Study of Quiet Valleys\nAnn Hill, Bo Lake".into();
+    let uid = e.add(&[&e.pdf("valleys.pdf", &["A Study of Quiet Valleys"])]);
+    e.drain();
+    let id = e.row(&uid[0]).item_id.unwrap();
+    assert_eq!(e.field(id, "DOI"), None, "对不上的 DOI 不记");
+    // 联网查不到：自带的补上空着的，来源记 file
+    let item = e.item(id);
+    assert_eq!(item.title.as_deref(), Some("A Study of Quiet Valleys"));
+    assert_eq!(item.creators.iter().map(|c| c.family.clone().unwrap()).collect::<Vec<_>>(), ["Hill", "Lake"]);
+    assert_eq!(e.field(id, "publicationTitle").as_deref(), Some("Valley Studies"));
+    assert_eq!(e.field(id, "date").as_deref(), Some("2019-05-01 2019-05-01"), "Zotero 的日期写法");
+    assert_eq!(e.sources(id)["publicationTitle"].0, "file");
+    assert_eq!(e.asked.load(Ordering::SeqCst), 0, "题名、作者、年份都有，不用读第一页");
+}
+
+#[test]
+fn an_embedded_doi_waits_for_the_network() {
+    let e = env("intake-xmp-offline");
+    e.lookups(true);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    e.fake.offline.store(true, Ordering::SeqCst);
+    *e.embedded.lock().unwrap() = embedded::Raw { title: xmp(TITLE), doi: xmp(DOI), ..Default::default() };
+    let uid = e.add(&[&e.pdf("a.pdf", &["Cover"])]);
+    e.drain();
+    let id = e.row(&uid[0]).item_id.unwrap();
+    assert_eq!(e.field(id, "DOI"), None, "没核过的先不写");
+    // 站主先填了卷号：回头补的不动它
+    let mine = edit::ItemPatch { fields: BTreeMap::from([("volume".to_string(), "99".to_string())]), ..Default::default() };
+    e.state.with_db(|c| edit::item_update_by(c, id, &mine, &edit::By::user())).unwrap();
+    e.fake.offline.store(false, Ordering::SeqCst);
+    e.drain_at(now_secs() + 3600);
+    assert_eq!(e.field(id, "DOI").as_deref(), Some(DOI));
+    assert_eq!(e.field(id, "issue").as_deref(), Some("2"));
+    assert_eq!(e.field(id, "volume").as_deref(), Some("99"));
+}
+
+#[test]
+fn a_whole_journal_doi_is_not_the_article() {
+    let journal = Got { fields: BTreeMap::from([("title".to_string(), "Journal of Synthetic Studies".to_string())]), ..Default::default() };
+    let hint = embedded::Hint { journal: Some("Journal of Synthetic Studies".into()), ..Default::default() };
+    assert!(!hint.fits("Journal of Synthetic Studies 36(2)\nPolitical efficacy", &journal));
+    assert!(embedded::Hint::default().fits("Political\nefficacy revisited", &Got { fields: BTreeMap::from([("title".to_string(), TITLE.to_string())]), ..Default::default() }));
+}
+
+#[test]
+fn junk_in_embedded_metadata_is_dropped() {
+    let title = |t: &str, stem: &str| embedded::clean(embedded::Raw { title: xmp(t), ..Default::default() }, stem).0.fields.get("title").cloned();
+    for (t, stem) in [("Microsoft Word - 终稿.docx", "a"), ("untitled", "a"), ("ms_final", "b"), ("chapter3", "x"), ("Leviathan", "leviathan"), ("PowerPoint 演示文稿", "a"), ("Template", "a"), ("CNKI", "a"), ("论文.pdf", "a")] {
+        assert_eq!(title(t, stem), None, "{t}");
+    }
+    for (t, stem) in [("Political Efficacy", "Political Efficacy"), ("Leviathan", "hobbes"), ("互联网使用与政治效能感", "互联网使用与政治效能感"), ("A Practical Introduction to Typesetting Papers in LaTeX", "a")] {
+        assert_eq!(title(t, stem).as_deref(), Some(t));
+    }
+    let raw = |from| embedded::Raw {
+        title: Some(("untitled".into(), from)),
+        creators: ["Administrator", "Adobe InDesign CS6", "CNKI", "user1", "微软用户", "", "张三", "Emma Wordsworth"].iter().map(|a| (a.to_string(), from)).collect(),
+        date: Some(("2020-01-02".into(), from)),
+        ..Default::default()
+    };
+    let (got, _) = embedded::clean(raw(embedded::From::Xmp), "a");
+    assert_eq!(got.creators.len(), 2, "{:?}", got.creators);
+    assert_eq!(got.fields.get("date").map(String::as_str), Some("2020-01-02"));
+    let (got, _) = embedded::clean(raw(embedded::From::Info), "a");
+    assert!(got.creators.is_empty() && got.fields.is_empty(), "文档信息：题名不能用时作者也不要，日期是做 PDF 的那天：{got:?}");
 }
