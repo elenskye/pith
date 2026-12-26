@@ -160,7 +160,7 @@ pub(crate) fn run(
         let _ = fs::remove_dir(&home);
         return Err(Rejected::Failed(format!("建不了 {DIR}/{}：{e}", round.name)));
     }
-    if let Err(e) = notes::commit_files(data, studio, &dir, &writes, entry, true) {
+    if let Err(e) = notes::commit_files(data, studio, &dir, &writes, entry, true, &crate::notes::NEVER) {
         // 文件已经收走，剩空的文件夹
         prune(&folder);
         let _ = fs::remove_dir(&home);

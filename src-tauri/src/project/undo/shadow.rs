@@ -206,6 +206,19 @@ impl Pre {
     }
 }
 
+/// 钉进小树里的一份内容
+pub(super) enum Blob<'a> {
+    New(&'a [u8]),
+    /// 影子仓库里已有的，编号
+    Kept(String),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 这个线程起过几次 git
+    pub(crate) static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 static REFS: AtomicUsize = AtomicUsize::new(0);
 
 impl Shadow {
@@ -317,8 +330,13 @@ impl Shadow {
         self.run(&["update-ref", &name, commit.trim()]).map(|_| ())
     }
 
-    /// 喂标准输入跑一条，交回标准输出。`index`：换一份暂存区，不动拍整个文件夹用的那份
-    fn feed(&self, args: &[&str], input: &[u8], index: Option<&Path>) -> Result<Vec<u8>, String> {
+    /// 喂标准输入跑一条，交回标准输出
+    fn feed(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+        self.feed_in(None, args, input)
+    }
+
+    /// 同 [`Shadow::feed`]。`index`：换一份暂存区，不动拍整个文件夹用的那份
+    fn feed_in(&self, index: Option<&Path>, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
         use std::io::Write;
         let mut git = self.git();
         if let Some(index) = index {
@@ -340,22 +358,35 @@ impl Shadow {
     /// 临时的一份暂存区里摆好文件，交回写成的树
     fn tree_of(&self, args: &[&str], input: &[u8]) -> Result<String, String> {
         let index = self.dir.join(format!("index.part-{}-{}", std::process::id(), REFS.fetch_add(1, Ordering::SeqCst)));
-        let tree = self.feed(args, input, Some(&index)).and_then(|_| self.feed(&["write-tree"], b"", Some(&index)));
+        let tree = self.feed_in(Some(&index), args, input).and_then(|_| self.feed_in(Some(&index), &["write-tree"], b""));
         let _ = std::fs::remove_file(&index);
         Ok(String::from_utf8_lossy(&tree?).trim().to_string())
     }
 
-    /// 存一份内容，交回编号
-    pub(super) fn store(&self, bytes: &[u8]) -> Result<String, String> {
-        Ok(String::from_utf8_lossy(&self.feed(&["hash-object", "-w", "--stdin"], bytes, None)?).trim().to_string())
-    }
-
-    /// 只有这几个文件（相对路径, 内容的编号）的一棵树，钉住
-    pub(super) fn pin_blobs(&self, label: &str, files: &[(&str, String)]) -> Result<String, String> {
-        let input: String = files.iter().map(|(path, blob)| format!("100644 {blob}\t{path}\0")).collect();
-        let tree = self.tree_of(&["update-index", "-z", "--index-info"], input.as_bytes())?;
-        self.pin(&tree, label)?;
-        Ok(tree)
+    /// 几棵小树一次写好、各自钉住，交回它们的编号。每棵只有列出的那几个文件；棵数再多也只起两次 git
+    pub(super) fn pin_each(&self, trees: &[(&str, Vec<(&str, Blob)>)]) -> Result<Vec<String>, String> {
+        let at = now_ms();
+        let names: Vec<String> = trees.iter().map(|_| format!("refs/pith/{at}-{}", REFS.fetch_add(1, Ordering::SeqCst))).collect();
+        let mut input = Vec::new();
+        for (name, (label, files)) in names.iter().zip(trees) {
+            input.extend(format!("commit {name}\ncommitter Pith <snapshot@pith.local> {} +0000\ndata {}\n{label}\n", at / 1000, label.len()).bytes());
+            for (path, blob) in files {
+                let path = path.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                match blob {
+                    Blob::Kept(id) => input.extend(format!("M 100644 {id} \"{path}\"\n").bytes()),
+                    Blob::New(bytes) => {
+                        input.extend(format!("M 100644 inline \"{path}\"\ndata {}\n", bytes.len()).bytes());
+                        input.extend(*bytes);
+                        input.push(b'\n');
+                    }
+                }
+            }
+        }
+        input.extend(b"done\n");
+        self.feed(&["fast-import", "--quiet", "--done"], &input)?;
+        let kept = self.run(&["for-each-ref", "--format=%(refname) %(tree)", "refs/pith/"])?;
+        let kept: std::collections::HashMap<&str, &str> = kept.lines().filter_map(|l| l.split_once(' ')).collect();
+        names.iter().map(|name| kept.get(name.as_str()).map(|tree| tree.to_string()).ok_or_else(|| "快照出错：没拍到。".into())).collect()
     }
 
     /// 只拍这几个文件现在的样子。留着的里面已经有一样的、还没到该清的一半，就不再拍
@@ -369,22 +400,56 @@ impl Shadow {
         if kept.lines().any(same) { Ok(()) } else { self.pin(&tree, "base") }
     }
 
-    /// 以前拍过的这个文件里，最近的一份内容合 `same` 的
-    pub(super) fn earlier(&self, path: &str, same: impl Fn(&[u8]) -> bool) -> Result<Option<String>, String> {
-        if path.contains('\n') {
-            return Ok(None);
-        }
+    /// 这几个文件各自以前拍过的里面，最近的一份内容合 `same`（第几个文件, 内容）的。文件、版本再多也只起三次 git
+    pub(super) fn earlier(&self, paths: &[&str], same: impl Fn(usize, &[u8]) -> bool) -> Result<Vec<Option<String>>, String> {
+        let mut found = vec![None; paths.len()];
         let trees = self.run(&["for-each-ref", "--sort=-refname", "--format=%(tree)", "refs/pith/"])?;
-        let asked: String = trees.lines().map(|tree| format!("{tree}:{path}\n")).collect();
-        let found = self.feed(&["cat-file", "--batch-check=%(objecttype) %(objectname)"], asked.as_bytes(), None)?;
         let mut seen = std::collections::HashSet::new();
-        for blob in String::from_utf8_lossy(&found).lines().filter_map(|l| l.strip_prefix("blob ")).filter(|b| seen.insert(b.to_string())) {
-            let out = self.git().args(["cat-file", "blob", blob]).output().map_err(|e| format!("git 起不来：{e}"))?;
-            if out.status.success() && same(&out.stdout) {
-                return Ok(Some(blob.to_string()));
-            }
+        let trees: Vec<&str> = trees.lines().filter(|tree| seen.insert(*tree)).collect();
+        // 名字里有换行的问不了
+        let asked: Vec<(usize, &str)> = paths.iter().copied().enumerate().filter(|(_, path)| !path.contains('\n')).collect();
+        if trees.is_empty() || asked.is_empty() {
+            return Ok(found);
         }
-        Ok(None)
+        let input: String = asked.iter().flat_map(|(_, path)| trees.iter().map(move |tree| format!("{tree}:{path}\n"))).collect();
+        let kept = self.feed(&["cat-file", "--batch-check=%(objecttype) %(objectname)"], input.as_bytes())?;
+        let kept = String::from_utf8_lossy(&kept);
+        let kept: Vec<&str> = kept.lines().collect();
+        // 内容问一份取一份，找到就不往更早的取
+        let mut child = self.git().args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("git 起不来：{e}"))?;
+        let (mut ask, mut answer) = (child.stdin.take().ok_or("git 起不来。")?, std::io::BufReader::new(child.stdout.take().ok_or("git 起不来。")?));
+        let mut read = |blob: &str| -> std::io::Result<Option<Vec<u8>>> {
+            use std::io::{BufRead, Read, Write};
+            ask.write_all(format!("{blob}\n").as_bytes())?;
+            let mut head = String::new();
+            answer.read_line(&mut head)?;
+            if head.trim_end().ends_with(" missing") {
+                return Ok(None);
+            }
+            let size: usize = head.trim_end().rsplit(' ').next().and_then(|n| n.parse().ok()).ok_or_else(|| std::io::Error::other("没读到内容"))?;
+            let mut bytes = vec![0; size + 1];
+            answer.read_exact(&mut bytes)?;
+            bytes.pop();
+            Ok(Some(bytes))
+        };
+        let mut look = || -> std::io::Result<()> {
+            for ((i, _), lines) in asked.iter().zip(kept.chunks(trees.len())) {
+                let mut seen = std::collections::HashSet::new();
+                for blob in lines.iter().filter_map(|l| l.strip_prefix("blob ")).filter(|b| seen.insert(*b)) {
+                    if read(blob)?.is_some_and(|bytes| same(*i, &bytes)) {
+                        found[*i] = Some(blob.to_string());
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        };
+        let looked = look();
+        drop(ask);
+        drop(answer);
+        let _ = child.wait();
+        looked.map_err(|e| format!("快照出错（git cat-file）：{e}"))?;
+        Ok(found)
     }
 
     /// 记下现在快照不拍的东西（拍「之前」的时候）
@@ -695,6 +760,8 @@ fn born_ms(p: &Path) -> Option<u64> {
 
 /// 对着一个影子仓库跑 git（不带工作区）：不读站主的 git 配置、不跑钩子；[`Shadow`] 拍、撤销和清理（`sweep`）都从这里起
 pub(crate) fn bare(dir: &Path) -> Command {
+    #[cfg(test)]
+    RUNS.set(RUNS.get() + 1);
     let mut c = Command::new("git");
     c.env("GIT_DIR", dir)
         .env_remove("GIT_WORK_TREE")

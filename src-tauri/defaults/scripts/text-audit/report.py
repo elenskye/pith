@@ -9,7 +9,7 @@ from documents import AuditError, read, read_all
 from overlap import character_table
 from rounds import DAY, PLATFORMS, SCHEMA, Flat, Round, load_json, normalize, sha256, shaped
 
-INTERFACE = 1
+INTERFACE = 3
 
 REPORT = {
     "command": str, "schema": int, "platform": str,

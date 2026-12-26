@@ -337,7 +337,7 @@ fn new_and_renamed_notes_preserve_an_occupied_target() {
                 deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: BTreeMap::new(),
             };
             let writes = [Write { expected: None, old, target: target.clone(), text: Some("要写的新内容".into()) }];
-            assert!(commit_files(&dir, &studio, &studio.notes(), &writes, entry, true).unwrap_err().contains("已存在"));
+            assert!(commit_files(&dir, &studio, &studio.notes(), &writes, entry, true, &crate::notes::NEVER).unwrap_err().contains("已存在"));
         }
     }
     assert_eq!(fs::read_to_string(&target).unwrap(), "外面刚放进来的笔记");
@@ -366,9 +366,9 @@ fn supersedes_cycles_are_rejected() {
     assert!(cycle(save(Edit::Save(Some(&a)), &superseding("甲", &a))), "取代自己");
     let c = save(Edit::Save(None), &superseding("丙", &b)).unwrap().id;
     assert!(cycle(save(Edit::Save(Some(&a)), &superseding("甲", &c))), "三篇绕一圈");
-    assert!(matches!(supersede(&dir, &studio, &a, &c, "pith", None), Err(EditError::Rejected(ref why)) if why.contains("互相取代")));
+    assert!(matches!(supersede(&dir, &studio, &a, &c, "pith", None, &NEVER), Err(EditError::Rejected(ref why)) if why.contains("互相取代")));
     // 换掉原来的取代关系不算环：丙原来取代乙，改成取代甲
-    supersede(&dir, &studio, &c, &a, "pith", None).unwrap();
+    supersede(&dir, &studio, &c, &a, "pith", None, &NEVER).unwrap();
     // 合并：乙并进甲；丙取代甲，甲再取代丙就成环
     assert!(cycle(save(Edit::Merge { keep: &a, drop: &b }, &superseding("甲", &c))));
     save(Edit::Merge { keep: &a, drop: &b }, &note("甲", "## 结论\n## 依据")).unwrap();
@@ -653,7 +653,7 @@ fn saving_the_same_note_again_finds_the_first_one() {
     for _ in 0..2 {
         assert_eq!(save(None, &lost).warnings.len(), 1);
     }
-    let mark = || super::supersede(&dir, &studio, &other.id, &first.id, "pith", None).unwrap().1;
+    let mark = || super::supersede(&dir, &studio, &other.id, &first.id, "pith", None, &NEVER).unwrap().1;
     assert!(mark().is_some() && mark().is_none());
     // 头部长到扫不全的也认得回；编号不合规的不认
     let long = format!("---\nclaim: 长头部\nconfidence: 高\nanswers: {}\n---\n## 结论\n## 依据", json!(vec!["问".repeat(100); 40]));
@@ -681,7 +681,7 @@ fn an_old_rev_never_overwrites_a_later_change() {
     let text = |body: &str| note("抽样", &format!("## 结论\n{body}\n## 依据"));
     let first = store(&dir, &studio, Edit::Save(None), &text("原稿"), "claude-ai", "", &local).unwrap();
     let disk = || fs::read_to_string(studio.abs(&first.path).unwrap()).unwrap();
-    let save = |body: &str, seen: Option<&str>| store_seen(&dir, &studio, Edit::Save(Some(&first.id)), &text(body), seen, "claude-ai", "", &local);
+    let save = |body: &str, seen: Option<&str>| store_seen(&dir, &studio, Edit::Save(Some(&first.id)), &text(body), seen, "claude-ai", "", &local, &NEVER);
     let read = form::rev(&disk());
     assert!(save("甲改的", Some(&read)).unwrap().log_id.is_some());
     // 没收到回话，照原样再交：认回，不算冲突
@@ -862,7 +862,7 @@ fn edits_without_a_rev_still_check_what_they_read() {
     assert_eq!((disk(&one.path), disk(&two.path)), (kept[0].clone(), "外面刚存的".into()));
     fs::write(studio.abs(&two.path).unwrap(), &kept[1]).unwrap();
     meanwhile(&two.path);
-    assert!(super::supersede(&dir, &studio, &two.id, &one.id, "pith", None).is_err());
+    assert!(super::supersede(&dir, &studio, &two.id, &one.id, "pith", None, &NEVER).is_err());
     assert_eq!(disk(&two.path), "外面刚存的");
 }
 

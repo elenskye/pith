@@ -303,21 +303,18 @@ impl Http {
             _ => std::slice::from_ref(&parsed),
         };
         let readback = messages.iter().any(|m| m["method"] == "tools/call" && m["params"]["name"] == "pith_deck_readback");
-        // 一批里的先都登记上，排在后面的也取消得了
+        let sound = |m: &Value| m["jsonrpc"] == "2.0" && m.get("id").is_none_or(|id| id.is_string() || id.is_number() || id.is_null());
+        // 一批里要办的先都登记上，排在后面的也取消得了；办完一件拿掉一件，不挡别处同一个 id 的取消
         let running: Vec<_> = messages
             .iter()
-            .map(|m| m.get("id").filter(|_| m["method"] == "tools/call").map(|id| self.inflight.enter(grant, session, id)))
+            .map(|m| m.get("id").filter(|_| m["method"] == "tools/call" && sound(m)).map(|id| self.inflight.enter(grant, session, id)))
             .collect();
         // 无 id 的会话共享无状态分派，调用身份每次都取自令牌。
         let mut initialized = false;
         let mut responses = Vec::new();
         let mut rpc = Vec::new();
-        for (message, running) in messages.iter().zip(&running) {
-            let id = message
-                .get("id")
-                .filter(|id| id.is_string() || id.is_number() || id.is_null());
-            let valid =
-                message["jsonrpc"] == "2.0" && (id.is_some() || message.get("id").is_none());
+        for (message, running) in messages.iter().zip(running) {
+            let (id, valid) = (message.get("id"), sound(message));
             let method = message["method"].as_str();
             if let Some(method) = method {
                 let name = message["params"]["name"].as_str().unwrap_or("?");
@@ -350,10 +347,10 @@ impl Http {
                         method,
                         params,
                         None,
-                        running.as_ref().map(|r| r.stop()),
+                        running.as_ref(),
                     );
                     // 取消了的照规范不回话（整个请求只有它就回 202）；已经写成的算数
-                    if running.as_ref().is_some_and(|r| r.stopped()) {
+                    if running.as_ref().is_some_and(|r| r.settle()) {
                         continue;
                     }
                     responses.push(match result {

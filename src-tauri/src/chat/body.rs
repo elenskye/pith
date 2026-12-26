@@ -10,16 +10,18 @@ use crate::harness::confront::Rebuttal;
 use crate::harness::{Outcome, prompt};
 use crate::kb::cite::{self, Cite};
 
+/// 从第几条起还原样发给模型：压缩过的是最后一份摘要盖到的后面
+pub(super) fn kept_from(conv: &Conversation) -> usize {
+    conv.summaries.last().and_then(|s| conv.messages.iter().position(|m| m.id == s.upto_id)).map_or(0, |i| i + 1)
+}
+
 /// 由存下的消息拼出给模型看的对话（看着的那一支）。站主连着说的几句并成一条（几家都认），开头不是站主的去掉。
 /// 压缩过的（2.0.0 第 10 期）：盖到的那几回换成最后一份摘要的整块，放在头一条站主的消息里，后面照旧
 pub fn history(conv: &Conversation) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::new();
-    let mut from = 0;
-    if let Some(s) = conv.summaries.last()
-        && let Some(i) = conv.messages.iter().position(|m| m.id == s.upto_id)
-    {
+    let from = kept_from(conv);
+    if let Some(s) = conv.summaries.last().filter(|_| from > 0) {
         out.push(Message::user(s.block.clone()));
-        from = i + 1;
     }
     for m in &conv.messages[from..] {
         if m.author == "you" {

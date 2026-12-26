@@ -99,10 +99,11 @@ impl Reference {
         let kept = unbracketed(name);
         let kept: String = if kept.trim().is_empty() { name.chars() } else { kept.chars() }.map(halfwidth).collect();
         if said.contains(is_han) {
-            let (said, kept) = (bare(said), bare(&kept));
-            // 著录里要是连着的一个名字；库里的得像机构，不然人名的后几个字也算
-            return before.len() == 1 && kept.chars().all(is_han) && [&said, &kept].iter().all(|n| body(n))
-                && (said == kept || [(&said, &kept), (&kept, &said)].iter().any(|(long, short)| short.chars().count() >= 4 && long.ends_with(short.as_str())));
+            let (said, kept) = (unsigned(said), unsigned(&kept));
+            // 著录里要是连着的一个名字；库里的得像机构，不然人名的后几个字也算。
+            // 国名只在整个相等时不论：去掉再比后缀，「中国农业大学」就成了「南京农业大学」的后几个字
+            return before.len() == 1 && kept.chars().all(is_han) && [&said, &kept].iter().all(|n| body(bare(n)))
+                && (bare(&said) == bare(&kept) || [(&said, &kept), (&kept, &said)].iter().any(|(long, short)| short.chars().count() >= 4 && long.ends_with(short.as_str())));
         }
         short_for(said, &kept) || short_for(&kept, said)
     }
@@ -136,15 +137,15 @@ impl Reference {
     }
 }
 
-/// 一个人写全了（连名带姓）的样子；库里只有姓的、机构照原来的
+/// 一个人写全了（连名带姓）的样子；库里只有姓的、机构、汉字的照原来的
 fn whole(name: &Name) -> Option<String> {
-    let both = [&name.family, &name.given].iter().all(|s| s.as_deref().is_some_and(|s| !s.trim().is_empty()));
     let form = person(name)?;
-    let family = words(name.family.as_deref().unwrap_or_default()).join(" ");
-    if !both || family.contains(is_han) {
+    let Some((family, given)) = parts(name) else { return Some(form) };
+    let family = family.join(" ");
+    if given.is_empty() || family.contains(is_han) {
         return Some(form);
     }
-    let given = given_names(&words(name.given.as_deref()?));
+    let given = given_names(&given);
     Some(format!("(?:{family}[ ,]{given}|{given} {family})(?:[ ,](?:jr|sr|ii|iii))?"))
 }
 
@@ -187,11 +188,15 @@ fn same_u(pinyin: &str) -> String {
     pinyin.replace("lyu", "lu").replace("nyu", "nu").replace("lv", "lu").replace("nv", "nu")
 }
 
-/// 去掉国名、「编」这类字的机构名
-fn bare(name: &str) -> String {
+/// 去掉「编」这类字的机构名
+fn unsigned(name: &str) -> String {
     let name: String = name.split_whitespace().collect();
-    let name = ["主编", "主編", "编著", "編著", "编", "編", "著"].iter().find_map(|w| name.strip_suffix(w)).unwrap_or(&name);
-    ["中华人民共和国", "中華人民共和國", "中国", "中國"].iter().find_map(|w| name.strip_prefix(w)).filter(|rest| rest.chars().count() >= 3).unwrap_or(name).into()
+    ["主编", "主編", "编著", "編著", "编", "編", "著"].iter().find_map(|w| name.strip_suffix(w)).unwrap_or(&name).into()
+}
+
+/// 再去掉国名
+fn bare(name: &str) -> &str {
+    ["中华人民共和国", "中華人民共和國", "中国", "中國"].iter().find_map(|w| name.strip_prefix(w)).filter(|rest| rest.chars().count() >= 3).unwrap_or(name)
 }
 
 /// 像机构名
@@ -200,10 +205,17 @@ fn body(name: &str) -> bool {
     crate::import::complete::org_like(name) || (name.chars().count() >= 3 && ENDS.iter().any(|e| name.ends_with(e)))
 }
 
-/// `short` 是 `long` 的首字母缩写（全大写、至少三个字母）；连字符连着的词可以只算一个字母
+/// 西文的像机构名：人名里不会有的词
+fn western_body(name: &str) -> bool {
+    const WORDS: [&str; 33] = ["of", "for", "and", "the", "world", "international", "national", "united", "nations", "european", "american", "african", "asian", "bank", "fund", "union", "board",
+        "trust", "service", "services", "system", "authority", "administration", "federation", "alliance", "league", "network", "forum", "programme", "program", "project", "survey", "statistics"];
+    crate::import::complete::org_like(name) || name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
+}
+
+/// `short` 是机构名 `long` 的首字母缩写（全大写、至少三个字母）；连字符连着的词可以只算一个字母
 fn short_for(short: &str, long: &str) -> bool {
     let short = short.trim();
-    if short.len() < 3 || !short.chars().all(|c| c.is_ascii_uppercase()) {
+    if short.len() < 3 || !short.chars().all(|c| c.is_ascii_uppercase()) || !western_body(long) {
         return false;
     }
     let initials = |cut: fn(char) -> bool| {

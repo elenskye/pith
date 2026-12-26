@@ -281,7 +281,7 @@ fn the_example_in_the_skills_reads_as_two() {
         let refs: Vec<&str> = block.lines().skip(1).map(|l| l.strip_prefix("  ").unwrap_or(l)).collect();
         std::fs::write(dir.join("参考文献.md"), refs.join("\n")).unwrap();
         std::fs::write(dir.join("01.md"), "# 甲\n\n[@zhang2019] [@smith2021]\n").unwrap();
-        let out = super::bibtex::run(&state, super::tests_bibtex::NAME, "测试", "").unwrap();
+        let out = super::bibtex::run(&state, super::tests_bibtex::NAME, "测试", "", &crate::notes::NEVER).unwrap();
         assert_eq!(unmatched(&out), ["zhang2019", "smith2021"]);
     }
 }
@@ -315,7 +315,7 @@ fn one_export_reads_one_moment() {
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             for _ in 0..40 {
-                super::bibtex::run(&state, super::tests_bibtex::NAME, "测试", "").unwrap();
+                super::bibtex::run(&state, super::tests_bibtex::NAME, "测试", "", &crate::notes::NEVER).unwrap();
                 let report = std::fs::read_to_string(dir.join("信任研究.bib")).unwrap();
                 crate::bibtex::export_to(&state, &tmp.join("一条.bib"), vec![id], None).unwrap();
                 let one = std::fs::read_to_string(tmp.join("一条.bib")).unwrap();
@@ -389,6 +389,43 @@ fn one_institution_under_two_names() {
     assert_eq!(matched(&out), [("a", ministry), ("b", team), ("c", who), ("d", oecd)], "{:?}", out.unmatched);
     assert_eq!(unmatched(&out), ["x1", "x2", "x3", "x4", "x5", "x6"]);
     assert!(["a", "b", "c", "d"].iter().all(|k| noticed(&out, k, "写法不同")) && person > 0, "{:?}", out.notices);
+}
+
+/// 去了国名才像后缀的是别家机构；三个大写字母也可能是一个人的首字母
+#[test]
+fn a_namesake_institution_is_not_the_same_one() {
+    let (_tmp, state, dir) = setup("bib-loose-namesake");
+    add(&state, "report", "中国社会科学院", json!({"title": "经济社会发展报告", "date": "2021"}));
+    add(&state, "report", "南京农业大学", json!({"title": "乡村治理调查报告", "date": "2021"}));
+    let unit = add(&state, "report", "中国社会科学院社会学研究所", json!({"title": "社会心态调查报告", "date": "2021"}));
+    let imf = add(&state, "report", "International Monetary Fund", json!({"title": "World economic outlook", "date": "2021"}));
+    add(&state, "book", "Ann Marie Smith", json!({"title": "Gardens by the river", "date": "2020"}));
+    let literals = |c: &mut rusqlite::Connection| c.query_row("SELECT count(*) FROM creators WHERE literal IS NOT NULL", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err);
+    assert_eq!(state.with_db(literals).unwrap(), 5);
+    let (out, _) = with_refs(&state, &dir, &[
+        ("a", "社会学研究所. 社会心态调查报告[R]. 2021."),
+        ("b", "IMF. (2021). World economic outlook. Washington, DC."),
+        ("x1", "上海社会科学院. 经济社会发展报告[R]. 2021."),
+        ("x2", "中国农业大学. 乡村治理调查报告[R]. 2021."),
+        ("x3", "AMS. (2020). Gardens by the river. Boston."),
+    ]);
+    assert_eq!(matched(&out), [("a", unit), ("b", imf)], "{:?}", out.unmatched);
+    assert_eq!(unmatched(&out), ["x1", "x2", "x3"]);
+}
+
+/// 西文作者整个存在一栏里的，多出作者时也要连名带姓对上
+#[test]
+fn a_one_column_name_still_needs_its_given_name() {
+    let (_tmp, state, dir) = setup("bib-loose-literal");
+    let one = add(&state, "journalArticle", "Ann Reed", json!({"title": "Walking in cities", "date": "2020"}));
+    let (out, _) = with_refs(&state, &dir, &[
+        ("a", "Reed, A., & Hale, I. (2020). Walking in cities. Some Journal."),
+        ("b", "Ann Reed and Iris Hale. Walking in cities. Some Journal, 2020."),
+        ("x1", "Reed, Bob J. (2020). Walking in cities. Some Journal."),
+        ("x2", "Reed, Bob J., and Carol Hale. (2020). Walking in cities. Some Journal."),
+    ]);
+    assert_eq!(matched(&out), [("a", one), ("b", one)], "{:?}", out.unmatched);
+    assert_eq!(unmatched(&out), ["x1", "x2"]);
 }
 
 #[test]

@@ -15,6 +15,7 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         args["rev"].as_str(),
         &ctx.client.name,
         &ctx.model(args),
+        ctx.cancel(),
     ).map_err(|error| match error {
         Rejected::Invalid => Failure::Invalid("报告文件夹或稿件不是实际的文件。".into()),
         Rejected::Refused(message) => Failure::Invalid(message),
@@ -134,7 +135,7 @@ pub(super) fn bibtex(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let model = ctx.api_model().map(str::to_string)
         .or_else(|| args["model"].as_str().map(crate::notes::markdown::model_name))
         .unwrap_or_default();
-    let written = reports::bibtex::run(ctx.state, args["folder"].as_str().unwrap_or_default(), &ctx.client.name, &model).map_err(|error| match error {
+    let written = reports::bibtex::run(ctx.state, args["folder"].as_str().unwrap_or_default(), &ctx.client.name, &model, ctx.cancel()).map_err(|error| match error {
         Rejected::Invalid => Failure::Invalid("报告文件夹不合规".into()),
         Rejected::Missing => Failure::Missing,
         Rejected::Problems(problems) => Failure::ReportProblems(problems),

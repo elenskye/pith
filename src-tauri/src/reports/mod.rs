@@ -172,7 +172,7 @@ fn report_folder<'a>(studio: &Studio, folder: &'a str, create: bool) -> Result<(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write(
-    data: &Path, studio: &Studio, folder: &str, file: &str, markdown: &str, seen: Option<&str>, client: &str, model: &str,
+    data: &Path, studio: &Studio, folder: &str, file: &str, markdown: &str, seen: Option<&str>, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool,
 ) -> Result<(String, Option<String>), Rejected> {
     let Some(name) = folder.strip_prefix("Reports/") else {
         return Err(Rejected::Refused(format!("folder「{folder}」不在 Reports/ 下。")));
@@ -192,7 +192,7 @@ pub(crate) fn write(
     }
     // 先拿报告锁再拿笔记写锁（排版、读回只拿报告锁），同一文件夹里排版写出的文件不会落进这次的快照前后
     let _report = ReportGuard::take(studio)?;
-    let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
+    let _guard = WriteGuard::take_unless(studio, stop).map_err(Rejected::Failed)?;
     let (title, dir) = report_folder(studio, folder, !nested).map_err(|e| match e {
         Rejected::Missing => Rejected::Refused(format!("没有 {folder}。")),
         e => e,
@@ -231,7 +231,7 @@ pub(crate) fn write(
     }
     let writes = [notes::Write { expected: Some(before), old, target, text: Some(markdown.into()) }];
     let log_id = entry.id.clone();
-    notes::commit_files(data, studio, &dir, &writes, entry, true).map_err(Rejected::Failed)?;
+    notes::commit_files(data, studio, &dir, &writes, entry, true, stop).map_err(Rejected::Failed)?;
     Ok((path, Some(log_id)))
 }
 

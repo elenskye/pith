@@ -864,6 +864,11 @@ fn cancelled_calls_stop_without_a_reply_and_the_rest_keep_their_order() {
         // 办完了才来的取消：什么都不动。输入结束时排着的办完再退
         say(cancel(json!(4)));
         say(ask(json!(5), "tools/list", json!({})));
+        // 空行不是消息，不回错
+        for blank in ["\n", "\r\n", "  \n"] {
+            client.write_all(blank.as_bytes()).unwrap();
+        }
+        let mut say = |message: Value| writeln!(client, "{message}").unwrap();
         say(ask(json!(6), "ping", json!({})));
         drop(client);
         assert!(receive()["result"]["tools"].is_array());
@@ -878,6 +883,77 @@ fn cancelled_calls_stop_without_a_reply_and_the_rest_keep_their_order() {
     assert_eq!(rows.last().unwrap()["event"], "closed");
     let counted: i64 = gui.with_db(|c| c.query_row("SELECT COUNT(*) FROM tool_calls WHERE tool = 'pith_save_note'", [], |r| r.get(0)).map_err(err)).unwrap();
     assert_eq!(counted, 0, "没办的不算调过");
+}
+
+/// 正等着写锁的时候取消：拿到锁也不写。先真做一遍，看得出没取消时确实会写
+#[test]
+fn a_cancel_while_waiting_for_the_lock_still_stops_the_write() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("mcp-cancel-waiting", Mode::Off);
+    example_data(&state);
+    let studio = state.studio();
+    crate::decks::templates::ensure(&studio).unwrap();
+    let report = studio.root.join("Reports/引文");
+    fs::create_dir_all(&report).unwrap();
+    fs::write(report.join("01.md"), "# 引言\n\n见 [@lin]。\n").unwrap();
+    fs::write(report.join("参考文献.md"), "[@lin] 林青. 抽样手册[M]. 2024.\n").unwrap();
+    let written = |dir: &str| {
+        let mut files = std::collections::BTreeMap::new();
+        crate::studio_index::collect(&studio, dir, &mut files).unwrap();
+        let mut all: Vec<_> = files.into_values().map(|(path, _)| (path.clone(), fs::read(path).unwrap())).collect();
+        all.extend(fs::read_dir(&report).unwrap().flatten().map(|f| (f.path(), fs::read(f.path()).unwrap())));
+        all.sort();
+        all
+    };
+    let everything = || (
+        ["Notes", "Skills", "Reports", "Maps"].map(written),
+        fs::read(studio.skills().join("pith-ppt/偏好.md")).ok(),
+    );
+    let note = |claim: &str| format!("---\nclaim: {claim}\nconfidence: 高\n---\n## 结论\n写。\n## 依据\n试访。");
+    let skill = |name: &str| format!("---\nname: {name}\ndescription: 测试。\n---\n\n正文。");
+    let all = |n: usize| [
+        ("pith_save_note", json!({"markdown": note(&format!("第 {n} 条")), "model": "m"})),
+        ("pith_save_note", json!({"markdown": format!("---\nform: todo\ntitle: 待办 {n}\n---\n- [ ] 一\n"), "model": "m"})),
+        ("pith_save_skill", json!({"name": format!("skill-{n}"), "body": skill(&format!("skill-{n}"))})),
+        ("pith_report_write", json!({"folder": "Reports/新报告", "file": format!("0{n}-章.md"), "markdown": "# 章", "model": "m"})),
+        ("pith_report_bibtex", json!({"folder": "Reports/引文"})),
+        ("pith_deck_style", json!({"action": "prefer", "text": format!("第 {n} 句"), "model": "m"})),
+        ("pith_map_edit", json!({"map": format!("新图 {n}"), "markdown": "# 新图\n- 一\n", "create": true})),
+        ("pith_supersede", json!({"new": "n-20261201-0001", "old": "n-20261201-0002"})),
+        ("pith_merge_notes", json!({"keep": "n-20261201-0001", "drop": "n-20261201-0002", "markdown": note("抽样方法"), "model": "m"})),
+    ];
+    for (name, args) in all(1) {
+        let before = everything();
+        let stop = AtomicBool::new(false);
+        let held = crate::notes::WriteGuard::take(&studio).unwrap();
+        let error = thread::scope(|scope| {
+            let running = scope.spawn(|| call(name, &args, &Ctx { stop: Some(&stop), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) }).map(|out| out.text));
+            thread::sleep(Duration::from_millis(300));
+            if running.is_finished() { panic!("{name} 该在等锁：{:?}", running.join().unwrap()); }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            drop(held);
+            running.join().unwrap().unwrap_err()
+        });
+        assert_eq!(error.kind, "cancelled", "{name}: {}", error.message);
+        assert_eq!(everything(), before, "{name}");
+    }
+    // 锁已经拿到了，拍写前快照的工夫取消
+    let before = everything();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let signal = stop.clone();
+    crate::notes::AFTER_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(Box::new(move || signal.store(true, std::sync::atomic::Ordering::Relaxed))));
+    let (name, args) = &all(3)[0];
+    let ctx = Ctx { stop: Some(&stop), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) };
+    assert_eq!(call(name, args, &ctx).unwrap_err().kind, "cancelled");
+    assert_eq!(everything(), before);
+
+    for (name, args) in all(2) {
+        let before = everything();
+        call(name, &args, &Ctx::outside(&state, Client::new("Claude"), Origin::Local)).unwrap_or_else(|e| panic!("{name}: {} {}", e.message, e.hint));
+        assert!(everything() != before, "{name} 没取消时会写");
+    }
 }
 
 /// 写库、写 Studio 的工具：取消了就在写之前停下

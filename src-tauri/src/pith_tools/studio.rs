@@ -30,6 +30,7 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         &ctx.client.name,
         &ctx.model(args),
         &ctx.state.local(),
+        ctx.cancel(),
     )?;
     let done = if saved.log_id.is_some() { "已存笔记" } else { "这篇存过，没有变化：笔记" };
     let mut text = format!("{done} {} · `{}`", saved.id, saved.path);
@@ -78,6 +79,7 @@ pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         args["body"].as_str().unwrap(),
         &ctx.client.name,
         ctx.api_model().unwrap_or_default(),
+        ctx.cancel(),
     )?;
     Ok(Out {
         text: format!("已存技能 `{path}`"),
@@ -517,6 +519,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             }],
             entry,
             true,
+            ctx.cancel(),
         )?;
     }
     Ok(chat_out(&id, &path, false, changed, warnings).with_log(ctx, log_id))
@@ -813,7 +816,7 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let keep = args["keep"].as_str().unwrap();
-    let saved = notes::store(
+    let saved = notes::store_seen(
         &ctx.state.paths.root,
         &ctx.state.studio(),
         Edit::Merge {
@@ -821,9 +824,11 @@ pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             drop: args["drop"].as_str().unwrap(),
         },
         args["markdown"].as_str().unwrap(),
+        None,
         &ctx.client.name,
         &ctx.model(args),
         &ctx.state.local(),
+        ctx.cancel(),
     )?;
     let mut text = format!("已合并到 {keep} · `{}`", saved.path);
     for path in &saved.changed {
@@ -848,6 +853,7 @@ pub(super) fn supersede(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         old,
         &ctx.client.name,
         ctx.api_model(),
+        ctx.cancel(),
     )?;
     Ok(Out {
         text: format!("{new} 已标记取代 {old} · `{path}`"),

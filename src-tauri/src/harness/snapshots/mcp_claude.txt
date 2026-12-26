@@ -1151,10 +1151,9 @@
           "type": "boolean"
         },
         "offset": {
-          "default": 0,
-          "description": "接着读：上次交回的 next_offset",
-          "minimum": 0,
-          "type": "integer"
+          "default": "",
+          "description": "接着读：照抄上次交回的 next_offset",
+          "type": "string"
         },
         "pdfs": {
           "description": "只看某几份 PDF，如 PDF-12",

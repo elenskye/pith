@@ -376,10 +376,10 @@ fn project_init_is_preloaded_only_after_init() {
     let say = |text: &str, command: Option<&str>| {
         let you = run::you_body(&w.c, &w.data, &chats::get(&w.c, &conv).unwrap(), text, "2026-12-26", command).unwrap();
         chats::add_message(&w.c, &conv, "you", &you, NOW).unwrap();
-        let messages = chats::get(&w.c, &conv).unwrap().messages;
+        let conv = chats::get(&w.c, &conv).unwrap();
         [false, true].map(|in_project| {
             let mut tb = Toolbox::for_chat(in_project);
-            run::preload(&messages, &mut tb);
+            run::preload(&conv, None, &mut tb);
             tb
         })
     };
@@ -420,7 +420,7 @@ fn init_command_runs_through_the_loop() {
             chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
             let conv = chats::get(&c, &conv).unwrap();
             let mut toolbox = Toolbox::for_chat(conv.project.is_some());
-            run::preload(&conv.messages, &mut toolbox);
+            run::preload(&conv, None, &mut toolbox);
             (toolbox, run::history(&conv))
         };
         let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };

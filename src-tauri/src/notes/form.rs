@@ -838,7 +838,8 @@ fn entry(action: &str, at: String, path: &str, id: &str, title: &str, client: &s
 
 /// 存一份待办或问卷（`notes::store` 看到头部有 `form` 就转到这里）。改旧的时，站主填过的留着。
 /// `seen`：交稿的读到的那份的版本；没带就当它没读过最新的（`updated` 只到分钟，同一分钟里填的看不出）
-pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &str, seen: Option<&str>, client: &str, model: &str) -> Result<Saved, EditError> {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &str, seen: Option<&str>, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool) -> Result<Saved, EditError> {
     let (head, body) = split_head(text).map_err(EditError::Rejected)?;
     let fields = yaml(head).map_err(EditError::Rejected)?;
     let kind = kind_of(&fields).ok_or_else(|| EditError::Rejected("form 只能是 todo（待办）或 survey（问卷）。".into()))?;
@@ -846,7 +847,7 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
     let title = fields["title"].as_str().unwrap_or_default().trim();
     let due = fields["due"].as_str().map(str::trim);
 
-    let _guard = WriteGuard::take(studio)?;
+    let _guard = WriteGuard::take_unless(studio, stop)?;
     let dir = studio.notes();
     std::fs::create_dir_all(&dir).map_err(crate::common::err)?;
     if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) { return Err("笔记目录请用实际文件夹。".into()); }
@@ -918,7 +919,7 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
     let rel = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let entry = entry(action, at, &rel, &id, title, client, model)?;
     let log_id = entry.id.clone();
-    super::commit_files(data, studio, &dir, &[Write { expected: expected.map(Some), old: path, target, text: Some(text) }], entry, true)?;
+    super::commit_files(data, studio, &dir, &[Write { expected: expected.map(Some), old: path, target, text: Some(text) }], entry, true, stop)?;
     Ok(Saved { id, path: rel.clone(), warnings, similar: Vec::new(), changed: vec![rel], log_id: Some(log_id) })
 }
 
@@ -941,7 +942,7 @@ pub(crate) fn fill(data: &Path, studio: &Studio, path: &str, seen: &str, fill: &
     let fields = yaml(split_head(&new)?.0)?;
     let word = |key: &str| fields[key].as_str().unwrap_or_default().trim().to_string();
     let entry = entry("fill", at, path, &word("id"), &word("title"), "Pith", "")?;
-    super::commit_files(data, studio, &studio.notes(), &[Write { expected: Some(Some(old)), old: Some(file.clone()), target: file, text: Some(new) }], entry, true)?;
+    super::commit_files(data, studio, &studio.notes(), &[Write { expected: Some(Some(old)), old: Some(file.clone()), target: file, text: Some(new) }], entry, true, &super::NEVER)?;
     Ok(now)
 }
 

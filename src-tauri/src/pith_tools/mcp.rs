@@ -6,7 +6,7 @@ use std::io::{self, BufRead, Write};
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -201,6 +201,10 @@ enum Job {
 fn read(input: impl BufRead, jobs: &mpsc::Sender<Job>, table: &Inflight) -> io::Result<()> {
     for line in input.split(b'\n') {
         let line = line?;
+        // 空行不是消息
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
         let Some(job) = job(&line, table) else { continue };
         if jobs.send(job).is_err() {
             break;
@@ -258,9 +262,8 @@ fn work<W: Write>(
             matches!(method.as_str(), "tools/list" | "initialize").then(|| listed.lock().unwrap());
         let response = match (state, catalogs) {
             (Ok(state), Some(catalogs)) => {
-                let stop = running.as_ref().map(Running::stop);
                 let done = catch_unwind(AssertUnwindSafe(|| {
-                    request(state, catalogs, Origin::Local, &mut client, &method, &params, listing.as_deref_mut(), stop)
+                    request(state, catalogs, Origin::Local, &mut client, &method, &params, listing.as_deref_mut(), running.as_ref())
                 }));
                 // 出错退出的不回话，客户端会一直等
                 done.unwrap_or_else(|_| Err((-32603, "Pith 内部出错。".into())))
@@ -269,7 +272,7 @@ fn work<W: Write>(
             (Ok(_), None) => Err((-32603, "Pith 内部出错。".into())),
         };
         // 取消了的照规范不再回话；已经写成的算数
-        if running.is_some_and(|r| r.stopped()) {
+        if running.is_some_and(|r| r.settle()) {
             continue;
         }
         let reply = match response {
@@ -297,7 +300,7 @@ pub(super) fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-/// 两个入口共用：办一件，连上和工具调用记进日志。`stop` 是客户端的取消标记
+/// 两个入口共用：办一件，连上和工具调用记进日志。`running` 是登记着的这一次，客户端照它取消
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn request(
     state: &AppState,
@@ -307,13 +310,13 @@ pub(crate) fn request(
     method: &str,
     params: &Value,
     listed: Option<&mut Listed>,
-    stop: Option<&AtomicBool>,
+    running: Option<&Running>,
 ) -> Result<Value, (i32, String)> {
     let since = Instant::now();
-    let result = answer(state, catalogs, origin, client, method, params, listed, stop);
+    let result = answer(state, catalogs, origin, client, method, params, listed, running.map(Running::stop));
     let root = &state.paths.root;
     match method {
-        "tools/call" => calls::call(root, client, origin, params["name"].as_str().unwrap_or("?"), since, &result, stop.is_some_and(|s| s.load(Ordering::Relaxed))),
+        "tools/call" => calls::call(root, client, origin, params["name"].as_str().unwrap_or("?"), since, &result, running.is_some_and(Running::settle)),
         "initialize" => calls::event(root, client, origin, "connected", result.as_ref().err().map(|(_, e)| e.as_str())),
         _ => {}
     }

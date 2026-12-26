@@ -11,7 +11,7 @@ import json
 import os
 import re
 
-INTERFACE = 1  # 几个文件要配套，每份都写着这一行；它们之间的约定变了，一起加一
+INTERFACE = 3  # 几个文件要配套，每份都写着这一行；它们之间的约定变了，一起加一
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:

@@ -3,7 +3,7 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -144,11 +144,12 @@ fn change<E>(
     studio: &Studio,
     target: Target<'_>,
     author: (&str, &str),
+    stop: &AtomicBool,
     f: impl FnOnce(&Json) -> Result<Json, E>,
     wrap: impl Fn(ChangeError) -> E,
 ) -> Result<Option<String>, E> {
     let fail = |e| wrap(ChangeError::Failed(e));
-    let _guard = WriteGuard::take(studio).map_err(fail)?;
+    let _guard = WriteGuard::take_unless(studio, stop).map_err(fail)?;
     let (doc, mut sheets, i) =
         load(studio, target.name, target.sheet, false).map_err(|e| wrap(ChangeError::Read(e)))?;
     let list = sheets.as_arr_mut().expect("校验过");
@@ -181,6 +182,7 @@ fn change<E>(
         true,
         entry,
         true,
+        stop,
     )
     .map_err(fail)?;
     if let Some(scope) = target.scope {
@@ -205,7 +207,7 @@ pub fn edit(
     md: &str,
     author: (&str, &str),
 ) -> Result<(Changes, Option<String>), EditError> {
-    edit_attaching(data, studio, target, md, &[], author).map(|(c, _, log)| (c, log))
+    edit_attaching(data, studio, target, md, &[], author, &crate::notes::NEVER).map(|(c, _, log)| (c, log))
 }
 
 /// 画布上挂原文（3.4.0 第 6 期，外部 Agent 跑初始化用）：`keys` 追加在已挂的后面，已挂的不重复。交回新挂了几本
@@ -232,6 +234,7 @@ pub fn edit_attaching(
     md: &str,
     keys: &[String],
     author: (&str, &str),
+    stop: &AtomicBool,
 ) -> Result<(Changes, usize, Option<String>), EditError> {
     if target.rev.is_none() {
         return Err(EditError::Change(ChangeError::Read(ReadError::Invalid(
@@ -245,6 +248,7 @@ pub fn edit_attaching(
         studio,
         target,
         author,
+        stop,
         |s| {
             let (mut next, c) = markdown::merge(s, md).map_err(EditError::Rejected)?;
             attached = attach(&mut next, keys);
@@ -267,7 +271,7 @@ pub fn create(
     palette: Option<&str>,
     author: (&str, &str),
 ) -> Result<(String, Changes, String), EditError> {
-    create_attaching(data, studio, name, md, structure, palette, &[], author)
+    create_attaching(data, studio, name, md, structure, palette, &[], author, &crate::notes::NEVER)
 }
 
 /// 新建，第一张画布挂上 `keys` 这几本原文（调用的一方先核过能挂）
@@ -281,6 +285,7 @@ pub fn create_attaching(
     palette: Option<&str>,
     keys: &[String],
     author: (&str, &str),
+    stop: &AtomicBool,
 ) -> Result<(String, Changes, String), EditError> {
     let fail = |e| EditError::Change(ChangeError::Failed(e));
     let class = match structure {
@@ -317,7 +322,7 @@ pub fn create_attaching(
     let sheets = Json::Arr(vec![sheet]);
     validate_sheets(&sheets).map_err(fail)?;
     let text = sheets.dump();
-    let _guard = WriteGuard::take(studio).map_err(fail)?;
+    let _guard = WriteGuard::take_unless(studio, stop).map_err(fail)?;
     let name = unique_name(studio, name).map_err(fail)?;
     let entry = entry_by(&name, "create", author).map_err(fail)?;
     let log_id = entry.id.clone();
@@ -329,6 +334,7 @@ pub fn create_attaching(
         false,
         entry,
         true,
+        stop,
     )
     .map_err(fail)?;
     Ok((name, changes, log_id))
@@ -347,12 +353,14 @@ pub fn patch(
     target: Target<'_>,
     ops: &[Value],
     author: (&str, &str),
+    stop: &AtomicBool,
 ) -> Result<Option<String>, PatchError> {
     change(
         data,
         studio,
         target,
         author,
+        stop,
         |s| patch::apply(s, ops).map_err(PatchError::Rejected),
         PatchError::Change,
     )

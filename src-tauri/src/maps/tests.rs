@@ -870,9 +870,9 @@ fn agent_edits_are_written_logged_and_undoable() {
     let (_tmp, data, studio) = setup("maps-agent");
     let doc = create(&data, &studio, "国富论", &rich().dump()).unwrap();
     let ops: Vec<serde_json::Value> = serde_json::from_str(r#"[{"op":"set","topic":"a11111","field":"folded","value":true},{"op":"remove","topic":"nope00"}]"#).unwrap();
-    assert!(matches!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None, scope: None }, &ops, ("claude-ai", "")), Err(agent::PatchError::Rejected(e)) if e.len() == 1 && e[0].index == 1));
+    assert!(matches!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None, scope: None }, &ops, ("claude-ai", ""), &crate::notes::NEVER), Err(agent::PatchError::Rejected(e)) if e.len() == 1 && e[0].index == 1));
     assert_eq!(read(&studio, "国富论").unwrap().content, doc.content, "整单不要：一个字都没写");
-    assert!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None, scope: None }, &ops[..1], ("claude-ai", "")).unwrap().is_some());
+    assert!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None, scope: None }, &ops[..1], ("claude-ai", ""), &crate::notes::NEVER).unwrap().is_some());
     assert!(read(&studio, "国富论").unwrap().content.contains(r#""branch":"folded""#));
     let rows = log_list(&studio, 10).unwrap();
     assert_eq!((rows[0].entry.action.as_str(), rows[0].entry.client.as_str()), ("edit", "claude-ai"));
@@ -1071,7 +1071,7 @@ fn 版本号认同图的大小写和归一别名但不能改另一张同内容�
     }
     let ops = [serde_json::json!({"op":"set","topic":"r1","field":"title","value":"不应写入"})];
     let target = agent::Target { name: &second.name, sheet: None, rev: Some(&original.rev), scope: None };
-    assert!(matches!(agent::patch(&data, &studio, target, &ops, ("codex", "")), Err(agent::PatchError::Change(agent::ChangeError::Stale))));
+    assert!(matches!(agent::patch(&data, &studio, target, &ops, ("codex", ""), &crate::notes::NEVER), Err(agent::PatchError::Change(agent::ChangeError::Stale))));
     assert_eq!(read(&studio, &second.name).unwrap().content, SHEET);
 }
 
@@ -1265,13 +1265,13 @@ fn audit_agent_revision_is_checked_and_snapshot_is_required() {
     ));
     let ops = [serde_json::json!({"op":"set","topic":"r1","field":"title","value":"新字"})];
     assert!(matches!(
-        agent::patch(&data, &studio, target(1, Some(&first.rev)), &ops, ("codex", "")),
+        agent::patch(&data, &studio, target(1, Some(&first.rev)), &ops, ("codex", ""), &crate::notes::NEVER),
         Err(agent::PatchError::Change(agent::ChangeError::Stale))
     ));
     let blocked = data.join("blocked");
     fs::create_dir(&blocked).unwrap();
     fs::write(blocked.join("snapshots"), "不能建快照").unwrap();
-    assert!(agent::patch(&blocked, &studio, target(1, None), &ops, ("codex", "")).is_err());
+    assert!(agent::patch(&blocked, &studio, target(1, None), &ops, ("codex", ""), &crate::notes::NEVER).is_err());
     assert_eq!(read(&studio, "读书").unwrap().content, edited);
     assert!(save(&blocked, &studio, "读书", &content, &stamp(&edited)).is_ok());
 }

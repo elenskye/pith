@@ -1625,6 +1625,9 @@ impl Cutter<'_> {
 }
 
 fn blocks(md: &str) -> Vec<Block> {
+    // 引用续行开头的制表符占四格，pulldown 会把后面的 > 误读成引用。行号不变。
+    let expanded = md.contains("\n\t>").then(|| md.replace("\n\t>", "\n    >"));
+    let md = expanded.as_deref().unwrap_or(md);
     let masked = Masked::new(md);
     let events = events(&masked.text);
     let breaks = md.match_indices('\n').map(|(at, _)| at).collect();

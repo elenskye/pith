@@ -486,22 +486,26 @@ fn given_names(given: &[String]) -> String {
     if given.iter().any(|g| g.contains(is_han)) { form } else if initials.len() == 1 { format!("(?:{form}|{}[a-z]?)", initials[0]) } else { format!("(?:{form}|{})", cut(&initials, 1)) }
 }
 
+/// 拆成姓和名（各是几个词）。单栏的最后一段当姓：「[美] 约翰·史密斯」「Jane Smith」；机构不拆
+fn parts(name: &Name) -> Option<(Vec<String>, Vec<String>)> {
+    let column = |s: &Option<String>| s.as_deref().map(words).unwrap_or_default();
+    let (family, given) = (column(&name.family), column(&name.given));
+    if !family.is_empty() {
+        return Some((family, given));
+    }
+    let literal = name.literal.as_deref().filter(|l| !crate::import::complete::org_like(l))?;
+    let mut given = Some(words(&unbracketed(literal))).filter(|w| !w.is_empty()).unwrap_or_else(|| words(literal));
+    Some((vec![given.pop()?], given))
+}
+
 /// 一个人在署名里的写法（正则）：姓在前、名在前都行，名只和自己的姓配；中文两栏的名字要连名带姓
 fn person(name: &Name) -> Option<String> {
-    let column = |s: &Option<String>| s.as_deref().map(words).unwrap_or_default();
-    let (mut family, mut given) = (column(&name.family), column(&name.given));
-    let single = family.is_empty();
-    if single {
-        // 单栏的最后一段当姓：「[美] 约翰·史密斯」「Jane Smith」；机构名连着写全了也对得上
-        let literal = name.literal.as_deref().unwrap_or_default();
-        if crate::import::complete::org_like(literal) {
-            // 机构要写全；「&」和 and、逗号混着写都行
-            let whole: Vec<String> = words(literal).into_iter().filter(|w| w != "and").collect();
-            return Some(whole.join("[ ,](?:and[ ,])?")).filter(|w| !w.is_empty());
-        }
-        given = Some(words(&unbracketed(literal))).filter(|w| !w.is_empty()).unwrap_or_else(|| words(literal));
-        family = vec![given.pop()?];
-    }
+    let Some((family, given)) = parts(name) else {
+        // 机构要写全；「&」和 and、逗号混着写都行
+        let whole: Vec<String> = words(name.literal.as_deref()?).into_iter().filter(|w| w != "and").collect();
+        return Some(whole.join("[ ,](?:and[ ,])?")).filter(|w| !w.is_empty());
+    };
+    let single = name.family.as_deref().map(words).unwrap_or_default().is_empty();
     let han = family.concat().contains(is_han);
     // 「张 三」
     let family = if han { family.concat().chars().map(String::from).collect::<Vec<_>>().join(" ?") } else { family.join(" ") };

@@ -348,8 +348,16 @@ fn open_file(path: &Path) -> Result<File, String> {
 }
 
 pub(crate) fn append(file: &mut File, entry: &LogEntry) -> Result<(), String> {
-    let mut line = serde_json::to_vec(entry).map_err(|e| format!("记不下 Studio 日志：{e}"))?;
-    line.push(b'\n');
+    append_all(file, std::slice::from_ref(entry))
+}
+
+/// 几条一起记，要么全记上、要么一条都没有
+pub(crate) fn append_all(file: &mut File, entries: &[LogEntry]) -> Result<(), String> {
+    let mut line = Vec::new();
+    for entry in entries {
+        serde_json::to_writer(&mut line, entry).map_err(|e| format!("记不下 Studio 日志：{e}"))?;
+        line.push(b'\n');
+    }
     let len = file.metadata().map_err(|e| format!("读不了 Studio 日志：{e}"))?.len();
     use std::os::unix::fs::FileExt;
     if len > 0 {
@@ -359,7 +367,7 @@ pub(crate) fn append(file: &mut File, entry: &LogEntry) -> Result<(), String> {
     }
     file.write_all(&line).and_then(|_| file.sync_all()).map_err(|e| {
         if let Err(cleanup) = file.set_len(len) {
-            eprintln!("Studio 日志末行没清掉：{cleanup}");
+            eprintln!("Studio 日志没记全的几行没清掉：{cleanup}");
         }
         format!("记不下 Studio 日志：{e}")
     })
@@ -391,7 +399,7 @@ pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
         if entry.action == "undo" && let Some(id) = &entry.undoes {
             undone.insert(id.clone());
         }
-        let can_undo = (entry.round.is_some() || moves_back(&entry)) && !was_undone;
+        let can_undo = (entry.round.as_ref().is_some_and(|r| !undo::outdated(r)) || moves_back(&entry)) && !was_undone;
         if entry.kind == "report" {
             let outside = entry.action == "external" && entry.hashes.len() == 1 && !was_undone;
             let later = next.remove(&entry.path).filter(|_| outside);

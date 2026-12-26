@@ -367,7 +367,7 @@ pub fn save_user(data: &Path, studio: &Studio, name: &str, body: &str, icon: Opt
         text = with_icon(&text, icon)?;
         check(&text, name.trim())?;
     }
-    commit_skill(data, studio, name.trim(), &folder, SkillChange::Write(text), "pith", "").map(|_| ())
+    commit_skill(data, studio, name.trim(), &folder, SkillChange::Write(text), "pith", "", &notes::NEVER).map(|_| ())
 }
 
 fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String), String> {
@@ -431,7 +431,8 @@ enum SkillChange {
 }
 
 /// 调用方持有 Studio 写锁；设置和工具的技能改动共用同一条日志。
-fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, change: SkillChange, client: &str, model: &str) -> Result<(String, Option<String>), String> {
+#[allow(clippy::too_many_arguments)]
+fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, change: SkillChange, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool) -> Result<(String, Option<String>), String> {
     let (text, skill_manual) = match change {
         SkillChange::Write(text) => (Some(text), None),
         SkillChange::Delete { manual } => (None, Some(manual)),
@@ -477,7 +478,7 @@ fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, change: 
             }
         }
     }
-    notes::commit_files(data, studio, &studio.skills(), &writes, entry, true)?;
+    notes::commit_files(data, studio, &studio.skills(), &writes, entry, true, stop)?;
     if deleted {
         dirs.sort_unstable_by(|a, b| b.cmp(a));
         for dir in dirs {
@@ -488,19 +489,19 @@ fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, change: 
 }
 
 /// 工具保存额外要求完整的 YAML 头。
-pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &str, client: &str, model: &str) -> Result<(String, Option<String>), EditError> {
+pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &str, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool) -> Result<(String, Option<String>), EditError> {
     let (head, _) = notes::markdown::split_head(body).map_err(EditError::Rejected)?;
     let fields = notes::markdown::yaml(head).map_err(EditError::Rejected)?;
     if fields["name"].as_str() != Some(name) {
         return Err(EditError::Rejected("SKILL.md 的 YAML 头部须填写相同的 name。".into()));
     }
-    let _guard = notes::WriteGuard::take(studio)?;
+    let _guard = notes::WriteGuard::take_unless(studio, stop)?;
     skill_target(studio, name).map_err(EditError::Rejected)?;
     let (folder, text) = user_edit(studio, name, body).map_err(|reason| {
         if reason.starts_with("读不了：") { EditError::Failed(reason) } else { EditError::Rejected(reason) }
     })?;
     skill_target(studio, &folder).map_err(EditError::Rejected)?;
-    Ok(commit_skill(data, studio, name, &folder, SkillChange::Write(text), client, model)?)
+    Ok(commit_skill(data, studio, name, &folder, SkillChange::Write(text), client, model, stop)?)
 }
 
 /// 新建一份站主的技能（说明书里的「＋」）：技能名整理（小写、空格和 `_` 换成 `-`）再校验；
@@ -519,7 +520,7 @@ pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str, icon: O
         text = with_icon(&text, icon)?;
         check(&text, &name)?;
     }
-    commit_skill(data, studio, &name, &folder, SkillChange::Write(text), "pith", "")?;
+    commit_skill(data, studio, &name, &folder, SkillChange::Write(text), "pith", "", &notes::NEVER)?;
     skills::user_skills(&studio.skills()).iter().find(|s| s.name == name).map(|s| skill_card(s, &[])).ok_or_else(|| "存了，但读不回来。".into())
 }
 
@@ -540,7 +541,7 @@ pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<
         return Ok(());
     }
     check(&text, &s.name)?;
-    commit_skill(data, studio, &s.name, &folder, SkillChange::Write(text), "pith", "").map(|_| ())
+    commit_skill(data, studio, &s.name, &folder, SkillChange::Write(text), "pith", "", &notes::NEVER).map(|_| ())
 }
 
 fn with_icon(old: &str, icon: &str) -> Result<String, String> {
@@ -584,7 +585,7 @@ pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
     state.with_db(|c| {
         let manual = skills::manual_in(c).contains(&s.name);
         skills::set_auto_in(c, &s.name, true)?;
-        let gone = commit_skill(&state.paths.root, &studio, &s.name, folder, SkillChange::Delete { manual }, "pith", "");
+        let gone = commit_skill(&state.paths.root, &studio, &s.name, folder, SkillChange::Delete { manual }, "pith", "", &notes::NEVER);
         if let Err(e) = gone {
             if manual {
                 skills::set_auto_in(c, &s.name, false).map_err(|err| format!("删不了：{e}；「自己用」没恢复：{err}"))?;

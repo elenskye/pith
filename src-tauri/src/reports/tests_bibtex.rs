@@ -33,7 +33,7 @@ pub(super) fn add(state: &AppState, item_type: &str, author: &str, fields: Value
 }
 
 fn go(state: &AppState) -> Written {
-    run(state, NAME, "测试", "").unwrap()
+    run(state, NAME, "测试", "", &crate::notes::NEVER).unwrap()
 }
 
 /// 正文引用每个键一次，写出 .bib
@@ -72,11 +72,11 @@ fn cited_like_the_typesetter() {
     assert!(!text.contains("li2018"));
 
     fs::write(dir.join("02.md"), "# 乙\n\n[@nope2000] [@zhang 2019]\n").unwrap();
-    let Err(Rejected::Problems(found)) = run(&state, NAME, "测试", "") else { panic!("缺的键要退回") };
+    let Err(Rejected::Problems(found)) = run(&state, NAME, "测试", "", &crate::notes::NEVER) else { panic!("缺的键要退回") };
     assert!(found.len() == 2 && found.iter().all(|p| p.kind == "cite" && p.file == "02.md"), "{found:?}");
     fs::write(dir.join("02.md"), "# 乙\n\n没有引用\n").unwrap();
     fs::write(dir.join("01.md"), "# 甲\n").unwrap();
-    assert!(matches!(run(&state, NAME, "测试", ""), Err(Rejected::Refused(_))));
+    assert!(matches!(run(&state, NAME, "测试", "", &crate::notes::NEVER), Err(Rejected::Refused(_))));
     assert_eq!(fs::read_to_string(dir.join("信任研究.bib")).unwrap(), text, "退回时不动已有的");
 }
 
@@ -139,7 +139,7 @@ fn keys_bibtex_cannot_hold_are_sent_back() {
     let (_tmp, state, dir) = setup("report-bib-bad-key");
     fs::write(dir.join("01.md"), "# 甲\n\n[@o'neil] [@Zhang] [@zhang] [@张三2019]\n").unwrap();
     fs::write(dir.join("参考文献.md"), "[@o'neil] 甲\n\n[@Zhang] 乙\n\n[@zhang] 丙\n\n[@张三2019] 丁\n").unwrap();
-    let Err(Rejected::Problems(found)) = run(&state, NAME, "测试", "") else { panic!() };
+    let Err(Rejected::Problems(found)) = run(&state, NAME, "测试", "", &crate::notes::NEVER) else { panic!() };
     assert_eq!(found.iter().map(|p| p.line).collect::<Vec<_>>(), [1, 5], "{found:?}");
 }
 

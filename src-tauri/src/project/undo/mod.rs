@@ -25,13 +25,19 @@ mod outside;
 mod shadow;
 mod recorder;
 
-pub(crate) use outside::{baseline, outside};
+pub(crate) use outside::{Outside, baseline, outside};
 pub use shadow::*;
 pub use recorder::*;
 
 /// 那一回的快照已经被清理（`sweep`）清掉时撤销交回的话
 pub fn expired() -> String {
     format!("这一回超过 {} 天，快照已经清掉，撤销不了。", super::sweep::KEEP_DAYS)
+}
+
+/// 快照放过了保留的天数：清理随时会清，撤不了。不靠快照撤的（排版、演示、提交稿）`at` 是 0，不过期
+pub(crate) fn outdated(r: &Round) -> bool {
+    let old = now_ms().saturating_sub(super::sweep::KEEP_DAYS * super::sweep::DAY_MS);
+    r.folders.iter().any(|f| f.at != 0 && f.at < old)
 }
 
 /// 撤销的结果

@@ -12,7 +12,7 @@ import documents
 from documents import HIDDEN, AuditError
 from overlap import IS_CHARACTER, TOKEN, WORD, character_table, fold_word
 
-INTERFACE = 1
+INTERFACE = 3
 
 SCHEMA = 1
 PLATFORMS = {"cnki": "知网查重", "fanyu": "学校 AIGC 系统"}

@@ -470,6 +470,26 @@ fn cancel_reaches_only_the_call_it_names() {
         assert_eq!(replies, json!([{"jsonrpc":"2.0","id":9,"result":{}}]));
         post(0, None, cancel(json!("1")));
         assert_eq!(third.join().unwrap().status, 202);
+        // 一批里办完了的、看不懂的（没写 jsonrpc）不占着 id：整批还没完，别处同一个 id 照样取消得了
+        let ping = |id: i64| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"test_none","arguments":{}}});
+        let unsound = json!({"id":31,"method":"tools/call","params":{"name":"test_stuck","arguments":{}}});
+        let batch = scope.spawn(move || post(0, None, json!([ping(30), call(json!(32)), unsound])));
+        wait_stuck(&state, 5);
+        for (n, id) in [(6, 30), (7, 31)] {
+            let other = start(Some(&two), json!(id), n);
+            post(0, None, cancel(json!(id)));
+            let since = std::time::Instant::now();
+            while !other.is_finished() && since.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let reached = other.is_finished();
+            post(0, Some(&two), cancel(json!(id)));
+            assert!(reached, "{id} 被还没完的那一批挡住了");
+            assert_eq!(other.join().unwrap().status, 202);
+        }
+        post(0, None, cancel(json!(32)));
+        let replies: Value = serde_json::from_str(&batch.join().unwrap().body).unwrap();
+        assert_eq!(replies.as_array().unwrap().len(), 2, "{replies}");
     });
-    assert_eq!(std::fs::read_to_string(state.paths.root.join("stuck")).unwrap().lines().count(), 4, "排着时就取消的没开始");
+    assert_eq!(std::fs::read_to_string(state.paths.root.join("stuck")).unwrap().lines().count(), 7, "排着时就取消的没开始");
 }

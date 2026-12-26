@@ -148,7 +148,7 @@ pub(super) fn style(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         })?;
         Some(bytes)
     } else { None };
-    let _guard = if args["action"] == "list" { None } else { Some(notes::WriteGuard::take(&studio).map_err(Failure::Rejected)?) };
+    let _guard = if args["action"] == "list" { None } else { Some(notes::WriteGuard::take_unless(&studio, ctx.cancel()).map_err(Failure::Rejected)?) };
     let old = match pref.symlink_metadata() {
         Ok(m) if m.is_file() => Some(fs::read_to_string(&pref).map_err(|e| Failure::Rejected(e.to_string()))?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -189,10 +189,12 @@ pub(super) fn style(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             .ok_or_else(|| Failure::Rejected("没有可用的文件快照。".into()))?;
         let mut journal = notes::log::open(&studio).map_err(Failure::Rejected)?;
         let stage = dir.join(format!(".derive-{id}.pith-write.tmp"));
+        ctx.go_on()?;
         let mut file = fs::File::create_new(&stage).map_err(|e| Failure::Rejected(e.to_string()))?;
         let mut linked = false;
         let result = (|| {
             file.write_all(&bytes).and_then(|()| file.sync_all()).map_err(|e| e.to_string())?;
+            ctx.go_on().map_err(|_| "已取消。".to_string())?;
             fs::hard_link(&stage, &path).map_err(|e| e.to_string())?;
             linked = true;
             entry.round = shot.capture().filter(|r| r.files.len() == 1 && r.files[0].path == rel.trim_start_matches("Skills/"));
@@ -223,7 +225,7 @@ pub(super) fn style(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         if next == before && old.is_some() { return Ok(Out { text: "偏好没有变化。".into(), data: json!({"path":rel}) }); }
         notes::commit_files(&ctx.state.paths.root, &studio, &studio.skills(), &[notes::Write {
             old: old.as_ref().map(|_| path.clone()), target: path, text: Some(next), expected: Some(old),
-        }], entry, true).map_err(|e| Failure::Rejected(if e.contains("暂存目录：") { "写入失败，部分文件未能恢复。".into() } else { e }))?;
+        }], entry, true, ctx.cancel()).map_err(|e| Failure::Rejected(if e.contains("暂存目录：") { "写入失败，部分文件未能恢复。".into() } else { e }))?;
     }
     Ok(Out { text: format!("已存 `{rel}`。"), data: json!({"path":rel}) }.with_log(ctx, Some(id)))
 }

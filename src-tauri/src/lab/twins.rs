@@ -118,5 +118,5 @@ pub(super) fn renumber(data: &Path, studio: &Studio, id: &str, first: &str, name
     let target = dir.join(check::SPEC);
     let write = Write { old: Some(target.clone()), target, text: Some(spec), expected: Some(Some(old)) };
     // 根目录不拍快照
-    notes::commit_files_beside(data, studio, &studio.root, &[write], &beside, entry, false).map(|_| ())
+    notes::commit_files_beside(data, studio, &studio.root, &[write], &beside, entry, false, &crate::notes::NEVER).map(|_| ())
 }

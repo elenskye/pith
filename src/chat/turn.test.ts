@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { QueryClient } from "@tanstack/react-query";
-import { isTurning, sendIn, settle, turn, watchTurning } from "./turn.ts";
+import { isTurning, sendHome, sendIn, settle, turn, watchTurning } from "./turn.ts";
 
 test("a second switch waits for the first, even after leaving the chat and coming back", async () => {
   // 库停在最后一个做了的，画面停在最后一个回来的
@@ -76,5 +76,30 @@ test("a message sent while a switch is on its way is not sent and says so", asyn
   assert.equal(await sendIn(qc, "a", async () => ++calls), true);
   await assert.rejects(sendIn(qc, "a", () => Promise.reject(new Error("没发成"))));
   assert.equal(isTurning("a"), false);
+  qc.clear();
+});
+
+test("the first message opens its chat only while home is still showing", async () => {
+  const qc = new QueryClient();
+  const opened: string[] = [];
+  let home = true;
+  let back = (_: { uid: string }) => {};
+  let calls = 0;
+  const send = () => sendHome(qc, () => new Promise<{ uid: string }>((done) => (calls++, (back = done))), () => home, (uid) => opened.push(uid));
+  const first = send();
+  // 切到别的对话再切回来，又点了发送：前一句还在路上，不另起一段
+  assert.equal(isTurning(""), true);
+  assert.equal(await send(), false);
+  assert.equal(calls, 1);
+  home = false;
+  back({ uid: "a" });
+  assert.equal(await first, true);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(qc.getQueryData(["chat", "a"]), { uid: "a" });
+  home = true;
+  const second = send();
+  back({ uid: "b" });
+  assert.equal(await second, true);
+  assert.deepEqual(opened, ["b"]);
   qc.clear();
 });

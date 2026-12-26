@@ -1,6 +1,6 @@
 // 首页（V1「生长」）：问候居中，对话框在中间；打开时一片叶子从对话框长出去——主脉从叶柄画到叶尖、穿过对话框，
 // 侧脉依次长出去，最后勾叶缘。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/ipc";
 import { Leaf } from "@/shared/marks";
@@ -8,6 +8,7 @@ import { useNav } from "@/app/nav";
 import { Composer, type Ask } from "@/chat/Composer";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
+import { isTurning, sendHome, watchTurning } from "@/chat/turn";
 
 /** project：在这个项目里开新对话（对话历史组头的「＋」）；输入框下面的项目选择器也能换（3.4.2）。第一句发出去这段对话就属于它 */
 export function Home({ project }: { project?: string } = {}) {
@@ -22,7 +23,12 @@ export function Home({ project }: { project?: string } = {}) {
     if (gone) setPicked(null);
   }, [gone]);
   const qc = useQueryClient();
-  const [busy, setBusy] = useState(false);
+  const busy = useSyncExternalStore(watchTurning, () => isTurning(""));
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => void (here.current = false);
+  }, []);
   const [typing, setTyping] = useState(false);
   const leaf = useRef<HTMLDivElement>(null);
   // 预设（2.0.0 第 15 期）：显示对话默认预设；发第一句前换过的随 chat_start 传，作为这段新对话的覆盖
@@ -36,18 +42,16 @@ export function Home({ project }: { project?: string } = {}) {
   }, []);
 
   const send = async (a: Ask) => {
-    setBusy(true);
     try {
-      const chat = await api.chatStart(a.text, p?.uid ?? null, a.command, a.refs, override);
-      qc.setQueryData(["chat", chat.uid], chat);
-      void qc.invalidateQueries({ queryKey: ["chats"] });
-      nav.openChat({ kind: "chat", uid: chat.uid });
-      return true;
+      return await sendHome(
+        qc,
+        () => api.chatStart(a.text, p?.uid ?? null, a.command, a.refs, override),
+        () => here.current,
+        (uid) => nav.openChat({ kind: "chat", uid }),
+      );
     } catch (e) {
       nav.say(String(e));
       return false;
-    } finally {
-      setBusy(false);
     }
   };
 

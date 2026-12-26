@@ -770,6 +770,14 @@ print(json.dumps(out))
         out = self.audit("locate", self.aigc(sections), "--round", self.round(chapters={"01.md": text}))
         self.assertEqual([m["line"] for m in out["marks"]], [9], out["unlocated"])
 
+    def test_a_title_further_down_a_list_item_or_a_note_starts_no_chapter(self):
+        said = "受访的人平均年龄比较低。"
+        for inside in ("- 列表里的话。\n\n  # 1 引言", "- 列表里的话。\n\n  1 引言\n  ===", "注[^1]。\n\n[^1]: 注里的话。\n\n    # 1 引言"):
+            text = f"# 1 引言\n\n先说几句别的话。\n\n# 2 设计\n\n{inside}\n\n{said}\n"
+            sections = [("1 引言", "1 引言\n先说几句别的话。", []), ("2 设计", f"2 设计\n1 引言\n{said}", [said])]
+            out = self.audit("locate", self.aigc(sections), "--round", self.round(chapters={"01.md": text}))
+            self.assertEqual([m["line"] for m in out["marks"]], [text.count("\n")], (inside, out["unlocated"]))
+
     def test_the_rule_of_a_quoted_table_is_not_a_paragraph(self):
         self.file("split.py", f"""
 import sys
@@ -1034,7 +1042,7 @@ class Doubt(Rounds):
         draft = self.file("稿.md", INTRO)
         with open(os.path.join(script, "documents.py"), encoding="utf-8") as f:
             text = f.read()
-        self.file("script/documents.py", text.replace("INTERFACE = 1\n", "").replace("self.others", "self.pictures"))
+        self.file("script/documents.py", text.replace("INTERFACE = 3\n", "").replace("self.others", "self.pictures"))
         for args in (("locate", "x.json", "--round", self.bin), ("compare", self.bin, self.bin), ("report", "x.html")):
             done = self.call(*args, script=script)
             self.assertEqual((done.returncode, b"Traceback" in done.stderr), (2, False))
@@ -1051,12 +1059,12 @@ class Doubt(Rounds):
         with open(os.path.join(script, "documents.py"), encoding="utf-8") as f:
             text = f.read()
         said = lambda: self.call("report", "x.html", script=script).stderr.decode()
-        self.file("script/documents.py", text.replace("INTERFACE = 1\n", "INTERFACE = 0\n"))
+        self.file("script/documents.py", text.replace("INTERFACE = 3\n", "INTERFACE = 0\n"))
         self.assertNotIn(".new", said())
         self.file("script/documents.py.new", text)
         self.assertIn("旁边的 documents.py.new", said())
         # 旁边那份也不配套：不叫人换上
-        self.file("script/documents.py.new", text.replace("INTERFACE = 1\n", "INTERFACE = 2\n"))
+        self.file("script/documents.py.new", text.replace("INTERFACE = 3\n", "INTERFACE = 4\n"))
         self.assertNotIn(".new", said())
         # 别的都换了新版，旧的是 text_audit.py 自己
         for name in os.listdir(script):
@@ -1064,7 +1072,7 @@ class Doubt(Rounds):
             if name.endswith(".py"):
                 with open(path, encoding="utf-8") as f:
                     code = f.read()
-                newer = code.replace("INTERFACE = 1", "INTERFACE = 2").replace("INTERFACE = 0", "INTERFACE = 2")
+                newer = code.replace("INTERFACE = 3", "INTERFACE = 4").replace("INTERFACE = 0", "INTERFACE = 4")
                 self.file(path + ".new" if name == "text_audit.py" else path, newer)
         self.assertIn("旁边的 text_audit.py.new", said())
 

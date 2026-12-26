@@ -118,7 +118,7 @@ fn trash_and_wrong_numbers_are_reported_not_guessed() {
     for args in [json!({ "ids": [trashed] }), json!({ "pdfs": ["PDF-23"] })] {
         assert_eq!(call("pith_annotations", &args, &ctx).unwrap_err().kind, "not_found", "{args}");
     }
-    for args in [json!({}), json!({ "ids": [] }), json!({ "pdfs": ["21"] }), json!({ "ids": [kept], "colors": ["金"] }), json!({ "ids": [kept], "offset": 99 }), json!({ "ids": vec![kept; 21] })] {
+    for args in [json!({}), json!({ "ids": [] }), json!({ "pdfs": ["21"] }), json!({ "ids": [kept], "colors": ["金"] }), json!({ "ids": [kept], "offset": "99" }), json!({ "ids": vec![kept; 21] })] {
         assert_eq!(call("pith_annotations", &args, &ctx).unwrap_err().kind, "invalid_args", "{args}");
     }
 }
@@ -160,7 +160,7 @@ fn long_results_come_in_parts_that_add_up() {
         Ok(id)
     }).unwrap();
     let ctx = context(&state);
-    let (mut offset, mut all, mut parts) = (0, String::new(), 0);
+    let (mut offset, mut all, mut parts) = (String::new(), String::new(), 0);
     loop {
         let out = read(&ctx, json!({ "ids": [id], "offset": offset }));
         assert_eq!(out.data["total"], 61);
@@ -168,15 +168,52 @@ fn long_results_come_in_parts_that_add_up() {
         assert!(out.text.contains("# [条目 ") && out.text.contains("## PDF-31"), "每一段都看得出是哪份");
         all.push_str(&out.text);
         parts += 1;
-        let Some(next) = out.data["next_offset"].as_i64() else { break };
-        assert!(out.text.contains(&format!("offset={next}")) && next > offset);
-        offset = next;
+        assert!(out.data["restarted"].is_null() && !out.text.contains("从头给"), "没改过就不提");
+        let Some(next) = out.data["next_offset"].as_str() else { break };
+        assert!(out.text.contains(&format!("offset={next}")) && next != offset);
+        offset = next.into();
     }
     assert!(parts >= 4, "{parts}");
     for page in 1..=61 {
         assert_eq!(all.matches(&format!("〔{page}〕")).count(), 1, "第 {page} 条不多不少");
     }
     assert_eq!((all.matches('长').count() - parts * 2, all.matches("〔尾〕").count()), (19_000, 1), "切开的拼得回去");
+}
+
+/// 两次读之间站主改了标注：前面读过的动了就从头给、说一声，后面的动了照旧接着读
+#[test]
+fn a_change_between_two_parts_is_noticed() {
+    let (_dir, state) = fixture("pith-annotations-changed", Mode::Off);
+    let id = state.with_db(|c| {
+        let id = item(c, "边读边改")?;
+        pdf(c, 41, Some(id), "长.pdf")?;
+        for page in 1..=40 {
+            mark(c, 41, "highlight", page, &page.to_string(), Some(&format!("〔{page}〕{}", "字".repeat(500))), None, "#ffd400", json!({}))?;
+        }
+        Ok(id)
+    }).unwrap();
+    let ctx = context(&state);
+    let run = |sql: &str| state.with_db(|c| c.execute_batch(sql).map_err(err)).unwrap();
+    let first = read(&ctx, json!({ "ids": [id] }));
+    let next = first.data["next_offset"].clone();
+    assert!(first.text.contains("〔5〕") && !first.text.contains("〔39〕"));
+
+    run("UPDATE annotations SET comment = '后来写的' WHERE text LIKE '〔40〕%'");
+    let second = read(&ctx, json!({ "ids": [id], "offset": next }));
+    assert!(second.data["restarted"].is_null() && !second.text.contains("〔1〕"), "后面的动了不影响接着读");
+
+    for change in ["DELETE FROM annotations WHERE text LIKE '〔2〕%'", "UPDATE annotations SET comment = '改了' WHERE text LIKE '〔3〕%'"] {
+        let next = read(&ctx, json!({ "ids": [id] })).data["next_offset"].clone();
+        run(change);
+        let again = read(&ctx, json!({ "ids": [id], "offset": next }));
+        assert_eq!(again.data["restarted"], true, "{change}");
+        assert!(again.text.contains("从头给") && again.text.contains("〔1〕") && !again.text.contains("〔2〕"), "{change}");
+    }
+    run("UPDATE items SET deleted_at = '2026-12-01'");
+    let empty = read(&ctx, json!({ "ids": [id], "offset": next }));
+    assert_eq!(empty.data["restarted"], true);
+    assert_eq!(empty.data["total"], 0);
+    assert!(empty.text.contains("找不到") && empty.text.contains("从头给"));
 }
 
 /// 颜色、种类的名字和阅读器是同一套

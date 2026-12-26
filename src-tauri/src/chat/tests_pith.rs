@@ -398,3 +398,55 @@ fn old_tool_names_still_count_as_gathering_in_history() {
     }
     assert!(!tb.gathers("update_plan"));
 }
+
+/// 一回一回往下聊，工具清单只在末尾长：附件、模型自己加载的、`undo_round` 各在第一次用到的地方，后来不挪。
+/// 压缩以后从留着的那几条重新起
+#[test]
+fn the_tool_list_only_ever_grows_at_the_end() {
+    let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else { return };
+    let catalog = std::sync::Arc::new(catalog);
+    let (_dir, state) = app("tools-order");
+    let conv = state.with_db(|c| store::create(c, "工具", NOW)).unwrap();
+    let say = |author: &str, body: Value| state.with_db(|c| store::add_message_id(c, &conv, author, &body, NOW)).unwrap();
+    let loads = |names: &[&str]| serde_json::to_value([
+        Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "l".into(), name: "load_tools".into(), input: json!({"names": names}), signature: None }] },
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "l".into(), output: "已加载".into(), is_error: false, loaded: names.iter().map(|n| n.to_string()).collect(), images: vec![] }] },
+    ]).unwrap();
+    let file = |name: &str| json!([{"kind": "file", "uid": "ATT-1", "title": name, "path": format!("/x/{name}")}]);
+    let saved = |undone: bool| json!([{"id": "1", "tool": "pith_save_note", "summary": "", "undone": undone, "undoable": true, "undo": {"kind": "studio", "log": "a"}}]);
+    let base = Toolbox::for_chat_with(catalog, false);
+    let core = base.tools().len();
+    let now = |resume: Option<i64>| {
+        let mut toolbox = base.clone();
+        run::preload(&state.with_db(|c| store::get(c, &conv)).unwrap(), resume, &mut toolbox);
+        toolbox.tools().into_iter().skip(core).map(|t| t.name).collect::<Vec<_>>()
+    };
+    let mut before: Vec<String> = Vec::new();
+    let mut grows = |added: &[&str], resume: Option<i64>| {
+        let list = now(resume);
+        assert_eq!(list, before.iter().map(String::as_str).chain(added.iter().copied()).collect::<Vec<_>>());
+        before = list;
+    };
+    say("you", json!({"text": "记一条"}));
+    grows(&[], None);
+    // 写了笔记；下一回模型又自己加载一件，停在卡上，接着写时再加载一件
+    say("pith", json!({"text": "好", "transcript": loads(&["pith_annotations"]), "changes": saved(false)}));
+    say("you", json!({"text": "再看看"}));
+    grows(&["pith_annotations", "undo_round"], None);
+    let halfway = say("pith", json!({"text": "停", "transcript": loads(&["pith_web_map"]), "changes": saved(false)}));
+    grows(&["pith_web_map"], Some(halfway));
+    // 第一次附文件，前面的都不挪；撤过了也不少一件
+    say("you", json!({"text": "看这张表", "refs": file("a.xlsx")}));
+    grows(&["excel_read", "excel_find"], None);
+    state.with_db(|c| c.execute("UPDATE messages SET body = replace(body, '\"undone\":false', '\"undone\":true')", []).map_err(crate::common::err)).unwrap();
+    grows(&[], None);
+    let last = say("pith", json!({"text": "看了", "transcript": loads(&["pith_web_paper_pdf"])}));
+    say("you", json!({"text": "这份呢", "refs": file("b.pptx")}));
+    grows(&["pith_web_paper_pdf", "ppt_read", "ppt_find"], None);
+    // 压缩盖到上一条：早先加载的、早先附的都不带回来；盖掉的里面有过改动，`undo_round` 在最前
+    state.with_db(|c| store::summary_add(c, &conv, last, &json!({"text": "摘要", "block": "摘要"}), 9, 1, 0.0, "m", NOW)).unwrap();
+    assert_eq!(now(None), ["undo_round", "ppt_read", "ppt_find"]);
+    say("pith", json!({"text": "好", "transcript": loads(&["pith_annotations"]), "changes": saved(false)}));
+    say("you", json!({"text": "还有这张", "refs": file("a.xlsx")}));
+    assert_eq!(now(None), ["undo_round", "ppt_read", "ppt_find", "pith_annotations", "excel_read", "excel_find"]);
+}

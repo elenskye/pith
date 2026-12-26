@@ -409,9 +409,11 @@ fn write(
         existing,
         entry(name, action)?,
         false,
+        &notes::NEVER,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_by(
     data: &Path,
     studio: &Studio,
@@ -420,6 +422,7 @@ fn write_by(
     existing: bool,
     log: LogEntry,
     require_undo: bool,
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Result<(), String> {
     let target = folder(studio, name)?.join(CONTENT);
     checked(studio, &format!("Maps/{name}/{CONTENT}"), false).map_err(|e| e.to_string())?;
@@ -429,7 +432,7 @@ fn write_by(
         target,
         text: Some(content.to_string()),
     }];
-    notes::commit_files(data, studio, &dir(studio), &writes, log, require_undo).map(|_| ())
+    notes::commit_files(data, studio, &dir(studio), &writes, log, require_undo, stop).map(|_| ())
 }
 
 /// 新建一张：名字撞了就加「 2」「 3」

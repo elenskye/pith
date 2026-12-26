@@ -365,7 +365,7 @@ fn write_reaches_linked_chapters_in_subfolders() {
     }
     let (tmp, studio, dir) = full("versions-write-sub");
     let folder = format!("Reports/{NAME}");
-    let go_write = |file: &str, md: &str| write(&tmp, &studio, &folder, file, md, rev_of(&studio, &folder, file).as_deref(), "测试", "");
+    let go_write = |file: &str, md: &str| write(&tmp, &studio, &folder, file, md, rev_of(&studio, &folder, file).as_deref(), "测试", "", &notes::NEVER);
     let was = fs::read_to_string(dir.join("正文/02.md")).unwrap();
     let (path, id) = go_write("正文/02.md", "# 结果\n\n新的。").unwrap();
     assert_eq!(path, format!("{folder}/正文/02.md"));
@@ -524,11 +524,11 @@ fn write_never_covers_a_save_it_did_not_read() {
         for file in ["01.md", "正文/02.md", "新的.md"] {
             let at = studio.root.join("Reports").join(folder).join(file);
             crate::notes::AFTER_SNAPSHOT.set(Some(Box::new({ let at = at.clone(); move || fs::write(at, "外面刚存的").unwrap() })));
-            let out = write(&tmp, &studio, &format!("Reports/{folder}"), file, "Agent 写的", rev_of(&studio, &format!("Reports/{folder}"), file).as_deref(), "测试", "");
+            let out = write(&tmp, &studio, &format!("Reports/{folder}"), file, "Agent 写的", rev_of(&studio, &format!("Reports/{folder}"), file).as_deref(), "测试", "", &notes::NEVER);
             assert!(matches!(&out, Err(Rejected::Failed(_))), "{folder}/{file}：{out:?}");
             assert_eq!(fs::read_to_string(&at).unwrap(), "外面刚存的", "{folder}/{file}");
             // 重读以后写得进
-            assert!(write(&tmp, &studio, &format!("Reports/{folder}"), file, "Agent 写的", rev_of(&studio, &format!("Reports/{folder}"), file).as_deref(), "测试", "").is_ok());
+            assert!(write(&tmp, &studio, &format!("Reports/{folder}"), file, "Agent 写的", rev_of(&studio, &format!("Reports/{folder}"), file).as_deref(), "测试", "", &notes::NEVER).is_ok());
         }
     }
 }
@@ -541,7 +541,7 @@ fn write_asks_for_the_revision_it_replaces() {
     }
     let (tmp, studio, dir) = fixture("versions-write-rev");
     let folder = format!("Reports/{NAME}");
-    let go = |md: &str, seen: Option<&str>| write(&tmp, &studio, &folder, "01.md", md, seen, "测试", "");
+    let go = |md: &str, seen: Option<&str>| write(&tmp, &studio, &folder, "01.md", md, seen, "测试", "", &notes::NEVER);
     put(&dir.join("01.md"), "# 引言\n\n初稿。");
     assert!(matches!(go("# 引言\n\nAgent 改的。", None), Err(Rejected::Refused(why)) if why.contains("已经有了")));
     let seen = rev_of(&studio, &folder, "01.md");
@@ -680,7 +680,7 @@ fn a_chapter_write_is_not_undone_while_the_report_is_busy() {
     let (tmp, studio, dir) = fixture("versions-undo-busy");
     let folder = format!("Reports/{NAME}");
     let was = fs::read_to_string(dir.join("01.md")).unwrap();
-    let (_, id) = write(&tmp, &studio, &folder, "01.md", "# 引言\n\n新写的。", rev_of(&studio, &folder, "01.md").as_deref(), "测试", "").unwrap();
+    let (_, id) = write(&tmp, &studio, &folder, "01.md", "# 引言\n\n新写的。", rev_of(&studio, &folder, "01.md").as_deref(), "测试", "", &notes::NEVER).unwrap();
     let id = id.unwrap();
     let busy = ReportGuard::take(&studio).unwrap();
     let out = log_undo(&tmp, &studio, &id);

@@ -269,12 +269,18 @@ fn mathpix_attachments_are_saved_as_files() {
             path,
             mime_type: mime_type.into(),
         };
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let free = target.join(filename);
+        assert!(save_file("image_prep", None, &free, true, &attachment, false, &cancelled).unwrap_err().contains("已取消"));
+        assert!(!free.exists());
         let saved = save_file(
             engines::MATHPIX,
             Some(Path::new("input.pdf")),
             &target,
             false,
             &attachment,
+            true,
+            &cancelled,
         )
         .unwrap();
         assert_eq!(saved.parent(), Some(target.as_path()));

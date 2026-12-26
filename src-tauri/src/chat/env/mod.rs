@@ -1079,7 +1079,7 @@ exit "$status"
         let undo = |env: &ChatEnv<'_>| env.project("undo_round", &json!({}), false, true).map(|s| s.text);
         let draft = |env: &ChatEnv<'_>| env.pith("pith_decks", &json!({"deck":"Cafe"}), false, "test").unwrap().data["draft"]["reference"].clone();
         let mut tb = Toolbox::for_chat_with(catalog.clone(), false);
-        state.with_db(|c| super::super::run::preload_undo(c, &conv, &mut tb)).unwrap();
+        super::super::run::preload(&state.with_db(|c| store::get(c, &conv)).unwrap(), None, &mut tb);
         assert!(!tb.has("undo_round"), "没有能撤的不预带");
 
         // 出草稿 → 下一回撤：回到没有草稿（走工具箱，和模型调的同一条路）
@@ -1087,7 +1087,7 @@ exit "$status"
         let made = first.engine("ppt_create", &create, false, false, "test").unwrap().change.unwrap();
         assert_eq!(made.undo["deck"], "cafe");
         answer(vec![row(made)]);
-        state.with_db(|c| super::super::run::preload_undo(c, &conv, &mut tb)).unwrap();
+        super::super::run::preload(&state.with_db(|c| store::get(c, &conv)).unwrap(), None, &mut tb);
         assert!(tb.has("undo_round"));
         let next = env_with(Default::default());
         let model = crate::gateway::mock::MockModel::scripted(crate::gateway::catalog::model("anthropic/claude-sonnet-5-5").unwrap(), vec![]);
@@ -1099,8 +1099,8 @@ exit "$status"
         assert!(draft(&next).is_null());
         assert!(undo(&next).unwrap_err().contains("没有能撤销的改动"));
         let mut tb = Toolbox::for_chat_with(catalog.clone(), false);
-        state.with_db(|c| super::super::run::preload_undo(c, &conv, &mut tb)).unwrap();
-        assert!(!tb.has("undo_round"), "都撤过了不再预带");
+        super::super::run::preload(&state.with_db(|c| store::get(c, &conv)).unwrap(), None, &mut tb);
+        assert!(tb.has("undo_round"), "撤过了也留着：清单只在末尾长，少一件缓存就断");
 
         // 改草稿两回，撤一回只退一回
         let a = env_with(Default::default());

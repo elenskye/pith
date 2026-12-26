@@ -5,7 +5,7 @@ import bisect
 import os
 import re
 
-INTERFACE = 1
+INTERFACE = 3
 
 
 class AuditError(Exception):
@@ -113,16 +113,18 @@ INLINE = [
 
 
 class Block:
-    """一段。`paragraph` 从 1 起，标题没有段号；`masked` 和原文那一截一样长。"""
+    """一段。`paragraph` 从 1 起，标题没有段号；`masked` 和原文那一截一样长。
+    `level` 是几级标题；不是标题、在引用和列表和脚注里的是 0，不分章节。"""
 
-    __slots__ = ("kind", "paragraph", "start", "end", "masked")
+    __slots__ = ("kind", "paragraph", "start", "end", "masked", "level")
 
-    def __init__(self, kind, start, end, masked):
+    def __init__(self, kind, start, end, masked, level=0):
         self.kind = kind
         self.paragraph = None
         self.start = start
         self.end = end
         self.masked = masked
+        self.level = level
 
 
 class Document:
@@ -334,7 +336,7 @@ class _Reader:
             saved = cursor.save()
             if kind == "quote":
                 cursor.space(3)
-                if self.text[cursor.at:cursor.at + 1] != ">":
+                if cursor.spare or self.text[cursor.at:cursor.at + 1] != ">":
                     cursor.back(saved)
                     return i
                 cursor.at += 1
@@ -431,7 +433,7 @@ class _Reader:
             return self.next(cursor.at)
         indent, at = cursor.space(4), cursor.at
         if indent == 4:
-            if IS_CJK.search(text, *self.line(at)):
+            if not text.startswith(">", at) and IS_CJK.search(text, *self.line(at)):
                 cursor.skip()  # 中文稿常拿空格缩进段首，有汉字的不当代码
                 return self.paragraph(cursor.at, True)
             self.close_list()
@@ -595,12 +597,12 @@ def _markdown(doc):
     text, blocks = doc.text, []
     references = None  # (标题的级, 哪一行起)
 
-    def put(kind, start, end, masked, rest=""):
+    def put(kind, start, end, masked, rest="", level=0):
         """`masked` 是 text[start:end] 盖好的样子；没有正文的，只有图的才记下。`rest` 是标签以外还有什么。"""
         end = start + len(text[start:end].rstrip())
         masked = masked[:end - start]
         if masked.replace(HIDDEN, "").strip():
-            blocks.append(Block(kind, start, end, masked))
+            blocks.append(Block(kind, start, end, masked, level if kind == "heading" else 0))
         elif "![" in text[start:end]:
             # 单独一张图才算图；标题里的、两张挨着的、带链接的不算
             rest, images = IMAGE.subn("", rest)
@@ -610,7 +612,7 @@ def _markdown(doc):
         end = start + len(text[start:end].rstrip())
         doc.others.append(Block(kind, start, end, HIDDEN * (end - start)))
 
-    def cut(kind, place, lines):
+    def cut(kind, place, lines, level):
         """一段话或标题：夹着的 `$$…$$` 单独算，前后的字各成一段；标题只剩最后一截。"""
         start, end = doc.starts[doc.line(lines[0][0]) - 1], lines[-1][1]
         scan = _covered(text, start, lines)
@@ -638,7 +640,7 @@ def _markdown(doc):
                 high = min((i for i in (scan.find("\n", high, a), a) if i >= 0))
                 *whole, tail = (line.lstrip(" \t") for line in bare[low:a].split("\n"))
                 rest = "".join(line.rstrip(" \t") for line in whole) + (tail.rstrip(" \t") if a == len(scan) else tail)
-                put(kind if a == len(scan) or kind != "heading" else place, start + low, start + high, masked[low:high], rest)
+                put(kind if a == len(scan) or kind != "heading" else place, start + low, start + high, masked[low:high], rest, level)
             if a < b:
                 other("formula", start + a, start + b)
             at = b
@@ -668,7 +670,7 @@ def _markdown(doc):
         elif kind == "table":
             put(kind, start, end, _mask(_covered(text, start, lines)))
         else:
-            cut(kind if kind == "heading" else place, place, lines)
+            cut(kind if kind == "heading" else place, place, lines, level if place == "text" else 0)
     if references:
         doc._skip_references(references[1], len(doc.starts))
     return blocks

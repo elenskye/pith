@@ -419,12 +419,10 @@ impl Catalogs {
             if exact && done.attachments.len() > 1 {
                 return Err("这次交回了多个文件，请省略 save_as。".into());
             }
-            if !exact {
-                fs::create_dir_all(&target).map_err(err)?;
-            }
+
             for attachment in &done.attachments {
                 // 存到一半失败：这一次已经存下的删掉，不留半套；花过钱的说清楚，别再花一次
-                let path = save_file(name, context.read.first().map(PathBuf::as_path), &target, exact, attachment).map_err(|e| {
+                let path = save_file(name, context.read.first().map(PathBuf::as_path), &target, exact, attachment, paid, stop).map_err(|e| {
                     let kept: Vec<&str> = saved.iter().map(String::as_str).filter(|path| fs::remove_file(path).is_err()).collect();
                     let kept = if kept.is_empty() { String::new() } else { format!("已经存下、没能删掉的：{}。", kept.join("、")) };
                     let paid = if paid { "识别已经做完、花过钱了，再调会重新付费。" } else { "" };
@@ -635,7 +633,13 @@ fn save_file(
     target: &Path,
     exact: bool,
     attachment: &Attachment,
+    paid: bool,
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Result<PathBuf, String> {
+    // 引擎跑着的时候取消了：花过钱的照存，再调要重新付费
+    if !paid && stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("已取消。".into());
+    }
     // 直接拷，不读进内存：长录音转成的 WAV 能到 1 GB
     let write = |path: &Path| -> io::Result<PathBuf> {
         let mut from = fs::File::open(&attachment.path)?;
@@ -652,6 +656,7 @@ fn save_file(
             _ => format!("新文件存不进去：{e}。"),
         });
     }
+    fs::create_dir_all(target).map_err(err)?;
     let stem = source
         .unwrap_or(&attachment.path)
         .file_stem()

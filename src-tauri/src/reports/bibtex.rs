@@ -61,16 +61,16 @@ impl Written {
     }
 }
 
-pub(crate) fn run(state: &AppState, folder: &str, client: &str, model: &str) -> Result<Written, Rejected> {
+pub(crate) fn run(state: &AppState, folder: &str, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool) -> Result<Written, Rejected> {
     let studio = state.studio();
     // 库在拿锁之前读完（拿着报告锁不碰库）；拿到锁再核一遍稿子，变了就重来
     for _ in 0..3 {
         let cited = read(&studio, folder)?;
         let made = state.with_db(|c| build(&*Tx::begin(c)?, &cited)).map_err(Rejected::Failed)?;
         let _report = ReportGuard::take(&studio)?;
-        let _guard = WriteGuard::take(&studio).map_err(Rejected::Failed)?;
+        let _guard = WriteGuard::take_unless(&studio, stop).map_err(Rejected::Failed)?;
         if read(&studio, folder)? == cited {
-            return save(&state.paths.root, &studio, folder, made, client, model);
+            return save(&state.paths.root, &studio, folder, made, client, model, stop);
         }
     }
     Err(Rejected::Refused("稿子正在改，停下来再写。".into()))
@@ -136,7 +136,8 @@ fn build(c: &Connection, cited: &Cited) -> Result<Made, String> {
 }
 
 /// 调用方拿着报告锁和写锁。自己上次写的直接覆盖；站主改过的、别处来的不动，另存带编号的一份
-fn save(data: &Path, studio: &Studio, folder: &str, made: Made, client: &str, model: &str) -> Result<Written, Rejected> {
+#[allow(clippy::too_many_arguments)]
+fn save(data: &Path, studio: &Studio, folder: &str, made: Made, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool) -> Result<Written, Rejected> {
     let (name, dir) = report_folder(studio, folder, false)?;
     let written = last_written(studio)?;
     let mut notices = made.notices;
@@ -177,7 +178,7 @@ fn save(data: &Path, studio: &Studio, folder: &str, made: Made, client: &str, mo
     };
     out.log_id = Some(entry.id.clone());
     let writes = [notes::Write { expected: Some(old.clone()), old: old.map(|_| target.clone()), target, text: Some(made.text) }];
-    notes::commit_files(data, studio, &dir, &writes, entry, true).map_err(Rejected::Failed)?;
+    notes::commit_files(data, studio, &dir, &writes, entry, true, stop).map_err(Rejected::Failed)?;
     Ok(out)
 }
 

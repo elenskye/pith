@@ -207,9 +207,9 @@ pub(crate) fn sync_outside(c: &Connection, data: &Path, studio: &Studio, scopes:
 }
 
 /// 索引里的全部章节
-pub(crate) fn chapters(c: &Connection, studio: &Studio) -> Result<Vec<String>, String> {
-    let mut st = c.prepare("SELECT path FROM search.studio_files WHERE root = ?1 AND kind = 'report'").map_err(err)?;
-    st.query_map([studio.root.to_string_lossy()], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+pub(crate) fn chapters(c: &Connection, studio: &Studio) -> Result<Vec<(String, i64)>, String> {
+    let mut st = c.prepare("SELECT path, hash FROM search.studio_files WHERE root = ?1 AND kind = 'report'").map_err(err)?;
+    st.query_map([studio.root.to_string_lossy()], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[String], external: bool, reset: bool) -> Result<(), String> {
@@ -272,6 +272,11 @@ fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[Strin
         }
     }
 
+    // 拍快照要起 git，赶在写事务前面：开着它别的连接都写不进 `search.db`
+    let (mut texts, mut shots) = match data {
+        Some(data) if external => shoot(data, studio, &files, &old)?,
+        _ => Default::default(),
+    };
     // 写锁已经串行了文件表的读写，避免从旧的 SQLite 读快照升级成写事务。
     let tx = Tx::begin(c)?;
     if reset {
@@ -281,8 +286,6 @@ fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[Strin
         tx.execute("DELETE FROM search.studio_files WHERE root <> ?1", [&root]).map_err(err)?;
     }
     let (mut came, mut went) = (Vec::new(), Vec::new());
-    // 报告的章节原来的散列、现在的内容，配快照用
-    let (mut prior, mut texts) = (HashMap::new(), HashMap::new());
     // 只认记录里的旧稿名，并且旧路径消失、新路径此前未入索引。
     let mut renamed = HashMap::new();
     if external {
@@ -307,7 +310,8 @@ fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[Strin
         let ppt = is_ppt(&rel);
         // 太大的实验不读
         let text = if ppt { Some(String::new()) } else if kind == "lab" && meta.len() > crate::lab::net::MOST { None } else {
-            match fs::read_to_string(path) {
+            // 拍过的用拍的那份，读第二遍可能又变了
+            match texts.remove(&rel).unwrap_or_else(|| fs::read_to_string(path)) {
                 Ok(text) => Some(text),
                 Err(e) if kind == "lab" && e.kind() != ErrorKind::NotFound => None,
                 // 原地保存到一半、或刚改名的文件，交给下一次事件。
@@ -340,7 +344,6 @@ fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[Strin
         let text = text.unwrap_or_default();
         let previous = old.remove(&rel);
         let fresh = previous.is_none();
-        let was = previous.as_ref().map(|row| row.hash);
         let unchanged = previous.as_ref().is_some_and(|row| row.hash == hash);
         // 原来那份没了，副本的编号这时才记上
         let same = |row: &Indexed| row.hash == hash && lab.as_ref().is_none_or(|lab| lab.id == row.note);
@@ -433,11 +436,7 @@ fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[Strin
                 renamed_old.insert(from.clone());
                 if old.get(from).is_some_and(|b| b.hash == hash) { continue; }
             }
-            came.push(Seen { kind: logged(kind), title: title.to_string(), note: note.map(str::to_string), hash, fresh, own, path: rel.clone() });
-            if data.is_some() && kind == "report" {
-                prior.insert(rel.clone(), was);
-                texts.insert(rel, text);
-            }
+            came.push(Seen { kind: logged(kind), title: title.to_string(), note: note.map(str::to_string), hash, fresh, own, path: rel });
         }
     }
     for (rel, before) in old {
@@ -448,9 +447,6 @@ fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[Strin
         // 变成提交稿的文件还在，不记成删掉
         if (external || reset) && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !renamed_old.contains(&rel) && !in_submission(studio, &rel).map_err(err)? {
             let own = crate::studio_watch::self_write(studio, &rel, None);
-            if data.is_some() && before.kind == "report" {
-                prior.insert(rel.clone(), Some(before.hash));
-            }
             went.push(Seen { kind: logged(&before.kind), title: before.title, note: before.note, hash: before.hash, fresh: true, own, path: rel });
         }
     }
@@ -459,6 +455,32 @@ fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[Strin
         tx.execute("INSERT INTO search.studio_content VALUES (?1)", [CONTENT_VERSION]).map_err(err)?;
     }
     let mut entries = moves(&tx, studio, &mut came, &mut went, &mut names)?;
+    // 同一份报告里内容没变、两边都只有一个候选的章节改名。旧树管旧名，新树管新名。
+    if external {
+        let mut removed = HashMap::new();
+        for (i, chapter) in went.iter().enumerate().filter(|(_, s)| s.kind == "report" && !s.own) {
+            removed.entry((log::folder_of(&chapter.path), chapter.hash)).and_modify(|slot| *slot = None).or_insert(Some(i));
+        }
+        let mut added = HashMap::new();
+        for (i, chapter) in came.iter().enumerate().filter(|(_, s)| s.kind == "report" && s.fresh && !s.own) {
+            added.entry((log::folder_of(&chapter.path), chapter.hash)).and_modify(|slot| *slot = None).or_insert(Some(i));
+        }
+        let mut paired = std::collections::HashSet::new();
+        for ((folder, hash), position) in added {
+            let (Some(i), Some(Some(j))) = (position, removed.get(&(folder, hash))) else { continue };
+            let (from, to) = (&went[*j].path, &came[i].path);
+            if let (Some(mut after), Some(before)) = (shots.remove(to), shots.remove(from)) {
+                after.folders[0].before = before.folders[0].before.clone();
+                after.files.extend(before.files);
+                shots.insert(to.clone(), after);
+            }
+            paired.insert(from.clone());
+            paired.insert(to.clone());
+            entries.push((came[i].clone(), BTreeMap::from([(from.clone(), None), (to.clone(), Some(hash))])));
+        }
+        came.retain(|s| !paired.contains(&s.path));
+        went.retain(|s| !paired.contains(&s.path));
+    }
     // 没开着的时候的新增、删除不记，只记改名
     if external {
         entries.extend(came.into_iter().map(|s| (s, false)).chain(went.into_iter().map(|s| (s, true))).filter(|(s, _)| !s.own).map(|(s, gone)| {
@@ -472,18 +494,48 @@ fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[Strin
             Err(e) => eprintln!("Studio 日志没法核对近期写入：{e}"),
         }
     }
-    // 先记日志再提交索引：记不上就整批退回，调用方重试时还看得出变了什么；记了一半的靠上面的核对不重记
+    // 先记日志再提交索引：记不上就整批退回，调用方重试时还看得出变了什么；提交失败重试时靠上面的核对不重记
     if !entries.is_empty() {
-        let mut journal = log::open(studio)?;
-        for (Seen { kind, path, title, note, .. }, hashes) in entries {
-            let round = data.filter(|_| kind == "report").and_then(|data| crate::project::undo::outside(data, studio, &prior, &hashes, &texts));
-            log::append(&mut journal, &log::LogEntry {
-                id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted: hashes.values().all(Option::is_none), skill_manual: None,
-                action: "external".into(), client: "外部".into(), model: String::new(), round, undoes: None, merged: None, hashes,
-            })?;
-        }
+        let entries = entries.into_iter().map(|(Seen { kind, path, title, note, .. }, hashes)| Ok(log::LogEntry {
+            id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, title, note, deleted: hashes.values().all(Option::is_none), skill_manual: None,
+            // 整个文件夹改名的一条里有好几章，跨着两个文件夹，配不了
+            action: "external".into(), client: "外部".into(), model: String::new(), round: shots.remove(&path).filter(|r| r.files.len() == hashes.len()), undoes: None, merged: None, hashes, path,
+        })).collect::<Result<Vec<_>, String>>()?;
+        log::append_all(&mut log::open(studio)?, &entries)?;
     }
     tx.commit()
+}
+
+/// 读到的字（路径 → 内容）、快照（路径 → 一回）
+type Shots = (HashMap<String, io::Result<String>>, HashMap<String, crate::project::undo::Round>);
+
+/// 报告的章节在外面改了的，各配一份能撤的快照。Pith 自己写的、另一个进程刚记过的不拍：写的时候已经拍过
+fn shoot(data: &Path, studio: &Studio, files: &BTreeMap<String, (PathBuf, fs::Metadata)>, old: &BTreeMap<String, Indexed>) -> Result<Shots, String> {
+    let mut texts = HashMap::new();
+    for (rel, (path, _)) in files.iter().filter(|(rel, _)| kind(rel) == Some("report")) {
+        texts.insert(rel.clone(), fs::read_to_string(path));
+    }
+    let mut changed: Vec<(&str, Option<i64>)> = Vec::new();
+    for (rel, text) in &texts {
+        let Ok(text) = text else { continue };
+        let hash = sig(text);
+        if old.get(rel).is_none_or(|row| row.hash != hash) && !crate::studio_watch::self_write(studio, rel, Some(hash)) {
+            changed.push((rel, Some(hash)));
+        }
+    }
+    for rel in old.iter().filter(|(rel, row)| row.kind == "report" && !files.contains_key(*rel)).map(|(rel, _)| rel) {
+        if !crate::studio_watch::self_write(studio, rel, None) && !in_submission(studio, rel).map_err(err)? {
+            changed.push((rel, None));
+        }
+    }
+    if !changed.is_empty() && let Ok(recent) = log::recent_hashes(studio) {
+        changed.retain(|(rel, hash)| recent.get(*rel) != Some(hash));
+    }
+    let changed: Vec<_> = changed.into_iter().map(|(path, _)| crate::project::undo::Outside {
+        path, was: old.get(path).map(|row| row.hash), now: texts.get(path).and_then(|t| t.as_deref().ok()),
+    }).collect();
+    let shots = crate::project::undo::outside(data, studio, &changed);
+    Ok((texts, shots))
 }
 
 /// 笔记里某一栏的字（小标题中英都认，`notes::markdown::section_key`；结构照 `notes::markdown::structure`，和笔记校验同一套）
@@ -554,6 +606,7 @@ fn json_text(text: &str) -> String {
 }
 
 /// 这次同步里来了、没了的一份
+#[derive(Clone)]
 struct Seen {
     kind: String,
     path: String,

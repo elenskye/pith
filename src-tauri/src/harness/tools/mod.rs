@@ -252,6 +252,11 @@ impl Toolbox {
         toolbox
     }
 
+    /// 同一份，一件按需的都还没加载
+    pub(crate) fn unloaded(&self) -> Toolbox {
+        Toolbox { loaded: Vec::new(), ..self.clone() }
+    }
+
     fn permitted(&self, name: &str) -> bool {
         perms::offered(&self.saved, name, self.delegated)
     }

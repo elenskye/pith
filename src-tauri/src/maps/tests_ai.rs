@@ -478,7 +478,7 @@ fn map_env_checks_canvas_id_rev_and_read_scope() {
     let err = call("pith_map_patch", patch(read.data["rev"].clone())).unwrap_err();
     assert!(err.message.contains("只改眼前这张图"), "{}", err.message);
     let forced = super::agent::Target { name: MAP, sheet: Some(1), rev: None, scope: Some(&env.scope) };
-    let result = super::agent::patch(&f.state.paths.root, &studio, forced, patch(Value::Null)["ops"].as_array().unwrap(), ("pith", MODEL));
+    let result = super::agent::patch(&f.state.paths.root, &studio, forced, patch(Value::Null)["ops"].as_array().unwrap(), ("pith", MODEL), &crate::notes::NEVER);
     assert!(matches!(result, Err(super::agent::PatchError::Change(super::agent::ChangeError::Read(super::ReadError::Invalid(_))))));
     assert_eq!(content(&f.state), reordered);
 }

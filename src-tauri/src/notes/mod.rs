@@ -11,6 +11,7 @@ use std::io::{ErrorKind, Read, Write as _};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use serde::Serialize;
@@ -47,6 +48,9 @@ const SCAN_BYTES: u64 = 8 * 1024;
 /// 头部比 `SCAN_BYTES` 还长的，再读到这么多
 const HEAD_BYTES: u64 = 256 * 1024;
 
+/// 不会被取消的那些写（App 自己的、测试）
+pub(crate) static NEVER: AtomicBool = AtomicBool::new(false);
+
 /// 先拿进程内的写锁，再拿 Studio 的文件锁。需要主库时，最后才拿库锁。
 pub(crate) struct WriteGuard {
     _file: Flocked,
@@ -59,6 +63,12 @@ impl WriteGuard {
         let file = Self::open_lock(studio)?;
         flock(&file, libc::LOCK_EX).map_err(|e| format!("Studio 写锁拿不到：{e}"))?;
         Ok(Self { _file: Flocked(file), _local: local })
+    }
+
+    /// 同 [`Self::take`]；等锁的工夫被取消了就放手，什么都还没写
+    pub(crate) fn take_unless(studio: &Studio, stop: &AtomicBool) -> Result<Self, String> {
+        let guard = Self::take(studio)?;
+        if stop.load(Ordering::Relaxed) { Err("已取消。".into()) } else { Ok(guard) }
     }
 
     pub(crate) fn try_take(studio: &Studio) -> Result<Option<Self>, String> {
@@ -378,15 +388,15 @@ fn same(path: &Path, draft: &Draft) -> bool {
 }
 
 pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, client: &str, model: &str, local: &LocalModels) -> Result<Saved, EditError> {
-    store_seen(data, studio, edit, text, None, client, model, local)
+    store_seen(data, studio, edit, text, None, client, model, local, &NEVER)
 }
 
 /// 同 [`store`]；`seen` 是改稿的读到的那份的版本（`form::rev`）。笔记对不上就退回，没带的照写；待办和问卷见 `form::store`
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, seen: Option<&str>, client: &str, model: &str, local: &LocalModels) -> Result<Saved, EditError> {
+pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, seen: Option<&str>, client: &str, model: &str, local: &LocalModels, stop: &AtomicBool) -> Result<Saved, EditError> {
     if split_head(text).ok().and_then(|(head, _)| yaml(head).ok()).is_some_and(|f| !matches!(f["form"], Yaml::BadValue | Yaml::Null)) {
         return match edit {
-            Edit::Save(id) => form::store(data, studio, id, text, seen, client, model),
+            Edit::Save(id) => form::store(data, studio, id, text, seen, client, model, stop),
             Edit::Merge { .. } => Err(EditError::Rejected("待办和问卷不能合并，请直接改其中一份。".into())),
             // 快照的正文是程序写的，走不到
             Edit::Snapshot(_) => Err(EditError::Rejected("快照只能存成笔记。".into())),
@@ -398,7 +408,7 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
     let as_of = draft.as_of.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let mut supersedes = draft.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-    let guard = WriteGuard::take(studio)?;
+    let guard = WriteGuard::take_unless(studio, stop)?;
     let dir = studio.notes();
     fs::create_dir_all(&dir).map_err(crate::common::err)?;
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
@@ -544,7 +554,7 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
         path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model: model.into(), deleted: false, skill_manual: None, round: None, undoes: None, merged: drop_id.map(str::to_string), hashes: Default::default() };
     let log_id = Some(entry.id.clone());
-    let indexed = commit_files(data, studio, &dir, &writes, entry, true)?;
+    let indexed = commit_files(data, studio, &dir, &writes, entry, true, stop)?;
     drop(guard);
     let similar = indexed.map(|c| similar_to(&c, studio, local, &path)).transpose().unwrap_or_else(|e| {
         eprintln!("笔记没建好索引：{e}");
@@ -553,11 +563,11 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
     Ok(Saved { id, path, warnings, similar, changed, log_id })
 }
 
-pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str, api_model: Option<&str>) -> Result<(String, Option<String>), EditError> {
+pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str, api_model: Option<&str>, stop: &AtomicBool) -> Result<(String, Option<String>), EditError> {
     if new == old {
         return Err(EditError::Rejected("笔记不能取代自己。".into()));
     }
-    let _guard = WriteGuard::take(studio)?;
+    let _guard = WriteGuard::take_unless(studio, stop)?;
     let notes = scan(studio)?;
     let note = notes.iter().find(|n| n.id.as_deref() == Some(new)).ok_or(EditError::Missing)?;
     if !notes.iter().any(|n| n.id.as_deref() == Some(old)) {
@@ -589,7 +599,7 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
         path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default() };
     let writes = [Write { old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?), expected: Some(Some(text)) }];
     let log_id = entry.id.clone();
-    commit_files(data, studio, &studio.notes(), &writes, entry, true)?;
+    commit_files(data, studio, &studio.notes(), &writes, entry, true, stop)?;
     Ok((path, Some(log_id)))
 }
 
@@ -776,12 +786,13 @@ fn take_ours(target: &Path, ours: &[u8], spare: &Path) -> std::io::Result<Put> {
 }
 
 /// 调用方持有写锁。一回内写文件、记日志、同步索引；写或记日志失败时恢复原文件。
-pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
-    commit_files_beside(data, studio, dir, writes, &[], entry, require_undo)
+pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], entry: LogEntry, require_undo: bool, stop: &AtomicBool) -> Result<Option<rusqlite::Connection>, String> {
+    commit_files_beside(data, studio, dir, writes, &[], entry, require_undo, stop)
 }
 
 /// 同 [`commit_files`]；`beside` 是这回不改、但须和改的那份配成一对的文件（路径, 该有的字）：落盘后再核一遍，散列一起记进日志。
-pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], beside: &[(PathBuf, String)], mut entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], beside: &[(PathBuf, String)], mut entry: LogEntry, require_undo: bool, stop: &AtomicBool) -> Result<Option<rusqlite::Connection>, String> {
     for change in writes {
         studio.check_decks_write(&change.target)?;
         if let Some(old) = &change.old { studio.check_decks_write(old)?; }
@@ -820,6 +831,10 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
     };
     #[cfg(test)]
     run_hook(&AFTER_SNAPSHOT);
+    // 拿到锁后还会扫笔记、同步外面的改动、拍快照。落盘前最后看一次，开始写了就做完这一批。
+    if stop.load(Ordering::Relaxed) {
+        return Err("已取消。".into());
+    }
 
     let stage = studio.root.join(".pith").join(format!(".write-{}", entry.id));
     fs::create_dir(&stage).map_err(|e| format!("建不了文件暂存目录：{e}"))?;

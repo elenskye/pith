@@ -18,7 +18,7 @@ struct Entry {
 pub(super) struct Inflight(Arc<Mutex<Vec<Entry>>>);
 
 /// 登记着的一次调用，丢掉就是办完了
-pub(super) struct Running {
+pub(crate) struct Running {
     table: Inflight,
     stop: Arc<AtomicBool>,
 }
@@ -50,14 +50,20 @@ impl Running {
         &self.stop
     }
 
-    pub(super) fn stopped(&self) -> bool {
+    /// 办完了：先从表里拿掉再看取消没有。之后来的取消不算，记日志和回不回话看到的是同一个答案
+    pub(super) fn settle(&self) -> bool {
+        self.leave();
         self.stop.load(Ordering::Relaxed)
+    }
+
+    fn leave(&self) {
+        self.table.entries().retain(|e| !Arc::ptr_eq(&e.stop, &self.stop));
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.table.entries().retain(|e| !Arc::ptr_eq(&e.stop, &self.stop));
+        self.leave();
     }
 }
 
@@ -74,7 +80,7 @@ mod tests {
             ("乙", Some("s1"), json!(1)), ("甲", None, json!(7)),
         ];
         let running: Vec<_> = calls.iter().map(|(grant, session, id)| table.enter(grant, *session, id)).collect();
-        let stopped = || running.iter().map(Running::stopped).collect::<Vec<_>>();
+        let stopped = || running.iter().map(|r| r.stop().load(Ordering::Relaxed)).collect::<Vec<_>>();
         table.cancel("甲", None, &json!(1));
         table.cancel("丙", Some("s1"), &json!(1));
         table.cancel("甲", Some("s1"), &json!(7));
@@ -87,5 +93,16 @@ mod tests {
         assert_eq!(stopped(), [true, false, true, false, true], "数字和字符串是两个 id；没有会话号的只剩一处就认");
         drop(running);
         assert!(table.entries().is_empty(), "办完就拿掉");
+    }
+
+    #[test]
+    fn a_cancel_after_the_work_is_done_changes_nothing() {
+        let table = Inflight::default();
+        let (late, early) = (table.enter("", None, &json!(1)), table.enter("", None, &json!(2)));
+        table.cancel("", None, &json!(2));
+        assert!(early.settle());
+        assert!(!late.settle(), "记日志时没取消");
+        table.cancel("", None, &json!(1));
+        assert!(!late.settle(), "照样回话");
     }
 }

@@ -528,7 +528,7 @@ fn only_records_can_be_written_into_a_round() {
     }
     let (tmp, studio, sub) = sent("round-write");
     let folder = format!("Reports/{SUB}");
-    let save = |folder: &str, file: &str, md: &str| write(&tmp, &studio, folder, file, md, rev_of(&studio, folder, file).as_deref(), "测试", "test-model");
+    let save = |folder: &str, file: &str, md: &str| write(&tmp, &studio, folder, file, md, rev_of(&studio, folder, file).as_deref(), "测试", "test-model", &notes::NEVER);
     let refused = |folder: &str, file: &str| match save(folder, file, "改").unwrap_err() {
         Rejected::Refused(why) => why,
         other => panic!("{file} {other:?}"),
@@ -876,7 +876,7 @@ fn chapters_the_outline_links_under_rounds_can_be_written() {
     let own = ["rounds/01.md", "rounds/访谈/02.md", "rounds/访谈/深/03.md", "rounds/访谈/sent/04.md"];
     let links: String = own.iter().map(|file| format!("- [章]({file})\n")).collect();
     edit(&sub.join("大纲.md"), &[("- [文献]", &format!("{links}- [文献]"))]);
-    let save = |file: &str| write(&tmp, &studio, &format!("Reports/{SUB}"), file, "# 章\n\n一段。\n", rev_of(&studio, &format!("Reports/{SUB}"), file).as_deref(), "测试", "test-model");
+    let save = |file: &str| write(&tmp, &studio, &format!("Reports/{SUB}"), file, "# 章\n\n一段。\n", rev_of(&studio, &format!("Reports/{SUB}"), file).as_deref(), "测试", "test-model", &notes::NEVER);
     for file in own {
         put(&sub.join(file), "# 章\n");
         save(file).unwrap();

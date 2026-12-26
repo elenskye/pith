@@ -458,5 +458,20 @@
     "name": "空着的一条后面空一行",
     "markdown": "-\n\n  另一段。\n",
     "blocks": [[3, 3, "text"]]
+  },
+  {
+    "name": "引用里的一行拿制表符缩进",
+    "markdown": "> quote one\n>\n\t> quote two\n\n正文。\n",
+    "blocks": [[1, 1, "quote"], [3, 3, "code"], [5, 5, "text"]]
+  },
+  {
+    "name": "引用里空行后的四格缩进代码",
+    "markdown": "> 引文\n>\n\t> 代码\n",
+    "blocks": [[1, 1, "quote"], [3, 3, "code"]]
+  },
+  {
+    "name": "引用里紧跟着制表符和大于号",
+    "markdown": "> 引文\n\t> 代码\n",
+    "blocks": [[1, 2, "quote"]]
   }
 ]

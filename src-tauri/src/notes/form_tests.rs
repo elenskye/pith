@@ -168,7 +168,7 @@ fn an_agent_rewrite_keeps_what_was_filled() {
     assert!(matches!(save(Some(&first.id), note), Err(EditError::Rejected(_))));
     let plain = save(None, note).unwrap();
     assert!(matches!(save(Some(&plain.id), TODO), Err(EditError::Rejected(_))));
-    assert!(matches!(crate::notes::supersede(&dir, &studio, &plain.id, &first.id, "pith", None), Err(EditError::Rejected(_))));
+    assert!(matches!(crate::notes::supersede(&dir, &studio, &plain.id, &first.id, "pith", None, &crate::notes::NEVER), Err(EditError::Rejected(_))));
     assert!(matches!(crate::notes::store(&dir, &studio, Edit::Merge { keep: &plain.id, drop: &first.id }, note, "c", "m", &local), Err(EditError::Rejected(_))));
     // 不在 Notes 里的、普通笔记填不了
     assert!(fill_now(&dir, &studio, "Skills/x/SKILL.md", &Fill::Submit).is_err() && fill_now(&dir, &studio, &plain.path, &Fill::Submit).is_err());
@@ -280,7 +280,7 @@ fn a_stale_rewrite_in_the_same_minute_never_wins() {
     let studio = Studio::new(dir.join("Studio"));
     studio.ensure().unwrap();
     let local = LocalModels::new(Mode::Off, studio.llm());
-    let save = |id: Option<&str>, text: &str, seen: Option<&str>| crate::notes::store_seen(&dir, &studio, Edit::Save(id), text, seen, "codex-mcp-client", "gpt-6.3-astra", &local).unwrap();
+    let save = |id: Option<&str>, text: &str, seen: Option<&str>| crate::notes::store_seen(&dir, &studio, Edit::Save(id), text, seen, "codex-mcp-client", "gpt-6.3-astra", &local, &crate::notes::NEVER).unwrap();
     let first = save(None, SURVEY, None);
     let disk = || std::fs::read_to_string(studio.abs(&first.path).unwrap()).unwrap();
     let say = |text: &str| fill_now(&dir, &studio, &first.path, &Fill::Answer { q: 3, label: "还想说的".into(), text: text.into() }).unwrap();

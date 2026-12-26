@@ -17,7 +17,7 @@ from overlap import WORD, common_prefix
 from report import against_round, load_report, read_report
 from rounds import BREAK, GAP, SCHEMA, Flat, Round, Units, load_json, normalize, shaped, texts
 
-INTERFACE = 1
+INTERFACE = 3
 
 SEED = 4  # 几个单位相同才当一截
 COMMON = 30  # 出现得比这还多的是术语
@@ -28,7 +28,6 @@ GAP_UNITS = 80  # 两截之间最多隔几个单位（一串引用有这么长�
 PIECE = 13  # 剩下的够这么长才再找、才说没找到
 APART = 300  # 片段剩下的那一截离主要的一条最多几个单位
 ENOUGH = 0.6  # 对上的占到这么多才算找到
-NESTED = re.compile(r"\s*(?:>|(?:[-*+]|\d{1,9}[.)]|\[\^[^\]\n]+\]:)\s)")
 CONTEXT = 20  # 前后文各比几个单位
 SAME, CLEAR = 0.5, 8  # 前后文对上一半算符合；至少有几个单位可比才能说不符
 TIE = 4  # 前后文只多对上这么几个单位的，算分不出
@@ -224,7 +223,7 @@ class Locator:
         # 各级标题从第几格起、（连上级）叫什么、是哪几种前置后置页、上面的一级标题在第几份文件
         self.titles, above = [], []
         for i, (number, block) in enumerate(self.flat.blocks):
-            level = self._level(i) if block.kind == "heading" else 0
+            level = block.level
             if not level:
                 continue
             title = self.flat.text[slice(*self.bounds((i, 0)))]
@@ -237,17 +236,6 @@ class Locator:
         self.known = set().union(*(t[1] for t in self.titles))
         # 摘要、致谢单独一份文件、里面不写标题的也算有
         self.pages = set().union(*(t[2] for t in self.titles), *(pages(doc.name) for doc in here.docs))
-
-    def _level(self, i):
-        """几级标题；引用、列表里的不分章节，算 0。"""
-        number, block = self.flat.blocks[i]
-        text = self.flat.docs[number].text
-        line = text[text.rfind("\n", 0, block.start) + 1:block.end]
-        if NESTED.match(line):
-            return 0
-        line = line.lstrip()
-        # 没有 `#` 的看下一行画的是什么线
-        return len(line) - len(line.lstrip("#")) or (1 if text[block.end:].lstrip().startswith("=") else 2)
 
     # ---------- 段 ----------
     # 一处是（第几段, 表格的第几行）；不是表格的行写 0

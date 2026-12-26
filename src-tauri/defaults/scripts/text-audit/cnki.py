@@ -16,7 +16,7 @@ import tempfile
 from documents import IS_CJK, AuditError, squash
 from rounds import BREAK, GAP, normalize
 
-INTERFACE = 1
+INTERFACE = 3
 
 CONTEXT = 60  # 每一处前后各带的字数
 SLACK = 4  # 前后文的字数差这么几个还算对得上

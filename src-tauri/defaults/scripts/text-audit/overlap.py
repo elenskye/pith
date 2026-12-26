@@ -16,7 +16,7 @@ import unicodedata
 
 from documents import CJK, HIDDEN, AuditError, read_all
 
-INTERFACE = 1
+INTERFACE = 3
 
 JOINT = "\ue003"
 MARK = "\u0300-\u036f"  # 组合用的重音，跟着前面的字母

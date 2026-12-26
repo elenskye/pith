@@ -229,6 +229,7 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             args["palette"].as_str(),
             &keys,
             who,
+            ctx.cancel(),
         )
         .map_err(wrap)?;
         let hung = if keys.is_empty() { String::new() } else { format!("，挂了 {} 本原文", keys.len()) };
@@ -250,7 +251,7 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         None => (md.to_string(), Vec::new()),
     };
     ctx.go_on()?;
-    let (c, attached, log_id) = agent::edit_attaching(data, &studio, target, &md, &keys, who).map_err(wrap)?;
+    let (c, attached, log_id) = agent::edit_attaching(data, &studio, target, &md, &keys, who, ctx.cancel()).map_err(wrap)?;
     let text = if log_id.is_none() {
         format!("导图「{name}」第 {n} 张画布没有改动{}", dropped_note(&removed))
     } else {
@@ -283,6 +284,7 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         target,
         &ops,
         (&ctx.client.name, ctx.api_model().unwrap_or_default()),
+        ctx.cancel(),
     )
     .map_err(|e| match e {
         agent::PatchError::Rejected(list) => Failure::Rejected(format!(

@@ -440,10 +440,7 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     let mut toolbox = Toolbox::for_chat(project.is_some())
         .with_pith(pith_on(&state))
         .with_perms(&super::perms::load(&state));
-    preload(&conv.messages, &mut toolbox);
-    if project.is_none() {
-        state.with_db(|c| preload_undo(c, conv_uid, &mut toolbox))?;
-    }
+    preload(&conv, resume.map(|r| r.message), &mut toolbox);
     // 编号表（2.0.3）：这一支到现在的（接着写的那一条不算，它会整条重写）。接着开的一回：先把停下那一回的步骤、
     // 写出来的字、改的库摆上，界面上从头到尾只有一条（不再和存下的那半条各显示一份）
     if let Ok(mut v) = view.lock() {
@@ -458,31 +455,29 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     save_answer(&state, conv_uid, env, outcome, main, window, &system, &specs, &old)
 }
 
-/// 照消息的先后预带：附了文件的那几件引擎工具、用了 `/init` 的 `project_init`。
-/// 中间夹着模型自己加载过的，也照当时的先后补上：清单的顺序一变，缓存就断
-pub(crate) fn preload(messages: &[store::Message], toolbox: &mut Toolbox) {
-    let wants = |m: &store::Message| {
-        let mut out = super::attach::tools(&refs::of_message(m));
+/// 照消息的先后预带按需的工具：附了文件的那几件引擎工具、用了 `/init` 的 `project_init`、模型自己加载过的、
+/// 有过能撤的 Studio 改动以后的 `undo_round`（项目里它常驻）。
+///
+/// 只照还原样发的那几条算，每一回从同一处起、照同一个先后重放，清单只在末尾长：次序一变、少一件，缓存就断。
+/// 所以改动撤过了 `undo_round` 也留着；压缩盖掉的只看有没有过改动，有就放最前。`resume` 是接着写的那条：
+/// 它的改动等写完再算，不然会插到它后来加载的前面
+pub(crate) fn preload(conv: &Conversation, resume: Option<i64>, toolbox: &mut Toolbox) {
+    let changed = |m: &store::Message| m.body["changes"].as_array().into_iter().flatten().any(|row| row["undo"]["kind"] == "studio");
+    let undo = ["undo_round".to_string()];
+    let (gone, kept) = conv.messages.split_at(super::body::kept_from(conv));
+    if gone.iter().any(changed) {
+        toolbox.preload(&undo);
+    }
+    for m in kept {
+        toolbox.preload(&super::attach::tools(&refs::of_message(m)));
         if m.body["command"] == "init" {
-            out.push("project_init".into());
+            toolbox.preload(&["project_init".to_string()]);
         }
-        out
-    };
-    if messages.iter().all(|m| wants(m).is_empty()) {
-        return;
-    }
-    for m in messages {
-        toolbox.preload(&wants(m));
         toolbox.restore(&super::evidence::turns_of(&m.body));
+        if resume != Some(m.id) && changed(m) {
+            toolbox.preload(&undo);
+        }
     }
-}
-
-/// 普通对话里有能撤的 Studio 改动：预带 `undo_round`（项目里它常驻）
-pub(super) fn preload_undo(c: &rusqlite::Connection, conv: &str, toolbox: &mut Toolbox) -> Result<(), String> {
-    if store::last_step_of(c, conv, false)?.is_some() {
-        toolbox.preload(&["undo_round".to_string()]);
-    }
-    Ok(())
 }
 
 /// `chat_env` 交回的：env、Studio 技能名录、项目层
@@ -674,6 +669,7 @@ fn run_harness(
     // 压缩（2.0.0 第 10 期）：这一回的输入到窗口的八成，先把较早的回合换成摘要（和发请求同一个估法）。
     // 压过的：对话比上次压完又长了一截才再压（第 13 期，`compact::due`）
     let mut early: Vec<Step> = Vec::new();
+    let (lean, mut toolbox) = (std::cell::OnceCell::new(), toolbox);
     let sent = sendable(&past, main.model.vision());
     let last_after = conv.summaries.last().map(|s| s.tokens_after.max(0) as u64);
     if compact::due(compact::estimate(&system, &specs, &sent), compact::estimate_messages(&sent), window, last_after) {
@@ -685,6 +681,12 @@ fn run_harness(
             Ok(Some(_)) => {
                 let fresh = state.with_db(|c| store::get(c, conv_uid))?;
                 past = past_of(&fresh);
+                // 摘要盖掉的那几回加载的不再带，和下一回算出来的一样
+                toolbox = lean.get_or_init(|| {
+                    let mut lean = toolbox.unloaded();
+                    preload(&fresh, resume.map(|r| r.message), &mut lean);
+                    lean
+                });
                 restored = toolbox.clone().with_vision(main.model.vision());
                 restored.restore(&past);
                 specs = restored.specs_for(main.model.vision());

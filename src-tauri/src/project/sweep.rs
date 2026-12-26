@@ -7,6 +7,9 @@
 //!
 //! 项目已经不在库里的 `snapshots/<项目>/` 不碰（3.0.0 清库时项目都清了，旧文件原地不动；文件夹挂回来、认回同一个项目以后照常清）。
 //!
+//! `snapshots/studio/`（Studio 里的笔记、报告这些）不在这一轮里，由盯盘在拍完报告的基线以后清（[`studio`]）：
+//! 报告在外面改了，「之前」只能从早先拍过的里面找，先清的话，一章很久没动，留着的最后一份就没了。
+//!
 //! 一个项目的影子仓库、`trash/`、`pre/` 只在拿到这个项目的「笔」（`workers::try_take`）时清：有一回正在改文件、正在撤销，
 //! 这次跳过、下次再清。只在 `数据目录/snapshots` 里面删，删之前确认上一层的真路径还在里面；
 //! 软链接只删链接本身，不进去。App 启动后在后台跑一次，开着的话每 24 小时再跑一次（[`start`]）。
@@ -159,59 +162,96 @@ fn snapshots(base: &Path, live: &[String], now: SystemTime, cutoff: SystemTime, 
     }
 }
 
+/// 清 Studio 的快照。[`super::undo::baseline`] 拍完以后调，`skip` 是它没拍成的那几个影子仓库，这次不动。
+/// 一个影子仓库拿一次 Studio 写锁，拿不到（正在写、另一个进程在写）就跳过、下次再清
+pub(crate) fn studio(data: &Path, studio: &crate::studio::Studio, skip: &[PathBuf], now: SystemTime) -> Report {
+    let mut r = Report::default();
+    let cutoff = now.checked_sub(Duration::from_millis(KEEP_DAYS * DAY_MS)).unwrap_or(UNIX_EPOCH);
+    let Some(base) = inside(data, "snapshots") else { return r };
+    let home = base.join(super::undo::STUDIO);
+    if !real_dir(&home) {
+        return r;
+    }
+    let trash = home.join("trash");
+    for one in children(&home) {
+        if skip.iter().any(|s| s.file_name() == one.file_name()) {
+            continue;
+        }
+        let Ok(Some(_guard)) = crate::notes::WriteGuard::try_take(studio) else {
+            r.skipped.push(one.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            continue;
+        };
+        if one == trash {
+            old_trash(&base, &trash, cutoff, &mut r);
+        } else {
+            old_shots(&base, &one, now, cutoff, &mut r);
+        }
+    }
+    r
+}
+
 /// 一个项目（拿着它的笔）：`trash/` 里旧的几回、各影子仓库旧的 `pre/` 和引用
 fn one_project(base: &Path, project: &Path, now: SystemTime, cutoff: SystemTime, r: &mut Report) {
     let trash = project.join("trash");
-    if real_dir(&trash) {
-        for round in children(&trash) {
-            if old(&round, cutoff)
-                && let Some(n) = remove(base, &round)
+    old_trash(base, &trash, cutoff, r);
+    for shadow in children(project).iter().filter(|p| **p != trash) {
+        old_shots(base, shadow, now, cutoff, r);
+    }
+}
+
+fn old_trash(base: &Path, trash: &Path, cutoff: SystemTime, r: &mut Report) {
+    if !real_dir(trash) {
+        return;
+    }
+    for round in children(trash) {
+        if old(&round, cutoff)
+            && let Some(n) = remove(base, &round)
+        {
+            r.trash += 1;
+            r.bytes += n;
+        }
+    }
+    if children(trash).is_empty() {
+        let _ = std::fs::remove_dir(trash);
+    }
+}
+
+fn old_shots(base: &Path, shadow: &Path, now: SystemTime, cutoff: SystemTime, r: &mut Report) {
+    if !real_dir(shadow) || !shadow.join("HEAD").is_file() {
+        return;
+    }
+    let pre = shadow.join("pre");
+    if real_dir(&pre) {
+        for f in children(&pre) {
+            if old(&f, cutoff)
+                && let Some(n) = remove(base, &f)
             {
-                r.trash += 1;
+                r.pre += 1;
                 r.bytes += n;
             }
         }
-        if children(&trash).is_empty() {
-            let _ = std::fs::remove_dir(&trash);
-        }
     }
-    for shadow in children(project) {
-        if shadow == trash || !real_dir(&shadow) || !shadow.join("HEAD").is_file() {
-            continue;
+    if !super::undo::available() {
+        return;
+    }
+    let Ok(refs) = super::undo::pinned(shadow) else { return };
+    let gone: Vec<String> = refs.into_iter().filter(|(_, at)| *at < ms(cutoff)).map(|(n, _)| n).collect();
+    if gone.is_empty() {
+        return;
+    }
+    let was = size(shadow);
+    let grace = (ms(now) / 1000).saturating_sub(GRACE_SECS);
+    match super::undo::unpin(shadow, &gone, grace) {
+        Ok(()) => {
+            r.refs += gone.len();
+            r.bytes += was.saturating_sub(size(shadow));
         }
-        let pre = shadow.join("pre");
-        if real_dir(&pre) {
-            for f in children(&pre) {
-                if old(&f, cutoff)
-                    && let Some(n) = remove(base, &f)
-                {
-                    r.pre += 1;
-                    r.bytes += n;
-                }
-            }
-        }
-        if !super::undo::available() {
-            continue;
-        }
-        let Ok(refs) = super::undo::pinned(&shadow) else { continue };
-        let gone: Vec<String> = refs.into_iter().filter(|(_, at)| *at < ms(cutoff)).map(|(n, _)| n).collect();
-        if gone.is_empty() {
-            continue;
-        }
-        let was = size(&shadow);
-        let grace = (ms(now) / 1000).saturating_sub(GRACE_SECS);
-        match super::undo::unpin(&shadow, &gone, grace) {
-            Ok(()) => {
-                r.refs += gone.len();
-                r.bytes += was.saturating_sub(size(&shadow));
-            }
-            Err(e) => eprintln!("清理旧快照：{e}"),
-        }
+        Err(e) => eprintln!("清理旧快照：{e}"),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::project::undo::{self, Recorder, Undone};
     use std::process::Command;
@@ -224,7 +264,7 @@ mod tests {
     }
 
     /// 改修改时间：往里走，先改里面再改自己；软链接用 `touch -h` 改链接本身
-    fn age(p: &Path, days: u64) {
+    pub(crate) fn age(p: &Path, days: u64) {
         let t = SystemTime::now() - DAY * days as u32;
         let m = std::fs::symlink_metadata(p).unwrap();
         if m.is_symlink() {
@@ -252,7 +292,7 @@ mod tests {
     }
 
     /// 把现在影子仓库里的引用全改成 `days` 天前拍的，对象也改旧（像真放了这么久）
-    fn age_refs(dir: &Path, days: u64) {
+    pub(crate) fn age_refs(dir: &Path, days: u64) {
         let at = ms(SystemTime::now() - DAY * days as u32);
         for (i, (name, _)) in undo::pinned(dir).unwrap().into_iter().enumerate() {
             let id = String::from_utf8(undo::bare(dir).args(["rev-parse", &name]).output().unwrap().stdout).unwrap();

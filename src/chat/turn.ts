@@ -32,6 +32,16 @@ export async function settle(qc: QueryClient, uid: string, chat: unknown) {
   void qc.invalidateQueries({ queryKey });
 }
 
+/** 首页发第一句，按空串记（和它的草稿一样）：前一句还没回来不再发，切走再回来也是。`here`：还停在首页的才打开新对话，切走了的不拽回来 */
+export function sendHome<T extends { uid: string }>(qc: QueryClient, start: () => Promise<T>, here: () => boolean, open: (uid: string) => void): Promise<boolean> {
+  return turn("", async () => {
+    const chat = await start();
+    qc.setQueryData(["chat", chat.uid], chat);
+    void qc.invalidateQueries({ queryKey: ["chats"] });
+    if (here()) open(chat.uid);
+  });
+}
+
 /** 在已有的对话里发一句。交回 false：前一个还没回来，这一句没发出去（输入框的字留着） */
 export function sendIn(qc: QueryClient, uid: string, send: () => Promise<unknown>): Promise<boolean> {
   return turn(uid, async () => {

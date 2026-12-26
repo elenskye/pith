@@ -219,6 +219,11 @@ fn notes(c: &Connection, item: i64) -> Result<Vec<Note>, String> {
         .collect()
 }
 
+/// 读过的这几段的指纹，跟着 `next_offset` 走
+fn mark(units: &[Unit]) -> String {
+    crate::notes::form::rev(&units.iter().map(|u| format!("{}\n{}\0", u.heads.join("\n"), u.body)).collect::<String>())
+}
+
 pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let ids: Vec<i64> = args["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
     let pdfs = strings(&args["pdfs"]);
@@ -238,7 +243,10 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         q: args["q"].as_str().unwrap_or_default().trim(),
     };
     let with_notes = args["notes"].as_bool().unwrap_or(false);
-    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let from = match args["offset"].as_str().unwrap_or_default().trim() {
+        "" => None,
+        s => Some(s.split_once('-').and_then(|(n, seen)| Some((n.parse::<usize>().ok()?, seen))).ok_or_else(|| Failure::Invalid("offset 照抄上次交回的 next_offset".into()))?),
+    };
 
     let (units, total, missing) = ctx.state.with_db(|c| {
         // 几份文献出自同一刻
@@ -307,14 +315,17 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         }
         Ok((units, total, missing))
     })?;
-    if units.is_empty() {
+    if units.is_empty() && from.is_none() {
         return Err(Failure::Missing);
     }
-    if offset >= units.len() {
-        return Err(Failure::Invalid(format!("offset 太大了，一共 {} 段", units.len())));
-    }
+    // 接着读的认前面那几段：两次之间站主改过标注（或者换了筛法），照段数接就会漏、会重，从头给
+    let offset = from.filter(|(n, seen)| *n < units.len() && mark(&units[..*n]) == *seen).map_or(0, |(n, _)| n);
+    let changed = from.is_some() && offset == 0;
 
     let mut text = String::from("（站主在 Pith 阅读器里的标注。页码是 PDF 的物理页；引用键用 pith_citation 按条目号取。）\n");
+    if changed {
+        text.push_str("（标注或读取范围有变化，这次从头给，以这次为准。）\n");
+    }
     if !missing.is_empty() {
         text.push_str(&format!("（找不到：{}）\n", missing.join("、")));
     }
@@ -334,7 +345,11 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         next += 1;
     }
     let mut data = json!({ "total": total, "missing": missing });
+    if changed {
+        data["restarted"] = true.into();
+    }
     if next < units.len() {
+        let next = format!("{next}-{}", mark(&units[..next]));
         text.push_str(&format!("\n（没完，接着读用 offset={next}。）"));
         data["next_offset"] = next.into();
     }

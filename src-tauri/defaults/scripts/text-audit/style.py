@@ -8,7 +8,7 @@ import re
 
 from documents import CJK, HAN, HIDDEN, IS_CJK, AuditError, read_all
 
-INTERFACE = 1
+INTERFACE = 3
 
 PATTERNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patterns.json")
 

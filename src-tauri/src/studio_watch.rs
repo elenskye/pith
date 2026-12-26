@@ -16,7 +16,7 @@ use crate::{AppState, Studio, notes, studio_index};
 const DEBOUNCE: Duration = Duration::from_millis(1250);
 const MAX_BATCH_DELAY: Duration = Duration::from_secs(5);
 const SELF_WRITE_TTL: Duration = Duration::from_secs(30);
-/// 报告的基线隔这么久重看一遍：快照只留一个月，一直开着的也不能让它过期
+/// 报告的基线隔这么久重看一遍，跟着清一次旧快照：快照只留一个月，一直开着的也不能让基线过期
 const BASELINE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// 词索引先可用，向量服务恢复后再补。
 const VECTOR_RETRY: Duration = Duration::from_secs(30);
@@ -353,7 +353,17 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
         if baseline_due.is_some_and(|t| t <= now) {
             baseline_due = Some(now + BASELINE_EVERY);
             match studio_index::open(data).and_then(|c| studio_index::chapters(&c, &studio)) {
-                Ok(chapters) => crate::project::undo::baseline(data, &studio, &chapters, || state.studio_watch.cancel.load(Ordering::Relaxed)),
+                Ok(chapters) => {
+                    let stop = || state.studio_watch.cancel.load(Ordering::Relaxed);
+                    let missed = crate::project::undo::baseline(data, &studio, &chapters, stop);
+                    // 基线都拍好了才清旧的，不然会清掉一章最后的那份
+                    if !stop() {
+                        let r = crate::project::sweep::studio(data, &studio, &missed, std::time::SystemTime::now());
+                        if !r.is_empty() || !r.skipped.is_empty() {
+                            eprintln!("清理 Studio 的旧快照：{r:?}");
+                        }
+                    }
+                }
                 Err(e) => eprintln!("报告没拍成基线：{e}"),
             }
         }

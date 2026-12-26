@@ -76,14 +76,13 @@
         "description": "条目笔记一起给"
       },
       "offset": {
-        "type": "integer",
-        "minimum": 0,
-        "default": 0,
-        "description": "接着读：上次交回的 next_offset"
+        "type": "string",
+        "default": "",
+        "description": "接着读：照抄上次交回的 next_offset"
       }
     }
   },
-  "result": "按文献、按页排好的 Markdown。total 是合条件的标注（和条目笔记）一共几条，missing 是找不到的，没给完时有 next_offset。",
+  "result": "按文献、按页排好的 Markdown。total 是合条件的标注（和条目笔记）一共几条，missing 是找不到的，没给完时有 next_offset；前面读过的后来改过，就从头给，restarted 为 true。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -97,7 +96,10 @@
         }
       },
       "next_offset": {
-        "type": "integer"
+        "type": "string"
+      },
+      "restarted": {
+        "type": "boolean"
       }
     },
     "required": [

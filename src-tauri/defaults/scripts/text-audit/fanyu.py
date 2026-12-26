@@ -5,7 +5,7 @@ from html.parser import HTMLParser
 
 from documents import IS_CJK, AuditError, squash
 
-INTERFACE = 1
+INTERFACE = 3
 
 CONTEXT, LETTERS = 40, 150  # 片段前后各带几个字，给 locate 认位置；英文的按字母，要多带些
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}

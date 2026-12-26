@@ -350,8 +350,7 @@ impl<'a> Ctx<'a> {
 
     /// 停的标记：对话里是这一回的，MCP 里是客户端取消的
     fn cancel(&self) -> &AtomicBool {
-        static NEVER: AtomicBool = AtomicBool::new(false);
-        self.host.map(|h| h.cancel()).or(self.stop).unwrap_or(&NEVER)
+        self.host.map(|h| h.cancel()).or(self.stop).unwrap_or(&notes::NEVER)
     }
 
     /// 写之前看一次。写成了就不再看：已经提交的不回滚，站主能撤
@@ -620,7 +619,8 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
     prepared(spec, args, ctx.api_model())
         .and_then(|args| {
             ctx.go_on()?;
-            handler(&args, ctx)
+            // 等锁、等引擎的工夫取消了的，写之前退出来：报成取消，不报成出错
+            handler(&args, ctx).map_err(|e| ctx.go_on().err().unwrap_or(e))
         })
         .map_err(|error| tool_error(spec, error))
 }

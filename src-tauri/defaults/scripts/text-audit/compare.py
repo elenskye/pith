@@ -10,7 +10,7 @@ from locate import load_marked, not_of
 from report import load_report
 from rounds import PLATFORMS, SCHEMA, Round, blocks, load_json, read_round, shaped
 
-INTERFACE = 1
+INTERFACE = 3
 
 ROW = "| {report} | {platform} | {method} | {tried} | {cleared} | {gone}／{marked} | {date} | {rounds} |"
 LONG = 4000  # 太长的段只比开头这么多字像不像
