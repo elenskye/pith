@@ -13,9 +13,9 @@ use engine_pdf::{Cancel, Document};
 /// 上一次还在查的：新的一次来了就停掉它
 static RUNNING: Mutex<Option<Cancel>> = Mutex::new(None);
 
-/// 宽松地折一下：小写、去掉空白和常见标点（挑扫描页、筛标注用；PDF 里的查找，真正的比较在引擎里）
+/// 宽松地折一下：小写、简繁、重音，去掉空白和常见标点（挑扫描页、筛标注用；PDF 里的查找，真正的比较在引擎里）
 pub(crate) fn fold(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    crate::search::folded(s).chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 /// 要查哪几页：`pages` 是后台存下的每页（物理页码、字从哪来、字），没读完是 None（整份查）

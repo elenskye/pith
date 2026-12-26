@@ -37,7 +37,7 @@ CREATE TABLE search.studio_vecs (
     PRIMARY KEY (path, slot)
 );";
 
-const CONTENT_VERSION: i64 = 2;
+const CONTENT_VERSION: i64 = 3;
 
 pub(crate) fn content_outdated(c: &Connection) -> Result<bool, String> {
     let exists: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM search.sqlite_master WHERE name = 'studio_content')", [], |r| r.get(0)).map_err(err)?;
@@ -793,9 +793,9 @@ fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Opt
         Ok(if let Some(term) = matched {
             let raw: String = r.get(1)?;
             let raw = snippet_text(&raw);
+            // 索引里是折过的字（简体、别的拼法）：在原文里照同一套规则找回来
             let offset = raw.find(term).or_else(|| {
-                let half: String = raw.chars().map(crate::text::halfwidth).collect();
-                let index = half[..half.find(term)?].chars().count();
+                let (index, _) = search::locate(&raw.chars().collect::<Vec<_>>(), term)?;
                 raw.char_indices().nth(index).map(|(i, _)| i)
             }).unwrap_or(0);
             let start = raw[..offset].char_indices().rev().nth(14).map_or(0, |(i, _)| i);
@@ -844,7 +844,7 @@ pub(crate) fn query_kinds(c: &Connection, studio: &Studio, q: &str, limit: usize
     if parsed.fts.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    keyword(c, studio, &parsed.fts.join(" "), limit.min(100), None, kinds)
+    keyword(c, studio, &parsed.expr(), limit.min(100), None, kinds)
 }
 
 /// 按词放宽（整句找到的不够时接在后面用，`search::loose_query`）：命中几个词算几个
@@ -888,7 +888,7 @@ pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: 
             }
         }
     }
-    let fts = search::loose_query(&claim).unwrap_or_else(|| search::parse_query(&claim).fts.join(" "));
+    let fts = search::loose_query(&claim).unwrap_or_else(|| search::parse_query(&claim).expr());
     if fts.is_empty() {
         return Ok(Vec::new());
     }

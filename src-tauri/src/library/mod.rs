@@ -375,11 +375,11 @@ pub fn items_list(c: &Connection, query: &ListQuery) -> Result<Vec<ListRow>, Str
         }
     }
     if let Some(h) = &hits {
-        let needle = query.q.trim().to_lowercase();
+        let needle = search::folded(query.q.trim());
         rows.retain(|r| match doc_ref(&r.kind, r.id) {
             Some(d) => h.contains_key(&d),
             // 回收站里的集合按名字找
-            None => r.title.as_deref().is_some_and(|t| t.to_lowercase().contains(&needle)),
+            None => r.title.as_deref().is_some_and(|t| search::folded(t).contains(&needle)),
         });
     }
 

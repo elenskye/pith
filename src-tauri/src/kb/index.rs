@@ -59,8 +59,17 @@ pub fn rebuild(c: &Connection) -> Result<usize, String> {
             ins.execute(params![id, crate::search::index_text(text)]).map_err(err)?;
         }
     }
+    crate::search::refolded(&tx, "kb_fts", None)?;
     tx.commit()?;
     Ok(rows.len())
+}
+
+/// 折叠规则升级后重写一批（`search::refold`）
+pub(crate) fn refold(c: &Connection, after: i64) -> Result<Option<i64>, String> {
+    let mut st = c.prepare(&format!("SELECT id, role, text FROM passages WHERE id > ?1 AND role IN {SEARCHABLE} ORDER BY id LIMIT ?2")).map_err(err)?;
+    let rows: Vec<(i64, String, String)> = st.query_map(params![after, crate::search::REFOLD_BATCH], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    update(c, &rows, &[])?;
+    Ok(rows.last().map(|r| r.0))
 }
 
 /// 切块时：改了的块重写按词的索引（不能读的拿掉），删掉的块连向量一起拿掉
@@ -108,7 +117,7 @@ pub fn keyword_in(c: &Connection, q: &str, limit: usize, scope: Option<&[i64]>) 
     let mut sql = if p.fts.is_empty() {
         format!("SELECT p.id, 0.0 FROM passages p WHERE p.role IN {SEARCHABLE}{only}")
     } else {
-        args.push(p.fts.join(" ").into());
+        args.push(p.expr().into());
         format!("SELECT p.id, bm25(kb_fts) FROM search.kb_fts f JOIN passages p ON p.id = f.rowid WHERE kb_fts MATCH ?1 AND p.role IN {SEARCHABLE}{only}")
     };
     for lit in &p.literals {

@@ -150,7 +150,7 @@ fn doc_count(c: &Connection) -> i64 {
 #[test]
 fn bigrams_and_query_expressions() {
     assert_eq!(index_text("政治效能感"), " 政治 治效 效能 能感 感 ");
-    assert_eq!(index_text("AI时代的Müller"), "AI 时代 代的 的 Müller");
+    assert_eq!(index_text("AI时代的Müller"), "AI 时代 代的 的 Müller\nmueller ", "末尾添上展开的写法");
     assert_eq!(index_text("ＡＢＣ　中"), "ABC  中 ");
     let p = |q: &str| parse_query(q).fts;
     assert_eq!(p("效能感"), [r#""效能 能感""#]);
@@ -955,4 +955,97 @@ fn studio_content_upgrade_retries_failed_scan() {
     let mcp = crate::AppState::open_for_tools(paths).unwrap();
     assert!(!mcp.with_db(|c| crate::studio_index::content_outdated(c)).unwrap());
     assert_eq!(mcp.with_db(|c| crate::studio_index::query(c, &studio, "独特报告名", 18)).unwrap()[0].path, "Reports/独特报告名/01.md");
+}
+
+/// 照 FTS5 的规矩比一比：`doc` 建索引、`q` 去搜
+fn finds(doc: &str, q: &str) -> bool {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE VIRTUAL TABLE t USING fts5(body, tokenize = 'unicode61 remove_diacritics 2')").unwrap();
+    c.execute("INSERT INTO t VALUES (?1)", [index_text(doc)]).unwrap();
+    c.query_row("SELECT count(*) FROM t WHERE t MATCH ?1", [parse_query(q).expr()], |r| r.get::<_, i64>(0)).unwrap() > 0
+}
+
+#[test]
+fn simplified_and_traditional_find_each_other() {
+    for group in [&["经济学原理", "經濟學原理"][..], &["头发", "頭髮"], &["发展", "發展"], &["以后", "以後"], &["皇后", "皇后"], &["计划", "計劃", "計畫"], &["了解", "瞭解"], &["著作", "着作"], &["面条", "麵條"], &["台湾", "臺灣", "台灣"], &["里面", "裡面", "裏面"], &["干燥", "乾燥"], &["余下", "餘下"], &["才能", "纔能"]] {
+        for a in group {
+            for b in group {
+                assert!(finds(&format!("前面{a}后面"), b), "{b} → {a}");
+            }
+        }
+    }
+    assert!(!finds("政治学", "經濟學"));
+    assert!(loose_query("經濟學").unwrap().contains(r#""经济""#));
+}
+
+#[test]
+fn umlauts_and_their_spellings_find_each_other() {
+    for group in [&["Müller", "Mueller", "Muller", "Mu\u{308}ller", "MÜLLER"][..], &["Göthe", "Goethe", "Gothe"], &["Jürgen", "Juergen", "Jurgen"], &["Weiß", "Weiss"], &["Müller-Lüdenscheidt", "Mueller-Luedenscheidt", "Muller-Ludenscheidt"], &["Sørensen", "Soerensen", "Sorensen"]] {
+        for a in group {
+            for b in group {
+                assert!(finds(&format!("see {a}, 2020"), b), "{b} → {a}");
+            }
+        }
+    }
+    for (doc, q) in [("José Peña", "jose pena"), ("Jose Pena", "José Peña"), ("Łódź", "lodz"), ("Müller说", "mueller")] {
+        assert!(finds(doc, q), "{q} → {doc}");
+    }
+    // 普通英文词照旧搜得到，不带出不相干的
+    for w in ["blue", "poem", "queue", "values", "issued", "guest", "poetry", "does", "neuer"] {
+        assert!(finds(w, w) && finds(w, &w[..3]), "{w}");
+    }
+    for (doc, q) in [("blue", "blu e"), ("gust", "guest"), ("guest", "gust"), ("pots", "poets"), ("potry", "poe"), ("poetry", "pot"), ("bluer", "blur"), ("valus", "values"), ("status", "statues")] {
+        assert!(!finds(doc, q), "{q} ↛ {doc}");
+    }
+}
+
+#[test]
+fn hits_are_located_in_the_original_text() {
+    let at = |text: &str, q: &str| {
+        let chars: Vec<char> = text.chars().collect();
+        locate(&chars, q).map(|(i, n)| chars[i..i + n].iter().collect::<String>())
+    };
+    assert_eq!(at("Straße, Weiß und Müller 說經濟學", "经济学").as_deref(), Some("經濟學"));
+    assert_eq!(at("Straße, Weiß und Müller", "mueller").as_deref(), Some("Müller"));
+    assert_eq!(at("ßß Mueller x", "Müller").as_deref(), Some("Mueller"));
+    assert_eq!(at("ßß Mueller x", "muller").as_deref(), Some("Mueller"));
+    assert_eq!(at("ßß Weiß x", "weiss").as_deref(), Some("Weiß"));
+    assert_eq!(at("ﬁne eﬃcacy", "efficacy").as_deref(), Some("eﬃcacy"));
+    assert_eq!(at("abc", "xyz"), None);
+}
+
+/// 3.7.1：知网把圈码脚注号写成罕用字，引擎换成 ⑪⑫…，过了十的也当普通的号
+#[test]
+fn circled_note_numbers_do_not_disturb_search() {
+    let doc = "制度变迁的路径依赖⑪，参见诺思⑫。";
+    for q in ["路径依赖", "路徑依賴", "诺思", "路径依赖⑪"] {
+        assert!(finds(doc, q), "{q}");
+    }
+    let chars: Vec<char> = doc.chars().collect();
+    let (i, n) = locate(&chars, "依赖⑪").unwrap();
+    assert_eq!(chars[i..i + n].iter().collect::<String>(), "依赖⑪");
+    assert_eq!(locate(&chars, "诺思").map(|(i, _)| i), Some(13));
+    assert!(loose_query(doc).is_some());
+}
+
+#[test]
+fn an_index_written_before_folding_still_answers_and_is_rewritten_in_place() {
+    let (c, _) = env();
+    // 3.7.0 写的样子：没折过，没有 `folds` 表
+    c.execute_batch("DROP TABLE search.folds; INSERT INTO search.studio_vecs VALUES ('Notes/a.md', 'claim', 'test', 'x', X'00000000');").unwrap();
+    let id: i64 = c.query_row("SELECT id FROM items ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap();
+    c.execute("UPDATE items SET title = '經濟學 Mueller' WHERE id = ?1", [id]).unwrap();
+    let row = rowid(DocRef::item(id)).unwrap();
+    c.execute("DELETE FROM search.docs WHERE rowid = ?1", [row]).unwrap();
+    c.execute("INSERT INTO search.docs (rowid, title) VALUES (?1, ' 經濟 濟學 學  Mueller')", [row]).unwrap();
+    assert_eq!(hits(&c, "經濟學"), [DocRef::item(id)], "没重写之前照原样的字搜得到");
+    assert!(hits(&c, "经济学").is_empty());
+    let db = std::sync::Mutex::new(c);
+    refold(&db);
+    let c = db.into_inner().unwrap();
+    assert_eq!(hits(&c, "经济学"), [DocRef::item(id)]);
+    assert_eq!(hits(&c, "Müller"), hits(&c, "Muller"));
+    let left: i64 = c.query_row("SELECT count(*) FROM search.studio_vecs", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 1, "向量留着");
+    assert!(!refold_some(&c, "docs", |_, _| panic!("写完了不再写")).unwrap());
 }

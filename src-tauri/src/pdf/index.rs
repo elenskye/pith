@@ -53,8 +53,24 @@ pub fn ensure(c: &Connection) -> Result<bool, String> {
             ins.execute(params![id, crate::search::index_text(text)]).map_err(err)?;
         }
     }
+    crate::search::refolded(&tx, "pdf_fts", None)?;
     tx.commit()?;
     Ok(true)
+}
+
+/// 折叠规则升级后重写一批（`search::refold`）
+pub(crate) fn refold(c: &Connection, after: i64) -> Result<Option<i64>, String> {
+    if !store::ready(c) {
+        return Err("PDF 文字库没有打开".into());
+    }
+    c.execute_batch(FTS).map_err(err)?;
+    let mut st = c.prepare("SELECT id, text FROM pdftext.pages WHERE id > ?1 AND text != '' ORDER BY id LIMIT ?2").map_err(err)?;
+    let rows: Vec<(i64, String)> = st.query_map(params![after, crate::search::REFOLD_BATCH], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    for (id, text) in &rows {
+        c.execute("DELETE FROM search.pdf_fts WHERE rowid = ?1", [id]).map_err(err)?;
+        c.execute("INSERT INTO search.pdf_fts (rowid, body) VALUES (?1, ?2)", params![id, crate::search::index_text(text)]).map_err(err)?;
+    }
+    Ok(rows.last().map(|r| r.0))
 }
 
 /// 存一页并进索引（搜索索引挂不上也照样存字）
@@ -105,7 +121,7 @@ pub fn search(c: &Connection, q: &str, limit: usize) -> Result<Vec<PageHit>, Str
     );
     let mut st = c.prepare(&sql).map_err(err)?;
     let rows = st
-        .query_map(params![p.fts.join(" "), (limit * 4) as i64], |r| {
+        .query_map(params![p.expr(), (limit * 4) as i64], |r| {
             let text: String = r.get(4)?;
             Ok(PageHit { attachment_id: r.get(0)?, item_id: r.get(1)?, page: r.get::<_, i64>(2)? as u32, label: r.get(3)?, snippet: snippet(&text, q), rank: r.get(5)? })
         })
@@ -135,25 +151,8 @@ pub fn doc_hits(c: &Connection, q: &str) -> Result<HashMap<DocRef, (PageHit, usi
 
 /// 那一页里第一个命中的词前后各约 40 个字（换行并成空格；中文之间的换行去掉）
 pub fn snippet(text: &str, q: &str) -> String {
-    let flat = flatten(text);
-    let chars: Vec<char> = flat.chars().collect();
-    // 一个字对一个字地转小写（1.3.5 审查：整串 to_lowercase 时「İ」变成两个字，位置对不上原文，切片越界会 panic，
-    // 而这里跑在数据库锁里，锁一坏整个 App 都用不了）
-    let low = |c: &char| c.to_lowercase().next().unwrap_or(*c);
-    let lower_chars: Vec<char> = chars.iter().map(low).collect();
-    let mut at: Option<(usize, usize)> = None;
-    for w in q.split_whitespace() {
-        let w: Vec<char> = w.chars().map(|c| low(&c)).collect();
-        if w.is_empty() || w.len() > lower_chars.len() {
-            continue;
-        }
-        if let Some(i) = (0..=lower_chars.len() - w.len()).find(|&i| lower_chars[i..i + w.len()] == w[..])
-            && at.is_none_or(|(j, _)| i < j)
-        {
-            at = Some((i, w.len()));
-        }
-    }
-    let (i, n) = at.unwrap_or((0, 0));
+    let chars: Vec<char> = flatten(text).chars().collect();
+    let (i, n) = crate::search::locate(&chars, q).unwrap_or((0, 0));
     let start = i.saturating_sub(40);
     let end = (i + n + 40).min(chars.len());
     let mut s: String = chars[start..end].iter().collect();
@@ -412,6 +411,8 @@ pub fn start(app: &crate::AppHandle, ix: Arc<Indexer>) {
             // 启动时别和打开 App 抢
             ix.sleep(Duration::from_secs(5));
             let _ = state.with_db(|c| reread_once(c));
+            // 暂停读 PDF 也照做：重写的是已有的索引
+            crate::search::refold(&*state);
             loop {
                 if ix.paused() {
                     ix.sleep(Duration::from_secs(60));

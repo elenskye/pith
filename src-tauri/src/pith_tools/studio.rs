@@ -616,10 +616,10 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     } else { Vec::new() }.into_iter().map(source_entry).enumerate().peekable();
 
     // 原文和 Studio 的分数尺度不同：两路按名次轮着取，同名次的看查询词在题名、摘要里命中多少。
-    let words: Vec<_> = q.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let words: Vec<_> = q.split_whitespace().map(crate::search::folded).collect();
     let relevance = |entry: &Value| {
-        let title = entry["title"].as_str().unwrap_or("").to_lowercase();
-        let snippet = entry["snippet"].as_str().unwrap_or("").to_lowercase();
+        let title = crate::search::folded(entry["title"].as_str().unwrap_or(""));
+        let snippet = crate::search::folded(entry["snippet"].as_str().unwrap_or(""));
         words.iter().map(|w| 2 * usize::from(title.contains(w)) + usize::from(snippet.contains(w))).sum::<usize>()
     };
     let mut entries = Vec::new();

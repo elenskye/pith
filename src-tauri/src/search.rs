@@ -20,7 +20,11 @@
 //!   文献检索输入的是词或词头，词中间命中多半是误中（`form` 中 reform），不追求；
 //! - 方案 1 索引 416 KB、建 13 ms，方案 2 为 1048 KB、58 ms；查询两者都在 1 ms 以内（调试构建），速度不是区分点。
 //!
-//! 已知不足：繁简不通；西文只做前缀（不找词中间）；Müller 与 Mueller 不等价；只有符号的词（emoji、`#`）按原文子串找、相关度都是 0。
+//! **繁简、重音、变音互通**（3.7.1，`search/fold.rs`）：汉字折成一个简体字再切二元组；`Müller` 另在末尾添 `mueller`，
+//! `Mueller` 另添带记号的 `muller`（整词一样才算）。规则变了加 `FOLDS`：App 在后台一批批重写（`refold`），
+//! 查询把没折过的写法也带上（`Parsed::expr`），改到一半照样搜得到。
+//!
+//! 已知不足：西文只做前缀（不找词中间）；只有符号的词（emoji、`#`）按原文子串找、相关度都是 0。
 
 use crate::common::{Tx, err};
 use crate::text::{halfwidth, html_to_text, split_multipart, year_of};
@@ -29,8 +33,14 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params,
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
+mod fold;
+pub(crate) use fold::{folded, locate};
+
 /// 表结构或文档内容的规则变了就加 1：打开时版本不同，整个 search 库清空重建
 const SEARCH_VERSION: i64 = 6;
+
+/// 折叠规则（`fold.rs`）变了就加 1：各张按词的表就地重写，不清库（清了向量要重算）。Studio 那张跟着加 `studio_index::CONTENT_VERSION`
+const FOLDS: i64 = 1;
 
 const CREATE: &str = "CREATE VIRTUAL TABLE search.docs USING fts5(title, creators, tags, abstract, notes, other, tokenize = 'unicode61 remove_diacritics 2')";
 
@@ -210,8 +220,65 @@ pub fn rebuild(c: &Connection) -> Result<usize, String> {
         n += write(&tx, kind, &Scope::All)?;
     }
     tx.execute("INSERT INTO search.docs (docs) VALUES ('optimize')", []).map_err(err)?;
+    refolded(&tx, "docs", None)?;
     tx.commit()?;
     Ok(n)
+}
+
+/// 记下这张表照现在的规则重写到哪一行（None = 全写完了）；整张重建的也记
+pub(crate) fn refolded(c: &Connection, table: &str, upto: Option<i64>) -> Result<(), String> {
+    c.execute_batch("CREATE TABLE IF NOT EXISTS search.folds (name TEXT PRIMARY KEY, version INTEGER NOT NULL, upto INTEGER)").map_err(err)?;
+    c.execute("INSERT OR REPLACE INTO search.folds (name, version, upto) VALUES (?1, ?2, ?3)", params![table, FOLDS, upto]).map(|_| ()).map_err(err)
+}
+
+/// 照旧规则写的行重写一批；交回还有没有。`batch`（从哪一行之后）写一批、交回写到哪一行，写完了是 None
+fn refold_some(c: &Connection, table: &str, batch: Batch) -> Result<bool, String> {
+    let tx = Tx::begin(c)?;
+    let has: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM search.sqlite_master WHERE name = 'folds')", [], |r| r.get(0)).map_err(err)?;
+    let at: Option<Option<i64>> = if has {
+        tx.query_row("SELECT upto FROM search.folds WHERE name = ?1 AND version = ?2", params![table, FOLDS], |r| r.get(0)).optional().map_err(err)?
+    } else {
+        None
+    };
+    let from = match at {
+        Some(None) => return Ok(false),
+        Some(Some(n)) => n,
+        None => i64::MIN,
+    };
+    let upto = batch(&tx, from)?;
+    refolded(&tx, table, upto)?;
+    tx.commit()?;
+    Ok(upto.is_some())
+}
+
+/// 从这一行之后写一批，交回写到哪一行
+type Batch = fn(&Connection, i64) -> Result<Option<i64>, String>;
+
+/// 一批多少行：每批只占库锁几毫秒到几十毫秒
+pub(crate) const REFOLD_BATCH: i64 = 100;
+
+fn refold_docs(c: &Connection, after: i64) -> Result<Option<i64>, String> {
+    let mut st = c.prepare("SELECT rowid FROM search.docs WHERE rowid > ?1 ORDER BY rowid LIMIT ?2").map_err(err)?;
+    let rows: Vec<i64> = st.query_map(params![after, REFOLD_BATCH], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    update(c, &rows.iter().filter_map(|r| from_rowid(*r)).collect::<Vec<_>>())?;
+    Ok(rows.last().copied())
+}
+
+/// 规则升级以后的后台重写（App 启动后一次，`pdf::index::start` 那条线程）。中途退出下次接着来
+pub(crate) fn refold(db: &impl crate::kb::Db) {
+    let tables: [(&str, Batch); 3] = [("docs", refold_docs), ("kb_fts", crate::kb::index::refold), ("pdf_fts", crate::pdf::index::refold)];
+    for (table, batch) in tables {
+        loop {
+            match db.with(|c| refold_some(c, table, batch)) {
+                Ok(true) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Ok(false) => break,
+                Err(e) => {
+                    eprintln!("搜索索引没重写完（{table}）：{e}");
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// 按库里现在的样子重写这些文档：行不存在就删掉文档；传入子附件 / 子笔记时改为重写所属文献。
@@ -640,8 +707,8 @@ fn is_word_char(c: char) -> bool {
     (c.is_alphanumeric() && !is_cjk(c)) || matches!(c as u32, 0x300..=0x36F)
 }
 
-/// 建索引前的文本变换：全角转半角；中日韩连续文字改写成「重叠二元组 + 末字单字」，前后用空格与别的文字隔开。
-/// 其余文字原样交给 unicode61（它负责西文分词、大小写与重音）。
+/// 建索引前的文本变换：全角转半角；中日韩连续文字折成简体、改写成「重叠二元组 + 末字单字」，前后用空格与别的文字隔开；
+/// 其余文字交给 unicode61（它负责西文分词、大小写与重音）。带变音的西文词的别的写法添在末尾（`spellings`）。
 pub(crate) fn index_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     let mut run: Vec<char> = Vec::new();
@@ -661,25 +728,111 @@ pub(crate) fn index_text(s: &str) -> String {
     };
     for ch in s.chars().map(halfwidth) {
         if is_cjk(ch) {
-            run.push(ch);
-        } else {
-            flush(&mut out, &mut run);
-            out.push(ch);
+            run.push(fold::han(ch));
+            continue;
+        }
+        flush(&mut out, &mut run);
+        match fold::letters(ch) {
+            Some(x) => out.push_str(x),
+            None => out.push(ch),
         }
     }
     flush(&mut out, &mut run);
+    spellings(s, &mut out);
     out
 }
 
-/// 查询解析的结果：FTS5 表达式（各短语之间隐式 AND），和没有文字、只能按原文找的符号词
+/// 一段连着的西文里最多几个词整段添（`Müller-Lüdenscheidt` 按短语搜）；再长的多半是网址，只添变了的词
+const CHUNK_WORDS: usize = 6;
+
+/// `Müller` 添 `mueller`，`Mueller` 添带记号的 `muller`
+fn spellings(s: &str, out: &mut String) {
+    for chunk in s.split(|c: char| c.is_whitespace() || is_cjk(c)) {
+        let quick = chunk.as_bytes().windows(2).any(|w| matches!(w[0] | 32, b'a' | b'o' | b'u') && w[1] | 32 == b'e');
+        if chunk.is_ascii() && !quick {
+            continue;
+        }
+        let half: String = chunk.chars().map(halfwidth).collect();
+        let words: Vec<&str> = half.split(|c| !is_word_char(c)).filter(|w| !w.is_empty()).collect();
+        let whole = words.len() <= CHUNK_WORDS;
+        for (guess, spell) in [(false, fold::long as fn(&str) -> Option<String>), (true, fold::short)] {
+            let other: Vec<Option<String>> = words.iter().map(|w| spell(w)).collect();
+            if other.iter().all(Option::is_none) {
+                continue;
+            }
+            out.push('\n');
+            for (w, o) in words.iter().zip(other) {
+                let Some(o) = o.or_else(|| whole.then(|| fold::base(w))) else { continue };
+                if guess {
+                    out.push(fold::GUESS);
+                }
+                out.push_str(&o);
+                out.push(' ');
+            }
+        }
+    }
+}
+
+/// 查询解析的结果：FTS5 的各个短语、每个短语的别的写法，和没有文字、只能按原文找的符号词
 #[derive(Debug, PartialEq)]
 pub(crate) struct Parsed {
     pub(crate) fts: Vec<String>,
+    /// 和 `fts` 一一对应：命中一种就算
+    other: Vec<Vec<String>>,
     pub(crate) literals: Vec<String>,
+}
+
+impl Parsed {
+    /// 整条 FTS5 表达式：短语之间 AND，同一个词的几种写法之间 OR
+    pub(crate) fn expr(&self) -> String {
+        let one = |(p, more): (&String, &Vec<String>)| if more.is_empty() { p.clone() } else { format!("({p} OR {})", more.join(" OR ")) };
+        self.fts.iter().zip(&self.other).map(one).collect::<Vec<_>>().join(" AND ")
+    }
 }
 
 fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+fn bigrams(run: &[char]) -> String {
+    run.windows(2).map(|w| w.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+/// 一段连着的西文的短语和别的写法。`guess`：也找别人照转写写的（查 muller 找到 Mueller）
+fn latin_phrase(words: &[String], guess: bool) -> (String, Vec<String>) {
+    let phrase = |f: &dyn Fn(&String) -> String| quote(&words.iter().map(f).collect::<Vec<_>>().join(" "));
+    let spelled = |w: &String| w.chars().map(|c| fold::letters(c).map_or_else(|| c.to_string(), String::from)).collect::<String>();
+    let main = format!("{}*", phrase(&spelled));
+    let mut other = Vec::new();
+    // 没折过的写法：索引里还没重写到的行
+    let raw = format!("{}*", phrase(&String::clone));
+    if raw != main {
+        other.push(raw);
+    }
+    let long = words.iter().any(|w| fold::long(w).is_some());
+    let short = words.iter().any(|w| fold::short(w).is_some());
+    if long {
+        other.push(format!("{}*", phrase(&|w| fold::long(w).unwrap_or_else(|| fold::base(w)))));
+    }
+    if short {
+        other.push(phrase(&|w| fold::short(w).unwrap_or_else(|| fold::base(w))));
+    }
+    if guess && !long && !short && words.iter().any(|w| w.chars().count() >= 4 && w.contains(|c: char| matches!(c.to_ascii_lowercase(), 'a' | 'o' | 'u') || !c.is_ascii())) {
+        other.push(phrase(&|w| format!("{}{}", fold::GUESS, fold::base(w))));
+    }
+    (main, other)
+}
+
+/// 一段连着的中日韩文字的短语和没折过的写法。`prefix`：单字按前缀找
+fn cjk_phrase(run: &[char], prefix: bool) -> (String, Vec<String>) {
+    let phrase = |run: &[char]| match run {
+        [one] => format!("{}{}", quote(&one.to_string()), if prefix { "*" } else { "" }),
+        _ => quote(&bigrams(run)),
+    };
+    let main = phrase(&run.iter().map(|c| fold::han(*c)).collect::<Vec<_>>());
+    let raw = phrase(run);
+    let other = if raw == main { Vec::new() } else { vec![raw] };
+    (main, other)
 }
 
 /// 把用户输入变成安全的 FTS5 表达式：所有内容都放进双引号短语里，FTS5 的语法字符（引号、星号、括号、冒号、减号、
@@ -687,53 +840,55 @@ fn quote(s: &str) -> String {
 /// 一个词里：连着的西文（被标点隔开的部分，如 `10.1000/abc`、`Müller-Lüdenscheidt`）组成一个短语、末词前缀匹配；
 /// 中日韩文字单字前缀、多字二元组短语。
 pub(crate) fn parse_query(q: &str) -> Parsed {
-    let mut fts: Vec<String> = Vec::new();
-    let mut literals: Vec<String> = Vec::new();
+    let mut out = Parsed { fts: Vec::new(), other: Vec::new(), literals: Vec::new() };
+    fn put(out: &mut Parsed, (phrase, other): (String, Vec<String>)) {
+        out.fts.push(phrase);
+        out.other.push(other);
+    }
     for word in q.split_whitespace() {
         let word: String = word.chars().map(halfwidth).collect();
-        let before = fts.len();
+        let before = out.fts.len();
         let mut latin: Vec<String> = Vec::new();
         let mut tok = String::new();
         let mut cjk: Vec<char> = Vec::new();
-        let flush_latin = |fts: &mut Vec<String>, latin: &mut Vec<String>, tok: &mut String| {
+        let flush_latin = |out: &mut Parsed, latin: &mut Vec<String>, tok: &mut String| {
             if !tok.is_empty() {
                 latin.push(std::mem::take(tok));
             }
             if !latin.is_empty() {
-                fts.push(format!("{}*", quote(&latin.join(" "))));
+                put(out, latin_phrase(latin, true));
                 latin.clear();
             }
         };
-        let flush_cjk = |fts: &mut Vec<String>, cjk: &mut Vec<char>| {
-            match cjk.len() {
-                0 => return,
-                1 => fts.push(format!("{}*", quote(&cjk[0].to_string()))),
-                _ => fts.push(quote(&cjk.windows(2).map(|w| w.iter().collect::<String>()).collect::<Vec<_>>().join(" "))),
+        let flush_cjk = |out: &mut Parsed, cjk: &mut Vec<char>| {
+            if !cjk.is_empty() {
+                put(out, cjk_phrase(cjk, true));
+                cjk.clear();
             }
-            cjk.clear();
         };
         for ch in word.chars() {
             if is_cjk(ch) {
-                flush_latin(&mut fts, &mut latin, &mut tok);
+                flush_latin(&mut out, &mut latin, &mut tok);
                 cjk.push(ch);
                 continue;
             }
-            flush_cjk(&mut fts, &mut cjk);
+            flush_cjk(&mut out, &mut cjk);
             if is_word_char(ch) {
                 tok.push(ch);
             } else if !tok.is_empty() {
                 latin.push(std::mem::take(&mut tok));
             }
         }
-        flush_latin(&mut fts, &mut latin, &mut tok);
-        flush_cjk(&mut fts, &mut cjk);
-        if fts.len() == before {
-            literals.push(word);
+        flush_latin(&mut out, &mut latin, &mut tok);
+        flush_cjk(&mut out, &mut cjk);
+        if out.fts.len() == before {
+            out.literals.push(word);
         }
     }
-    fts.truncate(MAX_TERMS);
-    literals.truncate(MAX_TERMS);
-    Parsed { fts, literals }
+    out.fts.truncate(MAX_TERMS);
+    out.other.truncate(MAX_TERMS);
+    out.literals.truncate(MAX_TERMS);
+    out
 }
 
 /// 西文里太常见、单拿出来不算「词」的
@@ -742,24 +897,26 @@ const STOP: [&str; 24] = ["the", "of", "and", "or", "is", "are", "was", "why", "
 /// 按词放宽：整句找不到时用。中文每个二元组、西文每个词（前缀）各算一个，命中几个算几个（`OR`，bm25 排）。
 /// 没有能用的词返回 None。
 pub(crate) fn loose_query(q: &str) -> Option<String> {
-    let mut terms: Vec<String> = Vec::new();
+    let mut terms: Vec<(String, Vec<String>)> = Vec::new();
     let mut cjk: Vec<char> = Vec::new();
     let mut tok = String::new();
-    let flush = |terms: &mut Vec<String>, cjk: &mut Vec<char>, tok: &mut String| {
-        let mut add = |t: String| {
-            if !terms.contains(&t) {
+    let flush = |terms: &mut Vec<(String, Vec<String>)>, cjk: &mut Vec<char>, tok: &mut String| {
+        let mut add = |t: (String, Vec<String>)| {
+            if !terms.iter().any(|x| x.0 == t.0) {
                 terms.push(t);
             }
         };
         match cjk.len() {
             0 => {}
-            1 => add(quote(&cjk[0].to_string())),
-            _ => cjk.windows(2).for_each(|w| add(quote(&w.iter().collect::<String>()))),
+            1 => add(cjk_phrase(cjk, false)),
+            _ => cjk.windows(2).for_each(|w| add(cjk_phrase(w, false))),
         }
         cjk.clear();
-        let w = std::mem::take(tok).to_lowercase();
-        if w.chars().count() > 1 && !STOP.contains(&w.as_str()) {
-            add(format!("{}*", quote(&w)));
+        let word = std::mem::take(tok);
+        let low = word.to_lowercase();
+        if low.chars().count() > 1 && !STOP.contains(&low.as_str()) {
+            // 句子里的人名才大写：小写的普通词不去猜转写
+            add(latin_phrase(&[low], word.starts_with(char::is_uppercase)));
         }
     };
     for ch in q.chars().map(halfwidth) {
@@ -776,7 +933,7 @@ pub(crate) fn loose_query(q: &str) -> Option<String> {
     }
     flush(&mut terms, &mut cjk, &mut tok);
     terms.truncate(MAX_TERMS);
-    (terms.len() > 1).then(|| terms.join(" OR "))
+    (terms.len() > 1).then(|| terms.into_iter().flat_map(|(t, other)| std::iter::once(t).chain(other)).collect::<Vec<_>>().join(" OR "))
 }
 
 /// 搜索。查询去掉空白后为空返回 None（不过滤）；否则返回命中的文档 → 相关度（bm25，越小越相关）。
@@ -790,7 +947,7 @@ pub fn query(c: &Connection, q: &str) -> Result<Option<HashMap<DocRef, f64>>, St
     let mut sql = if p.fts.is_empty() {
         "SELECT rowid, 0.0 FROM search.docs WHERE 1".to_string()
     } else {
-        args.push(Value::Text(p.fts.join(" ")));
+        args.push(Value::Text(p.expr()));
         format!("SELECT rowid, bm25(docs, {WEIGHTS}) FROM search.docs WHERE docs MATCH ?1")
     };
     for lit in &p.literals {
