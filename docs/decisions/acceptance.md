@@ -64,6 +64,4 @@
 - 验「PowerPoint 开着就拦」：`open -a "Microsoft PowerPoint" <稿>`，出现 `~$` 锁文件后用脚本 MCP 客户端调 `ppt_edit`。图表的「Edit Data in Excel」要整屏控制点。关稿选「Don't Save」。
 - 别手写 XML 造 .pptx 给 PowerPoint 开：打不开会弹修复框，挂着时后面的 `open` 全不理。
 
-## 没做的、已知的
-
-- 本机服务的启停只在假的 `llmctl.sh` 和假的 `/health` 上测过；先开柚儿园还是先开 Pith、谁退出，要在正式版里真跑（在云端验收画布里）。真跑本机服务的测试要设 `PITH_LLM_DIR`。
+真跑本机服务的测试要设 `PITH_LLM_DIR`；启停只在假的 `llmctl.sh` 上自动测。
