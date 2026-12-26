@@ -19,7 +19,7 @@
 
 ## 升级测试（每次加 migration 都靠它）
 
-在 `src-tauri/src/transfer/tests.rs`：守只增不删，合成库投影成每个旧版再升级，冻结的样本库（`src-tauri/fixtures/library-v*.json`，现到 v40）恢复再升级，真打开旧库验清库。例外的迁移要各写一个测试，名单见[约定](schema.md#约定)。
+在 `src-tauri/src/transfer/tests.rs`：守只增不删，合成库投影成每个旧版再升级，冻结的样本库（`src-tauri/fixtures/library-v*.json`，现到 v41）恢复再升级，真打开旧库验清库。例外的迁移要各写一个测试，名单见[约定](schema.md#约定)。
 
 1. **加 migration 之前**先冻结当前版本：`cargo test -p pith --lib transfer::tests::freeze_fixture -- --ignored --exact`，提交生成的文件；用过的不改。
 2. 忘了先冻、migration 已经加上的：`PITH_FREEZE_SCHEMA=<版本>` 把合成库投影到那一版再冻（小于 33 的不行）。
