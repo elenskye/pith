@@ -123,6 +123,157 @@ fn numbered_equations_are_centered_and_pushed_right() {
     assert!(report.contains("编号公式"), "{report}");
 }
 
+/// 把 `text` 所在那段的 XML 换一换
+fn edit_paragraph(pkg: &mut Package, text: &str, change: impl Fn(&str) -> String) {
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let hit = xml.find(text).unwrap();
+    let from = xml[..hit].rfind("<w:p>").unwrap();
+    let to = hit + xml[hit..].find("</w:p>").unwrap();
+    pkg.set("word/document.xml", format!("{}{}{}", &xml[..from], change(&xml[from..to]), &xml[to..]).into_bytes());
+}
+
+/// 引擎排完、清过直接格式的包，和核对用的那一份
+fn cleaned(pkg: &Package, settings: Value) -> (Package, super::paragraphs::DirectFormatting) {
+    let mut assembled = assemble("规范", &spec_of(settings, &[]));
+    let d = &mut assembled.spec.direct_formatting;
+    (d.strip_paragraph_spacing, d.strip_fonts, d.strip_sizes, d.strip_colors) = (false, false, false, false);
+    let plan = super::planner::Draft::default().to_plan("计划").unwrap();
+    let mut after = pkg.clone();
+    engine_word::format::apply_with_plan(&mut after, &assembled.spec, &plan).unwrap();
+    let outline = engine_word::outline::read(pkg).unwrap();
+    let direct = super::paragraphs::DirectFormatting::apply(pkg, &mut after, &outline, &plan, &assembled).unwrap();
+    (after, direct)
+}
+
+/// 编号公式段：引擎只写对齐、缩进、制表位；段距和字照别的段清理和核对，直接居中不算有意排的
+#[test]
+fn numbered_equations_are_cleaned_and_checked_like_other_paragraphs() {
+    let mut pkg = fixture::build_extras();
+    edit_paragraph(&mut pkg, "（1.1）", |p| {
+        let p = p.replace(r#"<w:jc w:val="center"/>"#, r#"<w:spacing w:before="240" w:line="480" w:lineRule="auto"/><w:jc w:val="center"/>"#);
+        let run = p.rfind("<w:r>").unwrap() + "<w:r>".len();
+        format!(r#"{}<w:rPr><w:color w:val="1F4E79"/><w:sz w:val="18"/></w:rPr>{}"#, &p[..run], &p[run..])
+    });
+    let settings = json!([set("equation", "number_right", true), set("body", "size", "12pt"), set("body", "line_spacing", "1.5")]);
+    let (out, _, report) = applied("format-equation-direct", pkg.clone(), settings.clone(), &[], json!({}));
+    assert!(!out.text.contains("未核对"), "{report}");
+    let (after, direct) = cleaned(&pkg, settings);
+    let n = at(&after, "（1.1）");
+    with_paragraphs(&after, |ps| {
+        assert_eq!(w_attr(ps[n], &["pPr", "spacing"], "line"), None, "规范规定了行距，旧的去掉");
+        assert_eq!(w_attr(ps[n], &["pPr", "spacing"], "before").as_deref(), Some("240"), "没规定的留着");
+        assert_eq!(w_attr(ps[n], &["rPr", "sz"], "val"), None, "规范规定了字号，旧的去掉");
+        assert_eq!(w_attr(ps[n], &["rPr", "color"], "val").as_deref(), Some("1F4E79"));
+    });
+    let (problems, check) = direct.verify(&pkg, &after).unwrap();
+    assert!(problems.is_empty() && check.ok, "{problems:?} {}", check.detail);
+    for (lost, what) in [(r#" w:before="240""#, "spacing"), (r#"<w:color w:val="1F4E79"/>"#, "color")] {
+        let mut bad = after.clone();
+        let xml = bad.get_str("word/document.xml").unwrap();
+        assert!(xml.contains(lost));
+        bad.set("word/document.xml", xml.replacen(lost, "", 1).into_bytes());
+        let (problems, _) = direct.verify(&pkg, &bad).unwrap();
+        assert!(problems.iter().any(|p| p.detail.contains(&format!("第 {} 段", n + 1)) && p.detail.contains(what)), "{problems:?}");
+    }
+}
+
+/// 手打点线、中间有字的公式：引擎删了空白和点线，run 仍要对得上
+#[test]
+fn every_kind_of_numbered_equation_is_checked() {
+    let settings = json!([set("equation", "number_right", true), set("body", "size", "12pt")]);
+    let mut pkg = fixture::build_equations();
+    let xml = pkg.get_str("word/document.xml").unwrap().replace(r#"<w:r><w:t xml:space="preserve">"#, r#"<w:r><w:rPr><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">"#);
+    pkg.set("word/document.xml", xml.into_bytes());
+    let (after, direct) = cleaned(&pkg, settings);
+    let (problems, check) = direct.verify(&pkg, &after).unwrap();
+    assert!(problems.is_empty() && check.ok, "{problems:?} {}", check.detail);
+}
+
+/// 脚注分隔线：引擎只写边框和缩进，行距丢了要报；没让改的接续分隔线，丢了什么都要报
+#[test]
+fn separators_are_only_exempt_where_the_engine_writes() {
+    let mut pkg = fixture::build_extras();
+    let notes = pkg.get_str("word/footnotes.xml").unwrap().replace(r#"<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>"#, r#"<w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="100"/>"#);
+    pkg.set("word/footnotes.xml", notes.into_bytes());
+    let line = json!([set("footnote_separator", "length", "5cm"), set("footnote_separator", "width", "0.5pt"), set("footnote_separator", "continuation", false), set("body", "line_spacing", "1.5")]);
+    let (after, direct) = cleaned(&pkg, line);
+    let xml = after.get_str("word/footnotes.xml").unwrap();
+    let (problems, check) = direct.verify(&pkg, &after).unwrap();
+    assert!(problems.is_empty() && check.ok, "{problems:?} {}", check.detail);
+    assert_eq!(xml.matches(r#"w:line="240""#).count(), 2, "分隔线的行距不跟着正文变");
+    let broken = |change: &dyn Fn(&str) -> String| {
+        let mut bad = after.clone();
+        bad.set("word/footnotes.xml", change(&xml).into_bytes());
+        direct.verify(&pkg, &bad).unwrap().0.len()
+    };
+    let cont = xml.find("continuationSeparator").unwrap();
+    assert_eq!(broken(&|x| x.replacen(r#" w:line="240""#, "", 1)), 1, "分隔线");
+    assert_eq!(broken(&|x| format!("{}{}", &x[..cont], x[cont..].replacen(r#"<w:ind w:left="100"/>"#, "", 1))), 1, "接续分隔线");
+}
+
+/// 声明页在致谢后面、同一节里：声明的字不动，致谢照排；起点写在附录上时附录也照排
+#[test]
+fn the_statement_page_keeps_its_formatting() {
+    let quirky = |text: &str| format!(r#"<w:p><w:pPr><w:spacing w:line="600" w:lineRule="exact"/><w:ind w:firstLine="482"/></w:pPr><w:r><w:rPr><w:sz w:val="21"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#);
+    let title = |text: &str| format!(r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#);
+    let settings = json!([set("body", "size", "12pt"), set("body", "line_spacing", "1.5"), set("body", "first_line_indent", "2"), set("heading1", "size", "16pt")]);
+    let size = |pkg: &Package, text: &str| with_paragraphs(pkg, |ps| w_attr(ps[at(pkg, text)], &["rPr", "sz"], "val"));
+    let pkg = super::auto_tests::thesis(&[title("1 引言"), quirky("正文的一段。"), title("致谢"), quirky("感谢所有人。"), title("原创性声明"), quirky("本人声明如下。")]);
+    let (_, after, _) = applied("format-statement", pkg.clone(), settings.clone(), &[], json!({}));
+    assert_eq!((size(&after, "正文的一段"), size(&after, "感谢所有人"), size(&after, "本人声明如下")), (None, None, Some("21".into())));
+    // 留下的磅值缩进不被正文新带来的「2 字符」盖掉
+    let indent = |text: &str, attr: &str| with_paragraphs(&after, |ps| w_attr(ps[at(&after, text)], &["ind"], attr));
+    assert_eq!((indent("本人声明如下", "firstLine"), indent("本人声明如下", "firstLineChars")), (Some("482".into()), Some("0".into())));
+    assert_eq!((indent("正文的一段", "firstLine"), indent("正文的一段", "firstLineChars")), (None, None));
+    // 自己写的计划：正文之后从附录起，附录、致谢照排，只有声明不动
+    let pkg = super::auto_tests::thesis(&[title("1 引言"), quirky("正文的一段。"), title("附录A 问卷"), quirky("问卷的一段。"), title("版权使用授权书"), quirky("本人授权如下。"), title("致谢"), quirky("感谢所有人。")]);
+    let draft = json!({ "draft": { "paragraph_rules": [{ "pattern": "^附录A 问卷$", "style": "heading1" }], "layout": { "body_start": 1, "back_start": 3 } } });
+    let (_, after, _) = applied("format-statement-manual", pkg, settings, &[], draft);
+    assert_eq!((size(&after, "问卷的一段"), size(&after, "本人授权如下"), size(&after, "感谢所有人")), (None, Some("21".into()), None));
+}
+
+/// 规范关着三线表，这一次要四线表：听这一次的
+#[test]
+fn an_extra_fourth_line_overrides_three_line_tables_turned_off() {
+    let off = json!([set("table", "three_line", false), set("body", "size", "12pt")]);
+    let reqs = spec_of(off.clone(), &[]);
+    let four = |v: Value| -> Vec<super::extract::Setting> { serde_json::from_value(v).unwrap() };
+    let a = super::extract::assemble_with("规范", &reqs, &four(json!([set("table", "four_line", "true")])));
+    assert_eq!((a.spec.structure.three_line_tables, a.spec.structure.four_line_tables), (Some(true), Some(true)), "{:?}", a.problems);
+    assert!(a.problems.is_empty(), "{:?}", a.problems);
+    assert_eq!(a.lines.iter().filter(|l| l.target == "table" && l.prop == "three_line").map(|l| l.value.as_str()).collect::<Vec<_>>().len(), 1);
+    // 这一次自己两样都写了、又矛盾的，照旧说明
+    let a = super::extract::assemble_with("规范", &reqs, &four(json!([set("table", "four_line", "true"), set("table", "three_line", "false")])));
+    assert_eq!(a.spec.structure.four_line_tables, None);
+    let (_, _, report) = applied("format-extra-four", fixture::build_extras(), off, &[], json!({ "extra": [set("table", "four_line", "true")] }));
+    assert!(report.contains("四线表"), "{report}");
+}
+
+/// 没写范围的关键词个数只报数
+#[test]
+fn keywords_without_a_range_are_only_counted() {
+    let checks = [json!({ "kind": "keywords_count" }), json!({ "kind": "keywords_count", "min": "3" })];
+    let (out, _, _) = applied("format-keywords", fixture::build_extras(), json!([set("body", "size", "12pt")]), &checks, json!({}));
+    assert_eq!((out.data["checks"][0]["ok"].clone(), out.data["checks"][1]["ok"].clone()), (Value::Null, json!(true)));
+}
+
+/// 文件名很长时在字的边界截断，排第二份也写得出来
+#[test]
+fn very_long_names_are_cut_at_a_character() {
+    let (_dir, studio, data) = make_studio("format-long-name");
+    save_reqs(&studio, "规范", spec_of(json!([set("body", "size", "12pt")]), &[]));
+    let name = format!("a{}.docx", "论".repeat(83));
+    assert_eq!(name.len(), 255);
+    let thesis = write_thesis(&studio.projects(), &name, fixture::build_extras());
+    let resolve = |raw: &str| Ok((PathBuf::from(raw), None));
+    let ctx = direct_ctx(&studio, &data, &resolve);
+    for end in ["论（Pith 排版）.docx", "论（Pith 排版 2）.docx"] {
+        let out = tools::apply_plan(&json!({ "thesis": thesis, "spec": "规范" }), &ctx).unwrap();
+        assert!(out.data["outputPath"].as_str().unwrap().ends_with(end), "{}", out.data["outputPath"]);
+        assert!(Path::new(out.data["reportPath"].as_str().unwrap()).exists());
+    }
+}
+
 /// `extra` 只对这一次有效：盖过规范、不写回去；`draft` 盖过程序认的；`plan` 和它们不能混用
 #[test]
 fn one_step_takes_extra_settings_and_a_partial_draft() {
@@ -195,4 +346,19 @@ fn a_missing_toc_is_generated_before_the_body() {
 fn mirrored_margins_are_written_to_settings() {
     let (_, pkg, _) = applied("format-mirror", fixture::build_extras(), json!([set("page", "mirror_margins", true)]), &[], json!({}));
     assert!(pkg.get_str("word/settings.xml").unwrap().contains("mirrorMargins"));
+}
+
+#[test]
+fn a_separator_does_not_own_alignment_or_the_other_runs() {
+    let mut pkg = fixture::build_extras();
+    let notes = pkg.get_str("word/footnotes.xml").unwrap().replace("<w:separator/>", r#"<w:separator/></w:r><w:r><w:rPr><w:color w:val="FF00AA"/></w:rPr><w:t>甲</w:t>"#)
+        .replace(r#"<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>"#, r#"<w:jc w:val="right"/>"#);
+    pkg.set("word/footnotes.xml", notes.into_bytes());
+    let (after, direct) = cleaned(&pkg, json!([set("footnote_separator", "length", "5cm")]));
+    let xml = after.get_str("word/footnotes.xml").unwrap();
+    let mut bad = after.clone();
+    bad.set("word/footnotes.xml", xml.replacen(r#"<w:jc w:val="right"/>"#, "", 1).into_bytes());
+    assert!(!direct.verify(&pkg, &bad).unwrap().0.is_empty());
+    bad.set("word/footnotes.xml", xml.replace("<w:t>甲</w:t>", "<w:t>乙</w:t>").into_bytes());
+    assert!(!direct.verify(&pkg, &bad).unwrap().1.ok);
 }

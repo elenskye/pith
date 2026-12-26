@@ -13,6 +13,7 @@
 //!   F\t<名字>                            formats：Word 里「Format」菜单的每一项（排版规范）
 //!   Z\t<第几个 Zotero 域>\t<新引文 ID>    zotero：这个域换成哪处 Pith 引文（没列出的不换）
 //!   M\t<总结>                            zotero、format：结果（一段话）
+//!   O\t<编号>                            format：副本的一次性编号，`open` 带上它（`id`）才打开那一份
 //!   N\t<提示>                            要告诉用户的事（跳过的引文等）
 //!   S\t<数据部件 XML>                    新的数据部件（不带 XML 声明）
 //!   K\t<跳到哪>\t<文字>                  check：列表里的一行。跳到第几处引文（从 0 起）、B 书目、空的不能点；没有问题也有一行
@@ -64,8 +65,8 @@ pub trait Host {
     fn resolve_zotero(&self, key: &ItemKey) -> Option<String>;
     /// 能用的排版规范名
     fn formats(&self) -> Result<Vec<String>, String>;
-    /// 照规范排出 `path` 的副本，交回英文小结
-    fn format(&self, spec: &str, path: &str) -> Result<String, String>;
+    /// 照规范排出 `path` 的副本，交回（英文小结，副本的一次性编号）
+    fn format(&self, spec: &str, path: &str) -> Result<(String, String), String>;
     /// Word 报的 `FullName` 是本机哪个文件；不能碰的地方不给
     fn document(&self, full_name: &str) -> Result<PathBuf, Unusable>;
     /// 记下一份写好的副本，交回一次性编号
@@ -114,10 +115,7 @@ enum Payload {
     },
     Formats,
     Format { spec: String, path: String },
-    Open {
-        #[serde(default)]
-        id: String,
-    },
+    Open { id: String },
     Zotero {
         #[serde(default)]
         codes: Vec<String>,
@@ -197,7 +195,7 @@ pub fn handle(host: &dyn Host, body: &[u8]) -> String {
             eprintln!("列不出排版规范：{e}");
             "Pith could not read its formats.".to_string()
         }),
-        Payload::Format { spec, path } => host.format(&spec, &path).map(|text| format!("OK\nM\t{}", esc(&text))),
+        Payload::Format { spec, path } => host.format(&spec, &path).map(|(text, id)| format!("OK\nM\t{}\nO\t{}", esc(&text), esc(&id))),
         Payload::Open { id } => host.open_formatted(&id).map(|()| "OK".into()),
         Payload::Zotero { codes, prefs, store } => from_zotero(host, &codes, &prefs, &store),
         Payload::Check { store, tags, texts, bibs } => review(host, &store, tags, &texts, &bibs),
@@ -489,8 +487,8 @@ mod tests {
         fn formats(&self) -> Result<Vec<String>, String> {
             Ok(vec!["学校规范".into(), "A\tB".into()])
         }
-        fn format(&self, spec: &str, path: &str) -> Result<String, String> {
-            if spec == "学校规范" { Ok(format!("Formatted 3 paragraphs.\n{path}")) } else { Err("This format is no longer in Pith.".into()) }
+        fn format(&self, spec: &str, path: &str) -> Result<(String, String), String> {
+            if spec == "学校规范" { Ok((format!("Formatted 3 paragraphs.\n{path}"), self.hold(path.into()))) } else { Err("This format is no longer in Pith.".into()) }
         }
         fn document(&self, full_name: &str) -> Result<PathBuf, Unusable> {
             crate::word::format::document(&self.home.join("Studio"), &self.home.join("data"), &self.home, full_name)
@@ -501,10 +499,6 @@ mod tests {
             id
         }
         fn open_formatted(&self, id: &str) -> Result<(), String> {
-            if id.is_empty() {
-                self.show();
-                return Ok(());
-            }
             let copy = self.held.borrow_mut().remove(id).ok_or("no such copy")?;
             self.opened.borrow_mut().push(copy);
             Ok(())
@@ -622,12 +616,15 @@ mod tests {
     fn format_menu_and_formatting() {
         let h = host();
         assert_eq!(handle(&h, br#"{"cmd":"formats"}"#), "OK\nF\t学校规范\nF\tA\\tB");
-        let call = |spec: &str| handle(&h, serde_json::json!({ "cmd": "format", "spec": spec, "path": "/x/a.docx" }).to_string().as_bytes());
-        assert_eq!(call("学校规范"), "OK\nM\tFormatted 3 paragraphs.\\n/x/a.docx");
-        assert_eq!(call("没有"), "ERR\tThis format is no longer in Pith.");
-        assert!(!h.shown.get());
-        assert_eq!(handle(&h, br#"{"cmd":"open"}"#), "OK");
-        assert!(h.shown.get());
+        let call = |spec: &str, path: &str| handle(&h, serde_json::json!({ "cmd": "format", "spec": spec, "path": path }).to_string().as_bytes());
+        assert_eq!(call("学校规范", "/x/a.docx"), "OK\nM\tFormatted 3 paragraphs.\\n/x/a.docx\nO\tn1");
+        assert_eq!(call("没有", "/x/b.docx"), "ERR\tThis format is no longer in Pith.");
+        assert_eq!(call("学校规范", "/x/b.docx"), "OK\nM\tFormatted 3 paragraphs.\\n/x/b.docx\nO\tn2");
+        // 先排的那份回话晚到，开的也是它自己的副本
+        assert_eq!(handle(&h, r#"{"cmd":"open","id":"n1"}"#.as_bytes()), "OK");
+        assert_eq!(handle(&h, r#"{"cmd":"open","id":"n2"}"#.as_bytes()), "OK");
+        assert_eq!(*h.opened.borrow(), [PathBuf::from("/x/a.docx"), PathBuf::from("/x/b.docx")]);
+        assert!(handle(&h, br#"{"cmd":"open","id":"x"}"#).starts_with("ERR\t"));
     }
 
     /// Word 里转换 Zotero 引文：每个能换的域一个新 ID；样式按 Zotero 的对应；库里没有的用文档自带数据

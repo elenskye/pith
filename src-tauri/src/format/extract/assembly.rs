@@ -292,9 +292,15 @@ fn defaults(spec: &mut Spec, lines: &mut Vec<SpecLine>) {
 }
 
 /// 四线表是三线表加一条合计线：引擎要两样一起开，合计线的粗细也只能跟着四线表写。
-/// 规范只写了四线表时补上三线表；关了三线表或四线表的，把靠它的那几样去掉并说明
+/// 规范只写了四线表时补上三线表；关了三线表或四线表的，把靠它的那几样去掉并说明。
+/// 这一次（`EXTRA`）要四线表的，盖过规范里关着的三线表
 fn settle_tables(spec: &mut Spec, lines: &mut Vec<SpecLine>, problems: &mut Vec<String>) {
     let st = &mut spec.structure;
+    let once = |prop: &str| lines.iter().any(|l| l.target == "table" && l.prop == prop && l.requirement.as_deref() == Some(EXTRA));
+    if st.four_line_tables == Some(true) && st.three_line_tables == Some(false) && once("four_line") && !once("three_line") {
+        st.three_line_tables = None;
+        lines.retain(|l| !(l.target == "table" && l.prop == "three_line"));
+    }
     if st.four_line_tables == Some(true) {
         match st.three_line_tables {
             None => {

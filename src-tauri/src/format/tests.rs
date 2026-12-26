@@ -41,7 +41,7 @@ pub(crate) fn sample_spec(studio: &Studio, name: &str) {
     save_reqs(studio, name, sample_reqs().into_iter().map(|r| extract::Requirement { enabled: true, ..r }).collect());
 }
 
-pub(super) fn save_reqs(studio: &Studio, name: &str, requirements: Vec<extract::Requirement>) {
+pub(crate) fn save_reqs(studio: &Studio, name: &str, requirements: Vec<extract::Requirement>) {
     store::save_spec(studio, &SavedSpec { name: name.into(), saved_at: crate::text::now_iso(), docs: Vec::new(), requirements, problems: Vec::new(), legacy_id: None }).unwrap();
 }
 
@@ -227,13 +227,24 @@ fn plan_is_checked_against_the_document() {
     too_long["paragraph_rules"][0]["pattern"] = json!("字".repeat(301));
     let error = parse_value(&too_long, &o, &Structure::default()).unwrap_err();
     assert!(error.contains("draft.paragraph_rules[1].pattern") && error.contains("300"), "{error}");
+    let error = parse_value(&reply, &o, &Structure::default()).unwrap_err();
+    assert!(error.contains("999"), "{error}");
+    reply["observations"][0]["paragraphs"] = json!([8]);
+    let error = parse_value(&reply, &o, &Structure::default()).unwrap_err();
+    for problem in ["不存在的样式", "9", "正文之后", "3"] {
+        assert!(error.contains(problem), "{error}");
+    }
+    reply["style_map"].as_array_mut().unwrap().remove(1);
+    reply["protect_sections"].as_array_mut().unwrap().pop();
+    reply["layout"]["back_start"] = json!(0);
+    reply["skip_tables"] = json!([]);
     let d = parse_value(&reply, &o, &Structure::default()).unwrap();
     assert_eq!(d.style_map.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["Normal (Web)", "p1"]);
     assert_eq!(d.paragraph_rules.len(), 1);
     assert_eq!(d.protect_sections.iter().map(|p| p.section).collect::<Vec<_>>(), [1]);
     assert_eq!(d.layout.body_start, Some(Anchor { paragraph: 5, text: "1 引言".into() }));
     assert_eq!((d.layout.front_start.clone(), d.layout.back_start.clone(), d.skip_tables.len()), (None, None, 0));
-    assert_eq!(d.problems.len(), 4, "{:?}", d.problems);
+    assert!(d.problems.is_empty(), "{:?}", d.problems);
     let hits = outline::preview(&o, &d.to_plan("预览").unwrap());
     assert!(hits.iter().any(|h| h.to == "caption" && h.count == 1));
     assert!(check_rule("^图\\s*\\d", "caption").is_ok());
@@ -468,25 +479,27 @@ fn apply_refuses_modified_thesis_and_never_overwrites() {
     let front = find_para(&|s| s == "摘要");
     let body = find_para(&|s| s == "1引言");
     let back = find_para(&|s| s == "原创性声明");
-    let plan_out = tools::plan(
-        &json!({
-            "action": "save",
-            "thesis": thesis.display().to_string(),
-            "sha256": read_out.data["sha256"],
-            "spec": "示例规范",
-            "draft": {
-                "summary": "合成论文计划",
-                "style_map": [{ "from": "Normal (Web)", "to": "normal", "reason": "正文" }],
-                "paragraph_rules": [{ "pattern": "^(图|表)\\s*[A-Z]?\\d+(\\.\\d+)*(\\s|：|:)", "max_chars": 40, "style": "caption", "reason": "题注" }],
-                "protect_sections": [],
-                "layout": { "front_start": front, "body_start": body, "back_start": back, "reason": "分区" },
-                "skip_tables": [],
-                "observations": []
-            }
-        }),
-        &ctx,
-    )
-    .unwrap();
+    let mut save = json!({
+        "action": "save",
+        "thesis": thesis.display().to_string(),
+        "sha256": read_out.data["sha256"],
+        "spec": "示例规范",
+        "draft": {
+            "summary": "合成论文计划",
+            "style_map": [],
+            "paragraph_rules": [{ "pattern": "^(图|表)\\s*[A-Z]?\\d+(\\.\\d+)*(\\s|：|:)", "max_chars": 40, "style": "caption", "reason": "题注" }],
+            "protect_sections": [],
+            "layout": { "front_start": front, "body_start": body, "back_start": back, "reason": "分区" },
+            "skip_tables": [],
+            "observations": []
+        }
+    });
+    // 这份合成原稿没有 Normal (Web)。计划不能丢掉错误的映射后照存。
+    save["draft"]["style_map"] = json!([{ "from": "Normal (Web)", "to": "normal", "reason": "正文" }]);
+    let error = tools::plan(&save, &ctx).unwrap_err();
+    assert!(error.to_string().contains("Normal (Web)"), "{error}");
+    save["draft"]["style_map"] = json!([]);
+    let plan_out = tools::plan(&save, &ctx).unwrap();
     let plan_id = plan_out.data["plan"].as_str().unwrap().to_string();
 
     let mut changed = before.clone();
@@ -1194,7 +1207,7 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
     assert!(save("取消", Signal::Answer(skipped)).unwrap_err().contains("未保存"));
     assert!(matches!(store::load_spec(&studio, "取消"), Err(SpecLoadError::NotFound(_))));
 
-    assert!(save("没回答", Signal::Retire).unwrap_err().contains("未保存"));
+    assert!(save("没回答", Signal::Retire).unwrap_err().contains("取消"), "整回停了，报成取消");
     assert!(cancel.swap(false, Ordering::SeqCst), "没回答就说别的：这一回跟着停");
     assert!(matches!(store::load_spec(&studio, "没回答"), Err(SpecLoadError::NotFound(_))));
 

@@ -384,6 +384,9 @@ struct RawProtect {
     section: i64,
     #[serde(default)]
     reason: String,
+    /// `false`：程序认的这一节不护住
+    #[serde(default = "yes")]
+    protect: bool,
 }
 
 #[derive(Deserialize)]
@@ -421,6 +424,9 @@ struct RawSkip {
     table: i64,
     #[serde(default)]
     reason: String,
+    /// `false`：程序不排的这个表照排
+    #[serde(default = "yes")]
+    skip: bool,
 }
 
 #[derive(Deserialize)]
@@ -484,22 +490,34 @@ pub fn check_rule(pattern: &str, style: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 计划 JSON → 计划草稿。结构不对整个拒绝；核对不过的项丢掉并记下原因。
+/// 计划 JSON → 计划草稿。任何一项对不上原稿就整份退回。
 pub fn parse_value(value: &Value, o: &Outline, st: &Structure) -> Result<Draft, String> {
+    let mut d = read_value(value, o, st)?;
+    d.protect_sections.retain(|p| p.enabled);
+    d.skip_tables.retain(|t| t.enabled);
+    Ok(d)
+}
+
+/// 同 [`parse_value`]，写了「不护住」「照排」的分节和表格也留着（`enabled` 是 `false`）
+fn read_value(value: &Value, o: &Outline, st: &Structure) -> Result<Draft, String> {
     if !value.is_object() {
         return Err("计划 draft 必须是一个 JSON 对象。".into());
     }
     let raw: RawDraft = serde_json::from_value(value.clone()).map_err(|e| format!("计划格式不对：{e}"))?;
-    build_draft(raw, o, st)
+    let draft = build_draft(raw, o, st)?;
+    if !draft.problems.is_empty() {
+        return Err(format!("draft 里有对不上论文的项：{}。", draft.problems.join("；")));
+    }
+    Ok(draft)
 }
 
 /// 程序出的计划 `base` 上盖一层模型写的 `value`（格式同 [`parse_value`]）：
-/// 写了的字段以它为准，没写的留程序的；文字规则排在前面，先命中先算
+/// 写了的字段以它为准，没写的留程序的；文字规则排在前面，先命中先算；受保护的分节、不排的表格在程序认的上面增减。
+/// 有一项核对不过就整份退回：丢掉那一项会连程序认对的封面、分区一起盖掉
 pub fn overlay(base: Draft, value: &Value, o: &Outline, st: &Structure) -> Result<Draft, String> {
-    let mut d = parse_value(value, o, st)?;
-    let has = |key: &str| value.get(key).is_some_and(|v| !v.is_null());
+    let mut d = read_value(value, o, st)?;
     let layout = |key: &str| value["layout"].get(key).is_some_and(|v| !v.is_null());
-    // 映射到自己（「这个样式不动」）的也算写了
+    // 映射到自己是「这个样式不动」，也算写了
     let from: Vec<String> = value["style_map"].as_array().into_iter().flatten().filter_map(|m| m["from"].as_str()).map(|s| s.trim().to_lowercase()).collect();
     let mine = d.to_plan("")?;
     d.unsure = base.unsure.into_iter().filter(|u| {
@@ -511,12 +529,12 @@ pub fn overlay(base: Draft, value: &Value, o: &Outline, st: &Structure) -> Resul
     }
     d.style_map.extend(base.style_map.into_iter().filter(|m| !from.contains(&m.from.to_lowercase())));
     d.paragraph_rules.extend(base.paragraph_rules);
-    if !has("protect_sections") {
-        d.protect_sections = base.protect_sections;
-    }
-    if !has("skip_tables") {
-        d.skip_tables = base.skip_tables;
-    }
+    let mut sections: BTreeMap<usize, Protect> = base.protect_sections.into_iter().map(|p| (p.section, p)).collect();
+    sections.extend(d.protect_sections.into_iter().map(|p| (p.section, p)));
+    d.protect_sections = sections.into_values().filter(|p| p.enabled).collect();
+    let mut tables: BTreeMap<usize, TableSkip> = base.skip_tables.into_iter().map(|t| (t.table, t)).collect();
+    tables.extend(d.skip_tables.into_iter().map(|t| (t.table, t)));
+    d.skip_tables = tables.into_values().filter(|t| t.enabled).collect();
     let mut observations = base.observations;
     observations.append(&mut d.observations);
     d.observations = observations;
@@ -536,6 +554,12 @@ pub fn overlay(base: Draft, value: &Value, o: &Outline, st: &Structure) -> Resul
     if !layout("duplex") {
         (l.duplex, l.duplex_note) = (b.duplex, b.duplex_note);
     }
+    if !layout("skip_equations") {
+        l.skip_equations = b.skip_equations;
+    }
+    if !layout("total_labels") {
+        l.total_labels = b.total_labels;
+    }
     if l.reason.is_empty() {
         l.reason = b.reason;
     }
@@ -548,15 +572,17 @@ pub fn overlay(base: Draft, value: &Value, o: &Outline, st: &Structure) -> Resul
 
 fn build_draft(raw: RawDraft, o: &Outline, st: &Structure) -> Result<Draft, String> {
     let mut d = Draft { summary: raw.summary.trim().to_string(), ..Draft::default() };
+    let mut mapped = BTreeSet::new();
     for (i, m) in raw.style_map.into_iter().enumerate() {
         let field = format!("draft.style_map[{}]", i + 1);
         let from = m.from.trim();
-        let to = role_name(&m.to).map_err(|e| format!("{field}.to：{e}"))?;
+        // 映射到自己：这个样式不动
+        let to = if m.to.trim().eq_ignore_ascii_case(from) { from } else { role_name(&m.to).map_err(|e| format!("{field}.to：{e}"))? };
         let Some(real) = o.styles.iter().find(|s| s.name.eq_ignore_ascii_case(from)) else {
-            d.problems.push(format!("{field}.from「{from}」不在论文样式表里，已去掉"));
+            d.problems.push(format!("{field}.from「{from}」不在论文样式表里"));
             continue;
         };
-        if d.style_map.iter().any(|x| x.from.eq_ignore_ascii_case(&real.name)) {
+        if !mapped.insert(&real.name) {
             return Err(format!("{field}.from「{from}」重复。"));
         }
         if !real.name.eq_ignore_ascii_case(to) {
@@ -574,17 +600,22 @@ fn build_draft(raw: RawDraft, o: &Outline, st: &Structure) -> Result<Draft, Stri
     }
     for p in raw.protect_sections {
         if p.section >= 1 && (p.section as usize) <= o.sections.len() {
-            if !d.protect_sections.iter().any(|x| x.section == p.section as usize) {
-                d.protect_sections.push(Protect { section: p.section as usize, reason: p.reason.trim().to_string(), enabled: true });
+            if d.protect_sections.iter().any(|x| x.section == p.section as usize) {
+                return Err(format!("draft.protect_sections 的 section {} 重复。", p.section));
             }
+            d.protect_sections.push(Protect { section: p.section as usize, reason: p.reason.trim().to_string(), enabled: p.protect });
         } else {
-            d.problems.push(format!("受保护的分节 {}：文档只有 {} 节，已去掉", p.section, o.sections.len()));
+            d.problems.push(format!("受保护的分节 {}：文档只有 {} 节", p.section, o.sections.len()));
         }
     }
     d.protect_sections.sort_by_key(|p| p.section);
     let mut last = 0usize;
     let mut pick = |n: i64, what: &str, problems: &mut Vec<String>| -> Option<Anchor> {
-        if n <= 0 {
+        if n == 0 {
+            return None;
+        }
+        if n < 0 {
+            problems.push(format!("{what}的起点不能是第 {n} 段"));
             return None;
         }
         match anchor_at(o, n as usize) {
@@ -593,11 +624,11 @@ fn build_draft(raw: RawDraft, o: &Outline, st: &Structure) -> Result<Draft, Stri
                 Some(a)
             }
             Ok(_) => {
-                problems.push(format!("{what}的起点（第 {n} 段）排在前一个分界之前，已去掉"));
+                problems.push(format!("{what}的起点（第 {n} 段）排在前一个分界之前"));
                 None
             }
             Err(e) => {
-                problems.push(format!("{what}的起点：{e}，已去掉"));
+                problems.push(format!("{what}的起点：{e}"));
                 None
             }
         }
@@ -610,33 +641,42 @@ fn build_draft(raw: RawDraft, o: &Outline, st: &Structure) -> Result<Draft, Stri
         None => duplex_default(o, st),
     };
     let toc_at = match raw.layout.toc_at {
-        n if n <= 0 => None,
-        n => anchor_at(o, n as usize).map_err(|e| d.problems.push(format!("目录的位置：{e}，已去掉"))).ok(),
+        0 => None,
+        n if n < 0 => return Err(format!("draft.layout.toc_at 不能是 {n}。")),
+        n => anchor_at(o, n as usize).map_err(|e| d.problems.push(format!("目录的位置：{e}"))).ok(),
     };
     let mut skip_equations = Vec::new();
     for n in raw.layout.skip_equations {
         if n >= 1 && (n as usize) <= o.paragraphs.len() {
             skip_equations.push(n as usize);
         } else {
-            d.problems.push(format!("不排的编号公式：文档里没有第 {n} 段，已去掉"));
+            d.problems.push(format!("不排的编号公式：文档里没有第 {n} 段"));
         }
     }
-    let total_labels = raw.layout.total_labels.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    if let Some(i) = raw.layout.total_labels.iter().position(|s| s.trim().is_empty()) {
+        return Err(format!("draft.layout.total_labels[{}] 不能为空。", i + 1));
+    }
+    let total_labels = raw.layout.total_labels.iter().map(|s| s.trim().to_string()).collect();
     d.layout = LayoutDraft { front_start, body_start, back_start, reason: raw.layout.reason.trim().to_string(), duplex, duplex_note, toc_at, skip_equations, total_labels };
     for t in raw.skip_tables {
         if t.table >= 1 && (t.table as usize) <= o.table_list.len() {
-            if !d.skip_tables.iter().any(|x| x.table == t.table as usize) {
-                d.skip_tables.push(TableSkip { table: t.table as usize, reason: t.reason.trim().to_string(), enabled: true });
+            if d.skip_tables.iter().any(|x| x.table == t.table as usize) {
+                return Err(format!("draft.skip_tables 的 table {} 重复。", t.table));
             }
+            d.skip_tables.push(TableSkip { table: t.table as usize, reason: t.reason.trim().to_string(), enabled: t.skip });
         } else {
-            d.problems.push(format!("不排三线表的第 {} 个表格：文档只有 {} 个表格，已去掉", t.table, o.table_list.len()));
+            d.problems.push(format!("不排三线表的第 {} 个表格：文档只有 {} 个表格", t.table, o.table_list.len()));
         }
     }
     for ob in raw.observations {
-        let paragraphs: Vec<usize> = ob.paragraphs.into_iter().filter(|i| *i >= 1 && (*i as usize) <= o.paragraphs.len()).map(|i| i as usize).take(8).collect();
-        if !ob.text.trim().is_empty() {
-            d.observations.push(Observation { text: ob.text.trim().to_string(), paragraphs });
+        if let Some(n) = ob.paragraphs.iter().find(|&&n| n < 1 || n as usize > o.paragraphs.len()) {
+            return Err(format!("draft.observations.paragraphs：文档里没有第 {n} 段。"));
         }
+        if ob.text.trim().is_empty() {
+            return Err("draft.observations.text 不能为空。".into());
+        }
+        let paragraphs = ob.paragraphs.into_iter().map(|i| i as usize).collect();
+        d.observations.push(Observation { text: ob.text.trim().to_string(), paragraphs });
     }
     Ok(d)
 }

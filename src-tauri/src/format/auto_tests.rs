@@ -171,6 +171,251 @@ fn shifted_levels_and_pasted_styles_are_mapped() {
     assert_eq!(d.protect_sections.iter().map(|p| p.section).collect::<Vec<_>>(), [1]);
 }
 
+/// 编号和字之间是制表符的一段
+fn tabbed(style: &str, ppr: &str, rpr: &str, number: &str, text: &str) -> String {
+    let xml = p(style, ppr, rpr, number);
+    xml.replace("</w:t></w:r>", &format!("</w:t></w:r><w:r><w:rPr>{rpr}</w:rPr><w:tab/><w:t>{text}</w:t></w:r>"))
+}
+
+const AUTO_NUMBER: &str = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
+
+/// 在样式表里加一个段落样式（样式 ID 和名字一样）
+fn add_style(pkg: &mut Package, name: &str) {
+    let xml = pkg.get_str("word/styles.xml").unwrap();
+    let style = format!(r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="{name}"><w:name w:val="{name}"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#);
+    pkg.set("word/styles.xml", xml.replace("</w:styles>", &style).into_bytes());
+}
+
+fn auto(paras: &[String]) -> (Outline, Draft, Plan) {
+    plan(&thesis(paras), &assemble("示例", &sample_reqs()))
+}
+
+fn text_at(a: &Option<engine_word::plan::Anchor>) -> Option<String> {
+    a.as_ref().map(|a| a.text.clone())
+}
+
+/// 编号后面是制表符的标题、图题表题、文献（Pith 自己的书目就是「[1]⇥…」）：引擎认段时看不到制表符，两边都要对得上
+#[test]
+fn a_tab_after_the_number_is_recognised() {
+    let (o, d, plan) = auto(&[
+        p("", CENTER, BIG, "摘要"),
+        body(),
+        tabbed("", CENTER, BIG, "第1章", "绪论"),
+        tabbed("", "", BOLD, "1.1", "研究背景"),
+        body(),
+        tabbed("", CENTER, BODY, "表 2.1", "样本构成"),
+        TABLE.into(),
+        tabbed("", CENTER, BIG, "第2章", "方法"),
+        body(),
+        p("", CENTER, BIG, "参考文献"),
+        tabbed("", "", BODY, "[1]", "作者甲. 合成题名[J]. 合成刊名, 2020, 1(1): 1-2."),
+        tabbed("", "", BODY, "[2]", "作者乙. 另一个题名[M]. 某地: 某社, 2021."),
+    ]);
+    assert_eq!(texts(&o, &plan, "heading 1"), ["摘要", "第1章\t绪论", "第2章\t方法", "参考文献"], "{:?}", d.unsure);
+    assert_eq!(texts(&o, &plan, "heading 2"), ["1.1\t研究背景"]);
+    assert_eq!(texts(&o, &plan, "caption"), ["表 2.1\t样本构成"]);
+    assert_eq!(texts(&o, &plan, "bibliography").len(), 2);
+    assert!(d.unsure.is_empty(), "{:?}", d.unsure);
+    // 引擎看到的字没有制表符
+    assert_eq!(plan.rule_for("第1章绪论").as_deref(), Some("heading 1"));
+    assert_eq!(plan.rule_for("[1]作者甲. 合成题名[J]. 合成刊名, 2020, 1(1): 1-2.").as_deref(), Some("bibliography"));
+}
+
+/// 加粗的小点不是标题：一级标题用 Word 自动编号的（编号不在字里）、没编号的、在摘要里的、连着全加粗的
+#[test]
+fn bold_points_are_never_chapters() {
+    let points = |sep: bool| -> Vec<String> {
+        ["1. 数据清洗", "2. 变量构造", "3. 稳健检验"].iter().flat_map(|t| if sep { vec![p("", "", BOLD, t), body()] } else { vec![p("", "", BOLD, t)] }).collect()
+    };
+    let cases: Vec<(&str, Vec<String>, Vec<&str>)> = vec![
+        ("自动编号的一级标题", vec![p("1", AUTO_NUMBER, "", "引言"), body(), p("1", AUTO_NUMBER, "", "研究方法"), body()], vec!["引言", "研究方法"]),
+        ("没编号的一级标题", vec![p("1", "", "", "引言"), body(), p("1", "", "", "研究方法"), body()], vec!["引言", "研究方法"]),
+        ("没样式没编号的一级标题", vec![p("", CENTER, BIG, "引言"), body(), p("", CENTER, BIG, "研究方法"), body()], vec!["引言"]),
+        ("摘要里", vec![p("", CENTER, BIG, "摘要"), body()], vec!["摘要"]),
+        ("加粗的摘要里", vec![p("", "", BOLD, "摘要"), body()], vec!["摘要"]),
+        ("加粗的前言里", vec![p("", "", BOLD, "前言"), body()], vec!["前言"]),
+    ];
+    let chapters = [p("", CENTER, BIG, "1 绪论"), p("", "", BOLD, "1.1 背景"), body(), p("", CENTER, BIG, "2 方法"), body()];
+    for (name, head, want) in cases {
+        for sep in [true, false] {
+            let mut paras = head.clone();
+            paras.extend(points(sep));
+            let tail = head.len() == 2;
+            if tail {
+                paras.extend(chapters.clone());
+            }
+            let (o, d, plan) = auto(&paras);
+            let mut want = want.clone();
+            if tail {
+                want.extend(["1 绪论", "2 方法"]);
+                assert_eq!(texts(&o, &plan, "heading 2"), ["1.1 背景"], "{name}");
+                assert_eq!(text_at(&d.layout.body_start).as_deref(), Some(if name.contains("前言") { "前言" } else { "1 绪论" }), "{name}");
+            }
+            assert_eq!(texts(&o, &plan, "heading 1"), want, "{name} {sep}：{:?}", d.unsure);
+            assert!(d.unsure.iter().any(|u| u.text.contains("变量构造")), "{name}");
+        }
+    }
+}
+
+/// 章标题只是加粗、和正文一样大：从「1 引言」起、下面接着「1.1」、或和「参考文献」一个样子的才认
+#[test]
+fn chapters_that_are_only_bold_need_a_witness() {
+    let (o, _, plan) = auto(&[p("", "", BOLD, "1 引言"), body(), p("", "", BOLD, "1. 贡献一"), body(), p("", "", BOLD, "2. 贡献二"), body(), p("", "", BOLD, "2 方法"), body()]);
+    let h1 = texts(&o, &plan, "heading 1");
+    assert!(h1.contains(&"1 引言".into()) && !h1.iter().any(|t| t.contains("贡献")), "{h1:?}");
+    let (o, _, plan) = auto(&[p("", "", BOLD, "一、问题的提出"), body(), p("", "", BOLD, "二、研究方法"), body(), p("", "", BOLD, "参考文献"), p("", "", BODY, "[1] 作者甲. 合成题名[J]. 合成刊名, 2020.")]);
+    assert_eq!(texts(&o, &plan, "heading 1"), ["一、问题的提出", "二、研究方法", "参考文献"]);
+    let (o, _, plan) = auto(&[p("", "", BOLD, "1 研究背景"), p("", "", BOLD, "1.1 现状"), body(), p("", "", BOLD, "2 数据"), body()]);
+    assert_eq!(texts(&o, &plan, "heading 1"), ["1 研究背景", "2 数据"]);
+    assert_eq!(texts(&o, &plan, "heading 2"), ["1.1 现状"]);
+    let (o, d, plan) = auto(&[body(), p("", "", BOLD, "1. 准备材料"), body(), p("", "", BOLD, "2. 清洗数据"), body()]);
+    assert!(texts(&o, &plan, "heading 1").is_empty());
+    assert_eq!(d.unsure.len(), 2);
+}
+
+/// 「第1章」下面加粗的「一、」：每章都从头数的是节，只在一章里出现的多半是小点
+#[test]
+fn bold_sections_repeat_in_every_chapter() {
+    let points = || vec![p("", "", BOLD, "一、甲"), body(), p("", "", BOLD, "二、乙"), body()];
+    let chapter = |t: &str| p("", CENTER, BIG, t);
+    let mut paras = vec![chapter("第一章 绪论")];
+    paras.extend(points());
+    paras.extend([chapter("第二章 方法"), body()]);
+    let (o, d, plan) = auto(&paras);
+    assert!(texts(&o, &plan, "heading 2").is_empty());
+    assert!(d.unsure.iter().any(|u| u.text == "一、甲"));
+    paras.extend([p("", "", BOLD, "一、丙"), body(), p("", "", BOLD, "二、丁"), body()]);
+    let (o, _, plan) = auto(&paras);
+    assert_eq!(texts(&o, &plan, "heading 2"), ["一、甲", "二、乙", "一、丙", "二、丁"]);
+}
+
+/// 一两处别的编号混进来，不影响全篇的标题
+#[test]
+fn a_stray_number_does_not_break_the_levels() {
+    let arabic = |stray: &[&str]| {
+        let mut v = vec![p("", CENTER, BIG, "1 引言"), p("", "", BOLD, "1.1 背景"), body()];
+        v.extend(stray.iter().flat_map(|t| [p("", "", BOLD, t), body()]));
+        v.extend([p("", "", BOLD, "1.2 问题"), body(), p("", CENTER, BIG, "2 方法"), p("", "", BOLD, "2.1 数据"), body()]);
+        v
+    };
+    for stray in [&["一、核心假设"][..], &["一、核心假设", "二、边界条件"], &["第3章 的内容"]] {
+        let (o, d, plan) = auto(&arabic(stray));
+        assert_eq!(texts(&o, &plan, "heading 1"), ["1 引言", "2 方法"], "{stray:?} {:?}", d.unsure);
+        assert_eq!(texts(&o, &plan, "heading 2"), ["1.1 背景", "1.2 问题", "2.1 数据"]);
+        assert_eq!(text_at(&d.layout.body_start).as_deref(), Some("1 引言"));
+        assert!(d.unsure.iter().any(|u| u.text.chars().take(3).eq(stray[0].chars().take(3))), "{:?}", d.unsure);
+    }
+    let (o, d, plan) = auto(&[
+        p("", CENTER, BIG, "一、绪论"), p("", "", BOLD, "（一）研究背景"), body(), p("", "", BOLD, "3.5 万人参与调查"), body(), p("", "", BOLD, "（二）研究问题"), body(),
+        p("", CENTER, BIG, "二、方法"), p("", "", BOLD, "（一）数据"), body(), p("", CENTER, BIG, "三、结论"), body(),
+    ]);
+    assert_eq!(texts(&o, &plan, "heading 1"), ["一、绪论", "二、方法", "三、结论"], "{:?}", d.unsure);
+    assert_eq!(texts(&o, &plan, "heading 2"), ["（一）研究背景", "（二）研究问题", "（一）数据"]);
+    // 章用了标题样式、写「第一章」，节没用样式
+    let (o, _, plan) = auto(&[p("1", "", "", "第一章 绪论"), p("", "", BIG, "一、背景"), body(), p("", "", BIG, "二、问题"), body(), p("", "", BOLD, "2.5 亿元投入"), body(), p("1", "", "", "第二章 方法"), body()]);
+    assert_eq!(texts(&o, &plan, "heading 2"), ["一、背景", "二、问题"]);
+}
+
+/// 正文从第一章起：后面表格里的「合计⇥100」、放在文末的英文摘要不影响；自动编号的第一章也认
+#[test]
+fn the_body_starts_at_the_first_chapter() {
+    let total = TABLE.replace("<w:t>格子</w:t>", "<w:t>合计</w:t><w:tab/><w:t>100</w:t>");
+    let (_, d, _) = auto(&[
+        p("", CENTER, BIG, "摘要"), body(),
+        p("", CENTER, BIG, "目录"), tabbed("", "", BODY, "1 引言", "1"), tabbed("", "", BODY, "2 方法", "2"),
+        p("", CENTER, BIG, "1 引言"), body(), total, body(), p("", "", BODY, "取值为 1, 2……10"),
+        p("", CENTER, BIG, "2 方法"), body(),
+        p("", CENTER, BIG, "参考文献"), p("", "", BODY, "[1] 作者甲. 合成题名[J]. 合成刊名, 2020."),
+        p("", CENTER, BIG, "Abstract"), body(),
+    ]);
+    assert_eq!((text_at(&d.layout.front_start).as_deref(), text_at(&d.layout.body_start).as_deref()), (Some("摘要"), Some("1 引言")));
+    assert_eq!(d.layout.body_start.unwrap().paragraph, 6);
+
+    let (_, d, _) = auto(&[p("1", "", "", "摘要"), body(), p("1", AUTO_NUMBER, "", "研究背景与意义"), body(), p("1", AUTO_NUMBER, "", "研究方法"), body(), p("1", AUTO_NUMBER, "", "参考文献")]);
+    assert_eq!(text_at(&d.layout.body_start).as_deref(), Some("研究背景与意义"));
+    // 编号写在标题样式里、段落上看不到的
+    let mut pkg = thesis(&[p("1", "", "", "摘要"), body(), p("1", "", "", "研究背景与意义"), body(), p("1", "", "", "研究方法"), body()]);
+    let xml = pkg.get_str("word/styles.xml").unwrap();
+    let at = xml.find(r#"w:styleId="1""#).unwrap();
+    let ppr = at + xml[at..].find("<w:pPr>").unwrap() + "<w:pPr>".len();
+    pkg.set("word/styles.xml", format!("{}{AUTO_NUMBER}{}", &xml[..ppr], &xml[ppr..]).into_bytes());
+    let (_, d, _) = plan(&pkg, &assemble("示例", &sample_reqs()));
+    assert_eq!(text_at(&d.layout.body_start).as_deref(), Some("研究背景与意义"));
+    // 前言在目录前面的是前置部分，在目录后面的是正文
+    let toc = [p("", CENTER, BIG, "目录"), tabbed("", "", BODY, "第1章 绪论", "1")];
+    let preface = [p("", CENTER, BIG, "前言"), body()];
+    let chapter = [p("", CENTER, BIG, "第1章 绪论"), body()];
+    let (_, d, _) = auto(&[&preface[..], &toc, &chapter].concat());
+    assert_eq!(text_at(&d.layout.body_start).as_deref(), Some("第1章 绪论"));
+    let (_, d, _) = auto(&[&toc[..], &preface, &chapter].concat());
+    assert_eq!(text_at(&d.layout.body_start).as_deref(), Some("前言"));
+}
+
+/// 封面、声明里的表格不排三线表；学号、导师都在表格里的也认得出是封面
+#[test]
+fn cover_and_statement_tables_are_left_alone() {
+    let info = TABLE.replace("格子", "学号：20260001");
+    let (_, d, plan) = auto(&[
+        p("", CENTER, r#"<w:sz w:val="44"/>"#, "某某大学"),
+        p("", CENTER, r#"<w:sz w:val="32"/>"#, "一个合成的题目"),
+        info,
+        p("", CENTER, BIG, "摘要"), body(),
+        p("", CENTER, BIG, "1 引言"), body(), TABLE.into(),
+        p("", CENTER, BIG, "原创性声明"), p("", "", BODY, "本人声明所呈交的论文是本人独立完成的。"), TABLE.into(),
+    ]);
+    assert_eq!(text_at(&d.layout.front_start).as_deref(), Some("摘要"));
+    assert_eq!(d.skip_tables.iter().map(|t| t.table).collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(plan.layout.skip_tables, [1, 3]);
+    // 没有摘要、整篇一节的，不因为末尾有声明就整节护住；声明分两页的，从第一页起；后面还有致谢的不从这里断开，写进「其他情况」
+    let end = |more: &[String]| auto(&[&[p("", CENTER, BIG, "1 引言"), body(), p("", CENTER, BIG, "2 方法"), body(), p("", CENTER, BIG, "原创性声明"), body(), p("", CENTER, BIG, "使用授权书"), body()], more].concat()).1;
+    assert_eq!(text_at(&end(&[]).layout.back_start).as_deref(), Some("原创性声明"));
+    assert!(end(&[]).protect_sections.is_empty());
+    let d = end(&[p("", CENTER, BIG, "致谢"), body()]);
+    assert!(d.layout.back_start.is_none() && d.observations.iter().any(|o| o.paragraphs == [5]), "{:?}", d.observations);
+    let (_, d, _) = auto(&[p("", CENTER, BIG, "某某大学"), p("", CENTER, BIG, "硕士论文"), p("", CENTER, BIG, "摘要"), body(), p("", CENTER, BIG, "1 引言"), body()]);
+    assert_eq!(text_at(&d.layout.front_start).as_deref(), Some("摘要"));
+}
+
+/// 参考文献到附录、成果、简历为止；带编号的「6 参考文献」也认
+#[test]
+fn references_end_where_the_next_part_begins() {
+    let entry = || p("", "", BODY, "[1] 作者甲. 合成题名[J]. 合成刊名, 2020, 1(1): 1-2.");
+    for title in ["附录A 调查问卷", "附录1 变量表", "攻读硕士学位期间发表的学术论文", "在学期间研究成果", "个人简历", "作者简介"] {
+        for look in [BIG, BODY] {
+            let (o, _, plan) = auto(&[
+                p("", CENTER, BIG, "1 引言"), body(), p("", CENTER, BIG, "参考文献"), entry(),
+                p("", "", look, title), p("", "", BODY, "1. 您的年龄是多少，请在下面填写"), p("", "", BODY, "2020 年在某大学学习，参加过一些合成的研究项目，写过一些合成的报告。"),
+            ]);
+            assert_eq!(texts(&o, &plan, "bibliography").len(), 1, "{title}");
+        }
+    }
+    // 换了一节、又不像文献的，也到此为止
+    let (o, _, plan) = auto(&[p("", CENTER, BIG, "1 引言"), body(), p("", CENTER, BIG, "参考文献"), entry(), SECT.into(), p("", "", BODY, "2020 年在某大学学习，参加过一些合成的研究项目，写过一些合成的报告。")]);
+    assert_eq!(texts(&o, &plan, "bibliography").len(), 1);
+    for (one, last) in [("1 引言", "2 参考文献"), ("第1章 引言", "第2章 参考文献"), ("一、引言", "二、参考文献"), ("1 引言", "参考文献（References）")] {
+        let (o, d, plan) = auto(&[p("", CENTER, BIG, one), body(), p("", CENTER, BIG, last), entry()]);
+        assert_eq!(texts(&o, &plan, "heading 1"), [one, last], "{:?}", d.unsure);
+        assert_eq!(texts(&o, &plan, "bibliography").len(), 1, "{last}");
+        assert_eq!(text_at(&d.layout.body_start).as_deref(), Some(one));
+    }
+}
+
+/// 名字里带「正文」的不都是正文
+#[test]
+fn styles_named_after_the_body_are_not_all_body() {
+    for (name, want) in [("正文1", true), ("正文文本", true), ("论文正文", true), ("正文标题1", false), ("摘要正文", false), ("表格正文", false), ("脚注正文", false), ("参考文献正文", false), ("引文正文", false)] {
+        let mut pkg = thesis(&[p("", CENTER, BIG, "1 引言"), body(), p(name, "", "", LONG)]);
+        add_style(&mut pkg, name);
+        let (_, _, plan) = plan(&pkg, &assemble("示例", &sample_reqs()));
+        assert_eq!(plan.style_map.contains_key(name), want, "{name}");
+    }
+    // 表格里也用的不动
+    let mut pkg = thesis(&[p("", CENTER, BIG, "1 引言"), body(), p("正文1", "", "", LONG), TABLE.replace("<w:p><w:r><w:t>格子</w:t></w:r></w:p>", &p("正文1", "", "", "格子"))]);
+    add_style(&mut pkg, "正文1");
+    let (_, d, plan) = plan(&pkg, &assemble("示例", &sample_reqs()));
+    assert!(plan.style_map.is_empty() && d.observations.iter().any(|o| o.text.contains("正文1")), "{:?}", d.observations);
+}
+
 /// 已经用好样式的论文：不多动，分区认得出
 #[test]
 fn a_well_styled_thesis_keeps_its_styles() {
@@ -269,4 +514,87 @@ fn a_draft_from_the_model_overrides_the_automatic_one() {
     assert!(merged.layout.back_start.is_none() && merged.layout.duplex);
     let bad = serde_json::json!({ "layout": { "front_start": body.unwrap().paragraph + 5 } });
     assert!(super::planner::overlay(base, &bad, &o, st).unwrap_err().contains("接不上"));
+}
+
+/// 有一项无效就整份退回、说清哪一项；保护的分节在程序认的上面增减；样式映射到自己是「不动」
+#[test]
+fn a_draft_adds_to_the_automatic_protection_and_is_refused_when_wrong() {
+    let mut paras = vec![SECT.to_string()];
+    paras.insert(0, p("", CENTER, BIG, "某某大学硕士论文"));
+    paras.extend([p("", CENTER, BIG, "摘要"), body(), p("", CENTER, BIG, "1 引言"), body(), p("a", "", "", LONG), TABLE.into(), SECT.into(), p("", CENTER, BIG, "2 方法"), body()]);
+    let mut pkg = thesis(&paras);
+    add_style(&mut pkg, "正文1");
+    let xml = pkg.get_str("word/document.xml").unwrap().replace(r#"w:pStyle w:val="a""#, r#"w:pStyle w:val="正文1""#);
+    pkg.set("word/document.xml", xml.into_bytes());
+    let assembled = assemble("示例", &sample_reqs());
+    let (o, base, _) = plan(&pkg, &assembled);
+    let over = |v: serde_json::Value| super::planner::overlay(base.clone(), &v, &o, &assembled.spec.structure);
+    let sections = |d: &Draft| d.to_plan("").unwrap().protect_sections;
+    assert_eq!(sections(&base), [1]);
+    assert_eq!(sections(&over(serde_json::json!({ "protect_sections": [{ "section": 3 }] })).unwrap()), [1, 3]);
+    assert!(sections(&over(serde_json::json!({ "protect_sections": [{ "section": 1, "protect": false }] })).unwrap()).is_empty());
+    let skipped = |v: serde_json::Value| over(v).unwrap().to_plan("").unwrap().layout.skip_tables;
+    assert_eq!(skipped(serde_json::json!({ "skip_tables": [{ "table": 1 }] })), [1]);
+    assert!(skipped(serde_json::json!({ "skip_tables": [{ "table": 1, "skip": false }] })).is_empty());
+
+    assert!(base.style_map.iter().any(|m| m.from == "正文1"));
+    assert!(over(serde_json::json!({ "style_map": [{ "from": "正文1", "to": "正文1" }] })).unwrap().style_map.is_empty());
+
+    for (bad, word) in [
+        (serde_json::json!({ "protect_sections": [{ "section": 99 }] }), "99"),
+        (serde_json::json!({ "layout": { "body_start": 999 } }), "999"),
+        (serde_json::json!({ "skip_tables": [{ "table": 7 }] }), "7"),
+        (serde_json::json!({ "style_map": [{ "from": "没有这个", "to": "body" }] }), "没有这个"),
+    ] {
+        let e = over(bad).unwrap_err();
+        assert!(e.contains(word) && !e.contains("已去掉"), "{e}");
+    }
+}
+
+#[test]
+fn a_trailing_abstract_cannot_be_the_cover_boundary() {
+    let (o, d, plan) = auto(&[p("", CENTER, BIG, "1 引言"), body(), p("", CENTER, BIG, "2 方法"), body(), p("", CENTER, BIG, "Abstract"), body()]);
+    assert_eq!(text_at(&d.layout.body_start).as_deref(), Some("1 引言"));
+    assert!(d.layout.front_start.is_none());
+    assert_eq!(texts(&o, &plan, "heading 1"), ["1 引言", "2 方法", "Abstract"]);
+}
+
+#[test]
+fn a_statement_does_not_swallow_an_unstyled_appendix_or_a_single_section() {
+    let (_, d, _) = auto(&[body(), body(), p("", CENTER, BIG, "原创性声明"), body(), TABLE.into(), p("", "", BODY, "附录A 问卷"), TABLE.into()]);
+    assert!(d.protect_sections.is_empty());
+    assert_eq!(d.skip_tables.iter().map(|t| t.table).collect::<Vec<_>>(), [1]);
+    assert!(d.layout.back_start.is_none());
+}
+
+#[test]
+fn bold_lists_do_not_borrow_evidence_from_other_headings() {
+    for first in [p("", CENTER, BIG, "摘要"), p("1", AUTO_NUMBER, "", "引言"), body()] {
+        let (o, d, plan) = auto(&[first, body(), p("", "", BOLD, "1. 数据清洗"), body(), p("", "", BOLD, "2. 编码"), body(), p("", "", BOLD, "参考文献")]);
+        assert!(!texts(&o, &plan, "heading 1").iter().any(|t| t.contains("数据清洗")), "{:?}", d.unsure);
+        assert!(d.unsure.iter().any(|u| u.text.contains("数据清洗")));
+    }
+}
+
+#[test]
+fn two_decimals_do_not_cancel_chinese_chapters() {
+    let (o, _, plan) = auto(&[p("", CENTER, BIG, "一、绪论"), body(), p("", "", BOLD, "1.1 万人参与"), body(), p("", "", BOLD, "3.5 万人报名"), body(), p("", CENTER, BIG, "二、方法"), body()]);
+    assert_eq!(texts(&o, &plan, "heading 1"), ["一、绪论", "二、方法"]);
+    assert!(texts(&o, &plan, "heading 2").is_empty());
+}
+
+#[test]
+fn invalid_layout_cannot_remove_a_boundary() {
+    let pkg = unstyled();
+    let assembled = assemble("示例", &sample_reqs());
+    let (o, base, _) = plan(&pkg, &assembled);
+    for bad in [
+        serde_json::json!({"layout":{"body_start":-1}}),
+        serde_json::json!({"layout":{"toc_at":-1}}),
+        serde_json::json!({"layout":{"total_labels":["合计", " "]}}),
+        serde_json::json!({"observations":[{"text":"核对","paragraphs":[999]}]}),
+        serde_json::json!({"protect_sections":[{"section":1,"protect":false},{"section":1}]}),
+    ] {
+        assert!(super::planner::overlay(base.clone(), &bad, &o, &assembled.spec.structure).is_err(), "{bad}");
+    }
 }

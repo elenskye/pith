@@ -38,18 +38,24 @@ title: 照规范排版
 {"thesis":"ATT-1","spec":"学校规范","draft":{"paragraph_rules":[{"pattern":"^2\\.3 数据来源$","style":"heading2"}]}}
 ```
 
-`draft` 只写要改的，没写的照程序认的。分区认错时写 `layout` 的 `front_start`、`body_start`、`back_start`（段号，不要的写 0）。不该排的表格写 `skip_tables`，不该排的公式写 `layout.skip_equations`。
+`draft` 只写要改的，没写的照程序认的；有一项对不上论文（没有这一节、这个表、这个样式）就整份退回，说清是哪一项。
+
+- 分区认错：`layout` 的 `front_start`、`body_start`、`back_start`（段号，不要的写 0）。
+- 整节不该动的（封面、声明）：`protect_sections` 写 `{"section":5}`，加在程序认的上面；程序护错了的写 `{"section":1,"protect":false}`。
+- 不该排三线表的表格：`skip_tables` 写 `{"table":3}`，封面和声明里的程序已经跳过；要排的写 `{"table":3,"skip":false}`。
+- 程序归错了的样式：`style_map` 的 `to` 写成和 `from` 一样，这个样式就不动。
+- 不该排的公式：`layout.skip_equations`。
 
 ## 什么时候走三步
 
 论文结构很乱、站主想先看清楚哪些段会变，或一步排完的结果大面积认错时：
 
 1. `pith_format_plan` 的 `action="read"` 看结构、样式和段首片段，拿不准的带 `paragraphs` 看全文。
-2. 写 `draft`，带 read 返回的 `sha256` 调 `action="save"`，核对 `dropped` 和命中预览，有问题改完重存。
+2. 写 `draft`，带 read 返回的 `sha256` 调 `action="save"`，核对命中预览，有问题改完重存。
    - `style_map` 的 `from` 照抄样式名，只修整体错位的角色。
    - `paragraph_rules` 按去掉首尾空白的文字匹配，用 Rust 正则（没有前后查找和反向引用），行首写 `^`，用 `max_chars` 排除正文长句。页眉、脚注里同样的字也会命中。
    - `protect_sections` 只保护整节都是封面、题名页或声明的分节；混有正文的写进 `observations`。
-   - 参考文献、附录、致谢仍属正文；`back_start` 是该关掉页眉的后置起点（如原创性声明）。
+   - 参考文献、附录、致谢仍属正文；`back_start` 是该关掉页眉的后置起点（如原创性声明），那里起的声明页不动，致谢、附录照排。
 3. `pith_format_apply {plan}`。论文或规范改过会退回，重新出计划。
 
 ## 看报告

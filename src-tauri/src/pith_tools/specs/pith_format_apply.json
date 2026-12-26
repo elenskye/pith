@@ -3,7 +3,7 @@
   "title": "应用排版",
   "summary": "照核对过的计划排出论文副本",
   "description": "照存好的规范把论文排成一份副本并独立校验，通过后在论文旁写出新文件和报告。给 thesis 和 spec 一步排完；也可以只给 pith_format_plan 存好的 plan。",
-  "details": "一步排完时程序自己认标题、图题表题、参考文献、封面和分区；拿不准的不动，列在 unsure（段号、开头几个字、原因）。extra 是只对这一次有效的设置 [{target,prop,value}]，写法同规范的 settings，盖过规范、不写回去。draft 格式同 pith_format_plan 的 draft，只写要改的，盖过程序认的。例：{\"thesis\":\"Projects/论文.docx\",\"spec\":\"学校规范\",\"extra\":[{\"target\":\"heading1\",\"prop\":\"size\",\"value\":\"二号\"}],\"draft\":{\"paragraph_rules\":[{\"pattern\":\"^2\\\\.3 数据$\",\"style\":\"heading2\"}]}}。thesis 的写法同 pith_format_plan。\n只改副本、不改原稿、不覆盖已有文件。论文、规范或路径权限在出计划后变化时退回。新文件写在论文旁边；论文是入库原件、Studio 的 Sources/ 或 Library/ 里的文件、或附进对话的项目外文件时写进 Studio/Projects/Formatted/。独立保真校验不通过不会写出文件。",
+  "details": "一步排完时程序自己认标题、图题表题、参考文献、封面和分区；拿不准的不动，列在 unsure（段号、开头几个字、原因）。extra 是只对这一次有效的设置 [{target,prop,value}]，写法同规范的 settings，盖过规范、不写回去。draft 格式同 pith_format_plan 的 draft，只写要改的，盖过程序认的；protect_sections、skip_tables 在程序认的上面增减，取消写 {section,protect:false}、{table,skip:false}；有一项对不上论文就整份退回。例：{\"thesis\":\"Projects/论文.docx\",\"spec\":\"学校规范\",\"extra\":[{\"target\":\"heading1\",\"prop\":\"size\",\"value\":\"二号\"}],\"draft\":{\"paragraph_rules\":[{\"pattern\":\"^2\\\\.3 数据$\",\"style\":\"heading2\"}]}}。thesis 的写法同 pith_format_plan。\n只改副本、不改原稿、不覆盖已有文件。论文、规范或路径权限在出计划后变化时退回。新文件写在论文旁边；论文是入库原件、Studio 的 Sources/ 或 Library/ 里的文件、或附进对话的项目外文件时写进 Studio/Projects/Formatted/。独立保真校验不通过不会写出文件。",
   "params": {
     "type": "object",
     "properties": {

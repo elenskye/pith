@@ -331,6 +331,14 @@ mod tests {
         }
         assert!(check.contains(r#"f(0) = "K""#) && check.contains("PithMain.PithCheckChosen"));
         let copy = body("Public Sub PithFinalCopy(");
+        let format = body("Public Sub PithFormatChosen(");
+        assert!(format.contains(r#"f(0) = "O""#) && format.contains(r#"{""cmd"":""open"",""id"":" & J(copyId)"#));
+        // 云端的、不是 .docx 的，在问要不要保存之前就说清；扩展名看全名（Mac 上藏起扩展名时 Name 不带它）
+        for sub in [copy, format] {
+            let save = sub.find("ActiveDocument.Save\n").unwrap();
+            assert!(sub.find("If InCloud() Then").unwrap() < save && sub.find("(ActiveDocument.FullName").unwrap() < save);
+            assert!(!sub.contains("ActiveDocument.Name"));
+        }
         assert!(copy.contains(r#"""path"":"#) && copy.contains(r#"f(0) = "F""#));
         // 副本由宏收到编号以后另发一条命令打开
         assert!(copy.find(r#"copyId = U(f(2))"#).unwrap() < copy.find(r#"{""cmd"":""open"",""id"":" & J(copyId)"#).unwrap());

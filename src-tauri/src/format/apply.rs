@@ -71,8 +71,17 @@ pub(super) fn output_directory(root: &Path, relative: &Path, create: bool) -> Re
     Ok(dir)
 }
 
+/// 文件名最多这么多字节（macOS）
+const NAME_BYTES: usize = 255;
+
+/// 开头最多 `max` 字节，断在字的边界
+fn cut_bytes(s: &str, max: usize) -> &str {
+    let end = (0..=max.min(s.len())).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+    s[..end].trim_end()
+}
+
 fn create_unique_output(thesis: &Path, dir: &File, out_bytes: &[u8], md: &str) -> Result<(PathBuf, PathBuf), String> {
-    let stem = thesis.file_stem().map(|s| s.to_string_lossy()).unwrap_or("文档".into());
+    let base = thesis.file_stem().map(|s| s.to_string_lossy()).unwrap_or("文档".into());
     let original = thesis.file_name().unwrap_or_default().to_string_lossy();
     let fd = dir.as_raw_fd();
     let create = |name: &CString| {
@@ -80,7 +89,8 @@ fn create_unique_output(thesis: &Path, dir: &File, out_bytes: &[u8], md: &str) -
         if file < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { File::from_raw_fd(file) }) }
     };
     for n in 1.. {
-        let stem = if n == 1 { format!("{stem}（Pith 排版）") } else { format!("{stem}（Pith 排版 {n}）") };
+        let tail = if n == 1 { "（Pith 排版）".to_string() } else { format!("（Pith 排版 {n}）") };
+        let stem = format!("{}{tail}", cut_bytes(&base, NAME_BYTES - tail.len() - " 报告.md".len()));
         let doc = format!("{stem}.docx");
         let report = format!("{stem} 报告.md");
         let doc_name = CString::new(doc.as_bytes()).map_err(|_| "输出文件名不合规。")?;
@@ -187,7 +197,7 @@ fn run_checks(reqs: &[Requirement], after: &Package, o: &outline::Outline) -> Re
             Some(c) => {
                 // 全文字数照 Word 的算法逐字数，要看整个包；别的项和 `checks::run` 一样
                 let out = checks::run_in(after, o, c.kind, c.min, c.max).map_err(|e| e.to_string())?;
-                let counted = matches!(c.kind, checks::Kind::AbstractZhChars | checks::Kind::ReferencesCount | checks::Kind::WordCount);
+                let counted = matches!(c.kind, checks::Kind::AbstractZhChars | checks::Kind::KeywordsCount | checks::Kind::ReferencesCount | checks::Kind::WordCount);
                 let (ok, detail) = if counted && c.min.is_none() && c.max.is_none() && out.ok.is_some() {
                     (None, format!("{}。未指定数值范围，统计仅供核对。", out.detail))
                 } else {
@@ -258,19 +268,32 @@ pub struct Job<'a> {
     pub bytes: &'a [u8],
 }
 
-/// 引擎还接不上的两样：说清楚关哪一条，不排一半
-fn check_supported(assembled: &extract::Assembled) -> Result<(), String> {
+/// 引擎还接不上的
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unsupported {
+    Toc,
+    MirrorMargins,
+}
+
+/// 规范里有没有引擎还接不上的：是哪一样、哪几条要求
+pub fn unsupported(assembled: &extract::Assembled) -> Option<(Unsupported, Vec<String>)> {
     let by = |target: &str, prop: Option<&str>| {
-        let ids: BTreeSet<&str> = assembled.lines.iter().filter(|l| l.target == target && prop.is_none_or(|p| l.prop == p)).filter_map(|l| l.requirement.as_deref()).collect();
-        ids.into_iter().collect::<Vec<_>>().join("、")
+        let ids: BTreeSet<&String> = assembled.lines.iter().filter(|l| l.target == target && prop.is_none_or(|p| l.prop == p)).filter_map(|l| l.requirement.as_ref()).collect();
+        ids.into_iter().cloned().collect()
     };
     if assembled.spec.structure.toc.is_some() {
-        return Err(format!("目录生成还没有接上排版引擎。先把规范里的 {} 关掉再排，目录在 Word 里插入、更新。", by("toc_build", None)));
+        return Some((Unsupported::Toc, by("toc_build", None)));
     }
-    if assembled.mirror_margins {
-        return Err(format!("双面对称页边距还没有接上排版引擎。先把规范里的 {} 关掉再排，页边距在 Word 的页面设置里改成「对称页边距」。", by("page", Some("mirror_margins"))));
+    assembled.mirror_margins.then(|| (Unsupported::MirrorMargins, by("page", Some("mirror_margins"))))
+}
+
+/// 说清楚关哪一条，不排一半
+fn check_supported(assembled: &extract::Assembled) -> Result<(), String> {
+    match unsupported(assembled) {
+        None => Ok(()),
+        Some((Unsupported::Toc, by)) => Err(format!("目录生成还没有接上排版引擎。先把规范里的 {} 关掉再排，目录在 Word 里插入、更新。", by.join("、"))),
+        Some((Unsupported::MirrorMargins, by)) => Err(format!("双面对称页边距还没有接上排版引擎。先把规范里的 {} 关掉再排，页边距在 Word 的页面设置里改成「对称页边距」。", by.join("、"))),
     }
-    Ok(())
 }
 
 pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) -> Result<ApplyResult, String> {

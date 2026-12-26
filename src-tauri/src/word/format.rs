@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::Studio;
-use crate::format::apply::ApplyResult;
-use crate::format::store;
+use crate::format::apply::{self, ApplyResult, Unsupported};
+use crate::format::{extract, store};
 use crate::format::tools::{self, PathCtx, ToolErr};
 use crate::project::roots;
 
@@ -39,6 +39,19 @@ fn document_path(full_name: &str) -> Option<PathBuf> {
     Some(if other.exists() { other } else { Path::new("/").join(swapped) })
 }
 
+/// 规范里有引擎还接不上的（目录、对称页边距）：说清楚是哪一条
+fn refusal(studio: &Studio, spec: &str) -> Option<String> {
+    let (saved, _) = store::load_spec(studio, spec).ok()?;
+    let (what, ids) = apply::unsupported(&extract::assemble(&saved.name, &saved.requirements))?;
+    let ids: Vec<String> = ids.into_iter().filter(|id| id.is_ascii()).collect();
+    let rule = if ids.is_empty() { "one rule".to_string() } else { format!("rule {}", ids.join(", ")) };
+    let (asks, by_hand) = match what {
+        Unsupported::Toc => ("a generated table of contents", "add the table of contents in Word"),
+        Unsupported::MirrorMargins => ("mirrored margins for two-sided printing", "set mirrored margins in Word"),
+    };
+    Some(format!("This format asks for {asks} ({rule}), which Pith cannot do yet. Nothing was changed.\n\nAsk Pith in a chat to turn that rule off, format again, then {by_hand}."))
+}
+
 /// 文稿用不了的原因；怎么说由各个命令定
 #[derive(Debug)]
 pub enum Unusable {
@@ -65,6 +78,9 @@ pub fn run(studio: &Studio, data_dir: &Path, home: &Path, spec: &str, full_name:
         return Err("Pith formats .docx files only. Save this document as .docx first.".into());
     }
     let studio = Studio { root: roots::real(&studio.root), ..studio.clone() };
+    if let Some(e) = refusal(&studio, spec) {
+        return Err(e);
+    }
     let resolve = |_: &str| Err(ToolErr::Invalid("Word 里只排正开着的那份。".into()));
     let ctx = PathCtx { studio: &studio, data_dir, resolve: &resolve, studio_only: false, check_write: &|_| Ok(()), in_project: &|_| true };
     let (result, draft) = tools::format_once(&ctx, &path, spec, &[], None).map_err(|e| {
@@ -169,6 +185,24 @@ mod tests {
         assert!(r.plan.issues.is_empty(), "{:?}", r.plan.issues);
         assert!(!r.plan.store.items.is_empty(), "数据部件还在");
         assert!(r.plan.citations.iter().all(|c| !c.changed), "引文的字没有被排版改动");
+    }
+
+    /// 目录、对称页边距还没接上：菜单里点了要说清是哪一条
+    #[test]
+    fn unsupported_rules_are_named() {
+        use crate::format::tests::{sample_reqs, save_reqs};
+        let (dir, studio, data) = make_studio("word-format-unsupported");
+        let thesis = dir.join("a.docx");
+        std::fs::write(&thesis, engine_word::samples::build().write().unwrap()).unwrap();
+        for (name, target, prop, value, words) in [("目录规范", "toc_build", "depth", "2", "table of contents"), ("双面规范", "page", "mirror_margins", "true", "mirrored margins")] {
+            let mut reqs = sample_reqs();
+            let r = reqs.iter_mut().find(|r| r.enabled && !r.settings.is_empty()).unwrap();
+            r.settings.push(extract::Setting { target: target.into(), prop: prop.into(), value: value.into(), error: None });
+            let id = r.id.clone();
+            save_reqs(&studio, name, reqs);
+            let e = run(&studio, &data, &dir.join("home"), name, &thesis.display().to_string()).unwrap_err();
+            assert!(e.is_ascii() && e.contains(words) && e.contains(&format!("(rule {id})")), "{e}");
+        }
     }
 
     #[test]

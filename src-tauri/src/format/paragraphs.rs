@@ -11,8 +11,11 @@
 //!   除非原稿上也有意排过（见下一条）；
 //! - 正文里原稿有意排的段落（题名、署名、封面行）：直接居中、居右、分散对齐，或直接字号比规范正文大一截。
 //!
-//! 引擎自己排的段（编号公式、脚注分隔线，见 [`engine_owned`]）上，对齐、缩进、制表位和空白是引擎写的，
-//! 由引擎的核对管：这里不清、也不报丢失；别的直接格式照常。
+//! - 计划给了「正文之后」的起点时，那里起的声明页（致谢、附录照规范排）；
+//! - 脚注分隔线、接续分隔线的段。
+//!
+//! 引擎自己排的段（编号公式和它的编号，见 [`engine_owned`]；规范要改的脚注分隔线，见 [`Separator`]）上，
+//! 对齐、缩进和删掉的空白是引擎写的，由引擎的核对管：这几样不清、也不报丢失；段距和字照别的段清理、核对。
 //!
 //! 图片和文字在同一段的不按图排（引擎会给它套居中、单倍行距的图片样式），退回原来的样式并列为人工核对。
 //!
@@ -21,17 +24,18 @@
 //! 实在对不上的如实报「未核对」。
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine_word::equation_numbers::{self, Kind};
+use engine_word::equation_numbers::{self, Kind, is_blank, is_leader};
 use engine_word::format::{FIGURE_STYLE, TABLE_NOTE_STYLE, TABLE_TEXT_STYLE};
 use engine_word::outline::{self, Outline, Para};
 use engine_word::package::{Package, story_parts};
 use engine_word::plan::Plan;
-use engine_word::spec::same_font;
+use engine_word::spec::{Structure, same_font};
 use engine_word::verify::{Check, Problem};
 use engine_word::xml::{self, El};
 use engine_word::{NS_M, NS_W};
 use roxmltree::{Document, Node};
 
+use super::auto::{heading_level, statement_pages};
 use super::extract::{Assembled, target_key};
 
 /// 规范属性 → 段落属性里对应的元素和特性
@@ -53,6 +57,8 @@ const RUN_PROPS: &[(&str, &str, &[&str])] = &[
 ];
 
 const PARA_ELEMENTS: &[&str] = &["jc", "spacing", "ind"];
+/// 引擎排编号公式、脚注分隔线时重写的段落属性
+const ENGINE_ELEMENTS: &[&str] = &["jc", "ind"];
 const RUN_ELEMENTS: &[&str] = &["rFonts", "sz", "szCs", "color"];
 /// 引擎给紧跟上级标题的标题写的段前
 const TIGHT: &[&str] = &["before", "beforeLines", "beforeAutospacing"];
@@ -141,7 +147,13 @@ fn para_props<'a, 's>(p: Node<'a, 's>) -> ParaProps<'a, 's> {
 /// `Some(空)`：没有内容的 run，不用管；`None`：对不上。
 /// 先整段逐个比；不一致时按字的位置对（拆开、并起来的 run 都对得上）；整段文字也变了（引擎插了编号等）
 /// 就按 run 的内容找最长公共子序列，原稿里找不到对应的 run 记对不上。
-fn align_runs(old: &[String], new: &[String]) -> Vec<Option<Vec<usize>>> {
+///
+/// `spaced`：引擎在这段里删过空白、手打的点线，加过制表符（编号公式），这些不算文字变了
+fn align_runs(old: &[String], new: &[String], spaced: bool) -> Vec<Option<Vec<usize>>> {
+    if spaced && old.concat() != new.concat() {
+        let trim = |texts: &[String]| texts.iter().map(|t| t.trim_matches(|c| is_blank(c) || is_leader(c)).to_string()).collect::<Vec<_>>();
+        return align_runs(&trim(old), &trim(new), false);
+    }
     if old == new {
         return (0..old.len()).map(|k| Some(vec![k])).collect();
     }
@@ -235,11 +247,13 @@ struct Rules {
     cover_end: usize,
     /// 没给前置部分起点时，正文起点之前都算前置部分
     front_end: usize,
+    /// 声明页的段号
+    statement: BTreeSet<usize>,
     plan: Plan,
 }
 
 impl Rules {
-    fn new(plan: &Plan, assembled: &Assembled) -> Self {
+    fn new(plan: &Plan, assembled: &Assembled, outline: &Outline) -> Self {
         let mut configured: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for line in assembled.lines.iter().filter(|l| l.requirement.is_some()) {
             let prop = if line.prop == "line_spacing_exact" { "line_spacing" } else { line.prop.as_str() };
@@ -260,13 +274,19 @@ impl Rules {
             display_half_points: (body_pt + DISPLAY_SIZE_GAP_PT) * 2.0,
             cover_end,
             front_end,
+            statement: statement_pages(outline, |p| {
+                let style = p.style.to_lowercase();
+                let target = plan.rule_for(&p.text).or_else(|| plan.style_map.get(&style).cloned()).unwrap_or(style);
+                heading_level(&target).is_some()
+            }),
             plan: plan.clone(),
         }
     }
 
-    /// 原稿上有意排过：直接居中、居右、分散对齐（规范没让这个角色这样对齐），或有字的 run 直接字号比规范正文大一截
-    fn deliberate(&self, role: &str, old: &ParaProps<'_, '_>) -> bool {
-        let align = value(old.slots[0], "jc", "val")
+    /// 原稿上有意排过：直接居中、居右、分散对齐（规范没让这个角色这样对齐），或有字的 run 直接字号比规范正文大一截。
+    /// 编号公式（`owned`）的对齐由引擎重写，原来居中不算
+    fn deliberate(&self, role: &str, old: &ParaProps<'_, '_>, owned: bool) -> bool {
+        let align = !owned && value(old.slots[0], "jc", "val")
             .is_some_and(|v| display_align(v) && !self.aligned.get(role).is_some_and(|a| display_align(a)));
         let big = |slot: Option<Node<'_, '_>>| value(slot, "sz", "val").and_then(|v| v.parse::<f64>().ok()).is_some_and(|hp| hp >= self.display_half_points);
         let has_text = old.texts.iter().any(|t| !t.trim().is_empty());
@@ -278,11 +298,11 @@ impl Rules {
         align || sized
     }
 
-    fn guard(&self, para: Option<&Para>, role: &str, old: &ParaProps<'_, '_>) -> Guard {
-        if para.is_some_and(|p| self.plan.is_protected(p.section) || p.index < self.cover_end) {
+    fn guard(&self, para: Option<&Para>, role: &str, old: &ParaProps<'_, '_>, owned: bool) -> Guard {
+        if para.is_some_and(|p| self.plan.is_protected(p.section) || p.index < self.cover_end || self.statement.contains(&p.index)) {
             return Guard::Whole;
         }
-        let deliberate = self.deliberate(role, old);
+        let deliberate = self.deliberate(role, old, owned);
         if para.is_some_and(|p| p.index < self.front_end) {
             // 规范管得到前置部分里的目录和标题（摘要、Abstract 等）；别的（封面、声明、摘要正文）整段不动
             let governed = role == "toc" || role.starts_with("heading");
@@ -315,12 +335,37 @@ impl Rules {
     }
 }
 
+/// 按字符计的缩进，优先于磅值
+const CHARS: [&str; 2] = ["firstLineChars", "hangingChars"];
+
+/// 段落样式 ID（空的是默认段落样式）顺样式链继承到的非 0 字符缩进
+fn char_indents(pkg: &Package) -> Result<BTreeSet<(String, &'static str)>, String> {
+    let xml = pkg.get_str("word/styles.xml").map_err(|e| e.to_string())?;
+    let doc = Document::parse(&xml).map_err(|e| e.to_string())?;
+    let styles: BTreeMap<&str, Node<'_, '_>> = doc.descendants()
+        .filter(|n| n.has_tag_name((NS_W, "style")) && n.attribute((NS_W, "type")) == Some("paragraph"))
+        .filter_map(|n| Some((n.attribute((NS_W, "styleId"))?, n))).collect();
+    let default = styles.iter().find(|(_, n)| matches!(n.attribute((NS_W, "default")), Some("1" | "true" | "on"))).map(|(&id, _)| id);
+    let mut out = BTreeSet::new();
+    for (name, start) in styles.keys().map(|&id| (id, Some(id))).chain([("", default)]) {
+        for attr in CHARS {
+            let chain = std::iter::successors(start.and_then(|id| styles.get(id)), |n| styles.get(value(Some(**n), "basedOn", "val")?)).take(20);
+            if chain.filter_map(|n| value(word(*n, "pPr"), "ind", attr)).next().is_some_and(|v| v != "0") {
+                out.insert((name.to_string(), attr));
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Default)]
 struct Edit {
     /// 图文同段退回的样式：`Some(None)` 去掉 pStyle（默认段落样式），`Some(Some(id))` 换回原来的
     restyle: Option<Option<String>>,
     /// 要去掉的旧覆盖：（输出里的槽位, 元素, 特性）
     clear: Vec<(usize, &'static str, &'static str)>,
+    /// 留下的磅值缩进会被正文新带来的字符缩进盖掉：写明 0 字符
+    zero_chars: Vec<&'static str>,
 }
 
 fn strip(props: &mut El, w: &str, slot: usize, edit: &Edit) {
@@ -366,6 +411,11 @@ fn edit_paras<'a>(el: &mut El, w: &str, m: Option<&str>, edits: &mut impl Iterat
                 None => {}
             }
             strip(ppr, w, 0, edit);
+            if let Some(ind) = ppr.child_mut(&format!("{w}:ind")) {
+                for attr in &edit.zero_chars {
+                    ind.set_attr(&format!("{w}:{attr}"), "0");
+                }
+            }
             if let Some(mark) = ppr.child_mut(&format!("{w}:rPr")) {
                 strip(mark, w, 1, edit);
             }
@@ -391,7 +441,7 @@ pub(super) struct DirectFormatting {
     tight_levels: Vec<u8>,
     /// 规范要排编号公式、改脚注分隔线
     equations: bool,
-    separator: bool,
+    separators: Separators,
     /// 正文里归规范管的非空段落（排了多少处）
     pub styled: usize,
     /// 图片和文字在同一段的段号（正文），不按图处理，列为人工核对
@@ -437,9 +487,27 @@ fn engine_owned(original: &Package, outline: &Outline, plan: &Plan) -> Result<BT
     Ok(targets.iter().filter(|t| t.kind != Kind::Native).flat_map(|t| [t.paragraph - 1, t.number_para - 1]).collect())
 }
 
-/// 脚注分隔线、接续分隔线所在的段
-fn is_separator(p: Node<'_, '_>) -> bool {
-    p.parent().is_some_and(|f| f.has_tag_name((NS_W, "footnote")) && matches!(f.attribute((NS_W, "type")), Some("separator" | "continuationSeparator")))
+/// 规范要引擎改哪几种脚注分隔线
+#[derive(Clone, Copy, Default)]
+struct Separators {
+    main: bool,
+    continuation: bool,
+}
+
+impl Separators {
+    fn new(structure: &Structure) -> Self {
+        let set = structure.footnote_separator.as_ref();
+        Self { main: set.is_some(), continuation: set.is_some_and(|s| s.continuation()) }
+    }
+
+    /// 脚注分隔线、接续分隔线所在的段：`Some(引擎改不改它)`。引擎写的是边框和缩进，去掉的是画线的那个 run
+    fn of(&self, p: Node<'_, '_>) -> Option<bool> {
+        match p.parent().filter(|f| f.has_tag_name((NS_W, "footnote")))?.attribute((NS_W, "type"))? {
+            "separator" => Some(self.main),
+            "continuationSeparator" => Some(self.continuation),
+            _ => None,
+        }
+    }
 }
 
 fn sorted_parts(pkg: &Package) -> Vec<String> {
@@ -453,20 +521,21 @@ fn sorted_parts(pkg: &Package) -> Vec<String> {
 impl DirectFormatting {
     /// `after` 是引擎（总开关关着）排好的包；就地去掉规范规定了的属性上的旧覆盖。
     pub fn apply(original: &Package, after: &mut Package, outline: &Outline, plan: &Plan, assembled: &Assembled) -> Result<Self, String> {
-        let rules = Rules::new(plan, assembled);
+        let rules = Rules::new(plan, assembled, outline);
         let tight_levels = assembled.spec.structure.tight_headings.clone();
         let tight = rules.tight(&tight_levels, after)?;
         let structure = &assembled.spec.structure;
         let equations = structure.equation_numbers == Some(true);
-        let separator = structure.footnote_separator.is_some();
+        let separators = Separators::new(structure);
         let owned = if equations { engine_owned(original, outline, plan)? } else { BTreeSet::new() };
         let (before_names, after_names) = (style_names(original)?, style_names(after)?);
+        let (before_chars, after_chars) = (char_indents(original)?, char_indents(after)?);
         let mut result = Self {
             stories: Vec::new(),
             rules,
             tight_levels,
             equations,
-            separator,
+            separators,
             styled: 0,
             mixed: Vec::new(),
             figure_styles_reverted: 0,
@@ -484,7 +553,7 @@ impl DirectFormatting {
             let rules = &result.rules;
             let mut edits: Vec<Edit> = (0..count).map(|_| Edit::default()).collect();
             for &Pair { old: i, new: at, old_p, new_p } in &pairs {
-                if separator && is_separator(old_p) {
+                if separators.of(old_p).is_some() {
                     continue;
                 }
                 let owned = main && owned.contains(&i);
@@ -505,14 +574,22 @@ impl DirectFormatting {
                     edit.restyle = Some(restore);
                     result.figure_styles_reverted += 1;
                 }
+                // 自己写着磅值缩进、没写字符缩进的段
+                let ind = new.slots[0].and_then(|p| word(p, "ind"));
+                let has = |attr: &str| ind.is_some_and(|n| n.attribute((NS_W, attr)).is_some());
+                if (has("firstLine") || has("hanging")) && !CHARS.iter().any(|a| has(a)) {
+                    let id = |id: Option<&str>| id.unwrap_or_default().to_string();
+                    let (was, now) = (id(pstyle(old.slots[0])), id(edit.restyle.as_ref().map_or(pstyle(new.slots[0]), |r| r.as_deref())));
+                    edit.zero_chars = CHARS.into_iter().filter(|&a| after_chars.contains(&(now.clone(), a)) && !before_chars.contains(&(was.clone(), a))).collect();
+                }
                 let role = role_of(name);
-                match rules.guard(original_para, &role, &old) {
+                match rules.guard(original_para, &role, &old, owned) {
                     Guard::Whole => {
                         edits[at] = edit;
                         continue;
                     }
                     Guard::Kept => {
-                        if main && !owned && rules.configured.contains_key(&role) {
+                        if main && rules.configured.contains_key(&role) {
                             result.kept.push(i + 1);
                         }
                         edits[at] = edit;
@@ -525,8 +602,8 @@ impl DirectFormatting {
                 }
                 let tight_para = main && tight.contains(&(at + 1));
                 // 段落属性和段落标记：只去掉原稿带来、引擎没动过的值
-                for slot in usize::from(owned)..2 {
-                    for (element, attr) in tracked(slot) {
+                for slot in 0..2 {
+                    for (element, attr) in tracked(slot).filter(|(e, _)| !(owned && slot == 0 && ENGINE_ELEMENTS.contains(e))) {
                         let engine_set = slot == 0 && tight_para && element == "spacing" && TIGHT.contains(&attr);
                         let was = value(old.slots[slot], element, attr);
                         if !engine_set && was.is_some() && was == value(new.slots[slot], element, attr) && rules.clearable(&role, slot, element, attr, was) {
@@ -534,8 +611,11 @@ impl DirectFormatting {
                         }
                     }
                 }
+                if edit.clear.iter().any(|c| c.0 == 0 && matches!(c.2, "firstLine" | "hanging")) {
+                    edit.zero_chars.clear();
+                }
                 // run：按文字对齐，输出里的这个 run 对应的原稿 run 都带着同一个值才算旧覆盖
-                let map = align_runs(&old.texts, &new.texts);
+                let map = align_runs(&old.texts, &new.texts, owned);
                 let mut sources = vec![Vec::new(); new.texts.len()];
                 for (k, targets) in map.iter().enumerate() {
                     for &j in targets.iter().flatten() {
@@ -557,7 +637,7 @@ impl DirectFormatting {
                 result.runs_cleaned += runs.len();
                 edits[at] = edit;
             }
-            if edits.iter().any(|e| e.restyle.is_some() || !e.clear.is_empty()) {
+            if edits.iter().any(|e| e.restyle.is_some() || !e.clear.is_empty() || !e.zero_chars.is_empty()) {
                 let mut doc = xml::parse(&after_xml).map_err(|e| e.to_string())?;
                 if let Some(w) = doc.prefix_of(NS_W) {
                     let m = doc.prefix_of(NS_M);
@@ -594,10 +674,10 @@ impl DirectFormatting {
             };
             let main = path == "word/document.xml";
             for &Pair { old: i, new: at, old_p, new_p } in &pairs {
-                if self.separator && is_separator(old_p) {
-                    continue;
-                }
+                let separator = self.separators.of(old_p);
                 let owned = main && owned.contains(&i);
+                // 引擎重写了对齐、缩进的段
+                let rewritten = if owned { ENGINE_ELEMENTS } else if separator == Some(true) { &["ind"][..] } else { &[] };
                 let (old, new) = (para_props(old_p), para_props(new_p));
                 let original_para = main.then(|| outline.paragraphs.get(i)).flatten();
                 let name = style_of(&after_names, pstyle(new.slots[0]));
@@ -614,11 +694,11 @@ impl DirectFormatting {
                     }
                 }
                 let role = role_of(name);
-                let free = rules.guard(original_para, &role, &old) == Guard::None;
+                let free = separator.is_none() && rules.guard(original_para, &role, &old, owned) == Guard::None;
                 let tight_para = main && tight.contains(&(at + 1));
                 let mut compare = |old_slot: usize, new_slot: usize, place: String| {
                     let elements = if old_slot == 0 { PARA_ELEMENTS } else { RUN_ELEMENTS };
-                    for &element in elements {
+                    for &element in elements.iter().filter(|e| !(old_slot == 0 && rewritten.contains(e))) {
                         let Some(old_el) = old.slots[old_slot].and_then(|p| word(p, element)) else { continue };
                         let new_el = new.slots[new_slot].and_then(|p| word(p, element));
                         let mut lost = false;
@@ -642,11 +722,9 @@ impl DirectFormatting {
                         }
                     }
                 };
-                if !owned {
-                    compare(0, 0, String::new());
-                }
+                compare(0, 0, String::new());
                 compare(1, 1, "段落标记".into());
-                let map = align_runs(&old.texts, &new.texts);
+                let map = align_runs(&old.texts, &new.texts, owned);
                 let mut unaligned = false;
                 for (k, targets) in map.iter().enumerate() {
                     let old_slot = k + 2;
@@ -656,11 +734,15 @@ impl DirectFormatting {
                                 compare(old_slot, j + 2, format!("第 {} 个 run ", k + 1));
                             }
                         }
-                        None => unaligned |= old.slots[old_slot].is_some_and(|p| RUN_ELEMENTS.iter().any(|e| word(p, e).is_some())),
+                        None => {
+                            let Some(props) = old.slots[old_slot] else { continue };
+                            // 引擎只删掉画线的 run，分隔段里的其他文字仍要核对。
+                            let removed = separator == Some(true) && props.parent().is_some_and(|r| word(r, "separator").is_some() || word(r, "continuationSeparator").is_some());
+                            unaligned |= !removed && RUN_ELEMENTS.iter().any(|e| word(props, e).is_some());
+                        }
                     }
                 }
-                // 编号公式里引擎删空白、插制表符，那几个 run 对不上是应该的
-                if unaligned && !owned {
+                if unaligned {
                     unchecked.push(if main { format!("¶{}", i + 1) } else { format!("{path} ¶{}", i + 1) });
                 }
             }
@@ -687,14 +769,17 @@ mod tests {
     #[test]
     fn runs_align_by_text_when_counts_differ() {
         // 一样：逐个对
-        assert_eq!(align_runs(&texts(&["甲", "乙"]), &texts(&["甲", "乙"])), vec![Some(vec![0]), Some(vec![1])]);
+        assert_eq!(align_runs(&texts(&["甲", "乙"]), &texts(&["甲", "乙"]), false), vec![Some(vec![0]), Some(vec![1])]);
         // 拆开：原稿一个 run 对到两个
-        assert_eq!(align_runs(&texts(&["甲乙", "丙"]), &texts(&["甲", "乙", "丙"])), vec![Some(vec![0, 1]), Some(vec![2])]);
+        assert_eq!(align_runs(&texts(&["甲乙", "丙"]), &texts(&["甲", "乙", "丙"]), false), vec![Some(vec![0, 1]), Some(vec![2])]);
         // 并起来：两个原稿 run 对到同一个；没内容的 run 不用管
-        assert_eq!(align_runs(&texts(&["甲", "", "乙"]), &texts(&["甲乙"])), vec![Some(vec![0]), Some(vec![]), Some(vec![0])]);
+        assert_eq!(align_runs(&texts(&["甲", "", "乙"]), &texts(&["甲乙"]), false), vec![Some(vec![0]), Some(vec![]), Some(vec![0])]);
         // 引擎插了 run：按内容对，插进来的不算
-        assert_eq!(align_runs(&texts(&["公式", "\t"]), &texts(&["公式", "\t", "（1）"])), vec![Some(vec![0]), Some(vec![1])]);
+        assert_eq!(align_runs(&texts(&["公式", "\t"]), &texts(&["公式", "\t", "（1）"]), false), vec![Some(vec![0]), Some(vec![1])]);
         // 文字改了：对不上
-        assert_eq!(align_runs(&texts(&["甲", "乙"]), &texts(&["甲", "丁"])), vec![Some(vec![0]), None]);
+        assert_eq!(align_runs(&texts(&["甲", "乙"]), &texts(&["甲", "丁"]), false), vec![Some(vec![0]), None]);
+        // 编号公式：引擎删了空白、加了制表符
+        assert_eq!(align_runs(&texts(&["   ", "  （1）"]), &texts(&["\t", "\t", "（1）"]), true), vec![Some(vec![]), Some(vec![2])]);
+        assert_eq!(align_runs(&texts(&["  （1）"]), &texts(&["（1）"]), false), vec![None]);
     }
 }

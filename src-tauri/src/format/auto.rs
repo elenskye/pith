@@ -16,7 +16,7 @@ use regex::Regex;
 use roxmltree::{Document, Node};
 
 use super::extract::Assembled;
-use super::planner::{Draft, LayoutDraft, Observation, Protect, Rule, StyleMapping, Unsure, anchor_at, duplex_default};
+use super::planner::{Draft, LayoutDraft, Observation, Protect, Rule, StyleMapping, TableSkip, Unsure, anchor_at, duplex_default};
 
 /// 标题、题注最多这么多字（不算空白）
 const TITLE_CHARS: usize = 50;
@@ -50,11 +50,14 @@ struct Look {
     /// 有字的 run 全部是黑体
     hei: bool,
     center: bool,
+    /// Word 自动编号（段落上写的，或样式带的）：编号不在字里
+    auto_number: bool,
 }
 
 #[derive(Clone, Default)]
 struct StyleLook {
     parent: Option<String>,
+    auto_number: Option<bool>,
     bold: Option<bool>,
     half_points: Option<f64>,
     font: Option<String>,
@@ -71,6 +74,11 @@ fn val<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
 
 fn flag(rpr: Node<'_, '_>, name: &str) -> Option<bool> {
     word(rpr, name).map(|b| !matches!(b.attribute((NS_W, "val")), Some("0" | "false" | "off" | "none")))
+}
+
+/// 有没有自动编号；`numId` 是 0 的是去掉编号
+fn auto_number(ppr: Node<'_, '_>) -> Option<bool> {
+    word(ppr, "numPr").map(|n| val(n, "numId") != Some("0"))
 }
 
 fn font_of(rpr: Node<'_, '_>) -> Option<String> {
@@ -98,6 +106,7 @@ impl Styles {
             let rpr = word(s, "rPr");
             out.by_id.insert(id.to_string(), StyleLook {
                 parent: val(s, "basedOn").map(str::to_string),
+                auto_number: word(s, "pPr").and_then(auto_number),
                 bold: rpr.and_then(|r| flag(r, "b")),
                 half_points: rpr.and_then(|r| val(r, "sz")).and_then(|v| v.parse().ok()),
                 font: rpr.and_then(font_of),
@@ -168,13 +177,14 @@ fn looks(xml: &str, styles: &Styles) -> Result<Vec<Look>, String> {
         look.bold &= any;
         look.hei &= any;
         look.center = ppr.and_then(|x| val(x, "jc")).map(str::to_string).or_else(|| styles.find(style, |s| s.align.clone())).as_deref() == Some("center");
+        look.auto_number = ppr.and_then(auto_number).or_else(|| styles.find(style, |s| s.auto_number)).unwrap_or(false);
         look
     }).collect())
 }
 
 // ---------- 编号 ----------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Form {
     /// 第1章、第一章
     Chapter,
@@ -249,27 +259,56 @@ struct Scheme {
     cjk: bool,
 }
 
+/// 一种编号在全文里见到的
+#[derive(Default)]
+struct Seen {
+    count: usize,
+    /// 套了标题样式、带大纲级别的
+    styled: usize,
+    /// 没套样式、字号大一截或居中的
+    strong: usize,
+    numbers: BTreeSet<Vec<u32>>,
+}
+
+impl Seen {
+    /// 从头数起、至少两个
+    fn runs(&self) -> bool {
+        self.numbers.len() >= 2 && self.numbers.iter().any(|n| n.last() == Some(&1))
+    }
+}
+
 impl Scheme {
-    fn see(&mut self, n: &Number) {
-        match n.form {
-            Form::Chapter => self.chapter = true,
-            Form::Section => self.section = true,
-            Form::Dotted => self.dotted = true,
-            Form::Cjk => self.cjk = true,
-            Form::Plain | Form::CjkParen => {}
+    /// 正文里碰巧加粗的一两句（「一、核心假设」「3.5 万人参与」）不能定全篇的编号：
+    /// 没套标题样式的要从头数起、不止一个；两套抢同一级时，听套了样式的、样子更像标题的、多得多的那套
+    fn new(seen: &BTreeMap<Form, Seen>) -> Self {
+        let none = Seen::default();
+        let get = |f: Form| seen.get(&f).unwrap_or(&none);
+        let used = |f: Form| get(f).styled > 0 || get(f).runs();
+        let (dotted, plain, cjk, paren) = (get(Form::Dotted), get(Form::Plain), get(Form::Cjk), get(Form::CjkParen));
+        let mut scheme = Scheme { chapter: used(Form::Chapter) || get(Form::Chapter).strong > 0, section: used(Form::Section) || get(Form::Section).strong > 0, dotted: used(Form::Dotted), cjk: used(Form::Cjk) };
+        if scheme.cjk && (scheme.dotted || plain.styled + plain.strong > 0) {
+            let arabic = (dotted.styled + plain.styled, dotted.strong + plain.strong, dotted.count + plain.styled + plain.strong);
+            let chinese = (cjk.styled + paren.styled, cjk.strong + paren.strong, cjk.count + paren.count);
+            let stray = |x: (usize, usize, usize), y: (usize, usize, usize)| x.0 == 0 && (y.0 > 0 || (x.1 == 0 && y.1 >= 2) || x.2 * 3 <= y.2);
+            if stray(chinese, arabic) {
+                scheme.cjk = false;
+            } else if stray(arabic, chinese) {
+                scheme.dotted = false;
+            }
         }
+        scheme
     }
 
     /// 这个编号是第几级标题；`None`：混着用，定不下来
     fn depth(&self, n: &Number) -> Option<usize> {
-        let cjk = || (!self.dotted).then_some(1 + usize::from(self.chapter) + usize::from(self.section));
+        let cjk = (self.cjk && !self.dotted).then_some(1 + usize::from(self.chapter) + usize::from(self.section));
         match n.form {
-            Form::Chapter => Some(1),
-            Form::Section => Some(2),
-            Form::Dotted => Some(n.parts.len()),
+            Form::Chapter => self.chapter.then_some(1),
+            Form::Section => self.section.then_some(2),
+            Form::Dotted => (!self.cjk || self.dotted).then_some(n.parts.len()),
             Form::Plain => (!self.chapter && !self.cjk).then_some(1),
-            Form::Cjk => cjk(),
-            Form::CjkParen => self.cjk.then(|| cjk().map(|d| d + 1)).flatten(),
+            Form::Cjk => cjk,
+            Form::CjkParen => cjk.map(|d| d + 1),
         }
     }
 }
@@ -284,8 +323,16 @@ fn is_contents(key: &str) -> bool {
     matches!(key.to_lowercase().as_str(), "目录" | "目次" | "contents" | "tableofcontents")
 }
 
+/// 「参考文献」，前面可以有编号（「6 参考文献」「第7章 参考文献」），后面可以跟英文
 fn is_references(key: &str) -> bool {
-    matches!(key.to_lowercase().as_str(), "参考文献" | "主要参考文献" | "references" | "bibliography")
+    static RE: OnceLock<Regex> = OnceLock::new();
+    re(&RE, r"(?i)^(?:第[一二三四五六七八九十\d]{1,3}章|[一二三四五六七八九十\d]{1,3}[、.．]?)?(?:(?:主要)?参考文献(?:[（(]?(?:references|bibliography)[)）]?)?|references|bibliography)$").is_match(key)
+}
+
+/// 参考文献后面别的部分的标题：附录 A、攻读学位期间的成果、简历
+fn is_back_title(key: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    key.chars().count() <= TITLE_CHARS && re(&RE, r"^附录(?:[A-Za-zＡ-Ｚａ-ｚ\d一二三四五六七八九十：:]|$)|^(?:攻读.{0,12}学位|在学|在校|在读|在籍).{0,4}期间|^(?:个人|作者)?(?:简历|简介)|^(?:主要)?(?:科研|研究)成果|^(?:已)?发表.{0,8}论文").is_match(key)
 }
 
 fn is_opening(key: &str) -> bool {
@@ -301,23 +348,41 @@ fn is_known_title(key: &str) -> bool {
 /// 原创性声明、版权使用授权书这类的标题
 fn is_statement(key: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
-    key.chars().count() <= 30 && re(&RE, r"(原创性|独创性|诚信|版权|使用授权|授权使用).{0,12}(声明|授权书?|承诺书?|说明)$|^(声明|承诺书|授权书|诚信承诺)$").is_match(key)
+    key.chars().count() <= 30 && re(&RE, r"(原创性?|独创性?|诚信|版权|使用授权|授权使用).{0,12}(声明|授权书?|承诺书?|说明)$|^(?:学位)?(?:论文)?(?:使用)?(?:声明|承诺书|授权书|诚信承诺)$").is_match(key)
 }
 
 /// 封面上才有的字
 fn is_cover_line(key: &str) -> bool {
-    key.chars().count() <= 40 && ["学号", "姓名", "学生：", "指导教师", "导师", "专业：", "学院：", "毕业论文", "学位论文", "毕业设计"].iter().any(|k| key.contains(k))
+    key.chars().count() <= 40 && ["学号", "姓名", "学生：", "指导教师", "导师", "专业：", "学院：", "毕业论文", "学位论文", "毕业设计", "本科论文", "硕士论文", "博士论文"].iter().any(|k| key.contains(k))
 }
 
-fn heading_level(style: &str) -> Option<usize> {
+pub(super) fn heading_level(style: &str) -> Option<usize> {
     style.to_lowercase().strip_prefix("heading ").and_then(|n| n.trim().parse().ok())
 }
 
 fn is_toc(p: &Para) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let style = p.style.to_lowercase();
-    // 手打的目录条目：点线或制表符后面跟着页码
-    style.starts_with("toc ") || style == "table of figures" || re(&RE, r"(?:[.．…·]{2,}|\t)\s*[\dIVXivxⅠ-Ⅻⅰ-ⅻ]+\s*$").is_match(&p.text)
+    // 手打的目录条目：点线或制表符后面跟着页码。表格里的「合计⇥100」、公式不是
+    style.starts_with("toc ") || style == "table of figures"
+        || (!p.in_table && !p.in_textbox && !p.math && p.chars() <= CAPTION_CHARS && re(&RE, r"(?:[.．…·]{2,}|\t)\s*[\dIVXivxⅠ-Ⅻⅰ-ⅻ]+\s*$").is_match(&p.text))
+}
+
+/// 声明页的段（从声明的标题起，到下一个别的标题为止），即使和正文同节也护住。
+/// 致谢、附录照规范排
+pub(super) fn statement_pages(o: &Outline, heading: impl Fn(&Para) -> bool) -> BTreeSet<usize> {
+    let mut inside = false;
+    let mut out = BTreeSet::new();
+    for p in &o.paragraphs {
+        if !p.in_table && !p.in_textbox && !p.is_empty() {
+            let key = squash(&p.text);
+            inside = is_statement(&key) || (inside && !is_known_title(&key) && !is_back_title(&key) && !heading(p));
+        }
+        if inside {
+            out.insert(p.index);
+        }
+    }
+    out
 }
 
 /// 像标题的一行：不长、不是一句话
@@ -348,6 +413,9 @@ struct Auto<'a> {
     protect: Vec<Protect>,
     style_map: Vec<StyleMapping>,
 }
+
+/// 加粗、黑体、居中、字号（半磅）
+type Shape = (bool, bool, bool, i64);
 
 const HEADINGS: [&str; 4] = ["heading 1", "heading 2", "heading 3", "heading 4"];
 
@@ -385,6 +453,17 @@ impl<'a> Auto<'a> {
         l.bold || l.size.is_some_and(|s| s >= self.body_size + BIGGER_PT) || (l.hei && !self.body_hei)
     }
 
+    /// 字号大一截或居中：正文里加粗的小点做不到，章标题常这样
+    fn strong(&self, p: &Para) -> bool {
+        let l = self.look(p);
+        l.center || l.size.is_some_and(|s| s >= self.body_size + BIGGER_PT)
+    }
+
+    fn shape(&self, p: &Para) -> Shape {
+        let l = self.look(p);
+        (l.bold, l.hei, l.center, (l.size.unwrap_or(0.0) * 2.0) as i64)
+    }
+
     fn protected(&self, section: usize) -> bool {
         self.protect.iter().any(|x| x.section == section)
     }
@@ -403,8 +482,18 @@ impl<'a> Auto<'a> {
     /// 摘要从哪段起，前面是不是真的有封面
     fn front(&self) -> Option<(usize, bool)> {
         let at = self.flow().find(|p| is_abstract(&squash(&p.text)))?;
-        let before: Vec<&Para> = self.flow().filter(|p| p.index < at.index).collect();
-        let cover = before.iter().any(|p| p.section < at.section || is_statement(&squash(&p.text)) || is_cover_line(&squash(&p.text))) || before.len() >= 4;
+        let before: Vec<&Para> = self.flow().take_while(|p| p.index < at.index).collect();
+        // 有的论文只在文末附英文摘要，不能把前面的正文当成封面。
+        if before.iter().any(|p| {
+            let key = squash(&p.text);
+            is_opening(&key) || (number_of(&p.text).is_some() && (self.level(p) == Some(1) || self.strong(p)))
+                || (self.level(p) == Some(1) && self.look(p).auto_number && !is_known_title(&key) && !is_contents(&key))
+        }) {
+            return None;
+        }
+        // 学号、导师常排在表格里
+        let labelled = self.o.paragraphs.iter().take(at.index - 1).any(|p| is_statement(&squash(&p.text)) || is_cover_line(&squash(&p.text)));
+        let cover = labelled || before.iter().any(|p| p.section < at.section) || before.len() >= 4;
         // 摘要上面只有论文题目：题目和摘要在同一页，前置部分从题目起
         Some((if cover { at.index } else { before.first().map_or(at.index, |p| p.index) }, cover))
     }
@@ -416,16 +505,18 @@ impl<'a> Auto<'a> {
             let (Some(last), false) = (paras.last(), text.is_empty()) else { continue };
             let title = |p: &&Para| {
                 let key = squash(&p.text);
-                is_known_title(&key) || is_contents(&key) || (heading_level(&p.style).is_some() && !is_statement(&key) && p.chars() > 0)
+                is_known_title(&key) || is_back_title(&key) || is_contents(&key) || (heading_level(&p.style).is_some() && !is_statement(&key) && p.chars() > 0)
             };
-            let statement = text.iter().any(|p| is_statement(&squash(&p.text)));
+            let statement = text.iter().find(|p| !p.in_table).is_some_and(|p| is_statement(&squash(&p.text)));
             let cover = match front {
                 Some((start, true)) => last.index < start,
                 Some(_) => false,
                 // 没有摘要：第一节全是封面上的字才算
                 None => sec.index == 1 && self.o.sections.len() > 1 && !text.iter().any(title) && !text.iter().any(|p| body_like(p) && !p.in_table) && text.iter().filter(|p| is_cover_line(&squash(&p.text))).count() >= 2,
             };
-            if cover || (statement && !text.iter().any(title)) {
+            // 整篇只有一节、没有摘要的，声明和各章在同一节里
+            let chapter = |p: &&Para| (self.stands_out(p) || self.look(p).center) && title_like(p, TITLE_CHARS) && number_of(&p.text).is_some();
+            if cover || (statement && self.o.sections.len() > 1 && !text.iter().any(title) && !text.iter().any(chapter)) {
                 self.protect.push(Protect { section: sec.index, reason: if statement { "声明" } else { "封面" }.into(), enabled: true });
             }
         }
@@ -435,7 +526,7 @@ impl<'a> Auto<'a> {
     fn shift_headings(&mut self, scheme: &Scheme) {
         let used: Vec<(&Para, usize)> = self.flow().filter(|p| !self.protected(p.section)).filter_map(|p| Some((p, heading_level(&p.style)?))).collect();
         let depths: Vec<(&Para, usize, usize)> = used.iter().filter_map(|&(p, level)| {
-            let depth = number_of(&self.look(p).text).and_then(|n| scheme.depth(&n)).or_else(|| is_known_title(&squash(&p.text)).then_some(1))?;
+            let depth = number_of(&p.text).and_then(|n| scheme.depth(&n)).or_else(|| is_known_title(&squash(&p.text)).then_some(1))?;
             Some((p, level, depth))
         }).collect();
         let Some(by) = depths.first().map(|x| x.1.saturating_sub(x.2)) else { return };
@@ -465,7 +556,7 @@ impl<'a> Auto<'a> {
             if uses.is_empty() {
                 continue;
             }
-            let depth = |p: &Para| number_of(&self.look(p).text).and_then(|n| scheme.depth(&n));
+            let depth = |p: &Para| number_of(&p.text).and_then(|n| scheme.depth(&n));
             if uses.iter().all(|p| title_like(p, TITLE_CHARS) && depth(p).is_none_or(|d| d == level)) && s.in_table == 0 {
                 self.style_map.push(StyleMapping { from: s.name.clone(), to: HEADINGS[level - 1].into(), reason: format!("样式的大纲级别是 {level} 级"), enabled: true });
             } else {
@@ -482,23 +573,34 @@ impl<'a> Auto<'a> {
         // 走到哪一章哪一节了：接得上才算
         let mut at: Vec<u32> = Vec::new();
         // 同一级认下来的第一个标题长什么样：后面同级的要一样
-        let mut first_look: BTreeMap<usize, (bool, bool, bool, i64)> = BTreeMap::new();
+        let mut first_look: BTreeMap<usize, Shape> = BTreeMap::new();
         // 接不上的「1.」「一、」后面跟着数下去的是列表，数到碰巧接上章号的那一个也不算
         let mut list: Option<(Form, u32)> = None;
-        // 用了标题样式、带编号的级别：同级的「4. 某某」没用样式，多半是列表
-        let styled: BTreeSet<usize> = flow.iter().filter(|p| number_of(&self.look(p).text).is_some()).filter_map(|p| self.level(p)).collect();
+        // 用了标题样式的级别：同级的「4. 某某」没用样式，多半是列表。不带编号的（论文题目、「摘要」）只有一个时不算
+        let mut styled: BTreeSet<usize> = flow.iter().filter(|p| number_of(&p.text).is_some() || (self.look(p).auto_number && !is_known_title(&squash(&p.text)))).filter_map(|p| self.level(p)).collect();
+        let bare: Vec<usize> = flow.iter().filter(|p| p.index >= start && !is_known_title(&squash(&p.text)) && !is_statement(&squash(&p.text))).filter_map(|p| self.level(p)).collect();
+        styled.extend(bare.iter().copied().filter(|l| bare.iter().filter(|x| *x == l).count() >= 2));
+        let witnesses = self.witnesses(&flow, scheme);
+        let styled_chapter = flow.iter().any(|p| {
+            let key = squash(&p.text);
+            self.level(p) == Some(1) && !is_statement(&key) && !is_abstract(&key) && !is_contents(&key) && !is_references(&key)
+        });
         let mut references = false;
+        let mut in_abstract = false;
         for (i, &p) in flow.iter().enumerate() {
             let key = squash(&p.text);
-            let number = number_of(&self.look(p).text);
+            let number = number_of(&p.text);
             let depth = number.as_ref().and_then(|n| scheme.depth(n));
             if let Some(level) = self.level(p) {
                 if let (Some(n), Some(d)) = (&number, depth) && d == level {
                     advance(&mut at, d, n);
                 }
                 references = is_references(&key) || (references && level > 1);
+                in_abstract = is_abstract(&key);
                 continue;
             }
+            references &= !ends_references(p, &key);
+            in_abstract &= !is_keywords(&key);
             if self.protected(p.section) || p.index < start || p.figure || p.math || self.unsure.contains_key(&p.index) || !title_like(p, TITLE_CHARS) || p.style.eq_ignore_ascii_case("caption") || p.style.eq_ignore_ascii_case("bibliography") {
                 continue;
             }
@@ -507,6 +609,10 @@ impl<'a> Auto<'a> {
                 if self.stands_out(p) || look.center {
                     self.roles.insert(p.index, HEADINGS[0]);
                     references = is_references(&key);
+                    in_abstract = is_abstract(&key);
+                    if let Some(n) = number.as_ref().filter(|_| depth == Some(1)) {
+                        advance(&mut at, 1, n);
+                    }
                 } else {
                     self.doubt(p, "整段就是一级标题的字，但样子和正文一样");
                 }
@@ -529,42 +635,73 @@ impl<'a> Auto<'a> {
                 continue;
             }
             let Some(number) = number else {
-                if look.bold && look.size.is_some_and(|s| s >= self.body_size + BIGGER_PT) && !is_contents(&key) && !is_statement(&key) && caption_start(&look.text).is_none() {
+                if look.bold && look.size.is_some_and(|s| s >= self.body_size + BIGGER_PT) && !is_contents(&key) && !is_statement(&key) && caption_start(&p.text).is_none() {
                     self.doubt(p, "加粗、字号也大，没有编号，看不出是第几级标题");
                 } else if p.numbered && look.bold {
                     self.doubt(p, "加粗的自动编号短句，可能是标题");
                 }
                 continue;
             };
-            // 列表：前后也是同一种编号的短句
-            let listed = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|j| flow.get(j)).any(|q| self.level(q).is_none() && !self.stands_out(q) && number_of(&self.look(q).text).is_some_and(|m| m.form == number.form));
+            let shape = self.shape(p);
+            let loose = matches!(number.form, Form::Plain | Form::Cjk | Form::CjkParen);
+            let n = *number.parts.last().unwrap_or(&0);
+            // 列表：前后也是同一种编号的短句。全加粗的小点挨着数下去、一个样子的也是
+            let listed = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|j| flow.get(j)).any(|q| {
+                self.level(q).is_none()
+                    && number_of(&q.text).is_some_and(|m| m.form == number.form && (!self.stands_out(q) || (loose && self.shape(q) == shape && m.parts.last().is_some_and(|m| m.abs_diff(n) == 1))))
+            });
             let out = self.stands_out(p) || (look.center && depth == Some(1));
             let Some(depth) = depth.filter(|d| *d <= 4) else {
-                if out && !listed {
+                if out {
                     self.doubt(p, "像标题，但编号混着用，看不出是第几级");
                 }
                 continue;
             };
             let follows = follows(&at, depth, &number);
-            let loose = matches!(number.form, Form::Plain | Form::Cjk | Form::CjkParen);
-            let n = *number.parts.last().unwrap_or(&0);
             let counting = loose && list.is_some_and(|(form, last)| form == number.form && n == last + 1);
-            let shape = (look.bold, look.hei, look.center, (look.size.unwrap_or(0.0) * 2.0) as i64);
+            // 只是加粗、和正文一样大的「1.」「一、」，正文里的小点也长这样：要有旁证（下一个带编号的标题就是「1.1」也算）
+            let next = || flow[i + 1..].iter().filter(|q| self.level(q).is_some() || self.stands_out(q)).find_map(|q| number_of(&q.text));
+            let vouched = !loose || self.strong(p) || first_look.contains_key(&depth)
+                || (!in_abstract && (is_opening(&bare_title(&key)) || witnesses.contains(&(depth, number.form, shape))
+                    || (number.form == Form::Plain && next().is_some_and(|m| m.form == Form::Dotted && m.parts == [n, 1]))));
             let same = first_look.get(&depth).is_none_or(|x| *x == shape);
-            if loose && (counting || !follows) {
-                list = Some((number.form, n));
-            }
-            if out && !listed && follows && !counting && same && !(loose && styled.contains(&depth)) {
+            let styled_here = styled.contains(&depth) || (depth == 1 && styled_chapter && !self.strong(p));
+            if out && !listed && follows && !counting && same && vouched && !(loose && styled_here) {
                 first_look.entry(depth).or_insert(shape);
                 self.roles.insert(p.index, HEADINGS[depth - 1]);
                 advance(&mut at, depth, &number);
-            } else if out {
-                self.doubt(p, if listed || counting { "带编号的短句挨在一起，可能是列表" } else if !follows { "像标题，但编号和前面接不上" } else if !same { "像标题，但样子和前面同级的标题不一样" } else { "像标题，但同级的标题都用了标题样式，它没有" });
+                continue;
+            }
+            if loose {
+                list = Some((number.form, n));
+            }
+            if out {
+                self.doubt(p, if listed || counting { "带编号的短句挨在一起，可能是列表" } else if !follows { "像标题，但编号和前面接不上" } else if !same { "像标题，但样子和前面同级的标题不一样" } else if !vouched { "只是加粗，可能是标题，也可能是正文里的小点" } else { "像标题，但同级的标题都用了标题样式，它没有" });
             } else if !listed && follows && matches!(number.form, Form::Chapter | Form::Section | Form::Dotted) {
                 self.doubt(p, "编号像标题，但样子和正文一样");
                 advance(&mut at, depth, &number);
             }
         }
+    }
+
+    /// 只靠加粗、黑体的「1.」「一、」凭什么算标题（级别, 编号写法, 样子）：
+    /// 一级的「一、」，和「参考文献」「致谢」这类标题一个样子，全文又只从头数了一回、没有更像章标题的；再往下的，不止一章里从头数起
+    fn witnesses(&self, flow: &[&Para], scheme: &Scheme) -> BTreeSet<(usize, Form, Shape)> {
+        let titles: BTreeSet<Shape> = flow.iter().filter(|p| is_known_title(&squash(&p.text)) && self.stands_out(p)).map(|p| self.shape(p)).collect();
+        let mut firsts: BTreeMap<(usize, Form, Shape), Vec<usize>> = BTreeMap::new();
+        let mut chapter = 0;
+        let mut strong = false;
+        for p in flow {
+            let number = number_of(&p.text).filter(|_| title_like(p, TITLE_CHARS));
+            let depth = number.as_ref().and_then(|n| scheme.depth(n));
+            let big = self.level(p).is_none() && depth == Some(1) && self.strong(p);
+            strong |= big;
+            chapter += usize::from(big || self.level(p) == Some(1));
+            if let (Some(n), Some(d)) = (number, depth) && n.parts.last() == Some(&1) && self.level(p).is_none() && self.stands_out(p) {
+                firsts.entry((d, n.form, self.shape(p))).or_default().push(chapter);
+            }
+        }
+        firsts.into_iter().filter(|((depth, form, shape), at)| if *depth == 1 { *form == Form::Cjk && !strong && at.len() == 1 && titles.contains(shape) } else { at.iter().collect::<BTreeSet<_>>().len() >= 2 }).map(|x| x.0).collect()
     }
 
     fn captions(&mut self) {
@@ -582,7 +719,7 @@ impl<'a> Auto<'a> {
         };
         let mut found = Vec::new();
         for p in self.flow() {
-            let Some(clean) = caption_start(&self.look(p).text) else { continue };
+            let Some(clean) = caption_start(&p.text) else { continue };
             if self.protected(p.section) || self.level(p).is_some() || p.style.eq_ignore_ascii_case("caption") || p.figure || p.chars() > CAPTION_CHARS || p.text.contains('。') || p.text.trim().ends_with(['，', '；', '：', ':']) {
                 continue;
             }
@@ -590,13 +727,13 @@ impl<'a> Auto<'a> {
             let beside = |q: Option<&Para>| q.is_some_and(|q| q.figure || q.in_table || caption_start(&q.text) == Some(true));
             let beside = beside(near(i, -1)) || beside(near(i, 1));
             let center = self.look(p).center;
-            let talk = is_talk(&self.look(p).text);
+            let talk = is_talk(&p.text);
             found.push((p, center, !talk && if clean { beside || center } else { beside && center }));
         }
         // 同一个编号有居中的，没居中的那段多半是在说这张图
-        let centered: BTreeSet<String> = found.iter().filter(|x| x.1 && x.2).filter_map(|x| caption_number(&self.look(x.0).text)).collect();
+        let centered: BTreeSet<String> = found.iter().filter(|x| x.1 && x.2).filter_map(|x| caption_number(&x.0.text)).collect();
         for (p, center, sure) in found {
-            let sure = sure && (center || caption_number(&self.look(p).text).is_none_or(|n| !centered.contains(&n)));
+            let sure = sure && (center || caption_number(&p.text).is_none_or(|n| !centered.contains(&n)));
             if sure {
                 self.unsure.remove(&p.index);
                 self.roles.insert(p.index, "caption");
@@ -609,14 +746,21 @@ impl<'a> Auto<'a> {
     fn references(&mut self) {
         static ENTRY: OnceLock<Regex> = OnceLock::new();
         static YEAR: OnceLock<Regex> = OnceLock::new();
+        static BRACKET: OnceLock<Regex> = OnceLock::new();
+        let bracket = re(&BRACKET, r"^\s*[\[［【]\s*\d+");
         let entry = re(&ENTRY, r"^\s*(?:[\[［【]\s*\d+\s*[\]］】]|\d{1,3}[.．、]\s*\S)");
         let year = re(&YEAR, r"(?:19|20)\d{2}");
+        let is_entry = |p: &Para| entry.is_match(&p.text) || (year.is_match(&p.text) && (p.numbered || p.chars() >= 20));
         let mut inside = false;
+        let mut section = 0;
         let mut region: Vec<&Para> = Vec::new();
         for p in self.flow() {
+            // 换了一节、又不带文献编号的，是别的部分了
+            inside &= p.section == section || bracket.is_match(&p.text) || p.style.eq_ignore_ascii_case("bibliography");
+            section = p.section;
             if let Some(level) = self.level(p) {
                 inside = is_references(&squash(&p.text)) || (inside && level > 1);
-            } else if is_statement(&squash(&p.text)) || is_known_title(&squash(&p.text)) {
+            } else if is_statement(&squash(&p.text)) || is_known_title(&squash(&p.text)) || ends_references(p, &squash(&p.text)) {
                 inside = false;
             } else if inside && !self.protected(p.section) {
                 region.push(p);
@@ -624,8 +768,7 @@ impl<'a> Auto<'a> {
         }
         let loose: Vec<&Para> = region.into_iter().filter(|p| !p.style.eq_ignore_ascii_case("bibliography")).collect();
         for p in loose {
-            let text = self.look(p).text.clone();
-            if entry.is_match(&text) || (p.numbered && year.is_match(&text)) || (year.is_match(&text) && p.chars() >= 20) {
+            if is_entry(p) {
                 self.unsure.remove(&p.index);
                 self.roles.insert(p.index, "bibliography");
             } else {
@@ -638,8 +781,8 @@ impl<'a> Auto<'a> {
     fn body_styles(&mut self) {
         static BODY: OnceLock<Regex> = OnceLock::new();
         static OTHER: OnceLock<Regex> = OnceLock::new();
-        let body = re(&BODY, r"(?i)^(normal \(web\)|body text.*|plain text|first paragraph|compact|[ps]\d+)$|正文");
-        let other = re(&OTHER, r"(?i)quote|引用|code|代码|note|注|abstract|摘要|title|标题|题|list|列表|toc|目录|header|footer|页眉|页脚|封面|caption|bibliography|文献|date|签名|公式|equation|figure|table|图|表");
+        let body = re(&BODY, r"(?i)^(normal \(web\)|body text.*|plain text|first paragraph|compact|[ps]\d+|(?:论文)?正文(?:文本)?(?:首行)?(?:缩进)?\s*\d*)$");
+        let other = re(&OTHER, r"(?i)quote|引用|引文|code|代码|note|注|abstract|摘要|title|标题|题|list|列表|toc|目录|header|footer|页眉|页脚|封面|caption|bibliography|文献|date|签名|公式|equation|figure|table|图|表");
         let total: usize = self.flow().filter(|p| body_like(p)).map(Para::chars).sum();
         for s in &self.o.styles {
             if s.name.eq_ignore_ascii_case(&self.o.default_style) || s.name.eq_ignore_ascii_case("normal") || heading_level(&s.name).is_some() || self.style_map.iter().any(|m| m.from == s.name) {
@@ -648,33 +791,46 @@ impl<'a> Auto<'a> {
             let uses: Vec<&Para> = self.flow().filter(|p| p.style == s.name && !self.protected(p.section) && !self.roles.contains_key(&p.index)).collect();
             let bodies: Vec<&&Para> = uses.iter().filter(|p| body_like(p)).collect();
             let known = body.is_match(&s.name);
-            if !known && (bodies.is_empty() || other.is_match(&s.name)) {
+            if other.is_match(&s.name) || (!known && bodies.is_empty()) {
                 continue;
             }
             let chars: usize = bodies.iter().map(|p| p.chars()).sum();
             // 名字看不出来的样式：大半是正文、又占了全文不小的一块才算
-            if (known && !uses.is_empty()) || (bodies.len() * 10 >= uses.len() * 6 && chars * 10 >= total * 3) {
+            // 样式一改全文都改，表格里也用着的不动
+            if s.in_table == 0 && ((known && !uses.is_empty()) || (bodies.len() * 10 >= uses.len() * 6 && chars * 10 >= total * 3)) {
                 self.style_map.push(StyleMapping { from: s.name.clone(), to: "normal".into(), reason: "这个样式的段落是正文".into(), enabled: true });
             } else if !uses.is_empty() {
-                self.observations.push(Observation { text: format!("样式「{}」的 {} 段不像标题，也看不出是不是正文，没有动", s.name, uses.len()), paragraphs: uses.iter().take(8).map(|p| p.index).collect() });
+                self.observations.push(Observation { text: if s.in_table > 0 { format!("样式「{}」的 {} 段像正文，表格里也用着，没有动", s.name, uses.len()) } else { format!("样式「{}」的 {} 段不像标题，也看不出是不是正文，没有动", s.name, uses.len()) }, paragraphs: uses.iter().take(8).map(|p| p.index).collect() });
             }
         }
     }
 
+    /// 目录、摘要后面的第一章。找到第一章就停：再往后的「合计⇥100」、文末的英文摘要不算数
     fn body_start(&self, front: Option<(usize, bool)>) -> Option<usize> {
-        // 目录、摘要后面的第一章
-        let from = self.o.paragraphs.iter().filter(|p| is_toc(p) || is_contents(&squash(&p.text)) || is_abstract(&squash(&p.text))).map(|p| p.index).max().unwrap_or(0).max(front.map_or(0, |f| f.0));
-        self.flow().filter(|p| p.index > from && !self.protected(p.section) && self.level(p) == Some(1)).find(|p| {
+        let mut preface = None;
+        for p in self.o.paragraphs.iter().filter(|p| p.index > front.map_or(0, |f| f.0) && !p.in_table && !p.in_textbox) {
             let key = squash(&p.text);
-            !is_statement(&key) && (is_opening(&key) || key == "前言" || number_of(&self.look(p).text).is_some())
-        }).map(|p| p.index)
+            if is_toc(p) || is_contents(&key) || is_abstract(&key) {
+                preface = None;
+                continue;
+            }
+            if p.chars() == 0 || self.level(p) != Some(1) || self.protected(p.section) || is_statement(&key) || is_references(&key) {
+                continue;
+            }
+            if key == "前言" {
+                preface.get_or_insert(p.index);
+            } else if is_opening(&key) || number_of(&p.text).is_some() || (self.look(p).auto_number && !is_known_title(&key)) {
+                return preface.or(Some(p.index));
+            }
+        }
+        preface
     }
 
     fn back_start(&self, body: usize) -> Option<usize> {
         let title = |p: &&Para| is_statement(&squash(&p.text)) && (self.level(p).is_some() || self.stands_out(p) || self.look(p).center);
         let at = self.flow().filter(|p| p.index > body).find(title)?.index;
         // 声明后面还有别的部分（致谢、附录），从这里断开会把那些的页眉也去掉
-        self.flow().filter(|p| p.index > at).all(|p| self.level(p).is_none() || title(&p)).then_some(at)
+        self.flow().filter(|p| p.index > at).all(|p| title(&p) || (self.level(p).is_none() && !is_back_title(&squash(&p.text)) && !is_known_title(&squash(&p.text)))).then_some(at)
     }
 
     /// 把「哪几段是什么」写成按文字认的规则，回头对一遍全文，会认错别处的不写
@@ -696,7 +852,7 @@ impl<'a> Auto<'a> {
                 continue;
             }
             let p = &self.o.paragraphs[n - 1];
-            let one = one_pattern(&self.looks[n - 1].text, role == "bibliography");
+            let one = one_pattern(&p.text, role == "bibliography");
             let whole = Regex::new(&format!("^(?:{one})")).map_err(|e| e.to_string())?;
             let hits: Vec<usize> = self.o.paragraphs.iter().filter(|q| !self.protected(q.section) && whole.is_match(self.looks[q.index - 1].text.trim())).map(|q| q.index).collect();
             // 引擎看到的字和结构里的字都要认得出这一段
@@ -776,6 +932,21 @@ fn one_pattern(text: &str, prefix: bool) -> String {
     s
 }
 
+/// 参考文献到这一段为止：附录、成果、简历这类，不看样子（停早了只是不排）
+fn ends_references(p: &Para, key: &str) -> bool {
+    is_back_title(key) && title_like(p, TITLE_CHARS)
+}
+
+fn is_keywords(key: &str) -> bool {
+    let k = key.to_lowercase();
+    k.starts_with("关键词") || k.starts_with("关键字") || k.starts_with("keyword")
+}
+
+/// 去掉编号的标题
+fn bare_title(key: &str) -> String {
+    key.trim_start_matches(|c: char| c.is_ascii_digit() || "一二三四五六七八九十第章、.．".contains(c)).to_string()
+}
+
 /// 编号接不接得上前面的
 fn follows(at: &[u32], depth: usize, n: &Number) -> bool {
     let last = *n.parts.last().unwrap_or(&0);
@@ -809,15 +980,21 @@ pub fn draft(pkg: &Package, o: &Outline, assembled: &Assembled) -> Result<Draft,
     a.protect_sections(front);
 
     let start = front.map_or(0, |f| f.0);
-    let mut scheme = Scheme::default();
+    let mut seen: BTreeMap<Form, Seen> = BTreeMap::new();
     for p in a.flow().filter(|p| p.index >= start && !a.protected(p.section)) {
-        if (heading_level(&p.style).is_some() || p.outline_level.is_some() || a.stands_out(p) || a.look(p).center)
+        let styled = heading_level(&p.style).is_some() || p.outline_level.is_some();
+        if (styled || a.stands_out(p) || a.look(p).center)
             && title_like(p, TITLE_CHARS)
-            && let Some(n) = number_of(&a.look(p).text)
+            && let Some(n) = number_of(&p.text)
         {
-            scheme.see(&n);
+            let x = seen.entry(n.form).or_default();
+            x.count += 1;
+            x.styled += usize::from(styled);
+            x.strong += usize::from(!styled && a.strong(p));
+            x.numbers.insert(n.parts);
         }
     }
+    let scheme = Scheme::new(&seen);
     a.shift_headings(&scheme);
     a.outline_styles(&scheme);
     a.plain_headings(&scheme, start);
@@ -841,6 +1018,16 @@ pub fn draft(pkg: &Package, o: &Outline, assembled: &Assembled) -> Result<Draft,
     if let Some((f, true)) = front && a.protect.is_empty() {
         a.observations.push(Observation { text: "封面和摘要在同一节里，封面的字没有动，但会跟着正文样式变，排完核对封面".into(), paragraphs: vec![f] });
     }
+    if back.is_none() && let Some(b) = body && let Some(p) = a.flow().find(|p| p.index > b && !a.protected(p.section) && is_statement(&squash(&p.text)) && (a.stands_out(p) || a.look(p).center || a.level(p).is_some())) {
+        a.observations.push(Observation { text: "声明后面还有别的章节，保留原分区，排完核对页眉页码".into(), paragraphs: vec![p.index] });
+    }
+    // 封面、声明里的表格不排三线表
+    let statements = statement_pages(o, |p| a.level(p).is_some());
+    let skip_tables = o.table_list.iter().filter(|t| !a.protected(t.section)).filter_map(|t| {
+        let cover = front.is_some_and(|(f, cover)| cover && t.paragraph < f);
+        let reason = if cover { "封面里的表格" } else if statements.contains(&t.paragraph) { "声明里的表格" } else { return None };
+        Some(TableSkip { table: t.index, reason: reason.into(), enabled: true })
+    }).collect();
     let (duplex, duplex_note) = duplex_default(o, st);
     let toc_at = (st.toc.is_some() && !has_toc(pkg, o)).then(|| anchor(body)).flatten();
     let unsure = a.unsure.iter().filter(|(_, r)| !r.is_empty()).map(|(&n, reason)| Unsure { paragraph: n, text: snippet(&o.paragraphs[n - 1].text, 16), reason: reason.clone() }).collect();
@@ -850,7 +1037,7 @@ pub fn draft(pkg: &Package, o: &Outline, assembled: &Assembled) -> Result<Draft,
         paragraph_rules: rules,
         protect_sections: a.protect,
         layout: LayoutDraft { front_start: anchor(front_start), body_start: anchor(body), back_start: anchor(back), reason: "按摘要、第一章、声明的标题分".into(), duplex, duplex_note, toc_at, ..LayoutDraft::default() },
-        skip_tables: Vec::new(),
+        skip_tables,
         observations: a.observations,
         problems: Vec::new(),
         unsure,

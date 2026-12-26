@@ -132,11 +132,9 @@ impl bridge::Host for AppHost<'_> {
     fn formats(&self) -> Result<Vec<String>, String> {
         format::names(&self.app.state::<AppState>().studio())
     }
-    fn format(&self, spec: &str, path: &str) -> Result<String, String> {
+    fn format(&self, spec: &str, path: &str) -> Result<(String, String), String> {
         let (text, copy) = format::run(&self.app.state::<AppState>().studio(), &self.data_dir(), &crate::project::home(), spec, path)?;
-        // Format 的宏还不带编号：空的那个就是它
-        self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()).insert(String::new(), copy);
-        Ok(text)
+        Ok((text, bridge::Host::hold(self, copy)))
     }
     fn document(&self, full_name: &str) -> Result<std::path::PathBuf, format::Unusable> {
         format::document(&self.app.state::<AppState>().studio().root, &self.data_dir(), &crate::project::home(), full_name)

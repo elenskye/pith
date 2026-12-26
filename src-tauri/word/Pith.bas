@@ -94,7 +94,7 @@ Public Sub PithFormatMenu(ByVal control As Object, ByRef content As Variant)
                 f = Split(lines(i), vbTab)
                 If f(0) = "F" Then
                     n = n + 1
-                    menuXml = menuXml & "<button id=""PithFormat" & i & """ label=""" & XmlAttr(U(f(1))) & """ tag=""" & XmlAttr(U(f(1))) & """ onAction=""PithMain.PithFormatChosen""/>"
+                    menuXml = menuXml & "<button id=""PithFormat" & i & """ label=""" & XmlLabel(U(f(1))) & """ tag=""" & XmlAttr(U(f(1))) & """ onAction=""PithMain.PithFormatChosen""/>"
                 End If
             Next i
             If n = 0 Then menuXml = menuXml & "<button id=""PithFormatNone"" label=""No formats yet"" enabled=""false""/>"
@@ -109,14 +109,19 @@ End Sub
 ' by Pith after the summary: Word does not take new files while a macro is running, and a file
 ' opened by a macro would make Word ask for access to it.
 Public Sub PithFormatChosen(ByVal control As Object)
-    Dim lines As Variant, ok As Boolean, i As Long, f() As String, spec As String, summary As String, msg As String
+    Dim lines As Variant, ok As Boolean, i As Long, f() As String, spec As String, summary As String, copyId As String, msg As String
     If Not HasDocument() Then Exit Sub
     spec = control.Tag
     If ActiveDocument.Path = "" Then
         MsgBox "Save this document as a .docx file first.", vbInformation, APP_TITLE
         Exit Sub
     End If
-    If LCase$(Right$(ActiveDocument.Name, 5)) <> ".docx" Then
+    ' both are checked before asking to save: a refusal must not come after the document was changed
+    If InCloud() Then
+        MsgBox "Pith formats a file on this Mac. Save a copy of this document on this Mac first, then format that copy.", vbInformation, APP_TITLE
+        Exit Sub
+    End If
+    If LCase$(Right$(ActiveDocument.FullName, 5)) <> ".docx" Then
         MsgBox "Pith formats .docx files only. Save this document as .docx first.", vbInformation, APP_TITLE
         Exit Sub
     End If
@@ -124,15 +129,21 @@ Public Sub PithFormatChosen(ByVal control As Object)
     If Not ActiveDocument.Saved Then
         If MsgBox("This document has unsaved changes. Save it now? Pith formats the saved file.", vbOKCancel + vbQuestion, APP_TITLE) <> vbOK Then Exit Sub
         ActiveDocument.Save
+        WaitForSave
+        If Not ActiveDocument.Saved Then
+            MsgBox "This document could not be saved, so it was not formatted.", vbExclamation, APP_TITLE
+            Exit Sub
+        End If
     End If
     lines = BridgeLines("{""cmd"":""format"",""spec"":" & J(spec) & ",""path"":" & J(ActiveDocument.FullName) & "}", ok)
     If Not ok Then Exit Sub
     For i = 1 To UBound(lines)
         f = Split(lines(i), vbTab)
         If f(0) = "M" Then summary = U(f(1))
+        If f(0) = "O" Then copyId = U(f(1))
     Next i
     MsgBox summary, vbInformation, APP_TITLE
-    lines = BridgeLines("{""cmd"":""open""}", ok)
+    lines = BridgeLines("{""cmd"":""open"",""id"":" & J(copyId) & "}", ok)
     Exit Sub
 Failed:
     msg = Err.Description
@@ -219,6 +230,11 @@ Private Function JsonList(ByRef parts() As String, ByVal n As Long) As String
 End Function
 
 ' ---------- document access ----------
+
+' A document opened from OneDrive or SharePoint: its full name is a web address.
+Private Function InCloud() As Boolean
+    InCloud = InStr(ActiveDocument.FullName, "://") > 0
+End Function
 
 Private Function HasDocument() As Boolean
     If Documents.Count = 0 Then
@@ -974,6 +990,15 @@ Public Sub PithFinalCopy()
     On Error GoTo Failed
     If ActiveDocument.Path = "" Then
         MsgBox "Save this document first.", vbInformation, APP_TITLE
+        Exit Sub
+    End If
+    ' both are checked before asking to save: a refusal must not come after the document was changed
+    If InCloud() Then
+        MsgBox "Final Copy needs a file on this Mac. Save a copy of this document on this Mac first.", vbInformation, APP_TITLE
+        Exit Sub
+    End If
+    If Not LCase$(ActiveDocument.FullName) Like "*.do[ct][xm]" Then
+        MsgBox "Final Copy needs a .docx file. Save this document as Word Document (.docx) first.", vbInformation, APP_TITLE
         Exit Sub
     End If
     If Not ActiveDocument.Saved Then
