@@ -45,7 +45,7 @@ pub struct ReaderDoc {
     pub file_sha256: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub struct Annotation {
     pub id: i64,
@@ -367,41 +367,45 @@ fn check_text_len(t: &str) -> Result<(), String> {
 }
 
 const SELECT: &str = "SELECT an.id, an.uid, an.kind, an.page_index, an.page_label, an.position, an.sort_key, an.text, an.comment, an.color,
-                             an.author_name, an.is_external, an.created_at, an.updated_at
-                        FROM annotations an";
+                             an.author_name, an.is_external, an.created_at, an.updated_at, t.name
+                        FROM annotations an LEFT JOIN annotation_tags x ON x.annotation_id=an.id
+                        LEFT JOIN tags t ON t.id=x.tag_id";
 
-fn read_rows(c: &Connection, sql: &str, p: impl rusqlite::Params, editable: bool) -> Result<Vec<Annotation>, String> {
-    let mut st = c.prepare(sql).map_err(err)?;
-    let mut list: Vec<Annotation> = st
-        .query_map(p, |r| {
-            let external: bool = r.get(11)?;
-            Ok(Annotation {
-                id: r.get(0)?,
-                uid: r.get(1)?,
-                kind: r.get(2)?,
-                page_index: r.get(3)?,
-                page_label: r.get(4)?,
-                position: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(Value::Null),
-                sort_key: r.get(6)?,
-                text: r.get(7)?,
-                comment: r.get(8)?,
-                color: r.get(9)?,
+/// 位置先留原文，续读只解本页的位置。
+pub(crate) fn annotation_rows(c: &Connection, attachment_id: i64, editable: Option<bool>, only: Option<i64>) -> Result<Vec<Annotation>, String> {
+    let mut st = c.prepare_cached(&format!("{SELECT} WHERE an.attachment_id = ?1 AND ((?2 IS NULL AND an.deleted_at IS NULL) OR an.id=?2) ORDER BY an.sort_key, an.id, t.name")).map_err(err)?;
+    let mut list = Vec::<Annotation>::new();
+    let mut rows = st.query(rusqlite::params![attachment_id, only]).map_err(err)?;
+    while let Some(r) = rows.next().map_err(err)? {
+        let id = r.get(0).map_err(err)?;
+        if list.last().is_none_or(|a| a.id != id) {
+            let external: bool = r.get(11).map_err(err)?;
+            list.push(Annotation {
+                id,
+                uid: r.get(1).map_err(err)?,
+                kind: r.get(2).map_err(err)?,
+                page_index: r.get(3).map_err(err)?,
+                page_label: r.get(4).map_err(err)?,
+                position: if editable.is_some() {
+                    serde_json::from_str(&r.get::<_, String>(5).map_err(err)?).unwrap_or(Value::Null)
+                } else {
+                    Value::String(r.get(5).map_err(err)?)
+                },
+                sort_key: r.get(6).map_err(err)?,
+                text: r.get(7).map_err(err)?,
+                comment: r.get(8).map_err(err)?,
+                color: r.get(9).map_err(err)?,
                 tags: Vec::new(),
-                author_name: r.get(10)?,
+                author_name: r.get(10).map_err(err)?,
                 is_external: external,
-                editable: editable && !external,
-                created_at: r.get(12)?,
-                updated_at: r.get(13)?,
-            })
-        })
-        .map_err(err)?
-        .collect::<Result<_, _>>()
-        .map_err(err)?;
-    let mut st = c
-        .prepare("SELECT t.name FROM annotation_tags x JOIN tags t ON t.id = x.tag_id WHERE x.annotation_id = ?1 ORDER BY t.name")
-        .map_err(err)?;
-    for a in &mut list {
-        a.tags = st.query_map([a.id], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+                editable: editable == Some(true) && !external,
+                created_at: r.get(12).map_err(err)?,
+                updated_at: r.get(13).map_err(err)?,
+            });
+        }
+        if let Some(tag) = r.get(14).map_err(err)? {
+            list.last_mut().unwrap().tags.push(tag);
+        }
     }
     Ok(list)
 }
@@ -409,7 +413,7 @@ fn read_rows(c: &Connection, sql: &str, p: impl rusqlite::Params, editable: bool
 /// 一个附件的标注（不含已删除的），按页内顺序
 pub fn annotations_list(c: &Connection, attachment_id: i64) -> Result<Vec<Annotation>, String> {
     let editable = trash_reason(c, attachment_id)?.is_none();
-    read_rows(c, &format!("{SELECT} WHERE an.attachment_id = ?1 AND an.deleted_at IS NULL ORDER BY an.sort_key, an.id"), [attachment_id], editable)
+    annotation_rows(c, attachment_id, Some(editable), None)
 }
 
 fn annotation_get(c: &Connection, id: i64) -> Result<Annotation, String> {
@@ -419,7 +423,7 @@ fn annotation_get(c: &Connection, id: i64) -> Result<Annotation, String> {
         .map_err(err)?
         .ok_or("找不到这条标注，可能已被删除")?;
     let editable = trash_reason(c, att)?.is_none();
-    read_rows(c, &format!("{SELECT} WHERE an.id = ?1"), [id], editable)?.pop().ok_or_else(|| "找不到这条标注".into())
+    annotation_rows(c, att, Some(editable), Some(id))?.pop().ok_or_else(|| "找不到这条标注".into())
 }
 
 /// 新建标注。返回新标注与要更新的搜索文档。

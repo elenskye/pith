@@ -201,15 +201,22 @@ pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: V
     Ok(done)
 }
 
-/// 旧的一步对不准标签、作者了：明确作废，不冒险挂错
-pub const OLD_IDS: &str = "这一步是旧版记的，标签或作者对不准了，撤不回。";
+/// 旧记录确认不了关联对象时整步拒绝。
+pub const OLD_IDS: &str = "这一步是旧版记的，对象对不准了，撤不回。";
 
-/// 3.7.0 以前记的一步（标签、作者的编号还会重用）放回去会不会挂错：标签关联行只写着编号，同一步里又没有那个标签的行可核名字；
-/// 作者行现在是别的条目的。带着标签、作者整行的，对不上时 [`apply`] 自己会停
+/// 旧关联的两端都要能认回。整行有 uid；普通编辑可用同一行记下的修改时间核对。
 pub fn ambiguous(c: &Connection, mut changeset: &[u8], refs: &[DocRef]) -> Result<bool, String> {
     use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator as _;
     use rusqlite::hooks::Action;
+    let legacy = !changeset.starts_with(b"[");
     changeset = payload(changeset)?;
+    let mut needed = HashMap::new();
+    if legacy {
+        for (table, id, uid) in identities(c, changeset)? {
+            needed.insert((table, id), uid);
+        }
+    }
+    let stamps = stamps(c)?;
     let input: &mut dyn std::io::Read = &mut changeset;
     let mut rows = ChangesetIter::start_strm(&input).map_err(err)?;
     let (mut linked, mut named) = (HashSet::new(), HashSet::new());
@@ -220,7 +227,23 @@ pub fn ambiguous(c: &Connection, mut changeset: &[u8], refs: &[DocRef]) -> Resul
             Ok(ValueRef::Integer(n)) => Some(n),
             _ => None,
         };
-        match op.table_name() {
+        let table = op.table_name();
+        if let Some(stamp) = stamps.get(table)
+            && let Some(id) = int(stamp.key)
+            && let Some(uid) = needed.remove(&(table.to_owned(), id))
+        {
+            // 导入会沿用原库的创建时间，故还要核本机生成的 ULID。相同毫秒分不清先后。
+            if op.code() == Action::SQLITE_UPDATE {
+                let Ok(ValueRef::Text(time)) = row.new_value(stamp.column) else { return Ok(true) };
+                let Some(ms) = uid.as_deref().and_then(crate::common::uid_millis) else { return Ok(true) };
+                let born = crate::text::iso_from_unix((ms / 1000) as i64, (ms % 1000) as u32);
+                let created: String = c.query_row(&format!("SELECT created_at FROM {table} WHERE id=?1"), [id], |r| r.get(0)).map_err(err)?;
+                if time.len() != born.len() || born.as_bytes() >= time || created.as_bytes() >= time {
+                    return Ok(true);
+                }
+            }
+        }
+        match table {
             "item_tags" | "attachment_tags" | "note_tags" | "annotation_tags" => linked.extend(int(1)),
             "tags" => named.extend(int(0)),
             "creators" if op.code() == Action::SQLITE_UPDATE => {
@@ -232,7 +255,7 @@ pub fn ambiguous(c: &Connection, mut changeset: &[u8], refs: &[DocRef]) -> Resul
             _ => {}
         }
     }
-    Ok(!linked.is_subset(&named))
+    Ok(!needed.is_empty() || !linked.is_subset(&named))
 }
 
 // changeset 只记改过的列。用同一份带身份的记录传给内存、MCP 和对话，旧的仍是原始 SQLite 字节。
@@ -776,6 +799,56 @@ mod tests {
         assert_eq!(edit::item_create(&c, "book", None).unwrap(), b);
         assert!(redo(&c, &mut history).unwrap_err().contains("重做"));
         assert_eq!(n(&c, "SELECT count(*) FROM item_tags"), 1);
+    }
+
+    #[test]
+    fn legacy_links_need_both_endpoints() {
+        let c = crate::db::tests::memory_db();
+        c.execute_batch("
+            INSERT INTO collections(id,uid,name,created_at,updated_at) VALUES(1,'c','集合','','');
+            INSERT INTO attachments(id,uid,kind,created_at,updated_at) VALUES(1,'a','linked_url','','');
+            INSERT INTO notes(id,uid,html,created_at,updated_at) VALUES(1,'n','正文','','');
+            INSERT INTO annotations(id,uid,attachment_id,kind,page_index,position,sort_key,created_at,updated_at)
+                VALUES(1,'h',1,'note',0,'{}','1','','');
+        ").unwrap();
+        for link in ["collection_notes", "collection_attachments", "annotation_tags", "note_tags", "attachment_tags"] {
+            let (_, bytes) = record(&c, |c| {
+                if link.ends_with("_tags") {
+                    c.execute("INSERT INTO tags(name) VALUES(?1)", [link]).map_err(err)?;
+                    c.execute(&format!("INSERT INTO {link} VALUES(1, last_insert_rowid(), 'manual')"), []).map_err(err)?;
+                } else {
+                    c.execute(&format!("INSERT INTO {link} VALUES(1,1)"), []).map_err(err)?;
+                }
+                Ok(())
+            }).unwrap();
+            assert!(ambiguous(&c, payload(&bytes.unwrap()).unwrap(), &[]).unwrap(), "{link}");
+        }
+        let (_, bytes) = record(&c, |c| edit::item_create(c, "book", None)).unwrap();
+        assert!(!ambiguous(&c, payload(&bytes.unwrap()).unwrap(), &[]).unwrap());
+    }
+
+    #[test]
+    fn legacy_edit_with_earlier_identity_can_be_undone() {
+        let c = crate::db::tests::memory_db();
+        let id = edit::item_create(&c, "book", None).unwrap();
+        c.execute("UPDATE items SET uid='01ARZ3NDEKTSV4RRFFQ69G5FAV', created_at='2019-01-01T00:00:00.000Z', updated_at='2020-01-01T00:00:00.000Z'", []).unwrap();
+        let (_, saved) = record(&c, |c| edit::items_set_field(c, &[id], "title", "编辑")).unwrap();
+        let bytes = saved.unwrap();
+        assert!(matches!(revert(&c, &mut History::default(), "old", payload(&bytes).unwrap(), vec![DocRef::item(id)]), Ok(Reverted::Done(_))));
+    }
+
+    #[test]
+    fn legacy_last_tag_cannot_follow_reused_item_id() {
+        let c = crate::db::tests::memory_db();
+        let id = edit::item_create(&c, "book", None).unwrap();
+        edit::tags_add(&c, &[Target::item(id)], "独占").unwrap();
+        let (_, saved) = record(&c, |c| edit::tags_remove(c, &[Target::item(id)], "独占")).unwrap();
+        c.execute("DELETE FROM items WHERE id=?1", [id]).unwrap();
+        assert_eq!(edit::item_create(&c, "book", None).unwrap(), id);
+        let bytes = saved.unwrap();
+        let result = revert(&c, &mut History::default(), "old", payload(&bytes).unwrap(), vec![DocRef::item(id)]);
+        assert!(matches!(result, Err(e) if e == OLD_IDS));
+        assert_eq!(n(&c, "SELECT count(*) FROM item_tags"), 0);
     }
 
     #[test]

@@ -1,5 +1,29 @@
 //! 文本小工具（确定性，无依赖）：去重用的标题规范化、按字符判定语言、日期解析、时间格式、DOI / ISBN、HTML 转纯文本。
 
+/// 自动核对题名：标点、空白不计（各家的引号、连字符、副标题分隔写法不一），两个数字之间的分隔留着（1-2 不是 12）。
+/// 上标、圈码、罗马数字照原样留，不化成普通数字。
+pub(crate) fn title_key(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    let mut out = String::new();
+    let mut gap = false;
+    for c in s.nfc().map(halfwidth) {
+        if !c.is_alphanumeric() {
+            gap = true;
+            continue;
+        }
+        if gap && c.is_numeric() && out.ends_with(char::is_numeric) {
+            out.push(' ');
+        }
+        gap = false;
+        if matches!(c, 'ﬀ'..='ﬆ') {
+            unicode_normalization::char::decompose_compatible(c, |part| out.push(part));
+        } else {
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
 /// 去重用的标题：全角转半角、小写、去掉标点与空白以外的符号、空白合并。中日韩文字原样保留。
 pub fn title_norm(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

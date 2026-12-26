@@ -132,6 +132,9 @@ pub(super) struct CopyFile {
     path: PathBuf,
     dev: u64,
     ino: u64,
+    size: u64,
+    modified: std::time::SystemTime,
+    issued: std::time::Instant,
 }
 
 impl CopyFile {
@@ -141,13 +144,21 @@ impl CopyFile {
         if !meta.is_file() {
             return Err(OPEN_ERROR.into());
         }
-        Ok(Self { path, dev: meta.dev(), ino: meta.ino() })
+        Ok(Self {
+            path, dev: meta.dev(), ino: meta.ino(), size: meta.len(),
+            modified: meta.modified().map_err(|_| OPEN_ERROR)?,
+            issued: std::time::Instant::now(),
+        })
     }
 
     pub(super) fn checked_path(&self) -> Result<&Path, String> {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::symlink_metadata(&self.path).map_err(|_| OPEN_ERROR)?;
-        if !meta.is_file() || (meta.dev(), meta.ino()) != (self.dev, self.ino) {
+        if self.issued.elapsed() >= std::time::Duration::from_secs(300)
+            || !meta.is_file()
+            || (meta.dev(), meta.ino(), meta.len()) != (self.dev, self.ino, self.size)
+            || meta.modified().ok() != Some(self.modified)
+        {
             return Err(OPEN_ERROR.into());
         }
         Ok(&self.path)
@@ -171,6 +182,23 @@ mod tests {
     use crate::format::tests::{make_studio, sample_spec};
     use engine_word::package::Package;
     use pith_word::cite::fixture::{self, NumberedRender};
+
+    #[test]
+    fn copy_rejects_in_place_edits() {
+        let dir = crate::db::tests::temp_dir("word-in-place");
+        let path = dir.join("copy.docx");
+        std::fs::write(&path, "a").unwrap();
+        let copy = CopyFile::new(path.clone()).unwrap();
+        assert_eq!(copy.checked_path().unwrap(), path);
+        let mut expired = CopyFile::new(path.clone()).unwrap();
+        expired.issued -= std::time::Duration::from_secs(301);
+        assert!(expired.checked_path().is_err());
+        let mut stale = CopyFile::new(path.clone()).unwrap();
+        stale.modified = std::time::SystemTime::UNIX_EPOCH;
+        assert!(stale.checked_path().is_err());
+        std::fs::write(path, "edited").unwrap();
+        assert!(copy.checked_path().is_err());
+    }
 
     #[test]
     fn word_summary_includes_failed_and_unchecked_rules() {

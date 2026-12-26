@@ -195,35 +195,44 @@ pub fn verify_page_ids(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Res
     Ok(None)
 }
 
-/// 核身份只认完整题名。副标题要有分隔，检索用的简繁、同音近形折叠会混进别篇。
+/// 这一截是卷次、版本、年份（「（二）」「下篇」「Part II」「v2」「2020 edition」），不是副标题：另一卷是另一份
+fn is_volume(tail: &str) -> bool {
+    let low = tail.to_lowercase();
+    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let number = |w: &str| w.chars().all(|c| c.is_numeric() || "一二三四五六七八九十ivxlcdm".contains(c));
+    let Some(&first) = words.first() else { return false };
+    let han = first.strip_prefix('第').unwrap_or(first).trim_start_matches(|c: char| "一二三四五六七八九十上中下".contains(c) || c.is_ascii_digit());
+    words.iter().all(|w| number(w))
+        || (words.len() <= 2 && (first.contains(char::is_numeric) || words.last() == Some(&"edition")))
+        || (matches!(first, "part" | "vol" | "volume" | "version" | "book") && words.get(1).is_some_and(|w| number(w)))
+        || (han.len() < first.len() && matches!(han, "" | "篇" | "集" | "卷" | "部" | "册" | "辑" | "版" | "期"))
+}
+
 pub(super) fn same_title(a: &str, b: &str) -> bool {
     let main = |s: &str, short: &str| {
-        s.match_indices([':', '：', '—', '–', '(', '（', '-']).any(|(i, sep)| {
+        s.match_indices([':', '：', '—', '(', '（']).any(|(i, sep)| {
             let (head, tail) = s.split_at(i);
-            let spaced = head.ends_with(char::is_whitespace);
-            let boundary = match sep {
-                "(" | "（" => spaced && tail.trim_end().ends_with([')', '）']),
-                "-" => spaced && tail[1..].starts_with(char::is_whitespace),
-                _ => true,
-            };
-            boundary && !squash(tail).is_empty() && squash(head) == short
+            if matches!(sep, "(" | "（") && !(head.ends_with(char::is_whitespace) && tail.trim_end().ends_with([')', '）'])) {
+                return false;
+            }
+            !squash(tail).is_empty() && !is_volume(tail) && text::title_key(head) == short
         })
     };
-    let (left, right) = (squash(a), squash(b));
-    !left.is_empty() && !right.is_empty() && (left == right || main(a, &right) || main(b, &left))
+    let (left, right) = (text::title_key(a), text::title_key(b));
+    !squash(a).is_empty() && !squash(b).is_empty() && (left == right || main(a, &right) || main(b, &left))
 }
 
 /// 长题名可跨行，短题名要独占一行。行尾可带注码。
 pub fn printed(page: &str, title: &str) -> bool {
-    let want = squash(title);
-    if want.is_empty() {
+    let want = text::title_key(title);
+    if squash(title).is_empty() {
         return false;
     }
     let width: usize = want.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
     let wrapped = width >= 10 && (!want.is_ascii() || text::title_norm(title).contains(' '));
     let mut lines = page.lines();
     while let Some(first) = lines.next() {
-        let mut line = squash(first);
+        let mut line = text::title_key(first);
         if line.is_empty() {
             continue;
         }
@@ -233,13 +242,23 @@ pub fn printed(page: &str, title: &str) -> bool {
                 if line.len() >= want.len() || !want.starts_with(&line) || more.trim().is_empty() {
                     break;
                 }
-                line.push_str(&squash(more));
+                line.push_str(&text::title_key(more));
                 raw.push(' ');
                 raw.push_str(more);
             }
         }
-        // 副标题和题名印在一行、题录里只有主标题的也算
-        if line == want || line.trim_end_matches(|c: char| c.is_ascii_digit()) == want || (wrapped && same_title(&raw, title)) {
+        let raw = raw.trim_end();
+        let base = raw.trim_end_matches(|c| matches!(c, '⁰' | '¹' | '²' | '³' | '⁴'..='⁹' | '①'..='⑳' | '❶'..='❿' | '*' | '＊' | '†' | '‡' | '※'));
+        let digits = raw.trim_end_matches(|c: char| c.is_ascii_digit());
+        let lower = digits.to_lowercase();
+        let footnote = (1..=2).contains(&(raw.len() - digits.len()))
+            // 大写字母后的数字多半是名字的一部分（GPT4）
+            && digits.ends_with(|c: char| c.is_alphabetic() && !c.is_numeric() && !(c.is_uppercase() && digits.contains(char::is_lowercase)))
+            && !want.ends_with(char::is_numeric)
+            && ![" v", " vol", " version", " part", "第", "版本", "修订版", "版次", "ver"].iter().any(|s| lower.ends_with(s));
+        if line == want || (base != raw && text::title_key(base) == want)
+            || (footnote && text::title_key(digits) == want) || (wrapped && same_title(raw, title))
+        {
             return true;
         }
     }
@@ -357,3 +376,28 @@ pub fn core_missing(f: &Found) -> bool {
     !(title && creators && year)
 }
 
+
+#[test]
+fn title_numbers_and_parts_are_not_footnotes() {
+    for suffix in [" 2026", "2026", " 2", "-2", " v2", " Part 2", " GPT4", "（二）", "（下）", "Ⅱ"] {
+        let page = format!("Political efficacy revisited{suffix}");
+        assert!(!printed(&page, "Political efficacy revisited"), "{page}");
+    }
+    for suffix in ["¹", "②", "*", "†", "12"] {
+        assert!(printed(&format!("Power{suffix}"), "Power"));
+    }
+    assert!(!printed("Classifying Speeches with GPT4", "Classifying Speeches with GPT"));
+    for (a, b) in [("China’s “Re-form”", "China's \"Reform\""), ("Power – and Trust", "Power: and trust"), ("Title. Subtitle", "Title: Subtitle")] {
+        assert!(same_title(a, b) && printed(a, b), "{a}");
+    }
+    for full in ["Voting: Participation and Trust", "Voting: Evidence from 2020", "Voting: Voluntary Turnout", "Voting：第三波民主化"] {
+        assert!(same_title(full, "Voting"), "{full}");
+    }
+    for full in ["Voting: Part II", "Voting: Vol. 2, Trust", "Voting (2020 edition)", "Voting (Third Edition)", "Voting：第二卷", "Voting: v2"] {
+        assert!(!same_title(full, "Voting"), "{full}");
+    }
+    for (a, b) in [("Waves 1-2", "Waves 12"), ("Part Ⅱ", "Part II"), ("研究：上篇", "研究"), ("研究（上）", "研究（下）"), ("Part 1", "Part 2")] {
+        assert!(!same_title(a, b), "{a}");
+        assert!(!printed(a, b), "{a}");
+    }
+}

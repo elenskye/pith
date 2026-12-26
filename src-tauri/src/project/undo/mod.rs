@@ -69,7 +69,7 @@ pub(crate) fn already_back(data: &Path, r: &Round) -> Result<bool, String> {
             return Ok(false);
         }
         let changes = s.round_changes(&f.before, &f.after, f.at)?;
-        if changes.is_empty() || !s.drifted(&f.before, &changes)?.is_empty() {
+        if changes.is_empty() || !s.drifted(&f.before, None, &changes)?.is_empty() {
             return Ok(false);
         }
     }
@@ -111,8 +111,7 @@ pub fn undo_noting(data: &Path, studio: Option<&crate::studio::Studio>, r: &Roun
             return Err(format!("{} 已不在项目能改的文件夹里或路径类型变了，没撤。", paths.join("、")));
         }
         // 已经是「之前」的样子的（上次撤到一半停下、自己先改回去了）不算别人又改过
-        let back = s.drifted(&f.before, &changes)?;
-        drifted.extend(s.drifted(&f.after, &changes)?.into_iter().filter(|p| back.contains(p)).map(shown));
+        drifted.extend(s.drifted(&f.before, Some(&f.after), &changes)?.into_iter().map(shown));
         plan.push((s, f, changes));
     }
     if !drifted.is_empty() && !force {
@@ -212,6 +211,67 @@ mod tests {
         assert!(undo(&data, None, &round, true).is_err());
         assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "b");
         assert!(root.join("old.md/new.md").is_file());
+    }
+
+    #[test]
+    fn undo_batches_file_checks() {
+        if !git_for_tests() { return }
+        let data = crate::db::tests::temp_dir("undo-many-data");
+        let folder = crate::db::tests::temp_dir("undo-many");
+        let root = folder.canonicalize().unwrap();
+        let mut counts = Vec::new();
+        for n in [1, 20, 65] {
+            for i in 0..n { write(&root, &format!("{i}.md"), "a"); }
+            let rec = Recorder::new(&data, "many", vec![root.clone()]);
+            rec.ensure();
+            for i in 0..n { write(&root, &format!("{i}.md"), "b"); }
+            let round = rec.finish().unwrap();
+            shadow::RUNS.set(0);
+            undo(&data, None, &round, false).unwrap();
+            counts.push(shadow::RUNS.get());
+        }
+        assert!(counts[0] > 0 && counts.iter().all(|&n| n == counts[0]), "{counts:?}");
+    }
+
+    #[test]
+    fn undo_restores_directory_and_file_case() {
+        if !git_for_tests() { return }
+        let data = crate::db::tests::temp_dir("undo-parent-data");
+        let folder = crate::db::tests::temp_dir("undo-parent");
+        let root = folder.canonicalize().unwrap();
+        write(&root, "Draft/Sub/Intro.md", "intro");
+        write(&root, "Draft/Next.md", "next");
+        let rec = Recorder::new(&data, "parent", vec![root.clone()]);
+        rec.ensure();
+        for (a, b) in [("Draft", "draft"), ("draft/Sub", "draft/sub"), ("draft/sub/Intro.md", "draft/sub/intro.md")] {
+            std::fs::rename(root.join(a), root.join(b)).unwrap();
+        }
+        let round = rec.finish().unwrap();
+        undo(&data, None, &round, false).unwrap();
+        for name in ["Draft","Draft/Sub","Draft/Sub/Intro.md","Draft/Next.md"] {
+            let path = root.join(name);
+            assert!(std::fs::read_dir(path.parent().unwrap()).unwrap().any(|e| e.unwrap().file_name() == path.file_name().unwrap()), "{name}");
+        }
+    }
+
+    #[test]
+    fn undo_keeps_distinct_case_directories_separate() {
+        if !git_for_tests() { return }
+        let data = crate::db::tests::temp_dir("undo-distinct-data");
+        let folder = crate::db::tests::temp_dir("undo-distinct");
+        let root = folder.canonicalize().unwrap();
+        write(&root, "Draft/a.md", "A");
+        if root.join("draft").exists() { return }
+        write(&root, "draft/a.md", "B");
+        let rec = Recorder::new(&data, "distinct", vec![root.clone()]);
+        rec.ensure();
+        std::fs::remove_file(root.join("Draft/a.md")).unwrap();
+        write(&root, "draft/b.md", "C");
+        let round = rec.finish().unwrap();
+        undo(&data, None, &round, false).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("Draft/a.md")).unwrap(), "A");
+        assert_eq!(std::fs::read_to_string(root.join("draft/a.md")).unwrap(), "B");
+        assert!(!root.join("draft/b.md").exists());
     }
 
     #[test]

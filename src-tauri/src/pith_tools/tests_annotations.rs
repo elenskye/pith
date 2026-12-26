@@ -160,6 +160,7 @@ fn long_results_come_in_parts_that_add_up() {
         Ok(id)
     }).unwrap();
     let ctx = context(&state);
+    super::annotations::FORMATTED.set(0);
     let (mut offset, mut all, mut parts) = (String::new(), String::new(), 0);
     loop {
         let out = read(&ctx, json!({ "ids": [id], "offset": offset }));
@@ -173,6 +174,8 @@ fn long_results_come_in_parts_that_add_up() {
         assert!(out.text.contains(&format!("offset={next}")) && next != offset);
         offset = next.into();
     }
+    let formatted = super::annotations::FORMATTED.get();
+    assert!(formatted <= 61 + 2 * parts, "整条读完就不再排：{formatted}");
     assert!(parts >= 4, "{parts}");
     for page in 1..=61 {
         assert_eq!(all.matches(&format!("〔{page}〕")).count(), 1, "第 {page} 条不多不少");

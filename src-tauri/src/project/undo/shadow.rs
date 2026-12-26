@@ -328,19 +328,32 @@ impl Shadow {
     /// 磁盘上没有这个写法的去掉。不清空暂存区重来：那要把整个文件夹重读一遍
     fn drop_old_spellings(&self) -> Result<(), String> {
         let listed = self.run(&["ls-files", "-z"])?;
-        let mut same: std::collections::HashMap<String, Vec<&str>> = std::collections::HashMap::new();
+        let mut same = std::collections::HashMap::new();
+        let mut collisions = std::collections::HashSet::new();
         for path in listed.split('\0').filter(|p| !p.is_empty()) {
-            same.entry(path.to_lowercase()).or_default().push(path);
+            if let Some(other) = same.insert(path.to_lowercase(), path) {
+                collisions.extend([other, path]);
+            }
         }
-        let spelled = |path: &str| {
+        if collisions.is_empty() { return Ok(()) }
+        let mut dirs = std::collections::HashMap::new();
+        let mut gone = Vec::new();
+        for path in collisions {
             let mut dir = self.root.clone();
-            path.split('/').all(|name| {
-                let found = std::fs::read_dir(&dir).is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.file_name() == name)));
+            for name in path.split('/') {
+                if !dirs.contains_key(&dir) {
+                    let names = std::fs::read_dir(&dir).map_err(|e| e.to_string())?
+                        .map(|entry| entry.map(|e| e.file_name()))
+                        .collect::<Result<std::collections::HashSet<_>, _>>().map_err(|e| e.to_string())?;
+                    dirs.insert(dir.clone(), names);
+                }
+                if !dirs[&dir].contains(std::ffi::OsStr::new(name)) {
+                    gone.push(path);
+                    break;
+                }
                 dir.push(name);
-                found
-            })
-        };
-        let gone: Vec<&str> = same.into_values().filter(|v| v.len() > 1).flatten().filter(|p| !spelled(p)).collect();
+            }
+        }
         if !gone.is_empty() {
             self.feed(&["update-index", "--force-remove", "-z", "--stdin"], gone.join("\0").as_bytes())?;
         }
@@ -601,44 +614,96 @@ impl Shadow {
     }
 
     /// 只有确实不存在才按缺文件算。目录、读失败、文件和链接互换都不能强撤。
-    pub(super) fn drifted(&self, tree: &str, changes: &[Change]) -> Result<Vec<String>, String> {
+    pub(super) fn drifted(&self, before: &str, after: Option<&str>, changes: &[Change]) -> Result<Vec<String>, String> {
+        use std::collections::{HashMap, HashSet};
         use std::os::unix::ffi::OsStrExt;
+        let paths: HashSet<_> = changes.iter().map(|c| c.path.as_str()).collect();
+        let mut expected = HashMap::new();
+        let mut blobs = String::new();
+        let mut links = Vec::new();
+        for tree in std::iter::once(before).chain(after) {
+            let listing = self.run(&["ls-tree", "-rzt", tree])?;
+            for entry in listing.split_terminator('\0') {
+                let (info, path) = entry.split_once('\t').ok_or("快照读不了，没撤。")?;
+                if !paths.contains(path) { continue }
+                let (mode, id) = info.split_once(" blob ").ok_or("快照类型不对，没撤。")?;
+                blobs.push_str(id);
+                blobs.push('\n');
+                if mode == "120000" {
+                    links.push(id.to_owned());
+                }
+                expected.insert((tree, path.to_owned()), (mode == "120000", id.to_owned()));
+            }
+        }
+        let checked = self.feed(&["cat-file", "--batch-check=%(objecttype)"], blobs.as_bytes())?;
+        if checked.split_inclusive(|b| *b == b'\n').count() != expected.len()
+            || checked.split_inclusive(|b| *b == b'\n').any(|line| line != b"blob\n")
+        {
+            return Err("快照读不了，没撤。".into());
+        }
+        // 链接比目标字节，不能沿链接去读所指的文件。
+        let mut targets = HashMap::new();
+        let batch = if links.is_empty() { Vec::new() } else {
+            self.feed(&["cat-file", "--batch"], links.join("\n").as_bytes())?
+        };
+        let mut rest = batch.as_slice();
+        for id in links {
+            let end = rest.iter().position(|b| *b == b'\n').ok_or("快照读不了，没撤。")?;
+            let size = std::str::from_utf8(&rest[..end]).ok()
+                .and_then(|h| h.split_whitespace().last()?.parse::<usize>().ok())
+                .ok_or("快照读不了，没撤。")?;
+            let (body, tail) = rest[end + 1..].split_at_checked(size).ok_or("快照读不了，没撤。")?;
+            targets.insert(id, body);
+            rest = tail.get(1..).ok_or("快照读不了，没撤。")?;
+        }
         let mut drift = Vec::new();
+        let mut files = Vec::new();
+        let mut input = String::new();
         for c in changes {
             let path = &c.path;
             let full = self.root.join(path);
             let fail = |e: std::io::Error| format!("{path} 读不了，没撤：{e}");
-            let entry = self.run(&["ls-tree", "-z", tree, "--", path]).map_err(|_| format!("{path} 快照读不了，没撤。"))?;
-            let expected = if entry.is_empty() {
-                None
-            } else {
-                let (mode, blob) = entry.split_once(" blob ").ok_or_else(|| format!("{path} 快照类型不对，没撤。"))?;
-                let (id, _) = blob.split_once('\t').ok_or("快照读不了，没撤。")?;
-                self.run(&["cat-file", "-e", id]).map_err(|_| format!("{path} 快照读不了，没撤。"))?;
-                Some((mode == "120000", id))
-            };
+            let old = expected.get(&(before, path.clone()));
+            let new = after.and_then(|t| expected.get(&(t, path.clone())));
+            if after.is_some() && old.is_none() && new.is_none() {
+                return Err(format!("{path} 快照读不了，没撤。"));
+            }
             let meta = match std::fs::symlink_metadata(&full) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if expected.is_some() {
+                    if old.is_some() && (after.is_none() || new.is_some()) {
                         drift.push(path.clone());
                     }
                     continue;
                 }
                 Err(e) => return Err(fail(e)),
             };
-            if !(meta.is_file() || meta.is_symlink()) || expected.is_some_and(|(link, _)| link != meta.is_symlink()) {
+            let mut entries = old.into_iter().chain(new);
+            if !(meta.is_file() || meta.is_symlink()) || entries.clone().any(|(link, _)| *link != meta.is_symlink()) {
                 return Err(format!("{path} 类型变了，没撤。"));
             }
-            let hash = if meta.is_symlink() {
+            if meta.is_symlink() {
                 let target = std::fs::read_link(&full).map_err(fail)?;
-                let bytes = self.feed(&["hash-object", "--stdin"], target.as_os_str().as_bytes())?;
-                String::from_utf8(bytes).map_err(|e| e.to_string())?
+                if !entries.any(|(_, id)| targets[id] == target.as_os_str().as_bytes()) {
+                    drift.push(path.clone());
+                }
             } else {
-                self.run(&["hash-object", "--path", path, "--", path]).map_err(|_| format!("{path} 读不了，没撤。"))?
-            };
-            if expected.is_none_or(|(_, id)| id != hash.trim()) {
-                drift.push(path.clone());
+                files.push((path, old, new));
+                // --stdin-paths 每行一个名字，双引号内按 Git 的 C 引号规则转义。
+                input.push('"');
+                input.push_str(&path.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"));
+                input.push_str("\"\n");
+            }
+        }
+        if !files.is_empty() {
+            let bytes = self.feed(&["hash-object", "--stdin-paths"], input.as_bytes())?;
+            let hashes = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+            let mut ids = hashes.lines();
+            for (path, old, new) in files {
+                let hash = ids.next().ok_or("文件读不了，没撤。")?;
+                if !old.into_iter().chain(new).any(|(_, id)| id == hash) {
+                    drift.push(path.clone());
+                }
             }
         }
         Ok(drift)
@@ -660,43 +725,65 @@ impl Shadow {
     /// 挪回原处，别的挪进 [`Shadow::trash_dir`]。新建的挪走以后空下来的文件夹，只删 `since`（拍「之前」的时刻，毫秒）以后建的：
     /// 本来就在的空文件夹（项目骨架的 `docs/`、`scripts/`）留着。交回给人看的说明（挪到了哪）
     pub fn restore(&self, tree: &str, changes: &[Change], since: u64, studio: Option<&crate::studio::Studio>) -> Result<Vec<String>, String> {
-        // 不分大小写的卷上，新旧名字能指到同一个目录项。先改回原名，不能再把它挪进废纸篓。
+        use std::collections::{HashMap, HashSet};
         use std::os::unix::fs::MetadataExt;
-        let mut renamed = std::collections::HashSet::new();
-        for added in changes.iter().filter(|c| c.kind == "create") {
-            let new = self.root.join(&added.path);
-            for removed in changes.iter().filter(|c| c.kind == "delete") {
-                let old = self.root.join(&removed.path);
-                if new.parent() != old.parent() || added.path.to_lowercase() != removed.path.to_lowercase() {
-                    continue;
+        let back: Vec<_> = changes.iter().filter(|c| c.kind != "create").map(|c| c.path.as_str()).collect();
+        let added: Vec<_> = changes.iter().filter(|c| c.kind == "create").collect();
+        let mut protected = HashSet::new();
+        let mut renamed = HashSet::new();
+        if !added.is_empty() && !back.is_empty() {
+            // 按卷和文件号认别名，逐层改回磁盘上的拼法。两个目录都存在时不能合并。
+            let mut names = HashMap::new();
+            for c in &added {
+                let mut dir = self.root.clone();
+                for part in c.path.split('/') {
+                    dir.push(part);
+                    if let Ok(m) = std::fs::symlink_metadata(&dir) {
+                        names.insert((m.dev(), m.ino()), part);
+                    }
                 }
-                let meta = |p: &Path| match std::fs::symlink_metadata(p) {
-                    Ok(m) => Ok(Some(m)),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err(format!("{} 读不了，没撤：{e}", p.display())),
-                };
-                let (Some(a), Some(b)) = (meta(&new)?, meta(&old)?) else { continue };
-                if (a.dev(), a.ino()) == (b.dev(), b.ino()) && a.nlink() == 1 {
-                    std::fs::rename(&new, &old).map_err(|e| format!("改不回 {}：{e}", removed.path))?;
-                    renamed.insert(&added.path);
-                    break;
+            }
+            let mut seen = HashSet::new();
+            for path in &back {
+                let mut dir = self.root.clone();
+                for part in path.split('/') {
+                    let old = dir.join(part);
+                    if seen.insert(old.clone()) && let Ok(m) = std::fs::symlink_metadata(&old) {
+                        let key = (m.dev(), m.ino());
+                        if !m.is_dir() { protected.insert(key); }
+                        if let Some(&new) = names.get(&key)
+                            && new != part && new.to_lowercase() == part.to_lowercase()
+                            && std::fs::symlink_metadata(dir.join(new)).is_ok_and(|n| (n.dev(), n.ino()) == key)
+                            && std::fs::read_dir(&dir).map_err(|e| e.to_string())?.any(|e| e.is_ok_and(|e| e.file_name() == new))
+                        {
+                            std::fs::rename(dir.join(new), &old).map_err(|e| format!("改不回 {path}：{e}"))?;
+                        }
+                    }
+                    dir = old;
+                }
+            }
+            for c in &added {
+                if let Ok(m) = std::fs::symlink_metadata(self.root.join(&c.path))
+                    && protected.contains(&(m.dev(), m.ino()))
+                {
+                    renamed.insert(&c.path);
                 }
             }
         }
-        let back: Vec<&str> = changes
-            .iter()
-            .filter(|c| c.kind != "create")
-            .map(|c| c.path.as_str())
-            .collect();
-        for chunk in back.chunks(64) {
-            let mut args = vec!["restore", "--source", tree, "--worktree", "--"];
-            args.extend(chunk);
-            self.run(&args)?;
+        if !back.is_empty() {
+            self.feed(&["restore", "--source", tree, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"], back.join("\0").as_bytes())?;
+        }
+        // 恢复可能新建目录项，移走前再核一遍。
+        if !added.is_empty() {
+            for path in back {
+                let m = std::fs::symlink_metadata(self.root.join(path)).map_err(|e| format!("{path} 读不了：{e}"))?;
+                protected.insert((m.dev(), m.ino()));
+            }
         }
         let pre = self.pre(since);
         let trash = self.trash_dir(since);
         let (mut returned, mut trashed) = (Vec::new(), 0usize);
-        for c in changes.iter().filter(|c| c.kind == "create" && !renamed.contains(&c.path)) {
+        for c in added.into_iter().filter(|c| !renamed.contains(&c.path)) {
             let rel = Path::new(&c.path);
             if rel.is_absolute()
                 || rel
@@ -707,7 +794,9 @@ impl Shadow {
             }
             let full = self.root.join(rel);
             if full.is_file() || full.is_symlink() {
-                let size = std::fs::symlink_metadata(&full).map(|m| m.len()).unwrap_or(0);
+                let meta = std::fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
+                if protected.contains(&(meta.dev(), meta.ino())) { continue }
+                let size = meta.len();
                 let home = pre.files.iter().find(|(p, n)| {
                     *n == size
                         && Path::new(p).file_name() == rel.file_name()
@@ -902,4 +991,3 @@ pub fn unpin(dir: &Path, names: &[String], grace_until: u64) -> Result<(), Strin
     bare_run(dir, &["gc", "-q", &format!("--prune=@{grace_until} +0000")])?;
     Ok(())
 }
-

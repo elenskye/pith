@@ -76,6 +76,13 @@ pub fn is_uid(s: &str) -> bool {
     s.len() == 26 && s.bytes().all(|b| CROCKFORD.contains(&b))
 }
 
+pub(crate) fn uid_millis(s: &str) -> Option<u64> {
+    if !is_uid(s) || s.as_bytes()[0] > b'7' {
+        return None;
+    }
+    s.bytes().take(10).try_fold(0u64, |n, b| Some(n * 32 + CROCKFORD.iter().position(|&x| x == b)? as u64))
+}
+
 fn encode_ulid(ms: u64, rand: [u8; 10]) -> String {
     let mut v: u128 = (ms as u128 & ((1 << 48) - 1)) << 80;
     for (i, b) in rand.iter().enumerate() {

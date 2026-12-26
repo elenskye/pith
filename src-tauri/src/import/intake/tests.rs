@@ -2893,3 +2893,22 @@ fn unverified_doi_only_suggests_a_duplicate() {
     assert_eq!(r.reason.as_deref(), Some("duplicate"), "{r:?}");
     assert!(e.item(other).attachments.is_empty());
 }
+
+#[test]
+fn year_suffix_requires_confirmation() {
+    let e = env("intake-year-duplicate");
+    e.lookups(true);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    let cited = e.text(DOI);
+    e.drain();
+    let other = e.row(&cited[0]).item_id.unwrap();
+    let title = format!("{TITLE} 2026");
+    e.no_crossref(&title);
+    *e.page.lock().unwrap() = title.clone();
+    *e.reply.lock().unwrap() = Some(model_json(&title));
+    let uid = e.add(&[&e.pdf_info("again.pdf", &[&title], &[("Title", &title), ("Subject", &format!("doi:{DOI}"))])]);
+    e.drain();
+    let r = e.row(&uid[0]);
+    assert_eq!(r.reason.as_deref(), Some("duplicate"), "{r:?}");
+    assert!(e.item(other).attachments.is_empty());
+}

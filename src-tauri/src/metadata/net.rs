@@ -546,11 +546,11 @@ pub fn crossref_pick(cands: &[Candidate], title: &str, first_family: Option<&str
 
 /// 同 [`crossref_pick`] 的标准（入库按题名搜 OpenAlex 也用它）：交回认上的那一条在第几
 pub fn pick(cands: &[Candidate], title: &str, first_family: Option<&str>, year: Option<i64>) -> Option<usize> {
-    let want = text::title_norm(title);
-    if want.is_empty() {
+    let want = text::title_key(title);
+    if text::title_norm(title).is_empty() {
         return None;
     }
-    cands.iter().position(|c| text::title_norm(&c.title) == want && author_or_year(c, first_family, year))
+    cands.iter().position(|c| text::title_key(&c.title) == want && author_or_year(c, first_family, year))
 }
 
 /// 第一作者的姓或年份对得上
@@ -575,4 +575,11 @@ mod abstract_tests {
     fn plain_text_keeps_its_line_breaks() {
         assert_eq!(abstract_text("First line.\nSecond line."), "First line.\nSecond line.");
     }
+}
+
+#[test]
+fn matching_year_does_not_join_numbers() {
+    let candidates = [Candidate { title: "Waves 1-2".into(), year: Some(2026), doi: "10.5555/a".into(), first_family: None }];
+    assert_eq!(pick(&candidates, "Waves 12", None, Some(2026)), None);
+    assert_eq!(pick(&candidates, "Waves 1–2", None, Some(2026)), Some(0));
 }

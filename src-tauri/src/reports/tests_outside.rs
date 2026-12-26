@@ -299,6 +299,21 @@ fn old_shots_go_but_every_chapter_keeps_one_to_go_back_to() {
 }
 
 #[test]
+fn external_chapter_undo_restores_parent_spelling() {
+    let Some(desk) = Desk::new("outside-directory-case") else { return };
+    desk.put("Draft/Intro.md", "初稿");
+    desk.start();
+    desk.baseline();
+    fs::rename(desk.dir.join("Draft"), desk.dir.join("draft")).unwrap();
+    desk.seen();
+    let rows = desk.rows();
+    assert_eq!(rows.len(), 1);
+    assert!(desk.undo(&rows[0]).unwrap());
+    assert_eq!(desk.read("Draft/Intro.md").as_deref(), Some("初稿"));
+    assert!(fs::read_dir(&desk.dir).unwrap().any(|e| e.unwrap().file_name() == "Draft"));
+}
+
+#[test]
 fn a_renamed_chapter_goes_back_in_one_step() {
     let Some(desk) = Desk::new("outside-chapter-rename") else { return };
     fs::rename(desk.dir.join("01.md"), desk.dir.join("正文/序.md")).unwrap();
