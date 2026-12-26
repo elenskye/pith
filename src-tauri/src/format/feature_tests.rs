@@ -113,7 +113,7 @@ fn only_notes_right_below_a_table_are_table_notes() {
     let o = engine_word::outline::read(&pkg).unwrap();
     let (near, far) = (&o.paragraphs[at(&pkg, "注：数据为虚构")], &o.paragraphs[at(&pkg, "注：这一条不紧跟")]);
     assert_ne!(near.style, far.style, "紧跟表格的才是表注");
-    assert!(far.style.starts_with("Pith 正文 "));
+    assert_eq!(far.style, "Pith Body");
 }
 
 #[test]
@@ -396,12 +396,12 @@ fn shared_cover_and_statement_keep_inherited_size() {
         }
     });
     let keep = [3, 7].into_iter().collect();
-    assert!(super::protected::verify(&before, &pkg, &keep, &Default::default(), &Default::default()).unwrap().0.is_empty());
+    assert!(super::protected::verify(&before, &pkg, &keep, &Default::default(), &Default::default()).unwrap().is_empty());
     let mut broken = pkg.clone();
     edit_paragraph(&mut broken, "专业：控制工程", |p| {
         p.replace("<w:r>", r#"<w:r><w:rPr><w:sz w:val="38"/></w:rPr>"#)
     });
-    assert!(!super::protected::verify(&before, &broken, &keep, &Default::default(), &Default::default()).unwrap().0.is_empty());
+    assert!(!super::protected::verify(&before, &broken, &keep, &Default::default(), &Default::default()).unwrap().is_empty());
 }
 
 #[test]
@@ -464,25 +464,18 @@ fn body_alone_leaves_tables_figures_and_toc() {
     let (_, after, _) = applied("format-body-alone", pkg.clone(), reqs, &[], json!({}));
     let names = |p: &Package| engine_word::outline::read(p).unwrap().paragraphs.into_iter().filter(|p| alone.contains(&p.index)).map(|p| p.style).collect::<Vec<_>>();
     assert_eq!(names(&after), names(&pkg));
-    assert_eq!(super::protected::verify(&pkg, &after, &alone, &Default::default(), &Default::default()).unwrap().0.len(), 0);
+    assert_eq!(super::protected::verify(&pkg, &after, &alone, &Default::default(), &Default::default()).unwrap().len(), 0);
 }
 
 #[test]
-fn strict_conversion_requires_a_matching_word_copy() {
-    use engine_word::{Cancel, update::{Job, Saved, Word}};
-    struct SaveAs(Vec<u8>);
-    impl Word for SaveAs {
-        fn update(&self, copy: &[u8], ext: &str, job: &Job, _: &Cancel) -> engine_word::Result<Saved> {
-            assert_eq!(ext, "docx");
-            assert!(job.base && !job.save && !job.toc && !job.fields);
-            assert!(Package::read(copy).unwrap().get_str("word/styles.xml").unwrap().contains("purl.oclc.org"));
-            Ok(Saved { base: Some(self.0.clone()), ..Saved::default() })
-        }
-    }
+fn strict_with_styles_formats_without_word() {
     let (_dir, studio, data) = make_studio("strict");
     save_reqs(&studio, "规范", spec_of(json!([set("body","size",11)]), &[]));
-    let mut strict = thesis(&[p("", "", BODY, "研究正文。")]);
-    let standard = SaveAs(strict.write().unwrap());
+    let mut strict = thesis(&[p("", r#"<w:ind w:start="1in"/>"#, BODY, "研究正文。")]);
+    let xml = strict.get_str("word/document.xml").unwrap().replace("<w:document ", r#"<w:document w:conformance="strict" "#);
+    strict.set("word/document.xml", xml.into_bytes());
+    let styles = strict.get_str("word/styles.xml").unwrap().replace(r#"<w:sz w:val="44"/>"#, r#"<w:sz w:val="22pt"/>"#);
+    strict.set("word/styles.xml", styles.into_bytes());
     for part in strict.names().into_iter().filter(|s| s.ends_with(".xml") || s.ends_with(".rels")).map(str::to_owned).collect::<Vec<_>>() {
         let mut xml = strict.get_str(&part).unwrap();
         for group in ["wordprocessingml", "officeDocument", "drawingml"] {
@@ -490,23 +483,27 @@ fn strict_conversion_requires_a_matching_word_copy() {
         }
         strict.set(&part, xml.into_bytes());
     }
-    let path = write_thesis(&studio.projects(), "论文.docx", strict);
+    let path = write_thesis(&studio.projects(), "论文.docx", strict.clone());
     let resolve = |raw: &str| Ok((PathBuf::from(raw), None));
     let ctx = direct_ctx(&studio, &data, &resolve);
     let bytes = std::fs::read(&path).unwrap();
-    let error = tools::format_once(&ctx, &path, "规范", &[], None).unwrap_err();
-    assert!(error.to_string().contains("另存为普通 .docx"));
-    let wrong = SaveAs(thesis(&[p("", "", BODY, "正文被改。")]).write().unwrap());
-    let split = SaveAs(thesis(&[p("", "", BODY, "研究"), p("", "", BODY, "正文。")]).write().unwrap());
-    for bad in [&wrong, &split, &SaveAs(bytes.clone()), &SaveAs(Vec::new())] {
-        assert!(tools::format_with_word(&ctx, &path, "规范", &[], None, Some(bad)).unwrap_err().to_string().contains("另存为普通 .docx"));
-    }
-    let (out, _) = tools::format_with_word(&ctx, &path, "规范", &[], None, Some(&standard)).unwrap();
-    assert!(out.delivered && out.report_md.contains("Strict"));
+    let (out, _) = tools::format_once(&ctx, &path, "规范", &[], None).unwrap();
+    assert!(out.delivered && out.report_md.contains("Strict") && !out.report_md.contains("借本机 Word"));
     let doc = engine_word::Document::open(&std::fs::read(out.output_path.unwrap()).unwrap()).unwrap();
     assert!(doc.package().changed_parts().is_empty());
     assert_eq!(doc.outline().unwrap().paragraphs[0].text, "研究正文。");
+    let body = doc.package().get_str("word/document.xml").unwrap();
+    assert!(body.contains(r#"w:left="1440""#) && body.contains(r#"w:conformance="transitional""#));
+    for part in ["word/styles.xml", "word/settings.xml"] {
+        let xml = doc.package().get_str(part).unwrap();
+        assert!(!xml.contains("purl.oclc.org") && !xml.contains("22pt"));
+    }
     assert_eq!(std::fs::read(path).unwrap(), bytes);
+    let xml = strict.get_str("word/document.xml").unwrap().replace("1in", "3unknown");
+    strict.set("word/document.xml", xml.into_bytes());
+    let bad = write_thesis(&studio.projects(), "无法迁移.docx", strict);
+    let error = tools::format_once(&ctx, &bad, "规范", &[], None).unwrap_err().to_string();
+    assert!(error.contains("Strict") && error.contains("另存为普通 .docx"), "{error}");
 }
 
 #[test]
@@ -558,21 +555,21 @@ fn cover_table_keeps_conditional_formatting() {
         <w:rPr><w:sz w:val="32"/></w:rPr><w:tblStylePr w:type="firstRow"><w:rPr><w:sz w:val="40"/></w:rPr></w:tblStylePr>
         <w:tblStylePr w:type="lastRow"><w:rPr><w:b/></w:rPr></w:tblStylePr></w:style></w:styles>"#);
     original.set("word/styles.xml", styles.into_bytes());
-    let (_, mut after, report) = applied("cover-table", original.clone(), json!([set("body","size",11)]), &[], json!({}));
+    let (out, mut after, _) = applied("cover-table", original.clone(), json!([set("body","size",11)]), &[], json!({}));
     with_paragraphs(&after, |ps| {
         for &para in &ps[..3] {
             assert_eq!(w_attr(para, &["sz"], "val"), None);
         }
     });
-    assert!(report.contains("未核对") && report.contains("表格"));
+    assert_eq!(out.data["specUnchecked"], 0);
     let keep = [1,2,3].into_iter().collect();
     let mut changed = after.clone();
     let xml = changed.get_str("word/document.xml").unwrap().replace(r#"w:firstRow="1""#, r#"w:firstRow="0""#);
     changed.set("word/document.xml", xml.into_bytes());
-    assert!(!super::protected::verify(&original, &changed, &keep, &Default::default(), &Default::default()).unwrap().0.is_empty());
+    assert!(!super::protected::verify(&original, &changed, &keep, &Default::default(), &Default::default()).unwrap().is_empty());
     let styles = after.get_str("word/styles.xml").unwrap().replace(r#"w:val="40""#, r#"w:val="18""#);
     after.set("word/styles.xml", styles.into_bytes());
-    assert!(!super::protected::verify(&original, &after, &keep, &Default::default(), &Default::default()).unwrap().0.is_empty());
+    assert!(!super::protected::verify(&original, &after, &keep, &Default::default(), &Default::default()).unwrap().is_empty());
 }
 
 #[test]
@@ -582,15 +579,15 @@ fn numbered_statement_inherits_list_indent() {
         p("", r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, "", "本人独立完成。"),
         p("", CENTER, BIG, "第一章 绪论"), p("", "", BODY, "正文。"),
     ]);
-    let (_, mut after, report) = applied("list-statement", original.clone(), json!([set("body","first_line_indent",2)]), &[], json!({}));
+    let (out, mut after, _) = applied("list-statement", original.clone(), json!([set("body","first_line_indent",2)]), &[], json!({}));
     with_paragraphs(&after, |ps| {
         assert_eq!(w_attr(ps[1], &["numId"], "val").as_deref(), Some("1"));
         assert!(!ps[1].descendants().any(|n| n.has_tag_name((engine_word::NS_W, "ind"))));
     });
-    assert!(report.contains("未核对") && report.contains("编号"));
+    assert_eq!(out.data["specUnchecked"], 0);
     let numbers = after.get_str("word/numbering.xml").unwrap().replace("420", "720");
     after.set("word/numbering.xml", numbers.into_bytes());
-    assert!(!super::protected::verify(&original, &after, &[2].into_iter().collect(), &Default::default(), &Default::default()).unwrap().0.is_empty());
+    assert!(!super::protected::verify(&original, &after, &[2].into_iter().collect(), &Default::default(), &Default::default()).unwrap().is_empty());
 }
 
 #[test]
@@ -657,7 +654,7 @@ fn same_section_cover_textbox() {
     let o = engine_word::outline::read(&after).unwrap();
     assert_eq!(o.paragraphs[1].text, "学号：123");
     assert_eq!(o.paragraphs[2].text, "摘要");
-    assert!(o.paragraphs[5].style.starts_with("Pith 正文 "));
+    assert_eq!(o.paragraphs[5].style, "Pith Body");
 }
 
 #[test]
@@ -677,17 +674,17 @@ fn named_toc_and_linked_cover_keep_their_styles() {
     let (_, mut after, _) = applied("named-cover", original.clone(), json!([set("body","size",11)]), &[], json!({}));
     let o = engine_word::outline::read(&after).unwrap();
     assert_eq!(o.paragraphs[0].style, "封面题名");
-    assert_eq!(o.paragraphs.last().unwrap().style, "Pith 正文 2");
+    assert_eq!(o.paragraphs.last().unwrap().style, "Pith Body");
     let mut broken = after.clone();
     let xml = broken.get_str("word/document.xml").unwrap().replace(r#"w:val="48""#, r#"w:val="14""#);
     broken.set("word/document.xml", xml.into_bytes());
-    assert!(!super::protected::verify(&original, &broken, &[1].into_iter().collect(), &Default::default(), &Default::default()).unwrap().0.is_empty());
+    assert!(!super::protected::verify(&original, &broken, &[1].into_iter().collect(), &Default::default(), &Default::default()).unwrap().is_empty());
     let styles = after.get_str("word/styles.xml").unwrap();
     let doc = roxmltree::Document::parse(&styles).unwrap();
     let body = doc.descendants().find(|s| s.attribute((engine_word::NS_W, "styleId")) == Some("PithFormat2")).unwrap();
     assert_eq!(w_attr(body, &["sz"], "val").as_deref(), Some("22"));
     after.set("word/styles.xml", styles.replace(r#"w:val="47""#, r#"w:val="20""#).into_bytes());
-    assert!(!super::protected::verify(&original, &after, &[1].into_iter().collect(), &Default::default(), &Default::default()).unwrap().0.is_empty());
+    assert!(!super::protected::verify(&original, &after, &[1].into_iter().collect(), &Default::default(), &Default::default()).unwrap().is_empty());
 }
 
 #[test]
@@ -695,12 +692,143 @@ fn shared_heading_keeps_named_toc_entries() {
     let original = thesis(&[
         p("1", "", "", "某大学毕业论文"), p("", "", "", "学号：123"), SECT.into(),
         p("", CENTER, BIG, "摘要"), p("", "", BODY, "摘要内容。"),
-        r#"<w:p><w:fldSimple w:instr=" TOC \t &quot;heading 1,1&quot; "><w:r><w:t>题名和章节</w:t></w:r></w:fldSimple></w:p>"#.into(),
+        r#"<w:p><w:fldSimple w:instr=" TOC \t &quot;heading 1,1&quot; "><w:r><w:t>某大学毕业论文</w:t></w:r></w:fldSimple></w:p>"#.into(),
         p("1", "", "", "第一章 研究背景"), p("", "", BODY, "正文内容。"),
     ]);
-    let (out, after, _) = apply("named-heading", original, json!([set("heading1","size",16)]), &[], json!({})).unwrap();
-    let o = engine_word::outline::read(&after.unwrap()).unwrap();
-    assert_eq!(o.paragraphs[0].style, "heading 1");
-    assert_eq!(o.paragraphs[6].style, "heading 1");
-    assert!(out.data["specFailed"] != 0 || out.data["specUnchecked"] != 0);
+    let settings = json!([set("heading1","size",16),set("body","size",11),set("header","single_center","{章名}")]);
+    let mut by_level = original.clone();
+    let xml = by_level.get_str("word/document.xml").unwrap().replace(r#"\t &quot;heading 1,1&quot;"#, r#"\o &quot;1-3&quot; \u"#);
+    by_level.set("word/document.xml", xml.into_bytes());
+    let (_, by_level, note) = applied("outline-heading", by_level, settings.clone(), &[], json!({}));
+    assert!(!note.contains("更新目录后这些标题"));
+    let rule = engine_word::toc::rule_of(r#" TOC \o "1-3" \u "#);
+    let outline = engine_word::outline::read(&by_level).unwrap();
+    let entries = engine_word::toc::entries(&outline, &rule, &|_| false);
+    assert!(entries.iter().any(|entry| entry.paragraph == 1));
+    let (_, once, report) = applied("named-heading", original, settings.clone(), &[], json!({}));
+    assert!(report.contains("更新目录") && !report.contains("保留原样式，需人工核对"));
+    let (_, twice, _) = applied("named-heading-again", once.clone(), settings, &[], json!({}));
+    for after in [&once, &twice] {
+        let o = engine_word::outline::read(after).unwrap();
+        assert_eq!(o.paragraphs[0].style, "Pith Original heading 1");
+        assert_eq!(o.paragraphs[0].outline_level, Some(1));
+        assert_eq!(o.paragraphs[6].style, "heading 1");
+        let styles = after.get_str("word/styles.xml").unwrap();
+        let doc = roxmltree::Document::parse(&styles).unwrap();
+        let active = doc.descendants().find(|s| s.attribute((engine_word::NS_W,"styleId")) == Some("1")).unwrap();
+        assert_eq!(w_attr(active, &["sz"],"val").as_deref(), Some("32"));
+        with_paragraphs(after, |ps| assert_eq!(w_attr(ps[6], &["pStyle"],"val").as_deref(), Some("1")));
+    }
+    assert_eq!(once.get("word/styles.xml"), twice.get("word/styles.xml"));
+}
+
+#[test]
+fn frozen_style_chain_and_character_copy_are_checked() {
+    let mut original = thesis(&[
+        p("", CENTER, BIG, "原创性声明"),
+        p("Derived", r#"<w:rPr><w:rStyle w:val="Mark"/></w:rPr>"#, r#"<w:rStyle w:val="Mark"/>"#, "本人声明。"),
+        p("1", "", "", "第一章 研究背景"), p("", "", BODY, "正文内容。"),
+    ]);
+    let styles = original.get_str("word/styles.xml").unwrap().replace("</w:styles>", r#"
+        <w:style w:type="paragraph" w:styleId="Collision"><w:name w:val="Pith Body"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Derived"><w:name w:val="自定义"/><w:basedOn w:val="1"/><w:rPr><w:i/></w:rPr></w:style>
+        <w:style w:type="character" w:styleId="Mark"><w:name w:val="Mark"/><w:basedOn w:val="BaseChar"/><w:rPr><w:color w:val="555555"/></w:rPr></w:style>
+        <w:style w:type="character" w:styleId="BaseChar"><w:name w:val="BaseChar"/><w:rPr><w:sz w:val="39"/></w:rPr></w:style></w:styles>"#);
+    original.set("word/styles.xml", styles.into_bytes());
+    let mut after = original.clone();
+    let styles = after.get_str("word/styles.xml").unwrap()
+        .replace(r#"<w:name w:val="Normal"/>"#,r#"<w:name w:val="Normal"/><w:rPr><w:sz w:val="22"/></w:rPr>"#)
+        .replace(r#"w:val="44""#,r#"w:val="32""#).replace(r#"w:val="39""#,r#"w:val="26""#);
+    after.set("word/styles.xml", styles.into_bytes());
+    let keep = [1,2].into_iter().collect();
+    super::protected::isolate(&original, &mut after, &keep, &mut Default::default(), &[]).unwrap();
+    let o = engine_word::outline::read(&after).unwrap();
+    assert_eq!(o.paragraphs[3].style, "Pith Body 2");
+    assert!(o.paragraphs[1].style.is_ascii() && o.paragraphs[1].style.starts_with("Pith Original "));
+    with_paragraphs(&after, |ps| {
+        let ids: Vec<_> = ps[1].descendants().filter(|n| n.has_tag_name((engine_word::NS_W,"rStyle"))).map(|n| n.attribute((engine_word::NS_W,"val")).unwrap()).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids[0] != "Mark" && ids[0] == ids[1]);
+    });
+    let check = |pkg: &Package| super::protected::verify(&original, pkg, &keep, &Default::default(), &Default::default()).unwrap();
+    assert!(check(&after).is_empty());
+    let styles = after.get_str("word/styles.xml").unwrap();
+    for (from, to) in [(r#"w:val="39""#,r#"w:val="19""#),(r#"w:val="44""#,r#"w:val="30""#)] {
+        let mut broken = after.clone();
+        broken.set("word/styles.xml",styles.replace(from,to).into_bytes());
+        assert!(!check(&broken).is_empty());
+    }
+}
+
+#[test]
+fn unsure_and_statement_headings_survive_reformatting() {
+    let long = "论文题名及补充说明。".repeat(12);
+    let mut original = thesis(&[
+        p("1", "", "", &long), p("1", "", "", "第一章 研究背景"), p("", "", BODY, "正文内容。"),
+        p("1", "", "", "原创性声明"), p("", "", BODY, "本人声明。"),
+    ]);
+    // 引擎给所有带悬挂缩进的样式补零，再排也会碰到已冻结的副本。
+    let styles = original.get_str("word/styles.xml").unwrap().replacen(r#"<w:outlineLvl w:val="0"/>"#, r#"<w:ind w:hanging="420"/><w:outlineLvl w:val="0"/>"#, 1);
+    original.set("word/styles.xml", styles.into_bytes());
+    let settings = json!([set("heading1","size",16), set("body","size",11), set("body","first_line_indent",2)]);
+    let (_, once, _) = applied("unsure-repeat", original, settings.clone(), &[], json!({}));
+    let (_, twice, report) = applied("unsure-again", once.clone(), settings, &[], json!({}));
+    assert!(report.contains("没把握的"));
+    for pkg in [&once, &twice] {
+        let o = engine_word::outline::read(pkg).unwrap();
+        assert_eq!(o.paragraphs[0].style, "Pith Original heading 1");
+        assert_eq!(o.paragraphs[1].style, "heading 1");
+        assert_eq!(o.paragraphs[3].style, o.paragraphs[0].style);
+        with_paragraphs(pkg, |ps| assert_eq!(w_attr(ps[4], &["sz"], "val").as_deref(), Some("24")));
+    }
+    assert_eq!(once.get("word/styles.xml"), twice.get("word/styles.xml"));
+}
+
+#[test]
+fn native_seq_equation_survives_format_and_citation_refresh() {
+    use engine_word::{Document, math::{self, edit}};
+    use pith_word::cite::{docx, fixture::{self as citations, NumberedRender}};
+    let seed = citations::seed("gbt7714-2015-numeric", false);
+    let doc = Document::open(&seed).unwrap();
+    let ops = serde_json::from_value::<Vec<edit::MathOp>>(json!([
+        {"op":"insert","para":1,"starts_with":"Pith","latex":"x+y","number":"auto","number_mode":"seq"}
+    ])).unwrap();
+    let edited = edit::apply(&doc, &ops).unwrap();
+    assert!(edited.rejected.is_empty(), "{:?}", edited.rejected);
+    let mut pkg = Package::read(&edited.bytes).unwrap();
+    pkg.set("word/styles.xml", fixture::build().get("word/styles.xml").unwrap().to_vec());
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let start = xml[..xml.find("SEQ Equation").unwrap()].rfind("<m:t").unwrap();
+    let end = start + xml[start..].find("</m:t>").unwrap() + 6;
+    let instr = xml[start..end].replace("m:t", "w:instrText");
+    for input in [xml.clone(), format!("{}{instr}{}", &xml[..start], &xml[end..])] {
+        pkg.set("word/document.xml", input.into_bytes());
+        let outline = engine_word::outline::read(&pkg).unwrap();
+        let (targets, _) = engine_word::equation_numbers::targets(&pkg, &Default::default(), &outline).unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].kind, engine_word::equation_numbers::Kind::Native);
+        let owned = super::paragraphs::engine_owned(&pkg, &outline, &Default::default()).unwrap();
+        assert!(owned.is_empty());
+        let (out, after, _) = applied("seq-citation", pkg.clone(), json!([set("equation","number_right",true),set("body","size",11)]), &[], json!({}));
+        assert_eq!(out.data["specUnchecked"], 0);
+        let bytes = after.write().unwrap();
+        let refreshed = docx::refresh(&bytes, None, &citations::lookup, &NumberedRender, &mut || "fresh".into(), citations::NOW).unwrap();
+        assert!(refreshed.plan.issues.is_empty());
+        assert_eq!(refreshed.plan.citations.len(), citations::SEED_CITATIONS.len());
+        for bytes in [&bytes, &refreshed.bytes] {
+            let doc = Document::open(bytes).unwrap();
+            let list = math::list(&doc).unwrap();
+            assert_eq!(list[0].number.as_deref(), Some("(1)"));
+            assert_eq!(list[0].number_mode, Some("seq"));
+            let now = doc.package().get_str("word/document.xml").unwrap();
+            assert_eq!(now.matches("SEQ Equation").count(), 1);
+            let before = pkg.get_str("word/document.xml").unwrap();
+            let formula = |xml: &str| {
+                let doc = roxmltree::Document::parse(xml).unwrap();
+                let math = doc.descendants().find(|n| n.has_tag_name((engine_word::NS_M, "oMathPara"))).unwrap();
+                xml[math.range()].to_string()
+            };
+            assert_eq!(formula(&now), formula(&before));
+        }
+    }
 }

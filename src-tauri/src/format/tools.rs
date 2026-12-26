@@ -8,7 +8,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use engine_word::update::{LocalWord, Word};
 
 use crate::Studio;
 use crate::harness::AskCard;
@@ -644,7 +643,7 @@ pub(crate) fn out_dir(ctx: &PathCtx<'_>, thesis: &Path) -> PathBuf {
 }
 
 /// 排一份、写出新文件；写到哪照 [`out_dir`]。保真没过时 `delivered` 是 false，没有写出文件
-fn write_formatted(ctx: &PathCtx<'_>, spec: &SavedSpec, extra: &[Setting], draft: &Draft, thesis: &Path, bytes: &[u8], word: Option<&dyn Word>) -> Result<ApplyResult, ToolErr> {
+fn write_formatted(ctx: &PathCtx<'_>, spec: &SavedSpec, extra: &[Setting], draft: &Draft, thesis: &Path, bytes: &[u8]) -> Result<ApplyResult, ToolErr> {
     let out = out_dir(ctx, thesis);
     ctx.studio.check_decks_write(&out).map_err(ToolErr::Rejected)?;
     (ctx.check_write)(&out.join("排版副本.docx"))?;
@@ -662,18 +661,13 @@ fn write_formatted(ctx: &PathCtx<'_>, spec: &SavedSpec, extra: &[Setting], draft
     if ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(ToolErr::Rejected("已取消。".into()));
     }
-    let job = apply::Job { spec_name: &spec.name, reqs: &spec.requirements, extra, draft, thesis, out_dir: &out, bytes, word };
+    let job = apply::Job { spec_name: &spec.name, reqs: &spec.requirements, extra, draft, thesis, out_dir: &out, bytes };
     apply::apply(&job, open_output).map_err(ToolErr::Rejected)
 }
 
 /// 一步排完：程序自己出计划（`auto`），`draft` 写了的盖过程序认的，`extra` 盖过规范、不写回去。
 /// `thesis` 是已经核对过的真身。对话、MCP 和 Word 选项卡共用
 pub fn format_once(ctx: &PathCtx<'_>, thesis: &Path, spec_name: &str, extra: &[Setting], draft: Option<&Value>) -> Result<(ApplyResult, Draft), ToolErr> {
-    // Word 菜单正在等宏返回，不能再借 Word 打开文件。
-    format_with_word(ctx, thesis, spec_name, extra, draft, None)
-}
-
-pub(super) fn format_with_word(ctx: &PathCtx<'_>, thesis: &Path, spec_name: &str, extra: &[Setting], draft: Option<&Value>, word: Option<&dyn Word>) -> Result<(ApplyResult, Draft), ToolErr> {
     let (spec, _) = store::load_spec(ctx.studio, spec_name)?;
     let assembled = extract::assemble_with(&spec.name, &spec.requirements, extra);
     let (read, pkg, bytes) = planner::open_thesis(thesis).map_err(ToolErr::Rejected)?;
@@ -681,21 +675,20 @@ pub(super) fn format_with_word(ctx: &PathCtx<'_>, thesis: &Path, spec_name: &str
     if let Some(value) = draft {
         plan = planner::overlay(plan, value, &read.outline, &assembled.spec.structure).map_err(ToolErr::Invalid)?;
     }
-    let result = write_formatted(ctx, &spec, extra, &plan, thesis, &bytes, word)?;
+    let result = write_formatted(ctx, &spec, extra, &plan, thesis, &bytes)?;
     Ok((result, plan))
 }
 
 pub fn apply_plan(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
     let text_arg = |key: &str| args[key].as_str().map(str::trim).filter(|s| !s.is_empty());
     let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
-    let word = (!ctx.studio_only).then_some(&LocalWord as &dyn Word);
     let (result, draft) = match (text_arg("plan"), text_arg("thesis"), text_arg("spec")) {
         (Some(_), None, None) if given("extra") || given("draft") => return Err(ToolErr::Invalid("extra、draft 只能和 thesis、spec 一起用；给了 plan 就照存好的计划排。".into())),
-        (Some(id), None, None) => apply_saved(id, ctx, word)?,
+        (Some(id), None, None) => apply_saved(id, ctx)?,
         (None, Some(thesis), Some(spec)) => {
             let extra = if given("extra") { settings_arg("extra", &args["extra"])? } else { Vec::new() };
             let (path, _) = (ctx.resolve)(thesis)?;
-            format_with_word(ctx, &path, spec, &extra, args.get("draft").filter(|v| !v.is_null()), word)?
+            format_once(ctx, &path, spec, &extra, args.get("draft").filter(|v| !v.is_null()))?
         }
         _ => return Err(ToolErr::Invalid("填 thesis 和 spec 一步排完，或只填计划编号 plan。".into())),
     };
@@ -703,7 +696,7 @@ pub fn apply_plan(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
 }
 
 /// 照存好的计划排（出计划以后论文、规范改过就退回）
-fn apply_saved(plan_id: &str, ctx: &PathCtx<'_>, word: Option<&dyn Word>) -> Result<(ApplyResult, Draft), ToolErr> {
+fn apply_saved(plan_id: &str, ctx: &PathCtx<'_>) -> Result<(ApplyResult, Draft), ToolErr> {
     let saved_plan = store::load_plan(ctx.data_dir, plan_id)?;
     let reference = if ctx.studio_only { saved_plan.thesis_rel.as_deref() } else { saved_plan.thesis_ref.as_deref() };
     let reference = reference.ok_or_else(|| ToolErr::Rejected("计划缺少可在当前入口核对的论文路径，请重新出计划。".into()))?;
@@ -719,7 +712,7 @@ fn apply_saved(plan_id: &str, ctx: &PathCtx<'_>, word: Option<&dyn Word>) -> Res
     if zotero_import::util::sha256_hex(&bytes) != saved_plan.thesis_sha256 {
         return Err(ToolErr::Rejected("论文改过了，重新出计划。".into()));
     }
-    let result = write_formatted(ctx, &saved_spec, &[], &saved_plan.draft, &thesis_path, &bytes, word)?;
+    let result = write_formatted(ctx, &saved_spec, &[], &saved_plan.draft, &thesis_path, &bytes)?;
     Ok((result, saved_plan.draft))
 }
 

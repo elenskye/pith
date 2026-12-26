@@ -444,7 +444,12 @@ impl<'a> Auto<'a> {
             }
         }
         let (body_size, body_hei) = sizes.into_iter().max_by_key(|x| x.1).map_or((12.0, false), |((s, hei), _)| (s as f64 / 2.0, hei));
-        Ok(Auto { o, looks, body_size, body_hei, roles: BTreeMap::new(), unsure: BTreeMap::new(), observations: Vec::new(), protect: Vec::new(), style_map: Vec::new() })
+        // 成品再排时，先还原角色再认分区、声明和没把握的标题。
+        let style_map = o.styles.iter().filter_map(|s| {
+            let role = super::protected::role(&s.id, &s.name)?;
+            Some(StyleMapping { from: s.name.clone(), to: role.into(), reason: "沿用上次排版的角色".into(), enabled: true })
+        }).collect();
+        Ok(Auto { o, looks, body_size, body_hei, roles: BTreeMap::new(), unsure: BTreeMap::new(), observations: Vec::new(), protect: Vec::new(), style_map })
     }
 
     /// 正文里能看的段：不在表格、文本框里，不空，不是目录条目
@@ -560,6 +565,7 @@ impl<'a> Auto<'a> {
     /// 自己建的样式带大纲级别：整个样式都像标题才算
     fn outline_styles(&mut self, scheme: &Scheme) {
         for s in &self.o.styles {
+            if self.style_map.iter().any(|m| m.from == s.name) { continue }
             let Some(level) = s.outline_level.map(usize::from).filter(|l| *l <= 4 && heading_level(&s.name).is_none()) else { continue };
             let uses: Vec<&Para> = self.flow().filter(|p| p.style == s.name && !self.protected(p.section)).collect();
             if uses.is_empty() {
@@ -797,10 +803,6 @@ impl<'a> Auto<'a> {
             if s.name.eq_ignore_ascii_case(&self.o.default_style) || s.name.eq_ignore_ascii_case("normal") || heading_level(&s.name).is_some() || self.style_map.iter().any(|m| m.from == s.name) {
                 continue;
             }
-            if let Some(role) = super::protected::role(&s.id, &s.name) {
-                self.style_map.push(StyleMapping { from: s.name.clone(), to: role.to_lowercase(), reason: "沿用上次排版的角色".into(), enabled: true });
-                continue;
-            }
             let uses: Vec<&Para> = self.flow().filter(|p| p.style == s.name && !self.protected(p.section) && !self.roles.contains_key(&p.index)).collect();
             let bodies: Vec<&&Para> = uses.iter().filter(|p| body_like(p)).collect();
             let known = body.is_match(&s.name);
@@ -1014,7 +1016,7 @@ pub fn draft(pkg: &Package, o: &Outline, assembled: &Assembled) -> Result<Draft,
     a.captions();
     a.references();
     a.body_styles();
-    for p in a.flow().filter(|p| heading_level(&p.style).is_some() && p.chars() > 80 && p.text.contains('。')).collect::<Vec<_>>() {
+    for p in a.flow().filter(|p| a.level(p).is_some() && p.chars() > 80 && p.text.contains('。')).collect::<Vec<_>>() {
         a.doubt(p, "用了标题样式，但像一段正文");
     }
 

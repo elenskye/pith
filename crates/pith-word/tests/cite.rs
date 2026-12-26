@@ -900,7 +900,8 @@ fn final_copy_refuses_what_it_cannot_do() {
     assert_eq!(flatten(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1]), Err(FlattenError::NotDocx));
     assert_eq!(flatten(b"plain text"), Err(FlattenError::NotDocx));
     let strict = with_doc_xml(&fixture::seed("apa", false), |x| x.replace(pith_word::NS_W, "http://purl.oclc.org/ooxml/wordprocessingml/main"));
-    assert!(matches!(flatten(&strict), Err(FlattenError::Damaged(e)) if e.contains("Strict")));
+    let unsupported = with_doc_xml(&strict, |x| x.replace("11906", "21unknown"));
+    assert!(matches!(flatten(&unsupported), Err(FlattenError::Damaged(e)) if e.contains("Strict") && e.contains("另存")));
     let broken = with_doc_xml(&fixture::seed("apa", false), |x| x.replacen("</w:p>", "", 1));
     assert!(matches!(flatten(&broken), Err(FlattenError::Damaged(_))));
 }
@@ -946,17 +947,31 @@ fn final_copy_of_real_files() {
 }
 
 #[test]
-fn strict_final_copy_reopens() {
-    let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
-    let extra: Vec<_> = pkg.names().into_iter().filter(|n| !matches!(*n, "[Content_Types].xml" | "_rels/.rels" | "word/document.xml")).map(str::to_owned).collect();
-    for name in extra {
-        pkg.remove(&name);
+fn strict_final_copy_reopens_with_styles_and_citations() {
+    let (bytes, _) = refreshed(&fixture::seed("apa", false));
+    let mut pkg = Package::read(&bytes).unwrap();
+    let before = pkg.get_str(docx::DOCUMENT).unwrap();
+    assert!(before.contains("pith:cite:"));
+    pkg.set("word/styles.xml", format!(r#"<w:styles xmlns:w="{}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="11pt"/></w:rPr></w:style></w:styles>"#, pith_word::NS_W).into_bytes());
+    let rels = pkg.get_str("word/_rels/document.xml.rels").unwrap().replace("</Relationships>", r#"<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#);
+    pkg.set("word/_rels/document.xml.rels", rels.into_bytes());
+    let ct = pkg.get_str("[Content_Types].xml").unwrap().replace("</Types>", r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#);
+    pkg.set("[Content_Types].xml", ct.into_bytes());
+    for part in pkg.names().into_iter().filter(|n| n.ends_with(".xml") || n.ends_with(".rels")).map(str::to_owned).collect::<Vec<_>>() {
+        let mut text = pkg.get_str(&part).unwrap();
+        for group in ["wordprocessingml", "officeDocument"] {
+            text = text.replace(&format!("http://schemas.openxmlformats.org/{group}/2006/"), &format!("http://purl.oclc.org/ooxml/{group}/"));
+        }
+        pkg.set(&part, text.into_bytes());
     }
-    let rels = pkg.get_str("_rels/.rels").unwrap().replace("http://schemas.openxmlformats.org/officeDocument/2006/relationships/", "http://purl.oclc.org/ooxml/officeDocument/relationships/");
-    pkg.set("_rels/.rels", rels.into_bytes());
-    let body = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body><w:p><w:r><w:t>Final text</w:t></w:r></w:p></w:body></w:document>"#;
-    pkg.set(docx::DOCUMENT, body.as_bytes().to_vec());
     let out = flatten(&pkg.write().unwrap()).unwrap();
     let doc = engine_word::Document::open(&out).unwrap();
-    assert!(doc.package().get_str(docx::DOCUMENT).unwrap().contains("Final text"));
+    let pkg = doc.package();
+    assert!(pkg.changed_parts().is_empty());
+    let body = pkg.get_str(docx::DOCUMENT).unwrap();
+    assert_eq!(paragraphs(&before), paragraphs(&body));
+    assert!(!body.contains("pith:") && docx::read_store(pkg).is_none());
+    assert!(pkg.get_str("word/styles.xml").unwrap().contains(r#"w:val="22""#));
+    assert!(pkg.get_str("word/settings.xml").unwrap().contains(pith_word::NS_W));
+    assert_eq!(flatten(&out), Err(FlattenError::NoPith));
 }
