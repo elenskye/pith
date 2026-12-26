@@ -58,14 +58,20 @@ pub(crate) fn baseline(data: &Path, studio: &Studio, chapters: &[(String, i64)],
             continue;
         };
         // 外面可能正在存盘，没进索引的版本不能顶掉上回的基线。
-        if files.iter().any(|(file, hash)| {
-            !std::fs::read_to_string(root.join(file)).is_ok_and(|text| crate::kb::index::sig(&text) == *hash)
-        }) {
+        let count = files.len();
+        let mut checked = Vec::new();
+        for (file, hash) in files {
+            let Ok(text) = std::fs::read_to_string(root.join(file)) else { break };
+            if crate::kb::index::sig(&text) != hash {
+                break;
+            }
+            checked.push((file, text));
+        }
+        if stop() || checked.len() != count {
             failed.push(Shadow::dir_of(data, STUDIO, &root));
             continue;
         }
-        let files: Vec<_> = files.iter().map(|(file, _)| *file).collect();
-        if let Err(e) = Shadow::open(data, STUDIO, &root).and_then(|s| s.pin_files(&files)) {
+        if let Err(e) = Shadow::open(data, STUDIO, &root).and_then(|s| s.pin_files(&checked)) {
             eprintln!("{folder} 没拍成基线：{e}");
             failed.push(Shadow::dir_of(data, STUDIO, &root));
         }

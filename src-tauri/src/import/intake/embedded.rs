@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use super::lookup::{printed, squash};
 use super::{Got, Ids, creator_of, ids_in};
-use crate::search::folded;
 use crate::text;
 
 /// 从哪读到的
@@ -66,13 +65,11 @@ impl Hint {
     /// 查到的是不是这一篇：题名和自带的一样（差一个副标题也算），或印在前两页上。题名就是刊名的不算
     pub fn fits(&self, page: &str, found: &Got) -> bool {
         let Some(title) = found.fields.get("title") else { return false };
-        let flat = |s: &str| squash(&folded(s));
-        let got = flat(title);
-        if got.is_empty() || self.journal.as_deref().is_some_and(|j| flat(j) == got) {
+        let got = squash(title);
+        if got.is_empty() || self.journal.as_deref().is_some_and(|j| squash(j) == got) {
             return false;
         }
-        let same = self.title.as_deref().map(flat).is_some_and(|t| t == got || (t.chars().count().min(got.chars().count()) >= 8 && (t.starts_with(&got) || got.starts_with(&t))));
-        same || printed(page, title)
+        self.title.as_deref().is_some_and(|own| super::lookup::same_title(own, title)) || printed(page, title)
     }
 }
 

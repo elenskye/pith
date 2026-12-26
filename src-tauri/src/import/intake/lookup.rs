@@ -166,32 +166,90 @@ pub fn verify_page_ids(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Res
                 return Err(e);
             }
         };
-        if let Some(got) = got.filter(|g| if own { hint.fits(&f.page, g) } else { g.fields.get("title").is_some_and(|x| printed(&f.page, x)) }) {
+        let Some(got) = got else { continue };
+        let verified = if own {
+            hint.fits(&f.page, &got)
+        } else {
+            got.fields.get("title").is_some_and(|x| printed(&f.page, x))
+        };
+        if verified {
             (f.doi, f.arxiv, f.isbn) = (t.doi, t.arxiv, t.isbn);
+            f.unverified.clear();
             return Ok(Some(got));
+        }
+        // 仅把容易混淆的近题名送去人工确认，脚注里无关的编号丢掉。
+        if let Some(title) = got.fields.get("title") {
+            let key = squash(&crate::search::folded(title));
+            let near = |s: &str| {
+                let other = squash(&crate::search::folded(s));
+                !key.is_empty() && !other.is_empty() && (key.starts_with(&other) || other.starts_with(&key))
+            };
+            if hint.title.as_deref().is_some_and(near) || f.page.lines().any(near) {
+                let ids = super::Ids { doi: t.doi, arxiv: t.arxiv, isbn: t.isbn };
+                if !f.unverified.contains(&ids) {
+                    f.unverified.push(ids);
+                }
+            }
         }
     }
     Ok(None)
 }
 
-/// 查到的题名印在前两页上（连字、重音、简繁都归一）。一个词、三四个字的题名正文里也会碰上，要独占一行才算
+/// 核身份只认完整题名。副标题要有分隔，检索用的简繁、同音近形折叠会混进别篇。
+pub(super) fn same_title(a: &str, b: &str) -> bool {
+    let main = |s: &str, short: &str| {
+        s.match_indices([':', '：', '—', '–', '(', '（', '-']).any(|(i, sep)| {
+            let (head, tail) = s.split_at(i);
+            let spaced = head.ends_with(char::is_whitespace);
+            let boundary = match sep {
+                "(" | "（" => spaced && tail.trim_end().ends_with([')', '）']),
+                "-" => spaced && tail[1..].starts_with(char::is_whitespace),
+                _ => true,
+            };
+            boundary && !squash(tail).is_empty() && squash(head) == short
+        })
+    };
+    let (left, right) = (squash(a), squash(b));
+    !left.is_empty() && !right.is_empty() && (left == right || main(a, &right) || main(b, &left))
+}
+
+/// 长题名可跨行，短题名要独占一行。行尾可带注码。
 pub fn printed(page: &str, title: &str) -> bool {
-    let (page, title) = (crate::search::folded(page), crate::search::folded(title));
-    let want = squash(&title);
-    let width: usize = want.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
-    if width >= 10 && (!want.is_ascii() || text::title_norm(&title).contains(' ')) {
-        return on_page(&page, &want);
+    let want = squash(title);
+    if want.is_empty() {
+        return false;
     }
-    // 行尾可以带注码
-    !want.is_empty() && page.lines().any(|line| {
-        let line = squash(line);
-        line == want || line.trim_end_matches(|c: char| c.is_ascii_digit()) == want
-    })
+    let width: usize = want.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+    let wrapped = width >= 10 && (!want.is_ascii() || text::title_norm(title).contains(' '));
+    let mut lines = page.lines();
+    while let Some(first) = lines.next() {
+        let mut line = squash(first);
+        if line.is_empty() {
+            continue;
+        }
+        let mut raw = first.to_string();
+        if wrapped {
+            for more in lines.clone() {
+                if line.len() >= want.len() || !want.starts_with(&line) || more.trim().is_empty() {
+                    break;
+                }
+                line.push_str(&squash(more));
+                raw.push(' ');
+                raw.push_str(more);
+            }
+        }
+        // 副标题和题名印在一行、题录里只有主标题的也算
+        if line == want || line.trim_end_matches(|c: char| c.is_ascii_digit()) == want || (wrapped && same_title(&raw, title)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// 去掉空白、归一以后比（页面上的字常被换行断开）
 pub fn squash(s: &str) -> String {
-    text::title_norm(s).replace(' ', "")
+    use unicode_normalization::UnicodeNormalization as _;
+    text::title_norm(&s.nfkc().collect::<String>()).replace(' ', "")
 }
 
 /// `v` 在页面的字里（都归一、去空白以后）

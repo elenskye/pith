@@ -33,7 +33,7 @@ struct Step {
     /// 这一步的号（对话里的改库行认它，2.0.0 第 14 期）
     id: String,
     label: String,
-    /// 正向的 changeset（这一步做了什么）
+    /// 身份和正向 changeset（这一步做了什么）
     forward: Vec<u8>,
     refs: Vec<DocRef>,
     /// 撤掉新建的条目时跟着清掉的字段来源、OpenAlex 记录（changeset），重做时放回来
@@ -180,12 +180,20 @@ pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: V
     if bytes.is_empty() {
         return Err("这一步没有记下改了什么，撤不回。".into());
     }
-    let done = write_without_fk(c, |c| match apply(c, &invert(bytes)?, &[]) {
-        Ok(_) => Ok(Reverted::Done(at.map_or(refs, |i| h.undo[i].refs.clone()))),
-        // 退出 App 或清掉重做栈以后，试放正向的一步来判定是否已撤。
-        Err(e) if e == CHANGED && at.is_none() && fits(c, bytes)? => Ok(Reverted::Already),
-        Err(e) if e == CHANGED => Err(REVERT_CHANGED.into()),
-        Err(e) => Err(e),
+    let done = write_without_fk(c, |c| {
+        let bytes = match checked(c, bytes, &refs) {
+            // 新建的已经撤掉了：对象不在，正向的一步又放得上
+            Err(e) if e == GONE && at.is_none() && fits(c, payload(bytes)?)? => return Ok(Reverted::Already),
+            Err(e) if e == GONE => return Err(REVERT_CHANGED.into()),
+            other => other?,
+        };
+        match apply(c, &invert(bytes)?, &[]) {
+            Ok(_) => Ok(Reverted::Done(at.map_or(refs, |i| h.undo[i].refs.clone()))),
+            // 退出 App 或清掉重做栈以后，试放正向的一步来判定是否已撤。
+            Err(e) if e == CHANGED && at.is_none() && fits(c, bytes)? => Ok(Reverted::Already),
+            Err(e) if e == CHANGED => Err(REVERT_CHANGED.into()),
+            Err(e) => Err(e),
+        }
     })?;
     if let Some(i) = at {
         h.undo.remove(i);
@@ -201,6 +209,7 @@ pub const OLD_IDS: &str = "这一步是旧版记的，标签或作者对不准�
 pub fn ambiguous(c: &Connection, mut changeset: &[u8], refs: &[DocRef]) -> Result<bool, String> {
     use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator as _;
     use rusqlite::hooks::Action;
+    changeset = payload(changeset)?;
     let input: &mut dyn std::io::Read = &mut changeset;
     let mut rows = ChangesetIter::start_strm(&input).map_err(err)?;
     let (mut linked, mut named) = (HashSet::new(), HashSet::new());
@@ -226,6 +235,80 @@ pub fn ambiguous(c: &Connection, mut changeset: &[u8], refs: &[DocRef]) -> Resul
     Ok(!linked.is_subset(&named))
 }
 
+// changeset 只记改过的列。用同一份带身份的记录传给内存、MCP 和对话，旧的仍是原始 SQLite 字节。
+type Identity = (String, i64, Option<String>);
+
+fn identities(c: &Connection, mut bytes: &[u8]) -> Result<Vec<Identity>, String> {
+    use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator as _;
+    use rusqlite::hooks::Action;
+    let input: &mut dyn std::io::Read = &mut bytes;
+    let mut rows = ChangesetIter::start_strm(&input).map_err(err)?;
+    let mut ids = HashSet::new();
+    let mut columns = HashMap::new();
+    let mut schema = c.prepare_cached(
+        "SELECT t.cid, f.\"table\" FROM pragma_foreign_key_list(?1) f JOIN pragma_table_info(?1) t ON t.name = f.\"from\"
+         WHERE f.\"table\" IN ('items','collections','attachments','notes','annotations')
+         UNION ALL SELECT cid, ?1 FROM pragma_table_info(?1) WHERE name='id' AND ?1 IN ('items','collections','attachments','notes','annotations')"
+    ).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let op = row.op().map_err(err)?;
+        let table = op.table_name();
+        if !columns.contains_key(table) {
+            let fields = schema.query_map([table], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?)))
+                .map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+            columns.insert(table.to_owned(), fields);
+        }
+        for (col, parent) in &columns[table] {
+            if op.code() != Action::SQLITE_INSERT && let Ok(ValueRef::Integer(id)) = row.old_value(*col) {
+                ids.insert((parent.clone(), id));
+            }
+            if op.code() != Action::SQLITE_DELETE && let Ok(ValueRef::Integer(id)) = row.new_value(*col) {
+                ids.insert((parent.clone(), id));
+            }
+        }
+        // 只改作者名字时，changeset 里没有所属条目列。
+        if table == "creators" && op.code() == Action::SQLITE_UPDATE
+            && let ValueRef::Integer(id) = row.old_value(0).map_err(err)?
+        {
+            let item = c.query_row("SELECT item_id FROM creators WHERE id=?1", [id], |r| r.get(0)).map_err(err)?;
+            ids.insert(("items".into(), item));
+        }
+    }
+    ids.into_iter().map(|(table, id)| Ok((table.clone(), id, uid(c, &table, id)?))).collect()
+}
+
+fn uid(c: &Connection, table: &str, id: i64) -> Result<Option<String>, String> {
+    if !matches!(table, "items" | "collections" | "attachments" | "notes" | "annotations") {
+        return Err(CHANGED.into());
+    }
+    c.prepare_cached(&format!("SELECT uid FROM {table} WHERE id=?1")).map_err(err)?
+        .query_row([id], |r| r.get(0)).optional().map_err(err)
+}
+
+fn payload(bytes: &[u8]) -> Result<&[u8], String> {
+    if bytes.starts_with(b"[") {
+        bytes.splitn(2, |b| *b == b'\n').nth(1).ok_or_else(|| CHANGED.to_string())
+    } else {
+        Ok(bytes)
+    }
+}
+
+/// 身份按正向写完的状态记。重做在同一事务里放完再核，冲突就整笔回滚。
+fn checked<'a>(c: &Connection, bytes: &'a [u8], refs: &[DocRef]) -> Result<&'a [u8], String> {
+    if !bytes.starts_with(b"[") {
+        return if ambiguous(c, bytes, refs)? { Err(OLD_IDS.into()) } else { Ok(bytes) };
+    }
+    let end = bytes.iter().position(|b| *b == b'\n').ok_or(CHANGED)?;
+    let ids: Vec<Identity> = serde_json::from_slice(&bytes[..end]).map_err(|_| CHANGED)?;
+    for (table, id, expected) in ids {
+        let now = uid(c, &table, id)?;
+        if now != expected {
+            return Err(if now.is_none() { GONE } else { WRONG_UID }.into());
+        }
+    }
+    Ok(&bytes[end + 1..])
+}
+
 /// 跑 `f`，记下它改了什么；什么都没改交回 None
 pub fn record<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<(T, Option<Vec<u8>>), String> {
     let mut s = Session::new(c).map_err(err)?;
@@ -237,10 +320,18 @@ pub fn record<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, String
     }
     let mut bytes = Vec::new();
     s.changeset_strm(&mut bytes).map_err(err)?;
+    if !bytes.is_empty() {
+        let mut saved = serde_json::to_vec(&identities(c, &bytes)?).map_err(err)?;
+        saved.push(b'\n');
+        saved.extend(bytes);
+        bytes = saved;
+    }
     // 改了又改回去（净改动为空）：不压一个什么都不做的步
     Ok((out, (!bytes.is_empty()).then_some(bytes)))
 }
 
+const WRONG_UID: &str = "文献库里的编号已换了对象，撤不回。";
+const GONE: &str = "改的条目已经不在文献库里，撤不回。";
 const CHANGED: &str = "文献库在这之后又改过，这一步撤不回了。";
 
 /// 违反外键的行（表, rowid）：放之前、放之后各数一次
@@ -402,11 +493,20 @@ pub fn step_back(c: &Connection, h: &mut History, redo: bool) -> Result<Done, St
         next.absorb(unstash(c)?);
         let (from, to) = if redo { (&mut next.redo, &mut next.undo) } else { (&mut next.undo, &mut next.redo) };
         let Some(s) = from.pop() else { return Ok(Ok(Done { label: None, refs: vec![] })) };
-        let inverse;
-        let bytes = if redo { &s.forward } else { inverse = invert(&s.forward)?; &inverse };
-        match apply(c, bytes, if redo { &s.cleared } else { &[] }) {
+        let result = if redo {
+            let bytes = payload(&s.forward)?;
+            let tx = Tx::begin(c)?;
+            apply(c, bytes, &s.cleared).and_then(|cleared| {
+                checked(c, &s.forward, &s.refs)?;
+                tx.commit()?;
+                Ok(cleared)
+            })
+        } else {
+            checked(c, &s.forward, &s.refs).and_then(|bytes| apply(c, &invert(bytes)?, &[]))
+        };
+        match result {
             // 只丢弃冲突的这一步。数据库错误则回滚整笔，也不改内存。
-            Err(e) if e == CHANGED => Ok(Err(if redo { e.replace("撤不回", "重做不了") } else { e })),
+            Err(e) if [CHANGED, WRONG_UID, GONE].contains(&e.as_str()) => Ok(Err(if redo { e.replace("撤不回", "重做不了") } else { e })),
             Err(e) => Err(e),
             Ok(cleared) => {
                 let done = Done { label: Some(s.label.clone()), refs: s.refs.clone() };
@@ -638,7 +738,46 @@ mod tests {
         assert_eq!(n(&c, "SELECT count(*) FROM item_tags"), 1);
     }
 
-    /// 旧版记的一步：只写着标签编号的作废；带着标签整行的、不动标签的照撤
+    #[test]
+    fn reused_item_cannot_inherit_a_tag() {
+        let c = crate::db::tests::memory_db();
+        let a = edit::item_create(&c, "book", None).unwrap();
+        let b = edit::item_create(&c, "book", None).unwrap();
+        edit::tags_add(&c, &[Target::item(a), Target::item(b)], "共用").unwrap();
+        let (_, step) = record(&c, |c| edit::tags_remove(c, &[Target::item(b)], "共用")).unwrap();
+        c.execute("DELETE FROM items WHERE id=?1", [b]).unwrap();
+        assert_eq!(edit::item_create(&c, "book", None).unwrap(), b);
+        assert!(revert(&c, &mut History::default(), "old", &step.unwrap(), vec![]).is_err());
+        assert_eq!(n(&c, "SELECT count(*) FROM item_tags"), 1);
+    }
+
+    #[test]
+    fn a_created_item_already_undone_is_recognised() {
+        let c = crate::db::tests::memory_db();
+        let (_, step) = record(&c, |c| edit::item_create(c, "book", None)).unwrap();
+        let step = step.unwrap();
+        assert!(matches!(revert(&c, &mut History::default(), "old", &step, vec![]).unwrap(), Reverted::Done(_)));
+        assert!(matches!(revert(&c, &mut History::default(), "old", &step, vec![]).unwrap(), Reverted::Already));
+        // 编号给了别的条目：不算撤过
+        edit::item_create(&c, "book", None).unwrap();
+        assert!(revert(&c, &mut History::default(), "old", &step, vec![]).is_err());
+    }
+
+    #[test]
+    fn redo_rechecks_the_item_in_the_same_transaction() {
+        let c = crate::db::tests::memory_db();
+        let a = edit::item_create(&c, "book", None).unwrap();
+        let b = edit::item_create(&c, "book", None).unwrap();
+        edit::tags_add(&c, &[Target::item(a)], "共用").unwrap();
+        let mut history = History::default();
+        step(&c, &mut history, "加标签", |c| edit::tags_add(c, &[Target::item(b)], "共用").map(|_| ()));
+        undo(&c, &mut history).unwrap();
+        c.execute("DELETE FROM items WHERE id=?1", [b]).unwrap();
+        assert_eq!(edit::item_create(&c, "book", None).unwrap(), b);
+        assert!(redo(&c, &mut history).unwrap_err().contains("重做"));
+        assert_eq!(n(&c, "SELECT count(*) FROM item_tags"), 1);
+    }
+
     #[test]
     fn steps_recorded_with_reusable_ids_are_voided_when_ambiguous() {
         let c = crate::db::tests::memory_db();

@@ -167,6 +167,13 @@ pub fn write(g: &Guard, j: &mut Job, now: i64, home: &Path) -> Result<bool, Stri
             skip.push(other);
             same.push(other);
         }
+        for ids in &j.found.unverified {
+            let candidate = Found { doi: ids.doi.clone(), arxiv: ids.arxiv.clone(), isbn: ids.isbn.clone(), ..Default::default() };
+            if let Some(other) = super::by_ids(c, &candidate, &skip)? {
+                skip.push(other);
+                same.push(other);
+            }
+        }
         if !same.is_empty() {
             j.found.dup = same;
             save(c, j, &Next::ask("duplicate", "write"), &stamp)?;

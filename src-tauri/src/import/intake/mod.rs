@@ -144,6 +144,8 @@ pub struct Found {
     pub isbn: Option<String>,
     /// 前两页的字里认到、还没核过的
     pub page_ids: Ids,
+    /// 题名没核上的编号只供查重卡用，不能据此挂附件。
+    pub unverified: Vec<Ids>,
     /// PDF 自带的题录里的 DOI（还没核过）和核对用的题名、刊名
     pub embedded: embedded::Hint,
     /// PDF 自带的题录（洗过的）、文件名

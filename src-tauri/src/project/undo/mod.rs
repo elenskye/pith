@@ -50,7 +50,7 @@ pub enum Undone {
 }
 
 /// 撤销一回。`force`：别人又改过的也一起回去（站主答应了）
-/// `studio`：现在的 Studio（撤销不动封着的 `Decks/`）；每个文件动之前按真身再核一遍还在快照的文件夹里，越界的那个不撤
+/// `studio`：现在的 Studio（撤销不动封着的 `Decks/`）；每个文件动之前按真身再核一遍还在快照的文件夹里，越界就整回不撤
 pub fn undo(data: &Path, studio: Option<&crate::studio::Studio>, r: &Round, force: bool) -> Result<Undone, String> {
     undo_noting(data, studio, r, force).map(|(u, _)| u)
 }
@@ -69,7 +69,7 @@ pub(crate) fn already_back(data: &Path, r: &Round) -> Result<bool, String> {
             return Ok(false);
         }
         let changes = s.round_changes(&f.before, &f.after, f.at)?;
-        if changes.is_empty() || !s.drifted(&f.before, &changes).is_empty() {
+        if changes.is_empty() || !s.drifted(&f.before, &changes)?.is_empty() {
             return Ok(false);
         }
     }
@@ -85,7 +85,7 @@ pub fn undo_noting(data: &Path, studio: Option<&crate::studio::Studio>, r: &Roun
         return Err("这台机器上的 git 用不了，没有快照。".into());
     }
     let mut plan: Vec<(Shadow, &Folder, Vec<Change>)> = Vec::new();
-    let (mut drifted, mut refused) = (Vec::new(), Vec::new());
+    let mut drifted = Vec::new();
     let main = r.folders.first().map(|f| PathBuf::from(&f.root));
     // 快照被清理清掉了（影子仓库整个没了、树不在了、超过保留天数的「之前」记录没了）：一个文件都不动
     let old = now_ms().saturating_sub(super::sweep::KEEP_DAYS * super::sweep::DAY_MS);
@@ -106,26 +106,26 @@ pub fn undo_noting(data: &Path, studio: Option<&crate::studio::Studio>, r: &Roun
         let (changes, out): (Vec<Change>, Vec<Change>) = s.round_changes(&f.before, &f.after, f.at)?
             .into_iter()
             .partition(|c| reachable(&s.root, &c.path, studio));
-        refused.extend(out.into_iter().map(|c| shown(c.path)));
+        if !out.is_empty() {
+            let paths = out.into_iter().map(|c| shown(c.path)).collect::<Vec<_>>();
+            return Err(format!("{} 已不在项目能改的文件夹里或路径类型变了，没撤。", paths.join("、")));
+        }
         // 已经是「之前」的样子的（上次撤到一半停下、自己先改回去了）不算别人又改过
-        let back = s.drifted(&f.before, &changes);
-        drifted.extend(s.drifted(&f.after, &changes).into_iter().filter(|p| back.contains(p)).map(shown));
+        let back = s.drifted(&f.before, &changes)?;
+        drifted.extend(s.drifted(&f.after, &changes)?.into_iter().filter(|p| back.contains(p)).map(shown));
         plan.push((s, f, changes));
-    }
-    let refusal = (!refused.is_empty()).then(|| format!("{} 已不在项目能改的文件夹里（或在受保护的 Decks 里），没撤。", refused.join("、")));
-    if plan.iter().all(|(_, _, c)| c.is_empty()) && let Some(text) = refusal {
-        return Err(text);
     }
     if !drifted.is_empty() && !force {
         return Ok((Undone::Conflict(drifted), Vec::new()));
     }
+    for (s, _, _) in &plan {
+        s.tree("before-undo").map_err(|e| format!("撤销前没拍成快照，没撤：{e}"))?;
+    }
     let (mut n, mut notes) = (0, Vec::new());
     for (s, f, changes) in &plan {
-        let _ = s.tree("before-undo");
         notes.extend(s.restore(&f.before, changes, f.at, studio)?);
         n += changes.len();
     }
-    notes.extend(refusal);
     Ok((Undone::Done(n), notes))
 }
 
@@ -139,7 +139,7 @@ mod tests {
         std::fs::write(p, text).unwrap();
     }
 
-    /// 撤销前按真身再核：新建的文件所在的文件夹换成指向 Decks 的软链接，那一个不撤（强制也不撤），别的照撤
+    /// 撤销前按真身再核：新建的文件所在的文件夹换成指向 Decks 的软链接，整回不撤（强制也不撤）
     #[test]
     fn undo_refuses_files_whose_folder_now_points_into_decks() {
         if !git_for_tests() {
@@ -167,18 +167,67 @@ mod tests {
             assert!(err.contains("sub/A-v1.pptx") && err.contains("没撤"), "{err}");
             assert_eq!(std::fs::read_to_string(studio.decks().join("A/A-v1.pptx")).unwrap(), "deck");
         }
-        // 和别的文件一起：别的照撤，越界的写进说明
+        // 和别的文件一起：整回不动
         let rec = Recorder::new(&data, "p-decks", vec![root.clone()]);
         rec.ensure();
         write(&root, "two/A-v1.pptx", "deck");
         write(&root, "other.txt", "o");
         let round = rec.finish().unwrap();
         swap("two");
-        let (done, notes) = undo_noting(&data, Some(&studio), &round, true).unwrap();
-        assert_eq!(done, Undone::Done(1));
-        assert!(!root.join("other.txt").exists());
-        assert!(notes.iter().any(|n| n.contains("two/A-v1.pptx") && n.contains("没撤")), "{notes:?}");
+        let err = undo_noting(&data, Some(&studio), &round, true).unwrap_err();
+        assert!(err.contains("two/A-v1.pptx"));
+        assert!(root.join("other.txt").exists());
         assert_eq!(std::fs::read_to_string(studio.decks().join("A/A-v1.pptx")).unwrap(), "deck");
+    }
+
+    #[test]
+    fn broken_safety_snapshot_blocks_restore() {
+        if !git_for_tests() { return }
+        let data = crate::db::tests::temp_dir("undo-pin-data");
+        let root = crate::db::tests::temp_dir("undo-pin").canonicalize().unwrap();
+        write(&root, "a.md", "a");
+        let rec = Recorder::new(&data, "pin", vec![root.clone()]);
+        rec.ensure();
+        write(&root, "a.md", "b");
+        let round = rec.finish().unwrap();
+        let dir = Shadow::dir_of(&data, "pin", &root);
+        std::fs::create_dir(dir.join("index.lock")).unwrap();
+        assert!(undo(&data, None, &round, true).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "b");
+    }
+
+    #[test]
+    fn directory_blocks_the_whole_round() {
+        if !git_for_tests() { return }
+        let data = crate::db::tests::temp_dir("undo-type-data");
+        let root = crate::db::tests::temp_dir("undo-type").canonicalize().unwrap();
+        write(&root, "old.md", "old");
+        write(&root, "a.md", "a");
+        let rec = Recorder::new(&data, "type", vec![root.clone()]);
+        rec.ensure();
+        std::fs::remove_file(root.join("old.md")).unwrap();
+        write(&root, "a.md", "b");
+        let round = rec.finish().unwrap();
+        write(&root, "old.md/new.md", "new");
+        assert!(undo(&data, None, &round, true).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "b");
+        assert!(root.join("old.md/new.md").is_file());
+    }
+
+    #[test]
+    fn case_rename_restores_original_spelling() {
+        if !git_for_tests() { return }
+        let data = crate::db::tests::temp_dir("undo-case-data");
+        let root = crate::db::tests::temp_dir("undo-case").canonicalize().unwrap();
+        write(&root, "Intro.md", "intro");
+        let rec = Recorder::new(&data, "case", vec![root.clone()]);
+        rec.ensure();
+        std::fs::rename(root.join("Intro.md"), root.join("intro.md")).unwrap();
+        let round = rec.finish().unwrap();
+        assert_eq!(round.files.len(), 2, "{round:?}");
+        undo(&data, None, &round, false).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("Intro.md")).unwrap(), "intro");
+        assert_eq!(std::fs::read_dir(root).unwrap().next().unwrap().unwrap().file_name(), "Intro.md");
     }
 
     #[test]

@@ -254,6 +254,8 @@ pub fn undo(state: &AppState, undo: &Value) -> Result<(), String> {
 mod tests {
     use rusqlite::Connection;
 
+    use super::*;
+
     /// 核旧值到写入之间别的连接（本机 MCP 的独立进程）提交不进来：写事务一开头就拿写锁
     #[test]
     fn the_write_lock_is_held_from_the_check_on() {
@@ -281,5 +283,17 @@ mod tests {
         }).is_err());
         assert_eq!(b.query_row("SELECT v FROM t", [], |r| r.get::<_, String>(0)).unwrap(), "B");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelled_tag_never_writes() {
+        let dir = crate::db::tests::temp_dir("cancel-tag");
+        let state = AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+        let id = state.with_db(|c| crate::edit::item_create(c, "book", None)).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let d = Doer { state: &state, conversation: None, caller: Some("Claude"), cancel: &stop, web: None };
+        let p = plan(&d, "pith_library_tag", &serde_json::json!({"items":[id],"add":["读"]})).unwrap();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(apply(&d, &p, &[]).is_err());
     }
 }

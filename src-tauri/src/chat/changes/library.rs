@@ -273,9 +273,9 @@ pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) ->
     // 云端 MCP 和窗口共用这一摞，本机 MCP 记进表、App 收进来
     let who = who(d);
     let label = format!("{who} · {}", perms::label(&plan.tool));
-    // 加文献查得久，站主点了停的一条都不要：写之前、提交前各看一次
+    // 等锁和核旧值期间都可能点停。
     let adding = perms::canonical(&plan.tool) == "pith_library_add";
-    let stopped = || if adding && d.cancel.load(std::sync::atomic::Ordering::SeqCst) { Err(add::STOPPED.to_string()) } else { Ok(()) };
+    let stopped = || if d.cancel.load(std::sync::atomic::Ordering::SeqCst) { Err(add::STOPPED.to_string()) } else { Ok(()) };
     let ((fresh, refs, got), kept) = crate::undoable_kept(d.state, &label, who, |c| {
         if d.caller.is_none() && !crate::chat::perms::change_enabled(c, perms::canonical(&plan.tool))? {
             return Err(perms::disabled(&plan.tool));
@@ -290,6 +290,7 @@ pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) ->
                 (super::fresh(d, c, chosen, ops)?, Vec::new())
             };
             let live: Vec<Op> = ops.iter().zip(&fresh).filter(|(_, f)| **f).map(|(o, _)| o.clone()).collect();
+            stopped()?;
             let refs = if live.is_empty() { Vec::new() } else { run_library(c, &live, &mut got)? };
             stopped()?;
             Ok((fresh, refs, got))
@@ -390,10 +391,6 @@ pub(super) fn undo(state: &AppState, undo: &Value) -> Result<(), String> {
     let step = undo["step"].as_str().unwrap_or("");
     let bytes = unhex(undo["changeset"].as_str().unwrap_or("")).ok_or("这一步没有记下改了什么，撤不回。")?;
     let refs = refs_of(&undo["refs"]);
-    // 3.7.0 以前记的：那时标签、作者的编号会重用
-    if undo["stableIds"].as_bool() != Some(true) && state.with_db(|c| edit::undo::ambiguous(c, &bytes, &refs))? {
-        return Err(edit::undo::OLD_IDS.into());
-    }
     crate::revert_step(state, step, &bytes, refs).map(|_| ())
 }
 

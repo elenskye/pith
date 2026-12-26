@@ -168,13 +168,15 @@ fn files(c: &Connection, cond: &str, id: i64) -> Result<Vec<File>, String> {
 
 /// 条目的标题行；不在库里、在回收站里的是 None
 fn item_head(c: &Connection, id: i64) -> Result<Option<String>, String> {
-    if !c.prepare_cached("SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL").map_err(err)?.exists([id]).map_err(err)? {
-        return Ok(None);
-    }
-    let d = crate::library::item_get(c, id)?;
-    let by = d.creators.iter().map(|c| c.name.as_str()).take(3).collect::<Vec<_>>().join("；");
-    let mut out = format!("# [条目 {id}] {}", d.title.as_deref().unwrap_or("（没有题名）"));
-    for part in [by, d.year.map(|y| y.to_string()).unwrap_or_default()] {
+    let Some((title, year)) = c.prepare_cached("SELECT title, year FROM items WHERE id = ?1 AND deleted_at IS NULL")
+        .map_err(err)?.query_row([id], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?))).optional().map_err(err)?
+    else { return Ok(None) };
+    let mut st = c.prepare_cached(&format!(
+        "SELECT {} FROM creators cr WHERE cr.item_id = ?1 ORDER BY cr.position LIMIT 3", crate::library::CREATOR_NAME
+    )).map_err(err)?;
+    let by = st.query_map([id], |r| r.get::<_, String>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?.join("；");
+    let mut out = format!("# [条目 {id}] {}", title.as_deref().unwrap_or("（没有题名）"));
+    for part in [by, year.map(|y| y.to_string()).unwrap_or_default()] {
         if !part.is_empty() {
             out.push_str(&format!(" · {part}"));
         }
@@ -182,25 +184,12 @@ fn item_head(c: &Connection, id: i64) -> Result<Option<String>, String> {
     Ok(Some(out))
 }
 
-/// 一份文献下面的：几份附件里合条件的标注。交回放进去几条
-fn collect(c: &Connection, head: &str, files: &[File], filter: &Filter<'_>, units: &mut Vec<Unit>) -> Result<usize, String> {
-    let mut count = 0;
-    for file in files {
-        let list = reader::annotations_list(c, file.id)?;
-        if list.is_empty() {
-            continue;
-        }
-        let name = if file.pdf { format!("{} {}", crate::pdf::tools::file_id(file.id), file.name) } else { file.name.clone() };
-        let gone = if file.here { "" } else { "（文件不在了，标注还在）" };
-        let file_head = format!("## {}{gone}", name.trim());
-        for a in list.iter().filter(|a| filter.takes(a)) {
-            count += 1;
-            let mut heads = vec![head.to_string(), file_head.clone()];
-            heads.extend(page_head(a, file.pdf));
-            units.extend(pieces(annotation(a, file)).into_iter().map(|body| Unit { heads: heads.clone(), body }));
-        }
-    }
-    Ok(count)
+struct Document {
+    head: String,
+    files: Vec<(File, Vec<Annotation>)>,
+    pdf: Option<String>,
+    count: i64,
+    notes: Vec<Note>,
 }
 
 struct Note {
@@ -248,45 +237,38 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         s => Some(s.split_once('-').and_then(|(n, seen)| Some((n.parse::<usize>().ok()?, seen))).ok_or_else(|| Failure::Invalid("offset 照抄上次交回的 next_offset".into()))?),
     };
 
-    let (units, total, missing) = ctx.state.with_db(|c| {
+    ctx.go_on()?;
+    let (docs, missing) = ctx.state.with_db(|c| {
         // 几份文献出自同一刻
         let c = &*crate::common::Tx::begin(c)?;
-        let mut units: Vec<Unit> = Vec::new();
-        let (mut total, mut missing) = (0, Vec::new());
+        let mut docs = Vec::new();
+        let mut missing = Vec::new();
         let (mut seen, mut read) = (HashSet::new(), HashSet::new());
-        let nothing = if filter.any() { "没有合条件的标注。" } else { "没有标注。" };
         for id in ids.into_iter().filter(|id| seen.insert(*id)) {
+            if ctx.go_on().is_err() { break }
             let Some(head) = item_head(c, id)? else {
                 missing.push(format!("条目 {id}"));
                 continue;
             };
             let files = files(c, "a.item_id = ?1", id)?;
             read.extend(files.iter().map(|f| f.id));
-            let notes = notes(c, id)?;
-            let found = collect(c, &head, &files, &filter, &mut units)?;
-            total += found;
-            if found == 0 {
-                units.push(Unit { heads: vec![head.clone()], body: nothing.into() });
+            let mut rows = Vec::new();
+            for file in files {
+                if ctx.go_on().is_err() { break }
+                let list = reader::annotations_list(c, file.id)?;
+                rows.push((file, list));
             }
-            if !with_notes {
-                if !notes.is_empty() {
-                    units.push(Unit { heads: vec![head, "## 条目笔记".into()], body: format!("有 {} 条，加 notes=true 一起给。", notes.len()) });
-                }
-                continue;
-            }
-            for note in notes {
-                let text = crate::text::html_to_text(&note.html);
-                let title = note.title.unwrap_or_default();
-                if !filter.tagged(&note.tags) || !(filter.q.is_empty() || has(&text, filter.q) || has(&title, filter.q)) {
-                    continue;
-                }
-                total += 1;
-                let title = if title.trim().is_empty() { String::new() } else { format!("：{}", defang(title.trim())) };
-                let heads = vec![head.clone(), format!("## 条目笔记{title}{}", tags_text(&note.tags))];
-                units.extend(pieces(defang(text.trim())).into_iter().map(|body| Unit { heads: heads.clone(), body }));
-            }
+            if ctx.go_on().is_err() { break }
+            let (count, notes) = if with_notes {
+                (0, notes(c, id)?)
+            } else {
+                let count = c.query_row("SELECT count(*) FROM notes WHERE item_id = ?1 AND deleted_at IS NULL", [id], |r| r.get(0)).map_err(err)?;
+                (count, Vec::new())
+            };
+            docs.push(Document { head, files: rows, pdf: None, count, notes });
         }
         for id in pdfs.into_iter().filter(|id| !read.contains(id)).collect::<Vec<_>>() {
+            if ctx.go_on().is_err() { break }
             if !read.insert(id) {
                 continue;
             }
@@ -301,20 +283,88 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                 Some(None) => Some("# 独立的 PDF".to_string()),
                 Some(Some(item)) => item_head(c, item)?,
             };
-            let files = files(c, "a.id = ?1", id)?;
+            let mut files = files(c, "a.id = ?1", id)?;
             let (Some(head), Some(file)) = (head, files.first().filter(|f| f.pdf)) else {
                 missing.push(crate::pdf::tools::file_id(id));
                 continue;
             };
-            let found = collect(c, &head, &files, &filter, &mut units)?;
-            total += found;
-            if found == 0 {
-                let name = format!("## {} {}", crate::pdf::tools::file_id(id), file.name);
-                units.push(Unit { heads: vec![head, name.trim().into()], body: nothing.into() });
+            let name = format!("## {} {}", crate::pdf::tools::file_id(id), file.name);
+            let list = reader::annotations_list(c, id)?;
+            docs.push(Document { head, files: vec![(files.remove(0), list)], pdf: Some(name.trim().into()), count: 0, notes: Vec::new() });
+        }
+        Ok((docs, missing))
+    })?;
+    ctx.go_on()?;
+    // 锁外筛选和排字。续读要重核前文，够这一页以后只数条数。
+    let mut units = Vec::new();
+    let mut total = 0;
+    let mut remaining = PAGE;
+    let mut more_units = false;
+    let prefix = from.map_or(0, |(n, _)| n);
+    let nothing = if filter.any() { "没有合条件的标注。" } else { "没有标注。" };
+    for Document { head, files, pdf, count, notes } in docs {
+        ctx.go_on()?;
+        let before = total;
+        for (file, list) in files {
+            ctx.go_on()?;
+            let name = if file.pdf { format!("{} {}", crate::pdf::tools::file_id(file.id), file.name) } else { file.name.clone() };
+            let gone = if file.here { "" } else { "（文件不在了，标注还在）" };
+            let file_head = format!("## {}{gone}", name.trim());
+            for a in list.iter().filter(|a| filter.takes(a)) {
+                ctx.go_on()?;
+                total += 1;
+                if remaining == 0 {
+                    more_units = true;
+                    continue;
+                }
+                let mut heads = vec![head.clone(), file_head.clone()];
+                heads.extend(page_head(a, file.pdf));
+                for body in pieces(annotation(a, &file)) {
+                    if units.len() >= prefix {
+                        remaining = remaining.saturating_sub(body.chars().count() + 1);
+                    }
+                    units.push(Unit { heads: heads.clone(), body });
+                }
             }
         }
-        Ok((units, total, missing))
-    })?;
+        if !more_units && before == total {
+            let mut heads = vec![head.clone()];
+            heads.extend(pdf);
+            units.push(Unit { heads, body: nothing.into() });
+        }
+        if !more_units && count > 0 {
+            units.push(Unit { heads: vec![head.clone(), "## 条目笔记".into()], body: format!("有 {count} 条，加 notes=true 一起给。") });
+        }
+        for note in notes {
+            ctx.go_on()?;
+            if !filter.tagged(&note.tags) {
+                continue;
+            }
+            if remaining == 0 && filter.q.is_empty() {
+                more_units = true;
+                total += 1;
+                continue;
+            }
+            let text = crate::text::html_to_text(&note.html);
+            let title = note.title.unwrap_or_default();
+            if !(filter.q.is_empty() || has(&text, filter.q) || has(&title, filter.q)) {
+                continue;
+            }
+            total += 1;
+            if remaining == 0 {
+                more_units = true;
+                continue;
+            }
+            let title = if title.trim().is_empty() { String::new() } else { format!("：{}", defang(title.trim())) };
+            let heads = vec![head.clone(), format!("## 条目笔记{title}{}", tags_text(&note.tags))];
+            for body in pieces(defang(text.trim())) {
+                if units.len() >= prefix {
+                    remaining = remaining.saturating_sub(body.chars().count() + 1);
+                }
+                units.push(Unit { heads: heads.clone(), body });
+            }
+        }
+    }
     if units.is_empty() && from.is_none() {
         return Err(Failure::Missing);
     }
@@ -348,7 +398,7 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if changed {
         data["restarted"] = true.into();
     }
-    if next < units.len() {
+    if more_units || next < units.len() {
         let next = format!("{next}-{}", mark(&units[..next]));
         text.push_str(&format!("\n（没完，接着读用 offset={next}。）"));
         data["next_offset"] = next.into();

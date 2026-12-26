@@ -2858,3 +2858,38 @@ fn junk_in_embedded_metadata_is_dropped() {
     let (got, _) = embedded::clean(raw(embedded::From::Info), embedded::Info::default(), "a");
     assert!(got.creators.is_empty() && got.fields.is_empty(), "文档信息：题名不能用时作者也不要，日期是做 PDF 的那天：{got:?}");
 }
+
+#[test]
+fn identity_requires_a_title_boundary() {
+    let title = "区域经济高质量发展研究";
+    let hint = embedded::Hint { title: Some(title.into()), ..Default::default() };
+    for (other, ok) in [("区域经济高质量发展研究述评", false), ("区域经济高质量发展研究：东部", true),
+        ("区域经济高质量发展研究 （东部）", true), ("區域經濟高質量發展研究", false)] {
+        let got = Got { fields: BTreeMap::from([("title".into(), other.into())]), ..Default::default() };
+        assert_eq!(hint.fits("", &got), ok);
+    }
+    assert!(!printed("区域经济高质量发展研究述评", title));
+    assert!(printed("某学报 2024\n区域经济高质量发展研究：以东部为例\n作者", title), "副标题印在同一行");
+    assert!(printed("区域经济高质量\n发展研究：以东部为例", title), "断行以后又带副标题");
+    assert!(!printed("区域经济高质量\n发展研究述评", title));
+    assert!(!printed("产业链与经济发展", "产业炼与经济发展"));
+}
+
+#[test]
+fn unverified_doi_only_suggests_a_duplicate() {
+    let e = env("intake-prefix-duplicate");
+    e.lookups(true);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    let cited = e.text(DOI);
+    e.drain();
+    let other = e.row(&cited[0]).item_id.unwrap();
+    let title = format!("{TITLE} again");
+    e.no_crossref(&title);
+    *e.page.lock().unwrap() = title.clone();
+    *e.reply.lock().unwrap() = Some(model_json(&title));
+    let uid = e.add(&[&e.pdf_info("again.pdf", &[&title], &[("Title", &title), ("Subject", &format!("doi:{DOI}"))])]);
+    e.drain();
+    let r = e.row(&uid[0]);
+    assert_eq!(r.reason.as_deref(), Some("duplicate"), "{r:?}");
+    assert!(e.item(other).attachments.is_empty());
+}

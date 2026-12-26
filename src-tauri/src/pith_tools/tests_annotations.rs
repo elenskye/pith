@@ -231,3 +231,19 @@ fn names_match_the_reader() {
     assert_eq!(listed("colors"), super::annotations::COLORS.map(|(_, n)| n).join(" "));
     assert_eq!(listed("kinds"), super::annotations::KINDS.map(|(k, _)| k).join(" "));
 }
+
+#[test]
+fn annotations_skip_note_bodies_and_stop() {
+    let (_dir, state) = fixture("annotations-count", Mode::Off);
+    let id = state.with_db(|c| {
+        let id = item(c, "题名")?;
+        c.execute("INSERT INTO notes(uid,item_id,html,created_at,updated_at) VALUES ('n',?1,CAST(x'ff' AS TEXT),?2,?2)", rusqlite::params![id,NOW]).map_err(err)?;
+        Ok(id)
+    }).unwrap();
+    let mut ctx = context(&state);
+    let args = json!({"ids":[id]});
+    assert!(read(&ctx, args.clone()).text.contains("有 1 条"));
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    ctx.stop = Some(&stop);
+    assert!(matches!(super::annotations::list(&args, &ctx), Err(super::Failure::Cancelled)));
+}

@@ -346,3 +346,22 @@ fn an_ignored_chapter_does_not_block_the_others() {
     assert!(desk.undo(rows.iter().find(|r| r.entry.path.ends_with("新章.md")).unwrap()).unwrap());
     assert_eq!(desk.read("新章.md").unwrap(), "# 新\n");
 }
+
+#[test]
+fn baseline_keeps_exact_indexed_bytes() {
+    let Some(desk) = Desk::new("outside-exact") else { return };
+    desk.put("extra.md", "abc\r\n");
+    desk.start();
+    let chapters = studio_index::chapters(&studio_index::open(&desk.tmp).unwrap(), &desk.studio).unwrap();
+    let changed = std::cell::Cell::new(false);
+    undo::baseline(&desk.tmp, &desk.studio, &chapters, || {
+        if changed.replace(true) {
+            desk.put("extra.md", "new");
+        }
+        false
+    });
+    assert_eq!(desk.read("extra.md").unwrap(), "new");
+    desk.seen();
+    assert!(desk.undo(&desk.rows()[0]).unwrap());
+    assert_eq!(desk.read("extra.md").unwrap(), "abc\r\n");
+}
