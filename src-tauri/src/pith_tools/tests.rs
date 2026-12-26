@@ -1262,7 +1262,7 @@ fn skills_list_and_read_only_real_files() {
     let skills = call("pith_skills", &json!({}), &ctx).unwrap();
     let list = skills.data["skills"].as_array().unwrap();
     // 原生报告模板的两个技能与原生排版技能启动时就种好了
-    assert_eq!(list.len(), 15);
+    assert_eq!(list.len(), 16);
     assert_eq!(list[0]["name"], "pith-curate");
     assert_eq!(list[0]["title"], "整理脉");
     assert!(
@@ -1276,16 +1276,17 @@ fn skills_list_and_read_only_real_files() {
     assert_eq!(list[2]["name"], "pith-dedup");
     assert_eq!(list[3]["name"], "pith-empirical");
     assert_eq!(list[4]["name"], "pith-format");
-    assert_eq!(list[5]["name"], "pith-forms");
-    assert_eq!(list[6]["name"], "pith-lab");
-    assert_eq!(list[7]["name"], "pith-lit-review");
-    assert_eq!(list[8]["name"], "pith-maps");
-    assert_eq!(list[9]["name"], "pith-ppt");
-    assert_eq!(list[10]["name"], "pith-review");
-    assert_eq!(list[11]["name"], "pith-scripts");
-    assert_eq!(list[12]["name"], "pith-survey");
-    assert_eq!(list[13]["name"], "pith-thesis");
-    assert_eq!(list[14]["name"], "z-at-limit");
+    assert_eq!(list[5]["name"], "pith-format-spec");
+    assert_eq!(list[6]["name"], "pith-forms");
+    assert_eq!(list[7]["name"], "pith-lab");
+    assert_eq!(list[8]["name"], "pith-lit-review");
+    assert_eq!(list[9]["name"], "pith-maps");
+    assert_eq!(list[10]["name"], "pith-ppt");
+    assert_eq!(list[11]["name"], "pith-review");
+    assert_eq!(list[12]["name"], "pith-scripts");
+    assert_eq!(list[13]["name"], "pith-survey");
+    assert_eq!(list[14]["name"], "pith-thesis");
+    assert_eq!(list[15]["name"], "z-at-limit");
     for item in list {
         let read = call("pith_skills", &json!({"name":item["name"]}), &ctx).unwrap();
         assert_eq!(read.data["path"], item["path"]);

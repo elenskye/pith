@@ -79,6 +79,64 @@ Public Sub PithStyleChosen(ByVal control As Object)
     EndUndo
 End Sub
 
+' dynamicMenu getContent: the formats (school or journal rules) saved in Pith.
+Public Sub PithFormatMenu(ByVal control As Object, ByRef content As Variant)
+    Dim lines As Variant, ok As Boolean, i As Long, n As Long, f() As String, menuXml As String
+    menuXml = "<menu xmlns=""http://schemas.microsoft.com/office/2006/01/customui"">"
+    If Documents.Count = 0 Then
+        menuXml = menuXml & "<button id=""PithFormatNoDoc"" label=""Open a document first"" enabled=""false""/>"
+    Else
+        lines = BridgeLines("{""cmd"":""formats""}", ok)
+        If ok Then
+            For i = 1 To UBound(lines)
+                f = Split(lines(i), vbTab)
+                If f(0) = "F" Then
+                    n = n + 1
+                    menuXml = menuXml & "<button id=""PithFormat" & i & """ label=""" & XmlAttr(U(f(1))) & """ tag=""" & XmlAttr(U(f(1))) & """ onAction=""PithMain.PithFormatChosen""/>"
+                End If
+            Next i
+            If n = 0 Then menuXml = menuXml & "<button id=""PithFormatNone"" label=""No formats yet"" enabled=""false""/>"
+        Else
+            menuXml = menuXml & "<button id=""PithFormatOff"" label=""Pith is not available"" enabled=""false""/>"
+        End If
+    End If
+    content = menuXml & "</menu>"
+End Sub
+
+' Pith formats the saved file and writes a copy; this document is only read. The copy is opened
+' by Pith after the summary: Word does not take new files while a macro is running, and a file
+' opened by a macro would make Word ask for access to it.
+Public Sub PithFormatChosen(ByVal control As Object)
+    Dim lines As Variant, ok As Boolean, i As Long, f() As String, spec As String, summary As String, msg As String
+    If Not HasDocument() Then Exit Sub
+    spec = control.Tag
+    If ActiveDocument.Path = "" Then
+        MsgBox "Save this document as a .docx file first.", vbInformation, APP_TITLE
+        Exit Sub
+    End If
+    If LCase$(Right$(ActiveDocument.Name, 5)) <> ".docx" Then
+        MsgBox "Pith formats .docx files only. Save this document as .docx first.", vbInformation, APP_TITLE
+        Exit Sub
+    End If
+    On Error GoTo Failed
+    If Not ActiveDocument.Saved Then
+        If MsgBox("This document has unsaved changes. Save it now? Pith formats the saved file.", vbOKCancel + vbQuestion, APP_TITLE) <> vbOK Then Exit Sub
+        ActiveDocument.Save
+    End If
+    lines = BridgeLines("{""cmd"":""format"",""spec"":" & J(spec) & ",""path"":" & J(ActiveDocument.FullName) & "}", ok)
+    If Not ok Then Exit Sub
+    For i = 1 To UBound(lines)
+        f = Split(lines(i), vbTab)
+        If f(0) = "M" Then summary = U(f(1))
+    Next i
+    MsgBox summary, vbInformation, APP_TITLE
+    lines = BridgeLines("{""cmd"":""open""}", ok)
+    Exit Sub
+Failed:
+    msg = Err.Description
+    MsgBox "Pith could not format this document: " & msg, vbExclamation, APP_TITLE
+End Sub
+
 ' ---------- bridge ----------
 
 Private Function Bridge(ByVal payload As String) As String

@@ -42,6 +42,7 @@
 | `chat::acceptance::real_chat_acceptance` | 对话；`PITH_ROUNDS` 空着也会真调用、花钱 |
 | `chat::acceptance::real_pdf_acceptance` | PDF；`PITH_ROUNDS` 空着只建库，不花钱、不要密钥 |
 | `import::acceptance_intake::real_intake_acceptance` | 文献入库 |
+| `format::auto_tests::auto_plan_on_real_theses` | 自动出的排版计划和人手确认的比，用 `PITH_REAL_THESIS` 指 `local/samples/real-thesis/`；只读、只打印段数，不花钱 |
 | `format::tests::real_thesis_format_flow` | 学校规范排版，用 `local/samples/real-thesis/`，写到 `local/tmp/p3-real/`；不花钱 |
 | `word::tests::prepare_e2e_library` | 把 `ZOTERO_COPY_DIR` 的副本导进 `PITH_E2E_DIR`（空目录），给 Word 端到端用 |
 | `maps::tests::real_xmind_round_trip` | 站主的真图（`local/samples/xmind/`，只读）导入再导出逐字节一样 |

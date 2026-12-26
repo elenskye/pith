@@ -1,6 +1,7 @@
 //! Word 集成的 App 一侧：
 //! - `service`：本机服务（127.0.0.1 + 随机端口 + 令牌，写 service.json）
-//! - `bridge`：Word 宏的协议（ping / pick / refresh / styles / zotero / show）
+//! - `bridge`：Word 宏的协议（ping / pick / refresh / styles / zotero / formats / format / open / show）
+//! - `format`：选项卡「Format」菜单，照 Studio 里的规范排出副本
 //! - `picker`：置顶搜索窗（插入 / 编辑引文）
 //! - `render`：引文排版桥（Rust ↔ WebView 里的 citeproc-js）
 //! - `csl`：文献库条目 → CSL-JSON、Zotero 条目 key → 文献库
@@ -16,6 +17,7 @@
 
 pub mod bridge;
 pub mod csl;
+pub mod format;
 pub mod install;
 pub mod picker;
 pub mod render;
@@ -41,6 +43,8 @@ use crate::{AppState, common, paths, text};
 pub struct WordState {
     pub hub: render::Hub,
     pub picker: picker::Picker,
+    /// 从 Word 排好、等宏来请求打开的副本
+    formatted: Mutex<Option<std::path::PathBuf>>,
     service: Mutex<Option<service::Service>>,
     service_error: Mutex<Option<String>>,
 }
@@ -124,6 +128,18 @@ impl bridge::Host for AppHost<'_> {
     }
     fn resolve_zotero(&self, key: &ItemKey) -> Option<String> {
         self.resolve(key)
+    }
+    fn formats(&self) -> Result<Vec<String>, String> {
+        format::names(&self.app.state::<AppState>().studio())
+    }
+    fn format(&self, spec: &str, path: &str) -> Result<String, String> {
+        let (text, copy) = format::run(&self.app.state::<AppState>().studio(), &self.data_dir(), &crate::project::home(), spec, path)?;
+        *self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy);
+        Ok(text)
+    }
+    fn open_formatted(&self) -> Result<(), String> {
+        let copy = self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()).take();
+        copy.map_or(Ok(()), |p| format::open(&p))
     }
     fn show(&self) {
         show_main(self.app);

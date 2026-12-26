@@ -2,16 +2,20 @@
   "name": "pith_format_apply",
   "title": "应用排版",
   "summary": "照核对过的计划排出论文副本",
-  "description": "按已保存的排版计划对论文副本应用规范并独立校验，通过后在论文旁写出新文件和报告。",
-  "details": "只改副本、不改原稿、不覆盖已有文件。论文、规范或路径权限在出计划后变化时退回。新文件写在论文旁边；论文是入库原件、Studio 的 Sources/ 或 Library/ 里的文件、或附进对话的项目外文件时写进 Studio/Projects/Formatted/。独立保真校验不通过不会写出文件。",
+  "description": "照存好的规范把论文排成一份副本并独立校验，通过后在论文旁写出新文件和报告。给 thesis 和 spec 一步排完；也可以只给 pith_format_plan 存好的 plan。",
+  "details": "一步排完时程序自己认标题、图题表题、参考文献、封面和分区；拿不准的不动，列在 unsure（段号、开头几个字、原因）。extra 是只对这一次有效的设置 [{target,prop,value}]，写法同规范的 settings，盖过规范、不写回去。draft 格式同 pith_format_plan 的 draft，只写要改的，盖过程序认的。例：{\"thesis\":\"Projects/论文.docx\",\"spec\":\"学校规范\",\"extra\":[{\"target\":\"heading1\",\"prop\":\"size\",\"value\":\"二号\"}],\"draft\":{\"paragraph_rules\":[{\"pattern\":\"^2\\\\.3 数据$\",\"style\":\"heading2\"}]}}。thesis 的写法同 pith_format_plan。\n只改副本、不改原稿、不覆盖已有文件。论文、规范或路径权限在出计划后变化时退回。新文件写在论文旁边；论文是入库原件、Studio 的 Sources/ 或 Library/ 里的文件、或附进对话的项目外文件时写进 Studio/Projects/Formatted/。独立保真校验不通过不会写出文件。",
   "params": {
     "type": "object",
     "properties": {
-      "plan": { "type": "string", "description": "pith_format_plan(save) 交回的计划编号" }
+      "thesis": { "type": "string", "description": "论文 .docx（MCP 里是相对 Studio 的路径），和 spec 一起给" },
+      "spec": { "type": "string", "description": "已保存的规范名" },
+      "extra": { "type": "array", "items": { "type": "object" }, "description": "可选：只对这一次有效的设置，盖过规范" },
+      "draft": { "type": "object", "description": "可选：盖过程序认的角色和分区" },
+      "plan": { "type": "string", "description": "改用 pith_format_plan(save) 交回的计划编号；不和上面几项一起给" }
     },
-    "required": ["plan"]
+    "required": []
   },
-  "result": "新 Word 文件和详细报告相对 Studio 的路径、保真和规范核对计数、只检查项统计和白话摘要。",
+  "result": "新 Word 文件和详细报告相对 Studio 的路径、保真和规范核对计数、只检查项统计、没把握的段和白话摘要。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -22,13 +26,15 @@
       "specChecks": { "type": "integer" },
       "specFailed": { "type": "integer" },
       "checks": { "type": "array", "items": { "type": "object" } },
-      "summary": { "type": "string" }
+      "summary": { "type": "string" },
+      "styled": { "type": "integer" },
+      "unsure": { "type": "array", "items": { "type": "object" } }
     },
     "required": ["delivered", "fidelityProblems", "specChecks", "specFailed", "checks", "summary"]
   },
   "errors": [
-    { "kind": "invalid_args", "message": "应用排版参数不合规。", "hint": "请核对计划编号 plan。", "retry": true },
-    { "kind": "not_found", "message": "找不到排版计划、论文或规范。", "hint": "请核对计划编号或重新出计划。", "retry": true },
+    { "kind": "invalid_args", "message": "应用排版参数不合规。", "hint": "填 thesis 和 spec，或只填 plan；extra、draft 照返回的字段修正。", "retry": true },
+    { "kind": "not_found", "message": "找不到排版计划、论文或规范。", "hint": "用 pith_format_spec 的 list 看规范名，核对论文路径或计划编号。", "retry": true },
     { "kind": "rejected", "message": "未应用排版。", "hint": "若论文已改动请重新出计划，若保真校验未过请查看原因。", "retry": true },
     { "kind": "failed", "message": "应用排版失败。", "hint": "请检查目录权限与文件状态。", "retry": false }
   ],

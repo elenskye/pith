@@ -1,14 +1,20 @@
-//! 排版核心：规范（`extract` + `store`）、文档计划（`planner`）、确定性应用与核对（`apply`）、统一工具入口（`tools`）。
+//! 排版核心：规范（`extract` + `store`）、文档计划（`planner`，程序自己出的在 `auto`）、确定性应用与核对（`apply`）、
+//! 统一工具入口（`tools`）。
 //!
-//! 模型不再由后端自己调，而是由对话里的模型或外部 Agent 经三个工具调用：
-//! `format_spec`（MCP `pith_format_spec`）、`format_plan`（`pith_format_plan`）、`format_apply`（`pith_format_apply`）。
+//! 三个工具：`pith_format_spec`、`pith_format_plan`、`pith_format_apply`（一步排完，或照存好的计划）。
+//! Word 选项卡的「Format」菜单（`word::format`）不经模型，走 `tools::format_once`。
 
 pub mod apply;
+pub mod auto;
 pub mod extract;
 pub mod planner;
 mod paragraphs;
 pub mod store;
 pub mod tools;
+#[cfg(test)]
+mod auto_tests;
+#[cfg(test)]
+mod feature_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 

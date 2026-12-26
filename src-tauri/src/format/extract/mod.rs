@@ -372,7 +372,7 @@ pub fn validate_requirements(raw: Vec<RawRequirement>, docs: &[SourceDoc]) -> Re
             Some(c) => match c.kind.trim() {
                 "" | "none" => None,
                 k if r.handling == Handling::Check => match serde_json::from_value::<checks::Kind>(Value::String(k.to_string())) {
-                    Ok(checks::Kind::WordCount) | Err(_) => {
+                    Err(_) => {
                         errors.push(format!("{id} 不认识检查项「{k}」。"));
                         None
                     }

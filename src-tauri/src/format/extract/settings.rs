@@ -9,6 +9,7 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("heading4", "四级标题"),
     ("caption", "图题、表题"),
     ("table_text", "表内文字"),
+    ("table_note", "表注"),
     ("figure", "图片所在段落"),
     ("footnote", "脚注"),
     ("bibliography", "参考文献表"),
@@ -19,6 +20,9 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("layout", "版式"),
     ("table", "表格"),
     ("footnote_number", "脚注编号"),
+    ("footnote_separator", "脚注分隔线"),
+    ("equation", "编号公式"),
+    ("toc_build", "目录生成"),
 ];
 
 pub const PROPS: &[(&str, &str)] = &[
@@ -30,6 +34,7 @@ pub const PROPS: &[(&str, &str)] = &[
     ("gutter", "装订线"),
     ("header_distance", "页眉距边界"),
     ("footer_distance", "页脚距边界"),
+    ("mirror_margins", "双面对称页边距"),
     ("font_east_asia", "中文字体"),
     ("font_latin", "西文字体"),
     ("size", "字号"),
@@ -58,11 +63,20 @@ pub const PROPS: &[(&str, &str)] = &[
     ("body_on_odd_page", "正文从奇数页开始"),
     ("duplex_from_pages", "多少页起双面印制"),
     ("three_line", "三线表"),
+    ("four_line", "合计行上加线（四线表）"),
+    ("four_line_rule", "合计线粗细"),
+    ("total_labels", "合计行的字"),
     ("format", "编号形式"),
     ("restart", "重新编号"),
+    ("length", "长度"),
+    ("width", "粗细"),
+    ("continuation", "接续分隔线一起改"),
+    ("number_right", "公式居中、编号靠右"),
+    ("depth", "收几级标题"),
+    ("title", "目录标题"),
 ];
 
-const PAGE_PROPS: &[&str] = &["paper", "margin_top", "margin_bottom", "margin_left", "margin_right", "gutter", "header_distance", "footer_distance"];
+const PAGE_PROPS: &[&str] = &["paper", "margin_top", "margin_bottom", "margin_left", "margin_right", "gutter", "header_distance", "footer_distance", "mirror_margins"];
 const TEXT_PROPS: &[&str] = &["font_east_asia", "font_latin", "size", "bold", "color", "align", "line_spacing", "line_spacing_exact", "space_before", "space_after", "first_line_indent", "page_break_before"];
 const HEADER_PROPS: &[&str] = &["single_left", "single_center", "single_right", "odd_left", "odd_center", "odd_right", "even_left", "even_center", "even_right", "rule"];
 
@@ -73,7 +87,10 @@ fn props_of(target: &str) -> Vec<&'static str> {
         "header" => HEADER_PROPS.to_vec(),
         "page_number" => vec!["align", "front_format", "body_format"],
         "layout" => vec!["body_on_odd_page", "duplex_from_pages"],
-        "table" => vec!["three_line"],
+        "table" => vec!["three_line", "four_line", "four_line_rule", "total_labels"],
+        "footnote_separator" => vec!["length", "width", "continuation"],
+        "equation" => vec!["number_right"],
+        "toc_build" => vec!["depth", "title"],
         "footnote_number" => vec!["format", "restart"],
         "heading2" | "heading3" | "heading4" => TEXT_PROPS.iter().copied().chain(["tight_after_parent"]).collect(),
         _ => TEXT_PROPS.to_vec(),
@@ -144,6 +161,26 @@ pub fn size_pt(s: &str) -> Result<f64, String> {
     points(&t).and_then(|pt| if (4.0..=72.0).contains(&pt) { Ok(pt) } else { Err("字号不在 4–72 磅之间".into()) }).map_err(|_| "字号写成「小四」「三号」或「12pt」".to_string())
 }
 
+/// 脚注分隔线的长度：带单位的长度，或版心宽度的几分之几（1/4、25%）
+fn separator_length(s: &str) -> Result<Parsed, String> {
+    let t = s.trim().replace(' ', "").replace('％', "%");
+    let ratio = match (t.strip_suffix('%'), t.split_once('/')) {
+        (Some(n), _) => n.parse::<f64>().ok().map(|v| v / 100.0),
+        (None, Some((a, b))) => a.parse::<f64>().ok().zip(b.parse::<f64>().ok()).filter(|(_, b)| *b > 0.0).map(|(a, b)| a / b),
+        _ => None,
+    };
+    match ratio {
+        Some(r) if r > 0.0 && r <= 1.0 => Ok(Parsed::Ratio(r)),
+        Some(_) => Err("写成版心宽度的几分之几时要在 0–1 之间，如 1/4、25%".into()),
+        None => length_cm(s).ok().filter(|cm| *cm > 0.0).map(Parsed::Number).ok_or_else(|| "长度写 5cm，或版心宽度的几分之几（1/4、25%）".into()),
+    }
+}
+
+/// 合计行的字：逗号、顿号分开，每个最多 10 字、最多 10 个
+fn labels(s: &str) -> Vec<String> {
+    s.split([',', '，', '、', ';', '；']).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect()
+}
+
 fn boolean(s: &str) -> Result<bool, String> {
     match s.trim().to_lowercase().as_str() {
         "true" | "是" => Ok(true),
@@ -158,6 +195,10 @@ pub enum Parsed {
     Text(String),
     Number(f64),
     Flag(bool),
+    /// 版心宽度的几分之几（脚注分隔线的长度）
+    Ratio(f64),
+    /// 几个词（合计行的字）
+    List(Vec<String>),
 }
 
 impl Parsed {
@@ -165,11 +206,14 @@ impl Parsed {
     pub fn display(&self, prop: &str) -> String {
         let num = |v: &f64| if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v}") };
         match (self, prop) {
-            (Parsed::Number(v), "size" | "line_spacing_exact" | "space_before" | "space_after") => format!("{} 磅", num(v)),
+            (Parsed::Number(v), "size" | "line_spacing_exact" | "space_before" | "space_after" | "four_line_rule" | "width") => format!("{} 磅", num(v)),
             (Parsed::Number(v), "line_spacing") => format!("{} 倍", num(v)),
             (Parsed::Number(v), "first_line_indent") => format!("{} 字符", num(v)),
             (Parsed::Number(v), "duplex_from_pages") => format!("{} 页", num(v)),
+            (Parsed::Number(v), "depth") => format!("{} 级", num(v)),
             (Parsed::Number(v), _) => format!("{} cm", num(v)),
+            (Parsed::Ratio(r), _) => format!("版心宽度的 {}%", num(&((r * 1000.0).round() / 10.0))),
+            (Parsed::List(v), _) => v.join("、"),
             (Parsed::Flag(b), _) => if *b { "是" } else { "否" }.to_string(),
             (Parsed::Text(t), "front_format" | "body_format") => match t.as_str() {
                 "upper_roman" => "大写罗马数字（Ⅰ、Ⅱ）",
@@ -230,12 +274,30 @@ pub fn parse_setting(target: &str, prop: &str, value: &str) -> Result<Parsed, St
                 Ok(Parsed::Text(v.to_string()))
             }
         }
-        "rule" | "body_on_odd_page" | "three_line" | "tight_after_parent" => boolean(v).map(Parsed::Flag),
+        "rule" | "body_on_odd_page" | "three_line" | "four_line" | "tight_after_parent" | "mirror_margins" | "continuation" | "number_right" => boolean(v).map(Parsed::Flag),
         "front_format" | "body_format" => one_of(
             &[("upper_roman", &["upper_roman", "大写罗马数字", "罗马数字", "roman"]), ("lower_roman", &["lower_roman", "小写罗马数字"]), ("decimal", &["decimal", "阿拉伯数字", "arabic"])],
             "页码的数字形式只能是 upper_roman / lower_roman / decimal",
         ),
         "duplex_from_pages" => v.trim_end_matches('页').trim().parse::<f64>().ok().filter(|x| (1.0..=2000.0).contains(x) && x.fract() == 0.0).map(Parsed::Number).ok_or_else(|| "写页数，如 30".to_string()),
+        "length" => separator_length(v),
+        "four_line_rule" | "width" => points(v).ok().filter(|pt| (0.25..=6.0).contains(pt)).map(Parsed::Number).ok_or_else(|| "线的粗细写 0.25–6 磅，如 0.75pt".to_string()),
+        "total_labels" => {
+            let list = labels(v);
+            if list.is_empty() || list.len() > 10 || list.iter().any(|x| x.chars().count() > 10) {
+                Err("合计行的字写成「合计、总计」，最多 10 个、每个最多 10 字".into())
+            } else {
+                Ok(Parsed::List(list))
+            }
+        }
+        "depth" => v.trim_end_matches('级').trim().parse::<f64>().ok().filter(|x| (1.0..=9.0).contains(x) && x.fract() == 0.0).map(Parsed::Number).ok_or_else(|| "目录收几级标题写 1–9".to_string()),
+        "title" => {
+            if v.is_empty() || v.chars().count() > 20 || v.contains(['\n', '\t']) {
+                Err("目录标题空着、太长或带换行".into())
+            } else {
+                Ok(Parsed::Text(v.to_string()))
+            }
+        }
         "format" => one_of(&[("circled", &["circled", "带圈数字", "①②③", "圈码"]), ("decimal", &["decimal", "阿拉伯数字"])], "脚注编号形式只能是 circled（①②③）/ decimal"),
         "restart" => one_of(&[("each_page", &["each_page", "每页"]), ("each_section", &["each_section", "每节"]), ("continuous", &["continuous", "连续"])], "脚注重新编号只能是 each_page / each_section / continuous"),
         "paper" => one_of(&[("A4", &["a4"]), ("Letter", &["letter"]), ("Legal", &["legal"])], "纸张可选 A4、Letter、Legal"),

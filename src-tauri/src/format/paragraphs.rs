@@ -11,6 +11,9 @@
 //!   除非原稿上也有意排过（见下一条）；
 //! - 正文里原稿有意排的段落（题名、署名、封面行）：直接居中、居右、分散对齐，或直接字号比规范正文大一截。
 //!
+//! 引擎自己排的段（编号公式、脚注分隔线，见 [`engine_owned`]）上，对齐、缩进、制表位和空白是引擎写的，
+//! 由引擎的核对管：这里不清、也不报丢失；别的直接格式照常。
+//!
 //! 图片和文字在同一段的不按图排（引擎会给它套居中、单倍行距的图片样式），退回原来的样式并列为人工核对。
 //!
 //! 核对（[`DirectFormatting::verify`]）不看应用时去掉了哪些：从原稿、输出和规范重新判断每段每个属性
@@ -18,7 +21,8 @@
 //! 实在对不上的如实报「未核对」。
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine_word::format::{FIGURE_STYLE, TABLE_TEXT_STYLE};
+use engine_word::equation_numbers::{self, Kind};
+use engine_word::format::{FIGURE_STYLE, TABLE_NOTE_STYLE, TABLE_TEXT_STYLE};
 use engine_word::outline::{self, Outline, Para};
 use engine_word::package::{Package, story_parts};
 use engine_word::plan::Plan;
@@ -200,6 +204,7 @@ fn role_of(name: &str) -> String {
     match name {
         n if is_figure(n) => "figure".into(),
         n if n.eq_ignore_ascii_case(TABLE_TEXT_STYLE.1) => "table_text".into(),
+        n if n.eq_ignore_ascii_case(TABLE_NOTE_STYLE.1) => "table_note".into(),
         n if n.starts_with("toc ") => "toc".into(),
         "footnote text" => "footnote".into(),
         "header" | "footer" => "header_footer".into(),
@@ -384,6 +389,11 @@ pub(super) struct DirectFormatting {
     stories: Vec<String>,
     rules: Rules,
     tight_levels: Vec<u8>,
+    /// 规范要排编号公式、改脚注分隔线
+    equations: bool,
+    separator: bool,
+    /// 正文里归规范管的非空段落（排了多少处）
+    pub styled: usize,
     /// 图片和文字在同一段的段号（正文），不按图处理，列为人工核对
     pub mixed: Vec<usize>,
     pub figure_styles_reverted: usize,
@@ -394,13 +404,42 @@ pub(super) struct DirectFormatting {
     pub kept: Vec<usize>,
 }
 
-/// 一个 story 排版前后的段落
-fn story_paragraphs<'a, 's>(path: &str, before: &'a Document<'s>, after: &'a Document<'s>) -> Result<Vec<(Node<'a, 's>, Node<'a, 's>)>, String> {
-    let (old, new) = (paragraphs(before), paragraphs(after));
-    if old.len() != new.len() {
+/// 排版前第几段 → 排版后第几段（都从 0 起）；`None`：排版时删掉了（旧目录的条目）。
+/// 生成目录会加、删段落，要用引擎交回的段号对应；引擎给出之前，段落数一样就是逐段对应，不一样不猜。
+fn paragraph_map(path: &str, old: usize, new: usize) -> Result<Vec<Option<usize>>, String> {
+    if old != new {
         return Err(format!("{path} 的段落数改变，无法核对直接格式。"));
     }
-    Ok(old.into_iter().zip(new).collect())
+    Ok((0..old).map(Some).collect())
+}
+
+/// 一段排版前后各是哪一段（段号从 0 起）
+struct Pair<'a, 's> {
+    old: usize,
+    new: usize,
+    old_p: Node<'a, 's>,
+    new_p: Node<'a, 's>,
+}
+
+/// 一个 story 排版前后对得上的段落，和排版后一共几段
+fn story_paragraphs<'a, 's>(path: &str, before: &'a Document<'s>, after: &'a Document<'s>) -> Result<(Vec<Pair<'a, 's>>, usize), String> {
+    let (old, new) = (paragraphs(before), paragraphs(after));
+    let map = paragraph_map(path, old.len(), new.len())?;
+    let pairs = map.iter().zip(&old).enumerate()
+        .filter_map(|(i, (to, &old_p))| to.map(|j| Pair { old: i, new: j, old_p, new_p: new[j] }))
+        .collect();
+    Ok((pairs, new.len()))
+}
+
+/// 引擎自己排对齐、缩进、制表位的段（正文的段号，从 0 起）：编号公式和它的编号所在的段。Word 自己编号的公式引擎不动，不算
+fn engine_owned(original: &Package, outline: &Outline, plan: &Plan) -> Result<BTreeSet<usize>, String> {
+    let (targets, _) = equation_numbers::targets(original, plan, outline).map_err(|e| e.to_string())?;
+    Ok(targets.iter().filter(|t| t.kind != Kind::Native).flat_map(|t| [t.paragraph - 1, t.number_para - 1]).collect())
+}
+
+/// 脚注分隔线、接续分隔线所在的段
+fn is_separator(p: Node<'_, '_>) -> bool {
+    p.parent().is_some_and(|f| f.has_tag_name((NS_W, "footnote")) && matches!(f.attribute((NS_W, "type")), Some("separator" | "continuationSeparator")))
 }
 
 fn sorted_parts(pkg: &Package) -> Vec<String> {
@@ -417,11 +456,18 @@ impl DirectFormatting {
         let rules = Rules::new(plan, assembled);
         let tight_levels = assembled.spec.structure.tight_headings.clone();
         let tight = rules.tight(&tight_levels, after)?;
+        let structure = &assembled.spec.structure;
+        let equations = structure.equation_numbers == Some(true);
+        let separator = structure.footnote_separator.is_some();
+        let owned = if equations { engine_owned(original, outline, plan)? } else { BTreeSet::new() };
         let (before_names, after_names) = (style_names(original)?, style_names(after)?);
         let mut result = Self {
             stories: Vec::new(),
             rules,
             tight_levels,
+            equations,
+            separator,
+            styled: 0,
             mixed: Vec::new(),
             figure_styles_reverted: 0,
             paragraphs_cleaned: 0,
@@ -433,11 +479,15 @@ impl DirectFormatting {
             let after_xml = after.get_str(&path).map_err(|e| e.to_string())?;
             let before_doc = Document::parse(&before_xml).map_err(|e| e.to_string())?;
             let after_doc = Document::parse(&after_xml).map_err(|e| e.to_string())?;
-            let pairs = story_paragraphs(&path, &before_doc, &after_doc)?;
+            let (pairs, count) = story_paragraphs(&path, &before_doc, &after_doc)?;
             let main = path == "word/document.xml";
             let rules = &result.rules;
-            let mut edits = Vec::with_capacity(pairs.len());
-            for (i, &(old_p, new_p)) in pairs.iter().enumerate() {
+            let mut edits: Vec<Edit> = (0..count).map(|_| Edit::default()).collect();
+            for &Pair { old: i, new: at, old_p, new_p } in &pairs {
+                if separator && is_separator(old_p) {
+                    continue;
+                }
+                let owned = main && owned.contains(&i);
                 let (old, new) = (para_props(old_p), para_props(new_p));
                 let original_para = main.then(|| outline.paragraphs.get(i)).flatten();
                 let mixed = original_para.is_some_and(|p| p.figure && p.chars() > 0);
@@ -458,21 +508,24 @@ impl DirectFormatting {
                 let role = role_of(name);
                 match rules.guard(original_para, &role, &old) {
                     Guard::Whole => {
-                        edits.push(edit);
+                        edits[at] = edit;
                         continue;
                     }
                     Guard::Kept => {
-                        if main && rules.configured.contains_key(&role) {
+                        if main && !owned && rules.configured.contains_key(&role) {
                             result.kept.push(i + 1);
                         }
-                        edits.push(edit);
+                        edits[at] = edit;
                         continue;
                     }
                     Guard::None => {}
                 }
-                let tight_para = main && tight.contains(&(i + 1));
+                if original_para.is_some_and(|p| !p.is_empty()) && rules.configured.contains_key(&role) {
+                    result.styled += 1;
+                }
+                let tight_para = main && tight.contains(&(at + 1));
                 // 段落属性和段落标记：只去掉原稿带来、引擎没动过的值
-                for slot in 0..2 {
+                for slot in usize::from(owned)..2 {
                     for (element, attr) in tracked(slot) {
                         let engine_set = slot == 0 && tight_para && element == "spacing" && TIGHT.contains(&attr);
                         let was = value(old.slots[slot], element, attr);
@@ -502,7 +555,7 @@ impl DirectFormatting {
                 let mut runs: Vec<usize> = edit.clear.iter().map(|c| c.0).filter(|&s| s >= 2).collect();
                 runs.dedup();
                 result.runs_cleaned += runs.len();
-                edits.push(edit);
+                edits[at] = edit;
             }
             if edits.iter().any(|e| e.restyle.is_some() || !e.clear.is_empty()) {
                 let mut doc = xml::parse(&after_xml).map_err(|e| e.to_string())?;
@@ -524,6 +577,7 @@ impl DirectFormatting {
         let rules = &self.rules;
         let outline = outline::read(original).map_err(|e| e.to_string())?;
         let tight = rules.tight(&self.tight_levels, after)?;
+        let owned = if self.equations { engine_owned(original, &outline, &rules.plan)? } else { BTreeSet::new() };
         let (before_names, after_names) = (style_names(original)?, style_names(after)?);
         let mut problems = Vec::new();
         let mut left = 0;
@@ -534,12 +588,16 @@ impl DirectFormatting {
             let after_xml = after.get_str(path).map_err(|e| e.to_string())?;
             let before_doc = Document::parse(&before_xml).map_err(|e| e.to_string())?;
             let after_doc = Document::parse(&after_xml).map_err(|e| e.to_string())?;
-            let Ok(pairs) = story_paragraphs(path, &before_doc, &after_doc) else {
+            let Ok((pairs, _)) = story_paragraphs(path, &before_doc, &after_doc) else {
                 problems.push(problem("段落数改变".into()));
                 continue;
             };
             let main = path == "word/document.xml";
-            for (i, &(old_p, new_p)) in pairs.iter().enumerate() {
+            for &Pair { old: i, new: at, old_p, new_p } in &pairs {
+                if self.separator && is_separator(old_p) {
+                    continue;
+                }
+                let owned = main && owned.contains(&i);
                 let (old, new) = (para_props(old_p), para_props(new_p));
                 let original_para = main.then(|| outline.paragraphs.get(i)).flatten();
                 let name = style_of(&after_names, pstyle(new.slots[0]));
@@ -557,7 +615,7 @@ impl DirectFormatting {
                 }
                 let role = role_of(name);
                 let free = rules.guard(original_para, &role, &old) == Guard::None;
-                let tight_para = main && tight.contains(&(i + 1));
+                let tight_para = main && tight.contains(&(at + 1));
                 let mut compare = |old_slot: usize, new_slot: usize, place: String| {
                     let elements = if old_slot == 0 { PARA_ELEMENTS } else { RUN_ELEMENTS };
                     for &element in elements {
@@ -584,7 +642,9 @@ impl DirectFormatting {
                         }
                     }
                 };
-                compare(0, 0, String::new());
+                if !owned {
+                    compare(0, 0, String::new());
+                }
                 compare(1, 1, "段落标记".into());
                 let map = align_runs(&old.texts, &new.texts);
                 let mut unaligned = false;
@@ -599,7 +659,8 @@ impl DirectFormatting {
                         None => unaligned |= old.slots[old_slot].is_some_and(|p| RUN_ELEMENTS.iter().any(|e| word(p, e).is_some())),
                     }
                 }
-                if unaligned {
+                // 编号公式里引擎删空白、插制表符，那几个 run 对不上是应该的
+                if unaligned && !owned {
                     unchecked.push(if main { format!("¶{}", i + 1) } else { format!("{path} ¶{}", i + 1) });
                 }
             }

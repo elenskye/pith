@@ -2,6 +2,7 @@
 //! 按规范和计划改一份副本 → 独立校验器核对保真与规范 → 只检查的项目由代码统计 → 写新文件与报告。
 //! 原文件从不改写；不覆盖已有文件；保真校验没通过就不写出文件。
 
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -14,7 +15,7 @@ use engine_word::package::Package;
 use engine_word::{NS_W, checks, format, outline, report, verify, xml};
 use serde::{Deserialize, Serialize};
 
-use super::extract::{self, Certainty, Handling, Requirement};
+use super::extract::{self, Certainty, Handling, Requirement, Setting};
 use super::planner::Draft;
 use super::paragraphs::DirectFormatting;
 
@@ -41,6 +42,8 @@ pub struct ApplyResult {
     pub spec_checks: usize,
     pub spec_failed: usize,
     pub checks: Vec<CheckLine>,
+    /// 正文里照规范排的段落数
+    pub styled: usize,
     /// 白话短摘要（给工具交回）
     pub summary: String,
 }
@@ -116,7 +119,7 @@ fn cell(s: &str) -> String {
 }
 
 /// 报告里「要求清单」的部分：哪些自动应用了、哪些没做、检查结果
-fn requirements_md(reqs: &[Requirement], check_lines: &[CheckLine], draft: &Draft, assembled_problems: &[String]) -> String {
+fn requirements_md(reqs: &[Requirement], extra: &[Setting], check_lines: &[CheckLine], draft: &Draft, assembled_problems: &[String]) -> String {
     let mut s = String::new();
     let auto: Vec<&Requirement> = reqs.iter().filter(|r| r.handling == Handling::Auto && r.enabled).collect();
     let off: Vec<&Requirement> = reqs.iter().filter(|r| !r.enabled).collect();
@@ -127,6 +130,9 @@ fn requirements_md(reqs: &[Requirement], check_lines: &[CheckLine], draft: &Draf
     let guessed: Vec<String> = auto.iter().filter(|r| r.certainty != Certainty::Explicit).map(|r| format!("{}（{}）", r.id, r.certainty.label())).collect();
     if !guessed.is_empty() {
         s.push_str(&format!("- 其中不是规范明文的：{}\n", guessed.join("、")));
+    }
+    if !extra.is_empty() {
+        s.push_str(&format!("- 只对这一次有效、盖过规范的：{}\n", extract::settings_summary(extra)));
     }
     if !off.is_empty() {
         s.push_str(&format!("- 未启用的：{}\n", off.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join("、")));
@@ -157,6 +163,12 @@ fn requirements_md(reqs: &[Requirement], check_lines: &[CheckLine], draft: &Draf
             s.push_str(&format!("- {} {}\n", r.id, r.text));
         }
     }
+    if !draft.unsure.is_empty() {
+        s.push_str("\n## 没把握的\n\n程序看着像标题、图题一类，但拿不准，没有动。要排的话改好样式再排一次，或在对话里说明。\n\n");
+        for u in &draft.unsure {
+            s.push_str(&format!("- ¶{}「{}」：{}\n", u.paragraph, u.text, u.reason));
+        }
+    }
     if !draft.observations.is_empty() {
         s.push_str("\n## 文档里的其他情况\n\n分析论文时看到的、计划解决不了的情况，供参考（没有经过程序核对）。\n\n");
         for o in &draft.observations {
@@ -168,21 +180,22 @@ fn requirements_md(reqs: &[Requirement], check_lines: &[CheckLine], draft: &Draf
 }
 
 /// 「只检查」的要求：能对上程序检查项的由代码统计，对不上的标「需人工核对」
-fn run_checks(reqs: &[Requirement], o: &outline::Outline) -> Vec<CheckLine> {
+fn run_checks(reqs: &[Requirement], after: &Package, o: &outline::Outline) -> Result<Vec<CheckLine>, String> {
     reqs.iter()
         .filter(|r| r.handling == Handling::Check && r.enabled)
         .map(|r| match &r.check {
             Some(c) => {
-                let out = checks::run(o, c.kind, c.min, c.max);
-                let counted = matches!(c.kind, checks::Kind::AbstractZhChars | checks::Kind::ReferencesCount);
+                // 全文字数照 Word 的算法逐字数，要看整个包；别的项和 `checks::run` 一样
+                let out = checks::run_in(after, o, c.kind, c.min, c.max).map_err(|e| e.to_string())?;
+                let counted = matches!(c.kind, checks::Kind::AbstractZhChars | checks::Kind::ReferencesCount | checks::Kind::WordCount);
                 let (ok, detail) = if counted && c.min.is_none() && c.max.is_none() && out.ok.is_some() {
                     (None, format!("{}。未指定数值范围，统计仅供核对。", out.detail))
                 } else {
                     (out.ok, out.detail)
                 };
-                CheckLine { requirement: r.id.clone(), text: r.text.clone(), ok, value: out.value, detail }
+                Ok(CheckLine { requirement: r.id.clone(), text: r.text.clone(), ok, value: out.value, detail })
             }
-            None => CheckLine { requirement: r.id.clone(), text: r.text.clone(), ok: None, value: "—".into(), detail: "程序不会检查这一项".into() },
+            None => Ok(CheckLine { requirement: r.id.clone(), text: r.text.clone(), ok: None, value: "—".into(), detail: "程序不会检查这一项".into() }),
         })
         .collect()
 }
@@ -209,7 +222,8 @@ fn plain_summary(
         lines.push(format!("保真校验未通过（{fidelity_problems} 处问题），未写出文件，原稿未改动。"));
     }
     // 挑报告里的结构要点
-    for l in report_md.lines().filter(|l| l.starts_with("- 分区") || l.starts_with("- 新加的分节符") || l.starts_with("- 排成三线表") || l.contains("个表格没有动")) {
+    const POINTS: &[&str] = &["- 分区", "- 新加的分节符", "- 排成三线表", "- 四线表", "- 表注", "- 编号公式", "- 脚注分隔线", "- 目录："];
+    for l in report_md.lines().filter(|l| POINTS.iter().any(|p| l.starts_with(p)) || l.contains("个表格没有动")) {
         lines.push(l.trim_start_matches("- ").to_string());
     }
     if !check_lines.is_empty() {
@@ -231,16 +245,48 @@ fn plain_summary(
     lines.join("\n")
 }
 
-/// `out_dir`：新文件写到哪（一般是论文旁边；论文是 Studio 存的副本时调用方另给，见 `tools::out_dir`）
-pub fn apply(spec_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path, out_dir: &Path, open_output: impl FnOnce() -> Result<File, String>, bytes: &[u8]) -> Result<ApplyResult, String> {
+/// 排一份要的东西
+pub struct Job<'a> {
+    pub spec_name: &'a str,
+    pub reqs: &'a [Requirement],
+    /// 只对这一次有效的设置，盖过规范
+    pub extra: &'a [Setting],
+    pub draft: &'a Draft,
+    pub thesis: &'a Path,
+    /// 新文件写到哪（一般是论文旁边；论文是 Studio 存的副本时调用方另给，见 `tools::out_dir`）
+    pub out_dir: &'a Path,
+    pub bytes: &'a [u8],
+}
+
+/// 引擎还接不上的两样：说清楚关哪一条，不排一半
+fn check_supported(assembled: &extract::Assembled) -> Result<(), String> {
+    let by = |target: &str, prop: Option<&str>| {
+        let ids: BTreeSet<&str> = assembled.lines.iter().filter(|l| l.target == target && prop.is_none_or(|p| l.prop == p)).filter_map(|l| l.requirement.as_deref()).collect();
+        ids.into_iter().collect::<Vec<_>>().join("、")
+    };
+    if assembled.spec.structure.toc.is_some() {
+        return Err(format!("目录生成还没有接上排版引擎。先把规范里的 {} 关掉再排，目录在 Word 里插入、更新。", by("toc_build", None)));
+    }
+    if assembled.mirror_margins {
+        return Err(format!("双面对称页边距还没有接上排版引擎。先把规范里的 {} 关掉再排，页边距在 Word 的页面设置里改成「对称页边距」。", by("page", Some("mirror_margins"))));
+    }
+    Ok(())
+}
+
+pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) -> Result<ApplyResult, String> {
+    let &Job { spec_name, reqs, extra, draft, thesis, out_dir, bytes } = job;
     let name = thesis.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let original = Package::read(bytes).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?;
-    let mut assembled = extract::assemble(spec_name, reqs);
+    let mut assembled = extract::assemble_with(spec_name, reqs, extra);
     assembled.spec.validate().map_err(|e| e.to_string())?;
     if assembled.lines.iter().all(|l| l.requirement.is_none()) {
         return Err("要求清单里没有一条能自动应用的设置（都关掉了，或值读不懂），没有可排的。".into());
     }
-    let plan = draft.to_plan(&format!("{name} 的文档计划"))?;
+    check_supported(&assembled)?;
+    let mut plan = draft.to_plan(&format!("{name} 的文档计划"))?;
+    if plan.layout.total_labels.is_empty() {
+        plan.layout.total_labels = assembled.total_labels.clone();
+    }
 
     let original_outline = outline::read(&original).map_err(|e| e.to_string())?;
     let mut pkg = original.clone();
@@ -309,7 +355,7 @@ pub fn apply(spec_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path
             });
         }
     }
-    let check_lines = run_checks(reqs, &after_outline);
+    let check_lines = run_checks(reqs, &after, &after_outline)?;
 
     let mut md = report::markdown(Some(&rep), &problems, &spec_checks);
     let marks = |ns: &[usize]| {
@@ -325,7 +371,7 @@ pub fn apply(spec_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path
     if !direct.mixed.is_empty() {
         md.push_str(&format!("\n## 人工核对\n\n- 图文同段：{}。不按图处理，核对图片位置和行距。\n", marks(&direct.mixed)));
     }
-    md.push_str(&requirements_md(reqs, &check_lines, draft, &assembled.problems));
+    md.push_str(&requirements_md(reqs, extra, &check_lines, draft, &assembled.problems));
 
     let delivered = problems.is_empty();
     let spec_failed = spec_checks.iter().filter(|c| !c.ok).count();
@@ -347,6 +393,7 @@ pub fn apply(spec_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path
         spec_checks: spec_checks.len(),
         spec_failed,
         checks: check_lines,
+        styled: direct.styled,
         summary,
     })
 }

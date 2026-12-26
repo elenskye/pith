@@ -823,7 +823,7 @@ mod tests {
         assert_eq!(state.local().status().dir, studio.llm().display().to_string());
         assert!(old_local.model(crate::local::Svc::Embedding).is_err());
         assert_eq!(std::fs::read_to_string(&custom).unwrap(), "站主自己的技能");
-        for name in ["pith-curate", "pith-scripts", "pith-format", "pith-ppt", "pith-maps", "pith-lab", "pith-forms", "pith-review", "pith-empirical", "pith-lit-review", "pith-dedup", "pith-deai", "pith-thesis", "pith-survey"] {
+        for name in ["pith-curate", "pith-scripts", "pith-format", "pith-format-spec", "pith-ppt", "pith-maps", "pith-lab", "pith-forms", "pith-review", "pith-empirical", "pith-lit-review", "pith-dedup", "pith-deai", "pith-thesis", "pith-survey"] {
             assert!(studio.skills().join(name).join("SKILL.md").is_file(), "{name}");
         }
         assert!(studio.scripts().join("text-audit/text_audit.py").is_file());
@@ -871,6 +871,7 @@ mod tests {
             ("pith-curate", include_str!("pith_tools/skills/pith-curate.md")),
             ("pith-scripts", include_str!("pith_tools/skills/pith-scripts.md")),
             ("pith-format", include_str!("pith_tools/skills/pith-format.md")),
+            ("pith-format-spec", include_str!("pith_tools/skills/pith-format-spec.md")),
             ("pith-maps", include_str!("pith_tools/skills/pith-maps.md")),
             ("pith-lab", include_str!("pith_tools/skills/pith-lab.md")),
             ("pith-forms", include_str!("pith_tools/skills/pith-forms.md")),
@@ -886,7 +887,7 @@ mod tests {
         }
         let mut names: Vec<_> = crate::skills::user_skills(&first.skills()).into_iter().map(|skill| skill.name).collect();
         names.sort();
-        assert_eq!(names, ["pith-curate", "pith-deai", "pith-dedup", "pith-empirical", "pith-format", "pith-forms", "pith-lab", "pith-lit-review", "pith-maps", "pith-ppt", "pith-review", "pith-scripts", "pith-survey", "pith-thesis"]);
+        assert_eq!(names, ["pith-curate", "pith-deai", "pith-dedup", "pith-empirical", "pith-format", "pith-format-spec", "pith-forms", "pith-lab", "pith-lit-review", "pith-maps", "pith-ppt", "pith-review", "pith-scripts", "pith-survey", "pith-thesis"]);
 
         let removed = first.skills().join("pith-curate");
         std::fs::remove_dir_all(&removed).unwrap();

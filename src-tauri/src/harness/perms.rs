@@ -318,7 +318,8 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
             "pith_deck_publish" => input["draft"].as_str().and_then(|s| crate::decks::split_ref(s).ok()).map(|(name, _)| name.into()),
             "pith_report_write" => Some(format!("{}/{}", input["folder"].as_str().unwrap(), input["file"].as_str().unwrap())),
             // 卡上写要排的那份论文，不写计划的编号
-            "pith_format_apply" => input["plan"].as_str().and_then(|id| ctx.env.format_plan_thesis(id.trim())),
+            "pith_format_apply" => input["plan"].as_str().and_then(|id| ctx.env.format_plan_thesis(id.trim()))
+                .or_else(|| input["thesis"].as_str().and_then(|id| ctx.env.attachment_title(id.trim()))),
             "pith_format_plan" => input["thesis"].as_str().and_then(|id| ctx.env.attachment_title(id.trim())),
             _ => None,
         }.unwrap_or_else(|| {

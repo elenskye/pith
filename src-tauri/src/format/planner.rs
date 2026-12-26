@@ -46,6 +46,11 @@ pub struct Thesis {
 }
 
 pub fn read_thesis(path: &Path) -> Result<Thesis, String> {
+    open_thesis(path).map(|(thesis, _, _)| thesis)
+}
+
+/// 同 `read_thesis`，连读到的字节和拆开的包一起交回（出计划和排版用同一次读到的）
+pub(super) fn open_thesis(path: &Path) -> Result<(Thesis, Package, Vec<u8>), String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx")) {
         return Err(format!("{name} 不是 .docx。旧版 .doc 请先在 Word 里另存为 .docx。"));
@@ -58,7 +63,7 @@ pub fn read_thesis(path: &Path) -> Result<Thesis, String> {
         return Err(format!("{name} 有 {total_chars} 字，超过一次能处理的 {MAX_THESIS_CHARS} 字。"));
     }
     let sha256 = sha256_hex(&bytes);
-    Ok(Thesis { name, sha256, total_chars, outline })
+    Ok((Thesis { name, sha256, total_chars, outline }, pkg, bytes))
 }
 
 // ---------- 论文 → 给模型看的文字 ----------
@@ -306,6 +311,18 @@ pub struct Draft {
     pub skip_tables: Vec<TableSkip>,
     pub observations: Vec<Observation>,
     pub problems: Vec<String>,
+    /// 程序自己出计划时没把握、所以没动的段（`auto`）
+    #[serde(default)]
+    pub unsure: Vec<Unsure>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Unsure {
+    pub paragraph: usize,
+    /// 开头几个字
+    pub text: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -317,6 +334,15 @@ pub struct LayoutDraft {
     pub reason: String,
     pub duplex: bool,
     pub duplex_note: String,
+    /// 论文里没有目录时，新目录放在这一段之前（规范要生成目录时才用）
+    #[serde(default)]
+    pub toc_at: Option<Anchor>,
+    /// 不排的编号公式（公式所在的段号）
+    #[serde(default)]
+    pub skip_equations: Vec<usize>,
+    /// 这篇论文认合计行的字；空着用规范的，规范也没写用引擎默认的
+    #[serde(default)]
+    pub total_labels: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -381,6 +407,12 @@ struct RawLayout {
     reason: String,
     #[serde(default)]
     duplex: Option<bool>,
+    #[serde(default)]
+    toc_at: i64,
+    #[serde(default)]
+    skip_equations: Vec<i64>,
+    #[serde(default)]
+    total_labels: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -424,7 +456,7 @@ pub fn anchor_at(o: &Outline, n: usize) -> Result<Anchor, String> {
     Ok(Anchor { paragraph: n, text: p.text.trim().chars().take(40).collect() })
 }
 
-fn duplex_default(o: &Outline, st: &Structure) -> (bool, String) {
+pub(super) fn duplex_default(o: &Outline, st: &Structure) -> (bool, String) {
     match (st.duplex_from_pages, o.pages_hint) {
         (Some(min), Some(pages)) => (pages as u32 >= min, format!("规范要求 {min} 页及以上双面印制；Word 上次存盘时记的是 {pages} 页（排版后页数会变，以实际为准）")),
         (Some(min), None) => (false, format!("规范要求 {min} 页及以上双面印制；文档里没有记页数，先按单面")),
@@ -459,6 +491,59 @@ pub fn parse_value(value: &Value, o: &Outline, st: &Structure) -> Result<Draft, 
     }
     let raw: RawDraft = serde_json::from_value(value.clone()).map_err(|e| format!("计划格式不对：{e}"))?;
     build_draft(raw, o, st)
+}
+
+/// 程序出的计划 `base` 上盖一层模型写的 `value`（格式同 [`parse_value`]）：
+/// 写了的字段以它为准，没写的留程序的；文字规则排在前面，先命中先算
+pub fn overlay(base: Draft, value: &Value, o: &Outline, st: &Structure) -> Result<Draft, String> {
+    let mut d = parse_value(value, o, st)?;
+    let has = |key: &str| value.get(key).is_some_and(|v| !v.is_null());
+    let layout = |key: &str| value["layout"].get(key).is_some_and(|v| !v.is_null());
+    // 映射到自己（「这个样式不动」）的也算写了
+    let from: Vec<String> = value["style_map"].as_array().into_iter().flatten().filter_map(|m| m["from"].as_str()).map(|s| s.trim().to_lowercase()).collect();
+    let mine = d.to_plan("")?;
+    d.unsure = base.unsure.into_iter().filter(|u| {
+        let p = &o.paragraphs[u.paragraph - 1];
+        mine.rule_for(&p.text).is_none() && !from.contains(&p.style.to_lowercase()) && !mine.is_protected(p.section)
+    }).collect();
+    if d.summary.is_empty() {
+        d.summary = base.summary;
+    }
+    d.style_map.extend(base.style_map.into_iter().filter(|m| !from.contains(&m.from.to_lowercase())));
+    d.paragraph_rules.extend(base.paragraph_rules);
+    if !has("protect_sections") {
+        d.protect_sections = base.protect_sections;
+    }
+    if !has("skip_tables") {
+        d.skip_tables = base.skip_tables;
+    }
+    let mut observations = base.observations;
+    observations.append(&mut d.observations);
+    d.observations = observations;
+    let (l, b) = (&mut d.layout, base.layout);
+    if !layout("front_start") {
+        l.front_start = b.front_start;
+    }
+    if !layout("body_start") {
+        l.body_start = b.body_start;
+    }
+    if !layout("back_start") {
+        l.back_start = b.back_start;
+    }
+    if !layout("toc_at") {
+        l.toc_at = b.toc_at;
+    }
+    if !layout("duplex") {
+        (l.duplex, l.duplex_note) = (b.duplex, b.duplex_note);
+    }
+    if l.reason.is_empty() {
+        l.reason = b.reason;
+    }
+    let order: Vec<usize> = [&l.front_start, &l.body_start, &l.back_start].into_iter().flatten().map(|a| a.paragraph).collect();
+    if order.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(format!("draft.layout 的分界和程序认的接不上（前置、正文、正文之后依次是 {order:?} 段）。三个都写上，不要的写 0。"));
+    }
+    Ok(d)
 }
 
 fn build_draft(raw: RawDraft, o: &Outline, st: &Structure) -> Result<Draft, String> {
@@ -524,7 +609,20 @@ fn build_draft(raw: RawDraft, o: &Outline, st: &Structure) -> Result<Draft, Stri
         Some(flag) => (flag, if flag { "计划里指定双面印制".into() } else { "计划里指定单面印制".into() }),
         None => duplex_default(o, st),
     };
-    d.layout = LayoutDraft { front_start, body_start, back_start, reason: raw.layout.reason.trim().to_string(), duplex, duplex_note };
+    let toc_at = match raw.layout.toc_at {
+        n if n <= 0 => None,
+        n => anchor_at(o, n as usize).map_err(|e| d.problems.push(format!("目录的位置：{e}，已去掉"))).ok(),
+    };
+    let mut skip_equations = Vec::new();
+    for n in raw.layout.skip_equations {
+        if n >= 1 && (n as usize) <= o.paragraphs.len() {
+            skip_equations.push(n as usize);
+        } else {
+            d.problems.push(format!("不排的编号公式：文档里没有第 {n} 段，已去掉"));
+        }
+    }
+    let total_labels = raw.layout.total_labels.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    d.layout = LayoutDraft { front_start, body_start, back_start, reason: raw.layout.reason.trim().to_string(), duplex, duplex_note, toc_at, skip_equations, total_labels };
     for t in raw.skip_tables {
         if t.table >= 1 && (t.table as usize) <= o.table_list.len() {
             if !d.skip_tables.iter().any(|x| x.table == t.table as usize) {
@@ -557,7 +655,9 @@ impl Draft {
             back_start: self.layout.back_start.clone(),
             duplex: self.layout.duplex,
             skip_tables: self.skip_tables.iter().filter(|t| t.enabled).map(|t| t.table).collect(),
-            ..Default::default()
+            toc_at: self.layout.toc_at.clone(),
+            skip_equations: self.layout.skip_equations.clone(),
+            total_labels: self.layout.total_labels.clone(),
         };
         plan.compile().map_err(|e| e.to_string())?;
         Ok(plan)

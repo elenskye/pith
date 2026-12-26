@@ -20,6 +20,9 @@
           <dynamicMenu id="PithStyle" label="Style" size="large" image="style"
                        getContent="PithMain.PithStyleMenu" invalidateContentOnDrop="true"
                        supertip="Choose the citation style of this document. Styles imported in Pith are listed too."/>
+          <dynamicMenu id="PithFormat" label="Format" size="large" image="format"
+                       getContent="PithMain.PithFormatMenu" invalidateContentOnDrop="true"
+                       supertip="Make a formatted copy of this document with one of the formats saved in Pith. This document is not changed."/>
           <button id="PithFromZotero" label="Convert Zotero" size="large" image="zotero"
                   onAction="PithMain.PithRibbonAction"
                   supertip="Turn the Zotero citations and bibliography in this document into Pith citations."/>

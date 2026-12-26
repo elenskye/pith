@@ -32,6 +32,7 @@ const IMAGES: &[(&str, &[u8])] = &[
     ("bibliography", include_bytes!("../../word/images/bibliography.png")),
     ("refresh", include_bytes!("../../word/images/refresh.png")),
     ("style", include_bytes!("../../word/images/style.png")),
+    ("format", include_bytes!("../../word/images/format.png")),
     ("zotero", include_bytes!("../../word/images/zotero.png")),
     ("open", include_bytes!("../../word/images/open.png")),
 ];
@@ -284,7 +285,7 @@ mod tests {
         let rb = pith_word::vba::read_back(pkg.get("word/vbaProject.bin").unwrap()).unwrap();
         let main = &rb.modules.iter().find(|m| m.0 == "PithMain").unwrap().2;
         assert!(main.starts_with("Attribute VB_Name = \"PithMain\"\r\n"));
-        for sub in ["PithRibbonAction", "PithAddEditCitation", "PithAddBibliography", "PithRefresh", "PithOpen", "PithFromZotero", "PithStyleMenu", "PithStyleChosen"] {
+        for sub in ["PithRibbonAction", "PithAddEditCitation", "PithAddBibliography", "PithRefresh", "PithOpen", "PithFromZotero", "PithStyleMenu", "PithStyleChosen", "PithFormatMenu", "PithFormatChosen"] {
             assert!(main.contains(&format!("Public Sub {sub}(")), "{sub}");
         }
         // 选项卡里每个按钮的回调都在模块里；图片都打包了
@@ -304,10 +305,11 @@ mod tests {
                 assert_eq!(b.attribute("onAction"), Some("PithMain.PithRibbonAction"));
                 assert!(main.contains(&format!("Case \"{id}\"")), "按钮 {id} 没有处理");
             } else {
-                assert_eq!(b.attribute("getContent"), Some("PithMain.PithStyleMenu"));
+                assert_eq!(b.attribute("getContent"), Some(format!("PithMain.{id}Menu").as_str()));
+                assert!(main.contains(&format!("onAction=\"\"PithMain.{id}Chosen\"\"")), "菜单 {id} 点了没有处理");
             }
         }
-        assert_eq!(n, 6, "6 个按钮 / 菜单");
+        assert_eq!(n, 7, "7 个按钮 / 菜单");
     }
 
     #[test]

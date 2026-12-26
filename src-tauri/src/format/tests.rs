@@ -22,7 +22,7 @@ use crate::format::store::{self, SavedSpec, SpecLoadError};
 use crate::format::tools::{self, InferredConfirm, PathCtx, ToolErr};
 use crate::harness::perms::CHANGE;
 
-fn sample_docs() -> Vec<SourceDoc> {
+pub(super) fn sample_docs() -> Vec<SourceDoc> {
     let text = include_str!("../../fixtures/agent/示例规范.txt").to_string();
     vec![SourceDoc { label: "R1".into(), name: "示例规范.txt".into(), chars: text.chars().count(), sha256: "sample".into(), text }]
 }
@@ -36,7 +36,16 @@ pub(crate) fn sample_reqs() -> Vec<extract::Requirement> {
     validate_requirements(sample_raw_reqs(), &sample_docs()).unwrap()
 }
 
-fn make_studio(name: &str) -> (crate::db::tests::TempDir, Studio, PathBuf) {
+/// 存一套示例规范（推断项也启用）
+pub(crate) fn sample_spec(studio: &Studio, name: &str) {
+    save_reqs(studio, name, sample_reqs().into_iter().map(|r| extract::Requirement { enabled: true, ..r }).collect());
+}
+
+pub(super) fn save_reqs(studio: &Studio, name: &str, requirements: Vec<extract::Requirement>) {
+    store::save_spec(studio, &SavedSpec { name: name.into(), saved_at: crate::text::now_iso(), docs: Vec::new(), requirements, problems: Vec::new(), legacy_id: None }).unwrap();
+}
+
+pub(crate) fn make_studio(name: &str) -> (crate::db::tests::TempDir, Studio, PathBuf) {
     let dir = temp_dir(name);
     let studio = Studio::new(dir.join("Studio"));
     studio.ensure().unwrap();
@@ -51,13 +60,13 @@ fn write_sample_spec_doc(studio: &Studio) -> PathBuf {
     p
 }
 
-fn write_thesis(dir: &Path, name: &str, pkg: Package) -> PathBuf {
+pub(super) fn write_thesis(dir: &Path, name: &str, pkg: Package) -> PathBuf {
     let p = dir.join(name);
     fs::write(&p, pkg.write().unwrap()).unwrap();
     p
 }
 
-fn direct_ctx<'a>(studio: &'a Studio, data_dir: &'a Path, resolver: tools::PathResolver<'a>) -> PathCtx<'a> {
+pub(super) fn direct_ctx<'a>(studio: &'a Studio, data_dir: &'a Path, resolver: tools::PathResolver<'a>) -> PathCtx<'a> {
     PathCtx { studio, data_dir, resolve: resolver, studio_only: false, check_write: &|_| Ok(()), in_project: &|_| true }
 }
 
@@ -534,6 +543,11 @@ fn mcp_three_format_tools_end_to_end_and_studio_fence() {
     assert_eq!(crate::pith_tools::call("pith_format_spec", &json!({ "action": "read", "docs": [outside.display().to_string()] }), &ctx).unwrap_err().kind, "invalid_args");
     std::os::unix::fs::symlink(&outside, studio.projects().join("link.txt")).unwrap();
     assert_eq!(crate::pith_tools::call("pith_format_spec", &json!({ "action": "read", "docs": ["Projects/link.txt"] }), &ctx).unwrap_err().kind, "not_found");
+
+    fs::copy(studio.projects().join("论文.docx"), dir.join("outside.docx")).unwrap();
+    for thesis in [dir.join("outside.docx").display().to_string(), "../outside.docx".into()] {
+        assert_eq!(crate::pith_tools::call("pith_format_apply", &json!({ "thesis": thesis, "spec": "学校规范" }), &ctx).unwrap_err().kind, "invalid_args", "一步排完同样只认 Studio 里的");
+    }
 
     // 2) pith_format_spec: read → save (with unconfirmed inferred) → set → get → list
     let r = crate::pith_tools::call("pith_format_spec", &json!({ "action": "read", "docs": ["Projects/规范.txt"] }), &ctx).unwrap();
@@ -1212,13 +1226,13 @@ fn insert_at_body_start(pkg: &mut Package, paras: &str) {
     pkg.set("word/document.xml", xml.into_bytes());
 }
 
-fn w_attr(p: roxmltree::Node, path: &[&str], a: &str) -> Option<String> {
+pub(super) fn w_attr(p: roxmltree::Node, path: &[&str], a: &str) -> Option<String> {
     let w = engine_word::NS_W;
     path.iter().try_fold(p, |n, name| n.descendants().find(|c| c.has_tag_name((w, *name))))
         .and_then(|n| n.attribute((w, a))).map(str::to_string)
 }
 
-fn with_paragraphs<T>(pkg: &Package, f: impl FnOnce(&[roxmltree::Node]) -> T) -> T {
+pub(super) fn with_paragraphs<T>(pkg: &Package, f: impl FnOnce(&[roxmltree::Node]) -> T) -> T {
     let xml = pkg.get_str("word/document.xml").unwrap();
     let doc = roxmltree::Document::parse(&xml).unwrap();
     let ps: Vec<_> = doc.descendants().filter(|n| n.has_tag_name((engine_word::NS_W, "p"))).collect();

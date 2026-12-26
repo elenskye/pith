@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use engine_word::spec::{HeadingStyle, Spec, TextStyle, TocStyle};
 use serde::Serialize;
 
-use super::{Certainty, Handling, Requirement, settings::{Parsed, TARGETS, PROPS, label_of, parse_setting, target_key}};
+use super::{Certainty, Handling, Requirement, Setting, settings::{Parsed, TARGETS, PROPS, label_of, parse_setting, target_key}};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -31,7 +31,14 @@ pub struct Assembled {
     pub lines: Vec<SpecLine>,
     /// 冲突、读不懂的值
     pub problems: Vec<String>,
+    /// 合计行的字（引擎从计划里认，不在规范里）；空着用引擎默认的
+    pub total_labels: Vec<String>,
+    /// 双面印制时左右页边距对称。引擎的规范还没有这一项，应用时先退回
+    pub mirror_margins: bool,
 }
+
+/// 只对这一次有效的设置（`extra`）在来历里写的名字
+pub const EXTRA: &str = "本次";
 
 fn text_style<'a>(spec: &'a mut Spec, target: &str) -> &'a mut TextStyle {
     fn opt(o: &mut Option<TextStyle>) -> &mut TextStyle {
@@ -50,6 +57,7 @@ fn text_style<'a>(spec: &'a mut Spec, target: &str) -> &'a mut TextStyle {
         "body" => &mut spec.body,
         "caption" => opt(&mut spec.caption),
         "table_text" => opt(&mut spec.table_text),
+        "table_note" => opt(&mut spec.table_note),
         "figure" => opt(&mut spec.figure),
         "footnote" => opt(&mut spec.footnote),
         "bibliography" => opt(&mut spec.bibliography),
@@ -71,6 +79,7 @@ fn put(spec: &mut Spec, target: &str, prop: &str, v: &Parsed) {
         Parsed::Number(n) => (Some(*n), None, None),
         Parsed::Flag(b) => (None, Some(*b), None),
         Parsed::Text(t) => (None, None, Some(t.clone())),
+        Parsed::Ratio(_) | Parsed::List(_) => (None, None, None),
     };
     if target == "page" {
         let p = &mut spec.page;
@@ -125,8 +134,32 @@ fn put(spec: &mut Spec, target: &str, prop: &str, v: &Parsed) {
             st.duplex_from_pages = num.map(|n| n as u32);
             return;
         }
-        ("table", _) => {
-            st.three_line_tables = flag;
+        ("table", p) => {
+            match p {
+                "three_line" => st.three_line_tables = flag,
+                "four_line" => st.four_line_tables = flag,
+                "four_line_rule" => st.four_line_rule_pt = num,
+                _ => {}
+            }
+            return;
+        }
+        ("footnote_separator", p) => {
+            let f = st.footnote_separator.get_or_insert_with(Default::default);
+            match (p, v) {
+                ("length", Parsed::Ratio(r)) => f.length_ratio = Some(*r),
+                ("length", _) => f.length_cm = num,
+                ("width", _) => f.width_pt = num,
+                _ => f.continuation = flag,
+            }
+            return;
+        }
+        ("equation", _) => {
+            st.equation_numbers = flag;
+            return;
+        }
+        ("toc_build", p) => {
+            let t = st.toc.get_or_insert_with(Default::default);
+            if p == "depth" { t.depth = num.map(|n| n as u8) } else { t.title = text }
             return;
         }
         ("footnote_number", p) => {
@@ -221,7 +254,7 @@ fn defaults(spec: &mut Spec, lines: &mut Vec<SpecLine>) {
 
     let headings: Vec<String> = spec.headings.iter().map(|h| format!("heading{}", h.level)).collect();
     let mut others: Vec<&str> = Vec::new();
-    for (t, present) in [("caption", spec.caption.is_some()), ("table_text", spec.table_text.is_some() || indented), ("toc", spec.toc.is_some() || indented), ("footnote", spec.footnote.is_some()), ("bibliography", spec.bibliography.is_some()), ("header_footer", spec.header_footer.is_some())] {
+    for (t, present) in [("caption", spec.caption.is_some()), ("table_text", spec.table_text.is_some() || indented), ("table_note", spec.table_note.is_some()), ("toc", spec.toc.is_some() || indented), ("footnote", spec.footnote.is_some()), ("bibliography", spec.bibliography.is_some()), ("header_footer", spec.header_footer.is_some())] {
         if present {
             others.push(t);
         }
@@ -258,7 +291,37 @@ fn defaults(spec: &mut Spec, lines: &mut Vec<SpecLine>) {
     }
 }
 
+/// 四线表是三线表加一条合计线：引擎要两样一起开，合计线的粗细也只能跟着四线表写。
+/// 规范只写了四线表时补上三线表；关了三线表或四线表的，把靠它的那几样去掉并说明
+fn settle_tables(spec: &mut Spec, lines: &mut Vec<SpecLine>, problems: &mut Vec<String>) {
+    let st = &mut spec.structure;
+    if st.four_line_tables == Some(true) {
+        match st.three_line_tables {
+            None => {
+                st.three_line_tables = Some(true);
+                lines.push(SpecLine { target: "table".into(), prop: "three_line".into(), target_label: label_of(TARGETS, "table"), prop_label: label_of(PROPS, "three_line"), value: Parsed::Flag(true).display("three_line"), requirement: None, certainty: None, note: Some("四线表是三线表加合计线".into()) });
+            }
+            Some(false) => {
+                problems.push("三线表关着，四线表没有用上".into());
+                st.four_line_tables = None;
+                lines.retain(|l| !(l.target == "table" && l.prop == "four_line"));
+            }
+            Some(true) => {}
+        }
+    }
+    if st.four_line_rule_pt.is_some() && st.four_line_tables != Some(true) {
+        problems.push("没有开四线表，合计线的粗细没有用上".into());
+        st.four_line_rule_pt = None;
+        lines.retain(|l| !(l.target == "table" && l.prop == "four_line_rule"));
+    }
+}
+
 pub fn assemble(name: &str, requirements: &[Requirement]) -> Assembled {
+    assemble_with(name, requirements, &[])
+}
+
+/// `extra`：只对这一次有效的设置，盖过规范里的同一项
+pub fn assemble_with(name: &str, requirements: &[Requirement], extra: &[Setting]) -> Assembled {
     let mut spec = Spec {
         name: name.to_string(),
         page: Default::default(),
@@ -307,6 +370,16 @@ pub fn assemble(name: &str, requirements: &[Requirement]) -> Assembled {
             }
         }
     }
+    for s in extra {
+        match parse_setting(&s.target, &s.prop, &s.value) {
+            Ok(p) => {
+                chosen.insert((target_key(&s.target), slot(&s.prop).to_string()), (p, EXTRA.into(), Certainty::Explicit, s.prop.clone()));
+            }
+            Err(e) => problems.push(format!("{EXTRA}：「{} · {} = {}」读不懂（{e}），没有用上", label_of(TARGETS, &s.target), label_of(PROPS, &s.prop), s.value)),
+        }
+    }
+    let mut total_labels = Vec::new();
+    let mut mirror_margins = false;
     let mut lines = Vec::new();
     for (target, target_label) in TARGETS {
         for (prop, prop_label) in PROPS {
@@ -314,15 +387,20 @@ pub fn assemble(name: &str, requirements: &[Requirement]) -> Assembled {
             if real_prop != prop {
                 continue;
             }
-            put(&mut spec, target, prop, parsed);
+            match (*prop, parsed) {
+                ("total_labels", Parsed::List(v)) => total_labels = v.clone(),
+                ("mirror_margins", Parsed::Flag(b)) => mirror_margins = *b,
+                _ => put(&mut spec, target, prop, parsed),
+            }
             lines.push(SpecLine { target: target.to_string(), prop: prop.to_string(), target_label: target_label.to_string(), prop_label: prop_label.to_string(), value: parsed.display(prop), requirement: Some(by.clone()), certainty: Some(*cert), note: None });
         }
     }
+    settle_tables(&mut spec, &mut lines, &mut problems);
     defaults(&mut spec, &mut lines);
     let order = |l: &SpecLine| (TARGETS.iter().position(|t| t.0 == l.target), PROPS.iter().position(|p| p.0 == l.prop));
     lines.sort_by_key(order);
     if let Err(e) = spec.validate() {
         problems.push(format!("生成的规范有问题：{e}"));
     }
-    Assembled { spec, lines, problems }
+    Assembled { spec, lines, problems, total_labels, mirror_margins }
 }

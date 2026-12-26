@@ -1,7 +1,7 @@
 //! Word 宏的协议（经本机服务 `POST /v1/word`）。宏把 Word 里的情况（引文控件的 tag、数据部件）发来，
 //! Pith 算好每处引文与书目应有的内容，宏照着写回 Word。业务规则（刷新计划、Zotero 对应）在 Rust，排版在 WebView。
 //!
-//! 请求：一段 JSON，`cmd` 为 ping / pick / refresh / styles / zotero / show。
+//! 请求：一段 JSON，`cmd` 为 ping / pick / refresh / styles / zotero / formats / format / open / show。
 //! 回复：按行的制表符分隔文本（VBA 好解析）。第一行 `OK` 或 `ERR\t<原因>`。Word 里的文字一律英文。
 //!   P\t<文献 JSON>                      pick：选好的文献（[{id, locator?, label?, …}]）
 //!   X                                   pick：取消了
@@ -10,8 +10,9 @@
 //!   B\t<悬挂缩进pt>\t<条数>              书目格式
 //!   E\t<文字>\t<格式>                    每条书目
 //!   Y\t<样式 ID>\t<名字>\t<1 当前 / 0>    styles：Word 里「Style」菜单的每一项
+//!   F\t<名字>                            formats：Word 里「Format」菜单的每一项（排版规范）
 //!   Z\t<第几个 Zotero 域>\t<新引文 ID>    zotero：这个域换成哪处 Pith 引文（没列出的不换）
-//!   M\t<总结>                            zotero：转换结果（一段话）
+//!   M\t<总结>                            zotero、format：结果（一段话）
 //!   N\t<提示>                            要告诉用户的事（跳过的引文等）
 //!   S\t<数据部件 XML>                    新的数据部件（不带 XML 声明）
 //! 文字转义：\\ \t \n \r。格式：「长度:标记」逗号分隔，长度按 UTF-16 计（与 VBA 一致），标记 i 斜体 b 粗体 p 上标 d 下标 c 小型大写 u 下划线。
@@ -54,6 +55,12 @@ pub trait Host {
     fn styles(&self) -> Vec<Style>;
     /// Zotero 条目 → 文献库 uid
     fn resolve_zotero(&self, key: &ItemKey) -> Option<String>;
+    /// 能用的排版规范名
+    fn formats(&self) -> Result<Vec<String>, String>;
+    /// 照规范排出 `path` 的副本，交回英文小结
+    fn format(&self, spec: &str, path: &str) -> Result<String, String>;
+    /// 在 Word 里打开刚排好的副本
+    fn open_formatted(&self) -> Result<(), String>;
     fn show(&self);
     fn now(&self) -> String;
     fn new_id(&self) -> String;
@@ -92,6 +99,9 @@ enum Payload {
         #[serde(default)]
         store: String,
     },
+    Formats,
+    Format { spec: String, path: String },
+    Open,
     Zotero {
         #[serde(default)]
         codes: Vec<String>,
@@ -146,6 +156,12 @@ pub fn handle(host: &dyn Host, body: &[u8]) -> String {
         Payload::Pick { edit, store } => pick(host, &edit, &store),
         Payload::Refresh { style, store, tags, add } => refresh(host, &style, &store, tags, add),
         Payload::Styles { store } => style_menu(host, &store),
+        Payload::Formats => host.formats().map(|all| std::iter::once("OK".to_string()).chain(all.iter().map(|n| format!("F\t{}", esc(n)))).collect::<Vec<_>>().join("\n")).map_err(|e| {
+            eprintln!("列不出排版规范：{e}");
+            "Pith could not read its formats.".to_string()
+        }),
+        Payload::Format { spec, path } => host.format(&spec, &path).map(|text| format!("OK\nM\t{}", esc(&text))),
+        Payload::Open => host.open_formatted().map(|()| "OK".into()),
         Payload::Zotero { codes, prefs, store } => from_zotero(host, &codes, &prefs, &store),
     };
     r.unwrap_or_else(|e| err(&e))
@@ -318,6 +334,16 @@ mod tests {
         fn resolve_zotero(&self, k: &ItemKey) -> Option<String> {
             fixture::zotero_resolve(k)
         }
+        fn formats(&self) -> Result<Vec<String>, String> {
+            Ok(vec!["学校规范".into(), "A\tB".into()])
+        }
+        fn format(&self, spec: &str, path: &str) -> Result<String, String> {
+            if spec == "学校规范" { Ok(format!("Formatted 3 paragraphs.\n{path}")) } else { Err("This format is no longer in Pith.".into()) }
+        }
+        fn open_formatted(&self) -> Result<(), String> {
+            self.show();
+            Ok(())
+        }
         fn show(&self) {
             self.shown.set(true);
         }
@@ -421,6 +447,19 @@ mod tests {
         let s = store::serialize_bare(&DocStore::new("apa", fixture::NOW));
         let l = lines(&handle(&h, serde_json::json!({ "cmd": "styles", "store": s }).to_string().as_bytes()));
         assert_eq!(l.iter().filter(|x| x.get(3).map(String::as_str) == Some("1")).map(|x| x[1].as_str()).collect::<Vec<_>>(), ["apa"]);
+    }
+
+    /// Word 的 Format 菜单：列规范、照点的排、再打开副本
+    #[test]
+    fn format_menu_and_formatting() {
+        let h = host();
+        assert_eq!(handle(&h, br#"{"cmd":"formats"}"#), "OK\nF\t学校规范\nF\tA\\tB");
+        let call = |spec: &str| handle(&h, serde_json::json!({ "cmd": "format", "spec": spec, "path": "/x/a.docx" }).to_string().as_bytes());
+        assert_eq!(call("学校规范"), "OK\nM\tFormatted 3 paragraphs.\\n/x/a.docx");
+        assert_eq!(call("没有"), "ERR\tThis format is no longer in Pith.");
+        assert!(!h.shown.get());
+        assert_eq!(handle(&h, br#"{"cmd":"open"}"#), "OK");
+        assert!(h.shown.get());
     }
 
     /// Word 里转换 Zotero 引文：每个能换的域一个新 ID；样式按 Zotero 的对应；库里没有的用文档自带数据

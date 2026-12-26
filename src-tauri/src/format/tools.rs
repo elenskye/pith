@@ -14,8 +14,9 @@ use crate::harness::AskCard;
 use crate::harness::perms::{ChangeItem, Plan as PermPlan};
 
 use super::apply::{self, ApplyResult};
+use super::auto;
 use super::extract::{self, Assembled, Certainty, DocMeta, Handling, RawRequirement, RawSetting, Requirement, Setting};
-use super::planner;
+use super::planner::{self, Draft};
 use super::store::{self, SavedPlan, SavedSpec, SpecLoadError};
 
 #[derive(Clone, Debug)]
@@ -363,6 +364,16 @@ fn spec_get(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
     })
 }
 
+/// 参数里的设置数组：逐条读值，读不懂的整份退回
+fn settings_arg(field: &str, value: &Value) -> Result<Vec<Setting>, ToolErr> {
+    let raw: Vec<RawSetting> = serde_json::from_value(value.clone()).map_err(|e| ToolErr::Invalid(format!("{field} 格式不对：{e}")))?;
+    raw.into_iter().map(|s| {
+        let val = s.value.trim().to_string();
+        extract::parse_setting(&s.target, &s.prop, &val).map_err(|e| ToolErr::Rejected(format!("「{} · {} = {val}」：{e}", extract::label_of(extract::TARGETS, &s.target), extract::label_of(extract::PROPS, &s.prop))))?;
+        Ok(Setting { target: extract::target_key(&s.target), prop: s.prop, value: val, error: None })
+    }).collect()
+}
+
 fn spec_set(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
     let name = args["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ToolErr::Invalid("set 须填写规范名 name。".into()))?;
     let req_id = args["requirement"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ToolErr::Invalid("set 须填写要求编号 requirement。".into()))?;
@@ -380,15 +391,9 @@ fn spec_set(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
         if r.handling != Handling::Auto {
             return Err(ToolErr::Rejected("只有「自动」的要求有设置。".into()));
         }
-        let raw: Vec<RawSetting> = serde_json::from_value(args["settings"].clone()).map_err(|e| ToolErr::Invalid(format!("settings 格式不对：{e}")))?;
-        if raw.is_empty() {
+        let next = settings_arg("settings", &args["settings"])?;
+        if next.is_empty() {
             return Err(ToolErr::Rejected("至少留一个设置；不想应用这条要求就把它关掉。".into()));
-        }
-        let mut next = Vec::with_capacity(raw.len());
-        for s in raw {
-            let val = s.value.trim().to_string();
-            extract::parse_setting(&s.target, &s.prop, &val).map_err(|e| ToolErr::Rejected(format!("「{} · {} = {val}」：{e}", extract::label_of(extract::TARGETS, &s.target), extract::label_of(extract::PROPS, &s.prop))))?;
-            next.push(Setting { target: extract::target_key(&s.target), prop: s.prop, value: val, error: None });
         }
         r.settings = next;
     }
@@ -612,6 +617,9 @@ fn plan_save(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
 
 // ---------- 工具 3：format_apply / pith_format_apply ----------
 
+/// 没把握的段在回话里最多列几段（全部在报告和 `unsure` 里）
+const UNSURE_SHOWN: usize = 20;
+
 /// 新文件写到哪：论文旁边；论文是 Pith 存的副本（数据目录里、Studio 的 `Sources/`、`Library/` 和各处 `.pith/`），
 /// 或者是附进对话、项目和 Studio 都管不着的文件时，写进 `Studio/Projects/Formatted/`（文件夹名一律英文，站主定）
 pub(crate) fn out_dir(ctx: &PathCtx<'_>, thesis: &Path) -> PathBuf {
@@ -625,8 +633,55 @@ pub(crate) fn out_dir(ctx: &PathCtx<'_>, thesis: &Path) -> PathBuf {
     if stored { ctx.studio.projects().join("Formatted") } else { parent }
 }
 
+/// 排一份、写出新文件；写到哪照 [`out_dir`]。保真没过时 `delivered` 是 false，没有写出文件
+fn write_formatted(ctx: &PathCtx<'_>, spec: &SavedSpec, extra: &[Setting], draft: &Draft, thesis: &Path, bytes: &[u8]) -> Result<ApplyResult, ToolErr> {
+    let out = out_dir(ctx, thesis);
+    ctx.studio.check_decks_write(&out).map_err(ToolErr::Rejected)?;
+    (ctx.check_write)(&out.join("排版副本.docx"))?;
+    let open_output = || {
+        if let Ok(rel) = out.strip_prefix(&ctx.studio.root) {
+            return apply::output_directory(&ctx.studio.root, rel, out != thesis.parent().unwrap_or(&out));
+        }
+        // 项目解析器交回的是已核对的绝对真身。
+        let rel = out.strip_prefix("/").map_err(|_| "输出目录须是绝对路径。")?;
+        apply::output_directory(Path::new("/"), rel, false)
+    };
+    let job = apply::Job { spec_name: &spec.name, reqs: &spec.requirements, extra, draft, thesis, out_dir: &out, bytes };
+    apply::apply(&job, open_output).map_err(ToolErr::Rejected)
+}
+
+/// 一步排完：程序自己出计划（`auto`），`draft` 写了的盖过程序认的，`extra` 盖过规范、不写回去。
+/// `thesis` 是已经核对过的真身。对话、MCP 和 Word 选项卡共用
+pub fn format_once(ctx: &PathCtx<'_>, thesis: &Path, spec_name: &str, extra: &[Setting], draft: Option<&Value>) -> Result<(ApplyResult, Draft), ToolErr> {
+    let (spec, _) = store::load_spec(ctx.studio, spec_name)?;
+    let assembled = extract::assemble_with(&spec.name, &spec.requirements, extra);
+    let (read, pkg, bytes) = planner::open_thesis(thesis).map_err(ToolErr::Rejected)?;
+    let mut plan = auto::draft(&pkg, &read.outline, &assembled).map_err(ToolErr::Failed)?;
+    if let Some(value) = draft {
+        plan = planner::overlay(plan, value, &read.outline, &assembled.spec.structure).map_err(ToolErr::Invalid)?;
+    }
+    let result = write_formatted(ctx, &spec, extra, &plan, thesis, &bytes)?;
+    Ok((result, plan))
+}
+
 pub fn apply_plan(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
-    let plan_id = args["plan"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ToolErr::Invalid("须填写计划编号 plan。".into()))?;
+    let text_arg = |key: &str| args[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+    let (result, draft) = match (text_arg("plan"), text_arg("thesis"), text_arg("spec")) {
+        (Some(_), None, None) if given("extra") || given("draft") => return Err(ToolErr::Invalid("extra、draft 只能和 thesis、spec 一起用；给了 plan 就照存好的计划排。".into())),
+        (Some(id), None, None) => apply_saved(id, ctx)?,
+        (None, Some(thesis), Some(spec)) => {
+            let extra = if given("extra") { settings_arg("extra", &args["extra"])? } else { Vec::new() };
+            let (path, _) = (ctx.resolve)(thesis)?;
+            format_once(ctx, &path, spec, &extra, args.get("draft").filter(|v| !v.is_null()))?
+        }
+        _ => return Err(ToolErr::Invalid("填 thesis 和 spec 一步排完，或只填计划编号 plan。".into())),
+    };
+    applied(ctx, &result, &draft)
+}
+
+/// 照存好的计划排（出计划以后论文、规范改过就退回）
+fn apply_saved(plan_id: &str, ctx: &PathCtx<'_>) -> Result<(ApplyResult, Draft), ToolErr> {
     let saved_plan = store::load_plan(ctx.data_dir, plan_id)?;
     let reference = if ctx.studio_only { saved_plan.thesis_rel.as_deref() } else { saved_plan.thesis_ref.as_deref() };
     let reference = reference.ok_or_else(|| ToolErr::Rejected("计划缺少可在当前入口核对的论文路径，请重新出计划。".into()))?;
@@ -638,23 +693,15 @@ pub fn apply_plan(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
     if saved_plan.spec_requirements.as_ref() != Some(&saved_spec.requirements) {
         return Err(ToolErr::Rejected("规范改过了，重新出计划。".into()));
     }
-    let out = out_dir(ctx, &thesis_path);
-    ctx.studio.check_decks_write(&out).map_err(ToolErr::Rejected)?;
-    (ctx.check_write)(&out.join("排版副本.docx"))?;
     let bytes = std::fs::read(&thesis_path).map_err(|e| ToolErr::Rejected(format!("读不了论文：{e}")))?;
     if zotero_import::util::sha256_hex(&bytes) != saved_plan.thesis_sha256 {
         return Err(ToolErr::Rejected("论文改过了，重新出计划。".into()));
     }
-    let open_output = || {
-        if let Ok(rel) = out.strip_prefix(&ctx.studio.root) {
-            return apply::output_directory(&ctx.studio.root, rel, out != thesis_path.parent().unwrap_or(&out));
-        }
-        // 项目解析器交回的是已核对的绝对真身。
-        let rel = out.strip_prefix("/").map_err(|_| "输出目录须是绝对路径。")?;
-        apply::output_directory(Path::new("/"), rel, false)
-    };
-    let result: ApplyResult = apply::apply(&saved_spec.name, &saved_spec.requirements, &saved_plan.draft, &thesis_path, &out, open_output, &bytes).map_err(ToolErr::Rejected)?;
+    let result = write_formatted(ctx, &saved_spec, &[], &saved_plan.draft, &thesis_path, &bytes)?;
+    Ok((result, saved_plan.draft))
+}
 
+fn applied(ctx: &PathCtx<'_>, result: &ApplyResult, draft: &Draft) -> Result<ToolOut, ToolErr> {
     let display_path = |p: &Option<String>| -> Option<String> {
         let raw = p.as_deref()?;
         if ctx.studio_only {
@@ -675,6 +722,18 @@ pub fn apply_plan(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
         let _ = writeln!(text, "详细报告：{rp}");
     }
     text.push_str(&result.summary);
+    if !draft.unsure.is_empty() {
+        let _ = write!(text, "\n没把握、没有动的 {} 段（想排就用 draft.paragraph_rules 写明，再排一次）：", draft.unsure.len());
+        for u in draft.unsure.iter().take(UNSURE_SHOWN) {
+            let _ = write!(text, "\n- ¶{}「{}」：{}", u.paragraph, u.text, u.reason);
+        }
+        if draft.unsure.len() > UNSURE_SHOWN {
+            let _ = write!(text, "\n- 其余 {} 段见报告", draft.unsure.len() - UNSURE_SHOWN);
+        }
+    }
+    for p in &draft.problems {
+        let _ = write!(text, "\n核对时去掉：{p}");
+    }
     text.push_str("\n原稿未改动。");
 
     let mut data = json!({
@@ -684,6 +743,8 @@ pub fn apply_plan(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
         "specFailed": result.spec_failed,
         "checks": result.checks,
         "summary": result.summary,
+        "styled": result.styled,
+        "unsure": draft.unsure,
     });
     if let Some(p) = &out_shown {
         data["outputPath"] = json!(p);

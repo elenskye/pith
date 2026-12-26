@@ -57,6 +57,7 @@ fn studio_skills_include_the_seeded_format_workflow() {
     let st = state.paths.studio();
     let skills = st.skills();
     let hb = book(&state);
+    assert!(hb.skills.iter().any(|s| s.name == "pith-format-spec" && s.body.contains("pith_format_spec")));
     let format = hb.skills.iter().find(|s| s.name == "pith-format").unwrap();
     assert!(format.editable && !format.name.contains(':'));
     for tool in ["pith_format_spec", "pith_format_plan", "pith_format_apply"] {

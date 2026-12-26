@@ -136,7 +136,8 @@ const LOOP: HandbookStation[] = [
 
 const manual = new Set<string>();
 const skills: HandbookSkill[] = [
-  { name: "pith-format", title: "照规范排版", editable: true, icon: "ruler", auto: true, description: "提炼规范、出文档计划、应用排版", body: "# 照规范排版\n\n1. 用 pith_format_spec 提炼规范。\n2. 用 pith_format_plan 核对结构和预览。\n3. 用 pith_format_apply 排版副本。" },
+  { name: "pith-format", title: "照规范排版", editable: true, icon: "ruler", auto: true, description: "照存好的规范一步排完论文", body: "# 照规范排版\n\n用 pith_format_apply 一步排出副本，额外要求写进 extra。" },
+  { name: "pith-format-spec", title: "提炼排版规范", editable: true, icon: "ruler", auto: true, description: "把学校、期刊的排版要求转成能反复用的规范", body: "# 提炼排版规范\n\n用 pith_format_spec 读规范文档、存要求清单。" },
   { name: "pith-curate", title: "整理 Studio", editable: true, icon: "", auto: true, description: "整理笔记和旧对话", body: "# 整理 Studio\n\n用 pith_search 核对已有笔记。" },
   { name: "pith-deai", title: "去 AI 腔", editable: true, icon: "pen", auto: true, description: "在提交稿里删套话、改固定句式", body: "# 去 AI 腔\n\n用 pith_report_fork 建提交稿，每改完一章用 pith_report_check 核对。" },
   { name: "pith-dedup", title: "降重", editable: true, icon: "scissors", auto: true, description: "在提交稿里补引用、改写转述的段落", body: "# 降重\n\n用 pith_report_fork 建提交稿，每改完一章用 pith_report_check 核对。" },

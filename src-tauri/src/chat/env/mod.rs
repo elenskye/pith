@@ -992,6 +992,8 @@ exit "$status"
             let made = run("pith_format_apply", json!({"plan":plan.data["plan"]})).unwrap();
             assert_eq!(made.data["delivered"], true, "{}", made.text);
             assert_eq!(std::path::Path::new(made.data["outputPath"].as_str().unwrap()).parent().unwrap(), home);
+            let once = run("pith_format_apply", json!({"thesis":id,"spec":"学校"})).unwrap();
+            assert_eq!(std::path::Path::new(once.data["outputPath"].as_str().unwrap()).parent().unwrap(), home, "一步排完也写在同一处");
         }
         assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 2, "桌面上不多出东西");
         assert_eq!(std::fs::read(desktop.join("论文.docx")).unwrap(), fixture::build_real_like().write().unwrap());
