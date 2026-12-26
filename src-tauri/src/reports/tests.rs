@@ -1580,7 +1580,7 @@ fn reports_readback_places_a_tracked_insertion_after_tracked_deletions() {
     let path = studio.root.join(&v1.path);
     let orig = fs::read(&path).unwrap();
     let changed = restructure(&orig, &["第一章乙段。", "第一章丙段。", "第一章丁段。"], "第二章原始正文。", "第二章新插的一段。");
-    let opts = engine_word::compare::Options { author: "Elen".into(), date: "2026-12-16T08:00:00Z".into() };
+    let opts = engine_word::compare::Options { track_formats: false, author: "Elen".into(), date: "2026-12-16T08:00:00Z".into() };
     let tracked = engine_word::compare::run(&Document::open(&orig).unwrap(), &Document::open(&changed).unwrap(), &opts).unwrap();
     assert!(tracked.revisions > 0);
     fs::write(&path, &tracked.bytes).unwrap();
