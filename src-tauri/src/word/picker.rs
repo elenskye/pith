@@ -312,6 +312,8 @@ mod tests {
         edit::trash(&c, &[edit::Target::item(id)]).unwrap();
         crate::search::rebuild(&c).unwrap();
         assert!(search(&c, "效能").unwrap().is_empty());
+        let asked = [a.clone(), b.clone(), "gone".to_string()].into();
+        assert_eq!(super::super::csl::trashed(&c, &asked).unwrap(), [a.clone()].into());
         assert!(entries(&c, &[CiteItemRef::new(&a)], &snaps).unwrap()[0].info.in_trash);
     }
 

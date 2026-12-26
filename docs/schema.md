@@ -171,4 +171,4 @@
 - 书：重新解析保持 `concept_texts` 的 id、uid。对齐是派生的，`concept_alignments.algorithm` 比 App 旧就重算；一对多写成多行 `concept_aligned_pairs`。
 - 对话：`messages.parent_id` 0 是一支的开头，NULL 是老消息、按位置接前一条；`variant` 是重答的分支，`conversations.leaf_id` 是正在看的那一支。`author` 是 `you` / `pith`。`body` 是 JSON，加字段不改表。`conversations.skill`、`ref_uid` 只有旧对话有值。`chat_evidence` 含所有支，「这一支读过的」要从这一支的 `transcript` 现扫。
 - `library_steps` 只留 100 行、7 天。恢复整库后它和 `import_queue` 清空，`library_watch.since` 改成恢复的时刻（不把旧文件当新的收）。
-- Word 文档里的引文数据在自身的 `urn:pith:citations:v1` 部件，控件标签 `pith:cite:<ID>`、`pith:bibliography`；宏、桥、直接改 .docx 三处认同一格式。
+- Word 文档里的引文数据在自身的 `urn:pith:citations:v1` 部件，控件标签 `pith:cite:<ID>`、`pith:bibliography`；宏、桥、直接改 .docx 三处认同一格式。引文里每条文献的键照 CSL：`id`、`locator`、`label`、`prefix`、`suffix`、`suppress-author`，没有的不写，不认识的原样留着。

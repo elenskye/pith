@@ -36,6 +36,8 @@ Public Sub PithRibbonAction(ByVal control As Object)
             PithFromZotero
         Case "PithOpen"
             PithOpen
+        Case "PithFinal"
+            PithFinalCopy
     End Select
 End Sub
 
@@ -808,4 +810,148 @@ End Sub
 Public Sub PithOpen()
     Dim lines As Variant, ok As Boolean
     lines = BridgeLines("{""cmd"":""show""}", ok)
+End Sub
+
+' ---------- check ----------
+
+' What a control shows now, as JSON; null where it has tracked changes (Range.Text then also
+' has the deleted words, so it cannot be compared).
+Private Function ShownText(cc As ContentControl, ByVal tracked As Boolean) As String
+    If tracked Then
+        If cc.Range.Revisions.Count > 0 Then
+            ShownText = "null"
+            Exit Function
+        End If
+    End If
+    ShownText = J(cc.Range.Text)
+End Function
+
+' dynamicMenu getContent: one line for each citation problem Pith found (or that there are none).
+' Choosing a line goes to the citation; its tag says which one ("" = nowhere to go).
+Public Sub PithCheckMenu(ByVal control As Object, ByRef content As Variant)
+    Dim menuXml As String, payload As String, tags As String, texts As String, shown As String
+    Dim ccs As Collection, bibs As Collection, cc As ContentControl, tracked As Boolean
+    Dim lines As Variant, ok As Boolean, i As Long, f() As String
+    menuXml = "<menu xmlns=""http://schemas.microsoft.com/office/2006/01/customui"">"
+    If Documents.Count = 0 Then
+        content = menuXml & "<button id=""PithCheckNoDoc"" label=""Open a document first"" enabled=""false""/></menu>"
+        Exit Sub
+    End If
+    On Error GoTo Failed
+    tracked = (ActiveDocument.Revisions.Count > 0)
+    Set ccs = Citations()
+    For i = 1 To ccs.Count
+        Set cc = ccs(i)
+        If i > 1 Then
+            tags = tags & ","
+            texts = texts & ","
+        End If
+        tags = tags & J(cc.Tag)
+        texts = texts & ShownText(cc, tracked)
+    Next i
+    Set bibs = Bibliographies()
+    For i = 1 To bibs.Count
+        Set cc = bibs(i)
+        If i > 1 Then shown = shown & ","
+        shown = shown & ShownText(cc, tracked)
+    Next i
+    payload = "{""cmd"":""check"",""store"":" & J(StoreXml()) & ",""tags"":[" & tags & "],""texts"":[" & texts & "],""bibs"":[" & shown & "]}"
+    lines = BridgeLines(payload, ok)
+    If ok Then
+        For i = 1 To UBound(lines)
+            f = Split(lines(i), vbTab)
+            If f(0) = "K" Then
+                menuXml = menuXml & "<button id=""PithCheck" & i & """ label=""" & XmlAttr(U(f(2))) & """"
+                If f(1) = "" Then
+                    menuXml = menuXml & " enabled=""false""/>"
+                Else
+                    menuXml = menuXml & " tag=""" & f(1) & """ onAction=""PithMain.PithCheckChosen""/>"
+                End If
+            End If
+        Next i
+    Else
+        menuXml = menuXml & "<button id=""PithCheckNone"" label=""Pith is not available"" enabled=""false""/>"
+    End If
+    content = menuXml & "</menu>"
+    Exit Sub
+Failed:
+    content = "<menu xmlns=""http://schemas.microsoft.com/office/2006/01/customui""><button id=""PithCheckFailed"" label=""Pith could not read this document"" enabled=""false""/></menu>"
+End Sub
+
+Public Sub PithCheckChosen(ByVal control As Object)
+    Dim c As Collection, n As Long, cc As ContentControl, r As Range
+    If Not HasDocument() Then Exit Sub
+    On Error GoTo Failed
+    If control.Tag = "B" Then
+        Set c = Bibliographies()
+        n = 1
+    Else
+        Set c = Citations()
+        n = CLng(control.Tag) + 1
+    End If
+    If n > c.Count Then Exit Sub
+    Set cc = c(n)
+    Set r = cc.Range
+    ' the bibliography can be pages long: go to where it starts
+    If control.Tag = "B" Then r.Collapse wdCollapseStart
+    r.Select
+    Exit Sub
+Failed:
+    MsgBox "Pith could not go to this citation: " & Err.Description, vbExclamation, APP_TITLE
+End Sub
+
+' ---------- final copy ----------
+
+' With background saving on, Save comes back before the file is written.
+Private Sub WaitForSave()
+    Dim app As Object, i As Long, n As Long
+    On Error Resume Next
+    Set app = Application
+    For i = 1 To 20000
+        n = 0
+        n = app.BackgroundSavingStatus
+        If n = 0 Then Exit For
+        DoEvents
+    Next i
+End Sub
+
+' Final Copy: Pith reads the saved file and writes a new one beside it, with the citations and the
+' bibliography as plain text and without the Pith data, then opens it in Word. This document is
+' only saved (and only after asking), never changed. Pith opens the copy, not the macro:
+' Word may read a file that another app hands to it without asking for access.
+Public Sub PithFinalCopy()
+    Dim lines As Variant, ok As Boolean, i As Long, f() As String, msg As String
+    If Not HasDocument() Then Exit Sub
+    On Error GoTo Failed
+    If ActiveDocument.Path = "" Then
+        MsgBox "Save this document first.", vbInformation, APP_TITLE
+        Exit Sub
+    End If
+    If Not ActiveDocument.Saved Then
+        If MsgBox("Save your changes to this document first?", vbOKCancel + vbQuestion, APP_TITLE) <> vbOK Then Exit Sub
+        ActiveDocument.Save
+        WaitForSave
+        If Not ActiveDocument.Saved Then
+            MsgBox "This document could not be saved, so no copy was made.", vbExclamation, APP_TITLE
+            Exit Sub
+        End If
+    End If
+    lines = BridgeLines("{""cmd"":""final"",""path"":" & J(ActiveDocument.FullName) & "}", ok)
+    If Not ok Then Exit Sub
+    ' the copy is there; not being able to say so is no error
+    On Error Resume Next
+    For i = 1 To UBound(lines)
+        f = Split(lines(i), vbTab)
+        If f(0) = "F" Then
+            If f(2) = "1" Then
+                Application.StatusBar = "Pith: saved " & U(f(1))
+            Else
+                MsgBox "Saved as " & U(f(1)), vbInformation, APP_TITLE
+            End If
+        End If
+    Next i
+    Exit Sub
+Failed:
+    msg = Err.Description
+    MsgBox "Pith could not make the copy: " & msg, vbExclamation, APP_TITLE
 End Sub

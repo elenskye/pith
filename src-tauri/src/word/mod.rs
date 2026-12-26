@@ -1,6 +1,6 @@
 //! Word 集成的 App 一侧：
 //! - `service`：本机服务（127.0.0.1 + 随机端口 + 令牌，写 service.json）
-//! - `bridge`：Word 宏的协议（ping / pick / refresh / styles / zotero / formats / format / open / show）
+//! - `bridge`：Word 宏的协议（ping / pick / refresh / styles / zotero / formats / format / open / show / check / final）
 //! - `format`：选项卡「Format」菜单，照 Studio 里的规范排出副本
 //! - `picker`：置顶搜索窗（插入 / 编辑引文）
 //! - `render`：引文排版桥（Rust ↔ WebView 里的 citeproc-js）
@@ -149,6 +149,12 @@ impl bridge::Host for AppHost<'_> {
     }
     fn new_id(&self) -> String {
         common::new_uid().unwrap_or_else(|_| text::now_iso())
+    }
+    fn trashed(&self, uids: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+        self.app.state::<AppState>().with_db(|c| csl::trashed(c, uids))
+    }
+    fn open_in_word(&self, path: &Path) -> bool {
+        format::open(path).is_ok()
     }
 }
 

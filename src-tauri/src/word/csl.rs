@@ -292,6 +292,18 @@ pub fn items_csl(c: &Connection, uids: &BTreeSet<String>) -> Result<BTreeMap<Str
     Ok(out)
 }
 
+/// 这些文献里在回收站的
+pub fn trashed(c: &Connection, uids: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+    let mut stmt = c.prepare_cached("SELECT EXISTS (SELECT 1 FROM items WHERE uid = ?1 AND deleted_at IS NOT NULL)").map_err(err)?;
+    let mut out = BTreeSet::new();
+    for uid in uids {
+        if stmt.query_row([uid], |r| r.get(0)).map_err(err)? {
+            out.insert(uid.clone());
+        }
+    }
+    Ok(out)
+}
+
 /// Zotero 条目 → 文献库 uid（导入 Zotero 时记下了 source_key）。
 /// 个人库在 Zotero 里总是 libraryID 1；群组库的 ID 对应没有记，只按 key 找（8 位随机串，几乎不会撞）。
 /// 同一个 key 有多条时：不在回收站的、库对得上的优先。

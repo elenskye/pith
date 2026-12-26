@@ -35,6 +35,8 @@ const IMAGES: &[(&str, &[u8])] = &[
     ("format", include_bytes!("../../word/images/format.png")),
     ("zotero", include_bytes!("../../word/images/zotero.png")),
     ("open", include_bytes!("../../word/images/open.png")),
+    ("check", include_bytes!("../../word/images/check.png")),
+    ("final", include_bytes!("../../word/images/final.png")),
 ];
 const NOTE: &str = "Pith 的 Word 全局模板：放在 Word 启动文件夹里，Word 顶栏会出现「Pith」选项卡。由 Pith 安装与更新，请不要手改。";
 
@@ -285,7 +287,7 @@ mod tests {
         let rb = pith_word::vba::read_back(pkg.get("word/vbaProject.bin").unwrap()).unwrap();
         let main = &rb.modules.iter().find(|m| m.0 == "PithMain").unwrap().2;
         assert!(main.starts_with("Attribute VB_Name = \"PithMain\"\r\n"));
-        for sub in ["PithRibbonAction", "PithAddEditCitation", "PithAddBibliography", "PithRefresh", "PithOpen", "PithFromZotero", "PithStyleMenu", "PithStyleChosen", "PithFormatMenu", "PithFormatChosen"] {
+        for sub in ["PithRibbonAction", "PithAddEditCitation", "PithAddBibliography", "PithRefresh", "PithOpen", "PithFromZotero", "PithStyleMenu", "PithStyleChosen", "PithFormatMenu", "PithFormatChosen", "PithCheckMenu", "PithCheckChosen", "PithFinalCopy"] {
             assert!(main.contains(&format!("Public Sub {sub}(")), "{sub}");
         }
         // 选项卡里每个按钮的回调都在模块里；图片都打包了
@@ -307,9 +309,40 @@ mod tests {
             } else {
                 assert_eq!(b.attribute("getContent"), Some(format!("PithMain.{id}Menu").as_str()));
                 assert!(main.contains(&format!("onAction=\"\"PithMain.{id}Chosen\"\"")), "菜单 {id} 点了没有处理");
+                assert_eq!(b.attribute("invalidateContentOnDrop"), Some("true"), "每次点开都重新列");
             }
         }
-        assert_eq!(n, 7, "7 个按钮 / 菜单");
+        assert_eq!(n, 9, "9 个按钮 / 菜单");
+    }
+
+    /// 宏发的命令、认的回复行、菜单项的回调，和 `bridge` 对得上；源码是 ASCII，过程有头有尾
+    #[test]
+    fn macro_and_bridge_speak_the_same_protocol() {
+        assert!(VBA.is_ascii());
+        let sent: std::collections::BTreeSet<&str> = VBA.split(r#"{""cmd"":""#).skip(1).map(|s| s.trim_start_matches('"').split('"').next().unwrap()).collect();
+        assert_eq!(sent.into_iter().collect::<Vec<_>>(), ["check", "final", "format", "formats", "open", "pick", "refresh", "show", "styles", "zotero"]);
+        let body = |head: &str| {
+            let from = VBA.find(head).unwrap_or_else(|| panic!("没有 {head}"));
+            &VBA[from..from + VBA[from..].find("\nEnd Sub").unwrap()]
+        };
+        let check = body("Public Sub PithCheckMenu(");
+        for key in ["store", "tags", "texts", "bibs"] {
+            assert!(check.contains(&format!(r#"""{key}"":"#)), "{key}");
+        }
+        assert!(check.contains(r#"f(0) = "K""#) && check.contains("PithMain.PithCheckChosen"));
+        let copy = body("Public Sub PithFinalCopy(");
+        assert!(copy.contains(r#"""path"":"#) && copy.contains(r#"f(0) = "F""#));
+        let (mut open, mut n) = (None, 0);
+        for line in VBA.lines() {
+            let l = line.strip_prefix("Public ").or_else(|| line.strip_prefix("Private ")).unwrap_or(line);
+            if let Some(kind) = ["Sub", "Function"].into_iter().find(|k| l.starts_with(&format!("{k} "))) {
+                assert_eq!(open.replace(kind), None, "{line}");
+                n += 1;
+            } else if let Some(kind) = line.strip_prefix("End ").filter(|k| matches!(*k, "Sub" | "Function")) {
+                assert_eq!(open.take(), Some(kind), "{line}");
+            }
+        }
+        assert!(open.is_none() && n > 40, "{n}");
     }
 
     #[test]

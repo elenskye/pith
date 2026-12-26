@@ -1,7 +1,7 @@
 //! Word 宏的协议（经本机服务 `POST /v1/word`）。宏把 Word 里的情况（引文控件的 tag、数据部件）发来，
 //! Pith 算好每处引文与书目应有的内容，宏照着写回 Word。业务规则（刷新计划、Zotero 对应）在 Rust，排版在 WebView。
 //!
-//! 请求：一段 JSON，`cmd` 为 ping / pick / refresh / styles / zotero / formats / format / open / show。
+//! 请求：一段 JSON，`cmd` 为 ping / pick / refresh / styles / zotero / formats / format / open / show / check / final。
 //! 回复：按行的制表符分隔文本（VBA 好解析）。第一行 `OK` 或 `ERR\t<原因>`。Word 里的文字一律英文。
 //!   P\t<文献 JSON>                      pick：选好的文献（[{id, locator?, label?, …}]）
 //!   X                                   pick：取消了
@@ -15,10 +15,16 @@
 //!   M\t<总结>                            zotero、format：结果（一段话）
 //!   N\t<提示>                            要告诉用户的事（跳过的引文等）
 //!   S\t<数据部件 XML>                    新的数据部件（不带 XML 声明）
+//!   K\t<跳到哪>\t<文字>                  check：列表里的一行。跳到第几处引文（从 0 起）、B 书目、空的不能点；没有问题也有一行
+//!   F\t<文件名>\t<1 已打开 / 0>          final：交稿副本
 //! 文字转义：\\ \t \n \r。格式：「长度:标记」逗号分隔，长度按 UTF-16 计（与 VBA 一致），标记 i 斜体 b 粗体 p 上标 d 下标 c 小型大写 u 下划线。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
+use pith_word::cite::flatten::{self, FlattenError};
+use pith_word::cite::lint::{self, At};
 use pith_word::cite::plan::{DocCitation, Issue, Render, plan_refresh, referenced_items};
 use pith_word::cite::store::{self, DocStore};
 use pith_word::cite::zotero::{self, ItemKey};
@@ -64,6 +70,10 @@ pub trait Host {
     fn show(&self);
     fn now(&self) -> String;
     fn new_id(&self) -> String;
+    /// 这些文献里在回收站的
+    fn trashed(&self, uids: &BTreeSet<String>) -> Result<BTreeSet<String>, String>;
+    /// 在 Word 里打开一个文件（Pith 递给它，Word 的沙盒才读得到）；不等它打开
+    fn open_in_word(&self, path: &Path) -> bool;
 }
 
 #[derive(Deserialize)]
@@ -111,6 +121,23 @@ enum Payload {
         #[serde(default)]
         store: String,
     },
+    Check {
+        #[serde(default)]
+        store: String,
+        #[serde(default)]
+        tags: Vec<String>,
+        /// 每处引文现在的文字；null：有修订痕迹，读不准
+        #[serde(default)]
+        texts: Vec<Option<String>>,
+        /// 每个书目控件现在的文字
+        #[serde(default)]
+        bibs: Vec<Option<String>>,
+    },
+    Final {
+        /// 存盘的原稿
+        #[serde(default)]
+        path: String,
+    },
 }
 
 pub fn esc(s: &str) -> String {
@@ -139,6 +166,10 @@ fn err(msg: &str) -> String {
 
 const LIBRARY_ERROR: &str = "Pith could not read its library.";
 
+fn no_style(id: &str) -> String {
+    format!("This document uses a citation style Pith does not have ({id}). Import the .csl file in Pith settings, or choose another style.")
+}
+
 pub fn handle(host: &dyn Host, body: &[u8]) -> String {
     let payload: Payload = match serde_json::from_slice(body) {
         Ok(p) => p,
@@ -163,6 +194,8 @@ pub fn handle(host: &dyn Host, body: &[u8]) -> String {
         Payload::Format { spec, path } => host.format(&spec, &path).map(|text| format!("OK\nM\t{}", esc(&text))),
         Payload::Open => host.open_formatted().map(|()| "OK".into()),
         Payload::Zotero { codes, prefs, store } => from_zotero(host, &codes, &prefs, &store),
+        Payload::Check { store, tags, texts, bibs } => review(host, &store, tags, &texts, &bibs),
+        Payload::Final { path } => final_copy(host, &path),
     };
     r.unwrap_or_else(|e| err(&e))
 }
@@ -210,7 +243,7 @@ fn refresh(host: &dyn Host, style: &str, store_xml: &str, tags: Vec<String>, add
         doc_store.style = style.to_string();
     }
     if !known(&doc_store.style) {
-        return Err(format!("This document uses a citation style Pith does not have ({}). Import the .csl file in Pith settings, or choose another style.", doc_store.style));
+        return Err(no_style(&doc_store.style));
     }
     if let Some(a) = add {
         // 编辑：保留原来的创建时间
@@ -297,6 +330,109 @@ fn from_zotero(host: &dyn Host, codes: &[String], prefs: &str, store_xml: &str) 
     Ok(out.join("\n"))
 }
 
+/// 列表最多几行；再多的话先改这些
+const CHECK_ROWS: usize = 30;
+
+/// 引文检查：不改文档，照现在的数据排一遍，和文档里的比；规则在 `lint`
+fn review(host: &dyn Host, store_xml: &str, tags: Vec<String>, texts: &[Option<String>], bibs: &[Option<String>]) -> Result<String, String> {
+    let row = |at: &str, text: &str| format!("K\t{at}\t{}", esc(text));
+    if tags.is_empty() {
+        return Ok(format!("OK\n{}", row("", "No Pith citations")));
+    }
+    let now = host.now();
+    let doc_store = parse_store(store_xml)?.unwrap_or_else(|| DocStore::new(styles::DEFAULT, &now));
+    if !host.styles().iter().any(|s| s.id == doc_store.style) {
+        return Err(no_style(&doc_store.style));
+    }
+    let doc: Vec<DocCitation> = tags.into_iter().map(|tag| DocCitation { tag, signature: None }).collect();
+    let uids = referenced_items(&doc, &doc_store);
+    let read = |e: String| {
+        eprintln!("读文献库失败：{e}");
+        LIBRARY_ERROR.to_string()
+    };
+    let lib = host.library(&uids).map_err(read)?;
+    let trashed = host.trashed(&uids).map_err(read)?;
+    let plan = plan_refresh(&doc, &doc_store, &lib, host.renderer(), &mut || host.new_id(), &now).map_err(|e| {
+        eprintln!("引文排版失败：{e}");
+        "Pith could not format the citations. Make sure the Pith window has finished loading, then try again.".to_string()
+    })?;
+    let known: BTreeSet<String> = lib.into_keys().collect();
+    let found = lint::review(&plan, &lint::Shown { citations: texts, bibliographies: bibs }, &lint::Shelf { known: &known, trashed: &trashed });
+    let mut out = vec!["OK".to_string()];
+    for p in found.iter().take(CHECK_ROWS) {
+        let at = match p.at {
+            At::Citation(i) => i.to_string(),
+            At::Bibliography => "B".into(),
+            At::Nowhere => String::new(),
+        };
+        out.push(row(&at, &p.text));
+    }
+    match found.len() {
+        0 => out.push(row("", "No problems")),
+        n if n > CHECK_ROWS => out.push(row("", &format!("{} more", n - CHECK_ROWS))),
+        _ => {}
+    }
+    Ok(out.join("\n"))
+}
+
+/// 原稿旁边的副本名：「Thesis (Final).docx」，有了就「Thesis (Final 2).docx」
+fn final_name(src: &Path, n: u32) -> PathBuf {
+    let stem = src.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = src.extension().map_or("docx".into(), |e| e.to_string_lossy());
+    let tail = if n < 2 { "Final".to_string() } else { format!("Final {n}") };
+    src.with_file_name(format!("{stem} ({tail}).{ext}"))
+}
+
+/// 写一个新文件，绝不覆盖；写到一半出错就把这半截删掉
+fn write_beside(src: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let mut n = 1;
+    loop {
+        let out = final_name(src, n);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&out) {
+            Ok(mut f) => {
+                return match f.write_all(bytes).and_then(|_| f.sync_all()) {
+                    Ok(()) => Ok(out),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&out);
+                        Err(e)
+                    }
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// 交稿副本：读盘上的原稿，拆掉 Pith 的控件和数据，写成旁边的新文件，在 Word 里打开。原稿只读。
+fn final_copy(host: &dyn Host, path: &str) -> Result<String, String> {
+    if path.contains("://") {
+        return Err("Final Copy needs a file on this Mac. Save a copy of this document on this Mac first.".into());
+    }
+    let src = Path::new(path);
+    if !src.is_absolute() {
+        return Err("Save this document first.".into());
+    }
+    let files = |e: std::io::Error, what: &str| {
+        eprintln!("交稿副本：{what} 出错：{e}");
+        match e.kind() {
+            std::io::ErrorKind::PermissionDenied => format!("macOS did not let Pith {what} this folder. Allow Pith in System Settings > Privacy & Security > Files and Folders, or save the document in another folder."),
+            std::io::ErrorKind::NotFound => "Pith could not find this document on disk. Save it, then try again.".to_string(),
+            _ => format!("Pith could not {what} this folder."),
+        }
+    };
+    let bytes = std::fs::read(src).map_err(|e| files(e, "read"))?;
+    let copy = flatten::flatten(&bytes).map_err(|e| {
+        if !matches!(e, FlattenError::NoPith) {
+            eprintln!("交稿副本：{}", e.zh());
+        }
+        e.en()
+    })?;
+    let out = write_beside(src, &copy).map_err(|e| files(e, "write to"))?;
+    let opened = host.open_in_word(&out);
+    Ok(format!("OK\nF\t{}\t{}", esc(&out.file_name().unwrap_or_default().to_string_lossy()), u8::from(opened)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +446,9 @@ mod tests {
         /// 搜索窗收到的请求
         asked: std::cell::RefCell<Option<PickRequest>>,
         shown: Cell<bool>,
+        trashed: BTreeSet<String>,
+        /// 在 Word 里打开过的文件
+        opened: std::cell::RefCell<Vec<PathBuf>>,
     }
 
     impl Host for Fake {
@@ -354,10 +493,17 @@ mod tests {
             self.n.set(self.n.get() + 1);
             format!("n{}", self.n.get())
         }
+        fn trashed(&self, uids: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+            Ok(self.trashed.intersection(uids).cloned().collect())
+        }
+        fn open_in_word(&self, path: &Path) -> bool {
+            self.opened.borrow_mut().push(path.to_path_buf());
+            true
+        }
     }
 
     fn host() -> Fake {
-        Fake { n: Cell::new(0), outcome: PickOutcome::Items(vec![CiteItemRef::new("rl-item-0003").with_locator("17")]), asked: Default::default(), shown: Cell::new(false) }
+        Fake { n: Cell::new(0), outcome: PickOutcome::Items(vec![CiteItemRef::new("rl-item-0003").with_locator("17")]), asked: Default::default(), shown: Cell::new(false), trashed: BTreeSet::new(), opened: Default::default() }
     }
 
     fn lines(s: &str) -> Vec<Vec<String>> {
@@ -566,5 +712,97 @@ mod tests {
         assert_eq!(esc("a\\b\tc\nd\re"), "a\\\\b\\tc\\nd\\re");
         let runs = [Run { text: "𝑥y".into(), italic: true, sup: true, ..Run::default() }, Run::plain("z")];
         assert_eq!(fmt(&runs), "3:ip,1:");
+    }
+
+    /// 前缀、后缀、省作者：小窗交来的原样到宏手里，宏交回来进数据部件、进排版，再编辑时带回小窗
+    #[test]
+    fn affixes_go_round() {
+        let item = CiteItemRef { prefix: Some("参见".into()), suffix: Some("等".into()), suppress: true, ..CiteItemRef::new("rl-item-0001") };
+        let h = Fake { outcome: PickOutcome::Items(vec![item.clone()]), ..host() };
+        let l = lines(&handle(&h, br#"{"cmd":"pick","edit":"","store":""}"#));
+        assert_eq!(l[1], ["P", r#"[{"id":"rl-item-0001","prefix":"参见","suffix":"等","suppress-author":true}]"#]);
+        let add: Value = serde_json::from_str(&l[1][1]).unwrap();
+        let body = serde_json::json!({ "cmd": "refresh", "store": "", "tags": ["pith:cite:c1"], "add": { "citationID": "c1", "items": add } });
+        let l = lines(&handle(&h, body.to_string().as_bytes()));
+        assert_eq!(l[1][3], "[参见1等]");
+        let xml = l.last().unwrap()[1].replace("\\\\", "\\");
+        handle(&h, serde_json::json!({ "cmd": "pick", "edit": "c1", "store": xml }).to_string().as_bytes());
+        assert_eq!(h.asked.borrow().clone().unwrap().editing.unwrap(), vec![item]);
+    }
+
+    fn check_body(s: &DocStore, tags: &[&str], texts: Value, bibs: Value) -> Vec<u8> {
+        serde_json::json!({ "cmd": "check", "store": store::serialize_bare(s), "tags": tags, "texts": texts, "bibs": bibs }).to_string().into_bytes()
+    }
+
+    #[test]
+    fn check_lists_problems_and_says_so_when_there_are_none() {
+        let mut h = host();
+        let mut s = DocStore::new("apa", fixture::NOW);
+        s.citations.insert("a".into(), CitationData::new(vec![CiteItemRef::new("rl-item-0002")], fixture::NOW));
+        s.citations.insert("b".into(), CitationData::new(vec![CiteItemRef::new("gone")], fixture::NOW));
+        s.items.insert("gone".into(), serde_json::json!({ "id": "gone", "type": "book", "author": [{ "literal": "王晓明" }], "title": "旧书", "publisher": "社" }));
+        let bib = serde_json::json!(["[1]\tHalvorsen. The architecture of evidence."]);
+        let l = lines(&handle(&h, &check_body(&s, &["pith:cite:a"], serde_json::json!(["[1]"]), bib.clone())));
+        assert_eq!(l, [vec!["OK"], vec!["K", "", "No problems"]]);
+        h.trashed.insert("rl-item-0002".into());
+        let l = lines(&handle(&h, &check_body(&s, &["pith:cite:a", "pith:cite:b"], serde_json::json!(["[1]", null]), serde_json::json!([]))));
+        assert_eq!(l[1..], [
+            vec!["K", "", "No bibliography"],
+            vec!["K", "0", "Halvorsen 2018: in the Pith Trash"],
+            vec!["K", "1", "王晓明, 旧书: not in your Pith library, no year"],
+        ]);
+        let l = lines(&handle(&h, &check_body(&s, &["pith:cite:a"], serde_json::json!(["[1]"]), serde_json::json!(["old"]))));
+        assert_eq!(l[1], ["K", "B", "Not up to date: click Refresh"]);
+        assert_eq!(handle(&h, br#"{"cmd":"check"}"#), "OK\nK\t\tNo Pith citations");
+        s.style = "http://x/nope".into();
+        assert!(handle(&h, &check_body(&s, &["pith:cite:a"], serde_json::json!([]), bib)).starts_with("ERR\tThis document uses a citation style"));
+    }
+
+    /// 问题很多时只列前面的
+    #[test]
+    fn check_keeps_the_list_short() {
+        let s = DocStore::new("apa", fixture::NOW);
+        let tags: Vec<String> = (0..CHECK_ROWS + 5).map(|i| format!("pith:cite:lost{i}")).collect();
+        let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+        let l = lines(&handle(&host(), &check_body(&s, &tags, serde_json::json!([]), serde_json::json!([null]))));
+        // 数据丢光的文档没有能排的引文，书目读不准就不比：只有每处一行
+        assert_eq!(l.len(), 1 + CHECK_ROWS + 1);
+        assert_eq!(l.last().unwrap(), &["K", "", "5 more"]);
+    }
+
+    /// 交稿副本：写在原稿旁边、不覆盖、原稿不动，然后在 Word 里打开
+    #[test]
+    fn final_copy_goes_beside_the_original() {
+        let dir = crate::db::tests::temp_dir("word-final");
+        let src = dir.join("My thesis v1.2.docx");
+        let original = fixture::seed("apa", true);
+        std::fs::write(&src, &original).unwrap();
+        let h = host();
+        let ask = |p: &Path| handle(&h, serde_json::json!({ "cmd": "final", "path": p }).to_string().as_bytes());
+        assert_eq!(ask(&src), "OK\nF\tMy thesis v1.2 (Final).docx\t1");
+        let first = std::fs::read(dir.join("My thesis v1.2 (Final).docx")).unwrap();
+        assert_eq!(first, flatten::flatten(&original).unwrap());
+        assert_eq!(ask(&src), "OK\nF\tMy thesis v1.2 (Final 2).docx\t1");
+        assert_eq!(*h.opened.borrow(), [dir.join("My thesis v1.2 (Final).docx"), dir.join("My thesis v1.2 (Final 2).docx")]);
+        assert_eq!(std::fs::read(&src).unwrap(), original);
+        // 做不了的：说原因，不留下文件
+        assert_eq!(ask(&dir.join("My thesis v1.2 (Final).docx")), "ERR\tThis document has no Pith citations.");
+        let old = dir.join("old.doc");
+        std::fs::write(&old, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1]).unwrap();
+        assert!(ask(&old).starts_with("ERR\tFinal Copy needs a .docx file"));
+        assert!(ask(&dir.join("nowhere.docx")).starts_with("ERR\tPith could not find this document"));
+        assert!(ask(Path::new("")).starts_with("ERR\tSave this document first"));
+        assert!(ask(Path::new("https://d.docs.live.net/x/a.docx")).starts_with("ERR\tFinal Copy needs a file on this Mac"));
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::copy(&src, locked.join("a.docx")).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let denied = ask(&locked.join("a.docx"));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(denied.starts_with("ERR\tmacOS did not let Pith write to this folder") && denied.is_ascii(), "{denied}");
+        assert_eq!(std::fs::read_dir(&locked).unwrap().count(), 1);
+        assert_eq!(h.opened.borrow().len(), 2);
+        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 5);
     }
 }

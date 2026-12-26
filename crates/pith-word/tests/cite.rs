@@ -735,3 +735,128 @@ fn converts_a_bibliography_right_after_a_citation() {
     assert!(c.report.bibliography);
     assert_eq!((c.report.stats.converted, c.report.left), (5, 1));
 }
+
+// ---------- 交稿副本 ----------
+
+use pith_word::cite::flatten::{flatten, FlattenError};
+
+const HEADER: &str = "word/header1.xml";
+
+/// 正文、注、表格、文本框、页眉里都有引文，有书目，另有别人的控件、别人的数据部件
+fn everywhere() -> Vec<u8> {
+    let (bytes, _) = refreshed(&notes_seed());
+    let mut pkg = Package::read(&bytes).unwrap();
+    let nested = fixture::cite("seed-a", 71).replace("</w:sdtContent>", &format!("{}</w:sdtContent>", fixture::cite("seed-b", 72).replace("[…]", "[内]")));
+    let other = format!(r#"<w:sdt><w:sdtPr><w:tag w:val="other"/></w:sdtPr><w:sdtContent><w:r><w:t>别人的控件</w:t></w:r>{}</w:sdtContent></w:sdt>"#, fixture::cite("seed-c", 73));
+    let textbox = format!(r#"<w:r><w:pict><w:txbxContent><w:p>{nested}</w:p></w:txbxContent></w:pict></w:r>"#);
+    let table = format!("<w:tbl><w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr></w:tbl>", fixture::cite("seed-d", 74));
+    let xml = pkg.get_str(docx::DOCUMENT).unwrap().replace("<w:sectPr>", &format!("<w:p>{other}{textbox}</w:p>{table}<w:sectPr>"));
+    pkg.set(docx::DOCUMENT, xml.into_bytes());
+    pkg.set(HEADER, format!(r#"<?xml version="1.0" encoding="UTF-8"?><x:hdr xmlns:x="{}"><x:p>{}</x:p></x:hdr>"#, pith_word::NS_W, fixture::cite("seed-a", 75).replace("w:", "x:")).into_bytes());
+    pkg.set("customXml/item5.xml", br#"<b:Sources xmlns:b="urn:other"/>"#.to_vec());
+    pkg.write().unwrap()
+}
+
+fn paragraphs(xml: &str) -> Vec<String> {
+    let doc = roxmltree::Document::parse(xml).unwrap();
+    let is = |n: &roxmltree::Node, l: &str| n.has_tag_name((pith_word::NS_W, l));
+    doc.descendants().filter(|n| is(n, "p")).map(|p| p.descendants().filter(|n| is(n, "t")).filter_map(|t| t.text()).collect()).collect()
+}
+
+/// 控件和数据部件都没了，字、格式、别人的东西一样不少
+#[test]
+fn final_copy_keeps_the_text_and_drops_every_trace_of_pith() {
+    let src = everywhere();
+    let before = Package::read(&src).unwrap();
+    let after = Package::read(&flatten(&src).unwrap()).unwrap();
+    for part in [docx::DOCUMENT, FOOTNOTES, ENDNOTES, HEADER] {
+        let (a, b) = (before.get_str(part).unwrap(), after.get_str(part).unwrap());
+        assert!(a.contains("pith:cite:") && !b.contains("pith:"), "{part}");
+        assert_eq!(paragraphs(&a), paragraphs(&b), "{part}");
+        for tag in ["vertAlign", ":i/>", "hanging=", "footnoteReference", "endnoteReference", "sectPr"] {
+            assert_eq!(a.matches(tag).count(), b.matches(tag).count(), "{part} {tag}");
+        }
+    }
+    let doc = after.get_str(docx::DOCUMENT).unwrap();
+    assert_eq!(doc.matches("<w:sdt>").count(), 1, "别人的控件留着");
+    assert!(doc.contains(r#"<w:tag w:val="other"/>"#) && doc.contains("[内]"));
+    assert_eq!(before.names().into_iter().filter(|n| after.get(n).is_none()).collect::<Vec<_>>(), ["customXml/item1.xml", "customXml/itemProps1.xml", "customXml/_rels/item1.xml.rels"]);
+    assert!(after.names().iter().all(|n| !after.get_str(n).unwrap().contains(STORE_NS)));
+    assert_eq!(before.get("customXml/item5.xml"), after.get("customXml/item5.xml"));
+    let rels = after.get_str("word/_rels/document.xml.rels").unwrap();
+    assert!(!rels.contains("customXml") && rels.contains("rIdSettings") && rels.contains("footnotes.xml"));
+    let ct = after.get_str("[Content_Types].xml").unwrap();
+    assert!(!ct.contains("itemProps1") && ct.contains("/word/settings.xml"));
+    // 再做一次：已经没有 Pith 的东西
+    assert_eq!(flatten(&after.write().unwrap()), Err(FlattenError::NoPith));
+}
+
+/// 两份数据部件都去掉；Word 自己重写过的属性部件里没有命名空间，也跟着去掉
+#[test]
+fn final_copy_drops_leftover_data_parts() {
+    let mut pkg = Package::read(&everywhere()).unwrap();
+    pkg.set("customXml/item9.xml", pkg.get("customXml/item1.xml").unwrap().to_vec());
+    pkg.set("customXml/itemProps9.xml", br#"<ds:datastoreItem ds:itemID="{8E2F0D52-6A43-4C11-9D5E-0F00C0FFEE09}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs/></ds:datastoreItem>"#.to_vec());
+    pkg.set("customXml/_rels/item9.xml.rels", pkg.get_str("customXml/_rels/item1.xml.rels").unwrap().replace("itemProps1", "itemProps9").into_bytes());
+    let after = Package::read(&flatten(&pkg.write().unwrap()).unwrap()).unwrap();
+    assert_eq!(after.names().into_iter().filter(|n| n.starts_with("customXml/")).collect::<Vec<_>>(), ["customXml/item5.xml"]);
+}
+
+#[test]
+fn final_copy_refuses_what_it_cannot_do() {
+    let plain = {
+        let mut pkg = Package::read(&fixture::seed("apa", false)).unwrap();
+        for part in ["customXml/item1.xml", "customXml/itemProps1.xml", "customXml/_rels/item1.xml.rels"] {
+            pkg.remove(part);
+        }
+        pkg.set(docx::DOCUMENT, format!(r#"<w:document xmlns:w="{}"><w:body><w:p><w:r><w:t>pith:cite:x</w:t></w:r></w:p></w:body></w:document>"#, pith_word::NS_W).into_bytes());
+        pkg.write().unwrap()
+    };
+    assert_eq!(flatten(&plain), Err(FlattenError::NoPith), "正文里写着这几个字不算");
+    assert_eq!(flatten(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1]), Err(FlattenError::NotDocx));
+    assert_eq!(flatten(b"plain text"), Err(FlattenError::NotDocx));
+    let strict = with_doc_xml(&fixture::seed("apa", false), |x| x.replace(pith_word::NS_W, "http://purl.oclc.org/ooxml/wordprocessingml/main"));
+    assert_eq!(flatten(&strict), Err(FlattenError::Strict));
+    let broken = with_doc_xml(&fixture::seed("apa", false), |x| x.replacen("</w:p>", "", 1));
+    assert!(matches!(flatten(&broken), Err(FlattenError::Damaged(_))));
+}
+
+/// Zotero 引文里的前缀、后缀、省作者转过来还在，也排进引文
+#[test]
+fn zotero_affixes_survive_conversion() {
+    let src = with_doc_xml(&fixture::zotero_doc("http://www.zotero.org/styles/apa"), |x| {
+        let one = fixture::zotero_citation("zC", &[("rl-item-0006", None)], "[4]");
+        let items = r#"{"id":1,"uris":["http://zotero.org/users/9999/items/SYNTH002"],"prefix":"see ","suffix":" ff.","suppress-author":true}"#;
+        let code = format!(r#" ADDIN ZOTERO_ITEM CSL_CITATION {{"citationID":"zC","properties":{{"plainCitation":"(see 2018 ff.)"}},"citationItems":[{items}]}} "#);
+        let f = |k: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{k}"/></w:r>"#);
+        let new = format!(r#"{}<w:r><w:instrText xml:space="preserve">{}</w:instrText></w:r>{}<w:r><w:t>(see 2018 ff.)</w:t></w:r>{}"#, f("begin"), code.replace('&', "&amp;"), f("separate"), f("end"));
+        assert!(x.contains(&one));
+        x.replace(&one, &new)
+    });
+    let snap = check::read(&convert_doc(&src).unwrap().bytes).unwrap();
+    assert_eq!(texts(&snap)[2], "[see 3 ff.]");
+    let store = snap.store.unwrap().unwrap();
+    let item = store.citations.values().flat_map(|c| &c.items).find(|i| i.suppress).unwrap();
+    assert_eq!((item.id.as_str(), item.prefix.as_deref(), item.suffix.as_deref()), ("rl-item-0002", Some("see "), Some(" ff.")));
+}
+
+/// 真实文件（只读）：`PITH_DOCX_DIR` 下每份有 Pith 引文的 .docx 都做一份副本，写到 `PITH_DOCX_OUT`
+#[test]
+#[ignore]
+fn final_copy_of_real_files() {
+    let dir = std::env::var("PITH_DOCX_DIR").expect("请设置 PITH_DOCX_DIR");
+    let out = std::path::PathBuf::from(std::env::var("PITH_DOCX_OUT").expect("请设置 PITH_DOCX_OUT"));
+    let mut n = 0;
+    for e in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "docx")) {
+        let src = std::fs::read(e.path()).unwrap();
+        match flatten(&src) {
+            Ok(copy) => {
+                std::fs::write(out.join(e.file_name()), copy).unwrap();
+                n += 1;
+            }
+            Err(err) => assert_eq!(err, FlattenError::NoPith, "{:?}", e.file_name()),
+        }
+    }
+    assert!(n > 0);
+    println!("{n} 份");
+}

@@ -111,7 +111,7 @@ export function renderHtml(input: RenderInput): HtmlResult {
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 
-/** 引文里的一条文献 → citeproc：页码、前后缀、不显示作者 / 只显示作者（Zotero 转换来的会带） */
+/** 引文里的一条文献 → citeproc：页码、前后缀、省作者 / 只显示作者（Zotero 转换来的会带） */
 function citeItem(i: CiteItemRef): CslCitation["citationItems"][number] {
   const out: CslCitation["citationItems"][number] = { id: i.id };
   if (i.locator) {
@@ -143,6 +143,14 @@ export function collapseNumbers(nums: number[]): string {
   return out.join(",");
 }
 
+/** 编号加前后缀：西文字和编号之间空一格（和 citeproc 一致），「参见」这类贴着 */
+function affixed(item: CiteItemRef, n: number): string {
+  const prefix = str(item.prefix) ?? "";
+  const suffix = str(item.suffix) ?? "";
+  const gap = (s: string) => (/[\p{Script=Latin}\p{N}]/u.test(s) ? " " : "");
+  return prefix + gap(prefix.slice(-1)) + n + gap(suffix.slice(0, 1)) + suffix;
+}
+
 /**
  * GB/T 7714-2015 10.1.3：同一文献多次引用时，页码标在方括号外，如「[2]17」。
  * 编号用 citeproc 自己排的（registry 里的 seq），所以与书目编号一致。
@@ -164,7 +172,7 @@ function locatorsAfterBrackets(engine: CslEngine, items: CiteItemRef[], html: st
       continue;
     }
     flush();
-    pieces.push(`[${str(p.item.prefix) ?? ""}${p.n}${str(p.item.suffix) ?? ""}]${p.loc}`);
+    pieces.push(`[${affixed(p.item, p.n)}]${p.loc}`);
   }
   flush();
   const text = esc(pieces.join(","));

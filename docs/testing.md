@@ -44,6 +44,7 @@
 | `import::acceptance_intake::real_intake_acceptance` | 文献入库 |
 | `format::auto_tests::auto_plan_on_real_theses` | 自动出的排版计划和人手确认的比，用 `PITH_REAL_THESIS` 指 `local/samples/real-thesis/`；只读、只打印段数，不花钱 |
 | `format::tests::real_thesis_format_flow` | 学校规范排版，用 `local/samples/real-thesis/`，写到 `local/tmp/p3-real/`；不花钱 |
+| `final_copy_of_real_files`（`cargo test -p pith-word --test cite`） | 真实文件的交稿副本；`PITH_DOCX_DIR` 只读，写到 `PITH_DOCX_OUT` |
 | `word::tests::prepare_e2e_library` | 把 `ZOTERO_COPY_DIR` 的副本导进 `PITH_E2E_DIR`（空目录），给 Word 端到端用 |
 | `maps::tests::real_xmind_round_trip` | 站主的真图（`local/samples/xmind/`，只读）导入再导出逐字节一样 |
 | `activate::tests::real_activation_time` | 真本机服务下激活的用时 |

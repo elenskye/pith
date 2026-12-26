@@ -143,7 +143,23 @@ test("编号合并与 citeproc 一致：连续 3 个以上用连接号", () => {
   assert.equal(collapseNumbers([4]), "4");
 });
 
-test("前后缀、不显示作者（Zotero 转换来的引文会带）", () => {
+test("GB/T 顺序编码：前后缀在方括号里，有没有页码写法一样；省作者不影响编号", () => {
+  const items = (locator?: string) => ({
+    west: [{ id: "rl-item-0002", locator, prefix: "see", suffix: "for more" }],
+    cjk: [{ id: "rl-item-0003", locator, prefix: "参见", suffix: "等" }],
+    none: [{ id: "rl-item-0002", locator, "suppress-author": true }],
+  });
+  const src = styleSource("gbt7714-2015-numeric");
+  const out = (locator?: string) => {
+    const citations = Object.entries(items(locator)).map(([id, items]) => ({ id, items }));
+    const r = renderHtml({ styleXml: src.xml, locatorAfterBrackets: true, locales: locales(), items: library(), citations });
+    return ["west", "cjk", "none"].map((id) => runsSignature(htmlToRuns(r.citations.get(id) ?? "")));
+  };
+  assert.deepEqual(out(), ["^{[see 1 for more]}", "^{[参见2等]}", "^{[1]}"]);
+  assert.deepEqual(out("17"), ["^{[see 1 for more]17}", "^{[参见2等]17}", "^{[1]17}"]);
+});
+
+test("前后缀、不显示作者（小窗里填的，Zotero 转换来的也会带）", () => {
   const r = renderHtml({
     styleXml: styleXml("apa"),
     locales: locales(),

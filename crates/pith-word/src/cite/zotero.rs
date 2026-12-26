@@ -86,7 +86,10 @@ pub struct ZoteroItem {
     pub data: Option<Value>,
     pub locator: Option<String>,
     pub label: Option<String>,
-    /// prefix / suffix / suppress-author / author-only，原样带过来
+    pub prefix: Option<String>,
+    pub suffix: Option<String>,
+    pub suppress: bool,
+    /// author-only，原样带过来
     pub extra: Map<String, Value>,
 }
 
@@ -101,7 +104,7 @@ pub struct ZoteroCitation {
     pub edited: bool,
 }
 
-const ITEM_EXTRA: &[&str] = &["prefix", "suffix", "suppress-author", "author-only"];
+const ITEM_EXTRA: &[&str] = &["author-only"];
 
 /// 取出文本里的第一个 JSON 对象（后面可能还跟着 ` CSL_BIBLIOGRAPHY` 等）
 fn first_json(s: &str) -> Option<Value> {
@@ -134,7 +137,18 @@ pub fn parse_citation(code: &str) -> Result<ZoteroCitation, String> {
                     extra.insert(k.to_string(), v.clone());
                 }
             }
-            ZoteroItem { key, data: it.get("itemData").filter(|d| d.is_object()).cloned(), locator: it.get("locator").and_then(text), label: it.get("label").and_then(text), extra }
+            // 前后缀连同两头的空格照搬
+            let affix = |k: &str| it[k].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+            ZoteroItem {
+                key,
+                data: it.get("itemData").filter(|d| d.is_object()).cloned(),
+                locator: it.get("locator").and_then(text),
+                label: it.get("label").and_then(text),
+                prefix: affix("prefix"),
+                suffix: affix("suffix"),
+                suppress: it["suppress-author"] == Value::Bool(true),
+                extra,
+            }
         })
         .collect::<Vec<_>>();
     if items.is_empty() {
@@ -308,7 +322,15 @@ pub fn convert(codes: &[String], resolve: &dyn Fn(&ItemKey) -> Option<String>, n
                     }
                 },
             };
-            refs.push(CiteItemRef { id, locator: it.locator.clone(), label: it.label.clone(), extra: it.extra.clone() });
+            refs.push(CiteItemRef {
+                id,
+                locator: it.locator.clone(),
+                label: it.label.clone(),
+                prefix: it.prefix.clone(),
+                suffix: it.suffix.clone(),
+                suppress: it.suppress,
+                extra: it.extra.clone(),
+            });
         }
         if refs.is_empty() {
             m.notes.push(Note::Empty { index });
@@ -359,9 +381,10 @@ mod tests {
         assert!(!z.edited);
         assert_eq!(z.items.len(), 2);
         assert_eq!(z.items[0].locator.as_deref(), Some("17"));
-        assert_eq!(z.items[0].extra["prefix"], "见");
-        assert_eq!(z.items[0].extra["suppress-author"], true);
-        assert!(z.items[1].extra.is_empty(), "空后缀不带");
+        assert_eq!((z.items[0].prefix.as_deref(), z.items[0].suppress), (Some("见"), true));
+        assert!(z.items[1].suffix.is_none() && !z.items[1].suppress && z.items[1].extra.is_empty(), "空后缀不带");
+        let refs = convert(&[c], &|k| Some(k.key.clone()), "t").citations.remove(0).unwrap().data.items;
+        assert_eq!((refs[0].prefix.as_deref(), refs[0].suppress, refs[1].suffix.as_deref()), (Some("见"), true, None), "转过来保住");
         let edited = code("e", r#"{"id":1,"uris":["http://zotero.org/users/9/items/SYNTH001"]}"#, r#""plainCitation":"(my text)","dontUpdate":true,"#);
         assert!(parse_citation(&edited).unwrap().edited);
         assert!(parse_citation(" ADDIN ZOTERO_ITEM CSL_CITATION {broken").is_err());

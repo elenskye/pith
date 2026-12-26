@@ -123,7 +123,7 @@ pub fn seed(style: &str, zotero: bool) -> Vec<u8> {
     pkg.write().expect("合成文档")
 }
 
-/// 不依赖 citeproc 的确定性排版器：按首次出现编号，引文是上标「[1,2]」，书目是「[n]\t作者. 标题.」。
+/// 不依赖 citeproc 的确定性排版器：按首次出现编号，引文是上标「[1,2]」（前后缀贴着编号），书目是「[n]\t作者. 标题.」。
 /// 只用来测数据流（数据部件、控件改写、核对），不测样式本身（样式由 WebView 里的 citeproc-js 负责）。
 pub struct NumberedRender;
 
@@ -141,10 +141,11 @@ impl Render for NumberedRender {
                         order.len()
                     }
                 };
-                nums.push(match &i.locator {
+                let n = match &i.locator {
                     Some(l) => format!("{n}:{l}"),
                     None => n.to_string(),
-                });
+                };
+                nums.push(format!("{}{n}{}", i.prefix.as_deref().unwrap_or(""), i.suffix.as_deref().unwrap_or("")));
             }
             citations.insert(c.id.clone(), vec![Run { text: format!("[{}]", nums.join(",")), sup: true, ..Run::default() }]);
         }

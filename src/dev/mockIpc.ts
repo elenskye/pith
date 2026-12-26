@@ -1658,11 +1658,11 @@ let pickerSession = new URLSearchParams(location.search).has("edit")
       id: 1,
       editing: true,
       items: [
-        { cite: { id: "U1", locator: "17" }, info: pickInfo(items[0]) },
+        { cite: { id: "U1", locator: "17", prefix: "参见" }, info: pickInfo(items[0]) },
         { cite: { id: "zotero-u-SYNTH006" }, info: { uid: "zotero-u-SYNTH006", title: "Open data for local labour markets", creators: "Lindqvist", year: 2021, container: null, itemType: null, inLibrary: false, inTrash: false } },
       ],
     }
-  : { id: 1, editing: false, items: [] as { cite: { id: string; locator?: string }; info: ReturnType<typeof pickInfo> }[] };
+  : { id: 1, editing: false, items: [] as { cite: { id: string; locator?: string; prefix?: string }; info: ReturnType<typeof pickInfo> }[] };
 
 // 文献库 ⌘Z（2.0.0 第 9 期）：能撤的命令跑之前拍一份文献库的样子，撤销、重做就换回去
 const UNDOABLE: Record<string, string> = {

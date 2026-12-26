@@ -13,8 +13,8 @@ export type CslItem = {
   [key: string]: unknown;
 };
 
-/** 引文里的一条文献：uid + 可选页码 */
-export type CiteItemRef = { id: string; locator?: string; label?: string; [key: string]: unknown };
+/** 引文里的一条文献：uid + 可选的页码、前缀、后缀、省作者 */
+export type CiteItemRef = { id: string; locator?: string; label?: string; prefix?: string; suffix?: string; "suppress-author"?: boolean; [key: string]: unknown };
 
 /** 一段带格式的文字（Rust 的 `cite::Run`） */
 export type Run = {

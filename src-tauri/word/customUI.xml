@@ -15,6 +15,9 @@
           <button id="PithRefresh" label="Refresh" size="large" image="refresh"
                   onAction="PithMain.PithRibbonAction"
                   supertip="Update all Pith citations and the bibliography in this document."/>
+          <dynamicMenu id="PithCheck" label="Check" size="large" image="check"
+                       getContent="PithMain.PithCheckMenu" invalidateContentOnDrop="true"
+                       supertip="List citation problems in this document. Choose one to go to it."/>
         </group>
         <group id="PithDocument" label="Document">
           <dynamicMenu id="PithStyle" label="Style" size="large" image="style"
@@ -26,6 +29,9 @@
           <button id="PithFromZotero" label="Convert Zotero" size="large" image="zotero"
                   onAction="PithMain.PithRibbonAction"
                   supertip="Turn the Zotero citations and bibliography in this document into Pith citations."/>
+          <button id="PithFinal" label="Final Copy" size="large" image="final"
+                  onAction="PithMain.PithRibbonAction"
+                  supertip="Make a copy to hand in, with the Pith citations and bibliography as plain text."/>
         </group>
         <group id="PithApp" label="Pith">
           <button id="PithOpen" label="Open Pith" size="large" image="open"

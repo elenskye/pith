@@ -2,7 +2,7 @@
 // 生成的 PNG 放进 src-tauri/word/images/（提交进 Git），模板生成时打包进 Pith.dotm。
 import { writeFileSync } from "node:fs";
 const root = new URL("../node_modules/lucide-react/dist/esm/icons/", import.meta.url).href;
-const map = { citation: "quote", bibliography: "book-open-text", refresh: "refresh-cw", style: "swatch-book", format: "layout-template", zotero: "arrow-right-left", open: "app-window" };
+const map = { citation: "quote", bibliography: "book-open-text", refresh: "refresh-cw", style: "swatch-book", format: "layout-template", zotero: "arrow-right-left", open: "app-window", check: "list-checks", final: "file-output" };
 const out = process.argv[2];
 for (const [name, icon] of Object.entries(map)) {
   const { __iconData } = await import(root + icon + ".mjs");

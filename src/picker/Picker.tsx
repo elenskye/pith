@@ -1,4 +1,4 @@
-// 置顶搜索窗：Word 里点 Add/Edit Citation 时 Pith 打开它；选文献、填页码，回车插入。
+// 置顶搜索窗：Word 里点 Add/Edit Citation 时 Pith 打开它；选文献、填页码，回车插入。点已选的那条，填前缀、后缀，勾省作者。
 // 窗口由 Rust 创建、显示、藏起；每次打开 Rust 发 picker-open 事件带上这一次（新插入 / 编辑已有引文的预填）。
 // 键盘：输入即搜；↑↓ 选、回车加入；搜索框空着时回车 = 插入；⌘回车 = 插入；Esc（或右下的 ×）= 取消。
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -9,6 +9,9 @@ import { composing } from "@/shared/ime";
 
 type Chosen = { cite: CiteRef; info: PickInfo };
 
+/** 填了前缀、后缀或勾了省作者：一打开就摊开，不藏着 */
+const affixed = (c: CiteRef) => !!(c.prefix || c.suffix || c["suppress-author"]);
+
 function Meta({ info }: { info: PickInfo }) {
   const bits = [info.creators, info.year ? String(info.year) : "", info.container ?? ""].filter(Boolean);
   return <span className="truncate t-small text-muted-foreground">{bits.join(" · ") || "（无作者、年份）"}</span>;
@@ -17,6 +20,7 @@ function Meta({ info }: { info: PickInfo }) {
 export function PickerApp() {
   const [session, setSession] = useState<PickerSession | null>(null);
   const [chosen, setChosen] = useState<Chosen[]>([]);
+  const [opened, setOpened] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
   const [results, setResults] = useState<PickInfo[]>([]);
   const [active, setActive] = useState(0);
@@ -29,6 +33,7 @@ export function PickerApp() {
   const start = useCallback((s: PickerSession | null) => {
     setSession(s);
     setChosen(s?.items ?? []);
+    setOpened(new Set(s?.items.filter((i) => affixed(i.cite)).map((i) => i.cite.id)));
     setQ("");
     setActive(0);
     setError(null);
@@ -82,7 +87,7 @@ export function PickerApp() {
   const cancel = () => finish({ kind: "cancel" });
   const insert = () => {
     if (!chosen.length) return;
-    finish({ kind: "items", items: chosen.map((c) => (c.cite.locator?.trim() ? { ...c.cite, locator: c.cite.locator.trim() } : withoutLocator(c.cite))) });
+    finish({ kind: "items", items: chosen.map((c) => tidy(c.cite)) });
   };
   const add = (info: PickInfo | undefined) => {
     if (!info) return;
@@ -90,7 +95,18 @@ export function PickerApp() {
     setQ("");
     input.current?.focus();
   };
-  const setLocator = (i: number, locator: string) => setChosen((cs) => cs.map((c, k) => (k === i ? { ...c, cite: { ...c.cite, locator } } : c)));
+  const setCite = (i: number, patch: Partial<CiteRef>) => setChosen((cs) => cs.map((c, k) => (k === i ? { ...c, cite: { ...c.cite, ...patch } } : c)));
+  const toggle = (id: string) =>
+    setOpened((o) => {
+      const next = new Set(o);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  const enterInserts = (e: React.KeyboardEvent) => {
+    if (e.key !== "Enter" || composing(e.nativeEvent)) return;
+    e.preventDefault();
+    insert();
+  };
   const remove = (i: number) => setChosen((cs) => cs.filter((_, k) => k !== i));
 
   const onKey = (e: React.KeyboardEvent) => {
@@ -162,24 +178,19 @@ export function PickerApp() {
             {chosen.map((c, i) => (
               <li key={c.cite.id} className="flex flex-wrap items-center gap-2 rounded-md border bg-background px-2 py-1">
                 <BookOpen size={13} className="shrink-0 text-muted-foreground" />
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate t-small">{c.info.title}</span>
-                  <span className="truncate t-tiny text-muted-foreground">
+                <button onClick={() => toggle(c.cite.id)} aria-expanded={opened.has(c.cite.id)} className="flex min-w-0 flex-1 flex-col text-left">
+                  <span className="w-full truncate t-small">{c.info.title}</span>
+                  <span className="w-full truncate t-tiny text-muted-foreground">
                     {c.info.inTrash ? "回收站 · " : !c.info.inLibrary ? "不在库里 · " : ""}
                     {[c.info.creators, c.info.year].filter(Boolean).join(" · ")}
                   </span>
-                </div>
+                </button>
                 <label className="flex shrink-0 items-center gap-1 t-tiny text-muted-foreground">
                   {c.cite.label === "paragraph" ? "段落" : "页码"}
                   <input
                     value={c.cite.locator ?? ""}
-                    onChange={(e) => setLocator(i, e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        insert();
-                      }
-                    }}
+                    onChange={(e) => setCite(i, { locator: e.target.value })}
+                    onKeyDown={enterInserts}
                     placeholder="如 17"
                     className="selectable w-20 rounded border bg-background px-1.5 py-0.5 t-small text-foreground outline-none focus:border-ring"
                   />
@@ -187,6 +198,25 @@ export function PickerApp() {
                 <button onClick={() => remove(i)} aria-label="去掉" className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted">
                   <X size={13} />
                 </button>
+                {opened.has(c.cite.id) && (
+                  <div className="flex w-full items-center gap-3 pl-5 t-tiny text-muted-foreground">
+                    {(["prefix", "suffix"] as const).map((k) => (
+                      <label key={k} className="flex items-center gap-1">
+                        {k === "prefix" ? "前缀" : "后缀"}
+                        <input
+                          value={c.cite[k] ?? ""}
+                          onChange={(e) => setCite(i, { [k]: e.target.value })}
+                          onKeyDown={enterInserts}
+                          className="selectable w-24 rounded border bg-background px-1.5 py-0.5 t-small text-foreground outline-none focus:border-ring"
+                        />
+                      </label>
+                    ))}
+                    <label className="flex items-center gap-1">
+                      <input type="checkbox" className="pith-check" checked={!!c.cite["suppress-author"]} onChange={(e) => setCite(i, { "suppress-author": e.target.checked })} />
+                      省作者
+                    </label>
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -216,7 +246,15 @@ export function PickerApp() {
   );
 }
 
-function withoutLocator(c: CiteRef): CiteRef {
-  const { locator: _l, label: _b, ...rest } = c;
-  return rest as CiteRef;
+/** 交出去的：空着的不带。页码去掉两头的空格，前后缀照打的留着（空格可能是有意的） */
+function tidy({ locator, label, prefix, suffix, "suppress-author": suppress, ...rest }: CiteRef): CiteRef {
+  const out: CiteRef = { ...rest };
+  if (locator?.trim()) {
+    out.locator = locator.trim();
+    if (label) out.label = label;
+  }
+  if (prefix?.trim()) out.prefix = prefix;
+  if (suffix?.trim()) out.suffix = suffix;
+  if (suppress) out["suppress-author"] = true;
+  return out;
 }

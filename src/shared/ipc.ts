@@ -474,8 +474,8 @@ export type PickInfo = {
   inTrash: boolean;
 };
 
-/** 引文里的一条文献（Rust 的 CiteItemRef）：页码之外的字段（Zotero 转换来的前后缀等）原样带回 */
-export type CiteRef = { id: string; locator?: string; label?: string; [key: string]: unknown };
+/** 引文里的一条文献（Rust 的 CiteItemRef）：不认识的字段（Zotero 转换来的）原样带回 */
+export type CiteRef = { id: string; locator?: string; label?: string; prefix?: string; suffix?: string; "suppress-author"?: boolean; [key: string]: unknown };
 
 export type PickerSession = { id: number; editing: boolean; items: { cite: CiteRef; info: PickInfo }[] };
 
