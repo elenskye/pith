@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { QueryClient } from "@tanstack/react-query";
-import { isTurning, settle, turn, watchTurning } from "./turn.ts";
+import { isTurning, sendIn, settle, turn, watchTurning } from "./turn.ts";
 
 test("a second switch waits for the first, even after leaving the chat and coming back", async () => {
   // 库停在最后一个做了的，画面停在最后一个回来的
@@ -45,5 +45,36 @@ test("a read that started before the switch never covers it", async () => {
   back("旧");
   await read;
   assert.equal(qc.getQueryData(queryKey), "新");
+  qc.clear();
+});
+
+test("switching versions while a message is on its way does nothing, and the message lands", async () => {
+  const qc = new QueryClient();
+  const queryKey = ["chat", "a"];
+  qc.setQueryData(queryKey, "旧");
+  let back = (_: string) => {};
+  const sent = sendIn(qc, "a", () => new Promise<string>((done) => (back = done)));
+  // 切走再回来，点了换版本
+  let switched = false;
+  assert.equal(await turn("a", async () => void (switched = true)), false);
+  assert.equal(switched, false);
+  back("发了");
+  assert.equal(await sent, true);
+  assert.equal(qc.getQueryData(queryKey), "发了");
+  qc.clear();
+});
+
+test("a message sent while a switch is on its way is not sent and says so", async () => {
+  const qc = new QueryClient();
+  let back = () => {};
+  const slow = turn("a", () => new Promise<void>((done) => (back = done)));
+  let calls = 0;
+  assert.equal(await sendIn(qc, "a", async () => ++calls), false);
+  assert.equal(calls, 0);
+  back();
+  assert.equal(await slow, true);
+  assert.equal(await sendIn(qc, "a", async () => ++calls), true);
+  await assert.rejects(sendIn(qc, "a", () => Promise.reject(new Error("没发成"))));
+  assert.equal(isTurning("a"), false);
   qc.clear();
 });

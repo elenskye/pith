@@ -13,7 +13,7 @@ import { CompactMark, LiveReply, Refs, Reply, YouLine } from "@/chat/Reply";
 import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
-import { isTurning, settle, turn, watchTurning } from "@/chat/turn";
+import { isTurning, sendIn, settle, turn, watchTurning } from "@/chat/turn";
 import { isChangeCard } from "@/chat/change";
 import { citesOf } from "@/chat/numbers";
 import { BookHost } from "@/concept/Book";
@@ -30,29 +30,20 @@ export function ChatScreen() {
   return <ConvThread key={t.uid} uid={t.uid} />;
 }
 
-/** 接着问：点名了技能就开一段新对话，否则在这段里问（回答在后台跑，ConvThread 轮询 chatLive）。返回是否发出去了（没发出去输入框留着字） */
-function useFollowUp(uid: () => Promise<string>) {
+/** 接着问：在这段里问（回答在后台跑，ConvThread 轮询 chatLive）。返回是否发出去了（没发出去输入框留着字） */
+function useFollowUp(uid: string) {
   const nav = useNav();
   const qc = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const send = async (a: Ask) => {
-    setBusy(true);
+  return async (a: Ask) => {
     try {
-      const id = await uid();
-      qc.removeQueries({ queryKey: ["chatLive", id] });
-      const chat = await api.chatSend(id, a.text, a.command, a.refs);
-      qc.setQueryData(["chat", chat.uid], chat);
-      if (nav.chat?.kind !== "chat" || nav.chat.uid !== chat.uid) nav.openChat({ kind: "chat", uid: chat.uid });
+      if (!(await sendIn(qc, uid, () => api.chatSend(uid, a.text, a.command, a.refs)))) return false;
       void qc.invalidateQueries({ queryKey: ["chats"] });
       return true;
     } catch (e) {
       nav.say(String(e));
       return false;
-    } finally {
-      setBusy(false);
     }
   };
-  return { busy, send };
 }
 
 /** 正在回答：每 0.2 秒问一次到哪了；答完（chatLive 是 null）刷新这段对话、用量和用到的资料 */
@@ -95,7 +86,7 @@ function ConvThread({ uid }: { uid: string }) {
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList });
   const projectUid = chat.data?.project ?? null;
   const project = projects.data?.find((p) => p.uid === projectUid) ?? null;
-  const { busy, send } = useFollowUp(async () => uid);
+  const send = useFollowUp(uid);
   const running = !!chat.data?.running;
   const live = useLive(uid, running);
   const scroller = useRef<HTMLDivElement>(null);
@@ -116,7 +107,7 @@ function ConvThread({ uid }: { uid: string }) {
   const card = live?.ask ?? (running ? held.current : (chat.data?.pending ?? null));
   const turning = useSyncExternalStore(watchTurning, () => isTurning(uid));
   const act = (run: () => Promise<void>) => {
-    if (!busy) void turn(uid, run).catch((e) => nav.say(String(e)));
+    void turn(uid, run).catch((e) => nav.say(String(e)));
   };
   const answer = (a: AskAnswer | ChangeAnswer) => act(async () => {
     if (!card) return;
@@ -182,7 +173,7 @@ function ConvThread({ uid }: { uid: string }) {
   const offset = c.messages.length - rest.length;
   // 这一支里每个号对着的那一段（摘要里的 [n] 点开用；号整段对话连着编，2.0.3）
   const cites = citesOf(c.messages);
-  const locked = running || busy || turning;
+  const locked = running || turning;
   const remove = async () => {
     const ok = await ui.confirm({ title: "删掉这段对话？", message: "不能撤销", confirm: "删掉", danger: true });
     if (!ok) return;
@@ -247,9 +238,9 @@ function ConvThread({ uid }: { uid: string }) {
         </div>
       </div>
       <div className="composer-wrap" ref={watchDock}>
-        {card && (isChangeCard(card) ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={answer} busy={turning || busy} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={answer} busy={turning || busy} />)}
+        {card && (isChangeCard(card) ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={answer} busy={turning} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={answer} busy={turning} />)}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
-        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || turning} onSend={send} onStop={running ? stop : undefined} project={project} current={uid} />}
+        {(!card || !running) && <Composer placeholder="接着问……" busy={running || turning} onSend={send} onStop={running ? stop : undefined} project={project} current={uid} />}
         <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => setPreset(homePick(id, fallback)), onReset: () => setPreset(null) }} project={{ value: projectUid }} running={running} />
       </div>
       <SidePanel uid={uid} wide={!!c.skill} screen={screenEl} dock={dockEl} />

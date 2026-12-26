@@ -10,13 +10,14 @@ export const watchTurning = (watcher: () => void) => {
   return () => void watchers.delete(watcher);
 };
 
-/** 答卡、重答、换版本、换预设各自交回整段对话，晚到的会盖掉新的：前一个没回来，后一个不做。按对话记在这里，切走再回来还算数 */
-export async function turn(uid: string, run: () => Promise<void>) {
-  if (turning.has(uid)) return;
+/** 发送、答卡、重答、换版本、换预设各自交回整段对话，晚到的会盖掉新的：前一个没回来，后一个不做，交回 false。按对话记在这里，切走再回来还算数 */
+export async function turn(uid: string, run: () => Promise<void>): Promise<boolean> {
+  if (turning.has(uid)) return false;
   turning.add(uid);
   tell();
   try {
     await run();
+    return true;
   } finally {
     turning.delete(uid);
     tell();
@@ -29,4 +30,12 @@ export async function settle(qc: QueryClient, uid: string, chat: unknown) {
   await qc.cancelQueries({ queryKey });
   qc.setQueryData(queryKey, chat);
   void qc.invalidateQueries({ queryKey });
+}
+
+/** 在已有的对话里发一句。交回 false：前一个还没回来，这一句没发出去（输入框的字留着） */
+export function sendIn(qc: QueryClient, uid: string, send: () => Promise<unknown>): Promise<boolean> {
+  return turn(uid, async () => {
+    qc.removeQueries({ queryKey: ["chatLive", uid] });
+    await settle(qc, uid, await send());
+  });
 }
