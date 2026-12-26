@@ -82,6 +82,18 @@ const SOFT_BREAK = new RegExp(String.raw`(?<=${CJK})[ \t]*\n[ \t]*(?=${CJK})`, "
 // 单个波浪号不当删除线：「10~20 元，30~40 元」
 const GFM = withBareUrl(gfm({ singleTilde: false }));
 
+// GFM 读完树再找一遍网址，补上语法漏掉的几种写法。一长串不带空白的 www._www._ 里，它从每个开头都重看到底，几万个要好几秒：
+// 按「开头数 × 长度」估一下，太贵才关掉这一步（约 2,000 个 www._ 连着）
+const TO_MDAST = gfmFromMarkdown();
+const TO_MDAST_BARE = TO_MDAST.map((e) => (e.transforms ? { ...e, transforms: [] } : e));
+const URL_START = /(?<![\da-z])(?:https?:\/\/|www\.)/gi;
+const TOO_MANY = 2e7;
+function crowded(text: string): boolean {
+  let cost = 0;
+  for (const [run] of text.matchAll(/(?<![^\t\n\r ])[^\t\n\r ]{1000,}/g)) cost += run.length * (run.match(URL_START)?.length ?? 0);
+  return cost > TOO_MANY;
+}
+
 function tidy(parent: Parents, inLink: boolean, seen: { tex: boolean }) {
   const out: Nodes[] = [];
   for (const node of parent.children as Nodes[]) {
@@ -119,7 +131,7 @@ export function parse(body: string): Doc {
   const held = holdPipes(text);
   const root = fromMarkdown(held, {
     extensions: [GFM, cjkFriendlyExtension(), syntax(held)],
-    mdastExtensions: [gfmFromMarkdown(), toMdast],
+    mdastExtensions: [crowded(held) ? TO_MDAST_BARE : TO_MDAST, toMdast],
   });
   if (held !== text) walk(root, putBack);
   const seen = { tex: false };

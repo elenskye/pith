@@ -152,6 +152,23 @@ test("又长又没收尾的写法不卡：用时跟着长度走", () => {
   for (const s of ["\\(，", "$$ a\n"]) assert.ok(took(`${s.repeat(40_000 / s.length)}${s[0] === "$" ? "$$" : "\\)"}`) < 2000, `${s} 最后收了尾`);
 });
 
+test("几万个 www._ 连着不卡；没那么多时，靠事后那一步才认出来的网址照认", () => {
+  const took = (body: string) => {
+    const from = process.cpuUsage();
+    parse(body);
+    const { user, system } = process.cpuUsage(from);
+    return (user + system) / 1000;
+  };
+  for (const s of ["www._", "WWW.-"]) assert.ok(took(s.repeat(32_000)) < 2000, s);
+  const urls = (body: string) => all(body, "link").map((n) => n.url);
+  // 语法不认中文主机名，事后那一步认
+  const late = "见 www.例子.com 。";
+  assert.deepEqual(urls(late), ["http://www.例子.com"]);
+  assert.deepEqual(urls(`${"www._ ".repeat(3000)}\n\n${late}`), ["http://www.例子.com"], "隔着空白的不贵，不关");
+  assert.equal(urls(`${"www._".repeat(1500)}\n\n${late}`).at(-1), "http://www.例子.com", "不够多，不关");
+  assert.deepEqual(urls(`${"www._".repeat(3000)}\n\n见 https://example.org/a 。`), ["https://example.org/a"], "关了以后，普通网址照认");
+});
+
 test("裸网址碰到哪种空白都停，后面的字和网址各归各的", () => {
   const seen = (body: string) => [all(body, "link").map((n) => n.url), plain(parse(body).root)];
   for (const s of "\u00a0\u1680\u2000\u2003\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff") {
