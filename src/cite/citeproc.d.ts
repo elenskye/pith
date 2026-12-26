@@ -27,6 +27,10 @@ declare module "citeproc" {
   const CSL: {
     Engine: new (sys: CslSys, style: string, lang?: string, forceLang?: boolean) => CslEngine;
     PROCESSOR_VERSION: string;
+    /** 前缀和后面的字之间要空格的，补上 */
+    checkPrefixSpaceAppend(engine: CslEngine, prefix: string): string;
+    /** 后缀和前面的字之间要空格的，补上 */
+    checkSuffixSpacePrepend(engine: CslEngine, suffix: string): string;
   };
   export default CSL;
 }

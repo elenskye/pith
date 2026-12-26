@@ -85,7 +85,7 @@ pub(super) fn han(c: char) -> char {
     if u >= 0x20000 { one(c) } else { c }
 }
 
-/// unicode61 当成单独字母、不当重音的
+/// unicode61 当成单独字母、不当重音的，和排版用的连字（PDF 的文字层里常有）
 pub(super) fn letters(c: char) -> Option<&'static str> {
     Some(match c {
         'ß' | 'ẞ' => "ss",
@@ -95,6 +95,12 @@ pub(super) fn letters(c: char) -> Option<&'static str> {
         'ł' | 'Ł' => "l",
         'đ' | 'Đ' => "d",
         'ı' => "i",
+        'ﬀ' => "ff",
+        'ﬁ' => "fi",
+        'ﬂ' => "fl",
+        'ﬃ' => "ffi",
+        'ﬄ' => "ffl",
+        'ﬅ' | 'ﬆ' => "st",
         _ => return None,
     })
 }
@@ -228,5 +234,9 @@ pub(crate) fn locate(text: &[char], q: &str) -> Option<(usize, usize)> {
     let words: Vec<Vec<char>> = words.iter().map(|w| w.chars().collect()).collect();
     let first = |doc: &Folded| words.iter().filter_map(|w| doc.find(w)).min_by_key(|(i, _)| *i);
     let doc = Folded::of(text);
-    first(&doc).or_else(|| first(&doc.short()?))
+    // `long`：索引里 Öl 另有 oel 一种写法，按前缀也搜得到（muel → Müller）
+    let (at, n) = first(&doc).or_else(|| first(&Folded::with(text, true))).or_else(|| first(&doc.short()?))?;
+    // 拆开写的重音跟着它的字母，不从中间切开
+    let marks = text[at + n..].iter().take_while(|c| is_mark(**c)).count();
+    Some((at, n + marks))
 }

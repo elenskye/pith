@@ -1,11 +1,12 @@
-//! 文献入库：PDF 自带的题录（XMP、文档信息）。里面常是排版软件填的，洗过才用；DOI 只当线索，联网查到、题名对得上才认。
+//! 文献入库：PDF 自带的题录（XMP、文档信息）。里面常是排版软件填的，洗过才用；编号只当线索，联网查到、题名对得上才认。
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::lookup::{on_page, squash};
-use super::{Got, creator_of};
+use super::lookup::{printed, squash};
+use super::{Got, Ids, creator_of, ids_in};
+use crate::search::folded;
 use crate::text;
 
 /// 从哪读到的
@@ -27,39 +28,74 @@ pub struct Raw {
     pub journal: Option<(String, From)>,
 }
 
-/// 读 PDF 自带的题录。引擎 1.7.2 起有接口：钉上以后只改这一个函数，现在交回空的（题名、作者另从 `Document::info` 取）
+/// 读 PDF 自带的题录。引擎 1.7.2 起有接口：钉上以后只改这一个函数，现在交回空的（文档信息另从 `Document::info` 取，见 [`Info`]）
 pub fn read(_: &Path) -> Raw {
     Raw::default()
 }
 
-/// 联网核对 DOI 用的：还没核过的 DOI，和拿来对的题名、刊名
+/// 文档信息里用得上的：XMP 里没有的（或洗掉了的）从这里补
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Info {
+    title: Option<String>,
+    author: Option<String>,
+    /// 题名、主题、关键词里写着的编号
+    ids: Ids,
+}
+
+impl Info {
+    pub fn of(info: &engine_pdf::edit::Info) -> Info {
+        let texts: Vec<&str> = info.title.iter().chain(&info.subject).chain(&info.keywords).map(String::as_str).collect();
+        let (doi, arxiv, isbn) = ids_in(&texts.join("\n"));
+        Info { title: info.title.clone(), author: info.author.clone(), ids: Ids { doi, arxiv, isbn } }
+    }
+}
+
+/// 联网核对编号用的：还没核过的编号，和拿来对的题名、刊名
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Hint {
+    /// XMP 里的
     pub doi: Option<String>,
+    /// 文档信息里的
+    pub info: Ids,
     pub title: Option<String>,
     pub journal: Option<String>,
 }
 
 impl Hint {
-    /// 查到的是不是这一篇：题名和自带的一样（差一个副标题也算），或在前两页上。DOI 是整本期刊的不算
+    /// 查到的是不是这一篇：题名和自带的一样（差一个副标题也算），或印在前两页上。题名就是刊名的不算
     pub fn fits(&self, page: &str, found: &Got) -> bool {
-        let Some(got) = found.fields.get("title").map(|t| squash(t)).filter(|t| !t.is_empty()) else { return false };
-        if self.journal.as_deref().is_some_and(|j| squash(j) == got) {
+        let Some(title) = found.fields.get("title") else { return false };
+        let flat = |s: &str| squash(&folded(s));
+        let got = flat(title);
+        if got.is_empty() || self.journal.as_deref().is_some_and(|j| flat(j) == got) {
             return false;
         }
-        let same = self.title.as_deref().map(squash).is_some_and(|t| t == got || (t.chars().count().min(got.chars().count()) >= 8 && (t.starts_with(&got) || got.starts_with(&t))));
-        same || on_page(page, &got)
+        let same = self.title.as_deref().map(flat).is_some_and(|t| t == got || (t.chars().count().min(got.chars().count()) >= 8 && (t.starts_with(&got) || got.starts_with(&t))));
+        same || printed(page, title)
     }
 }
 
-/// 洗过的：能补进条目的（来源是 `file`，最低）和核对 DOI 用的。`stem`：文件名（不带扩展名）
-pub fn clean(raw: Raw, stem: &str) -> (Got, Hint) {
+/// 洗过的：能补进条目的（来源是 `file`，最低）和核对编号用的。XMP 先，洗完还缺题名、作者的看文档信息。`stem`：文件名（不带扩展名）
+pub fn clean(raw: Raw, info: Info, stem: &str) -> (Got, Hint) {
     let mut got = Got::default();
     let journal = raw.journal.map(|(j, _)| one_line(&j)).filter(|j| j.chars().count() >= 2 && !by_software(j));
-    let title = raw.title.map(|(t, _)| one_line(&t)).filter(|t| title_usable(t, stem) && journal.as_deref().is_none_or(|j| squash(j) != squash(t)));
+    let usable = |t: String| Some(one_line(&t)).filter(|t| title_usable(t, stem) && journal.as_deref().is_none_or(|j| squash(j) != squash(t)));
+    let title = raw.title.and_then(|(t, _)| usable(t)).or_else(|| info.title.and_then(usable));
     // 文档信息里的作者：题名不能用时多半也是排版软件写的
-    got.creators = raw.creators.iter().filter(|(_, from)| *from == From::Xmp || title.is_some()).map(|(a, _)| one_line(a)).filter(|a| person(a)).map(|a| creator_of(&a)).collect();
+    let mut names = raw.creators;
+    if let Some(author) = info.author {
+        names.extend(author.split([';', '；', '、']).map(|a| (a.to_string(), From::Info)));
+    }
+    for source in [From::Xmp, From::Info] {
+        if source == From::Info && title.is_none() {
+            break;
+        }
+        got.creators = names.iter().filter(|(_, from)| *from == source).map(|(a, _)| one_line(a)).filter(|a| person(a)).map(|a| creator_of(&a)).collect();
+        if !got.creators.is_empty() {
+            break;
+        }
+    }
     // 文档信息里的日期是做成 PDF 的那天，不是出版日期
     let date = raw.date.filter(|(_, from)| *from == From::Xmp).map(|(d, _)| d.trim().to_string()).filter(|d| text::parse_date(d).year.is_some_and(|y| (1500..=2100).contains(&y)));
     if journal.is_some() {
@@ -71,7 +107,7 @@ pub fn clean(raw: Raw, stem: &str) -> (Got, Hint) {
         }
     }
     let doi = raw.doi.and_then(|(d, _)| text::normalize_doi(&d));
-    (got, Hint { doi, title, journal })
+    (got, Hint { doi, info: info.ids, title, journal })
 }
 
 fn one_line(s: &str) -> String {

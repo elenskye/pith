@@ -131,21 +131,34 @@ pub fn enrich(oa: Option<&dyn OpenAlexEnv>, email: Option<&str>, cancel: &Atomic
     got
 }
 
-/// PDF 自带的 DOI（照 `Hint::fits` 认）、前两页里认到的标识一个个查：查到的题名在前两页上才认（不然多半是脚注里引的别人的），认了就当信得过的标识，交回查到的。
-/// 已经有信得过的标识、或一个都没认上：候选丢掉。断网、限流交回错（候选留着，回头补时再核）
+/// PDF 自带的编号（照 `Hint::fits` 认）、前两页里认到的（查到的题名印在前两页上才认，不然多半是脚注里引的别人的）一个个查：
+/// 认了就当信得过的标识，交回查到的。已经有信得过的标识、或一个都没认上：候选丢掉。断网、限流交回错（候选留着，回头补时再核）
 pub fn verify_page_ids(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Result<Option<Got>, NetError> {
     let cand = std::mem::take(&mut f.page_ids);
     let hint = std::mem::take(&mut f.embedded);
     if f.doi.is_some() || f.arxiv.is_some() || f.isbn.is_some() {
         return Ok(None);
     }
+    let doi = |d: &Option<String>| Found { doi: d.clone(), ..Default::default() };
+    let arxiv = |a: &Option<String>| Found { arxiv: a.clone(), ..Default::default() };
+    let isbn = |i: &Option<String>| Found { isbn: i.clone(), ..Default::default() };
+    // true：PDF 自带的
     let tries = [
-        Found { doi: hint.doi.clone(), ..Default::default() },
-        Found { doi: cand.doi.clone().filter(|d| hint.doi.as_ref() != Some(d)), ..Default::default() },
-        Found { arxiv: cand.arxiv.clone(), ..Default::default() },
-        Found { isbn: cand.isbn.clone(), ..Default::default() },
+        (true, doi(&hint.doi)),
+        (true, doi(&hint.info.doi)),
+        (false, doi(&cand.doi)),
+        (true, arxiv(&hint.info.arxiv)),
+        (false, arxiv(&cand.arxiv)),
+        (true, isbn(&hint.info.isbn)),
+        (false, isbn(&cand.isbn)),
     ];
-    for (n, mut t) in tries.into_iter().enumerate().filter(|(_, t)| t.doi.is_some() || t.arxiv.is_some() || t.isbn.is_some()) {
+    let mut seen = Vec::new();
+    for (own, mut t) in tries {
+        let id = (t.doi.clone(), t.arxiv.clone(), t.isbn.clone());
+        if id == (None, None, None) || seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
         let got = match fetch(http, pacer, &mut t) {
             Ok(g) => g,
             Err(e) => {
@@ -153,12 +166,27 @@ pub fn verify_page_ids(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Res
                 return Err(e);
             }
         };
-        if let Some(got) = got.filter(|g| if n == 0 { hint.fits(&f.page, g) } else { g.fields.get("title").is_some_and(|x| on_page(&f.page, x)) }) {
+        if let Some(got) = got.filter(|g| if own { hint.fits(&f.page, g) } else { g.fields.get("title").is_some_and(|x| printed(&f.page, x)) }) {
             (f.doi, f.arxiv, f.isbn) = (t.doi, t.arxiv, t.isbn);
             return Ok(Some(got));
         }
     }
     Ok(None)
+}
+
+/// 查到的题名印在前两页上（连字、重音、简繁都归一）。一个词、三四个字的题名正文里也会碰上，要独占一行才算
+pub fn printed(page: &str, title: &str) -> bool {
+    let (page, title) = (crate::search::folded(page), crate::search::folded(title));
+    let want = squash(&title);
+    let width: usize = want.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+    if width >= 10 && (!want.is_ascii() || text::title_norm(&title).contains(' ')) {
+        return on_page(&page, &want);
+    }
+    // 行尾可以带注码
+    !want.is_empty() && page.lines().any(|line| {
+        let line = squash(line);
+        line == want || line.trim_end_matches(|c: char| c.is_ascii_digit()) == want
+    })
 }
 
 /// 去掉空白、归一以后比（页面上的字常被换行断开）

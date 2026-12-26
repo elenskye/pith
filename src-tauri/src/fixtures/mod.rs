@@ -352,6 +352,11 @@ pub fn platform_xlsx() -> Vec<u8> {
 
 /// 把若干对象拼成一个 PDF（算好交叉引用表）
 fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+    pdf_with(objects, "")
+}
+
+/// `trailer`：文件末尾的字典里多写的
+fn pdf_with(objects: &[Vec<u8>], trailer: &str) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objects.iter().enumerate() {
@@ -365,7 +370,7 @@ fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
     for o in offsets {
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {trailer}>>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
     out
 }
 
@@ -378,6 +383,11 @@ fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
 
 /// 带文字的 PDF：一页，每行一段。字体不嵌入，文字靠 ToUnicode 对照表（提取文字够用；阅读器里看不到字形）。
 pub fn text_pdf(lines: &[&str]) -> Vec<u8> {
+    text_pdf_with(lines, &[])
+}
+
+/// 另带文档信息（`("Subject", "…")`）
+pub fn text_pdf_with(lines: &[&str], info: &[(&str, &str)]) -> Vec<u8> {
     // 每个不同的字符给一个编号（从 1 起），内容流里写编号，对照表里写它是哪个字
     let mut chars: Vec<char> = Vec::new();
     let mut code = |c: char| -> usize {
@@ -410,7 +420,9 @@ pub fn text_pdf(lines: &[&str]) -> Vec<u8> {
         cmap.push_str("endbfchar\n");
     }
     cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend");
-    pdf(&[
+    let hex = |s: &str| s.encode_utf16().map(|u| format!("{u:04X}")).collect::<String>();
+    let info: String = info.iter().map(|(k, v)| format!("/{k} <FEFF{}> ", hex(v))).collect();
+    let objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 8 0 R >>".to_vec(),
@@ -419,7 +431,9 @@ pub fn text_pdf(lines: &[&str]) -> Vec<u8> {
         b"<< /Type /FontDescriptor /FontName /FixtureSans /Flags 4 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>".to_vec(),
         stream("", cmap.as_bytes()),
         stream("", content.as_bytes()),
-    ])
+        format!("<< {info}>>").into_bytes(),
+    ];
+    if info.is_empty() { pdf(&objects[..objects.len() - 1]) } else { pdf_with(&objects, "/Info 9 0 R ") }
 }
 
 pub fn survey_pdf() -> Vec<u8> {

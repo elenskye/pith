@@ -11,7 +11,7 @@ use roxmltree::{Document, Node as RoNode, ParsingOptions};
 
 use super::docx::{is_w, q, tag_of, CONTENT_TYPES, DOCUMENT};
 use super::is_ours;
-use super::store::{looks_like_store, STORE_NS};
+use super::store::{is_store, part_text, STORE_NS};
 use crate::xml::{self, El, Node};
 use crate::NS_W;
 
@@ -114,23 +114,35 @@ fn rels_of(part: &str) -> String {
     format!("{dir}/_rels/{file}.rels")
 }
 
-/// Pith 的数据部件，连同只给它用的属性部件和关系
+fn is_item(name: &str) -> bool {
+    name.starts_with(CUSTOM_XML) && !name.contains("/_rels/") && !is_props(name)
+}
+
+fn is_props(name: &str) -> bool {
+    name.starts_with(CUSTOM_XML) && name.rsplit_once('/').is_some_and(|(_, file)| file.starts_with("itemProps") && file.ends_with(".xml"))
+}
+
+/// 属性部件里写着它管的是 Pith 的数据
+fn props_are_ours(xml: &str) -> bool {
+    Document::parse(xml).is_ok_and(|d| d.descendants().any(|n| n.tag_name().name() == "schemaRef" && n.attributes().any(|a| a.name() == "uri" && a.value() == STORE_NS)))
+}
+
+/// 一份关系里指着的部件
+fn targets(pkg: &Package, rels: &str) -> Vec<String> {
+    let Some(doc) = part_text(pkg, rels).and_then(|x| xml::parse(&x).ok()) else { return Vec::new() };
+    doc.root.els().filter(|r| r.attr("TargetMode") != Some("External")).filter_map(|r| r.attr("Target")).map(|t| resolve(rels_base(rels), t)).collect()
+}
+
+/// Pith 的数据部件，连同只给它用的属性部件和关系；数据不在了、单剩下的属性部件也算
 fn data_parts(pkg: &Package) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for name in pkg.names() {
-        let item = name.starts_with(CUSTOM_XML) && !name.contains("/_rels/") && !name.contains("/itemProps");
-        if !item || !pkg.get_str(name).is_ok_and(|s| looks_like_store(&s)) {
-            continue;
-        }
-        out.insert(name.to_string());
-        let rels = rels_of(name);
-        if let Ok(x) = pkg.get_str(&rels)
-            && let Ok(doc) = xml::parse(&x)
-        {
-            out.extend(doc.root.els().filter_map(|r| r.attr("Target")).map(|t| resolve(folder(name), t)).filter(|t| pkg.get(t).is_some()));
-            out.insert(rels);
-        }
-    }
+    let names = pkg.names();
+    let mut out: BTreeSet<String> = names.iter().filter(|n| is_item(n) && part_text(pkg, n).is_some_and(|s| is_store(&s))).map(|n| n.to_string()).collect();
+    let rels: Vec<String> = out.iter().map(|n| rels_of(n)).filter(|r| pkg.get(r).is_some()).collect();
+    let theirs: BTreeSet<String> = rels.iter().flat_map(|r| targets(pkg, r)).collect();
+    out.extend(rels);
+    // 别的部件还指着的属性部件留下
+    let used: BTreeSet<String> = names.iter().filter(|n| n.ends_with(".rels") && !out.contains(**n)).flat_map(|n| targets(pkg, n)).collect();
+    out.extend(names.iter().filter(|n| is_props(n) && !used.contains(**n)).filter(|n| theirs.contains(**n) || part_text(pkg, n).is_some_and(|s| props_are_ours(&s))).map(|n| n.to_string()));
     out
 }
 
@@ -184,7 +196,7 @@ pub fn flatten(bytes: &[u8]) -> Result<Vec<u8>, FlattenError> {
 
 /// 去掉根元素下符合条件的条目（关系、内容类型）；没有就不改这个部件
 fn drop_entries(pkg: &mut Package, part: &str, drop: impl Fn(&El) -> bool) -> Result<(), FlattenError> {
-    let mut doc = xml::parse(&pkg.get_str(part).map_err(damaged)?).map_err(damaged)?;
+    let mut doc = xml::parse(&part_text(pkg, part).ok_or_else(|| damaged(part))?).map_err(damaged)?;
     let before = doc.root.children.len();
     doc.root.children.retain(|n| !matches!(n, Node::El(e) if drop(e)));
     if doc.root.children.len() != before {
@@ -277,7 +289,7 @@ fn own_text(p: RoNode) -> String {
 
 /// 关系、内容类型里的条目：(整条, 指向哪个部件)
 fn entries(pkg: &Package, part: &str) -> BTreeSet<(String, Option<String>)> {
-    let text = pkg.get_str(part).unwrap_or_default();
+    let text = part_text(pkg, part).unwrap_or_default();
     let Ok(doc) = Document::parse(&text) else { return BTreeSet::new() };
     let base = if part == CONTENT_TYPES { "" } else { rels_base(part) };
     doc.root_element()
@@ -292,18 +304,34 @@ fn entries(pkg: &Package, part: &str) -> BTreeSet<(String, Option<String>)> {
         .collect()
 }
 
-/// 可以去掉的部件：Pith 的数据、它的关系、关系指着的属性部件
+fn holds_data(pkg: &Package, name: &str) -> bool {
+    is_item(name) && part_text(pkg, name).is_some_and(|s| is_store(&s))
+}
+
+/// 可以去掉的部件：Pith 的数据、它的关系、关系指着的属性部件，和没有主人的 Pith 属性部件
 fn removable(pkg: &Package) -> BTreeSet<String> {
+    let linked = |rels: &str| relationships(pkg, rels).into_iter().map(|(_, _, target, _)| resolve(rels_base(rels), &target)).collect::<Vec<_>>();
     let mut out = BTreeSet::new();
-    for name in pkg.names().into_iter().filter(|n| n.starts_with(CUSTOM_XML) && !n.contains("itemProps")) {
-        if pkg.get_str(name).is_ok_and(|s| s.contains(STORE_NS)) {
-            let rels = rels_of(name);
-            out.insert(name.to_string());
-            out.extend(relationships(pkg, &rels).into_iter().map(|(_, _, target, _)| resolve("customXml", &target)));
-            out.insert(rels);
+    for name in pkg.names().into_iter().filter(|n| holds_data(pkg, n)) {
+        let rels = rels_of(name);
+        out.insert(name.to_string());
+        out.extend(linked(&rels));
+        out.insert(rels);
+    }
+    out.extend(orphans(pkg));
+    // 别家的部件还指着的不能去
+    for rels in pkg.names().into_iter().filter(|n| n.starts_with(CUSTOM_XML) && n.ends_with(".rels") && !out.contains(*n)).collect::<Vec<_>>() {
+        for t in linked(rels) {
+            out.remove(&t);
         }
     }
     out
+}
+
+/// 写着管 Pith 数据、却没有哪个 customXml 部件指着的属性部件
+fn orphans(pkg: &Package) -> Vec<String> {
+    let owned: BTreeSet<String> = pkg.names().into_iter().filter(|n| n.ends_with(".rels")).flat_map(|r| targets(pkg, r)).collect();
+    pkg.names().into_iter().filter(|n| is_props(n) && !owned.contains(*n) && part_text(pkg, n).is_some_and(|s| props_are_ours(&s))).map(str::to_string).collect()
 }
 
 /// 副本和原稿的差别，除了该去掉的那些
@@ -315,10 +343,11 @@ fn differences(before: &Package, after: &Package) -> Vec<String> {
         if before.get(name).is_none() {
             out.push(format!("多出了部件 {name}"));
         }
-        if name.starts_with(CUSTOM_XML) && after.get_str(name).is_ok_and(|s| s.contains(STORE_NS)) {
+        if holds_data(after, name) {
             out.push(format!("{name} 里还有 Pith 的数据"));
         }
     }
+    out.extend(orphans(after).into_iter().map(|n| format!("{n} 里还有 Pith 的数据")));
     for name in before.names() {
         if !kept.contains(name) {
             if !removable.contains(name) {

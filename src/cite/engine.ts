@@ -111,6 +111,9 @@ export function renderHtml(input: RenderInput): HtmlResult {
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 
+/** 后缀；数字开头的先空一格：citeproc 会把它贴着排，「[1」加「2」成了「[12]」 */
+const suffixOf = (i: CiteItemRef) => str(i.suffix)?.replace(/^(?=\p{N})/u, " ");
+
 /** 引文里的一条文献 → citeproc：页码、前后缀、省作者 / 只显示作者（Zotero 转换来的会带） */
 function citeItem(i: CiteItemRef): CslCitation["citationItems"][number] {
   const out: CslCitation["citationItems"][number] = { id: i.id };
@@ -119,7 +122,7 @@ function citeItem(i: CiteItemRef): CslCitation["citationItems"][number] {
     out.label = i.label ?? "page";
   }
   const prefix = str(i.prefix);
-  const suffix = str(i.suffix);
+  const suffix = suffixOf(i);
   if (prefix) out.prefix = prefix;
   if (suffix) out.suffix = suffix;
   if (i["suppress-author"] === true) out["suppress-author"] = true;
@@ -143,12 +146,10 @@ export function collapseNumbers(nums: number[]): string {
   return out.join(",");
 }
 
-/** 编号加前后缀：西文字和编号之间空一格（和 citeproc 一致），「参见」这类贴着 */
-function affixed(item: CiteItemRef, n: number): string {
-  const prefix = str(item.prefix) ?? "";
-  const suffix = str(item.suffix) ?? "";
-  const gap = (s: string) => (/[\p{Script=Latin}\p{N}]/u.test(s) ? " " : "");
-  return prefix + gap(prefix.slice(-1)) + n + gap(suffix.slice(0, 1)) + suffix;
+/** 编号加前后缀。空不空格用 citeproc 自己的规矩，和没有页码、由它排的那些一致 */
+function affixed(engine: CslEngine, item: CiteItemRef, n: number): string {
+  const prefix = str(item.prefix);
+  return (prefix ? CSL.checkPrefixSpaceAppend(engine, prefix) : "") + n + CSL.checkSuffixSpacePrepend(engine, suffixOf(item) ?? "");
 }
 
 /**
@@ -172,7 +173,7 @@ function locatorsAfterBrackets(engine: CslEngine, items: CiteItemRef[], html: st
       continue;
     }
     flush();
-    pieces.push(`[${affixed(p.item, p.n)}]${p.loc}`);
+    pieces.push(`[${affixed(engine, p.item, p.n)}]${p.loc}`);
   }
   flush();
   const text = esc(pieces.join(","));

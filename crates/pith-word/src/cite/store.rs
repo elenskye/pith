@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use engine_word::package::Package;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -73,9 +74,39 @@ impl StoreError {
     }
 }
 
-/// 粗筛：这段 XML 是不是引文数据
-pub fn looks_like_store(xml: &str) -> bool {
-    xml.contains(STORE_NS)
+/// 这段 XML 是不是引文数据：看根元素，别家的部件里提到我们的命名空间不算。
+/// 写着命名空间却解析不了的照算：读的时候会报坏了，不会当成没有、另写一份
+pub fn is_store(xml: &str) -> bool {
+    if !xml.contains(STORE_NS) {
+        return false;
+    }
+    let xml = xml.trim_start_matches('\u{feff}');
+    let ours = |d: roxmltree::Document<'_>| d.root_element().has_tag_name((STORE_NS, "citations"));
+    match roxmltree::Document::parse(xml) {
+        Ok(d) => ours(d),
+        // 正文损坏时单看起始标签，仍须认准根元素
+        Err(_) => {
+            let Some(root) = xml.split('<').find(|s| s.starts_with(|c: char| c.is_alphabetic() || c == '_')) else { return false };
+            let Some((tag, _)) = root.split_once('>') else { return false };
+            roxmltree::Document::parse(&format!("<{}/>", tag.trim_end_matches('/'))).is_ok_and(ours)
+        }
+    }
+}
+
+/// 部件的字。引擎的 `get_str` 只认 UTF-8，Windows 的 Word 会把 customXml 存成 UTF-16
+pub fn part_text(pkg: &Package, name: &str) -> Option<String> {
+    let b = pkg.get(name)?;
+    let wide = |b: &[u8], of: fn([u8; 2]) -> u16| {
+        let (pairs, []) = b.as_chunks::<2>() else { return None };
+        char::decode_utf16(pairs.iter().copied().map(of)).collect::<Result<String, _>>().ok()
+    };
+    match b {
+        [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => wide(rest, u16::from_be_bytes),
+        [b'<', 0, ..] => wide(b, u16::from_le_bytes),
+        [0, b'<', ..] => wide(b, u16::from_be_bytes),
+        _ => String::from_utf8(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b).to_vec()).ok(),
+    }
 }
 
 fn escape(s: &str) -> String {
@@ -152,6 +183,32 @@ mod tests {
         assert_eq!(parse(&format!(r#"<c:citations xmlns:c="{STORE_NS}" version="1"/>"#)), Err(StoreError::NoJson));
         assert!(matches!(parse(&format!(r#"<c:citations xmlns:c="{STORE_NS}" version="1"><c:json>{{"items":{{}}}}</c:json></c:citations>"#)), Err(StoreError::BadJson(_))));
         assert!(StoreError::Newer(2).en().is_ascii(), "Word 里显示的提示只用 ASCII");
+    }
+
+    #[test]
+    fn only_the_root_element_counts() {
+        assert!(is_store(&serialize(&sample())) && is_store(&format!("\u{feff}{}", serialize(&sample()))));
+        assert!(is_store(&serialize(&sample()).replace(r#"version="1""#, r#"version="9""#)), "更新的版本写的也是");
+        for other in [format!("<note>{STORE_NS}</note>"), format!("<note>{STORE_NS}"), format!(r#"<x:citations xmlns:x="urn:other" about="{STORE_NS}"/>"#), format!(r#"<a xmlns:p="{STORE_NS}"><p:citations/></a>"#)] {
+            assert!(!is_store(&other), "{other}");
+        }
+        assert!(is_store(&serialize(&sample()).replace("</pith:json>", "")), "坏了的不当成没有");
+    }
+
+    /// Windows 的 Word 存的数据部件是 UTF-16
+    #[test]
+    fn reads_every_encoding_word_writes() {
+        let xml = serialize(&sample());
+        let units = |of: fn(u16) -> [u8; 2]| xml.encode_utf16().flat_map(of).collect::<Vec<u8>>();
+        let (le, be) = (units(u16::to_le_bytes), units(u16::to_be_bytes));
+        for bytes in [xml.clone().into_bytes(), [b"\xEF\xBB\xBF", xml.as_bytes()].concat(), [&[0xFF, 0xFE][..], &le].concat(), [&[0xFE, 0xFF][..], &be].concat(), le, be] {
+            let mut pkg = Package::new();
+            pkg.set("a.xml", bytes);
+            assert_eq!(parse(&part_text(&pkg, "a.xml").unwrap()).unwrap(), sample());
+        }
+        let mut pkg = Package::new();
+        pkg.set("cut.xml", vec![0xff, 0xfe, b'<', 0, b'x']);
+        assert!(part_text(&pkg, "cut.xml").is_none());
     }
 
     #[test]

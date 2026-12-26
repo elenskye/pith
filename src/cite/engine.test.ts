@@ -159,6 +159,23 @@ test("GB/T 顺序编码：前后缀在方括号里，有没有页码写法一样
   assert.deepEqual(out("17"), ["^{[see 1 for more]17}", "^{[参见2等]17}", "^{[1]17}"]);
 });
 
+test("GB/T 顺序编码：前后缀和编号之间空不空格，有没有页码一个样", () => {
+  const src = styleSource("gbt7714-2015-numeric");
+  const out = (affix: { prefix?: string; suffix?: string }, locator?: string) => {
+    const r = renderHtml({ styleXml: src.xml, locatorAfterBrackets: true, locales: locales(), items: library(), citations: [{ id: "a", items: [{ id: "rl-item-0002", locator, ...affix }] }] });
+    return runsSignature(htmlToRuns(r.citations.get("a") ?? ""));
+  };
+  const cases: [string, string][] = [["cf.", "cf. 1"], ["cf. ", "cf. 1"], ["e.g.,", "e.g., 1"], ["see:", "see: 1"], ["see also", "see also 1"], ["(cf.)", "(cf.) 1"], ["(", "(1"], ["参见：", "参见：1"], ["参见", "参见1"], ["см.", "см. 1"]];
+  for (const [prefix, want] of cases) {
+    assert.equal(out({ prefix }), `^{[${want}]}`, prefix);
+    assert.equal(out({ prefix }, "17"), `^{[${want}]17}`, prefix);
+  }
+  for (const [suffix, want] of [[", note", "1, note"], ["(a)", "1 (a)"], ["ff.", "1 ff."], ["等", "1等"], ["，下同", "1，下同"], ["2nd", "1 2nd"]]) {
+    assert.equal(out({ suffix }), `^{[${want}]}`, suffix);
+    assert.equal(out({ suffix }, "17"), `^{[${want}]17}`, suffix);
+  }
+});
+
 test("前后缀、不显示作者（小窗里填的，Zotero 转换来的也会带）", () => {
   const r = renderHtml({
     styleXml: styleXml("apa"),

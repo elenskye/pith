@@ -941,9 +941,18 @@ fn studio_content_upgrade_retries_failed_scan() {
     let studio = app.studio();
     let chapter = studio.root.join("Reports/独特报告名/01.md");
     std::fs::create_dir_all(chapter.parent().unwrap()).unwrap();
-    std::fs::write(&chapter, "# 引言\n正文").unwrap();
+    std::fs::write(&chapter, "# 引言\neﬃcacy").unwrap();
     // 读不了的一份只跳过，不挡着别的
     std::fs::write(studio.root.join("Reports/独特报告名/02.md"), [0xff]).unwrap();
+    app.with_db(|c| {
+        crate::studio_index::sync(c, &studio, &["Reports".into()], false, false)?;
+        c.execute_batch("UPDATE search.studio_fts SET body = 'eﬃcacy';
+            CREATE TABLE IF NOT EXISTS search.studio_content(version INTEGER NOT NULL);
+            DELETE FROM search.studio_content;
+            INSERT INTO search.studio_content VALUES (2);").map_err(err)?;
+        assert!(crate::studio_index::query(c, &studio, "efficacy", 18)?.is_empty());
+        Ok(())
+    }).unwrap();
     drop(app);
     use std::os::unix::fs::PermissionsExt;
     let reports = studio.root.join("Reports");
@@ -953,6 +962,7 @@ fn studio_content_upgrade_retries_failed_scan() {
     assert!(mcp.with_db(|c| crate::studio_index::content_outdated(c)).unwrap());
     drop(mcp);
     let mcp = crate::AppState::open_for_tools(paths).unwrap();
+    assert_eq!(mcp.with_db(|c| crate::studio_index::query(c, &studio, "efficacy", 18)).unwrap()[0].path, "Reports/独特报告名/01.md");
     assert!(!mcp.with_db(|c| crate::studio_index::content_outdated(c)).unwrap());
     assert_eq!(mcp.with_db(|c| crate::studio_index::query(c, &studio, "独特报告名", 18)).unwrap()[0].path, "Reports/独特报告名/01.md");
 }
@@ -1012,6 +1022,20 @@ fn hits_are_located_in_the_original_text() {
     assert_eq!(at("ßß Weiß x", "weiss").as_deref(), Some("Weiß"));
     assert_eq!(at("ﬁne eﬃcacy", "efficacy").as_deref(), Some("eﬃcacy"));
     assert_eq!(at("abc", "xyz"), None);
+    // 短词、只打了前几个字母的：索引里有展开的写法，搜得到就要指得到
+    for (text, q, want) in [("ßß Ära x", "aer", "Är"), ("ßß Öl x", "oe", "Ö"), ("ßß Ära x", "aera", "Ära"), ("ßß Öl x", "oel", "Öl"), ("ßß Müller x", "muel", "Mül"), ("ßß Göthe x", "goet", "Göt"), ("ßß Mu\u{308}ller x", "mue", "Mu\u{308}"), ("ßß Mu\u{308}ller x", "mu", "Mu\u{308}")] {
+        assert!(finds(text, q), "{q} → {text}");
+        assert_eq!(at(text, q).as_deref(), Some(want), "{q} → {text}");
+    }
+}
+
+/// PDF 的文字层常把 fi、ffi 写成一个连字：两边怎么写都搜得到
+#[test]
+fn ligatures_are_spelled_out() {
+    for (doc, q) in [("ﬁne eﬃcacy", "efficacy"), ("ﬁne eﬃcacy", "fine"), ("ﬁne eﬃcacy", "effi"), ("fine efficacy", "eﬃcacy"), ("eﬃcacy", "eﬃcacy"), ("oﬀer ﬂow waﬄe ﬅ ﬆ", "offer flow waffle st")] {
+        assert!(finds(doc, q), "{q} → {doc}");
+    }
+    assert!(crate::pdf::index::snippet(&format!("{} political eﬃcacy", "word ".repeat(40)), "efficacy").contains("eﬃcacy"));
 }
 
 /// 3.7.1：知网把圈码脚注号写成罕用字，引擎换成 ⑪⑫…，过了十的也当普通的号
@@ -1032,19 +1056,34 @@ fn circled_note_numbers_do_not_disturb_search() {
 fn an_index_written_before_folding_still_answers_and_is_rewritten_in_place() {
     let (c, _) = env();
     // 3.7.0 写的样子：没折过，没有 `folds` 表
-    c.execute_batch("DROP TABLE search.folds; INSERT INTO search.studio_vecs VALUES ('Notes/a.md', 'claim', 'test', 'x', X'00000000');").unwrap();
+    crate::pdf::store::attach(&c, std::path::Path::new(":memory:")).unwrap();
+    crate::pdf::index::ensure(&c).unwrap();
+    crate::kb::index::ensure(&c).unwrap();
+    c.execute_batch("DROP TABLE search.folds;
+        INSERT INTO knowledge_bases(id, uid, name, created_at, updated_at) VALUES (99, 'kb', 'Books', '', '');
+        INSERT INTO kb_materials(id, uid, kb_id, kind, title, created_at, tended_at) VALUES (99, 'a', 99, 'note', 'Note', '', '');
+        INSERT INTO passages(material_id, seq, text) VALUES (99, 0, 'ﬁnite');
+        INSERT INTO search.kb_fts(rowid, body) SELECT id, text FROM passages;
+        INSERT INTO pdftext.pages(sha256, page, source, text) VALUES ('x', 1, 'text', 'ﬂower');
+        INSERT INTO search.pdf_fts(rowid, body) SELECT id, text FROM pdftext.pages;
+        INSERT INTO search.studio_vecs VALUES ('Notes/a.md', 'claim', 'test', 'x', X'00000000');").unwrap();
     let id: i64 = c.query_row("SELECT id FROM items ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap();
-    c.execute("UPDATE items SET title = '經濟學 Mueller' WHERE id = ?1", [id]).unwrap();
+    c.execute("UPDATE items SET title = '經濟學 Mueller eﬃcacy' WHERE id = ?1", [id]).unwrap();
     let row = rowid(DocRef::item(id)).unwrap();
     c.execute("DELETE FROM search.docs WHERE rowid = ?1", [row]).unwrap();
-    c.execute("INSERT INTO search.docs (rowid, title) VALUES (?1, ' 經濟 濟學 學  Mueller')", [row]).unwrap();
+    c.execute("INSERT INTO search.docs (rowid, title) VALUES (?1, ' 經濟 濟學 學  Mueller eﬃcacy')", [row]).unwrap();
     assert_eq!(hits(&c, "經濟學"), [DocRef::item(id)], "没重写之前照原样的字搜得到");
-    assert!(hits(&c, "经济学").is_empty());
+    assert!(hits(&c, "经济学").is_empty() && hits(&c, "efficacy").iter().all(|d| *d != DocRef::item(id)));
     let db = std::sync::Mutex::new(c);
     refold(&db);
     let c = db.into_inner().unwrap();
     assert_eq!(hits(&c, "经济学"), [DocRef::item(id)]);
     assert_eq!(hits(&c, "Müller"), hits(&c, "Muller"));
+    assert!(hits(&c, "efficacy").contains(&DocRef::item(id)), "3.7.0 的索引里的连字也重写到");
+    for (table, word) in [("kb_fts", "finite"), ("pdf_fts", "flower")] {
+        let sql = format!("SELECT count(*) FROM search.{table} WHERE {table} MATCH ?1");
+        assert_eq!(c.query_row(&sql, [word], |r| r.get::<_, i64>(0)).unwrap(), 1, "{table}");
+    }
     let left: i64 = c.query_row("SELECT count(*) FROM search.studio_vecs", [], |r| r.get(0)).unwrap();
     assert_eq!(left, 1, "向量留着");
     assert!(!refold_some(&c, "docs", |_, _| panic!("写完了不再写")).unwrap());

@@ -332,6 +332,25 @@ mod tests {
         assert!(check.contains(r#"f(0) = "K""#) && check.contains("PithMain.PithCheckChosen"));
         let copy = body("Public Sub PithFinalCopy(");
         assert!(copy.contains(r#"""path"":"#) && copy.contains(r#"f(0) = "F""#));
+        // 副本由宏收到编号以后另发一条命令打开
+        assert!(copy.find(r#"copyId = U(f(2))"#).unwrap() < copy.find(r#"{""cmd"":""open"",""id"":" & J(copyId)"#).unwrap());
+        // 没有引文就不问 Pith；修订按正文、脚注、尾注分开看；长文档不一段段拼字符串
+        assert!(check.find("If ccs.Count = 0 Then").unwrap() < check.find("BridgeLines(").unwrap());
+        for story in ["wdMainTextStory", "wdFootnotesStory", "wdEndnotesStory"] {
+            assert!(check.contains(&format!("changed({story}) = StoryTracked({story})")), "{story}");
+        }
+        let refresh = &VBA[VBA.find("Private Function DoRefresh(").unwrap()..VBA.find("Private Sub ShowScreen(").unwrap()];
+        for sub in [check, refresh] {
+            assert!(sub.contains("JsonList(tags, ccs.Count)") && !sub.contains("tags = tags &"));
+        }
+        // 菜单上的字都经 XmlLabel
+        for menu in [check, body("Public Sub PithStyleMenu(")] {
+            assert!(menu.contains(r#"label=""" & XmlLabel("#) && !menu.contains(r#"label=""" & XmlAttr("#));
+        }
+        assert!(!VBA.contains("ChrW$(1)"), "换转义不借用占位的字符");
+        assert!(VBA.contains("For c = 0 To 31"));
+        assert!(VBA.contains(r#"XmlLabel = XmlAttr(Replace(s, "&", "&&"))"#));
+        assert!(refresh.find("If Bibliographies().Count = 0 Then").unwrap() < refresh.find("BridgeLines(").unwrap());
         let (mut open, mut n) = (None, 0);
         for line in VBA.lines() {
             let l = line.strip_prefix("Public ").or_else(|| line.strip_prefix("Private ")).unwrap_or(line);

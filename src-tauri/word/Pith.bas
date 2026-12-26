@@ -59,7 +59,7 @@ Public Sub PithStyleMenu(ByVal control As Object, ByRef content As Variant)
                     Else
                         lbl = "     " & lbl
                     End If
-                    menuXml = menuXml & "<button id=""PithStyle" & i & """ label=""" & XmlAttr(lbl) & """ tag=""" & XmlAttr(U(f(1))) & """ onAction=""PithMain.PithStyleChosen""/>"
+                    menuXml = menuXml & "<button id=""PithStyle" & i & """ label=""" & XmlLabel(lbl) & """ tag=""" & XmlAttr(U(f(1))) & """ onAction=""PithMain.PithStyleChosen""/>"
                 End If
             Next i
         Else
@@ -181,19 +181,41 @@ End Function
 
 '' XML attribute value
 Private Function XmlAttr(ByVal s As String) As String
+    Dim c As Long
+    ' XML has no way to write most control characters: one of them spoils the whole menu
+    For c = 0 To 31
+        If InStr(1, s, ChrW$(c), vbBinaryCompare) > 0 Then s = Replace(s, ChrW$(c), " ")
+    Next c
     s = Replace(s, "&", "&amp;")
     s = Replace(s, "<", "&lt;")
     s = Replace(s, ">", "&gt;")
     XmlAttr = Replace(s, """", "&quot;")
 End Function
 
+' The label of a menu item: a single & marks the shortcut key and is not shown, && shows as &.
+Private Function XmlLabel(ByVal s As String) As String
+    XmlLabel = XmlAttr(Replace(s, "&", "&&"))
+End Function
+
 ' Undo the reply escaping: \\ \t \n \r
 Private Function U(ByVal s As String) As String
-    s = Replace(s, "\\", ChrW$(1))
-    s = Replace(s, "\t", vbTab)
-    s = Replace(s, "\n", vbLf)
-    s = Replace(s, "\r", vbCr)
-    U = Replace(s, ChrW$(1), "\")
+    Dim parts() As String, i As Long
+    If Len(s) = 0 Then Exit Function
+    parts = Split(s, "\\")
+    For i = 0 To UBound(parts)
+        If InStr(parts(i), "\") > 0 Then
+            parts(i) = Replace(parts(i), "\t", vbTab)
+            parts(i) = Replace(parts(i), "\n", vbLf)
+            parts(i) = Replace(parts(i), "\r", vbCr)
+        End If
+    Next i
+    U = Join(parts, "\")
+End Function
+
+' A JSON list of the first n parts (1 To n), already JSON. Joined once: adding to one long string
+' again and again is slow in a document with hundreds of citations.
+Private Function JsonList(ByRef parts() As String, ByVal n As Long) As String
+    If n = 0 Then JsonList = "[]" Else JsonList = "[" & Join(parts, ",") & "]"
 End Function
 
 ' ---------- document access ----------
@@ -442,20 +464,28 @@ End Function
 ' addJson: the citation being inserted ({"citationID":...,"items":[...]}) or "".
 Private Function DoRefresh(ByVal style As String, ByVal addJson As String) As Boolean
     Dim ccs As Collection, bibs As Collection, payload As String, lines As Variant, ok As Boolean, i As Long, f() As String
-    Dim tags As String, texts As New Collection, fmts As New Collection, hang As Single
+    Dim tags() As String, texts As New Collection, fmts As New Collection, hang As Single
     Dim newStore As String, notes As String, cc As ContentControl, n As Long, msg As String
 
     On Error GoTo Failed
     Set ccs = Citations()
-    tags = "["
-    For i = 1 To ccs.Count
-        If i > 1 Then tags = tags & ","
-        tags = tags & J(ccs(i).Tag)
-    Next i
-    tags = tags & "]"
+    ' nothing of Pith in this document: nothing to ask Pith for
+    If ccs.Count = 0 And style = "" And addJson = "" Then
+        If Bibliographies().Count = 0 Then
+            DoRefresh = True
+            On Error Resume Next
+            Application.StatusBar = "Pith: 0 citation(s) updated"
+            Exit Function
+        End If
+    End If
+    If ccs.Count > 0 Then ReDim tags(1 To ccs.Count)
+    For Each cc In ccs
+        i = i + 1
+        tags(i) = J(cc.Tag)
+    Next cc
     If addJson = "" Then addJson = "null"
     payload = "{""cmd"":""refresh"",""style"":" & J(style) & ",""add"":" & addJson & _
-              ",""tags"":" & tags & ",""store"":" & J(StoreXml()) & "}"
+              ",""tags"":" & JsonList(tags, ccs.Count) & ",""store"":" & J(StoreXml()) & "}"
     lines = BridgeLines(payload, ok)
     If Not ok Then Exit Function
 
@@ -814,6 +844,21 @@ End Sub
 
 ' ---------- check ----------
 
+' Whether a story (main text, footnotes, endnotes) has tracked changes. The document's own list
+' leaves out the notes. A story that is not there raises an error; then say yes, and each control
+' is looked at by itself.
+Private Function StoryTracked(ByVal story As Long) As Boolean
+    On Error GoTo Unsure
+    If story = wdMainTextStory Then
+        StoryTracked = (ActiveDocument.Revisions.Count > 0)
+    Else
+        StoryTracked = (ActiveDocument.StoryRanges(story).Revisions.Count > 0)
+    End If
+    Exit Function
+Unsure:
+    StoryTracked = True
+End Function
+
 ' What a control shows now, as JSON; null where it has tracked changes (Range.Text then also
 ' has the deleted words, so it cannot be compared).
 Private Function ShownText(cc As ContentControl, ByVal tracked As Boolean) As String
@@ -829,8 +874,8 @@ End Function
 ' dynamicMenu getContent: one line for each citation problem Pith found (or that there are none).
 ' Choosing a line goes to the citation; its tag says which one ("" = nowhere to go).
 Public Sub PithCheckMenu(ByVal control As Object, ByRef content As Variant)
-    Dim menuXml As String, payload As String, tags As String, texts As String, shown As String
-    Dim ccs As Collection, bibs As Collection, cc As ContentControl, tracked As Boolean
+    Dim menuXml As String, payload As String, tags() As String, texts() As String, shown() As String
+    Dim ccs As Collection, bibs As Collection, cc As ContentControl, changed(1 To 3) As Boolean
     Dim lines As Variant, ok As Boolean, i As Long, f() As String
     menuXml = "<menu xmlns=""http://schemas.microsoft.com/office/2006/01/customui"">"
     If Documents.Count = 0 Then
@@ -838,30 +883,34 @@ Public Sub PithCheckMenu(ByVal control As Object, ByRef content As Variant)
         Exit Sub
     End If
     On Error GoTo Failed
-    tracked = (ActiveDocument.Revisions.Count > 0)
     Set ccs = Citations()
-    For i = 1 To ccs.Count
-        Set cc = ccs(i)
-        If i > 1 Then
-            tags = tags & ","
-            texts = texts & ","
-        End If
-        tags = tags & J(cc.Tag)
-        texts = texts & ShownText(cc, tracked)
-    Next i
+    If ccs.Count = 0 Then
+        content = menuXml & "<button id=""PithCheckEmpty"" label=""No Pith citations"" enabled=""false""/></menu>"
+        Exit Sub
+    End If
+    ' main text 1, footnotes 2, endnotes 3: the numbers Word gives these stories
+    changed(wdMainTextStory) = StoryTracked(wdMainTextStory)
+    changed(wdFootnotesStory) = StoryTracked(wdFootnotesStory)
+    changed(wdEndnotesStory) = StoryTracked(wdEndnotesStory)
+    ReDim tags(1 To ccs.Count)
+    ReDim texts(1 To ccs.Count)
+    For Each cc In ccs
+        i = i + 1
+        tags(i) = J(cc.Tag)
+        texts(i) = ShownText(cc, changed(cc.Range.StoryType))
+    Next cc
     Set bibs = Bibliographies()
+    If bibs.Count > 0 Then ReDim shown(1 To bibs.Count)
     For i = 1 To bibs.Count
-        Set cc = bibs(i)
-        If i > 1 Then shown = shown & ","
-        shown = shown & ShownText(cc, tracked)
+        shown(i) = ShownText(bibs(i), changed(wdMainTextStory))
     Next i
-    payload = "{""cmd"":""check"",""store"":" & J(StoreXml()) & ",""tags"":[" & tags & "],""texts"":[" & texts & "],""bibs"":[" & shown & "]}"
+    payload = "{""cmd"":""check"",""store"":" & J(StoreXml()) & ",""tags"":" & JsonList(tags, ccs.Count) & ",""texts"":" & JsonList(texts, ccs.Count) & ",""bibs"":" & JsonList(shown, bibs.Count) & "}"
     lines = BridgeLines(payload, ok)
     If ok Then
         For i = 1 To UBound(lines)
             f = Split(lines(i), vbTab)
             If f(0) = "K" Then
-                menuXml = menuXml & "<button id=""PithCheck" & i & """ label=""" & XmlAttr(U(f(2))) & """"
+                menuXml = menuXml & "<button id=""PithCheck" & i & """ label=""" & XmlLabel(U(f(2))) & """"
                 If f(1) = "" Then
                     menuXml = menuXml & " enabled=""false""/>"
                 Else
@@ -916,11 +965,11 @@ Private Sub WaitForSave()
 End Sub
 
 ' Final Copy: Pith reads the saved file and writes a new one beside it, with the citations and the
-' bibliography as plain text and without the Pith data, then opens it in Word. This document is
-' only saved (and only after asking), never changed. Pith opens the copy, not the macro:
-' Word may read a file that another app hands to it without asking for access.
+' bibliography as plain text and without the Pith data. This document is only saved (and only after
+' asking), never changed. The copy is opened the way a formatted copy is (see PithFormatChosen):
+' by Pith, asked for in a second call when this macro is done.
 Public Sub PithFinalCopy()
-    Dim lines As Variant, ok As Boolean, i As Long, f() As String, msg As String
+    Dim lines As Variant, ok As Boolean, i As Long, f() As String, copyId As String, msg As String
     If Not HasDocument() Then Exit Sub
     On Error GoTo Failed
     If ActiveDocument.Path = "" Then
@@ -943,13 +992,12 @@ Public Sub PithFinalCopy()
     For i = 1 To UBound(lines)
         f = Split(lines(i), vbTab)
         If f(0) = "F" Then
-            If f(2) = "1" Then
-                Application.StatusBar = "Pith: saved " & U(f(1))
-            Else
-                MsgBox "Saved as " & U(f(1)), vbInformation, APP_TITLE
-            End If
+            Application.StatusBar = "Pith: saved " & U(f(1))
+            copyId = U(f(2))
         End If
     Next i
+    If Len(copyId) = 0 Then Exit Sub
+    lines = BridgeLines("{""cmd"":""open"",""id"":" & J(copyId) & "}", ok)
     Exit Sub
 Failed:
     msg = Err.Description

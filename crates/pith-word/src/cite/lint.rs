@@ -94,22 +94,30 @@ pub fn missing_fields(item: &Value) -> Vec<&'static str> {
     needs(item["type"].as_str().unwrap_or("")).iter().filter(|(_, vars)| !vars.iter().any(|v| given(item, v))).map(|(name, _)| *name).collect()
 }
 
+/// 菜单里的一段字：空白归一，去掉 XML 不允许的字符（菜单的 XML 坏了整个打不开），太长的截断
+fn short(s: &str) -> Option<String> {
+    let s = crate::xml::clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
+    match s.chars().count() {
+        0 => None,
+        n if n > TITLE_CHARS => Some(format!("{}\u{2026}", s.chars().take(TITLE_CHARS).collect::<String>().trim_end())),
+        _ => Some(s),
+    }
+}
+
 /// 列表里怎么叫这条文献：「Lindqvist 2021」，缺作者或年份时用题名
 fn name(item: &Value) -> String {
     let item = for_render(item);
     let who = ["author", "editor"].iter().find_map(|r| {
         let n = &item[*r][0];
-        ["literal", "family", "given"].iter().find_map(|k| n[*k].as_str()).map(str::trim).filter(|s| !s.is_empty())
+        ["literal", "family", "given"].iter().find_map(|k| n[*k].as_str().and_then(short))
     });
     let first = &item["issued"]["date-parts"][0][0];
-    let year = first.as_i64().map(|y| y.to_string()).or_else(|| first.as_str().map(|s| s.trim().to_string())).filter(|y| !y.is_empty());
-    let title = item["title"].as_str().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()).map(|t| {
-        if t.chars().count() > TITLE_CHARS { format!("{}\u{2026}", t.chars().take(TITLE_CHARS).collect::<String>().trim_end()) } else { t }
-    });
+    let year = first.as_i64().map(|y| y.to_string()).or_else(|| first.as_str().and_then(short));
+    let title = item["title"].as_str().and_then(short);
     match (who, year, title) {
         (Some(w), Some(y), _) => format!("{w} {y}"),
         (Some(w), None, Some(t)) => format!("{w}, {t}"),
-        (Some(w), None, None) => w.to_string(),
+        (Some(w), None, None) => w,
         (None, _, Some(t)) => t,
         (None, _, None) => "Untitled".into(),
     }
@@ -221,6 +229,11 @@ mod tests {
         assert_eq!(name(&json!({ "author": [{ "family": "Li" }], "title": "A  very\nlong title that keeps going on and on and on" })), "Li, A very long title that keeps going on an\u{2026}");
         assert_eq!(name(&json!({ "title": "T", "issued": { "date-parts": [[2020]] } })), "T");
         assert_eq!(name(&json!({})), "Untitled");
+        // 机构名可以很长；库里的字可能带着控制字符、换行（菜单的 XML 装不下）
+        let long = "Committee on the Study of ".repeat(9);
+        assert_eq!(name(&json!({ "author": [{ "literal": long }], "issued": { "date-parts": [[2020]] } })), "Committee on the Study of Committee on t\u{2026} 2020");
+        assert_eq!(name(&json!({ "author": [{ "family": "Li\u{b}\n\u{fffe} Wei" }], "title": "A\u{1}\tB" })), "Li Wei, A B");
+        assert_eq!(name(&json!({ "author": [{ "literal": "\u{2}" }], "title": "T" })), "T");
     }
 
     struct Doc {

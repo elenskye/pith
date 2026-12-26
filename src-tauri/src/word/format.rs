@@ -39,19 +39,32 @@ fn document_path(full_name: &str) -> Option<PathBuf> {
     Some(if other.exists() { other } else { Path::new("/").join(swapped) })
 }
 
+/// 文稿用不了的原因；怎么说由各个命令定
+#[derive(Debug)]
+pub enum Unusable {
+    /// 没存过盘，或在云端
+    NotOnDisk,
+    Io(std::io::Error),
+    /// Zotero、Pith 的数据目录里
+    OffLimits,
+}
+
+/// Word 里开着的那份在本机的真身。照对话里挂文件夹的规矩：Zotero、Pith 的数据目录不碰（Studio 可以在数据目录里）
+pub fn document(studio: &Path, data_dir: &Path, home: &Path, full_name: &str) -> Result<PathBuf, Unusable> {
+    let path = document_path(full_name).ok_or(Unusable::NotOnDisk)?.canonicalize().map_err(Unusable::Io)?;
+    if !path.starts_with(roots::real(studio)) && (path.starts_with(roots::real(data_dir)) || roots::off_limits(home).iter().any(|(_, dir)| roots::inside(dir, &path))) {
+        return Err(Unusable::OffLimits);
+    }
+    Ok(path)
+}
+
 /// 排一份，交回（英文小结，新副本）
 pub fn run(studio: &Studio, data_dir: &Path, home: &Path, spec: &str, full_name: &str) -> Result<(String, PathBuf), String> {
-    let path = document_path(full_name).ok_or(MISSING)?;
-    let path = path.canonicalize().map_err(|_| MISSING)?;
+    let path = document(&studio.root, data_dir, home, full_name).map_err(|e| if matches!(e, Unusable::OffLimits) { ELSEWHERE } else { MISSING })?;
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx")) {
         return Err("Pith formats .docx files only. Save this document as .docx first.".into());
     }
-    // 照对话里挂文件夹的规矩：Zotero、Pith 的数据目录不碰（Studio 可以在数据目录里）
-    let root = roots::real(&studio.root);
-    if !path.starts_with(&root) && (path.starts_with(roots::real(data_dir)) || roots::off_limits(home).iter().any(|(_, dir)| roots::inside(dir, &path))) {
-        return Err(ELSEWHERE.into());
-    }
-    let studio = Studio { root, ..studio.clone() };
+    let studio = Studio { root: roots::real(&studio.root), ..studio.clone() };
     let resolve = |_: &str| Err(ToolErr::Invalid("Word 里只排正开着的那份。".into()));
     let ctx = PathCtx { studio: &studio, data_dir, resolve: &resolve, studio_only: false, check_write: &|_| Ok(()), in_project: &|_| true };
     let (result, draft) = tools::format_once(&ctx, &path, spec, &[], None).map_err(|e| {

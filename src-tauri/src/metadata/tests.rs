@@ -154,6 +154,15 @@ fn crossref_record_maps_to_zotero_fields() {
 }
 
 #[test]
+fn whole_journals_volumes_and_issues_are_not_articles() {
+    for kind in ["journal", "journal-volume", "journal-issue"] {
+        let body = serde_json::json!({"type": kind, "title": "Studies in History", "DOI": DOI});
+        let fake = Fake::default().on(&net::doi_url(DOI), 200, &body.to_string(), CROSSREF);
+        assert!(matches!(net::lookup(&fake, &mut pacer(), &Identifier::Doi(DOI.into())), Ok(net::Outcome::NotFound(_))), "{kind}");
+    }
+}
+
+#[test]
 fn doi_not_found_and_odd_answers() {
     let missing = "10.5555/missing";
     let html = "10.5555/html";

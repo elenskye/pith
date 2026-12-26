@@ -16,7 +16,7 @@
 //!   N\t<提示>                            要告诉用户的事（跳过的引文等）
 //!   S\t<数据部件 XML>                    新的数据部件（不带 XML 声明）
 //!   K\t<跳到哪>\t<文字>                  check：列表里的一行。跳到第几处引文（从 0 起）、B 书目、空的不能点；没有问题也有一行
-//!   F\t<文件名>\t<1 已打开 / 0>          final：交稿副本
+//!   F\t<文件名>\t<编号>                  final：交稿副本；宏显示完再用 `open` 带上编号（`id`）请 Pith 打开，编号只用一次
 //! 文字转义：\\ \t \n \r。格式：「长度:标记」逗号分隔，长度按 UTF-16 计（与 VBA 一致），标记 i 斜体 b 粗体 p 上标 d 下标 c 小型大写 u 下划线。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +32,7 @@ use pith_word::cite::{CitationData, CiteItemRef, Run};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::format::Unusable;
 use super::styles::{self, Style};
 
 /// 置顶搜索窗要的东西
@@ -65,15 +66,17 @@ pub trait Host {
     fn formats(&self) -> Result<Vec<String>, String>;
     /// 照规范排出 `path` 的副本，交回英文小结
     fn format(&self, spec: &str, path: &str) -> Result<String, String>;
-    /// 在 Word 里打开刚排好的副本
-    fn open_formatted(&self) -> Result<(), String>;
+    /// Word 报的 `FullName` 是本机哪个文件；不能碰的地方不给
+    fn document(&self, full_name: &str) -> Result<PathBuf, Unusable>;
+    /// 记下一份写好的副本，交回一次性编号
+    fn hold(&self, copy: PathBuf) -> String;
+    /// 在 Word 里打开这个编号的副本（Pith 递给它，Word 的沙盒才读得到）；不等它打开
+    fn open_formatted(&self, id: &str) -> Result<(), String>;
     fn show(&self);
     fn now(&self) -> String;
     fn new_id(&self) -> String;
     /// 这些文献里在回收站的
     fn trashed(&self, uids: &BTreeSet<String>) -> Result<BTreeSet<String>, String>;
-    /// 在 Word 里打开一个文件（Pith 递给它，Word 的沙盒才读得到）；不等它打开
-    fn open_in_word(&self, path: &Path) -> bool;
 }
 
 #[derive(Deserialize)]
@@ -111,7 +114,10 @@ enum Payload {
     },
     Formats,
     Format { spec: String, path: String },
-    Open,
+    Open {
+        #[serde(default)]
+        id: String,
+    },
     Zotero {
         #[serde(default)]
         codes: Vec<String>,
@@ -192,7 +198,7 @@ pub fn handle(host: &dyn Host, body: &[u8]) -> String {
             "Pith could not read its formats.".to_string()
         }),
         Payload::Format { spec, path } => host.format(&spec, &path).map(|text| format!("OK\nM\t{}", esc(&text))),
-        Payload::Open => host.open_formatted().map(|()| "OK".into()),
+        Payload::Open { id } => host.open_formatted(&id).map(|()| "OK".into()),
         Payload::Zotero { codes, prefs, store } => from_zotero(host, &codes, &prefs, &store),
         Payload::Check { store, tags, texts, bibs } => review(host, &store, tags, &texts, &bibs),
         Payload::Final { path } => final_copy(host, &path),
@@ -221,11 +227,16 @@ fn pick(host: &dyn Host, edit: &str, store_xml: &str) -> Result<String, String> 
     })
 }
 
+/// 菜单里的字：空白归一，去掉 XML 不允许的字符
+fn label(s: &str) -> String {
+    pith_word::xml::clean(s).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn style_menu(host: &dyn Host, store_xml: &str) -> Result<String, String> {
     let current = parse_store(store_xml)?.map(|s| s.style).unwrap_or_else(|| styles::DEFAULT.to_string());
     let mut out = vec!["OK".to_string()];
     for s in host.styles() {
-        out.push(format!("Y\t{}\t{}\t{}", esc(&s.id), esc(&s.en), u8::from(s.id == current)));
+        out.push(format!("Y\t{}\t{}\t{}", esc(&s.id), esc(&label(&s.en)), u8::from(s.id == current)));
     }
     Ok(out.join("\n"))
 }
@@ -335,7 +346,7 @@ const CHECK_ROWS: usize = 30;
 
 /// 引文检查：不改文档，照现在的数据排一遍，和文档里的比；规则在 `lint`
 fn review(host: &dyn Host, store_xml: &str, tags: Vec<String>, texts: &[Option<String>], bibs: &[Option<String>]) -> Result<String, String> {
-    let row = |at: &str, text: &str| format!("K\t{at}\t{}", esc(text));
+    let row = |at: &str, text: &str| format!("K\t{at}\t{}", esc(&label(text)));
     if tags.is_empty() {
         return Ok(format!("OK\n{}", row("", "No Pith citations")));
     }
@@ -404,15 +415,8 @@ fn write_beside(src: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     }
 }
 
-/// 交稿副本：读盘上的原稿，拆掉 Pith 的控件和数据，写成旁边的新文件，在 Word 里打开。原稿只读。
+/// 交稿副本：读盘上的原稿，拆掉 Pith 的控件和数据，写成旁边的新文件；宏收到回话再请 Pith 打开。原稿只读。
 fn final_copy(host: &dyn Host, path: &str) -> Result<String, String> {
-    if path.contains("://") {
-        return Err("Final Copy needs a file on this Mac. Save a copy of this document on this Mac first.".into());
-    }
-    let src = Path::new(path);
-    if !src.is_absolute() {
-        return Err("Save this document first.".into());
-    }
     let files = |e: std::io::Error, what: &str| {
         eprintln!("交稿副本：{what} 出错：{e}");
         match e.kind() {
@@ -421,16 +425,22 @@ fn final_copy(host: &dyn Host, path: &str) -> Result<String, String> {
             _ => format!("Pith could not {what} this folder."),
         }
     };
-    let bytes = std::fs::read(src).map_err(|e| files(e, "read"))?;
+    let src = host.document(path).map_err(|e| match e {
+        Unusable::NotOnDisk if path.contains("://") => "Final Copy needs a file on this Mac. Save a copy of this document on this Mac first.".to_string(),
+        Unusable::NotOnDisk => "Save this document first.".into(),
+        Unusable::OffLimits => "This document is kept in a folder Pith does not write to. Save a copy somewhere else, then make the final copy there.".into(),
+        Unusable::Io(e) => files(e, "read"),
+    })?;
+    let bytes = std::fs::read(&src).map_err(|e| files(e, "read"))?;
     let copy = flatten::flatten(&bytes).map_err(|e| {
         if !matches!(e, FlattenError::NoPith) {
             eprintln!("交稿副本：{}", e.zh());
         }
         e.en()
     })?;
-    let out = write_beside(src, &copy).map_err(|e| files(e, "write to"))?;
-    let opened = host.open_in_word(&out);
-    Ok(format!("OK\nF\t{}\t{}", esc(&out.file_name().unwrap_or_default().to_string_lossy()), u8::from(opened)))
+    let out = write_beside(&src, &copy).map_err(|e| files(e, "write to"))?;
+    let name = esc(&out.file_name().unwrap_or_default().to_string_lossy());
+    Ok(format!("OK\nF\t{name}\t{}", esc(&host.hold(out))))
 }
 
 #[cfg(test)]
@@ -449,6 +459,9 @@ mod tests {
         trashed: BTreeSet<String>,
         /// 在 Word 里打开过的文件
         opened: std::cell::RefCell<Vec<PathBuf>>,
+        /// 写好还没打开的副本
+        held: std::cell::RefCell<BTreeMap<String, PathBuf>>,
+        home: PathBuf,
     }
 
     impl Host for Fake {
@@ -479,8 +492,21 @@ mod tests {
         fn format(&self, spec: &str, path: &str) -> Result<String, String> {
             if spec == "学校规范" { Ok(format!("Formatted 3 paragraphs.\n{path}")) } else { Err("This format is no longer in Pith.".into()) }
         }
-        fn open_formatted(&self) -> Result<(), String> {
-            self.show();
+        fn document(&self, full_name: &str) -> Result<PathBuf, Unusable> {
+            crate::word::format::document(&self.home.join("Studio"), &self.home.join("data"), &self.home, full_name)
+        }
+        fn hold(&self, copy: PathBuf) -> String {
+            let id = self.new_id();
+            self.held.borrow_mut().insert(id.clone(), copy);
+            id
+        }
+        fn open_formatted(&self, id: &str) -> Result<(), String> {
+            if id.is_empty() {
+                self.show();
+                return Ok(());
+            }
+            let copy = self.held.borrow_mut().remove(id).ok_or("no such copy")?;
+            self.opened.borrow_mut().push(copy);
             Ok(())
         }
         fn show(&self) {
@@ -496,14 +522,10 @@ mod tests {
         fn trashed(&self, uids: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
             Ok(self.trashed.intersection(uids).cloned().collect())
         }
-        fn open_in_word(&self, path: &Path) -> bool {
-            self.opened.borrow_mut().push(path.to_path_buf());
-            true
-        }
     }
 
     fn host() -> Fake {
-        Fake { n: Cell::new(0), outcome: PickOutcome::Items(vec![CiteItemRef::new("rl-item-0003").with_locator("17")]), asked: Default::default(), shown: Cell::new(false), trashed: BTreeSet::new(), opened: Default::default() }
+        Fake { n: Cell::new(0), outcome: PickOutcome::Items(vec![CiteItemRef::new("rl-item-0003").with_locator("17")]), asked: Default::default(), shown: Cell::new(false), trashed: BTreeSet::new(), opened: Default::default(), held: Default::default(), home: "/nowhere".into() }
     }
 
     fn lines(s: &str) -> Vec<Vec<String>> {
@@ -770,19 +792,35 @@ mod tests {
         assert_eq!(l.last().unwrap(), &["K", "", "5 more"]);
     }
 
-    /// 交稿副本：写在原稿旁边、不覆盖、原稿不动，然后在 Word 里打开
+    /// 菜单是一段 XML：导入的样式名、文献题名里的怪字符不能把它弄坏
+    #[test]
+    fn menu_labels_are_clean() {
+        let mut s = DocStore::new("apa", fixture::NOW);
+        s.citations.insert("a".into(), CitationData::new(vec![CiteItemRef::new("gone")], fixture::NOW));
+        s.items.insert("gone".into(), serde_json::json!({ "id": "gone", "type": "book", "author": [{ "literal": "A\u{b}cme\r\nLab" }], "title": "T", "publisher": "P" }));
+        let l = lines(&handle(&host(), &check_body(&s, &["pith:cite:a"], serde_json::json!([null]), serde_json::json!([null]))));
+        assert_eq!(l[1..], [vec!["K", "0", "Acme Lab, T: not in your Pith library, no year"]]);
+        assert_eq!(label(" A\u{1}\u{fffe}\t b\n"), "A b");
+    }
+
+    /// 交稿副本：写在原稿旁边、不覆盖、原稿不动；打开等宏再来要，编号只用一次
     #[test]
     fn final_copy_goes_beside_the_original() {
-        let dir = crate::db::tests::temp_dir("word-final");
+        let tmp = crate::db::tests::temp_dir("word-final");
+        let dir = tmp.canonicalize().unwrap();
         let src = dir.join("My thesis v1.2.docx");
         let original = fixture::seed("apa", true);
         std::fs::write(&src, &original).unwrap();
         let h = host();
         let ask = |p: &Path| handle(&h, serde_json::json!({ "cmd": "final", "path": p }).to_string().as_bytes());
-        assert_eq!(ask(&src), "OK\nF\tMy thesis v1.2 (Final).docx\t1");
+        assert_eq!(ask(&src), "OK\nF\tMy thesis v1.2 (Final).docx\tn1");
         let first = std::fs::read(dir.join("My thesis v1.2 (Final).docx")).unwrap();
         assert_eq!(first, flatten::flatten(&original).unwrap());
-        assert_eq!(ask(&src), "OK\nF\tMy thesis v1.2 (Final 2).docx\t1");
+        assert_eq!(ask(&src), "OK\nF\tMy thesis v1.2 (Final 2).docx\tn2");
+        assert!(h.opened.borrow().is_empty(), "宏还没跑完，Word 不收打开文件的事件");
+        let open = |id: &str| handle(&h, serde_json::json!({ "cmd": "open", "id": id }).to_string().as_bytes());
+        assert_eq!((open("n1").as_str(), open("n2").as_str()), ("OK", "OK"));
+        assert!(open("n1").starts_with("ERR\t"), "编号只用一次");
         assert_eq!(*h.opened.borrow(), [dir.join("My thesis v1.2 (Final).docx"), dir.join("My thesis v1.2 (Final 2).docx")]);
         assert_eq!(std::fs::read(&src).unwrap(), original);
         // 做不了的：说原因，不留下文件
@@ -802,7 +840,38 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(denied.starts_with("ERR\tmacOS did not let Pith write to this folder") && denied.is_ascii(), "{denied}");
         assert_eq!(std::fs::read_dir(&locked).unwrap().count(), 1);
-        assert_eq!(h.opened.borrow().len(), 2);
-        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 5);
+        assert!(h.held.borrow().is_empty() && h.opened.borrow().len() == 2);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+    }
+
+    /// Zotero、Pith 的数据目录里不写；老写法的冒号路径认得
+    #[test]
+    fn final_copy_stays_out_of_private_folders_and_reads_old_paths() {
+        let tmp = crate::db::tests::temp_dir("word-final-places");
+        let home = tmp.canonicalize().unwrap();
+        let h = Fake { home: home.clone(), ..host() };
+        let ask = |p: &str| handle(&h, serde_json::json!({ "cmd": "final", "path": p }).to_string().as_bytes());
+        let put = |folder: &str| {
+            let d = home.join(folder);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("a.docx"), fixture::seed("apa", true)).unwrap();
+            d
+        };
+        for folder in ["Zotero/storage/X", "Pith/files", "data/files"] {
+            let d = put(folder);
+            let r = ask(&d.join("a.docx").to_string_lossy());
+            assert!(r.starts_with("ERR\tThis document is kept in a folder Pith does not write to") && r.is_ascii(), "{folder}：{r}");
+            // 链接绕不过去
+            let link = home.join("link.docx");
+            std::os::unix::fs::symlink(d.join("a.docx"), &link).unwrap();
+            assert!(ask(&link.to_string_lossy()).starts_with("ERR\tThis document is kept"));
+            std::fs::remove_file(&link).unwrap();
+            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        }
+        let ok = put("Documents");
+        let hfs = format!("Macintosh HD{}", ok.join("a.docx").to_string_lossy().replace('/', ":"));
+        assert_eq!(ask(&hfs), "OK\nF\ta (Final).docx\tn1");
+        assert!(ok.join("a (Final).docx").exists());
+        assert!(ask("Document1").starts_with("ERR\tSave this document first"));
     }
 }

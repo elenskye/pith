@@ -158,6 +158,19 @@ impl Env {
         p
     }
 
+    /// 文档信息里写着这些的 PDF
+    fn pdf_info(&self, name: &str, lines: &[&str], info: &[(&str, &str)]) -> PathBuf {
+        let p = self.home.join(name);
+        std::fs::write(&p, crate::fixtures::text_pdf_with(lines, info)).unwrap();
+        p
+    }
+
+    /// Crossref 按这个题名搜不到
+    fn no_crossref(&self, title: &str) {
+        let search = format!("https://api.crossref.org/works?query.bibliographic={}&rows=3&select=DOI,title,author,issued", net::query_escape(title));
+        self.fake.on(&search, &json!({ "message": { "items": [] } }).to_string(), &search);
+    }
+
     fn add(&self, paths: &[&Path]) -> Vec<String> {
         let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
         self.state.with_db(|c| add_paths(c, &paths, &self.home, &self.state.paths.root, &text::now_iso())).unwrap()
@@ -2653,6 +2666,169 @@ fn an_embedded_doi_waits_for_the_network() {
     assert_eq!(e.field(id, "volume").as_deref(), Some("99"));
 }
 
+const JOURNAL_DOI: &str = "10.5555/issn.1234-5678";
+
+/// doi.org 上整本期刊的记录
+fn journal_csl() -> String {
+    json!({ "type": "journal", "title": "Journal of Synthetic Studies", "DOI": JOURNAL_DOI, "ISSN": ["1234-5678"] }).to_string()
+}
+
+/// 文档信息里的 DOI 是别人的：不照它建、不并进别人那一条
+#[test]
+fn a_wrong_doi_in_the_document_info_is_not_trusted() {
+    let e = env("intake-info-wrong-doi");
+    e.lookups(true);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    e.no_crossref("A Study of Quiet Valleys");
+    let cited = e.text(DOI);
+    e.drain();
+    let other = e.row(&cited[0]).item_id.unwrap();
+    *e.page.lock().unwrap() = "A Study of Quiet Valleys\nAnn Hill".into();
+    *e.reply.lock().unwrap() = Some(model_json("A Study of Quiet Valleys"));
+    let uid = e.add(&[&e.pdf_info("valleys.pdf", &["A Study of Quiet Valleys"], &[("Title", "A Study of Quiet Valleys"), ("Subject", &format!("Valley Studies, doi:{DOI}"))])]);
+    e.drain();
+    let r = e.row(&uid[0]);
+    assert_eq!(r.status, DONE, "{r:?}");
+    let mine = r.item_id.unwrap();
+    assert_ne!(mine, other);
+    assert!(e.item(other).attachments.is_empty(), "没挂到别人的条目上");
+    assert_eq!(e.field(mine, "DOI"), None);
+    assert_eq!(e.item(mine).title.as_deref(), Some("A Study of Quiet Valleys"));
+}
+
+/// 主题里写整本期刊的 DOI（出版社常这样）：用第一页上这一篇自己的
+#[test]
+fn a_journal_doi_in_the_document_info_gives_way_to_the_article_s_own() {
+    let e = env("intake-info-journal-doi");
+    e.lookups(true);
+    e.fake.on(&net::doi_url(JOURNAL_DOI), &journal_csl(), CROSSREF_FINAL);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    *e.page.lock().unwrap() = format!("Journal of Synthetic Studies 36(2)\nPolitical efficacy\nrevisited\nhttps://doi.org/{DOI}");
+    let uid = e.add(&[&e.pdf_info("a.pdf", &["Cover"], &[("Subject", &format!("Journal of Synthetic Studies, https://doi.org/{JOURNAL_DOI}"))])]);
+    e.drain();
+    let id = e.row(&uid[0]).item_id.unwrap();
+    assert_eq!(e.field(id, "DOI").as_deref(), Some(DOI));
+    assert_eq!(e.item(id).title.as_deref(), Some(TITLE));
+}
+
+/// 文档信息里的 DOI 是对的：核对通过照样认，断网时先入库、回头再核，库里已有的并进去
+#[test]
+fn the_right_doi_in_the_document_info_still_works() {
+    let e = env("intake-info-doi");
+    e.lookups(true);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    // 只有题名对得上（前两页没认出字）
+    e.fake.offline.store(true, Ordering::SeqCst);
+    let info = [("Title", TITLE), ("Keywords", "efficacy; doi:10.5555/rl.test.1")];
+    let uid = e.add(&[&e.pdf_info("a.pdf", &["Cover"], &info)]);
+    e.drain();
+    let id = e.row(&uid[0]).item_id.unwrap();
+    assert_eq!(e.field(id, "DOI"), None, "没核过的先不写");
+    e.fake.offline.store(false, Ordering::SeqCst);
+    e.drain_at(now_secs() + 3600);
+    assert_eq!(e.field(id, "DOI").as_deref(), Some(DOI));
+    assert_eq!(e.field(id, "volume").as_deref(), Some("36"));
+    // 只有第一页对得上（题名是软件填的）；页上的字带连字。同一篇，并进已有的
+    *e.page.lock().unwrap() = "Political eﬃcacy\nrevisited\nJane Doe".into();
+    let again = e.add(&[&e.pdf_info("b.pdf", &["Cover 2"], &[("Title", "untitled"), ("Subject", DOI)])]);
+    e.drain_at(now_secs() + 7200);
+    assert_eq!(e.row(&again[0]).item_id, Some(id));
+    assert_eq!(e.item(id).attachments.len(), 2);
+    assert_eq!(e.asked.load(Ordering::SeqCst), 0);
+}
+
+/// arXiv 号、ISBN 写在文档信息里：一样核过才认
+#[test]
+fn arxiv_and_isbn_in_the_document_info_are_checked_too() {
+    let e = env("intake-info-arxiv");
+    e.lookups(true);
+    let atom = "https://export.arxiv.org/api/query?id_list=2101.00001";
+    e.fake.on(atom, &arxiv_atom(), atom);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    let isbn = "https://openlibrary.org/api/books?bibkeys=ISBN:9780306406157&format=json&jscmd=data";
+    e.fake.on(isbn, &json!({ "ISBN:9780306406157": { "title": "Maps of Synthetic Valleys", "authors": [{ "name": "Ann Hill" }], "publish_date": "2001" } }).to_string(), isbn);
+    for (name, page, info, doi, title) in [
+        ("a.pdf", "Political efficacy revisited\nJane Doe", ("Subject", "arXiv:2101.00001v2 [cs.CY]"), Some(DOI), TITLE),
+        ("b.pdf", "Maps of Synthetic Valleys\nAnn Hill", ("Subject", "ISBN 978-0-306-40615-7"), None, "Maps of Synthetic Valleys"),
+    ] {
+        *e.page.lock().unwrap() = page.into();
+        let uid = e.add(&[&e.pdf_info(name, &[name], &[info])]);
+        e.drain();
+        let id = e.row(&uid[0]).item_id.unwrap();
+        assert_eq!((e.field(id, "DOI").as_deref(), e.item(id).title.as_deref()), (doi, Some(title)), "{name}");
+    }
+    // 对不上的不认
+    for (name, info) in [("c.pdf", "Reply to arXiv:2101.00001"), ("d.pdf", "ISBN 978-0-306-40615-7")] {
+        *e.page.lock().unwrap() = "Something Else Entirely\nBo Lake".into();
+        *e.reply.lock().unwrap() = Some(model_json("Something Else Entirely"));
+        let uid = e.add(&[&e.pdf_info(name, &[name], &[("Subject", info)])]);
+        e.drain();
+        let mut j = job_of_uid(&e, &uid[0]);
+        assert_eq!((j.found.doi.take(), j.found.arxiv.take(), j.found.isbn.take()), (None, None, None), "{name}");
+    }
+}
+
+/// 自带的 DOI 是整本期刊的、又没写刊名：页眉上印着刊名也不收
+#[test]
+fn a_journal_doi_is_refused_even_when_its_name_is_on_the_page() {
+    let e = env("intake-xmp-journal-doi");
+    e.lookups(true);
+    e.fake.on(&net::doi_url(JOURNAL_DOI), &journal_csl(), CROSSREF_FINAL);
+    e.no_crossref("A Study of Quiet Valleys");
+    *e.embedded.lock().unwrap() = embedded::Raw { title: xmp("A Study of Quiet Valleys"), creators: vec![("Ann Hill".into(), embedded::From::Xmp)], doi: xmp(JOURNAL_DOI), date: xmp("2019"), ..Default::default() };
+    *e.page.lock().unwrap() = format!("Journal of Synthetic Studies 36(2)\nA Study of Quiet Valleys\nhttps://doi.org/{JOURNAL_DOI}");
+    let uid = e.add(&[&e.pdf("a.pdf", &["A Study of Quiet Valleys"])]);
+    e.drain();
+    let id = e.row(&uid[0]).item_id.unwrap();
+    assert_eq!(e.field(id, "DOI"), None);
+    assert_eq!(e.item(id).title.as_deref(), Some("A Study of Quiet Valleys"));
+}
+
+/// 题名太短：正文里碰上一个词不算，独占一行才算
+#[test]
+fn a_short_title_must_stand_on_its_own_line() {
+    let found = |t: &str| Got { fields: BTreeMap::from([("title".to_string(), t.to_string())]), ..Default::default() };
+    let hint = embedded::Hint::default();
+    for (t, page, ok) in [
+        ("AI", "A discussion of AI methods", false),
+        ("Power", "The balance of power in valleys\n1 Lukes, Power, doi:10.5555/x", false),
+        ("1984", "1984\nGeorge Orwell", true),
+        ("Power", "POWER1\nSteven Lukes", true),
+        ("Nationalism", "On nationalism and its critics", false),
+        ("Leviathan", "Leviathan\nThomas Hobbes", true),
+        ("论自由", "本文讨论论自由与秩序", false),
+        ("论自由", "论自由\n密尔", true),
+        ("On Liberty", "On Liberty\nJ. S. Mill", true),
+        ("论公民不服从的界限", "论公民不服从\n的界限", true),
+        ("", "Anything", false),
+    ] {
+        assert_eq!(hint.fits(page, &found(t)), ok, "{t} / {page}");
+        assert_eq!(printed(page, t), ok, "{t} / {page}");
+    }
+    let own = embedded::Hint { title: Some("Power".into()), ..Default::default() };
+    assert!(own.fits("", &found("Power")), "和自带的题名一样的照认");
+}
+
+/// XMP 里是软件填的：洗掉以后看文档信息
+#[test]
+fn junk_in_xmp_does_not_hide_the_document_info() {
+    let info = |title: &str, author: &str| {
+        let pdf = crate::fixtures::text_pdf_with(&["x"], &[("Title", title), ("Author", author)]);
+        embedded::Info::of(&engine_pdf::Document::from_bytes(&pdf).unwrap().info())
+    };
+    let raw = |title: &str, author: &str| embedded::Raw { title: xmp(title), creators: vec![(author.into(), embedded::From::Xmp)], ..Default::default() };
+    let (got, hint) = embedded::clean(raw("untitled", "Administrator"), info("Quiet Valleys", "Ann Hill; Bo Lake"), "a");
+    assert_eq!(got.fields.get("title").map(String::as_str), Some("Quiet Valleys"));
+    assert_eq!(hint.title.as_deref(), Some("Quiet Valleys"));
+    assert_eq!(got.creators.iter().filter_map(|c| c.family.as_deref()).collect::<Vec<_>>(), ["Hill", "Lake"]);
+    // XMP 里好的不动
+    let (got, _) = embedded::clean(raw("Loud Hills", "Cy Dale"), info("Quiet Valleys", "Ann Hill"), "a");
+    assert_eq!((got.fields["title"].as_str(), got.creators.len(), got.creators[0].family.as_deref()), ("Loud Hills", 1, Some("Dale")));
+    // 题名都不能用：文档信息里的作者也不要
+    let (got, _) = embedded::clean(raw("untitled", "Administrator"), info("Microsoft Word - x.docx", "Ann Hill"), "a");
+    assert!(got.creators.is_empty() && got.fields.is_empty(), "{got:?}");
+}
+
 #[test]
 fn a_whole_journal_doi_is_not_the_article() {
     let journal = Got { fields: BTreeMap::from([("title".to_string(), "Journal of Synthetic Studies".to_string())]), ..Default::default() };
@@ -2663,7 +2839,7 @@ fn a_whole_journal_doi_is_not_the_article() {
 
 #[test]
 fn junk_in_embedded_metadata_is_dropped() {
-    let title = |t: &str, stem: &str| embedded::clean(embedded::Raw { title: xmp(t), ..Default::default() }, stem).0.fields.get("title").cloned();
+    let title = |t: &str, stem: &str| embedded::clean(embedded::Raw { title: xmp(t), ..Default::default() }, embedded::Info::default(), stem).0.fields.get("title").cloned();
     for (t, stem) in [("Microsoft Word - 终稿.docx", "a"), ("untitled", "a"), ("ms_final", "b"), ("chapter3", "x"), ("Leviathan", "leviathan"), ("PowerPoint 演示文稿", "a"), ("Template", "a"), ("CNKI", "a"), ("论文.pdf", "a")] {
         assert_eq!(title(t, stem), None, "{t}");
     }
@@ -2676,9 +2852,9 @@ fn junk_in_embedded_metadata_is_dropped() {
         date: Some(("2020-01-02".into(), from)),
         ..Default::default()
     };
-    let (got, _) = embedded::clean(raw(embedded::From::Xmp), "a");
+    let (got, _) = embedded::clean(raw(embedded::From::Xmp), embedded::Info::default(), "a");
     assert_eq!(got.creators.len(), 2, "{:?}", got.creators);
     assert_eq!(got.fields.get("date").map(String::as_str), Some("2020-01-02"));
-    let (got, _) = embedded::clean(raw(embedded::From::Info), "a");
+    let (got, _) = embedded::clean(raw(embedded::From::Info), embedded::Info::default(), "a");
     assert!(got.creators.is_empty() && got.fields.is_empty(), "文档信息：题名不能用时作者也不要，日期是做 PDF 的那天：{got:?}");
 }

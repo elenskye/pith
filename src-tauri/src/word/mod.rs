@@ -43,8 +43,8 @@ use crate::{AppState, common, paths, text};
 pub struct WordState {
     pub hub: render::Hub,
     pub picker: picker::Picker,
-    /// 从 Word 排好、等宏来请求打开的副本
-    formatted: Mutex<Option<std::path::PathBuf>>,
+    /// 从 Word 排好、写好，等宏来请求打开的副本：一次性编号 → 副本
+    formatted: Mutex<BTreeMap<String, std::path::PathBuf>>,
     service: Mutex<Option<service::Service>>,
     service_error: Mutex<Option<String>>,
 }
@@ -134,12 +134,21 @@ impl bridge::Host for AppHost<'_> {
     }
     fn format(&self, spec: &str, path: &str) -> Result<String, String> {
         let (text, copy) = format::run(&self.app.state::<AppState>().studio(), &self.data_dir(), &crate::project::home(), spec, path)?;
-        *self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()) = Some(copy);
+        // Format 的宏还不带编号：空的那个就是它
+        self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()).insert(String::new(), copy);
         Ok(text)
     }
-    fn open_formatted(&self) -> Result<(), String> {
-        let copy = self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()).take();
-        copy.map_or(Ok(()), |p| format::open(&p))
+    fn document(&self, full_name: &str) -> Result<std::path::PathBuf, format::Unusable> {
+        format::document(&self.app.state::<AppState>().studio().root, &self.data_dir(), &crate::project::home(), full_name)
+    }
+    fn hold(&self, copy: std::path::PathBuf) -> String {
+        let id = bridge::Host::new_id(self);
+        self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), copy);
+        id
+    }
+    fn open_formatted(&self, id: &str) -> Result<(), String> {
+        let copy = self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        format::open(&copy.ok_or("Pith could not open the new copy in Word. Open it in Finder.")?)
     }
     fn show(&self) {
         show_main(self.app);
@@ -152,9 +161,6 @@ impl bridge::Host for AppHost<'_> {
     }
     fn trashed(&self, uids: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
         self.app.state::<AppState>().with_db(|c| csl::trashed(c, uids))
-    }
-    fn open_in_word(&self, path: &Path) -> bool {
-        format::open(path).is_ok()
     }
 }
 

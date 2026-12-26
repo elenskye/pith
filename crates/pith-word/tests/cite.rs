@@ -243,7 +243,7 @@ fn empty_documents_get_the_placeholder_bibliography() {
     assert_eq!(runs_text(&plan.bibliography.paragraphs()[0]), EMPTY_BIBLIOGRAPHY);
     assert_eq!(plan.bibliography.hanging_indent_pt, 0.0);
     assert_eq!(d.citations().len(), 4);
-    assert!(store::looks_like_store(&store::serialize(&s)));
+    assert!(store::is_store(&store::serialize(&s)));
 }
 
 // ---------- Zotero 转换（Word 外） ----------
@@ -800,6 +800,88 @@ fn final_copy_drops_leftover_data_parts() {
     pkg.set("customXml/_rels/item9.xml.rels", pkg.get_str("customXml/_rels/item1.xml.rels").unwrap().replace("itemProps1", "itemProps9").into_bytes());
     let after = Package::read(&flatten(&pkg.write().unwrap()).unwrap()).unwrap();
     assert_eq!(after.names().into_iter().filter(|n| n.starts_with("customXml/")).collect::<Vec<_>>(), ["customXml/item5.xml"]);
+}
+
+/// 别家的部件里提到 Pith 的命名空间：不是我们的数据，留着；没有主人的 Pith 属性部件去掉
+#[test]
+fn final_copy_knows_its_own_data_by_the_root_element() {
+    let mut pkg = Package::read(&everywhere()).unwrap();
+    let broken = format!("<note>{STORE_NS}");
+    pkg.set("customXml/item8.xml", broken.clone().into_bytes());
+    let notes = format!(r#"<x:notes xmlns:x="urn:other" about="{STORE_NS}"><x:citations/></x:notes>"#);
+    let props = pkg.get_str("customXml/itemProps1.xml").unwrap();
+    pkg.set("customXml/item6.xml", notes.clone().into_bytes());
+    // 别家的部件用的属性部件，里面恰好也写着我们的命名空间
+    pkg.set("customXml/itemProps6.xml", props.clone().into_bytes());
+    pkg.set("customXml/_rels/item6.xml.rels", pkg.get_str("customXml/_rels/item1.xml.rels").unwrap().replace("itemProps1", "itemProps6").into_bytes());
+    pkg.set("customXml/itemProps7.xml", props.clone().into_bytes());
+    let after = Package::read(&flatten(&pkg.write().unwrap()).unwrap()).unwrap();
+    assert_eq!(after.names().into_iter().filter(|n| n.starts_with("customXml/")).collect::<Vec<_>>(), ["customXml/item5.xml", "customXml/item8.xml", "customXml/item6.xml", "customXml/itemProps6.xml", "customXml/_rels/item6.xml.rels"]);
+    assert_eq!(after.get_str("customXml/item6.xml").unwrap(), notes);
+    assert_eq!(after.get_str("customXml/item8.xml").unwrap(), broken);
+    assert_eq!(flatten(&after.write().unwrap()), Err(FlattenError::NoPith));
+    // 只剩一个孤立的属性部件也清得掉
+    let mut left = after.clone();
+    left.set("customXml/itemProps8.xml", props.into_bytes());
+    assert!(Package::read(&flatten(&left.write().unwrap()).unwrap()).unwrap().get("customXml/itemProps8.xml").is_none());
+    // 刷新也不把别家的当成数据
+    assert!(docx::read_store(&after).is_none());
+}
+
+/// Windows 的 Word 把数据部件存成 UTF-16：读得到、刷新得了、去得掉
+#[test]
+fn data_parts_in_utf16_are_ours_too() {
+    let wide = |s: &str| {
+        let s = s.replace("UTF-8", "UTF-16");
+        [0xFEFFu16].into_iter().chain(s.encode_utf16()).flat_map(u16::to_le_bytes).collect::<Vec<u8>>()
+    };
+    let mut pkg = Package::read(&everywhere()).unwrap();
+    let store = docx::read_store(&pkg).unwrap().unwrap();
+    for part in ["customXml/item1.xml", "customXml/itemProps1.xml"] {
+        let text = pkg.get_str(part).unwrap();
+        pkg.set(part, wide(&text));
+    }
+    assert_eq!(docx::read_store(&pkg).unwrap().unwrap(), store);
+    let bytes = pkg.write().unwrap();
+    let after = Package::read(&flatten(&bytes).unwrap()).unwrap();
+    assert_eq!(after.names().into_iter().filter(|n| n.starts_with("customXml/")).collect::<Vec<_>>(), ["customXml/item5.xml"]);
+    let (out, _) = refreshed(&bytes);
+    let out = Package::read(&out).unwrap();
+    assert_eq!(out.names().into_iter().filter(|n| n.starts_with("customXml/item") && !n.contains("Props")).count(), 2, "写回原来那份，不另加");
+    let plain = Package::read(&refreshed(&everywhere()).0).unwrap();
+    assert_eq!(docx::read_store(&out).unwrap().unwrap(), docx::read_store(&plain).unwrap().unwrap(), "和 UTF-8 的刷新出来一样");
+}
+
+/// Word 真会写出来的结构：文本框的两个分支、修订里外的控件、跨过控件边界的书签
+#[test]
+fn final_copy_handles_what_word_writes() {
+    const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    let boxed = |n| format!("<w:txbxContent><w:p>{}</w:p></w:txbxContent>", fixture::cite("seed-a", n));
+    let shape = format!(
+        r#"<w:p><w:r><mc:AlternateContent xmlns:mc="{MC}"><mc:Choice Requires="wps"><w:drawing><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:txbx>{}</wps:txbx></wps:wsp></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox>{}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"#,
+        boxed(81),
+        boxed(81)
+    );
+    let mark = |kind: &str, id: u32, inner: &str| format!(r#"<w:{kind} w:id="{id}" w:author="Someone" w:date="2026-11-01T00:00:00Z">{inner}</w:{kind}>"#);
+    // 整处引文是修订插入的；引文里面的字改过
+    let inserted = mark("ins", 90, &fixture::cite("seed-b", 82));
+    let inner = mark("del", 91, "<w:r><w:delText>[旧]</w:delText></w:r>") + &mark("ins", 92, "<w:r><w:t>[新]</w:t></w:r>");
+    let edited = fixture::cite("seed-c", 83).replace("</w:sdtContent>", &format!("{inner}</w:sdtContent>"));
+    // 书签从引文里开始、到引文外结束，另一个反过来
+    let marked = format!(
+        r#"<w:bookmarkStart w:id="95" w:name="into"/>{}<w:bookmarkEnd w:id="96"/>"#,
+        fixture::cite("seed-d", 84).replace("</w:sdtContent>", r#"<w:bookmarkEnd w:id="95"/><w:bookmarkStart w:id="96" w:name="out"/></w:sdtContent>"#)
+    );
+    let src = with_doc_xml(&fixture::seed("apa", true), |x| x.replace("<w:sectPr>", &format!("{shape}<w:p>{inserted}{edited}{marked}</w:p><w:sectPr>")));
+    let (a, b) = (Package::read(&src).unwrap().get_str(docx::DOCUMENT).unwrap(), Package::read(&flatten(&src).unwrap()).unwrap().get_str(docx::DOCUMENT).unwrap());
+    assert!(a.matches("pith:cite:seed-a").count() >= 2 && !b.contains("pith:") && !b.contains("<w:sdt>"));
+    assert_eq!(paragraphs(&a), paragraphs(&b));
+    for tag in ["<mc:Choice", "<mc:Fallback", "<w:txbxContent>", "<w:ins ", "<w:del ", "<w:delText", "<w:bookmarkStart", "<w:bookmarkEnd"] {
+        assert_eq!(a.matches(tag).count(), b.matches(tag).count(), "{tag}");
+        assert!(b.contains(tag), "{tag}");
+    }
+    let order = ["w:name=\"into\"", "<w:bookmarkEnd w:id=\"95\"", "w:name=\"out\"", "<w:bookmarkEnd w:id=\"96\""].map(|t| b.find(t).unwrap_or_else(|| panic!("{t}")));
+    assert!(order.is_sorted(), "书签的头尾次序没变");
 }
 
 #[test]

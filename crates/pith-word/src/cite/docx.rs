@@ -297,7 +297,7 @@ fn store_parts(pkg: &Package) -> Vec<(String, u32, String)> {
         .into_iter()
         .filter_map(|n| n.strip_prefix("customXml/item").and_then(|r| r.strip_suffix(".xml")).and_then(|d| d.parse::<u32>().ok()).map(|i| (i, n)))
         .filter_map(|(i, n)| {
-            let text = pkg.get_str(n).ok().filter(|s| store::looks_like_store(s))?;
+            let text = store::part_text(pkg, n).filter(|s| store::is_store(s))?;
             Some((store::parse(&text).map(|s| s.updated).unwrap_or_default(), i, n.to_string()))
         })
         .collect()
@@ -310,7 +310,7 @@ fn store_part(pkg: &Package) -> Option<String> {
 }
 
 pub fn read_store(pkg: &Package) -> Option<Result<DocStore, StoreError>> {
-    store_part(pkg).map(|p| store::parse(&pkg.get_str(&p).unwrap_or_default()))
+    store_part(pkg).map(|p| store::parse(&store::part_text(pkg, &p).unwrap_or_default()))
 }
 
 fn guid_from(seed: &str) -> String {

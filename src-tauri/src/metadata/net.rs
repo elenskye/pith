@@ -191,7 +191,9 @@ fn lookup_doi(http: &dyn Http, pacer: &mut Pacer, doi: &str) -> Result<Outcome, 
     if !r.body.trim_start().starts_with('{') {
         return Ok(Outcome::NotFound(format!("{source} 没有给出可读的元数据")));
     }
-    let body = crossref_types(&r.body);
+    let Some(body) = crossref_types(&r.body) else {
+        return Ok(Outcome::NotFound("这个 DOI 是整本期刊或整套丛书的，不是一篇文献".into()));
+    };
     let parsed = formats::parse(Format::CslJson, &body).map_err(|e| NetError::Other(format!("{source} 的返回看不懂：{e}")))?;
     match parsed.records.into_iter().next() {
         Some(rec) => Ok(Outcome::Found(from_csl(rec, &source))),
@@ -200,10 +202,12 @@ fn lookup_doi(http: &dyn Http, pacer: &mut Pacer, doi: &str) -> Result<Outcome, 
 }
 
 /// Crossref 的内容协商返回的 type 是它自己的类型名（journal-article、book-chapter……），不是 CSL 的；先换成 CSL 的再解析
-fn crossref_types(body: &str) -> String {
-    let Ok(mut v) = serde_json::from_str::<Value>(body) else { return body.to_string() };
+fn crossref_types(body: &str) -> Option<String> {
+    let Ok(mut v) = serde_json::from_str::<Value>(body) else { return Some(body.to_string()) };
     if let Some(t) = v.get("type").and_then(Value::as_str) {
         let csl = match t {
+            // 整刊、卷期和整套丛书的题名常出现在页眉，不能拿来认文章
+            "journal" | "journal-volume" | "journal-issue" | "book-series" | "proceedings-series" | "report-series" | "standard-series" => return None,
             "journal-article" => "article-journal",
             "book-chapter" | "book-section" | "book-part" => "chapter",
             "proceedings-article" => "paper-conference",
@@ -219,7 +223,7 @@ fn crossref_types(body: &str) -> String {
         };
         v["type"] = Value::String(csl.to_string());
     }
-    v.to_string()
+    Some(v.to_string())
 }
 
 /// 跳转后的地址 → 登记机构

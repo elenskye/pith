@@ -124,29 +124,17 @@ pub fn recognize(deps: &Deps, j: &mut Job) -> Result<(), String> {
                 engine_pdf::Error::Locked | engine_pdf::Error::WrongPassword => "PDF 加了打开密码，读不了。".to_string(),
                 e => format!("打不开这个 PDF：{e}"),
             })?;
-            let info = doc.info();
+            let info = embedded::Info::of(&doc.info());
             drop(doc);
             let page = (deps.read_pages)(&path);
-            // 文件名、PDF 属性里的信得过；前两页的字里的只当候选（脚注、参考文献里引的别人的也长这样）
-            let mut hay = vec![j.label.clone()];
-            hay.extend(info.title.clone());
-            hay.extend(info.subject.clone());
-            hay.extend(info.keywords.clone());
-            let (doi, arxiv, isbn) = ids_in(&hay.join("\n"));
+            // 文件名里的信得过；前两页的字、PDF 属性里的只当候选（脚注里引的别人的也长这样，属性里常写整本期刊的 DOI）
+            let (doi, arxiv, isbn) = ids_in(&j.label);
             j.found.doi = j.found.doi.take().or(doi);
             j.found.arxiv = j.found.arxiv.take().or(arxiv).or_else(|| arxiv_id(&j.stem()));
             j.found.isbn = j.found.isbn.take().or(isbn);
             let (doi, arxiv, isbn) = ids_in(&page);
             j.found.page_ids = Ids { doi, arxiv, isbn };
-            // PDF 自带的题录：XMP 里没有的看文档信息
-            let mut raw = (deps.read_embedded)(&path);
-            if raw.title.is_none() {
-                raw.title = info.title.clone().map(|t| (t, embedded::From::Info));
-            }
-            if raw.creators.is_empty() {
-                raw.creators = info.author.iter().flat_map(|a| a.split([';', '；', '、'])).map(|a| (a.to_string(), embedded::From::Info)).collect();
-            }
-            let (file, hint) = embedded::clean(raw, &j.stem());
+            let (file, hint) = embedded::clean((deps.read_embedded)(&path), info, &j.stem());
             j.found.file = Some(file);
             j.found.embedded = hint;
             j.found.page = page.chars().take(PAGE_CHARS).collect();
