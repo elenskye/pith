@@ -1295,7 +1295,8 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-core"
-version = "1.7.1"
+version = "1.7.2"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.2#a9a85a5d3415f236887d3d015da60a54da8697cd"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1312,7 +1313,8 @@ dependencies = [
 
 [[package]]
 name = "engine-excel"
-version = "1.7.1"
+version = "1.7.2"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.2#a9a85a5d3415f236887d3d015da60a54da8697cd"
 dependencies = [
  "calamine",
  "encoding_rs",
@@ -1328,7 +1330,8 @@ dependencies = [
 
 [[package]]
 name = "engine-image"
-version = "1.7.1"
+version = "1.7.2"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.2#a9a85a5d3415f236887d3d015da60a54da8697cd"
 dependencies = [
  "engine-core",
  "flate2",
@@ -1347,7 +1350,8 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "1.7.1"
+version = "1.7.2"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.2#a9a85a5d3415f236887d3d015da60a54da8697cd"
 dependencies = [
  "engine-core",
  "engine-image",
@@ -1370,7 +1374,8 @@ dependencies = [
 
 [[package]]
 name = "engine-ppt"
-version = "1.7.1"
+version = "1.7.2"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.2#a9a85a5d3415f236887d3d015da60a54da8697cd"
 dependencies = [
  "engine-core",
  "engine-excel",
@@ -1386,7 +1391,8 @@ dependencies = [
 
 [[package]]
 name = "engine-txt"
-version = "1.7.1"
+version = "1.7.2"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.2#a9a85a5d3415f236887d3d015da60a54da8697cd"
 dependencies = [
  "encoding_rs",
  "engine-core",
@@ -1398,7 +1404,8 @@ dependencies = [
 
 [[package]]
 name = "engine-web"
-version = "1.7.1"
+version = "1.7.2"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.2#a9a85a5d3415f236887d3d015da60a54da8697cd"
 dependencies = [
  "chardetng",
  "dom_query",
@@ -1416,7 +1423,8 @@ dependencies = [
 
 [[package]]
 name = "engine-word"
-version = "1.7.1"
+version = "1.7.2"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.2#a9a85a5d3415f236887d3d015da60a54da8697cd"
 dependencies = [
  "engine-core",
  "engine-image",

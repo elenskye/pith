@@ -61,7 +61,12 @@ fn tool_snapshots_and_budgets() {
             for name in &tools {
                 assert_eq!(specs.iter().any(|s| s["name"] == *name), vision || name != "image_crop", "{name}");
             }
-            assert!(specs.iter().all(|s| s["name"] == "load_tools" || weight(s) <= 500));
+            // 单件预算照引擎的 tool-spec：常驻的 500，随附件带上的是按需的，1000
+            for s in &specs {
+                let name = s["name"].as_str().unwrap();
+                let max = if tools.iter().any(|t| t == name) { 1000 } else { 500 };
+                assert!(name == "load_tools" || weight(s) <= max, "{name} 单件超预算：{}", weight(s));
+            }
         }
     }
     let project = Toolbox::for_chat_with(engine.clone(), true);

@@ -3,6 +3,9 @@ use engine_ppt::{Document, Open, readback};
 
 use super::{record::{self, Base, Record, Version}, *};
 
+/// 引擎现在的指纹前缀；存着的旧前缀拿留底重算，不换字符串
+const PREFIX: &str = "ppt2:";
+
 pub(super) fn document(bytes: &[u8], cancel: &Cancel) -> Result<Document, Rejected> {
     let doc = Document::open(bytes, &Open { cancel: Some(cancel.clone()), ..Default::default() })
         .map_err(|e| Rejected::Refused(format!("{e}。在 PowerPoint 里修好存一遍，或另起一份新稿。")))?;
@@ -59,7 +62,7 @@ pub(super) fn original(
             return Err(Rejected::Failed(format!("v{version} 的留底已变。")));
         }
         if let Some(v) = record.get_mut(version) {
-            if !v.fingerprint.starts_with("ppt1:") { v.fingerprint = fingerprint(&original, cancel)?; }
+            if !v.fingerprint.starts_with(PREFIX) { v.fingerprint = fingerprint(&original, cancel)?; }
             if v.adopted { notices.push(format!("v{version} 没有留底，比不出站主改过什么，先告诉站主")); }
         } else { record.upsert(Version::from_bytes(version, &file, &original, cancel)?); }
         return Ok((original, notices));
@@ -88,7 +91,7 @@ pub(super) fn original(
                 }
                 None => Version::from_bytes(version, &file, &original, cancel)?,
             };
-            if !v.fingerprint.starts_with("ppt1:") { v.fingerprint = fingerprint(&original, cancel)?; }
+            if !v.fingerprint.starts_with(PREFIX) { v.fingerprint = fingerprint(&original, cancel)?; }
             v.file = file.clone();
             v.pristine_from = Some(lower);
             record.upsert(v);

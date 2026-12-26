@@ -1316,7 +1316,7 @@
     }
   },
   {
-    "description": "按原文件物理页读取文字和页图。图、公式、扫描页可看图片，或打开本机 OCR。要精确找一句话用 pdf_find。",
+    "description": "按原文件物理页读取文字和页图，合并可辨的知网叠印圈码。图、公式、扫描页可看图片，或打开本机 OCR。要精确找一句话用 pdf_find。",
     "name": "pdf_read",
     "parameters": {
       "properties": {
@@ -1379,6 +1379,10 @@
           "maxItems": 20,
           "type": "array"
         },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
+        },
         "start_page": {
           "default": 1,
           "description": "省略 pages 时，从这页起读最多 5 页。",
@@ -1430,7 +1434,7 @@
     }
   },
   {
-    "description": "指定物理页用 Vision 识别印刷文字，适合扫描图。公式、表格结构需要 Mathpix 时，先取得用户同意。",
+    "description": "指定物理页用 Vision 识别印刷文字，适合扫描图；要表格的行列加 tables。公式要用 Mathpix，先取得用户同意。",
     "name": "pdf_ocr",
     "parameters": {
       "properties": {
@@ -1460,6 +1464,11 @@
           },
           "maxItems": 20,
           "type": "array"
+        },
+        "tables": {
+          "default": false,
+          "description": "把页上的表格认成行列，写成 Markdown 表。",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1489,6 +1498,10 @@
           "description": "从第几个条目接着取，第一条为 0。",
           "minimum": 0,
           "type": "integer"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
         }
       },
       "required": [
@@ -1522,6 +1535,10 @@
           "description": "原文件的物理页码，从 1 起。",
           "minimum": 1,
           "type": "integer"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
         }
       },
       "required": [
@@ -1551,6 +1568,10 @@
           "description": "从第几个条目接着取，第一条为 0。",
           "minimum": 0,
           "type": "integer"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
         }
       },
       "required": [
@@ -1584,6 +1605,10 @@
           "description": "原文件的物理页码，从 1 起。",
           "minimum": 1,
           "type": "integer"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
         }
       },
       "required": [
@@ -2258,7 +2283,7 @@
     }
   },
   {
-    "description": "找一个词或一句话，支持简繁、全角半角、连字和换行断词。整句在搜索范围内没有命中时，按同一页内共现的词查找。",
+    "description": "找一个词或一句话，支持简繁、全角半角、连字、知网叠印圈码和换行断词。整句在搜索范围内没有命中时，按同一页内共现的词查找。",
     "name": "pdf_find",
     "parameters": {
       "properties": {
@@ -2378,6 +2403,10 @@
           "description": "从正文的第几个字接着取（上一次结果里给的）",
           "minimum": 0,
           "type": "integer"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
         },
         "url": {
           "description": "这份网页原来的网址，用来把相对链接补成绝对网址",
@@ -2508,6 +2537,10 @@
           "description": "先在本机用 WebKit 离屏渲染再取正文（只在 Mac 上有）",
           "type": "boolean"
         },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
+        },
         "url": {
           "description": "要读的完整 http(s) 网址；和 urls 二选一",
           "type": "string"
@@ -2574,6 +2607,10 @@
           },
           "maxItems": 5,
           "type": "array"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
         },
         "view": {
           "default": "marked",
@@ -2687,6 +2724,15 @@
           "description": "中性文档 JSON（和 markdown 二选一），能写图、书签、跳转、目录",
           "type": "object"
         },
+        "lang": {
+          "default": "zh",
+          "description": "引擎添的字（目录标题、出处）用中文还是英文",
+          "enum": [
+            "zh",
+            "en"
+          ],
+          "type": "string"
+        },
         "look": {
           "description": "样子：字体、颜色、字号、行距、页面、页眉、页码、目录，都可不写",
           "type": "object"
@@ -2697,6 +2743,13 @@
         },
         "name": {
           "description": "交回的文件名（默认用标题；没有标题叫「文档.docx」）",
+          "type": "string"
+        },
+        "number_mode": {
+          "description": "seq 把独立公式的正整数编号写成域，省略写普通字",
+          "enum": [
+            "seq"
+          ],
           "type": "string"
         },
         "save_as": {
@@ -2724,7 +2777,7 @@
     }
   },
   {
-    "description": "把 Word 文档（.docx）里的几段改成新文字，只改不同的字、格式原样，交回新文件。先用 word_read 拿段落编号和写法。",
+    "description": "把 Word 文档（.docx）里的几段改成新文字，可移动段落或整个标题节，交回新文件。先用 word_read 拿段落编号和写法。",
     "name": "word_edit",
     "parameters": {
       "properties": {
@@ -2806,6 +2859,47 @@
         "file": {
           "description": "要改的 .docx 的路径",
           "type": "string"
+        },
+        "moves": {
+          "description": "原段号，edits 可空。end_para 含末段，subtree 整节。before、after 选一个。",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "before": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "end_para": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "para": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "starts_with": {
+                "type": "string"
+              },
+              "subtree": {
+                "type": "boolean"
+              },
+              "target_starts_with": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "para",
+              "starts_with",
+              "target_starts_with"
+            ],
+            "type": "object"
+          },
+          "maxItems": 500,
+          "type": "array"
         },
         "name": {
           "description": "交回的文件名（默认和原文件同名）",
@@ -3116,6 +3210,10 @@
         "paras": {
           "description": "只列这几段正文里的公式，如 \"35\"、\"10-200\"、\"100-\"",
           "type": "string"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
         }
       },
       "required": [
@@ -3170,6 +3268,13 @@
               },
               "number": {
                 "description": "编号如「（3.2）」；insert 可写 auto 接着前一个编",
+                "type": "string"
+              },
+              "number_mode": {
+                "description": "seq 写域，改号沿用原序列",
+                "enum": [
+                  "seq"
+                ],
                 "type": "string"
               },
               "occurrence": {
@@ -3258,6 +3363,26 @@
                 "description": "resolve：true 标已解决，false 重新打开",
                 "type": "boolean"
               },
+              "id": {
+                "description": "旧请求的注 id，仅用于拒绝注内批注",
+                "type": "integer"
+              },
+              "in": {
+                "description": "add 只批正文，请省略。脚注、尾注、页眉页脚报 not_editable",
+                "enum": [
+                  "body",
+                  "footnote",
+                  "endnote",
+                  "header",
+                  "footer"
+                ],
+                "type": "string"
+              },
+              "note": {
+                "description": "旧请求的注号，仅用于拒绝注内批注",
+                "minimum": 1,
+                "type": "integer"
+              },
               "occurrence": {
                 "default": 1,
                 "description": "add：quote 在段里出现几次时，第几处",
@@ -3274,7 +3399,7 @@
                 "type": "string"
               },
               "para": {
-                "description": "add：正文段落编号，照 word_read",
+                "description": "add：段落编号，照 word_read",
                 "minimum": 1,
                 "type": "integer"
               },
@@ -3498,6 +3623,11 @@
         "save_as": {
           "description": "新文件另存路径",
           "type": "string"
+        },
+        "track_formats": {
+          "default": false,
+          "description": "把对齐的字和段的直接格式差别写成修订",
+          "type": "boolean"
         }
       },
       "required": [
@@ -3589,29 +3719,29 @@
           "items": {
             "properties": {
               "after_col": {
-                "description": "加在第几列后，0 最左",
+                "description": "在第几列后，0 最左",
                 "minimum": 0,
                 "type": "integer"
               },
               "after_row": {
-                "description": "加在第几行后，0 最前",
+                "description": "在第几行后，0 最前",
                 "minimum": 0,
                 "type": "integer"
               },
               "caption": {
-                "description": "表题正文，不含编号",
+                "description": "表题，不含编号",
                 "type": "string"
               },
               "caption_style": {
-                "description": "题注段落样式",
+                "description": "题注样式",
                 "type": "string"
               },
               "cells": {
-                "description": "set_cells：要改的格子",
+                "description": "要改的格子",
                 "items": {
                   "properties": {
                     "col": {
-                      "description": "行内格号（横向合并算一格）",
+                      "description": "行内第几格",
                       "minimum": 1,
                       "type": "integer"
                     },
@@ -3639,17 +3769,47 @@
                 "type": "array"
               },
               "head": {
-                "description": "重复表头一行",
+                "description": "表头一行",
                 "items": {
                   "type": "string"
                 },
                 "maxItems": 63,
                 "type": "array"
               },
+              "id": {
+                "description": "注的 id",
+                "type": "integer"
+              },
+              "in": {
+                "default": "body",
+                "description": "所在容器",
+                "enum": [
+                  "body",
+                  "footnote",
+                  "endnote",
+                  "header",
+                  "footer"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "description": "页眉页脚类型",
+                "enum": [
+                  "default",
+                  "first",
+                  "even"
+                ],
+                "type": "string"
+              },
               "look": {
                 "default": "three_line",
                 "description": "three_line、grid、plain 或已有表格样式",
                 "type": "string"
+              },
+              "note": {
+                "description": "第几条注",
+                "minimum": 1,
+                "type": "integer"
               },
               "op": {
                 "enum": [
@@ -3679,6 +3839,11 @@
                 },
                 "maxItems": 1000,
                 "type": "array"
+              },
+              "section": {
+                "description": "页眉页脚的节",
+                "minimum": 1,
+                "type": "integer"
               },
               "starts_with": {
                 "description": "必填段首原文；空段写空串",
@@ -3747,21 +3912,21 @@
     }
   },
   {
-    "description": "换掉、插入、删掉 Word 文档里的图片，交回新文件。先用 word_outline 看有哪些图片（「图片 N」的 N 就是 image；用户说的「图 3」是题注号，按图题对上「图片 N」）和段落编号。",
+    "description": "换掉、插入、删掉 Word 文档里的图片，交回新文件。先用 word_outline 看有哪些图片（「图片 N」的 N 就是 image；用户说的「图 3」是题注号，按图题对上）和段落编号。",
     "name": "word_image",
     "parameters": {
       "properties": {
         "check_only": {
           "default": false,
-          "description": "只预览：照样生成并核对，不交文件",
+          "description": "只预览，不交文件",
           "type": "boolean"
         },
         "file": {
-          "description": "要改的 .docx 的路径",
+          "description": ".docx 路径",
           "type": "string"
         },
         "name": {
-          "description": "新文件的名字，不给和原文件同名",
+          "description": "新文件名，默认同原文件",
           "type": "string"
         },
         "ops": {
@@ -3790,8 +3955,83 @@
                 ],
                 "type": "string"
               },
+              "float": {
+                "additionalProperties": false,
+                "description": "insert 浮动图，偏移单位厘米，可为负，不和 caption 同用。",
+                "properties": {
+                  "wrap": {
+                    "enum": [
+                      "square",
+                      "top_bottom",
+                      "behind",
+                      "front"
+                    ],
+                    "type": "string"
+                  },
+                  "x_cm": {
+                    "type": "number"
+                  },
+                  "x_from": {
+                    "enum": [
+                      "page",
+                      "margin",
+                      "column"
+                    ],
+                    "type": "string"
+                  },
+                  "y_cm": {
+                    "type": "number"
+                  },
+                  "y_from": {
+                    "enum": [
+                      "page",
+                      "margin",
+                      "paragraph"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "wrap",
+                  "x_from",
+                  "y_from",
+                  "x_cm",
+                  "y_cm"
+                ],
+                "type": "object"
+              },
+              "id": {
+                "description": "注的 id",
+                "type": "integer"
+              },
               "image": {
                 "description": "replace、delete：word_outline 列的「图片 N」的 N",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "in": {
+                "default": "body",
+                "description": "所在容器",
+                "enum": [
+                  "body",
+                  "footnote",
+                  "endnote",
+                  "header",
+                  "footer"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "description": "页眉页脚类型",
+                "enum": [
+                  "default",
+                  "first",
+                  "even"
+                ],
+                "type": "string"
+              },
+              "note": {
+                "description": "第几条注",
                 "minimum": 1,
                 "type": "integer"
               },
@@ -3804,7 +4044,12 @@
                 "type": "string"
               },
               "para": {
-                "description": "insert：插在第几段后面（正文段落编号，照 word_read）",
+                "description": "insert：插在第几段后面（照 word_read）",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "section": {
+                "description": "页眉页脚的节",
                 "minimum": 1,
                 "type": "integer"
               },
@@ -3813,11 +4058,11 @@
                 "type": "string"
               },
               "starts_with": {
-                "description": "insert：这一段开头的几个字，照读出来的抄；没字的段写空字符串",
+                "description": "insert：段首原文；空段写空串",
                 "type": "string"
               },
               "was": {
-                "description": "replace、delete：这张图的图题开头几个字（没图题的写替代文字开头），可不写",
+                "description": "replace、delete：这张图的图题开头几个字（没有就写替代文字），可不写",
                 "type": "string"
               },
               "width_cm": {
@@ -4039,19 +4284,19 @@
       "properties": {
         "check_only": {
           "default": false,
-          "description": "只预览：照样生成并核对，不交文件",
+          "description": "只预览，不交文件",
           "type": "boolean"
         },
         "file": {
-          "description": "要改的 .docx 的路径",
+          "description": ".docx 路径",
           "type": "string"
         },
         "name": {
-          "description": "新文件的名字，不给和原文件同名",
+          "description": "新文件名，默认同原文件",
           "type": "string"
         },
         "ops": {
-          "description": "要做的几处，每项一种 op",
+          "description": "每项一种 op",
           "items": {
             "properties": {
               "after": {
@@ -4067,7 +4312,7 @@
                 "type": "string"
               },
               "caption_style": {
-                "description": "题注段落样式",
+                "description": "题注样式",
                 "type": "string"
               },
               "hyperlink": {
@@ -4075,22 +4320,52 @@
                 "description": "引用可点击",
                 "type": "boolean"
               },
+              "id": {
+                "description": "注的 id",
+                "type": "integer"
+              },
               "image": {
                 "description": "图片编号",
                 "minimum": 1,
                 "type": "integer"
+              },
+              "in": {
+                "default": "body",
+                "description": "所在容器",
+                "enum": [
+                  "body",
+                  "footnote",
+                  "endnote",
+                  "header",
+                  "footer"
+                ],
+                "type": "string"
               },
               "keep_text": {
                 "default": true,
                 "description": "删链接时留字",
                 "type": "boolean"
               },
+              "kind": {
+                "description": "页眉页脚类型",
+                "enum": [
+                  "default",
+                  "first",
+                  "even"
+                ],
+                "type": "string"
+              },
               "label": {
-                "description": "题注标签，如 图、Table",
+                "description": "题注标签",
                 "type": "string"
               },
               "link": {
                 "description": "超链接编号",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "note": {
+                "description": "第几条注",
                 "minimum": 1,
                 "type": "integer"
               },
@@ -4129,9 +4404,14 @@
                 "description": "段内原文",
                 "type": "string"
               },
+              "section": {
+                "description": "页眉页脚的节",
+                "minimum": 1,
+                "type": "integer"
+              },
               "show": {
                 "default": "label_number",
-                "description": "引用显示内容",
+                "description": "显示什么",
                 "enum": [
                   "label_number",
                   "number",
@@ -4142,7 +4422,7 @@
                 "type": "string"
               },
               "starts_with": {
-                "description": "必填的段首原文；空段写空串",
+                "description": "必填段首原文；空段写空串",
                 "type": "string"
               },
               "table": {
@@ -4159,18 +4439,37 @@
                 "type": "string"
               },
               "to": {
-                "description": "交叉引用目标三选一",
+                "description": "引用目标四选一",
                 "properties": {
                   "bookmark": {
                     "type": "string"
                   },
                   "caption": {
-                    "description": "题注号或题注段号字符串",
+                    "description": "题注号或段号",
                     "type": "string"
+                  },
+                  "in": {
+                    "description": "题注所在容器",
+                    "enum": [
+                      "footnote",
+                      "endnote",
+                      "header",
+                      "footer"
+                    ],
+                    "type": "string"
+                  },
+                  "math": {
+                    "description": "word_math 的公式序号",
+                    "minimum": 1,
+                    "type": "integer"
                   },
                   "note": {
                     "description": "脚注 N / 尾注 N",
                     "type": "string"
+                  },
+                  "section": {
+                    "minimum": 1,
+                    "type": "integer"
                   }
                 },
                 "type": "object"
@@ -4205,7 +4504,7 @@
     }
   },
   {
-    "description": "借本机 Word 出 Word 文档的页图（附件）和一共几页，看版式、分页对不对；原文件不改，只在 Mac 上能用。",
+    "description": "借本机 Word 出 Word 文档的页图（附件）和一共几页，看版式、分页对不对；原文件不改，只在 Mac 上能用。Word 会把文档传给微软的在线服务转成 PDF。",
     "name": "word_pages",
     "parameters": {
       "properties": {
@@ -4232,6 +4531,10 @@
         "pages": {
           "default": "1",
           "description": "第几页：\"1\"、\"2-4\"、\"3-\"、\"1,3\"",
+          "type": "string"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
           "type": "string"
         }
       },
@@ -4291,10 +4594,15 @@
     }
   },
   {
-    "description": "看文字文件的概况：格式、编码、换行、大小、行数、字数，以及书名作者、Markdown 的标签和链接、EPUB 的纸书页码、字幕条数。读之前先用它看范围。",
+    "description": "看文字文件的概况：格式、编码、换行、大小、行数、字数，以及书名作者、Markdown 的标签和链接、EPUB 的纸书页码和封面、字幕条数。读之前先用它看范围。",
     "name": "txt_info",
     "parameters": {
       "properties": {
+        "cover": {
+          "default": false,
+          "description": "EPUB：附封面图，超限则跳过",
+          "type": "boolean"
+        },
         "encoding": {
           "description": "强制按这个编码读，如 gbk、big5；不填就自己认",
           "type": "string"
@@ -4338,7 +4646,7 @@
     }
   },
   {
-    "description": "读文字文件（txt、Markdown、EPUB、字幕、RTF、.log、代码）的一段，带位置标记；按行号、章节、纸书页码或字幕条读，没读完照 next 接着读。",
+    "description": "读文字文件（txt、Markdown、EPUB、字幕、RTF、.log、代码）的一段，带位置标记；按行号、章节、纸书页码或字幕条读，没读完把顶层 next 整个并入原参数，空值也要覆盖。",
     "name": "txt_read",
     "parameters": {
       "properties": {
@@ -4379,6 +4687,10 @@
         },
         "section": {
           "description": "一节或一回：标题路径、目录序号或章回号",
+          "type": "string"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
           "type": "string"
         },
         "time": {
@@ -4477,6 +4789,10 @@
               },
               "cues": {
                 "description": "只在这几条字幕里找，如 \"12\"、\"10-20\"",
+                "type": "string"
+              },
+              "key": {
+                "description": "只搜这个编号的段，属性编号带 fm-（txt_find、txt_read 结果 data 里的 key）",
                 "type": "string"
               },
               "lines": {
@@ -4599,6 +4915,10 @@
         },
         "sheet": {
           "description": "表名（不分大小写）；只有一张表时可不写",
+          "type": "string"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
           "type": "string"
         },
         "table": {
@@ -5517,13 +5837,13 @@
     }
   },
   {
-    "description": "新建、改样子、换数据、整张换或删除 Excel 图表（含组合图）；先用 excel_outline 看编号。",
+    "description": "新建、改样子、换数据、整张换或删除 Excel 图表（含组合图、新式图表）；先用 excel_outline 看编号。",
     "name": "excel_chart",
     "parameters": {
       "properties": {
         "check_only": {
           "default": false,
-          "description": "预览并核对，不交文件",
+          "description": "只预览",
           "type": "boolean"
         },
         "edits": {
@@ -5546,7 +5866,6 @@
                 "description": "add/replace 要 type、data；edit 只改样式；set_data 只换数据",
                 "properties": {
                   "axes": {
-                    "description": "每根轴一条，禁止重复",
                     "items": {
                       "properties": {
                         "axis": {
@@ -5573,12 +5892,16 @@
                     "maxItems": 3,
                     "type": "array"
                   },
+                  "binning": {
+                    "description": "分箱：size、count、auto 选一；另有 closed、underflow、overflow",
+                    "type": "object"
+                  },
                   "data": {
-                    "description": "区域，如 A1:C13 或 表!A1:C13；首行名、首列分类",
+                    "description": "如 A1:C13；首行系列名，首列分类",
                     "type": "string"
                   },
                   "labels": {
-                    "description": "单系列整条覆盖整图；show 省略显示值、[]关闭；清逐点设置",
+                    "description": "show 空数组关闭",
                     "items": {
                       "properties": {
                         "number_format": {
@@ -5599,7 +5922,7 @@
                           "type": "string"
                         },
                         "series": {
-                          "description": "同 name 编号规则；省略为整图",
+                          "description": "不写是整张图",
                           "type": "string"
                         },
                         "show": {
@@ -5622,7 +5945,6 @@
                     "type": "array"
                   },
                   "legend": {
-                    "description": "none 关闭",
                     "enum": [
                       "right",
                       "left",
@@ -5636,12 +5958,19 @@
                   "series": {
                     "items": {
                       "properties": {
+                        "box_whisker": {
+                          "description": "箱线图：mean_line、mean_marker、inner_points、outliers、quartile",
+                          "type": "object"
+                        },
                         "color": {
-                          "description": "主题色 accent1–6、text1/2、bg1/2 或 #RRGGBB；空串恢复",
+                          "description": "主题色（accent1 等）或 #RRGGBB",
                           "type": "string"
                         },
                         "name": {
-                          "description": "系列名或 #N（优先编号，按可见或新数据顺序）",
+                          "description": "系列名或 #N",
+                          "type": "string"
+                        },
+                        "rename": {
                           "type": "string"
                         },
                         "secondary": {
@@ -5666,7 +5995,6 @@
                     "type": "array"
                   },
                   "series_in": {
-                    "description": "默认 columns",
                     "enum": [
                       "columns",
                       "rows"
@@ -5674,15 +6002,21 @@
                     "type": "string"
                   },
                   "series_match": {
-                    "description": "默认 name 同名等量顺序配；position 按位置",
+                    "description": "默认按名字配",
                     "enum": [
                       "name",
                       "position"
                     ],
                     "type": "string"
                   },
+                  "subtotals": {
+                    "description": "瀑布图第几个点是小计",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
                   "title": {
-                    "description": "空串去标题",
                     "type": "string"
                   },
                   "type": {
@@ -5692,7 +6026,14 @@
                       "line",
                       "area",
                       "pie",
-                      "scatter"
+                      "scatter",
+                      "waterfall",
+                      "funnel",
+                      "sunburst",
+                      "treemap",
+                      "histogram",
+                      "pareto",
+                      "box_whisker"
                     ],
                     "type": "string"
                   }
@@ -5868,19 +6209,18 @@
     }
   },
   {
-    "description": "建、改、转换表格对象；建、删透视表。先用 excel_outline 看对象名与数据源。",
+    "description": "建、改、转换表格对象，建、改、删透视表。对象名、字段先看 excel_outline。",
     "name": "excel_table",
     "parameters": {
       "properties": {
         "add_pivots": {
-          "description": "rows/columns/values 至少一项；sheet+cell 都写或都省略建新表（不继承顶层 sheet）",
+          "description": "sheet、cell 同写，都省略建新表；不继承顶层 sheet",
           "items": {
             "properties": {
               "cell": {
                 "type": "string"
               },
               "columns": {
-                "description": "字段名，由外到里",
                 "items": {
                   "type": "string"
                 },
@@ -5894,7 +6234,7 @@
                       "type": "string"
                     },
                     "value": {
-                      "description": "只看这一个值；不写是全部",
+                      "description": "只看这个值",
                       "type": "string"
                     }
                   },
@@ -5905,6 +6245,15 @@
                 },
                 "maxItems": 8,
                 "type": "array"
+              },
+              "grand_totals": {
+                "enum": [
+                  "both",
+                  "right",
+                  "bottom",
+                  "none"
+                ],
+                "type": "string"
               },
               "group": {
                 "items": {
@@ -5938,11 +6287,10 @@
                 "type": "string"
               },
               "new_sheet": {
-                "description": "新表名，省略自动命名",
                 "type": "string"
               },
               "rows": {
-                "description": "字段名，由外到里",
+                "description": "由外到里",
                 "items": {
                   "type": "string"
                 },
@@ -5952,8 +6300,29 @@
               "sheet": {
                 "type": "string"
               },
+              "sort": {
+                "items": {
+                  "properties": {
+                    "by": {
+                      "description": "按这个值字段排",
+                      "type": "string"
+                    },
+                    "descending": {
+                      "type": "boolean"
+                    },
+                    "field": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "field"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "source": {
-                "description": "表!A1:E200、表格名或定义名（改后）",
+                "description": "表!A1:E200、表格名或定义名",
                 "type": "string"
               },
               "values": {
@@ -5978,6 +6347,15 @@
                     },
                     "number_format": {
                       "type": "string"
+                    },
+                    "percent_of": {
+                      "enum": [
+                        "none",
+                        "total",
+                        "row",
+                        "column"
+                      ],
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -5999,7 +6377,7 @@
         },
         "check_only": {
           "default": false,
-          "description": "预览并核对，不交文件",
+          "description": "只预览",
           "type": "boolean"
         },
         "file": {
@@ -6014,12 +6392,13 @@
                   "add_table",
                   "edit_table",
                   "delete_table",
+                  "edit_pivot",
                   "delete_pivot"
                 ],
                 "type": "string"
               },
               "header": {
-                "description": "新建表格有表头，默认 true",
+                "description": "默认 true",
                 "type": "boolean"
               },
               "id": {
@@ -6030,6 +6409,10 @@
                 "description": "新名称",
                 "type": "string"
               },
+              "pivot": {
+                "description": "edit_pivot 改的几样，写法同 add_pivots，写了的整份换",
+                "type": "object"
+              },
               "range": {
                 "type": "string"
               },
@@ -6037,7 +6420,7 @@
                 "type": "string"
               },
               "style": {
-                "description": "样式名；空串无样式",
+                "description": "空串无样式",
                 "type": "string"
               },
               "totals": {
@@ -6063,7 +6446,6 @@
                       "type": "string"
                     },
                     "label": {
-                      "description": "写字时优先于 function",
                       "type": "string"
                     }
                   },
@@ -6183,6 +6565,10 @@
         },
         "sheet": {
           "description": "只排这张表；不写排所有没隐藏的表",
+          "type": "string"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
           "type": "string"
         }
       },
@@ -6524,7 +6910,7 @@
           "type": "string"
         },
         "template": {
-          "description": "模板的路径；不写用自带的默认模板",
+          "description": "模板路径；.pptm、.potm 不带入宏；不写用默认模板",
           "type": "string"
         }
       },
@@ -6536,7 +6922,7 @@
     }
   },
   {
-    "description": "改 .pptx 的页和已有的文字：加页、删页、挪页、复制页、换版式、隐藏，换一段字、一个格子、一句原话，改备注。站主调过的格式原样留着，交回新文件。表格增减行、图片、形状用 ppt_object，图表用 ppt_chart。 file 写最新 Decks 引用改草稿，不带 save_as。",
+    "description": "改 .pptx、.pptm 的页和已有的文字：加页、删页、挪页、复制页、换版式、隐藏，换一段字、一个格子、一句原话，改备注。站主调过的格式原样留着，交回新文件。表格增减行、图片、形状用 ppt_object，图表用 ppt_chart。 file 写最新 Decks 引用改草稿，不带 save_as。",
     "name": "ppt_edit",
     "parameters": {
       "properties": {
@@ -6630,7 +7016,7 @@
           "type": "array"
         },
         "file": {
-          "description": ".pptx 的路径",
+          "description": ".pptx 或 .pptm 路径",
           "type": "string"
         },
         "name": {
@@ -6650,7 +7036,7 @@
     }
   },
   {
-    "description": "在 .pptx 里加、改、换、删表格、图片、形状、文本框，或改其他元素的位置、名字、层叠、替代文字。只改字用 ppt_edit。 file 写最新 Decks 引用改草稿，不带 save_as。",
+    "description": "在 .pptx、.pptm 里加、改、换、删表格、图片、形状、文本框，或改其他元素的位置、名字、层叠、替代文字。只改字用 ppt_edit。 file 写最新 Decks 引用改草稿，不带 save_as。",
     "name": "ppt_object",
     "parameters": {
       "properties": {
@@ -6833,7 +7219,7 @@
           "type": "array"
         },
         "file": {
-          "description": ".pptx 的路径",
+          "description": ".pptx 或 .pptm 路径",
           "type": "string"
         },
         "name": {
@@ -6853,21 +7239,20 @@
     }
   },
   {
-    "description": "加、改、换 .pptx 原生图表（含组合图），可编辑数据。挪、删图表用 ppt_object。 file 写最新 Decks 引用改草稿，不带 save_as。",
+    "description": "加、改、换 .pptx、.pptm 原生图表（含组合图）。挪、删用 ppt_object。 file 写最新 Decks 引用改草稿，不带 save_as。",
     "name": "ppt_chart",
     "parameters": {
       "properties": {
         "check_only": {
           "default": false,
-          "description": "只预览：照样生成并核对，不交文件",
+          "description": "只预览",
           "type": "boolean"
         },
         "edits": {
-          "description": "几处改动，一起过或一起不过",
           "items": {
             "properties": {
               "action": {
-                "description": "add 新建；edit 改样子；set_data 换数据；replace 重做",
+                "description": "replace 整张重做",
                 "enum": [
                   "add",
                   "edit",
@@ -6891,7 +7276,6 @@
                 "description": "add、replace 必须有 type 和 data；edit 不收 data",
                 "properties": {
                   "axes": {
-                    "description": "每根轴一条",
                     "items": {
                       "properties": {
                         "axis": {
@@ -6916,6 +7300,10 @@
                       "type": "object"
                     },
                     "type": "array"
+                  },
+                  "binning": {
+                    "description": "分箱：size、count、auto 选一；另有 closed、underflow、overflow",
+                    "type": "object"
                   },
                   "data": {
                     "description": "首行系列名，首列分类或 x；数用字符串，缺值写空串",
@@ -6981,9 +7369,12 @@
                     "type": "string"
                   },
                   "series": {
-                    "description": "单独设置的系列",
                     "items": {
                       "properties": {
+                        "box_whisker": {
+                          "description": "箱线图：mean_line、mean_marker、inner_points、outliers、quartile",
+                          "type": "object"
+                        },
                         "color": {
                           "description": "主题色（accent1 等）或 #RRGGBB",
                           "type": "string"
@@ -6996,7 +7387,6 @@
                           "type": "boolean"
                         },
                         "type": {
-                          "description": "组合图用",
                           "enum": [
                             "column",
                             "bar",
@@ -7013,18 +7403,31 @@
                     },
                     "type": "array"
                   },
+                  "subtotals": {
+                    "description": "瀑布图第几个点是小计",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
                   "title": {
                     "type": "string"
                   },
                   "type": {
-                    "description": "column 竖柱、bar 横条",
                     "enum": [
                       "column",
                       "bar",
                       "line",
                       "area",
                       "pie",
-                      "scatter"
+                      "scatter",
+                      "waterfall",
+                      "funnel",
+                      "sunburst",
+                      "treemap",
+                      "histogram",
+                      "pareto",
+                      "box_whisker"
                     ],
                     "type": "string"
                   }
@@ -7063,11 +7466,10 @@
           "type": "array"
         },
         "file": {
-          "description": ".pptx 的路径",
+          "description": ".pptx 或 .pptm 路径",
           "type": "string"
         },
         "name": {
-          "description": "交回的文件名",
           "type": "string"
         },
         "save_as": {
@@ -7134,6 +7536,10 @@
           },
           "maxItems": 3,
           "type": "array"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
         }
       },
       "required": [
@@ -7143,7 +7549,7 @@
     }
   },
   {
-    "description": "对照交稿时的原样副本，读回站主改过的页、文字、位置、格式、对象、母版、备注和批注。出下一版之前用。",
+    "description": "对照交稿时的原样副本，读回站主改过的页、文字、位置、格式、对象、母版、备注和批注。出下一版之前用。PowerPoint 另存补齐的默认格式不列。",
     "name": "ppt_readback",
     "parameters": {
       "properties": {
@@ -7426,13 +7832,18 @@
     }
   },
   {
-    "description": "用本机 Vision 识别图片文字，按阅读顺序交回各行、像素框和置信度。只想找某个词句用 image_find。",
+    "description": "用本机 Vision 识别图片文字，按阅读顺序交回各行、像素框和置信度；要表格的行列加 tables，要条码、二维码加 barcodes。只想找某个词句用 image_find。",
     "name": "image_ocr",
     "parameters": {
       "properties": {
         "after": {
-          "description": "照抄上次 next 的 after，保持 file、box、languages 不变",
+          "description": "照抄上次 next 的 after，其他参数不变",
           "type": "string"
+        },
+        "barcodes": {
+          "default": false,
+          "description": "认条码、二维码的种类、内容和位置",
+          "type": "boolean"
         },
         "box": {
           "description": "转正后的像素框，左上角为原点",
@@ -7488,6 +7899,15 @@
           "description": "这次最多读多少正文字符，按整行续取",
           "minimum": 500,
           "type": "integer"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
+        },
+        "tables": {
+          "default": false,
+          "description": "把图里的表格认成行列，写成 Markdown 表",
+          "type": "boolean"
         }
       },
       "required": [

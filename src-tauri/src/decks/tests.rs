@@ -191,6 +191,25 @@ fn manual_versions_and_office_locks() {
     assert!(record::load_raw(&dir).unwrap().unwrap().get(5).unwrap().pristine_from.is_some());
 }
 
+/// 早先的记录存着旧前缀的指纹：碰到时拿留底重算，没改过的稿子不当成改过
+#[test]
+fn old_fingerprints_are_recomputed_from_the_pristine() {
+    let data = temp_dir("deck-old-fingerprint");
+    let studio = setup(&data);
+    let v = first(&data, &studio, &make("原稿", 1));
+    let record = studio.decks().join(NAME).join(".pith/record.json");
+    let read = || serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&record).unwrap()).unwrap();
+    let print = |r: &serde_json::Value| r["versions"][0]["fingerprint"].as_str().unwrap().to_owned();
+    let mut old = read();
+    let now = print(&old);
+    assert!(now.starts_with("ppt2:"), "{now}");
+    old["versions"][0]["fingerprint"] = "ppt1:旧".into();
+    fs::write(&record, old.to_string()).unwrap();
+    assert_eq!(readback(&studio, None).unwrap().data["same_content"], true);
+    revise(&data, &studio, &v.reference, WHO).unwrap();
+    assert_eq!(print(&read()), now);
+}
+
 #[test]
 fn missing_pristine_corrupt_record_and_text() {
     let data = temp_dir("deck-recover");

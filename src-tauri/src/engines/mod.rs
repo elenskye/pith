@@ -43,7 +43,7 @@ pub use caller::*;
 pub use files::*;
 
 /// 要的 `engine` 最低版本
-pub const MIN_VERSION: &str = "1.7.0";
+pub const MIN_VERSION: &str = "1.7.2";
 /// `pdf_read` 一次最多附几张页图（1.3.2 起 8 张）
 pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
@@ -183,7 +183,7 @@ impl Catalog {
             let mut change = Override::default();
             match s.name.as_str() {
                 "pdf_read" => {
-                    change.description = Some(format!("按原文件物理页读取文字（扫描页在本机识别成字）。要看图、表、公式、扫描页原来的样子：images=true 附页图（一次最多 {MAX_IMAGES} 张），或用 pdf_render 看一页。要精确找一句话用 pdf_find。"));
+                    change.description = Some(format!("按原文件物理页读取文字（扫描页本机识别）。要看图、表、公式、扫描页原来的样子：images=true 附页图（一次最多 {MAX_IMAGES} 张），或用 pdf_render 看一页。要精确找一句话用 pdf_find。"));
                     change.defaults = Some(obj(json!({ "images": false, "max_images": MAX_IMAGES, "ocr": true, "format": "jpeg", "max_side": MAX_SIDE })));
                     change.limits = Some(obj(json!({ "max_images": { "maximum": MAX_IMAGES }, "max_side": { "maximum": MAX_SIDE } })));
                 }

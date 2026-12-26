@@ -1,6 +1,6 @@
 [
   {
-    "description": "按名加载工具，下一轮可调用；重复加载无副作用。\nPith\npith_save_skill：把做法存成完整技能\npith_activate：回答前按意思找脉里的旧积累\npith_merge_notes：合并讲同一件事的两篇笔记\npith_supersede：标明新笔记取代旧笔记\npith_unsorted_chats：找还没整理进笔记的对话\npith_map_read：列导图，或读一张画布和挂的材料\npith_map_edit：新建导图，或交回改好的画布\npith_map_patch：局部调导图的节点、关系和样式\npith_map_search：在导图挂的原文里找依据\npith_decks：列演示稿或看一份的状态\npith_deck_write：存演示稿大纲或设计说明\npith_deck_readback：读回站主改过的演示稿\npith_deck_publish：交草稿、丢草稿或导入新稿\npith_deck_style：查看或派生母版、存偏好\npith_report_write：写报告的 Markdown 章节稿\npith_report_typeset：章节写齐后按模板排出 Word\npith_report_check：核对报告里的数字、提交稿和基准\npith_report_bibtex：报告引用导出成 .bib\npith_report_fork：查重前另存提交稿\npith_report_round：拿到检测报告后开一轮\npith_report_readback：看站主在 Word 里改了报告什么\npith_annotations：读站主在阅读器里划的线、写的评论和条目笔记\npith_web_paper：已知 DOI 等编号时查论文题录\npith_web_citations：查论文引用了谁、被谁引用\npith_web_paper_pdf：下 OpenAlex 存的开放全文\npith_web_crawl：从一个网址批量取站内正文\npith_web_map：列出网站内链接供挑选页面\npith_lab_read：列小实验，或读一个的代码和检查结果\npith_lab_write：新建或改一个能动手调的小实验\npith_library_update：改条目的题录字段\npith_library_tag：给文献加、去标签\npith_library_collect：建集合、调文献所属的集合\npith_library_merge：合并重复的条目\npith_library_trash：把文献移入回收站\npith_library_complete：联网补全缺的题录\npith_library_add：按 DOI、arXiv、ISBN、网址加文献\nPDF\npdf_info：核对页数、标题、作者、日期、加密权限\npdf_render：按原方向将指定页面画成 PNG 或 JPEG\npdf_ocr：借本机 Vision 识别扫描页印刷文字\npdf_outline：读内嵌书签，确定章节对应物理页\npdf_annotations：列出高亮、便签、绘图等标注及位置\npdf_fields：检查表单字段、当前值、选项和控件位置\npdf_objects：列出页面文字、图片、路径对象及编辑编号\npdf_mathpix_quote：本地预估选页识别价格和是否需要确认\npdf_mathpix：付费识别指定页的公式、表格及复杂排版\n网页\nweb_extract：从本地保存的网页原件提取正文、标题和日期\nWord\nword_outline：查看标题树、分节、表图、引用及样式全貌\nword_find：找词句所在段落编号、容器及上下文\nword_count：统计全文、摘要、关键词、文献及图表编号\nword_math：读取原生公式的 LaTeX、段落及编号\nword_readback：对照 Pith 报告原样副本，读回用户文字和格式改动\nword_pages：借本机 Word 出页图并查看总页数、分页和版式\n文件\ntxt_info：查看格式、编码、行字数、书籍和字幕概况\ntxt_outline：列标题、书籍目录或小说章回及所在位置\ntxt_read：按行、章节、纸书页码或字幕条取原文\ntxt_find：按词句或正则定位文字、章节和字幕上下文\n表格\nexcel_outline：看工作表、表头、范围、图表和其他对象\nexcel_read：按行或条件筛取格子、公式、表格和透视表数据\nexcel_find：按词句找单元格，定位表名、地址和表头\nexcel_calc：借本机 Excel 重算全表公式，列出错值和变化\nexcel_pages：借本机 Excel 出打印页图，核对分页和版式\nPPT\nppt_read：读演示文稿（含 .ppt、.key）的文字、表格、图表和批注\nppt_find：在演示文稿（含 .ppt、.key）里找词句，给出页和元素\nppt_template_info：看 PPT 模板的版式、占位符、配色字体和用途说明\nppt_create：照模板和逐页内容生成新的演示文稿\nppt_edit：改演示文稿的文字、备注，增删、调序、复制页，换版式\nppt_object：在演示文稿里加、改、换、删表格、图片、形状\nppt_chart：在演示文稿里加原生图表，改数据、图型和样子\nppt_pages：看演示文稿每页的样子，查装不下、出界、缺字体\nppt_readback：对照原样副本，读回用户在 PPT 里改了什么\n图片\nimage_info：查看图片尺寸、方向、格式和元数据\nimage_crop：按像素或比例看图片的局部细节\nimage_ocr：在本机识别图片或指定区域的文字\nimage_find：识别并定位图片中的词句和上下文\n音频\naudio_info：查看录音或视频音轨及已有逐字稿\naudio_read：分页读逐字稿、字幕或某个说话人的发言\naudio_find：在已有逐字稿或字幕中按词句找时间点\naudio_transcribe：在本机把录音转成逐字稿和字幕\naudio_transcribe_cloud：付费云端转写，或区分录音里的说话人",
+    "description": "按名加载工具，下一轮可调用；重复加载无副作用。\nPith\npith_save_skill：把做法存成完整技能\npith_activate：回答前按意思找脉里的旧积累\npith_merge_notes：合并讲同一件事的两篇笔记\npith_supersede：标明新笔记取代旧笔记\npith_unsorted_chats：找还没整理进笔记的对话\npith_map_read：列导图，或读一张画布和挂的材料\npith_map_edit：新建导图，或交回改好的画布\npith_map_patch：局部调导图的节点、关系和样式\npith_map_search：在导图挂的原文里找依据\npith_decks：列演示稿或看一份的状态\npith_deck_write：存演示稿大纲或设计说明\npith_deck_readback：读回站主改过的演示稿\npith_deck_publish：交草稿、丢草稿或导入新稿\npith_deck_style：查看或派生母版、存偏好\npith_report_write：写报告的 Markdown 章节稿\npith_report_typeset：章节写齐后按模板排出 Word\npith_report_check：核对报告里的数字、提交稿和基准\npith_report_bibtex：报告引用导出成 .bib\npith_report_fork：查重前另存提交稿\npith_report_round：拿到检测报告后开一轮\npith_report_readback：看站主在 Word 里改了报告什么\npith_annotations：读站主在阅读器里划的线、写的评论和条目笔记\npith_web_paper：已知 DOI 等编号时查论文题录\npith_web_citations：查论文引用了谁、被谁引用\npith_web_paper_pdf：下 OpenAlex 存的开放全文\npith_web_crawl：从一个网址批量取站内正文\npith_web_map：列出网站内链接供挑选页面\npith_lab_read：列小实验，或读一个的代码和检查结果\npith_lab_write：新建或改一个能动手调的小实验\npith_library_update：改条目的题录字段\npith_library_tag：给文献加、去标签\npith_library_collect：建集合、调文献所属的集合\npith_library_merge：合并重复的条目\npith_library_trash：把文献移入回收站\npith_library_complete：联网补全缺的题录\npith_library_add：按 DOI、arXiv、ISBN、网址加文献\nPDF\npdf_info：核对页数、标题、作者、日期、加密权限\npdf_render：按原方向将指定页面画成 PNG 或 JPEG\npdf_ocr：借本机 Vision 识别扫描页印刷文字\npdf_outline：读内嵌书签，确定章节对应物理页\npdf_annotations：列出高亮、便签、绘图等标注及位置\npdf_fields：检查表单字段、当前值、选项和控件位置\npdf_objects：列出页面文字、图片、路径对象及编辑编号\npdf_mathpix_quote：本地预估选页识别价格和是否需要确认\npdf_mathpix：付费识别指定页的公式、表格及复杂排版\n网页\nweb_extract：从本地保存的网页原件提取正文、标题和日期\nWord\nword_outline：查看标题树、分节、表图、引用及样式全貌\nword_find：找词句所在段落编号、容器及上下文\nword_count：统计全文、摘要、关键词、文献及图表编号\nword_math：读取原生公式的 LaTeX、段落及编号\nword_readback：对照 Pith 报告原样副本，读回用户文字和格式改动\nword_pages：借本机 Word 出页图并查看总页数、分页和版式\n文件\ntxt_info：查看格式、编码、行字数、书籍和字幕概况\ntxt_outline：列标题、书籍目录或小说章回及所在位置\ntxt_read：按行、章节、纸书页码或字幕条取原文\ntxt_find：按词句或正则定位文字、章节和字幕上下文\n表格\nexcel_outline：看工作表、表头、范围、图表和其他对象\nexcel_read：按行或条件筛取格子、公式、表格和透视表数据\nexcel_find：按词句找单元格，定位表名、地址和表头\nexcel_calc：借本机 Excel 重算全表公式，列出错值和变化\nexcel_pages：借本机 Excel 出打印页图，核对分页和版式\nPPT\nppt_read：读演示文稿（含 .ppt、.key）的文字、表格、图表和批注\nppt_find：在演示文稿（含 .ppt、.key）里找词句，给出页和元素\nppt_template_info：看 PPT 模板的版式、占位符、配色字体和用途说明\nppt_create：照模板和逐页内容生成新的演示文稿\nppt_edit：改演示文稿的文字、备注，增删、调序、复制页，换版式\nppt_object：在演示文稿里加、改、换、删表格、图片、形状\nppt_chart：在演示文稿里加原生图表，改数据、图型和样子\nppt_pages：看演示文稿每页的样子，查装不下、出界、缺字体\nppt_readback：对照原样副本，读回用户在 PPT 里改了什么\n图片\nimage_info：查看图片尺寸、方向、格式和元数据\nimage_crop：按像素或比例看图片的局部细节\nimage_ocr：在本机识别图片里的文字、表格、条码和二维码\nimage_find：识别并定位图片中的词句和上下文\n音频\naudio_info：查看录音或视频音轨及已有逐字稿\naudio_read：分页读逐字稿、字幕或某个说话人的发言\naudio_find：在已有逐字稿或字幕中按词句找时间点\naudio_transcribe：在本机把录音转成逐字稿和字幕\naudio_transcribe_cloud：付费云端转写，或区分录音里的说话人",
     "name": "load_tools",
     "parameters": {
       "properties": {
@@ -407,7 +407,7 @@
     }
   },
   {
-    "description": "按原文件物理页读取文字（扫描页在本机识别成字）。要看图、表、公式、扫描页原来的样子：images=true 附页图（一次最多 8 张），或用 pdf_render 看一页。要精确找一句话用 pdf_find。",
+    "description": "按原文件物理页读取文字（扫描页本机识别）。要看图、表、公式、扫描页原来的样子：images=true 附页图（一次最多 8 张），或用 pdf_render 看一页。要精确找一句话用 pdf_find。",
     "name": "pdf_read",
     "parameters": {
       "properties": {
@@ -470,6 +470,10 @@
           "maxItems": 20,
           "type": "array"
         },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
+        },
         "start_page": {
           "default": 1,
           "description": "省略 pages 时，从这页起读最多 5 页。",
@@ -484,7 +488,7 @@
     }
   },
   {
-    "description": "找一个词或一句话，支持简繁、全角半角、连字和换行断词。整句在搜索范围内没有命中时，按同一页内共现的词查找。",
+    "description": "找一个词或一句话，支持简繁、全角半角、连字、知网叠印圈码和换行断词。整句在搜索范围内没有命中时，按同一页内共现的词查找。",
     "name": "pdf_find",
     "parameters": {
       "properties": {
@@ -589,6 +593,10 @@
           },
           "maxItems": 5,
           "type": "array"
+        },
+        "stamp": {
+          "description": "照抄 next 的内容标记",
+          "type": "string"
         },
         "view": {
           "default": "marked",

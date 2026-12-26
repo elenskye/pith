@@ -84,7 +84,7 @@
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| engine-core、engine-pdf、engine-web、engine-txt、engine-excel、engine-word、engine-ppt | 1.7.1（git tag v1.7.1；feature 见[架构](docs/architecture.md#引擎)） | MIT（站主自己的，公开） | 文件读写、识别、联网、引擎工具运行、报价记账 | https://github.com/elenskye/agent-engine |
+| engine-core、engine-pdf、engine-web、engine-txt、engine-excel、engine-word、engine-ppt | 1.7.2（git tag v1.7.2；feature 见[架构](docs/architecture.md#引擎)） | MIT（站主自己的，公开） | 文件读写、识别、联网、引擎工具运行、报价记账 | https://github.com/elenskye/agent-engine |
 | `@elenskye/engine-pdf-web`（阅读器套件） | 1.0.1 | UNLICENSED（站主自己的） | 阅读器的 PDF.js 视图、查找高亮、标注、目录、缩略图 | 本仓库 |
 | PDFium | chromium/8085（`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆，不进 Git） | BSD-3-Clause | engine-pdf 的 `pdfium` 特性（静态链接） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 
