@@ -4,12 +4,12 @@
 
 ## 要一份副本（给站主）
 
-Agent 不碰 `~/Zotero/`，只用副本（放 `~/Documents/Sandbox/zotero-copy/`，不进 Git）。步骤：
+Agent 不碰 `~/Zotero/`，只用副本：站主放在 `~/Desktop/app/zotero/`（2026-12-26），只读，要写的先复制到临时目录。副本要重做时：
 
 1. 完全退出 Zotero（⌘Q）；运行时数据库被独占锁定，复制会不完整。
-2. `mkdir -p "$HOME/Documents/Sandbox/zotero-copy"`
-3. `sqlite3 -readonly "$HOME/Zotero/zotero.sqlite" ".backup '$HOME/Documents/Sandbox/zotero-copy/zotero.sqlite'"`
-4. `rsync -a "$HOME/Zotero/storage/" "$HOME/Documents/Sandbox/zotero-copy/storage/"`
+2. `mkdir -p "$HOME/Desktop/app/zotero"`
+3. `sqlite3 -readonly "$HOME/Zotero/zotero.sqlite" ".backup '$HOME/Desktop/app/zotero/zotero.sqlite'"`
+4. `rsync -a "$HOME/Zotero/storage/" "$HOME/Desktop/app/zotero/storage/"`
 5. 之后可重开 Zotero；副本要刷新就重做。`styles/`、`translators/` 不用复制。
 
 真实副本的测试：`ZOTERO_COPY_DIR=<副本> cargo test -p zotero-import -- --ignored`。命令行 `zotero-probe read <目录> --out <目录> [--base-dir <目录>]`。

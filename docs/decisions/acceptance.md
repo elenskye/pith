@@ -33,7 +33,9 @@
 - **换包标识再测**：`Info.plist` 的 `CFBundleIdentifier`、`CFBundleName` 改成 `com.elenskye.pith.accept`、PithAccept，`codesign --force --deep -s -` 重签。和正式版同一个标识时，窗口控制只认得到先开的那一个。
 - 自己起的实例按进程号结束，测完删掉这份 `.app`。
 
-### 后台控制（不抢屏幕，优先用）
+### 后台控制
+
+- 站主的 Mac 一直开着台前调度，窗口会被收到侧边，后台截不到图、点不动：大部分情况直接用整屏控制，做完就还（2026-12-26 站主定）。Word 弹出的小对话框（更新域、更新目录）后台点得动。
 
 - 做得了：点按钮、打字和回车、在系统文件面板里选文件、截图。做不了：下拉、浮层、右键菜单、带 ⌘ 的快捷键、拖放。
 - 打字先点进输入框，再只传 `text`。换页后第一张截图可能是入场动画，再截一张。
@@ -58,7 +60,9 @@
 - **沙盒授权**：每个新路径弹一次「Grant File Access」，只有站主能点，一次一份；授权过的路径覆盖内容不再弹，所以固定几个文件名轮着用。
 - `osascript` 外面套 `perl -e 'alarm N; exec @ARGV'`：隐藏的对话框会让它和后面每次调用都卡住，用窗口列表找出来。
 - 另存、导出的路径用 HFS（冒号）写法，在 `tell application` 外面先算好；另存后先前拿到的文档引用失效，改用 `active document`。
-- 点 Word 选项卡时，紧跟在别处点击后的一下会被忽略；截不到窗口或点不准时用 `run VB macro macro name "…"` 直接跑宏。
+- 点 Word 选项卡时，紧跟在别处点击后的一下会被忽略；点已经激活的选项卡会把功能区收起来，再点一次展开；截不到窗口或点不准时用 `run VB macro macro name "…"` 直接跑宏。
+- 排版副本里新建的目录，打开时 Word 会问一次要不要更新域：脚本打开时 `open` 会卡在这里，先点 No，再用 `update` 更新每个目录、导出 PDF 看页图。
+- 换测试插件前先备份 `Pith-bridge.sh`、`Pith.scpt`、`Pith.dotm` 三个文件，验完拷回去。
 - Word 自己插的空白页是双面打印奇数页起的正常结果，不是排版错。
 - `compute statistics` 当字数基准时，正文段落可靠，表格单元格返回 0，跨域代码的范围偏大。
 - 验「PowerPoint 开着就拦」：`open -a "Microsoft PowerPoint" <稿>`，出现 `~$` 锁文件后用脚本 MCP 客户端调 `ppt_edit`。图表的「Edit Data in Excel」要整屏控制点。关稿选「Don't Save」。
