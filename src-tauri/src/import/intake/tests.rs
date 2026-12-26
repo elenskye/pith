@@ -2809,6 +2809,30 @@ fn a_short_title_must_stand_on_its_own_line() {
     assert!(own.fits("", &found("Power")), "和自带的题名一样的照认");
 }
 
+/// 几个人写在一栏里：拆得清就拆，拆不清的不要
+#[test]
+fn several_authors_in_one_field_are_split_or_dropped() {
+    let names = |a: &str| {
+        let raw = embedded::Raw { title: xmp("Quiet Valleys"), creators: vec![(a.into(), embedded::From::Xmp)], ..Default::default() };
+        let (got, _) = embedded::clean(raw, embedded::Info::default(), "a");
+        got.creators.iter().map(|c| c.family.clone().or(c.literal.clone()).unwrap()).collect::<Vec<_>>()
+    };
+    for (a, want) in [
+        ("Ann Hill, Bo Lake, Cy M. Dale", vec!["Hill", "Lake", "Dale"]),
+        ("Ann Hill, Bo Lake, and Cy Dale", vec!["Hill", "Lake", "Dale"]),
+        ("Ann Hill and Bo Lake", vec!["Hill", "Lake"]),
+        ("张三，李四", vec!["张三", "李四"]),
+        ("Hill, Ann", vec!["Hill"]),
+        ("Hill, Ann, Jr.", vec!["Hill"]),
+        ("Ann Hill Bo Lake, Cy Dale, Di Moor", vec![]),
+        ("Hill, A., Lake, B., Dale, C.", vec![]),
+        ("García Márquez, Gabriel José", vec![]),
+    ] {
+        assert_eq!(names(a), want, "{a}");
+    }
+    assert_eq!(names("Ministry of Health and Welfare").len(), 1);
+}
+
 /// XMP 里是软件填的：洗掉以后看文档信息
 #[test]
 fn junk_in_xmp_does_not_hide_the_document_info() {

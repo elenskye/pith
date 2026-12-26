@@ -4,7 +4,8 @@
 //! 存回答。站主由这里代答（每张卡打印一行）。
 //!
 //! 模型走 App 自己的预设和格子：对话格用 `PITH_MAIN`（默认「验收 · Sonnet High」），其他格子指「验收 · Haiku Extra」，
-//! 只用 Anthropic 一家；跑之前打印每一格落到哪个模型，有一格不是 Anthropic 的直接失败。
+//! 只用 Anthropic 一家；`PITH_ACCEPT_PROVIDER=deepseek|openai` 换成那一家（两个预设的编号不变）。
+//! 跑之前打印每一格落到哪个模型，有一格不是这一家的直接失败。
 //! 不设 `PITH_REAL_MODEL` 时全用模拟模型（`harness::brain`）：不联网、不花钱。
 //!
 //! ```bash
@@ -40,6 +41,17 @@ use crate::harness::perms::Level;
 const SCENES: [&str; 16] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research", "attach", "decks", "labs", "forms", "media", "cloud", "paper"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
+
+/// 这次用哪一家
+fn provider() -> Provider {
+    match std::env::var("PITH_ACCEPT_PROVIDER").as_deref() {
+        Ok("deepseek") => Provider::Deepseek,
+        Ok("openai") => Provider::Openai,
+        Ok(other) => panic!("PITH_ACCEPT_PROVIDER 只认 deepseek、openai：{other}"),
+        Err(_) => Provider::Anthropic,
+    }
+}
+
 fn ok<T>(what: &str, r: Result<T, String>) -> T {
     r.unwrap_or_else(|e| panic!("{what}：{e}"))
 }
@@ -211,8 +223,13 @@ impl Driver {
             let p = Preset { id: id.into(), name: name.into(), model: model.into(), think: true, effort: Some(effort.into()), note: "真实验收".into() };
             ok("存预设", crate::gateway::commands::model_preset_save(self.h(), self.state(), p));
         };
-        save(SONNET, "验收 · Sonnet High", "anthropic/claude-sonnet-5-5", "high");
-        save(HAIKU, "验收 · Haiku Extra", "anthropic/claude-haiku-5-5", "xhigh");
+        let (main, small) = match provider() {
+            Provider::Deepseek => (("验收 · DeepSeek", "deepseek/deepseek-flash", "high"), ("验收 · DeepSeek 简单", "deepseek/deepseek-flash", "low")),
+            Provider::Openai => (("验收 · Terra High", "openai/gpt-6.1-terra", "high"), ("验收 · Terra Low", "openai/gpt-6.1-terra", "low")),
+            _ => (("验收 · Sonnet High", "anthropic/claude-sonnet-5-5", "high"), ("验收 · Haiku Extra", "anthropic/claude-haiku-5-5", "xhigh")),
+        };
+        save(SONNET, main.0, main.1, main.2);
+        save(HAIKU, small.0, small.1, small.2);
         for s in Slot::ALL {
             ok("换格子", crate::gateway::commands::model_slot_set(self.h(), self.state(), s, if s == Slot::Chat { self.main.clone() } else { HAIKU.into() }));
         }
@@ -225,13 +242,13 @@ impl Driver {
         self.check_models(budget);
     }
 
-    /// 每一格实际落到哪个模型；有一处不是 Anthropic 的就失败
+    /// 每一格实际落到哪个模型；有一处不是这次用的那一家就失败
     fn check_models(&self, budget: f64) {
         let s = presets::load(&self.state());
         let mut bad = Vec::new();
         let mut line = |what: String, p: crate::gateway::catalog::Pick| {
             println!("  {what:<12} → {} {}", p.model.label, p.effort.unwrap_or("-"));
-            if p.model.provider != Provider::Anthropic {
+            if p.model.provider != provider() {
                 bad.push(what);
             }
         };
@@ -241,17 +258,18 @@ impl Driver {
         // 密钥文件里有别家的：退回别家的格子有可能（只看载不载得到，不打印）
         if self.real {
             use crate::agent::secret::ApiKey;
-            assert!(crate::gateway::keys::load(&self.h(), ApiKey::Anthropic).is_ok(), "PITH_API_KEY_FILE 里没有 Anthropic 的密钥");
-            // 云端转写要这两把；格子上面已经核过都是 Anthropic
+            let own = crate::gateway::keys::key_of(provider());
+            assert!(crate::gateway::keys::load(&self.h(), own).is_ok(), "PITH_API_KEY_FILE 里没有 {} 的密钥", own.label());
+            // 云端转写要这两把；格子上面已经核过
             let audio = |k: &ApiKey| std::env::var("PITH_SCENES").is_ok_and(|s| s == "cloud") && matches!(k, ApiKey::Openai | ApiKey::Aliyun);
-            for k in [ApiKey::Openai, ApiKey::Deepseek, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Mathpix].into_iter().filter(|k| !audio(k)) {
+            for k in [ApiKey::Anthropic, ApiKey::Openai, ApiKey::Deepseek, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Mathpix].into_iter().filter(|k| *k != own && !audio(k)) {
                 if crate::gateway::keys::load(&self.h(), k).is_ok() {
                     bad.push(format!("密钥文件里有 {} 的", k.label()));
                 }
             }
         }
         println!("  月上限 ${budget}；{}", if self.real { "真模型" } else { "模拟模型（不联网、不花钱）" });
-        assert!(bad.is_empty(), "这次只用 Anthropic：{} 不是", bad.join("、"));
+        assert!(bad.is_empty(), "这次只用 {}：{} 不是", provider().label(), bad.join("、"));
     }
 
     // ---------- 对话 ----------

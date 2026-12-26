@@ -113,9 +113,14 @@ fn real_intake_acceptance() {
     uids.extend(state.with_db(|c| intake::add_text(c, "arXiv:1706.03762\n10.1038/nature14539\n9780262035613", &now)).unwrap());
     println!("进队列 {} 行（PDF {} 份）", uids.len(), files.len());
 
-    let pick = catalog::model("anthropic/claude-haiku-5-5").unwrap().settle(true, Some("high"));
+    let small = match std::env::var("PITH_ACCEPT_PROVIDER").as_deref() {
+        Ok("deepseek") => "deepseek/deepseek-flash",
+        Ok("openai") => "openai/gpt-6-luna",
+        _ => "anthropic/claude-haiku-5-5",
+    };
+    let pick = catalog::model(small).unwrap().settle(true, Some("high"));
     let which = crate::gateway::keys::key_of(pick.model.provider);
-    let key = which.find_in(&keys).expect("密钥文件里没有 Anthropic 的");
+    let key = which.find_in(&keys).expect("密钥文件里没有这一家的");
     let make = || -> Result<(Box<dyn Model>, Meter), String> {
         let m: Box<dyn Model> = Box::new(HttpModel::new(pick.model, Credential::Key(key.clone())));
         Ok((m, Meter::new(&root, 5.0)))

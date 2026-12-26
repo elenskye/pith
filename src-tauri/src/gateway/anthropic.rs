@@ -370,13 +370,17 @@ fn stop_reason(s: &str) -> Stop {
     }
 }
 
+const NO_CREDIT: &str = "Anthropic 账户余额不足或没有绑定付款方式。到 console.anthropic.com 的 Billing 里处理后再试。";
+
 /// 出错的回复 → 给站主看的话
 pub fn error_message(status: u16, body: &Value) -> String {
     let kind = body.pointer("/error/type").and_then(Value::as_str).unwrap_or("");
     let detail = body.pointer("/error/message").and_then(Value::as_str).map(|m| format!("（{}）", super::short(m, 200))).unwrap_or_default();
     match (status, kind) {
         (401, _) | (_, "authentication_error") => "Anthropic 的 API 密钥不对或已失效。到「设置 › API 接口」重新填写。".into(),
-        (402, _) | (_, "billing_error") => "Anthropic 账户余额不足或没有绑定付款方式。到 console.anthropic.com 的 Billing 里处理后再试。".into(),
+        // 余额用完时接口回的是 400 `invalid_request_error`，只有原话说得清
+        (402, _) | (_, "billing_error") => NO_CREDIT.into(),
+        (400, _) if detail.contains("credit balance") => NO_CREDIT.into(),
         (403, _) | (_, "permission_error") => format!("这个密钥没有权限调用这个模型{detail}。"),
         (404, _) | (_, "not_found_error") => format!("找不到这个模型{detail}。"),
         (413, _) | (_, "request_too_large") => "发送的内容太大了。".into(),
@@ -385,4 +389,12 @@ pub fn error_message(status: u16, body: &Value) -> String {
         (s, _) if s >= 500 => format!("Anthropic 的服务出错（{s}）。等一会儿再试。"),
         _ => format!("请求没有被接受{detail}。"),
     }
+}
+
+#[test]
+fn an_empty_balance_is_named_even_as_a_bad_request() {
+    let body = |kind: &str, message: &str| serde_json::json!({"type": "error", "error": {"type": kind, "message": message}});
+    assert_eq!(error_message(400, &body("invalid_request_error", "Your credit balance is too low to access the Anthropic API.")), NO_CREDIT);
+    assert_eq!(error_message(402, &body("billing_error", "x")), NO_CREDIT);
+    assert!(error_message(400, &body("invalid_request_error", "max_tokens: too large")).contains("max_tokens"));
 }

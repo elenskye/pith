@@ -105,7 +105,9 @@ pub fn clean(raw: Raw, info: Info, stem: &str) -> (Got, Hint) {
         if source == From::Info && title.is_none() {
             break;
         }
-        got.creators = names.iter().filter(|(_, from)| *from == source).map(|(a, _)| one_line(a)).filter(|a| person(a)).map(|a| creator_of(&a)).collect();
+        let all: Option<Vec<_>> = names.iter().filter(|(_, from)| *from == source).map(|(a, _)| one_line(a)).filter(|a| person(a)).map(|a| people(&a)).collect();
+        // 有一栏分不清是几个人，这一份名单就都不要：缺作者会去别处找，错的不会
+        got.creators = all.unwrap_or_default().concat().iter().map(|a| creator_of(a)).collect();
         if !got.creators.is_empty() {
             break;
         }
@@ -130,6 +132,28 @@ fn publication_date(s: &str) -> bool {
 
 fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 几个人写在一栏里的拆开（「Ann Hill, Bo Lake and Cy Dale」「张三，李四」）；分不清是几个人的是 `None`
+fn people(a: &str) -> Option<Vec<String>> {
+    let han = |s: &str| (2..=4).contains(&s.chars().count()) && s.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    let full = |s: &str| han(s) || ((2..=3).contains(&s.split(' ').count()) && s.split(' ').all(|w| w.chars().next().is_some_and(char::is_uppercase)));
+    let list = a.replace('，', ",").replace(" and ", ",").replace(" & ", ",");
+    let parts: Vec<String> = list.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    let commas = a.matches([',', '，']).count();
+    if parts.len() < 2 {
+        return Some(vec![a.to_string()]);
+    }
+    // 「García Márquez, Gabriel José」和「Ann Hill, Bo Lake」一个样子
+    if commas == 1 && !a.contains(" and ") && !a.contains(" & ") && !parts.iter().all(|p| han(p)) && parts.iter().all(|p| full(p)) {
+        return None;
+    }
+    if parts.iter().all(|p| full(p)) {
+        return Some(parts);
+    }
+    // 「姓, 名」「姓, 名, Jr.」和名字里带 and 的机构照旧是一个
+    let one = commas == 0 || (parts.len() == 2 && commas == 1) || (parts.len() == 3 && commas == 2 && crate::metadata::net::is_suffix(&parts[2]));
+    one.then(|| vec![a.to_string()])
 }
 
 /// 模板、软件自己填的题名
