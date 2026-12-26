@@ -1680,7 +1680,10 @@ fn reports_gate_waits_for_twenty_one_changes_and_remembers_file_sha() {
     assert_eq!(out.data["text"].as_array().unwrap().len(), 20);
     assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
     while let Some(after) = out.data["next"].as_array().unwrap().first().cloned() {
-        out = readback::run(&studio, NAME, &readback::ReadbackArgs { limit: Some(20), after: Some(after), ..Default::default() }, &Cancel::new()).unwrap();
+        let args = readback::ReadbackArgs { limit: Some(20), after: Some(after), ..Default::default() };
+        assert!(readback::read(&studio, NAME, &args, &Cancel::default(), || false).is_err());
+        assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
+        out = readback::run(&studio, NAME, &args, &Cancel::new()).unwrap();
     }
     let rec = record::load(&dir).unwrap().unwrap();
     assert_eq!(rec.get(1).unwrap().read_back, Some(zotero_import::util::sha256_hex(&edited)));

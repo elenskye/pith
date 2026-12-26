@@ -114,8 +114,13 @@ fn paragraph_anchors(original: &[u8], user: &[u8]) -> Result<Vec<(usize, usize)>
     Ok(reliable)
 }
 
-pub(crate) fn run(
-    studio: &Studio, folder: &str, args: &ReadbackArgs, cancel: &Cancel,
+#[cfg(test)]
+pub(crate) fn run(studio: &Studio, folder: &str, args: &ReadbackArgs, cancel: &Cancel) -> Result<ReadbackOut, Rejected> {
+    read(studio, folder, args, cancel, || !cancel.is_cancelled())
+}
+
+pub(crate) fn read(
+    studio: &Studio, folder: &str, args: &ReadbackArgs, cancel: &Cancel, deliver: impl FnOnce() -> bool,
 ) -> Result<ReadbackOut, Rejected> {
     report_folder(studio, folder, false)?;
     let _guard = super::ReportGuard::take(studio)?;
@@ -288,6 +293,9 @@ pub(crate) fn run(
     }
     if !crate::harness::clear::fits(&text) {
         return Err(Rejected::Refused(crate::decks::readback::TOO_LONG.into()));
+    }
+    if !deliver() {
+        return Err(Rejected::Failed("已取消。".into()));
     }
     record::save_record(&dir, &record)?;
 

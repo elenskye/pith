@@ -1,7 +1,7 @@
 //! Word 选项卡「Format」菜单：列出 Studio 里的排版规范，照点的那一套把 Word 正开着的论文排出一份副本。
 //! 不用模型：计划由程序出（`crate::format::auto`）。交给宏的话一律英文、只用 ASCII，详情在副本旁边的报告里。
 //!
-//! 副本由宏收到回话、弹过小结以后再请 Pith 打开（`open`）：宏还没跑完时 Word 不处理打开文件的事件。
+//! 副本由宏收到回话以后再请 Pith 打开（`open`）：宏还没跑完时 Word 不处理打开文件的事件。
 //! 经启动服务打开，Word 的沙盒才不问授权。
 
 use std::path::{Path, PathBuf};
@@ -71,8 +71,8 @@ pub fn document(studio: &Path, data_dir: &Path, home: &Path, full_name: &str) ->
     Ok(path)
 }
 
-/// 排一份，交回（英文小结，新副本）
-pub fn run(studio: &Studio, data_dir: &Path, home: &Path, spec: &str, full_name: &str) -> Result<(String, PathBuf), String> {
+/// 排一份，交回（英文小结、新副本、是否要人核对）
+pub fn run(studio: &Studio, data_dir: &Path, home: &Path, spec: &str, full_name: &str) -> Result<(String, PathBuf, bool), String> {
     let path = document(&studio.root, data_dir, home, full_name).map_err(|e| if matches!(e, Unusable::OffLimits) { ELSEWHERE } else { MISSING })?;
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx")) {
         return Err("Pith formats .docx files only. Save this document as .docx first.".into());
@@ -93,7 +93,8 @@ pub fn run(studio: &Studio, data_dir: &Path, home: &Path, spec: &str, full_name:
     let out = result.output_path.as_ref().filter(|_| result.delivered).map(PathBuf::from)
         .ok_or_else(|| format!("Pith checked its own result and found {}, so it wrote no copy. Your document was not changed.", count(result.fidelity_problems, "problem")))?;
     let beside = out.parent() == path.parent();
-    Ok((summary(&result, draft.unsure.len(), beside), out))
+    let review = !draft.unsure.is_empty() || result.spec_failed > 0 || result.checks.iter().any(|c| c.ok != Some(true));
+    Ok((summary(&result, draft.unsure.len(), beside), out, review))
 }
 
 fn count(n: usize, one: &str) -> String {
@@ -113,11 +114,40 @@ fn summary(r: &ApplyResult, unsure: usize, beside: bool) -> String {
     s
 }
 
+pub(super) const OPEN_ERROR: &str = "Cannot open the copy. Find it in Finder.";
+
+pub(super) struct CopyFile {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl CopyFile {
+    pub(super) fn new(path: PathBuf) -> Result<Self, String> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| OPEN_ERROR)?;
+        if !meta.is_file() {
+            return Err(OPEN_ERROR.into());
+        }
+        Ok(Self { path, dev: meta.dev(), ino: meta.ino() })
+    }
+
+    pub(super) fn checked_path(&self) -> Result<&Path, String> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(&self.path).map_err(|_| OPEN_ERROR)?;
+        if !meta.is_file() || (meta.dev(), meta.ino()) != (self.dev, self.ino) {
+            return Err(OPEN_ERROR.into());
+        }
+        Ok(&self.path)
+    }
+}
+
 /// 在 Word 里打开副本。不等 Word 应答
-pub fn open(copy: &Path) -> Result<(), String> {
+pub(super) fn open(copy: &CopyFile) -> Result<(), String> {
+    let copy = copy.checked_path()?;
     let mut child = std::process::Command::new("/usr/bin/open").args(["-b", "com.microsoft.Word"]).arg(copy).spawn().map_err(|e| {
         eprintln!("打不开排好的副本：{e}");
-        "Pith could not open the new copy in Word. Open it in Finder.".to_string()
+        OPEN_ERROR.to_string()
     })?;
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -173,7 +203,7 @@ mod tests {
         let thesis = dir.join("论文.docx");
         let before = cited_thesis();
         std::fs::write(&thesis, &before).unwrap();
-        let (text, out) = run(&studio, &data, &dir.join("home"), "示例规范", &thesis.display().to_string()).unwrap();
+        let (text, out, _) = run(&studio, &data, &dir.join("home"), "示例规范", &thesis.display().to_string()).unwrap();
         assert!(text.is_ascii() && text.starts_with("Formatted ") && text.contains("next to this document"), "{text}");
         assert_eq!(std::fs::read(&thesis).unwrap(), before, "原稿不动");
         let bytes = std::fs::read(&out).unwrap();

@@ -333,6 +333,9 @@ mod tests {
         let copy = body("Public Sub PithFinalCopy(");
         let format = body("Public Sub PithFormatChosen(");
         assert!(format.contains(r#"f(0) = "O""#) && format.contains(r#"{""cmd"":""open"",""id"":" & J(copyId)"#));
+        assert!(format.contains(r#"If review Then MsgBox summary"#) && format.contains("Application.StatusBar"));
+        assert!(format.contains(r#"If UBound(f) >= 2 Then review = (f(2) <> "quiet")"#));
+        assert!(copy.contains(r#"Right$(ActiveDocument.FullName, 5)) <> ".docx""#));
         // 云端的、不是 .docx 的，在问要不要保存之前就说清；扩展名看全名（Mac 上藏起扩展名时 Name 不带它）
         for sub in [copy, format] {
             let save = sub.find("ActiveDocument.Save\n").unwrap();

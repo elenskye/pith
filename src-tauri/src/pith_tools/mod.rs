@@ -339,7 +339,7 @@ pub(crate) struct Ctx<'a> {
     pub(crate) host: Option<&'a dyn Host>,
     pub(crate) map: Option<&'a crate::maps::ai::Scope<'a>>,
     /// MCP 里这一次调用的取消标记（对话里看 `host`）
-    pub(crate) stop: Option<&'a AtomicBool>,
+    pub(crate) stop: Option<&'a inflight::Running>,
 }
 
 impl<'a> Ctx<'a> {
@@ -350,7 +350,15 @@ impl<'a> Ctx<'a> {
 
     /// 停的标记：对话里是这一回的，MCP 里是客户端取消的
     fn cancel(&self) -> &AtomicBool {
-        self.host.map(|h| h.cancel()).or(self.stop).unwrap_or(&notes::NEVER)
+        self.host.map(|h| h.cancel()).or_else(|| self.stop.map(inflight::Running::stop)).unwrap_or(&notes::NEVER)
+    }
+
+    /// 读回交付和保存游标共用一次决定。MCP 在这里停止接收这次调用的取消。
+    fn deliver_readback(&self) -> bool {
+        match self.stop {
+            Some(call) => !call.settle(),
+            None => self.go_on().is_ok(),
+        }
     }
 
     /// 写之前看一次。写成了就不再看：已经提交的不回滚，站主能撤

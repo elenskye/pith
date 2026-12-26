@@ -35,7 +35,7 @@ pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         after: args["after"].as_str().map(str::to_string) };
     // 放不进这次对话的单份上限：每节少列几条再读（引擎默认每节 100 条）
     let out = loop {
-        match crate::net::linked(ctx.cancel(), |cancel| decks::readback::run(&ctx.state.studio(), args["deck"].as_str().unwrap(), &req, cancel)) {
+        match crate::net::linked(ctx.cancel(), |cancel| decks::readback::read(&ctx.state.studio(), args["deck"].as_str().unwrap(), &req, cancel, || ctx.deliver_readback())) {
             Err(Rejected::Refused(m)) if m == decks::readback::TOO_LONG && req.limit.unwrap_or(100) > 1 => req.limit = Some(req.limit.unwrap_or(100) / 2),
             other => break other,
         }

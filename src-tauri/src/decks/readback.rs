@@ -32,7 +32,14 @@ impl Files for MemFiles {
 /// 读回放不进这次对话的单份上限（每节只列 1 条也放不下）：没记读完
 pub(crate) const TOO_LONG: &str = "读回结果太长，这个模型一次收不下，没记读完：换上下文大的模型再读。";
 
+#[cfg(test)]
 pub(crate) fn run(studio: &Studio, deck: &str, args: &ReadbackArgs, cancel: &Cancel) -> Result<ReadbackOut, Rejected> {
+    read(studio, deck, args, cancel, || !cancel.is_cancelled())
+}
+
+pub(crate) fn read(
+    studio: &Studio, deck: &str, args: &ReadbackArgs, cancel: &Cancel, deliver: impl FnOnce() -> bool,
+) -> Result<ReadbackOut, Rejected> {
     if args.version == Some(0) || args.limit == Some(0) { return Err(Rejected::Invalid); }
     let name = name_arg(deck)?;
     let _guard = DeckGuard::take(studio, name, Some(cancel))?;
@@ -115,6 +122,9 @@ pub(crate) fn run(studio: &Studio, deck: &str, args: &ReadbackArgs, cancel: &Can
     out.data["next"] = json!(next);
     out.data["version"] = json!(version);
     out.data["file"] = json!(format!("Decks/{name}/{file}"));
+    if !deliver() {
+        return Err(Rejected::Failed("已取消。".into()));
+    }
     state.save(&record)?;
     Ok(ReadbackOut { text, data: out.data })
 }

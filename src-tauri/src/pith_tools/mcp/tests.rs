@@ -926,13 +926,13 @@ fn a_cancel_while_waiting_for_the_lock_still_stops_the_write() {
     ];
     for (name, args) in all(1) {
         let before = everything();
-        let stop = AtomicBool::new(false);
+        let request = Inflight::default().enter("", None, &json!(1));
         let held = crate::notes::WriteGuard::take(&studio).unwrap();
         let error = thread::scope(|scope| {
-            let running = scope.spawn(|| call(name, &args, &Ctx { stop: Some(&stop), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) }).map(|out| out.text));
+            let running = scope.spawn(|| call(name, &args, &Ctx { stop: Some(&request), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) }).map(|out| out.text));
             thread::sleep(Duration::from_millis(300));
             if running.is_finished() { panic!("{name} 该在等锁：{:?}", running.join().unwrap()); }
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            request.stop().store(true, std::sync::atomic::Ordering::Relaxed);
             drop(held);
             running.join().unwrap().unwrap_err()
         });
@@ -941,11 +941,11 @@ fn a_cancel_while_waiting_for_the_lock_still_stops_the_write() {
     }
     // 锁已经拿到了，拍写前快照的工夫取消
     let before = everything();
-    let stop = std::sync::Arc::new(AtomicBool::new(false));
-    let signal = stop.clone();
-    crate::notes::AFTER_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(Box::new(move || signal.store(true, std::sync::atomic::Ordering::Relaxed))));
+    let request = std::sync::Arc::new(Inflight::default().enter("", None, &json!(1)));
+    let signal = request.clone();
+    crate::notes::AFTER_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(Box::new(move || signal.stop().store(true, std::sync::atomic::Ordering::Relaxed))));
     let (name, args) = &all(3)[0];
-    let ctx = Ctx { stop: Some(&stop), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) };
+    let ctx = Ctx { stop: Some(&request), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) };
     assert_eq!(call(name, args, &ctx).unwrap_err().kind, "cancelled");
     assert_eq!(everything(), before);
 
@@ -961,8 +961,9 @@ fn a_cancel_while_waiting_for_the_lock_still_stops_the_write() {
 fn cancelled_writes_leave_everything_as_it_was() {
     let (_dir, state) = fixture("mcp-cancel-write", Mode::Off);
     example_data(&state);
-    let stop = AtomicBool::new(true);
-    let ctx = Ctx { stop: Some(&stop), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) };
+    let request = Inflight::default().enter("", None, &json!(1));
+    request.stop().store(true, std::sync::atomic::Ordering::Relaxed);
+    let ctx = Ctx { stop: Some(&request), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) };
     let title = || state.with_db(|c| Ok(crate::library::item_get(c, 1)?.title)).unwrap();
     let map = || fs::read_to_string(state.studio().root.join("Maps/读书/content.json")).unwrap();
     let before = (title(), map());
@@ -975,4 +976,20 @@ fn cancelled_writes_leave_everything_as_it_was() {
         assert_eq!((error.kind.as_str(), error.message.as_str()), ("cancelled", "已取消。"), "{name}");
     }
     assert_eq!((title(), map()), before);
+}
+
+#[test]
+fn readback_delivery_settles_cancellation_before_saving() {
+    let (_dir, state) = fixture("mcp-readback", Mode::Off);
+    let table = Inflight::default();
+    for early in [true, false] {
+        let call = table.enter("", None, &json!(1));
+        let ctx = Ctx { stop: Some(&call), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) };
+        if early {
+            table.cancel("", None, &json!(1));
+        }
+        assert_eq!(ctx.deliver_readback(), !early);
+        table.cancel("", None, &json!(1));
+        assert_eq!(call.settle(), early);
+    }
 }

@@ -6,7 +6,6 @@ use std::io::{self, BufRead, Write};
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -313,7 +312,7 @@ pub(crate) fn request(
     running: Option<&Running>,
 ) -> Result<Value, (i32, String)> {
     let since = Instant::now();
-    let result = answer(state, catalogs, origin, client, method, params, listed, running.map(Running::stop));
+    let result = answer(state, catalogs, origin, client, method, params, listed, running);
     let root = &state.paths.root;
     match method {
         "tools/call" => calls::call(root, client, origin, params["name"].as_str().unwrap_or("?"), since, &result, running.is_some_and(Running::settle)),
@@ -332,7 +331,7 @@ fn answer(
     method: &str,
     params: &Value,
     listed: Option<&mut Listed>,
-    stop: Option<&AtomicBool>,
+    running: Option<&Running>,
 ) -> Result<Value, (i32, String)> {
     let db_error = |e| (-32000, e);
     match method {
@@ -398,7 +397,7 @@ fn answer(
                 .ok_or((-32602, "要写工具名。".into()))?;
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
-            let ctx = Ctx { stop, ..Ctx::outside(state, client.clone(), origin) };
+            let ctx = Ctx { stop: running, ..Ctx::outside(state, client.clone(), origin) };
             // 排队时就取消了的：不办，也不算调过一次
             if ctx.go_on().is_err() {
                 return Ok(tool_error(super::error_text(&super::cancelled())));

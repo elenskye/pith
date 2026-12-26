@@ -106,10 +106,11 @@ Public Sub PithFormatMenu(ByVal control As Object, ByRef content As Variant)
 End Sub
 
 ' Pith formats the saved file and writes a copy; this document is only read. The copy is opened
-' by Pith after the summary: Word does not take new files while a macro is running, and a file
+' by Pith on a second request: Word does not take new files while a macro is running, and a file
 ' opened by a macro would make Word ask for access to it.
 Public Sub PithFormatChosen(ByVal control As Object)
     Dim lines As Variant, ok As Boolean, i As Long, f() As String, spec As String, summary As String, copyId As String, msg As String
+    Dim review As Boolean
     If Not HasDocument() Then Exit Sub
     spec = control.Tag
     If ActiveDocument.Path = "" Then
@@ -139,10 +140,15 @@ Public Sub PithFormatChosen(ByVal control As Object)
     If Not ok Then Exit Sub
     For i = 1 To UBound(lines)
         f = Split(lines(i), vbTab)
-        If f(0) = "M" Then summary = U(f(1))
+        If f(0) = "M" Then
+            summary = U(f(1))
+            review = True
+            If UBound(f) >= 2 Then review = (f(2) <> "quiet")
+        End If
         If f(0) = "O" Then copyId = U(f(1))
     Next i
-    MsgBox summary, vbInformation, APP_TITLE
+    If review Then MsgBox summary, vbInformation, APP_TITLE
+    If Not review Then Application.StatusBar = "Formatted. Opening copy..."
     lines = BridgeLines("{""cmd"":""open"",""id"":" & J(copyId) & "}", ok)
     Exit Sub
 Failed:
@@ -997,8 +1003,8 @@ Public Sub PithFinalCopy()
         MsgBox "Final Copy needs a file on this Mac. Save a copy of this document on this Mac first.", vbInformation, APP_TITLE
         Exit Sub
     End If
-    If Not LCase$(ActiveDocument.FullName) Like "*.do[ct][xm]" Then
-        MsgBox "Final Copy needs a .docx file. Save this document as Word Document (.docx) first.", vbInformation, APP_TITLE
+    If LCase$(Right$(ActiveDocument.FullName, 5)) <> ".docx" Then
+        MsgBox "Final Copy needs a .docx file. Save as .docx first.", vbInformation, APP_TITLE
         Exit Sub
     End If
     If Not ActiveDocument.Saved Then

@@ -349,6 +349,7 @@ fn readback_pages_interleaved() {
     assert!(matches!(revise(&data, &studio, &v.reference, WHO), Err(Rejected::Edited(_))));
     let next = out.data["next"].as_object().unwrap().values().next().unwrap().as_str().unwrap().to_owned();
     let args = readback::ReadbackArgs { limit: Some(20), after: Some(next.clone()), version: None };
+    assert!(readback::read(&studio, NAME, &args, &Cancel::default(), || false).is_err());
     out = readback::run(&studio, NAME, &args, &Cancel::default()).unwrap();
     assert!(readback::run(&studio, NAME, &args, &Cancel::default()).is_err());
     assert!(readback::run(&studio, NAME, &readback::ReadbackArgs { after: Some("text:100:forged".into()), ..Default::default() }, &Cancel::default()).is_err());
@@ -359,7 +360,10 @@ fn readback_pages_interleaved() {
     fs::write(&path, modified).unwrap();
     out = readback(&studio, None).unwrap();
     while let Some(next) = out.data["next"].as_object().unwrap().values().next() {
-        out = readback::run(&studio, NAME, &readback::ReadbackArgs { after: Some(next.as_str().unwrap().into()), ..Default::default() }, &Cancel::default()).unwrap();
+        let args = readback::ReadbackArgs { after: Some(next.as_str().unwrap().into()), ..Default::default() };
+        assert!(readback::read(&studio, NAME, &args, &Cancel::default(), || false).is_err());
+        assert!(matches!(revise(&data, &studio, &v.reference, WHO), Err(Rejected::Edited(_))));
+        out = readback::run(&studio, NAME, &args, &Cancel::default()).unwrap();
     }
     assert!(revise(&data, &studio, &v.reference, WHO).is_ok());
 }

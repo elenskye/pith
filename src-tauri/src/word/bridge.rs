@@ -12,7 +12,8 @@
 //!   Y\t<样式 ID>\t<名字>\t<1 当前 / 0>    styles：Word 里「Style」菜单的每一项
 //!   F\t<名字>                            formats：Word 里「Format」菜单的每一项（排版规范）
 //!   Z\t<第几个 Zotero 域>\t<新引文 ID>    zotero：这个域换成哪处 Pith 引文（没列出的不换）
-//!   M\t<总结>                            zotero、format：结果（一段话）
+//!   M\t<总结>                            zotero：结果（一段话）
+//!   M\t<总结>\t<quiet或review>          format：只有 review 要弹小结
 //!   O\t<编号>                            format：副本的一次性编号，`open` 带上它（`id`）才打开那一份
 //!   N\t<提示>                            要告诉用户的事（跳过的引文等）
 //!   S\t<数据部件 XML>                    新的数据部件（不带 XML 声明）
@@ -65,12 +66,12 @@ pub trait Host {
     fn resolve_zotero(&self, key: &ItemKey) -> Option<String>;
     /// 能用的排版规范名
     fn formats(&self) -> Result<Vec<String>, String>;
-    /// 照规范排出 `path` 的副本，交回（英文小结，副本的一次性编号）
-    fn format(&self, spec: &str, path: &str) -> Result<(String, String), String>;
+    /// 照规范排出 `path` 的副本，交回（英文小结、副本的一次性编号、是否要人核对）
+    fn format(&self, spec: &str, path: &str) -> Result<(String, String, bool), String>;
     /// Word 报的 `FullName` 是本机哪个文件；不能碰的地方不给
     fn document(&self, full_name: &str) -> Result<PathBuf, Unusable>;
     /// 记下一份写好的副本，交回一次性编号
-    fn hold(&self, copy: PathBuf) -> String;
+    fn hold(&self, copy: PathBuf) -> Result<String, String>;
     /// 在 Word 里打开这个编号的副本（Pith 递给它，Word 的沙盒才读得到）；不等它打开
     fn open_formatted(&self, id: &str) -> Result<(), String>;
     fn show(&self);
@@ -195,7 +196,10 @@ pub fn handle(host: &dyn Host, body: &[u8]) -> String {
             eprintln!("列不出排版规范：{e}");
             "Pith could not read its formats.".to_string()
         }),
-        Payload::Format { spec, path } => host.format(&spec, &path).map(|(text, id)| format!("OK\nM\t{}\nO\t{}", esc(&text), esc(&id))),
+        Payload::Format { spec, path } => host.format(&spec, &path).map(|(text, id, review)| {
+            let mode = if review { "review" } else { "quiet" };
+            format!("OK\nM\t{}\t{mode}\nO\t{}", esc(&text), esc(&id))
+        }),
         Payload::Open { id } => host.open_formatted(&id).map(|()| "OK".into()),
         Payload::Zotero { codes, prefs, store } => from_zotero(host, &codes, &prefs, &store),
         Payload::Check { store, tags, texts, bibs } => review(host, &store, tags, &texts, &bibs),
@@ -368,6 +372,10 @@ fn review(host: &dyn Host, store_xml: &str, tags: Vec<String>, texts: &[Option<S
     let known: BTreeSet<String> = lib.into_keys().collect();
     let found = lint::review(&plan, &lint::Shown { citations: texts, bibliographies: bibs }, &lint::Shelf { known: &known, trashed: &trashed });
     let mut out = vec!["OK".to_string()];
+    let skipped = texts.iter().chain(bibs).filter(|text| text.is_none()).count();
+    if skipped > 0 {
+        out.push(row("", &format!("Tracked changes: {skipped} unchecked")));
+    }
     for p in found.iter().take(CHECK_ROWS) {
         let at = match p.at {
             At::Citation(i) => i.to_string(),
@@ -377,7 +385,7 @@ fn review(host: &dyn Host, store_xml: &str, tags: Vec<String>, texts: &[Option<S
         out.push(row(&at, &p.text));
     }
     match found.len() {
-        0 => out.push(row("", "No problems")),
+        0 if skipped == 0 => out.push(row("", "No problems")),
         n if n > CHECK_ROWS => out.push(row("", &format!("{} more", n - CHECK_ROWS))),
         _ => {}
     }
@@ -429,6 +437,9 @@ fn final_copy(host: &dyn Host, path: &str) -> Result<String, String> {
         Unusable::OffLimits => "This document is kept in a folder Pith does not write to. Save a copy somewhere else, then make the final copy there.".into(),
         Unusable::Io(e) => files(e, "read"),
     })?;
+    if !src.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("docx")) {
+        return Err("Final Copy needs a .docx file. Save as .docx first.".into());
+    }
     let bytes = std::fs::read(&src).map_err(|e| files(e, "read"))?;
     let copy = flatten::flatten(&bytes).map_err(|e| {
         if !matches!(e, FlattenError::NoPith) {
@@ -438,7 +449,7 @@ fn final_copy(host: &dyn Host, path: &str) -> Result<String, String> {
     })?;
     let out = write_beside(&src, &copy).map_err(|e| files(e, "write to"))?;
     let name = esc(&out.file_name().unwrap_or_default().to_string_lossy());
-    Ok(format!("OK\nF\t{name}\t{}", esc(&host.hold(out))))
+    Ok(format!("OK\nF\t{name}\t{}", esc(&host.hold(out)?)))
 }
 
 #[cfg(test)]
@@ -487,16 +498,16 @@ mod tests {
         fn formats(&self) -> Result<Vec<String>, String> {
             Ok(vec!["学校规范".into(), "A\tB".into()])
         }
-        fn format(&self, spec: &str, path: &str) -> Result<(String, String), String> {
-            if spec == "学校规范" { Ok((format!("Formatted 3 paragraphs.\n{path}"), self.hold(path.into()))) } else { Err("This format is no longer in Pith.".into()) }
+        fn format(&self, spec: &str, path: &str) -> Result<(String, String, bool), String> {
+            if spec == "学校规范" { Ok((format!("Formatted 3 paragraphs.\n{path}"), self.hold(path.into())?, path == "/x/b.docx")) } else { Err("This format is no longer in Pith.".into()) }
         }
         fn document(&self, full_name: &str) -> Result<PathBuf, Unusable> {
             crate::word::format::document(&self.home.join("Studio"), &self.home.join("data"), &self.home, full_name)
         }
-        fn hold(&self, copy: PathBuf) -> String {
+        fn hold(&self, copy: PathBuf) -> Result<String, String> {
             let id = self.new_id();
             self.held.borrow_mut().insert(id.clone(), copy);
-            id
+            Ok(id)
         }
         fn open_formatted(&self, id: &str) -> Result<(), String> {
             let copy = self.held.borrow_mut().remove(id).ok_or("no such copy")?;
@@ -617,9 +628,9 @@ mod tests {
         let h = host();
         assert_eq!(handle(&h, br#"{"cmd":"formats"}"#), "OK\nF\t学校规范\nF\tA\\tB");
         let call = |spec: &str, path: &str| handle(&h, serde_json::json!({ "cmd": "format", "spec": spec, "path": path }).to_string().as_bytes());
-        assert_eq!(call("学校规范", "/x/a.docx"), "OK\nM\tFormatted 3 paragraphs.\\n/x/a.docx\nO\tn1");
+        assert_eq!(call("学校规范", "/x/a.docx"), "OK\nM\tFormatted 3 paragraphs.\\n/x/a.docx\tquiet\nO\tn1");
         assert_eq!(call("没有", "/x/b.docx"), "ERR\tThis format is no longer in Pith.");
-        assert_eq!(call("学校规范", "/x/b.docx"), "OK\nM\tFormatted 3 paragraphs.\\n/x/b.docx\nO\tn2");
+        assert_eq!(call("学校规范", "/x/b.docx"), "OK\nM\tFormatted 3 paragraphs.\\n/x/b.docx\treview\nO\tn2");
         // 先排的那份回话晚到，开的也是它自己的副本
         assert_eq!(handle(&h, r#"{"cmd":"open","id":"n1"}"#.as_bytes()), "OK");
         assert_eq!(handle(&h, r#"{"cmd":"open","id":"n2"}"#.as_bytes()), "OK");
@@ -763,9 +774,12 @@ mod tests {
         let bib = serde_json::json!(["[1]\tHalvorsen. The architecture of evidence."]);
         let l = lines(&handle(&h, &check_body(&s, &["pith:cite:a"], serde_json::json!(["[1]"]), bib.clone())));
         assert_eq!(l, [vec!["OK"], vec!["K", "", "No problems"]]);
+        let skipped = lines(&handle(&h, &check_body(&s, &["pith:cite:a"], serde_json::json!([null]), serde_json::json!([null]))));
+        assert_eq!(skipped[1..], [vec!["K", "", "Tracked changes: 2 unchecked"]]);
         h.trashed.insert("rl-item-0002".into());
         let l = lines(&handle(&h, &check_body(&s, &["pith:cite:a", "pith:cite:b"], serde_json::json!(["[1]", null]), serde_json::json!([]))));
         assert_eq!(l[1..], [
+            vec!["K", "", "Tracked changes: 1 unchecked"],
             vec!["K", "", "No bibliography"],
             vec!["K", "0", "Halvorsen 2018: in the Pith Trash"],
             vec!["K", "1", "王晓明, 旧书: not in your Pith library, no year"],
@@ -784,8 +798,8 @@ mod tests {
         let tags: Vec<String> = (0..CHECK_ROWS + 5).map(|i| format!("pith:cite:lost{i}")).collect();
         let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
         let l = lines(&handle(&host(), &check_body(&s, &tags, serde_json::json!([]), serde_json::json!([null]))));
-        // 数据丢光的文档没有能排的引文，书目读不准就不比：只有每处一行
-        assert_eq!(l.len(), 1 + CHECK_ROWS + 1);
+        assert_eq!(l[1], ["K", "", "Tracked changes: 1 unchecked"]);
+        assert_eq!(l.len(), 2 + CHECK_ROWS + 1);
         assert_eq!(l.last().unwrap(), &["K", "", "5 more"]);
     }
 
@@ -796,7 +810,7 @@ mod tests {
         s.citations.insert("a".into(), CitationData::new(vec![CiteItemRef::new("gone")], fixture::NOW));
         s.items.insert("gone".into(), serde_json::json!({ "id": "gone", "type": "book", "author": [{ "literal": "A\u{b}cme\r\nLab" }], "title": "T", "publisher": "P" }));
         let l = lines(&handle(&host(), &check_body(&s, &["pith:cite:a"], serde_json::json!([null]), serde_json::json!([null]))));
-        assert_eq!(l[1..], [vec!["K", "0", "Acme Lab, T: not in your Pith library, no year"]]);
+        assert_eq!(l[1..], [vec!["K", "", "Tracked changes: 2 unchecked"], vec!["K", "0", "Acme Lab, T: not in your Pith library, no year"]]);
         assert_eq!(label(" A\u{1}\u{fffe}\t b\n"), "A b");
     }
 
@@ -839,6 +853,23 @@ mod tests {
         assert_eq!(std::fs::read_dir(&locked).unwrap().count(), 1);
         assert!(h.held.borrow().is_empty() && h.opened.borrow().len() == 2);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+    }
+
+    #[test]
+    fn final_copy_accepts_only_docx_case_insensitively() {
+        let dir = crate::db::tests::temp_dir("word-final-ext");
+        let original = fixture::seed("apa", true);
+        let h = host();
+        let ask = |p: &Path| handle(&h, serde_json::json!({ "cmd": "final", "path": p }).to_string().as_bytes());
+        for ext in ["docm", "dotx", "dotm"] {
+            let other = dir.join(format!("draft.{ext}"));
+            std::fs::write(&other, &original).unwrap();
+            assert!(ask(&other).starts_with("ERR\tFinal Copy needs a .docx file"));
+        }
+        let upper = dir.join("paper.DOCX");
+        std::fs::write(&upper, &original).unwrap();
+        assert_eq!(ask(&upper), "OK\nF\tpaper (Final).DOCX\tn1");
+        assert_eq!(dir.read_dir().unwrap().count(), 5);
     }
 
     /// Zotero、Pith 的数据目录里不写；老写法的冒号路径认得

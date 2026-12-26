@@ -161,7 +161,7 @@ pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     };
     // 放不进这次对话的单份上限：每节少列几条再读（引擎默认每节 300 条）
     let out = loop {
-        match crate::net::linked(ctx.cancel(), |cancel| reports::readback::run(&ctx.state.studio(), folder, &req, cancel)) {
+        match crate::net::linked(ctx.cancel(), |cancel| reports::readback::read(&ctx.state.studio(), folder, &req, cancel, || ctx.deliver_readback())) {
             Err(Rejected::Refused(m)) if m == crate::decks::readback::TOO_LONG && req.limit.unwrap_or(300) > 1 => req.limit = Some(req.limit.unwrap_or(300) / 2),
             other => break other,
         }

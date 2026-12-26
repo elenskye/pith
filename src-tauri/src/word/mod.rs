@@ -39,12 +39,30 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::{AppState, common, paths, text};
 
+impl WordState {
+    fn hold(&self, id: String, path: std::path::PathBuf) -> Result<(), String> {
+        let copy = format::CopyFile::new(path)?;
+        let mut pending = self.formatted.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.len() == 32 {
+            pending.pop_front();
+        }
+        pending.push_back((id, copy));
+        Ok(())
+    }
+
+    fn take_copy(&self, id: &str) -> Result<format::CopyFile, String> {
+        let mut pending = self.formatted.lock().unwrap_or_else(|e| e.into_inner());
+        let i = pending.iter().position(|(key, _)| key == id).ok_or(format::OPEN_ERROR)?;
+        Ok(pending.remove(i).unwrap().1)
+    }
+}
+
 #[derive(Default)]
 pub struct WordState {
     pub hub: render::Hub,
     pub picker: picker::Picker,
     /// 从 Word 排好、写好，等宏来请求打开的副本：一次性编号 → 副本
-    formatted: Mutex<BTreeMap<String, std::path::PathBuf>>,
+    formatted: Mutex<std::collections::VecDeque<(String, format::CopyFile)>>,
     service: Mutex<Option<service::Service>>,
     service_error: Mutex<Option<String>>,
 }
@@ -132,21 +150,20 @@ impl bridge::Host for AppHost<'_> {
     fn formats(&self) -> Result<Vec<String>, String> {
         format::names(&self.app.state::<AppState>().studio())
     }
-    fn format(&self, spec: &str, path: &str) -> Result<(String, String), String> {
-        let (text, copy) = format::run(&self.app.state::<AppState>().studio(), &self.data_dir(), &crate::project::home(), spec, path)?;
-        Ok((text, bridge::Host::hold(self, copy)))
+    fn format(&self, spec: &str, path: &str) -> Result<(String, String, bool), String> {
+        let (text, copy, review) = format::run(&self.app.state::<AppState>().studio(), &self.data_dir(), &crate::project::home(), spec, path)?;
+        Ok((text, bridge::Host::hold(self, copy)?, review))
     }
     fn document(&self, full_name: &str) -> Result<std::path::PathBuf, format::Unusable> {
         format::document(&self.app.state::<AppState>().studio().root, &self.data_dir(), &crate::project::home(), full_name)
     }
-    fn hold(&self, copy: std::path::PathBuf) -> String {
+    fn hold(&self, copy: std::path::PathBuf) -> Result<String, String> {
         let id = bridge::Host::new_id(self);
-        self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), copy);
-        id
+        self.word.hold(id.clone(), copy)?;
+        Ok(id)
     }
     fn open_formatted(&self, id: &str) -> Result<(), String> {
-        let copy = self.word.formatted.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-        format::open(&copy.ok_or("Pith could not open the new copy in Word. Open it in Finder.")?)
+        format::open(&self.word.take_copy(id)?)
     }
     fn show(&self) {
         show_main(self.app);
@@ -473,6 +490,29 @@ mod tests {
     use crate::import::zotero::{self, Options};
     use crate::paths::DataPaths;
     use std::path::PathBuf;
+
+    #[test]
+    fn copy_ticket_rejects_replacement_and_expires() {
+        let dir = db::tests::temp_dir("word-ticket");
+        let path = dir.join("copy.docx");
+        std::fs::write(&path, "original").unwrap();
+        let state = WordState::default();
+        state.hold("one".into(), path.clone()).unwrap();
+        std::fs::rename(&path, dir.join("moved")).unwrap();
+        std::fs::write(&path, "other").unwrap();
+        assert!(state.take_copy("one").unwrap().checked_path().is_err());
+        state.hold("link".into(), path.clone()).unwrap();
+        std::fs::rename(&path, dir.join("target")).unwrap();
+        std::os::unix::fs::symlink(dir.join("target"), &path).unwrap();
+        assert!(state.take_copy("link").unwrap().checked_path().is_err());
+        let path = dir.join("target");
+        for n in 0..33 {
+            state.hold(n.to_string(), path.clone()).unwrap();
+        }
+        assert!(state.take_copy("0").is_err());
+        assert_eq!(state.take_copy("32").unwrap().checked_path().unwrap(), path);
+        assert!(state.take_copy("32").is_err());
+    }
 
     fn copy_dir() -> PathBuf {
         let src = PathBuf::from(std::env::var("ZOTERO_COPY_DIR").expect("请设置 ZOTERO_COPY_DIR"));
