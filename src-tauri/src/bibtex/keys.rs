@@ -279,6 +279,22 @@ fn surname(han: &[char]) -> Option<(String, usize)> {
     (!p.is_empty()).then_some((p, 1))
 }
 
+/// 一个中文人名能拼成什么：（姓，名的每个字）。多音的姓照作姓的读音，也照常用的读音
+pub fn readings(name: &str) -> Vec<(String, Vec<String>)> {
+    let han = hans(name);
+    let Some((family, n)) = surname(&han) else { return Vec::new() };
+    let given: Vec<String> = han[n..].iter().map(|c| pinyin(&[*c])).collect();
+    if given.is_empty() || given.iter().any(String::is_empty) {
+        return Vec::new();
+    }
+    let usual = pinyin(&han[..n]);
+    let mut out = vec![(family, given.clone())];
+    if out[0].0 != usual {
+        out.push((usual, given));
+    }
+    out
+}
+
 /// 题名（和西文机构名）的第一个实词；中文题名取头四个字
 fn title_word(title: &str) -> String {
     let words: Vec<&str> = title.split(|c: char| !c.is_alphanumeric() && !unicode_normalization::char::is_combining_mark(c)).filter(|w| !w.is_empty()).collect();

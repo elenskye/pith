@@ -1,6 +1,7 @@
 //! 一段著录是文献库里的哪一条。先筛候选（DOI 相同的；键指到的；题名在著录里的），再逐条核：
 //! 题名要整个对上，题名前面只能是这一条的作者和年份——别人的名字、别的题名、「In 某书」都会让它不成立，
 //! 所以刊名、所在的书、换了人的键都混不进来。核不下来就交回原因，不猜。
+//! 一条都没有的，只放宽作者的写法再试一次（`loose.rs`）。
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -17,6 +18,8 @@ use crate::import::intake::identify::trim_tail;
 use crate::text::{halfwidth, is_han, title_norm};
 
 use super::layout;
+
+mod loose;
 
 /// 著录文字去掉 Markdown 记号
 pub(super) fn plain(entry: &str) -> String {
@@ -175,6 +178,9 @@ impl Library {
                 return Ok(self.used(&reference, &by_key, *at, "题名", notes));
             }
             many => return Err(format!("库里有 {} 条题名相同（编号 {}），分不出是哪条。", many.len(), ids(many))),
+        }
+        if let Some(found) = self.loosely(&reference, &by_key, doi.is_some()) {
+            return found;
         }
         if let Some(at) = by_key.iter().find(|at| reference.slipped(&self.items[**at], &rows[**at])) {
             return Err(format!("题名和库里的《{}》差一两个字，核对一下。", self.items[*at].title));

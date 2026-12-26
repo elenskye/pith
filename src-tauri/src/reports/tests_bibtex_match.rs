@@ -65,8 +65,10 @@ fn names_must_agree() {
         ("x6", "Müller, K. Z. Quotas in practice. 2011."),
         ("x5", "World Health Organization. (2014). Synthetic development report."),
     ]);
-    assert_eq!(matched(&out), [("a", one), ("b", one), ("c", muller), ("d", split), ("e", foreign), ("f", bank), ("g", rule), ("h", split), ("i", muller), ("j", muller)]);
-    assert_eq!(unmatched(&out), ["x1", "x2", "x3", "x4", "x6", "x5"]);
+    assert_eq!(matched(&out), [("a", one), ("b", one), ("c", muller), ("d", split), ("e", foreign), ("f", bank), ("g", rule), ("h", split), ("i", muller), ("j", muller), ("x3", split)]);
+    // x3：库里只填了第一作者，放宽了照用
+    assert!(noticed(&out, "x3", "作者比库里多"));
+    assert_eq!(unmatched(&out), ["x1", "x2", "x4", "x6", "x5"]);
 }
 
 #[test]
@@ -336,3 +338,101 @@ fn reads_a_reference_like_a_library_title() {
     }
 }
 
+/// 严格的一条都没有时放宽作者：库里没填全的；一律提醒
+#[test]
+fn a_library_with_fewer_authors_still_matches() {
+    let (_tmp, state, dir) = setup("bib-loose-fewer");
+    let han = add(&state, "journalArticle", "张三", json!({"title": "城市步道的使用", "date": "2019"}));
+    let latin = add(&state, "journalArticle", "Reed, Ann", json!({"title": "Walking in cities", "date": "2020"}));
+    let (out, _) = with_refs(&state, &dir, &[
+        ("a", "张三, 李四, 王五. 城市步道的使用[J]. 某刊, 2019."),
+        ("b", "张三、欧阳明和李四（2019）《城市步道的使用》，某刊。"),
+        ("c", "Reed, A., Hale, I., & van der Berg, J.-E. (2020). Walking in cities. Some Journal, 1(2), 3-4."),
+        ("d", "Reed A, Hale I, et al. Walking in cities. Some Journal. 2020."),
+        ("e", "Reed, Ann, and Iris Hale. \"Walking in cities.\" Some Journal (2020)."),
+        // 第一作者是别人、多出来的在前面、多的不像人名、年份差一、题名多几个字
+        ("x1", "张四, 张三. 城市步道的使用[J]. 某刊, 2019."),
+        ("x2", "李四, 张三, 王五. 城市步道的使用[J]. 某刊, 2019."),
+        ("x3", "张三, 环境保护, 城市步道的使用, 2019."),
+        ("x4", "张三, 李四. 城市步道的使用[J]. 某刊, 2018."),
+        ("x5", "张三, 李四. 城市步道的使用研究[J]. 某刊, 2019."),
+        ("x6", "张三, 李四. 城市步道的使用[J]. 某刊."),
+        ("x7", "Reed, B., & Hale, I. (2020). Walking in cities. Some Journal."),
+        ("x8", "Reed, A., Online panels, Walking in cities, 2020."),
+        ("x9", "Reed, Bob, Hale, Iris. Walking in cities. 2020."),
+    ]);
+    assert_eq!(matched(&out), [("a", han), ("b", han), ("c", latin), ("d", latin), ("e", latin)], "{:?}", out.unmatched);
+    assert_eq!(unmatched(&out), ["x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9"]);
+    assert!(["a", "b", "c", "d", "e"].iter().all(|k| noticed(&out, k, "作者比库里多")), "{:?}", out.notices);
+}
+
+#[test]
+fn one_institution_under_two_names() {
+    let (_tmp, state, dir) = setup("bib-loose-body");
+    let ministry = add(&state, "report", "教育部", json!({"title": "全国教育事业统计公报", "date": "2020"}));
+    let team = add(&state, "report", "国家统计局城市社会经济调查司", json!({"title": "城市统计年鉴", "date": "2021"}));
+    let who = add(&state, "report", "World Health Organization", json!({"title": "World health statistics", "date": "2022"}));
+    let oecd = add(&state, "report", "OECD", json!({"title": "Education at a glance", "date": "2021"}));
+    let person = add(&state, "book", "张三", json!({"title": "基层治理笔记", "date": "2021"}));
+    let (out, _) = with_refs(&state, &dir, &[
+        ("a", "中华人民共和国教育部. 全国教育事业统计公报[R]. 2020."),
+        ("b", "城市社会经济调查司编. 城市统计年鉴[M]. 北京: 某社, 2021."),
+        ("c", "WHO. (2022). World health statistics. Geneva."),
+        ("d", "Organisation for Economic Co-operation and Development. (2021). Education at a glance. Paris."),
+        ("x1", "北京市教育局. 全国教育事业统计公报[R]. 2020."),
+        ("x2", "调查司. 城市统计年鉴[M]. 2021."),
+        ("x3", "WTO. (2022). World health statistics. Geneva."),
+        ("x4", "李四, 中国教育部. 全国教育事业统计公报[R]. 2020."),
+        ("x5", "中国张三. 基层治理笔记[M]. 2021."),
+        ("x6", "中华人民共和国教育部. 全国教育事业统计公报[R]. 2021."),
+    ]);
+    assert_eq!(matched(&out), [("a", ministry), ("b", team), ("c", who), ("d", oecd)], "{:?}", out.unmatched);
+    assert_eq!(unmatched(&out), ["x1", "x2", "x3", "x4", "x5", "x6"]);
+    assert!(["a", "b", "c", "d"].iter().all(|k| noticed(&out, k, "写法不同")) && person > 0, "{:?}", out.notices);
+}
+
+#[test]
+fn han_names_match_their_pinyin() {
+    let (_tmp, state, dir) = setup("bib-loose-pinyin");
+    let one = add(&state, "journalArticle", "Zhang, Xiaoming", json!({"title": "社区步道的使用", "date": "2019"}));
+    let shan = add(&state, "journalArticle", "Tianfang Shan", json!({"title": "评书的听众", "date": "2018"}));
+    let two = add(&state, "journalArticle", "Yuchi, Gong", json!({"title": "门神的来历", "date": "2017"}));
+    let lv = add(&state, "journalArticle", "吕小布", json!({"title": "Horses and halberds", "date": "2016"}));
+    let (out, _) = with_refs(&state, &dir, &[
+        ("a", "张晓明. 社区步道的使用[J]. 某刊, 2019."),
+        ("b", "单田芳. 评书的听众[J]. 某刊, 2018."),
+        ("c", "尉迟恭. 门神的来历[J]. 某刊, 2017."),
+        ("d", "Lyu, X. B. (2016). Horses and halberds. Some Journal."),
+        ("e", "Lü Xiaobu. Horses and halberds. Some Journal, 2016."),
+        ("f", "Xiao-Bu Lv. Horses and halberds. Some Journal, 2016."),
+        // 同姓不同名；别人在前；年份差一
+        ("x1", "张晓红. 社区步道的使用[J]. 某刊, 2019."),
+        ("x2", "李四, 张晓明. 社区步道的使用[J]. 某刊, 2019."),
+        ("x3", "张晓明. 社区步道的使用[J]. 某刊, 2020."),
+    ]);
+    assert_eq!(matched(&out), [("a", one), ("b", shan), ("c", two), ("e", lv), ("f", lv)], "{:?}", out.unmatched);
+    // 只有首字母的不算：同姓的太多
+    assert_eq!(unmatched(&out), ["d", "x1", "x2", "x3"]);
+    assert!(["a", "b", "c", "e", "f"].iter().all(|k| noticed(&out, k, "拼音")), "{:?}", out.notices);
+}
+
+/// 严格的对得上就不看放宽的；放宽了有两条就不挑
+#[test]
+fn loosening_is_the_last_resort() {
+    let (_tmp, state, dir) = setup("bib-loose-last");
+    let fields = json!({"title": "城市步道的使用", "date": "2019"});
+    let short = add(&state, "journalArticle", "张三", fields.clone());
+    let pinyin = add(&state, "journalArticle", "Zhang, San", fields.clone());
+    let refs = [("a", "张三. 城市步道的使用[J]. 某刊, 2019.")];
+    let (out, _) = with_refs(&state, &dir, &refs);
+    assert_eq!((matched(&out), out.notices.len()), (vec![("a", short)], 0));
+    // 严格的那条没了，剩两条都说得通
+    state.with_db(|c| {
+        edit::trash(c, &[Target::item(short)])?;
+        c.execute("DELETE FROM items WHERE id = ?1", [short]).map(|_| ()).map_err(crate::common::err)
+    }).unwrap();
+    assert_eq!(matched(&with_refs(&state, &dir, &refs).0), [("a", pinyin)]);
+    add(&state, "journalArticle", "San Zhang", fields);
+    let (out, _) = with_refs(&state, &dir, &refs);
+    assert!(matched(&out).is_empty() && out.unmatched[0].reason.contains("分不出"), "{:?}", out.unmatched);
+}

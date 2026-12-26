@@ -6,7 +6,7 @@ mod tex;
 #[cfg(test)]
 mod tests;
 
-pub use keys::{Keys, Name, Row, ascii, bracket, unbracketed, unsafe_char};
+pub use keys::{Keys, Name, Row, ascii, bracket, readings, unbracketed, unsafe_char};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
