@@ -40,7 +40,11 @@ pub fn read(path: &Path) -> Raw {
         title: bib.title.into_iter().find(usable).map(sourced),
         creators: bib.authors.into_iter().filter(usable).map(sourced).collect(),
         doi: bib.doi.into_iter().find(usable).map(sourced),
-        date: bib.date.into_iter().find(usable).map(sourced),
+        // 引擎也收录制作时间，先按字段名筛出出版日期。
+        date: bib.date.into_iter().filter(usable).find(|v| {
+            matches!(v.source.to_ascii_lowercase().as_str(), "prism:publicationdate" | "prism:coverdate" | "dc:date")
+                && publication_date(&v.value)
+        }).map(sourced),
         journal: bib.journal.into_iter().find(usable).map(sourced),
     }
 }
@@ -107,7 +111,7 @@ pub fn clean(raw: Raw, info: Info, stem: &str) -> (Got, Hint) {
         }
     }
     // 文档信息里的日期是做成 PDF 的那天，不是出版日期
-    let date = raw.date.filter(|(_, from)| *from == From::Xmp).map(|(d, _)| d.trim().to_string()).filter(|d| text::parse_date(d).year.is_some_and(|y| (1500..=2100).contains(&y)));
+    let date = raw.date.filter(|(_, from)| *from == From::Xmp).map(|(d, _)| d.trim().to_string()).filter(|d| publication_date(d));
     if journal.is_some() {
         got.item_type = "journalArticle".into();
     }
@@ -118,6 +122,10 @@ pub fn clean(raw: Raw, info: Info, stem: &str) -> (Got, Hint) {
     }
     let doi = raw.doi.and_then(|(d, _)| text::normalize_doi(&d));
     (got, Hint { doi, info: info.ids, title, journal })
+}
+
+fn publication_date(s: &str) -> bool {
+    text::parse_date(s).year.is_some_and(|y| (1500..=2100).contains(&y))
 }
 
 fn one_line(s: &str) -> String {

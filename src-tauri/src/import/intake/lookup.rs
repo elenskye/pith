@@ -197,15 +197,29 @@ pub fn verify_page_ids(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Res
 
 /// 这一截是卷次、版本、年份（「（二）」「下篇」「Part II」「v2」「2020 edition」），不是副标题：另一卷是另一份
 fn is_volume(tail: &str) -> bool {
-    let low = tail.to_lowercase();
+    let low: String = tail.chars().map(text::halfwidth).flat_map(char::to_lowercase).collect();
     let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let number = |w: &str| w.chars().all(|c| c.is_numeric() || "一二三四五六七八九十ivxlcdm".contains(c));
     let Some(&first) = words.first() else { return false };
-    let han = first.strip_prefix('第').unwrap_or(first).trim_start_matches(|c: char| "一二三四五六七八九十上中下".contains(c) || c.is_ascii_digit());
+    let number = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_numeric() || "一二三四五六七八九十百千万零〇两ivxlcdm".contains(c));
+    let label = |w: &str| number(w) || (w.len() == 1 && w.starts_with(char::is_alphabetic));
+    let units = ["部分", "篇", "集", "卷", "部", "册", "辑", "版", "期", "编", "章", "分册"];
+    let ordinal = first.strip_prefix('第').unwrap_or(first);
+    let han = ordinal.trim_start_matches(|c: char| "一二三四五六七八九十百千万零〇两上中下".contains(c) || c.is_numeric());
+    // 年份后有正文才按普通副标题处理。
+    if let Some(rest) = first.get(4..)
+        && first[..4].bytes().all(|b| b.is_ascii_digit())
+        && let Some(body) = rest.strip_prefix('年')
+        && (!body.is_empty() || words.len() > 1)
+        && !body.starts_with('版')
+    {
+        return false;
+    }
     words.iter().all(|w| number(w))
         || (words.len() <= 2 && (first.contains(char::is_numeric) || words.last() == Some(&"edition")))
-        || (matches!(first, "part" | "vol" | "volume" | "version" | "book") && words.get(1).is_some_and(|w| number(w)))
-        || (han.len() < first.len() && matches!(han, "" | "篇" | "集" | "卷" | "部" | "册" | "辑" | "版" | "期"))
+        || (matches!(first, "part" | "vol" | "volume" | "version" | "book") && words.get(1).is_none_or(|w| label(w)))
+        // 没写「第」的要正好是量词：「中部地区的证据」「三部门模型」是副标题
+        || (han.len() < ordinal.len() && (han.is_empty() || units.iter().any(|unit| han == *unit || (ordinal.len() < first.len() && han.starts_with(unit)))))
+        || units.iter().any(|unit| first.strip_prefix(unit).is_some_and(|w| label(w) || w.is_empty()))
 }
 
 pub(super) fn same_title(a: &str, b: &str) -> bool {
@@ -213,6 +227,9 @@ pub(super) fn same_title(a: &str, b: &str) -> bool {
         s.match_indices([':', '：', '—', '(', '（']).any(|(i, sep)| {
             let (head, tail) = s.split_at(i);
             if matches!(sep, "(" | "（") && !(head.ends_with(char::is_whitespace) && tail.trim_end().ends_with([')', '）'])) {
+                return false;
+            }
+            if sep == "—" && head.trim_end().ends_with(char::is_numeric) && tail.trim_start_matches(['—', ' ']).starts_with(char::is_numeric) {
                 return false;
             }
             !squash(tail).is_empty() && !is_volume(tail) && text::title_key(head) == short
@@ -255,7 +272,7 @@ pub fn printed(page: &str, title: &str) -> bool {
             // 大写字母后的数字多半是名字的一部分（GPT4）
             && digits.ends_with(|c: char| c.is_alphabetic() && !c.is_numeric() && !(c.is_uppercase() && digits.contains(char::is_lowercase)))
             && !want.ends_with(char::is_numeric)
-            && ![" v", " vol", " version", " part", "第", "版本", "修订版", "版次", "ver"].iter().any(|s| lower.ends_with(s));
+            && ![" v", " vol", " version", " part", "卷", "册", "部", "编", "篇", "集", "第", "版本", "修订版", "版次", "ver"].iter().any(|s| lower.ends_with(s));
         if line == want || (base != raw && text::title_key(base) == want)
             || (footnote && text::title_key(digits) == want) || (wrapped && same_title(raw, title))
         {
@@ -399,5 +416,35 @@ fn title_numbers_and_parts_are_not_footnotes() {
     for (a, b) in [("Waves 1-2", "Waves 12"), ("Part Ⅱ", "Part II"), ("研究：上篇", "研究"), ("研究（上）", "研究（下）"), ("Part 1", "Part 2")] {
         assert!(!same_title(a, b), "{a}");
         assert!(!printed(a, b), "{a}");
+    }
+}
+
+#[test]
+fn title_sections_and_numeric_separators() {
+    for (a, b) in [
+        ("中国社会发展报告：第二部分", "中国社会发展报告"),
+        ("Political efficacy revisited: Part A", "Political efficacy revisited"),
+        ("区域治理研究：2020—2025", "区域治理研究：2020.2025"),
+        ("区域治理研究：2020—2025", "区域治理研究：2020"),
+        ("区域治理研究：2020／2025", "区域治理研究：2020.2025"),
+        ("区域治理研究：Ｐａｒｔ Ｂ", "区域治理研究"),
+        ("区域治理研究：2020—2025", "区域治理研究"),
+        ("区域治理研究：上册", "区域治理研究"),
+        ("区域治理研究：下编", "区域治理研究"),
+        ("区域治理研究：卷二", "区域治理研究"),
+        ("区域治理研究：Vol. 2", "区域治理研究"),
+        ("区域治理研究卷2", "区域治理研究卷"),
+    ] {
+        assert!(!same_title(a, b) && !printed(a, b), "{a}");
+    }
+    for (a, b) in [
+        ("中国人口流动研究：2020年调查结果", "中国人口流动研究"),
+        ("中国人口流动研究：中部地区的证据", "中国人口流动研究"),
+        ("中国人口流动研究：三部门模型", "中国人口流动研究"),
+        ("区域治理研究：2020—2025", "区域治理研究：2020 – 2025"),
+        ("China’s “Re-form”: New Findings", "CHINA'S Reform — New findings"),
+        ("区域治理研究：2020-2025", "区域治理研究：２０２０—２０２５"),
+    ] {
+        assert!(same_title(a, b) && printed(a, b), "{a}");
     }
 }

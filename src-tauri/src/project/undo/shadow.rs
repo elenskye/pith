@@ -324,34 +324,50 @@ impl Shadow {
         Ok((tree, nested))
     }
 
-    /// 只改了大小写的改名：不分大小写的卷上旧名字也打得开，`add` 会把两个拼写都留在暂存区。
-    /// 磁盘上没有这个写法的去掉。不清空暂存区重来：那要把整个文件夹重读一遍
-    fn drop_old_spellings(&self) -> Result<(), String> {
-        let listed = self.run(&["ls-files", "-z"])?;
+    fn case_collisions<'a>(paths: impl Iterator<Item = &'a str>) -> std::collections::HashSet<&'a str> {
         let mut same = std::collections::HashMap::new();
         let mut collisions = std::collections::HashSet::new();
-        for path in listed.split('\0').filter(|p| !p.is_empty()) {
+        for path in paths {
             if let Some(other) = same.insert(path.to_lowercase(), path) {
                 collisions.extend([other, path]);
             }
         }
+        collisions
+    }
+
+    // 不分大小写的卷上，路径能打开也未必有这个拼法。
+    fn exact_spelling(
+        &self,
+        path: &str,
+        dirs: &mut std::collections::HashMap<PathBuf, std::collections::HashSet<std::ffi::OsString>>,
+    ) -> Result<bool, String> {
+        let mut dir = self.root.clone();
+        for name in path.split('/') {
+            if !dirs.contains_key(&dir) {
+                let names = std::fs::read_dir(&dir).map_err(|e| e.to_string())?
+                    .map(|entry| entry.map(|e| e.file_name()))
+                    .collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+                dirs.insert(dir.clone(), names);
+            }
+            if !dirs[&dir].contains(std::ffi::OsStr::new(name)) {
+                return Ok(false);
+            }
+            dir.push(name);
+        }
+        Ok(true)
+    }
+
+    /// 只改了大小写的改名：不分大小写的卷上旧名字也打得开，`add` 会把两个拼写都留在暂存区。
+    /// 磁盘上没有这个写法的去掉。不清空暂存区重来：那要把整个文件夹重读一遍
+    fn drop_old_spellings(&self) -> Result<(), String> {
+        let listed = self.run(&["ls-files", "-z"])?;
+        let collisions = Self::case_collisions(listed.split('\0').filter(|p| !p.is_empty()));
         if collisions.is_empty() { return Ok(()) }
         let mut dirs = std::collections::HashMap::new();
         let mut gone = Vec::new();
         for path in collisions {
-            let mut dir = self.root.clone();
-            for name in path.split('/') {
-                if !dirs.contains_key(&dir) {
-                    let names = std::fs::read_dir(&dir).map_err(|e| e.to_string())?
-                        .map(|entry| entry.map(|e| e.file_name()))
-                        .collect::<Result<std::collections::HashSet<_>, _>>().map_err(|e| e.to_string())?;
-                    dirs.insert(dir.clone(), names);
-                }
-                if !dirs[&dir].contains(std::ffi::OsStr::new(name)) {
-                    gone.push(path);
-                    break;
-                }
-                dir.push(name);
+            if !self.exact_spelling(path, &mut dirs)? {
+                gone.push(path);
             }
         }
         if !gone.is_empty() {
@@ -656,6 +672,8 @@ impl Shadow {
             targets.insert(id, body);
             rest = tail.get(1..).ok_or("快照读不了，没撤。")?;
         }
+        let mut dirs = HashMap::new();
+        let collisions = Self::case_collisions(paths.iter().copied());
         let mut drift = Vec::new();
         let mut files = Vec::new();
         let mut input = String::new();
@@ -678,6 +696,10 @@ impl Shadow {
                 }
                 Err(e) => return Err(fail(e)),
             };
+            // 改名又改了内容时，按实际拼法核一次，别拿新内容再跟旧拼法比。
+            if collisions.contains(path.as_str()) && !self.exact_spelling(path, &mut dirs)? {
+                continue;
+            }
             let mut entries = old.into_iter().chain(new);
             if !(meta.is_file() || meta.is_symlink()) || entries.clone().any(|(link, _)| *link != meta.is_symlink()) {
                 return Err(format!("{path} 类型变了，没撤。"));
@@ -730,43 +752,37 @@ impl Shadow {
         let back: Vec<_> = changes.iter().filter(|c| c.kind != "create").map(|c| c.path.as_str()).collect();
         let added: Vec<_> = changes.iter().filter(|c| c.kind == "create").collect();
         let mut protected = HashSet::new();
-        let mut renamed = HashSet::new();
         if !added.is_empty() && !back.is_empty() {
-            // 按卷和文件号认别名，逐层改回磁盘上的拼法。两个目录都存在时不能合并。
+            // 逐级核对目录项。硬链接也能同号，但两个拼法都在磁盘上。
             let mut names = HashMap::new();
             for c in &added {
-                let mut dir = self.root.clone();
+                let mut prefix = PathBuf::new();
                 for part in c.path.split('/') {
-                    dir.push(part);
-                    if let Ok(m) = std::fs::symlink_metadata(&dir) {
-                        names.insert((m.dev(), m.ino()), part);
-                    }
+                    prefix.push(part.to_lowercase());
+                    names.insert(prefix.clone(), part);
                 }
             }
             let mut seen = HashSet::new();
             for path in &back {
                 let mut dir = self.root.clone();
+                let mut prefix = PathBuf::new();
                 for part in path.split('/') {
+                    prefix.push(part.to_lowercase());
                     let old = dir.join(part);
-                    if seen.insert(old.clone()) && let Ok(m) = std::fs::symlink_metadata(&old) {
-                        let key = (m.dev(), m.ino());
-                        if !m.is_dir() { protected.insert(key); }
-                        if let Some(&new) = names.get(&key)
-                            && new != part && new.to_lowercase() == part.to_lowercase()
-                            && std::fs::symlink_metadata(dir.join(new)).is_ok_and(|n| (n.dev(), n.ino()) == key)
-                            && std::fs::read_dir(&dir).map_err(|e| e.to_string())?.any(|e| e.is_ok_and(|e| e.file_name() == new))
-                        {
+                    if seen.insert(old.clone())
+                        && let Some(&new) = names.get(&prefix)
+                        && new != part
+                        && let Ok(m) = std::fs::symlink_metadata(&old)
+                        && std::fs::symlink_metadata(dir.join(new)).is_ok_and(|n| (n.dev(), n.ino()) == (m.dev(), m.ino()))
+                    {
+                        let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?
+                            .map(|entry| entry.map(|e| e.file_name()))
+                            .collect::<Result<HashSet<_>, _>>().map_err(|e| e.to_string())?;
+                        if entries.contains(std::ffi::OsStr::new(new)) && !entries.contains(std::ffi::OsStr::new(part)) {
                             std::fs::rename(dir.join(new), &old).map_err(|e| format!("改不回 {path}：{e}"))?;
                         }
                     }
                     dir = old;
-                }
-            }
-            for c in &added {
-                if let Ok(m) = std::fs::symlink_metadata(self.root.join(&c.path))
-                    && protected.contains(&(m.dev(), m.ino()))
-                {
-                    renamed.insert(&c.path);
                 }
             }
         }
@@ -783,7 +799,8 @@ impl Shadow {
         let pre = self.pre(since);
         let trash = self.trash_dir(since);
         let (mut returned, mut trashed) = (Vec::new(), 0usize);
-        for c in added.into_iter().filter(|c| !renamed.contains(&c.path)) {
+        let mut dirs = HashMap::new();
+        for c in added {
             let rel = Path::new(&c.path);
             if rel.is_absolute()
                 || rel
@@ -795,7 +812,10 @@ impl Shadow {
             let full = self.root.join(rel);
             if full.is_file() || full.is_symlink() {
                 let meta = std::fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
-                if protected.contains(&(meta.dev(), meta.ino())) { continue }
+                // 旧路径的别名缺少独立目录项；真正新增的硬链接仍要移走。
+                if protected.contains(&(meta.dev(), meta.ino())) && !self.exact_spelling(&c.path, &mut dirs)? {
+                    continue;
+                }
                 let size = meta.len();
                 let home = pre.files.iter().find(|(p, n)| {
                     *n == size

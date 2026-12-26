@@ -2934,3 +2934,27 @@ fn xmp_only_pdf_supplies_bibliography() {
     assert_eq!(raw.journal, xmp("Valley Studies"));
     assert_eq!(raw.date, xmp("2019-05-01"));
 }
+
+#[test]
+fn xmp_publication_dates_ignore_pdf_timestamps() {
+    let e = env("intake-xmp-dates");
+    let path = e.home.join("paper.pdf");
+    for (field, expected) in [
+        ("", None),
+        ("<dc:date>2019</dc:date>", xmp("2019")),
+        ("<prism:publicationDate>2018</prism:publicationDate>", xmp("2018")),
+        ("<prism:coverDate>2017</prism:coverDate>", xmp("2017")),
+    ] {
+        let xml = format!(r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+            xmp:CreateDate="2026-06-01T12:00:00Z" xmp:ModifyDate="2025" xmp:MetadataDate="2024">
+            <dc:creator>Ann Hill</dc:creator><prism:doi>10.1234/valley</prism:doi>{field}
+        </rdf:Description>"#);
+        let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xml}\nendstream", xml.len());
+        let bytes = engine_pdf::samples::raw_pdf_with_objects("/Metadata 6 0 R", &[("/MediaBox [0 0 100 100]", "")], &[&stream]);
+        std::fs::write(&path, bytes).unwrap();
+        let raw = embedded::read(&path);
+        assert_eq!(raw.date, expected);
+        assert_eq!(raw.doi, xmp("10.1234/valley"));
+        assert_eq!(raw.creators, [("Ann Hill".into(), embedded::From::Xmp)]);
+    }
+}

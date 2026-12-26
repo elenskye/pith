@@ -181,7 +181,19 @@ pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: V
         return Err("这一步没有记下改了什么，撤不回。".into());
     }
     let done = write_without_fk(c, |c| {
-        let bytes = match checked(c, bytes, &refs) {
+        // 同一步的存档可补 UID，先逐字节核对旧记录。
+        let verified = if !bytes.starts_with(b"[") && forward.starts_with(b"[") && payload(forward)? == bytes {
+            let end = forward.len() - bytes.len() - 1;
+            let saved: Vec<Identity> = serde_json::from_slice(&forward[..end]).map_err(|_| OLD_IDS)?;
+            let current = identities(c, bytes)?;
+            if current.is_empty() || current.iter().any(|row| row.2.as_deref().is_none_or(str::is_empty) || !saved.contains(row)) {
+                return Err(OLD_IDS.into());
+            }
+            Ok(bytes)
+        } else {
+            checked(c, bytes, &refs)
+        };
+        let bytes = match verified {
             // 新建的已经撤掉了：对象不在，正向的一步又放得上
             Err(e) if e == GONE && at.is_none() && fits(c, payload(bytes)?)? => return Ok(Reverted::Already),
             Err(e) if e == GONE => return Err(REVERT_CHANGED.into()),
@@ -825,6 +837,26 @@ mod tests {
         }
         let (_, bytes) = record(&c, |c| edit::item_create(c, "book", None)).unwrap();
         assert!(!ambiguous(&c, payload(&bytes.unwrap()).unwrap(), &[]).unwrap());
+    }
+
+    #[test]
+    fn legacy_title_edit_needs_independent_uid_when_stamp_is_missing() {
+        let c = crate::db::tests::memory_db();
+        let id = edit::item_create(&c, "book", None).unwrap();
+        c.execute("UPDATE items SET title='甲' WHERE id=?1", [id]).unwrap();
+        let (_, saved) = record(&c, |c| c.execute("UPDATE items SET title='乙' WHERE id=?1", [id]).map_err(err)).unwrap();
+        let saved = saved.unwrap();
+        let raw = payload(&saved).unwrap();
+        let refs = vec![DocRef::item(id)];
+        assert_eq!(revert(&c, &mut History::default(), "old", raw, refs.clone()).unwrap_err(), OLD_IDS);
+        let mut h = History::default();
+        let step = h.push("编辑", raw.to_vec(), refs.clone());
+        let uid: String = c.query_row("SELECT uid FROM items", [], |r| r.get(0)).unwrap();
+        c.execute("UPDATE items SET uid='other'", []).unwrap();
+        assert_eq!(revert(&c, &mut h, &step, &saved, refs.clone()).unwrap_err(), OLD_IDS);
+        c.execute("UPDATE items SET uid=?1", [uid]).unwrap();
+        assert!(matches!(revert(&c, &mut h, &step, &saved, refs), Ok(Reverted::Done(_))));
+        assert_eq!(c.query_row("SELECT title FROM items", [], |r| r.get::<_, String>(0)).unwrap(), "甲");
     }
 
     #[test]

@@ -234,6 +234,35 @@ mod tests {
     }
 
     #[test]
+    fn undo_moves_new_hard_links_away() {
+        if !git_for_tests() { return }
+        let data = crate::db::tests::temp_dir("undo-link-data");
+        let folder = crate::db::tests::temp_dir("undo-link");
+        let root = folder.canonicalize().unwrap();
+        write(&root, "Draft/Intro.md", "original");
+        write(&root, "stable.md", "same");
+        let rec = Recorder::new(&data, "link", vec![root.clone()]);
+        rec.ensure();
+        write(&root, "Draft/Intro.md", "edit");
+        let original = root.join("Draft/Intro.md");
+        std::fs::hard_link(&original, root.join("new.md")).unwrap();
+        std::fs::hard_link(root.join("stable.md"), root.join("copy.md")).unwrap();
+        std::fs::rename(root.join("Draft"), root.join("draft")).unwrap();
+        let original = root.join("draft/Intro.md");
+        let other = root.join("draft/intro.md");
+        if !other.exists() {
+            std::fs::hard_link(&original, &other).unwrap();
+        }
+        let round = rec.finish().unwrap();
+        assert!(matches!(undo(&data, None, &round, false).unwrap(), Undone::Done(_)));
+        assert_eq!(std::fs::read_to_string(root.join("Draft/Intro.md")).unwrap(), "original");
+        assert!(!root.join("new.md").exists());
+        assert!(!root.join("copy.md").exists());
+        assert_eq!(std::fs::read_to_string(root.join("stable.md")).unwrap(), "same");
+        assert!(!std::fs::read_dir(root.join("Draft")).unwrap().any(|e| e.unwrap().file_name() == "intro.md"));
+    }
+
+    #[test]
     fn undo_restores_directory_and_file_case() {
         if !git_for_tests() { return }
         let data = crate::db::tests::temp_dir("undo-parent-data");

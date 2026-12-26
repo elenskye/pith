@@ -5,16 +5,27 @@
 pub(crate) fn title_key(s: &str) -> String {
     use unicode_normalization::UnicodeNormalization as _;
     let mut out = String::new();
-    let mut gap = false;
+    let mut gap = String::new();
     for c in s.nfc().map(halfwidth) {
         if !c.is_alphanumeric() {
-            gap = true;
+            // 数字间保留分隔，范围线统一，忽略两边的空格。
+            if c.is_whitespace() && gap.is_empty() {
+                gap.push(' ');
+            } else if !c.is_whitespace() && out.ends_with(char::is_numeric) {
+                if gap == " " {
+                    gap.clear();
+                }
+                gap.push(match c {
+                    '‐'..='―' | '−' | '﹣' => '-',
+                    _ => c,
+                });
+            }
             continue;
         }
-        if gap && c.is_numeric() && out.ends_with(char::is_numeric) {
-            out.push(' ');
+        if c.is_numeric() && out.ends_with(char::is_numeric) {
+            out.push_str(&gap);
         }
-        gap = false;
+        gap.clear();
         if matches!(c, 'ﬀ'..='ﬆ') {
             unicode_normalization::char::decompose_compatible(c, |part| out.push(part));
         } else {
