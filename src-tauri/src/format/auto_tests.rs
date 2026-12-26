@@ -25,7 +25,7 @@ const BOLD: &str = r#"<w:b/><w:sz w:val="24"/>"#;
 pub(super) const BODY: &str = r#"<w:sz w:val="24"/>"#;
 const LONG: &str = "这是一段用来测试的正文，写得长一些，好让程序看得出它是正文而不是标题，里面没有任何真实的内容。";
 pub(super) const SECT: &str = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr></w:pPr></w:p>"#;
-const TABLE: &str = r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>格子</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+pub(super) const TABLE: &str = r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>格子</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
 
 pub(super) fn thesis(body: &[String]) -> Package {
     let mut pkg = fixture::build();
@@ -177,7 +177,7 @@ fn tabbed(style: &str, ppr: &str, rpr: &str, number: &str, text: &str) -> String
     xml.replace("</w:t></w:r>", &format!("</w:t></w:r><w:r><w:rPr>{rpr}</w:rPr><w:tab/><w:t>{text}</w:t></w:r>"))
 }
 
-const AUTO_NUMBER: &str = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
+pub(super) const AUTO_NUMBER: &str = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
 
 /// 在样式表里加一个段落样式（样式 ID 和名字一样）
 fn add_style(pkg: &mut Package, name: &str) {
@@ -597,5 +597,26 @@ fn invalid_layout_cannot_remove_a_boundary() {
         serde_json::json!({"protect_sections":[{"section":1,"protect":false},{"section":1}]}),
     ] {
         assert!(super::planner::overlay(base.clone(), &bad, &o, &assembled.spec.structure).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn numbered_cover_precedes_body() {
+    for section in [true, false] {
+        for abstract_page in [true, false] {
+            let mut paras = vec![TABLE.replace("格子", "作者：张三"), p("1", AUTO_NUMBER, "", "我国农村居民就业研究")];
+            if section { paras.push(SECT.into()) }
+            if abstract_page { paras.extend([p("", CENTER, BIG, "摘要"), body()]) }
+            paras.extend([p("1", AUTO_NUMBER, "", "绪论"), body()]);
+            let (_, d, _) = auto(&paras);
+            if section || abstract_page {
+                assert_eq!(text_at(&d.layout.body_start).as_deref(), Some("绪论"));
+                assert!(d.layout.toc_at.as_ref().is_none_or(|a| a.text == "绪论"));
+                assert_eq!(d.protect_sections.len(), usize::from(section));
+            } else {
+                assert!(d.layout.body_start.is_none() && d.layout.toc_at.is_none());
+                assert!(d.observations.iter().any(|o| o.text.contains("封面")));
+            }
+        }
     }
 }

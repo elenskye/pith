@@ -10,6 +10,7 @@ pub mod extract;
 pub mod planner;
 mod paragraphs;
 mod protected;
+mod running;
 pub mod store;
 pub mod tools;
 #[cfg(test)]

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::extract::{self, Certainty, Handling, Requirement, Setting};
 use super::planner::Draft;
-use super::protected;
+use super::{protected, running};
 use super::paragraphs::{DirectFormatting, engine_owned};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -278,6 +278,32 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     }
     let roles = draft.to_plan(&name)?;
     let mut plan = draft.execution_plan(&name, &assembled)?;
+    let stories = running::read(&original)?;
+    let st = &mut assembled.spec.structure;
+    let mut pending = None;
+    let mut missing_side = None;
+    let mut rule = None;
+    // rule 只约束原段落。引擎只要收到 HeaderSpec 就重建整个部件。
+    if let Some(h) = &st.header {
+        let (odd, even) = h.lines(plan.layout.duplex);
+        if odd.is_empty() {
+            if !h.even.is_empty() {
+                missing_side = Some("只指定了偶数页，奇数页没有可用文字。已保留原页眉，请手动设置。");
+            }
+            rule = h.rule;
+            st.header = None;
+        } else if even.is_some_and(|line| line.is_empty()) {
+            missing_side = Some("偶数页没有可用文字，请手动设置。");
+            st.header = None;
+        }
+    }
+    // 引擎会用单独的 PAGE 域替换整个页脚，不能用它改带文字的页脚。
+    if st.page_numbers.is_some() && running::needs_original_footer(&stories, st.header.is_none()) {
+        pending = Some(("页码", "保留了原页脚文字和域，页码格式和位置请手动核对设置。"));
+        st.page_numbers = None;
+    }
+    let keep_header = st.header.is_none();
+    let keep_footer = st.page_numbers.is_none();
     if plan.layout.total_labels.is_empty() {
         plan.layout.total_labels = assembled.total_labels.clone();
     }
@@ -324,6 +350,60 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     assembled.spec.direct_formatting.strip_fonts = false;
     assembled.spec.direct_formatting.strip_sizes = false;
     assembled.spec.direct_formatting.strip_colors = false;
+    let auto = super::auto::Auto::new(&original, &original_outline)?;
+    let cover = auto.numbered_cover();
+    let numbered_end = cover.map_or(0, |c| c.0);
+    let ambiguous = cover.is_some_and(|c| !c.1) && plan.layout.front_start.is_none();
+    let body = plan.layout.body_start.as_ref().map(|a| a.paragraph);
+    let toc = plan.layout.toc_at.as_ref().map(|a| a.paragraph);
+    // 与出计划共用封面判定。摘要、正文、已有目录本身都不属于封面。
+    let front = auto.front(numbered_end).filter(|&(_, yes)| yes).map(|(i, _)| i);
+    let boundary = [front, plan.layout.front_start.as_ref().map(|a| a.paragraph), body, toc]
+        .into_iter().flatten().min().unwrap_or(usize::MAX);
+    let cover_section = draft.protect_sections.iter().find(|s| s.enabled && s.reason == "封面").map(|s| s.section);
+    let end = original_outline.paragraphs.iter().take_while(|p| p.index < boundary
+        && (p.index <= numbered_end || front.is_some() || Some(p.section) == cover_section)
+        && !super::auto::is_toc(p)).count();
+    if numbered_end > 0 && [body, toc].into_iter().flatten().any(|i| i <= numbered_end) && !ambiguous {
+        return Err("目录或正文起点位于原封面内，请核对计划。".into());
+    }
+    if ambiguous {
+        assembled.spec.structure.toc = None;
+        plan.layout.body_start = None;
+        plan.layout.toc_at = None;
+        plan.layout.back_start = None;
+    }
+    // 引擎收目录时也扫描受保护节。暂时去掉封面的标题身份，随后从原稿恢复。
+    let mut cover_source = None;
+    let titles: BTreeSet<_> = original_outline.paragraphs.iter().take(if ambiguous { 0 } else { end })
+        .filter(|p| p.outline_level.is_some() || engine_word::toc::rule_of("TOC").level(&p.style, None).is_some())
+        .map(|p| p.index).collect();
+    if !titles.is_empty() {
+        let path = "word/document.xml";
+        let mut doc = xml::parse(&pkg.get_str(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let w = doc.prefix_of(NS_W).ok_or("正文缺少 Word 命名空间。")?;
+        let para = format!("{w}:p");
+        let pp = format!("{w}:pPr");
+        // 封面保留原字号和自动编号，大纲改为正文级，Word 更新目录时也不收题目。
+        protected::walk(&mut doc.root, &para, &mut 0, false, &mut |i, el, _| {
+            if titles.contains(&i) {
+                el.ensure_child(&pp, &w, &["pPr"]).ensure_child(&format!("{w}:outlineLvl"), &w, engine_word::structure::P_ORDER)
+                    .set_attr(&format!("{w}:val"), "9");
+            }
+            false
+        });
+        let mut source = original.clone();
+        source.set(path, doc.to_xml().into_bytes());
+        cover_source = Some(source);
+        protected::walk(&mut doc.root, &para, &mut 0, false, &mut |i, el, _| {
+            if titles.contains(&i) && let Some(pr) = el.child_mut(&pp) {
+                pr.remove_children(&format!("{w}:pStyle"));
+                pr.remove_children(&format!("{w}:outlineLvl"));
+            }
+            false
+        });
+        pkg.set(path, doc.to_xml().into_bytes());
+    }
     let mut rep = format::apply_with_plan(&mut pkg, &assembled.spec, &plan).map_err(|e| format!("排版失败：{e}"))?;
     if !original.changed_parts().is_empty() {
         rep.notes.push("Strict 原稿已由引擎转换成普通 .docx。".into());
@@ -339,6 +419,10 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         }
     }
     let mut preserve = super::auto::statement_pages(&recognized, |p| p.outline_level.is_some() || super::auto::heading_level(&p.style).is_some());
+    preserve.extend(1..=end);
+    if ambiguous {
+        rep.notes.push("封面与正文起点无法可靠区分，保留原分区和目录位置，请人工核对。".into());
+    }
     preserve.extend(draft.unsure.iter().map(|u| u.paragraph));
     let owned = if assembled.spec.structure.equation_numbers == Some(true) { engine_owned(&original, &original_outline, &plan)? } else { BTreeSet::new() };
     // 识别为标题、题注或文献的段即使仍用 Normal，也不能按正文清理。
@@ -360,6 +444,9 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         }
     }
     let direct = DirectFormatting::apply(&original, &mut pkg, &original_outline, &plan, &assembled, &preserve, &rep.para_map)?;
+    if !direct.section_left.is_empty() {
+        rep.notes.push(format!("分节符前有 {} 个预计能放下一行的正文段，已左对齐，避免 Word 拉开字距。", direct.section_left.len()));
+    }
     // 目录和分区都会挪动节号。写回和核对共用成品节号到原节号的对应。
     let mut sections = BTreeMap::new();
     if !plan.protect_sections.is_empty() {
@@ -376,9 +463,10 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
             sections.insert(out.sections.len(), original_outline.sections.len());
         }
     }
-    protected::restore(&original, &mut pkg, &direct.frozen, &rep.para_map, &sections)?;
-    let body_style = protected::isolate(&original, &mut pkg, &direct.frozen, &mut rep, &direct.mixed)?;
-    if !direct.frozen.is_empty() {
+    let frozen_source = cover_source.as_ref().unwrap_or(&original);
+    protected::restore(frozen_source, &mut pkg, &direct.frozen, &rep.para_map, &sections)?;
+    let body_style = protected::isolate(frozen_source, &mut pkg, &direct.frozen, &mut rep, &direct.mixed, &direct.frozen_parts, &titles)?;
+    if !direct.frozen.is_empty() || !direct.frozen_parts.is_empty() {
         rep.protected_paragraphs = 0;
         rep.frozen_properties = 0;
         rep.notes.retain(|l| !l.starts_with("受保护的分节 "));
@@ -394,12 +482,63 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     rep.figure_paragraphs = rep.figure_paragraphs.saturating_sub(direct.figure_styles_reverted);
     rep.paragraphs_cleaned = direct.paragraphs_cleaned;
     rep.runs_cleaned = direct.runs_cleaned;
+    // 冻结核对仍要逐项比较原段属性，只允许横线这一处差异。
+    let mut expected = None;
+    if let Some(want) = rule {
+        if assembled.spec.header_footer.is_some() {
+            running::rule(&mut pkg, &stories, want, &plan)?;
+        } else {
+            let mut copy = frozen_source.clone();
+            for path in running::rule(&mut copy, &stories, want, &plan)? {
+                pkg.set(&path, copy.get(&path).unwrap().to_vec());
+            }
+            expected = Some(copy);
+        }
+    }
     rep.parts_changed = pkg.changed_parts().into_iter().map(String::from).collect();
     let out_bytes = pkg.write().map_err(|e| format!("排版失败：{e}"))?;
     // 从写出的字节重新读，用另一套解析器核对
     let after = Package::read(&out_bytes).map_err(|e| format!("排版结果读不回来：{e}"))?;
     let (mut problems, mut spec_checks) = verify::verify_all(&original, &after, &assembled.spec, &plan).map_err(|e| e.to_string())?;
     let after_outline = outline::read(&after).map_err(|e| e.to_string())?;
+    if !titles.is_empty() {
+        let main = after.get_str("word/document.xml").map_err(|e| e.to_string())?;
+        let rules: Vec<_> = verify::story_of(&main).map_err(|e| e.to_string())?.field_codes.iter()
+            .filter(|code| engine_word::toc::is_main_toc(code)).map(|code| engine_word::toc::rule_of(code)).collect();
+        let excluded = titles.iter().all(|&i| rep.para_map.old_to_new(i).is_some_and(|n| {
+            let p = &after_outline.paragraphs[n - 1];
+            super::auto::heading_level(&p.style).is_none() && p.outline_level.is_none()
+                && rules.iter().all(|rule| rule.level(&p.style, p.outline_level).is_none())
+        }));
+        spec_checks.push(verify::Check { item: "封面标题不进入目录和章名页眉".into(), ok: excluded,
+            detail: format!("按 {} 个目录域的开关核对 {} 段封面标题", rules.len(), titles.len()) });
+    }
+    if end > 0 && !ambiguous {
+        let last = rep.para_map.old_to_new(end).ok_or("原封面末段丢失。")?;
+        let inside = after_outline.paragraphs.iter().take(last).any(|p| {
+            rep.para_map.inserted(p.index) || super::auto::is_toc(p)
+                || rep.para_map.new_to_old(p.index).is_some_and(|i| p.section != original_outline.paragraphs[i - 1].section)
+        });
+        let mapped = plan.layout.body_start.as_ref().and_then(|a| rep.para_map.old_to_new(a.paragraph));
+        let body_inside = plan.layout.body_start.is_some() && mapped.is_none_or(|n| n <= last
+            || (assembled.spec.structure.needs_zones() && after_outline.paragraphs[n - 1].section <= after_outline.paragraphs[last - 1].section));
+        if inside || body_inside {
+            problems.push(verify::Problem { part: "word/document.xml".into(), kind: "封面分区错误".into(), detail: "目录或正文起点落在原封面内".into() });
+        }
+    }
+    // 原分节后直接接第一章时，新目录独占一节。引擎按原稿计数，看不到这条新边界。
+    if end > 0 && let Some(at) = body && toc == Some(at) && at == end + 1
+        && assembled.spec.structure.needs_zones() && assembled.spec.structure.toc.is_some()
+        && plan.layout.front_start.is_none() && plan.layout.back_start.is_none()
+        && let Some(first) = rep.para_map.old_to_new(at)
+        && first > at && after_outline.sections.len() == original_outline.sections.len() + 1
+        && original_outline.paragraphs[at - 1].section == 2
+        && after_outline.paragraphs[at - 1..first - 1].iter().all(|p| rep.para_map.inserted(p.index) && p.section == 2)
+        && original_outline.paragraphs[at - 1..].iter().all(|p| rep.para_map.old_to_new(p.index)
+            .is_some_and(|n| after_outline.paragraphs[n - 1].section == p.section + 1))
+    {
+        problems.retain(|p| !(p.part == "word/document.xml" && p.kind == "结构数量变化" && p.detail.starts_with("分节：")));
+    }
     if let Some(body) = &body_style {
         for p in &after_outline.paragraphs {
             if p.style.eq_ignore_ascii_case("normal")
@@ -417,7 +556,7 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
             }
         }
     }
-    problems.extend(protected::verify(&original, &after, &direct.frozen, &rep.para_map, &sections)?);
+    problems.extend(protected::verify(expected.as_ref().unwrap_or(frozen_source), &after, &direct.frozen, &rep.para_map, &sections, &direct.frozen_parts)?);
     problems.extend(verify::check_para_map(&original, &after, &rep.para_map).map_err(|e| e.to_string())?);
     let (direct_problems, direct_check, unaligned) = direct.verify(&original, &after)?;
     problems.extend(direct_problems);
@@ -466,7 +605,7 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     }
     let check_lines = run_checks(reqs, &after, &recognized)?;
 
-    let spec_unchecked = usize::from(manual.is_some()) + check_lines.iter().filter(|c| c.ok.is_none()).count()
+    let spec_unchecked = usize::from(pending.is_some()) + usize::from(manual.is_some()) + check_lines.iter().filter(|c| c.ok.is_none()).count()
         + reqs.iter().filter(|r| r.enabled && r.handling == Handling::Structure).count();
     for c in &check_lines {
         if let Some(ok) = c.ok {
@@ -474,6 +613,47 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         }
     }
     // 引擎的二值结论不含人工项，报告和三个入口共用一份计数。
+    let actual = running::read(&after)?;
+    let mut mapping = BTreeMap::new();
+    for p in &after_outline.paragraphs {
+        if let Some(n) = rep.para_map.new_to_old(p.index) {
+            mapping.insert(p.section, original_outline.paragraphs[n - 1].section);
+        }
+    }
+    mapping.insert(after_outline.sections.len(), original_outline.sections.len());
+    let story_problems = running::check(&stories, &actual, &mapping, &sections, keep_header, keep_footer);
+    // 引擎对后置区一律要求新建空页眉。声明节自带的文字、域按原稿独立核对。
+    if let Some(back) = &plan.layout.back_start
+        && let Some(n) = rep.para_map.old_to_new(back.paragraph)
+    {
+        let start = after_outline.paragraphs[n - 1].section;
+        if story_problems.is_empty() && (start..=after_outline.sections.len()).all(|i| sections.contains_key(&i)) {
+            for check in &mut spec_checks {
+                for kind in ["页眉", "页码"] {
+                    if check.item == format!("正文之后：{kind}") && !check.ok && check.detail.contains("引用的不是这次生成的") {
+                        check.ok = true;
+                        check.detail = "受保护节沿用原稿引用，按原稿文字和域核对".into();
+                    }
+                }
+            }
+        }
+    }
+    problems.extend(story_problems);
+    if let Some(want) = rule {
+        let ok = running::matches_rule(&actual, want, &sections);
+        spec_checks.push(verify::Check {
+            item: "页眉横线".into(), ok,
+            detail: match (want, ok) {
+                (true,true) => "有横线",
+                (false,true) => "无横线",
+                (true,false) => "未找到可安全处理的页眉或横线未生效，横线要自己加",
+                (false,false) => "无法确认横线已去掉，请手动去掉",
+            }.into()
+        });
+    }
+    if let Some(reason) = missing_side {
+        spec_checks.push(verify::Check {item:"页眉内容".into(),ok:false,detail:reason.into()});
+    }
     let delivered = problems.is_empty();
     let spec_failed = spec_checks.iter().filter(|c| !c.ok).count();
     let total = spec_checks.len() + spec_unchecked;
@@ -485,6 +665,9 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         "# 排版报告\n\n**结论：{conclusion}**\n\n- 正文保真：{} 处问题\n- 规范核对：{passed}/{total} 项符合，{spec_failed} 项不符，{spec_unchecked} 项未核对。\n\n## {body}",
         problems.len()
     );
+    if let Some((item, detail)) = pending {
+        md.push_str(&format!("\n- 待核对 · {item}：{detail}\n"));
+    }
     let marks = |ns: &[usize]| {
         let mut s = ns.iter().take(30).map(|n| format!("¶{n}")).collect::<Vec<_>>().join("、");
         if ns.len() > 30 {
@@ -498,7 +681,7 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     for i in sections.keys() {
         md.push_str(&format!("\n- 第 {i} 节受保护，保留纸张、方向、页边距和栏，页眉页码按分区核对。\n"));
     }
-    if !direct.frozen.is_empty() {
+    if !direct.frozen.is_empty() || !direct.frozen_parts.is_empty() {
         md.push_str(&format!("\n- 保留原稿段落及样式：{}。\n", marks(&direct.frozen.iter().copied().collect::<Vec<_>>())));
     }
     if !direct.kept.is_empty() {

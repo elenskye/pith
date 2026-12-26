@@ -15,7 +15,7 @@ fn part(pkg: &Package, name: &str) -> Result<xml::XmlDoc, String> {
 }
 
 /// 两边同一遍历。外段已换回时仍数里面的段，但不再取原段。两个兼容分支各占自己的段号。
-fn walk(el: &mut El, tag: &str, index: &mut usize, inside: bool, visit: &mut impl FnMut(usize, &mut El, bool) -> bool) {
+pub(super) fn walk(el: &mut El, tag: &str, index: &mut usize, inside: bool, visit: &mut impl FnMut(usize, &mut El, bool) -> bool) {
     let mut covered = inside;
     if el.name == tag {
         *index += 1;
@@ -78,6 +78,17 @@ pub(super) fn restore(before: &Package, after: &mut Package, keep: &BTreeSet<usi
         });
         for (i, end) in ends.enumerate() {
             let Some(&section) = sections.get(&(i + 1)) else { continue };
+            // 声明等独立节显式指定的页眉页脚优先。没有引用时沿用分区生成的空部件，避免继承正文。
+            if let Some(original) = old_sections[section - 1] {
+                for kind in ["headerReference", "footerReference"] {
+                    let tag = format!("{w}:{kind}");
+                    if original.child(&tag).is_some() {
+                        end.remove_children(&tag);
+                        let at = end.children.iter().take_while(|n| matches!(n, xml::Node::El(e) if kind == "footerReference" && e.local() == "headerReference")).count();
+                        end.children.splice(at..at, original.els().filter(|e| e.name == tag).cloned().map(xml::Node::El));
+                    }
+                }
+            }
             for key in GEOMETRY {
                 let tag = format!("{w}:{key}");
                 end.remove_children(&tag);
@@ -130,8 +141,8 @@ pub(super) fn role(id: &str, name: &str) -> Option<&'static str> {
 }
 
 /// 默认段落样式保留默认身份，表格里的优先级才不变。其他样式把原名留给正文、目录和章名域。
-pub(super) fn isolate(before: &Package, after: &mut Package, keep: &BTreeSet<usize>, rep: &mut engine_word::format::Report, mixed: &[usize]) -> Result<Option<String>, String> {
-    if keep.is_empty() { return Ok(None) }
+pub(super) fn isolate(before: &Package, after: &mut Package, keep: &BTreeSet<usize>, rep: &mut engine_word::format::Report, mixed: &[usize], parts: &BTreeSet<String>, titles: &BTreeSet<usize>) -> Result<Option<String>, String> {
+    if keep.is_empty() && parts.is_empty() { return Ok(None) }
     let original = before.get_str(STYLES).map_err(|e| e.to_string())?;
     let formatted = after.get_str(STYLES).map_err(|e| e.to_string())?;
     let a = Document::parse(&original).map_err(|e| e.to_string())?;
@@ -153,16 +164,33 @@ pub(super) fn isolate(before: &Package, after: &mut Package, keep: &BTreeSet<usi
     let body = Document::parse(&main).map_err(|e| e.to_string())?;
     let mut roots = BTreeSet::from_iter(default);
     let mut headings = Vec::new();
+    let mut cover_styles = BTreeSet::new();
     for (i, para) in body.descendants().filter(|p| p.has_tag_name((NS_W, "p"))).enumerate() {
         if !keep.contains(&(i + 1)) { continue }
         if let Some(id) = child(para, "pPr").and_then(|pr| val(pr, "pStyle")) {
             roots.insert(id);
+            // 正文级的封面题名不能继续沿用内置标题名，否则更新域时会被收进目录。
+            if titles.contains(&(i + 1)) && Some(id) != default {
+                // 自定义标题可能沿 basedOn 继承大纲；封面单独复制到提供级别的那一层。
+                let mut at = Some(id);
+                while let Some(base) = at && Some(base) != default && cover_styles.insert(base)
+                    && let Some(&style) = old.get(base) {
+                    if child(style, "pPr").and_then(|pr| val(pr, "outlineLvl")).is_some() { break }
+                    at = val(style, "basedOn");
+                }
+            }
             if !para.ancestors().any(|n| n.has_tag_name((NS_W, "txbxContent")))
                 && para.descendants().any(|n| n.has_tag_name((NS_W, "t")) && n.text().is_some_and(|t| !t.trim().is_empty())) {
                 headings.push(id);
             }
         }
         roots.extend(para.descendants().filter(|e| e.has_tag_name((NS_W, "rStyle"))).filter_map(|e| e.attribute((NS_W, "val"))));
+    }
+    let stories = parts.iter().map(|path| before.get_str(path).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+    let docs = stories.iter().map(|s| Document::parse(s).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+    for doc in &docs {
+        roots.extend(doc.descendants().filter(|n| matches!(n.tag_name().name(), "pStyle" | "rStyle" | "tblStyle"))
+            .filter_map(|n| n.attribute((NS_W, "val"))));
     }
     let mut order = Vec::new();
     let mut seen = BTreeSet::new();
@@ -178,11 +206,14 @@ pub(super) fn isolate(before: &Package, after: &mut Package, keep: &BTreeSet<usi
     let mut taken: BTreeSet<_> = new.iter().flat_map(|(id, n)| [id.to_lowercase(), val(*n, "name").unwrap_or("").to_lowercase()]).collect();
     let mut copies = BTreeMap::<&str, String>::new();
     let mut body_style = None;
-    for id in order {
+    let mut title_copies = BTreeMap::<&str, String>::new();
+    // 同一个标题样式也可能给冻结的正文章名用。正文副本保留大纲。
+    for (id, cover) in order.iter().map(|&id| (id, false))
+        .chain(order.iter().filter(|id| cover_styles.contains(**id)).map(|&id| (id, true))) {
         let origin = old[id];
         let Some(&active) = new.get(id) else { continue };
-        let parent = val(origin, "basedOn").and_then(|base| copies.get(base));
-        if parent.is_none() && source(origin) == source(active) { continue }
+        let parent = val(origin, "basedOn").and_then(|base| title_copies.get(base).filter(|_| cover).or_else(|| copies.get(base)));
+        if !cover && parent.is_none() && source(origin) == source(active) { continue }
         let is_body = Some(id) == default;
         let mut copy = xml::parse(source(origin)).map_err(|e| e.to_string())?.root;
         // 引擎给带磅值缩进的样式补零，也会改到上次生成的副本。原 Normal 已恢复，副本也原样放回。
@@ -213,6 +244,10 @@ pub(super) fn isolate(before: &Package, after: &mut Package, keep: &BTreeSet<usi
             let name = val(origin, "name").filter(|n| n.is_ascii()).unwrap_or("Style");
             ("PithOriginal", format!("Pith Original {name}"))
         };
+        // Word 的目录也读样式大纲。保留字号、编号等属性，只取消副本的标题级别。
+        if cover && let Some(pr) = copy.child_mut(&format!("{sw}:pPr")) {
+            pr.remove_children(&format!("{sw}:outlineLvl"));
+        }
         for tag in ["aliases", "link", "next"] {
             copy.remove_children(&format!("{sw}:{tag}"));
         }
@@ -230,35 +265,43 @@ pub(super) fn isolate(before: &Package, after: &mut Package, keep: &BTreeSet<usi
         copy.ensure_child(&format!("{sw}:name"), &sw, &["name"]).set_attr(&format!("{sw}:val"), &title);
         styles.root.children.push(xml::Node::El(copy));
         rep.styles_created.push(title.clone());
-        if is_body {
+        if cover {
+            title_copies.insert(id, copy_id);
+        } else if is_body {
             body_style = Some((copy_id, title));
         } else {
             copies.insert(id, copy_id);
         }
     }
-    if !copies.is_empty() {
+    if !copies.is_empty() || !title_copies.is_empty() {
         for code in engine_word::verify::story_of(&main).map_err(|e| e.to_string())?.field_codes {
             if !engine_word::toc::is_main_toc(&code) { continue }
             let rule = engine_word::toc::rule_of(&code);
-            if !rule.outline && headings.iter().any(|id| copies.contains_key(id)
+            if !rule.outline && headings.iter().any(|id| (copies.contains_key(id) || title_copies.contains_key(id))
                 && val(old[id], "name").is_some_and(|name| rule.level(name, None).is_some())) {
                 rep.notes.push("原目录按样式收录了冻结标题，更新目录后这些标题可能不再出现。".into());
                 break;
             }
         }
     }
-    if body_style.is_some() || !copies.is_empty() {
+    if body_style.is_some() || !copies.is_empty() || !title_copies.is_empty() {
         let mut doc = part(after, MAIN)?;
         let w = doc.prefix_of(NS_W).ok_or("正文缺少 Word 命名空间。")?;
         let (p, pp, ps, v) = (format!("{w}:p"), format!("{w}:pPr"), format!("{w}:pStyle"), format!("{w}:val"));
         walk(&mut doc.root, &p, &mut 0, false, &mut |n, el, _| {
             let original = rep.para_map.new_to_old(n);
             if original.is_some_and(|i| keep.contains(&i)) {
+                let title = original.is_some_and(|i| titles.contains(&i));
                 let mut nodes = vec![el];
                 while let Some(node) = nodes.pop() {
                     if node.prefix() == w && matches!(node.local(), "pStyle" | "rStyle")
-                        && let Some(id) = node.attr(&v).and_then(|s| copies.get(xml::unescape(s).as_str())) {
-                        node.set_attr(&v, id);
+                        && let Some(raw) = node.attr(&v)
+                        {
+                        let id = xml::unescape(raw);
+                        let cover = title && node.local() == "pStyle";
+                        if let Some(id) = title_copies.get(id.as_str()).filter(|_| cover).or_else(|| copies.get(id.as_str())) {
+                            node.set_attr(&v, id);
+                        }
                     }
                     nodes.extend(node.els_mut().filter(|e| e.name != p));
                 }
@@ -271,6 +314,24 @@ pub(super) fn isolate(before: &Package, after: &mut Package, keep: &BTreeSet<usi
             false
         });
         after.set(MAIN, doc.to_xml().into_bytes());
+    }
+    if !copies.is_empty() {
+        for path in parts {
+            let mut doc = part(after, path)?;
+            let w = doc.prefix_of(NS_W).ok_or("部件缺少 Word 命名空间。")?;
+            let v = format!("{w}:val");
+            let mut changed = false;
+            let mut nodes = vec![&mut doc.root];
+            while let Some(node) = nodes.pop() {
+                if node.prefix() == w && matches!(node.local(), "pStyle" | "rStyle" | "tblStyle")
+                    && let Some(id) = node.attr(&v).and_then(|s| copies.get(xml::unescape(s).as_str())) {
+                    node.set_attr(&v, id);
+                    changed = true;
+                }
+                nodes.extend(node.els_mut());
+            }
+            if changed { after.set(path, doc.to_xml().into_bytes()) }
+        }
     }
     after.set(STYLES, styles.to_xml().into_bytes());
     Ok(body_style.map(|(_, title)| title))
@@ -322,9 +383,9 @@ fn properties<'a>(p: Node<'a, '_>) -> (Vec<String>, Vec<&'a str>) {
 }
 
 /// 不推算字号、缩进。独立读回段落及标记、每个 run 和完整的样式定义，核对继承的输入。
-pub(super) fn verify(before: &Package, after: &Package, keep: &BTreeSet<usize>, map: &ParaMap, sections: &BTreeMap<usize, usize>) -> Result<Vec<Problem>, String> {
+pub(super) fn verify(before: &Package, after: &Package, keep: &BTreeSet<usize>, map: &ParaMap, sections: &BTreeMap<usize, usize>, parts: &BTreeSet<String>) -> Result<Vec<Problem>, String> {
     let mut problems = Vec::new();
-    if keep.is_empty() && sections.is_empty() { return Ok(problems) }
+    if keep.is_empty() && sections.is_empty() && parts.is_empty() { return Ok(problems) }
     let mut fail = |part: &str, detail: String| problems.push(Problem { part: part.into(), kind: "保护区域外观变化".into(), detail });
     let sx = before.get_str(STYLES).map_err(|e| e.to_string())?;
     let sy = after.get_str(STYLES).map_err(|e| e.to_string())?;
@@ -338,6 +399,7 @@ pub(super) fn verify(before: &Package, after: &Package, keep: &BTreeSet<usize>, 
         fail("word/numbering.xml", "编号定义改变".into());
     }
     let mut ids = Vec::new();
+    let mut title_pairs = BTreeSet::new();
     for kind in ["paragraph", "character", "table"] {
         let id = default_id(&old, kind);
         if id != default_id(&new, kind) {
@@ -389,6 +451,14 @@ pub(super) fn verify(before: &Package, after: &Package, keep: &BTreeSet<usize>, 
         if conditions(p) != conditions(q) {
             fail(MAIN, format!("¶{} 所在表格的样式或条件改变", i + 1));
         }
+        if let Some(pr) = child(p, "pPr") && val(pr, "outlineLvl") == Some("9") {
+            let mut pair = val(pr, "pStyle").zip(child(q, "pPr").and_then(|pr| val(pr, "pStyle")));
+            while let Some((id, other)) = pair && title_pairs.insert((id, other))
+                && let (Some(&s), Some(&t)) = (old.get(id), new.get(other)) {
+                if child(s, "pPr").and_then(|pr| val(pr, "outlineLvl")).is_some() { break }
+                pair = val(s, "basedOn").zip(val(t, "basedOn"));
+            }
+        }
         let (props, refs) = properties(p);
         let (other_props, other_refs) = properties(q);
         if props != other_props || refs.len() != other_refs.len() {
@@ -397,6 +467,30 @@ pub(super) fn verify(before: &Package, after: &Package, keep: &BTreeSet<usize>, 
         ids.extend(refs.into_iter().zip(other_refs));
         for table in p.ancestors().filter(|e| e.has_tag_name((NS_W, "tbl"))) {
             ids.extend(child(table, "tblPr").and_then(|pr| val(pr, "tblStyle")).map(|id| (id, id)));
+        }
+    }
+    // 从成品重读直接属性，样式引用跟正文一起沿继承链核对。
+    let mut stories = Vec::new();
+    for path in parts {
+        let Some(data) = after.get(path) else {
+            fail(path, "缺少原稿部件".into());
+            continue;
+        };
+        stories.push((path, before.get_str(path).map_err(|e| e.to_string())?, String::from_utf8_lossy(data)));
+    }
+    let mut docs = Vec::new();
+    for (path, x, y) in &stories {
+        docs.push((path, Document::parse(x).map_err(|e| e.to_string())?, Document::parse(y).map_err(|e| e.to_string())?));
+    }
+    for (path, a, b) in &docs {
+        let left: Vec<_> = a.descendants().filter(paras).map(properties).collect();
+        let right: Vec<_> = b.descendants().filter(paras).map(properties).collect();
+        if left.len() != right.len() { fail(path, "段落数改变".into()) }
+        for ((props, refs), (other, targets)) in left.into_iter().zip(right) {
+            if props != other || refs.len() != targets.len() {
+                fail(path, "段落或字符格式改变".into());
+            }
+            ids.extend(refs.into_iter().zip(targets));
         }
     }
     let mut seen = BTreeSet::new();
@@ -414,7 +508,15 @@ pub(super) fn verify(before: &Package, after: &Package, keep: &BTreeSet<usize>, 
         let settings = |n: Node| n.children().filter(Node::is_element).filter(|c| c.tag_name().namespace() != Some(NS_W)
             || !matches!(c.tag_name().name(), "name" | "aliases" | "link" | "next" | "basedOn"))
             .map(|e| source(e).to_string()).collect::<Vec<_>>();
-        let changed = if id == other { source(s) != source(t) } else { attrs(s) != attrs(t) || settings(s) != settings(t) };
+        let mut expected = settings(s);
+        if id != other && title_pairs.contains(&(id, other))
+            && let Some(pr) = child(s, "pPr")
+            && let Some(level) = child(pr, "outlineLvl")
+            && let Some(properties) = expected.iter_mut().find(|x| *x == source(pr)) {
+            let offset = pr.range().start;
+            properties.replace_range(level.range().start - offset..level.range().end - offset, "");
+        }
+        let changed = if id == other { source(s) != source(t) } else { attrs(s) != attrs(t) || expected != settings(t) };
         if changed {
             fail(STYLES, format!("样式 {id} 的定义改变"));
         }

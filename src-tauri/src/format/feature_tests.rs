@@ -396,12 +396,12 @@ fn shared_cover_and_statement_keep_inherited_size() {
         }
     });
     let keep = [3, 7].into_iter().collect();
-    assert!(super::protected::verify(&before, &pkg, &keep, &Default::default(), &Default::default()).unwrap().is_empty());
+    assert!(super::protected::verify(&before, &pkg, &keep, &Default::default(), &Default::default(), &Default::default()).unwrap().is_empty());
     let mut broken = pkg.clone();
     edit_paragraph(&mut broken, "专业：控制工程", |p| {
         p.replace("<w:r>", r#"<w:r><w:rPr><w:sz w:val="38"/></w:rPr>"#)
     });
-    assert!(!super::protected::verify(&before, &broken, &keep, &Default::default(), &Default::default()).unwrap().is_empty());
+    assert!(!super::protected::verify(&before, &broken, &keep, &Default::default(), &Default::default(), &Default::default()).unwrap().is_empty());
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn body_alone_leaves_tables_figures_and_toc() {
     let (_, after, _) = applied("format-body-alone", pkg.clone(), reqs, &[], json!({}));
     let names = |p: &Package| engine_word::outline::read(p).unwrap().paragraphs.into_iter().filter(|p| alone.contains(&p.index)).map(|p| p.style).collect::<Vec<_>>();
     assert_eq!(names(&after), names(&pkg));
-    assert_eq!(super::protected::verify(&pkg, &after, &alone, &Default::default(), &Default::default()).unwrap().len(), 0);
+    assert_eq!(super::protected::verify(&pkg, &after, &alone, &Default::default(), &Default::default(), &Default::default()).unwrap().len(), 0);
 }
 
 #[test]
@@ -566,10 +566,10 @@ fn cover_table_keeps_conditional_formatting() {
     let mut changed = after.clone();
     let xml = changed.get_str("word/document.xml").unwrap().replace(r#"w:firstRow="1""#, r#"w:firstRow="0""#);
     changed.set("word/document.xml", xml.into_bytes());
-    assert!(!super::protected::verify(&original, &changed, &keep, &Default::default(), &Default::default()).unwrap().is_empty());
+    assert!(!super::protected::verify(&original, &changed, &keep, &Default::default(), &Default::default(), &Default::default()).unwrap().is_empty());
     let styles = after.get_str("word/styles.xml").unwrap().replace(r#"w:val="40""#, r#"w:val="18""#);
     after.set("word/styles.xml", styles.into_bytes());
-    assert!(!super::protected::verify(&original, &after, &keep, &Default::default(), &Default::default()).unwrap().is_empty());
+    assert!(!super::protected::verify(&original, &after, &keep, &Default::default(), &Default::default(), &Default::default()).unwrap().is_empty());
 }
 
 #[test]
@@ -587,7 +587,7 @@ fn numbered_statement_inherits_list_indent() {
     assert_eq!(out.data["specUnchecked"], 0);
     let numbers = after.get_str("word/numbering.xml").unwrap().replace("420", "720");
     after.set("word/numbering.xml", numbers.into_bytes());
-    assert!(!super::protected::verify(&original, &after, &[2].into_iter().collect(), &Default::default(), &Default::default()).unwrap().is_empty());
+    assert!(!super::protected::verify(&original, &after, &[2].into_iter().collect(), &Default::default(), &Default::default(), &Default::default()).unwrap().is_empty());
 }
 
 #[test]
@@ -636,8 +636,9 @@ fn protected_back_section_keeps_zoned_references() {
         let tail = xml.rsplit_once("<w:sectPr>").unwrap().1;
         assert!(tail.contains("headerReference") && tail.contains("footerReference"), "{tail}");
         assert_eq!(tail.contains("w:cols"), source.get_str("word/document.xml").unwrap().contains("w:cols"));
-        assert_eq!(tail.contains("rIdHeader1"), !managed);
-        assert_eq!(tail.contains("rIdFooter1"), !managed);
+        let own = source.get_str("word/document.xml").unwrap().contains("rIdHeader1");
+        assert_eq!(tail.contains("rIdHeader1"), own);
+        assert_eq!(tail.contains("rIdFooter1"), own);
         assert_eq!(tail.contains(r#"w:fmt="decimal""#), managed);
         assert!(report.contains(&format!("第 {} 节受保护",last.index)));
     }
@@ -678,13 +679,13 @@ fn named_toc_and_linked_cover_keep_their_styles() {
     let mut broken = after.clone();
     let xml = broken.get_str("word/document.xml").unwrap().replace(r#"w:val="48""#, r#"w:val="14""#);
     broken.set("word/document.xml", xml.into_bytes());
-    assert!(!super::protected::verify(&original, &broken, &[1].into_iter().collect(), &Default::default(), &Default::default()).unwrap().is_empty());
+    assert!(!super::protected::verify(&original, &broken, &[1].into_iter().collect(), &Default::default(), &Default::default(), &Default::default()).unwrap().is_empty());
     let styles = after.get_str("word/styles.xml").unwrap();
     let doc = roxmltree::Document::parse(&styles).unwrap();
     let body = doc.descendants().find(|s| s.attribute((engine_word::NS_W, "styleId")) == Some("PithFormat2")).unwrap();
     assert_eq!(w_attr(body, &["sz"], "val").as_deref(), Some("22"));
     after.set("word/styles.xml", styles.replace(r#"w:val="47""#, r#"w:val="20""#).into_bytes());
-    assert!(!super::protected::verify(&original, &after, &[1].into_iter().collect(), &Default::default(), &Default::default()).unwrap().is_empty());
+    assert!(!super::protected::verify(&original, &after, &[1].into_iter().collect(), &Default::default(), &Default::default(), &Default::default()).unwrap().is_empty());
 }
 
 #[test]
@@ -704,14 +705,14 @@ fn shared_heading_keeps_named_toc_entries() {
     let rule = engine_word::toc::rule_of(r#" TOC \o "1-3" \u "#);
     let outline = engine_word::outline::read(&by_level).unwrap();
     let entries = engine_word::toc::entries(&outline, &rule, &|_| false);
-    assert!(entries.iter().any(|entry| entry.paragraph == 1));
+    assert!(!entries.iter().any(|entry| entry.paragraph == 1));
     let (_, once, report) = applied("named-heading", original, settings.clone(), &[], json!({}));
     assert!(report.contains("更新目录") && !report.contains("保留原样式，需人工核对"));
     let (_, twice, _) = applied("named-heading-again", once.clone(), settings, &[], json!({}));
     for after in [&once, &twice] {
         let o = engine_word::outline::read(after).unwrap();
-        assert_eq!(o.paragraphs[0].style, "Pith Original heading 1");
-        assert_eq!(o.paragraphs[0].outline_level, Some(1));
+        assert!(o.paragraphs[0].style.starts_with("Pith Original heading 1"));
+        assert_eq!(o.paragraphs[0].outline_level, None);
         assert_eq!(o.paragraphs[6].style, "heading 1");
         let styles = after.get_str("word/styles.xml").unwrap();
         let doc = roxmltree::Document::parse(&styles).unwrap();
@@ -741,7 +742,7 @@ fn frozen_style_chain_and_character_copy_are_checked() {
         .replace(r#"w:val="44""#,r#"w:val="32""#).replace(r#"w:val="39""#,r#"w:val="26""#);
     after.set("word/styles.xml", styles.into_bytes());
     let keep = [1,2].into_iter().collect();
-    super::protected::isolate(&original, &mut after, &keep, &mut Default::default(), &[]).unwrap();
+    super::protected::isolate(&original, &mut after, &keep, &mut Default::default(), &[], &Default::default(), &Default::default()).unwrap();
     let o = engine_word::outline::read(&after).unwrap();
     assert_eq!(o.paragraphs[3].style, "Pith Body 2");
     assert!(o.paragraphs[1].style.is_ascii() && o.paragraphs[1].style.starts_with("Pith Original "));
@@ -750,7 +751,7 @@ fn frozen_style_chain_and_character_copy_are_checked() {
         assert_eq!(ids.len(), 2);
         assert!(ids[0] != "Mark" && ids[0] == ids[1]);
     });
-    let check = |pkg: &Package| super::protected::verify(&original, pkg, &keep, &Default::default(), &Default::default()).unwrap();
+    let check = |pkg: &Package| super::protected::verify(&original, pkg, &keep, &Default::default(), &Default::default(), &Default::default()).unwrap();
     assert!(check(&after).is_empty());
     let styles = after.get_str("word/styles.xml").unwrap();
     for (from, to) in [(r#"w:val="39""#,r#"w:val="19""#),(r#"w:val="44""#,r#"w:val="30""#)] {
@@ -776,7 +777,7 @@ fn unsure_and_statement_headings_survive_reformatting() {
     assert!(report.contains("没把握的"));
     for pkg in [&once, &twice] {
         let o = engine_word::outline::read(pkg).unwrap();
-        assert_eq!(o.paragraphs[0].style, "Pith Original heading 1");
+        assert!(o.paragraphs[0].style.starts_with("Pith Original heading 1"));
         assert_eq!(o.paragraphs[1].style, "heading 1");
         assert_eq!(o.paragraphs[3].style, o.paragraphs[0].style);
         with_paragraphs(pkg, |ps| assert_eq!(w_attr(ps[4], &["sz"], "val").as_deref(), Some("24")));
@@ -830,5 +831,642 @@ fn native_seq_equation_survives_format_and_citation_refresh() {
             };
             assert_eq!(formula(&now), formula(&before));
         }
+    }
+}
+
+#[test]
+fn body_keeps_other_stories() {
+    for table in [false, true] {
+        let mut pkg = thesis(&[p("", "", BODY, "这是一段论文正文。")]);
+        if table {
+            let doc = pkg.get_str("word/document.xml").unwrap();
+            pkg.set("word/document.xml", doc.replace("<w:body>", &format!("<w:body>{}", super::auto_tests::TABLE)).into_bytes());
+        }
+        let styles = pkg.get_str("word/styles.xml").unwrap();
+        pkg.set("word/styles.xml", styles.replace(r#"<w:name w:val="Normal"/>"#, r#"<w:name w:val="Normal"/><w:rPr><w:sz w:val="28"/></w:rPr>"#).into_bytes());
+        let rel = "word/_rels/document.xml.rels";
+        let mut parts = std::collections::BTreeSet::new();
+        for (kind, tag) in [("header","hdr"),("footer","ftr"),("footnotes","footnote"),("endnotes","endnote"),("comments","comment")] {
+            let file = if matches!(kind, "header" | "footer") { format!("{kind}9.xml") } else { format!("{kind}.xml") };
+            let path = format!("word/{file}");
+            let links = pkg.get_str(rel).unwrap();
+            pkg.set(rel, links.replace("</Relationships>", &format!(r#"<Relationship Id="extra{kind}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{file}"/></Relationships>"#)).into_bytes());
+            let lines = p("", "", BODY, "直接字号") + &p("", "", "", "继承字号");
+            let root = if matches!(kind, "header" | "footer") { tag } else { kind };
+            let content = if root == tag { lines } else { format!(r#"<w:{tag} w:id="99">{lines}</w:{tag}>"#) };
+            pkg.set(&path, format!(r#"<w:{root} xmlns:w="{}">{content}</w:{root}>"#,engine_word::NS_W).into_bytes());
+            parts.insert(path);
+        }
+        let (_, mut after, _) = applied("format-stories", pkg.clone(), json!([set("body","size",11)]), &[], json!({}));
+
+        let styles = after.get_str("word/styles.xml").unwrap();
+        let doc = roxmltree::Document::parse(&styles).unwrap();
+        let normal = doc.descendants().find(|n| n.attribute((engine_word::NS_W, "default")) == Some("1") && n.attribute((engine_word::NS_W, "type")) == Some("paragraph")).unwrap();
+        assert_eq!(w_attr(normal, &["rPr", "sz"], "val").as_deref(), Some("28"));
+        let mut broken = after.clone();
+        broken.set("word/styles.xml", styles.replace(r#"<w:sz w:val="28"/>"#, BODY).into_bytes());
+        assert!(!super::protected::verify(&pkg, &broken, &Default::default(), &Default::default(), &Default::default(), &parts).unwrap().is_empty());
+        for path in &parts {
+            assert_eq!(pkg.get(path), after.get(path), "{path}");
+            let xml = after.get_str(path).unwrap();
+            after.set(path, xml.replace(BODY, BIG).into_bytes());
+            assert!(super::protected::verify(&pkg,&after,&Default::default(),&Default::default(),&Default::default(), &parts).unwrap().iter().any(|e| e.part == *path));
+        }
+    }
+}
+
+#[test]
+fn toc_excludes_numbered_cover() {
+    let title = "我国农村居民就业研究";
+    for (style, props) in [("1", super::auto_tests::AUTO_NUMBER), ("1", ""), ("2", ""), ("Derived", ""), ("", r#"<w:outlineLvl w:val="1"/>"#)] {
+        let mut pkg = thesis(&[
+            super::auto_tests::TABLE.replace("格子", "作者：张三"),
+            p(style, props, "", title), SECT.into(),
+            p("", CENTER, BIG, "摘要"), p("", "", BODY, "摘要文字。"),
+            p("1", super::auto_tests::AUTO_NUMBER, "", "绪论"), p("", "", BODY, "正文文字。"),
+        ]);
+        if style == "Derived" {
+            let styles = pkg.get_str("word/styles.xml").unwrap().replace("</w:styles>", r#"
+                <w:style w:type="paragraph" w:styleId="Derived"><w:name w:val="校内题名"/><w:basedOn w:val="2"/>
+                <w:rPr><w:sz w:val="47"/></w:rPr></w:style></w:styles>"#);
+            pkg.set("word/styles.xml", styles.into_bytes());
+        }
+        let settings = json!([set("heading1","size",16), set("body","size",11), set("toc_build","depth",2), set("toc_build","title","目录"), set("header","single_center","{章名}")]);
+        let (_, after, _) = applied("numbered-cover", pkg, settings, &[], json!({}));
+        let o = engine_word::outline::read(&after).unwrap();
+        assert_eq!(o.paragraphs.iter().filter(|p| p.text.contains(title)).count(), 1);
+        assert_eq!(o.paragraphs[1].text, title);
+        assert!(at(&after, "摘要") < at(&after, "目录"));
+        assert!(o.paragraphs.iter().any(|p| p.style.eq_ignore_ascii_case("toc 1") && p.text.contains("绪论")));
+        let cover = &o.paragraphs[1];
+        assert!(super::auto::heading_level(&cover.style).is_none(), "{cover:?}");
+        assert!(cover.outline_level.is_none(), "{cover:?}");
+        let rule = engine_word::toc::rule_of(r#" TOC \o "1-3" \h \z \u "#);
+        assert!(engine_word::toc::entries(&o, &rule, &|_| false).iter().all(|entry| entry.paragraph != cover.index));
+    }
+}
+
+#[test]
+fn short_section_end_avoids_stretching() {
+    for jc in ["", r#"<w:jc w:val="both"/>"#] {
+        for (text, short) in [("关键词：滨水空间；步行网络".to_owned(), true), ("正文内容。".repeat(30), false)] {
+            let last = SECT.replace("<w:pPr>", &format!("<w:pPr>{jc}"))
+                .replace("</w:p>", &format!("<w:r><w:t>{text}</w:t></w:r></w:p>"));
+            let pkg = thesis(&[p("1", "", "", "第一章 绪论"), p("", "", BODY, "普通正文。"), last,
+                p("1", "", "", "第二章 研究"), p("", "", BODY, "正文文字。")]);
+            let (_, after, report) = applied("short-section", pkg, json!([set("body","size",12), set("body","align","both")]), &[], json!({}));
+            let o = engine_word::outline::read(&after).unwrap();
+            let para = o.paragraphs.iter().find(|p| p.text == text).unwrap();
+            assert_eq!(para.align.as_deref() == Some("left"), short);
+            assert_eq!(report.contains("分节符"), short);
+        }
+    }
+}
+
+#[test]
+fn toc_alone_respects_a_numbered_cover() {
+    let title = "我国农村居民就业研究";
+    let settings = json!([set("toc_build", "depth", 2), set("header", "single_center", "{章名}")]);
+    for boundary in [SECT, ""] {
+        let pkg = thesis(&[
+            super::auto_tests::TABLE.into(), p("1", super::auto_tests::AUTO_NUMBER, "", title), boundary.into(),
+            p("1", super::auto_tests::AUTO_NUMBER, "", "绪论"), p("", "", BODY, "正文文字。"),
+        ]);
+        let (out, after, report) = apply("toc-only-cover", pkg, settings.clone(), &[], json!({})).unwrap();
+        let after = after.unwrap();
+        let o = engine_word::outline::read(&after).unwrap();
+        assert_eq!(o.paragraphs[1].text, title);
+        if boundary.is_empty() {
+            assert!(report.contains("无法可靠区分"));
+            assert_ne!(out.data["specFailed"], 0);
+            assert!(!o.paragraphs.iter().any(super::auto::is_toc));
+            assert_eq!(o.sections.len(), 1);
+        } else {
+            assert_eq!(out.data["specFailed"], 0, "{report}");
+            assert_eq!(o.paragraphs.iter().filter(|p| p.text.contains(title)).count(), 1);
+            assert!(o.paragraphs.iter().any(|p| p.style.eq_ignore_ascii_case("toc 1") && p.text.contains("绪论")));
+        }
+    }
+}
+
+#[test]
+fn rule_only_keeps_running_text() {
+    let original = fixture::build_extras();
+    let (_, pkg, _) = applied(
+        "rule-only",
+        original.clone(),
+        json!([set("header", "rule", true)]),
+        &[],
+        json!({}),
+    );
+    assert!(pkg.get_str("word/document.xml").unwrap().contains("rIdHeader1"));
+    // 页眉样式已经有横线，沿用原来的线宽。
+    assert_eq!(pkg.get("word/header1.xml"), original.get("word/header1.xml"));
+    let mut plain = original;
+    let xml = plain
+        .get_str("word/header1.xml")
+        .unwrap()
+        .replace(r#"<w:pStyle w:val="a8"/>"#, "");
+    plain.set("word/header1.xml", xml.into_bytes());
+    let (_, pkg, _) = applied("rule-add", plain, json!([set("header", "rule", true)]), &[], json!({}));
+    let header = pkg.get_str("word/header1.xml").unwrap();
+    assert!(header.contains("合成学位论文") && header.contains("pBdr"));
+}
+
+#[test]
+fn rule_preserves_fields_and_blank_paragraphs() {
+    let mut pkg = fixture::build_extras();
+    let header = format!(
+        r#"<w:hdr xmlns:w="{}"><w:p/><w:p><w:pPr><w:pBdr><w:bottom w:val="double" w:sz="8"/></w:pBdr></w:pPr><w:r><w:t>大学</w:t></w:r><w:fldSimple w:instr=" STYLEREF 1 "><w:r><w:t>绪论</w:t></w:r></w:fldSimple></w:p></w:hdr>"#,
+        engine_word::NS_W
+    );
+    pkg.set("word/header1.xml", header.clone().into_bytes());
+    for want in [true, false] {
+        let (_, after, _) = applied(
+            "keep-field",
+            pkg.clone(),
+            json!([set("header", "rule", want)]),
+            &[],
+            json!({}),
+        );
+        let got = after.get_str("word/header1.xml").unwrap();
+        assert!(got.contains("STYLEREF") && got.contains("大学") && got.contains("绪论"));
+        if want {
+            assert_eq!(got, header);
+        } else {
+            assert!(got.contains(r#"w:val="nil""#) && got.contains("<w:p/>"));
+        }
+    }
+    let (out, _, report) = apply(
+        "no-running-text",
+        thesis(&[p("", "", "", "正文。")]),
+        json!([set("header", "rule", true)]),
+        &[],
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(out.data["specFailed"], 1);
+    assert!(report.contains("横线要自己加"));
+}
+
+#[test]
+fn plain_page_number_footers_are_reformatted() {
+    for (text, kept) in [("第 ", false), ("- ", false), ("江湾大学 ", true)] {
+        let mut pkg = fixture::build_extras();
+        pkg.set(
+            "word/footer1.xml",
+            format!(r#"<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>{text}</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE \\* MERGEFORMAT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>3</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:ftr>"#).into_bytes(),
+        );
+        let (out, after, report) = apply("plain-footer", pkg, json!([set("page_number", "body_format", "decimal")]), &[], json!({})).unwrap();
+        assert_eq!(report.contains("保留了原页脚") && report.contains("待核对"), kept, "{text}{report}");
+        assert_eq!(out.data["specUnchecked"], usize::from(kept));
+        assert_eq!(after.unwrap().get_str("word/document.xml").unwrap().contains("rIdFooter1"), kept, "{text}");
+    }
+}
+
+#[test]
+fn duplex_header_fallback_is_checked() {
+    for (side, fails) in [("odd_center", false), ("even_center", true)] {
+        let (out, pkg, report) = apply(
+            "one-side",
+            fixture::build_extras(),
+            json!([set("header", side, "城市研究")]),
+            &[],
+            json!({"draft":{"layout":{"duplex":true}}}),
+        )
+        .unwrap();
+        let pkg = pkg.unwrap();
+        assert_eq!(out.data["specFailed"], usize::from(fails), "{report}");
+        if fails {
+            assert!(pkg.get_str("word/document.xml").unwrap().contains("rIdHeader1"));
+        } else {
+            assert!(pkg.get_str("word/document.xml").unwrap().contains(r#"w:type="even""#));
+        }
+    }
+}
+
+#[test]
+fn unlinked_stories_fail_even_when_parts_survive() {
+    let mut pkg = fixture::build_extras();
+    let before = super::running::read(&pkg).unwrap();
+    let xml = pkg
+        .get_str("word/document.xml")
+        .unwrap()
+        .replace("rIdHeader1", "missing")
+        .replace("rIdFooter1", "missing");
+    pkg.set("word/document.xml", xml.into_bytes());
+    let after = super::running::read(&pkg).unwrap();
+    assert_eq!(
+        super::running::check(&before, &after, &[(1, 1)].into(), &Default::default(), true, true).len(),
+        2
+    );
+}
+
+#[test]
+fn toc_and_caption_styles_keep_fields() {
+    let mut pkg = thesis(&[p("11", "", "", "河道测量"), p("a5", "", "", "图 1 河岸剖面")]);
+    let xml=pkg.get_str("word/document.xml").unwrap()
+        .replace("河道测量</w:t></w:r>",r#"河道测量</w:t></w:r><w:fldSimple w:instr=" PAGEREF sectionA "><w:r><w:t>5</w:t></w:r></w:fldSimple>"#)
+        .replace("图 1 河岸剖面",r#"图 </w:t></w:r><w:fldSimple w:instr=" SEQ Figure "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t> 河岸剖面"#);
+    pkg.set("word/document.xml", xml.into_bytes());
+    let (_, out, _) = applied(
+        "partial-styles",
+        pkg,
+        json!([set("toc", "size", 11), set("caption", "size", 10)]),
+        &[],
+        json!({}),
+    );
+    let doc = out.get_str("word/document.xml").unwrap();
+    for text in ["河道测量", "PAGEREF sectionA", "SEQ Figure", "河岸剖面"] {
+        assert!(doc.contains(text));
+    }
+}
+
+#[test]
+#[ignore = "用真 Word 看排版，PITH_SAMPLES_OUT 指定输出目录"]
+fn word_samples() {
+    use std::fs;
+    let dir = PathBuf::from(std::env::var_os("PITH_SAMPLES_OUT").unwrap());
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["cover-textbox", "equations", "mirrored", "strict", "english"] {
+        let english = name == "english";
+        let equations = name == "equations";
+        let mirrored = name == "mirrored";
+        let cover = matches!(name, "cover-textbox" | "strict");
+        let mut pkg = Package::new();
+        let w = engine_word::NS_W;
+        let r = engine_word::NS_R;
+        let mut parts = vec![("styles", "styles"), ("settings", "settings")];
+        let mut body = String::new();
+        let mut styles = format!(
+            r#"<w:styles xmlns:w="{w}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="160" w:line="360" w:lineRule="auto"/></w:pPr><w:rPr><w:rFonts w:ascii="Times New Roman" w:eastAsia="宋体" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:style>"#
+        );
+        for (id, label, size) in [
+            ("Heading1", "heading 1", 36),
+            ("Heading2", "heading 2", 30),
+            ("Heading3", "heading 3", 26),
+            ("Header", "header", 19),
+            ("Footer", "footer", 18),
+            ("FootnoteText", "footnote text", 20),
+            ("EndnoteText", "endnote text", 21),
+            ("Caption", "caption", 22),
+        ] {
+            let mut props = String::new();
+            if let Some(level) = id.strip_prefix("Heading") {
+                let n = level.parse::<usize>().unwrap() - 1;
+                props =
+                    format!(r#"<w:keepNext/><w:spacing w:before="300" w:after="240"/><w:outlineLvl w:val="{n}"/>"#);
+            }
+            styles.push_str(&format!(r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{label}"/><w:basedOn w:val="Normal"/><w:pPr>{props}</w:pPr><w:rPr><w:sz w:val="{size}"/></w:rPr></w:style>"#));
+        }
+        styles.push_str("</w:styles>");
+        pkg.set("word/styles.xml", styles.into_bytes());
+        pkg.set(
+            "word/settings.xml",
+            format!(r#"<w:settings xmlns:w="{w}"><w:updateFields w:val="true"/></w:settings>"#).into_bytes(),
+        );
+        let mut settings = vec![set("body", "size", if english { 11 } else { 12 })];
+        let mut more = json!({});
+        let mut sect = String::new();
+        if cover {
+            body.push_str(r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="5200000" cy="1250000"/><wp:docPr id="1" name="学位信息"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5200000" cy="1250000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:txbx><w:txbxContent><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="36"/></w:rPr><w:t>江湾大学　硕士学位论文</w:t></w:r></w:p><w:p><w:r><w:t>城市与环境学院　分类号 TU984</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#);
+            body += &p("Heading1", CENTER, BIG, "滨水街区慢行网络的热舒适性研究");
+            body.push_str(r#"<w:tbl><w:tblPr><w:tblW w:w="8000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="5000"/></w:tblGrid>"#);
+            for (label, value) in [
+                ("研究生", "沈清禾"),
+                ("学号", "202401208"),
+                ("指导教师", "林远川 教授"),
+                ("专业", "城乡规划学"),
+                ("提交日期", "二〇二六年六月"),
+            ] {
+                body += &format!(
+                    "<w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr>",
+                    p("", CENTER, BODY, label),
+                    p("", CENTER, BODY, value)
+                );
+            }
+            body += "</w:tbl>";
+            body += SECT;
+            settings.extend([
+                set("header", "single_center", "{章名}"),
+                set("page_number", "front_format", "upper_roman"),
+                set("page_number", "body_format", "decimal"),
+                set("page_number", "align", "center"),
+            ]);
+        }
+        if english || cover {
+            settings.push(set("toc_build", "depth", 3));
+            if english {
+                settings.push(set("toc_build", "lang", "en"));
+                more = json!({"draft":{"layout":{"toc_at":3}}});
+            }
+        }
+        if english {
+            parts.extend([
+                ("footnotes", "footnotes"),
+                ("endnotes", "endnotes"),
+                ("header", "header1"),
+            ]);
+            for (note, style, text) in [
+                (
+                    "footnote",
+                    "FootnoteText",
+                    "Temperatures were recorded in degrees Celsius at pedestrian height.",
+                ),
+                (
+                    "endnote",
+                    "EndnoteText",
+                    "All routes are identified by survey codes to preserve the anonymity of participants.",
+                ),
+            ] {
+                pkg.set(&format!("word/{note}s.xml"),format!(r#"<w:{note}s xmlns:w="{w}"><w:{note} w:id="1"><w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:{note}Ref/></w:r><w:r><w:t xml:space="preserve"> {text}</w:t></w:r></w:p></w:{note}></w:{note}s>"#).into_bytes());
+            }
+            pkg.set(
+                "word/header1.xml",
+                format!(
+                    r#"<w:hdr xmlns:w="{w}">{}</w:hdr>"#,
+                    p("Header", CENTER, "", "Urban Climate Studies   |   Riverside Paths")
+                )
+                .into_bytes(),
+            );
+            sect.push_str(r#"<w:headerReference w:type="default" r:id="header1"/>"#);
+            body += &p("", CENTER, BIG, "Thermal Comfort on Riverside Walking Routes");
+            body += &p("", CENTER, BODY, "A thesis by Mei Lin · Department of Urban Studies");
+        } else {
+            body += &p("", CENTER, BIG, "摘要");
+            body += &p(
+                "",
+                "",
+                BODY,
+                "夏季滨水步道的步行距离相近，行人停留时间却相差明显。本研究以江湾老城六条样带为对象，结合移动测温、树冠投影与定点观察，比较遮阴连续性对午后步行选择的影响。结果表明，桥头和路口的短距离暴晒会抵消沿河绿带的局部降温效果。",
+            );
+            body += &p("", "", BODY, "关键词：滨水空间；热舒适；步行网络；树冠覆盖");
+        }
+        if mirrored {
+            pkg.set(
+                "word/settings.xml",
+                format!(r#"<w:settings xmlns:w="{w}"><w:mirrorMargins/><w:evenAndOddHeaders/></w:settings>"#)
+                    .into_bytes(),
+            );
+            settings.extend([
+                set("page", "mirror_margins", true),
+                set("header", "odd_right", "{章名}"),
+                set("header", "even_left", "江湾大学硕士学位论文"),
+            ]);
+            more = json!({"draft":{"layout":{"duplex":true}}});
+        }
+        if equations {
+            settings.extend([set("equation", "number_right", true), set("caption", "size", 10.5)]);
+            parts.push(("numbering", "numbering"));
+            pkg.set("word/numbering.xml",format!(r#"<w:numbering xmlns:w="{w}"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="第%1章"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#).into_bytes());
+        }
+        let chapters = [
+            (
+                "研究背景",
+                "研究区与问题",
+                "河岸慢行系统",
+                "河道两侧的旧仓库改为公共空间后，原有货运通道逐渐承担通勤和休闲功能。沿河步道的平均宽度超过四米，但进入步道的街巷仍缺少连续树荫。",
+                "Research context",
+                "The river corridor",
+                "Access from side streets",
+                "Former warehouses now accommodate public uses. Although the promenade is wide, the streets connecting it to residential blocks have little shade.",
+            ),
+            (
+                "观测设计",
+                "样带与时段",
+                "移动测温校准",
+                "沿南北两岸分别选取三条长约八百米的路线。调查员每日交替改变出发方向，避免把气温随时间的变化误判为空间差异。",
+                "Survey design",
+                "Sampling routes",
+                "Sensor calibration",
+                "We selected three routes on each bank. Surveyors reversed the direction of travel on alternate days to reduce bias from rising afternoon temperatures.",
+            ),
+            (
+                "数据处理",
+                "轨迹匹配",
+                "缺测值处理",
+                "将轨迹投影到路网中心线后，以二十米为基本单元汇总记录。连续两次采样之间若跨过路口，则按实际行进方向分配时间。",
+                "Data preparation",
+                "Matching trajectories",
+                "Missing observations",
+                "Each track was projected onto a street centreline and divided into twenty metre intervals. We allocated time at crossings according to the observed direction of travel.",
+            ),
+            (
+                "空间差异",
+                "沿河断面",
+                "桥头热暴露",
+                "北岸靠近水面的区段风速较大，午后仍有行人短暂停留。桥头广场的地表温度则在十四时达到峰值，行人多沿建筑阴影绕行。",
+                "Spatial contrasts",
+                "River transects",
+                "Exposure at crossings",
+                "A breeze persisted along the northern bank. Surface temperatures on the bridge plaza peaked at two in the afternoon, when pedestrians followed the shadow of nearby buildings.",
+            ),
+            (
+                "步行选择",
+                "路径比较",
+                "绕行距离",
+                "受访者愿意多走一段距离以避开连续暴晒，但很少为了单个树池改变方向。带有座椅和饮水点的节点显著延长了老年组的停留时间。",
+                "Route choice",
+                "Paired paths",
+                "Detour distance",
+                "People walked farther to avoid long stretches of direct sun. A single tree rarely changed their route. Seating near water fountains encouraged longer stops.",
+            ),
+            (
+                "敏感性分析",
+                "分组检验",
+                "天气条件",
+                "剔除午间短时阵雨后，阴影覆盖与停留时间的关系仍然稳定。风速较高的两天，开敞路段与林下路段的差距缩小。",
+                "Sensitivity analysis",
+                "Subgroup estimates",
+                "Weather conditions",
+                "The association persisted after we excluded brief rain showers. On windy afternoons the differences between open and shaded sections narrowed.",
+            ),
+            (
+                "规划建议",
+                "节点改造",
+                "树池与候行区",
+                "桥头改造应优先覆盖等候信号灯的位置，在保证视距的前提下布置高分枝乔木。连续遮阴比扩大单个节点的绿化面积更能改善通行体验。",
+                "Design implications",
+                "Junction layouts",
+                "Waiting areas",
+                "At crossings, trees with raised crowns could shade waiting areas while keeping sight lines clear. Small planting sites can connect gaps in the existing canopy.",
+            ),
+            (
+                "结论与展望",
+                "主要发现",
+                "季节限制",
+                "样带比较提示，滨水空间的可达性还取决于通往河岸的最后一段街道。冬季日照与夏季遮阴的需求不同，后续调查需覆盖落叶前后的同一批路线。",
+                "Conclusions",
+                "Principal findings",
+                "Seasonal limits",
+                "The final approach to the river shapes access to the waterfront. A winter survey along the same routes would clarify how seasonal canopy loss affects comfort.",
+            ),
+        ];
+        for (i, (title, sub, topic, cn, en, section, detail, para)) in chapters.iter().enumerate() {
+            let n = i + 1;
+            let mut props = String::from("<w:pageBreakBefore/>");
+            if equations {
+                props.push_str(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#);
+            }
+            let heading = if english {
+                format!("Chapter {n}  {en}")
+            } else if equations {
+                title.to_string()
+            } else {
+                format!("第{n}章 {title}")
+            };
+            body += &p("Heading1", &props, "", &heading);
+            body += &p("Heading2", "", "", if english { section } else { sub });
+            body += &p("", "", "", if english { para } else { cn });
+            body += &p("Heading3", "", "", if english { detail } else { topic });
+            if english {
+                body += &p(
+                    "",
+                    "",
+                    "",
+                    &format!(
+                        "For transect {n}, we compared observations from the morning and afternoon at identical locations. The median difference was {:.1} degrees. We retained shaded and exposed segments in the same pair to account for local wind conditions.",
+                        n as f64 * 0.3
+                    ),
+                );
+                if i == 0 {
+                    body.push_str(r#"<w:p><w:r><w:t>Measurement units and route identifiers follow the survey protocol.</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r></w:p>"#);
+                }
+                body += &p(
+                    "",
+                    "",
+                    "",
+                    "Field notes helped distinguish a deliberate stop from a delay at a signal. We excluded queues at the ferry terminal because departure times constrained the choice of route.",
+                );
+            } else {
+                body += &p(
+                    "",
+                    "",
+                    BODY,
+                    &format!(
+                        "以第{n}号观测点为例，十四时的黑球温度比同一断面林下高出{n}.2摄氏度。记录员在每次测量时同步标注云量、风向和过街信号状态，复核时将排队等候与主动停留分别统计。"
+                    ),
+                );
+                body += &p(
+                    "",
+                    "",
+                    BODY,
+                    "对照同一时段的访谈记录，通勤者更关心能否连续通行，休闲步行者则更看重途中是否有树荫和可休息的座椅。两组在傍晚的路线选择趋于一致。",
+                );
+            }
+            if equations && (2..=4).contains(&n) {
+                let expr = ["ΔT=T₁−T₂", "S=Aₛ/A", "D=L−L₀"][n - 2];
+                body += &format!(
+                    r#"<w:p><m:oMath><m:r><m:t>{expr}</m:t></m:r></m:oMath><w:r><w:t>（{n}-1）</w:t></w:r></w:p>"#
+                );
+            }
+            if equations && n == 3 {
+                body.push_str(r#"<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>表 </w:t></w:r><w:fldSimple w:instr=" SEQ Table "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t> 断面观测汇总</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>"#);
+                for row in [
+                    ["样带", "长度（米）", "树冠覆盖率", "停留人数"],
+                    ["北岸", "820", "63%", "47"],
+                    ["南岸", "795", "42%", "31"],
+                ] {
+                    body += "<w:tr>";
+                    for cell in row {
+                        body += &format!("<w:tc>{}</w:tc>", p("", CENTER, "", cell));
+                    }
+                    body += "</w:tr>";
+                }
+                body += "</w:tbl>";
+                body.push_str(r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>居住区 → 树荫街巷 → 桥头 → 河岸步道</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>图 </w:t></w:r><w:fldSimple w:instr=" SEQ Figure "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t> 典型通行路径</w:t></w:r></w:p>"#);
+            }
+        }
+        if mirrored {
+            body += SECT;
+            body += &p("", CENTER, BIG, "原创性声明");
+            body += &p(
+                "",
+                "",
+                BODY,
+                "本人声明，论文中的观测记录由本人整理，引用的研究成果已逐项标明来源。",
+            );
+            body += &p("", "", "", "签名：沈清禾　　　　　二〇二六年六月");
+            for (kind, tag, text) in [
+                ("header", "hdr", "江湾大学 · 学位档案"),
+                ("footer", "ftr", "原创性声明专页　存档联"),
+            ] {
+                for side in ["default", "even"] {
+                    let file = match (kind, side) {
+                        ("header", "default") => "header1",
+                        ("header", _) => "header2",
+                        ("footer", "default") => "footer1",
+                        _ => "footer2",
+                    };
+                    parts.push((kind, file));
+                    sect += &format!(r#"<w:{kind}Reference w:type="{side}" r:id="{file}"/>"#);
+                    pkg.set(
+                        &format!("word/{file}.xml"),
+                        format!(r#"<w:{tag} xmlns:w="{w}">{}</w:{tag}>"#, p("", CENTER, "", text)).into_bytes(),
+                    );
+                }
+            }
+        }
+        let doc = format!(
+            r#"<w:document xmlns:w="{w}" xmlns:r="{r}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body>{body}<w:sectPr>{sect}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1600" w:bottom="1440" w:left="1600" w:header="800" w:footer="800" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+        );
+        pkg.set("word/document.xml", doc.into_bytes());
+        pkg.set("_rels/.rels",format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="main" Type="{r}/officeDocument" Target="word/document.xml"/></Relationships>"#).into_bytes());
+        let mut rels =
+            String::from(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
+        let mut types = String::from(
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
+        );
+        for (kind, file) in parts {
+            rels += &format!(r#"<Relationship Id="{file}" Type="{r}/{kind}" Target="{file}.xml"/>"#);
+            types += &format!(
+                r#"<Override PartName="/word/{file}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
+            );
+        }
+        pkg.set("word/_rels/document.xml.rels", (rels + "</Relationships>").into_bytes());
+        pkg.set("[Content_Types].xml", (types + "</Types>").into_bytes());
+        if name == "strict" {
+            for part in &mut pkg.entries {
+                let src = std::str::from_utf8(&part.data).unwrap();
+                part.data = src
+                    .replace(w, "http://purl.oclc.org/ooxml/wordprocessingml/main")
+                    .replace(
+                        "http://schemas.openxmlformats.org/officeDocument/2006/",
+                        "http://purl.oclc.org/ooxml/officeDocument/",
+                    )
+                    .replace(
+                        "http://schemas.openxmlformats.org/drawingml/2006/",
+                        "http://purl.oclc.org/ooxml/drawingml/",
+                    )
+                    .replace("<w:document ", r#"<w:document w:conformance="strict" "#)
+                    .into_bytes();
+            }
+        }
+        fs::write(dir.join(format!("{name}-original.docx")), pkg.write().unwrap()).unwrap();
+        let (out, after, report) = apply(name, pkg, json!(settings), &[], more).unwrap();
+        let after = after.unwrap();
+        if cover {
+            let o = engine_word::outline::read(&after).unwrap();
+            assert_eq!(o.paragraphs.iter().filter(|p| p.text.contains("滨水街区慢行网络的热舒适性研究")).count(), 1);
+            assert!(report.contains("封面标题不进入目录和章名页眉"));
+        }
+        if mirrored {
+            let o = engine_word::outline::read(&after).unwrap();
+            assert_eq!(o.paragraphs.iter().find(|p| p.text.starts_with("关键词：")).unwrap().align.as_deref(), Some("left"));
+            assert!(after.get_str("word/document.xml").unwrap().ends_with("</w:document>"));
+            assert!(
+                after
+                    .get_str("word/document.xml")
+                    .unwrap()
+                    .rsplit_once("<w:sectPr>")
+                    .unwrap()
+                    .1
+                    .contains("header1")
+            );
+        }
+        fs::write(dir.join(format!("{name}-formatted.docx")), after.write().unwrap()).unwrap();
+        fs::write(dir.join(format!("{name}-report.md")), report).unwrap();
+        println!("{name}: {}", out.text);
+        assert_eq!(out.data["specFailed"], 0, "{name}");
     }
 }

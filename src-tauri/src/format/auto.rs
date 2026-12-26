@@ -363,7 +363,7 @@ pub(super) fn heading_level(style: &str) -> Option<usize> {
     style.to_lowercase().strip_prefix("heading ").and_then(|n| n.trim().parse().ok())
 }
 
-fn is_toc(p: &Para) -> bool {
+pub(super) fn is_toc(p: &Para) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let style = p.style.to_lowercase();
     // 手打的目录条目：点线或制表符后面跟着页码。表格里的「合计⇥100」、公式不是
@@ -409,7 +409,7 @@ fn body_like(p: &Para) -> bool {
 
 // ---------- 出计划 ----------
 
-struct Auto<'a> {
+pub(super) struct Auto<'a> {
     o: &'a Outline,
     looks: Vec<Look>,
     /// 正文的字号（磅）、是不是黑体：长段落里最多的那种
@@ -429,7 +429,7 @@ type Shape = (bool, bool, bool, i64);
 const HEADINGS: [&str; 4] = ["heading 1", "heading 2", "heading 3", "heading 4"];
 
 impl<'a> Auto<'a> {
-    fn new(pkg: &Package, o: &'a Outline) -> Result<Self, String> {
+    pub(super) fn new(pkg: &Package, o: &'a Outline) -> Result<Self, String> {
         let styles = Styles::read(pkg)?;
         let xml = pkg.get_str("word/document.xml").map_err(|e| e.to_string())?;
         let mut looks = looks(&xml, &styles)?;
@@ -493,10 +493,39 @@ impl<'a> Auto<'a> {
         heading_level(self.roles.get(&p.index).copied().or(mapped).unwrap_or(&p.style))
     }
 
+    /// 首个一级标题可能只是题名。先看它周围的原稿，返回封面末段和边界是否明确。
+    pub(super) fn numbered_cover(&self) -> Option<(usize, bool)> {
+        let o = self.o;
+        let mut flow = self.flow();
+        let title = flow.find(|p| heading_level(&p.style).is_some() || is_abstract(&squash(&p.text))
+            || chapter_boundary(p) || body_like(p))?;
+        let key = squash(&title.text);
+        if !self.look(title).auto_number || title.section != 1 || self.level(title) != Some(1) || is_known_title(&key)
+            || is_contents(&key) || chapter_boundary(title) || number_of(&title.text).is_some() || body_like(title) {
+            return None;
+        }
+        let next = flow.find(|p| p.section > title.section || is_abstract(&squash(&p.text)) || is_opening(&squash(&p.text))
+            || heading_level(&p.style).is_some() || chapter_boundary(p) || body_like(p));
+        let end = if next.is_some_and(|p| p.section > title.section) {
+            o.paragraphs.iter().take_while(|p| p.section == title.section).count()
+        } else {
+            next.map_or(o.paragraphs.len(), |p| p.index - 1)
+        };
+        let prefix = &o.paragraphs[..end];
+        let table = prefix.iter().any(|p| p.in_table && !p.is_empty());
+        let labelled = prefix.iter().any(|p| is_cover_line(&squash(&p.text)));
+        let separate = o.sections.len() > 1 && next.is_none_or(|p| p.section > 1);
+        let abstract_next = next.is_some_and(|p| is_abstract(&squash(&p.text)));
+        // 仅凭首段的自动编号和紧随的长正文，不能把普通第一章判成封面。
+        if !table && !labelled && !separate && !abstract_next && next.is_some_and(body_like) { return None }
+        let certain = separate || abstract_next || ((labelled || table) && next.is_some_and(chapter_boundary));
+        Some((end, certain))
+    }
+
     /// 摘要从哪段起，前面是不是真的有封面
-    fn front(&self) -> Option<(usize, bool)> {
+    pub(super) fn front(&self, cover_end: usize) -> Option<(usize, bool)> {
         let at = self.flow().find(|p| is_abstract(&squash(&p.text)))?;
-        let before: Vec<&Para> = self.flow().take_while(|p| p.index < at.index).collect();
+        let before: Vec<&Para> = self.flow().take_while(|p| p.index < at.index).filter(|p| p.index > cover_end).collect();
         // 有的论文只在文末附英文摘要，不能把前面的正文当成封面。
         if before.iter().any(|p| {
             let key = squash(&p.text);
@@ -507,12 +536,12 @@ impl<'a> Auto<'a> {
         }
         // 学号、导师常排在表格里
         let labelled = self.o.paragraphs.iter().take(at.index - 1).any(|p| is_statement(&squash(&p.text)) || is_cover_line(&squash(&p.text)));
-        let cover = labelled || before.iter().any(|p| p.section < at.section) || before.len() >= 4;
+        let cover = cover_end > 0 || labelled || before.iter().any(|p| p.section < at.section) || before.len() >= 4;
         // 摘要上面只有论文题目：题目和摘要在同一页，前置部分从题目起
         Some((if cover { at.index } else { before.first().map_or(at.index, |p| p.index) }, cover))
     }
 
-    fn protect_sections(&mut self, front: Option<(usize, bool)>) {
+    fn protect_sections(&mut self, front: Option<(usize, bool)>, cover_end: usize) {
         for sec in &self.o.sections {
             let paras: Vec<&Para> = self.o.paragraphs.iter().filter(|p| p.section == sec.index).collect();
             let text: Vec<&Para> = paras.iter().copied().filter(|p| !p.is_empty()).collect();
@@ -522,7 +551,7 @@ impl<'a> Auto<'a> {
                 is_known_title(&key) || is_back_title(&key) || is_contents(&key) || (heading_level(&p.style).is_some() && !is_statement(&key) && p.chars() > 0)
             };
             let statement = text.iter().find(|p| !p.in_table).is_some_and(|p| is_statement(&squash(&p.text)));
-            let cover = match front {
+            let cover = last.index <= cover_end || match front {
                 Some((start, true)) => last.index < start,
                 Some(_) => false,
                 // 没有摘要：第一节全是封面上的字才算
@@ -821,9 +850,9 @@ impl<'a> Auto<'a> {
     }
 
     /// 目录、摘要后面的第一章。找到第一章就停：再往后的「合计⇥100」、文末的英文摘要不算数
-    fn body_start(&self, front: Option<(usize, bool)>) -> Option<usize> {
+    fn body_start(&self, start: usize) -> Option<usize> {
         let mut preface = None;
-        for p in self.o.paragraphs.iter().filter(|p| p.index > front.map_or(0, |f| f.0) && !p.in_table && !p.in_textbox) {
+        for p in self.o.paragraphs.iter().filter(|p| p.index > start && !p.in_table && !p.in_textbox) {
             let key = squash(&p.text);
             if is_toc(p) || is_contents(&key) || is_abstract(&key) {
                 preface = None;
@@ -991,10 +1020,11 @@ fn has_toc(pkg: &Package, o: &Outline) -> bool {
 /// 给一篇论文出计划。只看文件和规范，同样的输入出同样的计划
 pub fn draft(pkg: &Package, o: &Outline, assembled: &Assembled) -> Result<Draft, String> {
     let mut a = Auto::new(pkg, o)?;
-    let front = a.front();
-    a.protect_sections(front);
-
-    let start = front.map_or(0, |f| f.0);
+    let cover = a.numbered_cover();
+    let end = cover.map_or(0, |c| c.0);
+    let front = a.front(end);
+    a.protect_sections(front, end);
+    let start = front.map_or(end, |f| f.0.max(end));
     let mut seen: BTreeMap<Form, Seen> = BTreeMap::new();
     for p in a.flow().filter(|p| p.index >= start && !a.protected(p.section)) {
         let styled = heading_level(&p.style).is_some() || p.outline_level.is_some();
@@ -1020,7 +1050,12 @@ pub fn draft(pkg: &Package, o: &Outline, assembled: &Assembled) -> Result<Draft,
         a.doubt(p, "用了标题样式，但像一段正文");
     }
 
-    let body = a.body_start(front);
+    let body = if cover.is_some_and(|c| !c.1) && front.is_none() {
+        a.observations.push(Observation { text: "封面题目和第一章无法区分，保留原分区和目录位置".into(), paragraphs: vec![end] });
+        None
+    } else {
+        a.body_start(start)
+    };
     let back = body.and_then(|b| a.back_start(b));
     let rules = a.rules(pkg)?;
     let anchor = |n: Option<usize>| n.and_then(|n| anchor_at(o, n).ok());
@@ -1036,7 +1071,7 @@ pub fn draft(pkg: &Package, o: &Outline, assembled: &Assembled) -> Result<Draft,
     // 封面、声明里的表格不排三线表
     let statements = statement_pages(o, |p| a.level(p).is_some());
     let skip_tables = o.table_list.iter().filter(|t| !a.protected(t.section)).filter_map(|t| {
-        let cover = front.is_some_and(|(f, cover)| cover && t.paragraph < f);
+        let cover = t.paragraph <= end || front.is_some_and(|(f, cover)| cover && t.paragraph < f);
         let reason = if cover { "封面里的表格" } else if statements.contains(&t.paragraph) { "声明里的表格" } else { return None };
         Some(TableSkip { table: t.index, reason: reason.into(), enabled: true })
     }).collect();

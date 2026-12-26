@@ -223,7 +223,7 @@ fn role_of(name: &str) -> String {
         n if n.eq_ignore_ascii_case(TABLE_TEXT_STYLE.1) => "table_text".into(),
         n if n.eq_ignore_ascii_case(TABLE_NOTE_STYLE.1) => "table_note".into(),
         n if n.starts_with("toc ") => "toc".into(),
-        "footnote text" => "footnote".into(),
+        "footnote text" | "endnote text" => "footnote".into(),
         "header" | "footer" => "header_footer".into(),
         n => target_key(n),
     }
@@ -361,6 +361,7 @@ fn char_indents(pkg: &Package) -> Result<BTreeSet<(String, &'static str)>, Strin
 
 #[derive(Default)]
 struct Edit {
+    left: bool,
     /// 图文同段退回的样式：`Some(None)` 去掉 pStyle（默认段落样式），`Some(Some(id))` 换回原来的
     restyle: Option<Option<String>>,
     /// 要去掉的旧覆盖：（输出里的槽位, 元素, 特性）
@@ -412,6 +413,10 @@ fn edit_paras<'a>(el: &mut El, w: &str, m: Option<&str>, edits: &mut impl Iterat
                 None => {}
             }
             strip(ppr, w, 0, edit);
+            if edit.left {
+                ppr.ensure_child(&format!("{w}:jc"), w, engine_word::structure::P_ORDER)
+                    .set_attr(&format!("{w}:val"), "left");
+            }
             if let Some(ind) = ppr.child_mut(&format!("{w}:ind")) {
                 for attr in &edit.zero_chars {
                     ind.set_attr(&format!("{w}:{attr}"), "0");
@@ -438,8 +443,11 @@ fn edit_paras<'a>(el: &mut El, w: &str, m: Option<&str>, edits: &mut impl Iterat
 
 pub(super) struct DirectFormatting {
     pub frozen: BTreeSet<usize>,
+    pub section_left: BTreeSet<usize>,
     map: ParaMap,
-    stories: Vec<String>,
+    stories: Vec<(String, Option<&'static str>)>,
+    /// 没有单独排版要求的页眉、页脚、脚注、尾注和批注。
+    pub frozen_parts: BTreeSet<String>,
     rules: Rules,
     tight_levels: Vec<u8>,
     /// 规范要排编号公式、改脚注分隔线
@@ -514,7 +522,6 @@ fn sorted_parts(pkg: &Package) -> Vec<String> {
     let mut parts = story_parts(pkg);
     parts.sort();
     parts.dedup();
-    parts.retain(|p| !p.ends_with("comments.xml"));
     parts
 }
 
@@ -524,7 +531,8 @@ impl DirectFormatting {
         let rules = Rules::new(plan, assembled, preserve);
         let tight_levels = assembled.spec.structure.tight_headings.clone();
         let tight = rules.tight(&tight_levels, after)?;
-        let structure = &assembled.spec.structure;
+        let spec = &assembled.spec;
+        let structure = &spec.structure;
         let equations = structure.equation_numbers == Some(true);
         let separators = Separators::new(structure);
         let owned = if equations { engine_owned(original, outline, plan)? } else { BTreeSet::new() };
@@ -533,7 +541,9 @@ impl DirectFormatting {
         let mut result = Self {
             map: map.clone(),
             frozen: BTreeSet::new(),
+            section_left: BTreeSet::new(),
             stories: Vec::new(),
+            frozen_parts: BTreeSet::new(),
             rules,
             tight_levels,
             equations,
@@ -547,8 +557,21 @@ impl DirectFormatting {
         };
         for path in sorted_parts(original) {
             let before_xml = original.get_str(&path).map_err(|e| e.to_string())?;
-            let after_xml = after.get_str(&path).map_err(|e| e.to_string())?;
+            // 正文规范只管主文档。按部件根元素判断，文件名可以自定义。
             let before_doc = Document::parse(&before_xml).map_err(|e| e.to_string())?;
+            let target = match before_doc.root_element().tag_name().name() {
+                "document" => None,
+                "hdr" if spec.header_footer.is_some() || spec.structure.header.is_some() => Some("header_footer"),
+                "ftr" if spec.header_footer.is_some() || spec.structure.page_numbers.is_some() => Some("header_footer"),
+                "footnotes" if spec.footnote.is_some() || structure.footnote_separator.is_some() || structure.footnote_numbering.is_some() => Some("footnote"),
+                "endnotes" if spec.footnote.is_some() => Some("footnote"),
+                _ => {
+                    after.set(&path, before_xml.into_bytes());
+                    result.frozen_parts.insert(path);
+                    continue;
+                }
+            };
+            let after_xml = after.get_str(&path).map_err(|e| e.to_string())?;
             let after_doc = Document::parse(&after_xml).map_err(|e| e.to_string())?;
             let (pairs, count) = story_paragraphs(&path, &before_doc, &after_doc, map)?;
             let main = path == "word/document.xml";
@@ -590,6 +613,7 @@ impl DirectFormatting {
                     edit.zero_chars = CHARS.into_iter().filter(|&a| after_chars.contains(&(now.clone(), a)) && !before_chars.contains(&(was.clone(), a))).collect();
                 }
                 let role = role_of(name);
+                if target.is_some_and(|t| role != t) { continue }
                 let guard = rules.guard(original_para, &role, &old, owned);
                 if guard != Guard::None {
                     if main {
@@ -603,6 +627,27 @@ impl DirectFormatting {
                 }
                 if original_para.is_some_and(|p| !p.is_empty()) && rules.configured.contains_key(&role) {
                     result.styled += 1;
+                }
+                // Word 会把带分节符的末行也撑满。每个字符按一字宽，另留两字余量。
+                if role == "body" && spec.body.align.as_deref() == Some("both") && !owned
+                    && let Some(p) = original_para.filter(|p| !p.is_empty() && !p.in_table && !p.in_textbox
+                        && !p.math && !p.figure && !p.numbered && !p.text.contains(['\t', '\n']))
+                    && let Some(section) = new.slots[0].and_then(|pr| word(pr, "sectPr"))
+                    && !new_p.descendants().any(|n| n.has_tag_name((NS_W, "tab")) || n.has_tag_name((NS_W, "br")))
+                    && word(section, "cols").and_then(|c| c.attribute((NS_W, "num"))).is_none_or(|v| v == "1")
+                {
+                    let width = word(section, "pgSz").and_then(|n| n.attribute((NS_W, "w")))
+                        .and_then(|v| v.parse::<i64>().ok()).unwrap_or(outline.sections[p.section - 1].width_twips);
+                    let margin = word(section, "pgMar");
+                    let side = |key, fallback| margin.and_then(|n| n.attribute((NS_W, key)))
+                        .and_then(|v| v.parse::<i64>().ok()).unwrap_or(fallback);
+                    let available = width - side("left", 1800) - side("right", 1800) - side("gutter", 0);
+                    let size = spec.body.size_pt.unwrap_or(DEFAULT_BODY_PT);
+                    let indent = spec.body.first_line_indent_chars.unwrap_or(2.0).max(0.0);
+                    if (p.text.chars().count() as f64 + indent + 2.0) * size * 20.0 <= available as f64 {
+                        edit.left = true;
+                        result.section_left.insert(at + 1);
+                    }
                 }
                 let tight_para = main && tight.contains(&(at + 1));
                 // 段落属性和段落标记：只去掉原稿带来、引擎没动过的值
@@ -641,7 +686,7 @@ impl DirectFormatting {
                 result.runs_cleaned += runs.len();
                 edits[at] = edit;
             }
-            if edits.iter().any(|e| e.restyle.is_some() || !e.clear.is_empty() || !e.zero_chars.is_empty()) {
+            if edits.iter().any(|e| e.left || e.restyle.is_some() || !e.clear.is_empty() || !e.zero_chars.is_empty()) {
                 let mut doc = xml::parse(&after_xml).map_err(|e| e.to_string())?;
                 if let Some(w) = doc.prefix_of(NS_W) {
                     let m = doc.prefix_of(NS_M);
@@ -650,7 +695,7 @@ impl DirectFormatting {
                     after.set(&path, doc.to_xml().into_bytes());
                 }
             }
-            result.stories.push(path);
+            result.stories.push((path, target));
         }
         Ok(result)
     }
@@ -666,7 +711,7 @@ impl DirectFormatting {
         let mut problems = Vec::new();
         let mut left = 0;
         let mut unchecked = Vec::new();
-        for path in &self.stories {
+        for (path, target) in &self.stories {
             let problem = |detail: String| Problem { part: path.clone(), kind: "段落直接格式".into(), detail };
             let before_xml = original.get_str(path).map_err(|e| e.to_string())?;
             let after_xml = after.get_str(path).map_err(|e| e.to_string())?;
@@ -698,11 +743,18 @@ impl DirectFormatting {
                     }
                 }
                 let role = role_of(name);
-                let free = !(main && self.frozen.contains(&(i + 1))) && separator.is_none() && rules.guard(original_para, &role, &old, owned) == Guard::None;
+                let free = target.is_none_or(|t| t == role) && !(main && self.frozen.contains(&(i + 1)))
+                    && separator.is_none() && rules.guard(original_para, &role, &old, owned) == Guard::None;
                 let tight_para = main && tight.contains(&(at + 1));
+                let short_end = main && self.section_left.contains(&(at + 1));
+                if short_end && (value(new.slots[0], "jc", "val") != Some("left")
+                    || new.slots[0].and_then(|pr| word(pr, "sectPr")).is_none()) {
+                    problems.push(problem(format!("第 {} 段分节符前的短段未左对齐", i + 1)));
+                }
                 let mut compare = |old_slot: usize, new_slot: usize, place: String| {
                     let elements = if old_slot == 0 { PARA_ELEMENTS } else { RUN_ELEMENTS };
                     for &element in elements.iter().filter(|e| !(old_slot == 0 && rewritten.contains(e))) {
+                        if short_end && old_slot == 0 && element == "jc" { continue }
                         let Some(old_el) = old.slots[old_slot].and_then(|p| word(p, element)) else { continue };
                         let new_el = new.slots[new_slot].and_then(|p| word(p, element));
                         let mut lost = false;
