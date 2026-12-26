@@ -297,7 +297,7 @@ pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) ->
         Ok(((fresh, refs.clone(), got), refs))
     })?;
     let undo = match kept {
-        Some((step, bytes)) => json!({ "kind": "library", "step": step, "changeset": zotero_import::util::hex(&bytes), "refs": refs_json(&refs) }),
+        Some((step, bytes)) => json!({ "kind": "library", "step": step, "changeset": zotero_import::util::hex(&bytes), "refs": refs_json(&refs), "stableIds": true }),
         None => Value::Null,
     };
     Ok((fresh, undo, got))
@@ -390,6 +390,10 @@ pub(super) fn undo(state: &AppState, undo: &Value) -> Result<(), String> {
     let step = undo["step"].as_str().unwrap_or("");
     let bytes = unhex(undo["changeset"].as_str().unwrap_or("")).ok_or("这一步没有记下改了什么，撤不回。")?;
     let refs = refs_of(&undo["refs"]);
+    // 3.7.0 以前记的：那时标签、作者的编号会重用
+    if undo["stableIds"].as_bool() != Some(true) && state.with_db(|c| edit::undo::ambiguous(c, &bytes, &refs))? {
+        return Err(edit::undo::OLD_IDS.into());
+    }
     crate::revert_step(state, step, &bytes, refs).map(|_| ())
 }
 

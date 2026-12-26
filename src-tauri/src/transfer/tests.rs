@@ -540,8 +540,9 @@ fn migrations_only_add() {
     // 0032 删旧事实调查的表和 `reports.legacy_run`，见 `old_research_tables_are_dropped`；
     // 0033 是 3.0.0 清库，见 `old_libraries_are_reset_keeping_settings` 和 `assert_reset`；
     // 0037 搬角色设置并删表和列，见 `v36_role_settings_upgrade`；
-    // 0038 知识库并成原文层、删旧材料和表、列，见 `v37_source_layer_upgrade`。
-    for m in db::MIGRATIONS.iter().filter(|m| ![22, 32, db::RESET_VERSION, 37, 38].contains(&m.version)) {
+    // 0038 知识库并成原文层、删旧材料和表、列，见 `v37_source_layer_upgrade`；
+    // 0042 重建 tags、creators（编号不重用），见 `tag_and_creator_ids_survive_the_rebuild`。
+    for m in db::MIGRATIONS.iter().filter(|m| ![22, 32, db::RESET_VERSION, 37, 38, 42].contains(&m.version)) {
         let sql = m.sql.to_uppercase();
         for bad in ["UPDATE ", "DELETE ", "DROP ", "INSERT ", "RENAME "] {
             let hit = sql.lines().filter(|l| !l.trim_start().starts_with("--")).any(|l| l.contains(bad) && !l.contains("ON DELETE") && !l.contains("ON UPDATE"));
@@ -1104,4 +1105,50 @@ fn a_failed_restore_leaves_no_new_empty_folders() {
     std::fs::write(studio.library().join("9/a.pdf"), "站主的").unwrap();
     assert_eq!(put_back(&studio, &src, &bad("Library/9/a.pdf")).unwrap(), None);
     assert_eq!(std::fs::read_to_string(studio.library().join("9/a.pdf")).unwrap(), "站主的");
+}
+
+/// 0042 重建 tags、creators（AUTOINCREMENT）：编号、标签挂在哪、作者原样；删了编号最大的再加，不重用；没收的 MCP 撤销步作废
+#[test]
+fn tag_and_creator_ids_survive_the_rebuild() {
+    let lib = rich_library("tr-stable-ids");
+    let (mut c, _) = project(&dump(&lib.c).unwrap(), 41);
+    let item: i64 = one(&c, "SELECT id FROM items ORDER BY id LIMIT 1");
+    c.execute_batch(&format!(
+        "INSERT INTO tags (id, name) VALUES (700, '自动的'); INSERT INTO item_tags VALUES ({item}, 700, 'automatic');
+         INSERT INTO library_steps (label, forward, caller, at) VALUES ('Claude · 去标签', x'00', 'Claude', '2026-12-25T00:00:00.000Z');"
+    ))
+    .unwrap();
+    const TABLES: [&str; 6] = ["tags", "creators", "item_tags", "attachment_tags", "note_tags", "annotation_tags"];
+    let rows = |c: &Connection| {
+        let all = dump(c).unwrap();
+        TABLES.map(|t| all[t].rows.clone())
+    };
+    let before = rows(&c);
+    assert!(before.iter().take(3).all(|r| !r.is_empty()));
+    db::upgrade(&mut c, db::MIGRATIONS, None).unwrap();
+    assert_eq!(rows(&c), before);
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM library_steps"), 0);
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM sqlite_temp_master"), 0);
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM pragma_foreign_key_check"), 0);
+    for (t, add) in [("tags", "INSERT INTO tags (name) VALUES ('又一个')".to_string()), ("creators", format!("INSERT INTO creators (item_id, role, position) VALUES ({item}, 'author', 999)"))] {
+        let sql: String = one(&c, &format!("SELECT sql FROM sqlite_master WHERE name = '{t}'"));
+        assert!(sql.contains("AUTOINCREMENT") && sql.contains("STRICT"), "{sql}");
+        let max: i64 = one(&c, &format!("SELECT MAX(id) FROM {t}"));
+        c.execute(&format!("DELETE FROM {t} WHERE id = {max}"), []).unwrap();
+        c.execute(&add, []).unwrap();
+        assert!(one::<i64>(&c, &format!("SELECT MAX(id) FROM {t}")) > max, "{t}");
+    }
+}
+
+/// 整库导出再恢复：删掉过的最大编号也不重用
+#[test]
+fn restored_libraries_do_not_reuse_tag_ids() {
+    let lib = rich_library("tr-sequences");
+    lib.c.execute_batch("INSERT INTO tags (id, name) VALUES (900, '删掉的'); DELETE FROM tags WHERE id = 900;").unwrap();
+    let out = lib._dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let r = export(&snapshot(&lib.c).unwrap(), &lib.paths.studio(), &out, "test").unwrap();
+    let p = prepare_export(Path::new(&r.path), None, false).unwrap();
+    p.conn.execute("INSERT INTO tags (name) VALUES ('新的')", []).unwrap();
+    assert!(one::<i64>(&p.conn, "SELECT id FROM tags WHERE name = '新的'") > 900);
 }

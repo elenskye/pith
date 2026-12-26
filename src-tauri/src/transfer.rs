@@ -410,12 +410,38 @@ pub struct Snapshot {
     tables: BTreeMap<String, Table>,
     files: Vec<StudioFile>,
     counts: Counts,
+    /// 编号永不重用的表用到了几（恢复后接着排）
+    sequences: BTreeMap<String, i64>,
     /// 文件夹名用的本地时间
     stamp: String,
 }
 
 pub fn snapshot(c: &Connection) -> Result<Snapshot, String> {
-    Ok(Snapshot { schema: db::user_version(c)?, tables: dump(c)?, files: studio_files(c)?, counts: library_counts(c)?, stamp: backup::local_stamp()? })
+    let tables = dump(c)?;
+    let mut sequences = sequences(c)?;
+    sequences.retain(|t, _| tables.contains_key(t));
+    Ok(Snapshot { schema: db::user_version(c)?, tables, files: studio_files(c)?, counts: library_counts(c)?, sequences, stamp: backup::local_stamp()? })
+}
+
+fn sequences(c: &Connection) -> Result<BTreeMap<String, i64>, String> {
+    // 很旧的版本还没有这样的表
+    if !c.table_exists(None::<&str>, "sqlite_sequence").map_err(err)? {
+        return Ok(BTreeMap::new());
+    }
+    let mut st = c.prepare("SELECT name, seq FROM sqlite_sequence").map_err(err)?;
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+/// 照导出时用到的编号接着排：只看现有的行，删掉过的最大编号会重用，撤销就认错行
+fn restore_sequences(c: &Connection, want: &BTreeMap<String, i64>) -> Result<(), String> {
+    let now = sequences(c)?;
+    // 文件是外来的：大得离谱的不收（编号用到头就再也加不进行了）
+    for (table, seq) in want.iter().filter(|(t, n)| (1..1 << 48).contains(*n) && now.get(*t).is_none_or(|x| x < *n)) {
+        let auto = "SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 AND sql LIKE '%AUTOINCREMENT%')";
+        c.execute("DELETE FROM sqlite_sequence WHERE name = ?1", [table]).map_err(err)?;
+        c.execute(&format!("INSERT INTO sqlite_sequence (name, seq) {auto}"), rusqlite::params![table, seq]).map_err(err)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -441,6 +467,7 @@ fn write_json(path: &Path, s: &Snapshot, app_version: &str) -> Result<(), String
     let _ = writeln!(out, "\"appVersion\": {},", J::from(app_version));
     let _ = writeln!(out, "\"exportedAt\": {},", J::from(crate::text::now_iso()));
     let _ = writeln!(out, "\"digests\": {},", serde_json::to_string(&digests).map_err(err)?);
+    let _ = writeln!(out, "\"sequences\": {},", serde_json::to_string(&s.sequences).map_err(err)?);
     let _ = writeln!(out, "\"tables\": {{");
     for (i, (name, t)) in s.tables.iter().enumerate() {
         let _ = writeln!(out, "{}: [", J::from(name.as_str()));
@@ -587,6 +614,9 @@ struct Envelope {
     app_version: String,
     exported_at: String,
     digests: BTreeMap<String, Digest>,
+    /// 3.7.1 起有
+    #[serde(default)]
+    sequences: BTreeMap<String, i64>,
     tables: BTreeMap<String, Vec<serde_json::Map<String, J>>>,
 }
 
@@ -792,6 +822,7 @@ pub fn prepare_export(dir: &Path, studio: Option<&Studio>, hash_all: bool) -> Re
     };
     db::upgrade(&mut p.conn, &db::MIGRATIONS[..env.schema_version as usize], None)?;
     let written = load(&mut p.conn, &env.tables, true)?;
+    restore_sequences(&p.conn, &env.sequences)?;
     // 1. 导出里的行 ↔ 导出时记下的摘要（文件没被改过）；2. 读回来 ↔ 摘要（写入的值与读出的一致，例如类型没变）
     let written_ok = compare(&env.digests, &written);
     p.rebuilt = dump(&p.conn)?;

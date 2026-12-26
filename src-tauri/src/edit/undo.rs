@@ -11,11 +11,11 @@
 //! 本机 MCP 是另一个进程（3.4.0 第 8 期）：它改库的每一步和改动在同一个写事务里记进 `library_steps`（[`stash`]），
 //! App 压步、撤销、重做之前按先后收进这一摞、删掉那几行（[`unstash`]、[`History::absorb`]）。最多留 100 行，超过 7 天的启动时清掉。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
-use rusqlite::Connection;
-use rusqlite::session::{ChangesetItem, ConflictAction, ConflictType, Session, invert_strm};
+use rusqlite::{Connection, OptionalExtension};
+use rusqlite::session::{ChangesetItem, ChangesetIter, ConflictAction, ConflictType, Session, invert_strm};
 use rusqlite::types::ValueRef;
 use serde::Serialize;
 
@@ -191,6 +191,39 @@ pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: V
         h.undo.remove(i);
     }
     Ok(done)
+}
+
+/// 旧的一步对不准标签、作者了：明确作废，不冒险挂错
+pub const OLD_IDS: &str = "这一步是旧版记的，标签或作者对不准了，撤不回。";
+
+/// 3.7.0 以前记的一步（标签、作者的编号还会重用）放回去会不会挂错：标签关联行只写着编号，同一步里又没有那个标签的行可核名字；
+/// 作者行现在是别的条目的。带着标签、作者整行的，对不上时 [`apply`] 自己会停
+pub fn ambiguous(c: &Connection, mut changeset: &[u8], refs: &[DocRef]) -> Result<bool, String> {
+    use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator as _;
+    use rusqlite::hooks::Action;
+    let input: &mut dyn std::io::Read = &mut changeset;
+    let mut rows = ChangesetIter::start_strm(&input).map_err(err)?;
+    let (mut linked, mut named) = (HashSet::new(), HashSet::new());
+    while let Some(row) = rows.next().map_err(err)? {
+        let op = row.op().map_err(err)?;
+        let inserted = op.code() == Action::SQLITE_INSERT;
+        let int = |col: usize| match if inserted { row.new_value(col) } else { row.old_value(col) } {
+            Ok(ValueRef::Integer(n)) => Some(n),
+            _ => None,
+        };
+        match op.table_name() {
+            "item_tags" | "attachment_tags" | "note_tags" | "annotation_tags" => linked.extend(int(1)),
+            "tags" => named.extend(int(0)),
+            "creators" if op.code() == Action::SQLITE_UPDATE => {
+                let item: Option<i64> = c.query_row("SELECT item_id FROM creators WHERE id = ?1", [int(0)], |r| r.get(0)).optional().map_err(err)?;
+                if item.is_some_and(|i| !refs.contains(&DocRef::item(i))) {
+                    return Ok(true);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(!linked.is_subset(&named))
 }
 
 /// 跑 `f`，记下它改了什么；什么都没改交回 None
@@ -548,45 +581,82 @@ mod tests {
         assert_eq!(undo(&c, &mut h).unwrap().label.as_deref(), Some("改条目"), "更早的步仍可撤");
     }
 
-    /// 标签没有稳定 uid：删除后复用编号，与撤销删除后改名，可以得到同一份数据。
+    /// 去掉标签、再加别的标签：新标签拿新编号，撤「去掉」照撤，两个都在。3.7.0 以前新标签占着旧编号，误报「又改过」
     #[test]
-    fn reused_tag_id_and_renamed_restored_tag_cannot_be_distinguished() {
-        let dir = crate::db::tests::temp_dir("undo-reused-tag");
-        let mut c = Connection::open(dir.join("library.db")).unwrap();
-        crate::db::configure(&c).unwrap();
-        crate::db::migrate(&mut c, crate::db::MIGRATIONS, &dir).unwrap();
+    fn a_new_tag_does_not_block_undoing_the_removal_of_an_old_one() {
+        let c = crate::db::tests::memory_db();
+        let mut h = History::default();
         let a = edit::item_create(&c, "book", None).unwrap();
-        let targets = [Target::item(a)];
-        edit::tags_add(&c, &targets, "旧标签").unwrap();
+        let on = [Target::item(a)];
+        edit::tags_add(&c, &on, "旧标签").unwrap();
+        step(&c, &mut h, "去掉标签", |c| edit::tags_remove(c, &on, "旧标签").map(|_| ()));
+        edit::tags_add(&c, &on, "新标签").unwrap();
+        assert_eq!(undo(&c, &mut h).unwrap().label.as_deref(), Some("去掉标签"));
+        let names = |c: &Connection| -> Vec<String> { c.prepare("SELECT t.name FROM tags t JOIN item_tags l ON l.tag_id = t.id ORDER BY t.name").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
+        assert_eq!(names(&c), ["新标签", "旧标签"]);
+        redo(&c, &mut h).unwrap();
+        assert_eq!(names(&c), ["新标签"]);
+    }
+
+    /// 作者同理：改了一条的作者，别的条目又加了作者，照撤
+    #[test]
+    fn new_creators_elsewhere_do_not_block_undoing_creators() {
+        let c = crate::db::tests::memory_db();
+        let mut h = History::default();
+        let (a, b) = (edit::item_create(&c, "book", None).unwrap(), edit::item_create(&c, "book", None).unwrap());
+        let patch = |names: &[&str]| edit::ItemPatch {
+            creators: Some(names.iter().map(|n| edit::CreatorInput { role: "author".into(), family: None, given: None, literal: Some(n.to_string()) }).collect()),
+            ..Default::default()
+        };
+        edit::item_update(&c, a, &patch(&["张三", "李四"])).unwrap();
+        step(&c, &mut h, "改作者", |c| edit::item_update(c, a, &patch(&["张三"])).map(|_| ()));
+        edit::item_update(&c, b, &patch(&["王五", "赵六"])).unwrap();
+        undo(&c, &mut h).unwrap();
+        let of = |c: &Connection, id: i64| -> Vec<String> { c.prepare("SELECT literal FROM creators WHERE item_id = ?1 ORDER BY position").unwrap().query_map([id], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
+        assert_eq!(of(&c, a), ["张三", "李四"]);
+        assert_eq!(of(&c, b), ["王五", "赵六"]);
+        redo(&c, &mut h).unwrap();
+        assert_eq!(of(&c, a), ["张三"]);
+    }
+
+    /// 撤回来以后又改了名的，仍不动
+    #[test]
+    fn a_restored_tag_renamed_later_is_left_alone() {
+        let c = crate::db::tests::memory_db();
+        let a = edit::item_create(&c, "book", None).unwrap();
+        let on = [Target::item(a)];
+        edit::tags_add(&c, &on, "旧标签").unwrap();
         let tag = n(&c, "SELECT id FROM tags");
-        let ((), cs) = record(&c, |c| edit::tags_remove(c, &targets, "旧标签").map(|_| ())).unwrap();
+        let ((), cs) = record(&c, |c| edit::tags_remove(c, &on, "旧标签").map(|_| ())).unwrap();
         let forward = cs.unwrap();
-        assert_eq!(n(&c, "SELECT count(*) FROM tags"), 0);
         let mut h = History::default();
         let id = h.push("去掉标签", forward.clone(), vec![]);
+        undo(&c, &mut h).unwrap();
+        edit::tag_rename(&c, tag, "新标签").unwrap();
+        assert_eq!(revert(&c, &mut History::default(), &id, &forward, vec![]).unwrap_err(), REVERT_CHANGED);
+        assert_eq!(n(&c, "SELECT count(*) FROM tags WHERE name = '新标签'"), 1);
+        assert_eq!(n(&c, "SELECT count(*) FROM item_tags"), 1);
+    }
 
-        // 固定修改时间，模拟两种操作在同一毫秒内完成。
-        let now = "2026-12-21T08:00:00.000Z";
-        for reused in [true, false] {
-            if reused {
-                edit::tags_add(&c, &targets, "新标签").unwrap();
-            } else {
-                edit::tags_remove(&c, &targets, "新标签").unwrap();
-                undo(&c, &mut h).unwrap();
-                edit::tag_rename(&c, tag, "新标签").unwrap();
-            }
-            c.execute("UPDATE items SET updated_at = ?1 WHERE id = ?2", rusqlite::params![now, a]).unwrap();
-            let row: (i64, String, i64, String, String) = c.query_row(
-                "SELECT t.id, t.name, l.item_id, l.kind, i.updated_at FROM tags t JOIN item_tags l ON l.tag_id = t.id JOIN items i ON i.id = l.item_id",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            ).unwrap();
-            assert_eq!(row, (tag, "新标签".into(), a, "manual".into(), now.into()));
-            // App 重开后只剩对话里的 changeset，两种情况都须保留新标签。
-            assert_eq!(revert(&c, &mut History::default(), &id, &forward, vec![]).unwrap_err(), REVERT_CHANGED);
-            assert_eq!(n(&c, "SELECT count(*) FROM tags WHERE name = '新标签'"), 1);
-            assert_eq!(n(&c, "SELECT count(*) FROM item_tags"), 1);
-        }
+    /// 旧版记的一步：只写着标签编号的作废；带着标签整行的、不动标签的照撤
+    #[test]
+    fn steps_recorded_with_reusable_ids_are_voided_when_ambiguous() {
+        let c = crate::db::tests::memory_db();
+        let (a, b) = (edit::item_create(&c, "book", None).unwrap(), edit::item_create(&c, "book", None).unwrap());
+        let kept = |f: &dyn Fn(&Connection) -> Result<(), String>| record(&c, f).unwrap().1.unwrap();
+        let added = kept(&|c| edit::tags_add(c, &[Target::item(a)], "共用").map(|_| ()));
+        assert!(!ambiguous(&c, &added, &[DocRef::item(a)]).unwrap(), "这一步自己建的标签，名字可核");
+        edit::tags_add(&c, &[Target::item(b)], "共用").unwrap();
+        let removed = kept(&|c| edit::tags_remove(c, &[Target::item(a)], "共用").map(|_| ()));
+        assert!(ambiguous(&c, &removed, &[DocRef::item(a)]).unwrap(), "标签还有别处在用，只记着编号");
+        let titled = kept(&|c| edit::items_set_field(c, &[a], "title", "题名").map(|_| ()));
+        assert!(!ambiguous(&c, &titled, &[DocRef::item(a)]).unwrap());
+        // 作者行现在是别的条目的
+        c.execute("INSERT INTO creators (id, item_id, role, literal, position) VALUES (900, ?1, 'author', '甲', 0)", [a]).unwrap();
+        let renamed = kept(&|c| c.execute("UPDATE creators SET literal = '乙' WHERE id = 900", []).map(|_| ()).map_err(err));
+        assert!(!ambiguous(&c, &renamed, &[DocRef::item(a)]).unwrap());
+        c.execute("UPDATE creators SET item_id = ?1 WHERE id = 900", [b]).unwrap();
+        assert!(ambiguous(&c, &renamed, &[DocRef::item(a)]).unwrap());
     }
 
     /// 别处（没记下的写入）动过同一条的别的字段：只有修改时间对不上，这一步照撤、照重做，修改时间记成现在

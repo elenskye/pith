@@ -54,6 +54,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 39, name: "openalex", sql: include_str!("../migrations/0039_openalex.sql") },
     Migration { version: 40, name: "library_steps", sql: include_str!("../migrations/0040_library_steps.sql") },
     Migration { version: 41, name: "local_reader_states", sql: include_str!("../migrations/0041_local_reader_states.sql") },
+    Migration { version: 42, name: "stable_row_ids", sql: include_str!("../migrations/0042_stable_row_ids.sql") },
 ];
 
 /// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和旧角色设置；它的升级前备份永不自动删（`backup`）
