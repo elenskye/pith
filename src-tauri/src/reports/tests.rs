@@ -1710,3 +1710,11 @@ fn broken_record_backup_never_writes_through_links() {
     assert_eq!(fs::read(&bad).unwrap(), b"{broken");
     assert_eq!(fs::metadata(&victim).unwrap().nlink(), 1);
 }
+
+/// 这个线程用掉的 CPU 时间：别的测试占着机器时不算在内。被测的要全在本线程里算
+pub(super) fn cpu() -> std::time::Duration {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY：只往 `t` 里写
+    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+    std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}

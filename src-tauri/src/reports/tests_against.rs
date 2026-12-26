@@ -2,6 +2,7 @@
 
 use super::against::{Compared, Sent, Side, compare};
 use super::numbers::Finding;
+use super::tests::cpu;
 
 const REFS: &str = "# 参考文献\n\n[@wang2020] 王一. 数字经济与就业[J]. 经济研究, 2020, 55(3): 12-28.\n\n[@li_2019] 李二. 平台用工[M]. 北京: 某某出版社, 2019.\n\n[@smith] Smith J. Platform work[J]. Labour, 2018, 4(2): 1-20.\n";
 const TERMS: [&str; 5] = ["双重差分", "双重差分模型", "平台用工", "AI", "调节效应"];
@@ -674,17 +675,19 @@ fn unlisted_citations_ask_for_an_entry() {
 #[test]
 fn oversized_input_ends_soon_and_says_so() {
     let many = |n: usize, word: &str| (0..n).map(|i| format!("{word}{i}。")).collect::<Vec<_>>().join("\n\n");
-    let start = std::time::Instant::now();
+    let start = cpu();
     let found = one(&many(20_000, "甲"), &many(10_000, "乙")).findings;
     assert!(found.len() == 1 && found[0].kind == "paragraph" && found[0].message.contains("20000"), "{:#?}", &found[..found.len().min(3)]);
-    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    let took = cpu() - start;
+    assert!(took.as_secs() < 20, "{took:?}");
     // 一段里几万个比较号
-    let start = std::time::Instant::now();
+    let start = cpu();
     let line = |sign: &str| (0..20_000).map(|i| format!("p{sign}{i}")).collect::<Vec<_>>().join("，");
     let found = one(&line("<"), &line(">")).findings;
     assert_eq!((found.len(), found[0].kind), (1, "lost"));
     assert_eq!(one(&line("<"), &(20_000..40_000).map(|i| format!("p<{i}")).collect::<Vec<_>>().join("，")).findings.len(), 1);
-    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    let took = cpu() - start;
+    assert!(took.as_secs() < 20, "{took:?}");
 }
 
 #[test]
