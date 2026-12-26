@@ -1007,6 +1007,20 @@ fn audit_import_undo_removes_the_whole_map_and_cleans_staging() {
     log_undo(&data, &studio, &rows[0].entry.id).unwrap();
     assert!(!dir(&studio).join("鱼骨").exists());
 
+    // 导入的文件自己先删了一个：照样撤得了；改过的才不撤
+    let src = zen_file(data.parent().unwrap(), "鱼骨.xmind");
+    package::import(&data, &studio, &[src]);
+    let entry = log_list(&studio, 1).unwrap()[0].entry.id.clone();
+    let folder = dir(&studio).join("鱼骨");
+    let (content, kept) = (folder.join(CONTENT), fs::read(folder.join(CONTENT)).unwrap());
+    fs::write(&content, "{}").unwrap();
+    assert!(log_undo(&data, &studio, &entry).unwrap_err().contains("后来又改过"));
+    fs::write(&content, kept).unwrap();
+    let other = fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).find(|p| *p != content).unwrap();
+    if other.is_dir() { fs::remove_dir_all(other).unwrap() } else { fs::remove_file(other).unwrap() }
+    log_undo(&data, &studio, &entry).unwrap();
+    assert!(!folder.exists());
+
     // 拍不成快照：和界面存盘一样照样导入，只是撤不了
     let blocked = data.join("blocked");
     fs::create_dir(&blocked).unwrap();

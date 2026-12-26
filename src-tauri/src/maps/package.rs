@@ -385,7 +385,8 @@ pub(crate) fn undo_import(
     let drifted: Vec<_> = shadow
         .round_changes(&saved.after, &current, saved.at)?
         .into_iter()
-        .filter(|f| f.path.starts_with(&prefix))
+        // 导入的图已经删掉的就是导入前的样子，不算又改过
+        .filter(|f| f.path.starts_with(&prefix) && f.kind != "delete")
         .map(|f| f.path)
         .collect();
     if !drifted.is_empty() {

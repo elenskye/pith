@@ -198,6 +198,21 @@ struct Indexed {
 
 /// 调用方持有笔记写锁。范围可以是文件，也可以是目录（含已经删掉的）。
 pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external: bool, reset: bool) -> Result<(), String> {
+    sync_in(c, None, studio, scopes, external, reset)
+}
+
+/// 同 [`sync`]，外面改的记进日志；报告的章节另配一份能撤的快照
+pub(crate) fn sync_outside(c: &Connection, data: &Path, studio: &Studio, scopes: &[String]) -> Result<(), String> {
+    sync_in(c, Some(data), studio, scopes, true, false)
+}
+
+/// 索引里的全部章节
+pub(crate) fn chapters(c: &Connection, studio: &Studio) -> Result<Vec<String>, String> {
+    let mut st = c.prepare("SELECT path FROM search.studio_files WHERE root = ?1 AND kind = 'report'").map_err(err)?;
+    st.query_map([studio.root.to_string_lossy()], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[String], external: bool, reset: bool) -> Result<(), String> {
     let upgrade = reset && TREES.iter().all(|tree| scopes.iter().any(|s| s == tree)) && content_outdated(c)?;
     let root = studio.root.to_string_lossy();
     let mut files = BTreeMap::new();
@@ -266,6 +281,8 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_files WHERE root <> ?1", [&root]).map_err(err)?;
     }
     let (mut came, mut went) = (Vec::new(), Vec::new());
+    // 报告的章节原来的散列、现在的内容，配快照用
+    let (mut prior, mut texts) = (HashMap::new(), HashMap::new());
     // 只认记录里的旧稿名，并且旧路径消失、新路径此前未入索引。
     let mut renamed = HashMap::new();
     if external {
@@ -323,6 +340,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         let text = text.unwrap_or_default();
         let previous = old.remove(&rel);
         let fresh = previous.is_none();
+        let was = previous.as_ref().map(|row| row.hash);
         let unchanged = previous.as_ref().is_some_and(|row| row.hash == hash);
         // 原来那份没了，副本的编号这时才记上
         let same = |row: &Indexed| row.hash == hash && lab.as_ref().is_none_or(|lab| lab.id == row.note);
@@ -415,7 +433,11 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
                 renamed_old.insert(from.clone());
                 if old.get(from).is_some_and(|b| b.hash == hash) { continue; }
             }
-            came.push(Seen { kind: logged(kind), title: title.to_string(), note: note.map(str::to_string), hash, fresh, own, path: rel });
+            came.push(Seen { kind: logged(kind), title: title.to_string(), note: note.map(str::to_string), hash, fresh, own, path: rel.clone() });
+            if data.is_some() && kind == "report" {
+                prior.insert(rel.clone(), was);
+                texts.insert(rel, text);
+            }
         }
     }
     for (rel, before) in old {
@@ -426,6 +448,9 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         // 变成提交稿的文件还在，不记成删掉
         if (external || reset) && !is_ppt(&rel) && !rel.starts_with("Chats/Pith/") && !renamed_old.contains(&rel) && !in_submission(studio, &rel).map_err(err)? {
             let own = crate::studio_watch::self_write(studio, &rel, None);
+            if data.is_some() && before.kind == "report" {
+                prior.insert(rel.clone(), Some(before.hash));
+            }
             went.push(Seen { kind: logged(&before.kind), title: before.title, note: before.note, hash: before.hash, fresh: true, own, path: rel });
         }
     }
@@ -451,9 +476,10 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
     if !entries.is_empty() {
         let mut journal = log::open(studio)?;
         for (Seen { kind, path, title, note, .. }, hashes) in entries {
+            let round = data.filter(|_| kind == "report").and_then(|data| crate::project::undo::outside(data, studio, &prior, &hashes, &texts));
             log::append(&mut journal, &log::LogEntry {
                 id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted: hashes.values().all(Option::is_none), skill_manual: None,
-                action: "external".into(), client: "外部".into(), model: String::new(), round: None, undoes: None, merged: None, hashes,
+                action: "external".into(), client: "外部".into(), model: String::new(), round, undoes: None, merged: None, hashes,
             })?;
         }
     }

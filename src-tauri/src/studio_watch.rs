@@ -16,6 +16,8 @@ use crate::{AppState, Studio, notes, studio_index};
 const DEBOUNCE: Duration = Duration::from_millis(1250);
 const MAX_BATCH_DELAY: Duration = Duration::from_secs(5);
 const SELF_WRITE_TTL: Duration = Duration::from_secs(30);
+/// 报告的基线隔这么久重看一遍：快照只留一个月，一直开着的也不能让它过期
+const BASELINE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// 词索引先可用，向量服务恢复后再补。
 const VECTOR_RETRY: Duration = Duration::from_secs(30);
 /// 一直做不成时（`Sources/` 认不回来、索引写不进），重试的间隔从去抖的时长起每次翻倍，最长这么久
@@ -179,6 +181,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
     let mut refresh = Instant::now();
     let mut vector_due = None;
     let mut vector_running = false;
+    let mut baseline_due: Option<Instant> = None;
     // 每一类连着几次没做成
     let mut failures: HashMap<&'static str, u32> = HashMap::new();
     let mut epoch = state.epoch.load(Ordering::SeqCst);
@@ -321,7 +324,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                         if (reset || class == crate::lab::TREE) && let Err(e) = crate::lab::twins::part_ways(data, &c, &studio) {
                             eprintln!("复制的实验没换编号：{e}");
                         }
-                        studio_index::sync(&c, &studio, &paths, !reset, reset)
+                        if reset { studio_index::sync(&c, &studio, &paths, false, true) } else { studio_index::sync_outside(&c, data, &studio, &paths) }
                     });
                     drop(_guard);
                     // 实验页读的是文件，索引没写成也叫它重读
@@ -332,6 +335,9 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                         Ok(()) => {
                             failures.remove(class);
                             changed("studio-changed");
+                            if reset {
+                                baseline_due = Some(now);
+                            }
                             if reset || class == "Notes" {
                                 vector_due = Some(now);
                             }
@@ -342,6 +348,13 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                         }
                     }
                 }
+            }
+        }
+        if baseline_due.is_some_and(|t| t <= now) {
+            baseline_due = Some(now + BASELINE_EVERY);
+            match studio_index::open(data).and_then(|c| studio_index::chapters(&c, &studio)) {
+                Ok(chapters) => crate::project::undo::baseline(data, &studio, &chapters, || state.studio_watch.cancel.load(Ordering::Relaxed)),
+                Err(e) => eprintln!("报告没拍成基线：{e}"),
             }
         }
         if !vector_running && vector_due.is_some_and(|t| t <= now) {

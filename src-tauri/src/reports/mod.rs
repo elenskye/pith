@@ -30,6 +30,8 @@ mod tests_fork;
 #[cfg(test)]
 mod tests_metrics;
 #[cfg(test)]
+mod tests_outside;
+#[cfg(test)]
 mod tests_round;
 #[cfg(test)]
 mod tests_versions;

@@ -530,6 +530,7 @@ fn undo_after_a_rename_behaves_like_maps() {
     let map = notes::log_list(&home.studio, 1).unwrap().remove(0).entry;
     crate::maps::rename(&home.data, &home.studio, "图", "新图").unwrap();
     assert!(home.undo(&Some(map.id)).is_err());
+    assert!(home.studio.root.join("Maps/新图").is_dir());
 
     // 旧名字下又有了别的实验：撤前面那次碰不到它
     home.put(name, Some(SAMPLES[1].1), Some(SAMPLES[1].2));

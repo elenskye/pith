@@ -11,7 +11,8 @@
 //! - **撤销**：改过的文件回到「之前」：改的和删的写回原样；这一回新建的**不删**，挪进 `数据目录/snapshots/<项目>/trash/<回>/`
 //!   （从不拍的地方挪过来的认得出就挪回原处）；别的文件不动。撤销绝不删掉这一回开始之前就在盘上的东西：拍「之前」时把当时不拍的
 //!   路径记一份（[`shadow::Pre`]），「之后」里落在这些路径上的「新文件」（这一回改了 `.gitignore` 才冒出来的）不算这一回新建的。
-//!   做完以后这些文件又被别人改过（站主、外面的 Agent、后面几回），先列出来问站主（[`Undone::Conflict`]）。
+//!   做完以后这些文件又被别人改过（站主、外面的 Agent、后面几回），先列出来问站主（[`Undone::Conflict`]）；
+//!   已经回到「之前」的不算，撤到一半停下的可以接着撤。
 //!   撤销之前也拍一份，撤销本身也能再撤销（算在那一回里）。
 //! - **清理**：超过 30 天的引用、`trash/`、`pre/` 由 `sweep` 清掉；那一回再撤销交回 [`expired`]，一个文件都不动。
 //! - 机器上没有能用的 `git`：不拍（[`available`] 为假，项目浮层里一个标记），回答下面没有「撤销」。
@@ -20,9 +21,11 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
 
+mod outside;
 mod shadow;
 mod recorder;
 
+pub(crate) use outside::{baseline, outside};
 pub use shadow::*;
 pub use recorder::*;
 
@@ -98,9 +101,9 @@ pub fn undo_noting(data: &Path, studio: Option<&crate::studio::Studio>, r: &Roun
             .into_iter()
             .partition(|c| reachable(&s.root, &c.path, studio));
         refused.extend(out.into_iter().map(|c| shown(c.path)));
-        for p in s.drifted(&f.after, &changes) {
-            drifted.push(shown(p));
-        }
+        // 已经是「之前」的样子的（上次撤到一半停下、自己先改回去了）不算别人又改过
+        let back = s.drifted(&f.before, &changes);
+        drifted.extend(s.drifted(&f.after, &changes).into_iter().filter(|p| back.contains(p)).map(shown));
         plan.push((s, f, changes));
     }
     let refusal = (!refused.is_empty()).then(|| format!("{} 已不在项目能改的文件夹里（或在受保护的 Decks 里），没撤。", refused.join("、")));
@@ -230,6 +233,35 @@ mod tests {
             "m2",
             "不拍的不动"
         );
+    }
+
+    /// 撤到一半停下、或者站主先自己改回去了几个：已经是「之前」的不算又被改过，接着撤得完；真被改过的照样先问
+    #[test]
+    fn undo_goes_on_when_some_files_are_already_back() {
+        if !git_for_tests() {
+            return;
+        }
+        let data = crate::db::tests::temp_dir("undo-half-data");
+        let dir = crate::db::tests::temp_dir("undo-half-proj");
+        let root = dir.canonicalize().unwrap();
+        write(&root, "a.txt", "a");
+        write(&root, "b.txt", "b");
+        let rec = Recorder::new(&data, "p-half", vec![root.clone()]);
+        rec.ensure();
+        write(&root, "a.txt", "a2");
+        write(&root, "b.txt", "b2");
+        write(&root, "new.txt", "new");
+        let round = rec.finish().unwrap();
+        write(&root, "a.txt", "a");
+        std::fs::remove_file(root.join("new.txt")).unwrap();
+        write(&root, "b.txt", "别人写的");
+        assert_eq!(undo(&data, None, &round, false).unwrap(), Undone::Conflict(vec!["b.txt".into()]));
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "别人写的");
+        write(&root, "b.txt", "b2");
+        assert!(matches!(undo(&data, None, &round, false).unwrap(), Undone::Done(_)));
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "b");
+        assert!(!root.join("new.txt").exists());
     }
 
     /// 审核 D1 例一：从不拍的地方（`.gitignore` 里的 `raw/`）挪进来的文件，撤销时挪回原处，不删；这一回真新建的挪进 trash，也不删

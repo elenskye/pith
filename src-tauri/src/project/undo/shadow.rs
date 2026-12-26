@@ -306,15 +306,85 @@ impl Shadow {
         if tree.is_empty() {
             return Err("快照出错：没拍到。".into());
         }
-        if let Ok(commit) = self.run(&["commit-tree", &tree, "-m", label]) {
-            let name = format!(
-                "refs/pith/{}-{}",
-                now_ms(),
-                REFS.fetch_add(1, Ordering::SeqCst)
-            );
-            let _ = self.run(&["update-ref", &name, commit.trim()]);
-        }
+        let _ = self.pin(&tree, label);
         Ok((tree, nested))
+    }
+
+    /// 留一个提交、一个 ref 钉住这棵树
+    fn pin(&self, tree: &str, label: &str) -> Result<(), String> {
+        let commit = self.run(&["commit-tree", tree, "-m", label])?;
+        let name = format!("refs/pith/{}-{}", now_ms(), REFS.fetch_add(1, Ordering::SeqCst));
+        self.run(&["update-ref", &name, commit.trim()]).map(|_| ())
+    }
+
+    /// 喂标准输入跑一条，交回标准输出。`index`：换一份暂存区，不动拍整个文件夹用的那份
+    fn feed(&self, args: &[&str], input: &[u8], index: Option<&Path>) -> Result<Vec<u8>, String> {
+        use std::io::Write;
+        let mut git = self.git();
+        if let Some(index) = index {
+            git.env("GIT_INDEX_FILE", index);
+        }
+        let mut child = git.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("git 起不来：{e}"))?;
+        let mut stdin = child.stdin.take().ok_or("git 起不来。")?;
+        // 边喂边读，两头的管道都不会堵住；喂到一半它自己退了的，看退出码
+        let out = std::thread::scope(|s| {
+            s.spawn(move || { let _ = stdin.write_all(input); });
+            child.wait_with_output()
+        }).map_err(|e| format!("git 起不来：{e}"))?;
+        if !out.status.success() {
+            return Err(format!("快照出错（git {}）：{}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(out.stdout)
+    }
+
+    /// 临时的一份暂存区里摆好文件，交回写成的树
+    fn tree_of(&self, args: &[&str], input: &[u8]) -> Result<String, String> {
+        let index = self.dir.join(format!("index.part-{}-{}", std::process::id(), REFS.fetch_add(1, Ordering::SeqCst)));
+        let tree = self.feed(args, input, Some(&index)).and_then(|_| self.feed(&["write-tree"], b"", Some(&index)));
+        let _ = std::fs::remove_file(&index);
+        Ok(String::from_utf8_lossy(&tree?).trim().to_string())
+    }
+
+    /// 存一份内容，交回编号
+    pub(super) fn store(&self, bytes: &[u8]) -> Result<String, String> {
+        Ok(String::from_utf8_lossy(&self.feed(&["hash-object", "-w", "--stdin"], bytes, None)?).trim().to_string())
+    }
+
+    /// 只有这几个文件（相对路径, 内容的编号）的一棵树，钉住
+    pub(super) fn pin_blobs(&self, label: &str, files: &[(&str, String)]) -> Result<String, String> {
+        let input: String = files.iter().map(|(path, blob)| format!("100644 {blob}\t{path}\0")).collect();
+        let tree = self.tree_of(&["update-index", "-z", "--index-info"], input.as_bytes())?;
+        self.pin(&tree, label)?;
+        Ok(tree)
+    }
+
+    /// 只拍这几个文件现在的样子。留着的里面已经有一样的、还没到该清的一半，就不再拍
+    pub(super) fn pin_files(&self, files: &[&str]) -> Result<(), String> {
+        let tree = self.tree_of(&["update-index", "--add", "-z", "--stdin"], files.join("\0").as_bytes())?;
+        let recent = now_ms().saturating_sub(super::super::sweep::KEEP_DAYS * super::super::sweep::DAY_MS / 2);
+        let kept = self.run(&["for-each-ref", "--format=%(refname) %(tree)", "refs/pith/"])?;
+        let same = |line: &str| line.split_once(' ').is_some_and(|(name, t)| {
+            t == tree && name.strip_prefix("refs/pith/").and_then(|n| n.split('-').next()?.parse::<u64>().ok()).is_some_and(|at| at > recent)
+        });
+        if kept.lines().any(same) { Ok(()) } else { self.pin(&tree, "base") }
+    }
+
+    /// 以前拍过的这个文件里，最近的一份内容合 `same` 的
+    pub(super) fn earlier(&self, path: &str, same: impl Fn(&[u8]) -> bool) -> Result<Option<String>, String> {
+        if path.contains('\n') {
+            return Ok(None);
+        }
+        let trees = self.run(&["for-each-ref", "--sort=-refname", "--format=%(tree)", "refs/pith/"])?;
+        let asked: String = trees.lines().map(|tree| format!("{tree}:{path}\n")).collect();
+        let found = self.feed(&["cat-file", "--batch-check=%(objecttype) %(objectname)"], asked.as_bytes(), None)?;
+        let mut seen = std::collections::HashSet::new();
+        for blob in String::from_utf8_lossy(&found).lines().filter_map(|l| l.strip_prefix("blob ")).filter(|b| seen.insert(b.to_string())) {
+            let out = self.git().args(["cat-file", "blob", blob]).output().map_err(|e| format!("git 起不来：{e}"))?;
+            if out.status.success() && same(&out.stdout) {
+                return Ok(Some(blob.to_string()));
+            }
+        }
+        Ok(None)
     }
 
     /// 记下现在快照不拍的东西（拍「之前」的时候）

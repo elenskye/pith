@@ -13,35 +13,13 @@ fn wait_for(mut ready: impl FnMut() -> bool) {
     }
 }
 
-#[test]
-fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
-    if !crate::project::undo::git_for_tests() {
-        return;
-    }
-    let dir = temp_dir("studio-watch-notify");
-    let state = Arc::new(AppState::init(DataPaths::new(dir.join("data"))));
-    let studio = state.studio();
-    let data = &state.paths.root;
-    let inbox = dir.join("Inbox");
-    fs::create_dir(&inbox).unwrap();
-    state.with_db(|c| {
-        crate::import::watch::add(c, inbox.to_str().unwrap(), &dir, data, "2000-01-01T00:00:00").map(|_| ())
-    }).unwrap();
+/// 起盯盘的线程；`state.studio_watch.stop()` 收
+fn watch(state: &Arc<AppState>, changed: impl Fn(&str) + Send + 'static) {
     let (send, recv) = mpsc::channel();
-    let (ready, started) = mpsc::channel();
-    let (lab, labs) = mpsc::channel();
     let worker = thread::spawn({
         let state = state.clone();
         let send = send.clone();
         move || {
-            let changed = |event: &str| {
-                if event == "studio-changed" {
-                    let _ = ready.send(());
-                }
-                if event == "labs-changed" {
-                    let _ = lab.send(());
-                }
-            };
             let mut native = notify::recommended_watcher(|_| {}).unwrap();
             match native.watch(&state.studio().root, RecursiveMode::Recursive) {
                 Ok(()) => {
@@ -59,6 +37,56 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
         }
     });
     *state.studio_watch.worker.lock().unwrap() = Some((send, worker));
+}
+
+/// 开着的时候外面改了报告的章节：启动时拍的基线配得上，撤得回去
+#[test]
+fn a_chapter_saved_outside_while_running_can_be_undone() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("studio-watch-report");
+    let state = Arc::new(AppState::init(DataPaths::new(dir.join("data"))));
+    let (studio, data) = (state.studio(), &state.paths.root);
+    let report = studio.root.join("Reports/demo");
+    fs::create_dir_all(&report).unwrap();
+    fs::write(report.join("01.md"), "原来的").unwrap();
+    watch(&state, |_| {});
+    let shadow = crate::project::undo::Shadow::dir_of(data, crate::project::undo::STUDIO, &report);
+    wait_for(|| crate::project::undo::pinned(&shadow).is_ok_and(|p| !p.is_empty()));
+    fs::write(report.join("01.md"), "外面改的").unwrap();
+    let row = || notes::log_list(&studio, 5).unwrap().into_iter().find(|r| r.entry.path == "Reports/demo/01.md");
+    wait_for(|| row().is_some());
+    assert!(row().unwrap().can_undo);
+    notes::log_undo(data, &studio, &row().unwrap().entry.id).unwrap();
+    assert_eq!(fs::read_to_string(report.join("01.md")).unwrap(), "原来的");
+    state.studio_watch.stop();
+}
+
+#[test]
+fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("studio-watch-notify");
+    let state = Arc::new(AppState::init(DataPaths::new(dir.join("data"))));
+    let studio = state.studio();
+    let data = &state.paths.root;
+    let inbox = dir.join("Inbox");
+    fs::create_dir(&inbox).unwrap();
+    state.with_db(|c| {
+        crate::import::watch::add(c, inbox.to_str().unwrap(), &dir, data, "2000-01-01T00:00:00").map(|_| ())
+    }).unwrap();
+    let (ready, started) = mpsc::channel();
+    let (lab, labs) = mpsc::channel();
+    watch(&state, move |event| {
+        if event == "studio-changed" {
+            let _ = ready.send(());
+        }
+        if event == "labs-changed" {
+            let _ = lab.send(());
+        }
+    });
     started.recv_timeout(Duration::from_secs(10)).unwrap();
     wait_for(|| state.intake.scan_requested.swap(false, Ordering::SeqCst));
     // 实验页听的是另一个事件：开着就有一次，写了、删了各再来一次

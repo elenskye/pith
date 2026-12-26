@@ -804,6 +804,13 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
     }
     entry.hashes = hashes;
     let mut journal = log::open(studio)?;
+    // 外面刚改过、盯盘还没来得及记的，先记下，不然盖掉以后就没有这一条了
+    if entry.kind == "report" {
+        let paths: Vec<String> = entry.hashes.keys().cloned().collect();
+        if let Err(e) = studio_index::open(data).and_then(|c| studio_index::sync_outside(&c, data, studio, &paths)) {
+            eprintln!("外面的改动没先记下：{e}");
+        }
+    }
     let shot = match undo::before_write(data, studio, dir) {
         Ok(Some(shot)) => Some(shot),
         Ok(None) if require_undo => return Err("没有可用的文件快照。".into()),

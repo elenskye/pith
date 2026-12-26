@@ -370,17 +370,43 @@ fn moves_back(entry: &LogEntry) -> bool {
     entry.kind == "lab" && entry.action == "rename" && !entry.hashes.is_empty()
 }
 
+/// 外面连着改同一章，隔不到十分钟的算一阵
+fn close(earlier: &str, later: &str) -> bool {
+    let secs = crate::import::intake::text_secs;
+    (0..600).contains(&(secs(later) - secs(earlier)))
+}
+
 pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
     let _guard = WriteGuard::take(studio)?;
     let entries = read(studio)?;
     let mut undone = HashSet::new();
     let mut rows = Vec::new();
-    for entry in entries.into_iter().rev().take(limit) {
+    // 每一章后面紧接着的那次外面的改动：（时刻, 能不能撤）
+    let mut next: HashMap<String, (String, bool)> = HashMap::new();
+    for entry in entries.into_iter().rev() {
+        if rows.len() >= limit {
+            break;
+        }
         let was_undone = undone.contains(&entry.id);
         if entry.action == "undo" && let Some(id) = &entry.undoes {
             undone.insert(id.clone());
         }
-        rows.push(LogRow { can_undo: (entry.round.is_some() || moves_back(&entry)) && !was_undone, undone: was_undone, entry });
+        let can_undo = (entry.round.is_some() || moves_back(&entry)) && !was_undone;
+        if entry.kind == "report" {
+            let outside = entry.action == "external" && entry.hashes.len() == 1 && !was_undone;
+            let later = next.remove(&entry.path).filter(|_| outside);
+            for path in entry.hashes.keys() {
+                next.remove(path);
+            }
+            if outside {
+                next.insert(entry.path.clone(), (entry.at.clone(), can_undo));
+            }
+            // 边写边存的一章只列最近一次；撤掉它，前一次就露出来，一份都不丢
+            if later.is_some_and(|(at, undoable)| (undoable || !can_undo) && close(&entry.at, &at)) {
+                continue;
+            }
+        }
+        rows.push(LogRow { can_undo, undone: was_undone, entry });
     }
     Ok(rows)
 }
@@ -513,6 +539,12 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
         || !crate::studio_index::current(studio, tree).map_err(crate::common::err)?.is_some_and(|(_, m)| m.is_dir())
     {
         return Err("Studio 目录已变，撤不了这条日志。".into());
+    }
+    // 导图共用一个快照，改了名的在上面看不出来：文件不在原处不等于撤过了
+    if entry.kind == "map" && round.files.iter().any(|f| f.kind == "create" && entry.path == format!("Maps/{}", f.path))
+        && studio.abs(&entry.path).is_none_or(|p| p.parent().is_none_or(|d| d.symlink_metadata().is_err()))
+    {
+        return Err("导图改了名或者已经删掉，撤不了这条日志。".into());
     }
     // 子文件夹换成了软链接：撤回会写到链接指的地方去
     if round.files.iter().any(|f| linked_dir(&dir, &f.path)) {
