@@ -694,7 +694,7 @@ impl Draft {
         });
         let needed = |style: &str| {
             let role = super::extract::target_key(style);
-            assembled.lines.iter().any(|l| l.requirement.is_some() && l.target == role)
+            assembled.lines.iter().any(|l| l.requirement.is_some() && l.target == role && l.prop != "tight_after_parent")
                 || super::auto::heading_level(style).is_some_and(|n| {
                     (chapter && n == 1) || structure.tight_headings.iter().any(|&level| n <= usize::from(level))
                         || structure.toc.as_ref().is_some_and(|t| n <= usize::from(t.depth.unwrap_or(3)))

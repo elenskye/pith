@@ -2,7 +2,7 @@
 //! 按规范和计划改一份副本 → 独立校验器核对保真与规范 → 只检查的项目由代码统计 → 写新文件与报告。
 //! 原文件从不改写；不覆盖已有文件；保真校验没通过就不写出文件。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -11,7 +11,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use engine_word::package::Package;
+use engine_word::package::{Package, story_parts};
 use engine_word::{NS_W, checks, format, outline, report, verify, xml};
 use serde::{Deserialize, Serialize};
 
@@ -265,10 +265,11 @@ pub struct Job<'a> {
     /// 新文件写到哪（一般是论文旁边；论文是 Studio 存的副本时调用方另给，见 `tools::out_dir`）
     pub out_dir: &'a Path,
     pub bytes: &'a [u8],
+    pub word: Option<&'a dyn engine_word::update::Word>,
 }
 
 pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) -> Result<ApplyResult, String> {
-    let &Job { spec_name, reqs, extra, draft, thesis, out_dir, bytes } = job;
+    let &Job { spec_name, reqs, extra, draft, thesis, out_dir, bytes, word } = job;
     let name = thesis.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut original = engine_word::Document::open(bytes).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?.into_package();
     let mut assembled = extract::assemble_with(spec_name, reqs, extra);
@@ -282,22 +283,43 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         plan.layout.total_labels = assembled.total_labels.clone();
     }
 
-    let original_outline = outline::read(&original).map_err(|e| e.to_string())?;
-    // 基础 Strict 正文没有样式和设置部件，排版器需要二者。
-    if !original.changed_parts().is_empty() {
-        original.write().map_err(|e| e.to_string())?;
-        original.set("word/styles.xml", format!(r#"<w:styles xmlns:w="{NS_W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#).into_bytes());
-        original.set("word/settings.xml", format!(r#"<w:settings xmlns:w="{NS_W}"/>"#).into_bytes());
-        original.set("word/_rels/document.xml.rels", br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>"#.to_vec());
-        let mut types = xml::parse(&original.get_str("[Content_Types].xml").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        for part in ["styles", "settings"] {
-            let name = format!("/word/{part}.xml");
-            if !types.root.els().any(|e| e.attr("PartName") == Some(&name)) {
-                let ct = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{part}+xml");
-                types.root.children.push(xml::Node::El(xml::El::new("Override").with_attr("PartName", &name).with_attr("ContentType", &ct)));
+    // open 只会为 Strict 改写命名空间。借 Word 另存前禁用外链和域更新，交回后核对各部分文字。
+    let mut original_outline = outline::read(&original).map_err(|e| e.to_string())?;
+    let strict = !original.changed_parts().is_empty();
+    if strict {
+        const SAVE_AS: &str = "无法转换这份 Strict Open XML 文件，请在 Word 里另存为普通 .docx 再排版。";
+        let word = word.ok_or(SAVE_AS)?;
+        let (ext, copy) = engine_word::pages::prepared(bytes).map_err(|_| SAVE_AS)?;
+        if ext != "docx" { return Err(SAVE_AS.into()) }
+        // prepared 会改写远程模板、外链图片。不能把这样的临时路径留在成品里。
+        let input = Package::read(bytes).map_err(|_| SAVE_AS)?;
+        let prepared = Package::read(&copy).map_err(|_| SAVE_AS)?;
+        if input.names().iter().any(|n| n.ends_with(".rels") && input.get(n) != prepared.get(n)) {
+            return Err(SAVE_AS.into());
+        }
+        let job = engine_word::update::Job { base: true, save: false, toc: false, fields: false };
+        let base = word.update(&copy, ext, &job, &engine_word::Cancel::new()).map_err(|_| SAVE_AS)?.base.ok_or(SAVE_AS)?;
+        let converted = engine_word::Document::open(&base).map_err(|_| SAVE_AS)?.into_package();
+        if !converted.changed_parts().is_empty() || converted.get("word/styles.xml").is_none() {
+            return Err(SAVE_AS.into());
+        }
+        let converted_outline = outline::read(&converted).map_err(|_| SAVE_AS)?;
+        // 计划引用原稿段号和节号，不能只比较拼起来的文字。
+        if original_outline.paragraphs.iter().map(|p| (&p.text, p.section))
+            .ne(converted_outline.paragraphs.iter().map(|p| (&p.text, p.section))) {
+            return Err(SAVE_AS.into());
+        }
+        let stories = story_parts(&original);
+        if stories != story_parts(&converted) { return Err(SAVE_AS.into()) }
+        for part in stories {
+            let a = verify::story_of(&original.get_str(&part).map_err(|_| SAVE_AS)?).map_err(|_| SAVE_AS)?;
+            let b = verify::story_of(&converted.get_str(&part).map_err(|_| SAVE_AS)?).map_err(|_| SAVE_AS)?;
+            if a.text != b.text || a.deleted != b.deleted || a.math != b.math || a.field_codes != b.field_codes {
+                return Err(SAVE_AS.into());
             }
         }
-        original.set("[Content_Types].xml", types.to_xml().into_bytes());
+        original = converted;
+        original_outline = converted_outline;
     }
     let mut pkg = original.clone();
     let paper = assembled.lines.iter().find(|l| l.target == "page" && l.prop == "paper").and_then(|l| match l.value.as_str() {
@@ -341,14 +363,30 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     assembled.spec.direct_formatting.strip_sizes = false;
     assembled.spec.direct_formatting.strip_colors = false;
     let mut rep = format::apply_with_plan(&mut pkg, &assembled.spec, &plan).map_err(|e| format!("排版失败：{e}"))?;
-    let mut preserve: BTreeSet<_> = draft.unsure.iter().map(|u| u.paragraph).collect();
+    if strict {
+        rep.notes.push("Strict 原稿已借本机 Word 另存为普通 .docx，排版保真以另存的副本为准。".into());
+    }
+    // 原稿大纲只标角色，目录增删、冻结和规范开关都不应挪动统计边界。
+    let mut recognized = original_outline.clone();
+    for p in &mut recognized.paragraphs {
+        if let Some(role) = roles.rule_for(&p.text).or_else(|| roles.style_map.get(&p.style.to_lowercase()).cloned()) {
+            p.style = role;
+        }
+        if super::auto::chapter_boundary(p) {
+            p.outline_level = Some(1);
+        }
+    }
+    let mut preserve = super::auto::statement_pages(&recognized, |p| p.outline_level.is_some() || super::auto::heading_level(&p.style).is_some());
+    preserve.extend(draft.unsure.iter().map(|u| u.paragraph));
     let owned = if assembled.spec.structure.equation_numbers == Some(true) { engine_owned(&original, &original_outline, &plan)? } else { BTreeSet::new() };
     // 识别为标题、题注或文献的段即使仍用 Normal，也不能按正文清理。
     for p in &original_outline.paragraphs {
-        let style = p.style.to_lowercase();
-        let role = roles.rule_for(&p.text).or_else(|| roles.style_map.get(&style).cloned()).unwrap_or(style);
-        if (super::auto::heading_level(&role).is_some() || matches!(role.as_str(), "caption" | "bibliography"))
-            && !assembled.lines.iter().any(|l| l.requirement.is_some() && l.target == extract::target_key(&role))
+        let role = recognized.paragraphs[p.index - 1].style.to_lowercase();
+        let heading = super::auto::heading_level(&role).is_some();
+        let special = heading || matches!(role.as_str(), "caption" | "bibliography");
+        let configured = assembled.lines.iter().any(|l| l.requirement.is_some()
+            && l.target == extract::target_key(&role) && l.prop != "tight_after_parent");
+        if ((special && !configured) || (!heading && super::auto::chapter_boundary(p)))
             && plan.rule_for(&p.text).is_none() && !plan.style_map.contains_key(&p.style.to_lowercase())
         {
             preserve.insert(p.index);
@@ -360,14 +398,65 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         }
     }
     let direct = DirectFormatting::apply(&original, &mut pkg, &original_outline, &plan, &assembled, &preserve, &rep.para_map)?;
-    protected::restore(&original, &mut pkg, &direct.frozen, &rep.para_map, &plan, &assembled.spec)?;
+    // 目录和分区都会挪动节号。写回和核对共用成品节号到原节号的对应。
+    let mut sections = BTreeMap::new();
+    if !plan.protect_sections.is_empty() {
+        let out = outline::read(&pkg).map_err(|e| e.to_string())?;
+        for p in &out.paragraphs {
+            if let Some(i) = rep.para_map.new_to_old(p.index) {
+                let section = original_outline.paragraphs[i - 1].section;
+                if plan.is_protected(section) {
+                    sections.insert(p.section, section);
+                }
+            }
+        }
+        if plan.is_protected(original_outline.sections.len()) {
+            sections.insert(out.sections.len(), original_outline.sections.len());
+        }
+    }
+    protected::restore(&original, &mut pkg, &direct.frozen, &rep.para_map, &sections)?;
+    let names = protected::isolate(&original, &mut pkg, &direct.frozen, &mut rep, &direct.mixed)?;
+    if !direct.frozen.is_empty() {
+        rep.protected_paragraphs = 0;
+        rep.frozen_properties = 0;
+        rep.notes.retain(|l| !l.starts_with("受保护的分节 "));
+        rep.styles_changed.retain(|l| l != "文档默认值");
+        if let Some(body) = names.get("normal") {
+            rep.styles_changed.retain(|l| l != "正文 Normal");
+            rep.notes.push(format!("正文使用「{body}」，冻结段保留原来的 Normal 和文档默认值。"));
+        }
+        if let Some(n) = rep.untouched.remove("文本框（已按正文排版）") {
+            rep.untouched.insert("文本框".into(), n);
+        }
+    }
     rep.figure_paragraphs = rep.figure_paragraphs.saturating_sub(direct.figure_styles_reverted);
     rep.paragraphs_cleaned = direct.paragraphs_cleaned;
     rep.runs_cleaned = direct.runs_cleaned;
+    rep.parts_changed = pkg.changed_parts().into_iter().map(String::from).collect();
     let out_bytes = pkg.write().map_err(|e| format!("排版失败：{e}"))?;
     // 从写出的字节重新读，用另一套解析器核对
     let after = Package::read(&out_bytes).map_err(|e| format!("排版结果读不回来：{e}"))?;
     let (mut problems, mut spec_checks) = verify::verify_all(&original, &after, &assembled.spec, &plan).map_err(|e| e.to_string())?;
+    let after_outline = outline::read(&after).map_err(|e| e.to_string())?;
+    if !names.is_empty() {
+        for p in &after_outline.paragraphs {
+            if names.contains_key(&p.style.to_lowercase())
+                && let Some(i) = rep.para_map.new_to_old(p.index)
+                && !direct.frozen.contains(&i) && direct.mixed.binary_search(&i).is_err()
+            {
+                problems.push(verify::Problem { part: "word/document.xml".into(), kind: "样式未生效".into(), detail: format!("¶{i} 仍用原样式「{}」", p.style) });
+            }
+        }
+        let view = protected::role_names(&after, &names)?;
+        let check = verify::check_spec_with_plan(&view, &assembled.spec, &plan).map_err(|e| e.to_string())?;
+        for (c, actual) in spec_checks.iter_mut().zip(check) {
+            if c.item == actual.item && !c.item.starts_with("第 ") && !c.item.contains("图片") {
+                *c = actual;
+            }
+        }
+    }
+    let (frozen_problems, pending) = protected::verify(&original, &after, &direct.frozen, &rep.para_map, &sections)?;
+    problems.extend(frozen_problems);
     problems.extend(verify::check_para_map(&original, &after, &rep.para_map).map_err(|e| e.to_string())?);
     let (direct_problems, direct_check, unaligned) = direct.verify(&original, &after)?;
     problems.extend(direct_problems);
@@ -376,14 +465,7 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     if manual.is_none() || !direct_check.ok {
         spec_checks.push(direct_check);
     }
-    let mut after_outline = outline::read(&after).map_err(|e| e.to_string())?;
-    let mut skipped = BTreeSet::new();
-    for &section in &plan.protect_sections {
-        let start = original_outline.paragraphs.iter().find(|p| p.section == section);
-        let mapped = start.and_then(|p| rep.para_map.old_to_new(p.index)).and_then(|i| after_outline.paragraphs.get(i - 1)).map_or(section, |p| p.section);
-        skipped.insert(mapped);
-    }
-    spec_checks.retain(|c| !skipped.iter().any(|i| {
+    spec_checks.retain(|c| !sections.keys().any(|i| {
         c.item == format!("第 {i} 节：纸张") || c.item == format!("第 {i} 节：页边距")
     }));
     // 整段保留的（声明、没把握的）还是原来的样式，不算没映射
@@ -398,18 +480,20 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         }
     }
     // 目录项复用了标题文字，文字规则只约束原稿中的段落。
-    if !rep.para_map.is_identity() && after_outline.paragraphs.iter().all(|p| {
+    if after_outline.paragraphs.iter().all(|p| {
         rep.para_map.new_to_old(p.index).is_none_or(|i| {
             let old = &original_outline.paragraphs[i - 1];
-            plan.is_protected(old.section) || plan.rule_for(&old.text).is_none_or(|style| style.eq_ignore_ascii_case(&p.style))
+            direct.frozen.contains(&i) || plan.rule_for(&old.text).is_none_or(|style| {
+                names.get(&style).unwrap_or(&style).eq_ignore_ascii_case(&p.style)
+            })
         })
     }) {
         for c in spec_checks.iter_mut().filter(|c| !c.ok && c.item == "排版计划：按文字识别的段落已套用目标样式") {
-            (c.ok, c.detail) = (true, "原稿命中的段落均已套用目标样式".into());
+            (c.ok, c.detail) = (true, "需排的原稿段落均已套用目标样式".into());
         }
     }
     if let Some((label, dims)) = paper {
-        for sec in after_outline.sections.iter().filter(|s| !skipped.contains(&s.index)) {
+        for sec in after_outline.sections.iter().filter(|s| !sections.contains_key(&s.index)) {
             let got = (sec.width_twips, sec.height_twips);
             spec_checks.push(verify::Check {
                 item: format!("第 {} 节：{label} 纸张", sec.index),
@@ -418,22 +502,9 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
             });
         }
     }
-    // 摘要和文献表的终点要看下一道标题，核对时只在大纲里标角色。
-    if reqs.iter().any(|r| r.enabled && r.handling == Handling::Check) {
-        for p in &mut after_outline.paragraphs {
-            let Some(i) = rep.para_map.new_to_old(p.index) else { continue };
-            let old = &original_outline.paragraphs[i - 1];
-            if roles.is_protected(old.section) || direct.frozen.contains(&i) {
-                continue;
-            }
-            if let Some(role) = roles.rule_for(&old.text).or_else(|| roles.style_map.get(&old.style.to_lowercase()).cloned()) {
-                p.style = role;
-            }
-        }
-    }
-    let check_lines = run_checks(reqs, &after, &after_outline)?;
+    let check_lines = run_checks(reqs, &after, &recognized)?;
 
-    let spec_unchecked = usize::from(manual.is_some()) + check_lines.iter().filter(|c| c.ok.is_none()).count()
+    let spec_unchecked = pending.len() + usize::from(manual.is_some()) + check_lines.iter().filter(|c| c.ok.is_none()).count()
         + reqs.iter().filter(|r| r.enabled && r.handling == Handling::Structure).count();
     for c in &check_lines {
         if let Some(ok) = c.ok {
@@ -462,11 +533,14 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     if let Some(note) = manual {
         md.push_str(&format!("\n- {note}\n"));
     }
-    for i in &skipped {
-        md.push_str(&format!("\n- 第 {i} 节受保护，保留原分节设置，不按规范核对纸张和页边距。\n"));
+    for i in sections.keys() {
+        md.push_str(&format!("\n- 第 {i} 节受保护，保留纸张、方向、页边距和栏，页眉页码按分区核对。\n"));
     }
     if !direct.frozen.is_empty() {
-        md.push_str(&format!("\n- 沿样式链逐段核对原稿外观：{}。\n", marks(&direct.frozen.iter().copied().collect::<Vec<_>>())));
+        md.push_str(&format!("\n- 保留原稿段落及样式：{}。\n", marks(&direct.frozen.iter().copied().collect::<Vec<_>>())));
+    }
+    for what in pending {
+        md.push_str(&format!("\n- 未核对：{what}，需用 Word 查看。\n"));
     }
     if !direct.kept.is_empty() {
         md.push_str(&format!("\n## 保留的直接格式\n\n- 原稿有意排的段落（居中、居右、分散对齐或大字号）整段保留：{}\n", marks(&direct.kept)));

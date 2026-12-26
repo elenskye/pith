@@ -7,6 +7,7 @@ use engine_word::package::Package;
 use engine_word::samples as fixture;
 use serde_json::{Value, json};
 
+use super::auto_tests::{BIG, BODY, CENTER, SECT, p, thesis};
 use super::extract::{RawRequirement, assemble, validate_requirements};
 use super::store;
 use super::tests::{direct_ctx, make_studio, sample_docs, sample_spec, save_reqs, w_attr, with_paragraphs, write_thesis};
@@ -112,7 +113,7 @@ fn only_notes_right_below_a_table_are_table_notes() {
     let o = engine_word::outline::read(&pkg).unwrap();
     let (near, far) = (&o.paragraphs[at(&pkg, "注：数据为虚构")], &o.paragraphs[at(&pkg, "注：这一条不紧跟")]);
     assert_ne!(near.style, far.style, "紧跟表格的才是表注");
-    assert_eq!(far.style.to_lowercase(), "normal");
+    assert!(far.style.starts_with("Pith 正文 "));
 }
 
 #[test]
@@ -228,7 +229,7 @@ fn the_statement_page_keeps_its_formatting() {
     assert_eq!((size(&after, "正文的一段"), size(&after, "感谢所有人"), size(&after, "本人声明如下")), (None, None, Some("21".into())));
     // 留下的磅值缩进不被正文新带来的「2 字符」盖掉
     let indent = |text: &str, attr: &str| with_paragraphs(&after, |ps| w_attr(ps[at(&after, text)], &["ind"], attr));
-    assert_eq!((indent("本人声明如下", "firstLine"), indent("本人声明如下", "firstLineChars")), (Some("482".into()), Some("0".into())));
+    assert_eq!((indent("本人声明如下", "firstLine"), indent("本人声明如下", "firstLineChars")), (Some("482".into()), None));
     assert_eq!((indent("正文的一段", "firstLine"), indent("正文的一段", "firstLineChars")), (None, None));
     // 自己写的计划：正文之后从附录起，附录、致谢照排，只有声明不动
     let pkg = super::auto_tests::thesis(&[title("1 引言"), quirky("正文的一段。"), title("附录A 问卷"), quirky("问卷的一段。"), title("版权使用授权书"), quirky("本人授权如下。"), title("致谢"), quirky("感谢所有人。")]);
@@ -391,18 +392,16 @@ fn shared_cover_and_statement_keep_inherited_size() {
     let (_, pkg, _) = applied("format-shared", pkg, json!([set("body","size",11)]), &[], json!({}));
     with_paragraphs(&pkg, |ps| {
         for i in [2,6] {
-            assert!(w_attr(ps[i], &["r","rPr","sz"], "val").is_some());
+            assert_eq!(w_attr(ps[i], &["r","rPr","sz"], "val"), None);
         }
     });
     let keep = [3, 7].into_iter().collect();
-    assert!(super::protected::verify(&before, &pkg, &keep, &Default::default()).unwrap().is_empty());
+    assert!(super::protected::verify(&before, &pkg, &keep, &Default::default(), &Default::default()).unwrap().0.is_empty());
     let mut broken = pkg.clone();
     edit_paragraph(&mut broken, "专业：控制工程", |p| {
-        let at = p.find("<w:sz ").unwrap();
-        let end = at + p[at..].find("/>").unwrap() + 2;
-        format!(r#"{}<w:sz w:val="38"/>{}"#, &p[..at], &p[end..])
+        p.replace("<w:r>", r#"<w:r><w:rPr><w:sz w:val="38"/></w:rPr>"#)
     });
-    assert!(!super::protected::verify(&before, &broken, &keep, &Default::default()).unwrap().is_empty());
+    assert!(!super::protected::verify(&before, &broken, &keep, &Default::default(), &Default::default()).unwrap().0.is_empty());
 }
 
 #[test]
@@ -465,21 +464,243 @@ fn body_alone_leaves_tables_figures_and_toc() {
     let (_, after, _) = applied("format-body-alone", pkg.clone(), reqs, &[], json!({}));
     let names = |p: &Package| engine_word::outline::read(p).unwrap().paragraphs.into_iter().filter(|p| alone.contains(&p.index)).map(|p| p.style).collect::<Vec<_>>();
     assert_eq!(names(&after), names(&pkg));
-    assert_eq!(super::protected::verify(&pkg, &after, &alone, &Default::default()).unwrap().len(), 0);
+    assert_eq!(super::protected::verify(&pkg, &after, &alone, &Default::default(), &Default::default()).unwrap().0.len(), 0);
 }
 
 #[test]
-fn formats_simple_strict_docx() {
-    let mut pkg = fixture::build();
-    let extra: Vec<_> = pkg.names().into_iter().filter(|n| !matches!(*n, "[Content_Types].xml" | "_rels/.rels" | "word/document.xml")).map(str::to_owned).collect();
-    for name in extra {
-        pkg.remove(&name);
+fn strict_conversion_requires_a_matching_word_copy() {
+    use engine_word::{Cancel, update::{Job, Saved, Word}};
+    struct SaveAs(Vec<u8>);
+    impl Word for SaveAs {
+        fn update(&self, copy: &[u8], ext: &str, job: &Job, _: &Cancel) -> engine_word::Result<Saved> {
+            assert_eq!(ext, "docx");
+            assert!(job.base && !job.save && !job.toc && !job.fields);
+            assert!(Package::read(copy).unwrap().get_str("word/styles.xml").unwrap().contains("purl.oclc.org"));
+            Ok(Saved { base: Some(self.0.clone()), ..Saved::default() })
+        }
     }
-    let rels = pkg.get_str("_rels/.rels").unwrap().replace("http://schemas.openxmlformats.org/officeDocument/2006/relationships/", "http://purl.oclc.org/ooxml/officeDocument/relationships/");
-    pkg.set("_rels/.rels", rels.into_bytes());
-    let body = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body><w:p><w:r><w:t>研究正文。</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#;
-    pkg.set("word/document.xml", body.as_bytes().to_vec());
-    let (_, out, _) = applied("format-strict", pkg, json!([set("body", "size", "12pt")]), &[], json!({}));
-    let doc = engine_word::Document::open(&out.write().unwrap()).unwrap();
-    assert_eq!(engine_word::outline::read(doc.package()).unwrap().paragraphs[0].text, "研究正文。");
+    let (_dir, studio, data) = make_studio("strict");
+    save_reqs(&studio, "规范", spec_of(json!([set("body","size",11)]), &[]));
+    let mut strict = thesis(&[p("", "", BODY, "研究正文。")]);
+    let standard = SaveAs(strict.write().unwrap());
+    for part in strict.names().into_iter().filter(|s| s.ends_with(".xml") || s.ends_with(".rels")).map(str::to_owned).collect::<Vec<_>>() {
+        let mut xml = strict.get_str(&part).unwrap();
+        for group in ["wordprocessingml", "officeDocument", "drawingml"] {
+            xml = xml.replace(&format!("http://schemas.openxmlformats.org/{group}/2006/"), &format!("http://purl.oclc.org/ooxml/{group}/"));
+        }
+        strict.set(&part, xml.into_bytes());
+    }
+    let path = write_thesis(&studio.projects(), "论文.docx", strict);
+    let resolve = |raw: &str| Ok((PathBuf::from(raw), None));
+    let ctx = direct_ctx(&studio, &data, &resolve);
+    let bytes = std::fs::read(&path).unwrap();
+    let error = tools::format_once(&ctx, &path, "规范", &[], None).unwrap_err();
+    assert!(error.to_string().contains("另存为普通 .docx"));
+    let wrong = SaveAs(thesis(&[p("", "", BODY, "正文被改。")]).write().unwrap());
+    let split = SaveAs(thesis(&[p("", "", BODY, "研究"), p("", "", BODY, "正文。")]).write().unwrap());
+    for bad in [&wrong, &split, &SaveAs(bytes.clone()), &SaveAs(Vec::new())] {
+        assert!(tools::format_with_word(&ctx, &path, "规范", &[], None, Some(bad)).unwrap_err().to_string().contains("另存为普通 .docx"));
+    }
+    let (out, _) = tools::format_with_word(&ctx, &path, "规范", &[], None, Some(&standard)).unwrap();
+    assert!(out.delivered && out.report_md.contains("Strict"));
+    let doc = engine_word::Document::open(&std::fs::read(out.output_path.unwrap()).unwrap()).unwrap();
+    assert!(doc.package().changed_parts().is_empty());
+    assert_eq!(doc.outline().unwrap().paragraphs[0].text, "研究正文。");
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn statement_stops_at_normal_chapter() {
+    for look in [BIG, ""] {
+        let original = thesis(&[
+            p("", CENTER, BIG, "原创性声明"), p("", "", BODY, "本人声明。"),
+            p("", "", look, "第一章 研究背景"), p("", "", BODY, "这一段正文应该是十一磅。"),
+        ]);
+        let (_, after, _) = applied("statement-end", original, json!([set("body","size",11)]), &[], json!({}));
+        with_paragraphs(&after, |ps| {
+            assert_eq!(w_attr(ps[1], &["r","sz"], "val").as_deref(), Some("24"));
+            assert_eq!(w_attr(ps[3], &["r","sz"], "val"), None);
+        });
+    }
+}
+
+#[test]
+fn frozen_chapter_ends_abstract() {
+    let original = thesis(&[
+        p("", CENTER, BIG, "摘要"), p("", "", BODY, "只有四字"),
+        p("", CENTER, BIG, "第一章 研究背景"), p("", "", BODY, "这部分正文不属于摘要。"),
+    ]);
+    let check = [json!({"kind":"abstract_zh_chars","min":10})];
+    for settings in [json!([set("page","paper","A4")]), json!([set("page","paper","A4"),set("heading1","size",16)])] {
+        let (out, _, _) = apply("abstract-end", original.clone(), settings, &check, json!({})).unwrap();
+        assert_eq!(out.data["checks"][0]["value"], "4 字");
+        assert_eq!(out.data["checks"][0]["ok"], false);
+    }
+}
+
+#[test]
+fn disabled_tight_heading_does_not_map() {
+    let (_, after, _) = applied("tight-off", super::auto_tests::unstyled(),
+        json!([set("heading2","tight_after_parent",false)]), &[], json!({}));
+    assert!(engine_word::outline::read(&after).unwrap().paragraphs[7].style.eq_ignore_ascii_case("Normal"));
+}
+
+#[test]
+fn cover_table_keeps_conditional_formatting() {
+    let mut original = thesis(&[
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Cover"/><w:tblLook w:firstRow="1" w:lastRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>
+        <w:tr><w:tc><w:p><w:r><w:t>学号：12345</w:t></w:r></w:p></w:tc></w:tr>
+        <w:tr><w:tc><w:p><w:r><w:t>专业：中文</w:t></w:r></w:p></w:tc></w:tr>
+        <w:tr><w:tc><w:p><w:r><w:t>姓名：甲</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#.into(),
+        p("", CENTER, BIG, "摘要"), p("", "", BODY, "摘要正文。"), p("", CENTER, BIG, "第一章 研究背景"), p("", "", BODY, "正文。"),
+    ]);
+    let styles = original.get_str("word/styles.xml").unwrap().replace("</w:styles>", r#"<w:style w:type="table" w:styleId="Cover"><w:name w:val="封面信息"/><w:basedOn w:val="a1"/>
+        <w:rPr><w:sz w:val="32"/></w:rPr><w:tblStylePr w:type="firstRow"><w:rPr><w:sz w:val="40"/></w:rPr></w:tblStylePr>
+        <w:tblStylePr w:type="lastRow"><w:rPr><w:b/></w:rPr></w:tblStylePr></w:style></w:styles>"#);
+    original.set("word/styles.xml", styles.into_bytes());
+    let (_, mut after, report) = applied("cover-table", original.clone(), json!([set("body","size",11)]), &[], json!({}));
+    with_paragraphs(&after, |ps| {
+        for &para in &ps[..3] {
+            assert_eq!(w_attr(para, &["sz"], "val"), None);
+        }
+    });
+    assert!(report.contains("未核对") && report.contains("表格"));
+    let keep = [1,2,3].into_iter().collect();
+    let mut changed = after.clone();
+    let xml = changed.get_str("word/document.xml").unwrap().replace(r#"w:firstRow="1""#, r#"w:firstRow="0""#);
+    changed.set("word/document.xml", xml.into_bytes());
+    assert!(!super::protected::verify(&original, &changed, &keep, &Default::default(), &Default::default()).unwrap().0.is_empty());
+    let styles = after.get_str("word/styles.xml").unwrap().replace(r#"w:val="40""#, r#"w:val="18""#);
+    after.set("word/styles.xml", styles.into_bytes());
+    assert!(!super::protected::verify(&original, &after, &keep, &Default::default(), &Default::default()).unwrap().0.is_empty());
+}
+
+#[test]
+fn numbered_statement_inherits_list_indent() {
+    let original = thesis(&[
+        p("", CENTER, BIG, "原创性声明"),
+        p("", r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, "", "本人独立完成。"),
+        p("", CENTER, BIG, "第一章 绪论"), p("", "", BODY, "正文。"),
+    ]);
+    let (_, mut after, report) = applied("list-statement", original.clone(), json!([set("body","first_line_indent",2)]), &[], json!({}));
+    with_paragraphs(&after, |ps| {
+        assert_eq!(w_attr(ps[1], &["numId"], "val").as_deref(), Some("1"));
+        assert!(!ps[1].descendants().any(|n| n.has_tag_name((engine_word::NS_W, "ind"))));
+    });
+    assert!(report.contains("未核对") && report.contains("编号"));
+    let numbers = after.get_str("word/numbering.xml").unwrap().replace("420", "720");
+    after.set("word/numbering.xml", numbers.into_bytes());
+    assert!(!super::protected::verify(&original, &after, &[2].into_iter().collect(), &Default::default(), &Default::default()).unwrap().0.is_empty());
+}
+
+#[test]
+fn nested_cover_counts_both_textbox_branches_once() {
+    let cell = r#"<w:txbxContent><w:sdt><w:sdtContent><w:tbl><w:tr><w:tc><w:p><w:fldSimple w:instr=" DOCPROPERTY Student "><w:r><w:t>学号：123</w:t></w:r></w:fldSimple></w:p></w:tc></w:tr></w:tbl></w:sdtContent></w:sdt></w:txbxContent>"#;
+    let box_para = format!(r#"<w:p><w:r><mc:AlternateContent><mc:Choice Requires="w14"><w:drawing>{cell}</w:drawing></mc:Choice><mc:Fallback><w:pict>{cell}</w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"#);
+    let original = thesis(&[
+        box_para, p("", "", "", "导师：乙"), p("", CENTER, BIG, "摘要"), p("", "", BODY, "摘要内容。"),
+        p("", CENTER, BIG, "第一章 研究背景"), p("", "", BODY, "正文内容。"),
+    ]);
+    let settings = json!([set("body","size",11),set("toc_build","depth",2)]);
+    let (_, once, _) = applied("nested-cover", original, settings.clone(), &[], json!({}));
+    let (_, twice, _) = applied("nested-cover-repeat", once.clone(), settings, &[], json!({}));
+    for pkg in [&once, &twice] {
+        let o = engine_word::outline::read(pkg).unwrap();
+        assert_eq!(o.paragraphs.iter().filter(|p| p.text == "学号：123").count(), 2);
+        assert_eq!(o.paragraphs[3].text, "导师：乙");
+        assert!(o.paragraphs.iter().any(|p| p.style.eq_ignore_ascii_case("toc 1") && p.text.contains("研究背景")));
+        with_paragraphs(pkg, |ps| assert_eq!(w_attr(*ps.last().unwrap(), &["r","sz"], "val"), None));
+    }
+    assert_eq!(once.get("word/styles.xml"), twice.get("word/styles.xml"));
+}
+
+#[test]
+fn protected_back_section_keeps_zoned_references() {
+    let mut original = thesis(&[
+        p("", "", "", "学号：123"), p("", CENTER, BIG, "摘要"), p("", "", BODY, "摘要内容。"),
+        p("", CENTER, BIG, "第一章 研究背景"), p("", "", BODY, "正文内容。"), SECT.into(),
+        p("", CENTER, BIG, "原创性声明"), p("", "", "", "本人声明。"),
+    ]);
+    let no_refs = original.clone();
+    let xml = original.get_str("word/document.xml").unwrap().replace("<w:sectPr><w:pgSz", r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/><w:pgSz"#)
+        .replace("</w:sectPr>", r#"<w:pgNumType w:start="8"/><w:cols w:num="2"/></w:sectPr>"#);
+    original.set("word/document.xml", xml.into_bytes());
+    for (source, managed) in [(&no_refs, true), (&original, true), (&original, false)] {
+        let mut settings = vec![set("page","paper","Letter"), set("body","size",11)];
+        if managed {
+            settings.extend([set("header","single_center","论文"),set("page_number","body_format","decimal"), set("toc_build","depth",2)]);
+        }
+        let (_, after, report) = applied("back-refs", source.clone(), json!(settings), &[], json!({}));
+        let o = engine_word::outline::read(&after).unwrap();
+        let last = o.sections.last().unwrap();
+        assert_eq!(last.width_twips,11906);
+        assert_eq!(last.index, if managed {4} else {2});
+        let xml = after.get_str("word/document.xml").unwrap();
+        let tail = xml.rsplit_once("<w:sectPr>").unwrap().1;
+        assert!(tail.contains("headerReference") && tail.contains("footerReference"), "{tail}");
+        assert_eq!(tail.contains("w:cols"), source.get_str("word/document.xml").unwrap().contains("w:cols"));
+        assert_eq!(tail.contains("rIdHeader1"), !managed);
+        assert_eq!(tail.contains("rIdFooter1"), !managed);
+        assert_eq!(tail.contains(r#"w:fmt="decimal""#), managed);
+        assert!(report.contains(&format!("第 {} 节受保护",last.index)));
+    }
+}
+
+#[test]
+fn same_section_cover_textbox() {
+    let original = thesis(&[
+        r#"<w:p><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>学号：123</w:t></w:r></w:p></w:txbxContent></w:pict></w:r></w:p>"#.into(),
+        p("", CENTER, BIG, "摘要"), p("", "", BODY, "摘要内容。"),
+        p("", CENTER, BIG, "第一章 研究背景"), p("", "", BODY, "正文内容。"),
+    ]);
+    let (_, after, _) = applied("textbox", original, json!([set("body","size",11)]), &[], json!({}));
+    let o = engine_word::outline::read(&after).unwrap();
+    assert_eq!(o.paragraphs[1].text, "学号：123");
+    assert_eq!(o.paragraphs[2].text, "摘要");
+    assert!(o.paragraphs[5].style.starts_with("Pith 正文 "));
+}
+
+#[test]
+fn named_toc_and_linked_cover_keep_their_styles() {
+    let mut original = thesis(&[
+        p("CoverTitle", r#"<w:rPr><w:sz w:val="48"/></w:rPr>"#, r#"<w:rStyle w:val="TitleChar"/>"#, "某大学毕业论文"),
+        p("", "", "", "学号：123"), SECT.into(),
+        p("", CENTER, BIG, "摘要"), p("", "", BODY, "摘要内容。"),
+        r#"<w:p><w:fldSimple w:instr=" TOC \t &quot;封面题名,1&quot; "><w:r><w:t>某大学毕业论文</w:t></w:r></w:fldSimple></w:p>"#.into(),
+        p("", CENTER, BIG, "第一章 研究背景"), p("", "", BODY, "正文内容。"),
+    ]);
+    let styles = original.get_str("word/styles.xml").unwrap().replace("</w:styles>", r#"
+        <w:style w:type="paragraph" w:styleId="PithFormat1"><w:name w:val="原有样式"/><w:basedOn w:val="a"/></w:style>
+        <w:style w:type="paragraph" w:styleId="CoverTitle"><w:name w:val="封面题名"/><w:basedOn w:val="PithFormat1"/><w:link w:val="TitleChar"/></w:style>
+        <w:style w:type="character" w:styleId="TitleChar"><w:name w:val="题名字符"/><w:link w:val="CoverTitle"/><w:rPr><w:sz w:val="47"/></w:rPr></w:style></w:styles>"#);
+    original.set("word/styles.xml", styles.into_bytes());
+    let (_, mut after, _) = applied("named-cover", original.clone(), json!([set("body","size",11)]), &[], json!({}));
+    let o = engine_word::outline::read(&after).unwrap();
+    assert_eq!(o.paragraphs[0].style, "封面题名");
+    assert_eq!(o.paragraphs.last().unwrap().style, "Pith 正文 2");
+    let mut broken = after.clone();
+    let xml = broken.get_str("word/document.xml").unwrap().replace(r#"w:val="48""#, r#"w:val="14""#);
+    broken.set("word/document.xml", xml.into_bytes());
+    assert!(!super::protected::verify(&original, &broken, &[1].into_iter().collect(), &Default::default(), &Default::default()).unwrap().0.is_empty());
+    let styles = after.get_str("word/styles.xml").unwrap();
+    let doc = roxmltree::Document::parse(&styles).unwrap();
+    let body = doc.descendants().find(|s| s.attribute((engine_word::NS_W, "styleId")) == Some("PithFormat2")).unwrap();
+    assert_eq!(w_attr(body, &["sz"], "val").as_deref(), Some("22"));
+    after.set("word/styles.xml", styles.replace(r#"w:val="47""#, r#"w:val="20""#).into_bytes());
+    assert!(!super::protected::verify(&original, &after, &[1].into_iter().collect(), &Default::default(), &Default::default()).unwrap().0.is_empty());
+}
+
+#[test]
+fn shared_heading_keeps_named_toc_entries() {
+    let original = thesis(&[
+        p("1", "", "", "某大学毕业论文"), p("", "", "", "学号：123"), SECT.into(),
+        p("", CENTER, BIG, "摘要"), p("", "", BODY, "摘要内容。"),
+        r#"<w:p><w:fldSimple w:instr=" TOC \t &quot;heading 1,1&quot; "><w:r><w:t>题名和章节</w:t></w:r></w:fldSimple></w:p>"#.into(),
+        p("1", "", "", "第一章 研究背景"), p("", "", BODY, "正文内容。"),
+    ]);
+    let (out, after, _) = apply("named-heading", original, json!([set("heading1","size",16)]), &[], json!({})).unwrap();
+    let o = engine_word::outline::read(&after.unwrap()).unwrap();
+    assert_eq!(o.paragraphs[0].style, "heading 1");
+    assert_eq!(o.paragraphs[6].style, "heading 1");
+    assert!(out.data["specFailed"] != 0 || out.data["specUnchecked"] != 0);
 }

@@ -14,17 +14,17 @@ use super::planner::Draft;
 use super::tests::sample_reqs;
 
 /// 一段：样式 ID、段落属性、run 属性、文字
-fn p(style: &str, ppr: &str, rpr: &str, text: &str) -> String {
+pub(super) fn p(style: &str, ppr: &str, rpr: &str, text: &str) -> String {
     let style = if style.is_empty() { String::new() } else { format!(r#"<w:pStyle w:val="{style}"/>"#) };
     format!(r#"<w:p><w:pPr>{style}{ppr}</w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
 }
 
-const CENTER: &str = r#"<w:jc w:val="center"/>"#;
-const BIG: &str = r#"<w:b/><w:sz w:val="32"/>"#;
+pub(super) const CENTER: &str = r#"<w:jc w:val="center"/>"#;
+pub(super) const BIG: &str = r#"<w:b/><w:sz w:val="32"/>"#;
 const BOLD: &str = r#"<w:b/><w:sz w:val="24"/>"#;
-const BODY: &str = r#"<w:sz w:val="24"/>"#;
+pub(super) const BODY: &str = r#"<w:sz w:val="24"/>"#;
 const LONG: &str = "这是一段用来测试的正文，写得长一些，好让程序看得出它是正文而不是标题，里面没有任何真实的内容。";
-const SECT: &str = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr></w:pPr></w:p>"#;
+pub(super) const SECT: &str = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr></w:pPr></w:p>"#;
 const TABLE: &str = r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>格子</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
 
 pub(super) fn thesis(body: &[String]) -> Package {

@@ -36,7 +36,6 @@ use engine_word::xml::{self, El};
 use engine_word::{NS_M, NS_W};
 use roxmltree::{Document, Node};
 
-use super::auto::{heading_level, statement_pages};
 use super::extract::{Assembled, target_key};
 
 /// 规范属性 → 段落属性里对应的元素和特性
@@ -201,7 +200,12 @@ fn style_names(pkg: &Package) -> Result<BTreeMap<String, String>, String> {
     let xml = pkg.get_str("word/styles.xml").map_err(|e| e.to_string())?;
     let doc = Document::parse(&xml).map_err(|e| e.to_string())?;
     Ok(doc.descendants().filter(|n| n.has_tag_name((NS_W, "style")))
-        .filter_map(|n| Some((n.attribute((NS_W, "styleId"))?.to_string(), word(n, "name")?.attribute((NS_W, "val"))?.to_lowercase())))
+        .filter_map(|n| {
+            let id = n.attribute((NS_W, "styleId"))?;
+            let name = word(n, "name")?.attribute((NS_W, "val"))?;
+            let role = super::protected::role(id, name).unwrap_or(name);
+            Some((id.to_string(), role.to_lowercase()))
+        })
         .collect())
 }
 
@@ -254,7 +258,7 @@ struct Rules {
 }
 
 impl Rules {
-    fn new(plan: &Plan, assembled: &Assembled, outline: &Outline) -> Self {
+    fn new(plan: &Plan, assembled: &Assembled, preserve: &BTreeSet<usize>) -> Self {
         let mut configured: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for line in assembled.lines.iter().filter(|l| l.requirement.is_some()) {
             let prop = if line.prop == "line_spacing_exact" { "line_spacing" } else { line.prop.as_str() };
@@ -275,11 +279,7 @@ impl Rules {
             display_half_points: (body_pt + DISPLAY_SIZE_GAP_PT) * 2.0,
             cover_end,
             front_end,
-            preserve: statement_pages(outline, |p| {
-                let style = p.style.to_lowercase();
-                let target = plan.rule_for(&p.text).or_else(|| plan.style_map.get(&style).cloned()).unwrap_or(style);
-                heading_level(&target).is_some()
-            }),
+            preserve: preserve.clone(),
             plan: plan.clone(),
         }
     }
@@ -521,8 +521,7 @@ fn sorted_parts(pkg: &Package) -> Vec<String> {
 impl DirectFormatting {
     /// `after` 是引擎（总开关关着）排好的包；就地去掉规范规定了的属性上的旧覆盖。
     pub fn apply(original: &Package, after: &mut Package, outline: &Outline, plan: &Plan, assembled: &Assembled, preserve: &BTreeSet<usize>, map: &ParaMap) -> Result<Self, String> {
-        let mut rules = Rules::new(plan, assembled, outline);
-        rules.preserve.extend(preserve);
+        let rules = Rules::new(plan, assembled, preserve);
         let tight_levels = assembled.spec.structure.tight_headings.clone();
         let tight = rules.tight(&tight_levels, after)?;
         let structure = &assembled.spec.structure;
@@ -555,7 +554,12 @@ impl DirectFormatting {
             let main = path == "word/document.xml";
             let rules = &result.rules;
             let mut edits: Vec<Edit> = (0..count).map(|_| Edit::default()).collect();
+            let mut frozen_end = 0;
             for &Pair { old: i, new: at, old_p, new_p } in &pairs {
+                if old_p.range().start < frozen_end {
+                    result.frozen.insert(i + 1);
+                    continue;
+                }
                 if separators.of(old_p).is_some() {
                     continue;
                 }
@@ -586,21 +590,16 @@ impl DirectFormatting {
                     edit.zero_chars = CHARS.into_iter().filter(|&a| after_chars.contains(&(now.clone(), a)) && !before_chars.contains(&(was.clone(), a))).collect();
                 }
                 let role = role_of(name);
-                match rules.guard(original_para, &role, &old, owned) {
-                    Guard::Whole => {
-                        if let Some(p) = original_para.filter(|p| !plan.is_protected(p.section)) {
-                            result.frozen.insert(p.index);
-                        }
-                        continue;
-                    }
-                    Guard::Kept => {
-                        if main && rules.configured.contains_key(&role) {
+                let guard = rules.guard(original_para, &role, &old, owned);
+                if guard != Guard::None {
+                    if main {
+                        if guard == Guard::Kept && rules.configured.contains_key(&role) {
                             result.kept.push(i + 1);
                         }
-                        edits[at] = edit;
-                        continue;
+                        result.frozen.insert(i + 1);
+                        frozen_end = old_p.range().end;
                     }
-                    Guard::None => {}
+                    continue;
                 }
                 if original_para.is_some_and(|p| !p.is_empty()) && rules.configured.contains_key(&role) {
                     result.styled += 1;
@@ -667,7 +666,6 @@ impl DirectFormatting {
         let mut problems = Vec::new();
         let mut left = 0;
         let mut unchecked = Vec::new();
-        problems.extend(super::protected::verify(original, after, &self.frozen, &self.map)?);
         for path in &self.stories {
             let problem = |detail: String| Problem { part: path.clone(), kind: "段落直接格式".into(), detail };
             let before_xml = original.get_str(path).map_err(|e| e.to_string())?;
@@ -700,7 +698,7 @@ impl DirectFormatting {
                     }
                 }
                 let role = role_of(name);
-                let free = separator.is_none() && rules.guard(original_para, &role, &old, owned) == Guard::None;
+                let free = !(main && self.frozen.contains(&(i + 1))) && separator.is_none() && rules.guard(original_para, &role, &old, owned) == Guard::None;
                 let tight_para = main && tight.contains(&(at + 1));
                 let mut compare = |old_slot: usize, new_slot: usize, place: String| {
                     let elements = if old_slot == 0 { PARA_ELEMENTS } else { RUN_ELEMENTS };

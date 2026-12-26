@@ -371,6 +371,12 @@ fn is_toc(p: &Para) -> bool {
         || (!p.in_table && !p.in_textbox && !p.math && p.chars() <= CAPTION_CHARS && re(&RE, r"(?:[.．…·]{2,}|\t)\s*[\dIVXivxⅠ-Ⅻⅰ-ⅻ]+\s*$").is_match(&p.text))
 }
 
+/// 短的「第几章」足以划分范围，即使没有字号、加粗等套标题样式的依据。
+pub(super) fn chapter_boundary(p: &Para) -> bool {
+    !p.in_table && !p.in_textbox && !is_toc(p) && title_like(p, TITLE_CHARS)
+        && number_of(&p.text).is_some_and(|n| n.form == Form::Chapter)
+}
+
 /// 声明页的段（从声明的标题起，到下一个别的标题为止），即使和正文同节也护住。
 /// 致谢、附录照规范排
 pub(super) fn statement_pages(o: &Outline, heading: impl Fn(&Para) -> bool) -> BTreeSet<usize> {
@@ -379,7 +385,7 @@ pub(super) fn statement_pages(o: &Outline, heading: impl Fn(&Para) -> bool) -> B
     for p in &o.paragraphs {
         if !p.in_table && !p.in_textbox && !p.is_empty() {
             let key = squash(&p.text);
-            inside = is_statement(&key) || (inside && !is_known_title(&key) && !is_back_title(&key) && !heading(p));
+            inside = is_statement(&key) || (inside && !is_known_title(&key) && !is_back_title(&key) && !heading(p) && !chapter_boundary(p));
         }
         if inside {
             out.insert(p.index);
@@ -489,7 +495,7 @@ impl<'a> Auto<'a> {
         // 有的论文只在文末附英文摘要，不能把前面的正文当成封面。
         if before.iter().any(|p| {
             let key = squash(&p.text);
-            is_opening(&key) || (number_of(&p.text).is_some() && (self.level(p) == Some(1) || self.strong(p)))
+            chapter_boundary(p) || is_opening(&key) || (number_of(&p.text).is_some() && (self.level(p) == Some(1) || self.strong(p)))
                 || (self.level(p) == Some(1) && self.look(p).auto_number && !is_known_title(&key) && !is_contents(&key))
         }) {
             return None;
@@ -518,7 +524,7 @@ impl<'a> Auto<'a> {
                 None => sec.index == 1 && self.o.sections.len() > 1 && !text.iter().any(title) && !text.iter().any(|p| body_like(p) && !p.in_table) && text.iter().filter(|p| is_cover_line(&squash(&p.text))).count() >= 2,
             };
             // 整篇只有一节、没有摘要的，声明和各章在同一节里
-            let chapter = |p: &&Para| (self.stands_out(p) || self.look(p).center) && title_like(p, TITLE_CHARS) && number_of(&p.text).is_some();
+            let chapter = |p: &&Para| chapter_boundary(p) || (self.stands_out(p) || self.look(p).center) && title_like(p, TITLE_CHARS) && number_of(&p.text).is_some();
             if cover || (statement && self.o.sections.len() > 1 && !text.iter().any(title) && !text.iter().any(chapter)) {
                 self.protect.push(Protect { section: sec.index, reason: if statement { "声明" } else { "封面" }.into(), enabled: true });
             }
@@ -791,6 +797,10 @@ impl<'a> Auto<'a> {
             if s.name.eq_ignore_ascii_case(&self.o.default_style) || s.name.eq_ignore_ascii_case("normal") || heading_level(&s.name).is_some() || self.style_map.iter().any(|m| m.from == s.name) {
                 continue;
             }
+            if let Some(role) = super::protected::role(&s.id, &s.name) {
+                self.style_map.push(StyleMapping { from: s.name.clone(), to: role.to_lowercase(), reason: "沿用上次排版的角色".into(), enabled: true });
+                continue;
+            }
             let uses: Vec<&Para> = self.flow().filter(|p| p.style == s.name && !self.protected(p.section) && !self.roles.contains_key(&p.index)).collect();
             let bodies: Vec<&&Para> = uses.iter().filter(|p| body_like(p)).collect();
             let known = body.is_match(&s.name);
@@ -817,7 +827,7 @@ impl<'a> Auto<'a> {
                 preface = None;
                 continue;
             }
-            if p.chars() == 0 || self.level(p) != Some(1) || self.protected(p.section) || is_statement(&key) || is_references(&key) {
+            if p.chars() == 0 || (self.level(p) != Some(1) && !chapter_boundary(p)) || self.protected(p.section) || is_statement(&key) || is_references(&key) {
                 continue;
             }
             if key == "前言" {
@@ -830,10 +840,10 @@ impl<'a> Auto<'a> {
     }
 
     fn back_start(&self, body: usize) -> Option<usize> {
-        let title = |p: &&Para| is_statement(&squash(&p.text)) && (self.level(p).is_some() || self.stands_out(p) || self.look(p).center);
+        let title = |p: &&Para| is_statement(&squash(&p.text)) && (self.protected(p.section) || self.level(p).is_some() || self.stands_out(p) || self.look(p).center);
         let at = self.flow().filter(|p| p.index > body).find(title)?.index;
         // 声明后面还有别的部分（致谢、附录），从这里断开会把那些的页眉也去掉
-        self.flow().filter(|p| p.index > at).all(|p| title(&p) || (self.level(p).is_none() && !is_back_title(&squash(&p.text)) && !is_known_title(&squash(&p.text)))).then_some(at)
+        self.flow().filter(|p| p.index > at).all(|p| title(&p) || (self.level(p).is_none() && !chapter_boundary(p) && !is_back_title(&squash(&p.text)) && !is_known_title(&squash(&p.text)))).then_some(at)
     }
 
     /// 把「哪几段是什么」写成按文字认的规则，回头对一遍全文，会认错别处的不写
