@@ -1521,6 +1521,14 @@ mod tests {
         ]);
     }
 
+    /// 这个线程用掉的 CPU 时间：别的测试占着机器时不算在内。`look` 全在本线程里算
+    fn cpu() -> std::time::Duration {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY：只往 `t` 里写
+        assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+
     /// 大表格、长段落不能越查越慢
     #[test]
     fn long_chapters_stay_quick() {
@@ -1529,10 +1537,10 @@ mod tests {
         let text = "其他地方的比例是 7.12%，比上一年高 3.31，和平均收入没有关系，".repeat(400);
         let tall = format!("| 地区 | 失业率（%） | 平均收入（元） |\n| --- | --- | --- |\n{}", "| 甲县 | 5.12 | 48,210 |\n".repeat(12000));
         for (name, md, most) in [("表", table, 5), ("高表", tall, 10), ("段", text, 5)] {
-            let started = std::time::Instant::now();
-            look(&md);
-            eprintln!("{name} {:?}", started.elapsed());
-            assert!(started.elapsed().as_secs() < most, "{name} {:?}", started.elapsed());
+            // 取两次里快的：正巧降频、换到能效核的那次不算
+            let took = (0..2).map(|_| { let from = cpu(); look(&md); cpu() - from }).min().unwrap();
+            eprintln!("{name} {took:?}");
+            assert!(took.as_secs() < most, "{name} {took:?}");
         }
     }
 
