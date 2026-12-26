@@ -243,7 +243,8 @@ fn annotations_skip_note_bodies_and_stop() {
     let mut ctx = context(&state);
     let args = json!({"ids":[id]});
     assert!(read(&ctx, args.clone()).text.contains("有 1 条"));
-    let stop = std::sync::atomic::AtomicBool::new(true);
-    ctx.stop = Some(&stop);
+    let call = super::inflight::Inflight::default().enter("", None, &json!(1));
+    call.stop().store(true, std::sync::atomic::Ordering::Relaxed);
+    ctx.stop = Some(&call);
     assert!(matches!(super::annotations::list(&args, &ctx), Err(super::Failure::Cancelled)));
 }

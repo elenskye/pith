@@ -57,11 +57,16 @@ fn at(pkg: &Package, text: &str) -> usize {
 #[test]
 fn whole_document_words_are_counted_like_word() {
     let checks = [json!({ "kind": "word_count", "min": "100" }), json!({ "kind": "word_count", "max": "100" }), json!({ "kind": "word_count" })];
-    let (out, _, _) = applied("format-words", fixture::build_extras(), json!([set("body", "size", "12pt")]), &checks, json!({}));
+    let (out, _, report) = apply("format-words", fixture::build_extras(), json!([set("body", "size", "12pt")]), &checks, json!({})).unwrap();
     let c = &out.data["checks"];
     assert_eq!((c[0]["value"].as_str(), c[0]["ok"].as_bool()), (Some("204 字"), Some(true)), "和 Word 自己数的一样");
     assert_eq!(c[1]["ok"], false);
     assert_eq!(c[2]["ok"], Value::Null, "没写范围的只报数");
+    assert_eq!(out.data["specFailed"], 1);
+    assert_eq!(out.data["specUnchecked"], 1);
+    assert!(!report.contains("全部符合"));
+    assert!(report.contains("**结论：未通过**"));
+    assert!(report.contains("1 项不符") && report.contains("1 项未核对"));
 }
 
 #[test]
@@ -141,7 +146,7 @@ fn cleaned(pkg: &Package, settings: Value) -> (Package, super::paragraphs::Direc
     let mut after = pkg.clone();
     engine_word::format::apply_with_plan(&mut after, &assembled.spec, &plan).unwrap();
     let outline = engine_word::outline::read(pkg).unwrap();
-    let direct = super::paragraphs::DirectFormatting::apply(pkg, &mut after, &outline, &plan, &assembled).unwrap();
+    let direct = super::paragraphs::DirectFormatting::apply(pkg, &mut after, &outline, &plan, &assembled, &Default::default()).unwrap();
     (after, direct)
 }
 
@@ -165,14 +170,14 @@ fn numbered_equations_are_cleaned_and_checked_like_other_paragraphs() {
         assert_eq!(w_attr(ps[n], &["rPr", "sz"], "val"), None, "规范规定了字号，旧的去掉");
         assert_eq!(w_attr(ps[n], &["rPr", "color"], "val").as_deref(), Some("1F4E79"));
     });
-    let (problems, check) = direct.verify(&pkg, &after).unwrap();
+    let (problems, check, _) = direct.verify(&pkg, &after).unwrap();
     assert!(problems.is_empty() && check.ok, "{problems:?} {}", check.detail);
     for (lost, what) in [(r#" w:before="240""#, "spacing"), (r#"<w:color w:val="1F4E79"/>"#, "color")] {
         let mut bad = after.clone();
         let xml = bad.get_str("word/document.xml").unwrap();
         assert!(xml.contains(lost));
         bad.set("word/document.xml", xml.replacen(lost, "", 1).into_bytes());
-        let (problems, _) = direct.verify(&pkg, &bad).unwrap();
+        let (problems, _, _) = direct.verify(&pkg, &bad).unwrap();
         assert!(problems.iter().any(|p| p.detail.contains(&format!("第 {} 段", n + 1)) && p.detail.contains(what)), "{problems:?}");
     }
 }
@@ -185,7 +190,7 @@ fn every_kind_of_numbered_equation_is_checked() {
     let xml = pkg.get_str("word/document.xml").unwrap().replace(r#"<w:r><w:t xml:space="preserve">"#, r#"<w:r><w:rPr><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">"#);
     pkg.set("word/document.xml", xml.into_bytes());
     let (after, direct) = cleaned(&pkg, settings);
-    let (problems, check) = direct.verify(&pkg, &after).unwrap();
+    let (problems, check, _) = direct.verify(&pkg, &after).unwrap();
     assert!(problems.is_empty() && check.ok, "{problems:?} {}", check.detail);
 }
 
@@ -198,7 +203,7 @@ fn separators_are_only_exempt_where_the_engine_writes() {
     let line = json!([set("footnote_separator", "length", "5cm"), set("footnote_separator", "width", "0.5pt"), set("footnote_separator", "continuation", false), set("body", "line_spacing", "1.5")]);
     let (after, direct) = cleaned(&pkg, line);
     let xml = after.get_str("word/footnotes.xml").unwrap();
-    let (problems, check) = direct.verify(&pkg, &after).unwrap();
+    let (problems, check, _) = direct.verify(&pkg, &after).unwrap();
     assert!(problems.is_empty() && check.ok, "{problems:?} {}", check.detail);
     assert_eq!(xml.matches(r#"w:line="240""#).count(), 2, "分隔线的行距不跟着正文变");
     let broken = |change: &dyn Fn(&str) -> String| {
@@ -360,5 +365,99 @@ fn a_separator_does_not_own_alignment_or_the_other_runs() {
     bad.set("word/footnotes.xml", xml.replacen(r#"<w:jc w:val="right"/>"#, "", 1).into_bytes());
     assert!(!direct.verify(&pkg, &bad).unwrap().0.is_empty());
     bad.set("word/footnotes.xml", xml.replace("<w:t>甲</w:t>", "<w:t>乙</w:t>").into_bytes());
-    assert!(!direct.verify(&pkg, &bad).unwrap().1.ok);
+    assert!(direct.verify(&pkg, &bad).unwrap().2 > 0);
+}
+
+#[test]
+fn unsure_keeps_size() {
+    let (_, pkg, _) = applied("format-unsure", super::auto_tests::unstyled(), json!([set("body","size",11)]), &[], json!({}));
+    with_paragraphs(&pkg, |ps| {
+        assert_eq!(w_attr(ps[at(&pkg, "2.3 跳了号的")], &["r","rPr","sz"], "val").as_deref(), Some("24"));
+    });
+}
+
+#[test]
+fn shared_cover_and_statement_keep_inherited_size() {
+    let pkg = super::auto_tests::thesis(&[
+        "本科毕业论文","学号：123456","专业：控制工程","摘要","第一章 绪论","原创性声明","本人声明内容真实。"
+    ].map(|s| format!("<w:p><w:r><w:t>{s}</w:t></w:r></w:p>")));
+    let before = pkg.clone();
+    let (_, pkg, _) = applied("format-shared", pkg, json!([set("body","size",11)]), &[], json!({}));
+    with_paragraphs(&pkg, |ps| {
+        for i in [2,6] {
+            assert!(w_attr(ps[i], &["r","rPr","sz"], "val").is_some());
+        }
+    });
+    let keep = [3, 7].into_iter().collect();
+    assert!(super::protected::verify(&before, &pkg, &keep).unwrap().is_empty());
+    let mut broken = pkg.clone();
+    edit_paragraph(&mut broken, "专业：控制工程", |p| {
+        let at = p.find("<w:sz ").unwrap();
+        let end = at + p[at..].find("/>").unwrap() + 2;
+        format!(r#"{}<w:sz w:val="38"/>{}"#, &p[..at], &p[end..])
+    });
+    assert!(!super::protected::verify(&before, &broken, &keep).unwrap().is_empty());
+}
+
+#[test]
+fn protected_paper_stays_a4() {
+    let (_, pkg, report) = applied("format-cover", super::auto_tests::unstyled(), json!([set("page","paper","Letter")]), &[], json!({}));
+    let o = engine_word::outline::read(&pkg).unwrap();
+    assert_eq!(o.sections[0].width_twips, 11906);
+    assert_eq!(o.sections[1].width_twips, 12240);
+    assert!(report.contains("第 1 节"));
+}
+
+#[test]
+fn paper_only_keeps_styles() {
+    let pkg = super::auto_tests::unstyled();
+    let (_, after, _) = applied("format-page", pkg.clone(), json!([set("page","paper","A4")]), &[], json!({}));
+    let styles = |p: &Package| engine_word::outline::read(p).unwrap().paragraphs.into_iter().map(|p| p.style).collect::<Vec<_>>();
+    assert_eq!(styles(&after), styles(&pkg));
+}
+
+#[test]
+fn header_uses_only_chapter_headings() {
+    let (_, after, _) = applied("format-chapter", super::auto_tests::unstyled(),
+        json!([set("header", "single_center", "{章名}")]), &[], json!({}));
+    let outline = engine_word::outline::read(&after).unwrap();
+    assert_eq!(outline.paragraphs[at(&after, "第1章 绪论")].style.to_lowercase(), "heading 1");
+    assert_eq!(outline.paragraphs[at(&after, "1.1 研究背景")].style.to_lowercase(), "normal");
+}
+
+#[test]
+fn checks_recognise_references_without_restyling() {
+    let pkg = super::auto_tests::unstyled();
+    let checks = [json!({"kind":"references_count","min":"2"})];
+    let (out, after, _) = applied("format-refs-only", pkg, json!([set("page","paper","A4")]), &checks, json!({}));
+    assert_eq!(out.data["checks"][0]["ok"], true);
+    let o = engine_word::outline::read(&after).unwrap();
+    assert_eq!(o.paragraphs[at(&after, "[1]")].style.to_lowercase(), "normal");
+}
+
+#[test]
+fn body_size_does_not_clean_a_recognised_heading() {
+    let (_, after, _) = applied("format-body-only", super::auto_tests::unstyled(), json!([set("body", "size", 11)]), &[], json!({}));
+    with_paragraphs(&after, |ps| {
+        let h = ps[at(&after, "1.1 研究背景")];
+        assert_eq!(w_attr(h, &["r", "rPr", "sz"], "val").as_deref(), Some("24"));
+    });
+}
+
+/// 规范只写了正文：表格文字、图片不套样式，也不跟着正文缩进、改行距；目录只挡住缩进
+#[test]
+fn body_alone_leaves_tables_figures_and_toc() {
+    let reqs = json!([set("body", "first_line_indent", 2), set("body", "line_spacing_exact", "20pt")]);
+    let assembled = assemble("正文", &spec_of(reqs.clone(), &[]));
+    assert!(assembled.spec.figure.is_none() && assembled.spec.table_text.is_none());
+    assert_eq!(assembled.lines.iter().filter(|l| l.target == "toc").map(|l| l.prop.as_str()).collect::<Vec<_>>(), ["first_line_indent"]);
+
+    let pkg = engine_word::samples::build();
+    let before = engine_word::outline::read(&pkg).unwrap();
+    let alone: std::collections::BTreeSet<usize> = before.paragraphs.iter().filter(|p| p.in_table || (p.figure && p.chars() == 0)).map(|p| p.index).collect();
+    assert!(before.paragraphs.iter().any(|p| p.in_table) && before.paragraphs.iter().any(|p| p.figure && p.chars() == 0));
+    let (_, after, _) = applied("format-body-alone", pkg.clone(), reqs, &[], json!({}));
+    let names = |p: &Package| engine_word::outline::read(p).unwrap().paragraphs.into_iter().filter(|p| alone.contains(&p.index)).map(|p| p.style).collect::<Vec<_>>();
+    assert_eq!(names(&after), names(&pkg));
+    assert_eq!(super::protected::verify(&pkg, &after, &alone).unwrap().len(), 0);
 }

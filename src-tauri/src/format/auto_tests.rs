@@ -473,8 +473,9 @@ fn auto_plan_on_real_theses() {
         let ctx = super::tests::direct_ctx(&studio, &data, &resolve);
         let start = std::time::Instant::now();
         let (r, _) = super::tools::format_once(&ctx, &copy, "示例规范", &[], None).unwrap();
-        println!("  排版 {:.1} 秒；保真问题 {}，规范核对 {}/{}，照规范排了 {} 段", start.elapsed().as_secs_f64(), r.fidelity_problems, r.spec_checks - r.spec_failed, r.spec_checks, r.styled);
-        assert!(r.delivered);
+        println!("  排版 {:.1} 秒；保真问题 {}，规范核对 {} 项：不符 {}、未核对 {}；照规范排了 {} 段", start.elapsed().as_secs_f64(), r.fidelity_problems, r.spec_checks, r.spec_failed, r.spec_unchecked, r.styled);
+        println!("  只检查项 {:?}", r.checks.iter().map(|c| (c.requirement.as_str(), c.ok)).collect::<Vec<_>>());
+        assert!(r.delivered && !r.report_md.contains("需映射的样式已不再使用 | ✗"));
         assert!(diff.keys().all(|(hand, auto)| !auto.starts_with("heading") || hand.starts_with("heading")), "把别的认成了标题");
     }
 }

@@ -967,7 +967,7 @@ exit "$status"
             std::fs::write(d.join("论文.docx"), fixture::build_real_like().write().unwrap()).unwrap();
         }
         std::fs::write(desktop.join("规范.txt"), include_str!("../../../fixtures/agent/示例规范.txt")).unwrap();
-        save_spec(&studio, &SavedSpec { name: "学校".into(), saved_at: String::new(), docs: vec![], requirements: sample_reqs(), problems: vec![], legacy_id: None }).unwrap();
+        save_spec(&studio, &SavedSpec { name: "学校".into(), saved_at: String::new(), docs: vec![], requirements: sample_reqs(), problems: vec![], legacy_id: None }, &crate::notes::NEVER).unwrap();
         let attachments = [desktop.join("规范.txt"), desktop.join("论文.docx"), project.join("论文.docx")].iter().enumerate()
             .map(|(i, p)| crate::chat::refs::Ref { kind: "file".into(), uid: format!("ATT-{}", i + 1), title: "附件".into(), path: Some(p.to_string_lossy().into_owned()), image: None }).collect();
         let scope = crate::engines::Scope { files: None, decks: None, attachments };

@@ -682,7 +682,31 @@ fn build_draft(raw: RawDraft, o: &Outline, st: &Structure) -> Result<Draft, Stri
 }
 
 impl Draft {
-    /// 草稿转成交给排版器的 `Plan`
+    /// 真正交给排版器的 `Plan`：只给规范管得到的角色套样式
+    pub fn execution_plan(&self, name: &str, assembled: &super::extract::Assembled) -> Result<Plan, String> {
+        let mut plan = self.to_plan(&format!("{name} 的文档计划"))?;
+        // 识别结果还要给分区和检查用。只有规范点名或结构要求用到的角色才交给引擎套样式。
+        let structure = &assembled.spec.structure;
+        let chapter = structure.header.as_ref().is_some_and(|h| {
+            [&h.single, &h.odd, &h.even].iter().any(|line| {
+                [&line.left, &line.center, &line.right].into_iter().flatten().any(|v| v.contains(engine_word::spec::CHAPTER))
+            })
+        });
+        let needed = |style: &str| {
+            let role = super::extract::target_key(style);
+            assembled.lines.iter().any(|l| l.requirement.is_some() && l.target == role)
+                || super::auto::heading_level(style).is_some_and(|n| {
+                    (chapter && n == 1) || structure.tight_headings.iter().any(|&level| n <= usize::from(level))
+                        || structure.toc.as_ref().is_some_and(|t| n <= usize::from(t.depth.unwrap_or(3)))
+                })
+        };
+        plan.style_map.retain(|_, to| needed(to));
+        plan.paragraph_rules.retain(|r| needed(&r.style));
+        plan.compile().map_err(|e| e.to_string())?;
+        Ok(plan)
+    }
+
+    /// 认出来的全部角色（核对、分区用）
     pub fn to_plan(&self, name: &str) -> Result<Plan, String> {
         let mut plan = Plan::default();
         plan.name = name.to_string();

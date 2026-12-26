@@ -254,7 +254,7 @@ fn defaults(spec: &mut Spec, lines: &mut Vec<SpecLine>) {
 
     let headings: Vec<String> = spec.headings.iter().map(|h| format!("heading{}", h.level)).collect();
     let mut others: Vec<&str> = Vec::new();
-    for (t, present) in [("caption", spec.caption.is_some()), ("table_text", spec.table_text.is_some() || indented), ("table_note", spec.table_note.is_some()), ("toc", spec.toc.is_some() || indented), ("footnote", spec.footnote.is_some()), ("bibliography", spec.bibliography.is_some()), ("header_footer", spec.header_footer.is_some())] {
+    for (t, present) in [("caption", spec.caption.is_some()), ("table_text", spec.table_text.is_some()), ("table_note", spec.table_note.is_some()), ("toc", spec.toc.is_some()), ("footnote", spec.footnote.is_some()), ("bibliography", spec.bibliography.is_some()), ("header_footer", spec.header_footer.is_some())] {
         if present {
             others.push(t);
         }
@@ -277,10 +277,14 @@ fn defaults(spec: &mut Spec, lines: &mut Vec<SpecLine>) {
             set(spec, t, prop, v.clone(), WHY_FOLLOW);
         }
     }
+    // 目录下次更新会照样式重排，挡在样式里
+    if indented && spec.toc.is_none() {
+        set(spec, "toc", "first_line_indent", zero.clone(), WHY_INDENT);
+    }
     if spec.table_text.is_some() {
         set(spec, "table_text", "align", Parsed::Text("center".into()), WHY_ALIGN);
     }
-    if body.line_spacing_exact_pt.is_some() || indented || spec.figure.is_some() {
+    if spec.figure.is_some() {
         if body.line_spacing_exact_pt.is_some() {
             set(spec, "figure", "line_spacing", Parsed::Number(1.0), WHY_FIGURE);
         }

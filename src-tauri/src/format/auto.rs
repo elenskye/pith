@@ -1015,9 +1015,6 @@ pub fn draft(pkg: &Package, o: &Outline, assembled: &Assembled) -> Result<Draft,
     if st.needs_zones() && body.is_none() {
         a.observations.push(Observation { text: "没有认出正文从哪一章开始，页眉、页码没有分区".into(), paragraphs: Vec::new() });
     }
-    if let Some((f, true)) = front && a.protect.is_empty() {
-        a.observations.push(Observation { text: "封面和摘要在同一节里，封面的字没有动，但会跟着正文样式变，排完核对封面".into(), paragraphs: vec![f] });
-    }
     if back.is_none() && let Some(b) = body && let Some(p) = a.flow().find(|p| p.index > b && !a.protected(p.section) && is_statement(&squash(&p.text)) && (a.stands_out(p) || a.look(p).center || a.level(p).is_some())) {
         a.observations.push(Observation { text: "声明后面还有别的章节，保留原分区，排完核对页眉页码".into(), paragraphs: vec![p.index] });
     }

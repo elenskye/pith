@@ -56,6 +56,7 @@ pub type PathResolver<'a> = &'a dyn Fn(&str) -> Result<(PathBuf, Option<String>)
 
 /// 路径解析上下文：对话里允许项目 / Studio / FILE-n / PDF-n；MCP 只收 Studio 内相对路径
 pub struct PathCtx<'a> {
+    pub stop: &'a std::sync::atomic::AtomicBool,
     pub studio: &'a Studio,
     pub data_dir: &'a Path,
     pub resolve: PathResolver<'a>,
@@ -294,7 +295,7 @@ fn spec_save(args: &Value, ctx: &PathCtx<'_>, confirm: InferredConfirm<'_>) -> R
         problems: assembled.problems.clone(),
         legacy_id: None,
     };
-    store::save_spec(ctx.studio, &saved)?;
+    store::save_spec(ctx.studio, &saved, ctx.stop)?;
 
     let auto_on = saved.requirements.iter().filter(|r| r.handling == Handling::Auto && r.enabled).count();
     let mut text = format!("已保存规范「{name}」（共 {} 条要求，自动启用 {auto_on} 条，合成 {} 项设置）。", saved.requirements.len(), assembled.lines.len());
@@ -382,7 +383,7 @@ fn spec_set(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
     if enabled.is_none() && !has_settings {
         return Err(ToolErr::Invalid("set 至少填写 enabled 或 settings 之一。".into()));
     }
-    let (spec, assembled) = store::update_spec(ctx.studio, name, |spec| {
+    let (spec, assembled) = store::update_spec(ctx.studio, name, ctx.stop, |spec| {
     let r = spec.requirements.iter_mut().find(|r| r.id == req_id).ok_or_else(|| ToolErr::NotFound(format!("规范「{name}」里没有编号 {req_id} 的要求。")))?;
     if let Some(e) = enabled {
         r.enabled = e;
@@ -422,7 +423,7 @@ fn spec_set(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
 
 fn spec_delete(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
     let name = args["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ToolErr::Invalid("delete 须填写规范名 name。".into()))?;
-    let archived = store::delete_spec(ctx.studio, name)?;
+    let archived = store::delete_spec(ctx.studio, name, ctx.stop)?;
     let path = ctx.studio.rel(&archived).unwrap_or_else(|| archived.display().to_string());
     Ok(ToolOut {
         text: format!("已将规范「{name}」移到回收站。恢复时，将 {path} 移回规范目录。"),
@@ -509,7 +510,7 @@ fn plan_save(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
         return Err(ToolErr::Rejected("论文从读取后改过了，重新读取并出计划。".into()));
     }
     let draft = planner::parse_value(draft_val, &thesis.outline, &assembled.spec.structure).map_err(ToolErr::Invalid)?;
-    let compiled = draft.to_plan(&format!("{} 的文档计划", thesis.name)).map_err(ToolErr::Rejected)?;
+    let compiled = draft.execution_plan(&thesis.name, &assembled).map_err(ToolErr::Rejected)?;
     let hits = engine_word::outline::preview(&thesis.outline, &compiled);
     let mixed: Vec<_> = thesis.outline.paragraphs.iter().filter(|p| p.figure && p.chars() > 0).map(|p| p.index).collect();
     let (three_line_ok, skipped_tables) = engine_word::structure::three_line_targets(&thesis.outline, &compiled);
@@ -527,7 +528,7 @@ fn plan_save(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
         thesis_sha256: thesis.sha256.clone(),
         draft: draft.clone(),
     };
-    store::save_plan(ctx.data_dir, &saved_plan).map_err(ToolErr::Failed)?;
+    store::save_plan(ctx.data_dir, &saved_plan, ctx.stop).map_err(ToolErr::Failed)?;
 
     let mut text = String::new();
     let _ = writeln!(text, "已保存排版计划：{id}");
@@ -620,17 +621,25 @@ fn plan_save(args: &Value, ctx: &PathCtx<'_>) -> Result<ToolOut, ToolErr> {
 /// 没把握的段在回话里最多列几段（全部在报告和 `unsure` 里）
 const UNSURE_SHOWN: usize = 20;
 
-/// 新文件写到哪：论文旁边；论文是 Pith 存的副本（数据目录里、Studio 的 `Sources/`、`Library/` 和各处 `.pith/`），
-/// 或者是附进对话、项目和 Studio 都管不着的文件时，写进 `Studio/Projects/Formatted/`（文件夹名一律英文，站主定）
-pub(crate) fn out_dir(ctx: &PathCtx<'_>, thesis: &Path) -> PathBuf {
-    let parent = thesis.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let stored = if let Some(rel) = ctx.studio.rel(thesis) {
-        let mut parts = rel.split('/');
-        matches!(parts.next(), Some("Sources" | "Library")) || parts.any(|p| p == ".pith")
+/// Studio 可以在数据目录里。各入口都按真身判断，受控目录也认大小写别名。
+pub(crate) fn stored_original(studio: &Path, data_dir: &Path, thesis: &Path) -> bool {
+    let root = crate::project::roots::real(studio);
+    let path = crate::project::roots::real(thesis);
+    if let Ok(rel) = path.strip_prefix(root) {
+        rel.iter().next().is_some_and(|first| crate::studio::SEALED.iter().any(|name| first.eq_ignore_ascii_case(name)))
+            || rel.iter().any(|part| part.eq_ignore_ascii_case(".pith"))
     } else {
-        parent.starts_with(ctx.data_dir) || !(ctx.in_project)(thesis)
-    };
-    if stored { ctx.studio.projects().join("Formatted") } else { parent }
+        path.starts_with(crate::project::roots::real(data_dir))
+    }
+}
+
+/// 受控原件和项目外的附件，副本放进 Studio 的 Projects/Formatted。
+pub(crate) fn out_dir(ctx: &PathCtx<'_>, thesis: &Path) -> PathBuf {
+    if stored_original(&ctx.studio.root, ctx.data_dir, thesis) || (!crate::project::roots::real(thesis).starts_with(crate::project::roots::real(&ctx.studio.root)) && !(ctx.in_project)(thesis)) {
+        ctx.studio.projects().join("Formatted")
+    } else {
+        thesis.parent().unwrap_or(Path::new(".")).to_path_buf()
+    }
 }
 
 /// 排一份、写出新文件；写到哪照 [`out_dir`]。保真没过时 `delivered` 是 false，没有写出文件
@@ -639,6 +648,9 @@ fn write_formatted(ctx: &PathCtx<'_>, spec: &SavedSpec, extra: &[Setting], draft
     ctx.studio.check_decks_write(&out).map_err(ToolErr::Rejected)?;
     (ctx.check_write)(&out.join("排版副本.docx"))?;
     let open_output = || {
+        if ctx.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("已取消。".into());
+        }
         if let Ok(rel) = out.strip_prefix(&ctx.studio.root) {
             return apply::output_directory(&ctx.studio.root, rel, out != thesis.parent().unwrap_or(&out));
         }
@@ -741,6 +753,7 @@ fn applied(ctx: &PathCtx<'_>, result: &ApplyResult, draft: &Draft) -> Result<Too
         "fidelityProblems": result.fidelity_problems,
         "specChecks": result.spec_checks,
         "specFailed": result.spec_failed,
+        "specUnchecked": result.spec_unchecked,
         "checks": result.checks,
         "summary": result.summary,
         "styled": result.styled,

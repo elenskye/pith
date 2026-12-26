@@ -292,7 +292,7 @@ pub(super) fn example_data(state: &AppState) {
         requirements: validated_reqs.clone(),
         problems: Vec::new(),
         legacy_id: None,
-    }).unwrap();
+    }, &crate::notes::NEVER).unwrap();
     let thesis = crate::format::planner::read_thesis(&thesis_path).unwrap();
     let sample_draft = crate::format::planner::parse_value(&json!({
         "summary": "示例计划",
@@ -314,7 +314,7 @@ pub(super) fn example_data(state: &AppState) {
         thesis_name: thesis.name,
         thesis_sha256: thesis.sha256,
         draft: sample_draft,
-    }).unwrap();
+    }, &crate::notes::NEVER).unwrap();
     for (id, claim) in [(FIRST, "分层抽样"), (SECOND, "简单抽样")] {
         fs::write(studio.notes().join(format!("{claim}.md")), format!(
             "---\nid: {id}\nclaim: {claim}\nconfidence: 高\ncreated: \"{NOW}\"\nedits: 1\n---\n## 结论\n抽样方法。\n## 依据\n试访记录。"

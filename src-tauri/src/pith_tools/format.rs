@@ -21,6 +21,9 @@ fn resolve_studio_rel(studio: &Studio, raw: &str) -> Result<(PathBuf, Option<Str
     if !meta.is_file() {
         return Err(ToolErr::Invalid(format!("{rel} 不是文件。")));
     }
+    let full = path.canonicalize().map_err(|e| ToolErr::Failed(crate::common::err(e)))?;
+    let root = studio.root.canonicalize().map_err(|e| ToolErr::Failed(crate::common::err(e)))?;
+    let path = studio.root.join(full.strip_prefix(root).map_err(|_| ToolErr::Rejected("文件不在 Studio 里。".into()))?);
     Ok((path, Some(rel.to_string())))
 }
 
@@ -40,12 +43,12 @@ fn with_paths<R>(ctx: &Ctx<'_>, f: impl FnOnce(&PathCtx<'_>) -> R) -> R {
         Some(host) => {
             let resolve = |raw: &str| host.resolve(raw);
             let check_write = |path: &std::path::Path| host.check_write(path);
-            f(&PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: false, check_write: &check_write, in_project: &|path| host.in_project(path) })
+            f(&PathCtx { stop: ctx.cancel(), studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: false, check_write: &check_write, in_project: &|path| host.in_project(path) })
         }
         None => {
             let resolve = |raw: &str| resolve_studio_rel(&studio, raw);
             let check_write = |_: &std::path::Path| ctx.go_on().map_err(|_| ToolErr::Rejected("已取消。".into()));
-            f(&PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true, check_write: &check_write, in_project: &|_| false })
+            f(&PathCtx { stop: ctx.cancel(), studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true, check_write: &check_write, in_project: &|_| false })
         }
     }
 }

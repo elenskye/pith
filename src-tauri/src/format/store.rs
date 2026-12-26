@@ -10,6 +10,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -198,10 +199,10 @@ fn find_spec_file(dir: &Path, name: &str) -> Result<Option<PathBuf>, String> {
 }
 
 /// 存一份规范（加 `WriteGuard`，临时文件改名原子写）
-pub fn save_spec(studio: &Studio, spec: &SavedSpec) -> Result<PathBuf, super::tools::ToolErr> {
+pub fn save_spec(studio: &Studio, spec: &SavedSpec, stop: &AtomicBool) -> Result<PathBuf, super::tools::ToolErr> {
     use super::tools::ToolErr;
     validate_spec_name(&spec.name).map_err(ToolErr::Invalid)?;
-    let _guard = WriteGuard::take(studio).map_err(ToolErr::Failed)?;
+    let _guard = WriteGuard::take_unless(studio, stop).map_err(ToolErr::Failed)?;
     let dir = specs_dir(studio, true).map_err(ToolErr::Failed)?.expect("create=true 必有目录");
     let target = dir.join(format!("{}.json", spec.name));
     let existing = match find_spec_file(&dir, &spec.name) {
@@ -229,9 +230,10 @@ fn save_spec_locked(target: &Path, spec: &SavedSpec) -> Result<(), String> {
 pub fn update_spec(
     studio: &Studio,
     name: &str,
+    stop: &AtomicBool,
     update: impl FnOnce(&mut SavedSpec) -> Result<Assembled, super::tools::ToolErr>,
 ) -> Result<(SavedSpec, Assembled), super::tools::ToolErr> {
-    let _guard = WriteGuard::take(studio).map_err(SpecLoadError::Failed)?;
+    let _guard = WriteGuard::take_unless(studio, stop).map_err(SpecLoadError::Failed)?;
     validate_spec_name(name).map_err(SpecLoadError::Failed)?;
     let dir = specs_dir(studio, false).map_err(SpecLoadError::Failed)?
         .ok_or_else(|| SpecLoadError::NotFound(format!("找不到规范「{name}」。")))?;
@@ -311,9 +313,9 @@ fn load_named(path: &Path, name: &str) -> Result<(SavedSpec, Assembled), SpecLoa
 }
 
 /// 删掉一份规范
-pub fn delete_spec(studio: &Studio, name: &str) -> Result<PathBuf, SpecLoadError> {
+pub fn delete_spec(studio: &Studio, name: &str, stop: &AtomicBool) -> Result<PathBuf, SpecLoadError> {
     let name = validate_spec_name(name).map_err(SpecLoadError::Failed)?;
-    let _guard = WriteGuard::take(studio).map_err(SpecLoadError::Failed)?;
+    let _guard = WriteGuard::take_unless(studio, stop).map_err(SpecLoadError::Failed)?;
     let dir = match specs_dir(studio, false).map_err(SpecLoadError::Failed)? {
         Some(d) => d,
         None => return Err(SpecLoadError::NotFound(format!("找不到规范「{name}」。"))),
@@ -372,8 +374,11 @@ fn plans_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("format").join("plans")
 }
 
-pub fn save_plan(data_dir: &Path, plan: &SavedPlan) -> Result<(), String> {
+pub fn save_plan(data_dir: &Path, plan: &SavedPlan, stop: &AtomicBool) -> Result<(), String> {
     check_plan_id(&plan.id)?;
+    if stop.load(Ordering::Relaxed) {
+        return Err("已取消。".into());
+    }
     let dir = plans_dir(data_dir);
     fs::create_dir_all(&dir).map_err(|e| format!("建不了计划目录：{e}"))?;
     let target = dir.join(format!("{}.json", plan.id));

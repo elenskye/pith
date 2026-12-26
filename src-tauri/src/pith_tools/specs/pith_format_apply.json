@@ -25,12 +25,13 @@
       "fidelityProblems": { "type": "integer" },
       "specChecks": { "type": "integer" },
       "specFailed": { "type": "integer" },
+      "specUnchecked": { "type": "integer" },
       "checks": { "type": "array", "items": { "type": "object" } },
       "summary": { "type": "string" },
       "styled": { "type": "integer" },
       "unsure": { "type": "array", "items": { "type": "object" } }
     },
-    "required": ["delivered", "fidelityProblems", "specChecks", "specFailed", "checks", "summary"]
+    "required": ["delivered", "fidelityProblems", "specChecks", "specFailed", "specUnchecked", "checks", "summary"]
   },
   "errors": [
     { "kind": "invalid_args", "message": "应用排版参数不合规。", "hint": "填 thesis 和 spec，或只填 plan；extra、draft 照返回的字段修正。", "retry": true },

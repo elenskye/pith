@@ -247,8 +247,8 @@ struct Rules {
     cover_end: usize,
     /// 没给前置部分起点时，正文起点之前都算前置部分
     front_end: usize,
-    /// 声明页的段号
-    statement: BTreeSet<usize>,
+    /// 声明和没把握的段号
+    preserve: BTreeSet<usize>,
     plan: Plan,
 }
 
@@ -274,7 +274,7 @@ impl Rules {
             display_half_points: (body_pt + DISPLAY_SIZE_GAP_PT) * 2.0,
             cover_end,
             front_end,
-            statement: statement_pages(outline, |p| {
+            preserve: statement_pages(outline, |p| {
                 let style = p.style.to_lowercase();
                 let target = plan.rule_for(&p.text).or_else(|| plan.style_map.get(&style).cloned()).unwrap_or(style);
                 heading_level(&target).is_some()
@@ -299,7 +299,7 @@ impl Rules {
     }
 
     fn guard(&self, para: Option<&Para>, role: &str, old: &ParaProps<'_, '_>, owned: bool) -> Guard {
-        if para.is_some_and(|p| self.plan.is_protected(p.section) || p.index < self.cover_end || self.statement.contains(&p.index)) {
+        if para.is_some_and(|p| self.plan.is_protected(p.section) || p.index < self.cover_end || self.preserve.contains(&p.index)) {
             return Guard::Whole;
         }
         let deliberate = self.deliberate(role, old, owned);
@@ -436,6 +436,7 @@ fn edit_paras<'a>(el: &mut El, w: &str, m: Option<&str>, edits: &mut impl Iterat
 }
 
 pub(super) struct DirectFormatting {
+    pub frozen: BTreeSet<usize>,
     stories: Vec<String>,
     rules: Rules,
     tight_levels: Vec<u8>,
@@ -482,7 +483,7 @@ fn story_paragraphs<'a, 's>(path: &str, before: &'a Document<'s>, after: &'a Doc
 }
 
 /// 引擎自己排对齐、缩进、制表位的段（正文的段号，从 0 起）：编号公式和它的编号所在的段。Word 自己编号的公式引擎不动，不算
-fn engine_owned(original: &Package, outline: &Outline, plan: &Plan) -> Result<BTreeSet<usize>, String> {
+pub(super) fn engine_owned(original: &Package, outline: &Outline, plan: &Plan) -> Result<BTreeSet<usize>, String> {
     let (targets, _) = equation_numbers::targets(original, plan, outline).map_err(|e| e.to_string())?;
     Ok(targets.iter().filter(|t| t.kind != Kind::Native).flat_map(|t| [t.paragraph - 1, t.number_para - 1]).collect())
 }
@@ -520,8 +521,9 @@ fn sorted_parts(pkg: &Package) -> Vec<String> {
 
 impl DirectFormatting {
     /// `after` 是引擎（总开关关着）排好的包；就地去掉规范规定了的属性上的旧覆盖。
-    pub fn apply(original: &Package, after: &mut Package, outline: &Outline, plan: &Plan, assembled: &Assembled) -> Result<Self, String> {
-        let rules = Rules::new(plan, assembled, outline);
+    pub fn apply(original: &Package, after: &mut Package, outline: &Outline, plan: &Plan, assembled: &Assembled, preserve: &BTreeSet<usize>) -> Result<Self, String> {
+        let mut rules = Rules::new(plan, assembled, outline);
+        rules.preserve.extend(preserve);
         let tight_levels = assembled.spec.structure.tight_headings.clone();
         let tight = rules.tight(&tight_levels, after)?;
         let structure = &assembled.spec.structure;
@@ -531,6 +533,7 @@ impl DirectFormatting {
         let (before_names, after_names) = (style_names(original)?, style_names(after)?);
         let (before_chars, after_chars) = (char_indents(original)?, char_indents(after)?);
         let mut result = Self {
+            frozen: BTreeSet::new(),
             stories: Vec::new(),
             rules,
             tight_levels,
@@ -585,7 +588,9 @@ impl DirectFormatting {
                 let role = role_of(name);
                 match rules.guard(original_para, &role, &old, owned) {
                     Guard::Whole => {
-                        edits[at] = edit;
+                        if let Some(p) = original_para.filter(|p| !plan.is_protected(p.section)) {
+                            result.frozen.insert(p.index);
+                        }
                         continue;
                     }
                     Guard::Kept => {
@@ -653,7 +658,7 @@ impl DirectFormatting {
 
     /// 从写出的包独立读回，不看应用时去掉了哪些：按规范重新判断每段每个直接属性能不能去掉。
     /// 不能去掉的（规范没规定的、整段不动的段落上的）没了或变了报丢失；能去掉的还在算残留；run 对不上的报未核对。
-    pub fn verify(&self, original: &Package, after: &Package) -> Result<(Vec<Problem>, Check), String> {
+    pub fn verify(&self, original: &Package, after: &Package) -> Result<(Vec<Problem>, Check, usize), String> {
         let rules = &self.rules;
         let outline = outline::read(original).map_err(|e| e.to_string())?;
         let tight = rules.tight(&self.tight_levels, after)?;
@@ -662,6 +667,7 @@ impl DirectFormatting {
         let mut problems = Vec::new();
         let mut left = 0;
         let mut unchecked = Vec::new();
+        problems.extend(super::protected::verify(original, after, &self.frozen)?);
         for path in &self.stories {
             let problem = |detail: String| Problem { part: path.clone(), kind: "段落直接格式".into(), detail };
             let before_xml = original.get_str(path).map_err(|e| e.to_string())?;
@@ -753,8 +759,8 @@ impl DirectFormatting {
             let more = if unchecked.len() > 10 { format!(" 等 {} 段", unchecked.len()) } else { String::new() };
             detail.push_str(&format!("；排版前后 run 对不上、未核对：{shown}{more}"));
         }
-        let ok = left == 0 && unchecked.is_empty();
-        Ok((problems, Check { item: "直接格式：规范规定的属性无旧覆盖".into(), ok, detail }))
+        let ok = left == 0;
+        Ok((problems, Check { item: "直接格式：规范规定的属性无旧覆盖".into(), ok, detail }, unchecked.len()))
     }
 }
 

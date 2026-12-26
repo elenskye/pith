@@ -64,6 +64,14 @@ pub enum Unusable {
 
 /// Word 里开着的那份在本机的真身。照对话里挂文件夹的规矩：Zotero、Pith 的数据目录不碰（Studio 可以在数据目录里）
 pub fn document(studio: &Path, data_dir: &Path, home: &Path, full_name: &str) -> Result<PathBuf, Unusable> {
+    let path = local_document(studio, data_dir, home, full_name)?;
+    if tools::stored_original(studio, data_dir, &path) {
+        return Err(Unusable::OffLimits);
+    }
+    Ok(path)
+}
+
+fn local_document(studio: &Path, data_dir: &Path, home: &Path, full_name: &str) -> Result<PathBuf, Unusable> {
     let path = document_path(full_name).ok_or(Unusable::NotOnDisk)?.canonicalize().map_err(Unusable::Io)?;
     if !path.starts_with(roots::real(studio)) && (path.starts_with(roots::real(data_dir)) || roots::off_limits(home).iter().any(|(_, dir)| roots::inside(dir, &path))) {
         return Err(Unusable::OffLimits);
@@ -73,7 +81,7 @@ pub fn document(studio: &Path, data_dir: &Path, home: &Path, full_name: &str) ->
 
 /// 排一份，交回（英文小结、新副本、是否要人核对）
 pub fn run(studio: &Studio, data_dir: &Path, home: &Path, spec: &str, full_name: &str) -> Result<(String, PathBuf, bool), String> {
-    let path = document(&studio.root, data_dir, home, full_name).map_err(|e| if matches!(e, Unusable::OffLimits) { ELSEWHERE } else { MISSING })?;
+    let path = local_document(&studio.root, data_dir, home, full_name).map_err(|e| if matches!(e, Unusable::OffLimits) { ELSEWHERE } else { MISSING })?;
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx")) {
         return Err("Pith formats .docx files only. Save this document as .docx first.".into());
     }
@@ -82,7 +90,7 @@ pub fn run(studio: &Studio, data_dir: &Path, home: &Path, spec: &str, full_name:
         return Err(e);
     }
     let resolve = |_: &str| Err(ToolErr::Invalid("Word 里只排正开着的那份。".into()));
-    let ctx = PathCtx { studio: &studio, data_dir, resolve: &resolve, studio_only: false, check_write: &|_| Ok(()), in_project: &|_| true };
+    let ctx = PathCtx { stop: &crate::notes::NEVER, studio: &studio, data_dir, resolve: &resolve, studio_only: false, check_write: &|_| Ok(()), in_project: &|_| true };
     let (result, draft) = tools::format_once(&ctx, &path, spec, &[], None).map_err(|e| {
         eprintln!("从 Word 排版没有成：{e}");
         match e {
@@ -93,7 +101,7 @@ pub fn run(studio: &Studio, data_dir: &Path, home: &Path, spec: &str, full_name:
     let out = result.output_path.as_ref().filter(|_| result.delivered).map(PathBuf::from)
         .ok_or_else(|| format!("Pith checked its own result and found {}, so it wrote no copy. Your document was not changed.", count(result.fidelity_problems, "problem")))?;
     let beside = out.parent() == path.parent();
-    let review = !draft.unsure.is_empty() || result.spec_failed > 0 || result.checks.iter().any(|c| c.ok != Some(true));
+    let review = !draft.unsure.is_empty() || result.spec_failed + result.spec_unchecked > 0;
     Ok((summary(&result, draft.unsure.len(), beside), out, review))
 }
 
@@ -106,8 +114,12 @@ fn summary(r: &ApplyResult, unsure: usize, beside: bool) -> String {
     if unsure > 0 {
         s.push_str(&format!(" Pith was not sure about {unsure} more and left {} alone.", if unsure == 1 { "it" } else { "them" }));
     }
+    s.push_str(&format!(" {} passed.", count(r.spec_checks - r.spec_failed - r.spec_unchecked, "check")));
     if r.spec_failed > 0 {
         s.push_str(&format!(" {} did not pass.", count(r.spec_failed, "check")));
+    }
+    if r.spec_unchecked > 0 {
+        s.push_str(&format!(" {} left unchecked.", count(r.spec_unchecked, "check")));
     }
     let place = if beside { "next to this document" } else { "in Projects/Formatted in your Studio" };
     s.push_str(&format!("\n\nThe new copy and its report are {place}. This document was not changed."));
@@ -159,6 +171,24 @@ mod tests {
     use crate::format::tests::{make_studio, sample_spec};
     use engine_word::package::Package;
     use pith_word::cite::fixture::{self, NumberedRender};
+
+    #[test]
+    fn word_summary_includes_failed_and_unchecked_rules() {
+        let (dir, studio, data) = make_studio("word-format-checks");
+        sample_spec(&studio, "示例规范");
+        let thesis = studio.projects().join("论文.docx");
+        std::fs::write(&thesis, engine_word::samples::build_real_like().write().unwrap()).unwrap();
+        let (text, _, review) = run(&studio, &data, &dir, "示例规范", &thesis.display().to_string()).unwrap();
+        assert!(review && text.contains("did not pass") && text.contains("unchecked"), "{text}");
+    }
+
+    #[test]
+    fn final_copy_refuses_stored_originals() {
+        let (dir, studio, data) = make_studio("word-format-boundary");
+        let path = studio.sources().join("论文.docx");
+        std::fs::write(&path, []).unwrap();
+        assert!(matches!(document(&studio.root, &data, &dir, &path.display().to_string()), Err(Unusable::OffLimits)));
+    }
 
     #[test]
     fn word_paths_in_every_form() {

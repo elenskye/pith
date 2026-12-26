@@ -9,6 +9,7 @@ pub mod auto;
 pub mod extract;
 pub mod planner;
 mod paragraphs;
+mod protected;
 pub mod store;
 pub mod tools;
 #[cfg(test)]

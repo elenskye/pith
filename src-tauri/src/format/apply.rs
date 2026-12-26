@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use super::extract::{self, Certainty, Handling, Requirement, Setting};
 use super::planner::Draft;
-use super::paragraphs::DirectFormatting;
+use super::protected;
+use super::paragraphs::{DirectFormatting, engine_owned};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +42,7 @@ pub struct ApplyResult {
     pub fidelity_problems: usize,
     pub spec_checks: usize,
     pub spec_failed: usize,
+    pub spec_unchecked: usize,
     pub checks: Vec<CheckLine>,
     /// 正文里照规范排的段落数
     pub styled: usize,
@@ -133,7 +135,7 @@ fn requirements_md(reqs: &[Requirement], extra: &[Setting], check_lines: &[Check
     let mut s = String::new();
     let auto: Vec<&Requirement> = reqs.iter().filter(|r| r.handling == Handling::Auto && r.enabled).collect();
     let off: Vec<&Requirement> = reqs.iter().filter(|r| !r.enabled).collect();
-    let structure: Vec<&Requirement> = reqs.iter().filter(|r| r.handling == Handling::Structure).collect();
+    let structure: Vec<&Requirement> = reqs.iter().filter(|r| r.enabled && r.handling == Handling::Structure).collect();
     let keep: Vec<&Requirement> = reqs.iter().filter(|r| r.handling == Handling::Keep).collect();
     s.push_str("\n## 要求清单的处理\n\n");
     s.push_str(&format!("- 自动应用：{} 条（{}）\n", auto.len(), auto.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join("、")));
@@ -214,20 +216,17 @@ fn run_checks(reqs: &[Requirement], after: &Package, o: &outline::Outline) -> Re
 fn plain_summary(
     delivered: bool,
     fidelity_problems: usize,
-    spec_checks: usize,
-    spec_failed: usize,
+    totals: (usize, usize, usize),
     check_lines: &[CheckLine],
     reqs: &[Requirement],
     report_md: &str,
 ) -> String {
     let mut lines = Vec::new();
     if delivered {
-        let passed = spec_checks.saturating_sub(spec_failed);
-        if spec_failed == 0 {
-            lines.push(format!("保真校验通过（0 处问题），规范核对 {passed}/{spec_checks} 项全部符合。"));
-        } else {
-            lines.push(format!("保真校验通过（0 处问题），规范核对 {passed}/{spec_checks} 项符合，{spec_failed} 项不符。"));
-        }
+        let (total, failed, unchecked) = totals;
+        let passed = total - failed - unchecked;
+        let manual = if unchecked == 0 { String::new() } else { format!("，{unchecked} 项未核对") };
+        lines.push(format!("保真校验通过（0 处问题），规范核对 {passed}/{total} 项符合，{failed} 项不符{manual}。"));
     } else {
         lines.push(format!("保真校验未通过（{fidelity_problems} 处问题），未写出文件，原稿未改动。"));
     }
@@ -248,7 +247,7 @@ fn plain_summary(
         }
         lines.push(format!("只检查项：{}", items.join("；")));
     }
-    let structure_count = reqs.iter().filter(|r| r.handling == Handling::Structure).count();
+    let structure_count = reqs.iter().filter(|r| r.enabled && r.handling == Handling::Structure).count();
     if structure_count > 0 {
         lines.push(format!("另有 {structure_count} 条结构/内容要求需手动处理，详见报告。"));
     }
@@ -306,7 +305,8 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         return Err("要求清单里没有一条能自动应用的设置（都关掉了，或值读不懂），没有可排的。".into());
     }
     check_supported(&assembled)?;
-    let mut plan = draft.to_plan(&format!("{name} 的文档计划"))?;
+    let roles = draft.to_plan(&name)?;
+    let mut plan = draft.execution_plan(&name, &assembled)?;
     if plan.layout.total_labels.is_empty() {
         plan.layout.total_labels = assembled.total_labels.clone();
     }
@@ -325,28 +325,27 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         let w = doc.prefix_of(NS_W).ok_or("正文缺少 Word 命名空间。")?;
         let body = doc.root.child_mut(&format!("{w}:body")).ok_or("缺少正文。")?;
         body.ensure_child(&format!("{w}:sectPr"), &w, &[]);
-        fn size(el: &mut xml::El, w: &str, width: i64, height: i64) {
-            if el.prefix() == w && el.local() == "sectPr" {
-                let pg = el.ensure_child(&format!("{w}:pgSz"), w, &[
-                    "headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar",
-                    "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign",
-                    "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange",
-                ]);
-                let landscape = pg.attr(&format!("{w}:orient")) == Some("landscape")
-                    || matches!((pg.attr(&format!("{w}:w")).and_then(|x| x.parse::<i64>().ok()), pg.attr(&format!("{w}:h")).and_then(|x| x.parse::<i64>().ok())),
-                        (Some(a), Some(b)) if a > b);
-                let (width, height) = if landscape { (height, width) } else { (width, height) };
-                pg.set_attr(&format!("{w}:w"), &width.to_string());
-                pg.set_attr(&format!("{w}:h"), &height.to_string());
-                return;
+        let sect = format!("{w}:sectPr");
+        let ppr = format!("{w}:pPr");
+        let sections = body.els_mut().filter_map(|el| {
+            if el.name == sect { Some(el) } else { el.child_mut(&ppr)?.child_mut(&sect) }
+        });
+        for (i, el) in sections.enumerate() {
+            if plan.is_protected(i + 1) {
+                continue;
             }
-            if el.local() != "pPrChange" {
-                for child in el.els_mut() {
-                    size(child, w, width, height);
-                }
-            }
+            let pg = el.ensure_child(&format!("{w}:pgSz"), &w, &[
+                "headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar",
+                "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign",
+                "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange",
+            ]);
+            let landscape = pg.attr(&format!("{w}:orient")) == Some("landscape")
+                || matches!((pg.attr(&format!("{w}:w")).and_then(|x| x.parse::<i64>().ok()), pg.attr(&format!("{w}:h")).and_then(|x| x.parse::<i64>().ok())),
+                    (Some(a), Some(b)) if a > b);
+            let (width, height) = if landscape { (height, width) } else { (width, height) };
+            pg.set_attr(&format!("{w}:w"), &width.to_string());
+            pg.set_attr(&format!("{w}:h"), &height.to_string());
         }
-        size(body, &w, width, height);
         pkg.set(PART, doc.to_xml().into_bytes());
     }
     // 引擎的总开关会连未指定的段落属性一起删掉。
@@ -355,7 +354,26 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     assembled.spec.direct_formatting.strip_sizes = false;
     assembled.spec.direct_formatting.strip_colors = false;
     let mut rep = format::apply_with_plan(&mut pkg, &assembled.spec, &plan).map_err(|e| format!("排版失败：{e}"))?;
-    let direct = DirectFormatting::apply(&original, &mut pkg, &original_outline, &plan, &assembled)?;
+    let mut preserve: BTreeSet<_> = draft.unsure.iter().map(|u| u.paragraph).collect();
+    let owned = if assembled.spec.structure.equation_numbers == Some(true) { engine_owned(&original, &original_outline, &plan)? } else { BTreeSet::new() };
+    // 识别为标题、题注或文献的段即使仍用 Normal，也不能按正文清理。
+    for p in &original_outline.paragraphs {
+        let style = p.style.to_lowercase();
+        let role = roles.rule_for(&p.text).or_else(|| roles.style_map.get(&style).cloned()).unwrap_or(style);
+        if (super::auto::heading_level(&role).is_some() || matches!(role.as_str(), "caption" | "bibliography"))
+            && !assembled.lines.iter().any(|l| l.requirement.is_some() && l.target == extract::target_key(&role))
+            && plan.rule_for(&p.text).is_none() && !plan.style_map.contains_key(&p.style.to_lowercase())
+        {
+            preserve.insert(p.index);
+        }
+        // 规范没提表格文字、图片的，不跟着正文走：首行缩进会挤乱表格，固定行距会裁掉图片
+        let alone = (p.in_table && !owned.contains(&(p.index - 1)) && assembled.spec.table_text.is_none()) || (p.figure && p.chars() == 0 && assembled.spec.figure.is_none());
+        if alone && !matches!(plan.rule_for(&p.text).as_deref(), Some(r) if extract::target_key(r) != "body") {
+            preserve.insert(p.index);
+        }
+    }
+    let direct = DirectFormatting::apply(&original, &mut pkg, &original_outline, &plan, &assembled, &preserve)?;
+    protected::restore(&original, &mut pkg, &direct.frozen, &plan, &assembled.spec)?;
     rep.figure_paragraphs = rep.figure_paragraphs.saturating_sub(direct.figure_styles_reverted);
     rep.paragraphs_cleaned = direct.paragraphs_cleaned;
     rep.runs_cleaned = direct.runs_cleaned;
@@ -363,13 +381,33 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     // 从写出的字节重新读，用另一套解析器核对
     let after = Package::read(&out_bytes).map_err(|e| format!("排版结果读不回来：{e}"))?;
     let (mut problems, mut spec_checks) = verify::verify_all(&original, &after, &assembled.spec, &plan).map_err(|e| e.to_string())?;
-    let (direct_problems, direct_check) = direct.verify(&original, &after)?;
+    let (direct_problems, direct_check, unaligned) = direct.verify(&original, &after)?;
     problems.extend(direct_problems);
     spec_checks.retain(|c| c.item != "正文：冲突的直接字体 / 字号已清除");
-    spec_checks.push(direct_check);
-    let after_outline = outline::read(&after).map_err(|e| e.to_string())?;
+    let manual = (unaligned > 0).then(|| direct_check.detail.clone());
+    if manual.is_none() || !direct_check.ok {
+        spec_checks.push(direct_check);
+    }
+    let mut after_outline = outline::read(&after).map_err(|e| e.to_string())?;
+    let mut skipped = BTreeSet::new();
+    for &section in &plan.protect_sections {
+        let start = original_outline.paragraphs.iter().find(|p| p.section == section);
+        let mapped = start.and_then(|p| after_outline.paragraphs.get(p.index - 1)).map_or(section, |p| p.section);
+        skipped.insert(mapped);
+    }
+    spec_checks.retain(|c| !skipped.iter().any(|i| {
+        c.item == format!("第 {i} 节：纸张") || c.item == format!("第 {i} 节：页边距")
+    }));
+    // 整段保留的（声明、没把握的）还是原来的样式，不算没映射
+    if after_outline.paragraphs.iter().filter(|p| !p.is_empty() && plan.style_map.contains_key(&p.style.to_lowercase())).all(|p| {
+        direct.frozen.contains(&p.index) || plan.is_protected(p.section) || plan.rule_for(&p.text).is_some()
+    }) {
+        for c in spec_checks.iter_mut().filter(|c| !c.ok && c.item == "排版计划：需映射的样式已不再使用") {
+            (c.ok, c.detail) = (true, "只剩整段保留的段落".into());
+        }
+    }
     if let Some((label, dims)) = paper {
-        for sec in &after_outline.sections {
+        for sec in after_outline.sections.iter().filter(|s| !skipped.contains(&s.index)) {
             let got = (sec.width_twips, sec.height_twips);
             spec_checks.push(verify::Check {
                 item: format!("第 {} 节：{label} 纸张", sec.index),
@@ -378,9 +416,38 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
             });
         }
     }
+    // 摘要和文献表的终点要看下一道标题，核对时只在大纲里标角色。
+    if reqs.iter().any(|r| r.enabled && r.handling == Handling::Check) {
+        for p in &mut after_outline.paragraphs {
+            if roles.is_protected(p.section) || direct.frozen.contains(&p.index) {
+                continue;
+            }
+            if let Some(role) = roles.rule_for(&p.text).or_else(|| roles.style_map.get(&p.style.to_lowercase()).cloned()) {
+                p.style = role;
+            }
+        }
+    }
     let check_lines = run_checks(reqs, &after, &after_outline)?;
 
-    let mut md = report::markdown(Some(&rep), &problems, &spec_checks);
+    let spec_unchecked = usize::from(manual.is_some()) + check_lines.iter().filter(|c| c.ok.is_none()).count()
+        + reqs.iter().filter(|r| r.enabled && r.handling == Handling::Structure).count();
+    for c in &check_lines {
+        if let Some(ok) = c.ok {
+            spec_checks.push(verify::Check { item: format!("{} {}", c.requirement, c.text), ok, detail: c.value.clone() });
+        }
+    }
+    // 引擎的二值结论不含人工项，报告和三个入口共用一份计数。
+    let delivered = problems.is_empty();
+    let spec_failed = spec_checks.iter().filter(|c| !c.ok).count();
+    let total = spec_checks.len() + spec_unchecked;
+    let passed = spec_checks.len() - spec_failed;
+    let conclusion = if !delivered || spec_failed > 0 { "未通过" } else if spec_unchecked > 0 { "待核对" } else { "通过" };
+    let engine_md = report::markdown(Some(&rep), &problems, &spec_checks);
+    let (_, body) = engine_md.split_once("\n## ").ok_or("引擎报告缺少明细。")?;
+    let mut md = format!(
+        "# 排版报告\n\n**结论：{conclusion}**\n\n- 正文保真：{} 处问题\n- 规范核对：{passed}/{total} 项符合，{spec_failed} 项不符，{spec_unchecked} 项未核对。\n\n## {body}",
+        problems.len()
+    );
     let marks = |ns: &[usize]| {
         let mut s = ns.iter().take(30).map(|n| format!("¶{n}")).collect::<Vec<_>>().join("、");
         if ns.len() > 30 {
@@ -388,6 +455,15 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         }
         s
     };
+    if let Some(note) = manual {
+        md.push_str(&format!("\n- {note}\n"));
+    }
+    for i in &skipped {
+        md.push_str(&format!("\n- 第 {i} 节受保护，保留原分节设置，不按规范核对纸张和页边距。\n"));
+    }
+    if !direct.frozen.is_empty() {
+        md.push_str(&format!("\n- 沿样式链逐段核对原稿外观：{}。\n", marks(&direct.frozen.iter().copied().collect::<Vec<_>>())));
+    }
     if !direct.kept.is_empty() {
         md.push_str(&format!("\n## 保留的直接格式\n\n- 原稿有意排的段落（居中、居右、分散对齐或大字号）整段保留：{}\n", marks(&direct.kept)));
     }
@@ -396,9 +472,10 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
     }
     md.push_str(&requirements_md(reqs, extra, &check_lines, draft, &assembled.problems));
 
-    let delivered = problems.is_empty();
-    let spec_failed = spec_checks.iter().filter(|c| !c.ok).count();
-    let summary = plain_summary(delivered, problems.len(), spec_checks.len(), spec_failed, &check_lines, reqs, &md);
+    let mut summary = plain_summary(delivered, problems.len(), (total, spec_failed, spec_unchecked), &check_lines, reqs, &md);
+    for problem in problems.iter().take(10) {
+        summary.push_str(&format!("\n{}：{}", problem.kind, problem.detail));
+    }
     let (mut output, mut report_file) = (None, None);
     if delivered {
         let (out, rp) = create_unique_output(thesis, &open_output()?, &out_bytes, &md)?;
@@ -413,7 +490,8 @@ pub fn apply(job: &Job<'_>, open_output: impl FnOnce() -> Result<File, String>) 
         report_path: report_file,
         report_md: md,
         fidelity_problems: problems.len(),
-        spec_checks: spec_checks.len(),
+        spec_checks: total,
+        spec_unchecked,
         spec_failed,
         checks: check_lines,
         styled: direct.styled,
