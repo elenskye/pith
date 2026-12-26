@@ -62,11 +62,12 @@ fn run_child(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &st
     if task.task.trim().is_empty() || task.title.trim().is_empty() {
         return ToolOut::error("delegate 的任务和标题都不能为空。");
     }
-    let (role, slot, icon) = match task.role {
-        Role::Worker => ("worker", Slot::Worker, "bg"),
-        Role::Member => ("member", Slot::Member, "bg"),
-        Role::Auditor => ("auditor", Slot::Auditor, "cite"),
+    let (role, slot) = match task.role {
+        Role::Worker => ("worker", Slot::Worker),
+        Role::Member => ("member", Slot::Member),
+        Role::Auditor => ("auditor", Slot::Auditor),
     };
+    let icon = "delegate";
     let selected = ctx.env.delegate_model(slot);
     let fallback = matches!(&selected, Ok(None));
     let group = |mut step: Step, phase| {

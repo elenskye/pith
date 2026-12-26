@@ -200,12 +200,12 @@ const confrontReply: ChatBody = {
   steps: [
     { agent: "search", text: "在原文和 Studio 里找「政治效能感 量表」：4 处" },
     { agent: "cite", text: "退回：先对峙" },
-    { agent: "cite", text: "auditor · 审量表的结论", delegate: { id: "mock-a1", phase: "start" } },
+    { agent: "delegate", text: "auditor · 审量表的结论", delegate: { id: "mock-a1", phase: "start" } },
     { agent: "read", text: "读了 P7020 的上下文", delegate: { id: "mock-a1", phase: "work" } },
-    { agent: "cite", text: "交回", delegate: { id: "mock-a1", phase: "done" } },
-    { agent: "cite", text: "auditor · 再审改过的稿", delegate: { id: "mock-a2", phase: "start" } },
+    { agent: "delegate", text: "交回", delegate: { id: "mock-a1", phase: "done" } },
+    { agent: "delegate", text: "auditor · 再审改过的稿", delegate: { id: "mock-a2", phase: "start" } },
     { agent: "web", text: "取回了 stats.example.gov 的网页", delegate: { id: "mock-a2", phase: "work" } },
-    { agent: "cite", text: "交回", delegate: { id: "mock-a2", phase: "done" } },
+    { agent: "delegate", text: "交回", delegate: { id: "mock-a2", phase: "done" } },
     { agent: "write", text: "写好了" },
   ],
   paragraphs: [

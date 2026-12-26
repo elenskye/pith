@@ -445,7 +445,7 @@ textarea.pith-field { height: auto; min-height: 140px; padding: 10px 12px; resiz
 /* ---------- 动效 · Pith 在想 · Agent 图标（agents，expressive） ---------- */
 /* Pith 在想：Agent 行为的动态图标（expressive，登记的表面 agent-status，循环，一圈 1.2–2.6 秒，登记最长的 2.6 秒）。
    像 Claude Code：Agent 调一个工具，状态行那一步前面就是对应的图标在动，字上扫过一道光（.pith-shimmer）；那一步做完，图标停住、字变淡（Design System 的 .pith-status-step）。
-   十四个：在想、检索知识库、读原文、引用、查文献库、联网、计算、加载技能、写回答、问你、存进知识库、后台任务、改 Word、完成。图形在 marks/agents/。
+   十五个：在想、检索知识库、读原文、引用、查文献库、联网、计算、加载技能、写回答、问你、存进知识库、后台任务、派子代理、改 Word、完成。图形在 marks/agents/。
    「存进知识库」（站主 2026-11-24）：珊瑚色的种子落下、顿一下、埋进土里，土鼓一下，长出一根小枝丫，顶上的芽还是珊瑚色；.once 只演一遍、停在长好的样子（交付卡的「已种下」）。
    .is-frame 加 --at 定在某一刻（只「存进知识库」用，它的时间都在关键帧里）。减弱动态效果：停在一帧看得懂的样子。
    开发：图标跟着工具调用的事件换，不要按时间假装。 */
@@ -526,6 +526,16 @@ textarea.pith-field { height: auto; min-height: 140px; padding: 10px 12px; resiz
 @keyframes pith-ag-arc{0%{stroke-dashoffset:1}90%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:0;opacity:0}}
 .pith-agent--bg .head{transform-box:view-box;transform-origin:24px 24px;animation:pith-ag-head 2.4s cubic-bezier(.4,0,.2,1) infinite}
 @keyframes pith-ag-head{0%{transform:rotate(0)}90%{transform:rotate(360deg);opacity:1}100%{transform:rotate(360deg);opacity:0}}
+/* 派子代理：母花轻轻一鼓，细茎伸出去，子花在茎头上开，珊瑚色的芯最后亮；停一会儿，子花和茎收走再来 */
+.pith-agent--delegate :is(.ma,.kp,.kc){transform-box:view-box}
+.pith-agent--delegate .ma{transform-origin:17px 30px;animation:pith-dg-ma 2.2s infinite}
+@keyframes pith-dg-ma{0%,30%,100%{transform:none}12%{transform:scale(1.08) rotate(8deg)}}
+.pith-agent--delegate .rn{stroke-dasharray:1 2;animation:pith-dg-rn 2.2s infinite}
+@keyframes pith-dg-rn{0%,10%{stroke-dashoffset:1;animation-timing-function:cubic-bezier(.3,.6,.3,1)}32%,88%{stroke-dashoffset:0;opacity:1}97%,100%{stroke-dashoffset:0;opacity:0}}
+.pith-agent--delegate .kp{transform-origin:37px 11.8px;animation:pith-dg-kp 2.2s infinite}
+@keyframes pith-dg-kp{0%,28%{transform:scale(0) rotate(-60deg);animation-timing-function:cubic-bezier(.34,1.56,.64,1)}48%,88%{transform:none;opacity:1}97%,100%{transform:none;opacity:0}}
+.pith-agent--delegate .kc{transform-origin:37px 11.8px;animation:pith-dg-kc 2.2s infinite}
+@keyframes pith-dg-kc{0%,42%{transform:scale(0)}52%{transform:scale(1.4)}60%,88%{transform:none;opacity:1}97%,100%{transform:none;opacity:0}}
 /* 改 Word：一行被划掉，珊瑚色的插入点在闪 */
 .pith-agent--word .strike{stroke-dasharray:1 2;animation:pith-ag-strike 1.6s infinite}
 @keyframes pith-ag-strike{0%,10%{stroke-dashoffset:1}40%,100%{stroke-dashoffset:0}}

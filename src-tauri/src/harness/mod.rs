@@ -35,7 +35,7 @@ use tools::{Toolbox, ToolOut};
 /// 状态行的一格
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Step {
-    /// Agent 图标（marks/agents/<id>）：think、search、read、write、lib、compute、ask、save、bg……
+    /// Agent 图标（marks/agents/<id>）：think、search、read、write、lib、compute、ask、save、bg、delegate……
     pub agent: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
