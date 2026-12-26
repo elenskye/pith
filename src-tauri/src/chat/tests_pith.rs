@@ -29,7 +29,7 @@ fn app(name: &str) -> (TempDir, AppState) {
 fn mcp_names(state: &AppState, client: Client) -> Vec<String> {
     let catalogs = Catalogs::new(state);
     let mut client = client;
-    let list = mcp::request(state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+    let list = mcp::request(state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None, None).unwrap();
     list["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
 }
 
@@ -111,7 +111,7 @@ fn the_request_and_mcp_carry_the_same_pith_tools_and_params() {
     let toolbox = Toolbox::for_chat(true).with_pith(run::pith_on(&state)).with_perms(&perms::load(&state)).with_all_loaded();
     let catalogs = Catalogs::new(&state);
     let mut client = Client::pith();
-    let list = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+    let list = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None, None).unwrap();
     let listed: Vec<&Value> = list["tools"].as_array().unwrap().iter().filter(|t| t["name"].as_str().unwrap().starts_with("pith_")).collect();
     for vision in [true, false] {
         let sent: Vec<_> = toolbox.specs_for(vision).into_iter().filter(|s| s.name.starts_with("pith_")).collect();
@@ -169,7 +169,7 @@ fn conversation_supplies_the_exact_model_to_studio_writes() {
     let inside = toolbox.specs();
     let mut client = Client::new("claude-ai");
     let catalogs = Catalogs::new(&state);
-    let list = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+    let list = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None, None).unwrap();
     for name in ["pith_save_note", "pith_merge_notes", "pith_save_chat", "pith_report_write"] {
         let schema = &inside.iter().find(|s| s.name == name).unwrap().input_schema;
         assert!(schema["properties"]["model"].is_null(), "{name}");

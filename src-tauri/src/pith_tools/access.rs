@@ -149,7 +149,7 @@ fn group_of(name: &str) -> usize {
     const CHAT: [&str; 6] = ["pith_save_chat", "pith_unsorted_chats", "pith_save_skill", "pith_skills", "chat_preset", "project_init"];
     match name {
         n if CHAT.contains(&n) => 1,
-        n if n.starts_with("pith_library_") || n == "pith_citation" => 2,
+        n if n.starts_with("pith_library_") || matches!(n, "pith_citation" | "pith_annotations") => 2,
         n if n.starts_with("pith_map_") => 3,
         n if n.starts_with("pith_report_") || n.starts_with("pith_format_") || n.starts_with("pith_deck") || n == "deck_draft" => 4,
         n if n.starts_with("pith_web_") => 5,

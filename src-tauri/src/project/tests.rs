@@ -366,6 +366,33 @@ impl crate::harness::tools::Env for InitEnv {
     }
 }
 
+/// `project_init` 平时在目录里，用了 `/init` 才预带；项目里的对话没有
+#[test]
+fn project_init_is_preloaded_only_after_init() {
+    use crate::chat::{run, store as chats};
+    use crate::harness::tools::Toolbox;
+    let w = world("proj-init-preload");
+    let conv = chats::create(&w.c, "话", NOW).unwrap();
+    let say = |text: &str, command: Option<&str>| {
+        let you = run::you_body(&w.c, &w.data, &chats::get(&w.c, &conv).unwrap(), text, "2026-12-26", command).unwrap();
+        chats::add_message(&w.c, &conv, "you", &you, NOW).unwrap();
+        let messages = chats::get(&w.c, &conv).unwrap().messages;
+        [false, true].map(|in_project| {
+            let mut tb = Toolbox::for_chat(in_project);
+            run::preload(&messages, &mut tb);
+            tb
+        })
+    };
+    let [plain, _] = say("帮我起个项目", None);
+    assert!(!plain.has("project_init") && plain.gathers("project_init"), "没用 /init：在目录里，要用先加载");
+    let [plain, project] = say("起一个项目", Some("init"));
+    assert!(plain.has("project_init") && !project.gathers("project_init"));
+    let spec = plain.specs().into_iter().find(|s| s.name == "project_init").unwrap();
+    assert!(spec.description.contains("ask_user"), "说明照原样：{}", spec.description);
+    let [plain, _] = say("就用默认的", None);
+    assert!(plain.has("project_init"), "后面几回接着带着");
+}
+
 /// `/init` 走一遍（开发版的模拟模型）：问题卡 → 站主答 → project_init 在默认位置写好骨架、这段对话属于它；项目里的对话没有这个工具
 #[test]
 fn init_command_runs_through_the_loop() {
@@ -385,14 +412,16 @@ fn init_command_runs_through_the_loop() {
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sink = |_e: harness::Event| {};
-    assert!(Toolbox::for_chat(false).has("project_init") && !Toolbox::for_chat(true).has("project_init"), "只在还没有项目的对话里给");
+    assert!(Toolbox::for_chat(false).gathers("project_init") && !Toolbox::for_chat(true).gathers("project_init"), "只在还没有项目的对话里给");
     let ask = |text: &str, command: Option<&str>| {
         let (toolbox, history) = {
             let c = env.c.lock().unwrap();
             let you = run::you_body(&c, &data, &chats::get(&c, &conv).unwrap(), text, "2026-12-03", command).unwrap();
             chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
             let conv = chats::get(&c, &conv).unwrap();
-            (Toolbox::for_chat(conv.project.is_some()), run::history(&conv))
+            let mut toolbox = Toolbox::for_chat(conv.project.is_some());
+            run::preload(&conv.messages, &mut toolbox);
+            (toolbox, run::history(&conv))
         };
         let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
         let o = harness::run(&ctx, &prompt::system_for(&instructions, &toolbox, &[], None), &toolbox, history, "chat");

@@ -2,7 +2,7 @@
 import { BookOpen, Calculator, FilePen, FileText, FileType, FolderSearch, Globe, Map, NotebookPen, Presentation, Pyramid, Save, Library, ListChecks, MessageCircleQuestionMark, Quote, Sheet, SlidersHorizontal, Sparkles, Terminal, Wrench, type LucideIcon } from "lucide-react";
 
 const TOOL_ICONS: [RegExp, LucideIcon][] = [
-  [/^(?:pith_)?library_|zotero|^pith_citation$/, Library],
+  [/^(?:pith_)?library_|zotero|^pith_(?:citation|annotations)$/, Library],
   [/^(?:kb_(?:search|read)|pith_(?:search|read|read_source|activate))$/, BookOpen],
   [/^pith_map_/, Map],
   [/^pith_lab_/, Pyramid],

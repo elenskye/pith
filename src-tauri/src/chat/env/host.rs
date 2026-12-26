@@ -21,6 +21,7 @@ impl ChatEnv<'_> {
             conversation: self.conversation.as_deref(),
             host: Some(&host),
             map,
+            stop: None,
         };
         crate::pith_tools::call(name, input, &ctx)
     }

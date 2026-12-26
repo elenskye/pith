@@ -1496,7 +1496,7 @@ fn mcp_recovers_and_indexes_without_watcher() {
     let call = |name, args| {
         let mut client = Client::new("Claude-AI");
         mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/call",
-            &json!({"name":name,"arguments":args}), None).unwrap()
+            &json!({"name":name,"arguments":args}), None, None).unwrap()
     };
     assert_eq!(call("pith_decks", json!({"deck":"新题名"}))["isError"], false);
     let hits = call("pith_search", json!({"q":"新题名","kinds":["deck"]}));

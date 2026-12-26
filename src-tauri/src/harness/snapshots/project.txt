@@ -1,6 +1,6 @@
 [
   {
-    "description": "按名加载工具，下一轮可调用；重复加载无副作用。\nPith\npith_save_skill：把做法存成完整技能\npith_activate：回答前按意思找脉里的旧积累\npith_merge_notes：合并讲同一件事的两篇笔记\npith_supersede：标明新笔记取代旧笔记\npith_unsorted_chats：找还没整理进笔记的对话\npith_map_read：列导图，或读一张画布和挂的材料\npith_map_edit：新建导图，或交回改好的画布\npith_map_patch：局部调导图的节点、关系和样式\npith_map_search：在导图挂的原文里找依据\npith_decks：列演示稿或看一份的状态\npith_deck_write：存演示稿大纲或设计说明\npith_deck_readback：读回站主改过的演示稿\npith_deck_publish：交草稿、丢草稿或导入新稿\npith_deck_style：查看或派生母版、存偏好\npith_report_write：写报告的 Markdown 章节稿\npith_report_typeset：章节写齐后按模板排出 Word\npith_report_check：核对报告里的数字、提交稿和基准\npith_report_bibtex：报告引用导出成 .bib\npith_report_fork：查重前另存提交稿\npith_report_round：拿到检测报告后开一轮\npith_report_readback：看站主在 Word 里改了报告什么\npith_report_templates：列报告模板或登记派生模板\npith_format_spec：提炼或管理学校排版规范\npith_format_plan：读论文段落，定排版计划\npith_format_apply：照核对过的计划排出论文副本\npith_web_paper：已知 DOI 等编号时查论文题录\npith_web_citations：查论文引用了谁、被谁引用\npith_web_paper_pdf：下 OpenAlex 存的开放全文\npith_web_crawl：从一个网址批量取站内正文\npith_web_map：列出网站内链接供挑选页面\npith_lab_read：列小实验，或读一个的代码和检查结果\npith_lab_write：新建或改一个能动手调的小实验\npith_library_update：改条目的题录字段\npith_library_tag：给文献加、去标签\npith_library_collect：建集合、调文献所属的集合\npith_library_merge：合并重复的条目\npith_library_trash：把文献移入回收站\npith_library_complete：联网补全缺的题录\npith_library_add：按 DOI、arXiv、ISBN、网址加文献\nPDF\npdf_info：核对页数、标题、作者、日期、加密权限\npdf_render：按原方向将指定页面画成 PNG 或 JPEG\npdf_ocr：借本机 Vision 识别扫描页印刷文字\npdf_outline：读内嵌书签，确定章节对应物理页\npdf_annotations：列出高亮、便签、绘图等标注及位置\npdf_fields：检查表单字段、当前值、选项和控件位置\npdf_objects：列出页面文字、图片、路径对象及编辑编号\npdf_edit：批量改页面、标注、目录、表单、元数据和对象\npdf_redact：永久涂黑，删掉底下的内容\npdf_searchable：为扫描页添加不可见文字层，使副本可搜索\npdf_compose_images：把照片、扫描图逐张合成页面\npdf_assemble：按顺序拼接多份文件的全部页面及目录链接\npdf_split：按指定顺序抽取页面生成新文件\npdf_mathpix_quote：本地预估选页识别价格和是否需要确认\npdf_mathpix：付费识别指定页的公式、表格及复杂排版\n网页\nweb_extract：从本地保存的网页原件提取正文、标题和日期\nWord\nword_outline：查看标题树、分节、表图、引用及样式全貌\nword_find：找词句所在段落编号、容器及上下文\nword_create：从 Markdown 或文档 JSON 新建带样式文稿\nword_edit：替换或增删指定段落文字，可保留修订记录\nword_format：按学校期刊整套规范排页面、样式、目录和三线表\nword_count：统计全文、摘要、关键词、文献及图表编号\nword_style：统一指定样式的字体段距及纸张页边距\nword_math：读取原生公式的 LaTeX、段落及编号\nword_math_edit：用 LaTeX 插入、替换、删除可编辑公式并改编号\nword_comment：新增、回复、删除批注或修改解决状态\nword_revise：按编号、作者或范围接受或拒绝已有修订\nword_clean：交稿前清理修订、批注、隐藏文字和元数据\nword_compare：比较任意两稿，把差异写成修订并列清单\nword_readback：对照 Pith 报告原样副本，读回用户文字和格式改动\nword_table：增删表格行列、改格子、新建或删除表格\nword_image：替换、插入或删除文档图片及图题\nword_note：添加脚注尾注，替换或删除现有注释\nword_fill：按占位符、重复区块或样板段填写模板\nword_ref：增删题注、书签，插交叉引用，管理超链接\nword_pages：借本机 Word 出页图并查看总页数、分页和版式\nword_update：借本机 Word 更新目录、页码、域\n文件\ntxt_info：查看格式、编码、行字数、书籍和字幕概况\ntxt_outline：列标题、书籍目录或小说章回及所在位置\ntxt_read：按行、章节、纸书页码或字幕条取原文\ntxt_find：按词句或正则定位文字、章节和字幕上下文\ntxt_edit：按原文替换几处文字，保留编码及换行\n表格\nexcel_outline：看工作表、表头、范围、图表和其他对象\nexcel_find：按词句找单元格，定位表名、地址和表头\nexcel_edit：改格子、增删行列、替换、排序、备注、链接\nexcel_create：从表名、行数据和公式新建工作簿\nexcel_format：设格子样式、行列尺寸、合并冻结、条件格式和验证筛选\nexcel_sheet：增删、改名、隐藏、复制工作表，管理定义名称\nexcel_chart：增改删各类图表、组合图、次坐标轴和图例\nexcel_image：在工作表插入、替换或删除图片\nexcel_table：管理结构化表格对象，创建或删除透视表\nexcel_calc：借本机 Excel 重算全表公式，列出错值和变化\nexcel_pages：借本机 Excel 出打印页图，核对分页和版式\nPPT\nppt_read：读演示文稿（含 .ppt、.key）的文字、表格、图表和批注\nppt_find：在演示文稿（含 .ppt、.key）里找词句，给出页和元素\nppt_template_info：看 PPT 模板的版式、占位符、配色字体和用途说明\nppt_create：照模板和逐页内容生成新的演示文稿\nppt_edit：改演示文稿的文字、备注，增删、调序、复制页，换版式\nppt_object：在演示文稿里加、改、换、删表格、图片、形状\nppt_chart：在演示文稿里加原生图表，改数据、图型和样子\nppt_pages：看演示文稿每页的样子，查装不下、出界、缺字体\nppt_readback：对照原样副本，读回用户在 PPT 里改了什么\n图片\nimage_info：查看图片尺寸、方向、格式和元数据\nimage_prep：转正、裁剪、缩放或转换图片格式\nimage_crop：按像素或比例看图片的局部细节\nimage_render_svg：把 SVG 按所需尺寸画成 PNG\nimage_ocr：在本机识别图片或指定区域的文字\nimage_find：识别并定位图片中的词句和上下文\n音频\naudio_info：查看录音或视频音轨及已有逐字稿\naudio_prep：裁时间段、转换音频或抽取视频音轨\naudio_read：分页读逐字稿、字幕或某个说话人的发言\naudio_find：在已有逐字稿或字幕中按词句找时间点\naudio_transcribe：在本机把录音转成逐字稿和字幕\naudio_transcribe_cloud：付费云端转写，或区分录音里的说话人",
+    "description": "按名加载工具，下一轮可调用；重复加载无副作用。\nPith\npith_save_skill：把做法存成完整技能\npith_activate：回答前按意思找脉里的旧积累\npith_merge_notes：合并讲同一件事的两篇笔记\npith_supersede：标明新笔记取代旧笔记\npith_unsorted_chats：找还没整理进笔记的对话\npith_map_read：列导图，或读一张画布和挂的材料\npith_map_edit：新建导图，或交回改好的画布\npith_map_patch：局部调导图的节点、关系和样式\npith_map_search：在导图挂的原文里找依据\npith_decks：列演示稿或看一份的状态\npith_deck_write：存演示稿大纲或设计说明\npith_deck_readback：读回站主改过的演示稿\npith_deck_publish：交草稿、丢草稿或导入新稿\npith_deck_style：查看或派生母版、存偏好\npith_report_write：写报告的 Markdown 章节稿\npith_report_typeset：章节写齐后按模板排出 Word\npith_report_check：核对报告里的数字、提交稿和基准\npith_report_bibtex：报告引用导出成 .bib\npith_report_fork：查重前另存提交稿\npith_report_round：拿到检测报告后开一轮\npith_report_readback：看站主在 Word 里改了报告什么\npith_report_templates：列报告模板或登记派生模板\npith_format_spec：提炼或管理学校排版规范\npith_format_plan：读论文段落，定排版计划\npith_format_apply：照核对过的计划排出论文副本\npith_annotations：读站主在阅读器里划的线、写的评论和条目笔记\npith_web_paper：已知 DOI 等编号时查论文题录\npith_web_citations：查论文引用了谁、被谁引用\npith_web_paper_pdf：下 OpenAlex 存的开放全文\npith_web_crawl：从一个网址批量取站内正文\npith_web_map：列出网站内链接供挑选页面\npith_lab_read：列小实验，或读一个的代码和检查结果\npith_lab_write：新建或改一个能动手调的小实验\npith_library_update：改条目的题录字段\npith_library_tag：给文献加、去标签\npith_library_collect：建集合、调文献所属的集合\npith_library_merge：合并重复的条目\npith_library_trash：把文献移入回收站\npith_library_complete：联网补全缺的题录\npith_library_add：按 DOI、arXiv、ISBN、网址加文献\nPDF\npdf_info：核对页数、标题、作者、日期、加密权限\npdf_render：按原方向将指定页面画成 PNG 或 JPEG\npdf_ocr：借本机 Vision 识别扫描页印刷文字\npdf_outline：读内嵌书签，确定章节对应物理页\npdf_annotations：列出高亮、便签、绘图等标注及位置\npdf_fields：检查表单字段、当前值、选项和控件位置\npdf_objects：列出页面文字、图片、路径对象及编辑编号\npdf_edit：批量改页面、标注、目录、表单、元数据和对象\npdf_redact：永久涂黑，删掉底下的内容\npdf_searchable：为扫描页添加不可见文字层，使副本可搜索\npdf_compose_images：把照片、扫描图逐张合成页面\npdf_assemble：按顺序拼接多份文件的全部页面及目录链接\npdf_split：按指定顺序抽取页面生成新文件\npdf_mathpix_quote：本地预估选页识别价格和是否需要确认\npdf_mathpix：付费识别指定页的公式、表格及复杂排版\n网页\nweb_extract：从本地保存的网页原件提取正文、标题和日期\nWord\nword_outline：查看标题树、分节、表图、引用及样式全貌\nword_find：找词句所在段落编号、容器及上下文\nword_create：从 Markdown 或文档 JSON 新建带样式文稿\nword_edit：替换或增删指定段落文字，可保留修订记录\nword_format：按学校期刊整套规范排页面、样式、目录和三线表\nword_count：统计全文、摘要、关键词、文献及图表编号\nword_style：统一指定样式的字体段距及纸张页边距\nword_math：读取原生公式的 LaTeX、段落及编号\nword_math_edit：用 LaTeX 插入、替换、删除可编辑公式并改编号\nword_comment：新增、回复、删除批注或修改解决状态\nword_revise：按编号、作者或范围接受或拒绝已有修订\nword_clean：交稿前清理修订、批注、隐藏文字和元数据\nword_compare：比较任意两稿，把差异写成修订并列清单\nword_readback：对照 Pith 报告原样副本，读回用户文字和格式改动\nword_table：增删表格行列、改格子、新建或删除表格\nword_image：替换、插入或删除文档图片及图题\nword_note：添加脚注尾注，替换或删除现有注释\nword_fill：按占位符、重复区块或样板段填写模板\nword_ref：增删题注、书签，插交叉引用，管理超链接\nword_pages：借本机 Word 出页图并查看总页数、分页和版式\nword_update：借本机 Word 更新目录、页码、域\n文件\ntxt_info：查看格式、编码、行字数、书籍和字幕概况\ntxt_outline：列标题、书籍目录或小说章回及所在位置\ntxt_read：按行、章节、纸书页码或字幕条取原文\ntxt_find：按词句或正则定位文字、章节和字幕上下文\ntxt_edit：按原文替换几处文字，保留编码及换行\n表格\nexcel_outline：看工作表、表头、范围、图表和其他对象\nexcel_read：按行或条件筛取格子、公式、表格和透视表数据\nexcel_find：按词句找单元格，定位表名、地址和表头\nexcel_edit：改格子、增删行列、替换、排序、备注、链接\nexcel_create：从表名、行数据和公式新建工作簿\nexcel_format：设格子样式、行列尺寸、合并冻结、条件格式和验证筛选\nexcel_sheet：增删、改名、隐藏、复制工作表，管理定义名称\nexcel_chart：增改删各类图表、组合图、次坐标轴和图例\nexcel_image：在工作表插入、替换或删除图片\nexcel_table：管理结构化表格对象，创建或删除透视表\nexcel_calc：借本机 Excel 重算全表公式，列出错值和变化\nexcel_pages：借本机 Excel 出打印页图，核对分页和版式\nPPT\nppt_read：读演示文稿（含 .ppt、.key）的文字、表格、图表和批注\nppt_find：在演示文稿（含 .ppt、.key）里找词句，给出页和元素\nppt_template_info：看 PPT 模板的版式、占位符、配色字体和用途说明\nppt_create：照模板和逐页内容生成新的演示文稿\nppt_edit：改演示文稿的文字、备注，增删、调序、复制页，换版式\nppt_object：在演示文稿里加、改、换、删表格、图片、形状\nppt_chart：在演示文稿里加原生图表，改数据、图型和样子\nppt_pages：看演示文稿每页的样子，查装不下、出界、缺字体\nppt_readback：对照原样副本，读回用户在 PPT 里改了什么\n图片\nimage_info：查看图片尺寸、方向、格式和元数据\nimage_prep：转正、裁剪、缩放或转换图片格式\nimage_crop：按像素或比例看图片的局部细节\nimage_render_svg：把 SVG 按所需尺寸画成 PNG\nimage_ocr：在本机识别图片或指定区域的文字\nimage_find：识别并定位图片中的词句和上下文\n音频\naudio_info：查看录音或视频音轨及已有逐字稿\naudio_prep：裁时间段、转换音频或抽取视频音轨\naudio_read：分页读逐字稿、字幕或某个说话人的发言\naudio_find：在已有逐字稿或字幕中按词句找时间点\naudio_transcribe：在本机把录音转成逐字稿和字幕\naudio_transcribe_cloud：付费云端转写，或区分录音里的说话人",
     "name": "load_tools",
     "parameters": {
       "properties": {
@@ -905,110 +905,6 @@
             "plain"
           ],
           "type": "string"
-        }
-      },
-      "required": [
-        "file"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "description": "按物理行号读一张表，或按条件（where）查大表；table 只读一个表格对象或透视表。表名、表头先用 excel_outline 看，找字用 excel_find。",
-    "name": "excel_read",
-    "parameters": {
-      "properties": {
-        "columns": {
-          "description": "只取这几列：\"A-E\"、\"A,C\" 或列名 \"金额,日期\"",
-          "type": "string"
-        },
-        "encoding": {
-          "description": "只对 CSV：强制的编码，如 gbk；不填自己认",
-          "type": "string"
-        },
-        "file": {
-          "description": "表格文件的路径",
-          "type": "string"
-        },
-        "header_row": {
-          "description": "表头是第几行；不写就猜",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "limit": {
-          "default": 200,
-          "description": "最多列几行",
-          "maximum": 1000,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "max_chars": {
-          "default": 20000,
-          "description": "最多几个字，截在行边上",
-          "minimum": 200,
-          "type": "integer"
-        },
-        "recalc": {
-          "default": false,
-          "description": "先借本机 Excel 重算，读算好的值",
-          "type": "boolean"
-        },
-        "rows": {
-          "description": "物理行号的范围，如 \"3-200\"、\"5\"、\"300-\"",
-          "type": "string"
-        },
-        "sheet": {
-          "description": "表名（不分大小写）；只有一张表时可不写",
-          "type": "string"
-        },
-        "table": {
-          "description": "表格对象或透视表的名字：只读它占的那块",
-          "type": "string"
-        },
-        "view": {
-          "default": "cells",
-          "description": "cells 带地址、写出公式；table 是只写值的 Markdown 表格",
-          "enum": [
-            "cells",
-            "table"
-          ],
-          "type": "string"
-        },
-        "where": {
-          "description": "几个条件，都要满足",
-          "items": {
-            "properties": {
-              "column": {
-                "description": "列名或列字母；不写是这一行的任何一格",
-                "type": "string"
-              },
-              "op": {
-                "description": "怎么比",
-                "enum": [
-                  "=",
-                  "!=",
-                  ">",
-                  ">=",
-                  "<",
-                  "<=",
-                  "contains",
-                  "empty",
-                  "not_empty"
-                ],
-                "type": "string"
-              },
-              "value": {
-                "description": "和什么比；empty、not_empty 不用写",
-                "type": "string"
-              }
-            },
-            "required": [
-              "op"
-            ],
-            "type": "object"
-          },
-          "maxItems": 10,
-          "type": "array"
         }
       },
       "required": [

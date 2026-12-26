@@ -343,7 +343,7 @@ fn ppt_mcp_readback_and_check() {
         let deck = if origin == Origin::Local { "本机稿" } else { "云端稿" };
         let call = |name: &str, args: Value| {
             let mut client = ctx.client.clone();
-            crate::pith_tools::mcp::request(&state, &catalogs, origin, &mut client, "tools/call", &json!({"name":name,"arguments":args}), None).unwrap()
+            crate::pith_tools::mcp::request(&state, &catalogs, origin, &mut client, "tools/call", &json!({"name":name,"arguments":args}), None, None).unwrap()
         };
         let draft = |r| format!("Decks/{deck}/草稿-r{r}.pptx");
         let edit = |file: &str, before, after| json!({"file":file,"edits":[{"action":"replace_text","expect":before,"text":after}]});

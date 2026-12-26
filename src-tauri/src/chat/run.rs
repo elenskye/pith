@@ -440,12 +440,7 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     let mut toolbox = Toolbox::for_chat(project.is_some())
         .with_pith(pith_on(&state))
         .with_perms(&super::perms::load(&state));
-    if !scope.attachments.is_empty() {
-        for m in &conv.messages {
-            toolbox.preload(&super::attach::tools(&refs::of_message(m)));
-            toolbox.restore(&super::evidence::turns_of(&m.body));
-        }
-    }
+    preload(&conv.messages, &mut toolbox);
     if project.is_none() {
         state.with_db(|c| preload_undo(c, conv_uid, &mut toolbox))?;
     }
@@ -461,6 +456,25 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     let (env, general, layer) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &project, &old, files, scope, &toolbox, main);
     let (outcome, system, specs, window) = run_harness(&state, conv_uid, view, cancel, resume, &conv, &old, model.as_ref(), main, &meter, &env, &toolbox, &instructions, &general, &layer)?;
     save_answer(&state, conv_uid, env, outcome, main, window, &system, &specs, &old)
+}
+
+/// 照消息的先后预带：附了文件的那几件引擎工具、用了 `/init` 的 `project_init`。
+/// 中间夹着模型自己加载过的，也照当时的先后补上：清单的顺序一变，缓存就断
+pub(crate) fn preload(messages: &[store::Message], toolbox: &mut Toolbox) {
+    let wants = |m: &store::Message| {
+        let mut out = super::attach::tools(&refs::of_message(m));
+        if m.body["command"] == "init" {
+            out.push("project_init".into());
+        }
+        out
+    };
+    if messages.iter().all(|m| wants(m).is_empty()) {
+        return;
+    }
+    for m in messages {
+        toolbox.preload(&wants(m));
+        toolbox.restore(&super::evidence::turns_of(&m.body));
+    }
 }
 
 /// 普通对话里有能撤的 Studio 改动：预带 `undo_round`（项目里它常驻）

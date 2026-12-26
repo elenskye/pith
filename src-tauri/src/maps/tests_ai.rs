@@ -375,7 +375,7 @@ fn outside_agents_can_hang_sources() {
     // 外部 MCP 的清单里有这个参数（pith_map_edit 外部默认给）
     let catalogs = crate::pith_tools::engine::Catalogs::new(&f.state);
     let mut client = Client::new("Claude-AI");
-    let list = crate::pith_tools::mcp::request(&f.state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+    let list = crate::pith_tools::mcp::request(&f.state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None, None).unwrap();
     let tools = list["tools"].as_array().unwrap();
     let edit = tools.iter().find(|t| t["name"] == "pith_map_edit").unwrap();
     assert_eq!(edit["inputSchema"]["properties"]["sources"]["type"], "array");

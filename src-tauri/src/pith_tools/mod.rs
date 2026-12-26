@@ -2,9 +2,11 @@
 //! 对话里调时 `Ctx` 带上对话的 uid 和 [`Host`]（联网用对话那份、排版认对话的文件编号和确认卡）；对话这边只做包装
 //! （页图、证据账、写工具的权限、花钱的卡），见 `harness::tools`。
 pub(crate) mod access;
+mod annotations;
 mod calls;
 pub(crate) mod engine;
 mod format;
+mod inflight;
 pub(crate) mod library;
 mod labs;
 mod library_write;
@@ -18,6 +20,8 @@ mod studio;
 pub(crate) use studio::source_entry;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_annotations;
 #[cfg(test)]
 mod tests_citation;
 mod web;
@@ -207,6 +211,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         library::item,
     ),
     (
+        "pith_annotations",
+        include_str!("specs/pith_annotations.json"),
+        annotations::list,
+    ),
+    (
         "pith_web_search",
         include_str!("specs/pith_web_search.json"),
         web::search,
@@ -329,18 +338,25 @@ pub(crate) struct Ctx<'a> {
     /// 对话那边交进来的（MCP 里没有）
     pub(crate) host: Option<&'a dyn Host>,
     pub(crate) map: Option<&'a crate::maps::ai::Scope<'a>>,
+    /// MCP 里这一次调用的取消标记（对话里看 `host`）
+    pub(crate) stop: Option<&'a AtomicBool>,
 }
 
 impl<'a> Ctx<'a> {
     /// MCP 里的一次调用：没有对话
     pub(crate) fn outside(state: &'a AppState, client: Client, origin: Origin) -> Self {
-        Self { state, client, origin, conversation: None, host: None, map: None }
+        Self { state, client, origin, conversation: None, host: None, map: None, stop: None }
     }
 
-    /// 停的标记：对话里是这一回的，MCP 里没有人点停
+    /// 停的标记：对话里是这一回的，MCP 里是客户端取消的
     fn cancel(&self) -> &AtomicBool {
         static NEVER: AtomicBool = AtomicBool::new(false);
-        self.host.map_or(&NEVER, |h| h.cancel())
+        self.host.map(|h| h.cancel()).or(self.stop).unwrap_or(&NEVER)
+    }
+
+    /// 写之前看一次。写成了就不再看：已经提交的不回滚，站主能撤
+    fn go_on(&self) -> Result<(), Failure> {
+        if self.cancel().load(std::sync::atomic::Ordering::Relaxed) { Err(Failure::Cancelled) } else { Ok(()) }
     }
 
     fn api_model(&self) -> Option<&str> {
@@ -511,6 +527,7 @@ pub(crate) struct ToolError {
 }
 
 enum Failure {
+    Cancelled,
     Stale,
     Invalid(String),
     Missing,
@@ -545,6 +562,17 @@ fn not_found() -> ToolError {
         message: "找不到这个 Pith 工具。".into(),
         hint: "请核对工具名。".into(),
         retry: false,
+        details: None,
+    }
+}
+
+/// 写之前就取消了的。哪个工具都可能，不在清单里声明
+fn cancelled() -> ToolError {
+    ToolError {
+        kind: "cancelled".into(),
+        message: "已取消。".into(),
+        hint: "什么都没写。".into(),
+        retry: true,
         details: None,
     }
 }
@@ -590,7 +618,10 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
         .find(|(tool, _, _)| *tool == name)
         .expect("工具有实现");
     prepared(spec, args, ctx.api_model())
-        .and_then(|args| handler(&args, ctx))
+        .and_then(|args| {
+            ctx.go_on()?;
+            handler(&args, ctx)
+        })
         .map_err(|error| tool_error(spec, error))
 }
 
@@ -624,6 +655,7 @@ fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
     let name = spec.name.as_str();
     {
         let (kind, detail, details) = match error {
+            Failure::Cancelled => return cancelled(),
             Failure::Stale => ("stale", None, None),
             Failure::Invalid(detail) => ("invalid_args", Some(detail), None),
             Failure::Missing => ("not_found", None, None),

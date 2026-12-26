@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use super::super::inflight::Inflight;
 use super::super::{Client, Origin, calls, engine, mcp};
 use super::oauth::{self, Ask, Auth};
 use super::{Saver, lock};
@@ -92,6 +93,8 @@ pub(super) struct Http {
     saver: Arc<Mutex<Saver>>,
     sessions: Mutex<VecDeque<(String, String)>>,
     catalogs: engine::Catalogs,
+    /// 各家正在办的调用（按授权、会话号、请求 id 认）
+    inflight: Inflight,
     host: Mutex<String>,
     port: u16,
     pub active: AtomicBool,
@@ -110,6 +113,7 @@ impl Http {
             saver,
             sessions: Mutex::default(),
             catalogs: engine::Catalogs::new(state),
+            inflight: Inflight::default(),
             host: Mutex::new(host),
             port,
             active: AtomicBool::new(true),
@@ -299,11 +303,16 @@ impl Http {
             _ => std::slice::from_ref(&parsed),
         };
         let readback = messages.iter().any(|m| m["method"] == "tools/call" && m["params"]["name"] == "pith_deck_readback");
+        // 一批里的先都登记上，排在后面的也取消得了
+        let running: Vec<_> = messages
+            .iter()
+            .map(|m| m.get("id").filter(|_| m["method"] == "tools/call").map(|id| self.inflight.enter(grant, session, id)))
+            .collect();
         // 无 id 的会话共享无状态分派，调用身份每次都取自令牌。
         let mut initialized = false;
         let mut responses = Vec::new();
         let mut rpc = Vec::new();
-        for message in messages {
+        for (message, running) in messages.iter().zip(&running) {
             let id = message
                 .get("id")
                 .filter(|id| id.is_string() || id.is_number() || id.is_null());
@@ -341,7 +350,12 @@ impl Http {
                         method,
                         params,
                         None,
+                        running.as_ref().map(|r| r.stop()),
                     );
+                    // 取消了的照规范不回话（整个请求只有它就回 202）；已经写成的算数
+                    if running.as_ref().is_some_and(|r| r.stopped()) {
+                        continue;
+                    }
                     responses.push(match result {
                         Ok(result) => {
                             initialized |= method == "initialize";
@@ -350,6 +364,7 @@ impl Http {
                         Err((code, text)) => mcp::error(id, code, &text),
                     });
                 }
+                (true, Some(mcp::CANCELLED), None) => self.inflight.cancel(grant, session, &message["params"]["requestId"]),
                 (true, Some(_), None) => {}
                 (true, None, Some(_))
                     if message.get("result").is_some() || message.get("error").is_some() => {}

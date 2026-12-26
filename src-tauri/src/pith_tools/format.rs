@@ -44,7 +44,8 @@ fn with_paths<R>(ctx: &Ctx<'_>, f: impl FnOnce(&PathCtx<'_>) -> R) -> R {
         }
         None => {
             let resolve = |raw: &str| resolve_studio_rel(&studio, raw);
-            f(&PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true, check_write: &|_| Ok(()), in_project: &|_| false })
+            let check_write = |_: &std::path::Path| ctx.go_on().map_err(|_| ToolErr::Rejected("已取消。".into()));
+            f(&PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true, check_write: &check_write, in_project: &|_| false })
         }
     }
 }

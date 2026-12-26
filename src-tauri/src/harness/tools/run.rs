@@ -320,6 +320,7 @@ fn pith_step(name: &str, input: &Value, data: &Value) -> (&'static str, String) 
         "pith_library_search" => ("lib", format!("在文献库里找「{}」：{} 条", short(&s("q"), 20), n("items"))),
         "pith_library_item" => ("lib", format!("看了条目 {}", input.get("id").and_then(Value::as_i64).unwrap_or_default())),
         "pith_citation" => ("lib", "取了题录".into()),
+        "pith_annotations" => ("lib", format!("看了标注：{} 条", data["total"].as_u64().unwrap_or_default())),
         "pith_web_search" => {
             let label = data["provider"].as_str().unwrap_or("联网");
             let count = data["count"].as_u64().unwrap_or_default();

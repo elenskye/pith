@@ -75,7 +75,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .filter(is_pith)
                 .count(),
             // 3.4.0 第 2 期：外部默认多 pith_library_item、pith_web_fetch、pith_web_find（搜和改文献库的默认关）
-            37
+            38
         );
         assert_eq!(
             request(&mut client, "tools/call", json!({"name":"pith_search","arguments":{"q":"抽样"}}))["result"]["isError"],
@@ -122,7 +122,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
         // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）、花钱的联网搜、改文献库的几个（3.4.0 第 2 期）
-        assert_eq!(tools.iter().filter(is_pith).count(), 37);
+        assert_eq!(tools.iter().filter(is_pith).count(), 38);
         let hidden = |name: &str| name == "pith_map_patch" || crate::pith_tools::spec(name).is_some_and(access::paid) || crate::pith_tools::LIBRARY_WRITES.contains(&name);
         assert!(!tools.iter().any(|t| hidden(t["name"].as_str().unwrap())));
         let shown = manifest().iter().filter(|s| !hidden(&s.name));
@@ -224,7 +224,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         gui.with_db(|c| {
             // pith_map_read 多调了一次：给 pith_map_edit 的样例取 rev
             let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = CASE tool WHEN 'pith_map_read' THEN 2 ELSE 1 END AND last_at IS NOT NULL";
-            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 37);
+            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 38);
             Ok(())
         }).unwrap();
 
@@ -288,7 +288,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         let list = request(&mut client, "tools/list", json!({}));
         let list = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.iter().filter(is_pith).count(), 36);
+        assert_eq!(list.iter().filter(is_pith).count(), 37);
         assert!(list.iter().all(|tool| tool["name"] != "pith_save_note"));
         let off = request(
             &mut client,
@@ -410,6 +410,7 @@ fn mcp_engine_respects_family_and_studio_and_writes_copies() {
             &mut client,
             method,
             &params,
+            None,
             None,
         )
         .unwrap()
@@ -707,7 +708,7 @@ fn paid_search_and_library_writes_are_off_by_default_on_both_entries() {
             .unwrap();
         let catalogs = engine::Catalogs::new(&state);
         let mut client = Client::new("Claude Desktop");
-        let mut send = |method: &str, params: Value| request(&state, &catalogs, origin, &mut client, method, &params, None).unwrap();
+        let mut send = |method: &str, params: Value| request(&state, &catalogs, origin, &mut client, method, &params, None, None).unwrap();
         send("initialize", json!({"clientInfo":{"name":"Claude Desktop"}}));
         let listed = |list: &Value, name: &str| list["tools"].as_array().unwrap().iter().any(|t| t["name"] == name);
         let calls = [
@@ -779,10 +780,123 @@ fn new_paid_web_tools_are_listed_for_pith_only_by_default() {
     for family in Family::ALL {
         let mut client = Client::new(family.slug());
         client.family = family;
-        let list = request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+        let list = request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None, None).unwrap();
         let tools = list["tools"].as_array().unwrap();
         for name in ["pith_web_paper", "pith_web_citations", "pith_web_paper_pdf", "pith_web_crawl", "pith_web_map"] {
             assert_eq!(tools.iter().any(|t| t["name"] == name), family == Family::Pith, "{family:?}: {name}");
         }
     }
+}
+
+/// 只在测试里有的两件：卡住，直到客户端取消（开始了就在数据目录里记一行）；出错退出
+pub(super) fn stuck(name: &str, ctx: &Ctx<'_>) -> Option<Value> {
+    match name {
+        "test_stuck" => {
+            let mut file = fs::OpenOptions::new().create(true).append(true).open(ctx.state.paths.root.join("stuck")).unwrap();
+            writeln!(file, "开始").unwrap();
+            let since = Instant::now();
+            while ctx.go_on().is_ok() {
+                assert!(since.elapsed() < Duration::from_secs(60), "没人取消");
+                thread::sleep(Duration::from_millis(5));
+            }
+            Some(tool_error("停了".into()))
+        }
+        "test_panic" => panic!("测试里故意的"),
+        _ => None,
+    }
+}
+
+/// 等第 n 次卡住开始
+pub(crate) fn wait_stuck(state: &AppState, n: usize) {
+    let since = Instant::now();
+    while fs::read_to_string(state.paths.root.join("stuck")).unwrap_or_default().lines().count() < n {
+        assert!(since.elapsed() < Duration::from_secs(60), "第 {n} 次没开始");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn cancelled_calls_stop_without_a_reply_and_the_rest_keep_their_order() {
+    let (_dir, gui) = fixture("mcp-cancel", Mode::Off);
+    let paths = gui.paths.clone();
+    let (input, mut client) = io::pipe().unwrap();
+    let (replies, output) = io::pipe().unwrap();
+    let (tx, rx) = mpsc::channel::<Value>();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            serve_at_interval(BufReader::new(input), Arc::new(Mutex::new(output)), || AppState::open_for_tools(paths.clone()), Duration::from_secs(60)).unwrap();
+        });
+        scope.spawn(move || {
+            for line in BufReader::new(replies).lines() {
+                tx.send(serde_json::from_str(&line.unwrap()).unwrap()).unwrap();
+            }
+        });
+        let receive = || rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        let mut say = |message: Value| writeln!(client, "{message}").unwrap();
+        let ask = |id: Value, method: &str, params: Value| json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let call = |id: Value, name: &str, args: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
+        let cancel = |id: Value| json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id,"reason":"不等了"}});
+        let note = json!({"claim":"取消了就不该有","body":"## 结论\n不该写。","confidence":"高","model":"claude-opus-5-5"});
+
+        say(ask(json!(0), "initialize", json!({"clientInfo":{"name":"claude-ai"}})));
+        assert_eq!(receive()["id"], 0);
+        // 数字 1 正卡着，字符串 "1" 和存笔记在后面排着；没有的 id 不影响别的
+        say(call(json!(1), "test_stuck", json!({})));
+        say(call(json!("1"), "test_stuck", json!({})));
+        say(call(json!("存"), "pith_save_note", note));
+        say(ask(json!(2), "ping", json!({})));
+        say(json!({"不是":"请求"}));
+        say(ask(json!(3), "ping", json!({})));
+        wait_stuck(&gui, 1);
+        say(cancel(json!(99)));
+        say(cancel(json!("存")));
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "前面的没办完，后面的不抢先");
+        say(cancel(json!(1)));
+        wait_stuck(&gui, 2);
+        say(cancel(json!("1")));
+        assert_eq!(receive()["id"], 2, "取消了的不回话");
+        assert_eq!(receive()["error"]["code"], -32600, "看不懂的也照先后回");
+        assert_eq!(receive()["id"], 3);
+        // 出错退出的照样回一句，后面的接着办
+        say(call(json!(4), "test_panic", json!({})));
+        let reply = receive();
+        assert_eq!((&reply["id"], &reply["error"]["code"]), (&json!(4), &json!(-32603)));
+        // 办完了才来的取消：什么都不动。输入结束时排着的办完再退
+        say(cancel(json!(4)));
+        say(ask(json!(5), "tools/list", json!({})));
+        say(ask(json!(6), "ping", json!({})));
+        drop(client);
+        assert!(receive()["result"]["tools"].is_array());
+        assert_eq!(receive()["id"], 6);
+        assert!(rx.recv_timeout(Duration::from_secs(60)).is_err(), "再没有别的回话");
+    });
+    assert!(fs::read_dir(gui.studio().notes()).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().contains("取消了")), "排队时取消的没写");
+    let log = fs::read_to_string(gui.paths.root.join("logs/mcp.jsonl")).unwrap();
+    let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let cancelled: Vec<_> = rows.iter().filter(|r| r["cancelled"] == true).map(|r| (r["tool"].as_str().unwrap(), r["ok"].as_bool().unwrap())).collect();
+    assert_eq!(cancelled, [("test_stuck", false), ("test_stuck", false), ("pith_save_note", false)]);
+    assert_eq!(rows.last().unwrap()["event"], "closed");
+    let counted: i64 = gui.with_db(|c| c.query_row("SELECT COUNT(*) FROM tool_calls WHERE tool = 'pith_save_note'", [], |r| r.get(0)).map_err(err)).unwrap();
+    assert_eq!(counted, 0, "没办的不算调过");
+}
+
+/// 写库、写 Studio 的工具：取消了就在写之前停下
+#[test]
+fn cancelled_writes_leave_everything_as_it_was() {
+    let (_dir, state) = fixture("mcp-cancel-write", Mode::Off);
+    example_data(&state);
+    let stop = AtomicBool::new(true);
+    let ctx = Ctx { stop: Some(&stop), ..Ctx::outside(&state, Client::new("Claude"), Origin::Local) };
+    let title = || state.with_db(|c| Ok(crate::library::item_get(c, 1)?.title)).unwrap();
+    let map = || fs::read_to_string(state.studio().root.join("Maps/读书/content.json")).unwrap();
+    let before = (title(), map());
+    for (name, args) in [
+        ("pith_library_update", json!({"changes":[{"id":1,"fields":{"title":"改了"}}]})),
+        ("pith_map_patch", json!({"map":"读书","ops":[{"op":"set","topic":"kid001","field":"folded","value":true}]})),
+    ] {
+        let args = spec(name).unwrap().examples.iter().find(|e| e.expect.error.is_none()).map_or(args, |e| e.args.clone());
+        let error = call(name, &args, &ctx).unwrap_err();
+        assert_eq!((error.kind.as_str(), error.message.as_str()), ("cancelled", "已取消。"), "{name}");
+    }
+    assert_eq!((title(), map()), before);
 }

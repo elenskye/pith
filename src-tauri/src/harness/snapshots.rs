@@ -30,6 +30,11 @@ fn tool_snapshots_and_budgets() {
     for name in ["txt_read", "txt_find", "pdf_read", "pdf_find", "word_read", "word_find", "excel_read", "excel_find"] {
         assert!(attached_specs.iter().any(|s| s["name"] == name), "{name}");
     }
+    assert!(!normal.has("excel_read") && normal.gathers("excel_read"), "读表格的按需加载");
+    let mut table = normal.clone();
+    let refs = [crate::chat::refs::Ref { kind: "file".into(), uid: String::new(), title: "a.xlsx".into(), path: Some("/tmp/a.xlsx".into()), image: None }];
+    table.preload(&crate::chat::attach::tools(&refs));
+    assert!(table.has("excel_read") && table.has("excel_find"), "附了表格就带上");
     let mut ppt = normal.clone();
     let refs = [crate::chat::refs::Ref { kind: "file".into(), uid: String::new(), title: "a.pptx".into(), path: Some("/tmp/a.pptx".into()), image: None }];
     ppt.preload(&crate::chat::attach::tools(&refs));
@@ -56,7 +61,7 @@ fn tool_snapshots_and_budgets() {
             for name in &tools {
                 assert_eq!(specs.iter().any(|s| s["name"] == *name), vision || name != "image_crop", "{name}");
             }
-            assert!(specs.iter().all(|s| s["name"] == "excel_read" || s["name"] == "load_tools" || weight(s) <= 500));
+            assert!(specs.iter().all(|s| s["name"] == "load_tools" || weight(s) <= 500));
         }
     }
     let project = Toolbox::for_chat_with(engine.clone(), true);
@@ -91,7 +96,7 @@ fn tool_snapshots_and_budgets() {
     let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
     let catalogs = Catalogs::new(&state);
     let mut client = Client::new("Claude");
-    let mcp = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+    let mcp = mcp::request(&state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None, None).unwrap();
     let outside = mcp["tools"].as_array().unwrap().iter().map(|s| json!({"name":s["name"],"description":s["description"],"parameters":s["inputSchema"]})).collect();
     let pith = crate::pith_tools::access::defaults(crate::pith_tools::Family::Pith);
     let saved = super::perms::Saved::new();
@@ -130,11 +135,9 @@ fn tool_snapshots_and_budgets() {
             if tools.len() > max_count || tokens > max_tokens {
                 errors.push(format!("{name} 超预算：{} / {tokens}", tools.len()));
             }
-            // 现存单件超预算的工具，新增工具不得进入豁免名单。
-            const EXEMPT: &[&str] = &["excel_read"];
             for t in &tools {
                 let n = t["name"].as_str().unwrap();
-                if n != "load_tools" && weight(t) > 500 && !EXEMPT.contains(&n) {
+                if n != "load_tools" && weight(t) > 500 {
                     errors.push(format!("{name}/{n} 单件超预算：{}", weight(t)));
                 }
             }
@@ -148,7 +151,7 @@ fn tool_snapshots_and_budgets() {
 #[test]
 fn all_pith_tools_have_summaries() {
     let specs = crate::pith_tools::manifest();
-    assert_eq!(specs.len(), 51);
+    assert_eq!(specs.len(), 52);
     for spec in specs {
         assert!(spec.summary.as_ref().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 30 && !s.contains('\n')), "{}", spec.name);
     }

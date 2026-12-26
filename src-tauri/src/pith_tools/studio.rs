@@ -504,6 +504,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             hashes: Default::default(),
         };
         log_id = Some(entry.id.clone());
+        ctx.go_on()?;
         notes::commit_files(
             &ctx.state.paths.root,
             &studio,

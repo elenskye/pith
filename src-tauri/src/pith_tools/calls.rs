@@ -64,8 +64,8 @@ pub(super) fn event(root: &Path, client: &Client, origin: Origin, what: &str, re
     append(root, Log::Calls, row.into());
 }
 
-/// 一次工具调用。`result` 是交给客户端的那份
-pub(super) fn call(root: &Path, client: &Client, origin: Origin, tool: &str, since: Instant, result: &Result<Value, (i32, String)>) {
+/// 一次工具调用。`result` 是交给客户端的那份；客户端取消了的另标 `cancelled`，`ok` 照实（办完了才收到取消的是 true）
+pub(super) fn call(root: &Path, client: &Client, origin: Origin, tool: &str, since: Instant, result: &Result<Value, (i32, String)>, cancelled: bool) {
     let reason = match result {
         Ok(result) if result["isError"] == true => result["content"][0]["text"].as_str().unwrap_or("出错"),
         Ok(_) => "",
@@ -74,6 +74,9 @@ pub(super) fn call(root: &Path, client: &Client, origin: Origin, tool: &str, sin
     let mut row = row(client, origin);
     row.insert("tool".into(), short(tool).into());
     row.insert("ok".into(), reason.is_empty().into());
+    if cancelled {
+        row.insert("cancelled".into(), true.into());
+    }
     if !reason.is_empty() {
         row.insert("reason".into(), short(reason).into());
     }
@@ -105,7 +108,7 @@ mod tests {
         let dir = temp_dir("mcp-log");
         let client = Client::new("codex-mcp-client");
         let failed = Ok(json!({ "isError": true, "content": [{ "type": "text", "text": "长\n".repeat(REASON) }] }));
-        call(&dir, &client, Origin::Local, "pith_save_note", Instant::now(), &failed);
+        call(&dir, &client, Origin::Local, "pith_save_note", Instant::now(), &failed, false);
         let path = dir.join("logs/mcp.jsonl");
         let first: Value = serde_json::from_str(fs::read_to_string(&path).unwrap().trim()).unwrap();
         assert_eq!((&first["family"], &first["from"], &first["ok"]), (&json!("chatgpt"), &json!("local"), &json!(false)));

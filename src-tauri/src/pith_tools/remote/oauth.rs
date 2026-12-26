@@ -578,6 +578,16 @@ impl Auth {
         json!({ "access_token": access, "token_type": "Bearer", "expires_in": ACCESS_LIFE.as_secs(), "refresh_token": refresh })
     }
 
+    /// 直接给一家授权，交回令牌
+    #[cfg(test)]
+    pub(super) fn trust(&mut self, id: &str, name: &str) -> String {
+        self.saved.grants.push(Grant {
+            id: id.into(), client_id: id.into(), name: name.into(), family: Family::Claude,
+            refresh: String::new(), prev: String::new(), at: now(), used: now(),
+        });
+        self.issue(id.into(), String::new())["access_token"].as_str().unwrap().into()
+    }
+
     pub(super) fn check(&mut self, token: &str) -> Option<(String, ToolClient)> {
         let a = self.access.get(&hash(token))?;
         let g = self.saved.grants.iter_mut().find(|g| g.id == a.grant)?;

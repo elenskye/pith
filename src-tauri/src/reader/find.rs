@@ -13,8 +13,8 @@ use engine_pdf::{Cancel, Document};
 /// 上一次还在查的：新的一次来了就停掉它
 static RUNNING: Mutex<Option<Cancel>> = Mutex::new(None);
 
-/// 宽松地折一下：小写、去掉空白和常见标点（只用来挑扫描页，真正的比较在引擎里）
-fn fold(s: &str) -> String {
+/// 宽松地折一下：小写、去掉空白和常见标点（挑扫描页、筛标注用；PDF 里的查找，真正的比较在引擎里）
+pub(crate) fn fold(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 

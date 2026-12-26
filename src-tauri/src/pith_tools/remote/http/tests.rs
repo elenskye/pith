@@ -420,3 +420,56 @@ fn http_pair_list_write_refresh_and_disconnect() {
         thread.join().unwrap();
     }
 }
+
+/// 云端的取消按（授权, 会话号, id）认：别的授权取消不了，没带会话号又分不清时不动
+#[test]
+fn cancel_reaches_only_the_call_it_names() {
+    use crate::pith_tools::mcp::tests::wait_stuck;
+    let (_dir, state) = fixture("remote-cancel", Mode::Off);
+    let mut auth = Auth::new(oauth::Saved::default(), false);
+    let tokens = [auth.trust("甲", "claude-ai"), auth.trust("乙", "claude-ai")];
+    let http = Http::new(&state, auth, Arc::default(), HOST.into(), 1);
+    let post = |who: usize, session: Option<&str>, body: Value| {
+        let mut headers = vec![("Host".to_string(), HOST.to_string()), ("Authorization".into(), format!("Bearer {}", tokens[who]))];
+        headers.extend(session.map(|s| (SESSION.to_string(), s.to_string())));
+        http.route(&state, &Req { method: "POST".into(), url: "/mcp".into(), headers, body: body.to_string().into_bytes() }, "https://x").unwrap()
+    };
+    let hello = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}});
+    let session = || post(0, None, hello.clone()).headers.iter().find(|(k, _)| *k == SESSION).unwrap().1.clone();
+    let (one, two) = (session(), session());
+    let call = |id: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"test_stuck","arguments":{}}});
+    let cancel = |id: Value| json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+    std::thread::scope(|scope| {
+        let start = |session: Option<&str>, id: Value, n: usize| {
+            let (session, body) = (session.map(str::to_string), call(id));
+            let post = &post;
+            let running = scope.spawn(move || post(0, session.as_deref(), body));
+            wait_stuck(&state, n);
+            running
+        };
+        let first = start(Some(&one), json!(1), 1);
+        let second = start(Some(&two), json!(1), 2);
+        let third = start(None, json!("1"), 3);
+        assert_eq!(post(1, None, cancel(json!("1"))).status, 202);
+        post(0, None, cancel(json!(1)));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!first.is_finished() && !second.is_finished() && !third.is_finished(), "别家的、分不清的都不动");
+        post(0, Some(&two), cancel(json!(1)));
+        let reply = second.join().unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (202, ""), "取消了的不回话");
+        assert!(!first.is_finished() && !third.is_finished());
+        // 只剩一处了，不带会话号也认得出
+        post(0, None, cancel(json!(1)));
+        assert_eq!(first.join().unwrap().status, 202);
+        // 一批里：取消了的没有回话，别的照回
+        let batch = scope.spawn(|| post(0, Some(&one), json!([call(json!(7)), call(json!(8)), {"jsonrpc":"2.0","id":9,"method":"ping"}])));
+        wait_stuck(&state, 4);
+        post(0, Some(&one), cancel(json!(8)));
+        post(0, Some(&one), cancel(json!(7)));
+        let replies: Value = serde_json::from_str(&batch.join().unwrap().body).unwrap();
+        assert_eq!(replies, json!([{"jsonrpc":"2.0","id":9,"result":{}}]));
+        post(0, None, cancel(json!("1")));
+        assert_eq!(third.join().unwrap().status, 202);
+    });
+    assert_eq!(std::fs::read_to_string(state.paths.root.join("stuck")).unwrap().lines().count(), 4, "排着时就取消的没开始");
+}

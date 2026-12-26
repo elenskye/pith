@@ -28,6 +28,7 @@ fn write(tool: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if plan.items.is_empty() {
         return Ok(Out { text: "不用改：要的样子已经是这样了。".into(), data: json!({ "changed": 0, "items": [], "undo": "无改动" }) });
     }
+    ctx.go_on()?;
     let applied = changes::apply(&doer, &plan, &[]).map_err(Failure::Rejected)?;
     // 真做了的那几项：卡出来以后又改过、跳过的不报
     let items: Vec<Value> = applied

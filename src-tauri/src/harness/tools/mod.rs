@@ -84,7 +84,7 @@ pub const CORE_PITH: [&str; 11] = [
     "pith_library_item", "pith_citation", "pith_skills", "pith_web_search",
     "pith_web_fetch", "pith_web_find", "pith_save_note",
 ];
-const CORE_ENGINE: [&str; 4] = ["pdf_read", "pdf_find", "word_read", "excel_read"];
+const CORE_ENGINE: [&str; 3] = ["pdf_read", "pdf_find", "word_read"];
 
 /// 导图 AI 小窗能用的 Pith 自有工具（站主 12-16 定）：导图的四件、读挂的原文、联网搜索（花钱）、笔记只读、读技能
 pub const MAP_TOOLS: [&str; 9] = [
@@ -114,12 +114,15 @@ pub const READER_TOOLS: [&str; 7] = [
 /// 小窗按需给的联网工具；PDF 全文依赖原文快照及续读编号。
 pub(crate) const ASIDE_WEB_TOOLS: [&str; 4] = ["pith_web_paper", "pith_web_citations", "pith_web_crawl", "pith_web_map"];
 
-/// 普通对话里按需给的对话工具（项目里常驻）：目录行和给模型的说明
-const ON_DEMAND: [(&str, &str, &str); 1] = [(
-    "undo_round",
-    "站主要撤销上一回写进 Studio 的改动时用",
-    "撤销这段对话里最近一回经 Pith 工具和演示草稿写进 Studio 的改动（站主说「撤销这一回」「改回去」时用）。",
-)];
+/// 普通对话里按需给的对话工具：目录行，和换掉原说明的那一段（不写就照原样）。`undo_round` 在项目里常驻，`project_init` 项目里不给
+const ON_DEMAND: [(&str, &str, Option<&str>); 2] = [
+    (
+        "undo_round",
+        "站主要撤销上一回写进 Studio 的改动时用",
+        Some("撤销这段对话里最近一回经 Pith 工具和演示草稿写进 Studio 的改动（站主说「撤销这一回」「改回去」时用）。"),
+    ),
+    ("project_init", "起一个项目，或把已有的文件夹挂成项目时用", None),
+];
 
 /// 按需加载目录里的一项：分组、名字、目录行
 struct Entry<'a> {
@@ -403,7 +406,7 @@ impl Toolbox {
                         let lines: Vec<String> = directory.iter().filter(|e| e.group == group).map(|e| format!("{}：{}", e.name, e.line)).collect();
                         description.push_str(&format!("\n{title}\n{}", lines.join("\n")));
                     }
-                } else if !self.project && let Some((.., brief)) = ON_DEMAND.iter().find(|(n, ..)| *n == name) {
+                } else if !self.project && let Some((.., Some(brief))) = ON_DEMAND.iter().find(|(n, ..)| *n == name) {
                     description = brief.to_string();
                 }
                 return ToolSpec { name, description, input_schema: (t.schema)() };

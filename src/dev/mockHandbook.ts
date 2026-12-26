@@ -47,6 +47,7 @@ const PITH_TOOLS = [
   ["pith_format_plan", "排版计划", 0],
   ["pith_format_apply", "应用排版", 0],
   ["pith_library_item", "看条目", 0],
+  ["pith_annotations", "看标注", 0],
   ["pith_web_search", "联网搜", 0],
   ["pith_web_fetch", "取网页", 0],
   ["pith_web_find", "在网页里找", 0],
@@ -94,7 +95,7 @@ const GROUPS = ["脉", "对话和技能", "文献库", "导图", "报告和排�
 const CHAT_GROUP = ["pith_save_chat", "pith_unsorted_chats", "pith_save_skill", "pith_skills", "chat_preset", "project_init"];
 const groupOf = (name: string) =>
   CHAT_GROUP.includes(name) ? 1
-  : name.startsWith("pith_library_") || name === "pith_citation" ? 2
+  : name.startsWith("pith_library_") || name === "pith_citation" || name === "pith_annotations" ? 2
   : name.startsWith("pith_map_") ? 3
   : name.startsWith("pith_report_") || name.startsWith("pith_format_") || name.startsWith("pith_deck") || name === "deck_draft" ? 4
   : name.startsWith("pith_web_") ? 5

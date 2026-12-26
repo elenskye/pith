@@ -1,0 +1,200 @@
+{
+  "name": "pith_annotations",
+  "title": "看标注",
+  "summary": "读站主在阅读器里划的线、写的评论和条目笔记",
+  "description": "按文献读站主在 Pith 阅读器里做的标注：划线的原话、评论、颜色、标签、页码，按页排好。站主说「我划的线」「我的批注」「照我标的写」时用。ids 写条目号，或用 pdfs 写 PDF-12；能按颜色、标签、种类、词筛。PDF 文件里自带的标注用 pdf_annotations。",
+  "details": "条目笔记（多是 Zotero 导入的）默认只说有几条，notes=true 才给全文。手绘、框图、形状没有文字，写明在哪一页，用 pdf_render 看。一次给不完时带 next_offset。回收站里的不给。标签给几个时对上一个就算；颜色、种类同样；几种条件一起给时都要满足。颜色、种类只筛标注，不筛条目笔记。引用键用 pith_citation 取。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "ids": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "description": "条目号，pith_library_search 给的"
+      },
+      "pdfs": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string"
+        },
+        "description": "只看某几份 PDF，如 PDF-12"
+      },
+      "colors": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "黄",
+            "红",
+            "绿",
+            "蓝",
+            "紫",
+            "品红",
+            "橙",
+            "灰"
+          ]
+        },
+        "description": "只要这几种颜色"
+      },
+      "tags": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "只要带这几个标签的"
+      },
+      "kinds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "highlight",
+            "underline",
+            "strikeout",
+            "note",
+            "image",
+            "ink",
+            "text",
+            "shape"
+          ]
+        },
+        "description": "只要这几种：高亮、下划线、删除线、便签、区域、手绘、文本框、形状"
+      },
+      "q": {
+        "type": "string",
+        "description": "原话或评论里有这个词的"
+      },
+      "notes": {
+        "type": "boolean",
+        "default": false,
+        "description": "条目笔记一起给"
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 0,
+        "description": "接着读：上次交回的 next_offset"
+      }
+    }
+  },
+  "result": "按文献、按页排好的 Markdown。total 是合条件的标注（和条目笔记）一共几条，missing 是找不到的，没给完时有 next_offset。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "total": {
+        "type": "integer"
+      },
+      "missing": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "next_offset": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "total",
+      "missing"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "文献库里没有这些条目或 PDF。",
+      "hint": "用 pith_library_search 找条目号，pith_library_item 看 PDF 编号。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "ids": [
+          1
+        ]
+      },
+      "expect": {
+        "contains": "抽样框覆盖不全",
+        "data": {
+          "total": 2
+        }
+      }
+    },
+    {
+      "args": {
+        "pdfs": [
+          "PDF-1"
+        ],
+        "colors": [
+          "红"
+        ]
+      },
+      "expect": {
+        "contains": "没有文字",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "ids": [
+          1
+        ],
+        "notes": true,
+        "q": "访员"
+      },
+      "expect": {
+        "contains": "访员培训",
+        "data": {
+          "total": 1
+        }
+      }
+    },
+    {
+      "args": {
+        "ids": [
+          999
+        ]
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    },
+    {
+      "args": {},
+      "expect": {
+        "error": "invalid_args"
+      }
+    }
+  ]
+}

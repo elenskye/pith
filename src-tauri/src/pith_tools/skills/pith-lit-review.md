@@ -38,6 +38,7 @@ icon: bookmark
 - 先用 `pith_library_item` 按条目号拿 `pdfs`。
 - 有 PDF 的用 `pdf_read`、`pdf_find` 或 `pith_read_source` 读，至少读到问题、数据、方法、主要结果、局限这几处。
 - 没有 PDF 的：开放获取的网址用 `pith_web_fetch` 取；还取不到就请站主把 PDF 拖进文献库。
+- 站主说「照我划的线写」、或者已经读过划过的，先用 `pith_annotations` 按条目号读这些标注和笔记（`notes=true`）：划线的原话带页码，评论是站主自己的看法，别当成作者的话。
 - 引原文先核对，记下页码（PDF 写物理页，印刷页不同的两个都记）或段落号。
 
 ## 文献对比表

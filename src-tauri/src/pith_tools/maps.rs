@@ -249,6 +249,7 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         Some(current) => strip_new_w(md, &w_refs(&current.markdown)),
         None => (md.to_string(), Vec::new()),
     };
+    ctx.go_on()?;
     let (c, attached, log_id) = agent::edit_attaching(data, &studio, target, &md, &keys, who).map_err(wrap)?;
     let text = if log_id.is_none() {
         format!("导图「{name}」第 {n} 张画布没有改动{}", dropped_note(&removed))
@@ -275,6 +276,7 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         let known = w_refs(&current.markdown);
         ops.iter_mut().for_each(|op| strip_new_w_ops(op, &known, &mut removed));
     }
+    ctx.go_on()?;
     let log_id = agent::patch(
         &ctx.state.paths.root,
         &ctx.state.studio(),

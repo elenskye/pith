@@ -39,7 +39,7 @@ pub(super) fn online(state: &AppState) {
     state.with_db(|c| crate::metadata::put_setting(c, "metadata.enabled", Some("1"))).unwrap();
 }
 
-fn context(state: &AppState) -> Ctx<'_> {
+pub(super) fn context(state: &AppState) -> Ctx<'_> {
     Ctx::outside(state, Client::new("Claude-AI"), Origin::Local)
 }
 
@@ -339,6 +339,15 @@ pub(super) fn example_data(state: &AppState) {
                 .unwrap(),
             )?;
             crate::search::update(c, &docs)?;
+            // 看标注的样例：一份 PDF 上一条高亮、一条手绘，加一条条目笔记
+            c.execute_batch(&format!(
+                r##"INSERT INTO files (sha256, size, ext, created_at) VALUES ('5a', 1, 'pdf', '{NOW}');
+                INSERT INTO attachments (id, uid, item_id, kind, sha256, status, title, content_type, created_at, updated_at) VALUES (1, 'att-1', 1, 'stored', '5a', 'ok', '抽样手册.pdf', 'application/pdf', '{NOW}', '{NOW}');
+                INSERT INTO annotations (uid, attachment_id, kind, page_index, page_label, position, sort_key, text, comment, color, created_at, updated_at) VALUES
+                  ('an-1', 1, 'highlight', 6, '3', '{{"pageIndex":6,"rects":[[1,1,2,2]]}}', '00006|000001|00010', '抽样框覆盖不全。', '和试访对得上', '#ffd400', '{NOW}', '{NOW}'),
+                  ('an-2', 1, 'ink', 8, '5', '{{"pageIndex":8,"paths":[[1,1,2,2]]}}', '00008|000000|00010', NULL, NULL, '#ff6666', '{NOW}', '{NOW}');
+                INSERT INTO notes (uid, item_id, title, html, created_at, updated_at) VALUES ('no-1', 1, '读后', '<h1>读后</h1><p>访员培训 &amp; 试访都要写进方法。</p>', '{NOW}', '{NOW}');"##
+            )).map_err(crate::common::err)?;
             let material = store::material_add(
                 c,
                 &store::Material {

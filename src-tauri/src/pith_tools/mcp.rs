@@ -4,7 +4,9 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,10 +14,12 @@ use std::time::{Duration, Instant};
 use engine_core::tool::Detail;
 use serde_json::{Value, json};
 
+use super::inflight::{Inflight, Running};
 use super::{Client, Ctx, Family, Origin, access, call, calls, engine, spec};
 use crate::{AppState, Studio, common::err, paths};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub(super) const CANCELLED: &str = "notifications/cancelled";
 const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_chat、pith_save_skill 把笔记、对话摘要和技能存进 Studio；写法在各工具的说明里，整理脉、Scripts 的规矩用 pith_skills 读。存笔记后看返回的 similar，是同一件事就合并（pith_merge_notes），推翻旧的就标取代（pith_supersede）。存的时候没收到结果，用同样的内容再存一次，存过的会认回，不会重复。引原文先用 pith_read_source 核对，带上 P 号、页码和段落号。";
 
 pub(crate) fn instructions() -> String {
@@ -163,58 +167,123 @@ fn serve_at_interval<R: BufRead, W: Write + Send>(
             }
         }
 
-        let mut client = Client::new("");
-        for line in input.split(b'\n') {
-            let Ok(message) = serde_json::from_slice::<Value>(&line?) else {
-                send(&output, &error(&Value::Null, -32700, "JSON 格式有误。"))?;
-                continue;
-            };
-            let id = message
-                .get("id")
-                .filter(|id| id.is_string() || id.is_number() || id.is_null());
-            let method = message["method"]
-                .as_str()
-                .filter(|_| message["jsonrpc"] == "2.0");
-            let Some(method) = method.filter(|_| id.is_some() || message.get("id").is_none())
-            else {
-                send(
-                    &output,
-                    &error(id.unwrap_or(&Value::Null), -32600, "JSON-RPC 请求有误。"),
-                )?;
-                continue;
-            };
-            let Some(id) = id else { continue };
-            let mut listing =
-                matches!(method, "tools/list" | "initialize").then(|| listed.lock().unwrap());
-            let response = match &state {
-                Ok(state) => request(
-                    state,
-                    catalogs.as_ref().unwrap(),
-                    Origin::Local,
-                    &mut client,
-                    method,
-                    &message["params"],
-                    listing.as_deref_mut(),
-                ),
-                Err(e) => Err((-32000, e.clone())),
-            };
-            let reply = match response {
-                Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
-                Err((code, message)) => error(id, code, &message),
-            };
-            if let Err(e) = send(&output, &reply) {
-                if let Ok(state) = &state {
-                    calls::event(&state.paths.root, &client, Origin::Local, "reply_lost", Some(&format!("{method}：{e}")));
-                }
-                return Err(e);
-            }
-        }
-        if let Ok(state) = &state {
+        // 读和办分在两个线程：办着一件的时候还收得到取消。回话全由办的那个线程按来的先后发
+        let table = Inflight::default();
+        let (jobs, queue) = mpsc::channel::<Job>();
+        let (state, catalogs, listed) = (&state, catalogs.as_ref(), &listed);
+        let worker = {
+            let output = output.clone();
+            thread::Builder::new().name("pith-mcp-calls".into()).spawn_scoped(scope, move || {
+                work(queue, &output, state, catalogs, listed)
+            })?
+        };
+        let read = read(input, &jobs, &table);
+        // 输入完了，排着的照样办完
+        drop(jobs);
+        let worked = worker.join().unwrap_or_else(|_| Err(io::Error::other("办事的线程出错退出了")));
+        drop(stop);
+        let client = worked?;
+        read?;
+        if let Ok(state) = state {
             calls::event(&state.paths.root, &client, Origin::Local, "closed", None);
         }
-        drop(stop);
         Ok(())
     })
+}
+
+enum Job {
+    /// 不用办、直接回的（看不懂的请求）
+    Reply(Value),
+    Call { id: Value, method: String, params: Value, running: Option<Running> },
+}
+
+/// 逐行读到输入结束。办的那边已经退了（回话送不出去）就不读了
+fn read(input: impl BufRead, jobs: &mpsc::Sender<Job>, table: &Inflight) -> io::Result<()> {
+    for line in input.split(b'\n') {
+        let line = line?;
+        let Some(job) = job(&line, table) else { continue };
+        if jobs.send(job).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// 一行消息变成一件要办的；通知不排队，取消当场照做
+fn job(line: &[u8], table: &Inflight) -> Option<Job> {
+    let Ok(mut message) = serde_json::from_slice::<Value>(line) else {
+        return Some(Job::Reply(error(&Value::Null, -32700, "JSON 格式有误。")));
+    };
+    let id = message
+        .get("id")
+        .filter(|id| id.is_string() || id.is_number() || id.is_null())
+        .cloned();
+    let method = message["method"]
+        .as_str()
+        .filter(|_| message["jsonrpc"] == "2.0")
+        .filter(|_| id.is_some() || message.get("id").is_none())
+        .map(str::to_string);
+    let Some(method) = method else {
+        return Some(Job::Reply(error(&id.unwrap_or(Value::Null), -32600, "JSON-RPC 请求有误。")));
+    };
+    let Some(id) = id else {
+        if method == CANCELLED {
+            table.cancel("", None, &message["params"]["requestId"]);
+        }
+        return None;
+    };
+    // 只有调工具的能取消：连接（initialize）照规范不许，别的都是一眨眼的事
+    let running = (method == "tools/call").then(|| table.enter("", None, &id));
+    Some(Job::Call { id, method, params: message["params"].take(), running })
+}
+
+/// 按来的先后一件件办、回话。交回认出来的客户端
+fn work<W: Write>(
+    queue: mpsc::Receiver<Job>,
+    output: &Mutex<W>,
+    state: &Result<AppState, String>,
+    catalogs: Option<&engine::Catalogs>,
+    listed: &Mutex<Listed>,
+) -> io::Result<Client> {
+    let mut client = Client::new("");
+    for job in queue {
+        let (id, method, params, running) = match job {
+            Job::Reply(reply) => {
+                send(output, &reply)?;
+                continue;
+            }
+            Job::Call { id, method, params, running } => (id, method, params, running),
+        };
+        let mut listing =
+            matches!(method.as_str(), "tools/list" | "initialize").then(|| listed.lock().unwrap());
+        let response = match (state, catalogs) {
+            (Ok(state), Some(catalogs)) => {
+                let stop = running.as_ref().map(Running::stop);
+                let done = catch_unwind(AssertUnwindSafe(|| {
+                    request(state, catalogs, Origin::Local, &mut client, &method, &params, listing.as_deref_mut(), stop)
+                }));
+                // 出错退出的不回话，客户端会一直等
+                done.unwrap_or_else(|_| Err((-32603, "Pith 内部出错。".into())))
+            }
+            (Err(e), _) => Err((-32000, e.clone())),
+            (Ok(_), None) => Err((-32603, "Pith 内部出错。".into())),
+        };
+        // 取消了的照规范不再回话；已经写成的算数
+        if running.is_some_and(|r| r.stopped()) {
+            continue;
+        }
+        let reply = match response {
+            Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+            Err((code, message)) => error(&id, code, &message),
+        };
+        if let Err(e) = send(output, &reply) {
+            if let Ok(state) = state {
+                calls::event(&state.paths.root, &client, Origin::Local, "reply_lost", Some(&format!("{method}：{e}")));
+            }
+            return Err(e);
+        }
+    }
+    Ok(client)
 }
 
 fn send<W: Write>(output: &Mutex<W>, value: &Value) -> io::Result<()> {
@@ -228,7 +297,8 @@ pub(super) fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-/// 两个入口共用：办一件，连上和工具调用记进日志
+/// 两个入口共用：办一件，连上和工具调用记进日志。`stop` 是客户端的取消标记
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn request(
     state: &AppState,
     catalogs: &engine::Catalogs,
@@ -237,18 +307,20 @@ pub(crate) fn request(
     method: &str,
     params: &Value,
     listed: Option<&mut Listed>,
+    stop: Option<&AtomicBool>,
 ) -> Result<Value, (i32, String)> {
     let since = Instant::now();
-    let result = answer(state, catalogs, origin, client, method, params, listed);
+    let result = answer(state, catalogs, origin, client, method, params, listed, stop);
     let root = &state.paths.root;
     match method {
-        "tools/call" => calls::call(root, client, origin, params["name"].as_str().unwrap_or("?"), since, &result),
+        "tools/call" => calls::call(root, client, origin, params["name"].as_str().unwrap_or("?"), since, &result, stop.is_some_and(|s| s.load(Ordering::Relaxed))),
         "initialize" => calls::event(root, client, origin, "connected", result.as_ref().err().map(|(_, e)| e.as_str())),
         _ => {}
     }
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn answer(
     state: &AppState,
     catalogs: &engine::Catalogs,
@@ -257,6 +329,7 @@ fn answer(
     method: &str,
     params: &Value,
     listed: Option<&mut Listed>,
+    stop: Option<&AtomicBool>,
 ) -> Result<Value, (i32, String)> {
     let db_error = |e| (-32000, e);
     match method {
@@ -289,7 +362,7 @@ fn answer(
                 "instructions": instructions()
             }))
         }
-        "notifications/initialized" | "notifications/cancelled" | "ping" => Ok(json!({})),
+        "notifications/initialized" | CANCELLED | "ping" => Ok(json!({})),
         "tools/list" => {
             let tools = state
                 .with_db(|c| access::enabled_tools(c, client.family))
@@ -322,7 +395,15 @@ fn answer(
                 .ok_or((-32602, "要写工具名。".into()))?;
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
-            let ctx = Ctx::outside(state, client.clone(), origin);
+            let ctx = Ctx { stop, ..Ctx::outside(state, client.clone(), origin) };
+            // 排队时就取消了的：不办，也不算调过一次
+            if ctx.go_on().is_err() {
+                return Ok(tool_error(super::error_text(&super::cancelled())));
+            }
+            #[cfg(test)]
+            if let Some(out) = tests::stuck(name, &ctx) {
+                return Ok(out);
+            }
             let Some(tool) = spec(name) else {
                 return Ok(catalogs.call(name, args, &ctx).unwrap_or_else(tool_error));
             };
@@ -357,4 +438,4 @@ fn tool_error(text: String) -> Value {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
