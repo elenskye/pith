@@ -37,18 +37,37 @@ class Parser(argparse.ArgumentParser):
 
 
 def unmatched(commands):
-    """这几个命令用到的里面，缺的、和这一份配不上的文件。Pith 升级时不换改过的、不补删掉的。"""
+    """这几个命令用到的里面，缺的、和这一份配不上的文件，和怎么办。Pith 升级时不换改过的、不补删掉的。"""
     strict = commands not in (["style"], ["overlap"])  # 这两个用改过的旧文件也行
     for name in dict.fromkeys(name for command in commands for name in NEEDS[command]):
         path = os.path.join(HERE, f"{name}.py")
-        try:
-            with open(path, encoding="utf-8") as f:
-                found = re.search(r"^INTERFACE = (\d+)", f.read(), re.MULTILINE)
-        except (OSError, ValueError):
-            return f"缺了 {path}，或者读不了"
-        if strict and (not found or int(found.group(1)) != INTERFACE):
-            return f"{path} 和别的文件不是一版的，多半是改过，Pith 升级时留着没换"
+        found = interface(path)
+        if found is None:
+            return f"缺了 {path}，或者读不了。{remedy(path, INTERFACE)}"
+        if strict and found != INTERFACE:
+            mine = os.path.join(HERE, "text_audit.py")
+            if found and interface(mine + ".new") == found:
+                path = mine  # 旧的是这一份
+            return f"{path} 和别的文件不是一版的，多半是改过，Pith 升级时留着没换。{remedy(path, found if path == mine else INTERFACE)}"
     return ""
+
+
+def interface(path):
+    """这份文件写的 INTERFACE；没写是 0，读不了是 None。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            found = re.search(r"^INTERFACE = (\d+)", f.read(), re.MULTILINE)
+    except (OSError, ValueError):
+        return None
+    return int(found.group(1)) if found else 0
+
+
+def remedy(path, wanted):
+    name = os.path.basename(path)
+    if interface(path + ".new") == wanted:
+        return f"旁边的 {name}.new 是配套的新版：先把你的改动另存到别的脚本文件夹，再把它改名成 {name} 就能用。"
+    return ("先把你的改动另存到别的脚本文件夹，再把这一份换成 Pith 自带的"
+            "（源在 Pith 仓库的 src-tauri/defaults/scripts/text-audit/）。")
 
 
 def positive(text):
@@ -79,8 +98,7 @@ def main(argv=None):
     names = argv[:1] if argv[:1] and argv[0] in NEEDS else list(NEEDS)
     why = unmatched(names)
     if why:
-        print(f"{why}。先把你的改动另存到别的脚本文件夹，再把这一份换成 Pith 自带的"
-              f"（源在 Pith 仓库的 src-tauri/defaults/scripts/text-audit/）。", file=sys.stderr)
+        print(why, file=sys.stderr)
         return 2
     from documents import AuditError
     try:

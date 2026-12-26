@@ -30,19 +30,48 @@ HAN = "\u2e80-\u2fdf\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U000200
 CJK = HAN + "\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u31f0-\u31ff\uac00-\ud7af"
 IS_CJK = re.compile(f"[{CJK}\u3000-\u303f\uff00-\uffef]")
 
-FENCE = re.compile(r"(`{3,}(?=[^`]*$)|~{3,})")
-HEADING = re.compile(r" {0,3}(#{1,6})(?=\s|$)(.*)$")
-UNDERLINE = re.compile(r"(?:=+|-+)\s*$")
-RULE = re.compile(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
-QUOTE = re.compile(r" {0,3}>")
-ITEM = re.compile(r"[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)")
-# 打得断一段话的列表：后面有字，编号从 1 起
-FIRST_ITEM = re.compile(r"(?:[-*+]|0*1[.)])[ \t]+\S")
-FOOTNOTE = re.compile(r" {0,3}\[\^[^\]]+\]:[ \t]*")
-COMMENT = re.compile("<!--")
-LINK_DEFINITION = re.compile(r" {0,3}\[[^\]^][^\]]*\]:\s*\S+")
-# 表头下面那一行；行首的竖线可以省
-TABLE_RULE = re.compile(r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
+# 块的记号，都从一行的正文（缩进、列表符号、`>` 后面）开头认
+SPACE = r"[ \t\v\f]"
+ESCAPED = r"\\[!-/:-@\[-`{-~]"  # 反斜杠只对标点管用
+BLANK = re.compile(SPACE + "*$", re.MULTILINE)
+FENCE = re.compile(r"(`{3,}(?=[^`\n]*$)|~{3,})", re.MULTILINE)
+HEADING = re.compile(r"(#{1,6})(?=[ \t\v\f\n]|\Z)")
+UNDERLINE = re.compile(f"(?:=+|-+){SPACE}*$", re.MULTILINE)
+RULE = re.compile(r"([-*_])(?:[ \t]*\1){2,}[ \t]*$", re.MULTILINE)
+ITEM = re.compile(r"(?:[-*+]|([0-9]{1,9})[.)])(?=[ \t\n]|\Z)")
+TASK = re.compile(r"[ \t]{0,3}\[[ \t\v\fxX]\](?=[ \t\v\f\n])")
+FOOTNOTE = re.compile(r"\[\^(?!\s*\])(?:[^\[\]\\\n]|\\.)+\]:" + SPACE + "*")
+# 一段开头的链接定义：`[标签]: 网址 "题名"`，网址、题名都可以写在下一行
+DEFINITION = re.compile(
+    r"\[(?!\s*\])(?:[^\[\]\\]|\\[\s\S])+\]:[ \t]*\n?[ \t]*"
+    rf"(?:<(?:[^<>\n\\]|\\.)*>|(?!<)(?:[^\x00-\x20()\\]|{ESCAPED}|\\(?![()])|\((?:[^\x00-\x20()\\]|{ESCAPED}|\\(?![()]))*\))+)"
+    r"(?:(?:[ \t]+|[ \t]*\n[ \t]*)(?:\"(?:[^\"\\]|\\[\s\S])*\"|'(?:[^'\\]|\\[\s\S])*'|\((?:[^()\\]|\\[\s\S])*\)))?"
+    r"[ \t]*(?:\n|\Z)")
+# HTML 块照 CommonMark 分的七类：前五类到收尾的记号为止，后两类到空行为止；最后一类（独占一行的标签）打不断一段话
+RAW = re.compile(r"<(?:(pre|script|style|textarea)(?=[\s>]|\Z)|(!--)|(\?)|((?-i:!\[CDATA\[))|![a-z])", re.IGNORECASE | re.ASCII)
+RAW_ENDS = {2: "-->", 3: "?>", 4: "]]>", None: ">"}
+BLOCK_TAG = re.compile(
+    r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt"
+    r"|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem"
+    r"|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)"
+    r"(?=[ \t\n>]|/>|\Z)", re.IGNORECASE | re.ASCII)
+
+
+def _tag(space, stop):
+    """一个完整的 HTML 标签；`stop` 是引号里不许有的字。"""
+    value = rf"(?:\"[^\"{stop}]*\"|'[^'{stop}]*'|[^'\" =<>`\n]+)"
+    attribute = rf"{space}+[A-Za-z_:][A-Za-z0-9_.:-]*(?:{space}*={space}*{value})?"
+    return rf"<(?:/[A-Za-z][A-Za-z0-9-]*|[A-Za-z][A-Za-z0-9-]*(?:{attribute})*{space}*/?){space}*>"
+
+
+LONE_TAG = re.compile(_tag(SPACE, r"\n") + SPACE + "*$", re.MULTILINE)
+# 一段里要认的：转义、代码、HTML、公式
+MARK = re.compile(ESCAPED + r"|(?P<code>`+)|(?P<note><!--|<\?|<!\[CDATA\[|<![A-Za-z])|(?P<html>" + _tag(r"[ \t\v\f\n\x00]", "") + r")|(?P<math>\$)")
+BRACE = re.compile(ESCAPED + "|[${}]")
+# 占位符里的竖线不分格
+SLOT = re.compile(r"\{\{[ \t]*[mM][ \t]*[:：][^{}\r\n]*\}\}")
+# 表头下面那一行
+TABLE_RULE = re.compile(r"[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
 
 REFERENCES = re.compile(
     r"\W*(?:第?[\d一二三四五六七八九十]+[章节、.．]?[\s、.．]*)?"
@@ -67,9 +96,10 @@ LITERAL = [
     *MATH,
     (re.compile(r"\$(?![\s$])[^$]*?(?<!\s)\$(?!\d)"), None),
 ]
+IMAGE = re.compile(r"!\[[^\[\]]*\]\((?:[^()]|\([^()]*\))*\)")
 INLINE = [
     *LITERAL,
-    (re.compile(r"!\[[^\[\]]*\]\((?:[^()]|\([^()]*\))*\)(?:\{[^}]*\})?"), None),
+    (re.compile(IMAGE.pattern + r"(?:\{[^}]*\})?"), None),
     (re.compile(r"\[\^[^\[\]]+\]"), None),
     (re.compile(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]+)\]\]"), 1),
     (re.compile(r"\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)"), 1),
@@ -153,9 +183,8 @@ def hide(scan, rules):
     return scan
 
 
-def _mask(raw, prefix):
-    """盖掉一段 Markdown 里不是正文的字；`prefix` 是行首的列表符号、`>` 这些。"""
-    scan = prefix.sub(lambda m: HIDDEN * len(m.group()), raw) if prefix else raw
+def _mask(scan):
+    """盖掉一段 Markdown 里不是正文的字；行首的列表符号、`>` 这些先盖好了。"""
     escaped = []
     if "\\" in scan:
         def cover(m):
@@ -174,215 +203,488 @@ def _mask(raw, prefix):
     return scan
 
 
-def _dollars(raw):
-    """只留下算数的 `$$`：代码、注释里的和转义的盖掉。"""
-    return hide(raw, LITERAL[:2]).replace("\\$", HIDDEN * 2) if "$$" in raw else ""
+def _marks(scan):
+    """一段里的 `$$…$$`、HTML 标签和注释各在哪。"""
+    dollars, stack, count = {}, [], 0  # 每个 `$` 在哪一层花括号里：同一层的才配得上
+    for m in BRACE.finditer(scan) if "$$" in scan else ():
+        char = m.group()
+        if char == "$":
+            stack = stack or [-1]
+            dollars[m.start()] = stack[-1]
+        elif char == "{" and stack:
+            stack.append(count)
+            count += 1
+        elif char == "}" and len(stack) == 1:
+            stack[0] -= 1
+        elif char == "}" and stack:
+            stack.pop()
+    levels = {}  # 每一层里依次有哪些
+    for i in sorted(dollars):
+        levels.setdefault(dollars[i], []).append(i)
+    formulas, tags, at = [], [], 0
+    lost = set()  # 找不到收尾的记号，不用每次都扫到底
+    while True:
+        m = MARK.search(scan, at)
+        if not m:
+            return formulas, tags
+        a, at = m.span()
+        if m.group("html"):
+            tags.append((a, at))
+        elif m.group("code") or m.group("note"):
+            mark = m.group()
+            if m.group("note"):
+                mark = re.escape({"<!--": "-->", "<?": "?>", "<![CDATA[": "]]>"}.get(mark, ">"))
+            close = None if mark in lost else re.compile(f"(?<!`){mark}(?!`)" if m.group("code") else mark).search(scan, at)
+            if not close:
+                lost.add(mark)
+                continue
+            at = close.end()
+            if m.group("note"):
+                tags.append((a, at))
+        elif m.group("math") and a in dollars:
+            display = a + 1 in dollars
+            if not display and scan[at:at + 1].isspace():
+                continue
+            same = levels[dollars[a]]
+            following = bisect.bisect_left(same, a + 1 + display)
+            close = same[following] if following < len(same) else None
+            if close is None or not (close + 1 in dollars if display else not scan[close - 1].isspace()):
+                continue
+            if display:
+                formulas.append((a, close + 2))
+            at = close + 1 + display
 
 
-def _formulas(raw):
-    """一段里的 `$$…$$` 各在哪。"""
-    return list(_pairs(_dollars(raw), "$$", "$$"))
+class _Cursor:
+    """一行的开头看到了哪。制表符补到 4 的倍数，没用完的几格记在 `spare`。"""
+
+    __slots__ = ("text", "at", "tab", "spare")
+
+    def __init__(self, text, at):
+        self.text, self.at, self.tab, self.spare = text, at, at, 0
+
+    def save(self):
+        return self.at, self.tab, self.spare
+
+    def back(self, saved):
+        self.at, self.tab, self.spare = saved
+
+    def space(self, most):
+        """最多吃掉几格空白，交回吃了几格。"""
+        left = most - min(self.spare, most)
+        self.spare -= most - left
+        while left:
+            char = self.text[self.at:self.at + 1]
+            if char == " ":
+                self.at, left = self.at + 1, left - 1
+            elif char == "\t":
+                wide = 4 - (self.at - self.tab) % 4
+                self.at = self.tab = self.at + 1
+                self.spare = max(wide - left, 0)
+                left = max(left - wide, 0)
+            else:
+                break
+        return most - left
+
+    def skip(self):
+        self.spare = 0
+        while self.text[self.at:self.at + 1] in (" ", "\t"):
+            self.at += 1
+
+    def done(self):
+        """后面没字了。"""
+        return self.text[self.at:self.at + 1] in ("", "\n")
 
 
-def _cells(line):
-    """表格的一行有几格。"""
-    line = re.sub(r"\\.", "", line).strip()
-    return line.count("|") + 1 - line.startswith("|") - line.endswith("|")
+class _Reader:
+    """把 Markdown 切成一块一块，只管块不管行内。照 pulldown-cmark 的 `firstpass.rs`，改之前先看它。
 
+    `leaves`：[(种类, 在哪种容器里, [(每行正文从哪到哪)], 标题的级)]。
+    """
 
-PREFIX = {
-    "heading": re.compile(r"\A[ \t]*#{1,6}|\s#+\s*\Z"),
-    "quote": re.compile(r"^[ \t]*(?:>[ \t]?)+", re.MULTILINE),
-    "list": re.compile(r"\A[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?"),
-    "note": re.compile(r"\A {0,3}\[\^[^\]]+\]:[ \t]*"),
-}
+    def __init__(self, text, at):
+        self.text, self.at = text, at
+        self.inside = []  # 正在哪几层里，外层在前：(quote, None)、(list, 符号)、(item, 正文缩进几格)、(note, 4)
+        self.blank = False  # 上一行是空的
+        self.empty = False  # 刚开了一条，符号那一行没字
+        self.leaves = []
+
+    def read(self):
+        while self.at < len(self.text):
+            self.at = self.block(self.at)
+        return self.leaves
+
+    def line(self, at):
+        """从 `at` 到行尾。"""
+        end = self.text.find("\n", at)
+        return at, len(self.text) if end < 0 else end
+
+    def next(self, at):
+        return min(self.line(at)[1] + 1, len(self.text))
+
+    def add(self, kind, lines, level=0):
+        kinds = {kind for kind, _ in self.inside}
+        self.leaves.append((kind, next((k for k in ("quote", "note", "list") if k in kinds), "text"), lines, level))
+
+    # ---------- 容器 ----------
+
+    def enter(self, cursor):
+        """这一行还在哪几层里，交回层数；`cursor` 停在那一层的正文前。"""
+        for i, (kind, width) in enumerate(self.inside):
+            saved = cursor.save()
+            if kind == "quote":
+                cursor.space(3)
+                if self.text[cursor.at:cursor.at + 1] != ">":
+                    cursor.back(saved)
+                    return i
+                cursor.at += 1
+                cursor.space(1)
+            elif kind != "list" and cursor.space(width) < width and not cursor.done():
+                cursor.back(saved)
+                return i
+        return len(self.inside)
+
+    def leave(self, depth):
+        if any(kind == "list" for kind, _ in self.inside[depth:]):
+            self.empty = False
+        del self.inside[depth:]
+
+    def top(self):
+        return self.inside[-1] if self.inside else (None, None)
+
+    def drop_empty(self):
+        """空着的一条后面又空一行：后面的不在它里面。"""
+        if self.empty and self.blank and self.top()[0] == "item":
+            self.leave(len(self.inside) - 1)
+        self.empty = False
+
+    def close_list(self):
+        self.drop_empty()
+        if self.top()[0] == "list":
+            self.leave(len(self.inside) - 1)
+        self.blank = False
+
+    def open_item(self, symbol, width):
+        self.drop_empty()
+        if self.top() != ("list", symbol):
+            self.close_list()
+            self.inside.append(("list", symbol))
+        self.blank = False
+        self.inside.append(("item", width))
+
+    # ---------- 块 ----------
+
+    def block(self, start):
+        """读一块（或只读到一个空行），交回下一行从哪起。"""
+        text, cursor = self.text, _Cursor(self.text, start)
+        self.leave(self.enter(cursor))
+        while True:
+            saved = cursor.save()
+            outer = cursor.space(4)
+            if outer == 4:
+                cursor.back(saved)
+                break
+            note = FOOTNOTE.match(text, cursor.at)
+            if note:
+                self.close_list()
+                if self.top()[0] == "note":
+                    self.leave(len(self.inside) - 1)
+                self.inside.append(("note", 4))
+                cursor = _Cursor(text, note.end())
+                continue
+            item = None if RULE.match(text, cursor.at) else ITEM.match(text, cursor.at)
+            if item:
+                cursor.at = item.end()
+                cursor.space(1)
+                width = outer + len(item.group()) + 1
+                hollow = BLANK.match(text, cursor.at)
+                if not hollow:
+                    saved = cursor.save()
+                    more = cursor.space(4)
+                    if more == 4:
+                        cursor.back(saved)
+                    else:
+                        width += more
+                self.open_item(item.group()[-1], width)
+                task = None if hollow else TASK.match(text, cursor.at)
+                if task:
+                    cursor.at, cursor.spare = task.end(), 0
+                    hollow = BLANK.match(text, cursor.at)
+                if hollow:
+                    self.empty = True
+                    return self.next(cursor.at)
+                if task:
+                    cursor.skip()
+                    return self.paragraph(cursor.at)
+                continue
+            if text[cursor.at:cursor.at + 1] != ">":
+                cursor.back(saved)
+                break
+            cursor.at += 1
+            cursor.space(1)
+            self.close_list()
+            self.inside.append(("quote", None))
+        if BLANK.match(text, cursor.at):
+            if self.top()[0] == "item" and self.empty:
+                self.inside[-1] = ("item", 0)
+            self.blank = self.blank or self.top()[0] != "quote"
+            return self.next(cursor.at)
+        indent, at = cursor.space(4), cursor.at
+        if indent == 4:
+            if IS_CJK.search(text, *self.line(at)):
+                cursor.skip()  # 中文稿常拿空格缩进段首，有汉字的不当代码
+                return self.paragraph(cursor.at, True)
+            self.close_list()
+            return self.indented(at)
+        raw = RAW.match(text, at)
+        fence = FENCE.match(text, at)
+        title = HEADING.match(text, at)
+        if raw or BLOCK_TAG.match(text, at) or LONE_TAG.match(text, at):
+            self.close_list()
+            return self.html(at, raw and (f"</{raw.group(1).lower()}>" if raw.group(1) else RAW_ENDS[raw.lastindex]))
+        if RULE.match(text, at):
+            self.close_list()
+            return self.next(at)
+        if title:
+            self.close_list()
+            self.add("heading", [self.line(at)], len(title.group(1)))
+            return self.next(at)
+        if fence:
+            self.close_list()
+            return self.fenced(at, indent, fence.group(1))
+        return self.paragraph(at)
+
+    def html(self, at, stop):
+        lines = []
+        while True:
+            lines.append(self.line(at))
+            following = self.next(at)
+            cursor = _Cursor(self.text, following)
+            if self.enter(cursor) < len(self.inside) or cursor.at >= len(self.text) \
+                    or (self.text.find(stop, *lines[-1]) >= 0 if stop else BLANK.match(self.text, cursor.at)):
+                break
+            at = cursor.at
+        self.add("html", lines)
+        return following
+
+    def indented(self, at):
+        lines = []
+        self.blank = False
+        while True:
+            if not self.blank:
+                lines.append(self.line(at))
+            following = self.next(at)
+            cursor = _Cursor(self.text, following)
+            if self.enter(cursor) < len(self.inside) or cursor.space(4) < 4 and not cursor.done() or cursor.at >= len(self.text) \
+                    or self.blank and IS_CJK.search(self.text, *self.line(cursor.at)):
+                break
+            at = cursor.at
+            self.blank = bool(BLANK.match(self.text, at))
+        self.add("code", lines)
+        return following
+
+    def fenced(self, at, indent, mark):
+        close = re.compile(f"{mark}{mark[0]}* *$", re.MULTILINE)
+        lines = [self.line(at)]
+        following = self.next(at)
+        while following < len(self.text):
+            cursor = _Cursor(self.text, following)
+            if self.enter(cursor) < len(self.inside):
+                break
+            cursor.space(indent)
+            lines.append(self.line(cursor.at))
+            following = self.next(cursor.at)
+            if cursor.space(4 - indent) < 4 - indent and close.match(self.text, cursor.at):
+                break
+        self.add("code", lines)
+        return following
+
+    def paragraph(self, at, loose=False):
+        """一段话、一张表，或者下面画了线的标题。`loose`：空四格起头的中文，下一行也空着四格照样是表。"""
+        self.close_list()
+        text = self.text
+        lines, under, following = self.gather(at)
+        joined, skipped = None, 0
+        while text.startswith("[", lines[0][0]):  # 开头的链接定义不算字
+            if joined is None:
+                joined, skipped = "\n".join(text[a:b] for a, b in lines), 0
+            found = DEFINITION.match(joined, skipped)
+            if not found:
+                break
+            skipped = found.end()
+            del lines[:found.group().count("\n") + (not found.group().endswith("\n"))]
+            if not lines:
+                if under is None or self.breaks(under, True):
+                    return following
+                # 定义下面画的线不是标题，是一段话
+                lines, under, following = self.gather(under)
+                joined = None
+        at = lines[0][0]
+        if self.columns(at, loose):
+            return self.table(at, loose)
+        self.add("text" if under is None else "heading", lines, 0 if under is None else 1 if text[under] == "=" else 2)
+        return following if under is None else self.next(under)
+
+    def gather(self, at):
+        """从 `at` 起的一段话：[每行从哪到哪]、下面画的线在哪（没有是 None）、下一行从哪起。"""
+        lines = [self.line(at)]
+        while True:
+            following = self.next(at)
+            cursor = _Cursor(self.text, following)
+            here = self.enter(cursor) == len(self.inside)
+            if cursor.space(4) < 4:
+                if here and UNDERLINE.match(self.text, cursor.at):
+                    return lines, cursor.at, following
+                if self.breaks(cursor.at, here):
+                    return lines, None, following
+            cursor.skip()
+            if cursor.done():
+                return lines, None, following
+            at = cursor.at
+            lines.append(self.line(at))
+
+    def breaks(self, at, here, table=False):
+        """这一行打得断一段话。`here`：还在同一层里；`table`：断的是表格。"""
+        text = self.text
+        if text[at:at + 1] in ("", "\n", ">") or any(p.match(text, at) for p in (RULE, HEADING, FENCE, RAW, BLOCK_TAG, FOOTNOTE)):
+            return True
+        item = ITEM.match(text, at)
+        if item:
+            # 空的一条、编号不从 1 起的打不断
+            return not here or table or int(item.group(1) or 1) == 1 and not BLANK.match(text, item.end())
+        return not table and text[at] == "|" and self.columns(at)
+
+    def columns(self, at, loose=False):
+        """这一行是表头的话有几格：下一行是分隔线，在同一层里，格数一样。"""
+        text, (_, end) = self.text, self.line(at)
+        pipes = [m.start() for m in re.compile(r"(?<!\\)\|").finditer(text, at, end)]
+        if not pipes or end == len(text) or len(re.search(r"\\*\Z", text[at:end]).group()) % 2:
+            return 0
+        cursor = _Cursor(text, end + 1)
+        if self.enter(cursor) < len(self.inside) or cursor.space(4) == 4 and not loose:
+            return 0
+        if loose:
+            cursor.skip()
+        rule = text[slice(*self.line(cursor.at))]
+        cells = (rule[1:] if rule.startswith("|") else rule).split("|")
+        if "|" not in rule or "-" not in rule or rule.strip(" :|-") or not all("-" in cell for cell in cells[:-1]):
+            return 0
+        said = len(pipes) - (text[at] == "|") + (not BLANK.match(text, pipes[-1] + 1))
+        return said if said == len(cells) - (not cells[-1].strip()) else 0
+
+    def table(self, at, loose):
+        lines = [self.line(at)]
+        cursor = _Cursor(self.text, self.next(at))
+        self.enter(cursor)
+        while True:
+            cursor.skip()
+            lines.append(self.line(cursor.at))
+            following = self.next(cursor.at)
+            cursor = _Cursor(self.text, following)
+            if self.enter(cursor) < len(self.inside):
+                break
+            cursor.skip()
+            if self.breaks(cursor.at, True, True) or re.compile(rf"\|?{SPACE}*$", re.MULTILINE).match(self.text, cursor.at):
+                break
+        self.add("table", lines)
+        return following
 
 
 def _markdown(doc):
     """块的边界照 Pith 核对时用的（`reports/against.rs`，解析是 pulldown-cmark）；两边的测试共用 `blocks.json`。"""
-    lines = doc.text.split("\n")
-    blocks = []
-    open_block = []  # [种类, 第一行, 最后一行的下一行, 它在的那一层从第几列起]
+    text, blocks = doc.text, []
     references = None  # (标题的级, 哪一行起)
-    items = []  # 正在哪几层列表里：每层的正文从第几列起；在脚注里的，最外一层是脚注
-    noted = False  # 最外一层是不是脚注
 
-    def trimmed(start, end):
-        """末尾的空白不算：全角空格也能占着一行。"""
-        return start + len(doc.text[start:end].rstrip())
-
-    def put(kind, start, end, masked):
-        end = trimmed(start, end)
+    def put(kind, start, end, masked, rest=""):
+        """`masked` 是 text[start:end] 盖好的样子；没有正文的，只有图的才记下。`rest` 是标签以外还有什么。"""
+        end = start + len(text[start:end].rstrip())
+        masked = masked[:end - start]
         if masked.replace(HIDDEN, "").strip():
-            blocks.append(Block(kind, start, end, masked[:end - start]))
-        elif "![" in doc.text[start:end]:
-            other("image", start, end)
+            blocks.append(Block(kind, start, end, masked))
+        elif "![" in text[start:end]:
+            # 单独一张图才算图；标题里的、两张挨着的、带链接的不算
+            rest, images = IMAGE.subn("", rest)
+            other("image" if images == 1 and kind != "heading" and not rest.strip(f"{HIDDEN}*_~") else kind, start, end)
 
     def other(kind, start, end):
-        if references is None:
-            end = trimmed(start, end)
-            doc.others.append(Block(kind, start, end, HIDDEN * (end - start)))
+        end = start + len(text[start:end].rstrip())
+        doc.others.append(Block(kind, start, end, HIDDEN * (end - start)))
 
-    def close():
-        if open_block:
-            kind, first, last, _ = open_block
-            if references is None:
-                start, end = doc.starts[first], ending(last)
-                raw = doc.text[start:end]
-                masked = _mask(raw, PREFIX.get(kind))
-                formulas = _formulas(raw) if kind not in ("table", "heading") else []
-                at = 0
-                for a, b in [*formulas, (len(raw), len(raw))] if formulas else []:
-                    # 夹在公式前后的字各成一段
-                    low, high = at + len(raw[at:a]) - len(raw[at:a].lstrip()), at + len(raw[at:a].rstrip())
-                    if low < high:
-                        put(kind, start + low, start + high, masked[low:high])
-                    if a < b:
-                        other("formula", start + a, start + b)
-                    at = b
-                if not formulas:
-                    put(kind, start, end, masked)
-            open_block.clear()
+    def cut(kind, place, lines):
+        """一段话或标题：夹着的 `$$…$$` 单独算，前后的字各成一段；标题只剩最后一截。"""
+        start, end = doc.starts[doc.line(lines[0][0]) - 1], lines[-1][1]
+        scan = _covered(text, start, lines)
+        if kind == "heading":
+            start, scan = lines[0][0], scan[lines[0][0] - start:]
+            scan = re.sub(r"\A#{1,6}|(?<=[ \t])#+[ \t]*\Z", lambda m: HIDDEN * len(m.group()), scan) if scan[0] == "#" else scan
+        formulas, tags = _marks(scan)
+        masked = _mask(scan)
+        bare = list(scan)
+        for a, b in tags:
+            bare[a:b] = [c if c == "\n" else HIDDEN for c in scan[a:b]]
+        # 行尾的反斜杠是换行
+        bare = re.sub(r"(?<!\\)((?:\\\\)*)\\(?=\n)", rf"\1{HIDDEN}", "".join(bare))
+        # 两个标签之间的空格也算字
+        bare = re.sub(f"(?<={HIDDEN})[ \\t](?=[ \\t]*{HIDDEN})", "x", bare)
+        tags = [(start + a, start + b) for a, b in tags]
+        at = 0
+        for a, b in [*formulas, (len(scan), len(scan))]:
+            # 全角空格也能占着一行；末尾的空白由 `put` 去掉
+            inner = re.search(f"[^{HIDDEN} \\t\\v\\f\\n](?:.*[^{HIDDEN} \\t\\v\\f\\n])?", bare[at:a], re.DOTALL)
+            if inner:
+                low, high = at + inner.start(), at + inner.end()
+                # 只有标签、注释的整行不算；同一行里的留着
+                low = max(at, scan.rfind("\n", at, low) + 1) if at == 0 else low
+                high = min((i for i in (scan.find("\n", high, a), a) if i >= 0))
+                *whole, tail = (line.lstrip(" \t") for line in bare[low:a].split("\n"))
+                rest = "".join(line.rstrip(" \t") for line in whole) + (tail.rstrip(" \t") if a == len(scan) else tail)
+                put(kind if a == len(scan) or kind != "heading" else place, start + low, start + high, masked[low:high], rest)
+            if a < b:
+                other("formula", start + a, start + b)
+            at = b
 
-    def ending(last):
-        """第 last 行（从 1 起）的末尾。"""
-        return doc.starts[last - 1] + len(lines[last - 1])
-
-    def until(i, done):
-        """从第 i 行往下找第一行 `done` 的，交回它的下一行；没有就到文件末尾。"""
-        while i < len(lines) and not done(lines[i]):
-            i += 1
-        return min(i + 1, len(lines))
-
-    def heading(level, title, first, last):
-        nonlocal references
-        if references and level <= references[0]:
-            doc._skip_references(references[1], first)
-            references = None
-        if references is None:
-            if len(title) < 60 and REFERENCES.match(title):
-                references = (level, first)
-            else:
-                open_block[:] = ["heading", first, last, 0]
-                close()
-
-    def table(i, text, column):
-        """第 i 行（内容是 `text`）是不是表头：下一行是分隔线，在同一层里，格数一样。"""
-        rule = lines[i + 1] if i + 1 < len(lines) else ""
-        return "|" in text and "|" in rule and TABLE_RULE.match(rule) and _indent(rule) >= column and _cells(text) == _cells(rule)
-
-    i = 0
-    if lines[0].rstrip() == "---":
-        end = until(1, lambda s: s.rstrip() in ("---", "..."))
+    first = 0
+    if doc.text.split("\n", 1)[0].rstrip() == "---":
         # 没有收尾的不是 YAML 头，是一条分隔线
-        if lines[end - 1].rstrip() in ("---", "...") and end > 1:
-            i = end
-    while i < len(lines):
-        line = lines[i]
-        if not line.strip(" \t"):  # 全角空格不算空白，只有它的行分不开段
-            close()
-            i += 1
+        end = re.compile(r"^(?:---|\.\.\.)[^\S\n]*$", re.MULTILINE).search(text, doc.starts[1] if len(doc.starts) > 1 else len(text))
+        first = min(end.end() + 1, len(text)) if end else 0
+    scan = SLOT.sub(lambda m: re.sub(r"\\?\||_", lambda c: "x" * len(c.group()), m.group()), text)
+    for kind, place, lines, level in _Reader(scan, first).read():
+        if kind == "heading" and place == "text":
+            line = doc.line(lines[0][0]) - 1
+            title = " ".join(text[a:b].strip() for a, b in lines)
+            if text[lines[0][0]] == "#" and len(lines) == 1:
+                title = re.sub(r"(?:^|\s)#+$", "", title.lstrip("#").strip())
+            if references and level <= references[0]:
+                doc._skip_references(references[1], line)
+                references = None
+            if references is None and len(title) < 60 and REFERENCES.match(title):
+                references = (level, line)
+        if references or kind == "html":
             continue
-        indent = _indent(line)
-        if open_block:
-            kind, first, _, column = open_block
-            quoted = PREFIX["quote"].match(line) if kind == "quote" else None
-            text = line[quoted.end():] if quoted else line
-            at, text = _indent(text), text.lstrip(" \t")
-            # 还在同一层（列表项、引用块）里；不在的也可能是省了缩进、`>` 的续行
-            here = at >= column and (quoted or kind != "quote")
-            deep = at - max((c for c in ([column] if quoted else items) if c <= at), default=0) >= 4
-            if here and not deep and kind not in ("quote", "table") and UNDERLINE.match(text):
-                open_block.clear()
-                heading(1 if text[0] == "=" else 2, " ".join(lines[first:i]).strip(), first, i)
-                i += 1
-                continue
-            breaks = FIRST_ITEM.match(text) or ITEM.match(text) and (not here or kind == "table")
-            if not quoted:
-                breaks = breaks or any(p.match(text) for p in (RULE, HEADING, FENCE, QUOTE, FOOTNOTE, COMMENT)) \
-                    or here and kind != "table" and text[0] == "|" and table(i, text, column)
-            if text and (here and not breaks if kind == "table" else deep or not breaks):
-                open_block[2] = i + 1
-                i += 1
-                continue
-            close()
-        while items and indent < items[-1]:
-            items.pop()
-        noted = noted and bool(items)
-        text = line.lstrip(" \t")
-        base = items[-1] if items else 0
-        item = None if RULE.match(text) else ITEM.match(line)
-        if item:
-            text = line[item.end():]
-            base = indent = _width(line[:item.end()] if text else item.group().rstrip() + " ")
-            items.append(base)
-            if not text:
-                i += 1  # 空的一条
-                continue
-        fence = FENCE.match(text)
-        if fence and indent - base < 4:
-            mark, first = fence.group(1), i
-            i += 1
-            while i < len(lines):
-                s = lines[i].strip()
-                if s and _indent(lines[i]) < base:
-                    break  # 列表到头了，没收尾的代码也到头
-                i += 1
-                if set(s) == {mark[0]} and len(s) >= len(mark):
-                    break
-            other("code", doc.starts[first], ending(i))
-            continue
-        if COMMENT.match(text):
-            i = until(i, lambda s: "-->" in s)
-            continue
-        if indent - base >= 4 and not IS_CJK.search(line):
-            i += 1  # 缩进的代码；中文稿常拿空格缩进段首，有汉字的不算
-            continue
-        # 列表符号后面的、缩进太多的不再当标题、引用这些
-        bare = "" if item or indent - base >= 4 else text
-        title = HEADING.match(bare)
-        if title:
-            heading(len(title.group(1)), re.sub(r"(?:^|\s)#+$", "", title.group(2).strip()), i, i + 1)
-            i += 1
-            continue
-        if RULE.match(bare) or LINK_DEFINITION.match(bare):
-            i += 1
-            continue
-        if table(i, text, base):
-            open_block[:] = ["table", i, i + 2, base]
-            i += 2
-            continue
-        note = FOOTNOTE.match(bare)
-        if note and not items:
-            items.append(4)
-            base, noted = 4, True
-        if note and not bare[note.end():].strip(" \t"):
-            i += 1  # 正文从下一行起
-            continue
-        # 一条里另起的段也算列表的
-        kind = "quote" if QUOTE.match(bare) else "note" if note else "list" if len(items) > noted else "text"
-        if kind == "quote":
-            quoted = PREFIX["quote"].sub("", line, 1)
-            item = ITEM.match(quoted)
-            base = _width(item.group()) if item else 0
-        if kind != "quote" or quoted.strip(" \t"):  # 只有 `>` 的行：前后是两段
-            open_block[:] = [kind, i, i + 1, base]
-        i += 1
-    close()
+        start, end = doc.starts[doc.line(lines[0][0]) - 1], lines[-1][1]
+        if kind == "code":
+            other(kind, start, end)
+        elif kind == "table":
+            put(kind, start, end, _mask(_covered(text, start, lines)))
+        else:
+            cut(kind if kind == "heading" else place, place, lines)
     if references:
-        doc._skip_references(references[1], len(lines))
+        doc._skip_references(references[1], len(doc.starts))
     return blocks
 
 
-def _indent(line):
-    """行首空白占几列。"""
-    space = line[:len(line) - len(line.lstrip(" \t"))]
-    return len(space.expandtabs(4))
-
-
-def _width(prefix):
-    """列表符号连同后面的空白占几列。"""
-    return _indent(re.sub(r"\S", " ", prefix))
+def _covered(text, start, lines):
+    """从 `start` 到最后一行，盖掉每行正文前面的列表符号、`>`；只有空白的不用盖。"""
+    out, at = [], start
+    for a, b in lines:
+        # 上一行的换行留着
+        gap = text[at:a]
+        kept = len(gap) - len(gap.lstrip("\n"))
+        out.append(gap if gap.isspace() else gap[:kept] + HIDDEN * (len(gap) - kept))
+        out.append(text[a:b])
+        at = b
+    return "".join(out)
 
 
 def _plain(doc):

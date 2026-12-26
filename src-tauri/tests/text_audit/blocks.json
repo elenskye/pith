@@ -263,5 +263,200 @@
     "name": "只有全角空格的行分不开段",
     "markdown": "　　前半段话。\n　\n　　后半段话。\n　\n\n下一段。\n",
     "blocks": [[1, 3, "text"], [6, 6, "text"]]
+  },
+  {
+    "name": "引用里的标题",
+    "markdown": "> # 小标题\n> 引来的话。\n",
+    "blocks": [[1, 1, "heading"], [2, 2, "quote"]]
+  },
+  {
+    "name": "引用里画线的标题",
+    "markdown": "> 小标题\n> ===\n> 引来的话。\n",
+    "blocks": [[1, 1, "heading"], [3, 3, "quote"]]
+  },
+  {
+    "name": "引用里的表格",
+    "markdown": "> 前面的话。\n>\n> | 甲 | 乙 |\n> | --- | --- |\n> | 一 | 二 |\n>\n> 后面的话。\n",
+    "blocks": [[1, 1, "quote"], [3, 5, "table"], [7, 7, "quote"]]
+  },
+  {
+    "name": "引用里的代码",
+    "markdown": "> 前面的话。\n> ```\n> x = 1\n> ```\n> 后面的话。\n",
+    "blocks": [[1, 1, "quote"], [2, 4, "code"], [5, 5, "quote"]]
+  },
+  {
+    "name": "引用套着引用",
+    "markdown": "> 外面的话。\n> > 里面的话。\n>\n> 又是外面。\n",
+    "blocks": [[1, 1, "quote"], [2, 2, "quote"], [4, 4, "quote"]]
+  },
+  {
+    "name": "引用里的脚注",
+    "markdown": "> 引来的话。\n>\n> [^1]: 注的话。\n",
+    "blocks": [[1, 1, "quote"], [3, 3, "quote"]]
+  },
+  {
+    "name": "引用里的分隔线",
+    "markdown": "> 前面的话。\n>\n> ***\n> 后面的话。\n",
+    "blocks": [[1, 1, "quote"], [4, 4, "quote"]]
+  },
+  {
+    "name": "引用里的注释",
+    "markdown": "> 前面的话。\n> <!-- 记一笔 -->\n> 后面的话。\n",
+    "blocks": [[1, 1, "quote"], [2, 2, "html"], [3, 3, "quote"]]
+  },
+  {
+    "name": "引用里紧接着的公式块",
+    "markdown": "> 模型如下：\n> $$\n> y = a\n> $$\n> 接着写。\n",
+    "blocks": [[1, 1, "quote"], [2, 4, "formula"], [5, 5, "quote"]]
+  },
+  {
+    "name": "引用里的链接定义",
+    "markdown": "> [甲]: http://a.cn\n> 引来的话。\n",
+    "blocks": [[2, 2, "quote"]]
+  },
+  {
+    "name": "引用里空着的一条",
+    "markdown": "> 前面的话。\n>\n> -\n>\n> 后面的话。\n",
+    "blocks": [[1, 1, "quote"], [5, 5, "quote"]]
+  },
+  {
+    "name": "一条里的标题",
+    "markdown": "- # 小标题\n- 平常的一条\n",
+    "blocks": [[1, 1, "heading"], [2, 2, "list"]]
+  },
+  {
+    "name": "一条里的引用",
+    "markdown": "- > 引来的话。\n- 平常的一条\n",
+    "blocks": [[1, 1, "quote"], [2, 2, "list"]]
+  },
+  {
+    "name": "一条里的脚注",
+    "markdown": "- [^1]: 注的话。\n- 平常的一条\n",
+    "blocks": [[1, 1, "text"], [2, 2, "list"]]
+  },
+  {
+    "name": "一条里的链接定义",
+    "markdown": "- [甲]: http://a.cn\n- 平常的一条\n",
+    "blocks": [[2, 2, "list"]]
+  },
+  {
+    "name": "脚注里的列表",
+    "markdown": "[^1]: 注的话。\n\n    - 注里的一条\n\n正文。\n",
+    "blocks": [[1, 1, "text"], [3, 3, "text"], [5, 5, "text"]]
+  },
+  {
+    "name": "网页的块",
+    "markdown": "前面的话。\n<div align=\"center\">\n里面的话。\n</div>\n接着写。\n\n后面的话。\n",
+    "blocks": [[1, 1, "text"], [2, 5, "html"], [7, 7, "text"]]
+  },
+  {
+    "name": "网页的表格",
+    "markdown": "<table>\n<tr><td>格子</td></tr>\n</table>\n\n正文。\n",
+    "blocks": [[1, 3, "html"], [5, 5, "text"]]
+  },
+  {
+    "name": "折起来的一块里空行后是正文",
+    "markdown": "<details>\n<summary>点开</summary>\n\n里面的话。\n\n</details>\n\n正文。\n",
+    "blocks": [[1, 2, "html"], [4, 4, "text"], [6, 6, "html"], [8, 8, "text"]]
+  },
+  {
+    "name": "收尾的标签",
+    "markdown": "正文。\n</center>\n接着写。\n",
+    "blocks": [[1, 1, "text"], [2, 3, "html"]]
+  },
+  {
+    "name": "空行断不开的 pre",
+    "markdown": "<pre>\n一行\n\n又一行\n</pre>\n正文。\n",
+    "blocks": [[1, 5, "html"], [6, 6, "text"]]
+  },
+  {
+    "name": "空行断不开的 script",
+    "markdown": "<script>\nlet a\n\nlet b\n</script>\n正文。\n",
+    "blocks": [[1, 5, "html"], [6, 6, "text"]]
+  },
+  {
+    "name": "独占一行的别的标签",
+    "markdown": "<my-box a=\"1\">\n里面的话。\n\n正文。\n",
+    "blocks": [[1, 2, "html"], [4, 4, "text"]]
+  },
+  {
+    "name": "别的标签打不断一段话",
+    "markdown": "前面的话。\n<my-box>\n后面的话。\n",
+    "blocks": [[1, 3, "text"]]
+  },
+  {
+    "name": "处理指令",
+    "markdown": "<?xml\n\n甲 ?>\n正文。\n",
+    "blocks": [[1, 3, "html"], [4, 4, "text"]]
+  },
+  {
+    "name": "CDATA",
+    "markdown": "<![CDATA[\n甲\n\n乙\n]]>\n正文。\n",
+    "blocks": [[1, 5, "html"], [6, 6, "text"]]
+  },
+  {
+    "name": "DOCTYPE",
+    "markdown": "<!DOCTYPE html>\n正文。\n",
+    "blocks": [[1, 1, "html"], [2, 2, "text"]]
+  },
+  {
+    "name": "行里的标签照样是正文",
+    "markdown": "<span>有字</span>的一行。\n",
+    "blocks": [[1, 1, "text"]]
+  },
+  {
+    "name": "标题里夹公式",
+    "markdown": "# 前面 $$y$$ 后面\n\n正文。\n",
+    "blocks": [[1, 1, "text"], [1, 1, "formula"], [1, 1, "heading"], [3, 3, "text"]]
+  },
+  {
+    "name": "画线的标题里夹公式",
+    "markdown": "前面\n$$y$$\n后面\n===\n\n正文。\n",
+    "blocks": [[1, 1, "text"], [2, 2, "formula"], [3, 3, "heading"], [6, 6, "text"]]
+  },
+  {
+    "name": "只有一张图的标题",
+    "markdown": "# ![图](a.png)\n\n正文。\n",
+    "blocks": [[1, 1, "heading"], [3, 3, "text"]]
+  },
+  {
+    "name": "一段里两张图",
+    "markdown": "![图](a.png) ![图](b.png)\n\n正文。\n",
+    "blocks": [[1, 1, "text"], [3, 3, "text"]]
+  },
+  {
+    "name": "带链接的图",
+    "markdown": "[![图](a.png)](http://a.cn)\n\n正文。\n",
+    "blocks": [[1, 1, "text"], [3, 3, "text"]]
+  },
+  {
+    "name": "加粗的一张图",
+    "markdown": "**![图](a.png)**\n\n正文。\n",
+    "blocks": [[1, 1, "image"], [3, 3, "text"]]
+  },
+  {
+    "name": "网址写在下一行的链接定义",
+    "markdown": "[甲]:\nhttp://a.cn\n正文。\n",
+    "blocks": [[3, 3, "text"]]
+  },
+  {
+    "name": "不是链接定义的方括号",
+    "markdown": "[甲]: 这里说的是。\n接着写。\n",
+    "blocks": [[2, 2, "text"]]
+  },
+  {
+    "name": "占位符里的竖线不分格",
+    "markdown": "| 甲 {{m:a|b}} | 乙 |\n| --- | --- |\n| 一 | 二 |\n",
+    "blocks": [[1, 3, "table"]]
+  },
+  {
+    "name": "引用里不带记号的下一行",
+    "markdown": "> 引来的话。\n接着的话。\n",
+    "blocks": [[1, 2, "quote"]]
+  },
+  {
+    "name": "空着的一条后面空一行",
+    "markdown": "-\n\n  另一段。\n",
+    "blocks": [[3, 3, "text"]]
   }
 ]

@@ -1,4 +1,5 @@
 //! 种进 Studio 的内置文件：没人改过的跟着新版，改过的、删掉的不动（`docs/decisions/agent.md`「Studio 技能」）。
+//! 改过的脚本有了新版，新版放在旁边（`<文件>.new`），改名就换上。
 //! 判断和写盘技能（`chat::handbook::seed_skills`）、脚本共用；脚本一个文件夹好几份，按文件记。
 
 use std::io::ErrorKind;
@@ -172,10 +173,13 @@ const SCRIPTS: &[Script] = &[(
 
 const SCRIPTS_KEY: &str = "scripts_seeded";
 
+/// 改过的文件不动，它的新版放在旁边：`<文件>.new`
+const NEW: &str = ".new";
+
 /// 一步。`key` 是 `<Studio>|<文件夹>`（整个是站主自己的）或 `<Studio>|<文件夹>/<文件>`
 enum Step<'a> {
     Note { key: String, sha: Option<String> },
-    Write { key: String, folder: &'a str, file: &'a str, text: &'a str, seen: Found },
+    Write { key: String, folder: &'a str, file: String, text: &'a str, seen: Found },
     /// 新版去掉了的
     Remove { key: String, folder: &'a str, file: String, seen: Found },
 }
@@ -294,23 +298,45 @@ fn plan<'a>(studio: &Studio, scripts: &[Script<'a>], seeded: &[String]) -> Resul
         } else {
             // 整个删掉的（或里面种过的一份都不剩）：新版多出来的文件也不补
             let mut left = false;
-            for (file, _) in &known {
+            for (file, _) in known.iter().filter(|(file, _)| !file.ends_with(NEW)) {
                 left |= there && find(&dir.join(file))? != Found::Missing;
             }
             if !left {
                 continue;
             }
         }
+        let mut beside = Vec::new();
         for (&(file, text), seen) in files.iter().zip(found) {
-            let key = format!("{base}/{file}");
-            match action(&sha(text.as_bytes()), recorded(seeded, &key, &seen), &seen.view(), |_| false) {
+            let (key, builtin) = (format!("{base}/{file}"), sha(text.as_bytes()));
+            let was = recorded(seeded, &key, &seen);
+            let action = action(&builtin, was, &seen.view(), |_| false);
+            let changed = matches!(&seen, Found::File(h) if *h != builtin) && action != Seed::Write;
+            // 改的就是最新这版的，没有更新的可放；原文件删了的，旁边那份先留着，可能正要改名
+            if (changed && was != Some(Some(&builtin))) || seen == Found::Missing {
+                beside.push(format!("{file}{NEW}"));
+            }
+            if changed && was != Some(Some(&builtin)) {
+                let (file, key) = (format!("{file}{NEW}"), format!("{key}{NEW}"));
+                let seen = find(&dir.join(&file))?;
+                let step = match (&seen, recorded(seeded, &key, &seen)) {
+                    // 删掉的是上一版的
+                    (Found::Missing, Some(Some(was))) if was != builtin => Seed::Write,
+                    (_, was) => self::action(&builtin, was, &seen.view(), |_| false),
+                };
+                match step {
+                    Seed::Keep => {}
+                    Seed::Note(sha) => steps.push(Step::Note { key, sha }),
+                    Seed::Write => steps.push(Step::Write { key, folder, file, text, seen }),
+                }
+            }
+            match action {
                 Seed::Keep => {}
                 Seed::Note(sha) => steps.push(Step::Note { key, sha }),
-                Seed::Write => steps.push(Step::Write { key, folder, file, text, seen }),
+                Seed::Write => steps.push(Step::Write { key, folder, file: file.into(), text, seen }),
             }
         }
-        // 新版去掉的：没改过的删；改过的、站主删了的连记录一起留着，以后又加回来也不种
-        for (file, _) in known.into_iter().filter(|(file, _)| !files.iter().any(|(f, _)| f == file)) {
+        // 新版去掉的、旁边用不着了的：没改过的删；改过的、站主删了的连记录一起留着，以后又加回来也不种
+        for (file, _) in known.into_iter().filter(|(file, _)| !files.iter().any(|(f, _)| f == file) && !beside.iter().any(|f| f == file)) {
             let key = format!("{base}/{file}");
             let seen = find(&dir.join(file))?;
             if matches!((&seen, recorded(seeded, &key, &seen)), (Found::File(h), Some(Some(was))) if h == was) {
@@ -350,13 +376,13 @@ fn seed(c: &Connection, studio: &Studio, scripts: &[Script]) -> Result<(), Strin
                 let dir = class.join(folder);
                 // 上次写到一半退出留下的
                 for left in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                    if is_temp(&left.file_name().to_string_lossy(), file) {
+                    if is_temp(&left.file_name().to_string_lossy(), &file) {
                         let _ = std::fs::remove_file(left.path());
                     }
                 }
                 seeded.push(pending(&key, &sha(text.as_bytes())));
                 save(c, SCRIPTS_KEY, &seeded)?;
-                if !write_if(studio, &class, folder, file, text, seen == Found::Missing, || Ok(find(&dir.join(file))? == seen))? {
+                if !write_if(studio, &class, folder, &file, text, seen == Found::Missing, || Ok(find(&dir.join(&file))? == seen))? {
                     continue;
                 }
                 note(&mut seeded, &key, Some(sha(text.as_bytes())));
@@ -455,6 +481,71 @@ mod tests {
         assert_eq!(b.read("words.json").unwrap(), "[\"我的\"]");
     }
 
+    /// 改过的不动，新版放在旁边跟着换；换上了、改回来了就收走
+    #[test]
+    fn the_new_version_waits_beside_a_changed_file() {
+        let b = Bench::new("seeds-beside");
+        b.seed(V1);
+        b.put("main.py", "我的");
+        b.seed(V1);
+        assert_eq!(b.names(), ["README.md", "main.py", "words.json"], "改的就是最新这版的，不用放");
+        for (version, text) in [(V2, "二"), (V2, "二"), (V3, "三")] {
+            b.seed(version);
+            assert_eq!((b.read("main.py").unwrap(), b.read("main.py.new").unwrap()), ("我的".into(), text.into()));
+        }
+        // 改名换上：以后照样跟新版
+        std::fs::rename(b.path("main.py.new"), b.path("main.py")).unwrap();
+        b.seed(V3);
+        assert_eq!(b.names(), ["README.md", "main.py"]);
+        b.seed(V2);
+        assert_eq!((b.read("main.py").unwrap(), b.read("main.py.new")), ("二".into(), None));
+
+        // 照着抄过去的，旁边那份收走；自己改过的那份不收
+        b.put("main.py", "我的");
+        b.seed(V3);
+        b.put("main.py", "三");
+        b.seed(V3);
+        assert_eq!(b.names(), ["README.md", "main.py"]);
+        b.put("main.py", "我的");
+        b.seed(V2);
+        b.put("main.py.new", "在新版上改");
+        b.seed(V3);
+        assert_eq!(b.read("main.py.new").unwrap(), "在新版上改");
+        b.put("main.py", "三");
+        b.seed(V3);
+        assert_eq!(b.read("main.py.new").unwrap(), "在新版上改");
+    }
+
+    #[test]
+    fn a_new_version_the_owner_threw_away_is_not_put_back() {
+        let b = Bench::new("seeds-beside-deleted");
+        b.seed(V1);
+        b.put("main.py", "我的");
+        b.seed(V2);
+        std::fs::remove_file(b.path("main.py.new")).unwrap();
+        b.seed(V2);
+        assert_eq!(b.read("main.py.new"), None);
+        // 又出了一版才再放
+        b.seed(V3);
+        assert_eq!(b.read("main.py.new").unwrap(), "三");
+        // 先删旧的、再改名：中间启动一次，旁边那份还在，删掉的也不补
+        std::fs::remove_file(b.path("main.py")).unwrap();
+        b.seed(V3);
+        assert_eq!((b.read("main.py"), b.read("main.py.new").unwrap()), (None, "三".into()));
+        // 只剩旁边那份也算整个删掉了
+        std::fs::remove_file(b.path("README.md")).unwrap();
+        b.seed(V2);
+        assert_eq!(b.names(), ["main.py.new"]);
+        // 站主自己的同名文件不盖
+        let b = Bench::new("seeds-beside-mine");
+        b.seed(V1);
+        b.put("main.py", "我的");
+        b.put("main.py.new", "也是我的");
+        b.seed(V2);
+        b.seed(V3);
+        assert_eq!(b.read("main.py.new").unwrap(), "也是我的");
+    }
+
     #[test]
     fn deleted_files_and_folders_stay_deleted() {
         let b = Bench::new("seeds-deleted");
@@ -537,7 +628,7 @@ mod tests {
         b.seed(V2);
         assert_eq!(b.read("main.py").unwrap(), "刚存的");
         b.seed(V2);
-        assert_eq!(b.names(), ["README.md", "extra.py", "main.py", "words.json"], "临时文件删了");
+        assert_eq!(b.names(), ["README.md", "extra.py", "main.py", "main.py.new", "words.json"], "临时文件删了");
         assert_eq!((b.read("main.py").unwrap(), b.read("words.json").unwrap()), ("刚存的".into(), "[2]".into()));
     }
 
@@ -652,10 +743,10 @@ mod tests {
         // 挪之前删了的，挪完也不补
         std::fs::remove_file(b.path("extra.py")).unwrap();
         b.seed(V2);
-        assert_eq!(b.names(), ["README.md", "main.py", "words.json"]);
+        assert_eq!(b.names(), ["README.md", "main.py", "main.py.new", "words.json"]);
         b.seed(V3);
-        assert_eq!(b.names(), ["README.md", "main.py"]);
-        assert_eq!(b.read("main.py").unwrap(), "改过");
+        assert_eq!(b.names(), ["README.md", "main.py", "main.py.new"]);
+        assert_eq!((b.read("main.py").unwrap(), b.read("main.py.new").unwrap()), ("改过".into(), "三".into()));
     }
 
     /// 仓库里的文件都编进来了，没多没少

@@ -763,6 +763,26 @@ print(json.dumps(out))
         out = self.audit("locate", self.aigc([("第一章 城市步道和它的路灯", shown, [hit])]), "--round", self.round(chapters={"01.md": text}))
         self.assertEqual([m["line"] for m in out["marks"]], [5])
 
+    def test_a_title_in_a_quote_starts_no_chapter(self):
+        said = "受访的人平均年龄比较低。"
+        text = f"# 1 引言\n\n先说几句别的话。\n\n# 2 设计\n\n> # 1 引言\n\n{said}\n"
+        sections = [("1 引言", "1 引言\n先说几句别的话。", []), ("2 设计", f"2 设计\n1 引言\n{said}", [said])]
+        out = self.audit("locate", self.aigc(sections), "--round", self.round(chapters={"01.md": text}))
+        self.assertEqual([m["line"] for m in out["marks"]], [9], out["unlocated"])
+
+    def test_the_rule_of_a_quoted_table_is_not_a_paragraph(self):
+        self.file("split.py", f"""
+import sys
+sys.path.insert(0, {SOURCE!r})
+sys.dont_write_bytecode = True
+import documents, rounds
+text = "> | 甲 | 乙 |\\n> | --- | --- |\\n> | 一 | 二 |\\n"
+doc = documents.Document("a.md", text, True)
+print([doc.line(b.start) for b in rounds.blocks(doc)], [bool(documents.TABLE_RULE.match(line)) for line in text.split("\\n")[:3]])
+""")
+        out = subprocess.run([sys.executable, os.path.join(self.dir, "split.py")], stdout=subprocess.PIPE, check=True, universal_newlines=True).stdout
+        self.assertEqual(out.strip(), "[1] [False, True, False]")
+
 
 class Doubt(Rounds):
     """定位拿不准的不标。"""
@@ -1024,6 +1044,29 @@ class Doubt(Rounds):
         self.file("script/documents.py", text)
         os.remove(os.path.join(script, "cnki.py"))
         self.assertIn("cnki.py", self.call("report", "x.html", script=script).stderr.decode())
+
+    def test_the_new_version_beside_a_changed_file_is_named(self):
+        script = os.path.join(self.dir, "script")
+        shutil.copytree(SOURCE, script, ignore=shutil.ignore_patterns("__pycache__"))
+        with open(os.path.join(script, "documents.py"), encoding="utf-8") as f:
+            text = f.read()
+        said = lambda: self.call("report", "x.html", script=script).stderr.decode()
+        self.file("script/documents.py", text.replace("INTERFACE = 1\n", "INTERFACE = 0\n"))
+        self.assertNotIn(".new", said())
+        self.file("script/documents.py.new", text)
+        self.assertIn("旁边的 documents.py.new", said())
+        # 旁边那份也不配套：不叫人换上
+        self.file("script/documents.py.new", text.replace("INTERFACE = 1\n", "INTERFACE = 2\n"))
+        self.assertNotIn(".new", said())
+        # 别的都换了新版，旧的是 text_audit.py 自己
+        for name in os.listdir(script):
+            path = os.path.join(script, name)
+            if name.endswith(".py"):
+                with open(path, encoding="utf-8") as f:
+                    code = f.read()
+                newer = code.replace("INTERFACE = 1", "INTERFACE = 2").replace("INTERFACE = 0", "INTERFACE = 2")
+                self.file(path + ".new" if name == "text_audit.py" else path, newer)
+        self.assertIn("旁边的 text_audit.py.new", said())
 
 
 class Pairs(Rounds):
