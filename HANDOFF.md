@@ -2,7 +2,15 @@
 
 > 每轮开发结束更新（`CLAUDE.md` 规则 1）。只写当前状态：做过的看 `ROADMAP.md` 和 git，规矩在 `docs/`。要站主验收的在云端画布（`CLAUDE.md` 规则 3）。
 
-## 现在（2026-12-28）
+## 3.8.0 云端分支（2026-12-28）
+
+分支 `cloud/3.8.0-wonderlab`，只在云端做，不合 `main`。计划定了、还没动代码：范围、边界、设计、分期都在 `docs/brief-3.8.0.md`，进度在 `ROADMAP.md`「现在」的分期表。
+
+- 定计划时在云端跑过：`pnpm install --frozen-lockfile`、`pnpm exec tsc --noEmit`、`pnpm test:web`（290 条，1 条跳过）、`pnpm build` 都过。cargo、clippy、原生检查器没跑（云端跑不了）。
+- 量到的痛点在简报第四节。
+- 下一轮：第 0 期。
+
+## 本机的状态（3.7.2，2026-12-28）
 
 **3.7.2 做完，正式版已装。** 照 ChatGPT 用 Pith MCP 的日志和站主的反馈改的，引擎钉 1.7.4（`engine` 命令也是）。
 
