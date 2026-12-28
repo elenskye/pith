@@ -2,68 +2,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
+import { parseXml as parse } from "../../dev/xml.ts";
 import cases from "../svg-cases.json" with { type: "json" };
 import { heard } from "../messages.ts";
 import { Engine, type Frame } from "./engine.ts";
 import { workerSource } from "./source.ts";
 import { still } from "./still.ts";
-import { clean, scoped, type AttrLike, type NodeLike } from "./svg.ts";
+import { clean, scoped } from "./svg.ts";
 import { accept, acceptText, defaults, isAt, nudge, snap, type Param, type Spec } from "./values.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const sample = (name: string) => ({ spec: JSON.parse(read(`../samples/${name}/spec.json`)) as Spec, canvas: read(`../samples/${name}/canvas.js`) });
 
 // ---- 白名单 ----
-
-/** 够用的小 XML 读法：浏览器里是 DOMParser，这里只为喂 `clean`。读不通就抛 */
-function parse(text: string): NodeLike {
-  const names: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
-  const plain = (s: string) => s.replace(/&(#\d+|\w+);/g, (_, n: string) => {
-    if (n[0] === "#") return String.fromCodePoint(Number(n.slice(1)));
-    if (!names[n]) throw new Error(`没有实体 ${n}`);
-    return names[n];
-  });
-  const spaces: Record<string, string> = { xmlns: "http://www.w3.org/2000/xmlns/", xml: "http://www.w3.org/XML/1998/namespace" };
-  const doc = { nodeType: 9, nodeValue: null, childNodes: [] as NodeLike[], ns: { ...spaces } as Record<string, string> };
-  const stack = [{ ...doc, name: "" }];
-  let left = text;
-  while (left) {
-    const top = stack.at(-1)!;
-    const take = (re: RegExp) => {
-      const m = re.exec(left);
-      if (m) left = left.slice(m[0].length);
-      return m;
-    };
-    if (take(/^<!--[^]*?-->/)) continue;
-    const close = take(/^<\/([\w:-]+)\s*>/);
-    if (close) {
-      if (close[1] !== top.name) throw new Error("没配上");
-      stack.pop();
-      continue;
-    }
-    const open = take(/^<([\w:-]+)((?:\s+[\w:-]+="[^"<]*")*)\s*(\/?)>/);
-    if (open) {
-      const pairs = [...open[2].matchAll(/([\w:-]+)="([^"]*)"/g)].map((m) => [m[1], plain(m[2])]);
-      const ns = { ...top.ns };
-      for (const [key, value] of pairs) if (key === "xmlns" || key.startsWith("xmlns:")) ns[key === "xmlns" ? "" : key.slice(6)] = value;
-      const attributes: AttrLike[] = pairs.map(([name, value]) => {
-        const [prefix, local] = name.includes(":") ? name.split(":") : ["", name];
-        return { name, localName: local, value, namespaceURI: name === "xmlns" ? spaces.xmlns : prefix ? ns[prefix] : null };
-      });
-      const node = { nodeType: 1, nodeValue: null, localName: open[1], namespaceURI: ns[""] ?? null, attributes, childNodes: [] as NodeLike[], ns, name: open[1] };
-      top.childNodes = [...top.childNodes];
-      (stack.length === 1 ? doc : top).childNodes.push(node);
-      stack.at(-1)!.childNodes = (stack.length === 1 ? doc : top).childNodes;
-      if (!open[3]) stack.push(node);
-      continue;
-    }
-    const words = take(/^[^<]+/);
-    if (!words || stack.length === 1) throw new Error("读不通");
-    top.childNodes.push({ nodeType: 3, nodeValue: plain(words[0]), childNodes: [] });
-  }
-  if (stack.length > 1 || doc.childNodes.length !== 1) throw new Error("读不通");
-  return doc.childNodes[0];
-}
 
 const full = (c: (typeof cases.ok)[number]) => (typeof c === "string" ? c : c.head + c.repeat.repeat(c.times) + c.tail);
 

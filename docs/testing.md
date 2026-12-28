@@ -79,6 +79,15 @@ Word 端到端：
 
 外壳在 `?mock` 里看：实验页有三份样例，加 Runaway（调到 7 就死循环）和一份没过检查的。改了共用的 SVG 白名单，两头对照的例子在 `src/lab/svg-cases.json`。
 
+## 小实验的回归和预检（云端、本机都能跑）
+
+- `pnpm lab:e2e`：在 `?mock` 里照 App 的路导出，再用 Chromium 和 WebKit 走导出件：六种屏、亮暗、触摸、键盘、减弱动效、断网、坏输入、停不下来、起不来，量数并截图，约一分钟。不进 `pnpm check`。结果在 `local/lab-e2e/`（`result.md`、`index.html` 是截图一览）。
+  - 现在就不过的记在 `scripts/lab-e2e.baseline.json`：基线外多一项不过、桌面版面挪了，退出码 1；修好了的用 `--update` 从基线拿掉，别拿它盖掉新弄坏的。
+  - 桌面版面的数跟机器上的字体走，换了机器（云端回 Mac）先重写基线再比。
+  - 触摸只有 Chromium 测得了（CDP 发真的触摸）；WebKit 的留给真机。Playwright 的 WebKit 也不是 WKWebView、iOS Safari。
+  - 用全局的 Playwright，不进 `package.json`。云端每开一个新容器都要补 WebKit（只补这一个，不动 Playwright）：`P=$(npm root -g)/playwright/cli.js; PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= node $P install webkit; node $P install-deps webkit`，约半分钟。没装就跳过并写明。
+- `pnpm lab:check [名字或文件夹…]`：样例的预检，不写名字就查 `src/lab/samples/` 全部。照 Rust 检查器的规矩核声明、排用例、判底线、过白名单，另加「推到两头、字里没有 NaN」。跑的是 V8，**不是原生检查器**，过了也只是候选。`check.rs`、`spec.rs`、`child.rs`、`svg.rs` 改了，`src/dev/labCheck*.ts` 跟着改。
+
 ## MCP 和 Studio
 
 先用测试目录打开一次 GUI 建库，MCP 自己不建库。

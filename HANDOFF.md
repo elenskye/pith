@@ -2,13 +2,43 @@
 
 > 每轮开发结束更新（`CLAUDE.md` 规则 1）。只写当前状态：做过的看 `ROADMAP.md` 和 git，规矩在 `docs/`。要站主验收的在云端画布（`CLAUDE.md` 规则 3）。
 
-## 3.8.0 云端分支（2026-12-28）
+## 3.8.0 云端分支（2026-12-28，第 0 期做完）
 
-分支 `cloud/3.8.0-wonderlab`，只在云端做，不合 `main`。计划定了、还没动代码：范围、边界、设计、分期都在 `docs/brief-3.8.0.md`，进度在 `ROADMAP.md`「现在」的分期表。
+分支 `cloud/3.8.0-wonderlab`，只在云端做，不合 `main`。范围、边界、设计、分期在 `docs/brief-3.8.0.md`，进度在 `ROADMAP.md`「现在」。
 
-- 定计划时在云端跑过：`pnpm install --frozen-lockfile`、`pnpm exec tsc --noEmit`、`pnpm test:web`（290 条，1 条跳过）、`pnpm build` 都过。cargo、clippy、原生检查器没跑（云端跑不了）。
-- 量到的痛点在简报第四节。
-- 下一轮：第 0 期。
+**第 0 期搭了地基，外壳和样例没动**：`pnpm lab:e2e`（浏览器回归）、`pnpm lab:check`（样例预检），用法和坑在 `docs/testing.md`「小实验的回归和预检」。
+
+**测试**（云端）
+
+- `pnpm install --frozen-lockfile`、`bash scripts/engine-web.sh`、`pnpm exec tsc --noEmit`、`pnpm build` 都过；`pnpm test:web` 300 条，299 过、1 跳过（开工时 290 条，多的 10 条是预检的）。
+- `pnpm lab:check` 三份样例都过，只是候选。
+- `pnpm lab:e2e`（Chromium 和 WebKit 26.6）：过 263，不过 108，都在基线里；没跑成 0。故意弄坏外壳试过，会报出来。
+- **没跑**：`cargo test`、clippy、原生检查器、沙箱探针、WKWebView、真机。WebKit 的触摸没测（Playwright 没有这个口子）。
+
+**基线里不过的**（两家都有，触摸只有 Chromium；明细在 `scripts/lab-e2e.baseline.json`）
+
+- 触摸：图上的拖柄一拖就断，从头拖到尾只走到 0.2 → 0.3；偏开 20px 抓不到。约 38° 斜着拖也断，但没带着页面滚（简报第四节说会滚，这个角度没复现）。
+- 命中区（手机）：拖柄 9–19px，滑块高 22，图标钮 32，预设高 27–28。
+- 图里的字：390 宽 7.5–8px；768 × 1024 也只有 9px 左右（只记数，没算不过）。
+- 调滑块时看不见图：750 × 340 几乎全看不到；390 × 664（Safari 的栏都在时）最差 50%；390 × 844 看得全。
+- 横屏 750 × 340 图高 479，出屏；844 × 390 是两栏，图不出屏。
+- 拖柄用键盘聚焦不到。
+- 只记数：数据写坏的导出件是一片空白（没有执行、没有外部请求）。
+
+已经过的：两种开法（HTTP、`file://`）都能调、没有外部请求；白名单、CSP、死循环停下和重置、Worker 起不来放静态图、减弱动效、Tab 走遍控件。
+
+**自己定了什么**
+
+- 多量两种屏：390 × 664 和 750 × 340，浏览器自己的栏占掉一截以后才看得出问题。触摸在 390 × 664 上测，页面滚得动。
+- 「看得见图」的线定在 90%。桌面版面按几块的位置和基线比，差 1px 以上算变。
+- 预检连声明的核对也照 `spec.rs` 移植了，代码放在子进程里跑。测试里的小 XML 读法挪到 `src/dev/xml.ts` 共用，补严了几处。
+- 截图和预览用的导出件都是 `?mock` 导的；辛普森那份的英文「依据」是 `mockIpc.ts` 塞的假出处，不是样例里的。
+
+**手机预览**：导出件原样放得进 Claude Artifact，Worker 起得来、能跑能调，不用改 CSP。[重复囚徒困境](https://claude.ai/artifact/Toz4PYXdUyGAfpY3e8LRAk)（站主私有，slug `d91cfb69-d8cf-4b22-93b5-720f4096631d`）。是在云端的模拟查看环境里（Chromium）确认的，站主手机上还没看过。我们的 CSP 会挡掉查看页自己的几段脚本（评论这类），页面本身不受影响。
+
+**给后面几期的线索**：预检和真的 Rust 检查器对过：在云端装 `libjavascriptcoregtk-4.1-dev`，把 `src-tauri/src/lab/` 几个文件拷到草稿目录改两处就编得出来，169 组画布判得都一样。它是 GTK 版 JSC，不等于 macOS 那份；没进仓库，要不要长期用等站主定。
+
+**下一轮**：第 1 期，触控和手机版面（简报第五节 1、2、3），从 `src/lab/shell/stage.ts` 的拖动开始。先装 WebKit、跑一遍 `pnpm lab:e2e` 确认和基线一样。抽屉做好后，脚本里量滑块的几处（`measureShown`、`measureTargets`、`slide`）要先打开抽屉再量。
 
 ## 本机的状态（3.7.2，2026-12-28）
 
