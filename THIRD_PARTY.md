@@ -96,6 +96,8 @@ agent-engine 带入的第三方依赖见它的 `THIRD_PARTY.md`。PDFium 静态�
 | --- | --- | --- | --- | --- |
 | cloudflared | 本机 Homebrew 安装，Pith 不钉版本 | Apache-2.0 | 正式版云端 MCP 的 Cloudflare 命名隧道 | https://github.com/cloudflare/cloudflared |
 | Codex CLI（`Studio/CLI/codex/`） | 设置 › 工具 › 命令行工具用 `npm` 装 `@openai/codex` 最新版 | Apache-2.0 | 站主自己在终端里用；Pith 只装和更新，不运行、不随 App 分发 | https://github.com/openai/codex |
+| Playwright（连它的 Chromium、WebKit） | 用云端容器里全局的那一版（1.63.0），Pith 不钉版本 | Apache-2.0 | 小实验的浏览器回归（`pnpm lab:e2e`） | https://playwright.dev |
+| libjavascriptcoregtk-4.1（WebKitGTK） | 云端容器里用 apt 装，Pith 不钉版本 | LGPL-2.0-or-later 和 BSD-2-Clause | 小实验样例的第二层核对（`pnpm lab:check --jsc`） | https://webkitgtk.org |
 
 ## 参考但未引入
 

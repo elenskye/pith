@@ -87,6 +87,10 @@ Word 端到端：
   - 触摸只有 Chromium 测得了（CDP 发真的触摸）；WebKit 的留给真机。Playwright 的 WebKit 也不是 WKWebView、iOS Safari。
   - 用全局的 Playwright，不进 `package.json`。云端每开一个新容器都要补 WebKit（只补这一个，不动 Playwright）：`P=$(npm root -g)/playwright/cli.js; PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= node $P install webkit; node $P install-deps webkit`，约半分钟。没装就跳过并写明。
 - `pnpm lab:check [名字或文件夹…]`：样例的预检，不写名字就查 `src/lab/samples/` 全部。照 Rust 检查器的规矩核声明、排用例、判底线、过白名单，另加「推到两头、字里没有 NaN」。跑的是 V8，**不是原生检查器**，过了也只是候选。`check.rs`、`spec.rs`、`child.rs`、`svg.rs` 改了，`src/dev/labCheck*.ts` 跟着改。
+- `pnpm lab:check --jsc`：多一层核对（2026-12-28 站主同意长期用），只在云端的 Linux。把仓库里的检查器拷到 `local/lab-jsc/`，在拷出来的那份上换掉两处（链接的库、读内存），编好再跑同样的样例。头一次约 10 秒，之后一两秒。
+  - 每个新容器先装库：`apt-get update && apt-get install -y libjavascriptcoregtk-4.1-dev`。没装会报错并给出这条命令。
+  - 它是 GTK 版 JavaScriptCore，**不等于 macOS 那份，两层都过了也只是候选**。只查 `spec.rs`、`check.rs` 管的，`scene` 必有那条看预检。
+  - 仓库里的 Rust 不为它改。要换的那两处原文变了，脚本会停下，改 `scripts/lab-jsc.ts` 的 `SWAPS`。
 
 ## MCP 和 Studio
 
