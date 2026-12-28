@@ -26,6 +26,8 @@ ul, ol { list-style: none; }
 html { height: 100%; background: var(--color-page); }
 body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 27vw, 340px); height: 100%; font: 400 var(--text-ui)/var(--leading-ui) var(--font-sans); color: var(--color-text-2); -webkit-font-smoothing: antialiased; }
 :focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: 2px; border-radius: var(--radius-s); }
+/* 连着点按钮不带出系统的双击放大，两指缩放照常 */
+button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 .num { font-variant-numeric: tabular-nums lining-nums; }
 .icon { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -33,17 +35,26 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 27vw, 3
 /* 单独打开的上边不用留 --bar */
 .stage { container-type: size; display: grid; place-items: center; min-width: 0; margin: var(--bar) var(--space-6) var(--space-6); }
 .is-alone .stage { margin-top: var(--space-6); }
-.frame { position: relative; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; }
-.under, .over, .over > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* 单指能滚页面，两指能缩放；只不要浏览器自己的双击放大，双击归图（stage.ts） */
+.frame { position: relative; touch-action: pan-x pan-y pinch-zoom; -webkit-tap-highlight-color: transparent; width: min(100cqw, 150cqh); aspect-ratio: 3 / 2; }
+.frame.is-easing { overflow: hidden; }
+.frame.is-zoomed { overflow: hidden; touch-action: pinch-zoom; cursor: move; }
+.view { transform-origin: 0 0; transition: transform .3s cubic-bezier(.23, 1, .32, 1); }
+.view.is-panning { transition: none; }
+.view, .under, .over, .over > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .over > svg { overflow: visible; fill: var(--lab-text); font-family: var(--lab-sans); font-size: var(--text-item); font-variant-numeric: tabular-nums lining-nums; transition: opacity .2s; }
 .over text { -webkit-user-select: none; user-select: none; }
 .over [data-set] { cursor: pointer; }
-.over [data-drag] { cursor: grab; touch-action: none; }
-.over.is-dragging, .over.is-dragging * { cursor: grabbing; }
+/* 抓手：看不见，不小于 44 见方，放大了也不跟着变大。横着拖的让出竖向滚动，竖着拖的让出横向 */
+.grips { --grip: calc(44px / var(--zoom, 1)); }
+.grip { position: absolute; transform: translate(-50%, -50%); border-radius: var(--radius-m); cursor: grab; touch-action: pan-y pinch-zoom; }
+.grip.is-y { touch-action: pan-x pinch-zoom; }
+.is-zoomed .grip { touch-action: pinch-zoom; }
+.view.is-dragging, .view.is-dragging * { cursor: grabbing; }
 .over .is-dim { opacity: .28; }
 .over .lab-label { fill: var(--lab-muted); font-size: var(--text-ui); }
 .over .lab-num { font-family: var(--lab-serif); font-size: var(--text-lead); }
-.is-stale > :is(.under, .over) { opacity: .35; }
+.is-stale > .view > :is(.under, .over) { opacity: .35; }
 .fault { position: absolute; left: 50%; bottom: var(--space-4); transform: translateX(-50%); padding: var(--space-1) var(--space-3); border-radius: var(--radius-pill); background: var(--color-tint); color: var(--color-second); white-space: nowrap; }
 .fault:empty { display: none; }
 
@@ -58,6 +69,14 @@ h1 { font: 480 var(--text-lead)/var(--leading-head) var(--font-serif); letter-sp
 .goal { margin-top: calc(var(--space-3) * -1); color: var(--color-text-2); }
 .tool { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--radius-m); color: var(--color-text-3); transition: color .2s, background .2s; }
 .tool:hover:not(:disabled) { background: var(--color-tint); color: var(--color-text); }
+/* 手指按得准的最小一块是 44：看着多大不变，外面撑一圈透明的 */
+:is(.tool, .hint, .preset, .pith-seg > button) { position: relative; }
+:is(.tool, .hint, .preset, .pith-seg > button)::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2); }
+.param .pith-range { height: 44px; margin-block: -11px; }
+/* 分段的挨得紧，横着不撑，不然压到旁边那个 */
+.pith-seg > button::after { inset-inline: 0; }
+label.param--line { position: relative; }
+label.param--line::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .tool:disabled { opacity: .35; }
 .tool--main, .tool--main:hover:not(:disabled) { width: 40px; border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-on-accent); }
 .tool.is-wanted { background: var(--color-accent); color: var(--color-on-accent); }
@@ -82,8 +101,9 @@ h1 { font: 480 var(--text-lead)/var(--leading-head) var(--font-serif); letter-sp
 .preset[aria-pressed="true"] { background: var(--color-tint); box-shadow: none; color: var(--color-text); }
 .preset:disabled { opacity: .45; }
 /* 快照：站主自己的话，长的截掉；前面一点金 */
-.shot { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: var(--font-serif); }
-.shot::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: var(--space-2); border-radius: 50%; background: var(--color-gold); vertical-align: .1em; }
+.shot { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%; font-family: var(--font-serif); }
+.shot > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.shot::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-gold); }
 .param { display: flex; flex-direction: column; gap: var(--space-1); }
 .param-top, .param--line { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .param output { color: var(--color-text); }
@@ -102,15 +122,60 @@ h1 { font: 480 var(--text-lead)/var(--leading-head) var(--font-serif); letter-sp
 .basis blockquote { margin-top: var(--space-2); padding-left: var(--space-3); border-left: 2px solid var(--color-line-2); font-family: var(--font-serif); }
 
 /* Worker 起不来：图是存下的那张，调不动的就不摆 */
-.is-still :is(.head > .tool, .dials, .machine, .guide .row, .hint) { display: none; }
+.is-still :is(.head > .tool, .dials, .machine, .guide .row, .hint, .drawer) { display: none; }
 
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 
-@media (max-width: 760px) {
-  body { display: block; height: auto; }
-  .stage { container-type: inline-size; margin: var(--bar) var(--space-4) 0; }
-  .is-alone .stage { margin-top: var(--space-4); }
-  .frame { width: 100%; }
-  .side, .is-alone .side { padding: var(--space-5) var(--space-4) var(--space-6); overflow: visible; }
+/* 手指用的、挤着的：隔开到每个 44 见方都不压着旁边的 */
+@media (any-pointer: coarse), (max-width: 760px), (max-height: 500px) {
+  .row, .guide .row, .stepper { gap: var(--space-3); }
+  .guide .row { margin-left: 0; }
+  .presets { row-gap: var(--space-5); }
+  .dials { gap: var(--space-5); }
+  .pith-seg > button { min-width: 44px; justify-content: center; }
 }
+
+/* 横过来的手机：两栏照旧，边上收窄，把高度让给图 */
+@media (max-height: 500px) {
+  .stage, .is-alone .stage { margin: var(--space-4) 0 var(--space-4) max(var(--space-4), env(safe-area-inset-left)); }
+  .stage { margin-top: var(--bar); }
+  .side, .is-alone .side { padding: var(--space-4) max(var(--space-4), env(safe-area-inset-right)) max(var(--space-4), env(safe-area-inset-bottom)) var(--space-4); }
+  .side { padding-top: var(--bar); }
+}
+
+/* 竖着的手机、小窗口：图和字顺着滚，参数在底部的抽屉里。条件和 main.ts 的 `narrow` 是同一条 */
+@media (max-width: 559px), (max-width: 760px) and (min-height: 501px) {
+  body { --top: var(--bar); display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
+  .is-alone { --top: max(var(--space-4), env(safe-area-inset-top)); }
+  /* 焦点走到下面时停在抽屉上边，不藏到它后面 */
+  .side button { scroll-margin-bottom: calc(var(--space-7) * 2.5 + env(safe-area-inset-bottom)); }
+  /* 抓手比画着的柄大，柄在图边上时别把整页撑宽 */
+  .stage, .is-alone .stage { container-type: normal; margin: 0; padding: var(--top) var(--space-4) 0; overflow-x: clip; }
+  /* 抽屉展开最多半屏，图要整个露在上半屏；太矮的窗口宁可挡一点，也留个看得清的大小 */
+  .frame { width: min(100%, max(240px, (50svh - var(--top) - var(--space-2)) * 1.5)); }
+  .guide { padding-bottom: 0; border-bottom: 0; }
+  .side, .is-alone .side { flex: 1; padding: var(--space-5) var(--space-4) var(--space-6); overflow: visible; }
+}
+
+/* ---------- 抽屉（drawer.ts） ---------- */
+.drawer { position: sticky; z-index: 2; bottom: 0; display: flex; flex-direction: column; max-height: 50dvh; padding: 0 var(--space-4) max(var(--space-3), env(safe-area-inset-bottom)); border-top: 1px solid var(--color-line-2); border-radius: var(--radius-l) var(--radius-l) 0 0; background: var(--color-surface); }
+/* 竖着划是开合，横着留给预设那一行自己滚 */
+.drawer-head { flex: none; -webkit-user-select: none; user-select: none; touch-action: pan-x pinch-zoom; }
+.pull { display: grid; place-items: center; height: var(--space-5); cursor: pointer; }
+.pull::before { content: ""; width: 36px; height: 4px; border-radius: var(--radius-pill); background: var(--color-line-2); }
+.lead { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; }
+.lead > :first-child { flex: 1; min-width: 0; }
+.lead > .tool:last-child { margin-right: calc(var(--space-2) * -1); }
+.is-open .lead > .tool:last-child { background: var(--color-tint); color: var(--color-text); }
+/* 预设排一行，左右划，展开了也是：快照多了换行会把参数挤没。上下留出 44 见方的地方，不然会被裁掉 */
+.lead > .presets { flex-wrap: nowrap; padding-block: var(--space-3); overflow-x: auto; scrollbar-width: none; touch-action: pan-x pinch-zoom; }
+.lead > .presets > .preset { flex: none; }
+.fold { display: grid; grid-template-rows: 0fr; min-height: 0; transition: grid-template-rows .35s cubic-bezier(.23, 1, .32, 1); }
+.is-open > .fold { grid-template-rows: minmax(0, 1fr); }
+/* 两边让出一点：滑到头的圆点、焦点的圈、按钮外面那圈不裁掉 */
+.more { min-height: 0; margin-inline: calc(var(--space-2) * -1); padding-inline: var(--space-2); overflow: hidden; overscroll-behavior: contain; }
+.is-open .more { overflow-y: auto; }
+/* 空的一格，隔开上面那行；写成内边距收起时会露出来 */
+.more::before { content: ""; flex: none; }
+.more > * { flex: none; }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }

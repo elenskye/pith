@@ -38,9 +38,9 @@ class El {
   setAttribute(name: string, value: string) { if (name === "title") this.title = value; this.attrs.set(name, value); }
   getAttribute(name: string) { return this.attrs.get(name) ?? null; }
   addEventListener(name: string, f: (e: Happening) => void) { this.heard.set(name, [...(this.heard.get(name) ?? []), f]); }
-  append(...kids: (El | string)[]) { for (const kid of kids) { if (kid instanceof El) kid.parent = this; this.kids.push(kid); } }
-  replaceChildren(...kids: (El | string)[]) { this.kids = []; this.append(...kids); }
-  remove() { if (this.parent) this.parent.kids = this.parent.kids.filter((k) => k !== this); }
+  append(...kids: (El | string)[]) { for (const kid of kids) { if (kid instanceof El) { kid.remove(); kid.parent = this; } this.kids.push(kid); } }
+  replaceChildren(...kids: (El | string)[]) { for (const kid of this.children) kid.parent = null; this.kids = []; this.append(...kids); }
+  remove() { if (this.parent) this.parent.kids = this.parent.kids.filter((k) => k !== this); this.parent = null; }
   replaceWith(other: El) { const up = this.parent!; up.kids = up.kids.map((k) => (k === this ? other : k)); other.parent = up; }
   get children() { return this.kids.filter((k) => k instanceof El); }
   get lastChild() { return this.kids.at(-1); }
@@ -48,6 +48,7 @@ class El {
   set textContent(text: string) { this.kids = text ? [text] : []; }
   querySelectorAll() { return []; }
   closest() { return null; }
+  contains() { return false; }
   getContext(kind: string) { return kind === "bitmaprenderer" && this.bitmaps ? { transferFromImageBitmap() {} } : null; }
   all(): El[] { return [this, ...this.children.flatMap((k) => k.all())]; }
   click() { if (!this.disabled) for (const f of this.heard.get("click") ?? []) f({ preventDefault() {} }); }
@@ -61,7 +62,7 @@ class FakeWorker {
   terminate() {}
 }
 
-async function open(name: string, { bitmaps = true, still = { svg: "", under: "" } } = {}) {
+async function open(name: string, { bitmaps = true, still = { svg: "", under: "" }, narrow = false } = {}) {
   const read = (file: string) => readFileSync(new URL(`../samples/${name}/${file}`, import.meta.url), "utf8");
   const spec = JSON.parse(read("spec.json")) as Spec;
   const data: ShellData = { spec, canvas: read("canvas.js"), session: "s", still, fonts: [], palette: "paper-sea", theme: "light" };
@@ -79,7 +80,7 @@ async function open(name: string, { bitmaps = true, still = { svg: "", under: ""
       createElement: (tag: string) => new El(tag, bitmaps), createElementNS: (_: string, tag: string) => new El(tag),
     },
     parent: { postMessage: (message: { type: string }) => void said.push(message) },
-    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    matchMedia: (query: string) => ({ matches: narrow && query.includes("max-width"), addEventListener() {} }), scrollTo() {},
     getComputedStyle: () => ({ getPropertyValue: () => "#000" }),
     addEventListener: (type: string, f: (e: Happening) => void) => void (type === "keydown" && keys.push(f)),
     ResizeObserver: class { observe() {} }, Element: El, devicePixelRatio: 1, requestAnimationFrame() {},
@@ -150,4 +151,24 @@ test("接不住位图：告诉 Worker；它起不来就放存下的两层图，�
   at.now().onerror!({ message: "画不了位图", preventDefault() {} });
   assert.ok(at.body.classes.has("is-still"));
   assert.ok(at.body.all().some((el) => el.tag === "img" && el.attrs.get("src") === "data:image/png;base64,AAAA"));
+});
+
+test("窄的参数进抽屉：收着露主操作，参数一个不少；宽的照旧在右栏", async () => {
+  // 每类实验收着露的那一行
+  for (const [name, lead] of [["simpson-paradox", "占比一样"], ["bayes-update", "下一步"], ["repeated-prisoner", "运行"]]) {
+    const wide = await open(name);
+    assert.equal(wide.has("drawer"), undefined, name);
+    assert.deepEqual(wide.has("side").children.at(-2)!.attrs.get("class"), "dials", name);
+    const small = await open(name, { narrow: true });
+    const [head, fold] = small.has("drawer").children;
+    assert.ok(head.all().some((el) => el.title === lead || el.textContent === lead), name);
+    const count = (el: { all(): { attrs: Map<string, string> }[] }) => el.all().filter((e) => e.attrs.get("class")?.split(" ")[0] === "param").length;
+    assert.equal(count(fold), count(wide.body), name);
+    assert.equal(count(small.has("side")), 0, name);
+    const { attrs } = small.find("参数");
+    small.find("参数").click();
+    assert.equal(attrs.get("aria-expanded"), "true");
+    small.key("Escape");
+    assert.equal(attrs.get("aria-expanded"), "false");
+  }
 });

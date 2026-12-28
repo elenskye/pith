@@ -5,6 +5,7 @@ import prelude from "./worker.js?raw";
 import { workerSource, type Setup } from "./source";
 import { h, icon, iconButton } from "./dom";
 import { control } from "./controls";
+import { Drawer } from "./drawer";
 import { Engine, WIDTH } from "./engine";
 import { Stage } from "./stage";
 import { still } from "./still";
@@ -65,7 +66,7 @@ const values = (): Values => ({ ...given, ...over() });
 const script = (setup: Setup) => workerSource(prelude, runner, canvas, setup);
 const setup = (): Setup => ({ seed: spec.seed ?? 1, rounds: !!rounds, look: look(), bitmaps: !!h("canvas").getContext("bitmaprenderer") });
 const engine = new Engine(script, setup(), () => {
-  const scale = (stage.width * devicePixelRatio) / WIDTH;
+  const scale = (stage.width * stage.zoom * devicePixelRatio) / WIDTH;
   return Math.min(3, Math.max(1, Math.ceil(scale * 4) / 4));
 }, {
   frame({ ask, round: at, svg, bitmap }) {
@@ -137,6 +138,7 @@ function reset() {
   given = { ...fresh };
   step = round = aim = until = 0;
   hints = 0;
+  stage.shrink();
   stage.say("");
   changed();
   ask();
@@ -181,7 +183,13 @@ function once() {
 }
 
 // ---- 摆出来 ----
-const stage = new Stage(spec.title, params, set);
+const stage = new Stage(spec.title, params, {
+  set,
+  read: (id) => ({ value: values()[id], locked: broken || covered(id) }),
+  tap: () => drawer.set(false),
+  // 位图要照新的大小重画
+  zoomed: () => stage.painted && !running && want(),
+});
 const dials = params.map((param) => ({ param, ...control(param, (v) => set(param.id, v)) }));
 const picks = presets.map((preset) => {
   const to = { ...fresh, ...preset.values };
@@ -202,10 +210,13 @@ function shelve(list: unknown) {
     const values = acceptAll(params, shot.values);
     if (!values) return [];
     const mine = { ...shot, values };
-    return [{ shot: mine, el: h("button", { type: "button", class: "preset shot", title: shot.claim, click: () => recall(mine) }, shot.claim) }];
+    return [{ shot: mine, el: h("button", { type: "button", class: "preset shot", title: shot.claim, click: () => recall(mine) }, h("span", {}, shot.claim)) }];
   });
   shelf.append(...shots.map((s) => s.el));
+  const was = shelf.hidden;
   shelf.hidden = !shelf.children.length;
+  // 抽屉收着露的是预设还是头一个参数，看有没有预设、快照。没变就不动，重摆会丢焦点
+  if (narrow.matches && was !== shelf.hidden) arrange();
   paint();
 }
 function recall(shot: Shot) {
@@ -228,7 +239,8 @@ const count = h("span", { class: "num count" });
 const back = iconButton("back", "上一步", () => go(step - 1));
 const next = iconButton("next", "下一步", () => go(step + 1));
 const hint = h("button", { type: "button", class: "hint", click: () => { hints++; paint(); } }, icon("hint"), h("span", {}, "提示"), h("span", { class: "num" }));
-const guide = steps.length > 0 && h("section", { class: "guide" }, h("div", { class: "row" }, back, count, next), words, told, hint);
+const turns = h("div", { class: "row" }, back, count, next);
+const guide = steps.length > 0 && h("section", { class: "guide" });
 
 const play = h("button", { type: "button", class: "tool tool--main", click: run });
 const oneMore = iconButton("once", "走一轮", once);
@@ -275,6 +287,7 @@ function paint() {
     (hint.lastChild as HTMLElement).textContent = `${hints} / ${all.length}`;
     stage.focus(at.marks ?? []);
   }
+  stage.sync();
   paintRounds();
 }
 
@@ -283,22 +296,44 @@ const from = (kind: string) => spec.assumptions.filter((a) => a.from === kind).m
 const source = from("source");
 const simplified = from("simplified");
 
-document.body.append(
-  h("main", { class: "stage" }, stage.el),
-  h("aside", { class: "side" },
-    h("div", { class: "head" }, h("h1", {}, spec.title), again),
-    spec.scene ? h("p", { class: "scene" }, spec.scene) : false,
-    h("p", { class: "goal" }, spec.goal),
-    guide,
-    machine,
-    h("section", { class: "dials" },
-      shelf,
-      ...dials.map((d) => d.el)),
-    h("section", { class: "basis" },
-      (source.length > 0 || quotes.length > 0) && h("div", {}, h("h2", {}, "依据"), h("ul", {}, ...source), ...quotes.map((q) => h("blockquote", {}, q))),
-      simplified.length > 0 && h("div", {}, h("h2", {}, "简化"), h("ul", {}, ...simplified)))),
-);
+const intro = [
+  h("div", { class: "head" }, h("h1", {}, spec.title), again),
+  ...(spec.scene ? [h("p", { class: "scene" }, spec.scene)] : []),
+  h("p", { class: "goal" }, spec.goal),
+];
+const basis = h("section", { class: "basis" },
+  (source.length > 0 || quotes.length > 0) && h("div", {}, h("h2", {}, "依据"), h("ul", {}, ...source), ...quotes.map((q) => h("blockquote", {}, q))),
+  simplified.length > 0 && h("div", {}, h("h2", {}, "简化"), h("ul", {}, ...simplified)));
+const box = h("section", { class: "dials" });
+const side = h("aside", { class: "side" });
+const drawer = new Drawer(() => scrollTo({ top: 0, behavior: calm.matches ? "auto" : "smooth" }));
+document.body.append(h("main", { class: "stage" }, stage.el), side);
 document.body.classList.toggle("is-alone", !session);
+
+/** 窄的（手机竖着、小窗口）参数收进抽屉，字顺着滚；别的都在右栏。同一批元素挪来挪去，样子由 shell.css 同一个条件管 */
+const narrow = matchMedia("(max-width: 559px), (max-width: 760px) and (min-height: 501px)");
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+function arrange() {
+  const rows = dials.map((d) => d.el);
+  const all = [shelf, ...rows];
+  drawer.el.remove();
+  if (narrow.matches) {
+    guide && guide.replaceChildren(words, told, hint);
+    side.replaceChildren(...intro, ...(guide ? [guide] : []), basis);
+    if (guide) drawer.fill(turns, all);
+    else if (machine) drawer.fill(machine, all);
+    else if (shelf.hidden) drawer.fill(rows[0], rows.slice(1));
+    else drawer.fill(shelf, rows);
+    document.body.append(drawer.el);
+    return;
+  }
+  drawer.set(false);
+  guide && guide.replaceChildren(turns, words, told, hint);
+  box.replaceChildren(...all);
+  side.replaceChildren(...intro, ...(guide ? [guide] : []), ...(machine ? [machine] : []), box, basis);
+}
+arrange();
+narrow.addEventListener("change", arrange);
 paint();
 ask();
 
@@ -331,6 +366,7 @@ new ResizeObserver(() => {
   resizing = window.setTimeout(() => stage.painted && !running && want(), 150);
 }).observe(stage.el);
 addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && drawer.open) return drawer.set(false);
   if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element).closest?.("input, select, button")) return;
   if (e.key === "ArrowRight" && steps.length) go(step + 1);
   else if (e.key === "ArrowLeft" && steps.length) go(step - 1);

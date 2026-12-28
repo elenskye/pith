@@ -26,7 +26,7 @@ export async function labDocument(given: Omit<ShellData, "fonts">): Promise<stri
   // 只当数据：`<` 都写成转义，拼不出标签
   const data = JSON.stringify({ ...given, fonts } satisfies ShellData).replace(/</g, "\\u003c");
   return `<!doctype html>
-<html lang="zh-CN"><head><meta http-equiv="Content-Security-Policy" content="${csp}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(given.spec.title)}</title><style>${style}</style></head><body><script type="application/json" id="lab-data">${data}</script><script>${script}</script></body></html>
+<html lang="zh-CN"><head><meta http-equiv="Content-Security-Policy" content="${csp}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${escape(given.spec.title)}</title><style>${style}</style></head><body><script type="application/json" id="lab-data">${data}</script><script>${script}</script></body></html>
 `;
 }
 

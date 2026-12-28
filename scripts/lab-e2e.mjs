@@ -115,13 +115,13 @@ const measureFigure = () => {
 };
 
 /** 命中区：从中心往四边一像素一像素探，点下去还落在它身上的都算（伪元素撑大的、盖住的都量得准） */
-const measureTargets = (selector) => {
+const measureTargets = ([selector, folded]) => {
   // 里面还有能点的，点到那个不算它的
   const mine = (el, x, y) => {
     const at = document.elementFromPoint(x, y);
     return !!at && (el.contains(at) || (el.closest("label")?.contains(at) ?? false));
   };
-  return [...document.querySelectorAll(selector)].filter((el) => el.getClientRects().length).map((el) => {
+  return [...document.querySelectorAll(selector)].filter((el) => el.getClientRects().length && !!el.closest(".fold") === folded).map((el) => {
     el.scrollIntoView({ block: "center", behavior: "instant" });
     const box = el.getBoundingClientRect();
     const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
@@ -186,6 +186,13 @@ async function shoot(page, name, options = {}) {
 }
 
 const counted = (page) => page.locator(".count").first().textContent();
+/** 手机上参数在抽屉里：开、合，等它走完。没有抽屉的版面什么都不做 */
+async function dials(page, open = true) {
+  const toggle = page.getByRole("button", { name: "参数", exact: true });
+  if (!(await toggle.isVisible()) || ((await toggle.getAttribute("aria-expanded")) === "true") === open) return;
+  await toggle.click();
+  await page.waitForTimeout(500);
+}
 /** 分步型翻到第几步（从 0 起） */
 async function toStep(page, step) {
   while (Number((await counted(page)).split("/")[0]) - 1 < step) {
@@ -237,9 +244,10 @@ async function app(browser, who, mock, layouts) {
 
 // ---- 二、各种屏：截图、量数 ----
 async function screens(browser, who) {
-  // 亮的要量数、暗的只截图，两条线并着走
-  await Promise.all(["light", "dark"].map(async (theme) => {
-    for (const [size, screen] of Object.entries(SCREENS)) {
+  // 亮的要量数、分两条线，暗的只截图、一条线，并着走
+  const all = Object.entries(SCREENS);
+  await Promise.all([["light", all.filter((_, i) => i % 2)], ["light", all.filter((_, i) => i % 2 === 0)], ["dark", all]].map(async ([theme, some]) => {
+    for (const [size, screen] of some) {
       const context = await contextOf(browser, screen, { colorScheme: theme });
       await Promise.all(Object.keys(SAMPLES).map((key) => part(`${who} ${size} ${theme} ${key}`, async () => {
         const { page } = await open(context, `${base}/${who}-${key}.html`);
@@ -256,7 +264,7 @@ async function screens(browser, who) {
           }
         }
         await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
-        await shoot(page, name, { fullPage: size.startsWith("390x") });
+        await shoot(page, name);
         if (theme === "dark") {
           check(`${at} 跟着系统变暗`, (await page.evaluate(() => document.documentElement.dataset.theme)) === "dark");
           return;
@@ -270,11 +278,17 @@ async function screens(browser, who) {
         check(`${at} 不横着滚`, overflow <= 0, `多出 ${overflow}px`);
         if (screen.wide) check(`${at} 图不出屏`, frame.top >= 0 && frame.bottom <= screen.height, `图高 ${Math.round(frame.height)}，底边在 ${Math.round(frame.bottom)}，屏高 ${screen.height}`);
         if (!screen.phone) return;
+        if (!screen.wide) await drawer(page, at, key, screen);
+        await dials(page);
+        if (!screen.wide) await shoot(page, `${name}-open`);
         const shown = await page.evaluate(measureShown);
         const worst = shown.reduce((a, b) => (b.shown < a.shown ? b : a));
         check(`${at} 调滑块时看得见图`, worst.shown >= SHOWN, shown.map((s) => `${s.name} ${Math.round(s.shown * 100)}%`).join("、"));
-        for (const [kind, selector] of Object.entries({ 图标钮: ".tool", 提示: ".hint", 预设: ".preset", 滑块: "input[type=range]", 下拉: "select", 拖柄: "[data-drag]" })) {
-          const all = await page.evaluate(measureTargets, selector);
+        for (const [kind, selector] of Object.entries({ 图标钮: ".tool", 提示: ".hint", 预设: ".preset", 滑块: "input[type=range]", 下拉: "select", 拖柄: ".grip" })) {
+          await dials(page);
+          const inside = await page.evaluate(measureTargets, [selector, true]);
+          await dials(page, false);
+          const all = [...inside, ...(await page.evaluate(measureTargets, [selector, false]))];
           if (!all.length) continue;
           const small = all.filter((t) => t.width < TARGET || t.height < TARGET);
           const least = all.reduce((a, b) => (Math.min(b.width, b.height) < Math.min(a.width, a.height) ? b : a));
@@ -284,6 +298,32 @@ async function screens(browser, who) {
       await context.close();
     }
   }));
+}
+
+/** 抽屉：收着露主操作，展开最多半屏、图整个露着，点图、Esc 收起 */
+async function drawer(page, at, key, screen) {
+  const look = () => page.evaluate(() => {
+    const box = document.querySelector(".drawer").getBoundingClientRect();
+    const frame = document.querySelector(".frame").getBoundingClientRect();
+    const main = [...document.querySelectorAll(".lead button:not([aria-label=参数]), .lead input")].filter((el) => { const b = el.getBoundingClientRect(); return b.width && b.bottom <= innerHeight; });
+    return { top: box.top, height: box.height, bottom: box.bottom, main: main.map((el) => el.title || el.textContent || el.ariaLabel), frame: [frame.top, frame.bottom], scroll: scrollY, open: document.querySelector(".drawer").classList.contains("is-open") };
+  });
+  const want = { simpson: ["占比一样", "全反过来"], bayes: ["上一步", "下一步"], prisoner: ["运行", "走一轮"] }[key];
+  await page.evaluate(() => scrollTo({ top: 1e4, behavior: "instant" }));
+  const shut = await look();
+  const clear = await page.evaluate(() => document.querySelector(".basis").getBoundingClientRect().bottom <= document.querySelector(".drawer").getBoundingClientRect().top + 1);
+  check(`${at} 抽屉收着露主操作`, want.every((w) => shut.main.includes(w)) && shut.bottom <= screen.height + 1 && shut.height < 120, `${shut.main.join("、")}，高 ${Math.round(shut.height)}`);
+  check(`${at} 滚到底依据不被抽屉挡住`, clear);
+  await dials(page);
+  await page.waitForTimeout(400);
+  const open = await look();
+  const dialsAll = await page.evaluate(() => document.querySelectorAll(".drawer .param").length === document.querySelectorAll(".param").length);
+  check(`${at} 抽屉展开最多半屏、参数全在、图滚回眼前`, open.open && dialsAll && open.height <= screen.height / 2 + 1 && open.frame[0] >= 0 && open.frame[1] <= open.top, `高 ${Math.round(open.height)}，图 ${open.frame.map(Math.round)}，抽屉顶 ${Math.round(open.top)}`);
+  await page.locator(".frame").click({ position: { x: 5, y: 5 } });
+  const tapped = (await look()).open;
+  await dials(page);
+  await page.keyboard.press("Escape");
+  check(`${at} 点图、Esc 收起抽屉`, !tapped && !(await look()).open);
 }
 
 // ---- 三、触摸（Chromium 用 CDP 发真的触摸，走浏览器自己的手势判断） ----
@@ -361,22 +401,25 @@ async function touch(browser, who) {
     const r = await act((s) => s.handle, (s) => ({ x: s.handle.x, y: s.handle.y - 160 }));
     check(`${id} 横着拖的柄让出竖向滚动`, r.scrolled >= 40 && still(r), r.said);
   });
-  // 滑块：滚到中间再划
+  // 滑块：开了抽屉，滚到中间再划。滚的是抽屉里那一截；抽屉不够高滚不动的，矮屏上再看
   const slide = async (dx, dy) => {
     const { page } = await open(context, `${base}/${who}-simpson.html`);
+    await page.setViewportSize({ width: 390, height: 520 });
+    await dials(page);
     const at = await page.evaluate(() => {
       const el = document.querySelector("input[type=range]");
       el.scrollIntoView({ block: "center", behavior: "instant" });
+      const more = document.querySelector(".more");
       const box = el.getBoundingClientRect();
       const thumb = box.left + 7 + ((el.value - el.min) / (el.max - el.min)) * (box.width - 14);
-      return { x: thumb, y: box.top + box.height / 2, wide: box.width, scroll: scrollY, room: document.documentElement.scrollHeight - innerHeight - scrollY };
+      return { x: thumb, y: box.top + box.height / 2, wide: box.width, scroll: more.scrollTop, room: more.scrollHeight - more.clientHeight - more.scrollTop };
     });
     const before = await page.evaluate(readParams);
     // 页面能滚的方向：下面有就往上划，没有就往下划
     const up = at.room >= 40 ? -1 : 1;
     await swipe(page, at, { x: at.x + dx * at.wide, y: at.y + dy * up });
     const after = await page.evaluate(readParams);
-    const scrolled = Math.round(Math.abs((await page.evaluate(() => scrollY)) - at.scroll));
+    const scrolled = Math.round(Math.abs((await page.evaluate(() => document.querySelector(".more").scrollTop)) - at.scroll));
     await page.close();
     const [name] = Object.keys(before);
     return { before, after, scrolled, room: Math.max(at.room, at.scroll), said: `${name} ${before[name]} → ${after[name]}，页面滚了 ${scrolled}px` };
@@ -389,6 +432,103 @@ async function touch(browser, who) {
   await part(`${id} 滑块横着拖`, async () => {
     const r = await slide(0.5, 0);
     check(`${id} 滑块横着拖得动`, !still(r) && r.scrolled === 0, r.said);
+  });
+  await part(`${id} 抽屉上下拉`, async () => {
+    for (const key of Object.keys(SAMPLES)) {
+      const { page } = await open(context, `${base}/${who}-${key}.html`);
+      const isOpen = () => page.evaluate(() => document.querySelector(".drawer").classList.contains("is-open"));
+      const count = () => page.evaluate(() => document.querySelector(".count")?.textContent);
+      const was = await count();
+      const at = async (selector) => { const b = await page.locator(selector).first().boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+      const lead = await at(".lead button");
+      await swipe(page, lead, { x: lead.x, y: lead.y - 90 });
+      const up = await isOpen();
+      const top = await at(".pull");
+      await swipe(page, top, { x: top.x, y: top.y + 90 });
+      check(`${id} ${key} 抽屉往上拉开、往下拉收`, up && !(await isOpen()) && (await count()) === was, `拉开 ${up}`);
+      await page.close();
+    }
+  });
+  const tap = async (page, p) => { await page.touchscreen.tap(p.x, p.y); };
+  const middle = (page, selector) => page.evaluate((s) => { const b = document.querySelector(s).getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; }, selector);
+  await part(`${id} 双点放大`, async () => {
+    const { page } = await open(context, `${base}/${who}-simpson.html`);
+    const frame = await page.locator(".frame").boundingBox();
+    const spot = { x: frame.x + frame.width * 0.4, y: frame.y + frame.height * 0.45 };
+    // 点的地方原来画着什么，放大后该在图的正中
+    const read = () => page.evaluate(() => { const [v, f] = [".view", ".frame"].map((s) => document.querySelector(s).getBoundingClientRect()); return { zoom: v.width / f.width, x: (f.x + f.width / 2 - v.x) / v.width, y: (f.y + f.height / 2 - v.y) / v.height, left: v.x }; });
+    const twice = async () => { await tap(page, spot); await page.waitForTimeout(80); await tap(page, spot); await page.waitForTimeout(500); };
+    await twice();
+    const big = await read();
+    await shoot(page, `${who}-390x664-zoom`);
+    check(`${id} 双点放大两倍、以点的地方为中心`, Math.abs(big.zoom - 2) < 0.01 && Math.abs(big.x - 0.4) < 0.02 && Math.abs(big.y - 0.45) < 0.02, JSON.stringify(big));
+    const system = () => page.evaluate(() => visualViewport.scale);
+    check(`${id} 双点不带出系统的放大`, (await system()) === 1);
+    await swipe(page, spot, { x: spot.x + 60, y: spot.y + 40 });
+    const moved = await read();
+    check(`${id} 放大后单指挪图、页面不滚`, Math.abs(moved.left - big.left) > 30 && (await page.evaluate(() => scrollY)) === 0, `挪了 ${Math.round(moved.left - big.left)}px`);
+    // 放大后拖柄还抓得准
+    await page.getByRole("button", { name: "重置" }).click();
+    await page.waitForTimeout(500);
+    check(`${id} 重置放回原样`, (await read()).zoom === 1);
+    const grip = await middle(page, ".grip");
+    const near = { x: grip.x, y: grip.y - 32 };
+    await tap(page, near); await page.waitForTimeout(80); await tap(page, near); await page.waitForTimeout(500);
+    const now = await middle(page, ".grip");
+    await swipe(page, now, { x: now.x + 74, y: now.y });
+    const value = Number((await page.evaluate(readParams))["甲报容易系的占比"]);
+    const after = await middle(page, ".grip");
+    check(`${id} 放大后拖柄跟着手指`, value > 0.2 && Math.abs(after.x - now.x - 74) < 16, `手指走 74px，柄走 ${Math.round(after.x - now.x)}px，到 ${value}`);
+    await tap(page, near); await page.waitForTimeout(80); await tap(page, near); await page.waitForTimeout(500);
+    check(`${id} 再双点回原样`, (await read()).zoom === 1);
+    await page.close();
+  });
+  await part(`${id} 双指缩放`, async () => {
+    for (const [name, selector] of [["图上", ".frame"], ["拖柄上", ".grip"]]) {
+      const { page } = await open(context, `${base}/${who}-simpson.html`);
+      const c = await middle(page, selector);
+      const was = await page.evaluate(readParams);
+      const cdp = await context.newCDPSession(page);
+      const fingers = (d) => [{ x: c.x, y: c.y - d, id: 0 }, { x: c.x, y: c.y + d, id: 1 }];
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(20) });
+      for (let d = 25; d <= 100; d += 5) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(d) }); await page.waitForTimeout(20); }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.waitForTimeout(300);
+      const scale = await page.evaluate(() => visualViewport.scale);
+      check(`${id} ${name}系统双指缩放照常`, scale > 1.3 && JSON.stringify(await page.evaluate(readParams)) === JSON.stringify(was), `放到 ${scale.toFixed(2)}`);
+      await page.close();
+    }
+  });
+  // 样例里没有的几种：竖着拖的、点的、点的东西压在柄底下
+  await part(`${id} 竖柄和点`, async () => {
+    const draw = `function compute(p) { return p; }
+function draw(s) { const y = 400 - s.aEasy * 320; return '<svg viewBox="0 0 720 480"><rect x="60" y="' + (y - 8) + '" width="16" height="16" data-drag="aEasy y 400 80" fill="var(--lab-1)"/><rect x="300" y="200" width="16" height="16" data-set="bEasy=0.1" fill="var(--lab-2)"/><rect x="84" y="' + (y - 6) + '" width="12" height="12" data-set="bEasy=0.3" fill="var(--lab-3)"/></svg>'; }`;
+    pages.set(`${who}-tall.html`, tamper(pages.get(`${who}-simpson.html`), (d) => { d.canvas = draw; }));
+    const fresh = () => open(context, `${base}/${who}-tall.html`);
+    const params = async (page) => Object.values(await page.evaluate(readParams));
+    let { page } = await fresh();
+    const c = await middle(page, ".grip");
+    const scale = (await page.locator(".frame").boundingBox()).width / 720;
+    await swipe(page, c, { x: c.x + 30, y: c.y - 0.6 * 320 * scale });
+    check(`${id} 竖着拖的柄拖得动、页面不滚`, Math.abs(Number((await params(page))[0]) - 0.8) < 0.06 && (await page.evaluate(() => scrollY)) === 0, String((await params(page))[0]));
+    await page.locator(".grip").focus();
+    const was = Number((await params(page))[0]);
+    await page.keyboard.press("ArrowUp");
+    check(`${id} 竖柄按上键往上走`, Number((await params(page))[0]) > was);
+    await page.close();
+    ({ page } = await fresh());
+    const dot = await middle(page, "[data-set='bEasy=0.1']");
+    await tap(page, { x: dot.x + 16, y: dot.y - 14 });
+    await page.waitForTimeout(200);
+    check(`${id} 点偏了 16px 也算点中`, (await params(page))[1] === "0.1", (await params(page))[1]);
+    await tap(page, await middle(page, ".grip"));
+    await page.waitForTimeout(200);
+    check(`${id} 点在柄上不误点旁边的`, (await params(page))[1] === "0.1", (await params(page))[1]);
+    const below = await middle(page, "[data-set='bEasy=0.3']");
+    await tap(page, below);
+    await page.waitForTimeout(200);
+    check(`${id} 压在柄底下的也点得到`, (await params(page))[1] === "0.3", (await params(page))[1]);
+    await page.close();
   });
   await context.close();
 }
@@ -403,7 +543,7 @@ async function hands(browser, who) {
       const want = await page.evaluate(() => [...document.querySelectorAll("button, input, select")].filter((el) => !el.disabled && el.getClientRects().length).map((el, i) => { el.dataset.stop = i; return el.getAttribute("aria-label") ?? el.textContent; }));
       const got = new Set();
       const bare = [];
-      for (let i = 0; i < want.length + 6; i++) {
+      for (let i = 0; i < want.length + 8; i++) {
         await page.keyboard.press("Tab");
         const on = await page.evaluate(() => {
           const el = document.activeElement;
@@ -424,9 +564,8 @@ async function hands(browser, who) {
       await page.keyboard.press("ArrowRight");
       check(`${id} ${key} 方向键调滑块一档`, Math.abs(Number(await slider.inputValue()) - before - step) < 1e-9, `${before} → ${await slider.inputValue()}`);
       if (key === "simpson") {
-        // 拖柄能聚焦、方向键挪一档（现在没有）
         const reach = await page.evaluate(() => {
-          const el = document.querySelector("[data-drag]").closest("[tabindex]") ?? document.querySelector(".over [tabindex='0']");
+          const el = document.querySelector(".grip[tabindex='0']");
           el?.focus();
           return !!el && document.activeElement === el;
         });
@@ -459,6 +598,18 @@ async function hands(browser, who) {
     await page.waitForTimeout(200);
     const now = await page.evaluate(readParams);
     check(`${who} 鼠标把拖柄从头拖到尾`, now["甲报容易系的占比"] === "1", `到 ${now["甲报容易系的占比"]}`);
+    // 双击放大后再拖：各家报的坐标都要算对
+    const frame = await page.locator(".frame").boundingBox();
+    await page.mouse.dblclick(frame.x + frame.width * 0.8, frame.y + frame.height * 0.7);
+    await page.waitForTimeout(500);
+    const grip = await page.evaluate(() => { const b = document.querySelector(".grip").getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2, zoom: document.querySelector(".view").getBoundingClientRect().width / document.querySelector(".frame").clientWidth }; });
+    await page.mouse.move(grip.x, grip.y);
+    await page.mouse.down();
+    await page.mouse.move(grip.x - 0.4 * 520 * 2 * (frame.width / 720), grip.y, { steps: 12 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const then = (await page.evaluate(readParams))["甲报容易系的占比"];
+    check(`${who} 双击放大后鼠标拖得准`, Math.abs(grip.zoom - 2) < 0.01 && Math.abs(Number(then) - 0.6) < 0.051, `放大 ${grip.zoom}，到 ${then}`);
   });
   await context.close();
 
@@ -470,6 +621,7 @@ async function hands(browser, who) {
       await toStep(page, 1);
       const moving = await page.evaluate(async () => {
         document.querySelector(".hint").click();
+        document.querySelector(".drawer [aria-expanded]").click();
         document.querySelector(".preset, .tool").focus();
         await new Promise((r) => requestAnimationFrame(r));
         return document.getAnimations().length;
@@ -479,6 +631,109 @@ async function hands(browser, who) {
       await calm.close();
     });
   }
+}
+
+// ---- 样例里没有的几种声明、画法：控件齐全的、预设很多的、大片拖区压小柄的、端点会变的 ----
+async function odd(browser, who) {
+  const id = `${who} 别的样子`;
+  const context = await contextOf(browser, SCREENS["390x664"]);
+  const make = (name, change) => { pages.set(`${who}-odd-${name}.html`, tamper(pages.get(`${who}-simpson.html`), change)); return `${base}/${who}-odd-${name}.html`; };
+  const params = async (page) => Object.values(await page.evaluate(readParams));
+  const middle = (page, selector) => page.evaluate((q) => { const b = document.querySelector(q).getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; }, selector);
+  const drag = async (page, from, to) => {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+  };
+
+  await part(`${id} 控件`, async () => {
+    const { page } = await open(context, make("controls", (d) => {
+      d.spec.params.push({ id: "seg", label: "分段", type: "choice", default: "x", options: ["x", "y", "z"].map((v) => ({ value: v, label: v })) },
+        { id: "on", label: "开关", type: "toggle", default: false }, { id: "n", label: "步进", type: "stepper", min: 0, max: 9, step: 1, default: 3 });
+    }));
+    await dials(page);
+    for (const [kind, selector] of Object.entries({ 分段: ".pith-seg > button", 开关: ".pith-check", 步进: ".stepper .tool" })) {
+      const all = await page.evaluate(measureTargets, [selector, true]);
+      check(`${id} ${kind}命中区不小于 ${TARGET}px`, all.length > 0 && all.every((t) => t.width >= TARGET && t.height >= TARGET), all.map((t) => `${t.name} ${t.width} × ${t.height}`).join("、"));
+    }
+    await page.locator("input[type=range]").first().focus();
+    await page.keyboard.press("Escape");
+    check(`${id} 收起抽屉焦点落在开合钮上`, (await page.evaluate(() => document.activeElement.getAttribute("aria-label"))) === "参数");
+    await page.close();
+  });
+  await part(`${id} 预设很多`, async () => {
+    const { page } = await open(context, make("presets", (d) => { d.spec.presets = Array.from({ length: 8 }, (_, i) => ({ label: `二十个字的预设名字能有多长就写多长吧${i}`, values: { aEasy: i / 10 } })); }));
+    await dials(page);
+    const more = await page.evaluate(() => { const b = document.querySelector(".more").getBoundingClientRect(); return { height: b.height, bottom: b.bottom }; });
+    check(`${id} 预设很多时参数还够得着`, more.height > 150 && more.bottom <= 664, JSON.stringify(more));
+    await page.locator(".preset").last().click();
+    check(`${id} 最后一个预设点得到`, (await params(page))[0] === "0.7");
+    await page.close();
+  });
+  await part(`${id} 拖柄`, async () => {
+    // a 垫在底下一大片，b 的小柄画在上面；a 的终点跟着 b 变；柄能走到图的右边上
+    const canvas = `function compute(p) { return p; }
+function draw(s) { const w = 720 - s.bEasy * 100; return '<svg viewBox="0 0 720 480"><rect x="0" y="0" width="720" height="300" fill="var(--lab-grid)" data-drag="aEasy x 0 ' + w + '"/><circle cx="' + (200 + 200 * s.bEasy) + '" cy="150" r="10" fill="var(--lab-1)" data-drag="bEasy x 200 400"/>' + (s.edge < 0.2 ? '<circle cx="' + (420 + s.edge * 1000) + '" cy="400" r="10" fill="var(--lab-2)" data-drag="edge x 420 720"/>' : "") + '</svg>'; }`;
+    const { page } = await open(context, make("grips", (d) => { d.canvas = canvas; }));
+    const wide = (await page.locator(".frame").boundingBox()).width / 720;
+    const [a, b] = await params(page);
+    const c = await middle(page, "circle[data-drag^=bEasy]");
+    await drag(page, c, { x: c.x - 100 * wide, y: c.y });
+    const then = await params(page);
+    check(`${id} 大片拖区上的小柄拖得到`, then[0] === a && Number(then[1]) < Number(b), `a ${a} → ${then[0]}，b ${b} → ${then[1]}`);
+    const stops = () => page.evaluate(() => [...document.querySelectorAll(".grip")].map((g) => `${g.ariaLabel} ${g.tabIndex}`));
+    await page.locator('.grip[aria-label="乙报容易系的占比"]').focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(150);
+    const kept = await page.evaluate(() => document.activeElement.getAttribute("aria-label"));
+    check(`${id} 端点变了抓手不换、键盘还停得住`, kept === "乙报容易系的占比" && (await stops()).every((g) => g.endsWith(" 0")), (await stops()).join("、"));
+    const e = await middle(page, "circle[data-drag^=edge]");
+    await drag(page, e, { x: e.x + 250 * wide, y: e.y });
+    check(`${id} 拖没了的柄松手就收走`, (await stops()).length === 2, (await stops()).join("、"));
+    await page.close();
+  });
+  await part(`${id} 柄在边上`, async () => {
+    const { page } = await open(context, make("edge", (d) => { d.canvas = `function compute(p) { return p; }\nfunction draw() { return '<svg viewBox="0 0 720 480"><circle cx="720" cy="200" r="10" data-drag="aEasy x 0 720"/></svg>'; }`; }));
+    const spill = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    const still = await spill();
+    await page.locator(".frame").dblclick({ position: { x: 60, y: 60 } });
+    await page.waitForTimeout(400);
+    await page.locator(".frame").dblclick({ position: { x: 60, y: 60 } });
+    await page.waitForTimeout(60);
+    check(`${id} 柄在图边上、缩回的路上都不撑宽页面`, still <= 0 && (await spill()) <= 0, `${still}、${await spill()}`);
+    await page.close();
+  });
+  await part(`${id} 焦点不藏到抽屉后面`, async () => {
+    const { page } = await open(context, `${base}/${who}-bayes.html`);
+    await page.setViewportSize({ width: 390, height: 560 });
+    await toStep(page, 1);
+    await page.getByRole("button", { name: "重置" }).focus();
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(300);
+    const at = await page.evaluate(() => [document.activeElement.className, document.activeElement.getBoundingClientRect().bottom, document.querySelector(".drawer").getBoundingClientRect().top]);
+    check(`${id} 焦点不藏到抽屉后面`, at[0] === "hint" && at[1] <= at[2], at.join("，"));
+    await page.close();
+  });
+  await context.close();
+  // App 里的窄窗口用鼠标
+  await part(`${id} 鼠标拉抽屉`, async () => {
+    const desk = await browser.newContext({ viewport: { width: 500, height: 700 } });
+    const { page } = await open(desk, `${base}/${who}-simpson.html`);
+    const isOpen = () => page.evaluate(() => document.querySelector(".drawer").classList.contains("is-open"));
+    const pill = await middle(page, ".pull");
+    await drag(page, pill, { x: pill.x, y: pill.y - 60 });
+    await page.waitForTimeout(400);
+    const up = await isOpen();
+    const top = await middle(page, ".pull");
+    await page.mouse.move(top.x, top.y);
+    await page.mouse.move(top.x, top.y + 40, { steps: 5 });
+    const kept = await isOpen();
+    await drag(page, top, { x: top.x, y: top.y + 60 });
+    check(`${id} 鼠标拉得开、拉得收，不按着不动`, up && kept && !(await isOpen()), `${up}、${kept}`);
+    await desk.close();
+  });
 }
 
 // ---- 五、导出件：两种开法、断网、坏输入、停不下来、起不来 ----
@@ -492,7 +747,10 @@ async function exported(browser, who, files) {
     // 推演型没开始时调参数画面不变，先走一轮
     if (key === "prisoner") await page.getByRole("button", { name: "走一轮" }).click();
     else if (key === "bayes") await toStep(page, 1);
-    else await slider.fill("0.9");
+    else {
+      await dials(page);
+      await slider.fill("0.9");
+    }
     const live = await page.waitForFunction((was) => document.querySelector(".over").innerHTML !== was, was, { timeout: 5000 }).then(() => true, () => false);
     const alone = await page.evaluate(() => !document.body.classList.contains("is-still"));
     check(`${id} ${key} ${way} 下开得了、调得动`, live && alone && errors.length === 0, errors.join("；"));
@@ -564,6 +822,7 @@ async function exported(browser, who, files) {
     });
     const slider = page.locator("input[type=range]");
     const drawn = () => page.locator(".over text").textContent();
+    await dials(page);
     await slider.fill("7");
     await page.waitForFunction(() => document.querySelector(".fault").textContent.includes("已停"), null, { timeout: 15_000 });
     const gap = Math.round(await page.evaluate(() => window.gap));
@@ -636,7 +895,7 @@ async function engine(who) {
     const files = await app(browser, who, mock, layouts);
     for (const [key, file] of Object.entries(files)) pages.set(`${who}-${key}.html`, readFileSync(file, "utf8"));
     // 互不相干的几段并着跑，各开各的窗口
-    await Promise.all([screens(browser, who), touch(browser, who).then(() => hands(browser, who)), exported(browser, who, files)]);
+    await Promise.all([screens(browser, who), touch(browser, who), hands(browser, who), odd(browser, who), exported(browser, who, files)]);
   } finally {
     await browser.close();
   }
@@ -677,7 +936,7 @@ const bad = update ? of("broken") : [...fresh, ...of("broken")];
 
 if (update) {
   if (bad.length || skipped.length) console.error("有没跑成的，基线没动");
-  else writeFileSync(BASELINE, `${JSON.stringify({ failing: Object.fromEntries(failing.map((r) => [r.id, r.detail])), layouts }, null, 2)}\n`);
+  else writeFileSync(BASELINE, `${JSON.stringify({ failing: Object.fromEntries(failing.map((r) => [r.id, r.detail])), layouts: Object.fromEntries(Object.entries(layouts).sort()) }, null, 2)}\n`);
 }
 
 const lines = (list) => list.map((r) => `- ${r.id}${r.detail ? `：${r.detail}` : ""}`).join("\n") || "- 没有";
