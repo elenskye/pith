@@ -2,6 +2,10 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     embed_init_templates();
+    // engine-image 的表格识别带一段 Swift，并发库按 @rpath 找，系统自带的在这里（和 agent-engine 的 `cli/build.rs` 一样）
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+    }
     tauri_build::build()
 }
 

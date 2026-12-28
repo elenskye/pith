@@ -72,7 +72,7 @@ fn keep<T>(state: &AppState, c: &Connection, label: &str, caller: &str, f: impl 
     Ok((done, kept))
 }
 
-fn history(state: &AppState) -> Result<std::sync::MutexGuard<'_, edit::undo::History>, String> {
+pub(super) fn history(state: &AppState) -> Result<std::sync::MutexGuard<'_, edit::undo::History>, String> {
     state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())
 }
 
@@ -94,9 +94,10 @@ pub(super) fn write_tx<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<
 
 /// 撤掉文献库里指定的一步（不必是上一步，2.0.0 第 14 期），照记下的文档更新索引
 pub(crate) fn revert_step(state: &AppState, id: &str, forward: &[u8], refs: Vec<search::DocRef>) -> Result<edit::undo::Reverted, String> {
+    let verified = edit::undo::verify_originals(state, Some((id, forward)), false)?;
     state.with_db(|c| {
         let mut h = history(state)?;
-        let r = edit::undo::revert(c, &mut h, id, forward, refs)?;
+        let r = edit::undo::revert(c, &mut h, id, forward, refs, &verified)?;
         if let edit::undo::Reverted::Done(refs) = &r {
             after_change(state, c, refs);
         }
@@ -106,9 +107,10 @@ pub(crate) fn revert_step(state: &AppState, id: &str, forward: &[u8], refs: Vec<
 
 /// ⌘Z / ⌘⇧Z：撤销、重做文献库的上一步，照它记下的文档更新索引
 pub(crate) fn step_back(state: &AppState, redo: bool) -> Result<edit::undo::Done, String> {
+    let verified = edit::undo::verify_originals(state, None, redo)?;
     state.with_db(|c| {
         let mut h = history(state)?;
-        let done = edit::undo::step_back(c, &mut h, redo)?;
+        let done = edit::undo::step_back(c, &mut h, redo, &verified)?;
         after_change(state, c, &done.refs);
         Ok(done)
     })

@@ -17,7 +17,7 @@ import { clampTo } from "@/shared/format";
 import { SaveTick } from "@/shared/SaveTick";
 import { composing } from "@/shared/ime";
 
-const CHINESE: ModelProvider[] = ["aliyun", "stepfun", "kimi", "deepseek"];
+const CHINESE: ModelProvider[] = ["aliyun", "deepseek"];
 /** 新加一个模型时，照接口先填好思考和强度（照各家文档的写法，能改） */
 const DEFAULTS: Record<ModelProvider, { thinking: ModelThinking; efforts: string[]; def: string }> = {
   anthropic: { thinking: "always", efforts: ["low", "medium", "high", "xhigh", "max"], def: "high" },
@@ -25,10 +25,7 @@ const DEFAULTS: Record<ModelProvider, { thinking: ModelThinking; efforts: string
   google: { thinking: "always", efforts: ["low", "medium", "high", "xhigh"], def: "high" },
   meta: { thinking: "always", efforts: ["minimal", "low", "medium", "high", "xhigh", "max"], def: "max" },
   aliyun: { thinking: "switch", efforts: ["low", "high", "xhigh"], def: "high" },
-  stepfun: { thinking: "always", efforts: ["low", "medium", "high", "xhigh", "max"], def: "medium" },
-  kimi: { thinking: "always", efforts: ["low", "high", "max"], def: "max" },
   deepseek: { thinking: "switch", efforts: ["low", "high", "max"], def: "high" },
-  openrouter: { thinking: "switch", efforts: ["low", "medium", "high"], def: "medium" },
 };
 const THINK: Record<ModelThinking, string> = { always: "一直想", switch: "能关", never: "不想" };
 
@@ -59,7 +56,7 @@ const defKey = (x: ModelDef) =>
   });
 const presetKey = (x: Preset) => JSON.stringify({ name: x.name.trim(), model: x.model, think: x.think, effort: x.effort, note: x.note.trim() });
 
-function blankDef(provider: ModelProvider = "openrouter"): ModelDef {
+function blankDef(provider: ModelProvider = "openai"): ModelDef {
   const d = DEFAULTS[provider];
   return { provider, apiModel: "", label: "", context: 1_000_000, maxOutput: 65_536, thinking: d.thinking, efforts: d.efforts, defaultEffort: d.def, vision: true, currency: CHINESE.includes(provider) ? "cny" : "usd", input: 0, output: 0, cacheRead: 0, above: null };
 }
@@ -219,7 +216,7 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
       </label>
       <label className="prs-f is-wide">
         <span>接口里的名字</span>
-        <input className="pith-field selectable" placeholder={d.provider === "openrouter" ? "厂家/模型" : "model-id"} value={d.apiModel} onChange={(e) => set({ apiModel: e.target.value })} autoFocus={!old} />
+        <input className="pith-field selectable" placeholder="model-id" value={d.apiModel} onChange={(e) => set({ apiModel: e.target.value })} autoFocus={!old} />
       </label>
       <label className="prs-f">
         <span>最大输入</span>

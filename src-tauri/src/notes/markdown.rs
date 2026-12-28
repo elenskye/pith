@@ -130,7 +130,8 @@ pub(crate) fn structure(body: &str) -> Vec<(&str, Line<'_>)> {
             }
             continue;
         }
-        if matches!(marker, b'`' | b'~') && run >= 3 {
+        // 反引号的围栏后面不能再有反引号：那是一行里的代码
+        if run >= 3 && (marker == b'~' || (marker == b'`' && !content[run..].contains('`'))) {
             fence = Some((marker, run));
             out.push((raw, Line::Fence));
             continue;

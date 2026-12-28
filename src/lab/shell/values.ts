@@ -18,6 +18,8 @@ export type Spec = {
   id?: string;
   title: string;
   kind: "tune" | "steps" | "rounds";
+  /** 谁、在哪、碰到什么事（3.7.2 以前的没有） */
+  scene?: string;
   goal: string;
   params: Param[];
   presets?: { label: string; values: Values }[];

@@ -432,7 +432,7 @@ impl Env for ChatEnv<'_> {
     }
 
     fn pith(&self, name: &str, input: &Value, interactive: bool, api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-        self.pith_in(name, input, interactive, api_model, None)
+        self.pith_in(name, input, interactive, api_model, None, false)
     }
 
     fn format_plan_thesis(&self, plan: &str) -> Option<String> {

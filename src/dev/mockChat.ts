@@ -4,7 +4,7 @@ import { handbook, handbookHandlers, levelOf, skillFiles } from "./mockHandbook"
 import { chatPreset, hasPreset, presetWindow } from "./mockModel";
 import { mockBookPosition, mockBookSources, mockBookSummary } from "./mockBook";
 import { mockLabWrite } from "./mockLab";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind, MapHit, MapSource, PassageAt, ReadingState } from "@/shared/ipc";
+import type { Creator, AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind, MapHit, MapSource, PassageAt, ReadingState } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -653,7 +653,15 @@ for (const change of chats.find((c) => c.uid === "c-deck")!.messages[1].body.cha
 const itemTarget = (id: number) => ({ kind: "item" as const, id });
 
 /** 写一次（一次调用算 ⌘Z 的一步）：tag 给这几条加标签；collect 放进集合（没有就新建） */
-function libWrite(conv: string, tool: "pith_library_tag" | "pith_library_collect", ids: number[], name: string): ChatChange | null {
+function libWrite(conv: string, tool: "pith_library_update" | "pith_library_tag" | "pith_library_collect", ids: number[], name: string): ChatChange | null {
+  if (tool === "pith_library_update") {
+    const old = ids.map(id => (lib.run("items_get", { id }) as { creators: Creator[] }).creators);
+    const step = lib.step("改条目");
+    for (const id of ids) lib.run("items_update", { id, patch: { creators: [{ role: "author", literal: name }] } });
+    const change: ChatChange = { id: uid("chg"), tool, summary: `改条目 · 改了 ${ids.length} 条`, undoable: true, undone: false };
+    changeLog.set(change.id, { conv, change, step, undo: () => ids.forEach((id, i) => lib.run("items_update", { id, patch: { creators: old[i] } })) });
+    return change;
+  }
   if (tool === "pith_library_tag") {
     const targets = ids.filter((id) => !lib.item(id).tags.includes(name));
     if (!targets.length) return null;
@@ -683,9 +691,14 @@ function libWrite(conv: string, tool: "pith_library_tag" | "pith_library_collect
 }
 
 /** 改库卡的项：试写一遍（这里是照现在的样子算），已经是那样的不出 */
-function cardItems(tool: "pith_library_tag" | "pith_library_collect", ids: number[], name: string): ChangeItem[] {
+function cardItems(tool: "pith_library_update" | "pith_library_tag" | "pith_library_collect", ids: number[], name: string): ChangeItem[] {
   return ids.flatMap((id) => {
     const it = lib.item(id);
+    if (tool === "pith_library_update") {
+      const { creators } = lib.run("items_get", { id }) as { creators: Creator[] };
+      const before = creators.map(x => x.name).join("; ");
+      return before === name ? [] : [{ id: `i${id}`, target: it.title, field: "作者", before: before || null, after: name }];
+    }
     const now = tool === "pith_library_tag" ? it.tags : it.colls;
     if (now.includes(name)) return [];
     return [{ id: `i${id}`, target: it.title, field: tool === "pith_library_tag" ? "标签" : "集合", before: now.length ? now.join("、") : null, after: [...now, name].join("、") }];
@@ -694,13 +707,14 @@ function cardItems(tool: "pith_library_tag" | "pith_library_collect", ids: numbe
 
 /** 「把这几篇打上『就业』放进新集合」：先 pith_library_tag、再 pith_library_collect，各照自己的档走 */
 function libraryReply(c: Chat, text: string): Turn | null {
-  if (!/打上|标签/.test(text) || !/集合/.test(text)) return null;
+  const authors = /作者改成[『「“"]/.test(text);
+  if (!authors && (!/打上|标签/.test(text) || !/集合/.test(text))) return null;
   const name = /[『「“"]([^』」”"]+)[』」”"]/.exec(text)?.[1] ?? "就业";
   const ids = lib.firstItems(3);
-  const tools = ["pith_library_tag", "pith_library_collect"] as const;
-  const LABEL = { pith_library_tag: "加标签", pith_library_collect: "放进集合" } as const;
+  const tools = authors ? (["pith_library_update"] as const) : (["pith_library_tag", "pith_library_collect"] as const);
+  const LABEL = { pith_library_update: "改条目", pith_library_tag: "加标签", pith_library_collect: "放进集合" } as const;
   const said = (tool: (typeof tools)[number], ch: ChatChange | null, n: number) =>
-    !ch ? (tool === "pith_library_tag" ? `这几篇已经有「${name}」了。` : `这几篇已经在「${name}」里了。`) : tool === "pith_library_tag" ? `这 ${n} 篇打上了「${name}」。` : `放进了集合「${name}」。`;
+    authors ? (ch ? `改了 ${n} 条作者。` : "作者没变。") : !ch ? (tool === "pith_library_tag" ? `这几篇已经有「${name}」了。` : `这几篇已经在「${name}」里了。`) : tool === "pith_library_tag" ? `这 ${n} 篇打上了「${name}」。` : `放进了集合「${name}」。`;
   const THINK: ChatStep[] = [{ agent: "think", text: "想了想" }, ...tools.filter(tool => levelOf(tool) !== "never").map(tool => ({ agent: "search" as const, text: `取工具 ${tool}` }))];
   /** 从第 k 个工具接着走；steps、changes、notes 是到这里为止的；first：这一回的头一段（答了卡接着写的不再「想了想」） */
   const go = (k: number, steps: ChatStep[], changes: ChatChange[], notes: string[], first = true): Turn => {
@@ -708,12 +722,13 @@ function libraryReply(c: Chat, text: string): Turn | null {
       const tool = tools[k];
       const level = levelOf(tool);
       if (level === "never") {
-        notes.push(tool === "pith_library_tag" ? "加减标签关着，标签没动。" : "放进集合关着，没放进集合。");
+        notes.push(authors ? "改条目关着。" : tool === "pith_library_tag" ? "加减标签关着，标签没动。" : "放进集合关着，没放进集合。");
         continue;
       }
       if (level === "auto") {
-        const n = tool === "pith_library_tag" ? ids.filter((id) => !lib.item(id).tags.includes(name)).length : ids.filter((id) => !lib.item(id).colls.includes(name)).length;
-        const ch = libWrite(c.uid, tool, ids, name);
+        const targets = cardItems(tool, ids, name).map(x => Number(x.id.slice(1)));
+        const n = targets.length;
+        const ch = n ? libWrite(c.uid, tool, targets, name) : null;
         if (ch) {
           changes.push(ch);
           steps.push({ agent: "lib", text: `${LABEL[tool]}：${n} 条` });
@@ -740,7 +755,7 @@ function libraryReply(c: Chat, text: string): Turn | null {
             const picked = items.filter((x) => (a.checked ?? []).includes(x.id)).map((x) => Number(x.id.slice(1)));
             const ch = picked.length ? libWrite(c.uid, tool, picked, name) : null;
             const rest: ChatStep[] = ch ? [{ agent: "lib", text: `${LABEL[tool]}：${picked.length} 条` }] : [];
-            return go(k + 1, rest, ch ? [ch] : [], [...notes, picked.length ? said(tool, ch, picked.length) : tool === "pith_library_tag" ? "标签没改，你没要。" : "没放进集合，你没要。"], false);
+            return go(k + 1, rest, ch ? [ch] : [], [...notes, picked.length ? said(tool, ch, picked.length) : authors ? "作者没改。" : tool === "pith_library_tag" ? "标签没改，你没要。" : "没放进集合，你没要。"], false);
           },
         },
       };

@@ -179,7 +179,7 @@ impl engine_web::Transport for Site {
         Ok(match req.url.as_str() {
             "https://news.example.invalid/metro" => Response::with(200, "text/html; charset=utf-8", article()),
             "https://news.example.invalid/fig/ridership.png" => Response::with(200, "image/png", PNG.to_vec()),
-            "https://news.example.invalid/report.pdf" => Response::with(200, "application/pdf", crate::fixtures::survey_pdf()),
+            "https://news.example.invalid/report.pdf" | "https://news.example.invalid/report.pdf?utm_source=test" => Response::with(200, "application/pdf", crate::fixtures::survey_pdf()),
             _ => Response::with(404, "text/html", "<html><body>404</body></html>"),
         })
     }
@@ -187,6 +187,25 @@ impl engine_web::Transport for Site {
     fn simulated(&self) -> bool {
         true
     }
+}
+
+#[test]
+fn pdf_find_requires_this_conversations_permission_and_uses_the_fetched_page() {
+    let (_dir, state, ..) = library_with_books("web-find-pdf");
+    let url = "https://news.example.invalid/report.pdf";
+    let tagged = format!("{url}?utm_source=test");
+    let seen = Arc::new(engine_web::SeenUrls::new());
+    seen.add_text(&format!("{url} {tagged}"));
+    let web = mock(&state.paths.root, seen, Arc::new(Site));
+    let never = AtomicBool::new(false);
+    let page = fetch(&web, &state, url, None, FetchArgs::default(), &never).unwrap();
+    let other = mock(&state.paths.root, Arc::new(engine_web::SeenUrls::new()), Arc::new(Site));
+    assert!(find(&other, &state, url, "15", None, 5, None, &never).is_err());
+    assert!(find(&web, &state, url, " ", None, 5, None, &never).is_err());
+    assert!(find(&web, &state, url, "15", None, 5, None, &AtomicBool::new(true)).is_err());
+    let found = find_out(&web, &state, &tagged, "15", None, 5, None, None, &never).unwrap();
+    let blocks = state.with_db(|c| store::blocks(c, page)).unwrap();
+    assert!(blocks.iter().any(|b| found.hits[0]["id"] == format!("W{}", b.id)));
 }
 
 #[test]
@@ -296,4 +315,50 @@ fn listing_pages_are_told_to_the_model() {
         .unwrap();
     let text = state.with_db(|c| render(c, page, None)).unwrap();
     assert!(text.contains("看着是列表页"), "{text}");
+}
+
+#[test]
+fn snapshots_compare_blocks_before_writing_files() {
+    let (_dir, state, ..) = library_with_books("web-body-dedup");
+    let web = kit(&setup(&state.paths.root, false));
+    let first = "a".repeat(64);
+    let second = "b".repeat(64);
+    let mut p = store::NewPage {
+        url: BULLETIN, final_url: BULLETIN, title: "抽样", kind: "html", ext: "html", sha256: &first,
+        blocks: vec![store::NewBlock { role: "body".into(), text: "一段正文".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let id = save_page(&web, &state, store::NewPage { blocks: p.blocks.clone(), paper: None, images: vec![], ..p }, b"random1", "一段正文", None).unwrap();
+    p.final_url = "http://www.fixture.example.invalid/stats/bulletin-2024.html/?utm_id=abc";
+    p.sha256 = &second;
+    let duplicate = save_page(&web, &state, store::NewPage { blocks: p.blocks.clone(), paper: None, images: vec![], ..p }, b"random2", "一段正文", None).unwrap();
+    assert_eq!(id, duplicate);
+    assert!(!snapshot::text_file(&web.data, &second).unwrap().exists());
+    let dir = state.paths.studio().root.join(crate::sources::web_dir(BULLETIN));
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    state.with_db(|c| {
+        assert_eq!(store::save(c, &p, None)?, id);
+        p.blocks[0].page = Some(2);
+        let moved = store::save(c, &p, None)?;
+        assert_ne!(moved, id);
+        p.blocks[0].text.push('。');
+        let changed = store::save(c, &p, None)?;
+        assert_ne!(changed, moved);
+        for kind in ["pdf", "docx", "xlsx", "csv", "text"] {
+            p.kind = kind;
+            p.ext = kind;
+            p.sha256 = &first;
+            let old = store::save(c, &p, None)?;
+            assert_ne!(old, changed);
+            p.sha256 = &second;
+            let new = store::save(c, &p, None)?;
+            assert_ne!(new, old);
+            assert_eq!(store::save(c, &p, None)?, new);
+        }
+        p.kind = "search";
+        let search = store::save(c, &p, None)?;
+        p.sha256 = &first;
+        assert_ne!(store::save(c, &p, None)?, search);
+        Ok(())
+    }).unwrap();
 }

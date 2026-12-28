@@ -12,13 +12,14 @@ const SEP = "、";
  * 前后对比：两边都是「、」连着的几样、又有相同的，按样比（留下的原样、去掉的删除线、加上的加粗，照改成的顺序，去掉的排在后面）；
  * 否则整段比：原来的删除线、改成的加粗。null、空的那边不出。
  */
-export function diffParts(before: string | null, after: string | null): DiffPart[] {
+export function diffParts(before: string | null, after: string | null, field?: string): DiffPart[] {
   const b = (before ?? "").trim();
   const a = (after ?? "").trim();
   if (b === a) return a ? [{ text: a, kind: "same" }] : [];
   const bs = b ? b.split(SEP).map((x) => x.trim()).filter(Boolean) : [];
   const as = a ? a.split(SEP).map((x) => x.trim()).filter(Boolean) : [];
-  const shared = bs.some((x) => as.includes(x));
+  // 作者顺序有意义，机构名也可能带顿号。
+  const shared = field !== "作者" && bs.some((x) => as.includes(x));
   if (!shared) return [...(b ? [{ text: b, kind: "del" as const }] : []), ...(a ? [{ text: a, kind: "add" as const }] : [])];
   return [...as.map((x) => ({ text: x, kind: bs.includes(x) ? ("same" as const) : ("add" as const) })), ...bs.filter((x) => !as.includes(x)).map((x) => ({ text: x, kind: "del" as const }))];
 }

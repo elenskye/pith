@@ -23,6 +23,7 @@ mod fields;
 mod fixtures;
 mod format;
 mod gateway;
+mod address;
 mod graph;
 mod harness;
 mod import;

@@ -82,13 +82,14 @@ pub(crate) enum CallError {
     Offline(String),
     /// 网页抓到了，没读到正文
     NoArticle(String),
+    Pdf(String),
     Other(String),
 }
 
 impl CallError {
     pub(crate) fn message(self) -> String {
         match self {
-            Self::Budget(m) | Self::Denied(m) | Self::Offline(m) | Self::NoArticle(m) | Self::Other(m) => m,
+            Self::Budget(m) | Self::Denied(m) | Self::Offline(m) | Self::NoArticle(m) | Self::Pdf(m) | Self::Other(m) => m,
             Self::Ask(usd) => format!("这一次最多约 ${usd:.3}，要站主先同意，没有调用。"),
         }
     }
@@ -231,6 +232,7 @@ pub(crate) fn call_gated(
             let later = busy || ["network", "timeout", "rate_limited", "unknown_host"].contains(&e.kind.as_str());
             match e.kind.as_str() {
                 _ if later => CallError::Offline(said),
+                "not_web" if name == "web_find" && e.message == engine_web::Error::NotWeb(engine_web::Binary::Pdf).to_string() => CallError::Pdf(said),
                 "no_article" | "render_failed" => CallError::NoArticle(said),
                 _ => CallError::Other(said),
             }

@@ -478,3 +478,251 @@ fn moves_that_cannot_be_told_apart_are_not_guessed() {
         assert_eq!(Names::new(&files).with_log(&log::entries(&studio).unwrap()).wiki(&format!("Reports/{n}")), None);
     }
 }
+
+#[test]
+fn address_edges_share_a_stable_node_and_read_the_latest_snapshot() {
+    use crate::web::store::{NewBlock, NewPage, save};
+    let dir = temp_dir("graph-address");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    let mut pages = Vec::new();
+    for (url, final_url, kind) in [
+        ("https://github.com/a/b", "https://x.org/a", "html"),
+        ("https://x.org/b", "https://x.org/a?utm_source=home", "html"),
+        ("https://x.org/b", "https://x.org/c", "html"),
+        ("https://github.com/a/b/issues", "https://github.com/a/b/issues", "html"),
+        ("https://x.org/a", "https://x.org/a", "search"),
+        ("search://results", "https://x.org/a", "html"),
+        ("https://doi.org/10.1234/book", "https://doi.org/10.1234/chapter", "html"),
+    ] {
+        let text = format!("材料第 {} 份", pages.len());
+        let page = save(&c, &NewPage { url, final_url, kind, title: &text, sha256: &text, fetched_at: NOW,
+            blocks: vec![NewBlock { role: "body".into(), text: text.clone(), ..Default::default() }], ..Default::default()
+        }, None).unwrap();
+        pages.push(store::plant_web(&c, page, NOW).unwrap());
+    }
+    put(&studio, "Notes/甲.md", "[正文](https://github.com/a/b) [W1]");
+    put(&studio, "Chats/甲.md", "http://x.org/c/");
+    put(&studio, "Reports/甲/02.md", "[@a]\n\nhttps://x.org/b");
+    put(&studio, "Decks/甲/大纲.md", "https://x.org/a");
+    put(&studio, "Notes/乙.md", "https://x.org/no\n```\nhttps://x.org/c\n```");
+    crate::studio_index::sync(&c, &studio, &crate::studio_index::TREES.map(str::to_string), false, true).unwrap();
+    let g = build(&c, &studio).unwrap();
+    let key = format!("source:{}", pages[0].uid);
+    let node = g.node(&key).unwrap();
+    assert_eq!(node.material.as_deref(), Some(pages[2].uid.as_str()));
+    assert_eq!(node.created, NOW);
+    assert_eq!(node.cited, 4);
+    for from in ["Notes/甲.md", "Chats/甲.md", "Reports/甲", "Decks/甲"] {
+        assert!(edge(&g, from, &key, "cite"), "{from} {:?}", g.edges);
+    }
+    assert!(!edge(&g, "Notes/乙.md", &key, "cite"));
+    let keys = source_nodes(&c).unwrap();
+    for m in &pages[..3] { assert_eq!(keys[&m.id], key); }
+    for m in &pages[3..] { assert_ne!(keys[&m.id], key); }
+    assert_eq!(cited_materials(&c, &BTreeSet::from(["W1".into()])).unwrap()["W1"], pages[2].id);
+    assert!(unlinked(&c, "https://x.org/c [W1]").unwrap().is_empty());
+    let chat = crate::chat::store::create(&c, "抽样", NOW).unwrap();
+    crate::chat::store::add_message(&c, &chat, "pith", &serde_json::json!({"text":"https://x.org/c"}), NOW).unwrap();
+    assert_eq!(local(&c, &studio, &chat).unwrap().lit, std::slice::from_ref(&key));
+    c.execute("DELETE FROM passages WHERE material_id=?1", [pages[2].id]).unwrap();
+    assert_eq!(build(&c, &studio).unwrap().node(&key).unwrap().material.as_deref(), Some(pages[1].uid.as_str()));
+}
+
+#[test]
+fn item_addresses_absorb_web_pages_without_bridging_book_and_chapter() {
+    use crate::web::store::{NewBlock, NewPage, save};
+    let dir = temp_dir("graph-item-address");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    let item = crate::edit::item_create(&c, "book", None).unwrap();
+    c.execute("UPDATE items SET doi='10.1234/Book' WHERE id=?1", [item]).unwrap();
+    c.execute("INSERT INTO item_fields VALUES (?1,'archiveID','2101.00001v2'),(?1,'url','https://x.org/book')", [item]).unwrap();
+    let book = store::material_add(&c, &Material { kind: "full".into(), title: "书".into(), body: "一章。".into(), ..Default::default() }, NOW).unwrap();
+    c.execute("UPDATE kb_materials SET item_id=?1 WHERE id=?2", [item, book.id]).unwrap();
+    let mut ids = vec![book.id];
+    for (url, final_url) in [
+        ("https://doi.org/10.1234/book", "https://publisher.org/10.1234/book/full"),
+        ("https://arxiv.org/pdf/2101.00001.pdf", "https://arxiv.org/pdf/2101.00001.pdf"),
+        ("https://www.x.org/book/", "https://x.org/book"),
+        ("https://doi.org/10.1234/book", "https://doi.org/10.1234/chapter"),
+        ("https://doi.org/10.1234/chapter", "https://doi.org/10.1234/chapter"),
+    ] {
+        let page = save(&c, &NewPage { url, final_url, kind: "html", blocks: vec![NewBlock {
+            text: url.into(), role: "body".into(), ..Default::default()
+        }], ..Default::default() }, None).unwrap();
+        ids.push(store::plant_web(&c, page, NOW).unwrap().id);
+    }
+    put(&studio, "Reports/书/03.md", "10.1234/BOOK");
+    crate::studio_index::sync(&c, &studio, &["Reports".into()], false, false).unwrap();
+    let keys = source_nodes(&c).unwrap();
+    let key = &keys[&book.id];
+    assert!(key.starts_with("item:"));
+    for id in &ids[1..4] { assert_eq!(&keys[id], key); }
+    for id in &ids[4..] { assert_ne!(&keys[id], key); }
+    // 从书跳到了章：算章的
+    assert_eq!(keys[&ids[4]], keys[&ids[5]]);
+    assert!(edge(&build(&c, &studio).unwrap(), "Reports/书", key, "cite"));
+    let missing = unlinked(&c, "arXiv:2101.00001 10.1234/book").unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0]["handle"], "P1");
+    assert_eq!(missing[0]["url"], "https://x.org/book");
+    assert!(unlinked(&c, "10.1234/book [P1]").unwrap().is_empty());
+}
+
+#[test]
+fn shared_landing_pages_and_hubs_do_not_glue_different_sources_together() {
+    use crate::web::store::{NewBlock, NewPage, save};
+    let c = memory_db();
+    let mut items = Vec::new();
+    for url in ["https://a.org/1", "https://z.org/2"] {
+        let item = crate::edit::item_create(&c, "webpage", None).unwrap();
+        c.execute("INSERT INTO item_fields VALUES (?1,'url',?2),(?1,'extra','PMID: 1234' || ?1)", rusqlite::params![item, url]).unwrap();
+        let m = store::material_add(&c, &Material { kind: "full".into(), title: url.into(), body: "一段。".into(), ..Default::default() }, NOW).unwrap();
+        c.execute("UPDATE kb_materials SET item_id=?1 WHERE id=?2", [item, m.id]).unwrap();
+        items.push((item, m.id));
+    }
+    let pubmed = format!("https://pubmed.ncbi.nlm.nih.gov/1234{}/", items[1].0);
+    let mut ids = Vec::new();
+    for (url, last) in [
+        ("https://s.org/p1", "https://s.org/login"), ("https://s.org/p2", "https://s.org/login"),
+        ("https://s.org/p3", "https://s.org/"), ("https://s.org/p4", "https://s.org/"),
+        ("https://m.org/hub", "https://a.org/1"), ("https://m.org/hub", "https://z.org/2"),
+        (&pubmed, &pubmed),
+    ] {
+        let page = save(&c, &NewPage { url, final_url: last, kind: "html", blocks: vec![NewBlock {
+            text: format!("{url} {last} {}", ids.len()), role: "body".into(), ..Default::default()
+        }], ..Default::default() }, None).unwrap();
+        ids.push(store::plant_web(&c, page, NOW).unwrap().id);
+    }
+    let keys = source_nodes(&c).unwrap();
+    let four: BTreeSet<_> = ids[..4].iter().map(|id| &keys[id]).collect();
+    assert_eq!(four.len(), 4);
+    assert_eq!(keys[&ids[4]], keys[&items[0].1]);
+    assert_eq!(keys[&ids[5]], keys[&items[1].1]);
+    assert_eq!(keys[&ids[6]], keys[&items[1].1]);
+}
+
+#[test]
+fn a_map_that_hung_an_older_snapshot_still_finds_it_after_merging() {
+    use crate::web::store::{NewBlock, NewPage, save};
+    let c = memory_db();
+    let mut mats = Vec::new();
+    for text in ["旧的一段。", "新的一段。"] {
+        let page = save(&c, &NewPage { url: "https://x.org/a", final_url: "https://x.org/a", title: "题", kind: "html", path: Some("Sources/Web/x.org/题.html"),
+            blocks: vec![NewBlock { role: "body".into(), text: text.into(), ..Default::default() }], ..Default::default() }, None).unwrap();
+        mats.push(store::plant_web(&c, page, NOW).unwrap());
+    }
+    // 挂的是后来那份：现在的点用最早那份的编号
+    let old = format!("source:{}", mats[1].uid);
+    let now = format!("source:{}", mats[0].uid);
+    let hung = std::slice::from_ref(&old);
+    use crate::maps::sources as maps;
+    assert_eq!(maps::scope(&c, hung).unwrap(), [mats[1].id, mats[0].id]);
+    assert_eq!(maps::titles(&c, hung).unwrap(), [(old.clone(), "题".to_string())]);
+    let handles = ["W1".to_string(), "W2".to_string()];
+    assert!(maps::refs(&c, &handles, hung).unwrap().values().all(|k| *k == old));
+    assert!(maps::refs(&c, &handles, &[]).unwrap().values().all(|k| *k == now));
+    // 后来进了文献库
+    let item = crate::edit::item_create(&c, "webpage", None).unwrap();
+    c.execute("UPDATE kb_materials SET item_id=?1 WHERE id=?2", [item, mats[0].id]).unwrap();
+    c.execute("INSERT INTO item_fields VALUES (?1,'url','https://x.org/a')", [item]).unwrap();
+    assert_eq!(maps::scope(&c, hung).unwrap().len(), 2);
+}
+
+#[test]
+fn full_graph_at_library_scale() {
+    let dir = temp_dir("graph-scale");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    let kb = crate::kb::layer::home(&c).unwrap();
+    c.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<900)
+        INSERT INTO web_pages(url, final_url, sha256, ext, kind, fetched_at)
+        SELECT 'https://x.org/'||i, 'https://x.org/10.1234/paper'||i||'?utm_id=abc', '', 'html', 'html', '' FROM n;").unwrap();
+    c.execute("INSERT INTO kb_materials(uid,kb_id,kind,title,source_kind,source_ref,created_at,tended_at)
+        SELECT 'm'||id, ?1, 'web', '资料', 'web_page', id, '', '' FROM web_pages", [kb]).unwrap();
+    c.execute("INSERT INTO search.studio_files(path,root,kind,title,size,mtime,hash,claim,answers)
+        SELECT CASE WHEN id<=470 THEN 'Notes/' ELSE 'Reports/' END||id||'.md', ?1,
+            CASE WHEN id<=470 THEN 'note' ELSE 'report' END, '',0,0,0,'','' FROM web_pages WHERE id<=510",
+        [studio.root.to_string_lossy()]).unwrap();
+    c.execute_batch("INSERT INTO search.studio_links SELECT path, 'url', 'doi:10.1234/paper'||rowid FROM search.studio_files").unwrap();
+    let start = std::time::Instant::now();
+    let sources = sources(&c).unwrap();
+    let elapsed = start.elapsed();
+    let g = build_sources(&c, &studio, &[], &sources).unwrap();
+    eprintln!("900 份网页、470 篇笔记、40 份报告建图 {:?}，其中读取材料和归并 {elapsed:?}", start.elapsed());
+    assert_eq!((g.nodes.len(), g.edges.len()), (1410, 510));
+}
+
+#[test]
+fn pages_that_were_never_content_leave_the_graph_and_search_but_keep_their_numbers() {
+    use crate::web::store::{NewBlock, NewPage, save};
+    let dir = temp_dir("graph-blocked");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    for (n, title, text) in [(1, "正在检查您的浏览器 - reCAPTCHA", "正在检查浏览器以便让您访问 example.org"), (2, "抽样", "正在讨论浏览器怎么抽样")] {
+        let url = format!("https://example.org/{n}");
+        let page = save(&c, &NewPage { url: &url, final_url: &url, kind: "html", title, sha256: title,
+            blocks: vec![NewBlock { role: "body".into(), text: text.into(), ..Default::default() }], ..Default::default()
+        }, None).unwrap();
+        store::plant_web(&c, page, NOW).unwrap();
+    }
+    // 正文里碰巧有那几句的正常网页、下载的 PDF 不动
+    let long = format!("监测到环境异常时应立即停机。{}", "逐项检查管路和阀门。".repeat(40));
+    for (n, kind, text) in [(3, "html", long.as_str()), (4, "pdf", "监测到环境异常时，应立即停机检查。")] {
+        let url = format!("https://example.org/{n}");
+        let page = save(&c, &NewPage { url: &url, final_url: &url, kind, title: "操作规程", sha256: text,
+            blocks: vec![NewBlock { role: "body".into(), text: text.into(), ..Default::default() }], ..Default::default()
+        }, None).unwrap();
+        store::plant_web(&c, page, NOW).unwrap();
+    }
+    put(&studio, "Notes/甲.md", "[W1] [W2]");
+    crate::studio_index::sync(&c, &studio, &["Notes".into()], false, false).unwrap();
+    assert_eq!(build(&c, &studio).unwrap().nodes.iter().filter(|n| n.kind == "source").count(), 4);
+    assert_eq!(store::retire_blocked(&c).unwrap(), 1);
+    assert_eq!(store::retire_blocked(&c).unwrap(), 0);
+    let g = build(&c, &studio).unwrap();
+    let left: Vec<_> = g.nodes.iter().filter(|n| n.kind == "source").collect();
+    assert_eq!(left.len(), 3);
+    assert_eq!(left.iter().find(|n| n.title == "抽样").unwrap().cited, 1);
+    assert!(left.iter().all(|n| !n.title.contains("reCAPTCHA")));
+    let hits = crate::kb::index::keyword_in(&c, "浏览器", 9, None).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(crate::kb::passages::get(&c, 1).unwrap().is_some());
+}
+
+#[test]
+fn redirects_compare_paper_ids_by_kind_even_through_an_existing_group() {
+    use crate::web::store::{NewBlock, NewPage, save};
+    let c = memory_db();
+    let mut n = 0;
+    let mut page = |url: &str, final_url: &str| {
+        n += 1;
+        let text = format!("快照 {n}");
+        let id = save(&c, &NewPage { url, final_url, kind: "html", sha256: &text, fetched_at: NOW,
+            blocks: vec![NewBlock { text: text.clone(), role: "body".into(), ..Default::default() }], ..Default::default()
+        }, None).unwrap();
+        store::plant_web(&c, id, NOW).unwrap().id
+    };
+    let mut first = Vec::new();
+    for (a, b) in [
+        ("https://arxiv.org/abs/2101.00001", "https://arxiv.org/abs/2101.00002"),
+        ("https://pubmed.ncbi.nlm.nih.gov/12345/", "https://pubmed.ncbi.nlm.nih.gov/12346/"),
+        ("https://doi.org/10.1234/a", "https://doi.org/10.1234/b"),
+        ("https://pmc.ncbi.nlm.nih.gov/articles/PMC12345/", "https://pmc.ncbi.nlm.nih.gov/articles/PMC12346/"),
+    ] {
+        let hub = format!("https://x.org/hub{}", first.len());
+        let (one, two, redirect, via_a, via_b) = (page(a,a), page(b,b), page(a,b), page(&hub,a), page(&hub,b));
+        let keys = source_nodes(&c).unwrap();
+        assert_ne!(keys[&one], keys[&two], "{a}");
+        assert_eq!(keys[&one], keys[&via_a]);
+        assert_eq!(keys[&two], keys[&via_b]);
+        assert_eq!(keys[&two], keys[&redirect]);
+        first.push((a, one));
+    }
+    page(first[0].0, first[2].0);
+    page(first[2].0, first[1].0);
+    let keys = source_nodes(&c).unwrap();
+    assert_eq!(keys[&first[0].1], keys[&first[2].1]);
+    assert_eq!(keys[&first[1].1], keys[&first[2].1]);
+}

@@ -398,6 +398,10 @@ pub(crate) fn write(data: &Path, studio: impl Fn() -> Studio, draft: &Draft<'_>,
             report.problems.push(Problem::spec(format!("超过 {} KB", spec::SPEC_BYTES / 1024)));
             return Err(not_passed(report));
         }
+        Ok((spec, _)) if draft.spec.is_some() && spec.scene.is_empty() => {
+            report.problems.push(Problem::spec("scene 没写：两三句说清谁、在哪、碰到什么事，没学过的人也看得懂"));
+            return Err(not_passed(report));
+        }
         Ok(done) if report.problems.is_empty() => done,
         Ok(_) => return Err(not_passed(report)),
         Err(wrong) => {

@@ -53,7 +53,9 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 27vw, 3
 h1 { font: 480 var(--text-lead)/var(--leading-head) var(--font-serif); letter-spacing: -.01em; color: var(--color-text); }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
 .head > .tool { margin-right: calc(var(--space-2) * -1); }
-.goal { margin-top: calc(var(--space-3) * -1); font: 400 var(--text-item)/var(--leading-item) var(--font-serif); color: var(--color-text-2); }
+.scene, .goal { font: 400 var(--text-item)/var(--leading-item) var(--font-serif); }
+.scene { margin-top: calc(var(--space-3) * -1); color: var(--color-text); }
+.goal { margin-top: calc(var(--space-3) * -1); color: var(--color-text-2); }
 .tool { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--radius-m); color: var(--color-text-3); transition: color .2s, background .2s; }
 .tool:hover:not(:disabled) { background: var(--color-tint); color: var(--color-text); }
 .tool:disabled { opacity: .35; }

@@ -298,7 +298,7 @@ impl WireStream for GeminiStream {
         };
         let refusal = (stop == Stop::Refusal).then(|| this.blocked.clone().or(this.finish.clone()).unwrap_or_default());
         let model = this.model.unwrap_or_else(|| this.origin.model.clone());
-        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal, cost_usd: None })
+        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal, #[cfg(test)] cost_usd: None })
     }
 }
 

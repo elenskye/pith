@@ -436,3 +436,74 @@ fn conflict_drafts_stay_out_of_activation() {
         assert!(maps.contains(&"偏差"), "{:?}", a.hits);
     }
 }
+
+#[test]
+fn report_neighbors_follow_links_in_both_directions_and_direct_hits_keep_their_chapter() {
+    let e = env("act-chapters", &[
+        ("Notes/seed.md", "# seedword\n[[Reports/甲/05]]"),
+        ("Reports/甲/01.md", "导言"),
+        ("Reports/甲/05.md", "第五章"),
+        ("Notes/other.md", "# otherword\n[[Reports/乙]]"),
+        ("Reports/乙/01.md", "导言"),
+        ("Reports/乙/04.md", "directword"),
+        ("Reports/丙/01.md", "导言"),
+        ("Reports/丙/03.md", "[[Notes/seed]]"),
+    ]);
+    let local = LocalModels::new(Mode::Off, PathBuf::new());
+    let hits = activate(&e.db, &e.studio, &local, "seedword", 8, TODAY, later()).unwrap().hits;
+    for path in ["Reports/甲/05.md", "Reports/丙/03.md"] {
+        assert!(hits.iter().any(|h| h.via == Some("neighbor") && h.target == path), "{hits:?}");
+    }
+    let other = activate(&e.db, &e.studio, &local, "otherword", 8, TODAY, later()).unwrap();
+    assert!(other.hits.iter().any(|h| h.target == "Reports/乙/01.md"));
+    let direct = activate(&e.db, &e.studio, &local, "directword", 8, TODAY, later()).unwrap();
+    assert_eq!(direct.hits[0].target, "Reports/乙/04.md");
+    assert_eq!(direct.hits[0].via, None);
+}
+
+#[test]
+fn neighbor_ranking_is_scoped_to_linked_chapters_then_the_folder() {
+    let e = env("act-chapter-rank", &[
+        ("Notes/00.md", "---\nclaim: quartz quartz quartz quartz quartz\n---\n[[Reports/甲/02]] [[Reports/甲/04]] [[Reports/乙]]"),
+        ("Reports/甲/01.md", "# quartz quartz quartz"),
+        ("Reports/甲/02.md", "无关"),
+        ("Reports/甲/04.md", "quartz"),
+        ("Reports/乙/01.md", "无关"),
+        ("Reports/乙/03.md", "quartz"),
+        ("Reports/乙/05.md", "quartz"),
+    ]);
+    // 让直接命中名额全给标题里的笔记，报告只能从邻居进来。
+    for i in 1..PER_LIST {
+        std::fs::write(e.studio.notes().join(format!("{i:02}.md")), "---\nclaim: quartz\n---\n背景资料。调查方法。问卷设计。正文内容。引言。").unwrap();
+    }
+    index(&e.db.lock().unwrap(), &e.studio);
+    let local = LocalModels::new(Mode::Off, PathBuf::new());
+    let a = activate(&e.db, &e.studio, &local, "quartz", 8, TODAY, later()).unwrap();
+    for path in ["Reports/甲/04.md", "Reports/乙/03.md"] {
+        assert!(a.hits.iter().any(|h| h.via == Some("neighbor") && h.target == path), "{:?}", a.hits);
+    }
+}
+
+#[test]
+fn a_passage_in_a_later_snapshot_finds_the_chapter_citing_the_doi() {
+    use crate::web::store::{NewBlock, NewPage, save};
+    let e = env("act-web-chapter", &[
+        ("Reports/调查/01.md", "第一章"),
+        ("Reports/调查/06.md", "10.1234/paper"),
+    ]);
+    let url = "https://publisher.org/10.1234/paper/full";
+    let mut keys = Vec::new();
+    for text in ["earlyversion", "laterversion"] {
+        let c = e.db.lock().unwrap();
+        let page = save(&c, &NewPage { url, final_url: url, kind: "html", title: "文献",
+            blocks: vec![NewBlock { role: "body".into(), text: text.into(), ..Default::default() }],
+            ..Default::default()
+        }, None).unwrap();
+        let m = crate::kb::store::plant_web(&c, page, TODAY).unwrap();
+        keys.push(format!("source:{}", m.uid));
+    }
+    let local = LocalModels::new(Mode::Off, PathBuf::new());
+    let a = activate(&e.db, &e.studio, &local, "laterversion", 8, TODAY, later()).unwrap();
+    assert_eq!(a.hits[0].key, keys[0]);
+    assert!(a.hits.iter().any(|h| h.target == "Reports/调查/06.md" && h.via == Some("neighbor")));
+}

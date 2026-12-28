@@ -32,8 +32,8 @@
       },
       "around": {
         "type": "integer",
-        "description": "前后各读几段",
-        "minimum": 1,
+        "description": "前后各读几段，0 只读这一段",
+        "minimum": 0,
         "maximum": 8,
         "default": 2
       },

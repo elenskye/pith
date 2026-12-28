@@ -123,6 +123,33 @@ pub fn material_add(c: &Connection, m: &Material, now: &str) -> Result<Material,
     material_get(c, &uid)
 }
 
+/// 以前当正文存下的验证页、拒绝页、登录说明：段落改成 `matter`，不进检索、不上脉，编号照样点得开。交回改了几页
+pub fn retire_blocked(c: &Connection) -> Result<usize, String> {
+    // 只看网页：下载的 PDF、Word 正文里提到验证、环境异常是正常的。先挑出网页再逐份数长短，不扫全库的段落
+    let pages: Vec<(i64, Option<String>, String)> = {
+        let mut st = c.prepare("SELECT m.id, w.title, (SELECT group_concat(text, char(10)) FROM (SELECT text FROM passages WHERE material_id = m.id ORDER BY seq))
+            FROM kb_materials m JOIN web_pages w ON w.id = CAST(m.source_ref AS INTEGER) AND w.kind = 'html'
+            WHERE m.source_kind = 'web_page' AND EXISTS (SELECT 1 FROM passages x WHERE x.material_id = m.id AND x.role <> 'matter')
+              AND (SELECT SUM(length(text)) FROM passages WHERE material_id = m.id) <= 5000").map_err(err)?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
+    };
+    let mut n = 0;
+    for (id, title, text) in pages {
+        // 引擎凭正文里一句话就认，短文章也会撞上：不长不短的要标题也像。再长的引擎只认期刊的登录说明
+        let n_chars = text.chars().filter(|c| !c.is_whitespace()).count();
+        let shown = if (301..=1500).contains(&n_chars) { "" } else { text.as_str() };
+        if !engine_web::blocked_text(title.as_deref(), shown) { continue; }
+        let changed: Vec<(i64, String, String)> = {
+            let mut st = c.prepare("SELECT id, text FROM passages WHERE material_id = ?1").map_err(err)?;
+            st.query_map([id], |r| Ok((r.get(0)?, "matter".into(), r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
+        };
+        c.execute("UPDATE passages SET role = 'matter' WHERE material_id = ?1", [id]).map_err(err)?;
+        super::index::update(c, &changed, &[])?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// 每份快照使用自己的网页编号。
 pub fn plant_web(c: &Connection, page: i64, now: &str) -> Result<Material, String> {
     if let Some(uid) = by_source(c, "web_page", &page.to_string())? {

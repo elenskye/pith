@@ -360,6 +360,9 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
         Ok(p) => p,
         Err(e) => return ToolOut::error(format!("没改：{e}")),
     };
+    if name == "pith_library_add" && input["dry_run"] == true {
+        return ToolOut::ok(add::preview(&plan).0, Step::new("lib", "预览加文献"));
+    }
     if plan.items.is_empty() && !plan.rest.is_empty() {
         return ToolOut::ok(format!("一条都没加：\n{}", add::left_text(&add::outcome(&plan, Vec::new()))), Step::new("lib", format!("{}：没加", label(name))));
     }

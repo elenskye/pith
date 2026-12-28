@@ -62,7 +62,9 @@ pub fn first_family(f: &Found) -> Option<String> {
 }
 
 pub fn year_of(f: &Found) -> Option<i64> {
-    [f.lookup.as_ref(), f.record.as_ref(), f.model.as_ref(), f.file.as_ref()].into_iter().flatten().find_map(|g| g.fields.get("date")).and_then(|d| text::parse_date(d).year.map(i64::from))
+    [f.lookup.as_ref(), f.record.as_ref(), f.model.as_ref(), f.file.as_ref()].into_iter().flatten().find_map(|g| {
+        crate::fields::DATE_FIELDS.iter().filter_map(|k| g.fields.get(*k)).find_map(|d| text::parse_date(d).year.map(i64::from))
+    })
 }
 
 /// 联网查：DOI → arXiv（有 DOI 再查 DOI）→ ISBN → 有可信的题名时 Crossref 认 DOI。查到的交回；也会补上认到的 DOI

@@ -17,7 +17,7 @@ const D = (provider: ModelProvider, apiModel: string, label: string, context: nu
   efforts,
   defaultEffort,
   vision,
-  currency: ["aliyun", "stepfun", "kimi", "deepseek"].includes(provider) ? "cny" : "usd",
+  currency: ["aliyun", "deepseek"].includes(provider) ? "cny" : "usd",
   input: price[0],
   output: price[1],
   cacheRead: price[2],
@@ -26,29 +26,25 @@ const D = (provider: ModelProvider, apiModel: string, label: string, context: nu
 });
 
 let defs: ModelDef[] = [
-  D("meta", "muse-ember-1.0", "Muse Ember", 1_048_576, 524_288, "always", ["minimal", ...C5], "max", true, [0.1, 0.5, 0.004], { above: { tokens: 200_000, input: 0.3, output: 1.5, cacheRead: 0.012 } }),
+  D("meta", "muse-ember-1.1", "Muse Ember 1.1", 1_048_576, 524_288, "always", ["minimal", ...C5], "max", true, [0.07, 0.35, 0.002]),
   D("openai", "gpt-6.1-terra", "GPT-6.1 Terra", 922_000, 128_000, "switch", C5, "medium", true, [1, 5, 0.05], { above: { tokens: 272_000, input: 2, output: 7.5, cacheRead: 0.1 } }),
-  D("deepseek", "deepseek-flash", "DeepSeek V4.1 Flash", 1_048_576, 393_216, "switch", ["low", "high", "max"], "high", false, [2, 8, 0.04]),
+  D("deepseek", "deepseek-flash", "DeepSeek V4.1 Flash", 1_048_576, 393_216, "switch", ["low", "high", "max"], "high", true, [2, 8, 0.04]),
   D("aliyun", "qwen4-max", "Qwen4-Max", 983_616, 131_072, "switch", ["low", "high", "xhigh"], "high", true, [10, 30, 0.5]),
-  D("stepfun", "step-5", "Step-5", 1_000_000, 65_536, "always", C5, "medium", true, [7, 20, 0.7]),
-  D("google", "gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_048_576, 65_536, "always", G4, "high", true, [1.5, 7.5, 0.075]),
+  D("google", "gemini-helium", "Gemini Helium", 1_048_576, 65_536, "always", ["minimal", ...G4], "high", true, [1.5, 7.5, 0.075]),
   D("google", "gemini-4-neon", "Gemini 4 Neon", 1_048_576, 65_536, "always", G4, "high", true, [3, 15, 0.15]),
   D("anthropic", "claude-fable-5-2", "Claude Fable 5.2", 1_000_000, 128_000, "always", C5, "high", true, [8, 40, 0.2]),
   D("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000, 128_000, "switch", C5, "medium", true, [0.1, 0.5, 0.01], { above: { tokens: 100_000, input: 0.5, output: 2.5, cacheRead: 0.05 }, off: "disabled" }),
-  D("kimi", "kimi-k3.1-pro", "Kimi K3.1 Pro", 1_048_576, 262_144, "always", ["low", "high", "max"], "max", true, [13, 68, 1.3]),
 ];
 const P = (id: string, name: string, model: string, effort: string, note: string): Preset => ({ id, name, model, think: true, effort, note });
 let presets: Preset[] = [
   P("daily", "日常 · Flash Max", "deepseek/deepseek-flash", "max", "常驻模型，性价比极高。Pith 的功能先用它测：它答得好，这个功能就算好用。闭卷问事实容易编，要让它查。"),
-  P("ember", "轻快 · Ember", "meta/muse-ember-1.0", "low", "极低成本：快速问答。偏英文；不会的常说不知道（幻觉低是因为常拒答），知识面窄。"),
+  P("ember", "轻快 · Ember", "meta/muse-ember-1.1", "low", "极低成本：快速问答。偏英文；不会的常说不知道（幻觉低是因为常拒答），知识面窄。"),
   P("terra", "英文 · Terra", "openai/gpt-6.1-terra", "medium", "性价比高的常用模型，偏英文。长于看图、表格表单和自然的写作。"),
   P("qwen", "研究主力 · Qwen4-Max", "aliyun/qwen4-max", "high", "研究主力，中文强、编程弱：长周期文档审计、可溯源的引文整理、财法和学术；对同一批文献反复追问时缓存读便宜九成五。"),
-  P("step", "长文阅读 · Step-5", "stepfun/step-5", "medium", "便宜的长文阅读。知识准确率比 Qwen4-Max 高，但不会时更爱猜（AA 幻觉率 36%，Qwen 28%）；一次最多写 64K。"),
-  P("hydrogen", "长文献比对 · Hydrogen", "google/gemini-4-hydrogen", "high", "1M 窗口没有长文本加价，表格、扫描件、密集图表和视频很强，幻觉率最低（AA 8.5%）。专吃超长的跨文献比对；短问答别用，话多、烧思考。"),
-  P("neon", "英文研究 · Neon", "google/gemini-4-neon", "high", "Qwen 的英文平替，也是这里第二强的（AA 62）、幻觉率低（14%）。价格是 Hydrogen 的两倍。"),
+  P("helium", "长文献比对 · Helium", "google/gemini-helium", "high", "1M 窗口没有长文本加价，表格、扫描件、密集图表和视频都能看。专吃超长的跨文献比对；短问答别用，话多、烧思考。"),
+  P("neon", "英文研究 · Neon", "google/gemini-4-neon", "high", "Qwen 的英文平替，也是这里第二强的（AA 62）、幻觉率低（14%）。价格是 Helium 的两倍。"),
   P("fable", "深查 · Fable", "anthropic/claude-fable-5-2", "high", "最强，知识准确率最高。贵：一次带缓存的提问约 $0.6，难题、要深查一次时用。"),
   P("haiku", "快读 · Haiku", "anthropic/claude-haiku-5-5", "high", "Flash 级里最聪明、最快（AA 36.5，每秒约 246 token），长文读得好：读章节、快问。提示超过 10 万 token 整条按五倍价。"),
-  P("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书、中文材料。"),
 ];
 const SLOTS: { id: PresetSlot; label: string }[] = [
   { id: "chat", label: "对话" },
@@ -69,10 +65,7 @@ const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich; cny?: boo
   { id: "google", label: "Gemini", key: "google" },
   { id: "meta", label: "Meta", key: "meta" },
   { id: "aliyun", label: "阿里云百炼", key: "aliyun", cny: true },
-  { id: "stepfun", label: "阶跃星辰", key: "stepfun", cny: true },
-  { id: "kimi", label: "Kimi", key: "kimi", cny: true },
   { id: "deepseek", label: "DeepSeek", key: "deepseek", cny: true },
-  { id: "openrouter", label: "OpenRouter", key: "openrouter" },
 ];
 
 const keys = new Set<ApiKeyWhich>(["anthropic", "deepseek"]);
@@ -157,7 +150,7 @@ const ledger: UsageCall[] = [
   call(day(26, 8), "chat", "anthropic", "claude-sonnet-5-5", 1_200, 700, 31_000, 0.0125, "c-wn"),
   { ...call(day(29, 15), "audio_transcribe", "aliyun", "百炼转写", 0, 0, 0, 0.04), kind: "convert", searches: 3600, note: "engine-audio" },
   call(day(30, 9), "chat", "deepseek", "deepseek-flash", 3_000, 1_400, 40_000, 0.0028, "c-wn"),
-  call(day(30, 9), "chat_subagent", "meta", "muse-ember-1.0", 52_000, 3_000, 0, 0.0067, "c-wn"),
+  call(day(30, 9), "chat_subagent", "meta", "muse-ember-1.1", 52_000, 3_000, 0, 0.0067, "c-wn"),
 ];
 
 function summary(conversation: string | null): UsageSummary {

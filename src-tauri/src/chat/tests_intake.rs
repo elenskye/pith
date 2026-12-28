@@ -238,3 +238,30 @@ fn a_page_the_conversation_never_mentioned_is_not_fetched() {
     assert!(rows.is_empty());
     assert!(results(&o).iter().any(|r| r.contains("一条都没加") && r.contains("made-up.example.invalid") && r.contains("出现过")), "{:?}", results(&o));
 }
+
+#[test]
+fn verified_preview_skips_ask_and_only_checked_records_and_creators_are_written() {
+    let fx = fixture("verified-ask");
+    let cancel = AtomicBool::new(false);
+    let ask = toolbox(&[("pith_library_add", Level::Ask), ("pith_library_update", Level::Ask)]);
+    let records = json!([{"title":"甲书","type":"book","creators":[{"name":"甲社"}],"source":"书名页"},
+        {"title":"乙书","type":"book","creators":[],"source":"馆藏"}]);
+    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let (o, rows) = go(&env, &ask, calls(vec![("pith_library_add", json!({"records":records,"dry_run":true}))]), "预览");
+    assert!(rows.is_empty() && env.cards.lock().unwrap().is_empty());
+    assert!(results(&o).iter().any(|s| s.contains("甲社") && s.contains("乙书")));
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(1)));
+    let (_, rows) = go(&env, &ask, calls(vec![("pith_library_add", json!({"records":records}))]), "加文献");
+    assert_eq!(env.cards.lock().unwrap()[0].changes.len(), 2);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(fx.state.with_db(|c| c.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap(), 2);
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(1)));
+    let args = json!({"changes":[{"id":fx.item,"field":"creators","creators":[{"family":"Kirby","given":"E. D."}]},
+        {"id":fx.item,"field":"title","value":"不要改"}]});
+    let (_, rows) = go(&env, &ask, calls(vec![("pith_library_update", args)]), "改作者");
+    let cards = env.cards.lock().unwrap();
+    assert_eq!(cards[0].changes[0].after.as_deref(), Some("Kirby, E. D."));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(value(&fx, "title").as_deref(), Some("Political efficacy revisited"));
+    assert_eq!(source(&fx, "creators").unwrap().0, By::MODEL);
+}

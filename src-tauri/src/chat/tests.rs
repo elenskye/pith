@@ -19,7 +19,7 @@ pub(crate) fn sample(c: &Connection) {
     let reply = json!({ "steps": [{ "agent": "think", "text": "想了想" }, { "agent": "write", "text": "写好了" }], "paragraphs": ["因为分工靠交换。"], "cites": [], "transcript": [{ "role": "assistant", "parts": [{ "type": "text", "text": "因为分工靠交换。" }] }] });
     store::add_message(c, &conv, store::ASSISTANT, &reply, NOW).unwrap();
     store::set_chat_prompt(c, "只挑最要紧的。").unwrap();
-    presets::set_slot(c, Slot::Chat, "step").unwrap();
+    presets::set_slot(c, Slot::Chat, "ember").unwrap();
     // 2.0.0 第 15 期：这段对话换过的预设
     store::set_preset(c, &conv, Some("qwen")).unwrap();
 }
@@ -239,7 +239,7 @@ fn sample_round_trips() {
     assert_eq!(store::list(&c).unwrap().len(), 1);
     assert_eq!(kbs::materials(&c).unwrap().len(), 1);
     assert_eq!(store::chat_prompt(&c).unwrap(), "只挑最要紧的。");
-    assert_eq!(store::effective_preset(&c, None).unwrap(), "step");
+    assert_eq!(store::effective_preset(&c, None).unwrap(), "ember");
 }
 
 #[test]

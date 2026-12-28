@@ -121,6 +121,11 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<Vec<St
             tx.commit()
         })?;
     }
+    db.with(|c| {
+        let tx = Tx::begin(c)?;
+        store::retire_blocked(&tx)?;
+        tx.commit()
+    })?;
     sync_paths(db, studio, &["Sources"], cancel)
 }
 

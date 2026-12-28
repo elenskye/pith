@@ -9,6 +9,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use super::tables::PageTable;
 use super::{PageText, Source};
 use crate::common::err;
 
@@ -44,7 +45,22 @@ CREATE TABLE IF NOT EXISTS pdftext.ocr_lines (
   page    INTEGER NOT NULL,
   lines   TEXT NOT NULL,                   -- JSON：[[字, x, y, 宽, 高], …] 本机识别出的行和框（PDF 坐标）；引用点开时亮扫描页上的段（1.3.0 第 5 期加，只加表不改版本）
   PRIMARY KEY (sha256, page)
-);";
+);
+CREATE TABLE IF NOT EXISTS pdftext.ocr_tables (
+  sha256  TEXT NOT NULL,
+  page    INTEGER NOT NULL,
+  tables  TEXT NOT NULL,                   -- JSON：[[[进了表的行号, …], [[Markdown, x, y, 宽, 高], …]], …]；看过了没有表格是 []。有这一行就不再认（只加表不改版本）
+  PRIMARY KEY (sha256, page)
+);
+CREATE TABLE IF NOT EXISTS pdftext.ocr_table_tries (
+  sha256  TEXT NOT NULL,
+  page    INTEGER NOT NULL,
+  tries   INTEGER NOT NULL,                -- 认这一页的表格试了几次（认之前就记，整个崩掉的也算）；认成了删掉这一行。到了上限就不再试
+  engine  TEXT NOT NULL,                   -- 试的时候 engine-pdf 的版本：换了版本从头数
+  error   TEXT,
+  PRIMARY KEY (sha256, page)
+);
+CREATE INDEX IF NOT EXISTS pdftext.pages_ocr ON pages(sha256, page) WHERE source = 'ocr';";
 
 /// 文献库里能读的 PDF 附件（不在回收站、文件在）
 pub const LIBRARY_PDFS: &str = "SELECT a.id AS attachment_id, a.sha256 AS sha256, a.item_id AS item_id, COALESCE(a.title, a.original_name, '') AS name, COALESCE(i.title, '') AS item_title
@@ -62,7 +78,7 @@ pub fn attach(c: &Connection, path: &std::path::Path) -> Result<(), String> {
     c.execute_batch("PRAGMA pdftext.journal_mode = WAL; PRAGMA pdftext.synchronous = NORMAL;").map_err(err)?;
     let version: i64 = c.query_row("PRAGMA pdftext.user_version", [], |r| r.get(0)).map_err(err)?;
     if version != VERSION {
-        c.execute_batch(&format!("DROP TABLE IF EXISTS pdftext.pages; DROP TABLE IF EXISTS pdftext.files; DROP TABLE IF EXISTS pdftext.outlines; DROP TABLE IF EXISTS pdftext.ocr_lines; {TABLES} PRAGMA pdftext.user_version = {VERSION};")).map_err(err)?;
+        c.execute_batch(&format!("DROP TABLE IF EXISTS pdftext.pages; DROP TABLE IF EXISTS pdftext.files; DROP TABLE IF EXISTS pdftext.outlines; DROP TABLE IF EXISTS pdftext.ocr_lines; DROP TABLE IF EXISTS pdftext.ocr_tables; DROP TABLE IF EXISTS pdftext.ocr_table_tries; {TABLES} PRAGMA pdftext.user_version = {VERSION};")).map_err(err)?;
     }
     c.execute_batch(TABLES).map_err(err)
 }
@@ -117,6 +133,40 @@ pub fn next(c: &Connection) -> Result<Option<Todo>, String> {
     )
     .optional()
     .map_err(err)
+}
+
+/// 这份内容在哪：Sources 里的本机 PDF，或者文献库里能打开的附件（补认表格用）
+pub fn todo_of(c: &Connection, sha256: &str) -> Result<Option<Todo>, String> {
+    c.query_row(
+        &format!(
+            "SELECT NULL, id, name FROM kb_files WHERE format = 'pdf' AND attachment_id IS NULL AND missing_at IS NULL AND sha256 = ?1
+             UNION ALL SELECT x.attachment_id, NULL, CASE WHEN x.item_title = '' THEN x.name ELSE x.item_title END FROM ({LIBRARY_PDFS}) x WHERE x.sha256 = ?1 LIMIT 1"
+        ),
+        [sha256],
+        |r| Ok(Todo { sha256: sha256.into(), attachment_id: r.get(0)?, file: r.get(1)?, title: r.get(2)?, from: 1 }),
+    )
+    .optional()
+    .map_err(err)
+}
+
+/// 存下的一页；没读过是 None
+pub fn page(c: &Connection, sha256: &str, page: u32) -> Result<Option<PageText>, String> {
+    c.query_row("SELECT page, label, source, text FROM pdftext.pages WHERE sha256 = ?1 AND page = ?2", params![sha256, page], page_row).optional().map_err(err)
+}
+
+fn page_row(r: &rusqlite::Row) -> rusqlite::Result<PageText> {
+    Ok(PageText { index: r.get::<_, i64>(0)? as u32, label: r.get(1)?, source: Source::from_key(&r.get::<_, String>(2)?), text: r.get(3)? })
+}
+
+/// 一页的行号（搜索索引的 rowid）和字
+pub fn page_text(c: &Connection, sha256: &str, page: u32) -> Result<Option<(i64, String)>, String> {
+    c.query_row("SELECT id, text FROM pdftext.pages WHERE sha256 = ?1 AND page = ?2", params![sha256, page], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)
+}
+
+/// 只换一页的字（补认了表格）：读到第几页、识别了几页都不动
+pub fn set_page_text(c: &Connection, id: i64, text: &str) -> Result<(), String> {
+    c.execute("UPDATE pdftext.pages SET text = ?2 WHERE id = ?1", params![id, text]).map_err(err)?;
+    Ok(())
 }
 
 /// 开始读一份（读过一部分的留着）
@@ -202,7 +252,7 @@ pub fn forget(c: &Connection, sha256: &str) -> Result<Vec<i64>, String> {
         let mut st = c.prepare("SELECT id FROM pdftext.pages WHERE sha256 = ?1").map_err(err)?;
         st.query_map([sha256], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
     };
-    for t in ["pages", "outlines", "ocr_lines", "files"] {
+    for t in ["pages", "outlines", "ocr_lines", "ocr_tables", "ocr_table_tries", "files"] {
         c.execute(&format!("DELETE FROM pdftext.{t} WHERE sha256 = ?1"), [sha256]).map_err(err)?;
     }
     Ok(ids)
@@ -221,7 +271,7 @@ pub fn pages(c: &Connection, sha256: &str, only_done: bool) -> Result<Option<Vec
     }
     let mut st = c.prepare("SELECT page, label, source, text FROM pdftext.pages WHERE sha256 = ?1 ORDER BY page").map_err(err)?;
     let rows = st
-        .query_map([sha256], |r| Ok(PageText { index: r.get::<_, i64>(0)? as u32, label: r.get(1)?, source: Source::from_key(&r.get::<_, String>(2)?), text: r.get(3)? }))
+        .query_map([sha256], page_row)
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
@@ -290,9 +340,16 @@ pub struct LineBox {
     pub rect: engine_pdf::edit::Rect,
 }
 
+/// 存成 JSON 的一行：字、x、y、宽、高
+type Row = (String, f64, f64, f64, f64);
+
 impl LineBox {
     pub fn of(l: &engine_pdf::OcrLine) -> LineBox {
         LineBox { text: l.text.clone(), rect: engine_pdf::edit::Rect { x: l.bounds.x, y: l.bounds.y, width: l.bounds.width, height: l.bounds.height } }
+    }
+
+    fn from_row((text, x, y, width, height): Row) -> LineBox {
+        LineBox { text, rect: engine_pdf::edit::Rect { x, y, width, height } }
     }
 }
 
@@ -307,22 +364,120 @@ pub fn put_lines(c: &Connection, sha256: &str, page: u32, lines: &[LineBox]) -> 
     Ok(())
 }
 
-/// 存下的一页识别出的行；没存过是 None
+/// 引用点开时亮的框：识别出的行，后面跟着这一页的表格（字是 Markdown，框是整张表）。没存过是 None
 pub fn lines(c: &Connection, sha256: &str, page: u32) -> Result<Option<Vec<LineBox>>, String> {
+    let Some(mut out) = ocr_lines(c, sha256, page)? else { return Ok(None) };
+    out.extend(tables(c, sha256, page)?.unwrap_or_default().into_iter().flat_map(|t| t.parts));
+    Ok(Some(out))
+}
+
+/// 存下一页认出的表格；没有也要存（空的），记下这一页看过了，试了几次不用再记
+pub fn put_tables(c: &Connection, sha256: &str, page: u32, tables: &[PageTable]) -> Result<(), String> {
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let part = |p: &LineBox| serde_json::json!([p.text, round(p.rect.x), round(p.rect.y), round(p.rect.width), round(p.rect.height)]);
+    let json = serde_json::Value::Array(tables.iter().map(|t| serde_json::json!([t.lines, t.parts.iter().map(part).collect::<Vec<_>>()])).collect()).to_string();
+    c.execute("INSERT OR REPLACE INTO pdftext.ocr_tables (sha256, page, tables) VALUES (?1, ?2, ?3)", params![sha256, page, json]).map_err(err)?;
+    table_untry(c, sha256, page)
+}
+
+/// 换掉一页识别出的行和表格（和页的字一起存，调用方开事务）：没有行（文字页、没识别出字）就把以前的都清掉；
+/// `tables` 是 None：上一次的表格对不上新的行号了，当没看过
+pub fn put_scan(c: &Connection, sha256: &str, page: u32, lines: &[LineBox], tables: Option<&[PageTable]>) -> Result<(), String> {
+    c.execute("DELETE FROM pdftext.ocr_lines WHERE sha256 = ?1 AND page = ?2", params![sha256, page]).map_err(err)?;
+    c.execute("DELETE FROM pdftext.ocr_tables WHERE sha256 = ?1 AND page = ?2", params![sha256, page]).map_err(err)?;
+    if lines.is_empty() {
+        return table_untry(c, sha256, page);
+    }
+    put_lines(c, sha256, page, lines)?;
+    match tables {
+        Some(t) => put_tables(c, sha256, page, t),
+        None => Ok(()),
+    }
+}
+
+/// 一页的表格最多试几次，再不成就留着原来一行行的字
+pub const TABLE_TRIES: u32 = 3;
+
+/// 要认这一页的表格了，先记一次。已经试够了是 false
+pub fn table_try(c: &Connection, sha256: &str, page: u32) -> Result<bool, String> {
+    let tries: u32 = c
+        .query_row(
+            "INSERT INTO pdftext.ocr_table_tries (sha256, page, tries, engine) VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT (sha256, page) DO UPDATE SET tries = CASE WHEN engine = excluded.engine THEN tries + 1 ELSE 1 END, engine = excluded.engine, error = NULL
+             RETURNING tries",
+            params![sha256, page, engine_pdf::VERSION],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    Ok(tries <= TABLE_TRIES)
+}
+
+/// 这一次没认成（或没存成）：记下原因，还没记过次数的算一次
+pub fn table_failed(c: &Connection, sha256: &str, page: u32, error: &str) -> Result<(), String> {
+    c.execute(
+        "INSERT INTO pdftext.ocr_table_tries (sha256, page, tries, engine, error) VALUES (?1, ?2, 1, ?3, ?4) ON CONFLICT (sha256, page) DO UPDATE SET error = excluded.error",
+        params![sha256, page, engine_pdf::VERSION, error],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// 不算试过（认成了，或者这台机器认不了）
+pub fn table_untry(c: &Connection, sha256: &str, page: u32) -> Result<(), String> {
+    c.execute("DELETE FROM pdftext.ocr_table_tries WHERE sha256 = ?1 AND page = ?2", params![sha256, page]).map_err(err)?;
+    Ok(())
+}
+
+/// 一页里的表格；还没看过是 None
+pub fn tables(c: &Connection, sha256: &str, page: u32) -> Result<Option<Vec<PageTable>>, String> {
+    if !ready(c) {
+        return Ok(None);
+    }
+    let json: Option<String> = c.query_row("SELECT tables FROM pdftext.ocr_tables WHERE sha256 = ?1 AND page = ?2", params![sha256, page], |r| r.get(0)).optional().map_err(err)?;
+    let Some(json) = json else { return Ok(None) };
+    let rows: Vec<(Vec<usize>, Vec<Row>)> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    Ok(Some(rows.into_iter().map(|(lines, parts)| PageTable { lines, parts: parts.into_iter().map(LineBox::from_row).collect() }).collect()))
+}
+
+/// 还没看过有没有表格、也没试够次数的扫描页（`pg` 是页）
+fn tables_left() -> String {
+    format!(
+        "pg.source = 'ocr' AND NOT EXISTS (SELECT 1 FROM pdftext.ocr_tables t WHERE t.sha256 = pg.sha256 AND t.page = pg.page)
+         AND NOT EXISTS (SELECT 1 FROM pdftext.ocr_table_tries y WHERE y.sha256 = pg.sha256 AND y.page = pg.page AND y.tries >= {TABLE_TRIES} AND y.engine = '{}')",
+        engine_pdf::VERSION
+    )
+}
+
+/// 读完了、还有页要看有没有表格的扫描件（内容的 SHA-256）。要翻全库的页，一次取齐，别一份一份地问
+pub fn tables_files(c: &Connection) -> Result<Vec<String>, String> {
+    let mut st = c.prepare(&format!("SELECT f.sha256 FROM pdftext.files f WHERE f.status = 'done' AND EXISTS (SELECT 1 FROM pdftext.pages pg WHERE pg.sha256 = f.sha256 AND {}) ORDER BY f.rowid", tables_left())).map_err(err)?;
+    st.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+/// 一份里还要看的页，和以前试过没有
+pub fn tables_pages(c: &Connection, sha256: &str) -> Result<Vec<(u32, bool)>, String> {
+    let mut st = c
+        .prepare(&format!("SELECT pg.page, EXISTS (SELECT 1 FROM pdftext.ocr_table_tries y WHERE y.sha256 = pg.sha256 AND y.page = pg.page) FROM pdftext.pages pg WHERE pg.sha256 = ?1 AND {} ORDER BY pg.page", tables_left()))
+        .map_err(err)?;
+    st.query_map([sha256], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+/// 存下的一页识别出的行；没存过是 None
+pub fn ocr_lines(c: &Connection, sha256: &str, page: u32) -> Result<Option<Vec<LineBox>>, String> {
     if !ready(c) {
         return Ok(None);
     }
     let json: Option<String> = c.query_row("SELECT lines FROM pdftext.ocr_lines WHERE sha256 = ?1 AND page = ?2", params![sha256, page], |r| r.get(0)).optional().map_err(err)?;
     let Some(json) = json else { return Ok(None) };
-    let rows: Vec<(String, f64, f64, f64, f64)> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-    Ok(Some(rows.into_iter().map(|(text, x, y, width, height)| LineBox { text, rect: engine_pdf::edit::Rect { x, y, width, height } }).collect()))
+    let rows: Vec<Row> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    Ok(Some(rows.into_iter().map(LineBox::from_row).collect()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 3.0.0：旧版本（1）的 pdf-text.db 打开时四张表整个清掉，换成新版本
+    /// 3.0.0：旧版本（1）的 pdf-text.db 打开时六张表整个清掉，换成新版本
     #[test]
     fn an_older_store_is_emptied_on_attach() {
         let dir = crate::db::tests::temp_dir("pdftext-reset");
@@ -334,11 +489,13 @@ mod tests {
              INSERT INTO pdftext.pages (sha256, page, source, text) VALUES ('s', 1, 'text', '旧的字');
              INSERT INTO pdftext.outlines (sha256, items) VALUES ('s', '[]');
              INSERT INTO pdftext.ocr_lines (sha256, page, lines) VALUES ('s', 1, '[]');
+             INSERT INTO pdftext.ocr_tables (sha256, page, tables) VALUES ('s', 1, '[]');
+             INSERT INTO pdftext.ocr_table_tries (sha256, page, tries, engine) VALUES ('s', 1, 1, '1');
              PRAGMA pdftext.user_version = 1;",
         )
         .unwrap();
         attach(&c, &path).unwrap();
-        for t in ["files", "pages", "outlines", "ocr_lines"] {
+        for t in ["files", "pages", "outlines", "ocr_lines", "ocr_tables", "ocr_table_tries"] {
             let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM pdftext.{t}"), [], |r| r.get(0)).unwrap();
             assert_eq!(n, 0, "{t}");
         }

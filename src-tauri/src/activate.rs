@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::Studio;
@@ -207,15 +207,13 @@ fn kind_of(kind: &str) -> &'static str {
 }
 
 /// 原文块合到各自的点。同一个点只用一路里排最前的块。
-fn source_candidates(c: &Connection, ids: impl IntoIterator<Item = i64>) -> Result<Vec<(String, Cand)>, String> {
+fn source_candidates(c: &Connection, node_of: &HashMap<i64, String>, ids: impl IntoIterator<Item = i64>) -> Result<Vec<(String, Cand)>, String> {
     let mut passages = Vec::new();
     for id in ids {
         if let Some(p) = crate::kb::passages::get(c, id)? {
             passages.push(p);
         }
     }
-    let materials: Vec<i64> = passages.iter().map(|p| p.material_id).collect::<HashSet<_>>().into_iter().collect();
-    let node_of = graph::source_nodes(c, &materials)?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for p in passages {
@@ -283,7 +281,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
     let limit = limit.clamp(1, 20);
     // 先拿按词结果。本机服务或后续库锁来不及，手上已有结果可用。
     let keyword_until = until.max(Instant::now() + KEYWORD_GRACE);
-    let Some((mut cands, notes)) = db.with_until(until, |c| bounded(c, keyword_until, |c| {
+    let Some((mut cands, notes, node_of)) = db.with_until(until, |c| bounded(c, keyword_until, |c| {
         let notes = notes(c, studio)?;
         let mut cands: BTreeMap<String, Cand> = BTreeMap::new();
 
@@ -313,8 +311,9 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             }
         }
         let ids = crate::kb::index::keyword(c, q, PER_LIST)?.into_iter().map(|(id, _)| id);
-        cands.extend(source_candidates(c, ids)?);
-        Ok((cands, notes))
+        let node_of = graph::source_nodes(c)?;
+        cands.extend(source_candidates(c, &node_of, ids)?);
+        Ok((cands, notes, node_of))
     }))?.flatten() else {
         return Ok(Activation { mode: "keyword", ..Default::default() });
     };
@@ -334,7 +333,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                 return Ok(None);
             }
             let ids = crate::kb::index::nearest(c, &tag, &v[0], PER_LIST)?.into_iter().map(|(id, _)| id);
-            let sources = source_candidates(c, ids)?;
+            let sources = source_candidates(c, &node_of, ids)?;
             Ok((Instant::now() < until).then_some((notes, sources)))
         }))?.flatten().flatten()
     {
@@ -560,27 +559,41 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
         && Instant::now() < until
     {
         let links = g.links();
-        // 原文邻居给它的第一段编号，照编号读；报告邻居给它的第一章
+        // 原文邻居给它的第一段编号，照编号读；报告邻居优先给连线所在章
         let first_passage = |uid: &str| -> Option<i64> {
             db.with_until(until, |c| bounded(c, until, |c| {
                 if Instant::now() >= until { return Ok(None); }
                 c.query_row("SELECT MIN(p.id) FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE m.uid = ?1", [uid], |r| r.get(0)).map_err(err)
             })).ok().flatten().flatten().flatten()
         };
-        let first_chapter = |folder: &str| -> Option<String> {
+        let chapter = |folder: &str, seed: &str| -> Option<String> {
+            let linked = g.chapters.get(&(seed.to_string(), folder.to_string()));
+            if let Some(paths) = linked && paths.len() == 1 { return paths.first().cloned(); }
             db.with_until(until, |c| bounded(c, until, |c| {
                 if Instant::now() >= until { return Ok(None); }
+                let root = studio.root.to_string_lossy();
+                if folder.starts_with("Reports/") {
+                    let paths = linked.map(serde_json::to_string).transpose().map_err(err)?;
+                    let parsed = crate::search::parse_query(q);
+                    let exact = (!parsed.fts.is_empty()).then(|| parsed.expr());
+                    for query in [exact, crate::search::loose_query(q)].into_iter().flatten() {
+                        if Instant::now() >= until { return Ok(None); }
+                        let hit = c.query_row(
+                            "SELECT f.path FROM search.studio_fts s JOIN search.studio_files f ON f.rowid=s.rowid
+                             WHERE f.root=?1 AND f.kind='report' AND f.path > ?2 || '/' AND f.path < ?2 || '0'
+                               AND (?3 IS NULL OR f.path IN (SELECT value FROM json_each(?3))) AND studio_fts MATCH ?4
+                             ORDER BY bm25(studio_fts, 8, 4, 1), f.path LIMIT 1",
+                            params![root, folder, paths, query], |r| r.get(0),
+                        ).optional().map_err(err)?;
+                        if hit.is_some() { return Ok(hit); }
+                    }
+                    if let Some(paths) = linked { return Ok(paths.first().cloned()); }
+                }
                 c.query_row(
-                    "SELECT MIN(path) FROM search.studio_files WHERE root = ?1 AND kind IN ('report', 'deck') AND path > ?2 || '/' AND path < ?2 || '0'",
-                    params![studio.root.to_string_lossy(), folder],
-                    |r| r.get(0),
-                )
-                .map_err(err)
-            }))
-            .ok()
-            .flatten()
-            .flatten()
-            .flatten()
+                    "SELECT MIN(path) FROM search.studio_files WHERE root=?1 AND kind IN ('report','deck') AND (path=?2 OR (path > ?2 || '/' AND path < ?2 || '0'))",
+                    params![root, folder], |r| r.get(0),
+                ).map_err(err)
+            })).ok().flatten().flatten().flatten()
         };
         let mut seen: HashSet<String> = hits.iter().map(|h| h.key.clone()).collect();
         let mut added = Vec::new();
@@ -606,7 +619,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                         Some(p) => format!("P{p}"),
                         None => continue,
                     },
-                    "report" | "deck" => match first_chapter(&node.key) {
+                    "report" | "deck" => match chapter(&node.key, &seed.key) {
                         Some(p) => p,
                         None => continue,
                     },

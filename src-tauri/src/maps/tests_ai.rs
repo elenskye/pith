@@ -459,7 +459,12 @@ fn map_env_checks_canvas_id_rev_and_read_scope() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "# 调研记录\n\n全是合成样例。").unwrap();
     }
+    std::fs::write(studio.root.join("Reports/报告/Notes.md"), "# 唯一隐藏标题").unwrap();
     f.state.with_db(|c| crate::studio_index::sync(c, &studio, &["Notes".into(), "Chats".into(), "Reports".into()], false, false)).unwrap();
+    for target in ["Notes/#结论.md", "唯一隐藏标"] {
+        let e = call("pith_read", json!({"target":target})).unwrap_err();
+        assert!(!e.hint.contains("唯一隐藏标题") && !e.hint.contains("Reports/"));
+    }
     assert!(call("pith_read", json!({"target": "Notes/笔记.md"})).unwrap().text.contains("合成样例"));
     for target in ["Reports/报告/正文.md", "Chats/Pith/对话.md", "Skills/pith-maps/SKILL.md"] {
         assert!(call("pith_read", json!({"target": target})).unwrap_err().message.contains("只读 Notes/"));

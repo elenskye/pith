@@ -55,20 +55,31 @@ pub fn assets_dir(rel: &str) -> String {
     if dir.is_empty() { format!("{stem}.assets") } else { format!("{dir}/{stem}.assets") }
 }
 
-/// 字节写进 `dir`（绝对）下叫 `name` 的文件：先写临时文件、设只读，再改名
-fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+/// 字节写进 `dir`（绝对）下没人用的名字（`主干.扩展名`、`主干 2.扩展名`）：先写临时文件、设只读，再改名。
+/// 两边同时存同一个标题时（App 和 MCP 是两个进程）各得各的名字，不互相盖掉：硬链接占名字，已经有了就换下一个
+fn write_file(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("建不了 Studio 的文件夹：{e}"))?;
     let tmp = dir.join(format!(".incoming-{}", new_uid()?));
-    let dst = dir.join(name);
+    let place = || loop {
+        let dst = dir.join(unique(dir, stem, ext, None));
+        match std::fs::hard_link(&tmp, &dst) {
+            Ok(()) => {
+                std::fs::remove_file(&tmp)?;
+                return Ok(dst);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // 外接盘的格式不认硬链接
+            Err(_) => return std::fs::rename(&tmp, &dst).map(|_| dst),
+        }
+    };
     let done = std::fs::write(&tmp, bytes).and_then(|_| {
         set_read_only(&tmp, true);
-        std::fs::rename(&tmp, &dst)
+        place()
     });
-    if let Err(e) = done {
+    done.map_err(|e| {
         remove_read_only(&tmp);
-        return Err(format!("写不进 Studio 的 Sources：{e}"));
-    }
-    Ok(dst)
+        format!("写不进 Studio 的 Sources：{e}")
+    })
 }
 
 /// 路径上有符号链接时不写
@@ -86,8 +97,7 @@ pub fn write_new(studio: &Studio, dir_rel: &str, stem: &str, ext: &str, bytes: &
     if !no_links(studio, dir_rel) {
         return Err(LINKED.into());
     }
-    let name = unique(&dir, &stem, &ext, None);
-    let abs = write_file(&dir, &name, bytes)?;
+    let abs = write_file(&dir, &stem, &ext, bytes)?;
     studio.rel(&abs).ok_or_else(|| "原件的位置不对".into())
 }
 

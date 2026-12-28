@@ -282,7 +282,7 @@ pub mod tests {
         use crate::metadata::{put_setting, setting};
 
         let custom = "  先问出处。\n再给结论。  ";
-        let cases = std::iter::once((custom, "step", custom, "step")).chain(
+        let cases = std::iter::once((custom, "ember", custom, "ember")).chain(
             store::RETIRED_DEFAULT_PROMPTS.into_iter().map(|prompt| (prompt, "", store::DEFAULT_PROMPT, presets::DAILY)),
         );
         for (prompt, model, expected_prompt, expected_preset) in cases {
@@ -295,7 +295,7 @@ pub mod tests {
                 [prompt, model],
             ).unwrap();
             if model.is_empty() {
-                put_setting(&c, presets::SLOTS_KEY, Some(r#"{"chat":"qwen","format":"kimi"}"#)).unwrap();
+                put_setting(&c, presets::SLOTS_KEY, Some(r#"{"chat":"qwen","format":"fable"}"#)).unwrap();
             }
             let conv = store::create(&c, "现有对话", "t").unwrap();
             store::add_message(&c, &conv, store::ASSISTANT, &serde_json::json!({"paragraphs":["旧回答"]}), "t").unwrap();
@@ -306,7 +306,7 @@ pub mod tests {
             let slots: serde_json::Value = serde_json::from_str(&setting(&c, presets::SLOTS_KEY).unwrap().unwrap()).unwrap();
             assert_eq!(slots["chat"].as_str(), Some(model).filter(|id| !id.is_empty()));
             if model.is_empty() {
-                assert_eq!(slots["format"], "kimi");
+                assert_eq!(slots["format"], "fable");
             }
             assert_eq!(presets::load_in(&c).unwrap().slots[&Slot::Chat], expected_preset);
             let chat = store::get(&c, &conv).unwrap();

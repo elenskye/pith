@@ -6,8 +6,8 @@
 //!   Gemini（`gemini`，API Key）。地址、认证、重试在 `http`。
 //! - 1.3.4 起是预设制：模型（站主手填，Pith 预先填好推荐的）在 `catalog`，预设和「用在哪」在 `presets`；
 //!   别处只认预设。记账、月上限在 `meter`（接现有的账本 `agent/usage.jsonl`）。
-//! - 九个接口：Anthropic、OpenAI、Gemini、Meta、阿里云百炼、阶跃星辰、Kimi、DeepSeek、OpenRouter。
-//!   Meta 走 Responses（和 OpenAI 同一套，几处方言），阿里云、阶跃、Kimi、OpenRouter 和 DeepSeek 走 Chat Completions（`chat`，各家方言）。
+//! - 六个接口：Anthropic、OpenAI、Gemini、Meta、阿里云百炼、DeepSeek。
+//!   Meta 走 Responses（和 OpenAI 同一套，几处方言），阿里云和 DeepSeek 走 Chat Completions（`chat`，各家方言）。
 //! - 模拟模型（`mock`）：脚本化，测试和开发版用，不联网、不花钱。
 //! - 密钥（`keys`）：沿用 `agent::secret` 的钥匙串 / 内存 / 密钥文件，加 Google 一把。
 
@@ -34,7 +34,7 @@ pub use crate::agent::usage::Tokens;
 
 // ---------- 供应商 ----------
 
-/// 接口（1.3.4 起九家）。中国的几家（阿里云、阶跃星辰、Kimi、DeepSeek）走中国站、按人民币计价
+/// 接口（六家）。中国的几家（阿里云、DeepSeek）走中国站、按人民币计价
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
@@ -46,17 +46,11 @@ pub enum Provider {
     Meta,
     /// 阿里云百炼（北京，dashscope.aliyuncs.com，Chat Completions）
     Aliyun,
-    /// 阶跃星辰（api.stepfun.com，Chat Completions）
-    Stepfun,
-    /// Kimi（月之暗面，api.moonshot.cn，Chat Completions）
-    Kimi,
     Deepseek,
-    /// OpenRouter（Chat Completions，转给各家）
-    Openrouter,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 9] = [Provider::Anthropic, Provider::Openai, Provider::Google, Provider::Meta, Provider::Aliyun, Provider::Stepfun, Provider::Kimi, Provider::Deepseek, Provider::Openrouter];
+    pub const ALL: [Provider; 6] = [Provider::Anthropic, Provider::Openai, Provider::Google, Provider::Meta, Provider::Aliyun, Provider::Deepseek];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -65,10 +59,7 @@ impl Provider {
             Provider::Google => "google",
             Provider::Meta => "meta",
             Provider::Aliyun => "aliyun",
-            Provider::Stepfun => "stepfun",
-            Provider::Kimi => "kimi",
             Provider::Deepseek => "deepseek",
-            Provider::Openrouter => "openrouter",
         }
     }
 
@@ -79,10 +70,7 @@ impl Provider {
             Provider::Google => "Gemini",
             Provider::Meta => "Meta",
             Provider::Aliyun => "阿里云百炼",
-            Provider::Stepfun => "阶跃星辰",
-            Provider::Kimi => "Kimi",
             Provider::Deepseek => "DeepSeek",
-            Provider::Openrouter => "OpenRouter",
         }
     }
 
@@ -90,14 +78,14 @@ impl Provider {
         match self {
             Provider::Anthropic => Wire::Messages,
             Provider::Openai | Provider::Meta => Wire::Responses,
-            Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi | Provider::Openrouter => Wire::Chat,
+            Provider::Deepseek | Provider::Aliyun => Wire::Chat,
             Provider::Google => Wire::Gemini,
         }
     }
 
     /// 中国的几家：走中国站，价格按人民币填
     pub fn chinese(self) -> bool {
-        matches!(self, Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi)
+        matches!(self, Provider::Deepseek | Provider::Aliyun)
     }
 }
 
@@ -128,7 +116,30 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
+    #[serde(deserialize_with = "read_parts")]
     pub parts: Vec<Part>,
+}
+
+/// 一块私有数据的来源已不认识时，仍要读得出整段对话的文字和工具来回。
+fn read_parts<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Part>, D::Error> {
+    let mut parts = Vec::<Value>::deserialize(de)?;
+    parts.retain_mut(|part| {
+        let key = match part["type"].as_str() {
+            Some("reasoning" | "native") => "opaque",
+            Some("tool_call") => "signature",
+            _ => return true,
+        };
+        if let Some(id) = part[key]["origin"]["provider"].as_str()
+            && !Provider::ALL.iter().any(|p| p.id() == id)
+        {
+            if part["type"] == "native" {
+                return false;
+            }
+            part[key] = Value::Null;
+        }
+        true
+    });
+    parts.into_iter().map(|v| serde_json::from_value(v).map_err(serde::de::Error::custom)).collect()
 }
 
 impl Message {
@@ -294,7 +305,8 @@ pub struct Reply {
     pub request_id: Option<String>,
     /// 拒答的原因（Anthropic 的 stop_details.category 这类）
     pub refusal: Option<String>,
-    /// 接口自己报的这一次的钱（美元，OpenRouter 的 `usage.cost`）：有就照它记账
+    /// 子代理预算测试用 BilledMock 指定的合成费用
+    #[cfg(test)]
     pub cost_usd: Option<f64>,
 }
 

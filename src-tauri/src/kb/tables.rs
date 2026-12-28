@@ -195,7 +195,7 @@ impl Cutter {
 }
 
 /// 一格的字：压成一行，`|` 换成全角
-fn clean(s: &str) -> String {
+pub(crate) fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").replace('|', "｜")
 }
 

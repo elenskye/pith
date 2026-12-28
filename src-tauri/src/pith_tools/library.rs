@@ -3,7 +3,9 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Failure, Out};
 use crate::common::err;
+use crate::kb::cite::defang;
 use crate::kb::read::{self, Req};
+use crate::kb::{passages, retrieve};
 
 pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let passage = args["passage"]
@@ -39,6 +41,9 @@ pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }).transpose()?;
     let (text, next_passage) = ctx.state.with_db(|c| {
         let materials = attached.as_ref().map(|keys| crate::maps::sources::scope(c, keys)).transpose()?;
+        if let Some(id) = req.passage.filter(|_| req.around == 0 && req.scope == "context") {
+            return alone(c, id, req.translation, materials.as_deref()).map(|text| (text, None));
+        }
         read::read_with_pages(c, &req, materials.as_deref())
     }).map_err(|reason| {
         if reason == read::NOT_ATTACHED {
@@ -62,11 +67,52 @@ pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out { data, text })
 }
 
+/// 顺序就是署名次序，单栏姓名用改条目工具的 name。
+fn creators(c: &rusqlite::Connection, id: i64) -> Result<Vec<Value>, String> {
+    let mut st = c.prepare_cached("SELECT role, family, given, literal FROM creators WHERE item_id=?1 ORDER BY position").map_err(err)?;
+    st.query_map([id], |r| {
+        let mut v = json!({"role": r.get::<_, String>(0)?});
+        for (i, key) in [(1, "family"), (2, "given"), (3, "name")] {
+            if let Some(s) = r.get::<_, Option<String>>(i)? { v[key] = s.into(); }
+        }
+        Ok(v)
+    }).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+/// 只读这一段（`around` 填 0），写法和带上下文的一样
+fn alone(c: &rusqlite::Connection, id: i64, translation: bool, materials: Option<&[i64]>) -> Result<String, String> {
+    let p = passages::get(c, id)?.ok_or_else(|| format!("没有编号 P{id} 的段落。"))?;
+    if materials.is_some_and(|ids| !ids.contains(&p.material_id)) {
+        return Err(read::NOT_ATTACHED.into());
+    }
+    let src = retrieve::source(c, p.material_id)?;
+    let mut text = format!("{} [材料 {}] {}：\n\n[P{id}] {}{}\n{}", retrieve::title_line(&src), src.id, retrieve::locator(&p), retrieve::locator(&p), retrieve::physical_page(&p, Some(&src)), defang(&p.text));
+    let mut pair = if translation { retrieve::pair_of(c, &p, &mut Default::default())? } else { Vec::new() };
+    pair.retain(|q| materials.is_none_or(|ids| ids.contains(&q.material_id)));
+    if !pair.is_empty() {
+        let handles: Vec<String> = pair.iter().map(|q| format!("P{}", q.id)).collect();
+        let body: Vec<&str> = pair.iter().map(|q| q.text.as_str()).collect();
+        text.push_str(&format!("\n  对照 [{}]：{}", handles.join(", "), defang(&body.join("\n"))));
+    }
+    Ok(text)
+}
+
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let q = args["q"].as_str().unwrap().trim();
     let limit = args["limit"].as_u64().unwrap() as usize;
     let hits = ctx.state.with_db(|c| {
-        crate::chat::env::with_pdfs(c, q, crate::chat::env::search_library(c, q, limit)?)
+        // 写的是编号（DOI、ISBN、arXiv、PMID、条目号）：对上的那条在最前
+        let mut hits = Vec::new();
+        for id in crate::library::by_identifier(c, q)? {
+            let d = crate::library::item_get(c, id)?;
+            let creator = d.creators.first().map(|a| if d.creators.len() > 1 { format!("{} 等", a.name) } else { a.name.clone() }).unwrap_or_default();
+            hits.push(crate::harness::tools::LibHit { id, title: d.title.unwrap_or_default(), creator, year: d.year, container: d.container_title.unwrap_or_default(), item_type: d.item_type, ..Default::default() });
+        }
+        for hit in crate::chat::env::search_library(c, q, limit)? {
+            if !hits.iter().any(|h| h.id == hit.id) { hits.push(hit); }
+        }
+        hits.truncate(limit);
+        crate::chat::env::with_pdfs(c, q, hits)
     })?;
     let mut items = Vec::new();
     for h in &hits {
@@ -114,7 +160,7 @@ pub(crate) fn hits_text(q: &str, hits: &[crate::harness::tools::LibHit]) -> Stri
 
 pub(super) fn item(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let id = args["id"].as_i64().unwrap();
-    let (text, pdfs) = ctx.state.with_db(|c| {
+    let (text, pdfs, group) = ctx.state.with_db(|c| {
         if crate::library::item_get(c, id).is_err() {
             return Ok(None);
         }
@@ -124,9 +170,11 @@ pub(super) fn item(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             let how = if crate::engines::has("pdf_read") { "（用 pdf_read、pdf_find 读）" } else { "" };
             text.push_str(&format!("\nPDF：{}{how}", pdfs.join("；")));
         }
-        Ok(Some((text, pdfs)))
+        let group = creators(c, id)?;
+        if !group.is_empty() { text.push_str(&format!("\ncreators={}", json!(group))); }
+        Ok(Some((text, pdfs, group)))
     })?.ok_or(Failure::Missing)?;
-    Ok(Out { text, data: json!({ "id": id, "pdfs": pdfs }) })
+    Ok(Out { text, data: json!({ "id": id, "pdfs": pdfs, "creators": group }) })
 }
 
 pub(super) fn citation(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
@@ -271,4 +319,32 @@ fn brief(item: &crate::library::ItemDetail) -> String {
         };
         format!("{prefix}{title}.{container}")
     }
+}
+
+/// 预览和确认时都按引擎读文件的权限解析，防止等待期间路径改指别处。
+pub(crate) fn original(studio: &crate::Studio, file: &str, cloud: bool) -> Result<std::path::PathBuf, String> {
+    let home = crate::project::home();
+    let (path, _) = super::engine::input_file(studio, &home, file, cloud)?;
+    let root = crate::project::roots::real(&studio.root);
+    // 写成绝对路径的也一样：Studio 里的原件不经软链接取
+    let given = std::path::Path::new(file.trim());
+    if let Ok(rel) = given.strip_prefix(&studio.root).or_else(|_| given.strip_prefix(&root))
+        && !rel.to_str().is_some_and(|rel| crate::studio_index::current(studio, rel).is_ok_and(|f| f.is_some()))
+    {
+        return Err("找不到 Studio 路径，不能用软链接。".into());
+    }
+    // 显式原件可取 Sources，仍要拦住里面的数据目录副本。
+    if path.starts_with(&root) {
+        if path.starts_with(crate::project::roots::real(&studio.library())) || studio.in_decks(&path)
+            || path.ancestors().take_while(|d| *d != root).any(|d| crate::import::intake::data_dir_kind(d).is_some())
+        {
+            return Err("不能从文献库或数据目录取原件。".into());
+        }
+    } else if let Some(reason) = crate::import::intake::forbidden(&path, &home, studio.data.as_deref().unwrap_or(&root), studio) {
+        return Err(reason);
+    }
+    if crate::edit::content_type_of(&crate::paths::extension_lowercase(&path)).is_none() {
+        return Err("file 不是文献库支持的附件类型。".into());
+    }
+    Ok(path)
 }

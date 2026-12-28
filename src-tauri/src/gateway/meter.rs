@@ -85,7 +85,7 @@ pub fn send(model: &dyn Model, meter: &Meter, u: &Use, req: &Request, on: &mut d
                 _ => (reply.model != spec.api_model).then(|| format!("由 {} 回答", reply.model)),
             };
             // 接口一点用量都没报（1.3.5 审查）：不能记成 0、不占上限，按估计记（输入按估计，输出按写了多少字往高里算）
-            let silent = !model.is_mock() && reply.cost_usd.is_none() && reply.tokens == Tokens::default();
+            let silent = !model.is_mock() && reply.tokens == Tokens::default();
             let (tokens, note) = if silent {
                 let chars: u64 = reply
                     .message
@@ -102,8 +102,9 @@ pub fn send(model: &dyn Model, meter: &Meter, u: &Use, req: &Request, on: &mut d
             } else {
                 (reply.tokens, note)
             };
-            // OpenRouter 报了这一次的实际花费就照它记
-            let cost = reply.cost_usd.unwrap_or_else(|| meter.row_for(spec, &reply.model).usd(&tokens));
+            let cost = meter.row_for(spec, &reply.model).usd(&tokens);
+            #[cfg(test)]
+            let cost = reply.cost_usd.unwrap_or(cost);
             meter.record(model, u, &reply.model, tokens, cost, silent, note, reply.request_id.clone())?;
             Ok((reply, if model.is_mock() { 0.0 } else { cost }))
         }

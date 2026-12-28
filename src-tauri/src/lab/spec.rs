@@ -13,6 +13,7 @@ pub(super) const SPEC_BYTES: usize = 64 * 1024;
 /// 出处的 `ref` 最多几个字
 pub(super) const REF_CHARS: usize = 300;
 const ID_CHARS: usize = 32;
+const SCENE_CHARS: usize = 240;
 /// 一个数值参数最多分这么多档
 const NOTCHES: f64 = 10_000.0;
 
@@ -371,6 +372,9 @@ pub(crate) struct Spec {
     pub id: String,
     pub title: String,
     pub kind: Kind,
+    /// 谁、在哪、碰到什么事（3.7.2 起新写的必有，以前的是空的）
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub scene: String,
     pub goal: String,
     pub intent: Intent,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -857,7 +861,7 @@ pub(crate) fn check(value: &Value) -> Result<Spec, Vec<Wrong>> {
 
 fn build(r: &mut Reader, value: &Value) -> Option<Spec> {
     let node = r.node(value, String::new(), &[
-        "api", "id", "title", "kind", "goal", "intent", "anchor", "params", "presets", "steps", "rounds", "assumptions", "seed", "invariants",
+        "api", "id", "title", "kind", "scene", "goal", "intent", "anchor", "params", "presets", "steps", "rounds", "assumptions", "seed", "invariants",
     ])?;
     if node.map.get("api").and_then(Value::as_u64) != Some(API) {
         r.say("api", format!("写 {API}"));
@@ -867,6 +871,7 @@ fn build(r: &mut Reader, value: &Value) -> Option<Spec> {
         r.say("id", "由 Pith 发，新建时不写");
     }
     let title = r.text(&node, "title", 60);
+    let scene = r.maybe_text(&node, "scene", SCENE_CHARS);
     let goal = r.text(&node, "goal", 200);
     let kind = match node.map.get("kind").and_then(Value::as_str) {
         Some("tune") => Kind::Tune,
@@ -963,7 +968,7 @@ fn build(r: &mut Reader, value: &Value) -> Option<Spec> {
         invariants.push(Invariant { rule, cases });
     }
     Some(Spec {
-        api: API, id, title, kind, goal, intent: intent?, anchor, params, presets, steps, rounds, assumptions, seed, invariants,
+        api: API, id, title, kind, scene, goal, intent: intent?, anchor, params, presets, steps, rounds, assumptions, seed, invariants,
     })
 }
 

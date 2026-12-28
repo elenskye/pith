@@ -1,5 +1,5 @@
 //! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Mathpix 沿用以前的（v0.2、v0.4 概念研究、v0.3 事实调查当初各存的那一把，一家一把、几处共用），
-//! 1.1.0 加 Google 一把（Gemini 的 API Key），1.3.4 加 Meta、阿里云百炼、阶跃星辰、Kimi、OpenRouter 五把。
+//! 1.1.0 加 Google 一把（Gemini 的 API Key），1.3.4 加 Meta、阿里云百炼两把。
 //! DeepSeek 那一把活在 Tauri 管着的 `KeyState` 里，「填过没有」的设置键照旧是 `research.key_saved.deepseek`。
 //! 存法照 `agent::secret`：正式版钥匙串，开发版、测试在内存或 `PITH_API_KEY_FILE` 的文件里。
 
@@ -37,7 +37,7 @@ pub(crate) fn key_saved_setting(which: ApiKey) -> &'static str {
         // v0.4 概念研究存的两把，设置键沿用
         ApiKey::Openai => "concept.key_saved.openai",
         ApiKey::Mathpix => "concept.key_saved.mathpix",
-        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily => saved_setting(which),
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily => saved_setting(which),
     }
 }
 
@@ -46,7 +46,7 @@ pub(crate) fn secret_of<'a>(which: ApiKey, agent: &'a AgentState, key_state: &'a
         ApiKey::Anthropic => agent.secret(),
         ApiKey::Deepseek => &key_state.deepseek,
         ApiKey::Openai | ApiKey::Mathpix => openai_or_mathpix(which),
-        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily => gateway_secret(which),
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily => gateway_secret(which),
     }
 }
 
@@ -68,9 +68,6 @@ pub fn gateway_secret(which: ApiKey) -> &'static Secret {
     static GOOGLE: OnceLock<Secret> = OnceLock::new();
     static META: OnceLock<Secret> = OnceLock::new();
     static ALIYUN: OnceLock<Secret> = OnceLock::new();
-    static STEPFUN: OnceLock<Secret> = OnceLock::new();
-    static OPENROUTER: OnceLock<Secret> = OnceLock::new();
-    static KIMI: OnceLock<Secret> = OnceLock::new();
     static PARALLEL: OnceLock<Secret> = OnceLock::new();
     static QIANFAN: OnceLock<Secret> = OnceLock::new();
     static TAVILY: OnceLock<Secret> = OnceLock::new();
@@ -82,9 +79,6 @@ pub fn gateway_secret(which: ApiKey) -> &'static Secret {
         ApiKey::Tavily => &TAVILY,
         ApiKey::Meta => &META,
         ApiKey::Aliyun => &ALIYUN,
-        ApiKey::Stepfun => &STEPFUN,
-        ApiKey::Openrouter => &OPENROUTER,
-        ApiKey::Kimi => &KIMI,
         _ => &GOOGLE,
     };
     cell.get_or_init(|| Secret::for_key(which, crate::agent::official()))
@@ -95,9 +89,6 @@ pub fn saved_setting(which: ApiKey) -> &'static str {
     match which {
         ApiKey::Meta => "model.key_saved.meta",
         ApiKey::Aliyun => "model.key_saved.aliyun",
-        ApiKey::Stepfun => "model.key_saved.stepfun",
-        ApiKey::Openrouter => "model.key_saved.openrouter",
-        ApiKey::Kimi => "model.key_saved.kimi",
         ApiKey::Parallel => "web.key_saved.parallel",
         ApiKey::Qianfan => "web.key_saved.qianfan",
         ApiKey::Openalex => "web.key_saved.openalex",
@@ -114,10 +105,7 @@ pub fn key_of(p: Provider) -> ApiKey {
         Provider::Google => ApiKey::Google,
         Provider::Meta => ApiKey::Meta,
         Provider::Aliyun => ApiKey::Aliyun,
-        Provider::Stepfun => ApiKey::Stepfun,
-        Provider::Kimi => ApiKey::Kimi,
         Provider::Deepseek => ApiKey::Deepseek,
-        Provider::Openrouter => ApiKey::Openrouter,
     }
 }
 

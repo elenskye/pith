@@ -12,6 +12,7 @@
 //! App 压步、撤销、重做之前按先后收进这一摞、删掉那几行（[`unstash`]、[`History::absorb`]）。最多留 100 行，超过 7 天的启动时清掉。
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 use rusqlite::{Connection, OptionalExtension};
@@ -23,11 +24,10 @@ use crate::common::{Tx, err};
 use crate::search::DocRef;
 
 const LIMIT: usize = 100;
-/// 不是文献库的数据（界面的设置、补全的记录……），不记。字段的来源（`field_sources`）也不记：⌘Z 撤字段时它不跟着撤
-/// （撤掉的是新建的条目时，它和 `item_openalex` 随条目清掉，重做时放回来）；
+/// 不是文献库的数据（界面的设置、补全的记录……），不记。字段来源跟着字段一起撤销、重做。
 /// 入库的队列、盯着的文件夹是过程数据（2.0.0 第 17 期）
 /// 本机 MCP 记下的步（`library_steps`）自己也不记
-const SKIP: &[&str] = &["settings", "metadata_lookups", "item_openalex", "reader_states", "local_reader_states", "field_sources", "import_queue", "library_watch", "library_steps"];
+const SKIP: &[&str] = &["settings", "metadata_lookups", "item_openalex", "reader_states", "local_reader_states", "import_queue", "library_watch", "library_steps"];
 
 struct Step {
     /// 这一步的号（对话里的改库行认它，2.0.0 第 14 期）
@@ -36,7 +36,7 @@ struct Step {
     /// 身份和正向 changeset（这一步做了什么）
     forward: Vec<u8>,
     refs: Vec<DocRef>,
-    /// 撤掉新建的条目时跟着清掉的字段来源、OpenAlex 记录（changeset），重做时放回来
+    /// 撤掉新建的条目时跟着清掉的字段来源、OpenAlex 记录、PDF 类型变化和段落（changeset），重做时放回来
     cleared: Vec<u8>,
 }
 
@@ -170,7 +170,7 @@ pub const REVERT_CHANGED: &str = "之后又改过这几条，这一步撤不回�
 
 /// 撤掉号是 `id` 的那一步：不必是栈顶。`forward` 是存在对话里的那份 changeset（App 重开过、这一摞里已经没有它时用它）。
 /// 冲突（之后别处又改过同一行、撤了会留下悬空的行）整步不做；这一摞不清（别的步照样能撤）。撤成了从这一摞里拿掉它
-pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: Vec<DocRef>) -> Result<Reverted, String> {
+pub(super) fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: Vec<DocRef>, verified: &Verified) -> Result<Reverted, String> {
     if let Some(i) = h.redo.iter().position(|s| s.id == id) {
         h.redo.remove(i);
         return Ok(Reverted::Already);
@@ -180,7 +180,7 @@ pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: V
     if bytes.is_empty() {
         return Err("这一步没有记下改了什么，撤不回。".into());
     }
-    let done = write_without_fk(c, |c| {
+    let done = write_without_fk(c, verified, |c, files| {
         // 同一步的存档可补 UID，先逐字节核对旧记录。
         let verified = if !bytes.starts_with(b"[") && forward.starts_with(b"[") && payload(forward)? == bytes {
             let end = forward.len() - bytes.len() - 1;
@@ -199,7 +199,7 @@ pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: V
             Err(e) if e == GONE => return Err(REVERT_CHANGED.into()),
             other => other?,
         };
-        match apply(c, &invert(bytes)?, &[]) {
+        match apply(c, &invert(bytes)?, &[], files) {
             Ok(_) => Ok(Reverted::Done(at.map_or(refs, |i| h.undo[i].refs.clone()))),
             // 退出 App 或清掉重做栈以后，试放正向的一步来判定是否已撤。
             Err(e) if e == CHANGED && at.is_none() && fits(c, bytes)? => Ok(Reverted::Already),
@@ -376,12 +376,180 @@ fn dangling(c: &Connection) -> Result<std::collections::BTreeSet<(String, Option
     rows.collect::<Result<_, _>>().map_err(err)
 }
 
+/// 挪一份原件；Studio 和数据目录不在一个盘上时复制好再删
+fn carry(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() { return Ok(()); }
+    if let Err(e) = std::fs::copy(from, to) {
+        crate::originals::remove_read_only(to);
+        return Err(e);
+    }
+    crate::originals::remove_read_only(from);
+    Ok(())
+}
+
+/// 撤销时收起来的原件（`Trash/Library/<附件 uid>/`）过了 7 天：重做不了了，挪进废纸篓
+pub fn sweep_originals(data: &Path, trash: &crate::originals::Trash) {
+    let week = std::time::Duration::from_secs(7 * 24 * 3600);
+    for dir in std::fs::read_dir(data.join("Trash/Library")).into_iter().flatten().flatten() {
+        // 收进来时文件夹的修改时间就是那一刻
+        let old = dir.metadata().ok().filter(|m| m.is_dir()).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|d| d > week);
+        if !old { continue; }
+        for f in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+            if let Err(e) = trash.put(&f.path()) { eprintln!("收起来的原件没能放进废纸篓：{e}"); }
+        }
+        let _ = std::fs::remove_dir(dir.path());
+    }
+}
+
+struct Original {
+    uid: String,
+    rel: String,
+    sha: String,
+    restore: bool,
+}
+
+impl Original {
+    fn read(c: &Connection, row: &ChangesetItem, inserted: bool, restore: bool) -> Result<Option<Self>, String> {
+        let value = |i| if inserted { row.new_value(i) } else { row.old_value(i) };
+        if value(3).map_err(err)? != ValueRef::Text(b"stored") { return Ok(None); }
+        let col: i64 = c.query_row("SELECT cid FROM pragma_table_info('attachments') WHERE name='path'", [], |r| r.get(0)).map_err(err)?;
+        let ValueRef::Text(path) = value(col as usize).map_err(err)? else { return Ok(None) };
+        let rel = std::str::from_utf8(path).map_err(err)?.to_owned();
+        let uid = value(1).map_err(err)?.as_str().map_err(err)?.to_owned();
+        if !rel.starts_with("Library/") || uid.contains(['/', '\\']) || matches!(uid.as_str(), "" | "." | "..") {
+            return Err(CHANGED.into());
+        }
+        let sha = value(4).map_err(err)?.as_str().unwrap_or_default().to_owned();
+        Ok(Some(Self { uid, rel, sha, restore }))
+    }
+
+    fn source(&self, data: &Path, studio: &crate::Studio) -> Result<PathBuf, String> {
+        let path = studio.abs(&self.rel).ok_or(CHANGED)?;
+        let (base, from) = if self.restore {
+            (data.join("Trash"), data.join("Trash/Library").join(&self.uid).join(path.file_name().ok_or(CHANGED)?))
+        } else {
+            (studio.library(), path)
+        };
+        if from.symlink_metadata().is_ok() && !crate::studio::real_chain(&base, from.parent().ok_or(CHANGED)?) {
+            return Err(format!("原件目录已变：{}", self.rel));
+        }
+        Ok(from)
+    }
+}
+
+pub(super) type Verified = HashMap<PathBuf, (String, std::fs::Metadata)>;
+
+// 先看要撤的那一步，不出栈、不收走 MCP 的记录。大文件在库锁外读，真正移动前再核身份。
+pub(super) fn verify_originals(state: &crate::AppState, target: Option<(&str, &[u8])>, redo: bool) -> Result<Verified, String> {
+    use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator as _;
+    use rusqlite::hooks::Action;
+    let pending = state.with_db(|c| {
+        let h = super::commands::history(state)?;
+        let stash: Option<Vec<u8>>;
+        let forward = if let Some((id, saved)) = target {
+            if h.undone(id) { return Ok(Vec::new()); }
+            h.undo.iter().find(|s| s.id == id).map_or(saved, |s| s.forward.as_slice())
+        } else {
+            stash = c.query_row("SELECT forward FROM library_steps ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).optional().map_err(err)?;
+            if redo && stash.is_some() { return Ok(Vec::new()); }
+            let stack = if redo { &h.redo } else { &h.undo };
+            let Some(bytes) = stash.as_deref().or_else(|| stack.last().map(|s| s.forward.as_slice())) else { return Ok(Vec::new()) };
+            bytes
+        };
+        let mut bytes = payload(forward)?;
+        let input: &mut dyn std::io::Read = &mut bytes;
+        let mut rows = ChangesetIter::start_strm(&input).map_err(err)?;
+        let mut sizes = HashMap::new();
+        let mut files = Vec::new();
+        while let Some(row) = rows.next().map_err(err)? {
+            let op = row.op().map_err(err)?;
+            let inserted = match op.code() {
+                Action::SQLITE_INSERT => true,
+                Action::SQLITE_DELETE => false,
+                _ => continue,
+            };
+            if op.table_name() == "attachments" && let Some(file) = Original::read(c, row, inserted, inserted == redo)? {
+                files.push(file);
+            } else if op.table_name() == "files" && inserted {
+                sizes.insert(row.new_value(0).map_err(err)?.as_str().map_err(err)?.to_owned(), row.new_value(1).map_err(err)?.as_i64().map_err(err)?);
+            }
+        }
+        if files.is_empty() { return Ok(Vec::new()); }
+        let data = c.path().and_then(|p| Path::new(p).parent()).ok_or("找不到文献库目录。")?;
+        let studio = crate::studio::resolve(c, data);
+        files.into_iter().map(|file| {
+            let size = match sizes.get(&file.sha) {
+                Some(n) => Some(*n),
+                None => c.query_row("SELECT size FROM files WHERE sha256=?1", [&file.sha], |r| r.get(0)).optional().map_err(err)?,
+            };
+            Ok((file.source(data, &studio)?, file, size))
+        }).collect()
+    })?;
+    let mut verified = HashMap::new();
+    for (path, file, size) in pending {
+        let meta = match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other.map_err(|e| format!("读不了原件 {}：{e}", file.rel))?,
+        };
+        if !meta.is_file() || size.is_some_and(|n| n as u64 != meta.len())
+            || zotero_import::util::hash_file(&path).map_err(|e| format!("读不了原件 {}：{e}", file.rel))?.0 != file.sha
+        {
+            return Err(format!("原件已被替换：{}。放回原件后可重试。", file.rel));
+        }
+        verified.insert(path, (file.sha, meta));
+    }
+    Ok(verified)
+}
+
 /// changeset 自带级联改动。外键动作须在事务开始前关闭，避免重复级联。
-fn write_without_fk<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+fn write_without_fk<T>(c: &Connection, verified: &Verified, f: impl FnOnce(&Connection, &mut Vec<Original>) -> Result<T, String>) -> Result<T, String> {
     use rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY;
     let was_enabled = c.db_config(SQLITE_DBCONFIG_ENABLE_FKEY).map_err(err)?;
     c.set_db_config(SQLITE_DBCONFIG_ENABLE_FKEY, false).map_err(err)?;
-    let result = super::commands::write_tx(c, f);
+    // 先验完数据库，再挪文件。提交失败或后面的文件挪不动，按相反顺序放回。
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let result = super::commands::write_tx(c, |c| {
+        let mut files = Vec::new();
+        let out = f(c, &mut files)?;
+        if files.is_empty() { return Ok(out); }
+        let data = c.path().and_then(|p| Path::new(p).parent()).ok_or("找不到文献库目录。")?;
+        let studio = crate::studio::resolve(c, data);
+        for file in files {
+            let from = file.source(data, &studio)?;
+            let (folder, name) = file.rel.rsplit_once('/').ok_or(CHANGED)?;
+            // 站主事先拿走的原件照旧可撤，核对后才消失的要重试。
+            let meta = match from.symlink_metadata() {
+                Err(e) if !file.restore && e.kind() == std::io::ErrorKind::NotFound && !verified.contains_key(&from) => continue,
+                result => result.map_err(|e| format!("原件不在 {}：{e}", file.rel))?,
+            };
+            let unchanged = verified.get(&from).is_some_and(|(sha, old)| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if (old.dev(), old.ino(), old.ctime(), old.ctime_nsec()) != (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()) { return false; }
+                }
+                meta.is_file() && sha == &file.sha && old.len() == meta.len() && old.modified().ok() == meta.modified().ok()
+            });
+            if !unchanged { return Err(format!("原件或撤销记录已变：{}。请重试。", file.rel)); }
+            let dest = if file.restore {
+                crate::studio::real_dirs(&studio.root, folder)?
+            } else {
+                crate::studio::real_dirs(data, &format!("Trash/Library/{}", file.uid))?
+            };
+            let to = dest.join(name);
+            if to.symlink_metadata().is_ok() { return Err("原件目标位置已被占用。".into()); }
+            carry(&from, &to).map_err(|e| format!("挪不了原件：{e}"))?;
+            moved.push((from, to));
+        }
+        Ok(out)
+    });
+    for (from, to) in moved.iter().rev() {
+        let empty = if result.is_ok() { from } else {
+            if let Err(e) = carry(to, from) { eprintln!("原件没能放回：{e}"); }
+            to
+        };
+        if let Some(dir) = empty.parent() { let _ = std::fs::remove_dir(dir); }
+    }
     c.set_db_config(SQLITE_DBCONFIG_ENABLE_FKEY, was_enabled).map_err(err)?;
     result
 }
@@ -389,22 +557,82 @@ fn write_without_fk<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, 
 /// 有任何冲突 = 数据变了 → 整步不做。外键关着放，放完查一遍：没记下的写入在这一步的行下面挂了东西
 /// （新建的集合里又有别处加的条目、新建的条目标了「不是重复」），撤掉它会留下指向不存在的行，也当数据变了、整步不做。
 /// `cleared`：重做时一起放回来的、上次撤销清掉的那几行；交回这一次清掉的
-fn apply(c: &Connection, changeset: &[u8], cleared: &[u8]) -> Result<Vec<u8>, String> {
+fn apply(c: &Connection, changeset: &[u8], cleared: &[u8], files: &mut Vec<Original>) -> Result<Vec<u8>, String> {
+    use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator as _;
+    use rusqlite::hooks::Action;
     let before = dangling(c)?;
     let tx = Tx::begin(c)?;
     let stamps = stamps(c)?;
-    let restamp = apply_rows(c, changeset, &stamps)?;
+    // 只碰这一步增删的原件和 PDF 材料。先把后台判定的 scan/full 还原成记步时的值，
+    // 其他列仍由 SQLite 逐列核对。重做时用 cleared 放回判定结果和后台新增的段落。
+    let mut gone = Vec::new();
+    let mut derived = Session::new(c).map_err(err)?;
+    derived.attach(Some("kb_materials")).map_err(err)?;
+    let mut pdfs = Vec::new();
+    let mut removed = Vec::new();
+    let mut originals = Vec::new();
+    let mut passage_materials = HashSet::new();
+    let mut only_derived = true;
+    let mut bytes = changeset;
+    let input: &mut dyn std::io::Read = &mut bytes;
+    let mut rows = ChangesetIter::start_strm(&input).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let op = row.op().map_err(err)?;
+        if op.table_name() == "passages" {
+            let parent = match op.code() {
+                Action::SQLITE_INSERT => row.new_value(1),
+                Action::SQLITE_DELETE => row.old_value(1),
+                _ => { only_derived = false; continue; }
+            };
+            if let ValueRef::Integer(id) = parent.map_err(err)? { passage_materials.insert(id); }
+        }
+        let restore = match op.code() {
+            Action::SQLITE_INSERT => true,
+            Action::SQLITE_DELETE => false,
+            _ => continue,
+        };
+        if !matches!(op.table_name(), "attachments" | "kb_materials") { continue; }
+        let value = |i| if restore { row.new_value(i) } else { row.old_value(i) };
+        let ValueRef::Integer(id) = value(0).map_err(err)? else { continue };
+        match op.table_name() {
+            "attachments" => originals.extend(Original::read(c, row, restore, restore)?),
+            "kb_materials" => {
+                let source: i64 = c.query_row("SELECT cid FROM pragma_table_info('kb_materials') WHERE name='source_kind'", [], |r| r.get(0)).map_err(err)?;
+                if value(source as usize).map_err(err)? != ValueRef::Text(b"attachment") { continue; }
+                if restore {
+                    pdfs.push(id);
+                } else {
+                    let kind = value(3).map_err(err)?.as_str().map_err(err)?;
+                    c.execute("UPDATE kb_materials SET kind=?2 WHERE id=?1 AND kind IN ('full','scan') AND ?2 IN ('full','scan') AND kind<>?2", rusqlite::params![id,kind]).map_err(err)?;
+                    removed.push(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    derived.changeset_strm(&mut gone).map_err(err)?;
+    drop(derived);
+    let mut stale = Vec::new();
+    for id in &removed {
+        let mut st = c.prepare_cached("SELECT id FROM passages WHERE material_id=?1").map_err(err)?;
+        stale.extend(st.query_map([id], |r| r.get::<_, i64>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?);
+    }
+    // 入库时已有缓存的段落也会被后台重切。只在这些段落全属本步增删的附件材料时，
+    // 跳过旧快照，撤销时由 cleared 收下当前整组，重做时按原编号放回。
+    let derived_passages = only_derived && !passage_materials.is_empty()
+        && passage_materials.iter().all(|id| removed.contains(id) || pdfs.contains(id));
+    let restamp = apply_rows(c, changeset, &stamps, derived_passages)?;
     let now = crate::text::now_iso();
     for (table, id) in restamp {
         let key = &stamps[&table].key_name;
         c.execute(&format!("UPDATE \"{table}\" SET updated_at = ?1 WHERE \"{key}\" = ?2"), rusqlite::params![now, id]).map_err(err)?;
     }
     if !cleared.is_empty() {
-        apply_rows(c, &invert(cleared)?, &stamps)?;
+        apply_rows(c, &invert(cleared)?, &stamps, false)?;
     }
-    // 不记的那几张挂在条目下的（字段的来源、入库的队列）：条目撤没了就跟着清掉，不算悬空
+    // 旧记录没记来源，后台也可能新增来源和队列记录；条目撤没了就跟着清掉
     let mut s = Session::new(c).map_err(err)?;
-    for t in ["field_sources", "item_openalex"] {
+    for t in ["field_sources", "item_openalex", "passages"] {
         s.attach(Some(t)).map_err(err)?;
     }
     c.execute_batch(
@@ -413,13 +641,24 @@ fn apply(c: &Connection, changeset: &[u8], cleared: &[u8]) -> Result<Vec<u8>, St
              UPDATE import_queue SET item_id = NULL WHERE item_id IS NOT NULL AND item_id NOT IN (SELECT id FROM items);",
         )
         .map_err(err)?;
-    let mut gone = Vec::new();
+    for id in removed {
+        c.execute("DELETE FROM passages WHERE material_id=?1", [id]).map_err(err)?;
+    }
+    let mut restored = Vec::new();
+    for id in pdfs {
+        let mut st = c.prepare_cached("SELECT id, role, text FROM passages WHERE material_id=?1").map_err(err)?;
+        restored.extend(st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?);
+    }
+    if !stale.is_empty() || !restored.is_empty() {
+        crate::kb::index::update(c, &restored, &stale)?;
+    }
     s.changeset_strm(&mut gone).map_err(err)?;
     drop(s);
     if !dangling(c)?.is_subset(&before) {
         return Err(CHANGED.into());
     }
     tx.commit()?;
+    files.extend(originals);
     Ok(gone)
 }
 
@@ -468,12 +707,12 @@ fn only_stamp_differs(item: &ChangesetItem, stamps: &Stamps) -> Option<(String, 
 }
 
 /// 放一份 changeset；交回只差修改时间、照放了的行（调用方把它们的修改时间记成现在）
-fn apply_rows(c: &Connection, mut changeset: &[u8], stamps: &Stamps) -> Result<Vec<(String, i64)>, String> {
+fn apply_rows(c: &Connection, mut changeset: &[u8], stamps: &Stamps, derived_passages: bool) -> Result<Vec<(String, i64)>, String> {
     let conflict = Arc::new(AtomicBool::new(false));
     let reported = conflict.clone();
     let restamp = Arc::new(Mutex::new(Vec::new()));
     let (seen, known) = (restamp.clone(), stamps.clone());
-    c.apply_strm(&mut changeset, None::<fn(&str) -> bool>, move |kind: ConflictType, item: ChangesetItem| {
+    c.apply_strm(&mut changeset, Some(move |table: &str| !derived_passages || table != "passages"), move |kind: ConflictType, item: ChangesetItem| {
         if matches!(kind, ConflictType::SQLITE_CHANGESET_DATA)
             && let Some(row) = only_stamp_differs(&item, &known)
         {
@@ -489,7 +728,7 @@ fn apply_rows(c: &Connection, mut changeset: &[u8], stamps: &Stamps) -> Result<V
 /// 这份 changeset 现在能不能整份放上（只试，不留下）
 fn fits(c: &Connection, changeset: &[u8]) -> Result<bool, String> {
     let _tx = Tx::begin(c)?;
-    match apply_rows(c, changeset, &stamps(c)?) {
+    match apply_rows(c, changeset, &stamps(c)?, false) {
         Ok(_) => Ok(true),
         Err(e) if e == CHANGED => Ok(false),
         Err(e) => Err(e),
@@ -514,31 +753,32 @@ pub struct Done {
 
 #[cfg(test)]
 pub fn undo(c: &Connection, h: &mut History) -> Result<Done, String> {
-    step_back(c, h, false)
+    step_back(c, h, false, &Verified::new())
 }
 
 #[cfg(test)]
 pub fn redo(c: &Connection, h: &mut History) -> Result<Done, String> {
-    step_back(c, h, true)
+    step_back(c, h, true, &Verified::new())
 }
 
-pub fn step_back(c: &Connection, h: &mut History, redo: bool) -> Result<Done, String> {
+pub(super) fn step_back(c: &Connection, h: &mut History, redo: bool, verified: &Verified) -> Result<Done, String> {
     let mut next = h.clone();
-    let done = write_without_fk(c, |c| {
+    let done = write_without_fk(c, verified, |c, files| {
         next.absorb(unstash(c)?);
         let (from, to) = if redo { (&mut next.redo, &mut next.undo) } else { (&mut next.undo, &mut next.redo) };
         let Some(s) = from.pop() else { return Ok(Ok(Done { label: None, refs: vec![] })) };
         let result = if redo {
             let bytes = payload(&s.forward)?;
             let tx = Tx::begin(c)?;
-            apply(c, bytes, &s.cleared).and_then(|cleared| {
+            apply(c, bytes, &s.cleared, files).and_then(|cleared| {
                 checked(c, &s.forward, &s.refs)?;
                 tx.commit()?;
                 Ok(cleared)
             })
         } else {
-            checked(c, &s.forward, &s.refs).and_then(|bytes| apply(c, &invert(bytes)?, &[]))
+            checked(c, &s.forward, &s.refs).and_then(|bytes| apply(c, &invert(bytes)?, &[], files))
         };
+        if result.is_err() { files.clear(); }
         match result {
             // 只丢弃冲突的这一步。数据库错误则回滚整笔，也不改内存。
             Err(e) if [CHANGED, WRONG_UID, GONE].contains(&e.as_str()) => Ok(Err(if redo { e.replace("撤不回", "重做不了") } else { e })),
@@ -560,6 +800,10 @@ mod tests {
     use super::*;
     use crate::edit::{self, Target};
 
+    fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: Vec<DocRef>) -> Result<Reverted, String> {
+        super::revert(c, h, id, forward, refs, &Verified::new())
+    }
+
     fn step(c: &Connection, h: &mut History, label: &str, f: impl FnOnce(&Connection) -> Result<(), String>) {
         let ((), cs) = record(c, f).unwrap();
         if let Some(b) = cs {
@@ -573,6 +817,22 @@ mod tests {
 
     fn title(c: &Connection, id: i64) -> String {
         c.query_row("SELECT value FROM item_fields WHERE item_id = ?1 AND field = 'title'", [id], |r| r.get(0)).unwrap_or_default()
+    }
+
+    #[test]
+    fn put_away_originals_go_to_the_trash_after_a_week() {
+        let data = crate::db::tests::temp_dir("undo-sweep");
+        let trash = crate::originals::Trash::Folder(data.join("Trash"));
+        for (uid, days) in [("old", 8), ("new", 6)] {
+            let dir = data.join("Trash/Library").join(uid);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{uid}.pdf")), uid).unwrap();
+            let then = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+            std::fs::File::open(&dir).unwrap().set_modified(then).unwrap();
+        }
+        sweep_originals(&data, &trash);
+        assert!(data.join("Trash/old.pdf").is_file() && !data.join("Trash/Library/old").exists());
+        assert!(data.join("Trash/Library/new/new.pdf").is_file());
     }
 
     /// 没有附加行要存的步：整个挪过去，不复制

@@ -49,7 +49,7 @@ impl HttpModel {
             Provider::Anthropic => anthropic::URL.to_string(),
             Provider::Openai => openai::URL.to_string(),
             Provider::Meta => openai::META_URL.to_string(),
-            Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi | Provider::Openrouter => chat::url(spec.provider).to_string(),
+            Provider::Deepseek | Provider::Aliyun => chat::url(spec.provider).to_string(),
             Provider::Google => gemini::url(spec.api_model),
         };
         HttpModel { spec, credential, url, agent: agent(Duration::from_secs(BODY_SECS)), waits: WAITS.to_vec() }
@@ -110,7 +110,7 @@ impl HttpModel {
         match self.spec.provider {
             Provider::Anthropic => anthropic::error_message(status, body),
             Provider::Openai | Provider::Meta => openai::error_message(self.spec.provider, status, body),
-            Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi | Provider::Openrouter => chat::error_message(self.spec.provider, status, body),
+            Provider::Deepseek | Provider::Aliyun => chat::error_message(self.spec.provider, status, body),
             Provider::Google => gemini::error_message(status, body),
         }
     }
@@ -154,7 +154,7 @@ pub fn retry_delay(v: &Value) -> Option<u64> {
     d["retryDelay"].as_str()?.trim_end_matches('s').parse::<f64>().ok().map(|x| x.ceil() as u64)
 }
 
-/// 一次回答最长读多久（1.3.5：以前 30 分钟，Kimi 这类慢的长回答会被截断、白花；现在靠下面「多久没字」断）
+/// 一次回答最长读多久（1.3.5：以前 30 分钟，慢的长回答会被截断、白花；现在靠下面「多久没字」断）
 const BODY_SECS: u64 = 3 * 60 * 60;
 /// 多久一个字（连同心跳行）都没有就断开（1.3.5 审查：以前挂着不回能一直等到 30 分钟）
 const IDLE_SECS: u64 = 10 * 60;

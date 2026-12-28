@@ -217,7 +217,7 @@ export class MapEditor {
     if (!handles.length) return true;
     const version = this.loadVersion;
     try {
-      const found = await api.mapRefs(handles);
+      const found = await api.mapRefs(handles, this.sources);
       if (this.destroyed || version !== this.loadVersion) return false;
       for (const [ref, source] of Object.entries(found)) if (!this.refSources.has(ref)) this.refSources.set(ref, source);
       this.redraw(false);

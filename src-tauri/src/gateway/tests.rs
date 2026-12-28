@@ -1,4 +1,4 @@
-//! 模型网关的测试：四家的 body、四家的流、重试和停、记账、用量。都不联网（本机假服务器 + 合成的流）。
+//! 模型网关的测试：请求体、流式回答、重试和停、记账、用量。都不联网（本机假服务器 + 合成的流）。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -38,6 +38,25 @@ fn history(o: &Origin) -> Vec<Message> {
         Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "找到 2 条".into(), is_error: false, loaded: Vec::new(), images: vec![] }] },
         Message::user("再说具体一点"),
     ]
+}
+
+#[test]
+fn old_origins_only_drop_private_replay_data() {
+    let o = origin("aliyun/qwen4-max");
+    let mut messages = history(&o);
+    messages[1].parts.push(Part::Native { opaque: Opaque { origin: o, data: json!({}) } });
+    assert_eq!(serde_json::from_value::<Vec<Message>>(json!(messages)).unwrap(), messages);
+    for provider in ["kimi", "stepfun", "openrouter"] {
+        let mut raw = json!(messages);
+        for (i, key) in [(0, "opaque"), (2, "signature"), (3, "opaque")] {
+            raw[1]["parts"][i][key]["origin"]["provider"] = json!(provider);
+        }
+        let restored: Vec<Message> = serde_json::from_value(raw).unwrap();
+        assert_eq!(restored.len(), messages.len());
+        assert_eq!(restored[1].text(), "我查一下。");
+        assert_eq!(restored[1].tool_calls(), messages[1].tool_calls());
+        assert!(matches!(&restored[1].parts[..], [Part::Reasoning { opaque: None, .. }, Part::Text { .. }, Part::ToolCall { signature: None, .. }]));
+    }
 }
 
 fn request(o: &Origin) -> Request {
@@ -174,7 +193,7 @@ fn page_images_ride_on_tool_results_for_vision_models() {
     assert_eq!(parts[2]["inlineData"], json!({ "mimeType": "image/jpeg", "data": "Zm9v" }));
     // 估计的输入算上图
     assert!(with(&origin("anthropic/claude-sonnet-5-5")).input_estimate() >= request(&origin("anthropic/claude-sonnet-5-5")).input_estimate() + images::TOKENS_PER_IMAGE);
-    assert!(spec("anthropic/claude-sonnet-5-5").vision() && spec("google/gemini-4-carbon").vision() && !spec("deepseek/deepseek-flash").vision());
+    assert!(spec("anthropic/claude-sonnet-5-5").vision() && spec("google/gemini-4-carbon").vision() && spec("deepseek/deepseek-flash").vision());
 }
 
 fn sse(events: &[Value]) -> String {
@@ -253,8 +272,9 @@ fn openai_deepseek_gemini_streams_finish_with_usage() {
             json!({ "choices": [], "usage": { "prompt_tokens": 900, "prompt_cache_hit_tokens": 600, "prompt_cache_miss_tokens": 300, "completion_tokens": 40 } }),
         ])
     );
-    let (_s, m) = served(id, s);
+    let (server, m) = served(id, s);
     let r = run(&m, &request(&origin(id))).0.unwrap();
+    assert_eq!(server.requests()[0].json()["stream_options"]["include_usage"], true);
     assert_eq!(r.stop, Stop::ToolUse);
     assert_eq!(r.tokens, Tokens { input: 300, output: 40, cache_read: 600, cache_write: 0 });
     assert_eq!(r.message.tool_calls()[0].2, &json!({ "expr": "1" }));
@@ -372,6 +392,23 @@ fn meter_prices_by_the_reporting_model_with_cache() {
     // 回退给了别的模型：按那个模型的价；接口报了个没见过的名字：照这个模型自己的价
     assert!((meter.row_for(opus, "claude-sonnet-5-5").usd(&t) - 2.1).abs() < 1e-9);
     assert_eq!(meter.row_for(opus, "never-heard-of").base.input, 4.0);
+}
+
+#[test]
+fn old_usage_keeps_provider_names_and_costs() {
+    let dir = temp_dir("gateway-old-usage");
+    std::fs::create_dir_all(dir.join("agent")).unwrap();
+    let mut lines = String::new();
+    for provider in ["kimi", "stepfun", "openrouter"] {
+        let call = json!({"at":"2026-11-02T10:00:00","purpose":"chat","provider":provider,"model":"old","tokens":{"input":1,"output":2},"costUsd":0.25});
+        lines.push_str(&format!("{call}\n"));
+    }
+    std::fs::write(dir.join("agent/usage.jsonl"), lines).unwrap();
+    let s = commands::summarize(&Ledger::new(&dir), "2026-11", 30.0, false, None);
+    assert_eq!(s.spent_usd, 0.75);
+    for label in ["Kimi", "阶跃星辰", "OpenRouter"] {
+        assert!(s.by_provider.iter().any(|x| x.label == label));
+    }
 }
 
 #[test]
@@ -548,54 +585,12 @@ fn chinese_chat_dialects_switch_thinking_their_own_way() {
     let mut off = request(&origin(id));
     off.effort = None;
     assert_eq!((body(id, &off)["enable_thinking"].clone(), body(id, &off).get("reasoning_effort").is_none()), (json!(false), true));
-    // 阶跃：deepseek 那样回思考；收尾那一轮不带工具（只认 auto）
-    let id = "stepfun/step-5";
-    let mut last = request(&origin(id));
-    last.no_tools = true;
-    let b = body(id, &last);
-    assert_eq!((b["reasoning_format"].as_str(), b["max_tokens"].as_u64()), (Some("deepseek-style"), Some(16_000)));
-    assert!(b.get("tools").is_none() && b.get("tool_choice").is_none());
-    // Kimi：不带 thinking、函数 strict: false、max_completion_tokens
-    let id = "kimi/kimi-k3.1-pro";
-    let b = body(id, &request(&origin(id)));
-    assert!(b.get("thinking").is_none() && b.get("enable_thinking").is_none());
-    assert_eq!((b["reasoning_effort"].as_str(), b["tools"][0]["function"]["strict"].as_bool(), b["max_completion_tokens"].as_u64()), (Some("medium"), Some(false), Some(16_000)));
-    assert_eq!(super::chat::url(Provider::Kimi), "https://api.moonshot.cn/v1/chat/completions");
     assert!(super::chat::url(Provider::Aliyun).starts_with("https://dashscope.aliyuncs.com/"), "阿里云走北京");
 }
 
 #[test]
-fn openrouter_reasoning_details_go_back_and_its_cost_is_booked() {
-    let def = catalog::ModelDef { provider: Provider::Openrouter, api_model: "moonshotai/kimi-k3.1-pro".into(), label: "Kimi（OpenRouter）".into(), ..catalog::recommended().remove(1) };
-    let spec: &'static catalog::ModelSpec = Box::leak(Box::new(catalog::make(&def, catalog::CNY_PER_USD)));
-    let o = Origin { provider: Provider::Openrouter, model: spec.api_model.into() };
-    let stream = sse(&[
-        json!({ "id": "gen-1", "model": "moonshotai/kimi-k3.1-pro", "choices": [{ "delta": { "reasoning": "想", "reasoning_details": [{ "type": "reasoning.text", "index": 0, "text": "想", "format": "x" }] } }] }),
-        json!({ "choices": [{ "delta": { "reasoning_details": [{ "type": "reasoning.text", "index": 0, "text": "一想", "signature": "SIG" }] } }] }),
-        json!({ "choices": [{ "delta": { "content": "好" }, "finish_reason": "stop" }] }),
-        json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 1000, "completion_tokens": 20, "prompt_tokens_details": { "cached_tokens": 400 }, "cost": 0.0123 } }),
-    ]) + "data: [DONE]\n\n";
-    let server = FakeServer::start(move |_| Resp::sse(&stream));
-    let m = HttpModel::new(spec, Credential::Key("k".into())).at(&format!("{}/x", server.base));
-    let dir = temp_dir("gateway-openrouter");
-    let meter = Meter::new(&dir, 30.0);
-    let (reply, cost) = meter::send(&m, &meter, &Use { purpose: "chat", conversation: None }, &Request { messages: vec![Message::user("hi")], max_output_tokens: 100, effort: Some("high".into()), ..Default::default() }, &mut |_| {}, &AtomicBool::new(false)).unwrap();
-    assert_eq!((reply.message.text(), cost), ("好".to_string(), 0.0123), "照 OpenRouter 报的钱记");
-    assert_eq!((reply.tokens.input, reply.tokens.cache_read), (600, 400));
-    let sent = server.requests()[0].json();
-    assert_eq!((sent["reasoning"]["effort"].as_str(), sent.get("stream_options").is_none()), (Some("high"), true));
-    // 下一回：reasoning_details 原样放回（拼好的）
-    let next = Request { messages: vec![Message::user("hi"), reply.message.clone(), Message::user("再说")], max_output_tokens: 100, ..Default::default() };
-    let b = super::chat::encode(&next, spec, &o);
-    assert_eq!(b["messages"][1]["reasoning_details"], json!([{ "type": "reasoning.text", "index": 0, "text": "想一想", "format": "x", "signature": "SIG" }]));
-    assert!(b["messages"][1].get("reasoning_content").is_none());
-    // 能关思考的：effort none
-    assert_eq!(b["reasoning"], json!({ "effort": "none" }));
-}
-
-#[test]
 fn meta_responses_marks_commentary_and_never_forces_tools() {
-    let id = "meta/muse-ember-1.0";
+    let id = "meta/muse-ember-1.1";
     let mut r = request(&origin(id));
     r.no_tools = true;
     let b = body(id, &r);
@@ -614,16 +609,16 @@ fn json_schema_is_enforced_where_the_wire_can() {
     let schema = json!({ "type": "object", "properties": { "a": { "type": "string" } } });
     let mut r = Request { messages: vec![Message::user("hi")], max_output_tokens: 100, effort: Some("high".into()), json_schema: Some(schema.clone()), ..Default::default() };
     assert_eq!(body("openai/gpt-6.1-terra", &r)["text"]["format"]["schema"], schema);
-    assert_eq!(body("meta/muse-ember-1.0", &r)["text"]["format"]["type"], "json_schema");
+    assert_eq!(body("meta/muse-ember-1.1", &r)["text"]["format"]["type"], "json_schema");
     let a = body("anthropic/claude-fable-5-2", &r);
     let closed = json!({ "type": "object", "properties": { "a": { "type": "string" } }, "additionalProperties": false });
     assert_eq!((a["output_config"]["format"]["schema"].clone(), a["output_config"]["effort"].clone()), (closed, json!("high")), "Anthropic 要每个对象写明 additionalProperties: false");
     let nested = super::anthropic::closed(json!({ "type": "object", "properties": { "xs": { "type": "array", "items": { "type": "object", "properties": {} } } }, "additionalProperties": true }));
     assert_eq!((nested["additionalProperties"].clone(), nested["properties"]["xs"]["items"]["additionalProperties"].clone()), (json!(true), json!(false)), "写了的不动，里面的补上");
-    let g = body("google/gemini-4-hydrogen", &r);
+    let g = body("google/gemini-helium", &r);
     assert_eq!((g["generationConfig"]["responseMimeType"].as_str(), g["generationConfig"]["responseJsonSchema"].clone()), (Some("application/json"), schema.clone()));
     // Chat Completions 几家只靠提示词
-    for id in ["deepseek/deepseek-flash", "aliyun/qwen4-max", "kimi/kimi-k3.1-pro"] {
+    for id in ["deepseek/deepseek-flash", "aliyun/qwen4-max"] {
         assert!(body(id, &r).get("response_format").is_none(), "{id}");
     }
     r.json_schema = None;
@@ -632,31 +627,29 @@ fn json_schema_is_enforced_where_the_wire_can() {
 
 #[test]
 fn chat_streams_read_cached_tokens_wherever_they_are() {
-    // 阶跃：cached_tokens 在 usage 下面；Kimi：prompt_tokens_details 里，还有缓存写
     for (id, usage, want) in [
-        ("stepfun/step-5", json!({ "prompt_tokens": 1000, "completion_tokens": 10, "cached_tokens": 300 }), (700, 300, 0)),
-        ("kimi/kimi-k3.1-pro", json!({ "prompt_tokens": 1000, "completion_tokens": 10, "prompt_tokens_details": { "cached_tokens": 300, "cache_write_tokens": 200 } }), (500, 300, 200)),
+        ("deepseek/deepseek-flash", json!({ "prompt_tokens": 1000, "completion_tokens": 10, "prompt_cache_hit_tokens": 300 }), (700, 300, 0)),
+        ("aliyun/qwen4-max", json!({ "prompt_tokens": 1000, "completion_tokens": 10, "prompt_tokens_details": { "cached_tokens": 300, "cache_creation_input_tokens": 200 } }), (500, 300, 200)),
     ] {
-        let s = sse(&[json!({ "choices": [{ "delta": { "reasoning_content": "嗯", "content": "好" } }] }), json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] }), json!({ "choices": [], "usage": usage })]) + "data: [DONE]\n\n";
-        let (_s, m) = served(id, s);
-        let reply = run(&m, &request(&origin(id))).0.unwrap();
+        let mut stream = Box::new(chat::ChatStream::new(origin(id), None));
+        stream.feed(&json!({"choices":[{"delta":{"reasoning_content":"嗯","content":"好"},"finish_reason":"stop"}]}));
+        stream.feed(&json!({"choices":[],"usage":usage}));
+        let reply = stream.finish().unwrap();
+        let mut req = request(&origin(id));
+        req.no_tools = true;
+        req.messages.push(reply.message.clone());
+        let sent = body(id, &req);
+        assert_eq!(sent["messages"].as_array().unwrap().last().unwrap()["reasoning_content"], "嗯");
+        assert_eq!(sent["stream_options"]["include_usage"], true);
+        assert_eq!(sent["tool_choice"], "none");
+        assert!(sent["tools"][0]["function"].get("strict").is_none());
         assert_eq!((reply.tokens.input, reply.tokens.cache_read, reply.tokens.cache_write), want, "{id}");
         assert!(matches!(&reply.message.parts[0], Part::Reasoning { text, .. } if text == "嗯"));
     }
 }
 
-#[test]
-fn kimi_usage_inside_the_last_choice_is_read() {
-    // 1.3.5 审查：Kimi 流式的用量在最后一块的 choices[0].usage 里，以前只读顶层，每次都记成 0
-    let id = "kimi/kimi-k3.1-pro";
-    let s = sse(&[json!({ "choices": [{ "delta": { "content": "好" } }] }), json!({ "choices": [{ "delta": {}, "finish_reason": "stop", "usage": { "prompt_tokens": 1000, "completion_tokens": 10 } }] })]) + "data: [DONE]\n\n";
-    let (_s, m) = served(id, s);
-    let reply = run(&m, &request(&origin(id))).0.unwrap();
-    assert_eq!((reply.tokens.input, reply.tokens.output), (1000, 10));
-}
-
 /// 1.3.4 真实验收：推荐的每个模型（密钥文件里有那个接口的）走一回工具调用来回——调 add、交回结果、再答，
-/// 核对工具调用和思考放回；再经旧流程的适配器要一个 JSON。另加 OpenRouter 上的一个模型核它的方言。花不到几美分。
+/// 核对工具调用和思考放回；再经旧流程的适配器要一个 JSON。花不到几美分。
 /// `PITH_API_KEY_FILE=<名字=密钥 的文件> [PITH_ONLY=aliyun] cargo test --lib -- --ignored live_presets --nocapture`
 #[test]
 #[ignore]
@@ -667,10 +660,7 @@ fn live_presets() {
     let dir = temp_dir("gateway-live-presets");
     let mut m = Meter::new(&dir, 50.0);
     m.now = crate::text::now_iso;
-    let or_def = catalog::ModelDef { provider: Provider::Openrouter, api_model: "meta/muse-ember".into(), label: "Muse Ember（OpenRouter）".into(), ..catalog::recommended().remove(0) };
-    let or_spec: &'static catalog::ModelSpec = Box::leak(Box::new(catalog::make(&or_def, catalog::CNY_PER_USD)));
-    let mut specs: Vec<&'static catalog::ModelSpec> = catalog::recommended().iter().filter_map(|d| catalog::model(&d.id())).collect();
-    specs.push(or_spec);
+    let specs: Vec<&'static catalog::ModelSpec> = catalog::recommended().iter().filter_map(|d| catalog::model(&d.id())).collect();
     let add = ToolSpec { name: "add".into(), description: "Add two integers and return the sum.".into(), input_schema: json!({ "type": "object", "properties": { "a": { "type": "integer" }, "b": { "type": "integer" } }, "required": ["a", "b"] }) };
     let mut failed = Vec::new();
     let mut total = 0.0;

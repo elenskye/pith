@@ -279,7 +279,7 @@ impl WireStream for ResponsesStream {
             Stop::EndTurn
         };
         let model = this.model.unwrap_or_else(|| this.origin.model.clone());
-        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal: refused.then(|| format!("{} 拒绝回答", this.origin.provider.label())), cost_usd: None })
+        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal: refused.then(|| format!("{} 拒绝回答", this.origin.provider.label())), #[cfg(test)] cost_usd: None })
     }
 }
 

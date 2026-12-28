@@ -475,6 +475,75 @@ pub fn collections_list(c: &Connection) -> Result<Vec<CollectionNode>, String> {
     .map_err(err)
 }
 
+/// 查询整个就是一个编号时，照编号找条目（回收站里的不算）：条目号（`item 761`、`条目 761`、`item:<uid>`）、
+/// DOI（带不带网址前缀、大小写不论）、ISBN（10 位和 13 位互通，连字符和空格不管）、arXiv 号（版本号不管）、PMID
+pub(crate) fn by_identifier(c: &Connection, q: &str) -> Result<Vec<i64>, String> {
+    use crate::import::intake::arxiv_of;
+    let q = q.trim().trim_matches(['[', ']', '【', '】']).trim();
+    let after = |names: &[&str]| names.iter().find_map(|n| q.get(..n.len()).filter(|p| p.eq_ignore_ascii_case(n)).map(|_| q[n.len()..].trim_start_matches([' ', ':', '：', '#', '/']).trim_end_matches('/')));
+    let digits = |s: &str| s.parse::<i64>().ok().filter(|n| *n > 0);
+    let ids = |sql: &str, arg: &dyn rusqlite::ToSql| -> Result<Vec<i64>, String> {
+        c.prepare_cached(sql).map_err(err)?.query_map([arg], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+    };
+    if let Some(rest) = after(&["item", "条目号", "条目"]) {
+        return match digits(rest) {
+            Some(id) => ids("SELECT id FROM items WHERE id = ?1 AND deleted_at IS NULL", &id),
+            None => ids("SELECT id FROM items WHERE uid = ?1 AND deleted_at IS NULL", &rest),
+        };
+    }
+    if let Some(n) = after(&["pmid", "https://pubmed.ncbi.nlm.nih.gov", "https://www.ncbi.nlm.nih.gov/pubmed"]).and_then(digits) {
+        let mut st = c.prepare_cached(
+            "SELECT f.item_id, f.value FROM item_fields f JOIN items i ON i.id = f.item_id
+              WHERE i.deleted_at IS NULL AND f.field IN ('extra', 'url', 'PMID') AND instr(f.value, ?1) > 0 ORDER BY f.item_id",
+        ).map_err(err)?;
+        let rows = st.query_map([n.to_string()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        let own = |value: &str| value.lines().any(|line| {
+            let line = line.trim().to_ascii_lowercase();
+            let id = line.strip_prefix("pmid").map(|s| s.trim_start_matches([':', ' '])).or_else(|| line.split_once("pubmed.ncbi.nlm.nih.gov/").or_else(|| line.split_once("ncbi.nlm.nih.gov/pubmed/")).map(|(_, s)| s)).unwrap_or(&line);
+            id.split(|c: char| !c.is_ascii_digit()).next() == Some(&n.to_string())
+        });
+        let mut out: Vec<i64> = rows.into_iter().filter(|(_, v)| own(v)).map(|(id, _)| id).collect();
+        out.dedup();
+        return Ok(out);
+    }
+    let by_doi = |doi: &str| ids("SELECT id FROM items WHERE deleted_at IS NULL AND lower(doi) = ?1 ORDER BY id", &doi.to_lowercase());
+    if !q.contains(char::is_whitespace) && let Some(doi) = crate::text::normalize_doi(q) {
+        return by_doi(&doi);
+    }
+    let isbn = after(&["isbn-13", "isbn-10", "isbn"]).unwrap_or(q);
+    if isbn.chars().all(|c| c.is_ascii_digit() || matches!(c, 'x' | 'X' | '-' | ' ' | '‐' | '–'))
+        && let Some(want) = crate::metadata::isbn_checked(&isbn.replace([' ', '‐', '–'], ""))
+    {
+        let mut st = c.prepare_cached("SELECT id, isbn FROM items WHERE deleted_at IS NULL AND isbn IS NOT NULL ORDER BY id").map_err(err)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        // 一格里可能写着几个（精装、平装）
+        let same = |s: &str| crate::text::normalize_isbn(s).and_then(|i| crate::metadata::isbn_checked(&i)).as_ref() == Some(&want);
+        return Ok(rows.into_iter().filter(|(_, i)| same(i) || i.split([',', ';', ' ']).any(same)).map(|(id, _)| id).collect());
+    }
+    // `archiveID` 照「整个就是一个号」认，网址照 `url` 认
+    match arxiv_of(if q.contains("://") { "url" } else { "archiveID" }, q) {
+        Some(id) if !q.contains(char::is_whitespace) || after(&["arxiv"]).is_some() => {
+            let mut out = by_doi(&format!("10.48550/arXiv.{id}"))?;
+            let mut st = c.prepare_cached(
+                "SELECT f.item_id, f.field, f.value FROM item_fields f JOIN items i ON i.id = f.item_id
+                 WHERE i.deleted_at IS NULL AND f.field IN ('archiveID', 'extra', 'url') AND instr(lower(f.value), lower(?1)) > 0"
+            ).map_err(err)?;
+            let mut rows = st.query([&id]).map_err(err)?;
+            while let Some(r) = rows.next().map_err(err)? {
+                let field: String = r.get(1).map_err(err)?;
+                let value: String = r.get(2).map_err(err)?;
+                if arxiv_of(&field, &value).is_some_and(|a| a.eq_ignore_ascii_case(&id)) {
+                    out.push(r.get(0).map_err(err)?);
+                }
+            }
+            out.sort_unstable();
+            out.dedup();
+            Ok(out)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

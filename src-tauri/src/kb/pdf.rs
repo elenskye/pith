@@ -5,6 +5,9 @@
 //! - **块**：从 `pdf-text.db` 每页的字切（后台读出来的，扫描页是本机识别的）。PDF 的字一行一行、没有空行，
 //!   先按行认出段（短行收尾），一段里的行接起来（西文行尾的连字符去掉），再照别的材料的规则并短拆长；**块不跨页**。
 //!   每块记附件、物理页码（`pdf_page`）、页标签（`page`，显示用）。
+//! - **扫描页里的表格**（`pdf::tables`）：整张表一块（Markdown，行多的切成几块、每块带表头），放在它在页上的位置。先照没有表格的
+//!   切法切，字没进表格的块原样留着，碰到表格的块只留剩下的字；这样已经读过的页补认表格（`table_pages`）时，没碰到的编号不变。
+//!   被吃掉的、对不上的旧块留着原文和编号，改成 `matter`：不进检索、通读时不出现，引用点开照样看得到（`passages::keep_all`）。
 //! - **后台还没读完**的 PDF 先种着（0 块），读完了再切（`on_pdf_ready`）；种进来的 PDF 后台先读（`pdf::store::next`）。
 //! - **章**：PDF 目录（书签）的第一层，只有一项时用它下面那层；`unit_key` 是第几章（1、2……），`unit_label` 是标题，
 //!   第一章前面的页算「开头」。没有目录：40 页以内是一整份，再长每 20 页一章（「第 21–40 页」）。
@@ -16,6 +19,7 @@ use super::passages::{Block, chunk};
 use super::store::{self, Material};
 use crate::common::err;
 use crate::pdf::store::LineBox;
+use crate::pdf::tables::{PageTable, is_table};
 use crate::pdf::{PageText, Source};
 
 pub const SOURCE: &str = "attachment";
@@ -146,16 +150,169 @@ pub fn blocks_of(c: &Connection, sha: &str, attachment: Option<i64>) -> Result<O
     let units = Units::new(&chapters, total);
     let mut out = Vec::new();
     for p in &pages {
-        if !matches!(p.source, Source::Text | Source::Ocr) || p.text.trim().is_empty() {
-            continue;
-        }
-        let (key, label) = units.of(p.index);
-        let page = Some(page_label(p));
-        for b in page_blocks(&p.text) {
-            out.push(Block { role: b.role, unit_key: key.clone(), unit_label: label.clone(), page: page.clone(), text: b.text, attachment, pdf_page: Some(p.index as i64), ..Block::default() });
+        if matches!(p.source, Source::Text | Source::Ocr) && !p.text.trim().is_empty() {
+            out.extend(cut_page(c, &sha, p)?.into_iter().map(|b| units.place(p, attachment, b)));
         }
     }
     Ok(Some(out))
+}
+
+/// 一页切成块；认出了表格的扫描页从存下的识别行切
+fn cut_page(c: &Connection, sha: &str, p: &PageText) -> Result<Vec<Block>, String> {
+    if p.source != Source::Ocr {
+        return Ok(page_blocks(&p.text));
+    }
+    let tables = crate::pdf::store::tables(c, sha, p.index)?.unwrap_or_default();
+    if tables.is_empty() {
+        return Ok(page_blocks(&p.text));
+    }
+    Ok(scan_blocks(&crate::pdf::store::ocr_lines(c, sha, p.index)?.unwrap_or_default(), &tables))
+}
+
+/// 带表格的扫描页：先当没有表格切好，再把表格放进去
+pub fn scan_blocks(lines: &[LineBox], tables: &[PageTable]) -> Vec<Block> {
+    let plain = page_blocks(&lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"));
+    let texts: Vec<&str> = plain.iter().map(|b| b.text.as_str()).collect();
+    let Some(pieces) = splice(&texts, lines, tables) else { return plain };
+    pieces
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Keep(i) => plain[i].clone(),
+            Piece::Swallowed(i) => Block { role: "matter".into(), swallowed: true, ..plain[i].clone() },
+            Piece::New(text) => Block { role: "body".into(), text, ..Block::default() },
+        })
+        .collect()
+}
+
+/// 把表格放进一页切好的块以后，每一块怎么来
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    /// 原来的第几块，一个字不动
+    Keep(usize),
+    /// 原来的第几块：有行进了表格，剩下的字另成新块
+    Swallowed(usize),
+    /// 新的一块：一张表（或它的一段），或者碰到表格的块剩下的字
+    New(String),
+}
+
+/// 把表格放进切好的块。`blocks` 是同一批识别行切出来的（对不上交回 None，照没有表格的来）。
+/// 碰到表格的块剩下的字从切好的块里截，不再接一次行：行尾断开的词还是接好的样子
+pub fn splice(blocks: &[&str], lines: &[LineBox], tables: &[PageTable]) -> Option<Vec<Piece>> {
+    let of: std::collections::HashMap<usize, usize> = tables.iter().enumerate().flat_map(|(t, x)| x.lines.iter().map(move |&l| (l, t))).collect();
+    let mut placed = vec![false; tables.len()];
+    let mut out = Vec::new();
+    let flush = |rest: &mut Vec<String>, out: &mut Vec<Piece>| {
+        rest.retain(|t| !t.is_empty());
+        if !rest.is_empty() {
+            out.push(Piece::New(rest.join("\n\n")));
+        }
+        rest.clear();
+    };
+    for (i, (block, spans)) in blocks.iter().zip(trace(blocks, lines)?).enumerate() {
+        if !spans.iter().any(|s| of.contains_key(&s.line)) {
+            out.push(Piece::Keep(i));
+            continue;
+        }
+        // 剩下的字，一段连着的一截；截在断词的地方就把连字符补回来
+        let mut rest: Vec<String> = Vec::new();
+        for run in spans.chunk_by(|a, b| of.get(&a.line) == of.get(&b.line)) {
+            let (first, last) = (&run[0], &run[run.len() - 1]);
+            let Some(&t) = of.get(&first.line) else {
+                rest.push(format!("{}{}", block[first.from..last.to].trim(), if last.hyphen { "-" } else { "" }));
+                continue;
+            };
+            if !std::mem::replace(&mut placed[t], true) {
+                flush(&mut rest, &mut out);
+                out.extend(tables[t].parts.iter().map(|p| Piece::New(p.text.clone())));
+            }
+        }
+        flush(&mut rest, &mut out);
+        out.push(Piece::Swallowed(i));
+    }
+    Some(out)
+}
+
+/// 一行（或一行的一截）在切好的块里从哪到哪（字节）
+struct Span {
+    line: usize,
+    from: usize,
+    to: usize,
+    /// 行尾的连字符接行时去掉了
+    hyphen: bool,
+}
+
+/// 每一块由哪几行（或一行的哪一截）来。切块时只动过空白、行尾的连字符、段首的 `#`，照着字挨个对回去；对不上是 None
+fn trace(blocks: &[&str], lines: &[LineBox]) -> Option<Vec<Vec<Span>>> {
+    let chars: Vec<Vec<char>> = lines.iter().map(|l| l.text.chars().collect()).collect();
+    let mut left = chars.iter().enumerate().flat_map(|(l, cs)| cs.iter().enumerate().filter(|(_, c)| !c.is_whitespace()).map(move |(i, &c)| (l, i, c)));
+    let dropped = |&(l, i, c): &(usize, usize, char)| c == '#' || (c == '-' && chars[l][i + 1..].iter().all(|c| c.is_whitespace()));
+    let mut out: Vec<Vec<Span>> = Vec::new();
+    for b in blocks {
+        let mut spans: Vec<Span> = Vec::new();
+        for (pos, want) in b.char_indices().filter(|(_, c)| !c.is_whitespace()) {
+            let line = loop {
+                let at = left.next()?;
+                if at.2 == want {
+                    break at.0;
+                }
+                if !dropped(&at) {
+                    return None;
+                }
+                if let Some(s) = spans.last_mut().filter(|s| at.2 == '-' && s.line == at.0) {
+                    s.hyphen = true;
+                }
+            };
+            let to = pos + want.len_utf8();
+            match spans.last_mut() {
+                Some(s) if s.line == line => s.to = to,
+                _ => spans.push(Span { line, from: pos, to, hyphen: false }),
+            }
+        }
+        out.push(spans);
+    }
+    left.all(|at| dropped(&at)).then_some(out)
+}
+
+/// 补认了表格的一页
+pub struct Tabled<'a> {
+    pub page: u32,
+    /// 识别出的行、认出的表格（至少一张）
+    pub lines: &'a [LineBox],
+    pub tables: &'a [PageTable],
+}
+
+/// 已经切过的扫描件补认出了表格：用这份内容的每份材料整页重切这几页（文献库附件、段落切自这份内容的本机 PDF），
+/// 旧编号都留着（`passages::replace_pages`）。交回有没有改到段落
+pub fn table_pages(c: &Connection, sha: &str, pages: &[Tabled]) -> Result<bool, String> {
+    let materials: Vec<(i64, Option<i64>)> = {
+        let mut st = c
+            .prepare(&format!(
+                "SELECT m.id, x.attachment_id FROM kb_materials m JOIN ({SOURCES}) x ON m.source_kind = '{SOURCE}' AND m.source_ref = CAST(x.attachment_id AS TEXT) WHERE x.sha256 = ?1
+                 UNION SELECT m.id, NULL FROM kb_materials m JOIN kb_files k ON CAST(k.id AS TEXT) = m.source_ref
+                  WHERE m.source_kind = 'file' AND k.format = 'pdf' AND k.sha256 = ?1 AND IFNULL(json_extract(k.meta, '$.cut'), ?1) = ?1"
+            ))
+            .map_err(err)?;
+        st.query_map([sha], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
+    };
+    if materials.is_empty() {
+        return Ok(false);
+    }
+    let total: u32 = c.query_row("SELECT IFNULL(MAX(page), 0) FROM pdftext.pages WHERE sha256 = ?1", [sha], |r| r.get(0)).map_err(err)?;
+    let units = Units::new(&crate::pdf::store::outline(c, sha)?.unwrap_or_default(), total);
+    let mut changed = false;
+    for (id, attachment) in materials {
+        let mut cut: Vec<(i64, Vec<Block>)> = Vec::new();
+        for p in pages {
+            let blocks = scan_blocks(p.lines, p.tables);
+            if !blocks.iter().any(|b| is_table(&b.text)) {
+                return Err("表格放不进这一页的段落".into());
+            }
+            let text = crate::pdf::store::page(c, sha, p.page)?.ok_or("这一页还没读")?;
+            cut.push((p.page as i64, blocks.into_iter().map(|b| units.place(&text, attachment, b)).collect()));
+        }
+        changed |= super::passages::replace_pages(c, id, &cut)?;
+    }
+    Ok(changed)
 }
 
 /// 显示的页码：有页标签用页标签（印刷的页码），没有用物理页码
@@ -269,6 +426,12 @@ impl Units {
         Units { starts }
     }
 
+    /// 一页切出的一块：记上章、页标签、附件、物理页码
+    fn place(&self, p: &PageText, attachment: Option<i64>, b: Block) -> Block {
+        let (unit_key, unit_label) = self.of(p.index);
+        Block { unit_key, unit_label, page: Some(page_label(p)), attachment, pdf_page: Some(p.index as i64), ..b }
+    }
+
     fn of(&self, page: u32) -> (String, String) {
         self.starts.iter().rev().find(|(from, ..)| *from <= page).map(|(_, k, l)| (k.clone(), l.clone())).unwrap_or_default()
     }
@@ -358,7 +521,7 @@ pub fn passage_marks_with(doc: &engine_pdf::Document, attachment: i64, page: i64
     }
     let layer = text_layer(doc, page as u32);
     if layer == Layer::None {
-        out.rects = line_rects(&lines(), text);
+        out.rects = scan_rects(&lines(), text);
         return out;
     }
     let cancel = engine_pdf::Cancel::new();
@@ -382,7 +545,7 @@ pub fn passage_marks_with(doc: &engine_pdf::Document, attachment: i64, page: i64
     }
     // 引擎写进去的识别层（可搜索副本）也对不上时：照扫描页按行对
     if out.rects.is_empty() && layer == Layer::Recognized {
-        out.rects = line_rects(&lines(), text);
+        out.rects = scan_rects(&lines(), text);
     }
     out
 }
@@ -418,7 +581,19 @@ pub fn ocr_lines(doc: &engine_pdf::Document, page: u32) -> Vec<LineBox> {
     doc.ocr(page, &engine_pdf::OcrOptions::default()).map(|o| o.lines.iter().map(LineBox::of).collect()).unwrap_or_default()
 }
 
-/// 扫描页：识别出的每一行（去掉空白）在这一块里的就亮它的框
+/// 扫描页上亮哪里：表格亮整张表（存下的行里带着它，`pdf::store::lines`），没存过就亮表里认得出的那几行；别的块一行一行地亮
+fn scan_rects(lines: &[LineBox], text: &str) -> Vec<engine_pdf::edit::Rect> {
+    if !is_table(text) {
+        let plain: Vec<LineBox> = lines.iter().filter(|l| !is_table(&l.text)).cloned().collect();
+        return line_rects(&plain, text);
+    }
+    match lines.iter().find(|l| l.text == text) {
+        Some(l) => vec![l.rect],
+        None => line_rects(lines, &text.replace('|', "")),
+    }
+}
+
+/// 识别出的每一行（去掉空白）在这一块里的就亮它的框
 fn line_rects(lines: &[LineBox], text: &str) -> Vec<engine_pdf::edit::Rect> {
     let squashed: Vec<String> = lines.iter().map(|l| squash_line(&l.text)).collect();
     let texts: Vec<&str> = squashed.iter().map(String::as_str).collect();

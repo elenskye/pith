@@ -16,6 +16,15 @@ fn with_web<R>(ctx: &Ctx<'_>, f: impl FnOnce(&Web) -> R) -> R {
     f(&core::outside(ctx.state))
 }
 
+/// 清单里的下一步写着「这段对话里出现过的」网址，只对 Pith 自己的对话成立；MCP 里不限网址，换成这一句
+pub(super) fn outside_hint(tool: &str, outside: bool) -> Option<&'static str> {
+    match tool {
+        "pith_web_fetch" if outside => Some("照原因处理：打不开的换一个网址或加 render。"),
+        "pith_web_find" if outside => Some("照原因处理：网址要是 http(s) 的；换个说法再找。"),
+        _ => None,
+    }
+}
+
 fn backfill(ctx: &Ctx<'_>) {
     if let Some(host) = ctx.host {
         host.backfill();
@@ -120,7 +129,9 @@ pub(super) fn find(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let under = args["under"].as_str();
     let max_hits = args["max_hits"].as_u64().unwrap_or(20) as usize;
     let context = args["context"].as_u64().map(|n| n as usize);
-    let out = with_web(ctx, |web| core::find_out(web, ctx.state, url, query, under, max_hits, context, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
+    let out = with_web(ctx, |web| {
+        core::find_out(web, ctx.state, url, query, under, max_hits, context, ctx.conversation, ctx.cancel())
+    }).map_err(Failure::Rejected)?;
     Ok(Out {
         data: json!({ "site": out.site, "hits": out.hits, "total": out.total, "truncated": out.truncated }),
         text: out.text,
@@ -154,4 +165,23 @@ pub(super) fn crawl(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 pub(super) fn map(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let (data, text) = with_web(ctx, |web| core::site::map(web, ctx.state, args, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
     Ok(Out { data, text })
+}
+
+#[test]
+fn forwarded_bounds_fit_engine() {
+    let manifest = engine_web::tools::manifest();
+    for raw in [include_str!("specs/pith_web_find.json"), include_str!("specs/pith_web_fetch.json")] {
+        let spec: Value = serde_json::from_str(raw).unwrap();
+        let name = spec["name"].as_str().unwrap().strip_prefix("pith_").unwrap();
+        let engine = manifest.iter().find(|t| t.name == name).unwrap();
+        for (param, ours) in spec["params"]["properties"].as_object().unwrap() {
+            let theirs = &engine.params["properties"][param];
+            for bound in ["minimum", "maximum"] {
+                if let Some(limit) = theirs[bound].as_i64() {
+                    let n = ours[bound].as_i64().expect("缺少引擎要求的界限");
+                    assert!(if bound == "minimum" { n >= limit } else { n <= limit }, "{name}.{param}.{bound}");
+                }
+            }
+        }
+    }
 }

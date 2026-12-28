@@ -52,7 +52,7 @@ export function ChangePanel({ card, onAnswer, busy }: { card: AskCard; onAnswer:
         )}
         {items.map((c) => {
           const on = checked.includes(c.id);
-          const parts = doc ? diffProse(c.before, c.after) : diffParts(c.before, c.after);
+          const parts = doc ? diffProse(c.before, c.after) : diffParts(c.before, c.after, c.field);
           const list = !doc && parts.some((p) => p.kind === "same");
           return (
             <button key={c.id} className={`chg-row ${on ? "" : "is-off"}`} role="checkbox" aria-checked={on} tabIndex={-1} onClick={mouse(() => toggle(c.id))}>
@@ -61,7 +61,7 @@ export function ChangePanel({ card, onAnswer, busy }: { card: AskCard; onAnswer:
                 {c.target}
               </span>
               <span className="chg-field">{c.field}</span>
-              <span className="chg-diff">
+              <span className="chg-diff" title={c.field === "作者" ? [c.before, c.after].filter(Boolean).join(" → ") : undefined}>
                 {parts.map((p, i) => (
                   <span key={i}>
                     {i > 0 && !doc && <span className="chg-sep">{list ? "、" : " "}</span>}

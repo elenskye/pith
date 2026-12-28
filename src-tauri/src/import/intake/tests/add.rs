@@ -721,3 +721,477 @@ fn a_remark_after_an_id_is_cut_and_the_id_stays_whole() {
     let link = "https://doi.org/10.5555/a?title=甲，乙";
     assert_eq!(pieces(link), [(link.to_string(), Some(("doi", "10.5555/a".into())))]);
 }
+
+#[test]
+fn verified_record_preview_permissions_duplicates_and_undo() {
+    use crate::pith_tools::{Client, Ctx, Origin, call};
+    let t = tool("verified-original");
+    t.e.lookups(false);
+    let local = Ctx::outside(&t.e.state, Client::new("Claude"), Origin::Local);
+    let cloud = Ctx::outside(&t.e.state, Client::new("Claude-AI"), Origin::Cloud);
+    let file = t.e.pdf("scan.pdf", &["Old Title"]);
+    let mut args = json!({"dry_run":true, "records":[{"type":"book","title":"原典","date":"1837","file":file,
+        "source":"扫描件书名页","fields":{"DOI":"10.5555/old","extra":"初版","ISBN":"9780262035613"},
+        "creators":[{"family":"Kirby","given":"E. D."},{"name":"WHO","role":"editor"}]}]});
+    let run = |v: &Value, ctx: &Ctx| call("pith_library_add", v, ctx).unwrap().data;
+    assert_eq!(run(&args, &cloud)["results"][0]["status"], "invalid");
+    let dry = run(&args, &local);
+    assert_eq!(dry["results"][0]["status"], "preview", "{dry}");
+    assert_eq!(dry["results"][0]["preview"]["date"], "1837");
+    assert_eq!(dry["results"][0]["preview"]["file"], json!(file));
+    assert_eq!(all_items(&t.e), 0);
+    assert_eq!(t.count("SELECT COUNT(*) FROM files"), 0);
+    let studio = t.e.state.studio();
+    std::fs::create_dir_all(studio.root.join("Sources")).unwrap();
+    std::fs::copy(&file, studio.root.join("Sources/copy.pdf")).unwrap();
+    args["records"][0]["file"] = json!("Sources/copy.pdf");
+    args["dry_run"] = json!(false);
+    let done = run(&args, &cloud);
+    let id = done["results"][0]["item"].as_i64().unwrap_or_else(|| panic!("{done}"));
+    assert_eq!(t.e.field(id, "extra").unwrap(), "初版\n核实：扫描件书名页");
+    assert_eq!(t.e.field(id, "DOI").unwrap(), "10.5555/old");
+    assert_eq!(t.e.item(id).attachments.len(), 1);
+    assert_eq!(t.e.item(id).date.as_deref(), Some("1837"));
+    assert!(t.e.fake.calls().is_empty());
+    let copy = json!({"type":"book","title":"另一题名","file":file,"source":"封面","creators":[]});
+    let dup = run(&json!({"records":[copy]}), &local);
+    assert_eq!(dup["results"][0]["item"], id);
+    assert_eq!(dup["results"][0]["status"], "exists");
+    assert_eq!(run(&json!({"records":[copy],"allow_duplicate":true}), &local)["changed"], 1);
+    for _ in 0..2 { crate::edit::commands::step_back(&t.e.state, false).unwrap(); }
+    assert_eq!(all_items(&t.e), 0);
+    assert_eq!(t.count("SELECT COUNT(*) FROM attachments"), 0);
+    assert_eq!(std::fs::read(file).unwrap(), std::fs::read(studio.root.join("Sources/copy.pdf")).unwrap());
+}
+
+#[test]
+fn records_expand_override_and_fail_individually() {
+    let t = tool("verified-mixed");
+    let bib = "@book{a,title={One},author={Doe, Jane},year={1837}}\n@book{b,title={Two},year={1850}}";
+    let ris = "TY  - BOOK\nTI  - Three\nAU  - Smith, Ann\nPY  - 1837\nER  - \n";
+    let args = json!({"ids":["bad"], "records":[{"bibtex":bib,"source":"馆藏目录","fields":{"publisher":"手写"}},
+        {"ris":ris,"title":"新题","date":"1841","creators":[{"name":"学会"}],"source":"目录"},
+        {"title":"缺依据","type":"book","creators":[]},{"type":"book","title":"One","date":"1837","creators":[],"source":"目录"},
+        {"type":"book","title":"错作者","creators":[{}],"source":"封面"},{"type":"book","title":"附件","creators":[],"source":"目录","file":"bad.exe"}]});
+    let p = t.plan(args);
+    assert_eq!(p.items.len(), 3, "{:?}", p.rest);
+    let a = t.apply(&p).unwrap();
+    assert_eq!(status(&a.results), ["invalid","added","added","added","invalid","duplicate","invalid","invalid"]);
+    let first = a.results[1].item.unwrap();
+    assert_eq!(t.e.field(first, "publisher").as_deref(), Some("手写"));
+    assert_eq!(t.e.item(first).creators[0].family.as_deref(), Some("Doe"));
+    let last = t.e.item(a.results[3].item.unwrap());
+    assert_eq!(last.title.as_deref(), Some("新题"));
+    assert_eq!(last.date.as_deref(), Some("1841"));
+    assert_eq!(last.creators[0].literal.as_deref(), Some("学会"));
+    assert!(t.doing(|d| changes::plan(d, "pith_library_add", &json!({"ids":vec!["bad";9],"records":[{"bibtex":bib,"source":"目录"}]}))).is_err());
+}
+
+#[test]
+fn creator_group_checks_final_type_and_is_undoable() {
+    use crate::pith_tools::{Client, Ctx, Origin, call};
+    let t = tool("creator-group");
+    let ctx = Ctx::outside(&t.e.state, Client::new("Claude"), Origin::Local);
+    let id = built(&t.apply(&t.plan(json!({"records":[{"type":"book","title":"Test","creators":[{"name":"WHO"}],"source":"封面"}]}))).unwrap())[0];
+    let update = "pith_library_update";
+    let group = json!([{"family":"Kirby","given":"E. D."},{"family":"Glenn","given":"M. J."},{"role":"bookAuthor","name":"WHO"}]);
+    let args = json!({"changes":[{"id":id,"field":"creators","creators":group},{"id":id,"field":"itemType","value":"bookSection"}]});
+    let plan = t.doing(|d| changes::plan(d, update, &args)).unwrap();
+    assert_eq!(plan.items[0].before.as_deref(), Some("WHO"));
+    assert_eq!(plan.items[0].after.as_deref(), Some("Kirby, E. D.; Glenn, M. J.; WHO（bookAuthor）"));
+    assert!(t.doing(|d| changes::apply(d, &plan, &["1".into()])).is_err());
+    for bad in [json!([{}]), json!([{"name":"a","family":"b"}]), json!([{"role":"wrong","name":"a"}]), group, json!(vec![json!({"name":"a"});101])] {
+        let err = t.doing(|d| changes::plan(d, update, &json!({"changes":[{"id":id,"field":"title","value":"changed"},{"id":id,"field":"creators","creators":bad}]}))).unwrap_err();
+        assert!(err.contains("第 2 项") && err.contains("creators"), "{err}");
+    }
+    assert_eq!(t.e.item(id).title.as_deref(), Some("Test"));
+    assert_eq!(call(update, &args, &ctx).unwrap().data["changed"], 2);
+    let detail = call("pith_library_item", &json!({"id":id}), &ctx).unwrap();
+    assert_eq!(detail.data["creators"][2]["role"], "bookAuthor");
+    assert_eq!(detail.data["creators"][0]["role"], "author");
+    assert!(detail.text.contains("bookAuthor"));
+    let clear = json!({"changes":[{"id":id,"field":"creators","creators":[]}]});
+    assert_eq!(call(update, &clear, &ctx).unwrap().data["changed"], 1);
+    assert!(t.e.item(id).creators.is_empty());
+    crate::edit::commands::step_back(&t.e.state, false).unwrap();
+    assert_eq!(t.e.item(id).creators.len(), 3);
+    crate::edit::commands::step_back(&t.e.state, false).unwrap();
+    assert_eq!(t.e.item(id).creators[0].literal.as_deref(), Some("WHO"));
+}
+
+#[test]
+fn attachment_changes_after_ask_skip_only_the_affected_item() {
+    let t = tool("verified-recheck");
+    let file = t.e.pdf("old.pdf", &["v1"]);
+    let invalid = t.e.pdf("bad.exe", &["unsupported"]);
+    let p = t.plan(json!({"records":[
+        {"type":"book","title":"旧稿","source":"首页","creators":[],"file":file},
+        {"type":"book","title":"另一篇","source":"首页","creators":[]},
+        {"type":"book","title":"不支持","source":"首页","creators":[],"file":invalid}]}));
+    assert_eq!(p.items.len(), 2);
+    assert!(lines(&p)[0].note.contains("支持"));
+    t.e.pdf("old.pdf", &["v2"]);
+    let applied = t.apply(&p).unwrap();
+    assert_eq!(status(&applied.results), ["invalid","added","invalid"]);
+    assert_eq!(all_items(&t.e), 1);
+    assert_eq!(t.count("SELECT COUNT(*) FROM files"), 0);
+    assert_eq!(t.count("SELECT COUNT(*) FROM attachments"), 0);
+}
+
+#[test]
+fn verified_original_moves_with_history() {
+    let t = tool("record-history");
+    let file = t.e.pdf("book.pdf", &["Book"]);
+    let mcp = AppState::open_for_tools(t.e.state.paths.clone()).unwrap();
+    let ctx = crate::pith_tools::Ctx::outside(&mcp, crate::pith_tools::Client::new("Claude"), crate::pith_tools::Origin::Local);
+    let args = json!({"records":[{"type":"book","title":"Book","creators":[],"source":"扫描","file":file}]});
+    let out = crate::pith_tools::call("pith_library_add", &args, &ctx).unwrap();
+    let id = out.data["results"][0]["item"].as_i64().unwrap();
+    assert_eq!(t.count("SELECT count(*) FROM library_steps"), 1);
+    let dir = t.e.state.studio().library().join(id.to_string());
+    let stored = dir.read_dir().unwrap().next().unwrap().unwrap().path();
+    let original = std::fs::read(&stored).unwrap();
+    let mut changed = original.clone();
+    changed[0] ^= 1;
+    crate::originals::remove_read_only(&stored);
+    std::fs::write(&stored, &changed).unwrap();
+    let error = crate::edit::commands::step_back(&t.e.state, false).unwrap_err();
+    assert!(error.contains("替换") && error.contains(stored.file_name().unwrap().to_str().unwrap()), "{error}");
+    assert_eq!(std::fs::read(&stored).unwrap(), changed);
+    assert_eq!(t.count("SELECT count(*) FROM library_steps"), 1);
+    assert_eq!(all_items(&t.e), 1);
+    std::fs::write(&stored, &original).unwrap();
+    crate::edit::commands::step_back(&t.e.state, false).unwrap();
+    assert!(!dir.exists());
+    let trash = t.e.state.paths.root.join("Trash/Library").read_dir().unwrap().next().unwrap().unwrap().path().join(stored.file_name().unwrap());
+    for replacement in [&changed[..], b"short"] {
+        std::fs::write(&trash, replacement).unwrap();
+        assert!(crate::edit::commands::step_back(&t.e.state, true).unwrap_err().contains("替换"));
+        assert_eq!(all_items(&t.e), 0);
+        assert!(!stored.exists());
+        assert_eq!(std::fs::read(&trash).unwrap(), replacement);
+    }
+    std::fs::write(&trash, original).unwrap();
+    assert!(file.exists());
+    // 重做时原位置被占用：不能覆盖，也不能只恢复数据库。
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&stored, "other").unwrap();
+    assert!(crate::edit::commands::step_back(&t.e.state, true).is_err());
+    assert_eq!(all_items(&t.e), 0);
+    assert_eq!(std::fs::read(&stored).unwrap(), b"other");
+    std::fs::remove_file(&stored).unwrap();
+    crate::edit::commands::step_back(&t.e.state, true).unwrap();
+    assert_eq!(std::fs::read(&stored).unwrap(), std::fs::read(file).unwrap());
+    // 站主在 Finder 里拿走了原件：照样撤得回
+    crate::originals::remove_read_only(&stored);
+    crate::edit::commands::step_back(&t.e.state, false).unwrap();
+    assert_eq!(all_items(&t.e), 0);
+}
+
+#[test]
+fn verified_pdf_after_indexing() {
+    let t = tool("record-index");
+    let file = t.e.pdf("scan.pdf", &["Scan"]);
+    t.apply(&t.plan(json!({"records":[{"type":"book","title":"Scan","creators":[],"source":"扫描","file":file}]}))).unwrap();
+    let sha = zotero_import::util::hash_file(&file).unwrap().0;
+    t.e.state.with_db(|c| {
+        use crate::pdf::{store, PageText, Source};
+        store::begin(c, &sha, 1, "now")?;
+        store::put_page(c, &sha, &PageText { index: 1, label: None, source: Source::Ocr, text: "Scanned page text.".into() }, "now")?;
+        store::finish(c, &sha, "done", None, "now")
+    }).unwrap();
+    crate::kb::pdf::on_pdf_ready(&t.e.state, &sha).unwrap();
+    assert_eq!(t.count("SELECT count(*) FROM passages"), 1);
+    t.e.state.with_db(|c| c.execute("INSERT INTO search.kb_vecs SELECT id,'test',1,x'00' FROM passages", []).map_err(err)).unwrap();
+    crate::edit::commands::step_back(&t.e.state, false).unwrap();
+    assert_eq!(t.count("SELECT count(*) FROM passages"), 0);
+    assert_eq!(t.count("SELECT count(*) FROM search.kb_fts"), 0);
+    assert_eq!(t.count("SELECT count(*) FROM search.kb_vecs"), 0);
+    crate::edit::commands::step_back(&t.e.state, true).unwrap();
+    assert_eq!(t.count("SELECT count(*) FROM kb_materials WHERE kind='scan'"), 1);
+    assert_eq!(t.count("SELECT count(*) FROM search.kb_fts"), 1);
+    // 界面再挂同一个 PDF：已有读字缓存，撤销只清第二份材料。
+    let studio = t.e.state.studio();
+    let item = t.e.items()[0];
+    crate::edit::commands::undoable(&t.e.state, "加附件", |c| crate::edit::attachment_add(c, &studio, Some(item), &file)).unwrap();
+    // 后台补表：原行换位置、退为版面文字，新增表格段落。
+    t.e.state.with_db(|c| c.execute_batch(
+        "UPDATE passages SET seq=9, role='matter' WHERE material_id=(SELECT max(id) FROM kb_materials);
+         INSERT INTO passages(material_id,seq,role,text) SELECT max(id),1,'body','新表格' FROM kb_materials;"
+    ).map_err(err)).unwrap();
+    let table = t.count("SELECT id FROM passages WHERE text='新表格'");
+    for (redo, count) in [(false, 1), (true, 3)] {
+        crate::edit::commands::step_back(&t.e.state, redo).unwrap();
+        assert_eq!(t.count("SELECT count(*) FROM passages"), count);
+        assert_eq!(t.count("SELECT count(*) FROM search.kb_fts"), if redo { 2 } else { 1 });
+    }
+    assert_eq!(t.count("SELECT id FROM passages WHERE text='新表格'"), table);
+    assert_eq!(t.count("SELECT count(*) FROM passages WHERE seq=9 AND role='matter'"), 1);
+    t.e.state.with_db(|c| c.execute("UPDATE attachments SET title='手改' WHERE id=(SELECT max(id) FROM attachments)", []).map_err(err)).unwrap();
+    assert!(crate::edit::commands::step_back(&t.e.state, false).is_err());
+    assert_eq!(t.count("SELECT count(*) FROM passages"), 3);
+}
+
+#[test]
+fn verified_offline_cancel() {
+    let t = tool("record-stop");
+    t.e.lookups(false);
+    t.site.stop.store(true, Ordering::SeqCst);
+    assert_eq!(t.doing(|d| changes::plan(d,"pith_library_add",&json!({"records":[{}]}))).err().as_deref(), Some(add::STOPPED));
+}
+
+#[test]
+fn verified_duplicate_keys() {
+    let t = tool("record-keys");
+    t.e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+    let mixed = t.plan(json!({"ids":[DOI],"allow_duplicate":true,"records":[{"type":"book","title":"Other","creators":[],"source":"书","fields":{"DOI":DOI}}]}));
+    assert_eq!(status(&add::preview(&mixed).1), ["preview","exists"]);
+    let row = json!({"type":"book","title":"Book","creators":[],"source":"书","date":"1837","fields":{"DOI":"10.5555/book","url":REPORT}});
+    let p = t.plan(json!({"allow_duplicate":true,"records":[row,row]}));
+    assert_eq!(p.items.len(), 1);
+    t.apply(&p).unwrap();
+    let mut other = row.clone();
+    other["fields"] = json!({});
+    assert_eq!(t.plan(json!({"allow_duplicate":true,"records":[other,other]})).items.len(), 1);
+    for fields in [json!({"url":REPORT}), json!({"DOI":"10.5555/book"}), json!({"extra":"DOI: 10.5555/book"}), json!({"url":"https://doi.org/10.5555/book"})] {
+        other["fields"] = fields;
+        assert_eq!(status(&lines(&t.plan(json!({"allow_duplicate":true,"records":[other]})))), ["exists"]);
+    }
+}
+
+#[test]
+fn verified_dates_and_extra() {
+    let t = tool("record-dates");
+    for (ty,key) in [("case","dateDecided"),("statute","dateEnacted"),("patent","issueDate")] {
+        let row = json!({"type":ty,"title":ty,"creators":[],"source":"目录","fields":{(key):"1901"}});
+        assert_eq!(t.plan(json!({"records":[row,row]})).items.len(), 1);
+    }
+    let p = t.plan(json!({"records":[{"type":"book","title":"A","creators":[],"source":"目录","fields":{"extra":"DOI: 10.5555/book"}},
+        {"type":"book","title":"B","creators":[],"source":"目录","fields":{"url":"https://doi.org/10.5555/book"}}]}));
+    assert_eq!(p.items.len(), 1);
+}
+
+#[test]
+fn verified_note_in_trash() {
+    let t = tool("record-note");
+    let file = t.e.pdf("book.pdf", &["Book"]);
+    let args = json!({"records":[{"type":"book","title":"Book","creators":[],"source":"扫描","file":file}]});
+    let studio = t.e.state.studio();
+    t.e.state.with_db(|c| {
+        crate::edit::attachment_add(c, &studio, None, &file)?;
+        c.execute_batch("INSERT INTO notes(id,uid,html,created_at,updated_at) VALUES(1,'note','正文','','');
+            UPDATE attachments SET note_id=1").unwrap();
+        Ok(())
+    }).unwrap();
+    assert!(t.plan(args.clone()).items.is_empty());
+    t.e.state.with_db(|c| { c.execute_batch("UPDATE notes SET deleted_at='today'").unwrap(); Ok(()) }).unwrap();
+    assert_eq!(t.plan(args).items.len(), 1);
+}
+
+#[test]
+fn verified_paths() {
+    use crate::pith_tools::library::original;
+    let t = tool("record-paths");
+    let s = t.e.state.studio();
+    std::fs::create_dir_all(s.sources()).unwrap();
+    let path = s.sources().join("x.pdf");
+    std::fs::write(&path, "data").unwrap();
+    let link = s.sources().join("link.pdf");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(original(&s, path.to_str().unwrap(), true).is_ok());
+    assert!(original(&s, "Sources/link.pdf", true).is_err());
+    assert!(original(&s, link.to_str().unwrap(), true).is_err());
+    let alias = t.e.home.join("alias");
+    std::os::unix::fs::symlink(&s.root, &alias).unwrap();
+    assert!(original(&crate::Studio::new(alias), "Sources/x.pdf", true).is_ok());
+}
+
+#[test]
+fn verified_protected_files() {
+    let t = tool("record-sealed");
+    let s = t.e.state.studio();
+    std::fs::create_dir_all(s.library()).unwrap();
+    std::fs::write(t.e.home.join("zotero.sqlite"), "").unwrap();
+    for dir in [s.library(), t.e.home.clone(), t.e.state.paths.root.clone()] {
+        let file = dir.join("x.pdf");
+        std::fs::write(&file, "data").unwrap();
+        assert!(crate::pith_tools::library::original(&s, file.to_str().unwrap(), false).is_err());
+    }
+}
+
+#[test]
+fn verified_old_creator_card_skips_gone_items() {
+    let t = tool("record-stale");
+    let ids = built(&t.apply(&t.plan(json!({"records":[{"type":"book","title":"Book","creators":[],"source":"目录"},
+        {"type":"book","title":"Live","creators":[],"source":"目录"}]}))).unwrap());
+    let id = ids[0];
+    for (sql,title) in [("UPDATE items SET deleted_at='now' WHERE id=?1","A"), ("DELETE FROM items WHERE id=?1","B")] {
+        t.e.state.with_db(|c| c.execute("UPDATE items SET deleted_at=NULL WHERE id=?1",[id]).map_err(err)).unwrap();
+        let mut p = t.doing(|d| changes::plan(d, "pith_library_update", &json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"WHO"}]},
+            {"id":id,"field":"title","value":"new"},{"id":ids[1],"field":"title","value":title}]}))).unwrap();
+        p.items[0].op.as_object_mut().unwrap().remove("previous");
+        t.e.state.with_db(|c| c.execute(sql,[id]).map_err(err)).unwrap();
+        assert_eq!(t.apply(&p).unwrap().items.len(), 1);
+        assert_eq!(t.e.item(ids[1]).title.as_deref(), Some(title));
+    }
+}
+
+#[test]
+fn verified_record_fields_and_tags() {
+    let t = tool("record-fields");
+    let p = t.plan(json!({"records":[{"type":"journalArticle","title":"Paper","source":"目录","creators":[],"fields":{"container":"Nature"}},
+        {"type":"case","title":"Case","source":"目录","creators":[],"fields":{"court":"Court","docketNumber":"123"}},
+        {"bibtex":"@phdthesis{t,title={Thesis},editor={Doe, Jane},keywords={Alpha}}","source":"目录"},
+        {"ris":"TY  - BOOK\nTI  - Book\nKW  - Beta\nER  - \n","source":"目录"},
+        {"type":"thesis","title":"Bad","source":"目录","creators":[{"role":"editor","name":"A"}]}]}));
+    assert_eq!(p.items.len(), 4, "{:?}", p.rest);
+    let a = t.apply(&p).unwrap();
+    assert_eq!(t.e.field(a.results[0].item.unwrap(),"publicationTitle").as_deref(), Some("Nature"));
+    assert!(a.results[2].note.contains("contributor"));
+    assert_eq!(t.e.item(a.results[2].item.unwrap()).creators[0].role, "contributor");
+    assert_eq!(t.count("SELECT COUNT(*) FROM tags WHERE name IN ('Alpha','Beta')"), 2);
+}
+
+#[test]
+fn verified_parser_warning() {
+    let t = tool("record-warning");
+    let p = t.plan(json!({"records":[{"bibtex":"@book{a,title={Good}}\n@book{bad,title={Oops","source":"目录"}]}));
+    assert_eq!(p.items.len(), 1);
+    assert!(t.apply(&p).unwrap().results[0].note.contains("跳过"));
+    let p = t.plan(json!({"records":[{"ris":"TY  - THES\nTI  - Research\nED  - Doe, Jane\n","source":"目录"}]}));
+    let line = &add::preview(&p).1[0];
+    assert!(line.note.contains("ER") && line.note.contains("contributor"), "{}", line.note);
+}
+
+#[test]
+fn verified_card_display() {
+    let t = tool("record-display");
+    let file = t.e.pdf("book.pdf", &["Book"]);
+    let p = t.plan(json!({"records":[{"type":"book","title":"Book","source":"目录","creators":[],"file":file},
+        {"bibtex":"@book{a,title={Bad}}","source":"目录","fields":{"bad":1}}]}));
+    assert_eq!(p.items[0].after.as_deref(), file.to_str());
+    assert_eq!(lines(&p)[0].input, "Bad");
+}
+
+#[test]
+fn verified_creator_columns() {
+    let t = tool("record-columns");
+    let id = built(&t.apply(&t.plan(json!({"records":[{"type":"book","title":"Book","creators":[{"name":"Doe, Jane"}],"source":"目录"}]}))).unwrap())[0];
+    let p = t.doing(|d| changes::plan(d,"pith_library_update",&json!({"changes":[{"id":id,"field":"creators","creators":[{"family":"Doe","given":"Jane"}]}]}))).unwrap();
+    assert_ne!(p.items[0].before, p.items[0].after);
+}
+
+#[test]
+fn verified_schema() {
+    let add: Value = serde_json::from_str(include_str!("../../../pith_tools/specs/pith_library_add.json")).unwrap();
+    let update: Value = serde_json::from_str(include_str!("../../../pith_tools/specs/pith_library_update.json")).unwrap();
+    let props = &add["params"]["properties"];
+    assert_eq!(props["dry_run"]["default"], false);
+    assert_eq!(props["records"]["items"]["required"], json!(["source"]));
+    for arr in [&props["records"], &update["params"]["properties"]["changes"]] {
+        assert_eq!(arr["items"]["properties"]["creators"]["maxItems"], 100);
+    }
+}
+
+#[test]
+fn verified_changed_before_staging() {
+    let t = tool("record-stage");
+    let file = t.e.pdf("book.pdf", &["Book"]);
+    let p = t.plan(json!({"records":[{"type":"book","title":"Book","creators":[],"source":"扫描","file":file}]}));
+    t.e.pdf("book.pdf", &["Changed"]);
+    let lib = t.e.state.studio().library();
+    if lib.exists() { std::fs::remove_dir(&lib).unwrap(); }
+    std::fs::write(lib, "不可暂存").unwrap();
+    assert!(t.apply(&p).unwrap().results[0].note.contains("原件已改变"));
+}
+
+#[test]
+fn verified_chat_undo_stored_copy() {
+    let t = tool("record-chat");
+    let file = t.e.pdf("book.pdf", &["Book"]);
+    let a = t.apply(&t.plan(json!({"records":[{"type":"book","title":"Book","creators":[],"source":"扫描","file":file}]}))).unwrap();
+    t.e.state.history.lock().unwrap().clear();
+    let dir = t.e.state.studio().library().join(built(&a)[0].to_string());
+    let stored = dir.read_dir().unwrap().next().unwrap().unwrap().path();
+    crate::originals::remove_read_only(&stored);
+    std::fs::write(&stored, "换过").unwrap();
+    assert!(changes::undo(&t.e.state, &a.row.undo).unwrap_err().contains("替换"));
+    assert_eq!(all_items(&t.e), 1);
+    std::fs::copy(&file, &stored).unwrap();
+    changes::undo(&t.e.state, &a.row.undo).unwrap();
+    assert!(!t.e.state.studio().library().join(built(&a)[0].to_string()).exists());
+    assert!(file.exists());
+}
+
+#[test]
+fn verified_sections_keep_the_book_isbn_without_matching_the_book() {
+    let t = tool("record-sections");
+    let mut a = json!({"type":"bookSection","title":"同题","date":"2000","source":"目录","creators":[{"name":"张"}],
+        "fields":{"ISBN":"0306406152","DOI":"10.5555/a","url":REPORT}});
+    let mut b = a.clone();
+    b["fields"]["DOI"] = json!("10.5555/b");
+    let mut c = a.clone();
+    c["fields"] = json!({"ISBN":"0306406152"});
+    c["title"] = json!("另一篇");
+    let mut other = c.clone();
+    other["creators"] = json!([{"name":"李"}]);
+    let p = t.plan(json!({"records":[a,b,c,a,c,other]}));
+    assert_eq!(status(&lines(&p)), ["exists","duplicate"]);
+    let ids = built(&t.apply(&p).unwrap());
+    assert_eq!(ids.len(), 4);
+    assert_eq!(t.e.field(ids[0], "ISBN").as_deref(), Some("0306406152"));
+    a["fields"]["DOI"] = json!("10.5555/d");
+    assert_eq!(t.plan(json!({"records":[a]})).items.len(), 1);
+    assert_eq!(status(&lines(&t.plan(json!({"records":[b,c]})))), ["exists","duplicate"]);
+    other["creators"] = json!([{"name":"林"}]);
+    assert_eq!(t.plan(json!({"records":[other]})).items.len(), 1);
+    c["type"] = json!("book");
+    c["title"] = json!("全书");
+    t.apply(&t.plan(json!({"records":[c]}))).unwrap();
+    c["type"] = json!("conferencePaper");
+    c["title"] = json!("会议论文");
+    assert_eq!(t.plan(json!({"records":[c]})).items.len(), 1);
+}
+
+#[test]
+fn verified_isbn_checks_before_converting_to_thirteen_digits() {
+    let t = tool("record-isbn");
+    let mut row = json!({"type":"book","title":"原书","source":"封面","creators":[],"fields":{"ISBN":"9780306406157"}});
+    t.apply(&t.plan(json!({"records":[row]}))).unwrap();
+    let mut bad = row.clone();
+    bad["fields"]["ISBN"] = json!("0306406159");
+    let mut long = row.clone();
+    long["fields"]["ISBN"] = json!("9780306406158");
+    row["fields"]["ISBN"] = json!("0-306-40615-2");
+    let p = t.plan(json!({"records":[bad,long,row,{"type":"book","title":"另一本","source":"封面","creators":[]}]}));
+    let result = t.apply(&p).unwrap();
+    assert_eq!(status(&result.results), ["invalid","invalid","exists","added"]);
+    assert!(result.results[..2].iter().all(|l| l.note.contains("校验位")));
+}
+
+#[test]
+fn creator_and_field_sources_follow_the_edit() {
+    use crate::pith_tools::{Client, Ctx, Origin, call};
+    let t = tool("creator-sources");
+    let ctx = Ctx::outside(&t.e.state, Client::new("Claude"), Origin::Local);
+    let id = built(&t.apply(&t.plan(json!({"records":[{"type":"book","title":"Test","creators":[],"source":"封面"}]}))).unwrap())[0];
+    t.e.state.with_db(|c| edit::set_source(c, id, "creators", &edit::By::user(), true, "then")).unwrap();
+    let before = t.e.sources(id);
+    assert!(!before.contains_key("publisher"));
+    let args = json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"WHO"}]},{"id":id,"field":"publisher","value":"Press"}]});
+    assert_eq!(call("pith_library_update", &args, &ctx).unwrap().data["changed"], 2);
+    let after = t.e.sources(id);
+    assert_eq!(after["creators"].0, "model");
+    crate::edit::commands::step_back(&t.e.state, false).unwrap();
+    assert_eq!(t.e.sources(id), before);
+    assert!(t.e.item(id).creators.is_empty());
+    crate::edit::commands::step_back(&t.e.state, true).unwrap();
+    assert_eq!(t.e.sources(id), after);
+    crate::edit::commands::step_back(&t.e.state, false).unwrap();
+    t.e.state.with_db(|c| edit::set_source(c, id, "creators", &edit::By::user(), false, "then")).unwrap();
+    call("pith_library_update", &args, &ctx).unwrap();
+    crate::edit::commands::step_back(&t.e.state, false).unwrap();
+    assert!(!t.e.sources(id).contains_key("creators"));
+    crate::edit::commands::step_back(&t.e.state, true).unwrap();
+    assert_eq!(t.e.sources(id), after);
+}

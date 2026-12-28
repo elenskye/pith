@@ -243,7 +243,7 @@ pub(crate) fn notes_only(name: &str, input: &Value) -> Result<Value, crate::pith
 impl Env for ReaderEnv<'_> {
     fn pith(&self, name: &str, input: &Value, interactive: bool, api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         let input = notes_only(name, input)?;
-        self.inner.pith_in(name, &input, interactive, api_model, None).map_err(|e| aside::confirm_elsewhere(name, e))
+        self.inner.pith_in(name, &input, interactive, api_model, None, true).map_err(|e| aside::confirm_elsewhere(name, e))
     }
 
     fn pith_images(&self, name: &str, data: &Value, interactive: bool) -> (Vec<crate::gateway::images::Image>, String) {

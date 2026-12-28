@@ -48,6 +48,15 @@ fn yes() -> bool {
 }
 
 impl Preset {
+    fn fit(&mut self, def: &ModelDef) {
+        if self.effort.as_deref().is_some_and(|e| !def.efforts.iter().any(|x| x == e)) {
+            self.effort = None;
+        }
+        if def.thinking == catalog::Thinking::Always {
+            self.think = true;
+        }
+    }
+
     pub fn spec(&self) -> Option<&'static ModelSpec> {
         catalog::model(&self.model)
     }
@@ -126,24 +135,23 @@ pub struct Setup {
 
 pub const DAILY: &str = "daily";
 pub const EMBER: &str = "ember";
+const HELIUM: &str = "helium";
 
 fn preset(id: &str, name: &str, model: &str, effort: &str, note: &str) -> Preset {
     Preset { id: id.into(), name: name.into(), model: model.into(), think: true, effort: Some(effort.into()), note: note.into() }
 }
 
-/// 推荐的预设（说明照站主 2026-12-01 写的，和联网查到的数对过）
+/// 推荐的预设（说明照站主 2026-12-01 写的，和联网查到的数对过；Helium 2026-12-28 换上）
 pub fn recommended_presets() -> Vec<Preset> {
     vec![
         preset(DAILY, "日常 · Flash Max", "deepseek/deepseek-flash", "max", "常驻模型，性价比极高。Pith 的功能先用它测：它答得好，这个功能就算好用。闭卷问事实容易编，要让它查。"),
-        preset(EMBER, "轻快 · Ember", "meta/muse-ember-1.0", "low", "极低成本：快速问答。偏英文；不会的常说不知道（幻觉低是因为常拒答），知识面窄。"),
+        preset(EMBER, "轻快 · Ember", "meta/muse-ember-1.1", "low", "极低成本：快速问答。偏英文；不会的常说不知道（幻觉低是因为常拒答），知识面窄。"),
         preset("terra", "英文 · Terra", "openai/gpt-6.1-terra", "medium", "性价比高的常用模型，偏英文。长于看图、表格表单和自然的写作。"),
         preset("qwen", "研究主力 · Qwen4-Max", "aliyun/qwen4-max", "high", "研究主力，中文强、编程弱：长周期文档审计、可溯源的引文整理、财法和学术；对同一批文献反复追问时缓存读便宜九成五。"),
-        preset("step", "长文阅读 · Step-5", "stepfun/step-5", "medium", "便宜的长文阅读。知识准确率比 Qwen4-Max 高，但不会时更爱猜（AA 幻觉率 36%，Qwen 28%）；一次最多写 64K。"),
-        preset("hydrogen", "长文献比对 · Hydrogen", "google/gemini-4-hydrogen", "high", "1M 窗口没有长文本加价，表格、扫描件、密集图表和视频很强，幻觉率最低（AA 8.5%）。专吃超长的跨文献比对；短问答别用，话多、烧思考。"),
-        preset("neon", "英文研究 · Neon", "google/gemini-4-neon", "high", "Qwen 的英文平替，也是这里第二强的（AA 62）、幻觉率低（14%）。价格是 Hydrogen 的两倍。"),
+        preset(HELIUM, "长文献比对 · Helium", "google/gemini-helium", "high", "1M 窗口没有长文本加价，表格、扫描件、密集图表和视频都能看。专吃超长的跨文献比对；短问答别用，话多、烧思考。"),
+        preset("neon", "英文研究 · Neon", "google/gemini-4-neon", "high", "Qwen 的英文平替，也是这里第二强的（AA 62）、幻觉率低（14%）。价格是 Helium 的两倍。"),
         preset("fable", "深查 · Fable", "anthropic/claude-fable-5-2", "high", "最强，知识准确率最高。贵：一次带缓存的提问约 $0.6，难题、要深查一次时用。"),
         preset("haiku", "快读 · Haiku", "anthropic/claude-haiku-5-5", "high", "Flash 级里最聪明、最快（AA 36.5，每秒约 246 token），长文读得好：读章节、快问。提示超过 10 万 token 整条按五倍价。"),
-        preset("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书、中文材料。"),
     ]
 }
 
@@ -194,7 +202,10 @@ fn saved_defs(c: &Connection) -> Vec<ModelDef> {
 
 /// 不再读的旧设置（1.3.4 起的默认模型、每个模型的思考、刷新拿到的模型；3.0.0 拿掉的「读」那一格改快读的记号；旧排版页的「发送全文」）：
 /// 启动时（和整库恢复以后）删掉（2.0.0 第 9 期）
-const RETIRED: [&str; 5] = ["model.prefs", "model.thinking", "model.discovered", "model.slots.subagent_haiku", "agent.send_mode"];
+const RETIRED: [&str; 8] = [
+    "model.prefs", "model.thinking", "model.discovered", "model.slots.subagent_haiku", "agent.send_mode",
+    "model.key_saved.stepfun", "model.key_saved.kimi", "model.key_saved.openrouter",
+];
 
 /// 启动时删掉旧设置（一次；以前每次读预设都删一遍，连接只读时整个读取跟着失败）。尽力而为
 pub fn on_startup(c: &Connection) {
@@ -203,9 +214,132 @@ pub fn on_startup(c: &Connection) {
             eprintln!("删不掉旧设置 {k}：{e}");
         }
     }
+    if let Err(e) = migrate_providers_once(c) {
+        eprintln!("旧模型和预设没能更新：{e}");
+    }
+    if let Err(e) = refresh_models_once(c) {
+        eprintln!("模型没能更新到新一代：{e}");
+    }
     if let Err(e) = to_haiku_once(c, IMPORT_HAIKU_KEY, "import", DAILY) {
         eprintln!("「导入文献库」改不成快读：{e}");
     }
+}
+
+/// 旧接口还没被 defs_of 跳过之前，先把能直连的通义模型和预设转到百炼。
+fn migrate_providers_once(c: &Connection) -> Result<(), String> {
+    const DONE: &str = "model.defs.six_providers";
+    if crate::metadata::setting(c, DONE)?.is_some() {
+        return Ok(());
+    }
+    let tx = crate::common::Tx::begin(c)?;
+    let mut moved = Vec::new();
+    if let Some(raw) = crate::metadata::setting(c, DEFS_KEY)? {
+        let mut defs: Vec<serde_json::Value> = serde_json::from_str(&raw).map_err(crate::common::err)?;
+        let mut has_qwen = defs.iter().any(|d| d["provider"] == "aliyun" && d["apiModel"] == "qwen4-max");
+        let qwen = catalog::recommended().into_iter().find(|d| d.id() == "aliyun/qwen4-max").ok_or("找不到百炼推荐模型")?;
+        let mut changed = false;
+        for mut d in std::mem::take(&mut defs) {
+            let name = d["apiModel"].as_str().unwrap_or_default().trim().to_string();
+            if matches!(d["provider"].as_str(), Some("stepfun" | "kimi" | "openrouter")) {
+                changed = true;
+                if d["provider"] != "openrouter" || !matches!(name.as_str(), "qwen4-max" | "qwen/qwen4-max") { continue; }
+                moved.push(format!("openrouter/{name}"));
+                if std::mem::replace(&mut has_qwen, true) { continue; }
+                d = serde_json::to_value(&qwen).map_err(crate::common::err)?;
+            }
+            defs.push(d);
+        }
+        if changed {
+            put(c, DEFS_KEY, &defs)?;
+        }
+    }
+    let mut removed = Vec::new();
+    if let Some(raw) = crate::metadata::setting(c, PRESETS_KEY)? {
+        let mut presets: Vec<Preset> = serde_json::from_str(&raw).map_err(crate::common::err)?;
+        let defs = saved_defs(c);
+        presets.retain_mut(|p| {
+            if moved.contains(&p.model) {
+                p.model = "aliyun/qwen4-max".into();
+                if let Some(d) = defs.iter().find(|d| d.id() == p.model) {
+                    p.fit(d);
+                }
+            } else if matches!(p.model.split('/').next(), Some("stepfun" | "kimi" | "openrouter")) {
+                removed.push(p.id.clone());
+                return false;
+            }
+            true
+        });
+        if !removed.is_empty() || !moved.is_empty() {
+            put(c, PRESETS_KEY, &presets)?;
+        }
+    }
+    if let Some(raw) = crate::metadata::setting(c, SLOTS_KEY)? {
+        let mut slots: BTreeMap<String, String> = serde_json::from_str(&raw).map_err(crate::common::err)?;
+        let known = known_ids(c);
+        let before = slots.len();
+        slots.retain(|_, id| !removed.contains(id) && (!matches!(id.as_str(), "step" | "kimi") || known.contains(id)));
+        if slots.len() != before {
+            put(c, SLOTS_KEY, &slots)?;
+        }
+    }
+    crate::metadata::put_setting(c, DONE, Some("1"))?;
+    tx.commit()
+}
+
+/// 存着的模型换到新一代（一次，站主 2026-12-28 定）：Ember 1.0 → 1.1，Hydrogen → Helium（没有就加上，连同预设），DeepSeek Flash 能看图。
+/// 用它们的预设跟着换，编号和「用在哪」不动；名字、说明和原来推荐的一字不差才换，改过一个字就留着
+fn refresh_models_once(c: &Connection) -> Result<(), String> {
+    const DONE: &str = "model.defs.2026_12";
+    const HYDROGEN: (&str, &str, &str) = ("google/gemini-4-hydrogen", "长文献比对 · Hydrogen",
+        "1M 窗口没有长文本加价，表格、扫描件、密集图表和视频很强，幻觉率最低（AA 8.5%）。专吃超长的跨文献比对；短问答别用，话多、烧思考。");
+    const NEON: &str = "Qwen 的英文平替，也是这里第二强的（AA 62）、幻觉率低（14%）。价格是 Hydrogen 的两倍。";
+    if crate::metadata::setting(c, DONE)?.is_some() {
+        return Ok(());
+    }
+    let tx = crate::common::Tx::begin(c)?;
+    if let Some(raw) = crate::metadata::setting(c, DEFS_KEY)? {
+        let mut defs = defs_of(&raw)?;
+        let mut presets = match crate::metadata::setting(c, PRESETS_KEY)? {
+            Some(v) => presets_of(&v, &defs),
+            None => recommended_presets(),
+        };
+        let news = catalog::recommended();
+        let ours = recommended_presets();
+        let (ours, neon) = (ours.iter().find(|p| p.id == HELIUM).ok_or("找不到推荐预设")?, ours.iter().find(|p| p.id == "neon").ok_or("找不到推荐预设")?);
+        for p in &mut presets {
+            if p.model == HYDROGEN.0 {
+                if p.name == HYDROGEN.1 { p.name = ours.name.clone(); }
+                if p.note == HYDROGEN.2 { p.note = ours.note.clone(); }
+            } else if p.note == NEON {
+                p.note = neon.note.clone();
+            }
+        }
+        for (old, new) in [("meta/muse-ember-1.0", "meta/muse-ember-1.1"), (HYDROGEN.0, "google/gemini-helium")] {
+            let new = news.iter().find(|d| d.id() == new).ok_or("找不到推荐模型")?;
+            let Some(at) = defs.iter().position(|d| d.id() == old) else { continue };
+            if defs.iter().any(|d| d.id() == new.id()) { defs.remove(at); } else { defs[at] = new.clone(); }
+            for p in presets.iter_mut().filter(|p| p.model == old) {
+                p.model = new.id();
+                p.fit(new);
+            }
+        }
+        for d in defs.iter_mut().filter(|d| d.id() == "deepseek/deepseek-flash") {
+            d.vision = true;
+        }
+        let helium = news.iter().find(|d| d.id() == "google/gemini-helium").ok_or("找不到推荐模型")?;
+        if !defs.iter().any(|d| d.id() == helium.id()) {
+            let at = defs.iter().position(|d| d.provider == helium.provider).unwrap_or(defs.len());
+            defs.insert(at, helium.clone());
+        }
+        if !presets.iter().any(|p| p.model == ours.model || p.id == ours.id || p.name == ours.name) {
+            let at = presets.iter().position(|p| p.id == "neon").unwrap_or(presets.len());
+            presets.insert(at, ours.clone());
+        }
+        put(c, DEFS_KEY, &defs)?;
+        put(c, PRESETS_KEY, &presets)?;
+    }
+    crate::metadata::put_setting(c, DONE, Some("1"))?;
+    tx.commit()
 }
 
 /// 一格还是旧默认（`from`）的，改成「快读 · Haiku」一次（「导入文献库」：第 17 期；站主 12-06 定）。
@@ -384,12 +518,7 @@ pub fn save_def(c: &Connection, def: ModelDef, old: Option<&str>) -> Result<Setu
     // 用它的预设：跟着换 id；强度它不认了的回到默认
     for p in s.presets.iter_mut().filter(|p| Some(p.model.as_str()) == old || p.model == id) {
         p.model = id.clone();
-        if p.effort.as_deref().is_some_and(|e| !def.efforts.iter().any(|x| x == e)) {
-            p.effort = None;
-        }
-        if def.thinking == catalog::Thinking::Always {
-            p.think = true;
-        }
+        p.fit(&def);
     }
     let tx = crate::common::Tx::begin(c)?;
     put(c, DEFS_KEY, &s.defs)?;
@@ -480,21 +609,21 @@ mod tests {
             assert_eq!(s.slots[&Slot::Auditor], "neon");
         };
         check(&load_in(&c).unwrap());
-        let old = r#"{"chat":"step","import":"kimi","worker":"terra"}"#;
+        let old = r#"{"chat":"ember","import":"fable","worker":"terra"}"#;
         crate::metadata::put_setting(&c, SLOTS_KEY, Some(old)).unwrap();
         let upgraded = load_in(&c).unwrap();
         check(&upgraded);
-        assert_eq!(upgraded.slots[&Slot::Chat], "step");
-        assert_eq!(upgraded.slots[&Slot::Import], "kimi");
-        set_slot(&c, Slot::Member, "step").unwrap();
-        assert_eq!(load_in(&c).unwrap().slots[&Slot::Member], "step");
+        assert_eq!(upgraded.slots[&Slot::Chat], "ember");
+        assert_eq!(upgraded.slots[&Slot::Import], "fable");
+        set_slot(&c, Slot::Member, "ember").unwrap();
+        assert_eq!(load_in(&c).unwrap().slots[&Slot::Member], "ember");
 
         let mut old_presets = upgraded.presets;
         old_presets.retain(|p| p.id != "neon");
         put(&c, PRESETS_KEY, &old_presets).unwrap();
         let without_neon = load_in(&c).unwrap();
         assert!(without_neon.delegate_pick(Slot::Auditor, |_| true).is_none());
-        assert_eq!(without_neon.slots[&Slot::Member], "step");
+        assert_eq!(without_neon.slots[&Slot::Member], "ember");
     }
 
     /// 「导图」格（3.4.0 第 6 期）：没设、设了的预设删了、模型没密钥时退回「对话」那一格；设了就用它
@@ -503,12 +632,12 @@ mod tests {
         let c = db();
         let s = load_in(&c).unwrap();
         assert!(!s.slots.contains_key(&Slot::Map), "新装空着");
-        set_slot(&c, Slot::Chat, "kimi").unwrap();
+        set_slot(&c, Slot::Chat, "fable").unwrap();
         let s = load_in(&c).unwrap();
         let (pick, fallback) = s.map_pick(|_| true);
         assert!(fallback);
         assert_eq!(pick.model.api_model, s.pick(Slot::Chat).model.api_model);
-        assert_eq!(pick.model.api_model, s.pick_of("kimi").model.api_model);
+        assert_eq!(pick.model.api_model, s.pick_of("fable").model.api_model);
 
         let s = set_slot(&c, Slot::Map, "qwen").unwrap();
         let (pick, fallback) = s.map_pick(|_| true);
@@ -517,7 +646,7 @@ mod tests {
         // 模型没密钥：退回对话那格
         let (pick, fallback) = s.map_pick(|p| p != pick.model.provider);
         assert!(fallback);
-        assert_eq!(pick.model.api_model, s.pick_of("kimi").model.api_model);
+        assert_eq!(pick.model.api_model, s.pick_of("fable").model.api_model);
         // 选的预设删了：这一格清掉，退回
         let mut presets = s.presets.clone();
         presets.retain(|p| p.id != "qwen");
@@ -606,23 +735,23 @@ mod tests {
         let c = db();
         load_in(&c).unwrap();
         // 新模型、用它的新预设
-        let mine = ModelDef { provider: Provider::Openrouter, api_model: "moonshotai/kimi-k3.1-pro".into(), label: "Kimi K3.1 Pro".into(), ..catalog::recommended().remove(0) };
+        let mine = ModelDef { provider: Provider::Openai, api_model: "custom-v1".into(), label: "自定模型".into(), ..catalog::recommended().remove(0) };
         let s = save_def(&c, mine.clone(), None).unwrap();
-        assert!(s.defs.iter().any(|d| d.id() == "openrouter/moonshotai/kimi-k3.1-pro"));
+        assert!(s.defs.iter().any(|d| d.id() == "openai/custom-v1"));
         assert!(save_def(&c, mine.clone(), None).unwrap_err().contains("已经有"));
         let s = save_preset(&c, Preset { id: String::new(), name: "中文第二意见".into(), model: mine.id(), think: true, effort: Some("high".into()), note: String::new() }).unwrap();
         let p = s.presets.iter().find(|p| p.name == "中文第二意见").unwrap().clone();
         assert!(!p.id.is_empty());
         // 有预设在用的模型不能删；改名跟着走
         assert!(delete_def(&c, &mine.id()).unwrap_err().contains("中文第二意见"));
-        let renamed = ModelDef { api_model: "moonshotai/kimi-k3.2-pro".into(), efforts: vec!["low".into(), "max".into()], default_effort: Some("max".into()), ..mine.clone() };
+        let renamed = ModelDef { api_model: "custom-v2".into(), efforts: vec!["low".into(), "max".into()], default_effort: Some("max".into()), ..mine.clone() };
         let s = save_def(&c, renamed, Some(&mine.id())).unwrap();
         let p2 = s.preset(&p.id).unwrap();
-        assert_eq!((p2.model.as_str(), p2.effort.as_deref()), ("openrouter/moonshotai/kimi-k3.2-pro", None), "不认的强度回到默认");
+        assert_eq!((p2.model.as_str(), p2.effort.as_deref()), ("openai/custom-v2", None), "不认的强度回到默认");
         // 用在哪
         let s = set_slot(&c, Slot::Import, &p.id).unwrap();
         // 只看存下的：按 id 找模型的登记表是全进程一份，并行的测试会换掉它
-        assert_eq!(s.preset(&s.slots[&Slot::Import]).unwrap().model, "openrouter/moonshotai/kimi-k3.2-pro");
+        assert_eq!(s.preset(&s.slots[&Slot::Import]).unwrap().model, "openai/custom-v2");
         // 用着也删得掉：那一格退回推荐的
         let s = delete_preset(&c, &p.id).unwrap();
         assert!(s.preset(&p.id).is_none());
@@ -665,14 +794,14 @@ mod tests {
     fn retired_slots_are_read_and_ignored() {
         let c = db();
         load_in(&c).unwrap();
-        let json = r#"{"chat":"qwen","coding":"terra","subagent":"haiku","find":"ember","web":"ember","import":"step","research_work":"daily","concept":"kimi","format":"daily","review":"terra","worker":"daily"}"#;
+        let json = r#"{"chat":"qwen","coding":"terra","subagent":"haiku","find":"ember","web":"ember","import":"ember","research_work":"daily","concept":"fable","format":"daily","review":"terra","worker":"daily"}"#;
         crate::metadata::put_setting(&c, SLOTS_KEY, Some(json)).unwrap();
         let s = load_in(&c).unwrap();
         assert_eq!(s.slots.len(), Slot::ALL.len() - 2, "「导图」「阅读」不推荐，空着");
-        assert_eq!(s.of(Slot::Import).unwrap().id, "step", "别的格子照读");
+        assert_eq!(s.of(Slot::Import).unwrap().id, "ember", "别的格子照读");
         // 再存一格：旧的几格不再写回去
-        let s = set_slot(&c, Slot::Import, "step").unwrap();
-        assert_eq!(s.of(Slot::Import).unwrap().id, "step");
+        let s = set_slot(&c, Slot::Import, "ember").unwrap();
+        assert_eq!(s.of(Slot::Import).unwrap().id, "ember");
         let saved = crate::metadata::setting(&c, SLOTS_KEY).unwrap().unwrap();
         for old in ["\"coding\"", "research_", "\"concept\"", "\"web\"", "\"format\"", "\"subagent\"", "\"find\"", "\"review\"", "\"worker\""] {
             assert!(!saved.contains(old), "{saved}");
@@ -722,20 +851,116 @@ mod tests {
     }
 
     #[test]
+    fn startup_moves_only_matching_models_once_and_preserves_custom_prices() {
+        use serde_json::json;
+        for existing in [false, true] {
+            let c = db();
+            let mut defs = catalog::recommended();
+            let mut qwen = defs.remove(defs.iter().position(|d| d.id() == "aliyun/qwen4-max").unwrap());
+            if existing {
+                qwen.input = 123.0;
+                defs.push(qwen.clone());
+            }
+            let mut raw = json!(defs);
+            let mut presets = recommended_presets();
+            presets.retain(|p| p.id != "qwen");
+            for (id, provider, name) in [
+                ("mine", "openrouter", "qwen/qwen4-max"), ("short", "openrouter", "qwen4-max"),
+                ("other", "openrouter", "other/qwen4-max"), ("step", "stepfun", "qwen4-max"), ("kimi", "kimi", "old"),
+            ] {
+                let mut d = json!(qwen);
+                d["provider"] = json!(provider);
+                d["apiModel"] = json!(name);
+                raw.as_array_mut().unwrap().push(d);
+                presets.push(preset(id, id, &format!("{provider}/{name}"), "medium", "保留"));
+                put(&c, &format!("model.key_saved.{provider}"), &true).unwrap();
+            }
+            put(&c, "model.key_saved.aliyun", &true).unwrap();
+            put(&c, DEFS_KEY, &raw).unwrap();
+            put(&c, PRESETS_KEY, &presets).unwrap();
+            put(&c, SLOTS_KEY, &json!({"chat":"mine","reader":"short","map":"other","import":"step","subagent_worker":"kimi"})).unwrap();
+            assert_eq!(load_in(&c).unwrap().defs, defs);
+            assert!(!known_ids(&c).contains(&"mine".to_string()));
+            on_startup(&c);
+            let saved: Vec<ModelDef> = serde_json::from_str(&get(&c, DEFS_KEY).unwrap()).unwrap();
+            assert_eq!(saved.iter().filter(|d| d.id() == qwen.id()).collect::<Vec<_>>(), [&qwen]);
+            let s = load_in(&c).unwrap();
+            for (slot, id) in [(Slot::Chat, "mine"), (Slot::Reader, "short")] {
+                let p = s.of(slot).unwrap();
+                assert_eq!((p.id.as_str(), p.model.as_str(), p.note.as_str(), &p.effort), (id, "aliyun/qwen4-max", "保留", &None));
+            }
+            assert_eq!(s.slots[&Slot::Import], HAIKU);
+            assert_eq!(s.slots[&Slot::Worker], DAILY);
+            assert!(!s.slots.contains_key(&Slot::Map));
+            assert_eq!(choose(&known_ids(&c), Some("step"), chat_slot(&c).as_deref()), "mine");
+            for id in ["other", "step", "kimi"] {
+                assert!(!get(&c, PRESETS_KEY).unwrap().contains(&format!(r#""{id}""#)));
+            }
+            for key in RETIRED {
+                assert_eq!(get(&c, key), None);
+            }
+            assert_eq!(get(&c, "model.key_saved.aliyun").as_deref(), Some("true"));
+            put(&c, DEFS_KEY, &raw).unwrap();
+            on_startup(&c);
+            assert_eq!(get(&c, DEFS_KEY).unwrap(), raw.to_string(), "已迁移的不再改");
+        }
+    }
+
+    #[test]
+    fn saved_models_move_to_the_new_generation_once() {
+        let old = |id: &str, api: &str| ModelDef { api_model: api.into(), label: api.into(), input: 9.0, ..catalog::recommended().into_iter().find(|d| d.id() == id).unwrap() };
+        for hydrogen in [false, true] {
+            let c = db();
+            let mut defs = vec![old("meta/muse-ember-1.1", "muse-ember-1.0"), ModelDef { vision: false, input: 1.0, ..catalog::recommended().into_iter().find(|d| d.id() == "deepseek/deepseek-flash").unwrap() }];
+            let mut presets = vec![preset(DAILY, "日常", "deepseek/deepseek-flash", "max", "我的"), preset(EMBER, "轻快 · Ember", "meta/muse-ember-1.0", "low", "价格是 Hydrogen 的两倍。"),
+                preset("neon", "英文研究 · Neon", "deepseek/deepseek-flash", "high", "Qwen 的英文平替，也是这里第二强的（AA 62）、幻觉率低（14%）。价格是 Hydrogen 的两倍。")];
+            if hydrogen {
+                defs.push(old("google/gemini-helium", "gemini-4-hydrogen"));
+                presets.push(preset("hydrogen", "长文献比对 · Hydrogen", "google/gemini-4-hydrogen", "high", "我写的"));
+            }
+            put(&c, DEFS_KEY, &defs).unwrap();
+            put(&c, PRESETS_KEY, &presets).unwrap();
+            put(&c, SLOTS_KEY, &serde_json::json!({ "chat": "ember", "import": "daily", "map": if hydrogen { "hydrogen" } else { "daily" } })).unwrap();
+            on_startup(&c);
+            let s = load_in(&c).unwrap();
+            let ids: Vec<String> = s.defs.iter().map(ModelDef::id).collect();
+            assert_eq!(ids, ["meta/muse-ember-1.1", "deepseek/deepseek-flash", "google/gemini-helium"]);
+            assert_eq!((s.defs[0].input, s.defs[0].above.is_none(), s.defs[1].vision, s.defs[1].input), (0.07, true, true, 1.0), "自己填的价不动");
+            let ember = s.of(Slot::Chat).unwrap();
+            assert_eq!((ember.id.as_str(), ember.model.as_str(), ember.effort.as_deref(), ember.note.as_str()), (EMBER, "meta/muse-ember-1.1", Some("low"), "价格是 Hydrogen 的两倍。"), "自己写的说明不动");
+            assert!(s.presets.iter().any(|p| p.id == "neon" && p.note.ends_with("价格是 Helium 的两倍。")));
+            let helium: Vec<&Preset> = s.presets.iter().filter(|p| p.model == "google/gemini-helium").collect();
+            assert_eq!(helium.len(), 1);
+            assert_eq!((helium[0].id.as_str(), helium[0].name.as_str()), (if hydrogen { "hydrogen" } else { HELIUM }, "长文献比对 · Helium"));
+            assert_eq!(helium[0].note == "我写的", hydrogen);
+            assert_eq!(s.of(Slot::Map).unwrap().id, if hydrogen { "hydrogen" } else { DAILY });
+            // 只做一次：删了 Helium 不再加回来
+            delete_preset(&c, &helium[0].id).unwrap();
+            delete_def(&c, "google/gemini-helium").unwrap();
+            on_startup(&c);
+            assert!(!load_in(&c).unwrap().defs.iter().any(|d| d.id() == "google/gemini-helium"));
+        }
+        // 新装的直接是推荐的
+        let c = db();
+        on_startup(&c);
+        assert_eq!(load_in(&c).unwrap().defs, catalog::recommended());
+    }
+
+    #[test]
     fn deleting_a_preset_in_use_falls_its_slots_back() {
         let c = db();
         load_in(&c).unwrap();
         assert_eq!(load_in(&c).unwrap().slots[&Slot::Chat], DAILY);
-        set_slot(&c, Slot::Chat, "kimi").unwrap();
-        set_slot(&c, Slot::Map, "kimi").unwrap();
-        set_slot(&c, Slot::Member, "kimi").unwrap();
-        let s = delete_preset(&c, "kimi").unwrap();
+        set_slot(&c, Slot::Chat, "fable").unwrap();
+        set_slot(&c, Slot::Map, "fable").unwrap();
+        set_slot(&c, Slot::Member, "fable").unwrap();
+        let s = delete_preset(&c, "fable").unwrap();
         assert_eq!(s.slots[&Slot::Chat], DAILY, "对话格退回日常");
         assert!(!s.slots.contains_key(&Slot::Map), "导图格清掉，运行时跟对话");
         assert_eq!(s.slots[&Slot::Member], "qwen", "子代理格照没设时退回推荐的");
         // 「日常」也删了：对话格退回第一个
         let s = delete_preset(&c, DAILY).unwrap();
         assert_eq!(s.slots[&Slot::Chat], s.presets[0].id);
-        assert!(delete_preset(&c, "step").is_ok());
+        assert!(delete_preset(&c, "ember").is_ok());
     }
 }

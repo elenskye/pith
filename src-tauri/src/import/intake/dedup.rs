@@ -64,7 +64,8 @@ pub fn by_ids(c: &Connection, f: &Found, skip: &[i64]) -> Result<Option<i64>, St
     if let Some(i) = &f.isbn {
         // 库里的 ISBN 照原样存（Zotero 导入的旧书常是 10 位），入库这边是 13 位：两种写法都比
         let ten = isbn10_of(i).unwrap_or_else(|| i.clone());
-        let mut st = c.prepare_cached("SELECT id FROM items WHERE deleted_at IS NULL AND isbn IN (?1, ?2) ORDER BY id").map_err(err)?;
+        let mut st = c.prepare_cached("SELECT id FROM items WHERE deleted_at IS NULL AND isbn IN (?1, ?2)
+            AND item_type NOT IN ('bookSection','conferencePaper','dictionaryEntry','encyclopediaArticle') ORDER BY id").map_err(err)?;
         let ids: Vec<i64> = st.query_map(params![i, ten], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
         return Ok(ids.into_iter().find(|i| !skip.contains(i)));
     }

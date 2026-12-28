@@ -344,10 +344,10 @@ fn released_exports_restore_the_chat_prompt_and_default_preset() {
         db::upgrade(&mut old, &db::MIGRATIONS[..schema_version], None).unwrap();
         let prompt = "每个判断都给出处。";
         old.execute(
-            "INSERT INTO roles (uid, name, mark, prompt, model, created_at, updated_at) VALUES ('pith', '旧角色', '研', ?1, 'step', 't', 't')",
+            "INSERT INTO roles (uid, name, mark, prompt, model, created_at, updated_at) VALUES ('pith', '旧角色', '研', ?1, 'ember', 't', 't')",
             [prompt],
         ).unwrap();
-        crate::metadata::put_setting(&old, presets::SLOTS_KEY, Some(r#"{"import":"neon","format":"kimi"}"#)).unwrap();
+        crate::metadata::put_setting(&old, presets::SLOTS_KEY, Some(r#"{"import":"neon","format":"fable"}"#)).unwrap();
         let (_, mut live) = new_lib(&dir.join("data"));
         let studio = Studio::new(dir.join("Studio"));
         let out = dir.join("out");
@@ -362,7 +362,7 @@ fn released_exports_restore_the_chat_prompt_and_default_preset() {
         assert!(columns(&live, "roles").unwrap().is_empty());
         assert_eq!(store::chat_prompt(&live).unwrap(), prompt);
         let slots = presets::load_in(&live).unwrap().slots;
-        assert_eq!((slots[&Slot::Chat].as_str(), slots[&Slot::Import].as_str()), ("step", "neon"));
+        assert_eq!((slots[&Slot::Chat].as_str(), slots[&Slot::Import].as_str()), ("ember", "neon"));
         assert_eq!(slots.len(), Slot::ALL.len() - 2, "「导图」「阅读」空着");
     }
 }
@@ -371,8 +371,23 @@ fn released_exports_restore_the_chat_prompt_and_default_preset() {
 fn export_then_restore_reproduces_every_table() {
     use crate::gateway::presets::{self, Slot};
 
+    use crate::chat::store;
+    use serde_json::json;
+
     let lib = rich_library("tr-roundtrip");
-    for (slot, preset) in [(Slot::Worker, "kimi"), (Slot::Member, "step"), (Slot::Auditor, "qwen")] {
+    let now = "2026-12-05T10:00:00.000Z";
+    let uid = store::create(&lib.c, "旧回答", now).unwrap();
+    store::add_message_id(&lib.c, &uid, "you", &json!({"text":"问"}), now).unwrap();
+    let turns: Vec<_> = ["kimi", "stepfun", "openrouter"].into_iter().map(|provider| json!({
+        "role":"assistant", "parts":[
+            {"type":"reasoning","text":"想","opaque":{"origin":{"provider":provider,"model":"old"},"data":{}}},
+            {"type":"text","text":"旧正文"}
+        ]
+    })).collect();
+    let body = json!({"paragraphs":["旧正文"],"transcript":turns});
+    store::add_message_id(&lib.c, &uid, "pith", &body, now).unwrap();
+    lib.c.execute("UPDATE conversations SET preset = 'step' WHERE uid = ?1", [&uid]).unwrap();
+    for (slot, preset) in [(Slot::Worker, "fable"), (Slot::Member, "ember"), (Slot::Auditor, "qwen")] {
         presets::set_slot(&lib.c, slot, preset).unwrap();
     }
     lib.c.execute_batch(
@@ -407,10 +422,15 @@ fn export_then_restore_reproduces_every_table() {
     for (t, rows) in &before {
         assert_eq!(&after[t].rows, &rows.rows, "{t}");
     }
+    let old = store::get(&live, &uid).unwrap();
+    assert_eq!(old.preset_effective, "ember");
+    assert_eq!(old.messages[1].body, body);
+    let restored: Vec<crate::gateway::Message> = serde_json::from_value(old.messages[1].body["transcript"].clone()).unwrap();
+    assert_eq!(restored.iter().map(|m| m.text()).collect::<Vec<_>>(), ["旧正文"; 3]);
     let slots = presets::load_in(&live).unwrap().slots;
     assert_eq!(
         (slots[&Slot::Worker].as_str(), slots[&Slot::Member].as_str(), slots[&Slot::Auditor].as_str()),
-        ("kimi", "step", "qwen")
+        ("fable", "ember", "qwen")
     );
     exercise(&live);
     // 原件：放回 Studio 的同一个相对位置，只读，内容一样
@@ -911,6 +931,12 @@ fn frozen_fixtures_upgrade_to_latest() {
         apply(&mut live, &paths.studio(), p, None).unwrap();
         assert_eq!(db::user_version(&live).unwrap(), db::latest());
         exercise(&live);
+        use crate::gateway::presets;
+        presets::on_startup(&live);
+        let setup = presets::load_in(&live).unwrap();
+        assert!(setup.preset(presets::DAILY).is_some(), "{name}");
+        let raw = crate::metadata::setting(&live, presets::DEFS_KEY).unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Vec<crate::gateway::catalog::ModelDef>>(&raw).unwrap(), setup.defs, "{name}");
     }
     assert!(seen >= 1, "fixtures/ 里至少要有一份样本库");
 }

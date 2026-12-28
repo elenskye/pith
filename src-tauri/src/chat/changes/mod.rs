@@ -4,7 +4,7 @@
 //!
 //! 权限、花钱的门槛不在这里：`harness::perms` 只那一处查，这里的 [`apply`] 只由它（经 `Env::change_apply`）调。
 
-mod library;
+pub(crate) mod library;
 mod preset;
 
 use std::collections::BTreeSet;
@@ -18,7 +18,7 @@ use crate::edit;
 use crate::harness::perms::{self, Applied, ChangeItem, Plan, Row, Spend};
 
 use crate::import::intake::add::{self, New};
-use library::{coll_alive, field_value, item_head};
+use library::{coll_alive, field_value};
 use preset::{preset_conv, preset_now};
 
 /// 一项改动怎么做（存在卡上的每一项里：卡上显示的和真做的是同一份）
@@ -34,7 +34,7 @@ pub enum Op {
         by: Option<String>,
     },
     /// 作者整组换掉（补全，2.0.0 第 17 期）
-    Creators { item: i64, creators: Vec<edit::CreatorInput>, by: String },
+    Creators { item: i64, creators: Vec<edit::CreatorInput>, by: String, #[serde(default)] previous: Option<Vec<edit::CreatorInput>> },
     TagAdd { item: i64, tag: String },
     TagRemove { item: i64, tag: String },
     /// 新建集合（同一张卡上放进它的几项认它）
@@ -102,7 +102,7 @@ fn text(input: &Value, key: &str) -> String {
 pub fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
     let tool = perms::canonical(tool);
     let p = match tool {
-        t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => library::plan(d, tool, input)?,
+        t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => library::plan(d, tool, input, false)?,
         "chat_preset" => preset::plan(d, input)?,
         _ => return Err(format!("{tool} 不是改库的工具。")),
     };
@@ -113,9 +113,12 @@ pub fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
 
 /// 卡出来以后又改过的那一项（照卡上的「原来的」比现在的；条目进了回收站、集合删了、项目里的文件换了）：不做
 fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, String> {
+    let live = |id: i64| c.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id=?1 AND deleted_at IS NULL)", [id], |r| r.get::<_, bool>(0)).map_err(crate::common::err);
     let now = match op {
+        Op::Field { item, .. } | Op::Creators { item, .. } if !live(*item)? => return Ok(true),
+        Op::Merge { master, other } => return Ok(!live(*master)? || !live(*other)?),
         Op::TagAdd { item: id, .. } | Op::TagRemove { item: id, .. } | Op::CollAdd { item: id, .. } | Op::CollRemove { item: id, .. } | Op::Trash { item: id } => {
-            let gone = item_head(c, *id).map_or(true, |(_, deleted)| deleted);
+            let gone = !live(*id)?;
             let coll_gone = match op {
                 Op::CollAdd { coll: Some(k), .. } | Op::CollRemove { coll: k, .. } => !coll_alive(c, *k)?,
                 _ => false,
@@ -123,13 +126,14 @@ fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, S
             return Ok(gone || coll_gone);
         }
         Op::Field { item: id, field, .. } => field_value(c, *id, field)?,
-        Op::Creators { item: id, .. } => {
+        Op::Creators { item: id, previous, .. } => {
             let now: Vec<edit::CreatorInput> = crate::library::item_get(c, *id)?.creators.into_iter().map(|x| edit::CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
+            if let Some(old) = previous { return Ok(old != &now); }
             crate::import::complete::names(&now)
         }
         Op::Preset { conversation, .. } => Some(preset_now(c, &preset_conv(d, conversation.as_deref())?)?.1),
         // 加文献的由 `add::recheck` 核，一次连结果一起拿
-        Op::Add { .. } | Op::CollCreate { .. } | Op::Merge { .. } => return Ok(false),
+        Op::Add { .. } | Op::CollCreate { .. } => return Ok(false),
     };
     Ok(now.as_deref().map(str::trim) != item.before.as_deref().map(str::trim))
 }
@@ -176,6 +180,7 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
                 i.target = format!("{}（条目 {id}）", i.target);
             }
         }
+        notes.extend(results.iter().filter(|l| l.status == add::ADDED && !l.warnings.is_empty()).map(|l| format!("{}：{}", l.input, l.warnings.join("；"))));
         notes.extend(Some(add::left_text(&results)).filter(|t| !t.is_empty()).map(|t| format!("没加的：\n{t}")));
     } else if chosen.is_empty() {
         return Err(format!("卡上的这几项在卡出来以后又改过，都没做：{}。要改先重新看一遍现在的样子。", skipped.join("、")));

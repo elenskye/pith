@@ -262,7 +262,7 @@ impl Driver {
             assert!(crate::gateway::keys::load(&self.h(), own).is_ok(), "PITH_API_KEY_FILE 里没有 {} 的密钥", own.label());
             // 云端转写要这两把；格子上面已经核过
             let audio = |k: &ApiKey| std::env::var("PITH_SCENES").is_ok_and(|s| s == "cloud") && matches!(k, ApiKey::Openai | ApiKey::Aliyun);
-            for k in [ApiKey::Anthropic, ApiKey::Openai, ApiKey::Deepseek, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Mathpix].into_iter().filter(|k| *k != own && !audio(k)) {
+            for k in [ApiKey::Anthropic, ApiKey::Openai, ApiKey::Deepseek, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Mathpix].into_iter().filter(|k| *k != own && !audio(k)) {
                 if crate::gateway::keys::load(&self.h(), k).is_ok() {
                     bad.push(format!("密钥文件里有 {} 的", k.label()));
                 }

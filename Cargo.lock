@@ -1295,8 +1295,8 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-core"
-version = "1.7.3"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.3#af67966c8b6f81c8bdd79289c598a0d53a1439e9"
+version = "1.7.4"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.4#7646b9e61a4a95fdfd7bb094e0d7012d1f53f7bb"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1313,8 +1313,8 @@ dependencies = [
 
 [[package]]
 name = "engine-excel"
-version = "1.7.3"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.3#af67966c8b6f81c8bdd79289c598a0d53a1439e9"
+version = "1.7.4"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.4#7646b9e61a4a95fdfd7bb094e0d7012d1f53f7bb"
 dependencies = [
  "calamine",
  "encoding_rs",
@@ -1330,8 +1330,8 @@ dependencies = [
 
 [[package]]
 name = "engine-image"
-version = "1.7.3"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.3#af67966c8b6f81c8bdd79289c598a0d53a1439e9"
+version = "1.7.4"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.4#7646b9e61a4a95fdfd7bb094e0d7012d1f53f7bb"
 dependencies = [
  "engine-core",
  "flate2",
@@ -1350,8 +1350,8 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "1.7.3"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.3#af67966c8b6f81c8bdd79289c598a0d53a1439e9"
+version = "1.7.4"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.4#7646b9e61a4a95fdfd7bb094e0d7012d1f53f7bb"
 dependencies = [
  "engine-core",
  "engine-image",
@@ -1374,8 +1374,8 @@ dependencies = [
 
 [[package]]
 name = "engine-ppt"
-version = "1.7.3"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.3#af67966c8b6f81c8bdd79289c598a0d53a1439e9"
+version = "1.7.4"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.4#7646b9e61a4a95fdfd7bb094e0d7012d1f53f7bb"
 dependencies = [
  "engine-core",
  "engine-excel",
@@ -1391,8 +1391,8 @@ dependencies = [
 
 [[package]]
 name = "engine-txt"
-version = "1.7.3"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.3#af67966c8b6f81c8bdd79289c598a0d53a1439e9"
+version = "1.7.4"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.4#7646b9e61a4a95fdfd7bb094e0d7012d1f53f7bb"
 dependencies = [
  "encoding_rs",
  "engine-core",
@@ -1404,8 +1404,8 @@ dependencies = [
 
 [[package]]
 name = "engine-web"
-version = "1.7.3"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.3#af67966c8b6f81c8bdd79289c598a0d53a1439e9"
+version = "1.7.4"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.4#7646b9e61a4a95fdfd7bb094e0d7012d1f53f7bb"
 dependencies = [
  "chardetng",
  "dom_query",
@@ -1423,8 +1423,8 @@ dependencies = [
 
 [[package]]
 name = "engine-word"
-version = "1.7.3"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.3#af67966c8b6f81c8bdd79289c598a0d53a1439e9"
+version = "1.7.4"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.7.4#7646b9e61a4a95fdfd7bb094e0d7012d1f53f7bb"
 dependencies = [
  "engine-core",
  "engine-image",
@@ -1484,7 +1484,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3853,6 +3853,7 @@ dependencies = [
  "encoding_rs",
  "engine-core",
  "engine-excel",
+ "engine-image",
  "engine-pdf",
  "engine-ppt",
  "engine-txt",
@@ -4413,7 +4414,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5475,10 +5476,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6392,7 +6393,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

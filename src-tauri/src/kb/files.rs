@@ -717,7 +717,17 @@ pub fn plant(c: &Connection, studio: &Studio, r: &Read, rel: &str, old: Option<&
 /// 不然等后台读完（`kb::pdf::on_pdf_ready`）
 pub(super) fn pdf_blocks_now(c: &Connection, material: i64, sha: &str) -> Result<(), String> {
     if let Some(blocks) = super::pdf::blocks_of(c, sha, None)? {
-        super::passages::write(c, material, &blocks)?;
+        // 旧段落也是从这份内容切的：一块都不删
+        let same = c
+            .query_row(
+                "SELECT IFNULL(json_extract(k.meta, '$.cut'), ?2) = ?2 FROM kb_files k JOIN kb_materials m ON m.source_kind = ?3 AND m.source_ref = CAST(k.id AS TEXT) WHERE m.id = ?1",
+                params![material, sha, SOURCE],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?
+            .unwrap_or(false);
+        super::passages::write_pdf(c, material, &blocks, same)?;
         super::pdf::settle_kind(c, material, sha)?;
         c.execute(
             "UPDATE kb_files SET meta = json_set(meta, '$.cut', ?2)

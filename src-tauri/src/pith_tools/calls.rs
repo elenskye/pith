@@ -13,7 +13,7 @@ use super::{Client, Origin};
 use crate::text::now_iso;
 
 /// 满了挪成 `.old`，只留这两份
-const MAX: u64 = 1 << 20;
+const MAX: u64 = 8 << 20;
 const REASON: usize = 300;
 
 /// 两份分开：公网上乱撞的请求不挤掉真调用
@@ -34,7 +34,7 @@ fn append(root: &Path, log: Log, row: Value) {
         // 换文件和追加要一起锁住，不然两个进程同时换会盖掉旧的那份
         let lock = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock"))?;
         lock.lock()?;
-        if fs::metadata(&path).is_ok_and(|m| m.len() > MAX) {
+        if fs::metadata(&path).is_ok_and(|m| m.len() >= MAX) {
             fs::rename(&path, dir.join(format!("{name}.old.jsonl")))?;
         }
         OpenOptions::new().create(true).append(true).open(&path)?.write_all(format!("{row}\n").as_bytes())
@@ -113,7 +113,11 @@ mod tests {
         let first: Value = serde_json::from_str(fs::read_to_string(&path).unwrap().trim()).unwrap();
         assert_eq!((&first["family"], &first["from"], &first["ok"]), (&json!("chatgpt"), &json!("local"), &json!(false)));
         assert_eq!(first["reason"].as_str().unwrap().chars().count(), REASON);
-        fs::write(&path, vec![b'\n'; MAX as usize + 1]).unwrap();
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(2 << 20).unwrap();
+        event(&dir, &client, Origin::Cloud, "connected", None);
+        assert!(!dir.join("logs/mcp.old.jsonl").exists());
+        file.set_len(8 << 20).unwrap();
         event(&dir, &client, Origin::Cloud, "connected", None);
         assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 1);
         assert!(dir.join("logs/mcp.old.jsonl").exists());

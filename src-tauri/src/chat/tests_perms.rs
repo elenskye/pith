@@ -817,9 +817,9 @@ fn the_chat_slot_does_not_prevent_switching_this_conversation() {
     assert_eq!((conv.preset.as_deref(), conv.preset_effective.as_str()), (Some("terra"), "terra"));
     // 卡出来以后站主自己在输入框下面换过：照卡上「原来的」比，对不上不做
     let plan = env.change_plan("chat_preset", &json!({ "preset": "研究主力 · Qwen4-Max" })).unwrap();
-    fx.state.with_db(|c| store::set_preset(c, &fx.conv, Some("step"))).unwrap();
+    fx.state.with_db(|c| store::set_preset(c, &fx.conv, Some("ember"))).unwrap();
     assert!(env.change_apply(&plan, &[]).is_err());
-    assert_eq!(fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap().preset.as_deref(), Some("step"));
+    assert_eq!(fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap().preset.as_deref(), Some("ember"));
 }
 
 #[test]

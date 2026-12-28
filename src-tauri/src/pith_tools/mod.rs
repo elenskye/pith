@@ -19,11 +19,15 @@ mod studio;
 #[cfg(test)]
 pub(crate) use studio::source_entry;
 #[cfg(test)]
+mod eval_search;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_annotations;
 #[cfg(test)]
 mod tests_citation;
+#[cfg(test)]
+mod tests_search;
 mod web;
 
 
@@ -337,6 +341,7 @@ pub(crate) struct Ctx<'a> {
     pub(crate) conversation: Option<&'a str>,
     /// 对话那边交进来的（MCP 里没有）
     pub(crate) host: Option<&'a dyn Host>,
+    pub(crate) reader: bool,
     pub(crate) map: Option<&'a crate::maps::ai::Scope<'a>>,
     /// MCP 里这一次调用的取消标记（对话里看 `host`）
     pub(crate) stop: Option<&'a inflight::Running>,
@@ -345,7 +350,7 @@ pub(crate) struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     /// MCP 里的一次调用：没有对话
     pub(crate) fn outside(state: &'a AppState, client: Client, origin: Origin) -> Self {
-        Self { state, client, origin, conversation: None, host: None, map: None, stop: None }
+        Self { state, client, origin, conversation: None, host: None, map: None, reader: false, stop: None }
     }
 
     /// 停的标记：对话里是这一回的，MCP 里是客户端取消的
@@ -538,6 +543,8 @@ enum Failure {
     Stale,
     Invalid(String),
     Missing,
+    /// 找不到，附上最像的几份
+    Alike(String),
     Rejected(String),
     Edited(String),
     Locked(String),
@@ -587,7 +594,7 @@ fn cancelled() -> ToolError {
 /// 照清单核参数、补默认值（对话里由权限管的写工具先过这一步再算计划）
 pub(crate) fn prepare(name: &str, args: &Value, api_model: &str) -> Result<Value, ToolError> {
     let spec = spec(name).ok_or_else(not_found)?;
-    prepared(spec, args, Some(api_model)).map_err(|error| tool_error(spec, error))
+    prepared(spec, args, Some(api_model)).map_err(|error| tool_error(spec, error, false))
 }
 
 fn prepared(spec: &ToolSpec, args: &Value, api_model: Option<&str>) -> Result<Value, Failure> {
@@ -630,7 +637,7 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
             // 等锁、等引擎的工夫取消了的，写之前退出来：报成取消，不报成出错
             handler(&args, ctx).map_err(|e| ctx.go_on().err().unwrap_or(e))
         })
-        .map_err(|error| tool_error(spec, error))
+        .map_err(|error| tool_error(spec, error, ctx.host.is_none()))
 }
 
 /// 出错写成给模型看的字：原因、下一步，排版退回的问题逐条（只看文字的客户端也拿得到）
@@ -659,7 +666,8 @@ fn plain(reason: &str) -> String {
     reason.replace(&*crate::project::home().to_string_lossy(), "~")
 }
 
-fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
+/// `outside`：不在 Pith 自己的对话里（MCP）
+fn tool_error(spec: &ToolSpec, error: Failure, outside: bool) -> ToolError {
     let name = spec.name.as_str();
     {
         let (kind, detail, details) = match error {
@@ -667,6 +675,7 @@ fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
             Failure::Stale => ("stale", None, None),
             Failure::Invalid(detail) => ("invalid_args", Some(detail), None),
             Failure::Missing => ("not_found", None, None),
+            Failure::Alike(near) => ("not_found", Some(near), None),
             Failure::Rejected(reason) => ("rejected", Some(reason), None),
             Failure::Edited(reason) => ("edited", Some(reason), None),
             Failure::Locked(reason) => ("locked", Some(reason), None),
@@ -709,6 +718,10 @@ fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
                     || declared.hint.clone(),
                     |s| format!("{}。{}", s.trim_end_matches('。'), declared.hint),
                 )
+            } else if kind == "not_found" {
+                format!("{}{}", detail.unwrap_or_default(), declared.hint)
+            } else if kind == "rejected" && let Some(hint) = web::outside_hint(name, outside) {
+                hint.into()
             } else {
                 declared.hint.clone()
             },

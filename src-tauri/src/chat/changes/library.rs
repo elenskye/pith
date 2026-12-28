@@ -15,16 +15,16 @@ use crate::import::intake::add;
 use crate::search::DocRef;
 
 /// 算计划，在回滚的事务里试一遍
-pub(super) fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
+pub(crate) fn plan(d: &Doer, tool: &str, input: &Value, cloud: bool) -> Result<Plan, String> {
     let p = match tool {
         "pith_library_complete" => complete_plan(d, input)?,
-        "pith_library_add" => add_plan(d, input)?,
+        "pith_library_add" => add_plan(d, input, cloud)?,
         _ => d.state.with_db(|c| library_plan(c, tool, input))?,
     };
     // 试一遍：真做一次再回滚
     d.state.with_db(|c| {
         let tx = Tx::begin(c)?;
-        run_library(&tx, &ops_of(&p.items)?, &mut Vec::new())?;
+        run_library(&tx, &ops_of(&p.items)?)?;
         drop(tx);
         Ok(())
     })?;
@@ -106,7 +106,7 @@ fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
         let label = if p.field == edit::CREATORS { "作者".to_string() } else { field_label(&p.field) };
         let op = match p.value {
             Proposed::Field(value) => Op::Field { item: p.item, field: p.field, value, by: Some(p.by) },
-            Proposed::Creators(creators) => Op::Creators { item: p.item, creators, by: p.by },
+            Proposed::Creators(creators) => Op::Creators { item: p.item, creators, by: p.by, previous: None },
         };
         let n = items.len();
         items.push(change(n, target, &label, p.before, p.after, &op));
@@ -120,15 +120,21 @@ fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
 }
 
 /// 加文献（`import::intake::add`）：当场查好（联网在库锁外），要建的每篇一个勾，建不了的带着原因放在 `rest`
-fn add_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
+fn add_plan(d: &Doer, input: &Value, cloud: bool) -> Result<Plan, String> {
     let ids: Vec<String> = input["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-    if ids.is_empty() || ids.len() > add::MAX_IDS {
-        return Err(format!("ids 要写 1 到 {} 个编号或网址。", add::MAX_IDS));
+    let records = input["records"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut rows = Vec::new();
+    for r in records {
+        if d.cancel.load(std::sync::atomic::Ordering::SeqCst) { return Err(add::STOPPED.into()); }
+        rows.extend(add::expand(r).into_iter().map(|g| (r, g)));
+    }
+    if !(1..=add::MAX_IDS).contains(&(ids.len() + rows.len())) {
+        return Err("ids 和 records 展开后合计要有 1 到 10 条。".into());
     }
     let settings = d.state.with_db(|c| crate::metadata::settings_get(c))?;
-    if settings.enabled != Some(true) {
-        return Err("联网补全没打开，查不了：请站主在「设置 › 文献库」里打开「联网补全」。".into());
-    }
+    let offline = settings.enabled != Some(true);
+    let disabled = "联网补全没打开，查不了：请站主在「设置 › 文献库」里打开「联网补全」。";
+    if offline && rows.is_empty() { return Err(disabled.into()); }
     let http = crate::import::intake::http_for(d.state, &mut None);
     let openalex = crate::AppOpenAlex::of(d.state);
     let own = std::cell::OnceCell::new();
@@ -141,7 +147,23 @@ fn add_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
     };
     let net = add::Net { http: http.as_ref(), openalex: Some(&openalex), email: settings.email.as_deref(), page: &page, cancel: d.cancel };
     let allow = input["allow_duplicate"].as_bool().unwrap_or(false);
-    let (news, rest) = add::find(d.state, &ids, allow, who(d), &net, &mut crate::metadata::net::Pacer::default())?;
+    let (mut news, mut rest) = if offline {
+        (Vec::new(), ids.iter().enumerate().map(|(n, input)| add::Line { n, input: input.clone(), status: "offline".into(), note: disabled.into(), ..Default::default() }).collect())
+    } else {
+        add::find(d.state, &ids, allow, who(d), &net, &mut crate::metadata::net::Pacer::default())?
+    };
+    for (index, (r, parsed)) in rows.into_iter().enumerate() {
+        if d.cancel.load(std::sync::atomic::Ordering::SeqCst) { return Err(add::STOPPED.into()); }
+        let n = ids.len() + index;
+        let mut new = add::New { n, input: text(r, "title"), kind: "record".into(), found: Default::default(), urls: Vec::new(), allow_duplicate: allow, by: who(d).into(), original: None, warnings: Vec::new() };
+        if let Err(e) = parsed.and_then(|g| new.record(&d.state.studio(), cloud, r, g)) {
+            rest.push(add::Line { n, input: new.input, warnings: new.warnings, status: "invalid".into(), note: format!("第 {} 条：{e}", n + 1), ..Default::default() });
+        } else if let Some(hit) = d.state.with_db(|c| add::check_record(c, &new, &news))? {
+            rest.push(hit);
+        } else {
+            news.push(new);
+        }
+    }
     let items = news
         .into_iter()
         .enumerate()
@@ -165,14 +187,34 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
     match tool {
         "pith_library_update" => {
             let changes = input["changes"].as_array().filter(|a| !a.is_empty()).ok_or("changes 要写至少一项。")?;
-            for ch in changes.iter().take(50) {
+            if changes.len() > 50 { return Err("changes 最多 50 项。".into()); }
+            let mut groups = BTreeSet::new();
+            for (index, ch) in changes.iter().enumerate() {
+                let n = index + 1;
                 let id = ch["id"].as_i64().ok_or("changes 每项要有条目号 id。")?;
                 let field = text(ch, "field");
                 if field.is_empty() {
                     return Err(format!("条目 {id} 那一项没写 field。"));
                 }
-                let value = ch["value"].as_str().unwrap_or("").trim().to_string();
                 let t = live_item(c, id)?;
+                if field == "creators" {
+                    if !groups.insert(id) { return Err(format!("第 {n} 项重复替换条目 {id} 的作者。")); }
+                    let d = crate::library::item_get(c, id)?;
+                    let ty = changes.iter().rev().find(|x| x["id"] == id && text(x, "field") == "itemType")
+                        .and_then(|x| x["value"].as_str()).map(str::trim).unwrap_or(&d.item_type);
+                    let creators = add::creators(&ch["creators"], ty).map_err(|e| format!("第 {n} 项：{e}"))?;
+                    let old: Vec<_> = d.creators.into_iter().map(|x| edit::CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
+                    if creators != old {
+                        let before = add::names(&old);
+                        let mut after = add::names(&creators);
+                        if before == after && let Some(name) = &mut after {
+                            name.push_str("（改分栏）");
+                        }
+                        push(t, "作者", before, after, Op::Creators { item: id, creators, by: "agent".into(), previous: Some(old) });
+                    }
+                    continue;
+                }
+                let value = ch["value"].as_str().ok_or_else(|| format!("第 {n} 项缺少字符串 value。"))?.trim().to_string();
                 let before = field_value(c, id, &field)?;
                 let after = Some(value.clone()).filter(|v| !v.is_empty());
                 if before.as_deref().map(str::trim) == after.as_deref() {
@@ -276,26 +318,64 @@ pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) ->
     // 等锁和核旧值期间都可能点停。
     let adding = perms::canonical(&plan.tool) == "pith_library_add";
     let stopped = || if d.cancel.load(std::sync::atomic::Ordering::SeqCst) { Err(add::STOPPED.to_string()) } else { Ok(()) };
-    let ((fresh, refs, got), kept) = crate::undoable_kept(d.state, &label, who, |c| {
+    let studio = d.state.studio();
+    let mut placed = Vec::new();
+    let result = crate::undoable_kept(d.state, &label, who, |c| {
         if d.caller.is_none() && !crate::chat::perms::change_enabled(c, perms::canonical(&plan.tool))? {
             return Err(perms::disabled(&plan.tool));
         }
         let (fresh, refs, got) = write_tx(c, |c| {
             stopped()?;
             // 写之前核：写了以后会撞上这一批自己的
-            let (fresh, mut got) = if adding {
+            let (mut fresh, mut got) = if adding {
                 let news: Vec<&add::New> = ops.iter().filter_map(|o| if let Op::Add { add } = o { Some(&**add) } else { None }).collect();
                 add::recheck(c, plan, &news)?
             } else {
                 (super::fresh(d, c, chosen, ops)?, Vec::new())
             };
-            let live: Vec<Op> = ops.iter().zip(&fresh).filter(|(_, f)| **f).map(|(o, _)| o.clone()).collect();
-            stopped()?;
-            let refs = if live.is_empty() { Vec::new() } else { run_library(c, &live, &mut got)? };
+            let mut refs = Vec::new();
+            for (op, keep) in ops.iter().zip(&mut fresh) {
+                if !*keep { continue; }
+                stopped()?;
+                let Op::Add { add } = op else { continue };
+                let Some(file) = &add.original else {
+                    let (item, more) = add::put(c, add)?;
+                    got.push(add.line(Some(item)));
+                    refs.extend(more);
+                    continue;
+                };
+                let tx = Tx::begin(c)?;
+                let (item, more) = add::put(&tx, add)?;
+                let attached = crate::pith_tools::library::original(&studio, &file.file, file.cloud).and_then(|path| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let (staged, ext) = edit::attachment_stage_checked(&tx, &studio, &path, &name, Some(&file.sha))?;
+                    edit::attachment_add_stored(&tx, &studio, Some(item), staged, &ext, &name, &name)
+                });
+                match attached {
+                    Ok((_, attached, saved)) => {
+                        placed.push(saved);
+                        tx.commit()?;
+                        refs.extend(more);
+                        refs.extend(attached);
+                        got.push(add.line(Some(item)));
+                    }
+                    Err(note) => {
+                        *keep = false;
+                        got.push(add::Line { status: "invalid".into(), note, ..add.line(None) });
+                    }
+                }
+            }
+            if !adding {
+                let live: Vec<Op> = ops.iter().zip(&fresh).filter(|(_, f)| **f).map(|(o, _)| o.clone()).collect();
+                refs.extend(run_library(c, &live)?);
+            }
             stopped()?;
             Ok((fresh, refs, got))
         })?;
         Ok(((fresh, refs.clone(), got), refs))
+    });
+    let ((fresh, refs, got), kept) = result.inspect_err(|_| {
+        for file in placed { file.undo(&studio); }
     })?;
     let undo = match kept {
         Some((step, bytes)) => json!({ "kind": "library", "step": step, "changeset": zotero_import::util::hex(&bytes), "refs": refs_json(&refs), "stableIds": true }),
@@ -347,8 +427,8 @@ fn refs_of(v: &Value) -> Vec<DocRef> {
         .collect()
 }
 
-/// 文献库的几项（在调用方的事务里）：交回要更新索引的文档；新加的文献各一条结果，放进 `got`
-fn run_library(c: &Connection, ops: &[Op], got: &mut Vec<add::Line>) -> Result<Vec<DocRef>, String> {
+/// 文献库的几项（在调用方的事务里）：交回要更新索引的文档。加文献只在试写时走这里，不复制文件
+fn run_library(c: &Connection, ops: &[Op]) -> Result<Vec<DocRef>, String> {
     let mut created: Option<i64> = None;
     let mut refs = Vec::new();
     for op in ops {
@@ -357,9 +437,18 @@ fn run_library(c: &Connection, ops: &[Op], got: &mut Vec<add::Line>) -> Result<V
                 let by = by.as_deref().map(crate::import::complete::by_of).unwrap_or_else(|| edit::By::of(edit::By::MODEL, Some("agent")));
                 refs.extend(edit::items_set_field_by(c, &[*item], field, value.trim(), &by)?)
             }
-            Op::Creators { item, creators, by } => {
+            Op::Creators { item, creators, by, .. } => {
+                // 卡上可能只勾了作者，按实际要生效的类型再核一次。
+                let source = if by == "agent" {
+                    let ty = ops.iter().rev().find_map(|op| match op {
+                        Op::Field { item: i, field, value, .. } if i == item && field == "itemType" => Some(value.clone()),
+                        _ => None,
+                    }).or(field_value(c, *item, "itemType")?).unwrap_or_default();
+                    add::validate_creators(creators, &ty)?;
+                    edit::By::of(edit::By::MODEL, Some("agent"))
+                } else { crate::import::complete::by_of(by) };
                 let patch = edit::ItemPatch { creators: Some(creators.clone()), ..Default::default() };
-                refs.extend(edit::item_update_by(c, *item, &patch, &crate::import::complete::by_of(by))?)
+                refs.extend(edit::item_update_by(c, *item, &patch, &source)?)
             }
             Op::TagAdd { item, tag } => refs.extend(edit::tags_add(c, &[Target::item(*item)], tag)?),
             Op::TagRemove { item, tag } => refs.extend(edit::tags_remove(c, &[Target::item(*item)], tag)?),
@@ -375,11 +464,7 @@ fn run_library(c: &Connection, ops: &[Op], got: &mut Vec<add::Line>) -> Result<V
             }
             Op::Merge { master, other } => refs.extend(edit::items_merge(c, *master, &[*other])?),
             Op::Trash { item } => refs.extend(edit::trash(c, &[Target::item(*item)])?),
-            Op::Add { add } => {
-                let (item, more) = add::put(c, add)?;
-                got.push(add.line(Some(item)));
-                refs.extend(more);
-            }
+            Op::Add { add } => refs.extend(add::put(c, add)?.1),
             _ => return Err("卡上的这一项不是文献库的改动。".into()),
         }
     }

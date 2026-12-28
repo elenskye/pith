@@ -287,6 +287,7 @@ document.body.append(
   h("main", { class: "stage" }, stage.el),
   h("aside", { class: "side" },
     h("div", { class: "head" }, h("h1", {}, spec.title), again),
+    spec.scene ? h("p", { class: "scene" }, spec.scene) : false,
     h("p", { class: "goal" }, spec.goal),
     guide,
     machine,

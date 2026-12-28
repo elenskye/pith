@@ -24,11 +24,11 @@ icon: bookmark
 
 ## 入库
 
-挑中的用 `pith_library_add` 按 DOI、arXiv 号、ISBN 或网址加进文献库，一次最多 10 条。
+挑中的用 `pith_library_add` 按 DOI、arXiv 号、ISBN 或网址加进文献库，一次最多 10 条。新闻、博客、网站页面通常不加，站主点名或论文正式引用时照加。`pith_web_fetch` 读过就在 `Sources/` 留了快照，引用写 `[W12]`。
 
 - `exists` 是库里已有，用它给的条目号。`duplicate` 是题名和年份撞上了：先看那几条是不是同一篇，确实不是才带 `allow_duplicate`。
-- `not_found` 先核对编号，不换个编号硬试。没有编号的中文文献请站主自己导入（知网能导出 BibTeX、RIS）。
-- 加完核对题名、作者、年份是不是你要的那篇。
+- `not_found` 先核对编号，不换个编号硬试。没有编号的（古籍、老书、多数中文期刊）照书名页、知网或馆藏目录逐项核对，用同一件工具的 `records` 交：题录或 BibTeX / RIS，写明照什么核实的，手上有扫描件就带上 `file`。先 `dry_run` 看一遍再加。核不实的不加。
+- 加完核对题名、作者、年份是不是你要的那篇；作者错了用 `pith_library_update` 的 `creators` 整组改对。
 - 要成组就用 `pith_library_collect` 放进一个集合。
 
 没给你这件工具：列出编号，请站主贴进 Pith 的文献库。

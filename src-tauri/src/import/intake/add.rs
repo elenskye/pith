@@ -8,10 +8,12 @@
 //! 文献库「新建 › 按编号添加」也走这里（[`by_hand`]）：不上卡，查好就建。
 //! 不做「入库前」备份：⌘Z 已经兜住；而且每个 pith-mcp 进程都会备一次，把 App 自己留的那几份挤掉。
 
+mod records;
+pub use records::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::merge::merge_into;
@@ -59,6 +61,10 @@ pub struct New {
     pub allow_duplicate: bool,
     /// 谁加的：「对话」或调用方的显示名
     pub by: String,
+    #[serde(default)]
+    pub original: Option<Original>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// 逐条的结果
@@ -73,23 +79,30 @@ pub struct Line {
     pub authors: Option<String>,
     pub year: Option<i64>,
     pub note: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// 题名年份撞上的已有条目
     pub candidates: Vec<i64>,
     /// 和这一批里的第几个是同一篇
     pub same_as: Option<usize>,
     /// 因为库里有、这一批里有才没建的：写之前照它再核一遍
     pub key: Option<Key>,
+    pub preview: Option<serde_json::Value>,
 }
 
 /// 拿来比重的
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Key {
+    sha: Option<String>,
+    record_doi: Option<String>,
+    section_authors: Option<String>,
     /// （种类, 小写的号）：给的和查到的题录里的都算，arXiv 发的 DOI 算成 arXiv 号
     ids: Vec<(String, String)>,
     /// 归一过的（[`url_key`]）
     urls: Vec<String>,
-    /// 题名、年份；`allow_duplicate` 时不比，是空的
+    /// 放行只针对库内，同批仍比原件和题名年份。
+    allow_duplicate: bool,
     title: Option<(String, Option<i64>)>,
 }
 
@@ -99,31 +112,51 @@ impl Key {
         let doi = f.doi.iter().chain(&looked).map(|d| arxiv_of_doi(d).map_or_else(|| ("doi", d.clone()), |a| ("arxiv", a)));
         let all = doi.chain(f.arxiv.iter().map(|a| ("arxiv", a.clone()))).chain(f.isbn.iter().map(|i| ("isbn", i.clone())));
         Key {
+            sha: None,
+            record_doi: f.record.as_ref().and(f.doi.as_ref()).map(|d| d.to_lowercase()),
+            section_authors: f.record.as_ref().filter(|g| section(&g.item_type)).and_then(|g| names(&g.creators)),
             ids: all.map(|(k, id)| (k.to_string(), id.to_lowercase())).collect(),
             urls: urls.iter().filter_map(|u| url_key(u)).collect(),
-            title: dup_key(f).filter(|_| !allow_duplicate),
+            title: dup_key(f),
+            allow_duplicate,
         }
     }
 
     /// 同一篇：编号或网址一样
     fn same(&self, o: &Key) -> bool {
-        self.ids.iter().any(|x| o.ids.contains(x)) || self.urls.iter().any(|u| o.urls.contains(u))
+        (self.sha.is_some() && self.sha == o.sha) || self.ids.iter().any(|x| o.ids.contains(x)) || self.urls.iter().any(|u| o.urls.contains(u))
     }
 
     /// 题名、年份一样
     fn alike(&self, o: &Key) -> bool {
+        if self.section_authors.as_ref().zip(o.section_authors.as_ref()).is_some_and(|(a, b)| a != b) { return false; }
         matches!((&self.title, &o.title), (Some((a, Some(x))), Some((b, Some(y)))) if x == y && text::title_norm(a) == text::title_norm(b))
+    }
+
+    // 核实题录有明确 DOI 时，共用网址、原件、书号或题名年份都不能盖过 DOI 冲突。
+    fn conflicts(&self, c: &Connection, id: i64) -> Result<bool, String> {
+        let Some(doi) = &self.record_doi else { return Ok(false) };
+        let other: Option<String> = c.query_row("SELECT doi FROM items WHERE id=?1", [id], |r| r.get(0)).map_err(err)?;
+        Ok(other.is_some_and(|d| !d.is_empty() && !doi.eq_ignore_ascii_case(&d)))
     }
 
     /// 库里已有同一篇（不在回收站）
     fn known(&self, c: &Connection) -> Result<Option<i64>, String> {
         for (kind, id) in &self.ids {
             let one = |k: &str| (k == kind).then(|| id.clone());
-            if let Some(i) = by_ids(c, &Found { doi: one("doi"), arxiv: one("arxiv"), isbn: one("isbn"), ..Default::default() }, &[])? {
-                return Ok(Some(i));
+            let f = Found { doi: one("doi"), arxiv: one("arxiv"), isbn: one("isbn"), ..Default::default() };
+            let mut skip = Vec::new();
+            while let Some(i) = by_ids(c, &f, &skip)? {
+                if !self.conflicts(c, i)? { return Ok(Some(i)); }
+                skip.push(i);
             }
         }
-        by_url(c, &self.urls, &[])
+        let mut skip = Vec::new();
+        while let Some(i) = by_url(c, &self.urls, &skip)? {
+            if !self.conflicts(c, i)? { return Ok(Some(i)); }
+            skip.push(i);
+        }
+        Ok(None)
     }
 }
 
@@ -165,7 +198,7 @@ pub(super) fn identify(input: &str) -> Result<(String, Found, Vec<String>), Stri
         return Err(format!("是空的。{ONLY}"));
     }
     if crate::import::formats::detect_format("", t).is_some() {
-        return Err(format!("不收 BibTeX、RIS 原文。{ONLY}"));
+        return Err(format!("BibTeX、RIS 原文请写进 records。{ONLY}"));
     }
     let pieces = pieces(t);
     let alone = pieces.len() == 1;
@@ -220,6 +253,16 @@ fn by_arxiv(f: &mut Found) -> bool {
 fn held(c: &Connection, l: &Line) -> Result<Option<Line>, String> {
     let Some(key) = &l.key else { return Ok(None) };
     let l = Line { item: None, candidates: Vec::new(), same_as: None, ..l.clone() };
+    if !key.allow_duplicate && let Some(sha) = &key.sha
+        && let Some((att, item)) = c.query_row(
+            "SELECT a.id, a.item_id FROM attachments a LEFT JOIN items i ON a.item_id=i.id LEFT JOIN notes n ON a.note_id=n.id
+             WHERE n.deleted_at IS NULL AND a.sha256=?1 AND a.deleted_at IS NULL AND i.deleted_at IS NULL
+               AND (?2 IS NULL OR i.doi IS NULL OR lower(i.doi)=?2) ORDER BY a.item_id IS NULL, a.id LIMIT 1",
+            rusqlite::params![sha, key.record_doi], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))).optional().map_err(err)?
+    {
+        let owner = item.map_or_else(|| "独立附件".into(), |id| format!("条目 {id}"));
+        return Ok(Some(Line { status: EXISTS.into(), item, note: format!("原件内容与{owner}的附件 {att} 一样。"), ..l }));
+    }
     if let Some(id) = key.known(c)? {
         let d = crate::library::item_get(c, id)?;
         let cs: Vec<CreatorInput> = d.creators.into_iter().map(|x| CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
@@ -227,8 +270,18 @@ fn held(c: &Connection, l: &Line) -> Result<Option<Line>, String> {
         let title = d.title.unwrap_or_default();
         return Ok(Some(Line { status: EXISTS.into(), item: Some(id), note: format!("已经在库里：《{}》（条目 {id}）。", text::short(&title, 60)), title: Some(title), authors: who(&cs), year, ..l }));
     }
+    if key.allow_duplicate { return Ok(None); }
     let Some((title, year)) = &key.title else { return Ok(None) };
-    let dups = title_dups(c, title, *year)?;
+    let mut dups = Vec::new();
+    for id in title_dups(c, title, *year)? {
+        if key.conflicts(c, id)? { continue; }
+        if let Some(authors) = &key.section_authors {
+            let cs: Vec<_> = crate::library::item_get(c, id)?.creators.into_iter()
+                .map(|x| CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
+            if names(&cs).is_some_and(|other| other != *authors) { continue; }
+        }
+        dups.push(id);
+    }
     let with = dups.iter().map(i64::to_string).collect::<Vec<_>>().join("、");
     Ok((!dups.is_empty()).then(|| Line { status: DUPLICATE.into(), note: format!("题名、年份和条目 {with} 一样，没有加；{ALLOW}"), candidates: dups, ..l }))
 }
@@ -307,7 +360,7 @@ fn webpage(p: &PageMeta) -> Option<Got> {
     let mut fields = BTreeMap::from([("title".to_string(), p.title.clone()?), ("url".to_string(), p.url.clone())]);
     fields.insert("accessDate".into(), text::local_day(&text::now_iso()));
     // 发布时间常带时分，只留到日
-    let day = p.published.as_deref().map(|d| d.get(..10).filter(|x| x.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })).unwrap_or(d).to_string());
+    let day = p.publication_date();
     // 网站的 lang 常是模板里没改的「en」：题名是中日韩文字的以题名为准
     let lang = crate::text::detect_lang(p.title.as_deref()?).filter(|l| *l != "en" && !p.lang.as_deref().is_some_and(|x| x.to_lowercase().starts_with(l))).map(String::from).or_else(|| p.lang.clone());
     for (k, v) in [("date", &day), ("websiteTitle", &p.site), ("language", &lang)] {
@@ -320,32 +373,68 @@ fn webpage(p: &PageMeta) -> Option<Got> {
 
 /// 网页的署名 → 作者（机构、中文名整个放一栏）
 fn authors_of(byline: &str) -> Vec<CreatorInput> {
-    let mut s = byline.trim();
-    for p in ["By ", "by ", "BY ", "作者：", "作者:", "记者：", "记者 "] {
-        s = s.strip_prefix(p).unwrap_or(s).trim();
-    }
-    if s.contains("://") || s.chars().count() > 200 {
-        return Vec::new();
-    }
-    // 「Doe, Jane」是一个人
-    if let Some((a, b)) = s.split_once(',')
-        && s.is_ascii()
-        && [a, b].iter().all(|x| !x.trim().is_empty() && !x.trim().contains([' ', ',', ';']))
-    {
-        return vec![creator_of(s)];
-    }
-    let mut names: Vec<String> = Vec::new();
-    for x in s.replace(" and ", ";").replace(" & ", ";").split([';', '；', '、', '，', ',', '|']).map(str::trim).filter(|x| x.chars().any(char::is_alphabetic)) {
-        match names.last_mut() {
-            // 「King, Jr.」的后缀留给前一个人
-            Some(last) if net::is_suffix(x) => last.push_str(&format!(", {x}")),
-            _ => names.push(x.into()),
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:(?:(?:written\s+by|by|author(?:\(s\)|s)?|记者|作者)\s*[:：]|(?:written\s+by|by|作者|author|记者|dr\.?|prof\.?)\s+|文\s*[/／])\s*)+").unwrap());
+    static DEGREE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:,?\s*\b(?:ph\.?d|m\.?d|m\.?sc|mba)\.?)+$").unwrap());
+    static AND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s+and\s+|&").unwrap());
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:(?:senior|contributing|editorial|staff|guest|site)\s+)*(?:authors?|staff|admin(?:istrator)?|team|editors?|contributors?|writers?|记者|作者|编辑部)$").unwrap());
+    if byline.contains("://") || byline.chars().count() > 500 { return Vec::new(); }
+    let mut out = Vec::new();
+    let literal = |s: &str| CreatorInput { role: "author".into(), family: None, given: None, literal: Some(s.into()) };
+    let org = |s: &str| crate::import::complete::org_like(s) || s.split_whitespace().any(|w| matches!(w.to_ascii_lowercase().as_str(), "centers" | "bank" | "fund"));
+    for group in byline.split([';', '；', '、', '，', '|']) {
+        let group = PREFIX.replace(group.trim(), "");
+        let group = group.split(" - ").next().unwrap_or_default().trim();
+        // 先看连接词前的机构标志，避免把「人名 & 机构」也吞成一个机构。
+        let first = AND.split(group).next().unwrap_or_default().trim();
+        if org(first) || group.rsplit_once('&').is_some_and(|(_, tail)| tail.trim().eq_ignore_ascii_case("company")) {
+            out.push(literal(group));
+            continue;
+        }
+        for part in AND.split(group) {
+            let part = PREFIX.replace(part.trim(), "");
+            let words: Vec<_> = part.split_whitespace().collect();
+            if words.len() > 1 && words.iter().all(|w| (2..=4).contains(&w.chars().count()) && w.chars().all(|c| ('一'..='鿿').contains(&c))) {
+                out.extend(words.into_iter().map(literal));
+                continue;
+            }
+            let part = if part.ends_with(", Md.") { std::borrow::Cow::Borrowed(part.as_ref()) } else { DEGREE.replace(&part, "") };
+            let mut names: Vec<(&str, Option<&str>)> = Vec::new();
+            for x in part.split(',').map(str::trim).filter(|x| x.chars().any(char::is_alphabetic) && !LABEL.is_match(x)) {
+                if let Some(last) = names.last_mut() && (net::is_suffix(x) || x == "IV") {
+                    last.1 = Some(x);
+                } else {
+                    names.push((x, None));
+                }
+            }
+            let reversed;
+            if let [(a, None), (b, suffix)] = &names[..] && (!a.contains(' ') || (a.split_whitespace().count() == 2 && !b.contains(' ')))
+                && [a, b].iter().all(|x| text::detect_lang(x).is_none_or(|l| l == "en") && !org(x))
+            {
+                reversed = format!("{a}, {b}");
+                names = vec![(&reversed, *suffix)];
+            }
+            for (x, suffix) in names {
+                let uncertain = x.split_whitespace().count() > 5 || x.chars().any(|c| !c.is_alphabetic() && !" .,-'’".contains(c));
+                let mut author = if uncertain || org(x) { literal(x) } else { creator_of(x) };
+                if !x.contains(',') && let (Some(g), Some(f)) = (&mut author.given, &mut author.family) {
+                    while let Some((given, particle)) = g.rsplit_once(' ')
+                        && matches!(particle, "van" | "von" | "de" | "del" | "der" | "den" | "della" | "la" | "le" | "du" | "di" | "da")
+                    {
+                        *f = format!("{particle} {f}");
+                        *g = given.trim_end().into();
+                    }
+                }
+                if let Some(s) = suffix {
+                    if let Some(g) = &mut author.given { g.push_str(&format!(", {s}")); }
+                    else { author = literal(&format!("{x}, {s}")); }
+                }
+                out.push(author);
+            }
         }
     }
-    names
-        .iter()
-        .map(|x| if crate::import::complete::org_like(x) { CreatorInput { role: "author".into(), family: None, given: None, literal: Some(x.clone()) } } else { creator_of(x) })
-        .collect()
+    out
 }
 
 /// 前三位作者的姓（卡上、逐条结果里）
@@ -363,14 +452,25 @@ impl New {
     /// 卡上题名旁边的：作者、年份
     pub fn head(&self) -> String {
         let l = self.line(None);
-        let head: Vec<String> = l.authors.into_iter().chain(l.year.map(|y| y.to_string())).collect();
+        let mut head: Vec<String> = l.authors.into_iter().chain(l.year.map(|y| y.to_string())).collect();
+        if let Some(file) = &self.original {
+            head.push(file.file.clone());
+        }
         if head.is_empty() { text::short(&self.input, 80) } else { head.join(" · ") }
     }
 
     /// 这一条的结果：建成了的（`item`），或还没建、站主没勾的
     pub fn line(&self, item: Option<i64>) -> Line {
         let (status, note) = if item.is_some() { (ADDED, "加进来了。") } else { (UNCHECKED, "站主没勾，没有加。") };
-        Line { status: status.into(), item, note: note.into(), ..line_of(self.n, &self.input, &self.found, &self.urls, self.allow_duplicate) }
+        let mut l = Line { status: status.into(), item, note: note.into(), ..line_of(self.n, &self.input, &self.found, &self.urls, self.allow_duplicate) };
+        if self.found.record.is_some() {
+            l.warnings.clone_from(&self.warnings);
+            if let Some(k) = &mut l.key {
+                k.sha = self.original.as_ref().map(|o| o.sha.clone());
+            }
+            if let (Some(p), Some(file)) = (&mut l.preview, &self.original) { p["file"] = file.file.clone().into(); }
+        }
+        l
     }
 }
 
@@ -380,8 +480,18 @@ fn line_of(n: usize, input: &str, f: &Found, urls: &[String], allow_duplicate: b
         n,
         input: input.into(),
         title: dup_key(f).map(|(t, _)| t),
-        authors: f.lookup.as_ref().and_then(|g| who(&g.creators)),
+        authors: f.record.as_ref().and_then(|g| names(&g.creators)).or_else(|| f.lookup.as_ref().and_then(|g| who(&g.creators))),
         year: year_of(f),
+        preview: f.record.as_ref().or(f.lookup.as_ref()).map(|g| {
+            let group: Vec<_> = g.creators.iter().map(|p| {
+                let mut v = serde_json::json!({"role":p.role});
+                for (k, s) in [("name", &p.literal), ("family", &p.family), ("given", &p.given)] {
+                    if let Some(x) = s { v[k] = x.clone().into(); }
+                }
+                v
+            }).collect();
+            serde_json::json!({"type": g.item_type, "title": g.fields.get("title"), "creators": group, "date": g.fields.get("date"), "file": null})
+        }),
         key: Some(Key::of(f, urls, allow_duplicate)),
         ..Default::default()
     }
@@ -440,7 +550,7 @@ pub fn find(state: &AppState, ids: &[String], allow_duplicate: bool, by: &str, n
         };
         match line {
             Some(l) => lines.push(l),
-            None => news.push(New { n, input: input.clone(), kind, found, urls, allow_duplicate, by: by.into() }),
+            None => news.push(New { n, input: input.clone(), kind, found, urls, allow_duplicate, by: by.into(), original: None, warnings: Vec::new() }),
         }
     }
     stopped()?;
@@ -453,6 +563,7 @@ pub fn put(c: &Connection, a: &New) -> Result<(i64, Vec<DocRef>), String> {
     let meta = serde_json::json!({ "tool": "pith_library_add", "by": a.by, "via": a.kind, "input": a.input });
     let item = create(c, &a.kind, &a.found, &meta, &stamp)?;
     let mut refs = merge_into(c, item, &a.found, false, None)?;
+    super::add_tags(c, item, &a.found.tags)?;
     if let Some(oa) = &a.found.openalex {
         crate::metadata::openalex::save(c, item, oa, &stamp)?;
     }
@@ -560,17 +671,57 @@ pub fn outcome(plan: &Plan, mut lines: Vec<Line>) -> Vec<Line> {
         l.note = format!("和这一批里的「{}」{alike}，{end}；这一项没有另外加。", twin.input);
         if l.status == DUPLICATE {
             l.candidates = twin.item.into_iter().collect();
-            l.note.push_str(ALLOW);
         } else {
             // 同一篇的几行，题录也用同一份
             let status = if twin.item.is_some() { EXISTS.into() } else { twin.status.clone() };
-            *l = Line { n: l.n, input: std::mem::take(&mut l.input), note: std::mem::take(&mut l.note), same_as: l.same_as, status, ..twin.clone() };
+            *l = Line { n: l.n, input: std::mem::take(&mut l.input), note: std::mem::take(&mut l.note), warnings: std::mem::take(&mut l.warnings), same_as: l.same_as, status, preview: l.preview.take().or_else(|| twin.preview.clone()), ..twin.clone() };
         }
     }
+    for l in &mut lines { l.note.push_str(&l.warnings.join("；")); }
     lines
 }
 
 /// 没加的那几条写成给模型看的字（没有是空的）
 pub fn left_text(lines: &[Line]) -> String {
     lines.iter().filter(|l| l.status != ADDED).map(|l| format!("- {}：{}", l.input, l.note)).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_byline_distinguishes_labels_people_and_organizations() {
+        for label in ["Senior Contributing Authors", "Staff", "Admin", "Editorial Team", "By Staff", "https://example.org"] {
+            assert!(authors_of(label).is_empty(), "{label}");
+        }
+        let authors = authors_of("Author(s): Kevin Lane Keller; Written by Dr. Jane Doe, PhD and Smith, John & World Health Organization、作者：张三、文/李四");
+        assert_eq!(names(&authors).unwrap(), "Keller, Kevin Lane; Doe, Jane; Smith, John; World Health Organization; 张三; 李四");
+        assert_eq!(authors[3].literal.as_deref(), Some("World Health Organization"));
+        assert_eq!(authors[4].literal.as_deref(), Some("张三"));
+        assert_eq!(names(&authors_of("By Anne Reed, Tom Lee")).unwrap(), "Reed, Anne; Lee, Tom");
+        assert_eq!(authors_of("A. B. (Guest)")[0].literal.as_deref(), Some("A. B. (Guest)"));
+    }
+
+    #[test]
+    fn web_dates_have_no_zero_month_or_day() {
+        for (raw, expected) in [("2024-00-00", "2024"), ("2024-00-00 2024", "2024"), ("2024-03-00", "2024-03"), ("2024-03-15T05:00", "2024-03-15"), ("March 2024", "March 2024")] {
+            let p = PageMeta { title: Some("Test".into()), published: Some(raw.into()), ..Default::default() };
+            assert_eq!(webpage(&p).unwrap().fields["date"], expected);
+        }
+    }
+
+    #[test]
+    fn web_names_preserve_organizations_suffixes_and_particles() {
+        for org in ["Department of Health and Human Services", "Centers for Disease Control and Prevention", "University of California, Berkeley", "Pew Research Center, Inc.", "World Bank", "McKinsey & Company"] {
+            let a = authors_of(org);
+            assert_eq!(a.len(), 1, "{org}");
+            assert_eq!(a[0].literal.as_deref(), Some(org));
+        }
+        for (raw, expected) in [("Smith, John, Jr.", "Smith, John, Jr."), ("John Smith, IV","Smith, John, IV"), ("Vincent van Gogh","van Gogh, Vincent"),
+            ("van Gogh, Vincent","van Gogh, Vincent"), ("Charles de Gaulle","de Gaulle, Charles"), ("García Márquez, Gabriel","García Márquez, Gabriel"),
+            ("张三 李四 王五","张三; 李四; 王五"), ("作者 张三","张三"), ("Author Jane Doe","Doe, Jane"), ("Jane Doe - Reuters","Doe, Jane"), ("Rahman, Md.","Rahman, Md.")] {
+            assert_eq!(names(&authors_of(raw)).as_deref(), Some(expected), "{raw}");
+        }
+    }
 }

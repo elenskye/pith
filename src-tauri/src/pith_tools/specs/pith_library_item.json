@@ -28,6 +28,26 @@
         "items": {
           "type": "string"
         }
+      },
+      "creators": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "role": {
+              "type": "string"
+            },
+            "family": {
+              "type": "string"
+            },
+            "given": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        }
       }
     },
     "required": [

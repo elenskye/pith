@@ -78,3 +78,11 @@ test("a card shown again after closing Word keeps what was checked; a fresh card
   // 记下的对不上任何一项：照全勾
   assert.deepEqual(initialChecked({ ...card, checked: ["9"] }), ["1", "2", "3"]);
 });
+
+test("作者组保留机构里的顿号、署名先后和清空前的整组", () => {
+  const before = "甲、乙联合会; Kirby, E. D.";
+  const after = "Kirby, E. D.; 甲、乙联合会";
+  assert.deepEqual(diffParts(before, after, "作者"), [{ text: before, kind: "del" }, { text: after, kind: "add" }]);
+  assert.deepEqual(diffParts(before, null, "作者"), [{ text: before, kind: "del" }]);
+  assert.deepEqual(diffParts("甲、乙", "乙、甲", "作者"), [{ text: "甲、乙", kind: "del" }, { text: "乙、甲", kind: "add" }]);
+});

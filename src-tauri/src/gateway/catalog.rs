@@ -1,10 +1,10 @@
 //! 模型清单和价格。
 //!
 //! - 模型是站主在「设置 › 模型预设」里填的（`ModelDef`，存在设置 `model.defs`）；第一次打开时 Pith 先填好推荐的几个
-//!   （`recommended`，2026-12-01 对着官方文档核过）。别处不直接选模型，只选预设（`presets`）。
+//!   （`recommended`，2026-12-28 对着官方文档核过）。别处不直接选模型，只选预设（`presets`）。
 //! - 一个模型：哪个接口、接口里的名字、显示名、最大输入（上下文）、最大输出（思考算在里面）、思考（一直想 / 能关 / 不想）和认的强度、
 //!   能不能看图、价格（入 / 出 / 缓存读，每百万 token；可以再填一档「超过多少 token 整条换价」）。
-//! - 币种：中国的几家（DeepSeek、阿里云、阶跃星辰）按人民币填，别的按美元；账本和月上限都是美元，人民币按设置里的汇率
+//! - 币种：中国的几家（DeepSeek、阿里云）按人民币填，别的按美元；账本和月上限都是美元，人民币按设置里的汇率
 //!   （`model.cny_per_usd`，默认 `CNY_PER_USD`）折算。缓存写不用填：Anthropic、OpenAI 按输入的 1.25 倍，别家和输入一样。
 //! - 登记：设置里的模型启动时、改了以后登记成 `&'static ModelSpec`（同样的内容不再造一份，活到 App 退出），
 //!   推荐的模型总能按 id 找到（测试、删掉以后账本里的旧名字也查得到价）。
@@ -263,30 +263,26 @@ fn def(provider: Provider, api: &str, label: &str, context: u64, max_output: u32
     }
 }
 
-/// Pith 推荐的模型（站主定的几个，2026-12-01 对着各家官方文档核的上限和价）。
+/// Pith 推荐的模型（站主定的几个，2026-12-28 对着各家官方文档核的上限和价）。
 /// 中国的几家是中国站的人民币价
 pub fn recommended() -> Vec<ModelDef> {
     use Provider::*;
     use Thinking::*;
     vec![
-        // 极低成本，快速问答；偏英文。思考关不掉，默认 max；超过 20 万 token 的请求整条换价
-        ModelDef { above: Some(Tier { tokens: 200_000, input: 0.30, output: 1.50, cache_read: 0.012 }), ..def(Meta, "muse-ember-1.0", "Muse Ember", 1_048_576, 524_288, Always, &["minimal", "low", "medium", "high", "xhigh", "max"], "max", true, (0.10, 0.50, 0.004)) },
+        // 极低成本，快速问答；偏英文。思考关不掉，默认 max；1.1 起没有长文本加价
+        def(Meta, "muse-ember-1.1", "Muse Ember 1.1", 1_048_576, 524_288, Always, &["minimal", "low", "medium", "high", "xhigh", "max"], "max", true, (0.07, 0.35, 0.002)),
         // 性价比高，偏英文。最大输入 922,000；超过 27.2 万 token 整条换价
         ModelDef { above: Some(Tier { tokens: 272_000, input: 2.0, output: 7.50, cache_read: 0.10 }), ..def(Openai, "gpt-6.1-terra", "GPT-6.1 Terra", 922_000, 128_000, Switch, &["low", "medium", "high", "xhigh", "max"], "medium", true, (1.0, 5.0, 0.05)) },
-        // 常驻。接口名 deepseek-flash 现在是 V4.1-Flash-1017；高峰价（北京时间工作日 9–12 点、14–18 点），别的时间半价
-        def(Deepseek, "deepseek-flash", "DeepSeek V4.1 Flash", 1_048_576, 393_216, Switch, &["low", "high", "max"], "high", false, (2.0, 8.0, 0.04)),
+        // 常驻。接口名 deepseek-flash 现在是 V4.1-Flash-1214，能看图；高峰价（北京时间工作日 9–12 点、14–18 点），别的时间半价
+        def(Deepseek, "deepseek-flash", "DeepSeek V4.1 Flash", 1_048_576, 393_216, Switch, &["low", "high", "max"], "high", true, (2.0, 8.0, 0.04)),
         // 研究主力，中文强。思考能关（enable_thinking）；开着时最大输入 983,616；缓存读打一折以下
         def(Aliyun, "qwen4-max", "Qwen4-Max", 983_616, 131_072, Switch, &["low", "high", "xhigh"], "high", true, (10.0, 30.0, 0.5)),
-        def(Stepfun, "step-5", "Step-5", 1_000_000, 65_536, Always, &["low", "medium", "high", "xhigh", "max"], "medium", true, (7.0, 20.0, 0.70)),
-        // 1M 窗口没有长文本加价；只有隐式缓存
-        def(Google, "gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_048_576, 65_536, Always, &["low", "medium", "high", "xhigh"], "high", true, (1.50, 7.50, 0.075)),
+        // 1M 窗口没有长文本加价；只有隐式缓存。思考关不掉，minimal 最浅
+        def(Google, "gemini-helium", "Gemini Helium", 1_048_576, 65_536, Always, &["minimal", "low", "medium", "high", "xhigh"], "high", true, (1.50, 7.50, 0.075)),
         def(Google, "gemini-4-neon", "Gemini 4 Neon", 1_048_576, 65_536, Always, &["low", "medium", "high", "xhigh"], "high", true, (3.0, 15.0, 0.15)),
         def(Anthropic, "claude-fable-5-2", "Claude Fable 5.2", 1_000_000, 128_000, Always, &["low", "medium", "high", "xhigh", "max"], "high", true, (8.0, 40.0, 0.20)),
         // Flash 级里最聪明、最快；思考能关（disabled）；提示超过 10 万 token 整条按五倍价
         ModelDef { above: Some(Tier { tokens: 100_000, input: 0.50, output: 2.50, cache_read: 0.05 }), off: Some("disabled".into()), ..def(Anthropic, "claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000, 128_000, Switch, &["low", "medium", "high", "xhigh", "max"], "medium", true, (0.10, 0.50, 0.01)) },
-        // 长文阅读最强；走 Kimi 自己的中国站。思考关不掉、强度只有三档；官方最多能输出 1,048,576（和输入共用窗口），
-        // 先填 262,144：输出 ¥68 / 百万，填满一次最坏要 $2.5，月上限会挡得太早
-        def(Kimi, "kimi-k3.1-pro", "Kimi K3.1 Pro", 1_048_576, 262_144, Always, &["low", "high", "max"], "max", true, (13.0, 68.0, 1.3)),
     ]
 }
 
@@ -462,7 +458,7 @@ mod tests {
         let flash = model("deepseek/deepseek-flash").unwrap();
         assert_eq!((flash.settle(true, Some("max")).effort, flash.settle(false, Some("max")).effort), (Some("max"), None));
         // 关不掉的照开；认不得的回到默认
-        let ember = model("meta/muse-ember-1.0").unwrap();
+        let ember = model("meta/muse-ember-1.1").unwrap();
         assert_eq!(ember.settle(false, Some("low")).effort, Some("low"));
         assert_eq!(ember.settle(true, Some("bogus")).effort, Some("max"));
         // 拒答回退只给 Fable、Opus、Sonnet
@@ -471,13 +467,13 @@ mod tests {
 
     #[test]
     fn yuan_prices_turn_into_dollars() {
-        let step = make(&recommended().into_iter().find(|d| d.api_model == "step-5").unwrap(), 7.0);
-        assert!((step.price.base.input - 1.0).abs() < 1e-9 && (step.price.base.output - 20.0 / 7.0).abs() < 1e-9);
-        assert!((step.price.base.cache_read - 0.1).abs() < 1e-9);
+        let qwen = make(&recommended().into_iter().find(|d| d.api_model == "qwen4-max").unwrap(), 7.0);
+        assert!((qwen.price.base.input - 10.0 / 7.0).abs() < 1e-9 && (qwen.price.base.output - 30.0 / 7.0).abs() < 1e-9);
+        assert!((qwen.price.base.cache_read - 0.5 / 7.0).abs() < 1e-9);
         // 缓存写：Anthropic、OpenAI 1.25 倍，别家和输入一样
         let fable = make(&recommended().into_iter().find(|d| d.provider == Provider::Anthropic).unwrap(), 7.0);
         assert!((fable.price.base.cache_write - 10.0).abs() < 1e-9);
-        assert!((step.price.base.cache_write - step.price.base.input).abs() < 1e-9);
+        assert!((qwen.price.base.cache_write - qwen.price.base.input).abs() < 1e-9);
     }
 
     #[test]
@@ -493,7 +489,8 @@ mod tests {
 
     #[test]
     fn cost_counts_cache_and_long_prompt_tiers() {
-        let ember = model("meta/muse-ember-1.0").unwrap().price;
+        let ember = ModelDef { above: Some(Tier { tokens: 200_000, input: 0.30, output: 1.50, cache_read: 0.012 }), input: 0.10, output: 0.50, cache_read: 0.004, ..recommended().remove(0) };
+        let ember = make(&ember, 7.0).price;
         let t = Tokens { input: 100_000, output: 10_000, cache_read: 50_000, cache_write: 0 };
         assert!((ember.usd(&t) - (0.01 + 0.005 + 0.0002)).abs() < 1e-9);
         // 超过 20 万 token 整条换高一档
@@ -515,16 +512,16 @@ mod tests {
     fn names_from_the_ledger_find_their_price() {
         assert_eq!(by_api_name(None, "gemini-4-neon").unwrap().id, "google/gemini-4-neon");
         assert_eq!(by_api_name(None, "claude-fable-5-2@default").unwrap().id, "anthropic/claude-fable-5-2");
-        assert_eq!(by_api_name(None, "gemini-4-hydrogen-20261112").unwrap().api_model, "gemini-4-hydrogen");
+        assert_eq!(by_api_name(None, "gemini-helium-20261112").unwrap().api_model, "gemini-helium");
         assert!(by_api_name(None, "something-else").is_none());
     }
 
     #[test]
     fn registering_replaces_the_list_but_seeds_stay_findable() {
         // 只在这个测试里换：别的测试照旧找得到推荐的
-        let mine = ModelDef { provider: Provider::Openrouter, api_model: "test/only-here".into(), label: "只在这里".into(), ..recommended().remove(0) };
+        let mine = ModelDef { provider: Provider::Openai, api_model: "test/only-here".into(), label: "只在这里".into(), ..recommended().remove(0) };
         let one = make(&mine, CNY_PER_USD);
-        assert_eq!((one.id, one.provider, one.fallback), ("openrouter/test/only-here", Provider::Openrouter, false));
+        assert_eq!((one.id, one.provider, one.fallback), ("openai/test/only-here", Provider::Openai, false));
         assert!(model("deepseek/deepseek-flash").is_some());
     }
 }

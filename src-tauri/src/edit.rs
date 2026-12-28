@@ -391,7 +391,12 @@ pub fn attachment_add_as(c: &Connection, studio: &Studio, item: Option<i64>, pat
 
 /// 算哈希、定扩展名（库里已有同样内容的照它的）、复制进 `Library/` 的临时文件。交给 `attachment_add_stored` 挂上
 pub fn attachment_stage(c: &Connection, studio: &Studio, path: &Path, name: &str) -> Result<(originals::Staged, String), String> {
+    attachment_stage_checked(c, studio, path, name, None)
+}
+
+pub fn attachment_stage_checked(c: &Connection, studio: &Studio, path: &Path, name: &str, expected: Option<&str>) -> Result<(originals::Staged, String), String> {
     let (sha, _) = zotero_import::util::hash_file(path).map_err(|e| format!("读不了这个文件：{e}"))?;
+    if expected.is_some_and(|s| s != sha) { return Err("原件已改变，请重新核实。".into()); }
     let known: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&sha], |r| r.get(0)).optional().map_err(err)?;
     let ext = known.unwrap_or_else(|| store::ext_for(Some(name), None));
     Ok((originals::stage(studio, path, &sha)?, ext))

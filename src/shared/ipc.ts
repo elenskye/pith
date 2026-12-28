@@ -711,9 +711,9 @@ export type LocalStatus = {
 
 // ---------- 接口、模型预设和用量（1.3.4 起预设制，src-tauri/src/gateway/） ----------
 
-/** 九个接口。中国的几家（aliyun、stepfun、kimi、deepseek）走中国站、按人民币计价 */
-export type ModelProvider = "anthropic" | "openai" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "deepseek" | "openrouter";
-export type ApiKeyWhich = "anthropic" | "deepseek" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "openrouter" | "parallel" | "qianfan" | "openalex" | "tavily";
+/** 六个接口。中国的几家（aliyun、deepseek）走中国站、按人民币计价 */
+export type ModelProvider = "anthropic" | "openai" | "google" | "meta" | "aliyun" | "deepseek";
+export type ApiKeyWhich = "anthropic" | "deepseek" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "parallel" | "qianfan" | "openalex" | "tavily";
 /** always 一直想（只能调强度）；switch 能关；never 不想 */
 export type ModelThinking = "always" | "switch" | "never";
 export type ModelCurrency = "usd" | "cny";
@@ -722,7 +722,7 @@ export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "ma
 /** 站主填的一个模型（价格按 currency：每百万 token） */
 export type ModelDef = {
   provider: ModelProvider;
-  /** 接口里的名字（deepseek-flash、qwen4-max；OpenRouter 写 厂家/模型） */
+  /** 接口里的名字（deepseek-flash、qwen4-max） */
   apiModel: string;
   /** 显示名；空着用接口里的名字 */
   label: string;
@@ -1241,7 +1241,7 @@ export const api = {
   mapSourceCandidates: () => invoke<MapSource[]>("map_source_candidates", {}),
   mapSourceWhere: (key: string) => invoke<{ material: string; text: string | null; title: string; unit: number | null; translation: string | null } | null>("map_source_where", { key }),
   mapSourceSearch: (sources: string[], query: string, limit?: number) => invoke<MapHit[]>("map_source_search", { sources, query, limit }),
-  mapRefs: (handles: string[]) => invoke<Record<string, string>>("map_refs", { handles }),
+  mapRefs: (handles: string[], sources: string[] = []) => invoke<Record<string, string>>("map_refs", { handles, sources }),
   mapAiOpen: (session: string, map: string, sheetId: string) => invoke<null>("map_ai_open", { session, map, sheetId }),
   /** sheet 从 0 起；init 给了就是初始化（后端拼那一句），不然发 text */
   mapAiSend: (session: string, map: string, sheet: number, sheetId: string, text: string | null, init?: { kind: MapAiKind; scope: string }) =>

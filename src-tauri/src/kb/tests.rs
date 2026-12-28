@@ -292,7 +292,7 @@ fn a_map_with_only_the_translation_keeps_the_translation() {
     assert!(f.hits.iter().all(|h| h.passage.material_id == zh_m && h.pair.iter().all(|p| p.material_id == zh_m)), "{:?}", f.hits.iter().map(|h| (h.passage.material_id, h.pair.len())).collect::<Vec<_>>());
     // 导图挂原文的找（界面拉进主题、MCP 的 pith_map_search 都走它）：编号是译本的
     let key = state
-        .with_db(|c| Ok(crate::maps::sources::candidates(c)?.into_iter().find(|x| crate::graph::source_nodes(c, &[zh_m]).unwrap().values().any(|k| *k == x.key)).unwrap().key))
+        .with_db(|c| Ok(crate::maps::sources::candidates(c)?.into_iter().find(|x| crate::graph::source_nodes(c).unwrap().get(&zh_m) == Some(&x.key)).unwrap().key))
         .unwrap();
     let found = crate::maps::sources::search(&state, &local, &[key], q, 6).unwrap();
     assert!(!found.hits.is_empty());
@@ -742,3 +742,73 @@ fn page_range_units_are_not_repeated_in_locations() {
     assert_eq!(retrieve::locator(&q), "Leaders · 第 7 页");
 }
 
+
+#[test]
+fn an_empty_section_never_borrows_the_next_body() {
+    let c = memory_db();
+    let m = store::material_add(&c, &note("章节", ""), NOW).unwrap();
+    let block = |role: &str, unit: &str, text: &str| passages::Block { role: role.into(), unit_key: unit.into(), text: text.into(), ..Default::default() };
+    passages::write(&c, m.id, &[
+        block("heading", "3", "3.2 收入确认"),
+        block("heading", "3", "3.3 成本计量"),
+        block("body", "3", "设备折旧。"),
+        block("heading", "3", "3.4 税率"),
+        block("body", "4", "附录。"),
+    ]).unwrap();
+    let db = Mutex::new(c);
+    let search = |q| retrieve::search(&db, &off(), q, 3).unwrap().hits;
+    assert!(search("3.2 收入确认").is_empty());
+    assert!(search("3.4 税率").is_empty());
+    assert_eq!(search("3.3 成本计量")[0].passage.text, "设备折旧。");
+}
+
+#[test]
+fn stale_and_matter_vectors_never_count_as_indexed() {
+    let c = memory_db();
+    let m = store::material_add(&c, &note("记录", "# 风速\n\n阵风。\n\n# 潮位\n\n涨潮。\n\n# 备注\n\n晴天。"), NOW).unwrap();
+    let bodies: Vec<_> = passages::all(&c, m.id).unwrap().into_iter().filter(|p| p.role == "body").collect();
+    let db = Mutex::new(c);
+    let local = mock();
+    let fill = || index::index_all(&db, &local, &AtomicBool::new(false), &|_,_| {}).unwrap();
+    assert_eq!(fill(), 3);
+    let search = || retrieve::search(&db, &local, "阵风", 3).unwrap();
+    assert!(search().note.is_none());
+    {
+        let c = db.lock().unwrap();
+        c.execute("UPDATE passages SET role='matter' WHERE id=?1", [bodies[1].id]).unwrap();
+        c.execute("UPDATE passages SET text='多云。' WHERE id=?1", [bodies[2].id]).unwrap();
+    }
+    assert!(search().note.unwrap().contains("1 / 2"));
+    {
+        let c = db.lock().unwrap();
+        let changed = passages::all(&c, m.id).unwrap().into_iter().map(|p| (p.id, p.role, p.text)).collect::<Vec<_>>();
+        index::update(&c, &changed, &[]).unwrap();
+        assert_eq!(c.query_row("SELECT passage_id FROM search.kb_vecs", [], |r| r.get::<_,i64>(0)).unwrap(), bodies[0].id);
+        assert_eq!(c.query_row("SELECT count(*) FROM search.kb_vecs", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+    }
+    assert_eq!(fill(), 1);
+    assert!(search().note.is_none());
+}
+
+#[test]
+fn outside_search_shares_one_deadline_and_falls_back_to_words() {
+    use std::time::{Duration, Instant};
+    let c = memory_db();
+    store::material_add(&c, &note("记录", "# 调试\n\n重排失败测试 潮汐记录。\n\n# 其他\n\n无关段落。"), NOW).unwrap();
+    let db = Mutex::new(c);
+    let local = mock();
+    index::index_all(&db, &local, &AtomicBool::new(false), &|_,_| {}).unwrap();
+    let find = |q, end| retrieve::search_until(&db, &local, q, 5, None, Some(end)).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let good = find("潮汐记录", end);
+    assert!(good.reranked && good.mode == "semantic" && good.note.is_none());
+    let late = find("潮汐记录", Instant::now());
+    assert!(late.mode == "keyword" && !late.reranked && late.note.unwrap().contains("只按词"));
+    assert!(late.hits.len() == 1 && late.hits[0].via == "keyword");
+    // 向量赶上了、重排没赶上：照向量排，不丢掉
+    let half = find("重排失败测试", end);
+    assert!(half.mode == "semantic" && !half.reranked && half.note.unwrap().contains("向量的相似度"));
+    let inside = retrieve::search(&db, &local, "重排失败测试", 5).unwrap();
+    assert_eq!(inside.mode, "semantic");
+    assert!(inside.note.unwrap().contains("向量的相似度"));
+}

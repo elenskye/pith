@@ -145,7 +145,7 @@ pub fn paged_chunks(text: &str) -> Vec<NewBlock> {
 
 /// 存一页、切块；同一个网址同样的内容已经有了就返回那一页
 pub fn save(c: &Connection, p: &NewPage, conversation: Option<&str>) -> Result<i64, String> {
-    if let Some(id) = c.query_row("SELECT id FROM web_pages WHERE final_url = ?1 AND sha256 = ?2 ORDER BY id LIMIT 1", params![p.final_url, p.sha256], |r| r.get::<_, i64>(0)).optional().map_err(err)? {
+    if let Some(id) = existing(c, p)? {
         return Ok(id);
     }
     let conv: Option<i64> = match conversation {
@@ -183,8 +183,38 @@ fn page_row(r: &rusqlite::Row) -> rusqlite::Result<Page> {
 const PAGE: &str = "SELECT id, url, final_url, title, sha256, ext, kind, fetched_at, rendered, listing, path, size FROM web_pages";
 
 /// 同一个网址、同样内容的那一页已经存过了（存原件之前先看一眼，不重复放进 Studio）
-pub fn existing(c: &Connection, final_url: &str, sha256: &str) -> Result<Option<i64>, String> {
-    c.query_row("SELECT id FROM web_pages WHERE final_url = ?1 AND sha256 = ?2 ORDER BY id LIMIT 1", params![final_url, sha256], |r| r.get(0)).optional().map_err(err)
+pub fn existing(c: &Connection, p: &NewPage) -> Result<Option<i64>, String> {
+    if p.kind == "search" || p.url.starts_with("search://") || p.final_url.starts_with("search://") {
+        return c.query_row("SELECT id FROM web_pages WHERE final_url=?1 AND sha256=?2 AND kind=?3 ORDER BY id LIMIT 1",
+            params![p.final_url, p.sha256, p.kind], |r| r.get(0)).optional().map_err(err);
+    }
+    let key = crate::address::url_key(p.final_url);
+    // 主机名写在网址里的才逐条比
+    let host = tauri::Url::parse(p.final_url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_default();
+    let mut st = c.prepare("SELECT id, final_url FROM web_pages WHERE kind=?1 AND (?3 OR sha256=?4) AND url NOT LIKE 'search://%' AND instr(lower(final_url), ?2) > 0 ORDER BY id").map_err(err)?;
+    // 网页原文会带动态内容；下载文件即使文字相同，图表和批注也可能变了。
+    let page = !matches!(p.kind, "pdf" | "docx" | "xlsx" | "csv" | "text");
+    let mut rows = st.query(params![p.kind, host, page, p.sha256]).map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let url: String = row.get(1).map_err(err)?;
+        if url != p.final_url && (key.is_none() || crate::address::url_key(&url) != key) { continue; }
+        let id = row.get(0).map_err(err)?;
+        if blocks(c, id)?.iter().map(|b| (&b.text, b.page)).eq(p.blocks.iter().map(|b| (&b.text, b.page))) {
+            // 上次没画出图、这次有了：是新的一份
+            if !p.images.is_empty() && !c.query_row("SELECT EXISTS (SELECT 1 FROM web_images WHERE page_id = ?1)", [id], |r| r.get::<_, bool>(0)).map_err(err)? { continue; }
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// 认回旧的那一页时，段落的键跟这次抓到的走：网页里找到的字照键对回 `W` 编号
+pub fn refresh_keys(c: &Connection, id: i64, new: &[NewBlock]) -> Result<(), String> {
+    let mut st = c.prepare("UPDATE web_blocks SET key = ?3 WHERE page_id = ?1 AND seq = ?2 AND ?3 IS NOT NULL AND key IS NOT ?3").map_err(err)?;
+    for (seq, b) in new.iter().enumerate() {
+        st.execute(params![id, seq as i64, b.key]).map_err(err)?;
+    }
+    Ok(())
 }
 
 /// 图挪了地方、认回来了：记新位置

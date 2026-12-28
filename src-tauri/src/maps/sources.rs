@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use super::ojson::Json;
-use crate::graph::{self, source_key};
+use crate::graph;
 use crate::kb::Db;
 use crate::kb::retrieve;
 use crate::local::LocalModels;
@@ -19,6 +19,30 @@ pub struct Candidate {
     pub title: String,
     /// library / sources
     pub group: &'static str,
+}
+
+/// 挂着的 key → 现在那个点的 key。以前挂的快照后来并进了别的点、或者进了文献库，照它自己的编号认回来
+fn now_of(mats: &BTreeMap<i64, graph::Material>, keys: &[String]) -> HashMap<String, String> {
+    let want: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+    let mut out = HashMap::new();
+    for m in mats.values() {
+        let own = m.own_key();
+        if want.contains(own.as_str()) { out.entry(own).or_insert_with(|| m.key()); }
+    }
+    for m in mats.values() {
+        let key = m.key();
+        if want.contains(key.as_str()) { out.insert(key.clone(), key); }
+    }
+    out
+}
+
+/// 现在那个点的 key → 导图上写的那个（先认写得一模一样的）
+fn written_as(now: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut pairs: Vec<_> = now.iter().collect();
+    pairs.sort_by_key(|(old, new)| (old != new, old.as_str()));
+    let mut out = HashMap::new();
+    for (old, new) in pairs { out.entry(new.clone()).or_insert_with(|| old.clone()); }
+    out
 }
 
 /// 能挂的：原文层里每个点一项（文献库条目一项，不管它有几份材料）
@@ -38,7 +62,7 @@ pub fn candidates(c: &Connection) -> Result<Vec<Candidate>, String> {
         if m.item.is_none() && !files.contains(&id) {
             continue;
         }
-        let key = source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid);
+        let key = m.key();
         let (title, group) = match &m.item {
             Some((_, _, t)) => (t.clone(), "library"),
             None => (m.title.clone(), "sources"),
@@ -57,10 +81,11 @@ pub fn titles(c: &Connection, keys: &[String]) -> Result<Vec<(String, String)>, 
         return Ok(Vec::new());
     }
     let all = candidates(c)?;
+    let now = now_of(&graph::materials(c)?, keys);
     Ok(keys
         .iter()
         .map(|k| {
-            let title = all.iter().find(|c| &c.key == k).map_or_else(|| k.clone(), |c| c.title.clone());
+            let title = all.iter().find(|c| &c.key == now.get(k).unwrap_or(k)).map_or_else(|| k.clone(), |c| c.title.clone());
             (k.clone(), title)
         })
         .collect())
@@ -68,16 +93,15 @@ pub fn titles(c: &Connection, keys: &[String]) -> Result<Vec<(String, String)>, 
 
 /// 挂的这几本 → 它们的材料 id
 pub(crate) fn scope(c: &Connection, keys: &[String]) -> Result<Vec<i64>, String> {
-    let want: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
-    Ok(graph::materials(c)?
-        .into_iter()
-        .filter(|(_, m)| {
-            want.contains(
-                source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid).as_str(),
-            )
-        })
-        .map(|(id, _)| id)
-        .collect())
+    Ok(scope_in(&graph::materials(c)?, keys))
+}
+
+/// 点开读的那一份排第一
+fn scope_in(mats: &BTreeMap<i64, graph::Material>, keys: &[String]) -> Vec<i64> {
+    let now: BTreeSet<String> = now_of(mats, keys).into_values().collect();
+    let mut ids: Vec<i64> = mats.iter().filter(|(_, m)| now.contains(&m.key())).map(|(id, _)| *id).collect();
+    ids.sort_by_key(|id| (!mats[id].is_reader(*id), *id));
+    ids
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -113,7 +137,8 @@ pub fn search(
             ..Default::default()
         });
     }
-    let (ids, mats) = db.with(|c| Ok((scope(c, keys)?, graph::materials(c)?)))?;
+    let mats = db.with(graph::materials)?;
+    let ids = scope_in(&mats, keys);
     if ids.is_empty() {
         return Ok(Found {
             note: Some("挂上的原文还没进原文层。".into()),
@@ -121,10 +146,9 @@ pub fn search(
         });
     }
     let found = retrieve::search_in(db, local, query, limit.clamp(1, 30), Some(&ids))?;
+    let written = written_as(&now_of(&mats, keys));
     let key_of = |material: i64| {
-        mats.get(&material)
-            .map(|m| source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid))
-            .unwrap_or_default()
+        mats.get(&material).map(|m| m.key()).map(|k| written.get(&k).cloned().unwrap_or(k)).unwrap_or_default()
     };
     let hits = found
         .hits
@@ -160,24 +184,18 @@ pub fn topic_refs(content: &str) -> Vec<String> {
     out
 }
 
-/// 原文编号 → 它属于的原文点（key）；找不到的不在里面
-pub fn refs(c: &Connection, handles: &[String]) -> Result<HashMap<String, String>, String> {
+/// 原文编号 → 它属于的原文点（key，画布上挂着的照画布上的写法）；找不到的不在里面
+pub fn refs(c: &Connection, handles: &[String], attached: &[String]) -> Result<HashMap<String, String>, String> {
     let set: BTreeSet<String> = handles
         .iter()
         .filter(|h| super::tree::is_ref(h))
         .cloned()
         .collect();
     let mats = graph::materials(c)?;
+    let written = written_as(&now_of(&mats, attached));
     Ok(graph::cited_materials(c, &set)?
         .into_iter()
-        .filter_map(|(h, m)| {
-            mats.get(&m).map(|m| {
-                (
-                    h,
-                    source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid),
-                )
-            })
-        })
+        .filter_map(|(h, m)| mats.get(&m).map(|m| m.key()).map(|k| (h, written.get(&k).cloned().unwrap_or(k))))
         .collect())
 }
 
@@ -258,6 +276,7 @@ pub fn map_source_search(
 pub fn map_refs(
     state: tauri::State<crate::AppState>,
     handles: Vec<String>,
+    sources: Option<Vec<String>>,
 ) -> Result<HashMap<String, String>, String> {
-    state.with_db(|c| refs(c, &handles))
+    state.with_db(|c| refs(c, &handles, &sources.unwrap_or_default()))
 }

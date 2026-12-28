@@ -1,10 +1,10 @@
 //! 脉（3.2.0）：全局一张网，所有客户端共用的长期记忆。派生的，每次现算，不存。
 //!
-//! - **七种点**：笔记（`Notes/` 的一篇）、原文（原文层的材料：文献库条目一个点，`Sources/` 的网页、文件各一个点）、
+//! - **七种点**：笔记（`Notes/` 的一篇）、原文（原文层的材料：文献库条目一个点，`Sources/` 的网页按地址归并、文件各一个点）、
 //!   报告（`Reports/<名>/` 一个文件夹一个点）、对话（`Chats/` 的一份）、思维导图（`Maps/` 顶层一项一个点，文件或文件夹）、演示（`Decks/<名>/` 一个文件夹一个点）、
 //!   实验（`WonderLab/<名>/` 一个文件夹一个点）。
 //! - **线由程序算**（`studio_index` 存在 `search.studio_links` 里的原始写法，加 `item_openalex` 记下的参考文献，这里解析成点）：
-//!   `link` 双链 `[[…]]`（编号、文件名、带路径的写法）；`cite` 原文编号（正文里的 `[P123]`、`[W12]`，笔记、对话头部的 `sources`，导图主题的 `pith.refs`）；
+//!   `link` 双链 `[[…]]`（编号、文件名、带路径的写法）；`cite` 网址、论文标识和原文编号（正文里的 `[P123]`、`[W12]`，笔记、对话头部的 `sources`，导图主题的 `pith.refs`）；
 //!   实验的出处照种类归进 `cite`、`link`；快照笔记到实验是 `link`，按头部的编号认，改了名不断；
 //!   `wrote` 对话写出的笔记（对话头部的 `notes`）；`paper` 论文间引用（文献库条目经 OpenAlex 记下的 `referenced_works`，两头都在脉上时连 A → B，不为库外论文造点）。
 //! - **大小** = 编辑次数 + 被引用次数（别的点连过来的条数，同一个点只算一次）；对话不变大小（固定 1）。
@@ -14,6 +14,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
+
+mod sources;
+use sources::{Sources, sources};
+pub(crate) use sources::unlinked;
 
 use crate::Studio;
 use crate::common::err;
@@ -56,6 +60,8 @@ pub struct Edge {
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    #[serde(skip)]
+    pub(crate) chapters: HashMap<(String, String), BTreeSet<String>>,
 }
 
 impl Graph {
@@ -236,6 +242,10 @@ impl<'a> Names<'a> {
         self.by_name.get(&there).and_then(|hits| hits.first()).or(version.then_some(now)).copied()
     }
 
+    pub(crate) fn filenames(&self, target: &str) -> &[&'a str] {
+        self.by_name.get(target.strip_suffix(".md").unwrap_or(target)).map(Vec::as_slice).unwrap_or_default()
+    }
+
     pub(crate) fn wiki(&self, target: &str) -> Option<&'a str> {
         let target = target.split('#').next().unwrap_or(target).trim();
         if let Some(p) = self.by_folder.get(target.trim_end_matches('/')) {
@@ -258,6 +268,18 @@ impl<'a> Names<'a> {
 }
 
 pub(crate) struct Material {
+    actual: String,
+    reader: i64,
+    readable: bool,
+    page: Option<i64>,
+    search: bool,
+    original: String,
+    final_url: String,
+    url: String,
+    doi: String,
+    archive: String,
+    extra: String,
+    // 归并后的材料编号，供导图等按 source_key 查点。
     pub(crate) uid: String,
     pub(crate) title: String,
     pub(crate) created: String,
@@ -267,14 +289,27 @@ pub(crate) struct Material {
 /// 原文层的材料（id → 材料），带它属于的文献库条目（id、uid、题名）。条目在回收站里的不给（恢复后回来）；
 /// 永久删掉的附件留下的材料（`attachment_gone`，段落留着让旧编号还能点开）也不给
 pub(crate) fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, String> {
+    Ok(sources(c)?.mats)
+}
+
+fn raw_materials(c: &Connection) -> Result<BTreeMap<i64, Material>, String> {
     let mut st = c
         .prepare(
-            "SELECT m.id, m.uid, m.title, i.id, i.uid, COALESCE(NULLIF(i.title, ''), m.title), m.created_at
+            "SELECT m.id, m.uid, m.title, i.id, i.uid, COALESCE(NULLIF(i.title, ''), m.title), m.created_at,
+                    w.id, COALESCE(w.url,''), COALESCE(w.final_url,''), w.kind IS 'search',
+                    COALESCE(i.doi,''), COALESCE(u.value,''), COALESCE(ar.value,''), COALESCE(ex.value,i.extra,''),
+                    EXISTS(SELECT 1 FROM passages p WHERE p.material_id=m.id)
                FROM kb_materials m
+               LEFT JOIN web_pages w ON m.source_kind='web_page' AND w.id=CAST(m.source_ref AS INTEGER)
                LEFT JOIN concept_texts t ON m.source_kind = 'concept_text' AND t.uid = m.source_ref
                LEFT JOIN attachments a ON m.source_kind = 'attachment' AND a.id = CAST(m.source_ref AS INTEGER)
                LEFT JOIN items i ON i.id = COALESCE(m.item_id, a.item_id, t.item_id)
+               LEFT JOIN item_fields u ON u.item_id=i.id AND u.field='url'
+               LEFT JOIN item_fields ar ON ar.item_id=i.id AND ar.field='archiveID'
+               LEFT JOIN item_fields ex ON ex.item_id=i.id AND ex.field='extra'
               WHERE m.source_kind IS NOT 'attachment_gone' AND i.deleted_at IS NULL
+                AND (w.id IS NULL OR NOT EXISTS(SELECT 1 FROM passages p WHERE p.material_id=m.id)
+                     OR EXISTS(SELECT 1 FROM passages p WHERE p.material_id=m.id AND p.role<>'matter'))
               ORDER BY m.id",
         )
         .map_err(err)?;
@@ -284,7 +319,14 @@ pub(crate) fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, Strin
                 (Some(id), Some(uid)) => Some((id, uid, r.get::<_, String>(5)?)),
                 _ => None,
             };
-            Ok((r.get::<_, i64>(0)?, Material { uid: r.get(1)?, title: r.get(2)?, created: r.get(6)?, item }))
+            let original: String = r.get(8)?;
+            let final_url: String = r.get(9)?;
+            let search = r.get::<_, bool>(10)? || original.starts_with("search://") || final_url.starts_with("search://");
+            Ok((r.get::<_, i64>(0)?, Material {
+                uid: r.get(1)?, actual: r.get(1)?, title: r.get(2)?, created: r.get(6)?, item,
+                page: r.get(7)?, original, final_url, search, doi: r.get(11)?, url: r.get(12)?,
+                archive: r.get(13)?, extra: r.get(14)?, readable: r.get(15)?, reader: r.get(0)?,
+            }))
         })
         .map_err(err)?;
     rows.collect::<Result<_, _>>().map_err(err)
@@ -292,6 +334,10 @@ pub(crate) fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, Strin
 
 /// 原文编号 → 材料 id：`P123` 是块，`W12` 是网页的一段（那一页种进原文层的那份材料）
 pub(crate) fn cited_materials(c: &Connection, handles: &BTreeSet<String>) -> Result<HashMap<String, i64>, String> {
+    resolve_handles(c, handles, &materials(c)?)
+}
+
+fn resolve_handles(c: &Connection, handles: &BTreeSet<String>, mats: &BTreeMap<i64, Material>) -> Result<HashMap<String, i64>, String> {
     let mut out = HashMap::new();
     let mut by_passage = c.prepare("SELECT material_id FROM passages WHERE id = ?1").map_err(err)?;
     let mut by_block = c
@@ -307,8 +353,8 @@ pub(crate) fn cited_materials(c: &Connection, handles: &BTreeSet<String>) -> Res
             Some(crate::kb::cite::Handle::W(n)) => by_block.query_row([n], |r| r.get(0)).ok(),
             None => None,
         };
-        if let Some(m) = found {
-            out.insert(h.clone(), m);
+        if let Some(m) = found.and_then(|id| mats.get(&id)) {
+            out.insert(h.clone(), m.reader);
         }
     }
     Ok(out)
@@ -371,6 +417,10 @@ pub fn build(c: &Connection, studio: &Studio) -> Result<Graph, String> {
 
 /// 同上，日志已经读好
 pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<Graph, String> {
+    build_sources(c, studio, log, &sources(c)?)
+}
+
+fn build_sources(c: &Connection, studio: &Studio, log: &[LogEntry], sources: &Sources) -> Result<Graph, String> {
     let root = studio.root.to_string_lossy().into_owned();
     let files = studio_files(c, studio)?;
 
@@ -412,17 +462,18 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
     }
 
     // 点：原文
-    let mats = materials(c)?;
+    let Sources { mats, addresses } = sources;
     let mut material_node: HashMap<i64, String> = HashMap::new();
     let mut item_node: HashMap<i64, String> = HashMap::new();
-    for (id, m) in &mats {
-        let key = source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid);
-        let title = m.item.as_ref().map_or(m.title.clone(), |(_, _, t)| t.clone());
+    for (id, m) in mats {
+        let key = m.key();
+        let reader = &mats[&m.reader];
+        let title = m.item.as_ref().map_or(reader.title.clone(), |(_, _, t)| t.clone());
         let node = nodes.entry(key.clone()).or_insert(Node {
             key: key.clone(),
             kind: "source",
             title,
-            material: Some(m.uid.clone()),
+            material: Some(reader.actual.clone()),
             item: m.item.as_ref().map(|(id, _, _)| *id),
             edits: 1,
             cited: 0,
@@ -452,9 +503,9 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
         }
     }
     let handles: BTreeSet<String> = raw.iter().filter(|(_, k, _)| k == "cite").map(|(_, _, t)| t.clone()).collect();
-    let cited = cited_materials(c, &handles)?;
+    let cited = resolve_handles(c, &handles, mats)?;
     // 实验写的附件、本机文件；没进原文层的附件看它的条目在不在脉上
-    let uids: HashMap<&str, i64> = mats.iter().map(|(id, m)| (m.uid.as_str(), *id)).collect();
+    let uids: HashMap<&str, i64> = mats.iter().map(|(id, m)| (m.actual.as_str(), *id)).collect();
     let sourced = |kind: &str, target: &str| -> Result<Option<&String>, String> {
         let Ok(id) = target.parse::<i64>() else { return Ok(None) };
         let uid = if kind == "file" {
@@ -470,12 +521,25 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
         Ok(item.flatten().and_then(|item| item_node.get(&item)))
     };
     let mut edges: BTreeSet<Edge> = BTreeSet::new();
+    let mut chapters: HashMap<_, BTreeSet<String>> = HashMap::new();
     for (path, kind, target) in &raw {
         let Some(f) = files.get(path) else { continue };
         let from = studio_key(&f.kind, path);
         let (to, kind) = match kind.as_str() {
             "wiki" => match names.wiki(target) {
-                Some(p) => (studio_key(&files[p].kind, p), "link"),
+                Some(p) => {
+                    let to = studio_key(&files[p].kind, p);
+                    let written = target.split('#').next().unwrap_or_default().trim().trim_end_matches('/');
+                    let stem = p.rsplit('/').next().and_then(|f| f.strip_suffix(".md"));
+                    if files[p].kind == "report" && written != to && (written.matches('/').count() >= 2 || Some(written.trim_end_matches(".md")) == stem) {
+                        chapters.entry((from.clone(), to.clone())).or_default().insert(p.into());
+                    }
+                    (to, "link")
+                },
+                None => continue,
+            },
+            "url" => match addresses.get(target).and_then(|m| material_node.get(m)) {
+                Some(k) => (k.clone(), "cite"),
                 None => continue,
             },
             "cite" => match cited.get(target).and_then(|m| material_node.get(m)) {
@@ -498,6 +562,9 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
         };
         // 待办、问卷不在脉上
         if from != to && nodes.contains_key(&from) && nodes.contains_key(&to) {
+            if f.kind == "report" {
+                chapters.entry((to.clone(), from.clone())).or_default().insert(path.clone());
+            }
             edges.insert(Edge { from, to, kind });
         }
     }
@@ -559,16 +626,12 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
         node.weight = if node.kind == "chat" { 1 } else { node.edits + node.cited };
     }
 
-    Ok(Graph { nodes: nodes.into_values().collect(), edges: edges.into_iter().collect() })
+    Ok(Graph { nodes: nodes.into_values().collect(), edges: edges.into_iter().collect(), chapters })
 }
 
-/// 一组原文编号各是哪个点（激活里把命中的块换成点）
-pub fn source_nodes(c: &Connection, materials_ids: &[i64]) -> Result<HashMap<i64, String>, String> {
-    let mats = materials(c)?;
-    Ok(materials_ids
-        .iter()
-        .filter_map(|id| mats.get(id).map(|m| (*id, source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid))))
-        .collect())
+/// 每份材料是哪个点（激活里把命中的块换成点）
+pub fn source_nodes(c: &Connection) -> Result<HashMap<i64, String>, String> {
+    Ok(materials(c)?.into_iter().map(|(id, m)| (id, m.key())).collect())
 }
 
 /// 对话页右栏的局部脉：这段对话（珊瑚色）、它引过的原文和写出的笔记（亮着的），再带几个它们连着的点（灰的）
@@ -593,7 +656,8 @@ pub fn local(c: &Connection, studio: &Studio, uid: &str) -> Result<Local, String
 /// 同上，日志已经读好
 pub fn local_with(c: &Connection, studio: &Studio, uid: &str, log: &[LogEntry]) -> Result<Local, String> {
     let conv = crate::chat::store::get(c, uid)?;
-    let g = build_with(c, studio, log)?;
+    let sources = sources(c)?;
+    let g = build_sources(c, studio, log, &sources)?;
     let links = g.links();
     let index: HashMap<&str, &Node> = g.nodes.iter().map(|n| (n.key.as_str(), n)).collect();
     let path: Option<String> = c.query_row("SELECT path FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).map_err(err)?;
@@ -622,11 +686,15 @@ pub fn local_with(c: &Connection, studio: &Studio, uid: &str, log: &[LogEntry]) 
         .flat_map(|m| m.body["cites"].as_array().cloned().unwrap_or_default())
         .filter_map(|cite| cite["handle"].as_str().map(str::to_string))
         .collect();
-    let cited = cited_materials(c, &handles)?;
-    let mats: Vec<i64> = cited.values().copied().collect();
+    let Sources { mats, addresses } = sources;
+    let cited = resolve_handles(c, &handles, &mats)?;
+    let urls = conv.messages.iter().flat_map(|m| {
+        m.body["text"].as_str().into_iter().chain(m.body["paragraphs"].as_array().into_iter().flatten().filter_map(|v| v.as_str()))
+    }).flat_map(crate::address::body);
+    let ids = cited.into_values().chain(urls.filter_map(|key| addresses.get(&key).copied()));
     let mut lit: Vec<String> = Vec::new();
     let mut edges: BTreeSet<Edge> = BTreeSet::new();
-    for key in source_nodes(c, &mats)?.into_values() {
+    for key in ids.map(|id| mats[&id].key()) {
         if index.contains_key(key.as_str()) && !lit.contains(&key) {
             edges.insert(Edge { from: me.clone(), to: key.clone(), kind: "cite" });
             lit.push(key);

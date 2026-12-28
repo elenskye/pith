@@ -132,6 +132,9 @@ fn bad_ones_are_sent_back_and_nothing_is_written() {
     expect(refused(&home, |_, c| *c = c.replace("function draw(state, view) {", "function draw() { return '<svg viewBox=\"0 0 1 1\"/>';")), &["调哪个参数画面都不变"]);
     // 点了没有的参数
     expect(refused(&home, |_, c| *c = c.replace("data-drag=\"${id} x", "data-drag=\"nobody x")), &["「nobody」不是 slider"]);
+    // 没说清是谁、碰到什么事
+    expect(refused(&home, |s, _| { s.as_object_mut().unwrap().remove("scene"); }), &["scene 没写"]);
+    expect(refused(&home, |s, _| s["scene"] = json!("长".repeat(241))), &["scene："]);
     // 声明不合规的，不起检查器也列全
     expect(refused(&home, |s, _| { s["params"] = json!([]); s["goal"] = json!(""); }), &["params：有 0 个", "goal：是空的"]);
 }

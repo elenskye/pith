@@ -12,7 +12,7 @@
 | --- | --- |
 | `library.db` | 主库，唯一进备份的东西；整库导出不带库文件，带转储 `library.json` |
 | `search.db` | 派生，ATTACH 成 `search`：文献库、原文层、PDF、Studio 的索引，脉的线的原样写法。删了重建；结构变了加 `SEARCH_VERSION`，不写 migration |
-| `pdf-text.db` | 派生但识别贵，ATTACH 成 `pdftext`，按文件 SHA-256 存每页的字。和 `search.db` 分开，免得重建索引丢识别结果；结构变了加 `VERSION` 会整个清空重读 |
+| `pdf-text.db` | 派生但识别贵，ATTACH 成 `pdftext`，按文件 SHA-256 存每页的字。和 `search.db` 分开，免得重建索引丢识别结果；结构变了加 `VERSION` 会整个清空重读，只加表就不用加。`ocr_tables` 有一行就是这页看过有没有表格了，没有的是 `[]`；`ocr_table_tries` 记没认成的页试了几次、为什么（认之前就记，崩掉的也算），满 3 次不再试，引擎换版本从头数；认了表格的页，`pages.text` 是换好 Markdown 表的，`ocr_lines` 仍是识别的原行，切块从原行来 |
 | `cache/text/`、`chat-images/` | 抽出的正文、给模型看的页图，能从原件重做 |
 | `logs/` | 外部 Agent 的调用日志（[架构](architecture.md#pith-工具与-mcp)），不进备份 |
 | `snapshots/` | 项目和 Studio 的影子 git 仓库；撤回记录在 Studio 的 `.pith/log.jsonl` |
@@ -164,10 +164,10 @@
 - `field_sources` 优先级：站主 > 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。
 - `tags`、`creators` 的编号永不重用：撤销按编号认行。整库导出带着各表用到的最大编号（`sequences`），恢复后接着排。3.7.0 以前存在对话里的改库步没有 `stableIds`，标签对不准的不撤。
 - ⌘Z 不记 `edit/undo.rs` 的 `SKIP` 里那些表；加了派生、过程、阅读状态这类新表要列进去。
-- 原文层：`passages` 的编号永不重用（`[P123]`、`kb_fts` 的 rowid、`kb_vecs` 都按它）。`(source_kind, source_ref)` 唯一由代码保证，没有约束。附件永久删除后来源改成 `attachment_gone`，块和页码留着；`passages.attachment_id` 因此不挂外键。`kb_files.meta.cut` 记本机 PDF 的段落切自哪份内容，和 `sha256` 不一样时旧段落不开新文件。`kb_materials.chunking` 是旧材料（0 按空行）和引擎切法（1）的分界，换切法会让旧编号对不上。
-- Studio 索引：`studio_links` 存原样写法，脉现算时才解析成点。`SEARCH_VERSION` 清空整个 `search.db`（连原文向量一起重算）；只变 Studio 内容规则的加 `studio_content` 的版本；折叠规则见[文献库](decisions/library.md#搜索)，`folds` 记各表重写到哪。
+- 原文层：`passages` 的编号永不重用（`[P123]`、`kb_fts` 的 rowid、`kb_vecs` 都按它）。`(source_kind, source_ref)` 唯一由代码保证，没有约束。附件永久删除后来源改成 `attachment_gone`，块和页码留着；`passages.attachment_id` 因此不挂外键。PDF 的 `matter` 块是重切时对不上的旧段落（字进了表格的、识别的字变了的）：留编号和原文给旧引用，不进检索，排在那一页后面。`kb_files.meta.cut` 记本机 PDF 的段落切自哪份内容，和 `sha256` 不一样时旧段落不开新文件。`kb_materials.chunking` 是旧材料（0 按空行）和引擎切法（1）的分界，换切法会让旧编号对不上。
+- Studio 索引：`studio_links` 存原样写法和规范化的地址键（`kind=url`），脉现算时才解析成点。`SEARCH_VERSION` 清空整个 `search.db`（连原文向量一起重算）；只变 Studio 内容规则的加 `studio_content` 的版本；折叠规则见[文献库](decisions/library.md#搜索)，`folds` 记各表重写到哪。
 - `as_of` 只认 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`，写坏的按没填处理。
-- 网页：`(final_url, sha256)` 只存一页；`web_blocks.key` 是 engine-web 的段落编号，内容变了是新的一页、同一段 `key` 不变。`web_pages.conversation_id` 只记第一段用到它的对话。
+- 网页：规范化最终网址、类型和各块文字、页码都相同只存一页（上次没图、这次有图的另存），搜索快照仍比最终网址和文件哈希；`web_blocks.key` 是 engine-web 的段落编号，内容变了是新的一页、同一段 `key` 不变。`web_pages.conversation_id` 只记第一段用到它的对话。
 - 书：重新解析保持 `concept_texts` 的 id、uid。对齐是派生的，`concept_alignments.algorithm` 比 App 旧就重算；一对多写成多行 `concept_aligned_pairs`。
 - 对话：`messages.parent_id` 0 是一支的开头，NULL 是老消息、按位置接前一条；`variant` 是重答的分支，`conversations.leaf_id` 是正在看的那一支。`author` 是 `you` / `pith`。`body` 是 JSON，加字段不改表。`conversations.skill`、`ref_uid` 只有旧对话有值。`chat_evidence` 含所有支，「这一支读过的」要从这一支的 `transcript` 现扫。
 - `library_steps` 只留 100 行、7 天。恢复整库后它和 `import_queue` 清空，`library_watch.since` 改成恢复的时刻（不把旧文件当新的收）。

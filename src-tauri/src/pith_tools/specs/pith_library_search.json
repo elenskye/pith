@@ -9,7 +9,7 @@
     "properties": {
       "q": {
         "type": "string",
-        "description": "题名、作者或关键词；空着列出最近的条目"
+        "description": "题名、作者、关键词，或 DOI、ISBN、arXiv、PMID、item 761；空着列最近的"
       },
       "limit": {
         "type": "integer",

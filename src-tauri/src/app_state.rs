@@ -63,6 +63,7 @@ impl AppState {
             if let Err(e) = edit::undo::prune_stash(&conn) {
                 eprintln!("清理本机 MCP 的撤销步失败：{e}");
             }
+            edit::undo::sweep_originals(&paths.root, &crate::originals::Trash::for_data(&paths.root));
             if existed {
                 // 尽力而为：自动备份失败不挡启动，设置页能看到备份列表。
                 // 3.0.0 起备份之后不再清附件文件：清库以后数据目录里的旧文件原地不动（附件的规矩重想之前）

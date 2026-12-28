@@ -30,12 +30,9 @@ pub enum ApiKey {
     Mathpix,
     /// 1.1.0：Gemini 的 API Key
     Google,
-    /// 1.3.4：Meta（api.meta.ai）、阿里云百炼（北京）、阶跃星辰（中国站）、Kimi（中国站）、OpenRouter
+    /// 1.3.4：Meta（api.meta.ai）、阿里云百炼（北京）
     Meta,
     Aliyun,
-    Stepfun,
-    Kimi,
-    Openrouter,
     /// 3.4.0 联网：Parallel（英文搜索、取页后备）、百度千帆（中文搜索后备）、OpenAlex（学术）。DeepSeek 的搜索用对话那一把
     Parallel,
     Qianfan,
@@ -54,9 +51,6 @@ impl ApiKey {
             ApiKey::Google => "google-api-key",
             ApiKey::Meta => "meta-api-key",
             ApiKey::Aliyun => "aliyun-api-key",
-            ApiKey::Stepfun => "stepfun-api-key",
-            ApiKey::Kimi => "kimi-api-key",
-            ApiKey::Openrouter => "openrouter-api-key",
             ApiKey::Parallel => "parallel-api-key",
             ApiKey::Qianfan => "qianfan-api-key",
             ApiKey::Openalex => "openalex-api-key",
@@ -73,9 +67,6 @@ impl ApiKey {
             ApiKey::Google => "Google",
             ApiKey::Meta => "Meta",
             ApiKey::Aliyun => "阿里云百炼",
-            ApiKey::Stepfun => "阶跃星辰",
-            ApiKey::Kimi => "Kimi",
-            ApiKey::Openrouter => "OpenRouter",
             ApiKey::Parallel => "Parallel",
             ApiKey::Qianfan => "百度千帆",
             ApiKey::Openalex => "OpenAlex",
@@ -93,9 +84,6 @@ impl ApiKey {
             ApiKey::Google => &["google", "gemini"],
             ApiKey::Meta => &["meta", "muse"],
             ApiKey::Aliyun => &["aliyun", "dashscope", "bailian", "qwen"],
-            ApiKey::Stepfun => &["stepfun"],
-            ApiKey::Kimi => &["kimi", "moonshot"],
-            ApiKey::Openrouter => &["openrouter"],
             ApiKey::Parallel => &["parallel"],
             ApiKey::Qianfan => &["qianfan", "baidu", "appbuilder"],
             ApiKey::Openalex => &["openalex"],
@@ -103,7 +91,7 @@ impl ApiKey {
         }
     }
 
-    pub const ALL: [ApiKey; 14] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Parallel, ApiKey::Qianfan, ApiKey::Openalex, ApiKey::Tavily];
+    pub const ALL: [ApiKey; 11] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Parallel, ApiKey::Qianfan, ApiKey::Openalex, ApiKey::Tavily];
 
     /// 联网用的四把（「设置 › API 接口」最下面一组，和 Mathpix 一样不属于哪个模型接口）
     pub const WEB: [ApiKey; 4] = [ApiKey::Parallel, ApiKey::Qianfan, ApiKey::Openalex, ApiKey::Tavily];
@@ -123,7 +111,7 @@ impl ApiKey {
 
     /// 1.3.4 新加的四把：形状不固定（或和 DeepSeek 一样是 sk- 开头），密钥文件里必须写名字
     fn named_only(self) -> bool {
-        matches!(self, ApiKey::Openai | ApiKey::Mathpix | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily)
+        matches!(self, ApiKey::Openai | ApiKey::Mathpix | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily)
     }
 
     /// 形状对不对（不联网）。DeepSeek 的也以 sk- 开头，所以要排除 Anthropic 的 sk-ant-；
@@ -150,17 +138,16 @@ impl ApiKey {
             return (k.starts_with("AIza") && (35..=60).contains(&len) && ok(k)) || (k.starts_with("AQ.") && (40..=200).contains(&len) && ok(&k[3..]));
         }
         // 1.3.4 的几家新密钥里有点号（阿里云百炼的新格式）
-        let dots = matches!(self, ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter);
+        let dots = matches!(self, ApiKey::Meta | ApiKey::Aliyun);
         let chars_ok = k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || (dots && c == '.'));
         chars_ok
             && match self {
                 ApiKey::Anthropic => k.starts_with("sk-ant-") && (40..=300).contains(&len),
                 ApiKey::Deepseek => k.starts_with("sk-") && !k.starts_with("sk-ant-") && (20..=200).contains(&len),
                 ApiKey::Openai => k.starts_with("sk-") && !k.starts_with("sk-ant-") && (20..=400).contains(&len),
-                ApiKey::Openrouter => k.starts_with("sk-or-") && (20..=400).contains(&len),
-                // 阿里云百炼是 sk- 开头；Meta、阶跃没有固定的开头
-                ApiKey::Aliyun | ApiKey::Kimi => k.starts_with("sk-") && !k.starts_with("sk-ant-") && !k.starts_with("sk-or-") && (20..=400).contains(&len),
-                ApiKey::Meta | ApiKey::Stepfun => (16..=400).contains(&len),
+                // 阿里云百炼是 sk- 开头；Meta 没有固定的开头
+                ApiKey::Aliyun => k.starts_with("sk-") && !k.starts_with("sk-ant-") && !k.starts_with("sk-or-") && (20..=400).contains(&len),
+                ApiKey::Meta => (16..=400).contains(&len),
                 ApiKey::Google => false,
                 ApiKey::Mathpix | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex | ApiKey::Tavily => false,
             }
@@ -180,9 +167,6 @@ impl ApiKey {
             ApiKey::Google => "这看起来不是 Google 的 API Key（应以 AIza 或 AQ. 开头）。到 aistudio.google.com 的 API keys 里复制完整的一串。",
             ApiKey::Meta => "这看起来不是 Meta 的 API 密钥。到 dev.meta.ai 的 API keys 里复制完整的一串。",
             ApiKey::Aliyun => "这看起来不是阿里云百炼的 API Key（应以 sk- 开头）。到 bailian.console.aliyun.com（北京地域）的 API-KEY 里复制完整的一串。",
-            ApiKey::Stepfun => "这看起来不是阶跃星辰的 API 密钥。到 platform.stepfun.com 的接口密钥里复制完整的一串。",
-            ApiKey::Kimi => "这看起来不是 Kimi 的 API Key（应以 sk- 开头）。到 platform.moonshot.cn 的 API Key 管理里复制完整的一串。",
-            ApiKey::Openrouter => "这看起来不是 OpenRouter 的 API Key（应以 sk-or- 开头）。到 openrouter.ai/keys 复制完整的一串。",
             ApiKey::Parallel => "这看起来不是 Parallel 的 API Key。到 platform.parallel.ai 的 API Keys 里复制完整的一串。",
             ApiKey::Qianfan => "这看起来不是百度千帆的 API Key（应以 bce-v3/ 开头）。到 console.bce.baidu.com/qianfan 的 API Key 里复制完整的一串。",
             ApiKey::Tavily => "这看起来不是 Tavily 的 API Key。请复制完整的一串。",
@@ -195,11 +179,16 @@ impl ApiKey {
     /// 写了名字的只给那一把。旧写法（一行只有密钥，按形状认）照认，但 OpenAI 和 Mathpix 必须写名字：
     /// OpenAI 和 DeepSeek 都是 sk- 开头，分不开（没写名字的 sk- 照旧当成 DeepSeek 的）
     pub fn find_in(self, text: &str) -> Option<String> {
+        // 不再接的几家：写着它们名字的行跳过，别因为也是 sk- 开头就当成 DeepSeek 的发出去
+        const GONE: [&str; 4] = ["openrouter", "kimi", "moonshot", "stepfun"];
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let (name, value) = match line.split_once('=') {
                 Some((n, v)) => (Some(n.trim().trim_start_matches("export ").trim().to_ascii_lowercase()), v.trim()),
                 None => (None, line),
             };
+            if name.as_ref().is_some_and(|n| GONE.iter().any(|w| n.contains(w))) {
+                continue;
+            }
             let value = value.trim_matches(['"', '\'']).trim();
             // 名字不是哪一家的（「KEY=…」）：当成没写名字，照旧按形状认
             let name = name.filter(|n| ApiKey::ALL.iter().any(|k| k.names().iter().any(|w| n.contains(w))));
@@ -323,7 +312,13 @@ fn find_in_file(kind: ApiKey, path: &std::ffi::OsStr) -> Option<String> {
 /// 正式版启动时（自己的线程里）读一次钥匙串：装了新版以后系统的授权框就在打开 App 时弹一次，不在回答到一半时弹
 pub fn warm() {
     keychain::warm();
+    if let Err(e) = keychain::forget(&RETIRED) {
+        eprintln!("不用的密钥没清掉：{e}");
+    }
 }
+
+/// 不再接的接口留下的密钥（3.7.2 拿掉的三家）：读到就从钥匙串里去掉
+const RETIRED: [&str; 3] = ["stepfun-api-key", "kimi-api-key", "openrouter-api-key"];
 
 /// 后台只读缓存（`load_cached`）的那份读完了没有：读成了、被拒了都算读完；还没读、正在读（系统授权框还开着）是没读完。
 /// 开发版、测试的内存、文件模式一直算读完。没读完时后台别把「取不到」当成「没交密钥」
@@ -366,13 +361,15 @@ pub(crate) mod vault {
         raw: R,
         state: Mutex<Loaded>,
         done: Condvar,
+        /// 改密钥从读到写回一次只许一个：启动时清旧密钥和用户存新密钥撞上时，后写的别盖掉先写的
+        writing: Mutex<()>,
     }
 
     const DENIED: &str = "钥匙串没让读密钥：系统询问时输入登录密码、点「始终允许」";
 
     impl<R: Raw> Vault<R> {
         pub const fn new(raw: R) -> Self {
-            Vault { raw, state: Mutex::new(Loaded::NotYet), done: Condvar::new() }
+            Vault { raw, state: Mutex::new(Loaded::NotYet), done: Condvar::new(), writing: Mutex::new(()) }
         }
 
         /// 全部密钥：没读过（或上次没读成）就读；别的线程正在读就等它
@@ -433,6 +430,7 @@ pub(crate) mod vault {
         }
 
         fn change(&self, f: impl FnOnce(&mut HashMap<String, String>)) -> Result<(), String> {
+            let _one = self.writing.lock().map_err(|_| "内部错误".to_string())?;
             let mut keys = self.all().map_err(|_| DENIED.to_string())?;
             f(&mut keys);
             self.write_all(&keys)?;
@@ -483,6 +481,14 @@ pub(crate) mod vault {
             self.change(|m| {
                 m.remove(account);
             })
+        }
+
+        /// 去掉这几把；只看已经读到的，一把都没有就不写钥匙串
+        pub fn forget(&self, accounts: &[&str]) -> Result<(), String> {
+            if accounts.iter().all(|a| self.cached(a).is_none()) {
+                return Ok(());
+            }
+            self.change(|m| m.retain(|k, _| !accounts.contains(&k.as_str())))
         }
     }
 }
@@ -549,6 +555,9 @@ mod keychain {
     pub fn delete(account: &str) -> Result<(), String> {
         VAULT.delete(account)
     }
+    pub fn forget(accounts: &[&str]) -> Result<(), String> {
+        VAULT.forget(accounts)
+    }
 }
 
 /// 钥匙串只在 macOS 上有。其他系统（云端 Linux 开发环境）只为编得过，正式版不会走到这里
@@ -571,6 +580,9 @@ mod keychain {
     pub fn delete(_: &str) -> Result<(), String> {
         Err(UNSUPPORTED.into())
     }
+    pub fn forget(_: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// 测试从不碰钥匙串（`vault` 的逻辑用内存里的假钥匙串测，见下面的 tests）
@@ -588,6 +600,9 @@ mod keychain {
     }
     pub fn cached(_: &str) -> Option<String> {
         None
+    }
+    pub fn forget(_: &[&str]) -> Result<(), String> {
+        Ok(())
     }
     pub fn delete(_: &str) -> Result<(), String> {
         Err("测试不碰钥匙串".into())
@@ -792,14 +807,63 @@ mod tests {
         let v = vault::Vault::new(Fake::default());
         assert_eq!(v.load("openai-api-key").unwrap(), None);
         v.save("openai-api-key", "sk-proj-x").unwrap();
-        v.save("kimi-api-key", "sk-kimi").unwrap();
+        v.save("aliyun-api-key", "sk-aliyun").unwrap();
         v.delete("openai-api-key").unwrap();
         let items = v.raw_for_test().items.lock().unwrap().clone();
         assert_eq!(items.len(), 1, "只有一个条目");
         assert_eq!(items[0].0, vault::ITEM);
         let m: std::collections::HashMap<String, String> = serde_json::from_slice(&items[0].1).unwrap();
-        assert_eq!(m.get("kimi-api-key").map(String::as_str), Some("sk-kimi"));
+        assert_eq!(m.get("aliyun-api-key").map(String::as_str), Some("sk-aliyun"));
         assert!(!m.contains_key("openai-api-key"));
+    }
+
+    #[test]
+    fn retired_keys_leave_the_item_once_and_never_come_back() {
+        let fake = Fake::default();
+        // 1.3.5 以前一把一个的旧条目也在：搬过来的去掉以后不再搬回来
+        fake.write("kimi-api-key", b"old").unwrap();
+        fake.write(vault::ITEM, br#"{"aliyun-api-key":"a","openrouter-api-key":"o"}"#).unwrap();
+        let v = vault::Vault::new(fake);
+        v.forget(&RETIRED).unwrap();
+        assert!(!v.ready(), "还没读过就不碰钥匙串");
+        v.warm();
+        v.forget(&RETIRED).unwrap();
+        let item = || v.raw_for_test().items.lock().unwrap().iter().find(|x| x.0 == vault::ITEM).unwrap().1.clone();
+        let m: std::collections::HashMap<String, String> = serde_json::from_slice(&item()).unwrap();
+        assert_eq!(m.get("aliyun-api-key").map(String::as_str), Some("a"));
+        assert!(RETIRED.iter().all(|a| !m.contains_key(*a)));
+        let again = vault::Vault::new(Fake::default());
+        again.raw_for_test().write("kimi-api-key", b"old").unwrap();
+        again.raw_for_test().write(vault::ITEM, &item()).unwrap();
+        assert_eq!(again.load("kimi-api-key").unwrap(), None);
+    }
+
+    #[test]
+    fn keys_of_retired_services_in_the_file_are_never_taken_for_another() {
+        let sk = "sk-0123456789abcdef0123456789abcdef";
+        for name in ["OPENROUTER_API_KEY", "kimi", "MOONSHOT_API_KEY", "stepfun"] {
+            assert_eq!(ApiKey::Deepseek.find_in(&format!("{name}={sk}")), None, "{name}");
+            assert_eq!(ApiKey::Deepseek.find_in(&format!("{name}={sk}\ndeepseek={sk}x")).as_deref(), Some(format!("{sk}x").as_str()));
+        }
+        assert_eq!(ApiKey::Deepseek.find_in(&format!("KEY={sk}")).as_deref(), Some(sk));
+    }
+
+    #[test]
+    fn saving_while_retired_keys_are_cleared_loses_nothing() {
+        for _ in 0..20 {
+            let fake = Fake::default();
+            fake.write(vault::ITEM, br#"{"kimi-api-key":"old"}"#).unwrap();
+            let v = vault::Vault::new(fake);
+            v.warm();
+            std::thread::scope(|s| {
+                s.spawn(|| v.forget(&RETIRED).unwrap());
+                for i in 0..8 {
+                    let v = &v;
+                    s.spawn(move || v.save(&format!("k{i}"), "x").unwrap());
+                }
+            });
+            assert!((0..8).all(|i| v.cached(&format!("k{i}")).is_some()) && v.cached("kimi-api-key").is_none());
+        }
     }
 
     #[test]
@@ -811,7 +875,7 @@ mod tests {
         v.warm();
         assert!(v.load("anthropic-api-key").is_err());
         // 拒了：不能拿空的一份盖掉钥匙串里的
-        assert!(v.save("kimi-api-key", "x").is_err());
+        assert!(v.save("aliyun-api-key", "x").is_err());
         v.raw_for_test().denied.lock().unwrap().clear();
         assert_eq!(v.load("anthropic-api-key").unwrap().as_deref(), Some("k"));
     }

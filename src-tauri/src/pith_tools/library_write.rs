@@ -19,8 +19,12 @@ fn write(tool: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         f => f.label(),
     };
     let doer = Doer { state: ctx.state, conversation: ctx.conversation, caller: Some(caller), cancel: ctx.cancel(), web: None };
-    let plan = changes::plan(&doer, tool, args).map_err(Failure::Rejected)?;
+    let plan = changes::library::plan(&doer, tool, args, ctx.origin == super::Origin::Cloud).map_err(Failure::Rejected)?;
     let adding = tool == "pith_library_add";
+    if adding && args["dry_run"] == true {
+        let (text, lines) = add::preview(&plan);
+        return Ok(Out { text, data: json!({ "changed": 0, "items": [], "undo": "无改动", "results": results(&lines) }) });
+    }
     if plan.items.is_empty() && adding {
         let lines = add::outcome(&plan, Vec::new());
         return Ok(Out { text: format!("一条都没加：\n{}", add::left_text(&lines)), data: json!({ "changed": 0, "items": [], "undo": "无改动", "results": results(&lines) }) });
@@ -53,6 +57,7 @@ fn results(lines: &[Line]) -> Value {
                 v[k] = x;
             }
         }
+        if let Some(p) = &l.preview { v["preview"] = p.clone(); }
         if !l.candidates.is_empty() {
             v["candidates"] = json!(l.candidates);
         }

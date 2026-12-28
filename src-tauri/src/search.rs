@@ -897,6 +897,12 @@ const STOP: [&str; 24] = ["the", "of", "and", "or", "is", "are", "was", "why", "
 /// 按词放宽：整句找不到时用。中文每个二元组、西文每个词（前缀）各算一个，命中几个算几个（`OR`，bm25 排）。
 /// 没有能用的词返回 None。
 pub(crate) fn loose_query(q: &str) -> Option<String> {
+    let terms = loose_terms(q);
+    (terms.len() > 1).then(|| terms.join(" OR "))
+}
+
+/// 放宽用的每个词各是一条表达式（同一个词的几种写法之间 OR）：要数命中了几个词时用
+pub(crate) fn loose_terms(q: &str) -> Vec<String> {
     let mut terms: Vec<(String, Vec<String>)> = Vec::new();
     let mut cjk: Vec<char> = Vec::new();
     let mut tok = String::new();
@@ -933,7 +939,22 @@ pub(crate) fn loose_query(q: &str) -> Option<String> {
     }
     flush(&mut terms, &mut cjk, &mut tok);
     terms.truncate(MAX_TERMS);
-    (terms.len() > 1).then(|| terms.into_iter().flat_map(|(t, other)| std::iter::once(t).chain(other)).collect::<Vec<_>>().join(" OR "))
+    terms.into_iter().map(|(t, other)| std::iter::once(t).chain(other).collect::<Vec<_>>().join(" OR ")).collect()
+}
+
+/// 去掉开头的章节号（`3.2 收入的确认`、`第二节 收入的确认`）：索引里的标题可能不带号、号的写法也可能不一样。
+/// 没有号、或者去掉就不剩字的返回 None
+pub(crate) fn without_number(q: &str) -> Option<&str> {
+    static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^\s*(?:#{1,6}\s+)?(?:第\s*[0-9０-９一二三四五六七八九十百零]+\s*[编篇部章节節回条條]|§?\s*[0-9０-９]+(?:[.．][0-9０-９]+)+[.．、]?|[0-9０-９]{1,2}(?:[.．、)）]|\s)|[（(][0-9０-９一二三四五六七八九十]+[)）]|[一二三四五六七八九十]+[、.．]|(?i:chapter|section|part)\s+[0-9]+(?:\.[0-9]+)*[.:：]?)[\s:：]*").unwrap()
+    });
+    let rest = q[NUMBER.find(q)?.end()..].trim();
+    (rest.chars().filter(|c| is_cjk(*c) || is_word_char(*c)).count() > 1).then_some(rest)
+}
+
+/// 两个标题是不是同一个：全角半角、大小写、简繁、标点、空白都不管
+pub(crate) fn same_words(s: &str) -> String {
+    folded(s).chars().map(halfwidth).filter(|c| is_cjk(*c) || is_word_char(*c)).collect()
 }
 
 /// 搜索。查询去掉空白后为空返回 None（不过滤）；否则返回命中的文档 → 相关度（bm25，越小越相关）。

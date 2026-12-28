@@ -214,6 +214,25 @@ fn a_new_chat_prompt_is_used_from_the_next_turn() {
 }
 
 #[test]
+fn retired_preset_falls_back_without_losing_transcript_text() {
+    use serde_json::json;
+    let c = crate::db::tests::memory_db();
+    let uid = store::create(&c, "旧对话", NOW).unwrap();
+    presets::set_slot(&c, Slot::Chat, "terra").unwrap();
+    c.execute("UPDATE conversations SET preset = 'step' WHERE uid = ?1", [&uid]).unwrap();
+    store::add_message_id(&c, &uid, "you", &json!({"text":"问"}), NOW).unwrap();
+    let body = json!({"paragraphs":["界面段落"], "transcript":[{"role":"assistant","parts":[
+        {"type":"reasoning","text":"想","opaque":{"origin":{"provider":"stepfun","model":"old"},"data":{}}},
+        {"type":"text","text":"回放正文"}
+    ]}]});
+    store::add_message_id(&c, &uid, "pith", &body, NOW).unwrap();
+    presets::on_startup(&c);
+    let conv = store::get(&c, &uid).unwrap();
+    assert_eq!(conv.preset_effective, "terra");
+    assert_eq!(super::body::history(&conv)[1].text(), "回放正文");
+}
+
+#[test]
 fn the_conversation_preset_overrides_the_chat_slot() {
     let (_dir, state) = app("hb-presets");
     let conv = state.with_db(|c| store::create(c, "问", NOW)).unwrap();
@@ -225,17 +244,17 @@ fn the_conversation_preset_overrides_the_chat_slot() {
 
     // 改 对话默认预设：没换过的对话跟着变，换过的照旧
     let other = state.with_db(|c| store::create(c, "另一段", NOW)).unwrap();
-    state.with_db(|c| presets::set_slot(c, Slot::Chat, "kimi").map(|_| ())).unwrap();
-    assert_eq!(state.with_db(|c| store::get(c, &other)).unwrap().preset_effective, "kimi");
+    state.with_db(|c| presets::set_slot(c, Slot::Chat, "fable").map(|_| ())).unwrap();
+    assert_eq!(state.with_db(|c| store::get(c, &other)).unwrap().preset_effective, "fable");
     assert_eq!(get().preset_effective, "qwen");
     // 换回跟着默认预设（null）；换成没有的预设不行
     state.with_db(|c| store::set_preset(c, &conv, None)).unwrap();
-    assert_eq!((get().preset, get().preset_effective.as_str()), (None, "kimi"));
+    assert_eq!((get().preset, get().preset_effective.as_str()), (None, "fable"));
     assert_eq!(state.with_db(|c| store::set_preset(c, &conv, Some("没有的"))).unwrap_err(), "没有这个预设。");
     // 对话换的预设被删了：跟回默认预设
-    state.with_db(|c| store::set_preset(c, &conv, Some("hydrogen"))).unwrap();
-    state.with_db(|c| presets::delete_preset(c, "hydrogen").map(|_| ())).unwrap();
-    assert_eq!((get().preset.as_deref(), get().preset_effective.as_str()), (Some("hydrogen"), "kimi"));
+    state.with_db(|c| store::set_preset(c, &conv, Some("helium"))).unwrap();
+    state.with_db(|c| presets::delete_preset(c, "helium").map(|_| ())).unwrap();
+    assert_eq!((get().preset.as_deref(), get().preset_effective.as_str()), (Some("helium"), "fable"));
     // 给界面的样子
     let v = serde_json::to_value(get()).unwrap();
     assert!(v.get("presetEffective").is_some() && v.get("preset").is_some());
@@ -248,7 +267,7 @@ fn conversations_upgraded_to_0028_use_the_default_preset() {
     crate::db::configure(&c).unwrap();
     crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..27], None).unwrap();
     c.execute("INSERT INTO conversations (uid, title, role_uid, kbs, created_at, updated_at) VALUES ('C1', '旧对话', 'editor', '[]', ?1, ?1)", [NOW]).unwrap();
-    c.execute("INSERT INTO roles (uid, name, mark, line, prompt, model, position, created_at, updated_at) VALUES ('editor', '编辑', '编', '', '', 'step', 1, ?1, ?1)", [NOW]).unwrap();
+    c.execute("INSERT INTO roles (uid, name, mark, line, prompt, model, position, created_at, updated_at) VALUES ('editor', '编辑', '编', '', '', 'ember', 1, ?1, ?1)", [NOW]).unwrap();
     // 升到清库之前那一版（再往上对话清空了）
     let before_reset = crate::db::RESET_VERSION as usize - 1;
     assert_eq!(crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..before_reset], None).unwrap(), before_reset as i64);
@@ -285,7 +304,7 @@ fn switching_to_the_default_preset_stores_null_and_undo_survives_a_deleted_prese
     let done = env.change_apply(&plan, &[]).unwrap();
     assert_eq!(raw().as_deref(), Some("terra"));
     state.with_db(|c| {
-        presets::set_slot(c, Slot::Member, "step")?;
+        presets::set_slot(c, Slot::Member, "ember")?;
         presets::delete_preset(c, "qwen").map(|_| ())
     }).unwrap();
     super::changes::undo(&state, &done.row.undo).unwrap();

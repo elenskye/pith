@@ -509,8 +509,9 @@ fn page_images_reach_vision_models_only() {
     assert!(sent[0].tools.iter().any(|t| t.name == "pdf_render"));
     assert!(matches!(&sent[1].messages.last().unwrap().parts[0], Part::ToolResult { images, .. } if images.len() == 1), "下一轮发给模型的带着图");
     assert!(r.out.steps.iter().any(|s| s.text.contains("页图")));
-    // DeepSeek：没有 pdf_render；就算对话里有图也去掉，结果里说一声
-    let ds = MockModel::scripted(catalog::model("deepseek/deepseek-flash").unwrap(), vec![Turn::text("好的。")]);
+    // 看不了图的模型：没有 pdf_render；就算对话里有图也去掉，结果里说一声
+    let blind: &'static catalog::ModelSpec = Box::leak(Box::new(catalog::ModelSpec { vision: false, ..*catalog::model("deepseek/deepseek-flash").unwrap() }));
+    let ds = MockModel::scripted(blind, vec![Turn::text("好的。")]);
     let ctx_hist = vec![Message::user("图 3？"), r.out.turns[0].clone(), r.out.turns[1].clone(), Message::user("再说说")];
     let events = Mutex::new(Vec::new());
     let sink = |e: Event| events.lock().unwrap().push(e);
@@ -523,7 +524,7 @@ fn page_images_reach_vision_models_only() {
     assert!(images.is_empty() && output.contains("看不了图"));
 }
 
-/// 真接口：三家能看图的模型各自调 pdf_render，看引擎画的一页样本，说出只在图里的一句（页图的编码对不对）。手动跑，约 $0.02：
+/// 真接口：推荐的能看图的模型各自调 pdf_render，看引擎画的一页样本，说出只在图里的一句（页图的编码对不对）。手动跑，约 $0.02：
 /// `PITH_API_KEY_FILE=<名字=密钥 的文件> cargo test --lib -- --ignored live_page_images --nocapture`
 #[test]
 #[ignore]
@@ -555,7 +556,7 @@ fn live_page_images() {
     let env = PageEnv(Sample::TextEn.generate().unwrap());
     let meter = meter("harness-live-images");
     let only = std::env::var("PITH_ONLY").unwrap_or_default();
-    for (id, which) in [("anthropic/claude-haiku-5-5", ApiKey::Anthropic), ("openai/gpt-6-luna", ApiKey::Openai), (std::env::var("PITH_GEMINI").ok().and_then(|g| catalog::model(&g).map(|m| m.id)).unwrap_or("google/gemini-4-argon"), ApiKey::Google)].into_iter().filter(|(i, _)| i.contains(only.as_str())) {
+    for (id, which) in [("openai/gpt-6.1-terra", ApiKey::Openai), ("google/gemini-helium", ApiKey::Google), ("deepseek/deepseek-flash", ApiKey::Deepseek), ("aliyun/qwen4-max", ApiKey::Aliyun), ("anthropic/claude-haiku-5-5", ApiKey::Anthropic)].into_iter().filter(|(i, _)| i.contains(only.as_str())) {
         let spec = catalog::model(id).unwrap();
         let model = HttpModel::new(spec, Credential::Key(which.find_in(&keys).expect("密钥文件里缺这一家")));
         let sink = |_e: Event| {};

@@ -11,7 +11,7 @@ use crate::harness::AskCard;
 impl ChatEnv<'_> {
     pub(crate) fn pith_in(
         &self, name: &str, input: &Value, interactive: bool, api_model: &str,
-        map: Option<&crate::maps::ai::Scope<'_>>,
+        map: Option<&crate::maps::ai::Scope<'_>>, reader: bool,
     ) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         let host = ChatHost { env: self, interactive, api_model };
         let ctx = crate::pith_tools::Ctx {
@@ -20,7 +20,7 @@ impl ChatEnv<'_> {
             origin: crate::pith_tools::Origin::Local,
             conversation: self.conversation.as_deref(),
             host: Some(&host),
-            map,
+            map, reader,
             stop: None,
         };
         crate::pith_tools::call(name, input, &ctx)

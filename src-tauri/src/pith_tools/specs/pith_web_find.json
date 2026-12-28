@@ -2,7 +2,7 @@
   "name": "pith_web_find",
   "title": "在网页里找",
   "summary": "在指定网页中定位词句及上下文",
-  "description": "在网页找词句，返回位置和 [W12] 等编号。Pith 对话只用本段出现过的网址；没取过会先取。读命中处上下文用 pith_web_fetch 同一网址，from 填该段编号。整句未命中时按词找。",
+  "description": "在网页或网上的 PDF 里找词句，返回位置和 [W12] 等编号。Pith 对话只用本段出现过的网址；没取过会先取。读命中处上下文用 pith_web_fetch 同一网址，from 填该段编号。整句未命中时按词找。",
   "details": "网址的规矩和 pith_web_fetch 一样（没取回过会先取回）。要读命中处前后的原文：pith_web_fetch 同一个网址、from 写那一段的编号。",
   "params": {
     "type": "object",
@@ -29,7 +29,7 @@
       "context": {
         "type": "integer",
         "minimum": 0,
-        "maximum": 400,
+        "maximum": 200,
         "default": 40,
         "description": "前后各留多少字"
       }

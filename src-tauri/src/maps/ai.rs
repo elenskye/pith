@@ -135,7 +135,7 @@ pub struct MapEnv<'a> {
 
 impl Env for MapEnv<'_> {
     fn pith(&self, name: &str, input: &Value, interactive: bool, api_model: &str) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-        self.inner.pith_in(name, input, interactive, api_model, Some(&self.scope)).map_err(|e| crate::aside::confirm_elsewhere(name, e))
+        self.inner.pith_in(name, input, interactive, api_model, Some(&self.scope), false).map_err(|e| crate::aside::confirm_elsewhere(name, e))
     }
 
     fn pith_images(&self, name: &str, data: &Value, interactive: bool) -> (Vec<crate::gateway::images::Image>, String) {

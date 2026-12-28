@@ -37,6 +37,16 @@ pub fn page_image(path: &Path, page: i64, label: &str, images: &Path) -> Result<
     crate::gateway::images::save(images, bytes, &a.mime_type, &format!("{label} 第 {page} 页"))
 }
 
+/// 程序自己认一页的表格（后台读扫描页，`super::tables`）：引擎交回的结构化结果。引擎只把它做成工具，没有单独的函数
+pub fn ocr_tables(path: &Path, page: u32) -> Result<serde_json::Value, String> {
+    let files = OneFile(path.to_path_buf());
+    let cancel = Cancel::new();
+    let prices = Prices::default();
+    let progress = |_| {};
+    let ctx = Ctx { cancel: &cancel, keys: &NoKeys, files: &files, approve: &Never, prices: &prices, progress: &progress };
+    Ok(kit::toolkit().call("pdf_ocr", &json!({ "file": "page.pdf", "pages": [page], "tables": true }), &ctx).map_err(|e| e.message)?.data)
+}
+
 struct OneFile(PathBuf);
 
 impl Files for OneFile {

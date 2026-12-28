@@ -8,6 +8,7 @@ use regex::Regex;
 use rusqlite::params;
 use serde_json::{Value, json};
 use tauri::Url;
+use unicode_normalization::UnicodeNormalization;
 
 use super::labs::failure as lab_failure;
 use super::{Ctx, Failure, Family, Out};
@@ -15,6 +16,7 @@ use crate::chat::handbook;
 use crate::common::{err, new_uid};
 use crate::kb::retrieve;
 use crate::lab;
+use crate::local::{Svc, embed};
 use crate::notes::markdown::{body_length, split_head, yaml};
 use crate::notes::{self, Edit, LinkTarget, LogEntry, Write, wiki_links};
 use crate::{studio_index, text};
@@ -54,12 +56,20 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         }
         text.push_str("\n\n合并用 pith_merge_notes，推翻旧的写 supersedes，不相干就照存。");
     }
-    Ok(Out {
-        text,
-        data: json!({
-            "id": saved.id, "path": saved.path, "warnings": saved.warnings, "similar": similar,
-        }),
-    }.with_log(ctx, saved.log_id))
+    let mut data = json!({ "id": saved.id, "path": saved.path, "warnings": saved.warnings, "similar": similar });
+    if studio_index::kind(&saved.path) == Some("note")
+        && let Ok((head, body)) = split_head(args["markdown"].as_str().unwrap())
+        && crate::notes::markdown::yaml(head).is_ok_and(|f| crate::notes::form::kind_of(&f).is_none())
+        && let Ok(unlinked) = ctx.state.with_db(|c| crate::graph::unlinked(c, body))
+        && !unlinked.is_empty()
+    {
+        text.push_str("\n\n这几份原文在库里，正文里补上编号能直接点开");
+        for entry in &unlinked {
+            text.push_str(&format!("\n- [{}] {}", entry["handle"].as_str().unwrap(), entry["title"].as_str().unwrap()));
+        }
+        data["unlinked"] = Value::Array(unlinked);
+    }
+    Ok(Out { text, data }.with_log(ctx, saved.log_id))
 }
 
 pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
@@ -576,13 +586,31 @@ pub(crate) fn source_entry(hit: retrieve::Hit) -> (String, Value, Option<retriev
     (retrieve::hit_text(&hit), data, Some(hit))
 }
 
+/// 命中的一份用什么读回来：实验是文件夹，笔记是编号（没有编号是路径），别的是路径
+fn target_of(hit: &studio_index::Hit) -> &str {
+    if hit.kind == "lab" { &hit.key } else { hit.note.as_deref().filter(|id| notes::id_parts(id).is_some()).unwrap_or(&hit.path) }
+}
+
+/// 笔记的问题向量（和激活同一句指示）
+const QUERY_TASK: &str = "Given a question, retrieve notes and passages that answer it";
+/// 搜索词的向量最多等多久
+const NEAR_BUDGET: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// 搜索词的向量和它的标签：只用已经在跑的服务，来不及、出错就没有
+fn near(ctx: &Ctx<'_>, q: &str) -> Option<(String, Vec<f32>)> {
+    let (local, until) = (ctx.state.local(), std::time::Instant::now() + NEAR_BUDGET);
+    let model = local.ready_until(Svc::Embedding, until)?;
+    let mut v = embed::embed_within(&local, &model, &[q.to_string()], Some(QUERY_TASK), Some(until)).ok()?;
+    Some((model.vec_tag(), v.pop()?))
+}
+
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let q = args["q"].as_str().unwrap().trim();
     let limit = args["limit"].as_u64().unwrap() as usize;
     let kinds = args["kinds"].as_array().unwrap();
     // 空着：列出原文层里有哪些材料（看看有什么再找）
     if q.is_empty() {
-        let text = if ctx.map.is_some() {
+        let text = if ctx.notes_only() {
             "请给要找的笔记关键词。".into()
         } else {
             ctx.state.with_db(|c| retrieve::list_materials(c))?
@@ -593,17 +621,20 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }
     let studio = ctx.state.studio();
     // 原文：按意思和词找、重排（本机服务不在时只按词，`note` 说一声），和原来对话里的找原文是同一套
+    let until = ctx.host.is_none().then(|| std::time::Instant::now() + std::time::Duration::from_secs(5));
     let mut source_note = None;
     let mut mode = "keyword";
-    let wanted: Vec<&str> = if ctx.map.is_some() { vec!["note"] } else {
+    let wanted: Vec<&str> = if ctx.notes_only() { vec!["note"] } else {
         kinds.iter().filter_map(Value::as_str).collect()
     };
-    // Studio 各类共用一个词索引，归并到点以后按相关性取。
+    // Studio 各类共用一个词索引，归并到点以后按相关性取；笔记另按意思找（本机服务没起就算了，不等它启动）
     let studio_hits = if wanted.iter().all(|k| *k == "source") { Vec::new() } else {
-        ctx.state.with_db(|c| studio_index::query_kinds(c, &studio, q, limit, &wanted))?
+        let near = wanted.contains(&"note").then(|| near(ctx, q)).flatten();
+        if near.is_some() { mode = "semantic"; }
+        ctx.state.with_db(|c| studio_index::query_ranked(c, &studio, q, limit, &wanted, near.as_ref().map(|(tag, v)| (tag.as_str(), v.as_slice()))))?
     };
     let mut studio_entries = studio_hits.into_iter().map(|hit| {
-        let target = if hit.kind == "lab" { &hit.key } else { hit.note.as_deref().filter(|id| notes::id_parts(id).is_some()).unwrap_or(&hit.path) };
+        let target = target_of(&hit);
         (
             format!("- `{target}` · {}\n  {}\n", hit.title, crate::kb::cite::defang(&hit.snippet)),
             json!({ "kind": hit.kind, "key": hit.key, "target": target, "path": hit.path, "tool": hit.tool, "title": hit.title, "snippet": hit.snippet }),
@@ -611,7 +642,10 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         )
     }).enumerate().peekable();
     let mut source_entries = if wanted.contains(&"source") {
-        let found = retrieve::search(ctx.state, &ctx.state.local(), q, limit)?;
+        let found = match until {
+            Some(end) => retrieve::search_until(ctx.state, &ctx.state.local(), q, limit, None, Some(end))?,
+            None => retrieve::search(ctx.state, &ctx.state.local(), q, limit)?,
+        };
         if found.note.is_some() && let Some(host) = ctx.host { host.backfill(); }
         source_note = found.note.clone();
         mode = found.mode;
@@ -722,62 +756,271 @@ fn readable_path(rel: &str) -> bool {
 }
 
 const READ_MAX_BYTES: u64 = 8 << 20;
+const READABLE: [&str; 7] = ["Notes", "Chats", "Reports", "Decks", "Skills", "WonderLab", "Projects"];
+
+/// `pith_read` 的 target 认到了什么
+struct Asked {
+    path: String,
+    /// 实验的文件夹名：读回文字版
+    lab: Option<String>,
+    /// `#` 后面的小标题：从那里读起
+    section: Option<String>,
+    /// 写的是报告、演示的文件夹：里面还有哪几份
+    files: Vec<String>,
+}
+
+/// 别处交出去过的写法收成一种：反引号、`[[…|…]]`、`./`、`Studio/`、Studio 的绝对路径
+fn bare_target<'a>(studio: &crate::Studio, target: &'a str) -> &'a str {
+    let mut t = target.trim().trim_matches(['`', '"', '“', '”']);
+    if let Some(inner) = t.strip_prefix("[[").and_then(|t| t.strip_suffix("]]")) {
+        t = inner.split('|').next().unwrap_or(inner).trim();
+    } else if let Some(inner) = t.strip_prefix('[').and_then(|t| t.strip_suffix(']')).filter(|t| crate::kb::cite::Handle::parse(t).is_some()) {
+        t = inner;
+    }
+    let root = studio.root.to_string_lossy();
+    t = t.strip_prefix(&*root).and_then(|rest| rest.strip_prefix('/')).unwrap_or(t);
+    t = t.strip_prefix("./").unwrap_or(t);
+    let t = t.strip_prefix("Studio/").unwrap_or(t).trim_end_matches('/');
+    if t.is_empty() { target } else { t }
+}
+
+fn is_file(studio: &crate::Studio, rel: &str) -> bool {
+    studio_index::visible(rel) && studio_index::current(studio, rel).is_ok_and(|f| f.is_some_and(|(_, m)| m.is_file()))
+}
+
+impl Ctx<'_> {
+    fn notes_only(&self) -> bool {
+        self.reader || self.map.is_some()
+    }
+}
+
+fn ambiguous(paths: &[String]) -> Failure {
+    Failure::Rejected(format!("有多份，请用完整路径：\n{}", paths.join("\n")))
+}
+
+/// 照别的工具交回来的各种写法认到一份文件；都认不出就原样交回，由 `read` 报错
+fn asked(ctx: &Ctx<'_>, studio: &crate::Studio, target: &str) -> Result<Asked, Failure> {
+    let plain = |path: String| Asked { path, lab: None, section: None, files: Vec::new() };
+    if is_file(studio, target) && lab::net::folder(target).is_none() {
+        return Ok(plain(target.to_string()));
+    }
+    let bare = bare_target(studio, target);
+    // 文件名里可以有 `#`：带着 `#` 的那份在，就是它
+    let (bare, section) = match bare.split_once('#') {
+        Some((path, section)) if !path.is_empty() && !is_file(studio, bare) => (path.trim_end().trim_end_matches('/'), Some(section.trim().to_string())),
+        _ => (bare, None),
+    };
+    let found = |path: String, files| Ok(Asked { path, lab: None, section: section.clone(), files });
+    if !ctx.notes_only() && let Some(name) = lab::net::asked(bare) {
+        let name = lab::net::find(studio, name).map_err(lab_failure)?.ok_or(Failure::Missing)?;
+        return Ok(Asked { path: format!("{}/{name}/spec.json", lab::TREE), lab: Some(name), section, files: Vec::new() });
+    }
+    if notes::id_parts(bare).is_some() {
+        let mut paths: Vec<_> = notes::scan(studio)?.iter().filter(|n| n.id.as_deref() == Some(bare)).filter_map(|n| studio.rel(&n.path)).collect();
+        if paths.len() > 1 { return Err(ambiguous(&paths)); }
+        if let Some(path) = paths.pop() { return found(path, Vec::new()); }
+    }
+    for path in [bare.to_string(), format!("{bare}.md"), format!("{bare}/SKILL.md"), format!("Skills/{bare}/SKILL.md")] {
+        if (!ctx.notes_only() || studio_index::kind(&path) == Some("note")) && readable_path(&path) && is_file(studio, &path) {
+            return found(path, Vec::new());
+        }
+    }
+    if !studio_index::visible(bare) {
+        return Ok(plain(target.to_string()));
+    }
+    // 索引里认：文件夹、文件名、对话编号、照日志认旧名。磁盘上的名字两种 Unicode 写法都有
+    let log = crate::graph::log(studio);
+    let mut choices = Vec::new();
+    let hit = ctx.state.with_db(|c| {
+        let mut files = crate::graph::studio_files(c, studio)?;
+        if ctx.notes_only() { files.retain(|path, _| studio_index::kind(path) == Some("note")); }
+        let names = crate::graph::Names::new(&files).with_log(&log);
+        let spelled: [String; 3] = [bare.to_string(), bare.nfc().collect(), bare.nfd().collect()];
+        if studio_index::chat_id(bare) {
+            choices.extend(files.iter().filter(|(p, f)| f.kind == "chat" && f.note.as_deref() == Some(bare) && is_file(studio, p)).map(|(p, _)| p.clone()));
+            return Ok(choices.first().map(|path| (path.clone(), Vec::new())));
+        }
+        for path in spelled.iter().flat_map(|t| names.filenames(t)) {
+            if !choices.iter().any(|p| p == path) && is_file(studio, path) { choices.push(path.to_string()); }
+        }
+        let Some(path) = choices.first().map(String::as_str).or_else(|| spelled.iter().find_map(|t| names.wiki(t))) else {
+            let want = crate::search::same_words(bare);
+            for (path, f) in &files {
+                if !want.is_empty() && crate::search::same_words(f.shown(path)) == want && is_file(studio, path) {
+                    choices.push(path.clone());
+                }
+            }
+            return Ok(choices.first().map(|path| (path.clone(), Vec::new())));
+        };
+        let key = crate::graph::studio_key(&files[path].kind, path);
+        let folder = key != path && spelled.iter().any(|t| *t == key || key.rsplit('/').next() == Some(t));
+        let inside: Vec<String> = if folder && matches!(files[path].kind.as_str(), "report" | "deck") {
+            files.range(format!("{key}/")..).map(|(p, _)| p).take_while(|p| p.starts_with(&format!("{key}/"))).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        // 文件夹里先给 Markdown（PPT 要用 ppt_read）
+        let first = inside.iter().find(|p| !studio_index::is_ppt(p)).cloned().unwrap_or_else(|| path.to_string());
+        Ok(Some((first.clone(), inside.into_iter().filter(|p| *p != first).collect())))
+    })?;
+    if choices.len() > 1 { return Err(ambiguous(&choices)); }
+    match hit {
+        Some((path, _)) if lab::net::folder(&path).is_some() => {
+            let name = lab::net::folder(&path).unwrap_or_default().to_string();
+            Ok(Asked { path, lab: Some(name), section, files: Vec::new() })
+        }
+        Some((path, _)) if studio_index::kind(&path) == Some("map") => Err(Failure::Rejected(format!("导图用 pith_map_read，map 填「{}」。", crate::maps::name_from_path(&path)))),
+        Some((path, files)) => found(path, files),
+        None => Ok(plain(bare.to_string())),
+    }
+}
+
+/// 原文的编号和点（`P123`、`W12`、`source:…`、`item:…`）：也读得回来，读法和 `pith_read_source` 一样
+fn read_original(ctx: &Ctx<'_>, target: &str, args: &Value) -> Result<Option<Out>, Failure> {
+    use crate::kb::cite::Handle;
+    let out = |text: String| page(args, Asked { path: target.into(), section: None, files: Vec::new(), lab: None }, text, None);
+    let source = |args: Value| super::library::read_source(&args, ctx).map(|o| {
+        let mut shown = out(o.text);
+        if let Some(next) = o.data.get("next_passage") { shown.data["next_passage"] = next.clone(); }
+        Some(shown)
+    });
+    let context = json!({ "scope": "context", "around": 2, "translation": false });
+    let with = |key: &str, value: Value| {
+        let mut args = context.clone();
+        args[key] = value;
+        args
+    };
+    match Handle::parse(target) {
+        Some(Handle::P(_)) => return source(with("passage", target.into())),
+        Some(Handle::W(n)) => {
+            let shown = ctx.state.with_db(|c| {
+                let Some((_, page)) = crate::web::store::block(c, n)? else { return Ok(None) };
+                crate::web::shown(c, page.id, Some(n)).map(Some)
+            })?;
+            return shown.ok_or(Failure::Missing).map(|s| Some(out(s.text)));
+        }
+        None => {}
+    }
+    let Some((kind @ ("source" | "item"), uid)) = target.split_once(':') else { return Ok(None) };
+    let (material, item) = ctx.state.with_db(|c| {
+        let all = crate::graph::materials(c)?;
+        // 并进别的点的快照照它自己的编号也认；读点开时读的那一份
+        let node = all.values().find(|m| m.key() == target).or_else(|| all.values().find(|m| m.own_key() == target)).map(|m| m.key());
+        let material = node.and_then(|key| all.iter().find(|(id, m)| m.is_reader(**id) && m.key() == key)).map(|(id, _)| *id);
+        let item = c.prepare("SELECT id FROM items WHERE uid = ?1 AND deleted_at IS NULL").map_err(err)?
+            .query_map([uid], |r| r.get::<_, i64>(0)).map_err(err)?.next().transpose().map_err(err)?;
+        Ok((material, item.filter(|_| kind == "item")))
+    })?;
+    match (material, item) {
+        (Some(id), _) => source(with("material", id.into())),
+        // 还没有原文的条目给题录
+        (None, Some(id)) => super::library::item(&json!({ "id": id }), ctx).map(|o| Some(out(o.text))),
+        _ => Err(Failure::Missing),
+    }
+}
+
+/// 找不到时最像的几份：题名和能直接填进 target 的写法
+fn alike(ctx: &Ctx<'_>, studio: &crate::Studio, target: &str) -> Failure {
+    let bare = bare_target(studio, target);
+    // 编号写错了照字面找不出像的
+    if notes::id_parts(bare).is_some() || studio_index::chat_id(bare) || crate::common::is_uid(bare) {
+        return Failure::Missing;
+    }
+    let only_notes = ctx.notes_only() || bare.starts_with("Notes/");
+    let kinds: &[&str] = if only_notes { &["note"] } else { &["note", "form", "chat", "skill", "report", "deck", "lab"] };
+    let name = bare.split('#').next().unwrap_or(bare);
+    let name = name.split_once('/').map_or(name, |(_, rest)| rest);
+    let words = name.trim_end_matches(".md").replace(['/', '-', '_', '.'], " ");
+    // 先看名字差不多的（写错一两个字、少了几个字），再按词找
+    let want = crate::search::same_words(name.trim_end_matches(".md").rsplit('/').next().unwrap_or(name));
+    let near = ctx.state.with_db(|c| {
+        let duplicates = studio_index::duplicate_ids(c, studio)?;
+        let mut near: Vec<(f64, String, String)> = Vec::new();
+        for (path, f) in crate::graph::studio_files(c, studio)?.iter().filter(|(_, f)| kinds.contains(&f.kind.as_str())) {
+            let folder = crate::graph::studio_key(&f.kind, path);
+            let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".md");
+            let (score, target) = [(likeness(&want, stem), path), (likeness(&want, f.shown(path)), &folder)].into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            let target = f.note.as_deref().filter(|id| notes::id_parts(id).is_some() && !duplicates.contains(*id)).unwrap_or(target);
+            if score >= 0.5 && !near.iter().any(|x| x.1 == target) {
+                near.push((score, target.to_string(), f.shown(path).to_string()));
+            }
+        }
+        near.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut out: Vec<(String, String, bool)> = near.into_iter().map(|(_, target, title)| (target, title, false)).collect();
+        for hit in studio_index::query_ranked(c, studio, &words, 3, kinds, None)? {
+            if !out.iter().any(|x| x.0 == target_of(&hit) || x.0 == hit.key) {
+                out.push((target_of(&hit).to_string(), hit.title.clone(), hit.tool == "ppt_read"));
+            }
+        }
+        out.truncate(3);
+        Ok(out)
+    }).unwrap_or_default();
+    if near.is_empty() {
+        return Failure::Missing;
+    }
+    let lines: String = near.iter().map(|(target, title, ppt)| format!("\n- `{target}` · {}{}", text::short(title, 80), if *ppt { "（用 ppt_read）" } else { "" })).collect();
+    Failure::Alike(format!("最像的几份，target 照填：{lines}\n"))
+}
+
+/// 两个名字有多像：相邻两个字的组合重合多少（0 到 1）
+fn likeness(a: &str, b: &str) -> f64 {
+    let pairs = |s: &str| { let chars: Vec<char> = s.chars().collect(); chars.windows(2).map(|w| (w[0], w[1])).collect::<HashSet<_>>() };
+    let (a, b) = (pairs(a), pairs(&crate::search::same_words(b)));
+    if a.is_empty() || b.is_empty() { 0.0 } else { 2.0 * a.intersection(&b).count() as f64 / (a.len() + b.len()) as f64 }
+}
+
+/// 小标题在第几个字
+fn section_at(text: &str, section: &str) -> Option<usize> {
+    let want = crate::search::same_words(section);
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with('#') && !want.is_empty() && crate::search::same_words(line) == want {
+            return Some(at);
+        }
+        at += line.chars().count();
+    }
+    None
+}
 
 pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let target = args["target"].as_str().unwrap();
     let studio = ctx.state.studio();
-    // 没有这份的先照日志认旧名（要用主库，在写锁外面）；实验在 `lab::net::find` 里认
-    let id = notes::id_parts(target).is_some();
-    let there = if id { notes::scan(&studio)?.iter().any(|n| n.id.as_deref() == Some(target)) }
-        else { studio_index::current(&studio, target).is_ok_and(|f| f.is_some_and(|(_, m)| m.is_file())) };
-    let former = if there || !(id || target.contains('/')) || !studio_index::visible(target) || lab::net::folder(target).is_some() { None } else {
-        let log = crate::graph::log(&studio);
-        ctx.state.with_db(|c| {
-            let files = crate::graph::studio_files(c, &studio)?;
-            Ok(crate::graph::Names::new(&files).with_log(&log).former(target).map(str::to_string))
-        })?
-    };
+    if !ctx.notes_only() && let Some(out) = read_original(ctx, bare_target(&studio, target), args)? {
+        return Ok(out);
+    }
+    // 认写法要用主库，在写锁外面
+    let mut asked = asked(ctx, &studio, target)?;
+    let path = asked.path.as_str();
+    // 像是份能读的（或只写了名字、文件夹）却没有的算找不到；读不得的位置在下面退回
+    let sought = studio_index::visible(path) && (readable_path(path) || !path.contains('/')
+        || Path::new(path).extension().is_none() && READABLE.iter().any(|tree| path.starts_with(&format!("{tree}/"))));
+    if sought && !is_file(&studio, path) {
+        return Err(alike(ctx, &studio, target));
+    }
     let _guard = notes::writing(&studio)
         .lock()
         .map_err(|_| "Studio 暂不能读，请重开 Pith。".to_string())?;
-    let mut found = None;
-    let path = if let Some(path) = former {
-        path
-    } else if id {
-        notes::scan(&studio)?
-            .into_iter()
-            .find(|note| note.id.as_deref() == Some(target))
-            .and_then(|note| studio.rel(&note.path))
-            .ok_or(Failure::Missing)?
-    } else if let Some(name) = lab::net::asked(target) {
-        let name = lab::net::find(&studio, name).map_err(lab_failure)?.ok_or(Failure::Missing)?;
-        let path = format!("{}/{name}/spec.json", lab::TREE);
-        found = Some(name);
-        path
-    } else {
-        target.to_string()
-    };
-    if ctx.map.is_some() && studio_index::kind(&path) != Some("note") {
-        return Err(Failure::Rejected("导图小窗只读 Notes/ 里的笔记。".into()));
+    if ctx.notes_only() && studio_index::kind(path) != Some("note") {
+        return Err(Failure::Rejected("只读 Notes/ 里的笔记。".into()));
     }
-    if studio_index::is_ppt(&path) {
+    if studio_index::is_ppt(path) {
         return Err(Failure::Rejected("用 ppt_read。".into()));
     }
-    if path.starts_with("Reports/") && studio_index::visible(&path)
+    if path.starts_with("Reports/") && studio_index::visible(path)
         && let Some((_, ext)) = path.rsplit_once('.')
         && let Some(tool) = [("docx", "word_read"), ("bib", "txt_read"), ("pdf", "pdf_read")].iter().find_map(|(e, tool)| ext.eq_ignore_ascii_case(e).then_some(tool))
     {
         return Err(Failure::Rejected(format!("用 {tool}。")));
     }
-    if !studio_index::visible(&path)
-        || studio.abs(&path).is_none()
-        || !readable_path(&path)
+    if !studio_index::visible(path)
+        || studio.abs(path).is_none()
+        || !readable_path(path)
     {
         return Err(Failure::Invalid(
             "请给笔记编号或允许的 Studio 相对路径".into(),
         ));
     }
-    let (file, meta) = studio_index::current(&studio, &path)
+    let (file, meta) = studio_index::current(&studio, path)
         .map_err(err)?
         .filter(|(_, m)| m.is_file())
         .ok_or(Failure::Missing)?;
@@ -786,13 +1029,22 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         return Err(Failure::Rejected(format!("文件有 {} MB，太大了，用 txt_read 分段读。", meta.len() / (1 << 20))));
     }
     // 实验读回的是文字版，不是 JSON
-    let text = match found {
+    let text = match asked.lab.take() {
         Some(name) => lab::net::page(&studio, &name).map_err(lab_failure)?,
         None => fs::read_to_string(file).map_err(err)?,
     };
-    let rev = matches!(studio_index::kind(&path), Some("note" | "report")).then(|| notes::form::rev(&text));
+    let rev = matches!(studio_index::kind(path), Some("note" | "report")).then(|| notes::form::rev(&text));
+    Ok(page(args, asked, text, rev))
+}
+
+fn page(args: &Value, asked: Asked, text: String, rev: Option<String>) -> Out {
+    let Asked { path, section, files, .. } = asked;
+    let target = args["target"].as_str().unwrap();
     let total = text.chars().count();
-    let offset = args["offset"].as_u64().unwrap().min(total as u64) as usize;
+    let mut offset = args["offset"].as_u64().unwrap().min(total as u64) as usize;
+    if offset == 0 && let Some(at) = section.and_then(|s| section_at(&text, &s)) {
+        offset = at;
+    }
     let limit = args["limit"].as_u64().unwrap() as usize;
     let content: String = text.chars().skip(offset).take(limit).collect();
     let end = (offset + limit).min(total);
@@ -804,6 +1056,9 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             "\n\n继续用 pith_read，target={target}，offset={next}。"
         ));
     }
+    if !files.is_empty() {
+        text.push_str(&format!("\n\n这个文件夹里还有：{}", files.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join("、")));
+    }
     let mut data = json!({ "path": path, "offset": offset, "total": total, "content": content });
     if let Some(next) = next {
         data["next_offset"] = next.into();
@@ -811,7 +1066,10 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if let Some(rev) = rev {
         data["rev"] = rev.into();
     }
-    Ok(Out { text, data })
+    if !files.is_empty() {
+        data["files"] = files.into();
+    }
+    Out { text, data }
 }
 
 pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

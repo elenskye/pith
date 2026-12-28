@@ -24,6 +24,18 @@ pub(crate) struct PageMeta {
     pub arxiv: Option<String>,
 }
 
+impl PageMeta {
+    /// 网页常用零补足月日。这里只给入库层原文，排序键由 edit 另加。
+    pub(crate) fn publication_date(&self) -> Option<String> {
+        static ISO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([0-9]{4})-([0-9]{2})(?:-([0-9]{2}))?(?:[Tt ]|$)").unwrap());
+        let raw = self.published.as_deref()?.trim();
+        let Some(parts) = ISO.captures(raw) else { return Some(raw.to_string()) };
+        if &parts[1] == "0000" { return None; }
+        let len = if &parts[2] == "00" { 4 } else if parts.get(3).is_none_or(|d| d.as_str() == "00") { 7 } else { 10 };
+        Some(raw[..len].to_string())
+    }
+}
+
 /// 抓一次。对话那份只取这段对话里出现过的网址，网址的检查（内网、robots）都是引擎那一套
 pub(crate) fn page_meta(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option<&str>, cancel: &AtomicBool) -> Result<PageMeta, CallError> {
     let args = json!({ "url": url, "via": "local", "max_chars": 3000, "max_pages": 1 });

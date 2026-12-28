@@ -77,7 +77,9 @@ pub fn update(c: &Connection, changed: &[(i64, String, String)], gone: &[i64]) -
     c.execute_batch(&format!("{FTS}; {VECS};")).map_err(err)?;
     let mut del = c.prepare("DELETE FROM search.kb_fts WHERE rowid = ?1").map_err(err)?;
     let mut ins = c.prepare("INSERT INTO search.kb_fts (rowid, body) VALUES (?1, ?2)").map_err(err)?;
+    let mut stale = c.prepare("DELETE FROM search.kb_vecs WHERE passage_id = ?1 AND (?2 IS NULL OR sig <> ?2)").map_err(err)?;
     for (id, role, text) in changed {
+        stale.execute(params![id, super::passages::searchable(role).then(|| sig(text))]).map_err(err)?;
         del.execute([id]).map_err(err)?;
         if super::passages::searchable(role) {
             ins.execute(params![id, crate::search::index_text(text)]).map_err(err)?;
@@ -98,7 +100,7 @@ pub fn keyword(c: &Connection, q: &str, limit: usize) -> Result<Vec<(i64, f64)>,
 }
 
 /// 范围（材料 id）里的 SQL 条件；没给范围就是空的
-fn scope_sql(scope: Option<&[i64]>) -> String {
+pub(super) fn scope_sql(scope: Option<&[i64]>) -> String {
     match scope {
         None => String::new(),
         Some(ids) => format!(" AND p.material_id IN ({})", if ids.is_empty() { "NULL".to_string() } else { ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",") }),
@@ -149,11 +151,11 @@ pub fn keyword_in(c: &Connection, q: &str, limit: usize, scope: Option<&[i64]>) 
 
 /// 按意思找：和问题的向量最像的块（块 id, 余弦），从高到低
 pub fn nearest(c: &Connection, model: &str, q: &[f32], keep: usize) -> Result<Vec<(i64, f32)>, String> {
-    nearest_in(c, model, q, keep, None)
+    nearest_in(c, model, q, keep, None).map(|(hits, _)| hits)
 }
 
-/// 只在这几份材料里按意思找
-pub fn nearest_in(c: &Connection, model: &str, q: &[f32], keep: usize, scope: Option<&[i64]>) -> Result<Vec<(i64, f32)>, String> {
+/// 只在这几份材料里按意思找，顺便数签名仍有效的向量（截断前）
+pub fn nearest_in(c: &Connection, model: &str, q: &[f32], keep: usize, scope: Option<&[i64]>) -> Result<(Vec<(i64, f32)>, usize), String> {
     c.execute_batch(VECS).map_err(err)?;
     let sql = format!("SELECT p.id, p.text, v.sig, v.vec FROM search.kb_vecs v JOIN passages p ON p.id = v.passage_id WHERE v.model = ?1 AND p.role IN {SEARCHABLE}{}", scope_sql(scope));
     let mut st = c.prepare(&sql).map_err(err)?;
@@ -168,8 +170,9 @@ pub fn nearest_in(c: &Connection, model: &str, q: &[f32], keep: usize, scope: Op
         scored.push((r.get(0).map_err(err)?, embed::dot(q, &embed::from_blob(blob))));
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let valid = scored.len();
     scored.truncate(keep);
-    Ok(scored)
+    Ok((scored, valid))
 }
 
 /// 一组块的向量（块 id → 向量）：对齐用
@@ -201,9 +204,11 @@ pub fn missing(c: &Connection, model: &str) -> Result<(Vec<(i64, String)>, usize
 fn store(c: &Connection, model: &str, rows: &[(i64, String)], vecs: &[Vec<f32>]) -> Result<(), String> {
     let tx = Tx::begin(c)?;
     {
-        let mut ins = tx.prepare("INSERT OR REPLACE INTO search.kb_vecs (passage_id, model, sig, vec) VALUES (?1, ?2, ?3, ?4)").map_err(err)?;
+        // 算向量时没拿锁，原文可能已经改了。
+        let mut ins = tx.prepare(&format!("INSERT OR REPLACE INTO search.kb_vecs (passage_id, model, sig, vec)
+            SELECT id, ?2, ?3, ?4 FROM passages WHERE id = ?1 AND text = ?5 AND role IN {SEARCHABLE}")).map_err(err)?;
         for ((id, text), v) in rows.iter().zip(vecs) {
-            ins.execute(params![id, model, sig(text), embed::to_blob(v)]).map_err(err)?;
+            ins.execute(params![id, model, sig(text), embed::to_blob(v), text]).map_err(err)?;
         }
     }
     tx.commit()

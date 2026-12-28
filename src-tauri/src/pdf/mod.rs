@@ -13,6 +13,7 @@ use serde::Serialize;
 pub mod index;
 pub mod mathpix;
 pub mod store;
+pub mod tables;
 pub mod tools;
 
 /// 换页符：整份正文里页和页之间

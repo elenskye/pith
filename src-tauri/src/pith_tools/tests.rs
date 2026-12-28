@@ -234,7 +234,7 @@ fn errors_are_returned_even_if_a_tool_has_no_matching_declaration() {
             ("report_problems", Failure::ReportProblems(Vec::new())),
             ("failed", Failure::Failed("内部错误".into())),
         ] {
-            let received = tool_error(spec, error);
+            let received = tool_error(spec, error, false);
             assert_eq!(received.kind, kind);
             assert!(!received.message.is_empty() && !received.hint.is_empty(), "{}: {kind}", spec.name);
             if let Some(declared) = spec.errors.iter().find(|e| e.kind == kind) {
@@ -372,7 +372,7 @@ pub(super) fn example_data(state: &AppState) {
             let maps = studio.root.join("Maps/读书");
             fs::create_dir_all(&maps).unwrap();
             c.execute("UPDATE kb_materials SET item_id = ?1 WHERE id = ?2", [id, material.id]).map_err(crate::common::err)?;
-            let key = &crate::graph::source_nodes(c, &[material.id])?[&material.id];
+            let key = &crate::graph::source_nodes(c)?[&material.id];
             fs::write(maps.join("content.json"), format!(
                 r##"[{{"id":"sheet1","class":"sheet","title":"画布 1","rootTopic":{{"id":"root01","class":"topic","title":"国富论","structureClass":"org.xmind.ui.logic.right","children":{{"attached":[{{"id":"kid001","class":"topic","title":"分工","style":{{"id":"st1","properties":{{"fo:color":"#333333"}}}},"children":{{"attached":[{{"id":"kid002","class":"topic","title":"制针工场"}}]}}}},{{"id":"kid003","class":"topic","title":"市场"}}]}}}},"pith":{{"sources":["{key}"]}}}}]"##
             )).unwrap();
@@ -803,6 +803,10 @@ fn read_source_keeps_focus_and_resumes_at_next_passage() {
     }).unwrap();
     let ctx = context(&state);
     let read = |args| call("pith_read_source", &args, &ctx).unwrap();
+    let uid: String = state.with_db(|c| c.query_row("SELECT uid FROM kb_materials WHERE id=?1", [material], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+    let page = call("pith_read", &json!({"target": format!("source:{uid}"), "limit": 1}), &ctx).unwrap();
+    assert_eq!(page.data["next_offset"], 1);
+    assert_eq!(page.data["next_passage"], ids[1]);
     let focused = read(json!({"passage": ids[1]}));
     assert!(focused.text.contains(&format!("[{}]", ids[1])));
     assert!(!focused.text.contains(&format!("[{}]", ids[0])));
@@ -1765,4 +1769,30 @@ fn a_rev_from_reading_goes_back_with_the_edit() {
     fs::create_dir_all(state.studio().root.join("Projects")).unwrap();
     fs::write(state.studio().root.join("Projects/a.md"), "正文").unwrap();
     assert!(call("pith_read", &json!({"target": "Projects/a.md"}), &ctx).unwrap().data.get("rev").is_none());
+}
+
+#[test]
+fn save_note_suggests_only_missing_handles() {
+    use crate::web::store::{NewBlock, NewPage, save};
+    let (_dir, state) = fixture("note-unlinked", Mode::Off);
+    let mut body = String::new();
+    state.with_db(|c| {
+        for i in 1..=7 {
+            let url = format!("https://example.org/{i}");
+            let id = save(c, &NewPage { url: &url, final_url: &url, kind: "html", title: "报告",
+                blocks: ["heading", "body"].iter().map(|r| NewBlock { role: r.to_string(), text: "样本".into(), ..Default::default() }).collect(),
+                ..Default::default()
+            }, None)?;
+            crate::kb::store::plant_web(c, id, "2026-12-15T00:00:00Z")?;
+            body.push_str(&format!("{url} "));
+        }
+        Ok(())
+    }).unwrap();
+    let ctx = context(&state);
+    let saved = call("pith_save_note", &json!({"model": MODEL, "markdown": draft("样本来源", &format!("{body} [W2]"))}), &ctx).unwrap();
+    assert!(saved.text.contains("这几份原文在库里，正文里补上编号能直接点开"));
+    assert_eq!(saved.data["unlinked"].as_array().unwrap().len(), 5);
+    assert_eq!(saved.data["unlinked"][0], json!({"title":"报告", "handle":"W4", "url":"https://example.org/2"}));
+    let linked = call("pith_save_note", &json!({"model": MODEL, "markdown": draft("已引", "https://example.org/1 [W1]")}), &ctx).unwrap();
+    assert!(linked.data.get("unlinked").is_none());
 }

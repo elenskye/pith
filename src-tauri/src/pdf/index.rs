@@ -3,20 +3,24 @@
 //! - **后台读**（`start`）：一条线程，一份一份、一页一页读文献库里的 PDF（文字页直接取，扫描页本机识别，不联网、不花钱），
 //!   读一页存一页（`pdf::store`）；能停（设置里「暂停」，记在设置里，重开 App 也是停着的），关了 App 再开从下一页接着读；
 //!   没有要读的就每分钟看一次有没有新加的。读的时候不拿数据库的锁，只有存一页时拿一下。
+//! - **扫描页里的表格**（`tables`）：识别完看着像有表格的页再认一遍行列。以前读完的扫描件在没有新 PDF 要读时补认（`tables_once`），
+//!   几页存一次，关了 App 接着来；没有表格的页什么都不改。一页的字、识别行、表格、段落在一个事务里换，不成就整页不动、下次打开再试，
+//!   试够 `store::TABLE_TRIES` 次就算了。
 //! - **按词找**：`search.pdf_fts(body)`，rowid = `pdftext.pages.id`；分词和查询改写用文献库的（中文二元组、西文前缀）。
 //!   `search.db` 重建了（版本变了）就从 `pdf-text.db` 重建这张表，不用重读 PDF。
 //! - **文献库搜索**并进命中的页：哪篇、第几页（页标签）、那一页里的一句（`doc_hits`、`search`）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine_pdf::{Cancel, Content, Document, Ocr, OcrOptions, ReadOptions};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use super::store::{self, LIBRARY_PDFS};
+use super::tables::{self, PageTable};
 use super::{PageText, Source};
 use crate::common::{Tx, err, ids};
 use crate::search::DocRef;
@@ -75,13 +79,16 @@ pub(crate) fn refold(c: &Connection, after: i64) -> Result<Option<i64>, String> 
 
 /// 存一页并进索引（搜索索引挂不上也照样存字）
 pub fn put(c: &Connection, sha256: &str, p: &PageText, now: &str) -> Result<(), String> {
-    let id = store::put_page(c, sha256, p, now)?;
-    let _ = c.execute("DELETE FROM search.pdf_fts WHERE rowid = ?1", [id]);
-    if !p.text.trim().is_empty() {
-        let _ = c.execute_batch(FTS);
-        let _ = c.execute("INSERT INTO search.pdf_fts (rowid, body) VALUES (?1, ?2)", params![id, crate::search::index_text(&p.text)]);
-    }
+    index_page(c, store::put_page(c, sha256, p, now)?, &p.text);
     Ok(())
+}
+
+fn index_page(c: &Connection, id: i64, text: &str) {
+    let _ = c.execute("DELETE FROM search.pdf_fts WHERE rowid = ?1", [id]);
+    if !text.trim().is_empty() {
+        let _ = c.execute_batch(FTS);
+        let _ = c.execute("INSERT INTO search.pdf_fts (rowid, body) VALUES (?1, ?2)", params![id, crate::search::index_text(text)]);
+    }
 }
 
 // ---------- 找 ----------
@@ -149,9 +156,10 @@ pub fn doc_hits(c: &Connection, q: &str) -> Result<HashMap<DocRef, (PageHit, usi
     Ok(out)
 }
 
-/// 那一页里第一个命中的词前后各约 40 个字（换行并成空格；中文之间的换行去掉）
+/// 那一页里第一个命中的词前后各约 40 个字（换行并成空格；中文之间的换行去掉；表格不带竖线）
 pub fn snippet(text: &str, q: &str) -> String {
-    let chars: Vec<char> = flatten(text).chars().collect();
+    let plain: Vec<String> = text.lines().filter(|l| !l.starts_with("| ---")).map(|l| if l.starts_with("| ") { l.replace('|', " ") } else { l.to_string() }).collect();
+    let chars: Vec<char> = flatten(&plain.join("\n")).chars().collect();
     let (i, n) = crate::search::locate(&chars, q).unwrap_or((0, 0));
     let start = i.saturating_sub(40);
     let end = (i + n + 40).min(chars.len());
@@ -225,6 +233,8 @@ pub struct Indexer {
     error: Mutex<Option<String>>,
     wake: (Mutex<bool>, Condvar),
     started: AtomicBool,
+    /// 这台机器认不了表格（系统旧）：这次打开不再试，那些页也不记，系统升了再认
+    no_tables: AtomicBool,
 }
 
 impl Indexer {
@@ -274,10 +284,36 @@ impl Indexer {
     }
 }
 
-/// 读一份：从 `todo.from` 页接着读到最后一页（暂停了就停在这一页之后）。返回读完了没有
-pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &Indexer, todo: &store::Todo) -> Result<bool, String> {
-    let now = crate::text::now_iso;
-    let path = match (todo.attachment_id, todo.file) {
+/// 认一页的表格（测试里换成假的）。这台机器认不了是 None
+pub(super) type Look<'a> = &'a mut dyn FnMut(&std::path::Path, u32, &[store::LineBox]) -> Result<Option<Vec<PageTable>>, String>;
+
+/// 这一页的表格：不像有的不去认。没认成（出错、试够次数了、这台机器认不了）是 None：不记，以后再认。
+/// 认之前先记一次：识别要是把整个程序弄崩了，也不会每次打开都崩在同一页
+fn tables_on(db: &impl crate::kb::Db, ix: &Indexer, path: &std::path::Path, sha: &str, page: u32, lines: &[store::LineBox], look: Look) -> Result<Option<Vec<PageTable>>, String> {
+    if !tables::tabular(lines) {
+        return Ok(Some(Vec::new()));
+    }
+    if ix.no_tables.load(Ordering::SeqCst) || !db.with(|c| store::table_try(c, sha, page))? {
+        return Ok(None);
+    }
+    match look(path, page, lines) {
+        Ok(Some(t)) => Ok(Some(t)),
+        Ok(None) => {
+            ix.no_tables.store(true, Ordering::SeqCst);
+            db.with(|c| store::table_untry(c, sha, page))?;
+            Ok(None)
+        }
+        Err(e) => {
+            eprintln!("第 {page} 页的表格没认出来：{e}");
+            db.with(|c| store::table_failed(c, sha, page, &e))?;
+            Ok(None)
+        }
+    }
+}
+
+/// 要读的那一份在哪
+fn path_of(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, todo: &store::Todo) -> Result<std::path::PathBuf, String> {
+    match (todo.attachment_id, todo.file) {
         (Some(a), _) => db.with(|c| match crate::library::attachment_target(c, &crate::studio::resolve(c, &paths.root), a)? {
             crate::library::Openable::File(p) => Ok(p),
             _ => Err("不是文件".into()),
@@ -288,7 +324,161 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
             None => Err("原文里没有这份 PDF".into()),
         }),
         (None, None) => Err("不知道读哪一份".into()),
-    };
+    }
+}
+
+/// 补认表格的进度：这次打开 App 用
+#[derive(Default)]
+pub struct Later {
+    /// 还有页要看的文件；None 是要重新查（刚打开、又读完了一份）。全库只查这一次
+    files: Option<VecDeque<String>>,
+    /// 这次打开看过了的文件、页：没认成的、找不到文件的留到下次打开
+    seen: HashSet<String>,
+    pages: HashSet<(String, u32)>,
+}
+
+impl Later {
+    /// 又读完了一份：重新查一次
+    fn refresh(&mut self) {
+        self.files = None;
+    }
+}
+
+/// 补认时用的那一份文件：先复制一份（APFS 克隆，不占地方）再核对内容，读到一半原来的文件换了也不会混进别的版本。用完删掉
+struct Held(std::path::PathBuf);
+
+impl Held {
+    fn of(path: &std::path::Path, sha: &str) -> Option<Held> {
+        let held = Held(std::env::temp_dir().join(format!("pith-tables-{}.pdf", crate::common::new_uid().ok()?)));
+        (std::fs::copy(path, &held.0).is_ok() && crate::originals::hash_is(&held.0, sha)).then_some(held)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// 看完了、还没存的一页
+struct Looked {
+    page: u32,
+    lines: Vec<store::LineBox>,
+    found: Vec<PageTable>,
+}
+
+/// 攒几页（或者几秒）存一次：每存一次，后面的段落都要挪位置
+const BATCH_PAGES: usize = 16;
+const BATCH_TIME: Duration = Duration::from_secs(10);
+
+/// 补认以前读完的扫描件里的表格：一次做一份。没有要做的是 None，做了的交回有没有改到段落。
+/// 停了、有新的 PDF 要读就先退出来，下次从没看过的页接着
+pub fn tables_once(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &Indexer, later: &mut Later) -> Result<Option<bool>, String> {
+    tables_with(db, paths, ix, later, &mut tables::recognize)
+}
+
+pub(super) fn tables_with(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &Indexer, later: &mut Later, look: Look) -> Result<Option<bool>, String> {
+    if ix.no_tables.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    if later.files.is_none() {
+        let mut files = db.with(store::tables_files)?;
+        files.retain(|f| !later.seen.contains(f));
+        later.files = Some(files.into());
+    }
+    let Some(sha) = later.files.as_mut().and_then(VecDeque::pop_front) else { return Ok(None) };
+    // 先当看过了：中途出错也不会马上又来一遍
+    later.seen.insert(sha.clone());
+    let (pages, todo) = db.with(|c| Ok((store::tables_pages(c, &sha)?, store::todo_of(c, &sha)?)))?;
+    let Some((held, todo)) = todo.and_then(|t| Some((Held::of(&path_of(db, paths, &t).ok()?, &sha)?, t))) else { return Ok(Some(false)) };
+    let total = pages.last().map_or(0, |p| p.0);
+    let (mut batch, mut since, mut changed): (Vec<Looked>, _, _) = (Vec::new(), Instant::now(), false);
+    let mut done = true;
+    for (page, tried) in pages {
+        if ix.paused() || ix.no_tables.load(Ordering::SeqCst) {
+            done = false;
+            break;
+        }
+        if !later.pages.insert((sha.clone(), page)) {
+            continue;
+        }
+        // 引擎写进 PDF 的识别层：没有框，不认
+        let lines = db.with(|c| store::ocr_lines(c, &sha, page))?.unwrap_or_default();
+        ix.set_current(Some(Current { title: todo.title.clone(), page, pages: total, ocr: true }));
+        if let Some(found) = tables_on(db, ix, &held.0, &sha, page, &lines, look)? {
+            batch.push(Looked { page, lines, found });
+        }
+        // 以前没认成的页单独存：它再出事也不连累别的页
+        if tried || batch.len() >= BATCH_PAGES || since.elapsed() >= BATCH_TIME {
+            changed |= settle(db, &sha, &std::mem::take(&mut batch))?;
+            since = Instant::now();
+            if db.with(store::next)?.is_some() {
+                done = false;
+                break;
+            }
+        }
+    }
+    changed |= settle(db, &sha, &batch)?;
+    ix.set_current(None);
+    // 没做完的（停了、先去读新的）下次接着
+    if !done {
+        later.seen.remove(&sha);
+        later.files.get_or_insert_default().push_front(sha);
+    }
+    Ok(Some(changed))
+}
+
+/// 存下这几页。一起存不成就一页一页存，存不成的那页整页不动、记下原因
+fn settle(db: &impl crate::kb::Db, sha: &str, pages: &[Looked]) -> Result<bool, String> {
+    if pages.is_empty() {
+        return Ok(false);
+    }
+    if let Ok(changed) = db.with(|c| settle_tables(c, sha, pages)) {
+        return Ok(changed);
+    }
+    let mut changed = false;
+    for p in pages {
+        match db.with(|c| settle_tables(c, sha, std::slice::from_ref(p))) {
+            Ok(x) => changed |= x,
+            Err(e) => {
+                eprintln!("第 {} 页的表格没存成：{e}", p.page);
+                db.with(|c| store::table_failed(c, sha, p.page, &e))?;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// 补认完的几页：换段落、页的字和搜索索引，记下看过了，一个事务。没有表格的只记一笔。交回有没有改到段落
+fn settle_tables(c: &Connection, sha: &str, pages: &[Looked]) -> Result<bool, String> {
+    let tx = Tx::begin(c)?;
+    let tabled: Vec<crate::kb::pdf::Tabled> = pages.iter().filter(|p| !p.found.is_empty()).map(|p| crate::kb::pdf::Tabled { page: p.page, lines: &p.lines, tables: &p.found }).collect();
+    let changed = !tabled.is_empty() && crate::kb::pdf::table_pages(&tx, sha, &tabled)?;
+    for p in &tabled {
+        if let Some((id, text)) = store::page_text(&tx, sha, p.page)? {
+            let text = tables::compose(&text, p.lines, p.tables);
+            store::set_page_text(&tx, id, &text)?;
+            index_page(&tx, id, &text);
+        }
+    }
+    for p in pages {
+        store::put_tables(&tx, sha, p.page, &p.found)?;
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
+/// 读一份：从 `todo.from` 页接着读到最后一页（暂停了就停在这一页之后）。返回读完了没有
+pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &Indexer, todo: &store::Todo) -> Result<bool, String> {
+    read_with(db, paths, ix, todo, &mut |doc, page| doc.ocr(page, &OcrOptions::default()).map(|r| (r.text, r.lines.iter().map(store::LineBox::of).collect())).map_err(|e| e.to_string()), &mut tables::recognize)
+}
+
+/// 本机识别一页，交回整页的字和一行行的框（测试里换成假的）
+pub(super) type Recognize<'a> = &'a mut dyn FnMut(&Document, u32) -> Result<(String, Vec<store::LineBox>), String>;
+
+pub(super) fn read_with(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &Indexer, todo: &store::Todo, recognize: Recognize, look: Look) -> Result<bool, String> {
+    let now = crate::text::now_iso;
+    let path = path_of(db, paths, todo);
     // 找不到文件、或者那里已经不是这份内容：记「暂缺」（文件回来再排，`store::missing_back`）
     let path = match path {
         Ok(p) if crate::originals::hash_is(&p, &todo.sha256) => p,
@@ -316,7 +506,6 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
         store::put_outline(c, &todo.sha256, &chapters)
     })?;
     let opts = ReadOptions { ocr: Ocr::Off, render: None, ..Default::default() };
-    let ocr = OcrOptions::default();
     let cancel = Cancel::new();
     for index in todo.from..=total {
         if ix.paused() {
@@ -326,7 +515,8 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
         ix.set_current(Some(Current { title: todo.title.clone(), page: index, pages: total, ocr: false }));
         let page = engine_pdf::read(&doc, &[index], &opts, &cancel).map_err(|e| e.to_string())?.pop();
         let Some(p) = page else { continue };
-        let (source, mut text) = match p.content {
+        let mut failed = matches!(p.content, Content::Failed(_));
+        let (mut source, mut text) = match p.content {
             Content::Text(t) => (Source::Text, t),
             Content::SearchableText(t) => (Source::Ocr, t),
             Content::Ocr(o) => (Source::Ocr, o.text),
@@ -334,28 +524,39 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
             Content::NoText { partial, .. } => (Source::NoText, partial),
             Content::Failed(_) => (Source::Failed, String::new()),
         };
-        let mut source = source;
+        // 识别出的行和框也存下（引用点开时亮扫描页上的那一段，不用再识别一次）
+        let mut lines: Vec<store::LineBox> = Vec::new();
+        let mut found = None;
         if source == Source::NoText {
             ix.set_current(Some(Current { title: todo.title.clone(), page: index, pages: total, ocr: true }));
             ix.warming.store(!super::ocr_warm(), Ordering::SeqCst);
-            let r = doc.ocr(index, &ocr);
+            let r = recognize(&doc, index);
             super::set_ocr_warm();
             ix.warming.store(false, Ordering::SeqCst);
-            let mut lines = Vec::new();
-            if let Ok(r) = r
-                && !r.text.trim().is_empty()
-            {
-                source = Source::Ocr;
-                text = r.text;
-                lines = r.lines.iter().map(store::LineBox::of).collect();
+            match r {
+                Ok((t, l)) if !t.trim().is_empty() => (source, text, lines) = (Source::Ocr, t, l),
+                Ok(_) => {}
+                Err(_) => failed = true,
             }
-            // 识别出的行和框也存下（引用点开时亮扫描页上的那一段，不用再识别一次）
             if !lines.is_empty() {
-                db.with(|c| store::put_lines(c, &todo.sha256, index, &lines))?;
+                found = tables_on(db, ix, &path, &todo.sha256, index, &lines, look)?;
+                text = tables::compose(&text, &lines, found.as_deref().unwrap_or_default());
             }
         }
         let pt = PageText { index, label: p.label, source, text: super::tidy(&text) };
-        db.with(|c| put(c, &todo.sha256, &pt, &now()))?;
+        // 页的字、识别行、表格、进度一起换
+        db.with(|c| {
+            let tx = Tx::begin(c)?;
+            // 重读时这一页没读成：以前读好的整页留着
+            match store::page(&tx, &todo.sha256, index)?.filter(|old| failed && !old.text.trim().is_empty()) {
+                Some(old) => put(&tx, &todo.sha256, &old, &now())?,
+                None => {
+                    store::put_scan(&tx, &todo.sha256, index, &lines, found.as_deref())?;
+                    put(&tx, &todo.sha256, &pt, &now())?;
+                }
+            }
+            tx.commit()
+        })?;
     }
     // 读的时候文件被换了：这一轮的字不要，从头再排
     if !crate::originals::hash_is(&path, &todo.sha256) {
@@ -369,8 +570,10 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
         return Ok(true);
     }
     db.with(|c| store::finish(c, &todo.sha256, "done", None, &now()))?;
+    // 段落没换成：旧段落没动，过一阵再排（页都读完了，只重切）
     if let Err(e) = crate::kb::pdf::on_pdf_ready(db, &todo.sha256) {
         eprintln!("PDF 原文同步失败：{e}");
+        db.with(|c| store::finish(c, &todo.sha256, "missing", Some(&e), &now()))?;
     }
     ix.set_current(None);
     Ok(true)
@@ -413,6 +616,7 @@ pub fn start(app: &crate::AppHandle, ix: Arc<Indexer>) {
             let _ = state.with_db(|c| reread_once(c));
             // 暂停读 PDF 也照做：重写的是已有的索引
             crate::search::refold(&*state);
+            let mut later = Later::default();
             loop {
                 if ix.paused() {
                     ix.sleep(Duration::from_secs(60));
@@ -429,11 +633,28 @@ pub fn start(app: &crate::AppHandle, ix: Arc<Indexer>) {
                     }
                 };
                 let Some(todo) = todo else {
-                    ix.sleep(Duration::from_secs(60));
+                    // 没有新的要读：补认以前读完的扫描件里的表格，做完一份接着看下一份
+                    match tables_once(&*state, &state.paths, &ix, &mut later) {
+                        // 段落没改就没有向量要补
+                        Ok(Some(changed)) => {
+                            if changed {
+                                crate::kb::index::start(&app);
+                            }
+                        }
+                        Ok(None) => ix.sleep(Duration::from_secs(60)),
+                        Err(e) => {
+                            eprintln!("补认扫描页的表格失败：{e}");
+                            ix.set_current(None);
+                            ix.sleep(Duration::from_secs(60));
+                        }
+                    }
                     continue;
                 };
                 match read_one(&*state, &state.paths, &ix, &todo) {
-                    Ok(true) => crate::kb::index::start(&app),
+                    Ok(true) => {
+                        later.refresh();
+                        crate::kb::index::start(&app);
+                    }
                     Ok(false) => {}
                     Err(e) => {
                         eprintln!("读 PDF 的字失败（{}）：{e}", todo.title);

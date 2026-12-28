@@ -37,7 +37,7 @@ CREATE TABLE search.studio_vecs (
     PRIMARY KEY (path, slot)
 );";
 
-const CONTENT_VERSION: i64 = 3;
+const CONTENT_VERSION: i64 = 5;
 
 pub(crate) fn content_outdated(c: &Connection) -> Result<bool, String> {
     let exists: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM search.sqlite_master WHERE name = 'studio_content')", [], |r| r.get(0)).map_err(err)?;
@@ -55,6 +55,15 @@ pub(crate) fn open(data: &Path) -> Result<Connection, String> {
     c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
     search::attach(&c, &crate::paths::DataPaths::new(data.to_path_buf()).search_db)?;
     Ok(c)
+}
+
+pub(crate) fn chat_id(id: &str) -> bool {
+    id.strip_prefix("c-").is_some_and(|tail| crate::notes::id_parts(&format!("n-{tail}")).is_some())
+}
+
+pub(crate) fn duplicate_ids(c: &Connection, studio: &Studio) -> Result<std::collections::HashSet<String>, String> {
+    let mut st = c.prepare("SELECT note FROM search.studio_files WHERE root = ?1 AND note IS NOT NULL GROUP BY note HAVING COUNT(*) > 1").map_err(err)?;
+    st.query_map([studio.root.to_string_lossy()], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 pub(crate) fn visible(rel: &str) -> bool {
@@ -382,6 +391,7 @@ fn sync_in(c: &Connection, data: Option<&Path>, studio: &Studio, scopes: &[Strin
         // 实验这一列放它的编号
         let note = match &lab {
             Some(lab) => lab.id.as_deref(),
+            None if kind == "chat" => field("id").filter(|id| chat_id(id)),
             None => matches!(kind, "note" | "form").then(|| field("id")).flatten(),
         };
         let claim = if kind == "note" { field("claim").unwrap_or_default() } else { "" };
@@ -736,6 +746,9 @@ pub(crate) fn links(kind: &str, fields: &yaml_rust2::Yaml, body: &str) -> Vec<(&
     if kind == "note" && let Some(id) = fields["lab"]["id"].as_str() {
         push("lab", id.to_string());
     }
+    if matches!(kind, "note" | "report" | "chat" | "deck") {
+        out.extend(crate::address::body(body).into_iter().map(|key| ("url", key)));
+    }
     out
 }
 
@@ -822,20 +835,23 @@ fn snippet_text(text: &str) -> String {
         .split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Option<(&str, &str)>, kinds: &[&str]) -> Result<Vec<Hit>, String> {
+/// `only`：只要这几行，照相关性排（放宽的查询里题名撞上一个词不算数，不先排笔记）
+fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Option<(&str, &str)>, kinds: &[&str], only: Option<&[i64]>) -> Result<Vec<Hit>, String> {
     let kinds = serde_json::to_string(kinds).map_err(err)?;
+    let only = only.map(serde_json::to_string).transpose().map_err(err)?;
     let mut st = c.prepare(
         "SELECT f.kind, f.path, f.title, f.note, f.rowid
            FROM search.studio_fts s JOIN search.studio_files f ON f.rowid = s.rowid
           WHERE f.root = ?1 AND studio_fts MATCH ?2 AND
                 (?3 IS NULL OR (f.path <> ?3 AND (f.note IS NULL OR f.note <> ?4))) AND
-                f.kind IN (SELECT value FROM json_each(?5))
-          ORDER BY CASE WHEN f.kind = 'note' AND f.rowid IN
+                f.kind IN (SELECT value FROM json_each(?5)) AND
+                (?6 IS NULL OR f.rowid IN (SELECT value FROM json_each(?6)))
+          ORDER BY CASE WHEN ?6 IS NULL AND f.kind = 'note' AND f.rowid IN
                 (SELECT rowid FROM search.studio_fts WHERE studio_fts MATCH 'title : (' || ?2 || ')')
                 THEN 0 ELSE 1 END, bm25(studio_fts, 8, 4, 1), f.path",
     ).map_err(err)?;
     let (exclude, id) = note.unzip();
-    let mut rows = st.query(params![studio.root.to_string_lossy(), query, exclude, id, kinds]).map_err(err)?;
+    let mut rows = st.query(params![studio.root.to_string_lossy(), query, exclude, id, kinds, only]).map_err(err)?;
     let mut excerpt = c.prepare(
         "SELECT snippet(studio_fts, 2, char(1), char(2), '…', 16), raw FROM search.studio_fts WHERE studio_fts MATCH ?1 AND rowid = ?2",
     ).map_err(err)?;
@@ -897,15 +913,103 @@ pub(crate) fn query_kinds(c: &Connection, studio: &Studio, q: &str, limit: usize
     if parsed.fts.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    keyword(c, studio, &parsed.expr(), limit.min(100), None, kinds)
+    let hits = keyword(c, studio, &parsed.expr(), limit.min(100), None, kinds, None)?;
+    // 带着章节号的整行标题：正文里的标题常常不带号，找不到就去掉号再找一遍
+    match search::without_number(q) {
+        Some(rest) if hits.is_empty() => keyword(c, studio, &search::parse_query(rest).expr(), limit.min(100), None, kinds, None),
+        _ => Ok(hits),
+    }
 }
 
 /// 按词放宽（整句找到的不够时接在后面用，`search::loose_query`）：命中几个词算几个
 pub(crate) fn query_kinds_loose(c: &Connection, studio: &Studio, q: &str, limit: usize, kinds: &[&str]) -> Result<Vec<Hit>, String> {
     match search::loose_query(q) {
-        Some(fts) if limit > 0 => keyword(c, studio, &fts, limit.min(100), None, kinds),
+        Some(fts) if limit > 0 => keyword(c, studio, &fts, limit.min(100), None, kinds, None),
         _ => Ok(Vec::new()),
     }
+}
+
+/// 合并几路名次的常数（RRF）；每一路至少取几条
+const RRF: f64 = 60.0;
+const PER_LIST: usize = 20;
+/// 笔记向量低于这个余弦的和问题无关（`docs/decisions/kb-chat.md`）
+const NEAR_MIN: f32 = 0.45;
+
+/// 给模型的搜索（`pith_search`）：整句、按词放宽、笔记的向量三路按名次合并。`near` 是向量的标签和问题的向量，没有就只按词
+pub(crate) fn query_ranked(c: &Connection, studio: &Studio, q: &str, limit: usize, kinds: &[&str], near: Option<(&str, &[f32])>) -> Result<Vec<Hit>, String> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let depth = limit.max(PER_LIST);
+    let mut lists = vec![query_kinds(c, studio, q, depth, kinds)?, scattered(c, studio, q, depth, kinds)?];
+    if let Some((tag, v)) = near && kinds.contains(&"note") {
+        lists.push(nearest(c, studio, tag, v, depth)?);
+    }
+    let mut merged: Vec<(f64, Hit)> = Vec::new();
+    for list in lists {
+        for (rank, hit) in list.into_iter().enumerate() {
+            let score = 1.0 / (RRF + rank as f64 + 1.0);
+            match merged.iter_mut().find(|(_, x)| x.key == hit.key) {
+                Some((sum, _)) => *sum += score,
+                None => merged.push((score, hit)),
+            }
+        }
+    }
+    // 同分的保持先来的在前：整句、放宽、向量
+    merged.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let duplicates = duplicate_ids(c, studio)?;
+    Ok(merged.into_iter().take(limit).map(|(_, mut hit)| {
+        if hit.note.as_ref().is_some_and(|id| duplicates.contains(id)) { hit.note = None; }
+        hit
+    }).collect())
+}
+
+/// 放宽找到的，至少要命中四分之一的词（两个词以上的问法至少两个）：只撞上一个常见词的不给
+fn scattered(c: &Connection, studio: &Studio, q: &str, limit: usize, kinds: &[&str]) -> Result<Vec<Hit>, String> {
+    let terms = search::loose_terms(q);
+    if terms.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let least = terms.len().div_ceil(4).max(2.min(terms.len() - 1));
+    let mut found: HashMap<i64, usize> = HashMap::new();
+    let mut st = c.prepare("SELECT rowid FROM search.studio_fts WHERE studio_fts MATCH ?1").map_err(err)?;
+    for term in &terms {
+        let mut rows = st.query([term]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            *found.entry(r.get(0).map_err(err)?).or_default() += 1;
+        }
+    }
+    let only: Vec<i64> = found.into_iter().filter(|(_, n)| *n >= least).map(|(id, _)| id).collect();
+    if only.is_empty() {
+        return Ok(Vec::new());
+    }
+    keyword(c, studio, &terms.join(" OR "), limit.min(100), None, kinds, Some(&only))
+}
+
+/// 意思最近的笔记（一篇取 claim、answers 里高的那个），摘要是它能回答的第一个问题
+fn nearest(c: &Connection, studio: &Studio, tag: &str, q: &[f32], keep: usize) -> Result<Vec<Hit>, String> {
+    let root = studio.root.to_string_lossy();
+    let mut st = c.prepare(
+        "SELECT v.path, v.vec FROM search.studio_vecs v JOIN search.studio_files f ON f.path = v.path WHERE f.root = ?1 AND f.kind = 'note' AND v.model = ?2",
+    ).map_err(err)?;
+    let mut rows = st.query(params![root, tag]).map_err(err)?;
+    let mut best: BTreeMap<String, f32> = BTreeMap::new();
+    while let Some(row) = rows.next().map_err(err)? {
+        let score = embed::dot(q, &embed::from_blob(row.get_ref(1).map_err(err)?.as_blob().map_err(err)?));
+        if score >= NEAR_MIN {
+            best.entry(row.get(0).map_err(err)?).and_modify(|x| *x = x.max(score)).or_insert(score);
+        }
+    }
+    let mut best: Vec<(String, f32)> = best.into_iter().collect();
+    best.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    best.truncate(keep);
+    let mut st = c.prepare("SELECT title, note, answers FROM search.studio_files WHERE root = ?1 AND path = ?2").map_err(err)?;
+    best.into_iter().map(|(path, _)| {
+        st.query_row(params![root, path], |r| {
+            let answers: String = r.get(2)?;
+            Ok(Hit { kind: "note".into(), key: path.clone(), path: path.clone(), tool: "pith_read", title: r.get(0)?, snippet: snippet_text(answers.lines().next().unwrap_or_default()), note: r.get(1)? })
+        }).map_err(err)
+    }).collect()
 }
 
 pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: bool) -> Result<Vec<String>, String> {
@@ -945,7 +1049,7 @@ pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: 
     if fts.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(keyword(c, studio, &fts, 3, Some((path, &id)), &["note"])?.into_iter().map(|hit| hit.note.unwrap_or(hit.path)).collect())
+    Ok(keyword(c, studio, &fts, 3, Some((path, &id)), &["note"], None)?.into_iter().map(|hit| hit.note.unwrap_or(hit.path)).collect())
 }
 
 #[tauri::command(async)]

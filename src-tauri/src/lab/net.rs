@@ -44,6 +44,7 @@ pub(crate) fn words(text: &str) -> Option<Words> {
     let list = |v: &Value, key: &str| v[key].as_array().cloned().unwrap_or_default();
     let mut lines = Vec::new();
     let mut say = |v: &Value| if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) { lines.push(s.to_string()) };
+    say(&spec["scene"]);
     say(&spec["goal"]);
     for param in list(&spec, "params") {
         say(&param["label"]);
@@ -154,7 +155,8 @@ fn written(spec: &Spec, snaps: &[snap::Snapshot], more: &str) -> String {
         Kind::Steps => "分步",
         Kind::Rounds => "推演",
     };
-    let mut out = format!("# {}\n\n小实验（{kind}）。目标：{}\n预期：{}\n", spec.title, spec.goal, spec.intent.expect);
+    let scene = if spec.scene.is_empty() { String::new() } else { format!("{}\n\n", spec.scene) };
+    let mut out = format!("# {}\n\n{scene}小实验（{kind}）。目标：{}\n预期：{}\n", spec.title, spec.goal, spec.intent.expect);
     let mut part = |title: &str, lines: Vec<String>| if !lines.is_empty() {
         out.push_str(&format!("\n## {title}\n\n{}\n", lines.join("\n")));
     };

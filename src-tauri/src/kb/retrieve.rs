@@ -6,6 +6,7 @@
 //!   向量和重排只决定给模型看哪几段；原文、段落号、页码都是存下的，不经模型改写。
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use concept_engine::align::Alignment;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -166,9 +167,61 @@ pub struct Found {
     pub materials: usize,
 }
 
-fn vector_count(c: &Connection, model: &str) -> Result<usize, String> {
+fn has_vectors(c: &Connection, model: &str, scope: Option<&[i64]>) -> Result<bool, String> {
     c.execute_batch("CREATE TABLE IF NOT EXISTS search.kb_vecs (passage_id INTEGER PRIMARY KEY, model TEXT NOT NULL, sig INTEGER NOT NULL, vec BLOB NOT NULL)").map_err(err)?;
-    c.query_row("SELECT COUNT(*) FROM search.kb_vecs v JOIN passages p ON p.id = v.passage_id WHERE v.model = ?1", [model], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)
+    c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM search.kb_vecs v JOIN passages p ON p.id = v.passage_id
+        WHERE v.model = ?1 AND p.role IN {}{})", index::SEARCHABLE, index::scope_sql(scope)), [model], |r| r.get(0)).map_err(err)
+}
+
+/// 搜的是带章节号的整行标题（`3.2 收入的确认`）时最多认几处
+const TOP_TITLED: usize = 3;
+
+/// 搜的是带章节号的整行标题：标题自己不进索引，交回它下面第一段。连号一样的在前，再是去掉号一样的
+fn under_heading(c: &Connection, q: &str, scope: Option<&[i64]>) -> Result<Vec<i64>, String> {
+    let Some(rest) = crate::search::without_number(q) else { return Ok(Vec::new()) };
+    let (whole, bare) = (crate::search::same_words(q), crate::search::same_words(rest));
+    // 标题长度差得远的不用比；网页的小标题只在 `unit_label` 里（`上一级 › 这一级`）
+    let sql = format!(
+        "SELECT material_id, seq, text FROM passages WHERE role = 'heading' AND length(text) <= ?1
+         UNION ALL SELECT material_id, MIN(seq), unit_label FROM passages WHERE role IN {} AND unit_label <> '' GROUP BY material_id, unit_label
+         ORDER BY 1, 2",
+        index::SEARCHABLE
+    );
+    let mut st = c.prepare(&sql).map_err(err)?;
+    let mut rows = st.query([q.chars().count() as i64 + 40]).map_err(err)?;
+    let (mut exact, mut same) = (Vec::new(), Vec::new());
+    while let Some(r) = rows.next().map_err(err)? {
+        let at: (i64, i64) = (r.get(0).map_err(err)?, r.get(1).map_err(err)?);
+        if scope.is_some_and(|s| !s.contains(&at.0)) {
+            continue;
+        }
+        let text = r.get_ref(2).map_err(err)?.as_str().map_err(err)?;
+        let line = text.rsplit(" › ").next().unwrap_or(text);
+        if crate::search::same_words(line) == whole {
+            exact.push(at);
+        } else if crate::search::same_words(crate::search::without_number(line).unwrap_or(line)) == bare {
+            same.push(at);
+        }
+    }
+    let mut first = c
+        .prepare(&format!("SELECT p.id FROM passages h JOIN passages p ON p.material_id = h.material_id AND p.seq >= h.seq
+            WHERE h.material_id = ?1 AND h.seq = ?2 AND p.role IN {}
+              AND p.unit_key = h.unit_key AND (h.unit_key <> '' OR p.unit_label = h.unit_label)
+              AND NOT EXISTS (SELECT 1 FROM passages n WHERE n.material_id = h.material_id AND n.role = 'heading' AND n.seq > h.seq AND n.seq < p.seq)
+            ORDER BY p.seq LIMIT 1", index::SEARCHABLE))
+        .map_err(err)?;
+    let mut out = Vec::new();
+    for (material, seq) in exact.into_iter().chain(same) {
+        if let Some(id) = first.query_row(params![material, seq], |r| r.get(0)).optional().map_err(err)?
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+        if out.len() == TOP_TITLED {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// 一条候选：主的那段（原著在前）、对面的、相似度、怎么找到的
@@ -187,6 +240,11 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, limit: usize) -> R
 
 /// 只在这几份材料里找（`None` 是整个原文层）：导图挂上的原文（3.2.0 第 8 期）
 pub fn search_in(db: &impl Db, local: &LocalModels, query: &str, limit: usize, scope: Option<&[i64]>) -> Result<Found, String> {
+    search_until(db, local, query, limit, scope, None)
+}
+
+/// 外部调用给探测、向量和重排同一个截止时间。对话照旧等服务启动。
+pub(crate) fn search_until(db: &impl Db, local: &LocalModels, query: &str, limit: usize, scope: Option<&[i64]>, until: Option<Instant>) -> Result<Found, String> {
     let q = query.trim();
     if q.is_empty() {
         return Err("要给搜索词。".into());
@@ -197,34 +255,43 @@ pub fn search_in(db: &impl Db, local: &LocalModels, query: &str, limit: usize, s
         return Ok(Found { mode: "keyword", note: Some("原文层里还没有材料。".into()), ..Default::default() });
     }
     let mut note: Option<String> = None;
-    let keyword = db.with(|c| index::keyword_in(c, q, TOP_KEYWORD, scope))?;
+    let (titled, keyword) = db.with(|c| Ok((under_heading(c, q, scope)?, index::keyword_in(c, q, TOP_KEYWORD, scope)?)))?;
     // 按意思：本机向量模型能用、范围里有向量
     let mut semantic: Vec<(i64, f32)> = Vec::new();
     let mut mode = "keyword";
-    match local.model(Svc::Embedding) {
+    let ready = |svc| match until {
+        Some(end) => local.ready_until(svc, end).ok_or_else(|| "本机服务未就绪或已超时。".to_string()),
+        None => local.ensure(svc),
+    };
+    let model = if until.is_some() { ready(Svc::Embedding) } else { local.model(Svc::Embedding) };
+    match model {
         Err(e) => note = Some(format!("{e}这次只按词找。")),
+        Ok(m) if !db.with(|c| has_vectors(c, &m.vec_tag(), scope))? => {
+            note = Some("原文的语义索引还没建好，这次只按词找；建好以后就是按意思找。".into());
+        }
         Ok(m) => {
-            let tag = m.vec_tag();
-            let (have, (todo, total)) = db.with(|c| Ok((vector_count(c, &tag)?, index::missing(c, &tag)?)))?;
-            if have == 0 {
-                note = Some("原文的语义索引还没建好，这次只按词找；建好以后就是按意思找。".into());
-            } else {
-                match local.ensure(Svc::Embedding).and_then(|m| embed::embed(local, &m, &[q.to_string()], Some(QUERY_TASK)).map(|mut v| (m, v.remove(0)))) {
-                    Ok((m, qv)) => {
-                        semantic = db.with(|c| index::nearest_in(c, &m.vec_tag(), &qv, TOP_SEMANTIC, scope))?;
-                        mode = "semantic";
-                        if !todo.is_empty() {
-                            note = Some(format!("语义索引还在建（{} / {} 段），没建到的这次只能按词找到。", total - todo.len(), total));
-                        }
+            let model = if until.is_some() { Ok(m) } else { ready(Svc::Embedding) };
+            match model.and_then(|m| embed::embed_within(local, &m, &[q.to_string()], Some(QUERY_TASK), until).map(|mut v| (m, v.remove(0)))) {
+                Ok((m, qv)) => {
+                    // 最近邻本来就要核对签名，直接用那一遍的有效数，免得再读一遍所有正文。
+                    let (hits, valid, total) = db.with(|c| {
+                        let (hits, valid) = index::nearest_in(c, &m.vec_tag(), &qv, TOP_SEMANTIC, scope)?;
+                        let total = c.query_row(&format!("SELECT COUNT(*) FROM passages p WHERE p.role IN {}{}", index::SEARCHABLE, index::scope_sql(scope)), [], |r| r.get::<_, i64>(0)).map_err(err)? as usize;
+                        Ok((hits, valid, total))
+                    })?;
+                    semantic = hits;
+                    if valid > 0 { mode = "semantic"; }
+                    if valid < total {
+                        note = Some(format!("语义索引还在建（{valid} / {total} 段），没建到的这次只能按词找到。"));
                     }
-                    Err(e) => note = Some(format!("{e}这次只按词找。")),
                 }
+                Err(e) => note = Some(format!("{e}这次只按词找。")),
             }
         }
     }
 
     // 候选：书的译本那一边映射回原著，两边都找到的并成一条
-    let pool: Vec<Cand> = db.with(|c| {
+    let (pool, titled) = db.with(|c| {
         let mut partners: HashMap<i64, Option<Partner>> = HashMap::new();
         let mut pool: Vec<Cand> = Vec::new();
         // 限了范围：对面那本不在范围里的不换过去、也不带它的对照
@@ -254,6 +321,11 @@ pub fn search_in(db: &impl Db, local: &LocalModels, query: &str, limit: usize, s
             }
             Ok(())
         };
+        // 标题对上的先放：排在最前，不看重排的分（标题的字不在那一段里）
+        for id in &titled {
+            add(c, *id, 0.0, false, &mut pool)?;
+        }
+        let titled = pool.len();
         // 轮流放：两路都有机会进池子
         for i in 0..semantic.len().max(keyword.len()) {
             if let Some((id, s)) = semantic.get(i) {
@@ -263,7 +335,7 @@ pub fn search_in(db: &impl Db, local: &LocalModels, query: &str, limit: usize, s
                 add(c, *id, 0.0, false, &mut pool)?;
             }
         }
-        Ok(pool)
+        Ok((pool, titled))
     })?;
     if pool.is_empty() {
         return Ok(Found { mode, note, materials, ..Default::default() });
@@ -272,7 +344,11 @@ pub fn search_in(db: &impl Db, local: &LocalModels, query: &str, limit: usize, s
     // 重排：中文问题、主的那段不是中文而对面是中文时比对面
     let cjk = |s: &str| s.chars().any(concept_engine::text::is_cjk);
     let texts: Vec<String> = pool.iter().map(|x| if cjk(q) && !cjk(&x.primary.text) && x.pair.iter().any(|p| cjk(&p.text)) { x.pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n") } else { x.primary.text.clone() }).collect();
-    let ranked = local.ensure(Svc::Rerank).and_then(|m| rerank::scores(local, &m, q, &texts));
+    let ranked = if until.is_none() {
+        local.ensure(Svc::Rerank).and_then(|m| rerank::scores(local, &m, q, &texts))
+    } else {
+        ready(Svc::Rerank).and_then(|m| rerank::scores_within(local, &m, q, &texts, until))
+    };
     let (order, scores, reranked): (Vec<usize>, Option<Vec<f32>>, bool) = match ranked {
         Ok(s) => {
             let mut o = rerank::order(&s, limit);
@@ -297,6 +373,7 @@ pub fn search_in(db: &impl Db, local: &LocalModels, query: &str, limit: usize, s
             (idx, None, false)
         }
     };
+    let order: Vec<usize> = (0..titled).chain(order.into_iter().filter(|i| *i >= titled)).take(limit).collect();
     let hits = db.with(|c| {
         let mut out = Vec::new();
         let mut sources: HashMap<i64, Source> = HashMap::new();

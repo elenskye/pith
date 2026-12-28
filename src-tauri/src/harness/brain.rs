@@ -172,7 +172,9 @@ fn quoted(q: &str) -> Option<String> {
 fn tidy_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     let q = question(req);
     let can = |n: &str| req.tools.iter().any(|t| t.name == n);
-    if !(q.contains("打上") && can("pith_library_search") && can("pith_library_tag")) {
+    let authors = q.contains("作者改成") && quoted(&q).is_some();
+    let available = if authors { can("pith_library_update") } else { q.contains("打上") && can("pith_library_tag") };
+    if !can("pith_library_search") || !available {
         return None;
     }
     let tag = quoted(&q).unwrap_or_else(|| "待读".into());
@@ -183,6 +185,11 @@ fn tidy_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     let items: Vec<i64> = found.lines().filter_map(|l| l.strip_prefix("[条目 ").and_then(|r| r.split_once(']')).and_then(|(n, _)| n.trim().parse().ok())).take(3).collect();
     if items.is_empty() {
         return Some(Turn::text("（模拟）文献库里还没有条目，没什么可整理的。"));
+    }
+    if authors {
+        if let Some(result) = got("pith_library_update") { return Some(Turn::text(result)); }
+        let changes: Vec<_> = items.iter().map(|id| json!({"id":id,"field":"creators","creators":[{"name":tag}]})).collect();
+        return Some(Turn { calls: vec![("pith_library_update".into(), json!({"changes":changes}))], ..Default::default() });
     }
     let Some(tagged) = got("pith_library_tag") else {
         return Some(Turn { text: format!("给这 {} 篇打上「{tag}」。", items.len()), calls: vec![("pith_library_tag".into(), json!({ "items": items, "add": [tag] }))], ..Default::default() });
@@ -411,6 +418,8 @@ pub fn brain() -> Brain {
         if let Some(loader) = req.tools.iter().find(|t| t.name == "load_tools") {
             let needed: Vec<&str> = if q.contains("补全") {
                 vec!["pith_library_complete"]
+            } else if q.contains("作者改成") {
+                vec!["pith_library_update"]
             } else if q.contains("打上") {
                 if q.contains("集合") { vec!["pith_library_tag", "pith_library_collect"] } else { vec!["pith_library_tag"] }
             } else if q.contains("做一份") && q.contains("汇报") {

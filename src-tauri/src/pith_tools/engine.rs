@@ -524,14 +524,16 @@ fn file_path(studio: &Studio, raw: &str, new_file: bool) -> Result<PathBuf, Stri
     if raw == "~" {
         return Ok(project::home());
     }
-    if let Some(rest) = raw.strip_prefix("~/") {
-        return Ok(project::home().join(rest));
-    }
-    let path = Path::new(raw);
-    if path.is_absolute() {
-        return Ok(path.to_path_buf());
-    }
-    if raw.contains('\0') || !studio.root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+    let expanded = raw.strip_prefix("~/").map(|rest| project::home().join(rest));
+    let path = expanded.as_deref().unwrap_or_else(|| Path::new(raw));
+    let given = path.is_absolute().then(|| path.to_path_buf());
+    let raw = if path.is_absolute() {
+        let Ok(rel) = path.strip_prefix(&studio.root).or_else(|_| path.strip_prefix(project::roots::real(&studio.root))) else {
+            return Ok(path.to_path_buf());
+        };
+        rel.to_str().ok_or("Studio 路径不合规。")?
+    } else { raw };
+    if raw.contains('\0') || !studio.root.is_dir() {
         return Err("Studio 路径不合规。".into());
     }
     let path = studio.abs(raw).ok_or("Studio 路径不合规。")?;
@@ -543,6 +545,8 @@ fn file_path(studio: &Studio, raw: &str, new_file: bool) -> Result<PathBuf, Stri
     if let Some(rel) = existing
         && studio_index::current(studio, rel).map_err(err)?.is_none()
     {
+        // 写的是绝对路径：照它自己，云端能不能用由后面按真实位置查
+        if let Some(given) = given { return Ok(given); }
         return Err("找不到 Studio 路径，不能用软链接。".into());
     }
     Ok(path)

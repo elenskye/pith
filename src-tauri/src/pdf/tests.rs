@@ -618,3 +618,555 @@ fn chat_tools_include_local_ocr() {
     assert!(said.text.chars().filter(|c| !c.is_whitespace()).count() > 40, "{}", said.text);
     assert!(said.images.is_empty());
 }
+
+// ---------- 扫描页里的表格 ----------
+
+use tables::tests::{cell_lines, engine_table, line};
+
+const LEDGER: &[&[&str]] = &[&["项目", "本期", "上期"], &["现金流入", "1200", "980"], &["现金流出", "860", "760"]];
+
+fn paragraph(word: &str, top: f64, n: usize) -> Vec<store::LineBox> {
+    (0..n).map(|i| line(&format!("{word}第{i}行一直写到右边，占满整个版心的宽度，读起来和书上印的正文一样长短"), 50.0, top - i as f64 * 20.0, 300.0)).collect()
+}
+
+/// 中间一页：正文（够长，自己成块）、标题和表格、又一段正文
+fn ledger_page() -> Vec<store::LineBox> {
+    [paragraph("前文", 900.0, 16), vec![line("表 3-1 现金流量", 50.0, 520.0, 90.0)], cell_lines(500.0, LEDGER), paragraph("后文", 400.0, 16)].concat()
+}
+
+/// 一份读完了、种进来了的「扫描件」：三页，只有第 2 页有表格，还没看过有没有表格
+fn scanned_book(name: &str) -> (crate::db::tests::TempDir, AppState, String, i64) {
+    scanned_pages(name, vec![paragraph("开头", 900.0, 30), ledger_page(), paragraph("结尾", 900.0, 30)])
+}
+
+/// 同上，每页的识别行自己给
+fn scanned_pages(name: &str, pages: Vec<Vec<store::LineBox>>) -> (crate::db::tests::TempDir, AppState, String, i64) {
+    let (d, state, _item, att) = library_with(name, "扫描的书", Sample::TextEn);
+    let material = state
+        .with_db(|c| {
+            let sha: String = c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [att], |r| r.get(0)).map_err(crate::common::err)?;
+            store::begin(c, &sha, pages.len() as u32, "t")?;
+            for (i, lines) in pages.into_iter().enumerate() {
+                let page = i as u32 + 1;
+                store::put_lines(c, &sha, page, &lines)?;
+                let text = tidy(&lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"));
+                index::put(c, &sha, &PageText { index: page, label: None, source: Source::Ocr, text }, "t")?;
+            }
+            store::finish(c, &sha, "done", None, "t")?;
+            let m = kbpdf::ensure(c, att, "2026-12-28T00:00:01Z")?.unwrap();
+            crate::kb::passages::sync(c, m.id)?;
+            Ok((sha, m.id))
+        })
+        .unwrap();
+    (d, state, material.0, material.1)
+}
+
+fn passages_of(state: &AppState, material: i64) -> Vec<crate::kb::passages::Passage> {
+    state.with_db(|c| crate::kb::passages::all(c, material)).unwrap()
+}
+
+type Looked = Result<Option<Vec<tables::PageTable>>, String>;
+
+/// 假的识别：交回那张账
+fn fake(seen: &mut Vec<u32>) -> impl FnMut(&std::path::Path, u32, &[store::LineBox]) -> Looked + '_ {
+    |_, page, lines| {
+        seen.push(page);
+        Ok(Some(tables::found(&json!([engine_table(500.0, LEDGER)]), lines)))
+    }
+}
+
+/// 打开一次 App 补认一轮，直到没有要做的；交回有没有改到段落
+fn add_tables(state: &AppState, look: &mut dyn FnMut(&std::path::Path, u32, &[store::LineBox]) -> Looked) -> bool {
+    let mut later = index::Later::default();
+    let mut changed = false;
+    while let Some(x) = index::tables_with(state, &state.paths, &index::Indexer::default(), &mut later, look).unwrap() {
+        changed |= x;
+    }
+    changed
+}
+
+fn pending(state: &AppState, sha: &str) -> Vec<u32> {
+    state.with_db(|c| store::tables_pages(c, sha)).unwrap().into_iter().map(|p| p.0).collect()
+}
+
+/// 每个旧编号都在、原文一个字没变
+fn assert_all_kept(before: &[crate::kb::passages::Passage], now: &[crate::kb::passages::Passage]) {
+    for old in before {
+        let p = now.iter().find(|p| p.id == old.id).unwrap_or_else(|| panic!("P{} 不在了", old.id));
+        assert_eq!((&p.text, p.pdf_page, p.attachment), (&old.text, old.pdf_page, old.attachment));
+    }
+    assert!(now.iter().enumerate().all(|(i, p)| p.seq == i as i64), "位置连着");
+    assert!(now.windows(2).all(|w| w[0].pdf_page <= w[1].pdf_page), "按页排");
+}
+
+#[test]
+fn tables_in_scans_read_before_are_added_without_moving_old_numbers() {
+    let (_d, state, sha, m) = scanned_book("pdf-tables-later");
+    let before = passages_of(&state, m);
+    let texts = state.with_db(|c| store::pages(c, &sha, true)).unwrap().unwrap();
+    let mut seen = Vec::new();
+    assert!(add_tables(&state, &mut fake(&mut seen)));
+    assert!(!add_tables(&state, &mut fake(&mut seen)), "看过的不再看");
+    assert_eq!(seen, [2], "不像有表格的页不去认");
+    assert!(pending(&state, &sha).is_empty());
+    let after = passages_of(&state, m);
+    assert!(after.iter().enumerate().all(|(i, p)| p.seq == i as i64), "位置连着");
+
+    // 每个旧编号都还在，原文一个字没变
+    let mut eaten = Vec::new();
+    for old in &before {
+        let now = after.iter().find(|p| p.id == old.id).expect("旧编号还在");
+        assert_eq!((&now.text, now.pdf_page, now.attachment), (&old.text, old.pdf_page, old.attachment));
+        if now.role != old.role {
+            assert_eq!((now.role.as_str(), now.pdf_page), ("matter", Some(2)));
+            assert!(old.text.contains("现金流入"), "只有碰到表格的才退出检索：{}", old.text);
+            eaten.push(now.id);
+        }
+    }
+    assert_eq!(eaten.len(), 1);
+    assert!(before.iter().filter(|p| p.pdf_page == Some(2)).count() > 1, "第 2 页还有没碰到表格的块");
+    // 没有表格的页：块、存下的字都没变
+    let page = |ps: &[crate::kb::passages::Passage], n: i64| ps.iter().filter(|p| p.pdf_page == Some(n)).map(|p| (p.id, p.role.clone(), p.text.clone())).collect::<Vec<_>>();
+    assert_eq!((page(&before, 1), page(&before, 3)), (page(&after, 1), page(&after, 3)));
+    let now = state.with_db(|c| store::pages(c, &sha, true)).unwrap().unwrap();
+    assert_eq!((&now[0], &now[2]), (&texts[0], &texts[2]));
+    assert!(now[1].text.contains("| 现金流入 | 1200 | 980 |") && now[1].text.matches("现金流入").count() == 1, "{}", now[1].text);
+
+    // 整张表一块，在正文两段之间；剩下的字也在，表里的字不重复
+    let at = after.iter().position(|p| tables::is_table(&p.text)).expect("有一块是表格");
+    assert_eq!((after[at].role.as_str(), after[at].pdf_page), ("body", Some(2)));
+    assert!(after[at].text.ends_with("| 现金流出 | 860 | 760 |"));
+    let live: Vec<&str> = after.iter().filter(|p| p.pdf_page == Some(2) && p.role == "body").map(|p| p.text.as_str()).collect();
+    assert_eq!(live.iter().filter(|t| t.contains("现金流入")).count(), 1);
+    assert_eq!(live.iter().filter(|t| t.contains("表 3-1 现金流量")).count(), 1);
+    for word in ["前文第15行", "后文第0行", "后文第15行"] {
+        assert_eq!(live.iter().filter(|t| t.contains(word)).count(), 1, "{word}");
+    }
+
+    // 搜得到的是整张表，不是被吃掉的旧块；读上下文是完整的行列，旧编号照样点得开
+    let hits = state.with_db(|c| crate::kb::index::keyword(c, "现金流出", 10)).unwrap();
+    assert_eq!(hits[0].0, after[at].id);
+    // 按词放宽时还会带上表名那一块（「现金流量」），但没有一处是被吃掉的旧块
+    for (id, _) in &hits[1..] {
+        let p = after.iter().find(|p| p.id == *id).unwrap();
+        assert!(p.role == "body" && p.text.contains("表 3-1 现金流量") && !p.text.contains("现金流出"), "{} {}", p.role, p.text);
+    }
+    let read = |id: i64| state.with_db(|c| crate::kb::read::read_with_pages(c, &crate::kb::read::Req { passage: Some(id), scope: "context".into(), around: 2, ..Default::default() }, None)).unwrap().0;
+    assert!(read(after[at].id).contains("| 现金流入 | 1200 | 980 |\n| 现金流出 | 860 | 760 |"));
+    let old = before.iter().find(|p| p.id == eaten[0]).unwrap();
+    assert!(read(eaten[0]).contains(&old.text) && !read(after[at].id).contains(&format!("[P{}]", eaten[0])), "通读时不重复出现");
+    assert!(state.with_db(|c| index::search(c, "现金流出", 5)).unwrap()[0].snippet.contains("现金流出 860 760"), "文献库的一句不带竖线");
+
+    // 整份再切一遍：编号、先后都不动
+    state.with_db(|c| crate::kb::passages::sync(c, m)).unwrap();
+    assert_eq!(passages_of(&state, m), after);
+}
+
+#[test]
+fn adding_tables_stops_and_picks_up_where_it_left() {
+    let (_d, state, sha, _m) = scanned_pages("pdf-tables-resume", vec![ledger_page(), ledger_page(), ledger_page()]);
+    let ix = index::Indexer::default();
+    let mut later = index::Later::default();
+    let mut run = |look: &mut dyn FnMut(&std::path::Path, u32, &[store::LineBox]) -> Looked| index::tables_with(&state, &state.paths, &ix, &mut later, look).unwrap();
+    // 看完第 1 页就停：看过的存下了
+    let mut first = Vec::new();
+    run(&mut |_, page, _| {
+        first.push(page);
+        ix.set_paused(true);
+        Ok(Some(Vec::new()))
+    });
+    ix.set_paused(false);
+    assert_eq!(pending(&state, &sha), [2, 3]);
+    // 第 2 页这次没认成：不记成看过，别的页照做；这次打开不再试它
+    let mut second = Vec::new();
+    run(&mut |_, page, _| {
+        second.push(page);
+        if page == 2 { Err("模型没起来".into()) } else { Ok(Some(Vec::new())) }
+    });
+    assert_eq!((first, second), (vec![1], vec![2, 3]));
+    assert!(run(&mut |_, _, _| panic!("这次不再看")).is_none());
+    assert_eq!(pending(&state, &sha), [2], "下次打开还看第 2 页");
+    // 下次认成了：次数清掉
+    assert!(add_tables(&state, &mut fake(&mut Vec::new())));
+    assert!(pending(&state, &sha).is_empty());
+    assert_eq!(state.with_db(|c| c.query_row("SELECT COUNT(*) FROM pdftext.ocr_table_tries", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap(), 0);
+}
+
+#[test]
+fn a_page_that_keeps_failing_is_given_up() {
+    let (_d, state, sha, m) = scanned_book("pdf-tables-give-up");
+    let before = passages_of(&state, m);
+    let mut n = 0;
+    for _ in 0..5 {
+        assert!(!add_tables(&state, &mut |_, _, _| {
+            n += 1;
+            Err("模型没起来".into())
+        }));
+    }
+    assert_eq!(n, store::TABLE_TRIES);
+    assert!(pending(&state, &sha).is_empty());
+    assert_eq!(passages_of(&state, m), before, "没认成的页什么都不动");
+    let why: String = state.with_db(|c| c.query_row("SELECT error FROM pdftext.ocr_table_tries WHERE page = 2", [], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+    assert_eq!(why, "模型没起来");
+    // 引擎换了版本：从头数
+    state.with_db(|c| c.execute("UPDATE pdftext.ocr_table_tries SET engine = '1.0.0'", []).map_err(crate::common::err)).unwrap();
+    assert_eq!(pending(&state, &sha), [2]);
+    // 认到一半整个崩掉也算一次：记在认之前
+    for tried in 1..=store::TABLE_TRIES {
+        assert!(state.with_db(|c| store::table_try(c, &sha, 2)).unwrap());
+        assert_eq!(pending(&state, &sha).is_empty(), tried == store::TABLE_TRIES);
+    }
+    assert!(!state.with_db(|c| store::table_try(c, &sha, 2)).unwrap());
+    // 这台机器认不了的不算次数，系统升了再认
+    state.with_db(|c| store::table_untry(c, &sha, 2)).unwrap();
+    for _ in 0..5 {
+        add_tables(&state, &mut |_, _, _| Ok(None));
+    }
+    assert_eq!(pending(&state, &sha), [2]);
+}
+
+/// 写第 `page` 页的新段落就出错
+fn refuse_page(state: &AppState, page: i64) {
+    state.with_db(|c| c.execute_batch(&format!("CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.passages WHEN NEW.pdf_page = {page} BEGIN SELECT RAISE(ABORT, '写不进'); END")).map_err(crate::common::err)).unwrap();
+}
+
+#[test]
+fn a_page_whose_passages_cannot_be_saved_is_left_whole() {
+    let (_d, state, sha, m) = scanned_pages("pdf-tables-atomic", vec![ledger_page(), ledger_page(), paragraph("结尾", 900.0, 30)]);
+    let before = passages_of(&state, m);
+    let texts = state.with_db(|c| store::pages(c, &sha, true)).unwrap().unwrap();
+    refuse_page(&state, 2);
+    assert!(add_tables(&state, &mut fake(&mut Vec::new())));
+    // 第 2 页：段落、页的字、表格都没动，也没记成看过；别的页不受连累
+    let on = |ps: &[crate::kb::passages::Passage], n: i64| ps.iter().filter(|p| p.pdf_page == Some(n)).map(|p| (p.id, p.role.clone(), p.text.clone())).collect::<Vec<_>>();
+    let now = passages_of(&state, m);
+    assert_eq!(on(&now, 2), on(&before, 2));
+    assert!(on(&now, 1).iter().any(|p| tables::is_table(&p.2)));
+    let after = state.with_db(|c| store::pages(c, &sha, true)).unwrap().unwrap();
+    assert_eq!(after[1], texts[1]);
+    assert!(after[0].text.contains("| 现金流入 |"));
+    assert!(state.with_db(|c| store::tables(c, &sha, 2)).unwrap().is_none());
+    assert_eq!(pending(&state, &sha), [2]);
+    // 能写了：下次打开补上
+    state.with_db(|c| c.execute_batch("DROP TRIGGER refuse").map_err(crate::common::err)).unwrap();
+    assert!(add_tables(&state, &mut fake(&mut Vec::new())));
+    assert!(on(&passages_of(&state, m), 2).iter().any(|p| tables::is_table(&p.2)));
+    assert_all_kept(&before, &passages_of(&state, m));
+}
+
+#[test]
+fn passages_that_do_not_line_up_still_get_the_table() {
+    // 旧段落是以前别的切法切的，和识别行对不上：旧的都留着原文退出检索，新的整页重切
+    let (_d, state, sha, m) = scanned_book("pdf-tables-misfit");
+    state.with_db(|c| c.execute("UPDATE passages SET text = '旧切法：' || text WHERE pdf_page = 2", []).map_err(crate::common::err)).unwrap();
+    let before = passages_of(&state, m);
+    assert!(add_tables(&state, &mut fake(&mut Vec::new())));
+    let now = passages_of(&state, m);
+    assert_all_kept(&before, &now);
+    assert!(now.iter().filter(|p| p.text.starts_with("旧切法")).all(|p| p.role == "matter"));
+    let live: Vec<&str> = now.iter().filter(|p| p.pdf_page == Some(2) && p.role == "body").map(|p| p.text.as_str()).collect();
+    assert_eq!(live.iter().filter(|t| tables::is_table(t)).count(), 1);
+    assert!(live.iter().any(|t| t.contains("前文第15行")) && live.iter().any(|t| t.contains("后文第0行")));
+    assert!(pending(&state, &sha).is_empty());
+    // 前后几段照样数得到：退出检索的不占数
+    let first = now.iter().find(|p| p.pdf_page == Some(3)).unwrap();
+    let near = state.with_db(|c| crate::kb::passages::around(c, first, 1)).unwrap();
+    assert_eq!(near.iter().map(|p| (p.pdf_page, p.role.as_str())).collect::<Vec<_>>()[..2], [(Some(2), "body"), (Some(3), "body")]);
+}
+
+#[test]
+fn several_pages_are_put_in_together() {
+    let (_d, state, _sha, m) = scanned_pages("pdf-tables-many", vec![ledger_page(), paragraph("中间", 900.0, 30), ledger_page(), ledger_page(), paragraph("结尾", 900.0, 30)]);
+    let before = passages_of(&state, m);
+    assert!(add_tables(&state, &mut fake(&mut Vec::new())));
+    let now = passages_of(&state, m);
+    assert_all_kept(&before, &now);
+    assert_eq!(now.iter().filter(|p| tables::is_table(&p.text)).map(|p| p.pdf_page.unwrap()).collect::<Vec<_>>(), [1, 3, 4]);
+    let plain = |ps: &[crate::kb::passages::Passage]| ps.iter().filter(|p| matches!(p.pdf_page, Some(2 | 5))).map(|p| (p.id, p.role.clone())).collect::<Vec<_>>();
+    assert_eq!(plain(&before), plain(&now));
+    // 整份再切一遍也一样
+    state.with_db(|c| crate::kb::passages::sync(c, m)).unwrap();
+    assert_eq!(passages_of(&state, m), now);
+    // 没有表格的书：段落没改，不用去查向量
+    let (_d, state, sha, m) = scanned_pages("pdf-tables-none", vec![paragraph("开头", 900.0, 30), ledger_page()]);
+    let before = passages_of(&state, m);
+    assert!(!add_tables(&state, &mut |_, _, _| Ok(Some(Vec::new()))));
+    assert_eq!(passages_of(&state, m), before);
+    assert!(pending(&state, &sha).is_empty());
+}
+
+#[test]
+fn adding_tables_gives_way_to_new_pdfs() {
+    let (_d, state, sha, _m) = scanned_pages("pdf-tables-yield", (0..20).map(|_| cell_lines(500.0, LEDGER)).collect());
+    let set = |status: &str| state.with_db(|c| c.execute("UPDATE pdftext.files SET status = ?1", [status]).map_err(crate::common::err)).unwrap();
+    let ix = index::Indexer::default();
+    let mut later = index::Later::default();
+    // 看到第 1 页时来了要读的：存完这一批就让开
+    let mut seen = Vec::new();
+    index::tables_with(&state, &state.paths, &ix, &mut later, &mut |_, page, _| {
+        seen.push(page);
+        set("reading");
+        Ok(Some(Vec::new()))
+    })
+    .unwrap();
+    assert_eq!(seen, (1..=16).collect::<Vec<_>>());
+    assert_eq!(pending(&state, &sha), [17, 18, 19, 20], "看过的都存了");
+    // 读完了接着来，不重看
+    set("done");
+    let mut rest = Vec::new();
+    index::tables_with(&state, &state.paths, &ix, &mut later, &mut fake(&mut rest)).unwrap();
+    assert_eq!(rest, [17, 18, 19, 20]);
+    assert!(index::tables_with(&state, &state.paths, &ix, &mut later, &mut |_, _, _| panic!("没有了")).unwrap().is_none());
+}
+
+#[test]
+fn a_file_swapped_while_adding_tables_is_not_mixed_in() {
+    let (_d, state, sha, _m) = scanned_pages("pdf-tables-swap", vec![ledger_page(), ledger_page()]);
+    let todo = state.with_db(|c| store::todo_of(c, &sha)).unwrap().unwrap();
+    let path = state
+        .with_db(|c| match crate::library::attachment_target(c, &crate::studio::resolve(c, &state.paths.root), todo.attachment_id.unwrap())? {
+            crate::library::Openable::File(p) => Ok(p),
+            _ => Err("不是文件".into()),
+        })
+        .unwrap();
+    // 看第 1 页时原来的文件换成了别的：后面几页读的还是原来那份
+    let mut held = Vec::new();
+    add_tables(&state, &mut |p, _, _| {
+        std::fs::remove_file(&path).ok();
+        std::fs::write(&path, Sample::TextZh.generate().unwrap()).unwrap();
+        assert!(p != path && crate::originals::hash_is(p, &sha));
+        held.push(p.to_path_buf());
+        Ok(Some(Vec::new()))
+    });
+    assert_eq!(held.len(), 2);
+    assert!(held.iter().all(|p| !p.exists()), "用完删掉");
+    // 开始时就已经换了：不认，也不记
+    state.with_db(|c| c.execute("DELETE FROM pdftext.ocr_tables", []).map_err(crate::common::err)).unwrap();
+    add_tables(&state, &mut |_, _, _| panic!("不是这份内容"));
+    assert_eq!(pending(&state, &sha), [1, 2]);
+}
+
+#[test]
+fn a_scan_with_tables_read_again_keeps_its_numbers() {
+    let (_d, state, sha, m) = scanned_book("pdf-tables-again");
+    let before = passages_of(&state, m);
+    add_tables(&state, &mut fake(&mut Vec::new()));
+    let old = passages_of(&state, m);
+    // 整份重读，识别的字略有出入（表名、后面一段、表里一格各变一个字）
+    let mut lines = ledger_page();
+    let title = lines.iter().position(|l| l.text.starts_with("表 3-1")).unwrap();
+    lines[title].text = "表 3—1 现金流量".into();
+    let last = lines.len() - 1;
+    lines[last].text = lines[last].text.replace("正文", "正交");
+    let mut table = engine_table(500.0, LEDGER);
+    table["cells"][8]["text"] = json!("76O");
+    lines[title + 9].text = "76O".into();
+    state
+        .with_db(|c| {
+            store::put_scan(c, &sha, 2, &lines, Some(&tables::found(&json!([table]), &lines)))?;
+            crate::kb::passages::sync(c, m)
+        })
+        .unwrap();
+    let now = passages_of(&state, m);
+    assert_all_kept(&old, &now);
+    let live = |ps: &[crate::kb::passages::Passage]| ps.iter().filter(|p| p.role == "body").map(|p| p.text.clone()).collect::<Vec<_>>();
+    assert_eq!(live(&now).iter().filter(|t| tables::is_table(t)).count(), 1, "只有新的那张进检索");
+    assert!(live(&now).iter().any(|t| t.contains("76O")) && !live(&now).iter().any(|t| t.contains("| 现金流出 | 860 | 760 |")));
+    // 再读一次没认出表格：正文换回原来的样子、原来的编号；补认以后给出去过的（表格、拆出来的正文）也都点得开
+    state
+        .with_db(|c| {
+            let lines = ledger_page();
+            store::put_scan(c, &sha, 2, &lines, Some(&[]))?;
+            let (id, _) = store::page_text(c, &sha, 2)?.unwrap();
+            store::set_page_text(c, id, &tidy(&lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")))?;
+            crate::kb::passages::sync(c, m)
+        })
+        .unwrap();
+    let back = passages_of(&state, m);
+    assert_all_kept(&old, &back);
+    assert_all_kept(&now, &back);
+    let ids = |ps: &[crate::kb::passages::Passage]| ps.iter().filter(|p| p.role == "body").map(|p| (p.id, p.text.clone())).collect::<Vec<_>>();
+    assert_eq!(ids(&back), ids(&before));
+    let table = old.iter().find(|p| tables::is_table(&p.text)).unwrap();
+    let read = |id: i64| state.with_db(|c| crate::kb::read::read_with_pages(c, &crate::kb::read::Req { passage: Some(id), scope: "context".into(), around: 2, ..Default::default() }, None)).unwrap().0;
+    assert!(read(table.id).contains(&table.text), "引用过的表格还点得开");
+    assert!(state.with_db(|c| crate::kb::index::keyword(c, "现金流出", 10)).unwrap().iter().all(|(id, _)| ids(&back).iter().any(|x| x.0 == *id)), "搜到的只有现在的");
+}
+
+#[test]
+fn another_file_follows_the_old_rule() {
+    // 换了内容的 PDF 不留旧段落：多出来的照旧删
+    let (_d, state, _sha, m) = scanned_book("pdf-tables-other-file");
+    add_tables(&state, &mut fake(&mut Vec::new()));
+    let old = passages_of(&state, m);
+    let block = crate::kb::passages::Block { role: "body".into(), text: "新文件只有一段。".into(), pdf_page: Some(1), ..Default::default() };
+    state.with_db(|c| crate::kb::passages::write_pdf(c, m, std::slice::from_ref(&block), false)).unwrap();
+    let now = passages_of(&state, m);
+    assert_eq!(now.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["新文件只有一段。"]);
+    // 同一份内容切不出这么多了：旧的都在
+    state.with_db(|c| crate::kb::passages::write_pdf(c, m, &[], true)).unwrap();
+    assert_all_kept(&now, &passages_of(&state, m));
+    assert!(old.len() > 1 && passages_of(&state, m).iter().all(|p| p.role == "matter"));
+}
+
+/// 从第 1 页重读一遍，识别换成假的
+fn reread(state: &AppState, sha: &str, recognize: index::Recognize) {
+    state.with_db(|c| c.execute("UPDATE pdftext.files SET status = 'reading', done = 0, ocr = 0 WHERE sha256 = ?1", [sha]).map_err(crate::common::err)).unwrap();
+    let todo = state.with_db(|c| store::next(c)).unwrap().unwrap();
+    assert!(index::read_with(state, &state.paths, &index::Indexer::default(), &todo, recognize, &mut fake(&mut Vec::new())).unwrap());
+}
+
+fn as_read(lines: Vec<store::LineBox>) -> Result<(String, Vec<store::LineBox>), String> {
+    Ok((lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"), lines))
+}
+
+#[test]
+fn a_page_read_again_replaces_lines_and_tables_together() {
+    let (_d, state, _item, att) = library_with("pdf-reread-scan", "扫描", Sample::ScannedTwoColumn);
+    let sha: String = state.with_db(|c| c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [att], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+    let todo = state.with_db(|c| store::next(c)).unwrap().unwrap();
+    index::read_with(&state, &state.paths, &index::Indexer::default(), &todo, &mut |_, _| as_read(ledger_page()), &mut fake(&mut Vec::new())).unwrap();
+    let stored = |page: u32| state.with_db(|c| Ok((store::page(c, &sha, page)?.unwrap(), store::ocr_lines(c, &sha, page)?, store::tables(c, &sha, page)?))).unwrap();
+    let first = stored(1);
+    assert!(first.0.text.contains("| 现金流入 |") && first.1.is_some() && first.2.as_ref().is_some_and(|t| t.len() == 1));
+    let m = state.with_db(|c| kbpdf::ensure(c, att, "2026-12-28T00:00:01Z")).unwrap().unwrap().id;
+    let before = passages_of(&state, m);
+    assert!(before.iter().any(|p| tables::is_table(&p.text)));
+    // 识别出错：以前读好的整页留着
+    reread(&state, &sha, &mut |_, _| Err("模型没起来".into()));
+    assert_eq!(stored(1), first);
+    assert_eq!(passages_of(&state, m), before);
+    // 识别成功、没有字：行、表格一起清掉，旧编号留着
+    reread(&state, &sha, &mut |_, _| Ok((String::new(), Vec::new())));
+    let now = stored(1);
+    assert_eq!((now.0.source, now.1, now.2), (Source::NoText, None, None));
+    assert_all_kept(&before, &passages_of(&state, m));
+    assert!(passages_of(&state, m).iter().all(|p| p.role == "matter"));
+}
+
+#[test]
+fn a_scan_that_turns_into_text_forgets_its_tables() {
+    // 存着的是识别的行和表格，重读时那几页有文字层了：不再拿旧行、旧表格切块
+    let (_d, state, sha, m) = scanned_book("pdf-reread-text");
+    add_tables(&state, &mut fake(&mut Vec::new()));
+    let before = passages_of(&state, m);
+    reread(&state, &sha, &mut |_, _| panic!("文字页不识别"));
+    let (page, lines, found) = state.with_db(|c| Ok((store::page(c, &sha, 2)?.unwrap(), store::ocr_lines(c, &sha, 2)?, store::tables(c, &sha, 2)?))).unwrap();
+    assert_eq!((page.source, lines, found), (Source::Text, None, None));
+    let now = passages_of(&state, m);
+    assert_all_kept(&before, &now);
+    assert!(now.iter().filter(|p| p.role == "body").all(|p| !p.text.contains("现金流入")));
+    let words = kbpdf::page_blocks(&page.text).remove(0).text;
+    assert!(now.iter().any(|p| p.role == "body" && p.pdf_page == Some(2) && p.text == words));
+}
+
+#[test]
+fn passages_that_fail_after_reading_are_cut_later() {
+    let (_d, state, sha, m) = scanned_book("pdf-reread-cut-fails");
+    let before = passages_of(&state, m);
+    refuse_page(&state, 2);
+    reread(&state, &sha, &mut |_, _| panic!("文字页不识别"));
+    assert_eq!(passages_of(&state, m), before, "段落没换成就一个都不动");
+    assert_eq!(state.with_db(|c| store::status(c, &sha)).unwrap().unwrap().0, "missing");
+    assert!(state.with_db(|c| store::next(c)).unwrap().is_none(), "不马上又来一遍");
+    // 过了一阵再排：不用重读页，切上就好了
+    state
+        .with_db(|c| {
+            c.execute_batch("DROP TRIGGER refuse").map_err(crate::common::err)?;
+            c.execute("UPDATE pdftext.files SET updated_at = '2020-01-01T00:00:00.000Z'", []).map_err(crate::common::err)
+        })
+        .unwrap();
+    let todo = state.with_db(|c| store::next(c)).unwrap().unwrap();
+    assert_eq!(todo.from, 4);
+    assert!(index::read_one(&state, &state.paths, &index::Indexer::default(), &todo).unwrap());
+    assert_eq!(state.with_db(|c| store::status(c, &sha)).unwrap().unwrap().0, "done");
+    assert_all_kept(&before, &passages_of(&state, m));
+    assert!(passages_of(&state, m).len() > before.len());
+}
+
+#[test]
+fn words_broken_at_the_line_end_stay_joined_next_to_a_table() {
+    let around = |before: &[&str], after: &[&str]| {
+        let text = |ls: &[&str], top: f64| ls.iter().enumerate().map(|(i, t)| line(t, 50.0, top - i as f64 * 20.0, 300.0)).collect::<Vec<_>>();
+        let lines = [text(before, 600.0), cell_lines(500.0, LEDGER), text(after, 400.0)].concat();
+        let found = tables::found(&json!([engine_table(500.0, LEDGER)]), &lines);
+        kbpdf::scan_blocks(&lines, &found).into_iter().filter(|b| !b.swallowed && !tables::is_table(&b.text)).map(|b| b.text).collect::<Vec<_>>()
+    };
+    assert_eq!(around(&["Trade was inter-", "national by then"], &["and it kept grow-", "ing"]), ["Trade was international by then", "and it kept growing"]);
+    // 本来就有的连字符、断在表格前面的，照原样
+    assert_eq!(around(&["a well-known case", "of the so-"], &["long after"]), ["a well-known case of the so-", "long after"]);
+    // 接行时去掉了连字符、后半截进了表格：剩下的前半截把它补回来
+    let rows: &[&[&str]] = &[&["cash", "12"], &["debt", "7"]];
+    let lines = [vec![line("Trade was inter-", 50.0, 600.0, 300.0)], cell_lines(500.0, rows)].concat();
+    let found = tables::found(&json!([engine_table(500.0, rows)]), &lines);
+    let left: Vec<String> = kbpdf::scan_blocks(&lines, &found).into_iter().filter(|b| !b.swallowed && !tables::is_table(&b.text)).map(|b| b.text).collect();
+    assert_eq!(left, ["Trade was inter-"]);
+}
+
+#[test]
+fn a_fresh_scan_with_tables_has_no_leftover_blocks() {
+    // 新读的扫描件：没有旧编号要留，不写被吃掉的块
+    let (_d, state, sha, m) = scanned_book("pdf-tables-fresh");
+    state
+        .with_db(|c| {
+            c.execute("DELETE FROM passages WHERE material_id = ?1", [m]).map_err(crate::common::err)?;
+            store::put_tables(c, &sha, 2, &tables::found(&json!([engine_table(500.0, LEDGER)]), &ledger_page()))?;
+            crate::kb::passages::sync(c, m)
+        })
+        .unwrap();
+    let ps = passages_of(&state, m);
+    assert!(ps.iter().all(|p| p.role == "body") && ps.iter().filter(|p| tables::is_table(&p.text)).count() == 1);
+    assert_eq!(ps.iter().filter(|p| p.text.contains("现金流入")).count(), 1);
+}
+
+#[test]
+fn a_table_lights_up_whole_on_the_scan() {
+    let lines = ledger_page();
+    let table = tables::found(&json!([engine_table(500.0, LEDGER)]), &lines).remove(0);
+    let doc = Document::from_bytes(&Sample::ScannedTwoColumn.generate().unwrap()).unwrap();
+    let stored = || [lines.clone(), table.parts.clone()].concat();
+    let marks = |text: &str, lines: Vec<store::LineBox>| kbpdf::passage_marks_with(&doc, 1, 1, text, &mut || lines.clone()).rects;
+    assert_eq!(marks(&table.parts[0].text, stored()), [table.parts[0].rect], "亮整张表");
+    // 没存过表格的框（现识别一次的行）：亮得出表里的行，不出错
+    assert!(!marks(&table.parts[0].text, lines.clone()).is_empty());
+    // 正文的块照旧一行一行地亮，不带上表格
+    let body = kbpdf::page_blocks(&paragraph("后文", 400.0, 16).iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")).remove(0).text;
+    let lit = marks(&body, stored());
+    assert!(!lit.is_empty() && !lit.contains(&table.parts[0].rect));
+}
+
+/// 真扫描件上认表格，打印那几页切成的块（只读打开，不进库）：
+/// ```bash
+/// PITH_TABLE_PDF=~/Documents/书.pdf PITH_TABLE_PAGES=65,334 cargo test -p pith --lib real_scan_tables -- --ignored --nocapture
+/// ```
+/// `PITH_TABLE_BRIEF=1` 只打印每页的数字，不打印字
+#[test]
+#[ignore]
+fn real_scan_tables() {
+    let path = std::path::PathBuf::from(std::env::var("PITH_TABLE_PDF").expect("要设 PITH_TABLE_PDF"));
+    let list: Vec<u32> = std::env::var("PITH_TABLE_PAGES").expect("要设 PITH_TABLE_PAGES").split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let brief = std::env::var_os("PITH_TABLE_BRIEF").is_some();
+    let doc = Document::open(&path).unwrap();
+    for page in list {
+        let t = std::time::Instant::now();
+        let lines = kbpdf::ocr_lines(&doc, page);
+        let read = t.elapsed().as_secs_f32();
+        let like = tables::tabular(&lines);
+        let t = std::time::Instant::now();
+        let found = if like { tables::recognize(&path, page, &lines).unwrap().expect("这台机器认不了表格（要 macOS 26）") } else { Vec::new() };
+        let blocks = kbpdf::scan_blocks(&lines, &found);
+        println!(
+            "第 {page} 页：{} 行，识别 {read:.1} 秒；{}；表格 {} 张，进表 {} 行；{} 块",
+            lines.len(),
+            if like { format!("像有表格，又花 {:.1} 秒", t.elapsed().as_secs_f32()) } else { "不像有表格".into() },
+            found.len(),
+            found.iter().map(|t| t.lines.len()).sum::<usize>(),
+            blocks.iter().filter(|b| !b.swallowed).count()
+        );
+        if !brief {
+            for b in &blocks {
+                println!("--- {}\n{}", b.role, b.text);
+            }
+        }
+    }
+}
