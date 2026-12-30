@@ -9,6 +9,7 @@ import { Drawer } from "./drawer";
 import { Engine, WIDTH } from "./engine";
 import { Stage } from "./stage";
 import { still } from "./still";
+import { frameAt, isNext, roundAt, sweep, walk, type Path } from "./motion";
 import { acceptAll, defaults, isAt, sameValues, type Scalar, type Shot, type Spec, type Values } from "./values";
 import type { ShellData } from "../document";
 
@@ -16,6 +17,7 @@ const data = JSON.parse(document.getElementById("lab-data")?.textContent ?? "{}"
 const { spec, canvas, session } = data as ShellData & { spec: Spec };
 const root = document.documentElement;
 const system = matchMedia("(prefers-color-scheme: dark)");
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
 /** 只有四种话会说给父页面：就绪、画出来的那一帧的参数、出错、问了才给的静态图（../messages.ts 核对）。导出件没有父页面 */
 function tell(message: { type: "ready" } | { type: "still"; id: number; svg: string; under: string } | { type: "values"; values: Values; step: number; round: number } | { type: "fault"; message: string }) {
@@ -62,6 +64,10 @@ let settled = false;
 const over = (): Values => steps[step]?.values ?? {};
 const covered = (id: string) => Object.hasOwn(over(), id);
 const values = (): Values => ({ ...given, ...over() });
+/** 画着的那组：走档、开场的路上和 `values()` 不一样 */
+let drawn = values();
+/** 画出来的是第几步 */
+let shown = 0;
 
 const script = (setup: Setup) => workerSource(prelude, runner, canvas, setup);
 const setup = (): Setup => ({ seed: spec.seed ?? 1, rounds: !!rounds, look: look(), bitmaps: !!h("canvas").getContext("bitmaprenderer") });
@@ -71,25 +77,39 @@ const engine = new Engine(script, setup(), () => {
 }, {
   frame({ ask, round: at, svg, bitmap }) {
     try {
-      stage.draw(svg, bitmap);
+      stage.draw(svg, bitmap, ask.step !== shown && !quiet());
     } catch {
       return this.wrong("画不出");
     }
+    shown = ask.step;
     if (rounds) {
       round = at;
       if (engine.idle) aim = round;
-      if (running && round >= until) running = false;
+      if (running && round >= until) {
+        running = false;
+        acting(false);
+      }
       paint();
     }
-    tell({ type: "values", values: ask.given, step: ask.step, round: at });
-    if (settled) return;
+    // 路上的不说：快照存的是停稳的那一帧
+    if (!moving && sameValues(ask.values, { ...ask.given, ...steps[ask.step]?.values })) tell({ type: "values", values: ask.given, step: ask.step, round: at });
+    if (settled) {
+      slow = performance.now() - asked > SLOW ? slow + 1 : 0;
+      if (moving?.since && slow > 1) land();
+      return;
+    }
     greeted = settled = true;
     tell({ type: "ready" });
     // 头一帧总是默认参数、第一步、没开始的样子，这时调的先记着
     if (step !== ask.step || !sameValues(ask.values, values())) want();
+    else if (untouched) perform();
   },
   wrong(message) {
     greeted = true;
+    untouched = false;
+    // 路上的一组算不出，不碍终点的事
+    if (moving) return land();
+    acting(false);
     running = false;
     aim = round;
     stage.say("这组值算不出");
@@ -97,6 +117,9 @@ const engine = new Engine(script, setup(), () => {
     tell({ type: "fault", message });
   },
   stuck(final) {
+    untouched = false;
+    if (moving) land();
+    else if (hush()) paint();
     if (!final) return;
     running = false;
     broken = true;
@@ -105,7 +128,9 @@ const engine = new Engine(script, setup(), () => {
     tell({ type: "fault", message: "停不下来" });
   },
   dead(message) {
-    running = false;
+    untouched = running = false;
+    moving = null;
+    acting(false);
     broken = true;
     document.body.classList.add("is-still");
     // 起不来的浏览器里只有导出时存下的那张
@@ -118,21 +143,157 @@ const engine = new Engine(script, setup(), () => {
   },
 });
 
-const ask = () => engine.want({ values: values(), given, step, round: aim });
+const ask = () => {
+  asked = performance.now();
+  engine.want({ values: drawn, given, step, round: aim });
+};
 const want = () => greeted && ask();
 
-function changed() {
+// ---- 走档和开场（取值在 motion.ts） ----
+/** 接连两帧都慢过这么多毫秒就不走了，直接到终点；偶尔卡一下不算 */
+const SLOW = 100;
+let slow = 0;
+let asked = 0;
+/** 正走着的；`since` 是起步的时刻，头一帧画出来才算起步 */
+let moving: (Path & { since: number }) | null = null;
+/** 还没动过，头一帧画出来就开场 */
+let untouched = true;
+/** 正在开场 */
+let opening = false;
+/** 按在「暂停」上停了开场的那一下，后面跟来的 click 不再开跑 */
+let spent = false;
+/** 不演的时候：减弱动效、页面藏着 */
+const quiet = () => calm.matches || document.hidden;
+
+function acting(on: boolean) {
+  opening = on;
+  document.body.classList.toggle("is-opening", on);
+}
+
+/** 不走了，直接画终点 */
+function land() {
+  moving = null;
+  acting(false);
+  drawn = values();
   paint();
   want();
 }
 
-function set(id: string, value: Scalar) {
+/** 值换了。`far`：从画着的值沿档位走过去；不然（跟手的、差一档的）直接换，正走着的也断掉 */
+function changed(far = false) {
+  untouched = false;
+  hush();
+  const path = far && settled && !quiet() ? walk(params, drawn, values()) : null;
+  moving = path && { ...path, since: 0 };
+  drawn = path ? path.frames[0] : values();
+  paint();
+  want();
+  loop();
+}
+
+function perform() {
+  untouched = false;
+  if (rounds) {
+    until = rounds.default;
+    if (calm.matches) {
+      aim = until;
+      return void want();
+    }
+    last = 0;
+    running = true;
+  } else {
+    const path = spec.kind === "tune" && !calm.matches && sweep(params, spec.intent?.vars ?? [], fresh);
+    if (!path) return;
+    moving = { ...path, since: 0 };
+  }
+  acting(true);
+  paint();
+  loop();
+}
+
+/** 开场停下，推演的停在这一轮。交回刚才是不是在演 */
+function hush(): boolean {
+  if (!opening) return false;
+  acting(false);
+  if (running) engine.halt();
+  running = false;
+  return true;
+}
+
+/** 手碰到了：开场不演了，调参的马上回默认 */
+function touched(e: Event) {
+  untouched = false;
+  const was = hush();
+  // 空格按在别的按钮上，跟来的 click 不是「暂停」的
+  const target = e.target as Element;
+  spent = was && (play.contains(target) || ((e as KeyboardEvent).key === " " && !target.closest?.("input, select, button")));
+  if (was && moving) land();
+  else if (was) paint();
+}
+for (const name of ["pointerdown", "keydown", "wheel"]) addEventListener(name, touched, { capture: true, passive: true });
+
+/** 半路藏起来了、改成减弱动效了 */
+function hurry() {
+  if (!quiet()) return;
+  if (opening && running) {
+    hush();
+    aim = until;
+    paint();
+    want();
+  } else if (moving) land();
+}
+calm.addEventListener("change", hurry);
+document.addEventListener("visibilitychange", hurry);
+
+let looping = false;
+function loop() {
+  if (looping || (!moving && !running)) return;
+  looping = true;
+  requestAnimationFrame(pace);
+}
+/** 每一帧看一眼：上一问回来了，才照走过的时间问下一问 */
+function pace(now: number) {
+  looping = false;
+  loop();
+  if (!engine.idle) return;
+  let due = false;
+  if (moving) {
+    moving.since ||= now;
+    const to = frameAt(moving, now - moving.since);
+    const next = moving.frames[to];
+    if (to === moving.frames.length - 1 || (!opening && sameValues(next, values()))) return land();
+    if (!sameValues(drawn, next)) {
+      drawn = next;
+      paint();
+      due = true;
+    }
+  }
+  if (running && opening) {
+    last ||= now;
+    const to = roundAt(until, now - last);
+    if (to > round) {
+      aim = to;
+      due = true;
+    }
+  } else if (running && now - last >= beat) {
+    last = now;
+    aim = round + 1;
+    due = true;
+  }
+  if (due) want();
+}
+
+function set(id: string, value: Scalar, held = false) {
   if (broken || covered(id) || given[id] === value) return;
+  const near = isNext(params.find((p) => p.id === id)!, given[id], value);
   given = { ...given, [id]: value };
-  changed();
+  changed(!held && !near);
 }
 
 function reset() {
+  // 停在算不动的那组上的，路上还会撞见它
+  const far = !broken;
+  hush();
   engine.restart();
   broken = running = false;
   given = { ...fresh };
@@ -140,7 +301,7 @@ function reset() {
   hints = 0;
   stage.shrink();
   stage.say("");
-  changed();
+  changed(far);
   ask();
 }
 
@@ -148,34 +309,30 @@ function go(to: number) {
   if (broken || to < 0 || to >= steps.length || to === step) return;
   step = to;
   hints = 0;
-  changed();
+  changed(true);
 }
 
 // ---- 推演 ----
 const beat = rounds ? Math.min(400, Math.max(33, 6000 / rounds.default)) : 0;
 let last = 0;
-function tick(now: number) {
-  if (!running) return;
-  if (engine.idle && now - last >= beat) {
-    last = now;
-    aim = round + 1;
-    want();
-  }
-  requestAnimationFrame(tick);
-}
 function run() {
   if (!rounds || broken) return;
+  if (spent || hush()) {
+    spent = false;
+    return paintRounds();
+  }
   running = !running;
   if (running) {
     if (aim >= rounds.max) return void (running = false);
     // 停在半路的先跑完这一段
     until = Math.min(rounds.max, (Math.floor(aim / rounds.default) + 1) * rounds.default);
-    requestAnimationFrame(tick);
+    loop();
   } else engine.halt();
   paintRounds();
 }
 function once() {
   if (!rounds || broken || aim >= rounds.max) return;
+  hush();
   running = false;
   aim++;
   want();
@@ -185,18 +342,18 @@ function once() {
 // ---- 摆出来 ----
 const stage = new Stage(spec.title, params, {
   set,
-  read: (id) => ({ value: values()[id], locked: broken || covered(id) }),
+  read: (id) => ({ value: drawn[id], goal: values()[id], locked: broken || covered(id) }),
   tap: () => drawer.set(false),
   // 位图要照新的大小重画
   zoomed: () => stage.painted && !running && want(),
 });
-const dials = params.map((param) => ({ param, ...control(param, (v) => set(param.id, v)) }));
+const dials = params.map((param) => ({ param, ...control(param, (v, held) => set(param.id, v, held)) }));
 const picks = presets.map((preset) => {
   const to = { ...fresh, ...preset.values };
   const el = h("button", { type: "button", class: "preset", click: () => {
     if (broken) return;
     given = { ...to };
-    changed();
+    changed(true);
   } }, preset.label);
   return { el, to };
 });
@@ -221,6 +378,7 @@ function shelve(list: unknown) {
 }
 function recall(shot: Shot) {
   if (broken) return;
+  hush();
   running = false;
   given = { ...shot.values };
   const to = shot.step ?? 0;
@@ -229,7 +387,7 @@ function recall(shot: Shot) {
     hints = 0;
   }
   aim = rounds ? Math.min(rounds.max, shot.round ?? 0) : 0;
-  changed();
+  changed(true);
 }
 const again = iconButton("reset", "重置", reset);
 
@@ -263,8 +421,8 @@ function paintRounds() {
 }
 
 function paint() {
-  const now = values();
-  for (const { param, show } of dials) show(now[param.id], broken || covered(param.id));
+  const goal = values();
+  for (const { param, show } of dials) show(drawn[param.id], goal[param.id], broken || covered(param.id));
   for (const { el, to } of picks) {
     el.setAttribute("aria-pressed", String(sameValues(given, to)));
     el.disabled = broken;
@@ -312,7 +470,6 @@ document.body.classList.toggle("is-alone", !session);
 
 /** 窄的（手机竖着、小窗口）参数收进抽屉，字顺着滚；别的都在右栏。同一批元素挪来挪去，样子由 shell.css 同一个条件管 */
 const narrow = matchMedia("(max-width: 559px), (max-width: 760px) and (min-height: 501px)");
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
 function arrange() {
   const rows = dials.map((d) => d.el);
   const all = [shelf, ...rows];

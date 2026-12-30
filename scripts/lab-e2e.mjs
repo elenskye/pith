@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer as createVite } from "vite";
+import { acceptAll, defaults, sameValues } from "../src/lab/shell/values.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const OUT = join(ROOT, "local/lab-e2e");
@@ -36,6 +37,8 @@ function playwright() {
 // ---- 看什么 ----
 const SAMPLES = { simpson: "Simpson Paradox", bayes: "Bayes Update", prisoner: "Repeated Prisoner" };
 const RUNAWAY = "Runaway";
+/** 重画过的两份：横轴、竖轴写的是什么 */
+const AXES = { bayes: [/来看病的人|第一次阳性的人/, /查 出 阳 性/], prisoner: [/\d 天/, /一共赚了（元）/] };
 /** phone：手机，按触摸屏算；wide：横过来的，图要整个在屏里 */
 const SCREENS = {
   "390x844": { width: 390, height: 844, phone: true },
@@ -107,6 +110,12 @@ const measureFigure = () => {
   });
   const frame = document.querySelector(".frame").getBoundingClientRect();
   return {
+    said: texts.map((t) => t.text).join(" "),
+    // 图形和字占到画面多高：没有大片空白的步和轮
+    tall: (() => {
+      const boxes = [...document.querySelectorAll(".over :is(rect, line, circle, polyline, text)")].map((el) => el.getBoundingClientRect());
+      return boxes.length ? (Math.max(...boxes.map((b) => b.bottom)) - Math.min(...boxes.map((b) => b.top))) / frame.height : 0;
+    })(),
     letter: texts.length ? Math.min(...texts.map((t) => t.px)) : null,
     out: texts.filter((t) => t.out).map((t) => t.text),
     frame: { top: frame.top + scrollY, bottom: frame.bottom + scrollY, width: frame.width, height: frame.height },
@@ -161,7 +170,7 @@ const measureLayout = () => Object.fromEntries([[".frame", "图"], [".side", "�
 
 // ---- 开页面 ----
 
-/** 开一份，等画出来（或放上静态图）。交回页面、听到的请求和报错 */
+/** 开一份，等画出来（或放上静态图）、开场演完。交回页面、听到的请求和报错 */
 async function open(context, url, { wait = true } = {}) {
   const page = await context.newPage();
   const mine = new URL(url).href;
@@ -172,7 +181,10 @@ async function open(context, url, { wait = true } = {}) {
   });
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(url);
-  if (wait) await page.waitForSelector(".over svg", { timeout: 15_000 });
+  if (wait) {
+    await page.waitForSelector(".over svg", { timeout: 15_000 });
+    await page.waitForSelector("body:not(.is-opening)", { timeout: 15_000 });
+  }
   return { page, asked, errors };
 }
 
@@ -185,6 +197,19 @@ async function shoot(page, name, options = {}) {
   shots.push(name);
 }
 
+/** 等走档、淡入、抽屉都停了：图不再换新，抽屉不再挪。忙的时候帧来得慢，也数几帧 */
+const rest = (page) => page.evaluate(() => new Promise((done) => {
+  let was = [];
+  let since = 0;
+  let frames = 0;
+  const look = () => {
+    const now = [document.querySelector(".over svg"), document.querySelector(".past svg"), document.querySelector(".drawer")?.getBoundingClientRect().top];
+    if (now[1] || document.getAnimations().some((a) => a.playState === "running") || now.some((v, i) => v !== was[i])) [was, since, frames] = [now, performance.now(), 0];
+    if (++frames > 5 && performance.now() - since > 150) done();
+    else requestAnimationFrame(look);
+  };
+  look();
+}));
 const counted = (page) => page.locator(".count").first().textContent();
 /** 手机上参数在抽屉里：开、合，等它走完。没有抽屉的版面什么都不做 */
 async function dials(page, open = true) {
@@ -200,19 +225,15 @@ async function toStep(page, step) {
     await page.getByRole("button", { name: "下一步" }).click();
     await page.waitForFunction((was) => document.querySelector(".count").textContent !== was, before);
   }
-  await page.waitForTimeout(120);
-}
-/** 推演型跑完一段 */
-async function runRounds(page) {
-  await page.getByRole("button", { name: "运行" }).click();
-  await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("30 /") && document.querySelector(".tool--main").title === "运行", null, { timeout: 20_000 });
+  await rest(page);
 }
 
 // ---- 一、App 里（?mock）：桌面版面，照 App 的路导出 ----
 async function app(browser, who, mock, layouts) {
   const files = {};
   for (const theme of ["light", "dark"]) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: theme, acceptDownloads: true });
+    // 开场在后面单看，这里直接到终点
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: theme, acceptDownloads: true, reducedMotion: "reduce" });
     const page = await context.newPage();
     await page.goto(mock);
     await page.getByRole("button", { name: "实验", exact: true }).click();
@@ -252,7 +273,8 @@ async function screens(browser, who) {
       await Promise.all(Object.keys(SAMPLES).map((key) => part(`${who} ${size} ${theme} ${key}`, async () => {
         const { page } = await open(context, `${base}/${who}-${key}.html`);
         const at = `${who} ${size} ${key}`;
-        if (key === "prisoner") await runRounds(page);
+        // 推演型的开场自己跑到默认那一轮
+        if (key === "prisoner") check(`${at} ${theme} 打开就跑到 30 轮`, (await counted(page)).startsWith("30 /"), await counted(page));
         const name = `${who}-${size}-${theme}-${key}`;
         if (key === "bayes" && theme === "light" && screen.phone) await shoot(page, `${name}-step1`);
         // 每一步都量，取最小的字
@@ -265,6 +287,15 @@ async function screens(browser, who) {
         }
         await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
         await shoot(page, name);
+        if (key === "prisoner" && theme === "light") {
+          // 没开始的、只走了一轮的
+          for (const button of ["重置", "走一轮"]) {
+            await page.getByRole("button", { name: button }).click();
+            await rest(page);
+            seen.push(await page.evaluate(measureFigure));
+          }
+          check(`${at} 重置后停在没开始、走一轮是第 1 轮`, (await counted(page)).startsWith("1 /"), await counted(page));
+        }
         if (theme === "dark") {
           check(`${at} 跟着系统变暗`, (await page.evaluate(() => document.documentElement.dataset.theme)) === "dark");
           return;
@@ -274,6 +305,11 @@ async function screens(browser, who) {
         const out = [...new Set(seen.flatMap((s) => s.out))];
         if (size.startsWith("390x")) check(`${at} 图里的字不小于 ${LETTER}px`, letter >= LETTER, `最小 ${letter.toFixed(1)}px`);
         else add(`${at} 图里最小的字`, "note", `${letter.toFixed(1)}px`);
+        if (AXES[key]) {
+          const lost = seen.flatMap((s, i) => AXES[key].filter((axis) => !axis.test(s.said)).map((axis) => `第 ${i + 1} 帧 ${axis}`));
+          // 分步的头一步还没查，竖轴量的那样东西还没有
+          check(`${at} 每一帧都写着两根轴、不留大片空白`, lost.length <= (key === "bayes" ? 1 : 0) && seen.every((s) => s.tall > 0.7), `${lost.join("、")}；占高 ${seen.map((s) => s.tall.toFixed(2)).join("、")}`);
+        }
         check(`${at} 字不出屏`, out.length === 0, out.join("、"));
         check(`${at} 不横着滚`, overflow <= 0, `多出 ${overflow}px`);
         if (screen.wide) check(`${at} 图不出屏`, frame.top >= 0 && frame.bottom <= screen.height, `图高 ${Math.round(frame.height)}，底边在 ${Math.round(frame.bottom)}，屏高 ${screen.height}`);
@@ -519,14 +555,14 @@ function draw(s) { const y = 400 - s.aEasy * 320; return '<svg viewBox="0 0 720 
     ({ page } = await fresh());
     const dot = await middle(page, "[data-set='bEasy=0.1']");
     await tap(page, { x: dot.x + 16, y: dot.y - 14 });
-    await page.waitForTimeout(200);
+    await rest(page);
     check(`${id} 点偏了 16px 也算点中`, (await params(page))[1] === "0.1", (await params(page))[1]);
     await tap(page, await middle(page, ".grip"));
-    await page.waitForTimeout(200);
+    await rest(page);
     check(`${id} 点在柄上不误点旁边的`, (await params(page))[1] === "0.1", (await params(page))[1]);
     const below = await middle(page, "[data-set='bEasy=0.3']");
     await tap(page, below);
-    await page.waitForTimeout(200);
+    await rest(page);
     check(`${id} 压在柄底下的也点得到`, (await params(page))[1] === "0.3", (await params(page))[1]);
     await page.close();
   });
@@ -580,9 +616,10 @@ async function hands(browser, who) {
         check(`${id} 方向键翻步骤`, (await counted(page)).startsWith("2 /"), await counted(page));
       }
       if (key === "prisoner") {
+        // 开场停在 30，再跑一段
         await page.keyboard.press("Space");
-        await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("30 /"), null, { timeout: 20_000 }).catch(() => {});
-        check(`${id} 空格跑一段`, (await counted(page)).startsWith("30 /"), await counted(page));
+        await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("60 /") && document.querySelector(".tool--main").title === "运行", null, { timeout: 20_000 }).catch(() => {});
+        check(`${id} 空格跑一段`, (await counted(page)).startsWith("60 /"), await counted(page));
       }
       await page.close();
     });
@@ -633,6 +670,159 @@ async function hands(browser, who) {
   }
 }
 
+// ---- 走档、开场：记下问 Worker 的每一问 ----
+async function motion(browser, who) {
+  const id = `${who} 动起来`;
+  const watched = async (more) => {
+    const context = await contextOf(browser, SCREENS["1280x800"], { deviceScaleFactor: 1, ...more });
+    await context.addInitScript(() => {
+      window.asks = [];
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (ask, ...rest) {
+        window.asks.push({ at: performance.now(), values: JSON.parse(ask.values), step: ask.step, round: ask.round });
+        return post.call(this, ask, ...rest);
+      };
+    });
+    return context;
+  };
+  const [context, still] = await Promise.all([watched(), watched({ reducedMotion: "reduce" })]);
+  const url = (key) => `${base}/${who}-${key}.html`;
+  const specOf = (key) => JSON.parse(DATA.exec(pages.get(`${who}-${key}.html`))[2]).spec;
+  /** 上次以后问的 */
+  const taken = (page) => page.evaluate(() => window.asks.splice(0));
+  /** 一串问的合不合规矩：都在档上、过了两帧、不超时、停在该停的地方 */
+  const sound = (name, spec, asks, goal, limit) => {
+    const off = asks.filter(({ values }) => { const good = acceptAll(spec.params, values); return !good || !sameValues(good, values); });
+    const ms = Math.round(asks.at(-1).at - asks[0].at);
+    check(`${id} ${name}`, off.length === 0 && asks.length > 3 && ms <= limit && sameValues(goal, asks.at(-1).values), `${asks.length} 问，${ms}ms，不在档上 ${off.length}，停在 ${JSON.stringify(asks.at(-1).values)}`);
+  };
+  /** 开场演到一半 */
+  const halfway = async (context, key) => {
+    const { page } = await open(context, url(key), { wait: false });
+    await page.waitForFunction(() => window.asks.length > 5, null, { timeout: 15_000 });
+    return page;
+  };
+
+  await part(`${id} 调参`, async () => {
+    const spec = specOf("simpson");
+    const home = defaults(spec.params);
+    const { page } = await open(context, url("simpson"));
+    await rest(page);
+    const intro = await taken(page);
+    sound("调参的开场扫一遍停回默认", spec, intro, home, 1400);
+    const seen = intro.map((a) => a.values[spec.intent.vars[0]]);
+    check(`${id} 开场扫到两头`, Math.min(...seen) === 0 && Math.max(...seen) === 1, `${Math.min(...seen)} 到 ${Math.max(...seen)}`);
+    const { label, values } = spec.presets[1];
+    await page.getByRole("button", { name: label }).click();
+    await rest(page);
+    sound("换预设沿档位走过去", spec, await taken(page), { ...home, ...values }, 600);
+    // 点轨道跳一大截：按着不放也走到按的地方
+    const slider = page.locator("input[type=range]").first();
+    const box = await slider.boundingBox();
+    await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+    await page.mouse.down();
+    await rest(page);
+    const jumped = await taken(page);
+    sound("点滑块轨道走过去", spec, jumped, { ...home, ...values, aEasy: Number(await slider.inputValue()) }, 600);
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height / 2);
+    const held = Number(await slider.inputValue());
+    await page.mouse.up();
+    await rest(page);
+    const dragged = await taken(page);
+    check(`${id} 按住滑块拖直接跟手`, Math.abs(held - 0.3) < 0.06 && dragged.length === 1 && dragged[0].values.aEasy === held, `${held}，${dragged.length} 问`);
+    await slider.focus();
+    await page.keyboard.press("End");
+    await page.waitForTimeout(100);
+    await page.keyboard.press("ArrowLeft");
+    const back = await slider.inputValue();
+    await rest(page);
+    check(`${id} 走到半路挪一档从终点算`, back === "0.95" && (await slider.inputValue()) === "0.95", back);
+    await page.close();
+  });
+  await part(`${id} 推演`, async () => {
+    const spec = specOf("prisoner");
+    const { page } = await open(context, url("prisoner"));
+    await rest(page);
+    const intro = await taken(page);
+    const rounds = intro.map((a) => a.round);
+    const ms = Math.round(intro.at(-1).at - intro[0].at);
+    check(`${id} 推演的开场跑到默认那一轮`, rounds.length > 3 && ms <= 1400 && rounds.at(-1) === spec.rounds.default && rounds.every((n, i) => !i || n >= rounds[i - 1]) && (await counted(page)).startsWith(`${spec.rounds.default} /`), `${rounds.length} 问，${ms}ms，${await counted(page)}`);
+    const numeric = spec.presets.find((p) => spec.params.some((q) => "min" in q && Math.abs((p.values[q.id] ?? q.default) - q.default) > q.step * 1.5));
+    if (numeric) {
+      await page.getByRole("button", { name: numeric.label }).click();
+      await rest(page);
+      const asks = await taken(page);
+      sound("推演的换预设也走", spec, asks, { ...defaults(spec.params), ...numeric.values }, 600);
+      check(`${id} 换预设停在原来那一轮`, asks.every((a) => a.round === spec.rounds.default) && (await counted(page)).startsWith(`${spec.rounds.default} /`), await counted(page));
+    }
+    await page.close();
+  });
+  await part(`${id} 分步`, async () => {
+    const spec = specOf("bayes");
+    const { page } = await open(context, url("bayes"));
+    await page.waitForTimeout(500);
+    check(`${id} 分步的不开场`, (await taken(page)).length === 1);
+    // 换步：旧的留在底下，抓手、图都指着新的
+    const fading = await page.evaluate(() => new Promise((done) => {
+      const was = document.querySelector(".over svg");
+      const look = () => {
+        if (document.querySelector(".over svg") === was) return requestAnimationFrame(look);
+        const past = document.querySelector(".past");
+        done({ kept: past.contains(was), only: document.querySelectorAll(".over svg").length, dim: Number(getComputedStyle(document.querySelector(".over")).opacity) < 1, hidden: past.getAttribute("aria-hidden") === "true" && getComputedStyle(past).pointerEvents === "none" });
+      };
+      document.querySelector('[aria-label="下一步"]').click();
+      look();
+    }));
+    await rest(page);
+    check(`${id} 换步淡入，旧的淡完就收`, fading.kept && fading.only === 1 && fading.dim && fading.hidden && (await page.locator(".past svg").count()) === 0, JSON.stringify(fading));
+    const to = spec.steps.findIndex((s) => spec.params.some((q) => "min" in q && Math.abs((s.values?.[q.id] ?? q.default) - q.default) > q.step * 1.5));
+    if (to > 0) {
+      await toStep(page, to - 1);
+      await taken(page);
+      await toStep(page, to);
+      sound("步骤盖住的参数也走过去", spec, await taken(page), { ...defaults(spec.params), ...spec.steps[to].values }, 600);
+    }
+    await page.close();
+  });
+  await part(`${id} 一碰就停`, async () => {
+    const spec = specOf("simpson");
+    let page = await halfway(context, "simpson");
+    await page.mouse.click(5, 5);
+    const now = Object.values(await page.evaluate(readParams)).map(Number);
+    await taken(page);
+    await rest(page);
+    check(`${id} 调参的开场按一下马上回默认`, sameValues(now, spec.params.map((p) => p.default)) && (await taken(page)).length <= 1, now.join("、"));
+    await page.close();
+    page = await halfway(context, "prisoner");
+    // 直接按在那儿：Playwright 的 click 要等画面稳住，等到开场都完了
+    const play = await page.evaluate(() => { const b = document.querySelector(".tool--main").getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; });
+    await page.mouse.click(...play);
+    await rest(page);
+    const [count, title] = [await counted(page), await page.locator(".tool--main").getAttribute("title")];
+    await page.waitForTimeout(300);
+    check(`${id} 开场按暂停就停在这一轮`, Number(count.split(" ")[0]) < 30 && title === "运行" && (await counted(page)) === count, `${count}，${title}`);
+    await page.close();
+  });
+  await part(`${id} 减弱动效`, async () => {
+    const spec = specOf("simpson");
+    const { page } = await open(still, url("simpson"));
+    await page.waitForTimeout(400);
+    const none = (await taken(page)).length;
+    const { label, values } = spec.presets[1];
+    await page.getByRole("button", { name: label }).click();
+    await rest(page);
+    const asks = await taken(page);
+    check(`${id} 减弱动效时不开场、换预设一步到`, none === 1 && asks.length === 1 && sameValues({ ...defaults(spec.params), ...values }, asks[0].values), `${none}、${asks.length} 问`);
+    await page.close();
+    const { page: rounds } = await open(still, url("prisoner"));
+    await rest(rounds);
+    const seen = (await taken(rounds)).map((a) => a.round);
+    check(`${id} 减弱动效时推演直接到默认那一轮`, seen.every((n) => n === 0 || n === 30) && (await counted(rounds)).startsWith("30 /"), `${seen.join("、")}，${await counted(rounds)}`);
+    await rounds.close();
+  });
+  await Promise.all([context.close(), still.close()]);
+}
+
 // ---- 样例里没有的几种声明、画法：控件齐全的、预设很多的、大片拖区压小柄的、端点会变的 ----
 async function odd(browser, who) {
   const id = `${who} 别的样子`;
@@ -669,6 +859,7 @@ async function odd(browser, who) {
     const more = await page.evaluate(() => { const b = document.querySelector(".more").getBoundingClientRect(); return { height: b.height, bottom: b.bottom }; });
     check(`${id} 预设很多时参数还够得着`, more.height > 150 && more.bottom <= 664, JSON.stringify(more));
     await page.locator(".preset").last().click();
+    await rest(page);
     check(`${id} 最后一个预设点得到`, (await params(page))[0] === "0.7");
     await page.close();
   });
@@ -724,7 +915,7 @@ function draw(s) { const w = 720 - s.bEasy * 100; return '<svg viewBox="0 0 720 
     const isOpen = () => page.evaluate(() => document.querySelector(".drawer").classList.contains("is-open"));
     const pill = await middle(page, ".pull");
     await drag(page, pill, { x: pill.x, y: pill.y - 60 });
-    await page.waitForTimeout(400);
+    await rest(page);
     const up = await isOpen();
     const top = await middle(page, ".pull");
     await page.mouse.move(top.x, top.y);
@@ -744,7 +935,7 @@ async function exported(browser, who, files) {
     const { page, asked, errors } = await open(phone, way === "HTTP" ? `${base}/${who}-${key}.html` : pathToFileURL(files[key]).href);
     const slider = page.locator("input[type=range]").first();
     const was = await page.locator(".over").innerHTML();
-    // 推演型没开始时调参数画面不变，先走一轮
+    // 推演型停在开场那一轮，再走一轮
     if (key === "prisoner") await page.getByRole("button", { name: "走一轮" }).click();
     else if (key === "bayes") await toStep(page, 1);
     else {
@@ -821,12 +1012,14 @@ async function exported(browser, who, files) {
       setInterval(() => { const now = performance.now(); window.gap = Math.max(window.gap, now - last); last = now; }, 20);
     });
     const slider = page.locator("input[type=range]");
+    // 开场扫过 7 停不下来：不接着演，回默认
+    check(`${id} 开场撞上死循环就停回默认`, (await slider.inputValue()) === "3" && (await page.locator(".over text").textContent()) === "3", await slider.inputValue());
     const drawn = () => page.locator(".over text").textContent();
     await dials(page);
     await slider.fill("7");
     await page.waitForFunction(() => document.querySelector(".fault").textContent.includes("已停"), null, { timeout: 15_000 });
     const gap = Math.round(await page.evaluate(() => window.gap));
-    check(`${id} 死循环停得下来、页面不卡`, gap < 500 && (await drawn()) === "3", `主线程最长 ${gap}ms，画面留在 ${await drawn()}`);
+    check(`${id} 死循环停得下来、页面不卡`, gap < 500 && /^[3-6]$/.test(await drawn()), `主线程最长 ${gap}ms，画面留在 ${await drawn()}`);
     await shoot(page, `${who}-390x844-runaway`);
     await page.getByRole("button", { name: "重置" }).click();
     await page.waitForFunction(() => document.querySelector(".fault").textContent === "", null, { timeout: 8000 });
@@ -883,7 +1076,8 @@ const layouts = {};
 const versions = {};
 const skipped = [];
 
-async function engine(who) {
+/** 起一家，照 App 的路导出 */
+async function start(who) {
   // 没装的说清楚再跳过；装了却起不来的照实报错
   if (!existsSync(kit[who].executablePath())) {
     skipped.push(who);
@@ -891,18 +1085,22 @@ async function engine(who) {
   }
   const browser = await kit[who].launch();
   versions[who] = browser.version();
-  try {
-    const files = await app(browser, who, mock, layouts);
-    for (const [key, file] of Object.entries(files)) pages.set(`${who}-${key}.html`, readFileSync(file, "utf8"));
-    // 互不相干的几段并着跑，各开各的窗口
-    await Promise.all([screens(browser, who), touch(browser, who), hands(browser, who), odd(browser, who), exported(browser, who, files)]);
-  } finally {
-    await browser.close();
-  }
+  browsers.push(browser);
+  const files = await app(browser, who, mock, layouts);
+  for (const [key, file] of Object.entries(files)) pages.set(`${who}-${key}.html`, readFileSync(file, "utf8"));
+  live.push({ who, browser, files });
 }
+const browsers = [];
+const live = [];
+const both = (work) => Promise.all(live.map((one) => part(`${one.who} 全部`, () => work(one))));
 try {
-  await Promise.all((only ? [only] : ["chromium", "webkit"]).map((who) => part(`${who} 全部`, () => engine(who))));
+  await Promise.all((only ? [only] : ["chromium", "webkit"]).map((who) => part(`${who} 全部`, () => start(who))));
+  // 量时长的等两家都导出完、别的还没开始时跑，不被抢
+  await both(({ browser, who }) => motion(browser, who));
+  // 互不相干的几段并着跑，各开各的窗口
+  await both(({ browser, who, files }) => Promise.all([screens(browser, who), touch(browser, who), hands(browser, who), odd(browser, who), exported(browser, who, files)]));
 } finally {
+  await Promise.all(browsers.map((b) => b.close()));
   await vite.close();
   http.closeAllConnections();
   http.close();

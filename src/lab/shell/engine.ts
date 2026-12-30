@@ -156,7 +156,8 @@ export class Engine {
     this.stopped = ++this.strikes >= STRIKES;
     this.wanted = null;
     this.hooks.stuck(this.stopped);
-    if (!this.stopped && again) this.want(again);
+    // 外壳可能已经改问别的了
+    if (!this.stopped && again) this.want(this.wanted ?? again);
   }
 
   private kill() {

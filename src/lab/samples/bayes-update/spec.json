@@ -1,41 +1,42 @@
 {
   "api": 1,
-  "title": "贝叶斯逐步更新",
+  "title": "查出阳性，就是得了流感吗？",
   "kind": "steps",
-  "scene": "一种少见的病，一千个人里只有几个得。你去体检，检查单上写着阳性。你真得病的可能有多大？",
-  "goal": "看清一次阳性能把信念推多远，以及为什么先验很低时推不远。",
-  "intent": { "vars": ["prior", "hit", "alarm"], "expect": "同样的证据，先验越低后验越低；命中率和误报率一样时证据没有用。" },
+  "scene": "流感季，发烧来看病的人里，每 100 个有 20 个真得了流感。诊所用的快速试纸不太准：真得了的，10 个里查出 6 个；没得的，10 个里也有 2 个显示阳性。你的试纸显示阳性，该信几分？",
+  "goal": "一张阳性的单子说明多少，要看这个病本来有多常见。本来就少见的，查出阳性也多半是虚惊（贝叶斯更新）。",
+  "intent": { "vars": ["prior", "hit", "alarm"], "expect": "同一张试纸，病越少见，阳性越不可信；得没得都一样容易阳性时，查了等于没查。" },
   "params": [
-    { "id": "prior", "label": "先验", "type": "slider", "min": 0.01, "max": 0.99, "step": 0.01, "default": 0.2 },
-    { "id": "hit", "label": "真有时阳性", "type": "slider", "min": 0, "max": 1, "step": 0.05, "default": 0.6 },
-    { "id": "alarm", "label": "没有时阳性", "type": "slider", "min": 0, "max": 1, "step": 0.05, "default": 0.2 }
+    { "id": "prior", "label": "来看病的人里，得了流感的", "type": "slider", "min": 0.01, "max": 0.99, "step": 0.01, "default": 0.2 },
+    { "id": "hit", "label": "得了的，查出阳性的", "type": "slider", "min": 0, "max": 1, "step": 0.05, "default": 0.6 },
+    { "id": "alarm", "label": "没得的，也查出阳性的", "type": "slider", "min": 0, "max": 1, "step": 0.05, "default": 0.2 }
   ],
   "steps": [
-    { "text": "还没有证据，信念就是先验。", "marks": ["prior"] },
-    { "text": "看到第一次阳性：真有的那块和误报的那块各剩多少，前者占的比例就是后验。", "marks": ["evidence", "posterior"], "hints": ["先比两块谁大。", "两块的长度是先验乘命中率、其余乘误报率。", "后验 = 左块 ÷ 两块之和。"] },
-    { "text": "再来一次阳性：上一步的后验当这一步的先验。", "marks": ["prior", "posterior"], "hints": ["这一步的先验和上一步的哪个数一样？"] },
-    { "text": "证据照旧，先验换成 1%：两次阳性以后还是不太信。", "marks": ["posterior"], "values": { "prior": 0.01 } }
+    { "text": "还没查。一格是 100 个人里的 1 个，左边是真得了流感的。随便挑一个，得了的可能就是左边占的那一份。", "marks": ["prior", "posterior"] },
+    { "text": "查一次。深色是查出阳性的：左边是查对的，右边是误报的。没得的人越多，误报的也越多。把深色的单拿出来排成下面一条，得了的占多少，这张阳性就该信几分。", "marks": ["evidence", "posterior"], "hints": ["先数两边深色各有几格。", "左边是得了的人数乘查出来的比例，右边是没得的人数乘误报的比例。", "把两边深色排成下面那一条，得了的占多少，就是阳性以后的可能。"] },
+    { "text": "阳性的人再查一次。第一次算出来的，就是这一次的起点，上面的左右照它重新分。又是阳性，就照同样的办法再算一遍。", "marks": ["prior", "evidence", "posterior"], "hints": ["上面左边的宽度，和上一步下面那一条的哪一段一样？"] },
+    { "text": "换到夏天，100 个来看病的只有 1 个真得了。还是查出 60%、误报 20% 的试纸，两次都阳性，十有八九也是虚惊。", "marks": ["evidence", "posterior"], "values": { "prior": 0.01 } }
   ],
   "assumptions": [
-    { "from": "simplified", "text": "给定真有（或没有），两次检测互不影响；命中率和误报率不变。" }
+    { "from": "simplified", "text": "场景和数是为了好算编的，不是哪一种试纸的真实数据。" },
+    { "from": "simplified", "text": "两次检查互不影响，试纸每次一样准。" }
   ],
   "seed": 1,
   "invariants": [
-    { "rule": "手算得出的后验", "cases": [
+    { "rule": "手算得出的可能性", "cases": [
       { "step": 0, "path": "posterior", "op": "eq", "value": 0.2 },
       { "step": 1, "path": "posterior", "op": "approx", "value": 0.42857142857 },
       { "step": 2, "path": "posterior", "op": "approx", "value": 0.69230769231 }
     ] },
-    { "rule": "上一步的后验就是下一步的先验", "cases": [
+    { "rule": "上一次算出来的就是下一次的起点", "cases": [
       { "step": 2, "path": "chain.2.before", "op": "eq", "than": "chain.1.after" }
     ] },
-    { "rule": "命中率等于误报率时证据没有用", "cases": [
+    { "rule": "得没得都一样容易阳性，查了等于没查", "cases": [
       { "step": 2, "values": { "hit": 0.2 }, "path": "posterior", "op": "approx", "than": "prior" }
     ] },
-    { "rule": "不可能出现的证据不拿来更新", "cases": [
+    { "rule": "谁都查不出阳性时，不拿阳性来算", "cases": [
       { "step": 1, "values": { "hit": 0, "alarm": 0 }, "path": "possible", "op": "eq", "value": false }
     ] },
-    { "rule": "先验越高后验越高", "cases": [
+    { "rule": "病越常见，阳性越可信", "cases": [
       { "step": 1, "path": "posterior", "op": "rises", "param": "prior" }
     ] }
   ]

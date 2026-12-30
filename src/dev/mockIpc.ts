@@ -698,7 +698,7 @@ function buildMockGraph(): Graph {
     create("Decks/研究汇报", "deck", "研究汇报", 24),
     ...chats.slice(0, 5).map((c) => ({ ...create(`chat:${c.uid}`, "chat", c.title, 20), created: c.createdAt })),
     create("WonderLab/Simpson Paradox", "lab", "辛普森悖论", 26),
-    create("WonderLab/Repeated Prisoner", "lab", "重复囚徒困境", 27),
+    create("WonderLab/Repeated Prisoner", "lab", "隔壁店偷偷降价，我跟不跟？", 27),
     create(labNotes[0].path, "note", labNotes[0].claim, 28),
   ];
   for (let i = nodes.length; i < graphSize; i++) {

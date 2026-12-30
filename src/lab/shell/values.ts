@@ -11,6 +11,8 @@ export type Param = { id: string; label: string } & (
   | { type: "toggle"; default: boolean }
   | { type: "choice"; options: { value: string; label: string }[]; default: string }
 );
+/** 数值参数 */
+export type Dial = Extract<Param, Range>;
 export type Step = { text: string; marks?: string[]; values?: Values; hints?: string[] };
 export type Anchor = { ref?: string; attachment?: number; file?: number; page?: number; quote?: string };
 export type Spec = {
@@ -21,6 +23,8 @@ export type Spec = {
   /** 谁、在哪、碰到什么事（3.7.2 以前的没有） */
   scene?: string;
   goal: string;
+  /** 核心变量的参数 id，开场扫头一个数值的 */
+  intent?: { vars: string[] };
   params: Param[];
   presets?: { label: string; values: Values }[];
   steps?: Step[];
@@ -51,6 +55,13 @@ export function snap(r: Range, n: number): number {
 /** 数值参数挪 `by` 档 */
 export function nudge(r: Range, n: number, by: number): number {
   return snap(r, n + by * r.step);
+}
+
+/** 数值写给人看：没写单位、落在 0 到 1 之间的小数写成百分数（0.2 → 20%），小数位照档算。只是写法，值不变 */
+export function written({ min, max, step, unit }: Range, n: number): string {
+  const places = Math.max(decimals(min), decimals(step));
+  if (unit || min < 0 || max > 1 || !places) return `${n}${unit ?? ""}`;
+  return `${(n * 100).toFixed(Math.max(0, places - 2))}%`;
 }
 
 /** 核对一个值：正好在档上、选项里有才算，别的是 undefined */

@@ -100,4 +100,4 @@
 
 ## 八、留给 Mac（云端做不了的，第 6 期汇总进 HANDOFF）
 
-`pnpm check` 全量和 clippy；原生检查器跑八份样例（过了才摘掉「候选」）；`bash scripts/lab-probe.sh`（调试版和正式构建）；WKWebView 里的手感和性能；iPhone 真机；技能 `pith-lab` 的画法条目；`simpson-paradox` 去留；Codex Astra 审核；升版本号、装正式版。
+`pnpm check` 全量和 clippy；原生检查器跑八份样例（过了才摘掉「候选」）；`bash scripts/lab-probe.sh`（调试版和正式构建）；WKWebView 里的手感和性能；iPhone 真机；技能 `pith-lab` 的画法条目（照 `docs/decisions/lab.md`「画法」：字不小于 24、写明单位才不变成百分数、步骤的话不写死结论）；`src-tauri/src/lab/tests.rs` 里写死的两个旧题目（贝叶斯、囚徒）改成从样例取；`simpson-paradox` 去留；Codex Astra 审核；升版本号、装正式版。

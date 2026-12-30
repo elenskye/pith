@@ -2,9 +2,8 @@
 // SVG 每帧全换新，触摸抓在换掉的元素上会被浏览器当场收走，所以抓手单独一层：不重建，每帧只挪到画着的柄上。
 import { h } from "./dom";
 import { rebuild } from "./svg";
-import { acceptText, nudge, snap, type Param, type Scalar } from "./values";
+import { acceptText, nudge, snap, written, type Dial, type Param, type Scalar } from "./values";
 
-type Dial = Extract<Param, { min: number }>;
 type Axis = "x" | "y";
 /** `drawn`：这一帧画着的柄，`at` 是它在图里的位置，占图宽、图高的几成 */
 type Grip = { el: HTMLElement; drawn: Element; param: Dial; axis: Axis; from: number; to: number; at: { x: number; y: number; width: number; height: number } };
@@ -13,9 +12,10 @@ type Drag = { pointer: number; grip: Grip; from: number; to: number; off: number
 type Pan = { pointer: number; x: number; y: number; from: { x: number; y: number } };
 
 type Hooks = {
-  set(id: string, value: Scalar): void;
-  /** 现在的值，和这一步盖没盖住它（或者停了） */
-  read(id: string): { value: Scalar; locked: boolean };
+  /** `held`：正拖着，直接跟手 */
+  set(id: string, value: Scalar, held?: boolean): void;
+  /** 画着的值、要走到的值，和这一步盖没盖住它（或者停了） */
+  read(id: string): { value: Scalar; goal: Scalar; locked: boolean };
   /** 点了图上没东西的地方 */
   tap(): void;
   /** 放大、放回了 */
@@ -29,6 +29,8 @@ const SLOP = { touch: 8, mouse: 3 };
 /** 两下隔得比这短、近才算双击 */
 const TWICE = { ms: 350, px: 30 };
 const ZOOM = 2;
+/** 换步淡入（≤ 0.3 秒），曲线和 shell.css 同一条 */
+const FADE = { duration: 280, easing: "cubic-bezier(.23, 1, .32, 1)" };
 
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 /** 点到一块矩形多远，在里面是 0 */
@@ -39,8 +41,10 @@ export class Stage {
   readonly el: HTMLElement;
   private under = h("canvas", { class: "under", "aria-hidden": "true" });
   private over = h("div", { class: "over", role: "img" });
+  /** 换步时上一帧留在底下 */
+  private past = h("div", { class: "past", "aria-hidden": "true" });
   private hands = h("div", { class: "grips" });
-  private view = h("div", { class: "view" }, this.under, this.over, this.hands);
+  private view = h("div", { class: "view" }, this.past, this.under, this.over, this.hands);
   private fault = h("p", { class: "fault", role: "status" });
   private marks: string[] = [];
   private grips = new Map<string, Grip>();
@@ -53,6 +57,8 @@ export class Stage {
   private shift = { x: 0, y: 0 };
   zoom = 1;
   painted = false;
+  private prefix = "";
+  private fading: Animation[] = [];
 
   constructor(title: string, private params: Param[], private hooks: Hooks) {
     this.over.setAttribute("aria-label", title);
@@ -115,9 +121,10 @@ export class Stage {
     this.down = { x: e.clientX, y: e.clientY, moved: false, touch: e.pointerType !== "mouse", grip: !!grip };
     if (grip) {
       const { param, axis, from, to } = grip;
-      const was = this.hooks.read(param.id).value as number;
+      const { value, goal } = this.hooks.read(param.id);
+      const was = goal as number;
       const { at, scale } = this.place(e, axis);
-      const here = from + ((was - param.min) / (param.max - param.min)) * (to - from);
+      const here = from + (((value as number) - param.min) / (param.max - param.min)) * (to - from);
       // 抓偏了的照抓的地方走，柄不跳；按在长条上离柄远的，柄到手指这里来
       const off = Math.abs(at - here) * scale <= TOUCH ? at - here : 0;
       this.drag = { pointer: e.pointerId, grip, from, to, off, was };
@@ -173,7 +180,7 @@ export class Stage {
     if (drag?.pointer === e.pointerId) {
       const { grip: { param, axis }, from, to } = drag;
       const { at } = this.place(e, axis);
-      this.hooks.set(param.id, snap(param, param.min + ((at - drag.off - from) / (to - from)) * (param.max - param.min)));
+      this.hooks.set(param.id, snap(param, param.min + ((at - drag.off - from) / (to - from)) * (param.max - param.min)), true);
     } else if (pan?.pointer === e.pointerId) {
       this.shift = { x: clamp(pan.from.x + (e.clientX - pan.x) / this.el.clientWidth, 1 - ZOOM, 0), y: clamp(pan.from.y + (e.clientY - pan.y) / this.el.clientHeight, 1 - ZOOM, 0) };
       this.settleView();
@@ -186,7 +193,7 @@ export class Stage {
       this.drag = null;
       this.view.classList.remove("is-dragging");
       // 浏览器拿去滚页面、两指缩放了：这一下不算调
-      if (taken) this.hooks.set(grip.param.id, was);
+      if (taken) this.hooks.set(grip.param.id, was, true);
       // 拖着时画面里已经没有它了的，这时才收
       this.hold();
       this.sync();
@@ -204,7 +211,7 @@ export class Stage {
     // 顺着柄的那两个键往哪按就往哪走，另外两个照滑块的规矩
     const along = Math.sign(to - from);
     const by = { ArrowRight: axis === "x" ? along : 1, ArrowLeft: axis === "x" ? -along : -1, ArrowUp: axis === "y" ? -along : 1, ArrowDown: axis === "y" ? along : -1 }[e.key];
-    const value = this.hooks.read(param.id).value as number;
+    const value = this.hooks.read(param.id).goal as number;
     if (by !== undefined) this.hooks.set(param.id, nudge(param, value, by));
     else if (e.key === "Home" || e.key === "End") this.hooks.set(param.id, e.key === "Home" ? param.min : param.max);
     else return;
@@ -261,7 +268,7 @@ export class Stage {
       const { value, locked } = this.hooks.read(param.id);
       el.hidden = locked;
       el.setAttribute("aria-valuenow", String(value));
-      el.setAttribute("aria-valuetext", `${value}${param.unit ?? ""}`);
+      el.setAttribute("aria-valuetext", written(param, value as number));
     }
   }
 
@@ -302,16 +309,20 @@ export class Stage {
 
   // ---- 画 ----
 
-  /** 画一帧；表外的东西整帧不要，抛出去 */
-  draw(svg: string, bitmap: ImageBitmap | null) {
+  /** 画一帧；表外的东西整帧不要，抛出去。`turned`：换了步，新的淡进来 */
+  draw(svg: string, bitmap: ImageBitmap | null, turned = false) {
     let next: SVGSVGElement;
+    // 新旧两帧叠着时，各自的 url(#…) 别指到对方身上
+    const prefix = turned && !this.prefix ? "n-" : turned ? "" : this.prefix;
     try {
-      next = rebuild(svg);
+      next = rebuild(svg, prefix);
     } catch (e) {
       bitmap?.close();
       throw e;
     }
+    this.prefix = prefix;
     next.setAttribute("focusable", "false");
+    if (turned) this.fade();
     this.over.replaceChildren(next);
     if (bitmap || this.painted) {
       if (bitmap) {
@@ -325,6 +336,19 @@ export class Stage {
     this.hold();
     this.sync();
     this.say("");
+  }
+
+  /** 旧的挪到底下，新的盖着它淡进来，盖住大半旧的才退：一样的地方不闪，不一样的字也不叠太久 */
+  private fade() {
+    const was = this.under;
+    this.under = h("canvas", { class: "under", "aria-hidden": "true" });
+    was.replaceWith(this.under);
+    this.past.replaceChildren(was, ...this.over.children);
+    for (const move of this.fading) move.cancel();
+    const { duration, easing } = FADE;
+    const out = this.past.animate([{ opacity: 1 }, { opacity: 0 }], { delay: duration / 4, duration: duration / 2, fill: "both" });
+    out.onfinish = () => this.past.replaceChildren();
+    this.fading = [out, ...[this.under, this.over].map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing }))];
   }
 
   /** 存下的那张：位图是一张现成的 PNG，柄拖不动 */

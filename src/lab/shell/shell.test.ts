@@ -9,10 +9,45 @@ import { Engine, type Frame } from "./engine.ts";
 import { workerSource } from "./source.ts";
 import { still } from "./still.ts";
 import { clean, scoped } from "./svg.ts";
-import { accept, acceptText, defaults, isAt, nudge, snap, type Param, type Spec } from "./values.ts";
+import { frameAt, isNext, roundAt, sweep, walk, type Path } from "./motion.ts";
+import { accept, acceptAll, acceptText, defaults, isAt, nudge, snap, written, type Dial, type Param, type Spec, type Values } from "./values.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const sample = (name: string) => ({ spec: JSON.parse(read(`../samples/${name}/spec.json`)) as Spec, canvas: read(`../samples/${name}/canvas.js`) });
+
+// ---- 两份重画过的样例 ----
+
+test("样例图上的字：不出画、不互相压着、没有一长串小数", () => {
+  type Said = { x: number; y: number; wide: number; size: number; text: string };
+  let seed = 7;
+  const run = (name: string) => new Function("random", `const Math = Object.assign(Object.create(globalThis.Math), { random }); ${sample(name).canvas}\nreturn { draw, compute: typeof compute === "function" && compute, init: typeof init === "function" && init, step: typeof step === "function" && step };`)(() => (seed = (seed * 48271) % 2147483647) / 2147483647);
+  const look = (svg: string, where: string) => {
+    const all: Said[] = [...svg.matchAll(/<text x="([-\d.]+)" y="([-\d.]+)" font-size="(\d+)"[^>]*text-anchor="(\w+)"[^>]*>([^<]*)</g)].map(([, x, y, size, anchor, text]) => {
+      const wide = [...text].reduce((n, c) => n + (c > "\u2e80" ? 1 : c === " " ? 0.25 : 0.56), 0) * Number(size);
+      return { x: Number(x) - (anchor === "end" ? wide : anchor === "middle" ? wide / 2 : 0), y: Number(y), wide, size: Number(size), text };
+    });
+    assert.ok(all.length > 3, where);
+    for (const one of all) {
+      assert.ok(one.size >= 24 && one.x >= 0 && one.x + one.wide <= 736 && one.y <= 480, `${where}：${JSON.stringify(one)}`);
+      assert.doesNotMatch(one.text, /\d\.\d{2,}|NaN|undefined/, where);
+      const hit = all.find((o) => o !== one && one.x < o.x + o.wide && o.x < one.x + one.wide && Math.abs(one.y - o.y) < 20);
+      assert.equal(hit, undefined, `${where}：「${one.text}」压着「${hit?.text}」`);
+    }
+  };
+  const view = { width: 720, height: 480 };
+  const bayes = run("bayes-update");
+  for (const prior of [0.01, 0.2, 0.5, 0.99]) for (const hit of [0, 0.05, 0.6, 1]) for (const alarm of [0, 0.05, 0.2, 1]) for (const step of [0, 1, 2, 3])
+    look(bayes.draw(bayes.compute({ prior, hit, alarm }, step), view), `贝叶斯 ${prior} ${hit} ${alarm} 第 ${step} 步`);
+  const shop = run("repeated-prisoner");
+  const plans = ["tft", "grim", "coop", "defect"];
+  for (const me of plans) for (const you of plans) for (const noise of [0, 0.05, 0.2]) {
+    let state = shop.init({ me, you, noise });
+    for (let day = 0; day <= 200; day++) {
+      if (day) state = shop.step(state, { me, you, noise }, day);
+      if (day < 32 || day % 10 < 2) look(shop.draw(state, view), `囚徒 ${me} ${you} ${noise} 第 ${day} 天`);
+    }
+  }
+});
 
 // ---- 白名单 ----
 
@@ -58,6 +93,75 @@ test("数归到档上，照检查器同一条算", () => {
   assert.equal(acceptText(tenth, "0.4"), 0.4);
   assert.equal(acceptText(tenth, "alert(1)"), undefined);
   assert.equal(acceptText({ id: "b", label: "b", type: "toggle", default: false }, "true"), true);
+});
+
+test("百分数：没写单位、0 到 1 之间的小数才是，尾数不露出来", () => {
+  const say = (min: number, max: number, step: number, n: number, unit?: string) => written({ ...slider(min, max, step), unit } as Dial, n);
+  assert.deepEqual([say(0, 1, 0.05, 0.2), say(0, 1, 0.01, 0.57), say(0, 0.2, 0.01, 0.07), say(0.01, 0.99, 0.01, 0.29), say(0, 1, 0.1, 0.3)], ["20%", "57%", "7%", "29%", "30%"]);
+  assert.deepEqual([say(0, 0.1, 0.005, 0.005), say(0, 0.1, 0.005, 0.035), say(0, 0.01, 0.0005, 0.0035)], ["0.5%", "3.5%", "0.35%"]);
+  assert.deepEqual([say(0, 1, 1, 1), say(0, 2, 0.1, 0.3), say(-1, 1, 0.1, 0.3), say(0, 1, 0.1, 0.3, " 米"), say(0, 9, 1, 3, "%")], ["1", "0.3", "0.3", "0.3 米", "3%"]);
+});
+
+// ---- 走档和开场的取值 ----
+
+const RANGES = [[0, 1, 0.05], [0.01, 0.99, 0.01], [-0.3, 0.3, 0.1], [0, 1e-6, 1e-7], [3, 200, 1], [-50, 50, 2.5], [0, 10_000, 1], [0, 3, 1]];
+/** 每一帧都在档上、头尾对、帧数和时长封顶 */
+function sound(path: Path, params: Param[], from: Values, to: Values, most: { ms: number; frames: number }) {
+  for (const frame of path.frames) assert.deepEqual(acceptAll(params, frame), frame);
+  assert.deepEqual([path.frames[0], path.frames.at(-1)], [from, to]);
+  assert.ok(path.ms > 0 && path.ms <= most.ms && path.frames.length <= most.frames + 1);
+  assert.deepEqual([frameAt(path, -5), frameAt(path, 0), frameAt(path, path.ms), frameAt(path, 1e9)], [0, 0, path.frames.length - 1, path.frames.length - 1]);
+}
+
+test("走档：任意起止都在档上，只往一个方向走，不超过 0.6 秒、36 帧", () => {
+  for (const [min, max, step] of RANGES) {
+    const dial = slider(min, max, step) as Dial;
+    const all = Math.round((max - min) / step);
+    for (const [i, j] of [[0, all], [all, 0], [0, 2], [all, all - 2], [Math.floor(all / 3), all], [Math.floor(all / 2), 0]]) {
+      const [a, b] = [nudge(dial, min, i), nudge(dial, min, j)];
+      const path = walk([dial], { a }, { a: b });
+      if (Math.abs(i - j) < 2) { assert.equal(path, null); continue; }
+      sound(path!, [dial], { a }, { a: b }, { ms: 600, frames: 36 });
+      const seen = path!.frames.map((f) => (f.a as number) * Math.sign(j - i));
+      assert.ok(seen.every((v, k) => !k || v >= seen[k - 1]), `${min} ${max} ${step}：${a} → ${b}`);
+    }
+  }
+});
+
+test("走档：选项一上来就换，差一档的不走，路越长越久", () => {
+  const params: Param[] = [slider(0, 1, 0.1), { ...slider(0, 9, 1), id: "b" }, { id: "c", label: "c", type: "toggle", default: false }];
+  const from = { a: 0.2, b: 4, c: false };
+  assert.equal(walk(params, from, { a: 0.3, b: 3, c: true }), null);
+  assert.equal(walk(params, from, from), null);
+  const near = walk(params, from, { a: 0.5, b: 5, c: true })!;
+  assert.ok(near.frames.every((f) => f.c === true));
+  assert.deepEqual([near.frames[0], near.frames.at(-1)], [{ ...from, c: true }, { a: 0.5, b: 5, c: true }]);
+  assert.ok(near.ms < walk(params, from, { ...from, a: 1 })!.ms);
+  assert.ok(isNext(params[0], 0.2, 0.30000000000000004) && !isNext(params[0], 0.2, 0.4) && !isNext(params[2], false, true));
+});
+
+test("开场：扫到两头，先近后远，停回默认，不超过 1.4 秒", () => {
+  for (const [min, max, step] of RANGES) {
+    const all = Math.round((max - min) / step);
+    for (const k of [0, 1, Math.floor(all * 0.7), all]) {
+      const dial = slider(min, max, step) as Dial;
+      const home = { a: nudge(dial, min, k) };
+      const path = sweep([dial], ["a"], home)!;
+      sound(path, [dial], home, home, { ms: 1400, frames: 75 });
+      const seen = path.frames.map((f) => f.a as number);
+      assert.deepEqual([Math.min(...seen), Math.max(...seen)], [min, max]);
+      if (k && k < all) assert.ok((seen.indexOf(min) < seen.indexOf(max)) === (k <= all / 2), `${min} ${max} ${step} ${k}`);
+    }
+  }
+});
+
+test("开场：扫的是核心变量里头一个数值的；没有就不演；推演的按时到", () => {
+  const { spec } = sample("simpson-paradox");
+  const home = defaults(spec.params);
+  assert.ok(sweep(spec.params, ["bEasy", "aEasy"], home)!.frames.every((f) => f.aEasy === home.aEasy));
+  assert.equal(sweep(spec.params, [], home), null);
+  assert.equal(sweep([{ id: "c", label: "c", type: "toggle", default: false }], ["c", "没有的"], { c: false }), null);
+  assert.deepEqual([roundAt(30, 0), roundAt(30, 1400), roundAt(1, 10), roundAt(5000, 1400)], [0, 30, 1, 5000]);
 });
 
 test("停在哪篇快照上：调参、推演没有步，调参、分步没有轮", () => {

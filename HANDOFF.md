@@ -2,35 +2,38 @@
 
 > 每轮开发结束更新（`CLAUDE.md` 规则 1）。只写当前状态：做过的看 `ROADMAP.md` 和 git，规矩在 `docs/`。要站主验收的在云端画布（`CLAUDE.md` 规则 3）。
 
-## 3.8.0 云端分支（2026-12-28，第 1 期做完）
+## 3.8.0 云端分支（2026-12-30，第 2 期做完）
 
 分支 `cloud/3.8.0-wonderlab`，只在云端做，不合 `main`。范围、边界、设计、分期在 `docs/brief-3.8.0.md`，进度在 `ROADMAP.md`「现在」。
 
-**第 1 期：触控和手机版面**，样例没动。图上拖动不断、双击放大、底部抽屉、横屏两栏、命中区 44、拖柄能用键盘。规矩记在 `docs/decisions/lab.md`「外壳」「手摸」。
+**第 2 期：画法、动效、读法**，重画了贝叶斯、囚徒。规矩记在 `docs/decisions/lab.md`「动效」「画法」。
 
 **测试**（云端）
 
-- `pnpm exec tsc --noEmit`、`pnpm build` 都过；`pnpm test:web` 301 条，300 过、1 跳过；`pnpm lab:check --jsc` 三份样例都过，只是候选。
-- `pnpm lab:e2e`（Chromium 和 WebKit 26.6）：不过的只剩 12 项，全是手机上图里的字小于 11px，第 2 期重画时解决。第 0 期的 108 项不过，96 项修好了。桌面版面和第 0 期一样。
-- **没跑**：`cargo test`、clippy、原生检查器、沙箱探针、WKWebView、真机。WebKit 的触摸没测（Playwright 没有这个口子），iPhone 上的手感全靠站主看。
+- `pnpm exec tsc --noEmit`、`pnpm build` 都过；`pnpm test:web` 318 条，317 过、1 跳过；`pnpm lab:check --jsc` 三份样例都过，只是候选。
+- `pnpm lab:e2e`（Chromium 和 WebKit 26.6）：过 559，不过 4，都在基线里（辛普森手机上的字）。基线里别的 8 项修好拿掉了，桌面版面的数照新题目重写了。
+- **没跑**：`cargo test`、clippy、原生检查器、沙箱探针、WKWebView、真机。WebKit 的触摸没测。App 里带动效的开场只有单元测试，`lab:e2e` 里 App 那段用减弱动效跑。
+
+**回 Mac 会挂的**：`src-tauri/src/lab/tests.rs:88`、`:413` 写死了「贝叶斯逐步更新」「重复囚徒困境」，题目换了，要改成从样例取。
 
 **自己定了什么**
 
-- 抽屉右边放一枚「参数」图标开合，也能上下拉；预设多了排一行左右划，不换行，不然会把参数挤没。
-- 「重置」留在题目旁边，不进抽屉。
-- 页面的 viewport 加了 `viewport-fit=cover`，安全区由外壳自己留。
-- 第二根手指放下时，正拖着的那一下作废，值放回去。
-- 派 Opus 子代理审过一遍，提的 13 条都改了，多数进了回归。
+- 贝叶斯换成流感试纸：原来的场景说「一千个人里只有几个得」，默认却是 20%。换了场景，默认的数、`compute`、不变量的数都没动。图是 100 格，一格一个人；三个量都能在图上拖。
+- 囚徒换成两家店标价：1 分写成 100 元。`init`、`step` 多带一份两家的做法（`plan`）给画面写名字、点着换，计算不读它。
+- 没写单位、0 到 1 的参数在参数区写成百分数，旧实验也会这样。
+- 手机上场景、目标、这一步的话连成一篇，字大一号。
+- 顺手修了第 1 期留下的：WebKit 里鼠标拉开抽屉会选中字，之后收不回来。
+- 派 Opus 子代理审过一遍，要改的都改了。没改的一条：点预设后约半秒内点相机，存的是换之前那组（走档时不往外说，停稳才说）。
 
 **已知的**
 
-- 整张图铺满 `data-set` 时双击放不大（点中能点的不算双击），放大后也只能按「重置」回来。第 4 期 `schelling` 要是每格都能点会碰上。
-- 768 × 1024 的平板是两栏，图里的字只有 9px 左右，第 2 期重画后再看。
+- `simpson-paradox` 的文件不动，手机上图里的字只有 7.5px，是 `lab:e2e` 基线里仅剩的 4 项；第 5 期换成 `berkeley-1973`。
+- 整张图铺满 `data-set` 时双击放不大，放大后也只能按「重置」回来。第 4 期 `schelling` 要是每格都能点会碰上。
 - `?mock` 导出的辛普森带着 `mockIpc.ts` 塞的假出处，发预览前要去掉。
 
-**手机预览**（站主私有）：[辛普森悖论](https://claude.ai/artifact/SYuZZbvaQQapcLriFCU53G)（slug `cee8ea5d-c001-4372-b6ac-17fa9edc2d7b`，看拖动）、[重复囚徒困境](https://claude.ai/artifact/Toz4PYXdUyGAfpY3e8LRAk)（slug `d91cfb69-d8cf-4b22-93b5-720f4096631d`）。这一期的版本站主还没在手机上看过。
+**手机预览**（站主私有）：[辛普森悖论](https://claude.ai/artifact/SYuZZbvaQQapcLriFCU53G)（slug `cee8ea5d-c001-4372-b6ac-17fa9edc2d7b`）、[囚徒](https://claude.ai/artifact/Toz4PYXdUyGAfpY3e8LRAk)（slug `d91cfb69-d8cf-4b22-93b5-720f4096631d`）、[流感试纸](https://claude.ai/artifact/PBp4UVENgCsZZ9wGkx4Uvn)（slug `b3ab7d6a-c634-4801-a3d1-d816b57b2a83`）。第 1、2 期要站主看的在验收画布「3.8.0 云端 · 第 1、2 期」。
 
-**下一轮**：第 2 期，画法、动效、读法（简报第五节 4、5、6），重画贝叶斯、囚徒；站主对囚徒的三处意见在简报里。先装 WebKit 和 GTK 版 JavaScriptCore（命令在 `docs/testing.md`）。
+**下一轮**：先读验收画布里站主勾了什么、说了什么，再做第 3 期 `bond-price`、`svb-loss`（简报第六节）。先装 WebKit 和 GTK 版 JavaScriptCore（命令在 `docs/testing.md`）。
 
 ## 本机的状态（3.7.2，2026-12-28）
 

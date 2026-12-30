@@ -19,6 +19,8 @@ export class Drawer {
     let pulled = false;
     // 拉完松手还会来一个 click，别当成点了把手、按钮
     head.addEventListener("click", (e) => pulled && e.stopPropagation(), { capture: true });
+    // 鼠标往上拉会选中参数的字，再按下就成了拖文字，抽屉收不回来
+    head.addEventListener("mousedown", (e) => !(e.target as Element).closest("input, button") && e.preventDefault());
     head.addEventListener("pointerdown", (from) => {
       pulled = false;
       // 滑块自己要拖

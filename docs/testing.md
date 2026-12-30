@@ -81,7 +81,7 @@ Word 端到端：
 
 ## 小实验的回归和预检（云端、本机都能跑）
 
-- `pnpm lab:e2e`：在 `?mock` 里照 App 的路导出，再用 Chromium 和 WebKit 走导出件：六种屏、亮暗、触摸、键盘、减弱动效、断网、坏输入、停不下来、起不来，量数并截图，约一分钟。不进 `pnpm check`。结果在 `local/lab-e2e/`（`result.md`、`index.html` 是截图一览）。
+- `pnpm lab:e2e`：在 `?mock` 里照 App 的路导出，再用 Chromium 和 WebKit 走导出件：六种屏、亮暗、触摸、键盘、走档和开场、减弱动效、断网、坏输入、停不下来、起不来，量数并截图，约八十秒。不进 `pnpm check`。结果在 `local/lab-e2e/`（`result.md`、`index.html` 是截图一览）。
   - 现在就不过的记在 `scripts/lab-e2e.baseline.json`：基线外多一项不过、桌面版面挪了，退出码 1；修好了的用 `--update` 从基线拿掉，别拿它盖掉新弄坏的。
   - 桌面版面的数跟机器上的字体走，换了机器（云端回 Mac）先重写基线再比。
   - 触摸只有 Chromium 测得了（CDP 发真的触摸）；WebKit 的留给真机。Playwright 的 WebKit 也不是 WKWebView、iOS Safari。
