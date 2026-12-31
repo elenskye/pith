@@ -33,7 +33,7 @@
 
 **手机预览**（站主私有）：[辛普森悖论](https://claude.ai/artifact/SYuZZbvaQQapcLriFCU53G)（slug `cee8ea5d-c001-4372-b6ac-17fa9edc2d7b`）、[囚徒](https://claude.ai/artifact/Toz4PYXdUyGAfpY3e8LRAk)（slug `d91cfb69-d8cf-4b22-93b5-720f4096631d`）、[流感试纸](https://claude.ai/artifact/PBp4UVENgCsZZ9wGkx4Uvn)（slug `b3ab7d6a-c634-4801-a3d1-d816b57b2a83`）。第 1、2 期要站主看的在验收画布「3.8.0 云端 · 第 1、2 期」。
 
-**下一轮**：先读验收画布里站主勾了什么、说了什么，再做第 3 期 `bond-price`、`svb-loss`（简报第六节）。先装 WebKit 和 GTK 版 JavaScriptCore（命令在 `docs/testing.md`）。
+**下一轮**：第 3 期改成样板期（站主 2026-12-31 定）。三份实验的手感过得去，内容和讲解没过；照 `docs/brief-3.8.0.md`「一之二、内容先行」只做 `berkeley-1973` 一个，六个新样例先停。先读验收画布里站主勾了什么、说了什么；先装 WebKit 和 GTK 版 JavaScriptCore（命令在 `docs/testing.md`）。
 
 ## 本机的状态（3.7.2，2026-12-28）
 
