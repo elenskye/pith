@@ -167,9 +167,10 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
         files.extend(known);
     }
 
-    let now = crate::text::now_iso();
     for rel in files {
         if cancel.load(Ordering::Relaxed) { break }
+        // 每份写的时候才取：扫一遍要好一阵，用开头那一刻的，中途列过清单的（`pith_library_list`）增量里就漏了它
+        let now = crate::text::now_iso;
         let Some(path) = studio.abs(&rel) else { continue };
         let meta = source_metadata(studio, &rel).filter(|m| m.is_file() && crate::sources::real_case(studio, &rel, &mut seen));
         let web = db.with(|c| c.query_row("SELECT id FROM web_pages WHERE path = ?1 ORDER BY id LIMIT 1", [&rel], |r| r.get::<_, i64>(0)).optional().map_err(err))?;
@@ -177,7 +178,7 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
             if meta.is_some() {
                 db.with(|c| {
                     let tx = Tx::begin(c)?;
-                    store::plant_web(&tx, page, &now)?;
+                    store::plant_web(&tx, page, &now())?;
                     tx.commit()
                 })?;
             }
@@ -191,7 +192,7 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
         let Some(meta) = meta else {
             if let Some(old) = old {
                 db.with(|c| {
-                    c.execute("UPDATE kb_files SET updated_at = CASE WHEN missing_at IS NULL THEN ?2 ELSE updated_at END, missing_at = COALESCE(missing_at, ?2) WHERE id = ?1", params![old.id, now]).map_err(err)?;
+                    c.execute("UPDATE kb_files SET updated_at = CASE WHEN missing_at IS NULL THEN ?2 ELSE updated_at END, missing_at = COALESCE(missing_at, ?2) WHERE id = ?1", params![old.id, now()]).map_err(err)?;
                     Ok(())
                 })?;
             }
@@ -213,12 +214,12 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
                 if cancel.load(Ordering::Relaxed) { break }
                 let saved = db.with(|c| {
                     if let Some(r) = parsed {
-                        if let Err(e) = save(c, studio, &r, &rel, old.as_ref(), &now) {
+                        if let Err(e) = save(c, studio, &r, &rel, old.as_ref(), &now()) {
                             eprintln!("原文「{rel}」存不进：{e}");
                             return Ok(false);
                         }
                     } else if let Some(f) = owned {
-                        c.execute("UPDATE kb_files SET updated_at = CASE WHEN missing_at IS NULL THEN updated_at ELSE ?3 END, missing_at = NULL, modified = ?2 WHERE id = ?1", params![f.id, modified, now]).map_err(err)?;
+                        c.execute("UPDATE kb_files SET updated_at = CASE WHEN missing_at IS NULL THEN updated_at ELSE ?3 END, missing_at = NULL, modified = ?2 WHERE id = ?1", params![f.id, modified, now()]).map_err(err)?;
                         if f.format == "pdf" {
                             crate::pdf::store::missing_back(c, &f.sha256)?;
                         }

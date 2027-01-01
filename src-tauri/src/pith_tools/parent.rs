@@ -24,15 +24,20 @@ fn of(path: &Path) -> Option<Family> {
     let parts: Vec<&str> = path.iter().filter_map(|p| p.to_str()).collect();
     let (file, dirs) = parts.split_last()?;
     // 命令行程序后面常用横线接着平台：`codex-aarch64-apple-darwin`
-    if let Some(family) = product(file).or_else(|| product(file.split_once('-')?.0)) {
+    if let Some(family) = product(file).or_else(|| file.split_once('-').filter(|(_, rest)| platform(rest)).and_then(|(own, _)| product(own))) {
         return Some(family);
     }
     if let [.., owner, "versions"] = dirs
-        && let Some(family) = product(owner)
+        && product(owner) == Some(Family::Claude) && file.starts_with(|c: char| c.is_ascii_digit())
     {
-        return Some(family);
+        return Some(Family::Claude);
     }
     dirs.iter().rev().filter_map(|d| d.to_lowercase().strip_suffix(".app").map(str::to_owned)).find_map(|d| product(&d))
+}
+
+/// 横线后面全是平台的字才算（`aarch64-apple-darwin`、`darwin-arm64`）；`claude-proxy`、`Muse-Hub` 是别的程序
+fn platform(rest: &str) -> bool {
+    rest.split('-').all(|w| matches!(w.to_lowercase().as_str(), "aarch64" | "arm64" | "x86_64" | "x64" | "apple" | "darwin" | "macos"))
 }
 
 /// 名字整个对上才算，另外只认帮手进程（`Claude Helper (Renderer)`）。`MuseScore`、`Muse Hub` 不算
@@ -128,6 +133,7 @@ mod tests {
             ("/Applications/ChatGPT.app/Contents/MacOS/ChatGPT", Family::ChatGpt),
             ("/Applications/Codex.app/Contents/Frameworks/Helper", Family::ChatGpt),
             ("/opt/homebrew/bin/codex-aarch64-apple-darwin", Family::ChatGpt),
+            ("/x/bin/codex-darwin-arm64", Family::ChatGpt),
             ("/Applications/Claude.app/Contents/Helpers/disclaimer", Family::Claude),
             ("/x/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)", Family::Claude),
             ("/x/ChatGPT Helper.APP/Contents/MacOS/run", Family::ChatGpt),
@@ -146,6 +152,10 @@ mod tests {
             "/Applications/Muse Hub.app/Contents/MacOS/Muse Hub",
             "/Applications/Muse Hub.app/Contents/Frameworks/Muse Hub Helper.app/Contents/MacOS/Muse Hub Helper",
             "/Applications/Muse-Hub.app/Contents/MacOS/run",
+            "/Applications/Muse-Hub.app/Contents/MacOS/Muse-Hub",
+            "/usr/local/bin/claude-proxy",
+            "/Users/x/Gemini/versions/python3",
+            "/Users/x/claude/versions/python3",
             "/Applications/Claude Helpers.app/Contents/MacOS/run",
             "/Users/x/codex/scripts/sync",
             "/Users/x/claude/bin/python3.13",

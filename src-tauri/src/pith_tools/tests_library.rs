@@ -368,7 +368,7 @@ fn the_first_pages_time_catches_what_came_back_and_what_moved() {
         let att = c.last_insert_rowid().to_string();
         store::material_add(c, &store::Material { kind: "full".into(), title: "全文".into(), source_kind: Some("attachment".into()), source_ref: Some(att), ..Default::default() }, "2026-01-01T00:00:00Z").map(|m| m.id)
     }).unwrap();
-    std::thread::sleep(Duration::from_millis(5));
+    state.with_db(|c| c.execute("UPDATE items SET updated_at = '2026-01-01T00:00:00Z'", []).map(|_| ()).map_err(err)).unwrap();
     let first = call(LIST, &json!({ "type": "book", "limit": 2 }), &ctx).unwrap();
     assert_eq!((&first.data["total"], &first.data["trashed"]), (&json!(3), &json!(1)));
     std::thread::sleep(Duration::from_millis(5));
@@ -382,4 +382,11 @@ fn the_first_pages_time_catches_what_came_back_and_what_moved() {
     let since = &first.data["as_of"];
     assert_eq!(walk(&ctx, json!({ "updated_since": since })), [ids[2], ids[3]]);
     assert_eq!(walk(&ctx, json!({ "kind": "source", "updated_since": since })), [pdf], "它的 PDF 也跟着回来");
+    // 附件永久删掉，留下的原文也算变了（没有附件、条目的更新时间可看）
+    state.with_db(|c| {
+        c.execute("UPDATE items SET updated_at = '2026-01-01T00:00:00Z'", []).map_err(err)?;
+        let att: i64 = c.query_row("SELECT id FROM attachments", [], |r| r.get(0)).map_err(err)?;
+        crate::kb::pdf::detach_attachment(c, att)
+    }).unwrap();
+    assert_eq!(walk(&ctx, json!({ "kind": "source", "updated_since": since })), [pdf]);
 }

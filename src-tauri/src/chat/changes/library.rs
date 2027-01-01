@@ -47,7 +47,8 @@ pub(crate) fn plan(d: &Doer, tool: &str, input: &Value, cloud: bool) -> Result<P
         "pith_library_complete" => complete_plan(d, input)?,
         "pith_library_add" => add_plan(d, input, cloud)?,
         _ => {
-            let (p, clashes) = d.state.with_db(|c| library_plan(c, tool, input))?;
+            // 读的都出自同一刻：别的进程在几项之间改了，拼出来的样子谁也没有过
+            let (p, clashes) = d.state.with_db(|c| library_plan(&*Tx::begin(c)?, tool, input))?;
             if let Some(conflict) = together(clashes) {
                 return Err(Refused::Conflict(conflict));
             }

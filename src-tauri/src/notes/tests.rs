@@ -440,15 +440,15 @@ fn stale_write_stages_are_cleared_on_the_next_write() {
     let stale = pith.join(format!(".write-{}", uid()));
     fs::create_dir(&stale).unwrap();
     fs::write(stale.join("new-0"), "半截").unwrap();
-    age(&stale);
     let fresh = pith.join(format!(".write-{}", uid()));
     fs::create_dir(&fresh).unwrap();
     let lookalike = pith.join(".write-backup");
     fs::create_dir(&lookalike).unwrap();
     age(&lookalike);
-    let tmp = studio.notes().join(format!(".write-{}-0.pith-write.tmp", uid()));
-    fs::write(&tmp, "半截").unwrap();
+    let tmp = studio.notes().join(format!("{}-0.pith-write.tmp", stale.file_name().unwrap().to_str().unwrap()));
+    fs::write(&tmp, "半").unwrap();
     age(&tmp);
+    age(&stale);
     let fresh_tmp = studio.notes().join(format!(".write-{}-1.pith-write.tmp", uid()));
     fs::write(&fresh_tmp, "正在写").unwrap();
     store(&dir, &studio, Edit::Save(None), &note("甲", "## 结论\n## 依据"), "pith", "", &local).unwrap();
@@ -481,6 +481,39 @@ fn stale_writes_restore_known_originals_and_keep_the_rest() {
     assert_eq!(fs::read_to_string(studio.notes().join("b.md")).unwrap(), "站主保存");
     assert_eq!(fs::read_to_string(stale.join("old-1")).unwrap(), "乙原件");
     assert_eq!(fs::read_to_string(legacy.join("old-0")).unwrap(), "找不到原位");
+}
+
+/// 换到一半崩了，旁边那份是要换上去的、换下来的原文才清；是外面那一刻刚存的就另存，不清掉
+#[test]
+fn a_leftover_swap_keeps_what_an_editor_saved() {
+    let dir = temp_dir("notes-recover-swap");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let old_time = std::time::SystemTime::now() - STALE_WRITE * 2;
+    let left = |name: &str, beside: &str, staged: bool| {
+        let id = crate::common::new_uid().unwrap();
+        let stage = studio.root.join(".pith").join(format!(".write-{id}"));
+        fs::write(studio.notes().join(name), "新稿").unwrap();
+        if staged {
+            fs::create_dir_all(&stage).unwrap();
+            fs::write(stage.join("origins.json"), json!([format!("Notes/{name}")]).to_string()).unwrap();
+            fs::write(stage.join("old-0"), "原文").unwrap();
+            fs::write(stage.join("new-0"), "新稿").unwrap();
+        }
+        let tmp = studio.notes().join(format!(".write-{id}-0.pith-write.tmp"));
+        fs::write(&tmp, beside).unwrap();
+        File::open(&tmp).unwrap().set_modified(old_time).unwrap();
+        tmp
+    };
+    let (read, half, saved, lost) = (left("a.md", "原文", true), left("b.md", "新", true), left("c.md", "站主刚存的", true), left("d.md", "说不清是谁的", false));
+    clear_stale_writes(&studio, &[&studio.notes()]);
+    assert!(!read.exists() && !half.exists() && !saved.exists());
+    assert_eq!(fs::read_to_string(&lost).unwrap(), "说不清是谁的");
+    let beside: Vec<_> = fs::read_dir(studio.notes()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".rollback-")).collect();
+    assert_eq!(beside.len(), 1);
+    assert!(beside[0].file_name().to_string_lossy().starts_with("c.md."));
+    assert_eq!(fs::read_to_string(beside[0].path()).unwrap(), "站主刚存的");
+    assert_eq!(fs::read_to_string(studio.notes().join("c.md")).unwrap(), "新稿");
 }
 
 /// 日志太大了换一份新的，旧的留一份，列表和撤回照样看得到旧的
@@ -1140,6 +1173,7 @@ fn a_note_can_supersede_several() {
     assert!(matches!(save(Edit::Save(Some(&c)), &superseding("丙", &format!("[{a}, {new}]"))), Err(EditError::Rejected(ref why)) if why.contains("互相取代")), "一串里有一个绕回来也拦");
     assert!(save(Edit::Save(None), &superseding("另", &format!("[{a}, n-20200101-0001]"))).unwrap().warnings.iter().any(|w| w.contains("n-20200101-0001")));
     assert!(matches!(save(Edit::Save(None), &superseding("数", "[1, 2]")), Err(EditError::Rejected(ref why)) if why.contains("supersedes")));
+    assert!(matches!(save(Edit::Save(None), &superseding("行", &format!("[\"{a}\\n{b}\"]"))), Err(EditError::Rejected(ref why)) if why.contains("supersedes")), "一项里塞两个");
     // 合并：全文里写着被并的和留下的都去掉，别的留着
     save(Edit::Merge { keep: &new, drop: &b }, &superseding("新", &format!("[{a}, {b}, {c}]"))).unwrap();
     assert_eq!(of(&new).supersedes, [a, c]);

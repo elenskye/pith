@@ -45,6 +45,9 @@ const SOURCE_TYPES: [(&str, &str); 6] =
 /// 更新时间不早于给的那一刻（没给都算）。两边都交给 SQLite 换算，带时区、只写日期的都认
 const SINCE: &str = "(?1 IS NULL OR julianday(at) >= julianday(?1))";
 
+/// 交回的 `as_of` 往前留一截：更新时间是提交之前取的，这一刻别的进程可能正写到一半。下次宁可重几条
+const OVERLAP: &str = "-10 seconds";
+
 fn since(c: &Connection, args: &Value) -> Result<Option<String>, Failure> {
     let Some(raw) = args["updated_since"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
     // 光一个数字 SQLite 会当成儒略日
@@ -71,7 +74,7 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             Err(e) => return Ok(Err(e)),
         };
         let from = if source { SOURCES } else { ITEMS };
-        let as_of = crate::text::now_iso();
+        let as_of: String = c.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)", [OVERLAP], |r| r.get(0)).map_err(err)?;
         // 各类型、在不在回收站一次数完，总数从它加出来
         let counts: Vec<(String, bool, i64)> = c.prepare(&format!("SELECT type, trashed, COUNT(*) AS n FROM ({from}) WHERE {SINCE} GROUP BY 1, 2 ORDER BY n DESC, type")).map_err(err)?
             .query_map([&since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;

@@ -396,6 +396,10 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             *found = Some(StoredChat { path, file, fields, markdown, exact });
         }
     }
+    // 认不出原来的字节就比不准版本，也没法保证不盖掉别处刚存的
+    if let Some(chat) = mine.as_ref().or(theirs.as_ref()).filter(|chat| !chat.exact) {
+        return Err(Failure::Rejected(format!("`{}` 不是 UTF-8 编码，没有写。先在编辑器里另存成 UTF-8 再接着存。", chat.path)));
+    }
     let existing = match (mine, theirs) {
         (None, Some(chat)) if requested_id.is_none() => {
             let owner = chat_owner(&chat.path);
@@ -582,7 +586,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         &studio,
         &dir,
         &[Write {
-            expected: existing.as_ref().filter(|chat| chat.exact).map(|chat| Some(chat.markdown.clone())),
+            expected: existing.as_ref().map(|chat| Some(chat.markdown.clone())),
             old: old.cloned(),
             target,
             text: Some(markdown),

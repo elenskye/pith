@@ -242,6 +242,7 @@ fn text_that_was_dropped_keeps_numbers_unchecked() {
         "前一句\n| 指标 | 值 |\n|---|\n| 失业率 | 高 |",
         "<table><tr><td>99.9%</td></tr></table>",
         "<div>\n{{m:half}}\n</div>",
+        "<div>p < 0.05</div>",
     ] {
         put(&dir.join("01.md"), format!("{fine}\n{lost}\n"));
         let found = check(&studio);

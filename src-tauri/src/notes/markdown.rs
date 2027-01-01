@@ -81,6 +81,8 @@ impl Draft {
             _ => string("supersedes")?.into_iter().collect(),
         };
         let mut supersedes: Vec<String> = supersedes.into_iter().map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).collect();
+        // 索引按行存一串编号
+        if supersedes.iter().any(|id| id.contains(char::is_whitespace)) { return Err("supersedes 一项只写一个编号。".into()); }
         let mut seen = std::collections::HashSet::new();
         supersedes.retain(|id| seen.insert(id.clone()));
         Ok(Self {

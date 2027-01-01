@@ -1118,6 +1118,26 @@ fn writes_log_once_and_undo_restores_bytes() {
     }
 }
 
+/// 不是 UTF-8 的摘要比不准版本：不给能接着写的 rev，原字节不动
+#[test]
+fn a_chat_that_is_not_utf8_is_not_overwritten() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-chat-bytes", Mode::Off);
+    let ctx = context(&state);
+    let saved = call("pith_save_chat", &json!({ "title": "抽样", "summary": "问了抽样。", "model": MODEL }), &ctx).unwrap();
+    let file = state.studio().abs(saved.data["path"].as_str().unwrap()).unwrap();
+    let mut bytes = fs::read(&file).unwrap();
+    bytes.extend(b"\xc4\xe3\n");
+    fs::write(&file, &bytes).unwrap();
+    let rev = notes::form::rev(&String::from_utf8_lossy(&bytes));
+    let failed = call("pith_save_chat", &json!({ "id": saved.data["id"], "rev": rev, "title": "抽样", "summary": "又问了分层。", "model": MODEL }), &ctx).unwrap_err();
+    assert_eq!(failed.kind, "rejected");
+    assert!(failed.message.contains("UTF-8") && failed.details.is_none(), "{failed:?}");
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+}
+
 #[test]
 fn chat_summaries_use_global_ids_and_update_with_undo() {
     if !crate::project::undo::git_for_tests() {

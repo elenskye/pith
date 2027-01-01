@@ -736,7 +736,8 @@ fn originals_lost_and_found_show_up_in_the_list() {
         let mut rows: Vec<(String, bool)> = out.data["rows"].as_array().unwrap().iter().map(|r| (r["type"].as_str().unwrap().into(), r["missing"] == true)).collect();
         rows.sort();
         std::thread::sleep(std::time::Duration::from_millis(5));
-        (out, rows)
+        // 交回的 as_of 往前留了一截，这里要刚好那一刻的
+        (out, rows, json!(crate::text::now_iso()))
     };
     let seen = || {
         layer::sync_paths(&state, &studio, &["Sources/Files/分工.md", "Sources/Files/书.epub"], &AtomicBool::new(false)).unwrap();
@@ -746,7 +747,7 @@ fn originals_lost_and_found_show_up_in_the_list() {
     };
     let all = |missing: bool| ["book", "file", "pdf"].map(|t| (t.to_string(), missing)).to_vec();
     std::thread::sleep(std::time::Duration::from_millis(5));
-    let (start, rows) = list(None);
+    let (start, rows, at) = list(None);
     assert_eq!(rows, all(false));
     assert!(start.data["rows"].as_array().unwrap().iter().all(|r| r["file"].is_string()), "{}", start.data);
 
@@ -754,14 +755,14 @@ fn originals_lost_and_found_show_up_in_the_list() {
     std::fs::create_dir_all(&away).unwrap();
     for (n, p) in paths.iter().enumerate() { std::fs::rename(p, away.join(n.to_string())).unwrap(); }
     seen();
-    let (gone, rows) = list(Some(&start.data["as_of"]));
+    let (gone, rows, at) = list(Some(&at));
     assert_eq!(rows, all(true), "{}", gone.text);
     assert!(gone.text.contains("原件不在了"));
     // 一直没回来的不反复算更新
     seen();
-    assert!(list(Some(&gone.data["as_of"])).1.is_empty());
+    assert!(list(Some(&at)).1.is_empty());
 
     for (n, p) in paths.iter().enumerate() { std::fs::rename(away.join(n.to_string()), p).unwrap(); }
     seen();
-    assert_eq!(list(Some(&gone.data["as_of"])).1, all(false));
+    assert_eq!(list(Some(&at)).1, all(false));
 }

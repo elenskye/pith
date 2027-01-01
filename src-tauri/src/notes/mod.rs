@@ -737,7 +737,7 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, seen
 const STALE_WRITE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// 调用方持有写锁。清掉 `.pith/.write-<日志号>/` 和 `dirs` 里同目录的 `.write-<日志号>-<n>.pith-write.tmp`，
-/// 原件能无覆盖地放回才清。认不出的原件留在暂存。
+/// 原件能无覆盖地放回才清。认不出的原件留在暂存；同目录那份认不出的，里面可能是外部编辑器刚存的，在原文件旁边另存。
 pub(crate) fn clear_stale_writes(studio: &Studio, dirs: &[&Path]) {
     let pith = studio.root.join(".pith");
     if !fs::symlink_metadata(&pith).is_ok_and(|m| m.is_dir()) {
@@ -746,9 +746,10 @@ pub(crate) fn clear_stale_writes(studio: &Studio, dirs: &[&Path]) {
     let stage = |name: &str| name.strip_prefix(".write-").is_some_and(crate::common::is_uid);
     let adjacent = |name: &str| {
         name.strip_prefix(".write-").and_then(|n| n.strip_suffix(".pith-write.tmp")).and_then(|n| n.rsplit_once('-'))
-            .is_some_and(|(id, i)| crate::common::is_uid(id) && !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|(id, _)| crate::common::is_uid(id)).and_then(|(id, i)| Some((id.to_string(), i.parse::<usize>().ok()?)))
     };
-    for (dir, in_pith) in std::iter::once((pith.as_path(), true)).chain(dirs.iter().map(|d| (*d, false))) {
+    // 先看同目录的：认它要用暂存里的两份
+    for (dir, in_pith) in dirs.iter().map(|d| (*d, false)).chain(std::iter::once((pith.as_path(), true))) {
         let Ok(entries) = fs::read_dir(dir) else { continue };
         for e in entries.flatten() {
             let (Some(name), Ok(meta)) = (e.file_name().to_str().map(str::to_string), e.path().symlink_metadata()) else { continue };
@@ -789,8 +790,8 @@ pub(crate) fn clear_stale_writes(studio: &Studio, dirs: &[&Path]) {
                     }
                 }
                 fs::remove_dir_all(e.path())
-            } else if meta.is_file() && adjacent(&name) {
-                fs::remove_file(e.path())
+            } else if let Some((id, i)) = adjacent(&name).filter(|_| meta.is_file()) {
+                clear_adjacent(studio, &pith.join(format!(".write-{id}")), i, &e.path())
             } else {
                 continue;
             };
@@ -799,6 +800,21 @@ pub(crate) fn clear_stale_writes(studio: &Studio, dirs: &[&Path]) {
             }
         }
     }
+}
+
+/// 清原地换时放在旁边的那份：要换上去的（可能只写了半截）、换下来的原文，`stage` 里都有一样的，能清。
+/// 别的是换的那一刻外面刚存的，只有这一份：在原文件旁边另存。暂存不在了、认不出的留着
+fn clear_adjacent(studio: &Studio, stage: &Path, i: usize, path: &Path) -> std::io::Result<()> {
+    let now = fs::read(path)?;
+    let kept = |what: &str| fs::read(stage.join(format!("{what}-{i}")));
+    if !kept("new").is_ok_and(|new| new.starts_with(&now)) && !kept("old").is_ok_and(|old| old == now) {
+        let target = fs::read(stage.join("origins.json")).ok().and_then(|bytes| serde_json::from_slice::<Vec<Option<String>>>(&bytes).ok())
+            .and_then(|origins| studio.abs(origins.get(i)?.as_deref()?)).filter(|target| target.parent() == path.parent());
+        let Some(target) = target else { return Ok(()) };
+        let other = put_beside(path, &target)?;
+        eprintln!("上次写到一半时外面存过一份，另存在：{}", other.display());
+    }
+    fs::remove_file(path)
 }
 
 #[cfg(test)]
@@ -1002,6 +1018,8 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
             let mut file = if change.old.as_ref() == Some(&change.target) {
                 let old = &change.target;
                 fs::copy(old, stage.join(format!("old-{i}")))?;
+                // 崩了以后认得出旁边那份是不是自己的（`clear_adjacent`）
+                fs::write(stage.join(format!("new-{i}")), text)?;
                 let new = old.with_file_name(format!(".write-{}-{i}.pith-write.tmp", entry.id));
                 let file = File::create_new(&new)?;
                 adjacent.insert(i, new);
@@ -1138,7 +1156,8 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
     for (i, new) in &adjacent {
         // 换到一半出错的，里面可能是外面改过的那份：不是自己写的、也不是读过的，放回去
         let change = &writes[*i];
-        if done.is_ok() && matches!(&change.expected, Some(Some(read)) if fs::read(new).is_ok_and(|now| now != read.as_bytes())) {
+        // 读不出来的当变过
+        if done.is_ok() && matches!(&change.expected, Some(Some(read)) if fs::read(new).map_or_else(|e| e.kind() != ErrorKind::NotFound, |now| now != read.as_bytes())) {
             match put_back(new, &change.target) {
                 Ok(other) => late.push(other.unwrap_or_else(|| change.target.clone())),
                 Err(e) => {
@@ -1163,7 +1182,7 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
     let mut keep_stage = false;
     for (i, was) in aside.iter().filter(|_| done.is_ok()) {
         let moved = stage.join(format!("old-{i}"));
-        if !fs::read(&moved).is_ok_and(|now| now != *was) { continue; }
+        if !fs::read(&moved).map_or_else(|e| e.kind() != ErrorKind::NotFound, |now| now != *was) { continue; }
         late.push(put_beside(&moved, &writes[*i].target).unwrap_or_else(|e| {
             eprintln!("外面改过的那份没另存 {}：{e}", moved.display());
             keep_stage = true;

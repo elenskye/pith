@@ -716,8 +716,8 @@ pub fn scan(db: &impl crate::kb::Db, data: &Path) -> Result<Scanned, String> {
             moves.push((r, rel));
         }
     }
-    let now = text::now_iso();
     db.with(|c| {
+        let now = text::now_iso();
         for r in &back {
             out.back += c.execute(&format!("UPDATE attachments SET {BACK} WHERE id = ?1 AND path = ?2"), params![r.0, r.1, now]).map_err(err)?;
         }
