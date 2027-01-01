@@ -159,7 +159,7 @@ fn looking_for_lookalikes_leaves_the_bib_alone() {
 
 #[test]
 fn unchecked_numbers_are_never_called_clean() {
-    let (_tmp, studio, dir) = report("check-status", "", "# 一\n\n失业率为 {{m:jobs.rate}}，教育显著（教育年限的 p 值 p < 0.05）。\n");
+    let (_tmp, studio, dir) = report("check-status", "", "# 一\n\n失业率为 {{m:jobs.rate}}，教育显著（教育年限的 p 值 < 0.05）。\n");
     let state = |found: &check::Checked| {
         let n = &found.numbers;
         (n.status, n.total, n.filled, n.compared, n.unchecked)
@@ -206,6 +206,68 @@ fn unchecked_numbers_are_never_called_clean() {
     assert_eq!(state(&found), ("unchecked", 1, 0, 0, 1));
     assert!(found.text().starts_with("数字没核：大纲.md 的头里没写「数据」，没有数据可对。") && !found.text().contains("没发现问题"), "{}", found.text());
     assert_eq!(sort(&studio).numbers.status, "unchecked");
+}
+
+/// 「比过」只算真能比出对错的，而且不会多过写了几个
+#[test]
+fn bounds_on_p_count_as_compared_only_when_they_could_be_wrong() {
+    let (_tmp, studio, dir) = report("check-bounds", "", "# 一\n");
+    for (said, want) in [
+        ("教育年限的 p 值 < 0.05。", ("clean", 1, 1, 0)),
+        ("教育年限的 p 值 < 0.01。", ("issues", 1, 1, 0)),
+        // 漏了小数点，像年份：不算写了数，也不算比过
+        ("教育年限的 p 值 < 2005。", ("clean", 0, 0, 0)),
+        ("教育年限的 p 值 < 2005，访谈 37 人。", ("unchecked", 1, 0, 1)),
+        // 说的是别人的、哪一年的、哪一组的：不拿来比，也不说比过
+        ("教育年限的 p 值 < 0.05 [@a]。", ("unchecked", 1, 0, 1)),
+        ("2019 年调查里，教育年限的 p 值 < 0.05。", ("unchecked", 1, 0, 1)),
+        ("女性教育年限的 p 值 < 0.05。", ("unchecked", 1, 0, 1)),
+        ("教育年限的影响显著（p < 0.05）。", ("unchecked", 1, 0, 1)),
+    ] {
+        put(&dir.join("01.md"), format!("# 一\n\n{said}\n"));
+        let numbers = check(&studio).numbers;
+        assert_eq!((numbers.status, numbers.total, numbers.compared, numbers.unchecked), want, "{said}");
+    }
+    let cover = layout::Covered { slots: 1, filled: 1, hand: numbers::Cover { written: 0, compared: 1 } };
+    assert_eq!(check::Numbers::new(Ok(()), cover, false).unchecked, 0);
+}
+
+/// 有字没读进来的不说核过；和读章无关的写法问题不算
+#[test]
+fn text_that_was_dropped_keeps_numbers_unchecked() {
+    let fine = "# 一\n\n失业率为 {{m:jobs.rate}}。\n";
+    let (_tmp, studio, dir) = report("check-partial", "", fine);
+    for lost in [
+        "| 指标 | 值 |\n|---|---|\n| 失业率 | {{m:jobs.rate}} | 99.9% |",
+        "前一句\n| 指标 | 值 |\n|---|\n| 失业率 | 高 |",
+        "<table><tr><td>99.9%</td></tr></table>",
+        "<div>\n{{m:half}}\n</div>",
+    ] {
+        put(&dir.join("01.md"), format!("{fine}\n{lost}\n"));
+        let found = check(&studio);
+        assert_eq!(found.numbers.status, "unchecked", "{lost}\n{}", found.text());
+        assert!(found.text().contains("正文可能没读全") && found.notices.iter().any(|n| n.starts_with("01.md:")), "{}", found.text());
+    }
+    for whole in ["<!-- 2023 年再补 -->", "<br>", "| 指标 | 值 |\n|---|---|\n| 失业率 | {{m:jobs.rate}} |"] {
+        put(&dir.join("01.md"), format!("{fine}\n{whole}\n"));
+        assert_eq!(check(&studio).numbers.status, "clean", "{whole}");
+    }
+    put(&dir.join("01.md"), fine);
+    let outline = fs::read_to_string(dir.join("大纲.md")).unwrap();
+    let refs = "- [参考文献](参考文献.md)\n";
+    put(&dir.join("参考文献.md"), "");
+    for (changed, want) in [
+        (outline.replace("题目: 就业", "题目: 就业\n术语: 3"), "clean"),
+        (format!("{outline}{refs}{refs}"), "clean"),
+        (format!("{outline}- [又一](01.md)\n"), "clean"),
+        (format!("{outline}- [二](02.md)\n"), "unchecked"),
+        (format!("{outline}- [二](01.md#二)\n"), "unchecked"),
+    ] {
+        put(&dir.join("大纲.md"), &changed);
+        let found = check(&studio);
+        assert_eq!(found.numbers.status, want, "{changed}\n{}", found.text());
+        assert!(!found.notices.is_empty());
+    }
 }
 
 #[test]
@@ -311,9 +373,47 @@ fn records_without_pictures_fall_back_to_the_kept_copy() {
     put(&dir.join("images/a.png"), engine_word::samples::png_image(50, 20, None));
     let now = word(&studio);
     assert!(now.state == "unknown" && now.line().contains("图换没换过看不出"), "{now:?}");
+    // 图没了：重排会退回，不能说一致；读不了的说不准
+    fs::remove_file(dir.join("images/a.png")).unwrap();
+    let now = word(&studio);
+    assert!(now.state == "behind" && now.removed == ["images/a.png"], "{now:?}");
+    fs::create_dir(dir.join("images/a.png")).unwrap();
+    assert_eq!(word(&studio).state, "behind");
+    fs::remove_dir(dir.join("images/a.png")).unwrap();
+    put(&dir.join("images/a.png"), engine_word::samples::png_image(40, 20, None));
+    unreadable(&dir.join("images/a.png"), || assert_eq!(word(&studio).why.as_deref(), Some("读不了 images/a.png")));
+    assert_eq!(word(&studio).state, "current");
     known.get_mut(1).unwrap().chapters.clear();
     record::save_record(&dir, &known).unwrap();
     assert!(word(&studio).why.unwrap().contains("没记下"));
+}
+
+fn unreadable(path: &Path, run: impl FnOnce()) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+    run();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// 记了图的：读不了的图不说成删了，也不去读整份留底
+#[test]
+fn recorded_pictures_need_no_kept_copy() {
+    let (_tmp, studio, dir) = report("check-word-pictures", "", "# 一\n\n![图](images/a.png)\n\n![图](images/b.png)\n");
+    for (file, wide) in [("a", 40), ("b", 50)] {
+        put(&dir.join(format!("images/{file}.png")), engine_word::samples::png_image(wide, 20, None));
+    }
+    sort(&studio);
+    unreadable(&dir.join(".pith/pristine/信任研究-v1.docx"), || {
+        assert_eq!(word(&studio).state, "current");
+        assert_eq!(check(&studio).word.state, "current");
+    });
+    unreadable(&dir.join("images/a.png"), || {
+        let now = word(&studio);
+        assert!(now.state == "unknown" && now.removed.is_empty() && now.line().contains("读不了 images/a.png"), "{now:?}");
+        fs::remove_file(dir.join("images/b.png")).unwrap();
+        let now = word(&studio);
+        assert!(now.state == "behind" && now.removed == ["images/b.png"], "{now:?}");
+    });
 }
 
 #[test]

@@ -149,6 +149,17 @@ fn pristine_dir(dir: &Path) -> Result<Option<PathBuf>, Rejected> {
     Ok((real_directory(&pith)? && real_directory(&pristine)?).then_some(pristine))
 }
 
+/// 留底在不在，不读它：带图的长报告一份几十 MB
+fn has_pristine(dir: &Path, filename: &str) -> Result<bool, Rejected> {
+    let Some(pristine) = pristine_dir(dir)? else { return Ok(false) };
+    match pristine.join(filename).symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(Rejected::Failed("原样副本须为实际文件。".into())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Rejected::Failed("读不了原样副本。".into())),
+    }
+}
+
 pub(super) fn read_pristine(dir: &Path, filename: &str) -> Result<Option<Vec<u8>>, Rejected> {
     let Some(pristine) = pristine_dir(dir)? else { return Ok(None) };
     let path = pristine.join(filename);
@@ -387,13 +398,17 @@ pub(super) fn publish(
 
 impl VersionRecord {
     pub(super) fn recover(version: u64, file: &str, pristine: &[u8], cancel: &Cancel) -> Result<Self, Rejected> {
-        Ok(Self {
-            version, file: file.into(), sha256: sha256_hex(pristine), same_as: None,
-            fingerprint: fingerprint(pristine, cancel)?,
+        Ok(Self { sha256: sha256_hex(pristine), fingerprint: fingerprint(pristine, cancel)?, ..Self::blank(version, file) })
+    }
+
+    /// 只知道版号和文件名
+    fn blank(version: u64, file: &str) -> Self {
+        Self {
+            version, file: file.into(), sha256: String::new(), same_as: None, fingerprint: String::new(),
             template: String::new(), base: None, base_version: None,
             chapters: BTreeMap::new(), order: Vec::new(), chapter_ranges: Vec::new(), typeset_at: String::new(),
             read_back: None, reading: None, pristine_from: None, data: None, pictures: None, log: None,
-        })
+        }
     }
 }
 
@@ -450,6 +465,30 @@ pub(super) struct Origin {
     pub(super) lower: Option<u64>,
 }
 
+/// 登记的另存稿借的是哪一版
+fn saved_from(file: &str, version: u64, filename: &str) -> Result<u64, Rejected> {
+    split_version(Path::new(file)).map(|(_, v)| v)
+        .filter(|&v| (v < version || v == version && !same_name(file, filename)) && !file.contains(['/', '\\']))
+        .ok_or_else(|| Rejected::Failed("另存稿的留底记录有误。".into()))
+}
+
+/// 同 [`origin`]，只要记录：`pristine` 多半是空的，登记过的、有自己留底的都不读留底。没登记的，散列和指纹也是空的
+pub(super) fn entry(
+    dir: &Path, name: &str, version: u64, filename: &str, record: &Record, cancel: &Cancel,
+) -> Result<Option<Origin>, Rejected> {
+    let known = record.get(version).filter(|entry| same_name(&entry.file, filename));
+    if let Some(entry) = known
+        && let Some(file) = &entry.pristine_from
+    {
+        return Ok(Some(Origin { entry: entry.clone(), pristine: None, lower: Some(saved_from(file, version, filename)?) }));
+    }
+    if has_pristine(dir, filename)? {
+        let entry = known.cloned().unwrap_or_else(|| VersionRecord::blank(version, filename));
+        return Ok(Some(Origin { entry, pristine: None, lower: None }));
+    }
+    origin(dir, name, version, filename, record, cancel)
+}
+
 /// 认第 `version` 版 `filename` 的记录和原样：读回、排版前核对、开轮、比旧数据都照这一处。先后是：登记过借谁的、
 /// 自己排的（留底丢了也认自己的记录）、没登记的另存稿。早先排的旧稿（没登记，也没有别版的记录）是 `None`
 pub(super) fn origin(
@@ -460,9 +499,7 @@ pub(super) fn origin(
     if let Some(entry) = known
         && let Some(file) = &entry.pristine_from
     {
-        let lower = split_version(Path::new(file)).map(|(_, v)| v)
-            .filter(|&v| (v < version || v == version && !same_name(file, filename)) && !file.contains(['/', '\\']))
-            .ok_or_else(|| Rejected::Failed("另存稿的留底记录有误。".into()))?;
+        let lower = saved_from(file, version, filename)?;
         return Ok(Some(Origin { entry: entry.clone(), pristine: read_pristine(dir, file)?, lower: Some(lower) }));
     }
     if let Some(pristine) = read_pristine(dir, filename)? {

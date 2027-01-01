@@ -674,6 +674,13 @@ struct Said {
     clean: bool,
 }
 
+impl Said {
+    /// `p < 0.05` 说的确实是这个指标，能和它的 p 值比。`cited`：句子里有引用；`dated`：有年份
+    fn bounds(&self, cited: bool, dated: bool) -> bool {
+        !cited && !dated && self.simple && self.clean && self.ids.len() == 1
+    }
+}
+
 /// 表格里读过一遍的一格
 struct Cell {
     numbers: Vec<Number>,
@@ -716,7 +723,7 @@ impl Tally {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Cover {
     pub(super) written: usize,
-    /// 和某个指标比出了结果的：有结论的，和写着 `p < 0.05`、实际的 p 值也说得通的
+    /// 和某个指标比出了结果的：有结论的，和写着 `p < 0.05`、实际的 p 值也说得通的。总在 `written` 里
     pub(super) compared: usize,
 }
 
@@ -842,7 +849,7 @@ impl Checker<'_, '_> {
                 };
                 let verdict = self.judge(n, subject.as_ref(), &named, &settled, cited, dated, true);
                 let found = verdict.map(|v| self.finding(v, n, seg, excerpt()));
-                self.count(n, subject.as_ref(), found.is_some());
+                self.count(n, subject.as_ref(), cited, dated, found.is_some());
                 self.out.extend(found);
             }
         }
@@ -957,7 +964,7 @@ impl Checker<'_, '_> {
             // 另一头还有限定、又是同一组的指标（系数和标准误）：不说张冠李戴
             let kin = !simple && self.names.agreeing(n).iter().any(|&a| ids.iter().any(|&b| parent(&self.names.metric(a).key) == parent(&self.names.metric(b).key)));
             let verdict = self.judge(n, subject.as_ref(), &named, &settled, cited, false, kin);
-            self.count(n, subject.as_ref(), verdict.is_some());
+            self.count(n, subject.as_ref(), cited, false, verdict.is_some());
             if let Some(verdict) = verdict {
                 let raw = self.md.raw(self.span(cell, 0..cell.text.len())).trim();
                 let place: Vec<&str> = [side, top].into_iter().filter(|s| !s.is_empty()).collect();
@@ -967,15 +974,16 @@ impl Checker<'_, '_> {
         self.out.extend(found);
     }
 
-    fn count(&mut self, n: &Number, said: Option<&Said>, judged: bool) {
-        self.cover.written += usize::from(judged || !n.year);
-        // 「p < 0.05」和那个指标的 p 值说得通：比过了，只是没什么要说
-        let holds = || n.p && n.op != '=' && said.is_some_and(|said| said.ids.len() == 1 && said.ids.iter().all(|&id| {
+    fn count(&mut self, n: &Number, said: Option<&Said>, cited: bool, dated: bool, judged: bool) {
+        // 「p < 0.05」和那个指标的 p 值说得通：比过了，只是没什么要说。反着会报的才算比过
+        let holds = || n.p && n.op != '=' && !n.year && said.is_some_and(|said| said.bounds(cited, dated) && said.ids.iter().all(|&id| {
             let metric = self.names.metric(id);
             let order = metric.value.cmp_abs(&n.value.shift(n.scale));
             metric.format == Format::P && (order == if n.op == '<' { Ordering::Less } else { Ordering::Greater } || !n.strict && order == Ordering::Equal)
         }));
-        self.cover.compared += usize::from(judged || holds());
+        let compared = judged || holds();
+        self.cover.written += usize::from(compared || !n.year);
+        self.cover.compared += usize::from(compared);
     }
 
     /// 结论：（种类, 是谁, 张冠李戴时值是谁的）。`strict`：名字和数之间有别的字就不说张冠李戴
@@ -1007,7 +1015,7 @@ impl Checker<'_, '_> {
                     let order = names.metric(id).value.cmp_abs(&bound);
                     order == against || (n.strict && order == Ordering::Equal)
                 }).collect();
-                return (!cited && !dated && said.simple && said.clean && said.ids.len() == 1 && !wrong.is_empty()).then_some(("miscopied", wrong, None));
+                return (said.bounds(cited, dated) && !wrong.is_empty()).then_some(("miscopied", wrong, None));
             }
             if !strong.is_empty() {
                 if !cited && (said.simple || !strict) && let Some(&owner) = strong.first() {

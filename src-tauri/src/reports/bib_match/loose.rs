@@ -10,9 +10,12 @@ impl Library {
         let rows = &self.keys.rows;
         let mut fits: Vec<(usize, usize, (usize, usize), String)> = (0..rows.len()).filter_map(|at| {
             let (now, item) = (self.keys.standing(at), &self.items[at]);
-            let fair = !rows[now].trashed && long_enough(&item.norm) && reference.text.contains(&item.norm) && reference.has_year(&rows[now])
+            let fair = !rows[now].trashed && item.long && reference.has_year(&rows[now]) && reference.text.contains(&item.norm)
                 && !(doi && (rows[at].doi.is_some() || rows[now].doi.is_some())) && !reference.another_kind(&rows[at].item_type);
-            let places = reference.places(&item.norm).filter(|(from, to)| fair && reference.ends(*from, *to) && reference.signed(item, (*from, *to)));
+            if !fair {
+                return None;
+            }
+            let places = reference.places(&item.norm).filter(|(from, to)| reference.ends(*from, *to) && reference.signed(item, (*from, *to)));
             let (place, why) = places.filter_map(|p| Some((p, reference.nearly(p.0, &rows[at])?))).next()?;
             Some((at, now, place, why))
         }).collect();

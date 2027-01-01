@@ -3,8 +3,10 @@
 //! 所以刊名、所在的书、换了人的键都混不进来。核不下来就交回原因，不猜。
 //! 一条都没有的，只放宽作者的写法再试一次（`loose.rs`）。
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use pulldown_cmark::{Event, Tag};
@@ -72,7 +74,6 @@ fn doi_in(entry: &str) -> Option<String> {
     })
 }
 
-#[derive(Default)]
 struct Item {
     title: String,
     norm: String,
@@ -80,12 +81,35 @@ struct Item {
     signs: Vec<String>,
     /// 刊名、书名、出版社：几条分不清时看著录写了谁的
     venues: Vec<String>,
+    /// 不是太短、随处可见的题名
+    long: bool,
+    /// 题名切成三段，和第一作者的姓：找像的时先拿它们筛
+    thirds: Vec<String>,
+    family: Vec<String>,
+    /// 署名的式子，用到才编
+    names: OnceCell<Rc<Names>>,
+}
+
+impl Item {
+    fn new(row: &Row, venues: Vec<String>) -> Self {
+        let title = crate::text::html_to_text(row.title.as_deref().unwrap_or_default());
+        let norm = title_norm(&title);
+        let letters: Vec<char> = norm.chars().collect();
+        Self {
+            signs: Reference::split(&title).signs(), venues, long: long_enough(&norm),
+            thirds: letters.chunks(letters.len().div_ceil(3).max(1)).map(|part| part.iter().collect::<String>().trim().to_string()).collect(),
+            family: row.first_author().and_then(|name| name.family.as_deref().or(name.literal.as_deref())).map(words).unwrap_or_default(),
+            names: OnceCell::new(), title, norm,
+        }
+    }
 }
 
 pub(super) struct Library {
     keys: Keys,
     /// 和 `keys.rows` 一一对应
     items: Vec<Item>,
+    /// 署名一样的共用一个式子：编一个要几十微秒，占几十 KB
+    forms: RefCell<HashMap<Option<String>, Rc<Names>>>,
 }
 
 /// 对上的一条
@@ -126,11 +150,19 @@ impl Library {
             let (id, venue) = found.map_err(err)?;
             venues.entry(id).or_default().push(title_norm(&venue));
         }
-        let items = keys.rows.iter().map(|r| {
-            let title = crate::text::html_to_text(r.title.as_deref().unwrap_or_default());
-            Item { norm: title_norm(&title), signs: Reference::new(&title).signs(), title, venues: venues.remove(&r.id).unwrap_or_default() }
-        }).collect();
-        Ok(Library { keys, items })
+        let items = keys.rows.iter().map(|r| Item::new(r, venues.remove(&r.id).unwrap_or_default())).collect();
+        Ok(Library { keys, items, forms: RefCell::default() })
+    }
+
+    /// 第 `at` 条的署名能写成什么样
+    fn names(&self, at: usize) -> &Names {
+        self.items[at].names.get_or_init(|| {
+            let mut forms = self.forms.borrow_mut();
+            let id = forms.len();
+            forms.entry(Names::form(&self.keys.rows[at])).or_insert_with_key(|form| {
+                Rc::new(Names { id, form: form.as_deref().and_then(|form| Regex::new(form).ok()) })
+            }).clone()
+        })
     }
 
     pub(super) fn find(&self, key: &str, entry: &str) -> Found {
@@ -159,8 +191,8 @@ impl Library {
             if other_doi(at) || other_doi(now) || reference.another_kind(&rows[at].item_type) {
                 return None;
             }
-            let (credit, place) = reference.credits(item, &rows[at])?;
-            (by_key.contains(&at) || (credit == Credit::Same && long_enough(&item.norm))).then_some(Fit { at, now, credit, place })
+            let (credit, place) = reference.credits(item, self.names(at))?;
+            (by_key.contains(&at) || (credit == Credit::Same && item.long)).then_some(Fit { at, now, credit, place })
         }).collect();
         // 题名更长的也整个对上了，短的只是它的开头
         let places: Vec<_> = fits.iter().map(|f| f.place).collect();
@@ -197,7 +229,7 @@ impl Library {
         if let Some(found) = self.loosely(&reference, &by_key, doi.is_some()) {
             return found;
         }
-        if let Some(at) = by_key.iter().find(|at| reference.slipped(&self.items[**at], &rows[**at])) {
+        if let Some(at) = by_key.iter().find(|at| reference.slipped(&self.items[**at], self.names(**at))) {
             return Err(self.miss(&[*at], format!("题名和库里的《{}》差一两个字，核对一下。", self.items[*at].title)));
         }
         Err(by_key.first().map_or_else(|| self.miss(&[], "文献库里没有。".into()), |at| {
@@ -224,7 +256,7 @@ impl Library {
         let mut found: Vec<(usize, String)> = Vec::new();
         for at in 0..rows.len() {
             let now = self.keys.standing(at);
-            if rows[now].trashed || !long_enough(&self.items[at].norm) || found.iter().any(|(seen, _)| *seen == now) {
+            if rows[now].trashed || !self.items[at].long || found.iter().any(|(seen, _)| *seen == now) {
                 continue;
             }
             found.extend(self.resembles(&reference, doi.as_deref(), &said, at, now).map(|why| (now, why)));
@@ -246,7 +278,7 @@ impl Library {
         let whole = reference.text.contains(&item.norm)
             && reference.places(&item.norm).any(|(from, to)| reference.ends(from, to) && reference.signed(item, (from, to)) && reference.led(from));
         if whole {
-            let same = reference.credits(item, row).is_some_and(|(credit, _)| credit == Credit::Same);
+            let same = reference.credits(item, self.names(at)).is_some_and(|(credit, _)| credit == Credit::Same);
             return match same {
                 true if doi.is_some() && [at, now].iter().any(|at| self.keys.rows[*at].doi.as_deref().is_some_and(|own| Some(own) != doi)) => Some("DOI"),
                 true => Some("文献类型"),
@@ -254,25 +286,21 @@ impl Library {
             }.map(|what| format!("题名和库里的《{}》一样，{what}对不上。", item.title));
         }
         // 先看年份和第一作者的姓，省得每条都去编作者的式子
-        let author = || row.first_author().and_then(|name| name.family.as_deref().or(name.literal.as_deref())).map(words)
-            .is_some_and(|family| !family.is_empty() && family.iter().all(|w| said.iter().any(|s| s.contains(w.as_str()))));
-        // 差一两个字的、只写了主题名的，题名切三段总有一段原样在：先拿这个筛，不然同一作者同一年的每条都要细比
-        let near = || {
-            let letters: Vec<char> = item.norm.chars().collect();
-            letters.chunks(letters.len().div_ceil(3)).any(|part| reference.text.contains(part.iter().collect::<String>().trim()))
-        };
-        (dated && near() && author() && (reference.slipped(item, row) || reference.shortened(&item.norm, row)))
+        let author = || !item.family.is_empty() && item.family.iter().all(|w| said.iter().any(|s| s.contains(w.as_str())));
+        // 差一两个字的、只写了主题名的，题名切三段总有一段原样在
+        let near = || item.thirds.iter().any(|part| reference.text.contains(part.as_str()));
+        (dated && author() && near() && (reference.slipped(item, self.names(at)) || reference.shortened(&item.norm, self.names(at))))
             .then(|| format!("作者、年份和库里的《{}》一样，题名不完全一样。", item.title))
     }
 
     /// DOI 相同的这条，题名、作者也说得通吗：交回要提醒的；明显是另一篇是 `Err`
     fn agrees(&self, reference: &Reference, at: usize) -> Result<Vec<String>, ()> {
-        let (item, row) = (&self.items[at], &self.keys.rows[at]);
-        if reference.credits(item, row).is_some() {
+        let (item, names) = (&self.items[at], self.names(at));
+        if reference.credits(item, names).is_some() {
             Ok(Vec::new())
-        } else if long_enough(&item.norm) && reference.places(&item.norm).any(|place| reference.signed(item, place)) {
+        } else if item.long && reference.places(&item.norm).any(|place| reference.signed(item, place)) {
             Ok(vec!["作者和库里的对不全，核对一下".into()])
-        } else if reference.shortened(&item.norm, row) || reference.slipped(item, row) {
+        } else if reference.shortened(&item.norm, names) || reference.slipped(item, names) {
             Ok(vec![format!("题名和库里的《{}》不完全一样，核对一下", item.title)])
         } else {
             Err(())
@@ -324,6 +352,8 @@ struct Reference {
     years: Vec<i64>,
     /// GB/T 7714 的文献类型标记（`[J]`、`[M/OL]`）在原文哪里、是什么：题名到它为止
     marker: Option<(Range<usize>, String)>,
+    /// [`Reference::titles`] 照哪种署名算过的
+    titled: RefCell<HashMap<usize, Rc<[Range<usize>]>>>,
 }
 
 /// 题名对上以后，著录写的作者
@@ -346,6 +376,13 @@ fn years(entry: &str) -> Vec<i64> {
 impl Reference {
     fn new(entry: &str) -> Self {
         static MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[\[【]\s*(DB|CP|EB|DS|CM|[MCNJDRSPGAZ])\s*(?:/\s*(?:OL|CD|MT|DK)\s*)?[\]】]").unwrap());
+        let split = Self::split(entry);
+        let marker = MARKER.captures(&split.raw).map(|m| (m.get(0).unwrap().range(), m[1].to_uppercase()));
+        Self { years: years(entry), marker, ..split }
+    }
+
+    /// 只拆成词：不找年份和文献类型标记
+    fn split(entry: &str) -> Self {
         let raw: String = entry.chars().map(halfwidth).collect();
         let (mut text, mut tokens, mut depth) = (String::new(), Vec::<Token>::new(), 0);
         let mut open = false;
@@ -366,8 +403,7 @@ impl Reference {
             let token = tokens.last_mut().unwrap();
             (token.raw.end, token.text.end) = (at + c.len_utf8(), text.len());
         }
-        let marker = MARKER.captures(&raw).map(|m| (m.get(0).unwrap().range(), m[1].to_uppercase()));
-        Self { years: years(entry), raw, text, tokens, marker }
+        Self { raw, text, tokens, years: Vec::new(), marker: None, titled: RefCell::default() }
     }
 
     fn has_year(&self, row: &Row) -> bool {
@@ -414,14 +450,13 @@ impl Reference {
     }
 
     /// 题名在著录里、断得开，作者也没写成别人的地方；`+`、`#` 还没比
-    fn credited(&self, norm: &str, row: &Row) -> Vec<(Credit, (usize, usize))> {
-        let names = Names::new(row);
+    fn credited(&self, norm: &str, names: &Names) -> Vec<(Credit, (usize, usize))> {
         self.places(norm).filter(|(from, to)| self.ends(*from, *to)).filter_map(|place| Some((names.lead(self, place.0)?, place))).collect()
     }
 
     /// 题名在著录里、确实是这一篇的题名，作者也没写成别人；连同题名在哪
-    fn credits(&self, item: &Item, row: &Row) -> Option<(Credit, (usize, usize))> {
-        self.credited(&item.norm, row).into_iter().find(|(_, place)| self.signed(item, *place))
+    fn credits(&self, item: &Item, names: &Names) -> Option<(Credit, (usize, usize))> {
+        self.credited(&item.norm, names).into_iter().find(|(_, place)| self.signed(item, *place))
     }
 
     /// 第 `from` 个词前面的署名，写成好对的样子：括号里的去掉，年份换成 `#`，逗号这类隔开的用 `,`、别的用空格
@@ -506,23 +541,25 @@ impl Reference {
     }
 
     /// 著录里能当题名的各段：前面是这一条的作者，后面断得开
-    fn titles<'a>(&'a self, row: &Row) -> Vec<&'a str> {
-        let names = Names::new(row);
-        let starts = (0..self.tokens.len()).filter(|from| names.lead(self, *from) == Some(Credit::Same));
-        starts.flat_map(|from| (from..self.tokens.len()).filter(move |to| self.ends(from, *to)).map(move |to| (from, to)))
-            .map(|(from, to)| &self.text[self.tokens[from].text.start..self.tokens[to].text.end]).collect()
+    fn titles(&self, names: &Names) -> Vec<&str> {
+        let found = self.titled.borrow_mut().entry(names.id).or_insert_with(|| {
+            let starts = (0..self.tokens.len()).filter(|from| names.lead(self, *from) == Some(Credit::Same));
+            starts.flat_map(|from| (from..self.tokens.len()).filter(move |to| self.ends(from, *to)).map(move |to| (from, to)))
+                .map(|(from, to)| self.tokens[from].text.start..self.tokens[to].text.end).collect()
+        }).clone();
+        found.iter().map(|title| &self.text[title.clone()]).collect()
     }
 
     /// 只写了主题名，或比库里的多个副题
-    fn shortened(&self, norm: &str, row: &Row) -> bool {
+    fn shortened(&self, norm: &str, names: &Names) -> bool {
         let starts = |long: &str, short: &str| long.strip_prefix(short).is_some_and(|rest| rest.starts_with(' '));
-        self.titles(row).into_iter().any(|t| starts(norm, t) || starts(t, norm))
+        self.titles(names).into_iter().any(|t| starts(norm, t) || starts(t, norm))
     }
 
     /// 题名只差 `+`、`#`，或一两个字。短的不算（「社会信任」「社会资本」），数字不同的不算（年鉴的年份、第几卷）
-    fn slipped(&self, item: &Item, row: &Row) -> bool {
+    fn slipped(&self, item: &Item, names: &Names) -> bool {
         let norm = item.norm.as_str();
-        let places = self.credited(norm, row);
+        let places = self.credited(norm, names);
         if !places.is_empty() {
             return !places.iter().any(|(_, place)| self.signed(item, *place));
         }
@@ -530,7 +567,7 @@ impl Reference {
         let digits = |s: &[char]| s.iter().filter(|c| c.is_numeric()).copied().collect::<Vec<char>>();
         let wanted = letters(norm);
         // 原样的题名就在里面的，是连着前后别的字，不算差
-        wanted.len() >= 8 && self.titles(row).into_iter().filter(|t| !t.contains(norm)).map(letters).any(|t| t.len().abs_diff(wanted.len()) <= 2 && digits(&t) == digits(&wanted) && distance(&t, &wanted) <= 2)
+        wanted.len() >= 8 && self.titles(names).into_iter().filter(|t| !t.contains(norm)).map(letters).any(|t| t.len().abs_diff(wanted.len()) <= 2 && digits(&t) == digits(&wanted) && distance(&t, &wanted) <= 2)
     }
 }
 
@@ -607,12 +644,15 @@ fn person(name: &Name) -> Option<String> {
     Some(format!("(?:{family}(?:{after}{given}){whole}|{given}{before}{family})(?:[ ,](?:jr|sr|ii|iii))?"))
 }
 
-/// 库里一条的署名能写成什么样
-struct Names(Option<Regex>);
+/// 库里一条的署名能写成什么样。署名一样的是同一个 `id`
+struct Names {
+    id: usize,
+    form: Option<Regex>,
+}
 
 impl Names {
     /// 第一作者在最前，后面的照先后、可以不写全；译者、编者跟在作者后面，次序不论。库里没写译者的，著录写了也行
-    fn new(row: &Row) -> Self {
+    fn form(row: &Row) -> Option<String> {
         const AND: &str = "(?:[ ,](?:and[ ,])?|[ ,]?[和与與及暨][ ,]?)";
         const WROTE: &str = "(?:[ ,]?(?:主编|主編|编著|編著|合著|编|編|著)|[ ,](?:eds?|editors?))?";
         const HELPED: &str = "(?:[ ,]?(?:译|譯|校)|[ ,](?:trans|translators?))?";
@@ -624,10 +664,10 @@ impl Names {
         if others.is_empty() {
             others.push("[一-鿿]{2,6}(?:[ ,][一-鿿]{2,6})*[ ,]?[译譯]".into());
         }
-        Names(leads.next().and_then(|first| {
+        leads.next().map(|first| {
             let rest: String = leads.map(|p| format!("(?:{AND}{p}{WROTE})?")).collect();
-            Regex::new(&format!("^{first}{WROTE}{rest}(?:(?:[ ,]et al|[ ,]and others|[ ,]?等){WROTE})?(?:{AND}(?:{}){WROTE}{HELPED})*(?:[ ,]?#)?$", others.join("|"))).ok()
-        }))
+            format!("^{first}{WROTE}{rest}(?:(?:[ ,]et al|[ ,]and others|[ ,]?等){WROTE})?(?:{AND}(?:{}){WROTE}{HELPED})*(?:[ ,]?#)?$", others.join("|"))
+        })
     }
 
     /// 题名从第 `from` 个词起，前面写的是谁；有一个字说不清就是 `None`
@@ -637,9 +677,9 @@ impl Names {
         if NOBODY.is_match(&byline) {
             // 「（王五）. 题名」：有人，只是写在括号里
             let named = byline.is_empty() && (0..from).any(|at| reference.word(at).chars().filter(|c| c.is_alphabetic()).count() > 1);
-            return if named { None } else { Some(if self.0.is_none() { Credit::Same } else { Credit::Unsaid }) };
+            return if named { None } else { Some(if self.form.is_none() { Credit::Same } else { Credit::Unsaid }) };
         }
-        match &self.0 {
+        match &self.form {
             Some(names) => names.is_match(&byline).then_some(Credit::Same),
             None => reference.one_part(from).then_some(Credit::Unsaid),
         }

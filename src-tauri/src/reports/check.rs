@@ -15,7 +15,7 @@ use super::data::DataScope;
 use super::layout::{self, OUTLINE, REFERENCES};
 use super::metrics::{self, Data, Filler, Masked, Metrics};
 use super::numbers::{self, Finding};
-use super::word_state::{self, WordState};
+use super::word_state::{self, Newest, Untraced, WordState};
 use super::{Names, Problem, Rejected, fork, newest, record, report_folder, round};
 
 /// 一次最多交回几条
@@ -111,7 +111,7 @@ impl Numbers {
         let data = data.and(if !wrong && total > 0 && filled + compared == 0 { Err("没有一个数和数据对上过") } else { Ok(()) });
         Self {
             status: match data { Err(_) => "unchecked", Ok(()) if wrong => "issues", Ok(()) => "clean" },
-            reason: data.err(), total, filled, compared, unchecked: total - filled - compared,
+            reason: data.err(), total, filled, compared, unchecked: total.saturating_sub(filled + compared),
         }
     }
 
@@ -356,7 +356,7 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
     let outline_md = layout::read_optional(&root, OUTLINE, "layout", &mut problems);
     let outline = layout::outline(&root, outline_md.as_deref(), &mut problems);
     // 章没读全的，核到的没问题也不能说核过了
-    let mut partial = problems.iter().any(|problem| problem.kind == "layout");
+    let mut partial = problems.iter().any(|problem| problem.unread);
     let data = outline.load_data(studio, scope, &mut problems);
     let refs = layout::read_optional(&root, REFERENCES, "cite", &mut problems);
     if let Some(refs) = &refs {
@@ -383,6 +383,8 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
         let mut here = Vec::new();
         filler.scan(&masked, &events, file, &mut problems, &mut notices);
         layout::dropped(&masked, &events, file, &mut problems);
+        layout::walled(&masked, &events, file, &mut problems);
+        partial |= problems.iter().any(|problem| problem.unread);
         take(&mut problems, &mut here, &mut notices, file, &md);
         let (found, cover) = numbers::check(&masked, &events, file, &names);
         here.extend(found);
@@ -391,7 +393,8 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
         findings.extend(here);
         chapters.push((file.to_string(), md));
     }
-    let version = outdated(&dir, name, &data, &mut findings, &mut notices);
+    let newest = word_state::Newest::find(&dir, name);
+    let version = outdated(&newest, &data, &mut findings, &mut notices);
     notices.extend(unread(&dir, name));
 
     let (mut origin, mut rounds) = (None, None);
@@ -428,6 +431,9 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
     for finding in &findings {
         *counts.entry(finding.kind).or_default() += 1;
     }
+    let texts = [(OUTLINE, outline_md.as_deref()), (REFERENCES, refs.as_deref())].into_iter().filter_map(|(file, md)| Some((file, md?)))
+        .chain(chapters.iter().map(|(file, md)| (file.as_str(), md.as_str()))).collect();
+    let word = word_state::judge(studio, scope, name, &dir, &newest, &word_state::Seen { outline: Some(&outline), data: Some(&data), texts });
     let ready = match &data { Data::Ready(_) => Ok(()), Data::None => Err(NO_DATA), Data::Bad => Err(BAD_DATA) };
     let cover = layout::Covered { slots: filler.slots, filled: filler.filled, hand };
     let wrong = counts.keys().any(|kind| about_numbers(kind));
@@ -438,7 +444,7 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
         folder: format!("Reports/{name}"), scope: "numbers", numbers,
         data: data.ready().map(|loaded| loaded.path.clone()),
         sha256: data.ready().map(|loaded| loaded.sha256.clone()),
-        acceptance, word: word_state::compare(studio, scope, name, &dir),
+        acceptance, word,
         version, base: origin, rounds, total, offset, next_offset: None, truncated: false, counts, findings: findings.split_off(offset), notices,
     };
     out.cut(MOST);
@@ -477,7 +483,7 @@ fn accepted(outline: &layout::Outline, data: &Data, outline_md: &str, findings: 
 /// 排版那边的问题换成核对结果；和数字无关的（缺章、标题跳级）只说一声
 fn take(problems: &mut Vec<Problem>, findings: &mut Vec<Finding>, notices: &mut Vec<String>, file: &str, text: &str) {
     for problem in problems.drain(..) {
-        let Problem { file: at, line, kind, message, key } = problem;
+        let Problem { file: at, line, kind, message, key, .. } = problem;
         if !matches!(kind, "placeholder" | "simulated" | "data") {
             notices.push(format!("{}{message}", place(&at, line)));
             continue;
@@ -488,30 +494,27 @@ fn take(problems: &mut Vec<Problem>, findings: &mut Vec<Finding>, notices: &mut 
 }
 
 /// 最新一版 Word 填的数和现在的数据比。交回比的是哪一版
-fn outdated(dir: &Path, name: &str, data: &Data, findings: &mut Vec<Finding>, notices: &mut Vec<String>) -> Option<u64> {
-    let known = record::peek(dir);
-    let blank = record::Record::default();
-    let (latest, path) = match newest(dir, Names { name, record: known.as_ref().ok().and_then(Option::as_ref).unwrap_or(&blank) }) {
-        Ok(found) => found?,
+fn outdated(newest: &Result<Option<Newest>, Rejected>, data: &Data, findings: &mut Vec<Finding>, notices: &mut Vec<String>) -> Option<u64> {
+    let Newest { version: latest, file, origin } = match newest {
+        Ok(found) => found.as_ref()?,
         Err(_) => {
             notices.push("最新一版 Word 定不下是哪份，没和数据比。".into());
             return None;
         }
     };
-    let record = match known {
-        Ok(record) => record.unwrap_or_default(),
-        Err(why) => {
+    // 站主另存的那版没有记录：数是从原稿来的，原稿照读回的认法
+    let origin = match origin {
+        Ok(origin) => origin.as_ref(),
+        Err(Untraced::Record(why)) => {
             notices.push(format!("{why}，没法和 v{latest} 比数据。"));
             return None;
         }
+        Err(Untraced::Source) => {
+            notices.push(format!("找不准 v{latest} 的原稿，没和数据比。"));
+            return None;
+        }
     };
-    let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    // 站主另存的那版没有记录：数是从原稿来的，原稿照读回的认法
-    let Ok(origin) = record::origin(dir, name, latest, &file, &record, &Cancel::default()) else {
-        notices.push(format!("找不准 v{latest} 的原稿，没和数据比。"));
-        return None;
-    };
-    let Some(entry) = origin.map(|origin| origin.entry).filter(|entry| !entry.typeset_at.is_empty()) else {
+    let Some(entry) = origin.map(|origin| &origin.entry).filter(|entry| !entry.typeset_at.is_empty()) else {
         if data.ready().is_some() {
             notices.push(format!("v{latest} 没有排版记录，没法比是不是旧数据。"));
         }
@@ -530,7 +533,7 @@ fn outdated(dir: &Path, name: &str, data: &Data, findings: &mut Vec<Finding>, no
         if matches!(data, Data::None) {
             notices.push(format!("v{latest} 排版时用了数据 {}，现在大纲里没写。", used.path));
         }
-        return Some(latest);
+        return Some(*latest);
     };
     if now.sha256 != used.sha256 {
         for (slot, old) in &used.filled {
@@ -549,5 +552,5 @@ fn outdated(dir: &Path, name: &str, data: &Data, findings: &mut Vec<Finding>, no
             });
         }
     }
-    Some(latest)
+    Some(*latest)
 }

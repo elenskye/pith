@@ -83,6 +83,9 @@ pub(crate) struct Problem {
     /// 说的是数据里的哪个键
     #[serde(skip_serializing_if = "Option::is_none")]
     key: Option<String>,
+    /// 有一段正文因此没读进来，核数字不算核全
+    #[serde(skip)]
+    unread: bool,
 }
 
 #[derive(Debug)]
@@ -98,7 +101,11 @@ pub(crate) enum Rejected {
 
 impl Problem {
     fn new(file: &str, line: usize, kind: &'static str, message: impl Into<String>) -> Self {
-        Self { file: file.into(), line, kind, message: message.into(), key: None }
+        Self { file: file.into(), line, kind, message: message.into(), key: None, unread: false }
+    }
+
+    fn unread(self) -> Self {
+        Self { unread: true, ..self }
     }
 }
 

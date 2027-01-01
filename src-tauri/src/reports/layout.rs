@@ -171,7 +171,7 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
             let above = md[..start].trim_end_matches('\n').rsplit('\n').next().unwrap_or_default();
             if !table && start != ruled && start > 0 && line.contains('|') && above.contains('|') && RULE.is_match(line) {
                 ruled = start;
-                problems.push(Problem::new(file, line_at(md, start), "layout", "这张表格没认出来，会排成一段字。表格前面空一行，分隔行的格数和表头写成一样。"));
+                problems.push(Problem::new(file, line_at(md, start), "layout", "这张表格没认出来，会排成一段字。表格前面空一行，分隔行的格数和表头写成一样。").unread());
             }
         }
         match event {
@@ -181,7 +181,7 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
                 if !rest.is_empty() {
                     problems.push(Problem::new(file, line_at(md, span.start), "layout", format!(
                         "表格这一行比表头多出格子，多的排不进 Word：「{}」。补上表头，或把格子里的竖线写成 \\|。", numbers::clip(rest),
-                    )));
+                    )).unread());
                 }
             }
             Event::Start(Tag::Image { .. }) => picture += 1,
@@ -223,6 +223,17 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
     }
 }
 
+/// 整块的 HTML 里有数：核数字的读不进去。排版另外整块退回
+pub(super) fn walled(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], file: &str, problems: &mut Vec<Problem>) {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->|<[^>]*>").unwrap());
+    for (_, span) in events.iter().filter(|(event, _)| matches!(event, Event::Start(Tag::HtmlBlock))) {
+        let text = TAG.replace_all(masked.raw(span.clone()), " ");
+        if text.contains("{{") || text.contains(|c: char| c.is_numeric()) {
+            problems.push(Problem::new(file, line_at(&masked.text, span.start), "layout", "这块 HTML 里的数没核对，改成 Markdown。").unread());
+        }
+    }
+}
+
 /// 有没有 `[名字]: 地址` 这一行，代码块里的不算
 fn defined(md: &str, label: &str) -> bool {
     let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
@@ -241,6 +252,9 @@ fn md_path(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
+/// [`local_path`]：文件在不在都看不出来
+pub(super) const UNREADABLE: &str = "读不了文件。";
+
 pub(super) fn local_path(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
     let path = Path::new(rel);
     if rel.is_empty() || rel.contains(['\\', '\0']) || rel.split('/').next().is_some_and(|first| first.contains(':'))
@@ -253,7 +267,7 @@ pub(super) fn local_path(root: &Path, rel: &str) -> Result<PathBuf, &'static str
         Ok(path) if path.is_file() => Ok(path),
         Ok(_) => Err("找不到文件。"),
         Err(e) if e.kind() == ErrorKind::NotFound => Err("找不到文件。"),
-        Err(_) => Err("读不了文件。"),
+        Err(_) => Err(UNREADABLE),
     }
 }
 
@@ -265,7 +279,7 @@ pub(super) fn read_optional(root: &Path, file: &str, kind: &'static str, problem
     match local_path(root, file).and_then(|path| fs::read_to_string(path).map_err(|_| "读不了 Markdown。")) {
         Ok(md) => Some(md),
         Err(message) => {
-            problems.push(Problem::new(file, 0, kind, message));
+            problems.push(Problem { unread: file == OUTLINE, ..Problem::new(file, 0, kind, message) });
             None
         }
     }
@@ -324,7 +338,7 @@ pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>
     let (mut chapters, mut references) = (0, false);
     if let Some(md) = md {
         match split_head(md) {
-            Err(message) => problems.push(Problem::new(OUTLINE, 1, "layout", message)),
+            Err(message) => problems.push(Problem::new(OUTLINE, 1, "layout", message).unread()),
             Ok((head, body)) => {
                 metrics::forbid(head, 2, OUTLINE, "大纲的头里", problems);
                 match yaml(head) {
@@ -397,7 +411,7 @@ pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>
                             let line = line_at(md, md.len() - body.len() + span.start);
                             if end < dest_url.len() {
                                 chapters += 1;
-                                problems.push(Problem::new(OUTLINE, line, "layout", "章节链接只写文件路径，不加片段或查询参数。"));
+                                problems.push(Problem::new(OUTLINE, line, "layout", "章节链接只写文件路径，不加片段或查询参数。").unread());
                                 continue;
                             }
                             let rel = Path::new(&file);
@@ -437,11 +451,11 @@ pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>
                     add_chapter(root, file.clone(), &file, 0, &mut sections, problems);
                 }
             }
-            Err(_) => problems.push(Problem::new("", 0, "layout", "列不出报告章节。")),
+            Err(_) => problems.push(Problem::new("", 0, "layout", "列不出报告章节。").unread()),
         }
     }
     if !sections.iter().any(|section| matches!(section, Section::Chapter(..))) {
-        problems.push(Problem::new("", 0, "layout", "报告里没有章节。"));
+        problems.push(Problem::new("", 0, "layout", "报告里没有章节。").unread());
     }
     if !references {
         sections.push(Section::References);
@@ -478,7 +492,7 @@ fn add_chapter(root: &Path, file: String, at_file: &str, line: usize, sections: 
             }
         }
         Ok(_) => problems.push(Problem::new(at_file, line, "layout", "大纲和参考文献不能当作章节。")),
-        Err(message) => problems.push(Problem::new(at_file, line, "layout", format!("章节链接有误，{message}"))),
+        Err(message) => problems.push(Problem::new(at_file, line, "layout", format!("章节链接有误，{message}")).unread()),
     }
 }
 
@@ -583,15 +597,25 @@ pub(super) struct Cited {
 }
 
 pub(super) fn citations(root: &Path, problems: &mut Vec<Problem>) -> Cited {
-    cited(root, problems).0
+    cited(root, problems).cited
 }
 
-/// 同 [`citations`]，连同正文引了、没有著录的各处（也在 `problems` 里）
-pub(super) fn cited(root: &Path, problems: &mut Vec<Problem>) -> (Cited, Vec<Absent>) {
+/// 同 [`citations`]，连同读进来的稿子
+pub(super) struct Reading {
+    pub(super) cited: Cited,
+    /// 正文引了、没有著录的各处（也在 `problems` 里）
+    pub(super) absent: Vec<Absent>,
+    pub(super) outline: Outline,
+    /// 大纲、参考文献、各章的原文
+    pub(super) texts: BTreeMap<String, String>,
+}
+
+pub(super) fn cited(root: &Path, problems: &mut Vec<Problem>) -> Reading {
     let outline_md = read_optional(root, OUTLINE, "layout", problems);
     let outline = outline(root, outline_md.as_deref(), problems);
     let refs_md = read_optional(root, REFERENCES, "cite", problems);
     let mut bib = Bibliography::read(refs_md.as_deref(), problems);
+    let mut texts = BTreeMap::new();
     for (file, path) in outline.chapters() {
         let Ok(md) = fs::read_to_string(path) else {
             problems.push(Problem::new(file, 0, "layout", "读不了章节 Markdown。"));
@@ -602,16 +626,19 @@ pub(super) fn cited(root: &Path, problems: &mut Vec<Problem>) -> (Cited, Vec<Abs
         chapter(&masked, &events(&masked.text), &[], file, root, &mut bib, None, false, engine_word::lang::Lang::Zh, &mut found);
         // 图片、标题、HTML 的问题和参考文献无关，留给排版说
         problems.extend(found.into_iter().filter(|p| p.kind == "cite"));
+        texts.insert(file.to_string(), md);
     }
     problems.retain(|p| matches!(p.kind, "cite" | "layout"));
     let refs = refs_md.as_deref().unwrap_or_default();
     let line = |key: &str| refs.find(&format!("[@{key}]")).map_or(0, |at| line_at(refs, at));
     let absent = std::mem::take(&mut bib.absent);
     let (cited, unused) = bib.split();
-    (Cited {
+    let cited = Cited {
         entries: cited.into_iter().map(|(key, entry)| (key.into(), entry.into(), line(key))).collect(),
         unused: unused.into_iter().map(Into::into).collect(),
-    }, absent)
+    };
+    texts.extend([(OUTLINE, outline_md), (REFERENCES, refs_md)].into_iter().filter_map(|(file, md)| Some((file.to_string(), md?))));
+    Reading { cited, absent, outline, texts }
 }
 
 /// 一段文字里要换掉的：引用换成编号，占位符填值。按位置排好，互不重叠

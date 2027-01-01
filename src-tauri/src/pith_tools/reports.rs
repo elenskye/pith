@@ -80,8 +80,9 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         })?;
     // 记不下日志（撤不了）的已在报告锁里撤回、报了失败
     let mut text = format!("已排版，存为 {}。", result.path);
-    if result.numbers.total > 0 {
-        text.push_str(&format!("\n{}", result.numbers.text("要看的，列在下面")));
+    let wrong = result.numbers.status == "issues";
+    if result.numbers.total > 0 || wrong {
+        text.push_str(&format!("\n{}", result.numbers.text(if wrong { "要看的，列在下面" } else { "" })));
     }
     for line in &result.reminders {
         text.push_str(&format!("\n- {line}"));

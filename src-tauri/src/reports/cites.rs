@@ -10,7 +10,7 @@ use crate::common::Tx;
 
 use super::bib_match::{Library, Miss};
 use super::data::DataScope;
-use super::word_state::{self, WordState};
+use super::word_state::{self, Newest, Seen, WordState};
 use super::{Rejected, layout, report_folder};
 
 /// 一次最多交回几条
@@ -88,7 +88,7 @@ pub(crate) fn run(state: &AppState, scope: &DataScope, folder: &str, offset: usi
     let (name, dir) = report_folder(&studio, folder, false)?;
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
     let mut problems = Vec::new();
-    let (cited, absent) = layout::cited(&root, &mut problems);
+    let layout::Reading { cited, absent, outline, texts } = layout::cited(&root, &mut problems);
     problems.retain(|problem| !absent.iter().any(|absent| absent.is(problem)));
     let library = state.with_db(|c| Library::load(&*Tx::begin(c)?)).map_err(Rejected::Failed)?;
 
@@ -144,11 +144,13 @@ pub(crate) fn run(state: &AppState, scope: &DataScope, folder: &str, offset: usi
     for row in &rows {
         *counts.entry(row.class).or_default() += 1;
     }
+    let seen = Seen { outline: Some(&outline), data: None, texts: texts.iter().map(|(file, md)| (file.as_str(), md.as_str())).collect() };
+    let word = word_state::judge(&studio, scope, name, &dir, &Newest::find(&dir, name), &seen);
     let total = rows.len();
     let offset = offset.min(total);
     let mut out = Cites {
         folder: format!("Reports/{name}"), scope: "cites", cited: count, total, offset, next_offset: None, truncated: false, counts,
-        cites: rows.split_off(offset), word: word_state::compare(&studio, scope, name, &dir),
+        cites: rows.split_off(offset), word,
     };
     out.cut(MOST);
     Ok(out)

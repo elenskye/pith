@@ -725,10 +725,17 @@ fn report_write_says_when_the_word_falls_behind_and_check_finds_citations() {
     valid("pith_report_check", &numbers.data);
     fs::write(dir.join("参考文献.md"), "[@a] 著录甲\n").unwrap();
     let typeset = call("pith_report_typeset", &json!({"folder": "抽样报告", "template": "测试模板"}), &ctx).unwrap();
-    assert!(typeset.text.contains("数字没核：") && typeset.data["numbers"]["total"] == 1, "{}", typeset.text);
+    assert!(typeset.text.contains("数字没核：") && typeset.data["numbers"]["total"] == 1 && !typeset.text.contains("列在下面"), "{}", typeset.text);
     valid("pith_report_typeset", &typeset.data);
     let read = call("pith_report_readback", &json!({"folder": "抽样报告"}), &ctx).unwrap();
     assert!(read.text.starts_with("读回的 v2 就是现在的 Markdown 排的。"), "{}", read.text);
+
+    // 正文一个数都没有，验收却对不上：照样先说
+    fs::write(dir.join("metrics.json"), r#"{"schema": 1, "metrics": {}}"#).unwrap();
+    fs::write(dir.join("大纲.md"), format!("---\n数据: Reports/抽样报告/metrics.json\n验收: {}\n---\n- [一](01.md)\n", "a".repeat(64))).unwrap();
+    fs::write(dir.join("01.md"), "# 抽样\n\n第四稿。\n").unwrap();
+    let typeset = call("pith_report_typeset", &json!({"folder": "抽样报告", "template": "测试模板"}), &ctx).unwrap();
+    assert!(typeset.data["numbers"]["total"] == 0 && typeset.text.contains("\n数字有要看的，列在下面。正文里没有要核的数。\n- 数据 "), "{}", typeset.text);
 }
 
 #[test]
