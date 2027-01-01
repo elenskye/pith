@@ -211,15 +211,16 @@ pub fn seen_texts(c: &Connection, conversation: &str) -> Result<Vec<String>, Str
         // 跨对话复用同一份搜索快照（或网页快照）时，web_pages.conversation_id 只记第一段对话；
         // 扫描本对话存下的工具输出，保证第二段对话重开后照样认得它搜到/读过的网址
         let turns = crate::chat::evidence::turns_of(&m.body);
-        let mut calls: HashMap<&str, bool> = HashMap::new();
+        let mut calls: HashMap<&str, (bool, bool)> = HashMap::new();
         for turn in &turns {
             for part in &turn.parts {
                 match part {
                     crate::gateway::Part::ToolCall { call_id, name, input, .. } => {
-                        calls.insert(call_id.as_str(), gives_urls(name, input));
+                        calls.insert(call_id.as_str(), (gives_urls(name, input), name == "pith_read_source"));
                     }
-                    crate::gateway::Part::ToolResult { call_id, output, is_error: false, .. }
-                        if calls.get(call_id.as_str()) == Some(&true) && !output.is_empty() =>
+                    // 照 W 编号读，退回时给的下一步里也有网址，照样算
+                    crate::gateway::Part::ToolResult { call_id, output, is_error, .. }
+                        if calls.get(call_id.as_str()).is_some_and(|&(gives, on_error)| gives && (on_error || !is_error)) && !output.is_empty() =>
                     {
                         out.push(output.clone());
                     }

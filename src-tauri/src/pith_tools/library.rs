@@ -74,9 +74,6 @@ fn read_web(id: i64, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if !args["material"].is_null() || !args["chapter"].is_null() {
         return Err(Failure::Invalid("请给 passage 或 material，章节名与 material 一起用".into()));
     }
-    if args["scope"] == "chapter" {
-        return Err(Failure::Invalid(format!("W{id} 是网页快照，没有章，scope 用 context。要接着读整页用 pith_web_fetch，同一个网址、from 填 W{id}")));
-    }
     if args["translation"] == true {
         return Err(Failure::Invalid(format!("W{id} 是网页快照，没有对照译文，去掉 translation")));
     }
@@ -94,9 +91,17 @@ fn read_web(id: i64, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         }
         Ok(Ok(near))
     })??;
+    let chapter = args["scope"] == "chapter";
     // 给出来的网址算这段对话里出现过的：照提示去取要取得到（App 重开后由 `web::seen_texts` 重新记）
     if let Some(host) = ctx.host {
-        host.web().saw(&near.text);
+        host.web().saw(if chapter { &near.url } else { &near.text });
+    }
+    if chapter {
+        return Err(Failure::Invalid(if near.page.is_search() {
+            format!("W{id} 是搜索摘要，不是网页正文，没有章。要读全文用 pith_web_fetch 取 {} ，不填 from", near.url)
+        } else {
+            format!("W{id} 是网页快照，没有章，scope 用 context。要接着读整页用 pith_web_fetch，from 填 W{id}，网址是 {}", near.url)
+        }));
     }
     let kind = if near.page.is_search() { "搜索摘要" } else { "网页正文" };
     let data = json!({

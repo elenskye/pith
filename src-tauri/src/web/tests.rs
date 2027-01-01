@@ -462,13 +462,18 @@ fn an_address_given_by_reading_a_w_number_can_be_fetched_in_the_same_and_the_reo
     let fetch = |chat: &Chat| chat.call(&state, "pith_web_fetch", json!({ "url": METRO }));
     // 没读到的不登记
     assert!(chat.call(&state, "pith_read_source", json!({ "passage": "W999999" })).is_err());
-    assert!(chat.call(&state, "pith_read_source", json!({ "passage": w, "scope": "chapter" })).is_err());
     assert_eq!(fetch(&chat).unwrap_err().kind, "rejected");
     let read = chat.call(&state, "pith_read_source", json!({ "passage": format!("[{w}]") })).unwrap();
     assert!(read.text.contains("要引先用 pith_web_fetch"), "{}", read.text);
     assert!(fetch(&chat).unwrap().text.contains("12 条线"));
 
-    // App 重开：从存下的工具结果里认。读 P 编号的、没读成的不算
+    // 摘要没有章：退回时给真网址，不让填 from，照着做也取得到
+    let other = Chat::new(fresh());
+    let chapter = other.call(&state, "pith_read_source", json!({ "passage": w, "scope": "chapter" })).unwrap_err();
+    assert!(chapter.kind == "invalid_args" && chapter.hint.contains("搜索摘要") && chapter.hint.contains(METRO) && chapter.hint.contains("不填 from"), "{}", chapter.hint);
+    assert!(fetch(&other).is_ok());
+
+    // App 重开：从存下的工具结果里认，退回时给了网址的也算。读 P 编号的不算
     let now = crate::text::now_iso();
     let reopened = |passage: &str, output: &str, is_error: bool| {
         let conv = state.with_db(|c| chat_store::create(c, "地铁", &now)).unwrap();
@@ -484,7 +489,8 @@ fn an_address_given_by_reading_a_w_number_can_be_fetched_in_the_same_and_the_reo
         chat
     };
     assert!(fetch(&reopened(&w, &read.text, false)).is_ok());
-    assert!(fetch(&reopened(&w, &read.text, true)).is_err());
+    assert!(fetch(&reopened(&w, &crate::pith_tools::error_text(&chapter), true)).is_ok());
+    assert!(fetch(&reopened(&w, "找不到指定内容。", true)).is_err());
     assert!(fetch(&reopened("P12", &read.text, false)).is_err());
 }
 
