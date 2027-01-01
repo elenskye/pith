@@ -113,6 +113,7 @@ pub fn message(e: &Error) -> String {
     match e {
         Error::Cancelled => "已停止".into(),
         Error::PrivateAddress => "这个网址指向本机或内网，不下载".into(),
+        Error::ProxyAddress => "系统代理给的是假地址，没能核实这个网站，过一会儿再试".into(),
         Error::BadUrl => "只下载 http / https 的网址（网址里也不能带用户名或密码）".into(),
         Error::UnknownHost => "找不到这个网站（域名解析不了）".into(),
         Error::TooManyRedirects => "跳转太多次，放弃了".into(),
@@ -166,6 +167,7 @@ mod tests {
     fn messages() {
         assert_eq!(message(&Error::HttpStatus { status: 404 }), "网站说没有这个网页（404）");
         assert!(message(&Error::PrivateAddress).contains("本机或内网"));
+        assert!(message(&Error::ProxyAddress).contains("再试"));
         assert_eq!(message(&Error::Cancelled), "已停止");
         assert!(!message(&Error::NoArticle).ends_with('。'));
     }
