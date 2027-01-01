@@ -316,8 +316,9 @@ fn only_marked_paragraphs_may_change() {
     let used = &rounds.reports[0];
     assert_eq!((used.path.clone(), used.platform.as_str(), used.version, used.marked, used.stale), (format!("rounds/{round}"), "cnki", 1, 2, 0));
     let text = checked.text();
-    assert_eq!(text.lines().nth(1), Some(format!("照 rounds/{round}（cnki，v1）查只改标出的段：标出 2 段。").as_str()), "{text}");
-    assert!(text.contains("1 处要看：没标出的改了 1。对照基准没有问题。") && text.contains(&format!("送检版第 {} 行", line(FIRST, "调度员"))), "{text}");
+    assert_eq!(text.lines().nth(2), Some(format!("照 rounds/{round}（cnki，v1）查只改标出的段：标出 2 段，没标出的改了 1 处。").as_str()), "{text}");
+    assert_eq!((checked.base.as_ref().unwrap().status, rounds.status), ("clean", "issues"));
+    assert!(text.contains(" 建）：没有问题。") && text.contains(&format!("送检版第 {} 行", line(FIRST, "调度员"))), "{text}");
     assert!(sort(&studio).unwrap().reminders.iter().any(|r| r.contains("报告没标出的有 1 处")));
 
     // 站主点头的只提醒

@@ -14,7 +14,7 @@ use crate::common::Tx;
 use crate::notes::{self, WriteGuard};
 use crate::{AppState, Studio};
 
-use super::bib_match::{Library, plain};
+use super::bib_match::{Hit, Library, Miss, plain};
 use super::layout::{self, Cited, REFERENCES};
 use super::{Problem, Rejected, ReportGuard, report_folder};
 
@@ -114,7 +114,7 @@ fn build(c: &Connection, cited: &Cited) -> Result<Made, String> {
     let mut used: HashMap<i64, &str> = HashMap::new();
     for (key, entry, _) in &cited.entries {
         match library.find(key, entry) {
-            Ok((id, notes)) => {
+            Ok(Hit { id, notes, .. }) => {
                 entries.push(bibtex::load(c, id)?.render(key));
                 if !notes.is_empty() {
                     made.notices.push(format!("{key}：{}。", notes.join("；")));
@@ -124,7 +124,7 @@ fn build(c: &Connection, cited: &Cited) -> Result<Made, String> {
                 }
                 made.matched.push(Matched { key: key.clone(), id });
             }
-            Err(reason) => {
+            Err(Miss { reason, .. }) => {
                 entries.push(bibtex::verbatim_entry(key, &plain(entry)));
                 made.unmatched.push(Unmatched { key: key.clone(), reason });
             }

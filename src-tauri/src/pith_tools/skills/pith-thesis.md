@@ -32,6 +32,7 @@ title: 写毕业论文
 ## 核对和排版
 
 - 有 `数据` 的先调 `pith_report_check`，照 `pith-empirical` 的「核对」处理。
+- 引用用 `pith_report_check` 查，`scope` 填 `cites`：缺著录的补进 `参考文献.md`；只说文献库里没有的是正常，不改键、不改稿、不补库；核不下来的列给站主认。
 - 调 `pith_report_typeset`，`folder` 填 `Reports/<报告名>`，`template` 填 `毕业论文` 或派生模板名。按退回的问题修改 Markdown 再排。不自己排版、不改原生模板或站主改过的 Word。
 - 送查重、送 AIGC 检测之前：降重照 `pith-dedup`，去 AI 腔照 `pith-deai`，两样都做时先降重。都先另存一份提交稿，只改提交稿，终稿不动。
 - 站主要照某校规范时，把原生模板复制到 Studio 的 `Projects/` 下，用 engine 的 Word 工具（如 `word_style`）改副本的样式和页面。用 `pith_report_templates` 的 `derive` 登记为 `毕业论文-<学校>`（`base: "毕业论文"`）。

@@ -13,8 +13,9 @@ use super::against;
 use super::base::{self, Opened};
 use super::data::DataScope;
 use super::layout::{self, OUTLINE, REFERENCES};
-use super::metrics::{self, Data, Filler, Masked};
+use super::metrics::{self, Data, Filler, Masked, Metrics};
 use super::numbers::{self, Finding};
+use super::word_state::{self, WordState};
 use super::{Names, Problem, Rejected, fork, newest, record, report_folder, round};
 
 /// 一次最多交回几条
@@ -27,9 +28,20 @@ const DRIFTED: usize = 8;
 #[derive(Debug, Serialize)]
 pub(crate) struct Checked {
     pub(crate) folder: String,
+    pub(crate) scope: &'static str,
+    /// 数字核了没有、核了多少
+    pub(crate) numbers: Numbers,
     /// 大纲里写的数据路径；没写、读不了是空
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) data: Option<String>,
+    /// 这份数据现在的 SHA-256
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sha256: Option<String>,
+    /// 大纲里写的「验收」对没对上；没有数据可对的是空
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) acceptance: Option<Acceptance>,
+    /// 最新的 Word 落没落后
+    pub(crate) word: WordState,
     /// 拿来比数据的那一版 Word
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<u64>,
@@ -56,6 +68,76 @@ pub(crate) struct Origin {
     /// `Reports/<名>`
     pub(crate) from: String,
     pub(crate) at: String,
+    /// `clean` 对照过没有要改的；`issues` 有
+    pub(crate) status: &'static str,
+}
+
+/// 大纲里的「验收」和现在的数据
+#[derive(Debug, Serialize)]
+pub(crate) struct Acceptance {
+    /// `match` 就是验收过的那份；`mismatch` 变过；`none` 没写；`invalid` 写法不对
+    pub(crate) status: &'static str,
+    /// 写着的那份的 SHA-256
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) expected: Option<String>,
+}
+
+pub(super) const NO_DATA: &str = "大纲.md 的头里没写「数据」，没有数据可对";
+const BAD_DATA: &str = "「数据」指的文件用不了";
+const PARTIAL: &str = "大纲或章节有问题，正文可能没读全";
+
+/// 正文的数字核得怎么样。没核和核过没问题是两回事
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Numbers {
+    /// `clean` 核过的没发现问题；`issues` 有要看的；`unchecked` 没核
+    pub(crate) status: &'static str,
+    /// 为什么没核
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<&'static str>,
+    /// 正文该看的数字：占位符加手写的，年份、编号这些不算
+    pub(crate) total: usize,
+    /// 占位符填的
+    pub(crate) filled: usize,
+    /// 手写、和某个指标比出了结果的
+    pub(crate) compared: usize,
+    /// 剩下没核的
+    pub(crate) unchecked: usize,
+}
+
+impl Numbers {
+    /// `data`：没有数据可对是 `Err`（为什么）；`wrong`：有数字上的问题
+    pub(super) fn new(data: Result<(), &'static str>, cover: layout::Covered, wrong: bool) -> Self {
+        let (total, filled, compared) = (cover.slots + cover.hand.written, cover.filled, cover.hand.compared);
+        let data = data.and(if !wrong && total > 0 && filled + compared == 0 { Err("没有一个数和数据对上过") } else { Ok(()) });
+        Self {
+            status: match data { Err(_) => "unchecked", Ok(()) if wrong => "issues", Ok(()) => "clean" },
+            reason: data.err(), total, filled, compared, unchecked: total - filled - compared,
+        }
+    }
+
+    /// 「正文 12 个数：……」
+    fn covered(&self) -> String {
+        if self.total == 0 {
+            return "正文里没有要核的数。".into();
+        }
+        let rest = match self.unchecked {
+            0 => String::new(),
+            n => format!("，没核 {n} 个，不算通过"),
+        };
+        format!("正文 {} 个数：占位符填的 {} 个，手写比过的 {} 个{rest}。", self.total, self.filled, self.compared)
+    }
+
+    /// 第一句。`found`：几处、各是什么
+    pub(crate) fn text(&self, found: &str) -> String {
+        let covered = self.covered();
+        let also = if found.is_empty() { String::new() } else { format!("另有 {found}。") };
+        match (self.status, self.reason) {
+            ("issues", _) => format!("数字有{}{found}。{covered}", if found.starts_with(|c: char| c.is_ascii_digit()) { " " } else { "" }),
+            ("unchecked", why) => format!("数字没核：{}。{covered}{also}", why.unwrap_or_default()),
+            _ if self.unchecked > 0 => format!("核到的数字没发现问题，但没核全。{covered}"),
+            _ => format!("数字核过，没发现问题。{covered}"),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -68,6 +150,8 @@ pub(crate) struct Rounds {
     pub(crate) marked: usize,
     /// 每家的报告
     pub(crate) reports: Vec<round::Used>,
+    /// `clean` 只改了标出的；`issues` 没标出的也动过
+    pub(crate) status: &'static str,
 }
 
 /// 只提醒、不算要改的：多出来的引用（终稿也该补）、多出来但终稿别处有的数和占位符、站主自己要改的没标出的段、
@@ -78,30 +162,42 @@ const REMINDERS: [&str; 4] = ["cite_added", "borrowed", "kept", MOVED];
 const UNMARKED: &str = "unmarked";
 /// 对照基准才有、要改的几种
 const AGAINST: [&str; 4] = ["lost", "extra", "paragraph", "frozen"];
+/// 数据在验收以后变过
+const UNACCEPTED: &str = "unaccepted";
+
+/// 数字上的问题：不是对照基准、送检版的，也不是只提醒的
+fn about_numbers(kind: &str) -> bool {
+    !AGAINST.contains(&kind) && !REMINDERS.contains(&kind) && kind != UNMARKED
+}
 
 impl Checked {
     /// 给模型看的字
     pub(crate) fn text(&self) -> String {
         let count = |kind: &str| self.counts.get(kind).copied().unwrap_or_default();
-        let clean = self.base.is_some() && AGAINST.iter().all(|kind| count(kind) == 0);
-        let mut out = self.base.as_ref().map(|base| format!("对照 {}，{} 建。\n", base.from, crate::text::local_day(&base.at))).unwrap_or_default();
+        // 「3 处要看：抄错 1、该绑没绑 2」；一处没有是空的
+        let listed = |kinds: &dyn Fn(&str) -> bool| {
+            let found: Vec<(&str, usize)> = self.counts.iter().filter(|(kind, _)| kinds(kind)).map(|(kind, n)| (*kind, *n)).collect();
+            let all: usize = found.iter().map(|(_, n)| n).sum();
+            let each: Vec<String> = found.iter().map(|(kind, n)| format!("{} {n}", numbers::kind_name(kind))).collect();
+            if all == 0 { String::new() } else { format!("{all} 处要看：{}", each.join("、")) }
+        };
+        let mut out = self.numbers.text(&listed(&about_numbers));
+        if let Some(base) = &self.base {
+            let found = listed(&|kind| AGAINST.contains(&kind));
+            let said = if found.is_empty() { "没有问题".into() } else { format!("有 {found}") };
+            out.push_str(&format!("\n对照 {}（{} 建）：{said}。", base.from, crate::text::local_day(&base.at)));
+        }
         if let Some(rounds) = &self.rounds {
             let reports: Vec<String> = rounds.reports.iter().map(|used| format!("{}（{}，v{}）", used.path, used.platform, used.version)).collect();
             let sent = if rounds.reports.iter().any(|used| used.path == rounds.path) { String::new() } else { format!("，和 {} 的送检版比", rounds.path) };
-            out.push_str(&format!("照 {}查只改标出的段{sent}：标出 {} 段。\n", reports.join("、"), rounds.marked));
+            let found = match count(UNMARKED) { 0 => "没标出的没有要改回去的".into(), n => format!("没标出的改了 {n} 处") };
+            out.push_str(&format!("\n照 {}查只改标出的段{sent}：标出 {} 段，{found}。", reports.join("、"), rounds.marked));
         }
-        out.push_str(&match self.total - REMINDERS.iter().map(|kind| count(kind)).sum::<usize>() {
-            0 if clean => "没有发现数字上的问题，对照基准也没有问题。".to_string(),
-            0 => "没有发现数字上的问题。".to_string(),
-            n => {
-                let counts: Vec<String> = self.counts.iter().filter(|(kind, _)| !REMINDERS.contains(kind))
-                    .map(|(kind, n)| format!("{} {n}", numbers::kind_name(kind))).collect();
-                format!("{n} 处要看：{}。{}", counts.join("、"), if clean { "对照基准没有问题。" } else { "" })
-            }
-        });
-        for kind in REMINDERS.into_iter().filter(|kind| count(kind) > 0) {
-            out.push_str(&format!("另有{} {} 处，只是提醒，不算错。", numbers::kind_name(kind), count(kind)));
+        let reminded: Vec<String> = REMINDERS.into_iter().filter(|kind| count(kind) > 0).map(|kind| format!("{} {} 处", numbers::kind_name(kind), count(kind))).collect();
+        if !reminded.is_empty() {
+            out.push_str(&format!("\n另有{}，只是提醒，不算错。", reminded.join("、")));
         }
+        out.push_str(&format!("\n{}", self.word.line()));
         for finding in &self.findings {
             let quote = if finding.excerpt.is_empty() { String::new() } else { format!("原文：{}", finding.excerpt) };
             out.push_str(&format!("\n- [{}] {}{}{quote}", numbers::kind_name(finding.kind), place(&finding.file, finding.line), finding.message));
@@ -259,6 +355,8 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
     let mut problems = Vec::new();
     let outline_md = layout::read_optional(&root, OUTLINE, "layout", &mut problems);
     let outline = layout::outline(&root, outline_md.as_deref(), &mut problems);
+    // 章没读全的，核到的没问题也不能说核过了
+    let mut partial = problems.iter().any(|problem| problem.kind == "layout");
     let data = outline.load_data(studio, scope, &mut problems);
     let refs = layout::read_optional(&root, REFERENCES, "cite", &mut problems);
     if let Some(refs) = &refs {
@@ -267,12 +365,17 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
     }
     take(&mut problems, &mut findings, &mut notices, OUTLINE, outline_md.as_deref().unwrap_or_default());
 
-    let names = data.ready().map(|loaded| numbers::Names::new(&loaded.metrics));
+    let acceptance = accepted(&outline, &data, outline_md.as_deref().unwrap_or_default(), &mut findings, &mut notices);
+
+    let blank = Metrics::new();
+    let names = numbers::Names::new(data.ready().map_or(&blank, |loaded| &loaded.metrics));
+    let mut hand = numbers::Cover::default();
     let mut filler = Filler::new(&data);
     let mut chapters = Vec::new();
     for (file, path) in outline.chapters() {
         let Ok(md) = fs::read_to_string(path) else {
             notices.push(format!("读不了 {file}，没核对。"));
+            partial = true;
             continue;
         };
         let masked = Masked::new(&md);
@@ -281,15 +384,12 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
         filler.scan(&masked, &events, file, &mut problems, &mut notices);
         layout::dropped(&masked, &events, file, &mut problems);
         take(&mut problems, &mut here, &mut notices, file, &md);
-        if let Some(names) = &names {
-            here.extend(numbers::check(&masked, &events, file, names));
-        }
+        let (found, cover) = numbers::check(&masked, &events, file, &names);
+        here.extend(found);
+        hand += cover;
         here.sort_by_key(|finding| finding.line);
         findings.extend(here);
         chapters.push((file.to_string(), md));
-    }
-    if matches!(data, Data::None) {
-        notices.push("大纲.md 的头里没写「数据」，没有数据可对。".into());
     }
     let version = outdated(&dir, name, &data, &mut findings, &mut notices);
     notices.extend(unread(&dir, name));
@@ -307,16 +407,20 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
             let found = against_base(&root, &now, &base, latest.as_ref().map(|latest| &latest.sent));
             // 对不上基准的在前；只提醒的在最后，列不下时先省它
             let (added, wrong): (Vec<_>, Vec<_>) = found.findings.into_iter().partition(|finding| REMINDERS.contains(&finding.kind));
-            rounds = latest.filter(|latest| !latest.used.is_empty()).map(|latest| Rounds { path: latest.path, version: latest.version, marked: latest.marked, reports: latest.used });
+            rounds = latest.filter(|latest| !latest.used.is_empty()).map(|latest| Rounds { path: latest.path, version: latest.version, marked: latest.marked, reports: latest.used,
+                // 站主点头留着的不算
+                status: if wrong.iter().any(|finding| finding.kind == UNMARKED) { "issues" } else { "clean" },
+            });
             if let Some(rounds) = &rounds && wrong.iter().any(|finding| finding.kind == UNMARKED) {
                 let place = &rounds.path;
                 notices.push(format!("没标出的照 {place}/sent/ 里的改回去；站主点头要改的，在 {place}/changes.json 里记一条 owner: true，行号用送检版的。"));
             }
+            let status = if wrong.iter().any(|finding| AGAINST.contains(&finding.kind)) { "issues" } else { "clean" };
             findings.splice(..0, wrong);
             findings.extend(added);
             notices.extend(found.notices);
             since_base(studio, &base, &data, &filler, &mut findings, &mut notices);
-            origin = Some(Origin { from: base.base.from, at: base.base.at });
+            origin = Some(Origin { from: base.base.from, at: base.base.at, status });
         }
     }
 
@@ -324,15 +428,50 @@ pub(crate) fn run(studio: &Studio, scope: &DataScope, folder: &str, offset: usiz
     for finding in &findings {
         *counts.entry(finding.kind).or_default() += 1;
     }
+    let ready = match &data { Data::Ready(_) => Ok(()), Data::None => Err(NO_DATA), Data::Bad => Err(BAD_DATA) };
+    let cover = layout::Covered { slots: filler.slots, filled: filler.filled, hand };
+    let wrong = counts.keys().any(|kind| about_numbers(kind));
+    let numbers = Numbers::new(ready.and(if partial && !wrong { Err(PARTIAL) } else { Ok(()) }), cover, wrong);
     let total = findings.len();
     let offset = offset.min(total);
     let mut out = Checked {
-        folder: format!("Reports/{name}"),
+        folder: format!("Reports/{name}"), scope: "numbers", numbers,
         data: data.ready().map(|loaded| loaded.path.clone()),
+        sha256: data.ready().map(|loaded| loaded.sha256.clone()),
+        acceptance, word: word_state::compare(studio, scope, name, &dir),
         version, base: origin, rounds, total, offset, next_offset: None, truncated: false, counts, findings: findings.split_off(offset), notices,
     };
     out.cut(MOST);
     Ok(out)
+}
+
+/// 大纲里的「验收」和现在的数据对一下；变过的算一处问题。没有数据可对是 `None`
+fn accepted(outline: &layout::Outline, data: &Data, outline_md: &str, findings: &mut Vec<Finding>, notices: &mut Vec<String>) -> Option<Acceptance> {
+    let Some(now) = data.ready() else {
+        if let Some((line, _)) = &outline.accepted {
+            notices.push(format!("{}写了「验收」，可没有读得了的数据，没对。", place(OUTLINE, *line)));
+        }
+        return None;
+    };
+    let (status, expected) = match &outline.accepted {
+        None => {
+            notices.push("没有验收记录：大纲.md 的头里没写「验收」，说不准数据是不是站主验收过的那份。".into());
+            ("none", None)
+        }
+        // 写法的问题已经列出
+        Some((_, None)) => ("invalid", None),
+        Some((line, Some(expected))) => match outline.unaccepted(data) {
+            None => ("match", Some(expected.clone())),
+            Some(message) => {
+                let excerpt = outline_md.lines().nth(line.wrapping_sub(1)).map(numbers::clip).unwrap_or_default();
+                findings.push(Finding {
+                    kind: UNACCEPTED, file: OUTLINE.into(), line: *line, excerpt, message, key: None, expect: Some(now.sha256.clone()), write: None,
+                });
+                ("mismatch", Some(expected.clone()))
+            }
+        },
+    };
+    Some(Acceptance { status, expected })
 }
 
 /// 排版那边的问题换成核对结果；和数字无关的（缺章、标题跳级）只说一声

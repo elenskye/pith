@@ -311,7 +311,8 @@ fn check_compares_with_the_base_and_writes_nothing() {
     assert_eq!(tree(&studio.root), whole, "核对不写任何文件");
     assert!(lock.is_file());
     assert_eq!(found.base.as_ref().unwrap().from, "Reports/抽样报告");
-    assert!(found.text().ends_with(" 建。\n没有发现数字上的问题，对照基准也没有问题。"), "{}", found.text());
+    assert!(found.text().starts_with("数字核过，没发现问题。") && found.text().contains(" 建）：没有问题。"), "{}", found.text());
+    assert_eq!(found.base.as_ref().unwrap().status, "clean");
     // 终稿自己的核对照旧
     let own = check(&studio, NAME);
     assert!(own.base.is_none() && !own.text().contains("基准"), "{}", own.text());
@@ -365,7 +366,7 @@ fn a_tampered_base_is_never_compared() {
         swap(bad.as_bytes());
         let found = check(&studio, SUB);
         assert!(found.base.is_none() && found.notices.iter().any(|n| n.contains("基准") && n.contains("没法对照")), "{file}：{:?}", found.notices);
-        assert!(!found.text().contains("对照基准也没有问题"));
+        assert!(!found.text().contains("对照 Reports/"));
         assert!(log_undo(&tmp, &studio, &out.log_id).unwrap_err().contains("base.json"));
         swap(&good);
     }
@@ -381,18 +382,21 @@ fn check_text_keeps_added_citations_apart() {
             *counts.entry(*kind).or_default() += 1;
         }
         check::Checked {
-            folder: SUB.into(), data: None, version: None, base: Some(check::Origin { from: NAME.into(), at: String::new() }), rounds: None,
+            folder: SUB.into(), scope: "numbers", data: None, sha256: None, acceptance: None, word: Default::default(), version: None,
+            numbers: check::Numbers::new(Ok(()), Default::default(), kinds.contains(&"unbound")),
+            base: Some(check::Origin { from: NAME.into(), at: String::new(), status: "clean" }), rounds: None,
             total: kinds.len(), offset: 0, next_offset: None, truncated: false, counts, findings: kinds.iter().map(|kind| finding(kind)).collect(), notices: Vec::new(),
         }
     };
-    let after_head = |text: String| text.split_once('\n').unwrap().1.to_string();
-    let only = after_head(checked(&["cite_added"]).text());
-    assert!(only.starts_with("没有发现数字上的问题，对照基准也没有问题。另有多出的引用 1 处，只是提醒，不算错。\n- [多出的引用] 01.md:3："), "{only}");
+    let only = checked(&["cite_added"]).text();
+    assert!(only.starts_with("数字核过，没发现问题。") && only.contains(" 建）：没有问题。\n另有多出的引用 1 处，只是提醒，不算错。\n"), "{only}");
+    assert!(only.contains("\n- [多出的引用] 01.md:3："), "{only}");
     let mut mixed = checked(&["lost", "frozen", "unbound", "cite_added", "cite_added"]);
-    assert!(after_head(mixed.text()).starts_with("3 处要看：不该改的改了 1、少了 1、该绑没绑 1。另有多出的引用 2 处"), "{}", mixed.text());
+    let text = mixed.text();
+    assert!(text.starts_with("数字有 1 处要看：该绑没绑 1。") && text.contains("建）：有 2 处要看：不该改的改了 1、少了 1。\n另有多出的引用 2 处"), "{text}");
     mixed.halve();
     assert!(mixed.findings.iter().all(|f| f.kind != "cite_added"));
-    assert!(after_head(checked(&["unbound"]).text()).starts_with("1 处要看：该绑没绑 1。对照基准没有问题。\n"));
+    assert!(checked(&["unbound"]).text().contains(" 建）：没有问题。\n"));
     for kind in ["lost", "extra", "cite_added", "paragraph", "frozen"] {
         assert!(!numbers::kind_name(kind).is_empty());
     }
@@ -662,7 +666,7 @@ fn typeset_lists_numbers_that_moved_since_the_base() {
     assert!(all.len() == 7 && all[0].contains("「k1」从「1」变成「1.5」") && all[6].contains("「k7」从「7」变成「7.5」"), "{all:?}");
     assert!(found.notices.iter().any(|n| n.contains("数据文件和建提交稿时的不一样") && n.contains("7 个") && !n.contains("没变")), "{:?}", found.notices);
     // 只是提醒，不算要改的
-    assert!(found.text().contains("没有发现数字上的问题") && found.text().contains("数据变过 7 处"), "{}", found.text());
+    assert!(found.text().contains("没发现问题") && found.text().contains("数据变过 7 处"), "{}", found.text());
     // 用到的键没了、成了模拟数据：不能说没变
     put(&file, metrics(0.0, 1.0).replace(r#""k1": {"value": 1}, "#, "").replace(r#""k2": {"value": 2}"#, r#""k2": {"value": 2, "simulated": true}"#));
     let found = check(&studio, SUB);
@@ -675,18 +679,18 @@ fn typeset_lists_numbers_that_moved_since_the_base() {
 }
 
 #[test]
-fn check_says_what_it_compares_with_first() {
+fn check_says_what_it_compares_with_on_its_own_line() {
     let (tmp, studio, dir) = full("fork-check-head");
     go(&tmp, &studio, NAME).unwrap();
-    let head = |text: String| text.lines().next().unwrap().to_string();
+    let head = |text: String| text.lines().nth(1).unwrap().to_string();
     let found = check(&studio, SUB);
     let day = crate::text::local_day(&found.base.as_ref().unwrap().at);
-    assert_eq!(head(found.text()), format!("对照 Reports/抽样报告，{day} 建。"));
+    assert_eq!(head(found.text()), format!("对照 Reports/抽样报告（{day} 建）：没有问题。"));
     assert!(!check(&studio, NAME).text().contains("对照"));
     // 终稿改了名：照基准比，说一声
     fs::rename(&dir, dir.with_file_name("改了名")).unwrap();
     let found = check(&studio, SUB);
-    assert_eq!(head(found.text()), format!("对照 Reports/抽样报告，{day} 建。"));
+    assert_eq!(head(found.text()), format!("对照 Reports/抽样报告（{day} 建）：没有问题。"));
     assert!(found.notices.iter().any(|n| n.contains("不在了")));
 }
 

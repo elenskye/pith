@@ -88,8 +88,23 @@ pub(super) struct Library {
     items: Vec<Item>,
 }
 
-/// 用哪一条，和要提醒的；或者为什么对不上
-type Found = Result<(i64, Vec<String>), String>;
+/// 对上的一条
+pub(super) struct Hit {
+    pub(super) id: i64,
+    /// 凭什么对上的：`DOI` 或 `题名`
+    pub(super) by: &'static str,
+    /// 要提醒的
+    pub(super) notes: Vec<String>,
+}
+
+/// 没对上
+pub(super) struct Miss {
+    pub(super) reason: String,
+    /// 像的那几条；库里一条像的都没有是空的
+    pub(super) candidates: Vec<i64>,
+}
+
+type Found = Result<Hit, Miss>;
 
 /// 作者题名都说得通的一条
 struct Fit {
@@ -132,7 +147,7 @@ impl Library {
             let best = judged.iter().min_by_key(|(at, agrees)| (agrees.as_ref().map_or(usize::MAX, Vec::len), rows[*at].trashed, !by_key.contains(at)));
             match best {
                 Some((at, Ok(notes))) => return Ok(self.used(&reference, &by_key, *at, "DOI", notes.clone())),
-                Some((at, Err(()))) => return Err(format!("著录的 DOI 是《{}》的，题名、作者却对不上。", self.items[*at].title)),
+                Some((at, Err(()))) => return Err(self.miss(&[*at], format!("著录的 DOI 是《{}》的，题名、作者却对不上。", self.items[*at].title))),
                 None => {}
             }
         }
@@ -177,15 +192,77 @@ impl Library {
                 notes.extend(doi.map(|_| "库里这条没有 DOI".into()));
                 return Ok(self.used(&reference, &by_key, *at, "题名", notes));
             }
-            many => return Err(format!("库里有 {} 条题名相同（编号 {}），分不出是哪条。", many.len(), ids(many))),
+            many => return Err(self.miss(&many.iter().map(|f| f.now).collect::<Vec<_>>(), format!("库里有 {} 条题名相同（编号 {}），分不出是哪条。", many.len(), ids(many)))),
         }
         if let Some(found) = self.loosely(&reference, &by_key, doi.is_some()) {
             return found;
         }
         if let Some(at) = by_key.iter().find(|at| reference.slipped(&self.items[**at], &rows[**at])) {
-            return Err(format!("题名和库里的《{}》差一两个字，核对一下。", self.items[*at].title));
+            return Err(self.miss(&[*at], format!("题名和库里的《{}》差一两个字，核对一下。", self.items[*at].title)));
         }
-        Err(by_key.first().map_or("文献库里没有。".into(), |at| format!("键对上的是《{}》，和著录不是同一篇，库里也没有别的对得上。", self.items[*at].title)))
+        Err(by_key.first().map_or_else(|| self.miss(&[], "文献库里没有。".into()), |at| {
+            self.miss(&[*at], format!("键对上的是《{}》，和著录不是同一篇，库里也没有别的对得上。", self.items[*at].title))
+        }))
+    }
+
+    /// `at`：像的那几条，并掉的算留下的那条
+    fn miss(&self, at: &[usize], reason: String) -> Miss {
+        Miss { reason, candidates: at.iter().map(|at| self.keys.rows[self.keys.standing(*at)].id).collect() }
+    }
+
+    pub(super) fn title(&self, id: i64) -> &str {
+        self.keys.rows.iter().position(|r| r.id == id).map_or("", |at| &self.items[at].title)
+    }
+
+    /// 键没指着谁、[`Library::find`] 说没有的，再看库里有没有像的：题名整个对上、作者或 DOI 或类型对不上的，
+    /// 同一作者同一年、题名差一两个字或只差副题的。只给引用体检用，一条都不算对上
+    pub(super) fn similar(&self, entry: &str) -> Option<Miss> {
+        const MOST: usize = 5;
+        let rows = &self.keys.rows;
+        let reference = Reference::new(&plain(entry));
+        let (doi, said) = (doi_in(entry), words(&reference.raw));
+        let mut found: Vec<(usize, String)> = Vec::new();
+        for at in 0..rows.len() {
+            let now = self.keys.standing(at);
+            if rows[now].trashed || !long_enough(&self.items[at].norm) || found.iter().any(|(seen, _)| *seen == now) {
+                continue;
+            }
+            found.extend(self.resembles(&reference, doi.as_deref(), &said, at, now).map(|why| (now, why)));
+            if found.len() == MOST {
+                break;
+            }
+        }
+        let at: Vec<usize> = found.iter().map(|(now, _)| *now).collect();
+        match found.as_slice() {
+            [] => None,
+            [(_, why)] => Some(self.miss(&at, why.clone())),
+            [(_, why), ..] => Some(self.miss(&at, format!("库里有几条像的，都核不下来。头一条：{why}"))),
+        }
+    }
+
+    fn resembles(&self, reference: &Reference, doi: Option<&str>, said: &[String], at: usize, now: usize) -> Option<String> {
+        let (item, row) = (&self.items[at], &self.keys.rows[at]);
+        let dated = reference.has_year(row) || reference.has_year(&self.keys.rows[now]);
+        let whole = reference.text.contains(&item.norm)
+            && reference.places(&item.norm).any(|(from, to)| reference.ends(from, to) && reference.signed(item, (from, to)) && reference.led(from));
+        if whole {
+            let same = reference.credits(item, row).is_some_and(|(credit, _)| credit == Credit::Same);
+            return match same {
+                true if doi.is_some() && [at, now].iter().any(|at| self.keys.rows[*at].doi.as_deref().is_some_and(|own| Some(own) != doi)) => Some("DOI"),
+                true => Some("文献类型"),
+                false => dated.then_some("作者"),
+            }.map(|what| format!("题名和库里的《{}》一样，{what}对不上。", item.title));
+        }
+        // 先看年份和第一作者的姓，省得每条都去编作者的式子
+        let author = || row.first_author().and_then(|name| name.family.as_deref().or(name.literal.as_deref())).map(words)
+            .is_some_and(|family| !family.is_empty() && family.iter().all(|w| said.iter().any(|s| s.contains(w.as_str()))));
+        // 差一两个字的、只写了主题名的，题名切三段总有一段原样在：先拿这个筛，不然同一作者同一年的每条都要细比
+        let near = || {
+            let letters: Vec<char> = item.norm.chars().collect();
+            letters.chunks(letters.len().div_ceil(3)).any(|part| reference.text.contains(part.iter().collect::<String>().trim()))
+        };
+        (dated && near() && author() && (reference.slipped(item, row) || reference.shortened(&item.norm, row)))
+            .then(|| format!("作者、年份和库里的《{}》一样，题名不完全一样。", item.title))
     }
 
     /// DOI 相同的这条，题名、作者也说得通吗：交回要提醒的；明显是另一篇是 `Err`
@@ -203,7 +280,7 @@ impl Library {
     }
 
     /// 定了用 `at`（并掉的换成留下的那条），把站主该知道的写出来
-    fn used(&self, reference: &Reference, by_key: &[usize], at: usize, by: &str, mut notes: Vec<String>) -> (i64, Vec<String>) {
+    fn used(&self, reference: &Reference, by_key: &[usize], at: usize, by: &'static str, mut notes: Vec<String>) -> Hit {
         let now = self.keys.standing(at);
         let (row, title) = (&self.keys.rows[now], &self.items[now].title);
         if now != at {
@@ -217,7 +294,7 @@ impl Library {
         if row.trashed {
             notes.push("条目在回收站里".into());
         }
-        (row.id, notes)
+        Hit { id: row.id, by, notes }
     }
 }
 
@@ -369,7 +446,19 @@ impl Reference {
 
     /// 第 `from` 个词前面只有一段（署名）：有两段的，前一篇的题名多半夹在中间
     fn one_part(&self, from: usize) -> bool {
+        self.unbroken(&self.tokens[..from].iter().filter(|t| !t.aside).collect::<Vec<_>>())
+    }
+
+    /// 同上，署名后面可以再跟年份；前面什么都没写的也算
+    fn led(&self, from: usize) -> bool {
         let before: Vec<&Token> = self.tokens[..from].iter().filter(|t| !t.aside).collect();
+        self.unbroken(match before.split_last() {
+            Some((last, rest)) if last.raw.len() == 4 && self.raw[last.raw.clone()].bytes().all(|b| b.is_ascii_digit()) => rest,
+            _ => &before,
+        })
+    }
+
+    fn unbroken(&self, before: &[&Token]) -> bool {
         before.windows(2).all(|w| {
             let gap = &self.raw[w[0].raw.end..w[1].raw.start];
             !gap.contains(['。', ':', '《', '"', '“', '?', '!', '(']) && (!gap.contains('.') || gap.contains([',', ';', '&']) || w[1].raw.len() == 1)

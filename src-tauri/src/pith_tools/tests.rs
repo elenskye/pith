@@ -587,7 +587,7 @@ fn report_round_tool_opens_one_and_check_reads_it() {
     let out = call("pith_report_check", &json!({"folder": sub}), &ctx).unwrap();
     fits("pith_report_check", &out.data);
     assert_eq!(out.data["rounds"], json!({
-        "path": "rounds/2026-05-13-cnki-1", "version": 1, "marked": 1,
+        "path": "rounds/2026-05-13-cnki-1", "version": 1, "marked": 1, "status": "issues",
         "reports": [{"path": "rounds/2026-05-13-cnki-1", "platform": "cnki", "version": 1, "marked": 1, "stale": 0}],
     }));
     assert_eq!(out.data["counts"], json!({"unmarked": 1}), "{}", out.text);
@@ -681,6 +681,46 @@ fn report_readback_tool_handles_edited_locked_and_continuation() {
     // 读回后再次排版放行，出 v2
     let v2 = call("pith_report_typeset", &json!({"folder":"抽样报告", "template":"测试模板"}), &ctx).unwrap();
     assert_eq!(v2.data["version"], 2);
+}
+
+#[test]
+fn report_write_says_when_the_word_falls_behind_and_check_finds_citations() {
+    let (_dir, state) = fixture("pith-report-word", Mode::Off);
+    let dir = crate::reports::tests::example_report(&state.studio());
+    let ctx = context(&state);
+    let write = |markdown: &str, rev: Option<&str>| {
+        let mut args = json!({"folder": "Reports/抽样报告", "file": "01.md", "markdown": markdown, "model": "gpt-6.2-sol"});
+        if let Some(rev) = rev {
+            args["rev"] = json!(rev);
+        }
+        call("pith_report_write", &args, &ctx).unwrap()
+    };
+    let rev = crate::notes::form::rev(&fs::read_to_string(dir.join("01.md")).unwrap());
+    // 没排过不用说
+    let out = write("# 抽样\n\n第二稿。\n", Some(&rev));
+    assert!(out.data["word"]["state"] == "none" && !out.text.contains("Word"), "{}", out.text);
+    call("pith_report_typeset", &json!({"folder": "抽样报告", "template": "测试模板"}), &ctx).unwrap();
+    let out = write("# 抽样\n\n第三稿 [@a]，访谈 37 人。\n", out.data["rev"].as_str());
+    assert!(out.data["word"]["state"] == "behind" && out.text.contains("最新的 Word v1 落后于现在的稿子：改了 01.md。"), "{}", out.text);
+
+    let valid = |name: &str, data: &serde_json::Value| {
+        let mut result = spec(name).unwrap().clone();
+        result.params = result.result_schema.clone();
+        result.prepare_args(data).unwrap();
+    };
+    valid("pith_report_write", &out.data);
+    let cites = call("pith_report_check", &json!({"folder": "抽样报告", "scope": "cites"}), &ctx).unwrap();
+    assert!(cites.data["counts"]["missing"] == 1 && cites.data["word"]["state"] == "behind", "{}", cites.text);
+    valid("pith_report_check", &cites.data);
+    let numbers = call("pith_report_check", &json!({"folder": "抽样报告"}), &ctx).unwrap();
+    assert!(numbers.data["scope"] == "numbers" && numbers.data["numbers"]["status"] == "unchecked", "{}", numbers.text);
+    valid("pith_report_check", &numbers.data);
+    fs::write(dir.join("参考文献.md"), "[@a] 著录甲\n").unwrap();
+    let typeset = call("pith_report_typeset", &json!({"folder": "抽样报告", "template": "测试模板"}), &ctx).unwrap();
+    assert!(typeset.text.contains("数字没核：") && typeset.data["numbers"]["total"] == 1, "{}", typeset.text);
+    valid("pith_report_typeset", &typeset.data);
+    let read = call("pith_report_readback", &json!({"folder": "抽样报告"}), &ctx).unwrap();
+    assert!(read.text.starts_with("读回的 v2 就是现在的 Markdown 排的。"), "{}", read.text);
 }
 
 #[test]

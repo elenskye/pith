@@ -15,11 +15,29 @@
     },
     "required": ["folder", "file", "markdown", "model"]
   },
-  "result": "写入文件的 Studio 相对路径和新的 rev。",
+  "result": "写入文件的 Studio 相对路径、新的 rev；word 是最新的 Word 落没落后于稿子，落后了改完要重排。",
   "result_schema": {
     "type": "object",
-    "properties": { "path": { "type": "string" }, "rev": { "type": "string" } },
-    "required": ["path", "rev"]
+    "properties": {
+      "path": { "type": "string" },
+      "rev": { "type": "string" },
+      "word": {
+        "type": "object",
+        "properties": {
+          "state": { "type": "string", "enum": ["none", "current", "behind", "unknown"] },
+          "version": { "type": "integer" },
+          "file": { "type": "string" },
+          "changed": { "type": "array", "items": { "type": "string" } },
+          "added": { "type": "array", "items": { "type": "string" } },
+          "removed": { "type": "array", "items": { "type": "string" } },
+          "data_changed": { "type": "boolean" },
+          "values_changed": { "type": "integer" },
+          "why": { "type": "string" }
+        },
+        "required": ["state", "changed", "added", "removed", "data_changed", "values_changed"]
+      }
+    },
+    "required": ["path", "rev", "word"]
   },
   "errors": [
     { "kind": "invalid_args", "message": "报告路径不合规。", "hint": "请填写 Reports/<报告名> 和 .md 文件名；子文件夹里只能改大纲.md 已经链到的章，或提交稿已开轮次的记录 rounds/<轮次>/<名字>.md。", "retry": true },

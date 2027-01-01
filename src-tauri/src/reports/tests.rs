@@ -1681,7 +1681,7 @@ fn reports_gate_waits_for_twenty_one_changes_and_remembers_file_sha() {
     assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
     while let Some(after) = out.data["next"].as_array().unwrap().first().cloned() {
         let args = readback::ReadbackArgs { limit: Some(20), after: Some(after), ..Default::default() };
-        assert!(readback::read(&studio, NAME, &args, &Cancel::default(), || false).is_err());
+        assert!(readback::read(&studio, &DataScope::studio_only(&studio), NAME, &args, &Cancel::default(), || false).is_err());
         assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
         out = readback::run(&studio, NAME, &args, &Cancel::new()).unwrap();
     }

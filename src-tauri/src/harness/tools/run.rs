@@ -347,6 +347,10 @@ fn pith_step(name: &str, input: &Value, data: &Value) -> (&'static str, String) 
         "pith_deck_readback" => ("read", format!("读回了 {}", s("deck"))),
         "pith_deck_style" => ("read", "看了演示样式".into()),
         "pith_read" => ("read", format!("读了 {}", short(&s("target"), 40))),
+        "pith_report_check" if data["scope"] == "cites" => ("read", match data["counts"]["missing"].as_u64().unwrap_or_default() {
+            0 => format!("查了 {} 的引用", short(&s("folder"), 30)),
+            missing => format!("查了 {} 的引用：缺 {missing} 条著录", short(&s("folder"), 30)),
+        }),
         "pith_report_check" => ("read", match data["total"].as_u64().unwrap_or_default() {
             0 => format!("核对了 {} 的数字", short(&s("folder"), 30)),
             total => format!("核对了 {} 的数字：{total} 处", short(&s("folder"), 30)),

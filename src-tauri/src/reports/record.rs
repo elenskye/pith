@@ -67,6 +67,9 @@ pub(super) struct VersionRecord {
     /// 排这一版时用的数据；大纲没写「数据」的和 3.7.0 以前的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) data: Option<DataRecord>,
+    /// 排这一版时用的图：稿子里写的路径 → SHA-256。3.7.3 以前的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pictures: Option<BTreeMap<String, String>>,
     /// 这次排版那条 Studio 日志的编号，撤销时对一下。3.7.0 以前的、从留底补出来的、另存的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) log: Option<String>,
@@ -389,7 +392,7 @@ impl VersionRecord {
             fingerprint: fingerprint(pristine, cancel)?,
             template: String::new(), base: None, base_version: None,
             chapters: BTreeMap::new(), order: Vec::new(), chapter_ranges: Vec::new(), typeset_at: String::new(),
-            read_back: None, reading: None, pristine_from: None, data: None, log: None,
+            read_back: None, reading: None, pristine_from: None, data: None, pictures: None, log: None,
         })
     }
 }

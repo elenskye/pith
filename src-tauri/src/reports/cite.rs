@@ -31,6 +31,21 @@ pub(super) fn keys(source: &str) -> Option<Vec<(&str, Option<&str>)>> {
     }).collect()
 }
 
+/// 一处引用，键在参考文献.md 里没有
+#[derive(Debug)]
+pub(super) struct Absent {
+    pub(super) key: String,
+    pub(super) file: String,
+    pub(super) line: usize,
+}
+
+impl Absent {
+    /// 这条问题说的就是它
+    pub(super) fn is(&self, problem: &Problem) -> bool {
+        problem.file == self.file && problem.line == self.line && problem.message.ends_with(&format!("引用「{}」。", self.key))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Bibliography<'a> {
     pub(super) entries: Vec<(&'a str, &'a str)>,
@@ -38,6 +53,8 @@ pub(super) struct Bibliography<'a> {
     cited: usize,
     pub(super) count: usize,
     missing: bool,
+    /// 正文引了、没有著录的
+    pub(super) absent: Vec<Absent>,
 }
 
 impl<'a> Bibliography<'a> {
@@ -132,6 +149,7 @@ impl<'a> Bibliography<'a> {
                         format!("参考文献里找不到引用「{key}」。")
                     };
                     problems.push(Problem::new(file, line, "cite", message));
+                    self.absent.push(Absent { key: key.into(), file: file.into(), line });
                 }
             }
             self.count += 1;

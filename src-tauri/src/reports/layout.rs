@@ -17,9 +17,9 @@ use crate::notes::markdown::{split_head, yaml};
 use crate::Studio;
 
 use super::Problem;
-use super::cite::Bibliography;
+use super::cite::{Absent, Bibliography};
 use super::data::DataScope;
-use super::metrics::{self, Data, Filler, Fill, Loaded, Masked};
+use super::metrics::{self, Data, Filler, Fill, Loaded, Masked, Metrics};
 use super::numbers::{self, Seg};
 use super::record::DataRecord;
 use zotero_import::util::sha256_hex;
@@ -49,8 +49,20 @@ pub(super) struct Manuscript {
     pub(super) terms: Vec<String>,
     /// 手写的数字里要核对的（写了「数据」才查）
     pub(super) numbers: Vec<numbers::Finding>,
+    /// 正文的数字核了多少
+    pub(super) cover: Covered,
+    /// 数据在验收以后变过：要说的话
+    pub(super) unaccepted: Option<String>,
     /// 公式里的占位符（也在 `warnings` 里）
     pub(super) reminders: Vec<String>,
+}
+
+/// 正文的数字：占位符几处、填了几处，手写的几个、比过几个
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Covered {
+    pub(super) slots: usize,
+    pub(super) filled: usize,
+    pub(super) hand: numbers::Cover,
 }
 
 /// 各章照大纲的先后，空的也在；不含参考文献
@@ -68,6 +80,8 @@ pub(super) struct Outline {
     data: Option<(usize, Option<String>)>,
     /// 头里的「术语」：改提交稿时不许丢的词
     pub(super) terms: Vec<String>,
+    /// 头里的「验收」：（行号, 验收过的那份数据的 SHA-256）。写法不对的已经列进问题，只留行号
+    pub(super) accepted: Option<(usize, Option<String>)>,
 }
 
 impl Outline {
@@ -76,6 +90,13 @@ impl Outline {
             Section::Chapter(file, path) => Some((file.as_str(), path.as_path())),
             _ => None,
         })
+    }
+
+    /// 写了「验收」、数据又不是验收过的那份：要说的话
+    pub(super) fn unaccepted(&self, data: &Data) -> Option<String> {
+        let (_, Some(accepted)) = self.accepted.as_ref()? else { return None };
+        let now = data.ready().filter(|loaded| loaded.sha256 != *accepted)?;
+        Some(format!("数据 {} 在验收以后变过：重新核对，站主重新验收后把「验收」改成现在的 {}。", now.path, now.sha256))
     }
 
     /// 读「数据」指的那份，只读这一次。问题进 `problems`
@@ -220,7 +241,7 @@ fn md_path(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
-fn local_path(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
+pub(super) fn local_path(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
     let path = Path::new(rel);
     if rel.is_empty() || rel.contains(['\\', '\0']) || rel.split('/').next().is_some_and(|first| first.contains(':'))
         || path.components().any(|seg| !matches!(seg, Component::CurDir | Component::Normal(_)))
@@ -273,6 +294,8 @@ fn natural_order(a: &str, b: &str) -> Ordering {
 const DATA: &str = "数据";
 /// 降重、改文风时不许丢的词，同样是配置
 const TERMS: &str = "术语";
+/// 站主验收过的那份数据的 SHA-256，同样是配置
+const ACCEPTED: &str = "验收";
 
 /// 「术语」：一列词，或用顿号、逗号、分号隔开的一行字。不是词的交回 `None`
 fn terms(value: &Yaml) -> Option<Vec<String>> {
@@ -294,6 +317,7 @@ fn terms(value: &Yaml) -> Option<Vec<String>> {
 pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> Outline {
     let mut data = None;
     let mut protected = Vec::new();
+    let mut accepted = None;
     let mut fields = BTreeMap::new();
     let mut format_notes = Vec::new();
     let mut sections = Vec::new();
@@ -320,6 +344,24 @@ pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>
                                         data = Some((line, None));
                                     }
                                 }
+                                continue;
+                            }
+                            if key == ACCEPTED {
+                                let line = line_of(ACCEPTED);
+                                let said = match value {
+                                    Yaml::Null => continue,
+                                    Yaml::String(s) | Yaml::Real(s) => s.trim().to_lowercase(),
+                                    _ => String::new(),
+                                };
+                                if said.is_empty() && matches!(value, Yaml::String(_)) {
+                                    continue;
+                                }
+                                let whole = said.len() == 64 && said.bytes().all(|b| b.is_ascii_hexdigit());
+                                if !whole {
+                                    problems.push(Problem::new(OUTLINE, line, "data",
+                                        "「验收」要写数据文件完整的 SHA-256：64 位十六进制，不加别的字。pith_report_check 交回的 sha256 就是。"));
+                                }
+                                accepted = Some((line, whole.then_some(said)));
                                 continue;
                             }
                             if key == TERMS {
@@ -404,7 +446,7 @@ pub(super) fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>
     if !references {
         sections.push(Section::References);
     }
-    Outline { fields, format_notes, sections, data, terms: protected }
+    Outline { fields, format_notes, sections, data, terms: protected, accepted }
 }
 
 fn toc_item(events: &[(Event<'_>, Range<usize>)]) -> bool {
@@ -459,8 +501,10 @@ pub(super) fn manuscript(
     let outline = outline(root, outline_md.as_deref(), problems);
     let data = outline.load_data(studio, scope, problems);
     let mut filler = Filler::new(&data);
-    let names = data.ready().map(|loaded| numbers::Names::new(&loaded.metrics));
-    let mut hand_written = Vec::new();
+    let blank = Metrics::new();
+    let names = numbers::Names::new(data.ready().map_or(&blank, |loaded| &loaded.metrics));
+    let unaccepted = outline.unaccepted(&data);
+    let (mut hand_written, mut hand) = (Vec::new(), numbers::Cover::default());
     let mut reminders = Vec::new();
     let Outline { mut fields, format_notes, sections, terms, .. } = outline;
     let title = fields.get("title").filter(|s| !s.trim().is_empty())
@@ -493,9 +537,9 @@ pub(super) fn manuscript(
                     let masked = Masked::new(&md);
                     let events = events(&masked.text);
                     let fills = filler.scan(&masked, &events, &file, problems, &mut reminders);
-                    if let Some(names) = &names {
-                        hand_written.extend(numbers::check(&masked, &events, &file, names));
-                    }
+                    let (found, cover) = numbers::check(&masked, &events, &file, &names);
+                    hand_written.extend(found);
+                    hand += cover;
                     let (blocks, notes) = chapter(&masked, &events, &fills, &file, root, &mut bib, Some(media), sup, lang, problems);
                     warnings.extend(notes.into_iter().map(|note| format!("{file}：{note}")));
                     section_blocks.push((Some(file.clone()), blocks));
@@ -517,6 +561,7 @@ pub(super) fn manuscript(
     } else if !references.is_empty() {
         section_blocks.push((Some(REFERENCES.into()), references));
     }
+    let cover = Covered { slots: filler.slots, filled: filler.filled, hand };
     let used = filler.used;
     warnings.extend(reminders.iter().cloned());
     let (data, data_bytes) = match data {
@@ -525,7 +570,7 @@ pub(super) fn manuscript(
     };
     Manuscript {
         sections: section_blocks, title, fields, format_notes, chapter_hashes, outline: outline_md, references: refs_md, texts,
-        citations, notices, warnings, data, data_bytes, terms, numbers: hand_written, reminders,
+        citations, notices, warnings, data, data_bytes, terms, numbers: hand_written, cover, unaccepted, reminders,
     }
 }
 
@@ -538,6 +583,11 @@ pub(super) struct Cited {
 }
 
 pub(super) fn citations(root: &Path, problems: &mut Vec<Problem>) -> Cited {
+    cited(root, problems).0
+}
+
+/// 同 [`citations`]，连同正文引了、没有著录的各处（也在 `problems` 里）
+pub(super) fn cited(root: &Path, problems: &mut Vec<Problem>) -> (Cited, Vec<Absent>) {
     let outline_md = read_optional(root, OUTLINE, "layout", problems);
     let outline = outline(root, outline_md.as_deref(), problems);
     let refs_md = read_optional(root, REFERENCES, "cite", problems);
@@ -556,11 +606,12 @@ pub(super) fn citations(root: &Path, problems: &mut Vec<Problem>) -> Cited {
     problems.retain(|p| matches!(p.kind, "cite" | "layout"));
     let refs = refs_md.as_deref().unwrap_or_default();
     let line = |key: &str| refs.find(&format!("[@{key}]")).map_or(0, |at| line_at(refs, at));
+    let absent = std::mem::take(&mut bib.absent);
     let (cited, unused) = bib.split();
-    Cited {
+    (Cited {
         entries: cited.into_iter().map(|(key, entry)| (key.into(), entry.into(), line(key))).collect(),
         unused: unused.into_iter().map(Into::into).collect(),
-    }
+    }, absent)
 }
 
 /// 一段文字里要换掉的：引用换成编号，占位符填值。按位置排好，互不重叠
@@ -837,6 +888,15 @@ fn unmask(blocks: &mut [Block], masked: &Masked<'_>) {
             _ => {}
         }
     }
+}
+
+/// 一章里插的图，路径是 [`picture`] 存进 `media` 的那种写法
+pub(super) fn pictures(md: &str) -> Vec<String> {
+    let masked = Masked::new(md);
+    events(&masked.text).into_iter().filter_map(|(event, _)| match event {
+        Event::Start(Tag::Image { dest_url, .. }) => Some(percent_decode(&masked.restore(&dest_url, false).unwrap_or_else(|| dest_url.to_string()))),
+        _ => None,
+    }).collect()
 }
 
 fn picture(root: &Path, dest: &str, caption: &str, media: &mut BTreeMap<String, Vec<u8>>) -> Result<Block, &'static str> {

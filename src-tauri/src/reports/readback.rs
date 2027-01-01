@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 
 use crate::Studio;
 
+use super::data::DataScope;
 use super::record::{self, ChapterRange};
-use super::{Names, Rejected, report_folder, select_version};
+use super::{Names, Rejected, report_folder, select_version, word_state};
 
 #[derive(Debug, Default)]
 pub(crate) struct ReadbackArgs {
@@ -116,11 +117,11 @@ fn paragraph_anchors(original: &[u8], user: &[u8]) -> Result<Vec<(usize, usize)>
 
 #[cfg(test)]
 pub(crate) fn run(studio: &Studio, folder: &str, args: &ReadbackArgs, cancel: &Cancel) -> Result<ReadbackOut, Rejected> {
-    read(studio, folder, args, cancel, || !cancel.is_cancelled())
+    read(studio, &DataScope::studio_only(studio), folder, args, cancel, || !cancel.is_cancelled())
 }
 
 pub(crate) fn read(
-    studio: &Studio, folder: &str, args: &ReadbackArgs, cancel: &Cancel, deliver: impl FnOnce() -> bool,
+    studio: &Studio, scope: &DataScope, folder: &str, args: &ReadbackArgs, cancel: &Cancel, deliver: impl FnOnce() -> bool,
 ) -> Result<ReadbackOut, Rejected> {
     report_folder(studio, folder, false)?;
     let _guard = super::ReportGuard::take(studio)?;
@@ -291,6 +292,9 @@ pub(crate) fn read(
             let _ = write!(text, "\n- {label} → {chapter}");
         }
     }
+    let word = word_state::compare(studio, scope, name, &dir);
+    text = format!("{}\n{text}", word.read_back(version));
+    out.data["word"] = json!(word);
     if !crate::harness::clear::fits(&text) {
         return Err(Rejected::Refused(crate::decks::readback::TOO_LONG.into()));
     }

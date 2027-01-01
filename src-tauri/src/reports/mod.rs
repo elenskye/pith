@@ -5,6 +5,7 @@ mod bib_match;
 pub(crate) mod bibtex;
 pub(crate) mod check;
 mod cite;
+pub(crate) mod cites;
 pub(crate) mod data;
 pub(crate) mod fork;
 mod layout;
@@ -15,6 +16,7 @@ mod record;
 pub(crate) mod round;
 mod style_notes;
 pub(crate) mod templates;
+pub(crate) mod word_state;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
@@ -25,6 +27,8 @@ mod tests_bibtex;
 mod tests_bibtex_match;
 #[cfg(test)]
 mod tests_bibtex_refs;
+#[cfg(test)]
+mod tests_check;
 #[cfg(test)]
 mod tests_fork;
 #[cfg(test)]
@@ -60,6 +64,8 @@ pub(crate) struct Typeset {
     pub(crate) citations: usize,
     pub(crate) notices: Vec<String>,
     pub(crate) warnings: Vec<String>,
+    /// 正文的数字核了没有
+    pub(crate) numbers: check::Numbers,
     /// `notices`、`warnings` 里和数据有关的几条，另写进给模型看的字
     #[serde(skip)]
     pub(crate) reminders: Vec<String>,
@@ -315,7 +321,7 @@ fn typeset_inner(
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
     let layout::Manuscript {
         sections, title, fields, format_notes, chapter_hashes, outline, references, texts,
-        citations, mut notices, mut warnings, data, numbers, mut reminders, ..
+        citations, mut notices, mut warnings, data, numbers, cover, unaccepted, mut reminders, ..
     } = layout::manuscript(studio, scope, &root, &base::title(&dir, name), &props, &mut options.media, &mut problems);
     let mut doc = Doc::default();
     if options.lang == engine_word::lang::Lang::En {
@@ -450,6 +456,7 @@ fn typeset_inner(
     let version = record::next_version(&dir, name, &record)?;
     let filename = format!("{name}-v{version}.docx");
     let log_id = crate::common::new_uid().map_err(Rejected::Failed)?;
+    let status = check::Numbers::new(if data.is_some() { Ok(()) } else { Err(check::NO_DATA) }, cover, !numbers.is_empty() || unaccepted.is_some());
     let entry = record::VersionRecord {
         version,
         file: filename.clone(),
@@ -466,9 +473,10 @@ fn typeset_inner(
         reading: None,
         pristine_from: None,
         data,
+        pictures: Some(options.media.iter().map(|(src, bytes)| (src.clone(), zotero_import::util::sha256_hex(bytes))).collect()),
         log: Some(log_id.clone()),
     };
-    let unbound = check::reminders(&numbers);
+    let unbound: Vec<String> = unaccepted.into_iter().chain(check::reminders(&numbers)).collect();
     notices.extend(unbound.iter().cloned());
     reminders.extend(unbound);
     notices.extend(against.iter().cloned());
@@ -484,6 +492,7 @@ fn typeset_inner(
         citations,
         notices,
         warnings,
+        numbers: status,
         reminders,
         log_id,
     };

@@ -6,9 +6,11 @@ use crate::reports::{self, Rejected, readback::ReadbackArgs};
 pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = args["folder"].as_str().unwrap();
     let file = args["file"].as_str().unwrap();
+    let studio = ctx.state.studio();
+    let scope = reports::data::DataScope::load(ctx.state, ctx.origin)?;
     let (path, log_id) = reports::write(
         &ctx.state.paths.root,
-        &ctx.state.studio(),
+        &studio,
         folder,
         file,
         args["markdown"].as_str().unwrap(),
@@ -23,18 +25,32 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         _ => Failure::Failed("写不了报告稿件。".into()),
     })?;
     let rev = crate::notes::form::rev(args["markdown"].as_str().unwrap());
-    Ok(Out { text: format!("已存 `{path}` · rev `{rev}`。"), data: json!({"path": path, "rev": rev}) }.with_log(ctx, log_id))
+    let word = reports::word_state::of(&studio, &scope, folder);
+    let mut text = format!("已存 `{path}` · rev `{rev}`。");
+    if let Some(line) = word.after_write() {
+        text.push_str(&format!("\n{line}"));
+    }
+    Ok(Out { text, data: json!({"path": path, "rev": rev, "word": word}) }.with_log(ctx, log_id))
 }
 
 pub(super) fn check(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
     let scope = reports::data::DataScope::load(ctx.state, ctx.origin)?;
-    let mut checked = reports::check::run(&studio, &scope, args["folder"].as_str().unwrap_or_default(), args["offset"].as_u64().unwrap_or(0) as usize).map_err(|error| match error {
+    let (folder, offset) = (args["folder"].as_str().unwrap_or_default(), args["offset"].as_u64().unwrap_or(0) as usize);
+    let failed = |error| match error {
         Rejected::Invalid => Failure::Invalid("报告文件夹不合规".into()),
         Rejected::Missing => Failure::Missing,
         Rejected::Failed(message) => Failure::Failed(message),
         _ => Failure::Failed("核对出错。".into()),
-    })?;
+    };
+    if args["scope"] == "cites" {
+        let mut cites = reports::cites::run(ctx.state, &scope, folder, offset).map_err(failed)?;
+        while !crate::harness::clear::fits(&cites.text()) && cites.cites.len() > 1 {
+            cites.halve();
+        }
+        return Ok(Out { text: cites.text(), data: json!(cites) });
+    }
+    let mut checked = reports::check::run(&studio, &scope, folder, offset).map_err(failed)?;
     // 放不进这次对话的单份上限：少列几条
     while !crate::harness::clear::fits(&checked.text()) && checked.findings.len() > 1 {
         checked.halve();
@@ -64,6 +80,9 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         })?;
     // 记不下日志（撤不了）的已在报告锁里撤回、报了失败
     let mut text = format!("已排版，存为 {}。", result.path);
+    if result.numbers.total > 0 {
+        text.push_str(&format!("\n{}", result.numbers.text("要看的，列在下面")));
+    }
     for line in &result.reminders {
         text.push_str(&format!("\n- {line}"));
     }
@@ -159,9 +178,11 @@ pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
         after: args.get("after").filter(|v| !v.is_null()).cloned(),
     };
+    // 登记过的项目先从库里取出来：拿着报告锁时不碰库
+    let scope = reports::data::DataScope::load(ctx.state, ctx.origin)?;
     // 放不进这次对话的单份上限：每节少列几条再读（引擎默认每节 300 条）
     let out = loop {
-        match crate::net::linked(ctx.cancel(), |cancel| reports::readback::read(&ctx.state.studio(), folder, &req, cancel, || ctx.deliver_readback())) {
+        match crate::net::linked(ctx.cancel(), |cancel| reports::readback::read(&ctx.state.studio(), &scope, folder, &req, cancel, || ctx.deliver_readback())) {
             Err(Rejected::Refused(m)) if m == crate::decks::readback::TOO_LONG && req.limit.unwrap_or(300) > 1 => req.limit = Some(req.limit.unwrap_or(300) / 2),
             other => break other,
         }

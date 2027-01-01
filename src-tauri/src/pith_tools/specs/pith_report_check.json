@@ -1,28 +1,63 @@
 {
   "name": "pith_report_check",
   "title": "核对报告",
-  "summary": "核对报告里的数字、提交稿和基准",
-  "description": "报告写好、排版前后，或 metrics.json 重算过，核对稿件和最新 Word 里的数字；提交稿改完，再对照建它时的基准。只读，不改任何文件。",
-  "details": "拿大纲.md 头里「数据」指的 metrics.json 对各章 Markdown，查四样：占位符 {{m:键}}、{{m:键|值}} 的问题；手写的数字（该绑没绑：和某个键对得上却没写占位符；抄错：说的是某个指标、值对不上；张冠李戴：值是甲的、说的是乙）；用了模拟数据的键；最新一版 Word 填的数和现在的数据不一样。全由程序算，不调模型。说的是哪个指标，靠 metrics.json 里的 label、aliases 认，写全了才认得出。宁可少报：年份、引用号、图表和章节编号、代码、公式、引用块不查，没报不等于都对。该绑没绑的照 write 换成占位符；抄错、张冠李戴的先回去看数据和脚本再改。大纲没写「数据」时只说没有数据可对。提交稿（pith_report_fork 建的）另查：引用、占位符、公式、手写数字、术语少了多了，段落对不上，标题、表格、代码、图、参考文献这些不该改的改了；这几样都要改回来。多出的引用只是提醒，终稿也该补。开过送检轮次（pith_report_round）、有标出清单的，再和送检版比：每家取最近一轮，拿其中版号最大的送检版当底，早一版的报告标出的段在它上面一字没变才算标出；表格一行一行看。报告没标出的段动过的要改回来，changes.json 里记了 owner: true 的只提醒；标出的段里多出来、终稿别处有的数和占位符只提醒。终稿、数据后来改过会说，仍拿基准比。最新一版 Word 站主改过没读回的也说一声。",
+  "summary": "核对报告里的数字、引用、提交稿",
+  "description": "报告写好、排版前后，或 metrics.json 重算过，核对稿件和最新 Word 里的数字，提交稿再对照建它时的基准；scope 填 cites 查引用缺不缺著录、在不在文献库。只读，不改任何文件。",
+  "details": "默认核数字：拿大纲.md 头里「数据」指的 metrics.json 对各章 Markdown，查四样：占位符 {{m:键}}、{{m:键|值}} 的问题；手写的数字（该绑没绑：和某个键对得上却没写占位符；抄错：说的是某个指标、值对不上；张冠李戴：值是甲的、说的是乙）；用了模拟数据的键；最新一版 Word 填的数和现在的数据不一样。说的是哪个指标，靠 metrics.json 里的 label、aliases 认，写全了才认得出。宁可少报：年份、引用号、图表和章节编号、代码、公式、引用块不查，没报不等于都对。该绑没绑的照 write 换成占位符；抄错、张冠李戴的先回去看数据和脚本再改。numbers.status 分 clean（核到的没问题）、issues、unchecked（没写「数据」、数据读不了、一个都没对上），unchecked 大于 0 就是没核全，别说成通过。大纲的头里可写「验收」：站主验收过的那份数据的 SHA-256（结果里的 sha256），数据后来变了就报。提交稿（pith_report_fork 建的）另查：引用、占位符、公式、手写数字、术语少了多了，段落对不上，标题、表格、代码、图、参考文献这些不该改的改了；这几样都要改回来。多出的引用只是提醒，终稿也该补。开过送检轮次（pith_report_round）、有标出清单的，再和送检版比：每家取最近一轮，拿其中版号最大的送检版当底，早一版的报告标出的段在它上面一字没变才算标出；表格一行一行看。报告没标出的段动过的要改回来，changes.json 里记了 owner: true 的只提醒；标出的段里多出来、终稿别处有的数和占位符只提醒。终稿、数据后来改过会说，仍拿基准比。最新一版 Word 站主改过没读回的也说一声。scope 填 cites 只查引用：missing 是正文引了、参考文献.md 没有的，要补；report 是文献库里没有、报告自己写了著录的，正常，不等于缺引用，不要据此改键、改稿或补库；uncertain 是有像的但核不下来；library 是对上的。两种都说最新的 Word 落没落后于稿子（word）。",
   "params": {
     "type": "object",
     "properties": {
       "folder": { "type": "string", "description": "报告名或 Reports/<报告名>" },
-      "offset": { "type": "integer", "minimum": 0, "default": 0, "description": "跳过前几处；一次列不完时填上次交回的 next_offset" }
+      "scope": { "type": "string", "enum": ["numbers", "cites"], "default": "numbers", "description": "numbers 核数字和提交稿；cites 只查引用" },
+      "offset": { "type": "integer", "minimum": 0, "default": 0, "description": "跳过前几条；一次列不完时填上次交回的 next_offset" }
     },
     "required": ["folder"]
   },
-  "result": "一共几处、每种几处，逐条的种类、文件、行号、原文、说明，能对上的给键（key）、现在的写法（expect）、该写的占位符（write）；一次最多列 100 条，还有的给 next_offset。提交稿另给 base：来自哪份、什么时候建的；照送检轮次查了的给 rounds：比的是哪一轮的送检版（path、version）、标出几段，reports 是每家报告的轮次、平台、送的第几版、标出几段、几段后来改过不再算（stale）。",
+  "result": "numbers 是核得怎么样、核了多少，word 是最新的 Word 落没落后。核数字的给一共几处、每种几处，逐条的种类、文件、行号、原文、说明，能对上的给键（key）、现在的写法（expect）、该写的占位符（write）；一次最多列 100 条，还有的给 next_offset。提交稿另给 base：来自哪份、什么时候建的；照送检轮次查了的给 rounds：比的是哪一轮的送检版（path、version）、标出几段，reports 是每家报告的轮次、平台、送的第几版、标出几段、几段后来改过不再算（stale）。查引用的给 cites：每条的类（class）、键、条目号（id）和凭什么对上的（by）、提醒或原因（notes）、候选、位置，一次最多 200 条。",
   "result_schema": {
     "type": "object",
     "properties": {
       "folder": { "type": "string" },
+      "scope": { "type": "string", "enum": ["numbers", "cites"] },
+      "numbers": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["clean", "issues", "unchecked"] },
+          "reason": { "type": "string" },
+          "total": { "type": "integer" },
+          "filled": { "type": "integer" },
+          "compared": { "type": "integer" },
+          "unchecked": { "type": "integer" }
+        },
+        "required": ["status", "total", "filled", "compared", "unchecked"]
+      },
       "data": { "type": "string" },
+      "sha256": { "type": "string" },
+      "acceptance": {
+        "type": "object",
+        "properties": { "status": { "type": "string", "enum": ["match", "mismatch", "none", "invalid"] }, "expected": { "type": "string" } },
+        "required": ["status"]
+      },
+      "word": {
+        "type": "object",
+        "properties": {
+          "state": { "type": "string", "enum": ["none", "current", "behind", "unknown"] },
+          "version": { "type": "integer" },
+          "file": { "type": "string" },
+          "changed": { "type": "array", "items": { "type": "string" } },
+          "added": { "type": "array", "items": { "type": "string" } },
+          "removed": { "type": "array", "items": { "type": "string" } },
+          "data_changed": { "type": "boolean" },
+          "values_changed": { "type": "integer" },
+          "why": { "type": "string" }
+        },
+        "required": ["state", "changed", "added", "removed", "data_changed", "values_changed"]
+      },
       "version": { "type": "integer" },
       "base": {
         "type": "object",
-        "properties": { "from": { "type": "string" }, "at": { "type": "string" } },
-        "required": ["from", "at"]
+        "properties": { "from": { "type": "string" }, "at": { "type": "string" }, "status": { "type": "string", "enum": ["clean", "issues"] } },
+        "required": ["from", "at", "status"]
       },
       "rounds": {
         "type": "object",
@@ -30,6 +65,7 @@
           "path": { "type": "string" },
           "version": { "type": "integer" },
           "marked": { "type": "integer" },
+          "status": { "type": "string", "enum": ["clean", "issues"] },
           "reports": {
             "type": "array",
             "items": {
@@ -39,7 +75,7 @@
             }
           }
         },
-        "required": ["path", "version", "marked", "reports"]
+        "required": ["path", "version", "marked", "reports", "status"]
       },
       "total": { "type": "integer" },
       "offset": { "type": "integer" },
@@ -51,7 +87,7 @@
         "items": {
           "type": "object",
           "properties": {
-            "kind": { "type": "string", "enum": ["placeholder", "simulated", "data", "unbound", "miscopied", "swapped", "outdated", "lost", "extra", "paragraph", "frozen", "unmarked", "cite_added", "borrowed", "kept", "moved"] },
+            "kind": { "type": "string", "enum": ["placeholder", "simulated", "data", "unbound", "miscopied", "swapped", "outdated", "unaccepted", "lost", "extra", "paragraph", "frozen", "unmarked", "cite_added", "borrowed", "kept", "moved"] },
             "file": { "type": "string" },
             "line": { "type": "integer" },
             "excerpt": { "type": "string" },
@@ -63,9 +99,32 @@
           "required": ["kind", "file", "line", "excerpt", "message"]
         }
       },
-      "notices": { "type": "array", "items": { "type": "string" } }
+      "notices": { "type": "array", "items": { "type": "string" } },
+      "cited": { "type": "integer" },
+      "cites": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "class": { "type": "string", "enum": ["missing", "problem", "uncertain", "library", "report", "unused"] },
+            "key": { "type": "string" },
+            "id": { "type": "integer" },
+            "by": { "type": "string" },
+            "notes": { "type": "array", "items": { "type": "string" } },
+            "candidates": {
+              "type": "array",
+              "items": { "type": "object", "properties": { "id": { "type": "integer" }, "title": { "type": "string" } }, "required": ["id", "title"] }
+            },
+            "places": {
+              "type": "array",
+              "items": { "type": "object", "properties": { "file": { "type": "string" }, "line": { "type": "integer" } }, "required": ["file", "line"] }
+            }
+          },
+          "required": ["class"]
+        }
+      }
     },
-    "required": ["folder", "total", "offset", "truncated", "counts", "findings", "notices"]
+    "required": ["folder", "scope", "word", "total", "offset", "truncated", "counts"]
   },
   "errors": [
     { "kind": "invalid_args", "message": "工具参数不合规。", "hint": "请核对报告文件夹名。", "retry": true },
@@ -79,6 +138,10 @@
     {
       "args": { "folder": "Reports/抽样报告" },
       "expect": { "data": { "folder": "Reports/抽样报告", "total": 0 }, "contains": "没有数据可对" }
+    },
+    {
+      "args": { "folder": "Reports/抽样报告", "scope": "cites" },
+      "expect": { "data": { "folder": "Reports/抽样报告", "scope": "cites", "cited": 0 }, "contains": "正文里没有引用" }
     },
     {
       "args": { "folder": "没有的报告" },

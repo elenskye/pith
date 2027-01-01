@@ -84,6 +84,7 @@ pub(crate) fn kind_name(kind: &str) -> &'static str {
         "extra" => "多了",
         "cite_added" => "多出的引用",
         "moved" => "数据变过",
+        "unaccepted" => "验收后变过",
         "paragraph" => "段落对不上",
         "frozen" => "不该改的改了",
         "unmarked" => "没标出的改了",
@@ -711,19 +712,32 @@ impl Tally {
     }
 }
 
+/// 手写的数字核了多少。年份和跳过不查的（编号、日期、代码……）不算
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Cover {
+    pub(super) written: usize,
+    /// 和某个指标比出了结果的：有结论的，和写着 `p < 0.05`、实际的 p 值也说得通的
+    pub(super) compared: usize,
+}
+
+impl std::ops::AddAssign for Cover {
+    fn add_assign(&mut self, other: Self) {
+        self.written += other.written;
+        self.compared += other.compared;
+    }
+}
+
 struct Checker<'a, 'b> {
     names: &'a Names<'a>,
     md: &'b Masked<'b>,
     file: &'b str,
     out: Vec<(usize, Finding)>,
+    cover: Cover,
 }
 
-/// 一章里要核对的数字，按出现的先后
-pub(super) fn check(md: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], file: &str, names: &Names<'_>) -> Vec<Finding> {
-    if names.entries.is_empty() {
-        return Vec::new();
-    }
-    let mut checker = Checker { names, md, file, out: Vec::new() };
+/// 一章里要核对的数字，按出现的先后，和核了多少。没有数据的拿空的 `names` 来，只数有几个
+pub(super) fn check(md: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], file: &str, names: &Names<'_>) -> (Vec<Finding>, Cover) {
+    let mut checker = Checker { names, md, file, out: Vec::new(), cover: Cover::default() };
     for part in parts(&md.text, events) {
         match part {
             Part::Text(seg) => checker.text(&seg),
@@ -731,7 +745,7 @@ pub(super) fn check(md: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], file:
         }
     }
     checker.out.sort_by_key(|(at, _)| *at);
-    checker.out.into_iter().map(|(_, finding)| finding).collect()
+    (checker.out.into_iter().map(|(_, finding)| finding).collect(), checker.cover)
 }
 
 fn sentences(text: &str) -> Vec<Range<usize>> {
@@ -827,9 +841,9 @@ impl Checker<'_, '_> {
                     clip_at(self.md.raw(range.clone()), seg.source(n.range.start) - range.start)
                 };
                 let verdict = self.judge(n, subject.as_ref(), &named, &settled, cited, dated, true);
-                if let Some(finding) = verdict.map(|v| self.finding(v, n, seg, excerpt())) {
-                    self.out.push(finding);
-                }
+                let found = verdict.map(|v| self.finding(v, n, seg, excerpt()));
+                self.count(n, subject.as_ref(), found.is_some());
+                self.out.extend(found);
             }
         }
     }
@@ -942,13 +956,26 @@ impl Checker<'_, '_> {
             let subject = (i == 0 && !ids.is_empty()).then(|| Said { ids: ids.clone(), simple: simple && (rivals == 0 || !self.names.agreeing(n).is_empty()), clean: true });
             // 另一头还有限定、又是同一组的指标（系数和标准误）：不说张冠李戴
             let kin = !simple && self.names.agreeing(n).iter().any(|&a| ids.iter().any(|&b| parent(&self.names.metric(a).key) == parent(&self.names.metric(b).key)));
-            if let Some(verdict) = self.judge(n, subject.as_ref(), &named, &settled, cited, false, kin) {
+            let verdict = self.judge(n, subject.as_ref(), &named, &settled, cited, false, kin);
+            self.count(n, subject.as_ref(), verdict.is_some());
+            if let Some(verdict) = verdict {
                 let raw = self.md.raw(self.span(cell, 0..cell.text.len())).trim();
                 let place: Vec<&str> = [side, top].into_iter().filter(|s| !s.is_empty()).collect();
                 found.push(self.finding(verdict, n, cell, clip(&format!("{}：{raw}", place.join(" · ")))));
             }
         }
         self.out.extend(found);
+    }
+
+    fn count(&mut self, n: &Number, said: Option<&Said>, judged: bool) {
+        self.cover.written += usize::from(judged || !n.year);
+        // 「p < 0.05」和那个指标的 p 值说得通：比过了，只是没什么要说
+        let holds = || n.p && n.op != '=' && said.is_some_and(|said| said.ids.len() == 1 && said.ids.iter().all(|&id| {
+            let metric = self.names.metric(id);
+            let order = metric.value.cmp_abs(&n.value.shift(n.scale));
+            metric.format == Format::P && (order == if n.op == '<' { Ordering::Less } else { Ordering::Greater } || !n.strict && order == Ordering::Equal)
+        }));
+        self.cover.compared += usize::from(judged || holds());
     }
 
     /// 结论：（种类, 是谁, 张冠李戴时值是谁的）。`strict`：名字和数之间有别的字就不说张冠李戴
@@ -1126,7 +1153,7 @@ mod tests {
     fn look(md: &str) -> Vec<Finding> {
         let metrics = parse(DATA.as_bytes()).unwrap();
         let masked = Masked::new(md);
-        check(&masked, &events(&masked.text), "01.md", &Names::new(&metrics))
+        check(&masked, &events(&masked.text), "01.md", &Names::new(&metrics)).0
     }
 
     /// `种类 键 写法`
@@ -1296,7 +1323,8 @@ mod tests {
             }
             let count = md.lines().count();
             let masked = Masked::new(&md);
-            let found = check(&masked, &events(&masked.text), "01.md", &names);
+            let (found, cover) = check(&masked, &events(&masked.text), "01.md", &names);
+            assert!(found.len() <= cover.compared && cover.compared <= cover.written, "{md}");
             assert!(found.iter().all(|f| f.line >= 1 && f.line <= count), "{md}");
         }
     }

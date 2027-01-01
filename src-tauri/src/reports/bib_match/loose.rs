@@ -28,8 +28,8 @@ impl Library {
                 notes.extend(doi.then(|| "库里这条没有 DOI".into()));
                 Some(Ok(self.used(reference, by_key, *at, "题名", notes)))
             }
-            many => Some(Err(format!("库里有 {} 条题名相同、作者写法相近（编号 {}），分不出是哪条。", many.len(),
-                many.iter().map(|f| rows[f.1].id.to_string()).collect::<Vec<_>>().join("、")))),
+            many => Some(Err(self.miss(&many.iter().map(|f| f.1).collect::<Vec<_>>(), format!("库里有 {} 条题名相同、作者写法相近（编号 {}），分不出是哪条。", many.len(),
+                many.iter().map(|f| rows[f.1].id.to_string()).collect::<Vec<_>>().join("、"))))),
         }
     }
 }

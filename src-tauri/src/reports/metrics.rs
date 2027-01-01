@@ -493,6 +493,9 @@ pub(super) struct Filler<'a> {
     pub(super) used: BTreeMap<String, String>,
     /// 同上，填不了的 → 为什么（键没了、是模拟数据）
     pub(super) lost: BTreeMap<String, &'static str>,
+    /// 正文里该填的占位符几处（写错、没写完的也算），填上了几处
+    pub(super) slots: usize,
+    pub(super) filled: usize,
 }
 
 /// 相邻的文字事件合成一段：花括号、方括号可能单独成事件
@@ -527,7 +530,7 @@ pub(super) fn escaped(md: &str, at: usize) -> bool {
 
 impl<'a> Filler<'a> {
     pub(super) fn new(data: &'a Data) -> Self {
-        Self { data, used: BTreeMap::new(), lost: BTreeMap::new() }
+        Self { data, used: BTreeMap::new(), lost: BTreeMap::new(), slots: 0, filled: 0 }
     }
 
     /// 一章里要填的几处，按位置排好。问题带行号进 `problems`；公式里的只提醒
@@ -545,6 +548,7 @@ impl<'a> Filler<'a> {
             let hits: Vec<_> = LIKE.find_iter(text).map(|m| m.range()).collect();
             for at in START.find_iter(text).map(|m| m.start()) {
                 if !hits.iter().any(|hit| hit.start == at) && !escaped(&md.text, run.start + at) {
+                    self.slots += 1;
                     problems.push(Problem::new(file, line_at(&md.text, run.start + at), "placeholder",
                         "占位符没写完：写成 {{m:键}} 或 {{m:键|值}}，写在一行里。"));
                 }
@@ -556,10 +560,12 @@ impl<'a> Filler<'a> {
                     fills.push(Fill { range, text: raw.into(), escaped: true });
                     continue;
                 }
+                self.slots += 1;
                 let line = line_at(&md.text, range.start);
                 if cites.iter().any(|cite| cite.start < hit.start && hit.end <= cite.end) {
                     problems.push(Problem::new(file, line, "placeholder", format!("引用里不能写占位符：{raw}。")));
                 } else if let Some(text) = self.value(raw, file, line, problems) {
+                    self.filled += 1;
                     fills.push(Fill { range, text, escaped: false });
                 }
             }
