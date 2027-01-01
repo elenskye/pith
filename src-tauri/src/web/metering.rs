@@ -82,14 +82,17 @@ pub(crate) enum CallError {
     Offline(String),
     /// 网页抓到了，没读到正文
     NoArticle(String),
+    /// 网页里找字时取到的是 PDF
     Pdf(String),
+    /// 网页里找字时取到的是别的文件
+    File(String),
     Other(String),
 }
 
 impl CallError {
     pub(crate) fn message(self) -> String {
         match self {
-            Self::Budget(m) | Self::Denied(m) | Self::Offline(m) | Self::NoArticle(m) | Self::Pdf(m) | Self::Other(m) => m,
+            Self::Budget(m) | Self::Denied(m) | Self::Offline(m) | Self::NoArticle(m) | Self::Pdf(m) | Self::File(m) | Self::Other(m) => m,
             Self::Ask(usd) => format!("这一次最多约 ${usd:.3}，要站主先同意，没有调用。"),
         }
     }
@@ -233,6 +236,7 @@ pub(crate) fn call_gated(
             match e.kind.as_str() {
                 _ if later => CallError::Offline(said),
                 "not_web" if name == "web_find" && e.message == engine_web::Error::NotWeb(engine_web::Binary::Pdf).to_string() => CallError::Pdf(said),
+                "not_web" if name == "web_find" => CallError::File(said),
                 "no_article" | "render_failed" => CallError::NoArticle(said),
                 _ => CallError::Other(said),
             }
@@ -266,7 +270,7 @@ fn pass_gate(web: &Web, gate: Gate, what: &str, usd: f64, why: &str, cancel: &At
 }
 
 /// 网站不让程序读的页怎么补：站主自己打开、原样存下来，走入库那条路，不绕过网站
-pub(super) const BY_HAND: &str = "请站主在浏览器里打开，存成 HTML 或 PDF，原样放进 Studio 的 Sources/<主题>/，Pith 会自动读成带 P 编号的段落，再用 pith_search 找，kinds 填 source。论文用 pith_library_add 的 file 挂原件。不要拿搜索摘要当正文，也不要换办法绕过网站";
+pub(super) const BY_HAND: &str = "请站主在浏览器里打开，存成 HTML 或 PDF，原样放进 Studio 的 Sources/<主题>/，Pith 会自动读成带 P 编号的段落，再用 pith_search 找，kinds 填 source。论文用 pith_library_add，在 records 那一条里写 file 挂原件。不要拿搜索摘要当正文，也不要换办法绕过网站";
 
 fn said_with_key_err(name: &str, args: &Value, e: &ToolError, key_err: Option<String>) -> String {
     match key_err {
@@ -311,7 +315,7 @@ fn next_step(name: &str, args: &Value, e: &ToolError) -> String {
             "no_article" | "render_failed" => format!("渲染了也没读到正文，可能要登录。{BY_HAND}"),
             "no_heading" => "under 写网页里的小标题，可以只写最后一级；先不带 under 找，或用 pith_web_fetch 看有哪些小标题".into(),
             "file_too_large" => format!("文件太大，不要分段下载。{BY_HAND}"),
-            "not_web" if find => "这是文件，不是网页；先用 pith_web_fetch 取同一个网址，读得了的再回来找".into(),
+            "not_web" if find => "pith_web_find 只在网页和带文字的 PDF 里找。这份文件用 pith_web_fetch 取同一个网址来读，长的用 from 接着读；读过的也可以用 pith_search 找，kinds 填 source".into(),
             _ => String::new(),
         };
         if !own.is_empty() {
@@ -366,7 +370,7 @@ mod tests {
             ("robots_disallowed", "这个网站的 robots.txt 不让程序读这个网址（Disallow: /）。", "写明不让程序读"),
         ] {
             let said = fetch(kind, message);
-            assert!(said.starts_with(message) && said.contains(why) && said.contains("Sources/<主题>/") && said.contains("pith_search") && said.contains("搜索摘要"), "{said}");
+            assert!(said.starts_with(message) && said.contains(why) && said.contains("Sources/<主题>/") && said.contains("pith_search") && said.contains("搜索摘要") && said.contains("在 records 那一条里写 file"), "{said}");
         }
         for (kind, message) in [("http_status", "网站回了 HTTP 404。"), ("http_status", "网站回了 HTTP 503。"), ("robots_disallowed", "这个网站的 robots.txt 暂时取不到（HTTP 503），照规矩先不读。")] {
             let said = fetch(kind, message);

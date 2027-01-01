@@ -138,6 +138,11 @@ impl Web {
         self.search_numbers.is_some()
     }
 
+    /// 工具交给模型的这些字里的网址，这段对话里算出现过
+    pub(crate) fn saw(&self, text: &str) {
+        self.seen.add_text(text);
+    }
+
     /// 串行弹花钱确认卡（同一回内多个并发调用依次等，不互相覆盖）
     /// 要站主确认却没有地方问（MCP）：没调用的那一句
     fn denied(&self, what: &str, why: &str) -> CallError {
@@ -182,6 +187,16 @@ fn seen_for(conversation: Option<&str>) -> Arc<SeenUrls> {
     all.entry(uid.to_string()).or_insert_with(|| Arc::new(SeenUrls::new())).clone()
 }
 
+/// 这一次调用交回的字里，网址算出现过：联网的几件，和照 W 编号读存着的网页（读 P 编号的不算）
+fn gives_urls(tool: &str, input: &Value) -> bool {
+    use crate::kb::cite::Handle;
+    match tool {
+        "pith_web_search" | "pith_web_fetch" | "pith_web_find" | "pith_web_paper" | "pith_web_citations" | "pith_web_paper_pdf" | "pith_web_crawl" | "pith_web_map" | "web_search" | "web_fetch" | "web_find" => true,
+        "pith_read_source" => input["passage"].as_str().and_then(|s| Handle::given(s, Handle::P)).is_some_and(|h| matches!(h, Handle::W(_))),
+        _ => false,
+    }
+}
+
 /// 这段对话里已经出现过的：站主说的每一句、本对话工具输出里带回的搜索/网页网址、取回过的网页网址、搜索快照里的网址
 pub fn seen_texts(c: &Connection, conversation: &str) -> Result<Vec<String>, String> {
     let conv = crate::chat::store::get(c, conversation)?;
@@ -196,15 +211,15 @@ pub fn seen_texts(c: &Connection, conversation: &str) -> Result<Vec<String>, Str
         // 跨对话复用同一份搜索快照（或网页快照）时，web_pages.conversation_id 只记第一段对话；
         // 扫描本对话存下的工具输出，保证第二段对话重开后照样认得它搜到/读过的网址
         let turns = crate::chat::evidence::turns_of(&m.body);
-        let mut calls: HashMap<&str, &str> = HashMap::new();
+        let mut calls: HashMap<&str, bool> = HashMap::new();
         for turn in &turns {
             for part in &turn.parts {
                 match part {
-                    crate::gateway::Part::ToolCall { call_id, name, .. } => {
-                        calls.insert(call_id.as_str(), name.as_str());
+                    crate::gateway::Part::ToolCall { call_id, name, input, .. } => {
+                        calls.insert(call_id.as_str(), gives_urls(name, input));
                     }
                     crate::gateway::Part::ToolResult { call_id, output, is_error: false, .. }
-                        if matches!(calls.get(call_id.as_str()).copied(), Some("pith_web_search" | "pith_web_fetch" | "pith_web_find" | "pith_web_paper" | "pith_web_citations" | "pith_web_paper_pdf" | "pith_web_crawl" | "pith_web_map" | "web_search" | "web_fetch" | "web_find")) && !output.is_empty() =>
+                        if calls.get(call_id.as_str()) == Some(&true) && !output.is_empty() =>
                     {
                         out.push(output.clone());
                     }
@@ -813,7 +828,10 @@ pub fn find_out(web: &Web, db: &impl crate::kb::Db, url: &str, query: &str, unde
         let mut args = json!({ "url": u, "query": q, "max_hits": max_hits.clamp(1, 50) });
         if let Some(h) = under.map(str::trim).filter(|h| !h.is_empty()) { args["under"] = json!([h]); }
         if let Some(n) = context { args["context"] = json!(n); }
-        let out = call_metered(web, db, "web_find", &args, "网页查找", conversation, cancel).map_err(CallError::message)?;
+        let out = call_metered(web, db, "web_find", &args, "网页查找", conversation, cancel).map_err(|e| match e {
+            CallError::Pdf(_) | CallError::File(_) => "取回的是文件，不是网页，小窗里找不了；要找请到首页对话里做。".into(),
+            e => e.message(),
+        })?;
         let hits = out.data["hits"].as_array().cloned().unwrap_or_default();
         return Ok(FindOut {
             text: crate::kb::cite::defang(&out.text),

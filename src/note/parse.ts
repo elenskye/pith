@@ -32,15 +32,22 @@ export type Doc = {
   tex: boolean;
 };
 
-const ONE = String.raw`[PWpw][1-9]\d*`;
-const CITES = new RegExp(String.raw`([\[【]\s*${ONE}(?:\s*[,，;；、/／–—-]\s*${ONE})*\s*[\]】])`);
+// 认法和 Rust 的 `kb::cite::cited` 一样，两边对同一份 cite-cases.json。范围的后一个可以不写字母（P12–15）；
+// C1 是计算编号，和 P、W 写在一处时照字面留着
+const ONE = String.raw`[PWCpwc][1-9]\d*(?:\s*[–—~～-]\s*[PWCpwc]?[1-9]\d*)?`;
+const CITES = new RegExp(String.raw`([\[【]\s*${ONE}(?:\s*[,，;；、/／]\s*${ONE})*\s*[\]】])`);
 
 /** 字里的 [P12]、[P12, W3] 切出来：偶数项是字，奇数项是编号 */
 export function splitCites(text: string): (string | Cite)[] {
   return text.split(CITES).flatMap((part, i): (string | Cite)[] => {
     if (i % 2 === 0) return part ? [part] : [];
-    const parts = part.split(new RegExp(`(${ONE})`)).map((s, j) => (j % 2 ? { kind: s[0].toUpperCase() as "P" | "W", n: Number(s.slice(1)) } : s));
-    return [{ type: "cite", value: part, parts: parts.filter((p) => p !== "") }];
+    let letter = "";
+    const parts = part.split(/([PWCpwc]?[1-9]\d*)/).map((s, j): Cite["parts"][number] => {
+      if (j % 2 === 0) return s;
+      if (/\D/.test(s[0])) letter = s[0].toUpperCase();
+      return letter === "C" ? s : { kind: letter as "P" | "W", n: Number(s.replace(/\D/, "")) };
+    });
+    return parts.some((p) => typeof p !== "string") ? [{ type: "cite", value: part, parts: parts.filter((p) => p !== "") }] : [part];
   });
 }
 

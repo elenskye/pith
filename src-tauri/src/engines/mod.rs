@@ -288,10 +288,12 @@ pub(crate) fn obj(v: Value) -> Map<String, Value> {
 pub(crate) fn installed() -> Result<(Engine, String), String> {
     let engine = Engine::find().ok_or("没装 engine（agent-engine 的 scripts/install.sh）")?;
     let (version, _) = engine.version()?;
-    if !engine_core::runtime::at_least(&version, MIN_VERSION) {
-        return Err(format!("engine {version} 太旧，要 {MIN_VERSION} 以上"));
-    }
+    new_enough(&version)?;
     Ok((engine, version))
+}
+
+pub(crate) fn new_enough(version: &str) -> Result<(), String> {
+    if engine_core::runtime::at_least(version, MIN_VERSION) { Ok(()) } else { Err(format!("engine {version} 太旧，要 {MIN_VERSION} 以上")) }
 }
 
 fn load(real: bool, ledger: Option<String>) -> Catalog {

@@ -33,6 +33,12 @@ impl Handle {
             _ => None,
         }
     }
+
+    /// 工具参数里写的编号：可以带括号（`[P12]`、`【W3】`），只写数字的算 `bare` 那一种
+    pub fn given(s: &str, bare: fn(i64) -> Handle) -> Option<Handle> {
+        let s = s.trim().trim_start_matches(['[', '【']).trim_end_matches([']', '】']).trim();
+        Handle::parse(s).or_else(|| plain(s).map(bare))
+    }
 }
 
 impl std::fmt::Display for Handle {
@@ -184,58 +190,70 @@ fn plain(digits: &str) -> Option<i64> {
 const RANGE_MAX: i64 = 50;
 
 /// 存下来的文字（笔记、对话摘要、报告、演示稿的大纲……）里引的原文编号，按第一次出现的顺序、不重复，范围展开成每一个。
-/// 这些字不全是照工具给的编号写的，所以比 [`handles`] 严：代码里的、当链接文字的（`[P08](https://…)`、引用式链接和它的定义）、
-/// 带前导零的都不算。`C1` 是 Pith 那一段对话里的计算编号，出了对话就不指什么，也不收（和 P、W 写在一处的只略过它自己）
+/// 照 Markdown 认，和阅读器画出来的一样（`src/note/parse.ts`，两边对同一份 `src/note/cite-cases.json`）：代码、链接文字、图片说明、
+/// 链接定义、双链、HTML 里的都不算，带前导零的也不算。
+/// `C1` 是 Pith 那一段对话里的计算编号，出了对话就不指什么，也不收（和 P、W 写在一处的只略过它自己）
 pub fn cited(text: &str) -> Vec<Handle> {
-    let code = code_spans(text);
-    let boxes: Vec<(usize, usize, &str)> = brackets(text).into_iter().filter(|(s, ..)| !code.iter().any(|(a, b)| (a..b).contains(&s))).collect();
-    let label = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let defined: Vec<String> = boxes.iter().filter(|(s, e, _)| defines(text, *s, *e)).map(|(_, _, inner)| label(inner)).collect();
-    let is_link = |inner: &str| defined.contains(&label(inner));
     let mut out = Vec::new();
-    for (i, (_, end, inner)) in boxes.iter().enumerate() {
-        // 挨着写的 `[P12][P34]` 是两个编号；后一个是定义过的链接名才是链接
-        let named = boxes.get(i + 1).is_some_and(|(s, _, next)| s == end && is_link(next));
-        if text[*end..].starts_with('(') || named || is_link(inner) {
-            continue;
-        }
-        for h in listed(inner).unwrap_or_default() {
-            if !out.contains(&h) {
-                out.push(h);
+    if !text.contains(['[', '【']) {
+        return out;
+    }
+    for run in prose(text) {
+        for inner in brackets(&run) {
+            for h in listed(inner).unwrap_or_default() {
+                if !out.contains(&h) {
+                    out.push(h);
+                }
             }
         }
     }
     out
 }
 
-/// 一行里的 `[…]`、`【…】`（里面不再套括号的）：（字节起止, 里面的字）
-fn brackets(text: &str) -> Vec<(usize, usize, &str)> {
+/// Markdown 里当字读的每一截：碰到标记、代码、换块就断开，链接和图片里的不要
+fn prose(text: &str) -> Vec<String> {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    // 删除线不开：单个波浪号也会被当成删除线，`[P12~P15]` 是范围
+    let options = Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES | Options::ENABLE_WIKILINKS;
+    let mut out = vec![String::new()];
+    let mut skipped = 0usize;
+    for event in Parser::new_ext(text, options) {
+        match event {
+            Event::Text(s) if skipped == 0 => {
+                if let Some(run) = out.last_mut() {
+                    run.push_str(&s);
+                }
+                continue;
+            }
+            Event::SoftBreak => {
+                if let Some(run) = out.last_mut() {
+                    run.push('\n');
+                }
+                continue;
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_)) => skipped += 1,
+            Event::End(TagEnd::Link | TagEnd::Image | TagEnd::CodeBlock) => skipped = skipped.saturating_sub(1),
+            _ => {}
+        }
+        if out.last().is_some_and(|run| !run.is_empty()) {
+            out.push(String::new());
+        }
+    }
+    out
+}
+
+/// `[…]`、`【…】`（里面不再套括号的）里面的字
+fn brackets(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut open = None;
     for (i, c) in text.char_indices() {
         match c {
             '[' | '【' => open = Some(i + c.len_utf8()),
-            ']' | '】' => {
-                if let Some(from) = open.take() {
-                    let start = from - text[..from].chars().next_back().map_or(1, char::len_utf8);
-                    out.push((start, i + c.len_utf8(), &text[from..i]));
-                }
-            }
-            '\n' => open = None,
+            ']' | '】' => out.extend(open.take().map(|from| &text[from..i])),
             _ => {}
         }
     }
     out
-}
-
-/// 引用式链接的定义：行首 `[名字]: 网址`。后面接的是话的（`[P12]: 原文说……`）不是
-fn defines(text: &str, start: usize, end: usize) -> bool {
-    let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
-    let before = &text[line..start];
-    let Some(to) = text[end..].strip_prefix(':') else { return false };
-    let to = to.trim_start_matches([' ', '\t']).trim_start_matches('<');
-    let scheme = to.split_once(':').is_some_and(|(s, _)| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b)));
-    before.len() <= 3 && before.bytes().all(|b| b == b' ') && (scheme || to.starts_with("www.") || to.starts_with(['/', '.', '#']))
 }
 
 /// 括号里全是编号才认（`P12`、`P12–15`，几个之间用 [`SEPS`] 分开）；有一个写得不对，这一处都不是
@@ -426,10 +444,10 @@ impl Numbers {
 }
 
 /// 光秃秃的 `[3]`（只有数字）：（字节起止, 号）。紧挨在字母、数字、`_`、`]` 后面的（`a[1]`、`x[0][1]`）不算，
-/// 行内代码和围栏代码块里的不算；中文后面的（`见[3]`）算
+/// 代码里的不算；中文后面的（`见[3]`）算
 fn bare_groups(text: &str) -> Vec<(usize, usize, usize)> {
     let b = text.as_bytes();
-    let code = code_spans(text);
+    let code = crate::notes::markdown::code(text);
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
@@ -440,7 +458,7 @@ fn bare_groups(text: &str) -> Vec<(usize, usize, usize)> {
             }
             if j > i + 1 && j < b.len() && b[j] == b']' && j - i <= 6 {
                 let glued = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b']');
-                let in_code = code.iter().any(|&(s, e)| s <= i && i < e);
+                let in_code = code.iter().any(|at| at.contains(&i));
                 if !glued
                     && !in_code
                     && let Ok(n) = text[i + 1..j].parse::<usize>()
@@ -452,78 +470,6 @@ fn bare_groups(text: &str) -> Vec<(usize, usize, usize)> {
             }
         }
         i += 1;
-    }
-    out
-}
-
-/// 代码的字节范围：围栏代码块（行首 ``` 或 ~~~ 起、同样的收；没收的到文末）和行内代码（几个反引号起、同样多个收；没收的不算）
-fn code_spans(text: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut fence: Option<(usize, &str)> = None;
-    let mut prose: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let t = line.trim_start_matches(' ');
-        let mark = ["```", "~~~"].into_iter().find(|m| line.len() - t.len() <= 3 && t.starts_with(m));
-        match (fence, mark) {
-            (None, Some(m)) => fence = Some((at, m)),
-            (Some((s, m)), Some(n)) if m == n => {
-                out.push((s, at + line.len()));
-                fence = None;
-            }
-            (Some(_), _) => {}
-            (None, None) => prose.push((at, at + line.len())),
-        }
-        at += line.len();
-    }
-    if let Some((s, _)) = fence {
-        out.push((s, text.len()));
-    }
-    // 行内代码只在围栏外面找（同一段里可以跨行）
-    let b = text.as_bytes();
-    let run = |i: usize| b[i..].iter().take_while(|&&x| x == b'`').count();
-    for (s, e) in merged(&prose) {
-        let mut i = s;
-        while i < e {
-            if b[i] != b'`' {
-                i += 1;
-                continue;
-            }
-            let n = run(i);
-            let mut k = i + n;
-            let mut close = None;
-            while k < e {
-                if b[k] == b'`' {
-                    let m = run(k).min(e - k);
-                    if m == n {
-                        close = Some(k + m);
-                        break;
-                    }
-                    k += m;
-                } else {
-                    k += 1;
-                }
-            }
-            match close {
-                Some(end) => {
-                    out.push((i, end));
-                    i = end;
-                }
-                None => i += n,
-            }
-        }
-    }
-    out
-}
-
-/// 挨着的几段并成一段
-fn merged(spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let mut out: Vec<(usize, usize)> = Vec::new();
-    for &(s, e) in spans {
-        match out.last_mut() {
-            Some(last) if last.1 == s => last.1 = e,
-            _ => out.push((s, e)),
-        }
     }
     out
 }
@@ -788,23 +734,34 @@ mod tests {
     use super::Handle::{P, W};
     use super::*;
 
+    /// 和阅读器对同一份样例（`src/note/parse.test.ts` 也读它）
     #[test]
-    fn saved_writing_cites_only_handles_that_are_not_links_code_or_labels() {
-        for (text, want) in [
-            ("分组 [W3, C1；P5–7] 再引 [W3、P5，C2]", vec![W(3), P(5), P(6), P(7)]),
-            ("挨着写 [P12][P34]、【W56】、[w27/W12]、[ p8 ]", vec![P(12), P(34), W(56), W(27), W(12), P(8)]),
-            ("[P12–P15]；[P1–9999]", vec![P(12), P(13), P(14), P(15), P(1), P(9999)]),
-            ("条件 [C1] 和 [C2]", vec![]),
-            ("见 [P08](https://example.org/p8)、![P3](images/x.png)", vec![]),
-            ("[P08] 和 [W012, P5] 带前导零", vec![]),
-            ("代码 `[P12]`\n```\n[P13]\n```\n正文 [P14]", vec![P(14)]),
-            ("引用式 [说明][P7]、[P7]、[P9][src]\n\n[P7]: https://example.org/7\n[src]: <../a.md>\n", vec![]),
-            ("[P7]: 原文说分工受市场限制", vec![P(7)]),
-            ("[P7]（见原文）后面是全角括号", vec![P(7)]),
-            ("[P12, 条件] [P] [PW1] [P7 没收\n]", vec![]),
-        ] {
-            assert_eq!(cited(text), want, "{text}");
+    fn saved_writing_cites_what_the_reader_shows_as_cited() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../src/note/cite-cases.json")).unwrap();
+        assert!(cases.len() > 20);
+        for case in &cases {
+            let text = case["text"].as_str().unwrap();
+            let want: Vec<&str> = case["cited"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
+            assert_eq!(cited(text).iter().map(ToString::to_string).collect::<Vec<_>>(), want, "{text}");
         }
+        // 写反、写得太宽的范围不展开
+        assert_eq!(cited("[P1–9999]、[P8-5]"), [P(1), P(9999), P(8), P(5)]);
+    }
+
+    #[test]
+    fn handles_in_arguments_take_brackets_and_bare_numbers_but_no_leading_zero_or_sign() {
+        for (given, want) in [("P12", P(12)), (" [p12] ", P(12)), ("【W3】", W(3)), ("12", P(12)), ("[12]", P(12))] {
+            assert_eq!(Handle::given(given, P), Some(want), "{given}");
+        }
+        assert_eq!(Handle::given("12", W), Some(W(12)));
+        for wrong in ["", "P", "P012", "W012", "012", "P+12", "W-1", "-1", "0", "P0", "C1", "P12–15", "段落12"] {
+            assert_eq!(Handle::given(wrong, P), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn bare_numbers_inside_longer_fences_are_code() {
+        assert_eq!(bare("````\n```\n[3]\n```\n[4]\n````\n见[5]、`[6]`"), [5]);
     }
 
     #[test]

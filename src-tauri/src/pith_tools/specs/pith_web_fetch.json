@@ -9,7 +9,7 @@
     "properties": {
       "url": {
         "type": "string",
-        "description": "http(s) 网址"
+        "description": "http(s) 网址；只用 from 接读时可以不写"
       },
       "from": {
         "type": "string",
@@ -26,9 +26,7 @@
         "description": "先用 WebKit 渲染再读（要开 JavaScript 才出内容时用）"
       }
     },
-    "required": [
-      "url"
-    ]
+    "required": []
   },
   "result": "网页正文，每段开头是编号；另给网站、这一页的编号、读到的段落编号和旁边的图。",
   "result_schema": {

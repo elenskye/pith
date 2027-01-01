@@ -180,6 +180,7 @@ impl engine_web::Transport for Site {
             "https://news.example.invalid/metro" => Response::with(200, "text/html; charset=utf-8", article()),
             "https://news.example.invalid/fig/ridership.png" => Response::with(200, "image/png", PNG.to_vec()),
             "https://news.example.invalid/report.pdf" | "https://news.example.invalid/report.pdf?utm_source=test" => Response::with(200, "application/pdf", crate::fixtures::survey_pdf()),
+            "https://news.example.invalid/report.docx" => Response::with(200, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", engine_word::samples::build().write().unwrap()),
             _ => Response::with(404, "text/html", "<html><body>404</body></html>"),
         })
     }
@@ -404,4 +405,129 @@ fn blocked_pages_tell_the_model_how_to_add_them_by_hand() {
         }
     }
     assert_eq!(state.with_db(|c| c.query_row("SELECT count(*) FROM web_pages", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap(), 0);
+}
+
+/// 和 App 里一样：Pith 的对话调 `pith_*`，联网的用这段对话的那份
+struct Chat {
+    web: Web,
+    cancel: AtomicBool,
+}
+
+impl crate::pith_tools::Host for Chat {
+    fn web(&self) -> &Web {
+        &self.web
+    }
+    fn cancel(&self) -> &AtomicBool {
+        &self.cancel
+    }
+    fn resolve(&self, _raw: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
+        unreachable!()
+    }
+}
+
+impl Chat {
+    fn new(web: Web) -> Self {
+        Self { web, cancel: AtomicBool::new(false) }
+    }
+
+    fn call(&self, state: &crate::AppState, name: &str, args: serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        let ctx = crate::pith_tools::Ctx { state, client: crate::pith_tools::Client::pith(), origin: crate::pith_tools::Origin::Local, conversation: None, host: Some(self), map: None, reader: false, stop: None };
+        crate::pith_tools::call(name, &args, &ctx)
+    }
+}
+
+const METRO: &str = "https://news.example.invalid/metro";
+
+/// 别的对话搜到、存着的一条
+fn saved_search(state: &crate::AppState) -> i64 {
+    state.with_db(|c| {
+        let block = store::NewBlock { role: "body".into(), text: "示例市地铁的一句摘要".into(), heading: METRO.into(), label: "第 1 条".into(), ..Default::default() };
+        let page = store::save(c, &store::NewPage {
+            url: "search://parallel/web?q=x", final_url: "search://parallel/web?q=x", title: "联网搜索：地铁", sha256: "b", ext: "md", kind: "search", fetched_at: "2026-12-20T08:00:00.000Z",
+            blocks: vec![block], ..Default::default()
+        }, None)?;
+        Ok(store::blocks(c, page)?[0].id)
+    }).unwrap()
+}
+
+#[test]
+fn an_address_given_by_reading_a_w_number_can_be_fetched_in_the_same_and_the_reopened_chat() {
+    use crate::chat::{run, store as chat_store};
+    use crate::gateway::{Message, Part, Role};
+
+    let (_dir, state, ..) = library_with_books("web-read-then-fetch");
+    let fresh = || mock(&state.paths.root, Arc::new(SeenUrls::new()), Arc::new(Site));
+    let chat = Chat::new(fresh());
+    let w = format!("W{}", saved_search(&state));
+    let fetch = |chat: &Chat| chat.call(&state, "pith_web_fetch", json!({ "url": METRO }));
+    // 没读到的不登记
+    assert!(chat.call(&state, "pith_read_source", json!({ "passage": "W999999" })).is_err());
+    assert!(chat.call(&state, "pith_read_source", json!({ "passage": w, "scope": "chapter" })).is_err());
+    assert_eq!(fetch(&chat).unwrap_err().kind, "rejected");
+    let read = chat.call(&state, "pith_read_source", json!({ "passage": format!("[{w}]") })).unwrap();
+    assert!(read.text.contains("要引先用 pith_web_fetch"), "{}", read.text);
+    assert!(fetch(&chat).unwrap().text.contains("12 条线"));
+
+    // App 重开：从存下的工具结果里认。读 P 编号的、没读成的不算
+    let now = crate::text::now_iso();
+    let reopened = |passage: &str, output: &str, is_error: bool| {
+        let conv = state.with_db(|c| chat_store::create(c, "地铁", &now)).unwrap();
+        let turns = vec![
+            Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "read".into(), name: "pith_read_source".into(), input: json!({ "passage": passage }), signature: None }] },
+            Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "read".into(), output: output.into(), is_error, loaded: Vec::new(), images: vec![] }] },
+        ];
+        state.with_db(|c| run::save_reply(c, &conv, chat_store::ASSISTANT, None, &json!({ "paragraphs": [], "transcript": turns }), &now)).unwrap();
+        let chat = Chat::new(fresh());
+        for text in state.with_db(|c| seen_texts(c, &conv)).unwrap() {
+            chat.web.saw(&text);
+        }
+        chat
+    };
+    assert!(fetch(&reopened(&w, &read.text, false)).is_ok());
+    assert!(fetch(&reopened(&w, &read.text, true)).is_err());
+    assert!(fetch(&reopened("P12", &read.text, false)).is_err());
+}
+
+#[test]
+fn reading_on_needs_only_the_number_and_refetching_needs_the_address() {
+    let (_dir, state, ..) = library_with_books("web-from-only");
+    let chat = Chat::new(mock(&state.paths.root, Arc::new(SeenUrls::new()), Arc::new(Site)));
+    chat.web.saw(METRO);
+    let page = chat.call(&state, "pith_web_fetch", json!({ "url": METRO })).unwrap();
+    let last = page.data["blocks"].as_array().unwrap().last().unwrap().as_str().unwrap().to_string();
+    for from in [last.clone(), format!("[{last}]"), last[1..].to_string()] {
+        let on = chat.call(&state, "pith_web_fetch", json!({ "from": from })).unwrap();
+        assert_eq!(on.data["blocks"], json!([last]), "{from}");
+    }
+    for (args, why) in [
+        (json!({}), "要给 url"),
+        (json!({ "from": last, "fresh": true }), "fresh 是重抓"),
+        (json!({ "from": format!("W0{}", &last[1..]) }), "W 编号"),
+        (json!({ "from": "W-1" }), "W 编号"),
+        (json!({ "from": "P12" }), "W 编号"),
+    ] {
+        let e = chat.call(&state, "pith_web_fetch", args.clone()).unwrap_err();
+        assert!(e.kind == "invalid_args" && e.hint.contains(why), "{args}：{} {}", e.kind, e.hint);
+    }
+}
+
+#[test]
+fn finding_in_a_file_that_is_neither_page_nor_pdf_says_how_to_read_it() {
+    let (_dir, state, ..) = library_with_books("web-find-docx");
+    let url = "https://news.example.invalid/report.docx";
+    let never = AtomicBool::new(false);
+    let seen = Arc::new(SeenUrls::new());
+    seen.add(url);
+    let web = mock(&state.paths.root, seen.clone(), Arc::new(Site));
+    let e = find(&web, &state, url, "分工", None, 5, None, &never).unwrap_err();
+    assert!(e.contains("只在网页和带文字的 PDF 里找") && e.contains("from") && e.contains("pith_search") && !e.contains("回来找"), "{e}");
+    // 照着做读得到
+    assert!(Chat::new(web).call(&state, "pith_web_fetch", json!({ "url": url })).unwrap().text.contains("[W"));
+    // 小窗不存快照，也取不了文件
+    let small = mock(&state.paths.root, seen, Arc::new(Site)).search_in_memory(Default::default());
+    small.saw("https://news.example.invalid/report.pdf");
+    for url in [url, "https://news.example.invalid/report.pdf"] {
+        let e = find(&small, &state, url, "分工", None, 5, None, &never).unwrap_err();
+        assert!(e.contains("首页对话") && !e.contains("pith_web_fetch"), "{url}：{e}");
+    }
 }

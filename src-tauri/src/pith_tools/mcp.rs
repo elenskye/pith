@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use engine_core::tool::Detail;
+use engine_core::tool::{Detail, ToolSpec};
 use serde_json::{Value, json};
 
 use super::connection::{self, Connection};
@@ -20,7 +20,7 @@ use crate::{AppState, Studio, common::err, paths};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub(super) const CANCELLED: &str = "notifications/cancelled";
-const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_chat、pith_save_skill 把笔记、对话摘要和技能存进 Studio；写法在各工具的说明里，整理脉、Scripts 的规矩用 pith_skills 读。存笔记后看返回的 similar，是同一件事就合并（pith_merge_notes），推翻旧的就标取代（pith_supersede）。改已有的笔记、续接别家存的对话要带 rev（pith_read 或上次存完给的），撞上别人的改动会退回。存的时候没收到结果，用同样的内容再存一次，存过的会认回，不会重复。引原文先用 pith_read_source 核对，带上 P 号、页码和段落号。";
+const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_chat、pith_save_skill 把笔记、对话摘要和技能存进 Studio；写法在各工具的说明里，整理脉、Scripts 的规矩用 pith_skills 读。存笔记后看返回的 similar，是同一件事就合并（pith_merge_notes），推翻旧的就标取代（pith_supersede）。改已有的笔记、续接别家存的对话要带 rev（pith_read 或上次存完给的），撞上别人的改动会退回。存的时候没收到结果，用同样的内容再存一次，存过的会认回，不会重复。引原文先用 pith_read_source 核对：书和论文带上 P 号、页码和段落号，网页带上 W 号和网址。";
 
 pub(crate) fn instructions() -> String {
     format!("{INSTRUCTIONS}\n引擎工具的文件参数：本机可用绝对路径或 Studio 相对路径，云端只认 Studio 里的文件。\n{}\n{}", engine::WRITE_NOTE, engine::MATHPIX_NOTE)
@@ -118,12 +118,13 @@ pub(crate) fn serve<R: BufRead, W: Write + Send>(
 pub(crate) type Listed = Option<(Family, Vec<String>)>;
 
 fn tool_names(state: &AppState, catalogs: &engine::Catalogs, family: Family) -> Result<Vec<String>, String> {
-    let tools = state.with_db(|c| access::enabled_tools(c, family))?;
-    let mut names: Vec<_> = tools.iter().map(|spec| spec.name.clone()).collect();
-    if let Some(catalog) = catalogs.get(family) {
-        names.extend(catalog.tools.iter().map(|spec| spec.name.clone()));
-    }
-    Ok(names)
+    let own = state.with_db(|c| access::enabled_tools(c, family))?;
+    Ok(names_of(&own, catalogs.get(family).as_deref()))
+}
+
+/// 开着的工具名，和 `tools/list` 同一个顺序
+fn names_of(own: &[&ToolSpec], catalog: Option<&engine::Catalog>) -> Vec<String> {
+    own.iter().copied().chain(catalog.into_iter().flat_map(|c| &c.tools)).map(|spec| spec.name.clone()).collect()
 }
 
 fn serve_at_interval<R: BufRead, W: Write + Send>(
@@ -349,15 +350,16 @@ fn answer(
                 // 云端由入口交进已经认好的客户端。
                 Origin::Cloud => (client.clone(), client.name.as_str()),
             };
-            let names = listed.as_ref()
-                .map(|_| tool_names(state, catalogs, next.family)).transpose().map_err(db_error)?;
-            state
-                .with_db(|c| access::record_client(c, next.family, name))
-                .map_err(db_error)?;
-            let connection = Connection::of(state, catalogs, &next, origin).map_err(db_error)?;
+            let own = state.with_db(|c| {
+                let own = access::enabled_tools(c, next.family)?;
+                access::record_client(c, next.family, name)?;
+                Ok(own)
+            }).map_err(db_error)?;
+            let catalog = catalogs.get(next.family);
+            let connection = Connection::new(&own, catalog.as_deref(), &next, origin);
             *client = next;
-            if let (Some(listed), Some(names)) = (listed, names) {
-                *listed = Some((client.family, names));
+            if let Some(listed) = listed {
+                *listed = Some((client.family, names_of(&own, catalog.as_deref())));
             }
             Ok(json!({
                 "protocolVersion": version,

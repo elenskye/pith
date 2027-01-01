@@ -77,7 +77,7 @@ Word 端到端：
 - 真外壳：`shellText` 里几个口子都是 undefined 并且就绪，`shellBad` 画不出来，`shellRunaway` 停得下来，`shellWorstGapMs`（主线程最长卡多久）在几百毫秒以内。
 - 「打到本机服务上的请求」是空的。
 
-外壳在 `?mock` 里看：实验页有三份样例，加 Runaway（调到 7 就死循环）和一份没过检查的。改了共用的 SVG 白名单，两头对照的例子在 `src/lab/svg-cases.json`。
+外壳在 `?mock` 里看：实验页有三份样例，加 Runaway（调到 7 就死循环）和一份没过检查的。改了共用的 SVG 白名单，两头对照的例子在 `src/lab/svg-cases.json`。原文编号的认法同样两头对照，在 `src/note/cite-cases.json`。
 
 ## MCP 和 Studio
 

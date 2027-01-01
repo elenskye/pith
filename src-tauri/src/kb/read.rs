@@ -31,10 +31,13 @@ pub fn weight(text: &str) -> usize {
     cjk + other.div_ceil(4)
 }
 
-/// 解析编号：「P123」「p123」「123」
+/// 参数里写的原文层编号：「P123」「[p123]」「123」
+#[cfg(test)]
 pub fn handle(s: &str) -> Option<i64> {
-    let t = s.trim().trim_start_matches(['[', '【']).trim_end_matches([']', '】']).trim();
-    t.strip_prefix(['P', 'p']).unwrap_or(t).parse().ok()
+    match super::cite::Handle::given(s, super::cite::Handle::P) {
+        Some(super::cite::Handle::P(n)) => Some(n),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

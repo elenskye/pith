@@ -3,22 +3,17 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Failure, Out};
 use crate::common::err;
-use crate::kb::cite::defang;
+use crate::kb::cite::{Handle, defang};
 use crate::kb::read::{self, Req};
 use crate::kb::{passages, retrieve};
 
 pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
-    if let Some(id) = args["passage"].as_str().and_then(web_handle) {
-        return read_web(id, args, ctx);
-    }
-    let passage = args["passage"]
-        .as_str()
-        .map(|id| {
-            read::handle(id)
-                .filter(|&n| n > 0)
-                .ok_or_else(|| Failure::Invalid("passage 请用正整数编号，如 P123、W45".into()))
-        })
-        .transpose()?;
+    let passage = match args["passage"].as_str().map(|id| Handle::given(id, Handle::P)) {
+        None => None,
+        Some(Some(Handle::P(n))) => Some(n),
+        Some(Some(Handle::W(n))) => return read_web(n, args, ctx),
+        Some(None) => return Err(Failure::Invalid("passage 写工具给的编号，如 P123、W45，没有前导零和正负号".into())),
+    };
     let material = args["material"].as_i64();
     let chapter = args["chapter"].as_str().map(str::to_string);
     if passage.is_some() == material.is_some() || (passage.is_some() && chapter.is_some()) {
@@ -74,16 +69,6 @@ fn attached(ctx: &Ctx<'_>) -> Result<Option<Vec<String>>, Failure> {
     Ok(Some(canvas.sources))
 }
 
-/// 网页快照的编号：`W45`、`[W45]`
-fn web_handle(text: &str) -> Option<i64> {
-    use crate::kb::cite::Handle;
-    let bare = text.trim().trim_start_matches(['[', '【']).trim_end_matches([']', '】']);
-    match Handle::parse(bare) {
-        Some(Handle::W(n)) => Some(n),
-        _ => None,
-    }
-}
-
 /// 照 W 编号读存着的网页快照，不联网
 fn read_web(id: i64, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     if !args["material"].is_null() || !args["chapter"].is_null() {
@@ -109,6 +94,10 @@ fn read_web(id: i64, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         }
         Ok(Ok(near))
     })??;
+    // 给出来的网址算这段对话里出现过的：照提示去取要取得到（App 重开后由 `web::seen_texts` 重新记）
+    if let Some(host) = ctx.host {
+        host.web().saw(&near.text);
+    }
     let kind = if near.page.is_search() { "搜索摘要" } else { "网页正文" };
     let data = json!({
         "markdown": near.text, "block": format!("W{id}"), "kind": kind, "url": near.url,

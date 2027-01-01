@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use super::{Ctx, Failure, Out};
+use crate::kb::cite::Handle;
 use crate::web::search::{Kind, SearchArgs};
 use crate::web::{self as core, FetchArgs, Web};
 
@@ -72,17 +73,18 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn fetch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let url = args["url"].as_str().unwrap_or_default().trim().to_string();
-    let from = args["from"].as_str().map(|h| {
-        h.trim()
-            .trim_start_matches(['W', 'w'])
-            .parse::<i64>()
-            .map_err(|_| Failure::Invalid("from 写上次结尾给的编号，如 W123".into()))
-    });
-    let from = from.transpose()?;
+    let from = match args["from"].as_str().map(|h| Handle::given(h, Handle::W)) {
+        None => None,
+        Some(Some(Handle::W(n))) => Some(n),
+        Some(_) => return Err(Failure::Invalid("from 写上次给的 W 编号，如 W123".into())),
+    };
     let fresh = args["fresh"].as_bool().unwrap_or(false);
     let render = args["render"].as_bool().unwrap_or(false);
     if url.is_empty() && from.is_none() {
-        return Err(Failure::Invalid("url 不能是空的".into()));
+        return Err(Failure::Invalid("要给 url；接着读存过的网页只给 from，如 W123".into()));
+    }
+    if url.is_empty() && fresh {
+        return Err(Failure::Invalid("fresh 是重抓，要同时给 url；接着读存着的那一份就去掉 fresh".into()));
     }
     let state = ctx.state;
     // 小窗里新发现的网址也能直接读，但不生成快照或续读编号。

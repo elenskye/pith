@@ -111,9 +111,11 @@ impl Catalogs {
     }
 
     fn load(&self, family: Family) -> Result<Catalog, String> {
-        let (engine, _) = engines::installed()?;
+        let engine = Engine::find().ok_or("没装 engine（agent-engine 的 scripts/install.sh）")?;
         let mut context = self.context(family);
         let manifest = engine.manifest(&context)?;
+        // 清单里就有版本号，不另起一次 `engine version`
+        engines::new_enough(&manifest.version)?;
         let quote_on = manifest.get(engines::MATHPIX_QUOTE).is_some();
         for t in manifest.tools {
             let spec = t.spec;

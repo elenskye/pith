@@ -5,7 +5,6 @@ use engine_core::tool::ToolSpec;
 use serde_json::{Value, json};
 
 use super::{By, Client, Family, Origin, access, engine, manifest};
-use crate::AppState;
 
 /// `_meta` 里的键（MCP 要求自定义的带反写域名前缀）
 pub(crate) const META: &str = "com.elenskye.pith/connection";
@@ -64,14 +63,14 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
-    pub(super) fn of(state: &AppState, catalogs: &engine::Catalogs, client: &Client, origin: Origin) -> Result<Self, String> {
-        let on = state.with_db(|c| access::enabled_tools(c, client.family))?;
+    /// `on`：给这一家开着的 Pith 工具；`catalog`：这一家的引擎工具（引擎没装是 None）
+    pub(super) fn new(on: &[&ToolSpec], catalog: Option<&engine::Catalog>, client: &Client, origin: Origin) -> Self {
         let mut off: Vec<Off> = manifest().iter().filter(|s| !on.iter().any(|o| o.name == s.name))
             .map(|s| Off { name: s.name.clone(), paid: access::paid(s), engine: false }).collect();
-        if let Some(catalog) = catalogs.get(client.family) {
+        if let Some(catalog) = catalog {
             off.extend(catalog.off.iter().cloned());
         }
-        Ok(Self { client: client.clone(), origin, off })
+        Self { client: client.clone(), origin, off }
     }
 
     fn place(&self) -> &'static str {

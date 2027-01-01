@@ -23,7 +23,8 @@ fn family_of(paths: &[PathBuf]) -> Option<Family> {
 fn of(path: &Path) -> Option<Family> {
     let parts: Vec<&str> = path.iter().filter_map(|p| p.to_str()).collect();
     let (file, dirs) = parts.split_last()?;
-    if let Some(family) = product(file) {
+    // 命令行程序后面常用横线接着平台：`codex-aarch64-apple-darwin`
+    if let Some(family) = product(file).or_else(|| product(file.split_once('-')?.0)) {
         return Some(family);
     }
     if let [.., owner, "versions"] = dirs
@@ -31,13 +32,14 @@ fn of(path: &Path) -> Option<Family> {
     {
         return Some(family);
     }
-    dirs.iter().rev().filter_map(|d| d.strip_suffix(".app")).find_map(product)
+    dirs.iter().rev().filter_map(|d| d.to_lowercase().strip_suffix(".app").map(str::to_owned)).find_map(|d| product(&d))
 }
 
-/// 名字的头一个词整个对上才算：`Claude Helper`、`codex-aarch64-apple-darwin` 算，`MuseScore` 不算
+/// 名字整个对上才算，另外只认帮手进程（`Claude Helper (Renderer)`）。`MuseScore`、`Muse Hub` 不算
 fn product(name: &str) -> Option<Family> {
-    let word = name.split(|c: char| !c.is_alphanumeric()).next()?.to_lowercase();
-    Some(match word.as_str() {
+    let name = name.to_lowercase();
+    let name = name.split_once(" helper").filter(|(_, rest)| rest.is_empty() || rest.starts_with(" (")).map_or(name.as_str(), |(own, _)| own);
+    Some(match name {
         "claude" => Family::Claude,
         "chatgpt" | "codex" | "codexcli" => Family::ChatGpt,
         "antigravity" | "agy" => Family::Agy,
@@ -80,20 +82,22 @@ mod sys {
     use std::path::PathBuf;
 
     pub(super) fn path(pid: u32) -> Option<PathBuf> {
+        let pid = i32::try_from(pid).ok()?;
         let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // 缓冲区在调用期间有效，长度照实给；交回写了几个字节，出错是 0 或负数。
-        let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
         let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
         buf.truncate(n);
         Some(OsString::from_vec(buf).into())
     }
 
     pub(super) fn parent(pid: u32) -> Option<u32> {
+        let pid = i32::try_from(pid).ok()?;
         // 全零是这个纯数据结构的有效值。
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = size_of::<libc::proc_bsdinfo>() as i32;
         // 结构和 PROC_PIDTBSDINFO 对应，指针在调用期间有效；写满了才算数。
-        let n = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+        let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
         (n == size).then_some(info.pbi_ppid)
     }
 }
@@ -125,6 +129,8 @@ mod tests {
             ("/Applications/Codex.app/Contents/Frameworks/Helper", Family::ChatGpt),
             ("/opt/homebrew/bin/codex-aarch64-apple-darwin", Family::ChatGpt),
             ("/Applications/Claude.app/Contents/Helpers/disclaimer", Family::Claude),
+            ("/x/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)", Family::Claude),
+            ("/x/ChatGPT Helper.APP/Contents/MacOS/run", Family::ChatGpt),
             ("/Users/x/Library/Application Support/Claude/claude-code/a/claude.app/Contents/MacOS/claude", Family::Claude),
             ("/Users/x/.local/share/claude/versions/2.1.352", Family::Claude),
             ("/Applications/Antigravity.app/Contents/MacOS/Electron", Family::Agy),
@@ -137,6 +143,10 @@ mod tests {
         for path in [
             "/bin/zsh",
             "/Applications/MuseScore 4.app/Contents/MacOS/mscore",
+            "/Applications/Muse Hub.app/Contents/MacOS/Muse Hub",
+            "/Applications/Muse Hub.app/Contents/Frameworks/Muse Hub Helper.app/Contents/MacOS/Muse Hub Helper",
+            "/Applications/Muse-Hub.app/Contents/MacOS/run",
+            "/Applications/Claude Helpers.app/Contents/MacOS/run",
             "/Users/x/codex/scripts/sync",
             "/Users/x/claude/bin/python3.13",
             "/Users/x/Gemini/versions/old/run",

@@ -524,8 +524,10 @@ impl Family {
         Self::Other,
     ];
 
+    /// 客户端常在名字前后拼别的字，长的包含就算；`agy`、`muse` 短，别的词里也有（MuseScore、pedagogy），要整个词对上
     pub(crate) fn from_client_name(name: &str) -> Self {
         let name = name.to_lowercase();
+        let word = |w: &str| name.split(|c: char| !c.is_alphanumeric()).any(|s| s == w);
         // Claude 桌面版的协作模式报 `local-agent-mode-<连接器名>`，后半截可能带着别家的名字，所以先认它
         if name.starts_with("local-agent-mode") || name.contains("claude") {
             Self::Claude
@@ -534,11 +536,11 @@ impl Family {
             .any(|s| name.contains(s))
         {
             Self::ChatGpt
-        } else if name.contains("antigravity") || name.contains("agy") {
+        } else if name.contains("antigravity") || word("agy") {
             Self::Agy
         } else if name.contains("gemini") {
             Self::Gemini
-        } else if name.contains("muse") {
+        } else if word("muse") {
             Self::Muse
         } else {
             Self::Other

@@ -235,7 +235,7 @@ pub fn wiki_links(text: &str) -> impl Iterator<Item = WikiLink<'_>> {
 }
 
 /// 正文里的代码（围栏、缩进、行内）各在哪几个字节
-pub(super) fn code(body: &str) -> Vec<Range<usize>> {
+pub(crate) fn code(body: &str) -> Vec<Range<usize>> {
     use pulldown_cmark::{Event, Options, Parser, Tag};
     Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter()
         .filter(|(event, _)| matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_)))).map(|(_, at)| at).collect()

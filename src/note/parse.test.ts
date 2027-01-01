@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { openStudio, ownChat, type StudioDoors } from "./open.ts";
 import { dropTitle, findQuote, parse, plain, safeUrl, siblingPath } from "./parse.ts";
@@ -86,6 +87,17 @@ test("原文编号只当标记", () => {
   assert.deepEqual(parts("话 [W3]"), [[{ kind: "W", n: 3 }]]);
   assert.equal(all("[P 值]", "cite").length, 0);
   assert.equal(all("[P08]、[P08](https://example.org/8)、[C1]", "cite").length, 0, "带前导零的、链接文字、计算编号不是原文编号");
+  const [range] = all("[W3, C1；P5–7]", "cite");
+  assert.deepEqual(range.parts, ["[", { kind: "W", n: 3 }, ", ", "C1", "；", { kind: "P", n: 5 }, "–", { kind: "P", n: 7 }, "]"]);
+});
+
+// cited 是 Rust 收进来源的，范围展开；shown 是界面上点得到的（不写就和 cited 一样）
+test("原文编号的认法和 Rust 一样", () => {
+  const cases: { text: string; cited: string[]; shown?: string[] }[] = JSON.parse(readFileSync(new URL("./cite-cases.json", import.meta.url), "utf8"));
+  for (const c of cases) {
+    const shown = all(c.text, "cite").flatMap((n) => (n.parts as (string | { kind: string; n: number })[]).flatMap((p) => (typeof p === "string" ? [] : `${p.kind}${p.n}`)));
+    assert.deepEqual([...new Set(shown)], c.shown ?? c.cited, c.text);
+  }
 });
 
 test("原始 HTML 当字，危险的链接不能点", () => {
