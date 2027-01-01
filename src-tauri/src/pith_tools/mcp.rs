@@ -19,7 +19,7 @@ use crate::{AppState, Studio, common::err, paths};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub(super) const CANCELLED: &str = "notifications/cancelled";
-const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_chat、pith_save_skill 把笔记、对话摘要和技能存进 Studio；写法在各工具的说明里，整理脉、Scripts 的规矩用 pith_skills 读。存笔记后看返回的 similar，是同一件事就合并（pith_merge_notes），推翻旧的就标取代（pith_supersede）。存的时候没收到结果，用同样的内容再存一次，存过的会认回，不会重复。引原文先用 pith_read_source 核对，带上 P 号、页码和段落号。";
+const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_chat、pith_save_skill 把笔记、对话摘要和技能存进 Studio；写法在各工具的说明里，整理脉、Scripts 的规矩用 pith_skills 读。存笔记后看返回的 similar，是同一件事就合并（pith_merge_notes），推翻旧的就标取代（pith_supersede）。改已有的笔记、续接别家存的对话要带 rev（pith_read 或上次存完给的），撞上别人的改动会退回。存的时候没收到结果，用同样的内容再存一次，存过的会认回，不会重复。引原文先用 pith_read_source 核对，带上 P 号、页码和段落号。";
 
 pub(crate) fn instructions() -> String {
     format!("{INSTRUCTIONS}\n引擎工具的文件参数：本机可用绝对路径或 Studio 相对路径，云端只认 Studio 里的文件。\n{}\n{}", engine::WRITE_NOTE, engine::MATHPIX_NOTE)

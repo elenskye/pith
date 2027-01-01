@@ -168,7 +168,7 @@ fn an_agent_rewrite_keeps_what_was_filled() {
     assert!(matches!(save(Some(&first.id), note), Err(EditError::Rejected(_))));
     let plain = save(None, note).unwrap();
     assert!(matches!(save(Some(&plain.id), TODO), Err(EditError::Rejected(_))));
-    assert!(matches!(crate::notes::supersede(&dir, &studio, &plain.id, &first.id, "pith", None, &crate::notes::NEVER), Err(EditError::Rejected(_))));
+    assert!(matches!(crate::notes::supersede(&dir, &studio, &plain.id, &first.id, crate::notes::Seen::Unasked, "pith", None, &crate::notes::NEVER), Err(EditError::Rejected(_))));
     assert!(matches!(crate::notes::store(&dir, &studio, Edit::Merge { keep: &plain.id, drop: &first.id }, note, "c", "m", &local), Err(EditError::Rejected(_))));
     // 不在 Notes 里的、普通笔记填不了
     assert!(fill_now(&dir, &studio, "Skills/x/SKILL.md", &Fill::Submit).is_err() && fill_now(&dir, &studio, &plain.path, &Fill::Submit).is_err());
@@ -272,7 +272,7 @@ fn bom_line_endings_and_odd_heads_survive() {
     assert!(filled(&odd, &Fill::Tick { n: 3, label: "测短信".into(), on: true }, "今天").is_err());
 }
 
-/// 同一分钟里站主又改了答案：旧稿带着旧版本、没带版本的都盖不掉，带对了才算数
+/// 同一分钟里站主又改了答案：旧稿带着旧版本的盖不掉，没带版本的不收，带对了才算数
 #[test]
 fn a_stale_rewrite_in_the_same_minute_never_wins() {
     if !crate::project::undo::git_for_tests() { return; }
@@ -280,8 +280,9 @@ fn a_stale_rewrite_in_the_same_minute_never_wins() {
     let studio = Studio::new(dir.join("Studio"));
     studio.ensure().unwrap();
     let local = LocalModels::new(Mode::Off, studio.llm());
-    let save = |id: Option<&str>, text: &str, seen: Option<&str>| crate::notes::store_seen(&dir, &studio, Edit::Save(id), text, seen, "codex-mcp-client", "gpt-6.3-astra", &local, &crate::notes::NEVER).unwrap();
-    let first = save(None, SURVEY, None);
+    let save = |id: Option<&str>, text: &str, seen: Option<&str>| crate::notes::store_seen(&dir, &studio, Edit::Save(id), text, Seen::Tool { rev: seen, drop: None }, "codex-mcp-client", "gpt-6.3-astra", &local, &crate::notes::NEVER);
+    let first = save(None, SURVEY, None).unwrap();
+    assert_eq!(first.rev, Some(rev(&std::fs::read_to_string(studio.abs(&first.path).unwrap()).unwrap())));
     let disk = || std::fs::read_to_string(studio.abs(&first.path).unwrap()).unwrap();
     let say = |text: &str| fill_now(&dir, &studio, &first.path, &Fill::Answer { q: 3, label: "还想说的".into(), text: text.into() }).unwrap();
     say("甲");
@@ -291,11 +292,17 @@ fn a_stale_rewrite_in_the_same_minute_never_wins() {
     let stamp = |t: &str| yaml(split_head(t).unwrap().0).unwrap()["updated"].as_str().unwrap().to_string();
     std::fs::write(studio.abs(&first.path).unwrap(), disk().replace(&stamp(&disk()), &stamp(&read))).unwrap();
     let draft = read.replace("先看两题。", "先看三题。");
-    for (n, seen) in [Some(rev(&read)), None].into_iter().enumerate() {
-        save(Some(&first.id), &draft.replace("三题", &format!("{n} 题")), seen.as_deref());
-        assert_eq!(form(&disk()).pages[1].questions[1].answer, "乙");
-    }
-    save(Some(&first.id), &draft, Some(&rev(&disk())));
+    let before = disk();
+    assert!(matches!(save(Some(&first.id), &draft, None), Err(EditError::Conflict(c)) if c.rev == rev(&before)));
+    assert_eq!(disk(), before);
+    // 留着站主填的那份，他没看到全文：不给新的版本
+    assert_eq!(save(Some(&first.id), &draft, Some(&rev(&read))).unwrap().rev, None);
+    assert_eq!(form(&disk()).pages[1].questions[1].answer, "乙");
+    // 内容已经一样的，没带也认回
+    assert_eq!(save(Some(&first.id), &draft, None).unwrap().log_id, None);
+    say("丙");
+    assert!(matches!(save(Some(&first.id), &draft.replace("三题", "四题"), None), Err(EditError::Conflict(c)) if c.by == "站主"));
+    assert_eq!(save(Some(&first.id), &draft, Some(&rev(&disk()))).unwrap().rev, Some(rev(&disk())));
     assert_eq!(form(&disk()).pages[1].questions[1].answer, "甲");
 }
 

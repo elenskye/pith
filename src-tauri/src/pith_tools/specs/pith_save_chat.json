@@ -2,8 +2,8 @@
   "name": "pith_save_chat",
   "title": "存对话",
   "summary": "保存或更新当前客户端的对话摘要",
-  "description": "把对话摘要存进当前客户端所属的文件夹，可更新同一份。",
-  "details": "摘要建议写问了什么、得出什么、还有什么没解决。引用原文可写 [P12]、[W3]、[C2]，写出的笔记也可以用双链。中文建议最多 1500 字，英文建议最多 1000 词，超出会提示；超过 3000 字、2000 词或总计 8000 个字符会拒绝保存。started、notes、link、id 都可省略。更新时优先按 id 查找，其次按 link。若 link 已属于另一份对话，按 id 更新会被拒绝。两者都没给时，相同摘要只存一份。更新沿用编号、路径和首次保存时间，标题只写进头部。省略 started 或 link 时沿用旧值，notes 新旧合并去重。",
+  "description": "把对话摘要存进当前客户端所属的文件夹；给 id 更新同一份，别家存的带 rev 也能续接。",
+  "details": "摘要建议写问了什么、得出什么、还有什么没解决。引用原文可写 [P12]、[W3]、[C2]，写出的笔记也可以用双链。中文建议最多 1500 字，英文建议最多 1000 词，超出会提示；超过 3000 字、2000 词或总计 8000 个字符会拒绝保存。started、notes、link、id 都可省略。更新时优先按 id 查找，其次按本家的 link；link 是别家那份的，退回那份的编号和 rev，不另存。若 link 已属于另一份对话，按 id 更新会被拒绝。两者都没给时，相同摘要只存一份。续接别家存的：带 id 和 rev，摘要写成接上以后的整份，文件留在原来那家，started、link 照旧。自己家的没带 rev，只在最后一次也是自己家写的时候更新。Chats/Pith/ 里的只有 Pith 能改。更新沿用编号、路径和首次保存时间，标题只写进头部。省略 started 或 link 时沿用旧值，notes 新旧合并去重。",
   "params": {
     "type": "object",
     "properties": {
@@ -37,7 +37,11 @@
       },
       "id": {
         "type": "string",
-        "description": "可选。上次保存交回的对话编号，填写后更新那一份"
+        "description": "可选。要更新的那份的编号，别家存的也行"
+      },
+      "rev": {
+        "type": "string",
+        "description": "别家存的、别家接着写过的必填：pith_read 或上次存完给的 rev"
       }
     },
     "required": [
@@ -46,7 +50,7 @@
       "model"
     ]
   },
-  "result": "对话编号、Studio 相对路径、是否重复或更新及警告。",
+  "result": "对话编号、Studio 相对路径、rev、是否重复或更新及警告。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -67,6 +71,9 @@
         "items": {
           "type": "string"
         }
+      },
+      "rev": {
+        "type": "string"
       }
     },
     "required": [
@@ -74,7 +81,8 @@
       "path",
       "duplicate",
       "updated",
-      "warnings"
+      "warnings",
+      "rev"
     ]
   },
   "errors": [
@@ -94,6 +102,12 @@
       "kind": "rejected",
       "message": "这份对话未通过校验。",
       "hint": "请照拒绝原因修改后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "conflict",
+      "message": "要改的不是你读到的那一版。",
+      "hint": "先用 pith_read 读最新的，把自己的改动合进去，再带新的 rev 交。",
       "retry": true
     },
     {

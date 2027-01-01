@@ -220,6 +220,20 @@ pub fn before_write(data: &Path, studio: &crate::studio::Studio, folder: &Path) 
     Ok(Some(StudioWrite { shadow, before, at }))
 }
 
+/// 早先拍过的快照里，`paths`（`folder` 里的相对路径）哪一版的散列（`kb::index::sig`）是 `sig`，交回那一版的字。调用方持有写锁
+pub(crate) fn earlier_text(data: &Path, folder: &Path, paths: &[&str], sig: i64) -> Option<String> {
+    if !available() || !Shadow::dir_of(data, STUDIO, folder).join("HEAD").exists() {
+        return None;
+    }
+    let found = std::cell::RefCell::new(None);
+    Shadow::open(data, STUDIO, folder).ok()?.earlier(paths, |_, bytes| {
+        let text = std::str::from_utf8(bytes).ok().filter(|text| crate::kb::index::sig(text) == sig);
+        if let Some(text) = text { *found.borrow_mut() = Some(text.to_string()); }
+        text.is_some()
+    }).ok()?;
+    found.into_inner()
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static BEFORE_CAPTURE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);

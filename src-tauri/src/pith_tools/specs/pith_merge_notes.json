@@ -3,7 +3,7 @@
   "title": "合并笔记",
   "summary": "合并讲同一件事的两篇笔记",
   "description": "把两篇已有笔记合成一篇，保留 keep 的编号，删掉 drop，并改其他笔记的相关链接。",
-  "details": "markdown 按存笔记的规矩填写合并后的全文。其他笔记指向 drop 的文件名双链、编号双链及 supersedes 一起改。在日志里一回撤销。",
+  "details": "markdown 按存笔记的规矩填写合并后的全文。其他笔记指向 drop 的文件名双链、编号双链及 supersedes 一起改。在日志里一回撤销。两篇都要带各自的 rev，有一篇对不上就不写。已经并好的照原样再交一次会认回。",
   "params": {
     "type": "object",
     "properties": {
@@ -11,9 +11,17 @@
         "type": "string",
         "description": "笔记编号，如 n-20261201-0001"
       },
+      "keep_rev": {
+        "type": "string",
+        "description": "必填：keep 那篇的 rev，pith_read 或上次存完给的"
+      },
       "drop": {
         "type": "string",
         "description": "笔记编号，如 n-20261201-0001；没有编号的笔记写存笔记时相似笔记交回的路径，如 Notes/外面放的.md"
+      },
+      "drop_rev": {
+        "type": "string",
+        "description": "必填：drop 那篇的 rev"
       },
       "markdown": {
         "type": "string",
@@ -31,7 +39,7 @@
       "model"
     ]
   },
-  "result": "保留的编号、路径、改了关系的笔记路径和警告。",
+  "result": "保留的编号、路径、新的 rev、改了关系的笔记路径和警告。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -52,13 +60,17 @@
         "items": {
           "type": "string"
         }
+      },
+      "rev": {
+        "type": "string"
       }
     },
     "required": [
       "id",
       "path",
       "changed",
-      "warnings"
+      "warnings",
+      "rev"
     ]
   },
   "errors": [
@@ -78,6 +90,12 @@
       "kind": "rejected",
       "message": "这份修改未通过校验。",
       "hint": "请照拒绝原因修改后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "conflict",
+      "message": "要改的不是你读到的那一版。",
+      "hint": "先用 pith_read 读最新的，把自己的改动合进去，再带新的 rev 交。",
       "retry": true
     },
     {
@@ -103,7 +121,9 @@
         "keep": "n-20261201-0001",
         "drop": "n-20261201-0002",
         "markdown": "---\nclaim: 抽样方法\nconfidence: 高\n---\n## 结论\n分层可以改善覆盖。\n## 依据\n对照试访记录。",
-        "model": "claude-opus-4-1"
+        "model": "claude-opus-4-1",
+        "keep_rev": "<从 pith_read 读到的 rev>",
+        "drop_rev": "<从 pith_read 读到的 rev>"
       },
       "expect": {
         "contains": "已合并到"

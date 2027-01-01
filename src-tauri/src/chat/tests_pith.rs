@@ -146,7 +146,7 @@ fn conversation_supplies_the_exact_model_to_studio_writes() {
 
     let keep = call("pith_save_note", json!({"markdown": note("抽样甲")}));
     let drop = call("pith_save_note", json!({"markdown": note("抽样乙"), "model": false}));
-    let merged = call("pith_merge_notes", json!({"keep": keep["id"], "drop": drop["id"], "markdown": note("抽样"), "model": "deepseek-flash"}));
+    let merged = call("pith_merge_notes", json!({"keep": keep["id"], "keep_rev": keep["rev"], "drop": drop["id"], "drop_rev": drop["rev"], "markdown": note("抽样"), "model": "deepseek-flash"}));
     let chat = call("pith_save_chat", json!({"title": "讨论", "summary": "摘要。", "model": "deepseek-flash"}));
     call("pith_report_write", json!({"folder": "Reports/抽样", "file": "01.md", "markdown": "# 章", "model": "deepseek-flash"}));
     call("pith_save_skill", json!({"name": "sample-test", "body": "---\nname: sample-test\n---\n整理样例。"}));

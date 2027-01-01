@@ -45,8 +45,8 @@ pub(crate) fn writes(spec: &ToolSpec) -> bool {
 }
 
 /// 同样的参数再调一次，结果和只调一次一样：回话丢了可以放心重试。
-/// 加文献再调一次会认出已在库里的。中间别人又改过的，改笔记靠 `rev` 挡，没带的会盖回去（能撤）
-const REPEATABLE: [&str; 5] = ["pith_save_note", "pith_save_skill", "pith_save_chat", "pith_supersede", "pith_library_add"];
+/// 加文献再调一次会认出已在库里的。中间别人又改过的，改笔记、对话摘要靠 `rev` 挡
+const REPEATABLE: [&str; 6] = ["pith_save_note", "pith_save_skill", "pith_save_chat", "pith_merge_notes", "pith_supersede", "pith_library_add"];
 
 /// MCP 的工具标注。四样都写明：规范里 `destructiveHint` 不写就当真，客户端会把存笔记也当成破坏性操作去拦。
 /// 破坏性的只有撤不掉的，和文献库的合并、删除

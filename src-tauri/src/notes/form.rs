@@ -13,7 +13,7 @@ use serde_json::json;
 use yaml_rust2::Yaml;
 
 use super::markdown::{split_head, yaml};
-use super::{EditError, Saved, Write, WriteGuard};
+use super::{Conflict, EditError, Saved, Seen, Write, WriteGuard};
 use crate::Studio;
 
 /// 一份最多多大
@@ -837,9 +837,9 @@ fn entry(action: &str, at: String, path: &str, id: &str, title: &str, client: &s
 }
 
 /// 存一份待办或问卷（`notes::store` 看到头部有 `form` 就转到这里）。改旧的时，站主填过的留着。
-/// `seen`：交稿的读到的那份的版本；没带就当它没读过最新的（`updated` 只到分钟，同一分钟里填的看不出）
+/// `seen`：交稿的读到的那一版。工具交来的没带就退回（内容已经一样的认回）；对不上的照写，填过的以文件里的为准
 #[allow(clippy::too_many_arguments)]
-pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &str, seen: Option<&str>, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool) -> Result<Saved, EditError> {
+pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &str, seen: Seen<'_>, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool) -> Result<Saved, EditError> {
     let (head, body) = split_head(text).map_err(EditError::Rejected)?;
     let fields = yaml(head).map_err(EditError::Rejected)?;
     let kind = kind_of(&fields).ok_or_else(|| EditError::Rejected("form 只能是 todo（待办）或 survey（问卷）。".into()))?;
@@ -872,15 +872,19 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
         let Ok(text) = std::fs::read_to_string(&n.path) else { continue };
         let Ok((_, was)) = split_head(&text) else { continue };
         let f = &n.fields;
-        let fresh = seen == Some(rev(&text).as_str());
+        let fresh = matches!(seen, Seen::Tool { rev: Some(seen), .. } if seen == rev(&text));
+        let unread = matches!(seen, Seen::Tool { rev: None, .. });
+        let conflict = || EditError::Conflict(Box::new(Conflict::of(data, studio, &dir, id, &n.path, &text, None)));
         let (new, kept) = match carry(kind, title, was, body, fresh) {
             Ok(done) => done,
             Err(_) if wanted.is_none() => continue,
+            Err(_) if unread => return Err(conflict()),
             Err(e) => return Err(EditError::Rejected(e)),
         };
         let trim = |s: &str| s.trim_matches(['\r', '\n']).to_string();
         let same = same_head && trim(&new) == trim(was);
         if wanted.is_none() && !same { continue; }
+        if !same && unread { return Err(conflict()); }
         // 搬过来的答案也要合新稿的规矩（如最多能选几个改少了）
         if !same { check(&fields, &new).map_err(EditError::Rejected)?; }
         old = Some((id.to_string(), n.path.clone(), f["created"].as_str().map(str::to_string), f["edits"].as_i64().unwrap_or(1), word(f, "title"), new, kept, same, text));
@@ -890,20 +894,22 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
 
     let mut warnings = Vec::new();
     let stays = |kept: usize| format!("已填的 {kept} 处照旧留着。");
-    let (id, path, target, text, action, expected) = match old {
-        Some((id, path, _, _, _, _, kept, true, _)) => {
+    // 存成的就是他交的那一份，才把版本给他：留着站主填的，他还没看到
+    let whole = |new: &str| new.trim_matches(['\r', '\n']) == body.trim_matches(['\r', '\n']);
+    let (id, path, target, text, action, expected, seen_all) = match old {
+        Some((id, path, _, _, _, new, kept, true, text)) => {
             if kept > 0 { warnings.push(stays(kept)); }
             let path = studio.rel(&path).ok_or("笔记位置不在 Studio。")?;
             // 上回写好了、索引没跟上的，这回补，改名留下的旧路径一起清
             if let Err(e) = super::repair_index(data, studio, &id, &path) { eprintln!("文件没建好索引：{e}"); }
-            return Ok(Saved { path, id, warnings, similar: Vec::new(), changed: Vec::new(), log_id: None });
+            return Ok(Saved { path, id, warnings, similar: Vec::new(), changed: Vec::new(), rev: whole(&new).then(|| rev(&text)), log_id: None });
         }
         Some((id, path, created, edits, was, new, kept, _, before)) => {
             if kept > 0 { warnings.push(stays(kept)); }
             let target = if was.as_deref() == Some(title) { path.clone() } else { super::note_path(path.parent().unwrap_or(&dir), title, Some(&path))? };
             let head = Head { id: &id, kind, title, due, client, model, created: created.as_deref().unwrap_or(&updated), updated: &updated, edits: edits.saturating_add(1), submitted: None };
             let text = head.render(&new);
-            (id, Some(path), target, text, "update", Some(before))
+            (id, Some(path), target, text, "update", Some(before), whole(&new))
         }
         None => {
             let day = updated[..10].replace('-', "");
@@ -913,14 +919,15 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
             let id = format!("n-{day}-{number:04}");
             let head = Head { id: &id, kind, title, due, client, model, created: &updated, updated: &updated, edits: 1, submitted: None };
             let text = head.render(body);
-            (id, None, super::note_path(&dir, title, None)?, text, "save", None)
+            (id, None, super::note_path(&dir, title, None)?, text, "save", None, true)
         }
     };
     let rel = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let entry = entry(action, at, &rel, &id, title, client, model)?;
     let log_id = entry.id.clone();
+    let now = seen_all.then(|| rev(&text));
     super::commit_files(data, studio, &dir, &[Write { expected: expected.map(Some), old: path, target, text: Some(text) }], entry, true, stop)?;
-    Ok(Saved { id, path: rel.clone(), warnings, similar: Vec::new(), changed: vec![rel], log_id: Some(log_id) })
+    Ok(Saved { id, path: rel.clone(), warnings, similar: Vec::new(), changed: vec![rel], rev: now, log_id: Some(log_id) })
 }
 
 /// 一份文件的版本：阅读器、`pith_read` 读到时带上，填和改稿的时候交回来核对

@@ -67,6 +67,8 @@ pub(super) fn event(root: &Path, client: &Client, origin: Origin, what: &str, re
 /// 一次工具调用。`result` 是交给客户端的那份；客户端取消了的另标 `cancelled`，`ok` 照实（办完了才收到取消的是 true）
 pub(super) fn call(root: &Path, client: &Client, origin: Origin, tool: &str, since: Instant, result: &Result<Value, (i32, String)>, cancelled: bool) {
     let reason = match result {
+        // 撞上别人改动的，文字里列着改了哪几行：那是内容，只记原因
+        Ok(result) if result["isError"] == true && result["structuredContent"]["kind"] == "conflict" => result["structuredContent"]["message"].as_str().unwrap_or("conflict"),
         Ok(result) if result["isError"] == true => result["content"][0]["text"].as_str().unwrap_or("出错"),
         Ok(_) => "",
         Err((_, message)) => message,

@@ -1,4 +1,5 @@
 //! Studio 笔记的 Markdown、改名和撤回。
+pub(crate) mod conflict;
 pub(crate) mod form;
 pub(crate) mod log;
 pub(crate) mod markdown;
@@ -24,6 +25,7 @@ use crate::local::LocalModels;
 use crate::project::undo;
 use crate::{studio_index, studio_watch};
 
+pub(crate) use conflict::{Conflict, Seen};
 pub use log::{LogEntry, LogRow, log_list, log_undo};
 pub use markdown::{LinkTarget, WikiLink, section_key, wiki_links};
 use markdown::{split_head, validate, yaml};
@@ -128,6 +130,9 @@ pub struct Saved {
     pub similar: Vec<String>,
     #[serde(skip)]
     pub(crate) changed: Vec<String>,
+    /// 存成的那一版。交稿的没看到全文（待办里留着站主填的）就不给，接着改要先读
+    #[serde(skip)]
+    pub(crate) rev: Option<String>,
     /// 和已有的一字不差、什么都没写时是空的
     #[serde(skip)]
     pub(crate) log_id: Option<String>,
@@ -333,6 +338,7 @@ pub(crate) struct Write {
 #[derive(Debug)]
 pub(crate) enum EditError {
     Missing,
+    Conflict(Box<Conflict>),
     Rejected(String),
     Failed(String),
 }
@@ -388,12 +394,12 @@ fn same(path: &Path, draft: &Draft) -> bool {
 }
 
 pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, client: &str, model: &str, local: &LocalModels) -> Result<Saved, EditError> {
-    store_seen(data, studio, edit, text, None, client, model, local, &NEVER)
+    store_seen(data, studio, edit, text, Seen::Unasked, client, model, local, &NEVER)
 }
 
-/// 同 [`store`]；`seen` 是改稿的读到的那份的版本（`form::rev`）。笔记对不上就退回，没带的照写；待办和问卷见 `form::store`
+/// 同 [`store`]；`seen` 是改稿的读到的那一版：工具交来的没带、对不上就退回，内容已经一样的认回。待办和问卷见 `form::store`
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, seen: Option<&str>, client: &str, model: &str, local: &LocalModels, stop: &AtomicBool) -> Result<Saved, EditError> {
+pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, seen: Seen<'_>, client: &str, model: &str, local: &LocalModels, stop: &AtomicBool) -> Result<Saved, EditError> {
     if split_head(text).ok().and_then(|(head, _)| yaml(head).ok()).is_some_and(|f| !matches!(f["form"], Yaml::BadValue | Yaml::Null)) {
         return match edit {
             Edit::Save(id) => form::store(data, studio, id, text, seen, client, model, stop),
@@ -402,11 +408,15 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
             Edit::Snapshot(_) => Err(EditError::Rejected("快照只能存成笔记。".into())),
         };
     }
-    let draft = Draft::from_markdown(text).map_err(EditError::Rejected)?;
+    let mut draft = Draft::from_markdown(text).map_err(EditError::Rejected)?;
+    if let Edit::Merge { keep, drop } = edit && draft.supersedes.as_deref().map(str::trim).is_some_and(|s| s == keep || s == drop) {
+        draft.supersedes = None;
+    }
+    let draft = draft;
     let mut warnings = validate(&draft).map_err(EditError::Rejected)?;
     let claim = draft.claim.trim();
     let as_of = draft.as_of.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let mut supersedes = draft.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let supersedes = draft.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     let guard = WriteGuard::take_unless(studio, stop)?;
     let dir = studio.notes();
@@ -426,21 +436,23 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         if let Some(target) = supersedes && !notes.iter().any(|n| n.id.as_deref() == Some(target)) {
             warnings.push(missing(target));
         }
-        let path = studio.rel(&old.path).ok_or("笔记位置不在 Studio。")?;
-        let id = id.to_string();
-        let indexed = repair_index(data, studio, &id, &path);
-        drop(guard);
-        let similar = indexed.and_then(|c| similar_to(&c, studio, local, &path)).unwrap_or_else(|e| {
-            eprintln!("笔记没建好索引：{e}");
-            Vec::new()
-        });
-        return Ok(Saved { id, path, warnings, similar, changed: Vec::new(), log_id: None });
+        let (id, file) = (id.to_string(), old.path.clone());
+        return recognized(data, studio, local, guard, id, &file, warnings, Vec::new());
     }
     // 没有编号的（外面放进来的）按相似笔记交回的路径认
     let find = |key: &str| notes.iter().find(|n| n.id.as_deref() == Some(key)).or_else(|| notes.iter().find(|n| n.id.is_none() && studio.rel(&n.path).as_deref() == Some(key)));
     let touched = match edit { Edit::Save(id) => [id, None], Edit::Merge { keep, drop } => [Some(keep), Some(drop)], Edit::Snapshot(_) => [None, None] };
     if let Some(id) = touched.into_iter().flatten().find(|id| find(id).is_some_and(|n| n.form)) {
         return Err(EditError::Rejected(format!("{id} 是待办或问卷，不能当笔记改。")));
+    }
+    // 合并成了、回话丢了又来一次：被并的那篇已经没了，日志里记着并进了这一篇
+    if let Edit::Merge { keep, drop } = edit && let Some(kept) = find(keep) && find(drop).is_none() && let Some(done) = merged_before(studio, keep, drop)? {
+        if !same(&kept.path, &draft) {
+            return Err(EditError::Rejected(format!("{drop} 已经并进 {keep}，{keep} 后来又改过。要接着改就用 pith_read 读 {keep}，再用 pith_save_note 存。")));
+        }
+        let changed = done.hashes.iter().filter(|(path, hash)| hash.is_some() && **path != done.path).map(|(path, _)| path.clone()).collect();
+        let file = kept.path.clone();
+        return recognized(data, studio, local, guard, keep.to_string(), &file, warnings, changed);
     }
     let (id, dropped) = match edit {
         Edit::Save(id) => (id, None),
@@ -449,9 +461,6 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
             if keep == drop {
                 return Err(EditError::Rejected("请选两篇不同的笔记。".into()));
             }
-            if supersedes == Some(drop) || supersedes == Some(keep) {
-                supersedes = None;
-            }
             (Some(keep), Some(find(drop).ok_or(EditError::Missing)?))
         }
     };
@@ -459,14 +468,22 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         warnings.push(missing(id));
     }
 
+    // 被并掉的那篇也得是他读过的那一版
+    let gone = dropped.map(|n| fs::read_to_string(&n.path)).transpose().map_err(|e| format!("读不了旧笔记：{e}"))?;
     let at = crate::text::now_iso();
     let updated = local_minute(&at)?;
     let mut expected = None;
     let (id, created, edits, lab, old, target, action) = if let Some(id) = id {
         let old = notes.iter().find(|note| note.id.as_deref() == Some(id)).ok_or(EditError::Missing)?;
         let text = fs::read_to_string(&old.path).map_err(|e| format!("读不了旧笔记：{e}"))?;
-        if seen.is_some_and(|seen| form::rev(&text) != seen) {
-            return Err(EditError::Rejected("这篇后来又改过，没有写。请用 pith_read 读最新的，改好再带新的 rev 存。".into()));
+        if let Seen::Tool { rev, drop } = seen {
+            let other = match edit { Edit::Merge { drop, .. } => drop, _ => "" };
+            let mut off = Conflict::check(data, studio, (id, &old.path, &text), rev).into_iter()
+                .chain(dropped.zip(gone.as_deref()).and_then(|(n, text)| Conflict::check(data, studio, (other, &n.path, text), drop)));
+            if let Some(mut first) = off.next() {
+                first.also.extend(off);
+                return Err(EditError::Conflict(Box::new(first)));
+            }
         }
         expected = Some(Some(text.clone()));
         let fields = yaml(split_head(&text)?.0)?;
@@ -494,7 +511,9 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         .filter(|number| seen.insert(number.clone())).collect();
     let header = Header { id: &id, claim, answers: &draft.answers, as_of, confidence: draft.confidence.trim(), sources,
         supersedes, lab, client, model, created: &created, updated: &updated, edits };
-    let mut writes = vec![Write { expected, old: old.clone(), target: target.clone(), text: Some(header.render(&draft.body)) }];
+    let text = header.render(&draft.body);
+    let rev = Some(form::rev(&text));
+    let mut writes = vec![Write { expected, old: old.clone(), target: target.clone(), text: Some(text) }];
     let mut changed = Vec::new();
 
     let renamed = old.as_ref().filter(|p| **p != target).and_then(|p| p.file_stem()).and_then(|s| s.to_str());
@@ -546,8 +565,7 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         }
     }
     if let Some(dropped) = dropped {
-        // 删的这份不用比：`commit_files` 会核对挪走的和快照里的一样，撤得回来
-        writes.push(Write { expected: None, old: Some(dropped.path.clone()), target: dropped.path.clone(), text: None });
+        writes.push(Write { expected: Some(gone), old: Some(dropped.path.clone()), target: dropped.path.clone(), text: None });
     }
 
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
@@ -560,10 +578,34 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         eprintln!("笔记没建好索引：{e}");
         None
     }).unwrap_or_default();
-    Ok(Saved { id, path, warnings, similar, changed, log_id })
+    Ok(Saved { id, path, warnings, similar, changed, rev, log_id })
 }
 
-pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str, api_model: Option<&str>, stop: &AtomicBool) -> Result<(String, Option<String>), EditError> {
+/// 内容和盘上的一样：认回那一篇，什么都不写，索引没跟上的补上
+#[allow(clippy::too_many_arguments)]
+fn recognized(data: &Path, studio: &Studio, local: &LocalModels, guard: WriteGuard, id: String, file: &Path, warnings: Vec<String>, changed: Vec<String>) -> Result<Saved, EditError> {
+    let path = studio.rel(file).ok_or("笔记位置不在 Studio。")?;
+    let rev = fs::read_to_string(file).ok().map(|text| form::rev(&text));
+    let indexed = repair_index(data, studio, &id, &path);
+    drop(guard);
+    let similar = indexed.and_then(|c| similar_to(&c, studio, local, &path)).unwrap_or_else(|e| {
+        eprintln!("笔记没建好索引：{e}");
+        Vec::new()
+    });
+    Ok(Saved { id, path, warnings, similar, changed, rev, log_id: None })
+}
+
+/// 日志里 `drop`（编号，或没有编号的那篇的路径）并进 `keep` 的那一条，撤掉的不算
+fn merged_before(studio: &Studio, keep: &str, drop: &str) -> Result<Option<LogEntry>, String> {
+    let entries = log::entries(studio)?;
+    let undone: HashSet<String> = entries.iter().filter(|e| e.action == "undo").filter_map(|e| e.undoes.clone()).collect();
+    Ok(entries.into_iter().rev().find(|e| e.action == "merge" && e.note.as_deref() == Some(keep) && !undone.contains(&e.id)
+        && (e.merged.as_deref() == Some(drop) || e.hashes.get(drop) == Some(&None))))
+}
+
+/// 交回新笔记的路径、日志号（已经标过的没有）、现在的版本。`seen` 是新笔记的
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, seen: Seen<'_>, client: &str, api_model: Option<&str>, stop: &AtomicBool) -> Result<(String, Option<String>, String), EditError> {
     if new == old {
         return Err(EditError::Rejected("笔记不能取代自己。".into()));
     }
@@ -585,7 +627,10 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     let mut fields = yaml(head).map_err(EditError::Rejected)?;
     let path = studio.rel(&note.path).ok_or("笔记位置不在 Studio。")?;
     if fields["supersedes"].as_str().map(str::trim) == Some(old) {
-        return Ok((path, None));
+        return Ok((path, None, form::rev(&text)));
+    }
+    if let Seen::Tool { rev, .. } = seen && let Some(conflict) = Conflict::check(data, studio, (new, &note.path, &text), rev) {
+        return Err(EditError::Conflict(Box::new(conflict)));
     }
     let edits = fields["edits"].as_i64().and_then(|n| n.checked_add(1)).ok_or_else(|| EditError::Rejected("新笔记的 edits 有误，请修正修改次数。".into()))?;
     let at = crate::text::now_iso();
@@ -597,10 +642,12 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     hash.insert(Yaml::String("updated".into()), Yaml::String(local_minute(&at)?));
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),
         path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default() };
-    let writes = [Write { old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?), expected: Some(Some(text)) }];
+    let marked = markdown::replace_head(&fields, body)?;
+    let rev = form::rev(&marked);
+    let writes = [Write { old: Some(note.path.clone()), target: note.path.clone(), text: Some(marked), expected: Some(Some(text)) }];
     let log_id = entry.id.clone();
     commit_files(data, studio, &studio.notes(), &writes, entry, true, stop)?;
-    Ok((path, Some(log_id)))
+    Ok((path, Some(log_id), rev))
 }
 
 /// 写到一半崩了留下的暂存放多久以后清掉（留一阵，万一要从里面找回旧版）

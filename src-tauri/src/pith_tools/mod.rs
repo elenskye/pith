@@ -547,6 +547,8 @@ enum Failure {
     Alike(String),
     Rejected(String),
     Edited(String),
+    /// 改的不是他读到的那一版：现在是哪一版、谁改的、变了哪几行
+    Conflict(Box<notes::Conflict>),
     Locked(String),
     ReportProblems(Vec<crate::reports::Problem>),
     /// 实验没过检查：连续第几次、哪几处
@@ -564,6 +566,7 @@ impl From<notes::EditError> for Failure {
     fn from(error: notes::EditError) -> Self {
         match error {
             notes::EditError::Missing => Self::Missing,
+            notes::EditError::Conflict(conflict) => Self::Conflict(conflict),
             notes::EditError::Rejected(reason) => Self::Rejected(reason),
             notes::EditError::Failed(reason) => Self::Failed(reason),
         }
@@ -640,7 +643,7 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
         .map_err(|error| tool_error(spec, error, ctx.host.is_none()))
 }
 
-/// 出错写成给模型看的字：原因、下一步，排版退回的问题逐条（只看文字的客户端也拿得到）
+/// 出错写成给模型看的字：原因、下一步，排版退回的问题、别人改过的几行逐条（只看文字的客户端也拿得到）
 pub(crate) fn error_text(error: &ToolError) -> String {
     let lines: String = error
         .details
@@ -658,7 +661,19 @@ pub(crate) fn error_text(error: &ToolError) -> String {
             format!("\n- {at}{}", p["message"].as_str().unwrap_or_default())
         })
         .collect();
-    format!("{}\n{}{lines}", error.message, error.hint)
+    let conflict = error.details.as_ref().filter(|d| d["kind"] == "conflict");
+    let changes: String = conflict.into_iter().chain(conflict.and_then(|d| d["also"].as_array()).into_iter().flatten())
+        .filter_map(|one| {
+            let lines: Vec<_> = one["changes"].as_array()?.iter().filter_map(Value::as_str).collect();
+            let target = one["target"].as_str().unwrap_or_default();
+            Some(if lines.is_empty() {
+                format!("\n\n{target} 从你读的那版到现在，文字没变。")
+            } else {
+                format!("\n\n{target} 从你读的那版到现在（- 没了的，+ 新的）：\n{}", lines.join("\n"))
+            })
+        })
+        .collect();
+    format!("{}\n{}{lines}{changes}", error.message, error.hint)
 }
 
 /// 没做成的原因照实给模型，路径里的家目录写成 `~`
@@ -678,6 +693,7 @@ fn tool_error(spec: &ToolSpec, error: Failure, outside: bool) -> ToolError {
             Failure::Alike(near) => ("not_found", Some(near), None),
             Failure::Rejected(reason) => ("rejected", Some(reason), None),
             Failure::Edited(reason) => ("edited", Some(reason), None),
+            Failure::Conflict(conflict) => ("conflict", Some(conflict.message()), Some(serde_json::json!(conflict))),
             Failure::Locked(reason) => ("locked", Some(reason), None),
             Failure::ReportProblems(problems) => ("report_problems", None, Some(serde_json::json!({ "problems": problems }))),
             Failure::LabProblems { tries, problems } => (
@@ -708,7 +724,7 @@ fn tool_error(spec: &ToolSpec, error: Failure, outside: bool) -> ToolError {
             kind: kind.into(),
             message: if kind == "failed" {
                 detail.as_ref().map_or_else(|| declared.message.clone(), |s| format!("{}{s}", declared.message))
-            } else if matches!(kind, "rejected" | "edited" | "locked" | "not_passed") {
+            } else if matches!(kind, "rejected" | "edited" | "conflict" | "locked" | "not_passed") {
                 detail.clone().unwrap_or_else(|| declared.message.clone())
             } else {
                 declared.message.clone()

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -9,6 +9,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use tauri::Url;
 use unicode_normalization::UnicodeNormalization;
+use yaml_rust2::Yaml;
 
 use super::labs::failure as lab_failure;
 use super::{Ctx, Failure, Family, Out};
@@ -18,8 +19,12 @@ use crate::kb::retrieve;
 use crate::lab;
 use crate::local::{Svc, embed};
 use crate::notes::markdown::{body_length, split_head, yaml};
-use crate::notes::{self, Edit, LinkTarget, LogEntry, Write, wiki_links};
+use crate::notes::{self, Conflict, Edit, LinkTarget, LogEntry, Seen, Write, wiki_links};
 use crate::{studio_index, text};
+
+fn rev_text(rev: Option<&str>) -> String {
+    rev.map(|rev| format!(" · rev `{rev}`")).unwrap_or_default()
+}
 
 pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
@@ -28,14 +33,14 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         &studio,
         Edit::Save(args["id"].as_str()),
         args["markdown"].as_str().unwrap(),
-        args["rev"].as_str(),
+        Seen::Tool { rev: args["rev"].as_str(), drop: None },
         &ctx.client.name,
         &ctx.model(args),
         &ctx.state.local(),
         ctx.cancel(),
     )?;
     let done = if saved.log_id.is_some() { "已存笔记" } else { "这篇存过，没有变化：笔记" };
-    let mut text = format!("{done} {} · `{}`", saved.id, saved.path);
+    let mut text = format!("{done} {} · `{}`{}", saved.id, saved.path, rev_text(saved.rev.as_deref()));
     for warning in &saved.warnings {
         text.push_str(&format!("\n- {warning}"));
     }
@@ -57,6 +62,7 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         text.push_str("\n\n合并用 pith_merge_notes，推翻旧的写 supersedes，不相干就照存。");
     }
     let mut data = json!({ "id": saved.id, "path": saved.path, "warnings": saved.warnings, "similar": similar });
+    if let Some(rev) = saved.rev { data["rev"] = rev.into(); }
     if studio_index::kind(&saved.path) == Some("note")
         && let Ok((head, body)) = split_head(args["markdown"].as_str().unwrap())
         && crate::notes::markdown::yaml(head).is_ok_and(|f| crate::notes::form::kind_of(&f).is_none())
@@ -325,8 +331,6 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
     let studio = ctx.state.studio();
     let family = ctx.client.family.folder();
-    let folder = format!("Chats/{family}");
-    let dir = studio.chats(family);
     let _guard = notes::WriteGuard::take(&studio)?;
     if !note_ids.is_empty() {
         let notes = notes::scan(&studio)?;
@@ -342,9 +346,9 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let updated = notes::local_minute(&at)?;
     let day = updated[..10].replace('-', "");
     let mut on_disk_max = 0;
-    let mut existing = None;
-    let mut other_family = false;
-    let check_link_owner = requested_id.is_some() && link.is_some();
+    // 按编号、没给编号按链接找到的：自己家的优先
+    let (mut mine, mut theirs) = (None, None);
+    let mut sealed = false;
     let mut link_owners = Vec::new();
     let mut files = BTreeMap::new();
     studio_index::collect(&studio, "Chats", &mut files).map_err(err)?;
@@ -353,9 +357,10 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             continue;
         }
         let bytes = fs::read(&file).map_err(err)?;
-        let markdown = String::from_utf8_lossy(&bytes);
+        let exact = std::str::from_utf8(&bytes).is_ok();
+        let markdown = String::from_utf8_lossy(&bytes).into_owned();
         let (head, body) = split_head(&markdown).unwrap_or(("", &markdown));
-        let fields = yaml(head).unwrap_or(yaml_rust2::Yaml::Null);
+        let fields = yaml(head).unwrap_or(Yaml::Null);
         let id = fields["id"].as_str();
         if let Some((date, number)) = id.and_then(|id| id.strip_prefix("c-")?.split_once('-'))
             && date == day
@@ -365,49 +370,70 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             on_disk_max = on_disk_max.max(number.parse::<u32>().unwrap());
         }
         let same_link = link.is_some() && fields["link"].as_str() == link;
-        if check_link_owner && same_link {
+        if same_link {
             link_owners.push(path.clone());
         }
-        if !file.starts_with(&dir) || (ctx.client.family == Family::Pith && fields["saved"].as_str().is_none()) {
-            other_family |= requested_id.is_some() && requested_id == id;
+        if sealed_chat(&path, &fields, ctx.client.family) {
+            sealed |= requested_id.is_some() && requested_id == id;
             continue;
         }
-        if existing.is_some() {
-            continue;
-        }
+        let own = chat_owner(&path) == family;
         let matches = if let Some(wanted) = requested_id {
             id == Some(wanted)
         } else if link.is_some() {
             same_link
         } else {
-            if let Some(id) = id
+            if own && let Some(id) = id
                 && trim_blank_lines(body) == summary
             {
-                return Ok(chat_out(id, &path, true, false, warnings));
+                return Ok(chat_out(id, &path, &notes::form::rev(&markdown), true, false, warnings));
             }
             false
         };
-        if matches {
-            let has_id = id.is_some();
-            existing = Some((path, file, fields));
-            if has_id && !check_link_owner {
-                break;
-            }
+        let found = if own { &mut mine } else { &mut theirs };
+        if matches && found.is_none() {
+            *found = Some(StoredChat { path, file, fields, markdown, exact });
         }
     }
+    let existing = match (mine, theirs) {
+        (None, Some(chat)) if requested_id.is_none() => {
+            let owner = chat_owner(&chat.path);
+            let Some(id) = chat.fields["id"].as_str() else {
+                return Err(Failure::Rejected(format!("这个链接已属于 {owner} 存的对话 `{}`，那份没有编号，续接不了。要另存就不带 link。", chat.path)));
+            };
+            let why = format!("这段对话 {owner} 已经存过，没有另存。要续接就带 id {id} 和 rev。");
+            return Err(chat.conflict(ctx, &studio, None, why));
+        }
+        (mine, theirs) => mine.or(theirs),
+    };
     if requested_id.is_some() && existing.is_none() {
-        return Err(if other_family {
-            Failure::Rejected("这份对话不是这一家存的，请另存。".into())
+        return Err(if sealed {
+            Failure::Rejected("Chats/Pith/ 里的由 Pith 自己存，不能这样改。要另存就去掉 id。".into())
         } else {
             Failure::Missing
         });
     }
-    if let Some((path, _, _)) = &existing
-        && let Some(owner) = link_owners.iter().find(|owner| *owner != path)
+    let old_fields = existing.as_ref().map(|chat| &chat.fields);
+    let owner = existing.as_ref().map_or(family, |chat| chat_owner(&chat.path)).to_string();
+    let foreign = owner != family;
+    // 更新时这次没给的沿用旧的；别家那份的开始时间、链接是它那段对话的，留着
+    let keep = |given: Option<&str>, key: &str| {
+        let old = old_fields.and_then(|fields| fields[key].as_str());
+        if foreign { old.or(given) } else { given.or(old) }.map(str::to_string)
+    };
+    let (given_started, given_link) = (started, link);
+    let (started, link) = (keep(started, "started"), keep(link, "link"));
+    if given_started.is_some() && started.as_deref() != given_started || given_link.is_some() && link.as_deref() != given_link {
+        warnings.push("started、link 照原来的，这次给的没换上。".into());
+    }
+    if let Some(chat) = existing.as_ref().filter(|_| requested_id.is_some())
+        && given_link.is_some()
+        && link.as_deref() == given_link
+        && chat.fields["link"].as_str() != given_link
+        && let Some(owner) = link_owners.iter().find(|owner| **owner != chat.path)
     {
         return Err(Failure::Rejected(format!("这个链接已属于对话 `{owner}`。")));
     }
-    let old_fields = existing.as_ref().map(|(_, _, fields)| fields);
     let id = if let Some(id) = old_fields.and_then(|fields| fields["id"].as_str()) {
         id.to_string()
     } else {
@@ -422,9 +448,17 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let saved = old_fields
         .and_then(|fields| fields["saved"].as_str())
         .unwrap_or(&updated);
-    // 更新时这次没给的沿用旧的；写出的笔记新旧合在一起。
-    let started = started.or_else(|| old_fields.and_then(|fields| fields["started"].as_str()));
-    let link = link.or_else(|| old_fields.and_then(|fields| fields["link"].as_str()));
+    // 写过这份的各家，最后写的排最后；只有存它的那一家写过就不记
+    let mut families: Vec<String> = old_fields.map(|fields| {
+        fields["families"].as_vec().into_iter().flatten().filter_map(Yaml::as_str).map(str::to_string).collect()
+    }).unwrap_or_default();
+    if families.is_empty() {
+        families.push(owner.clone());
+    }
+    let last = families.last().cloned();
+    families.retain(|name| name != family);
+    families.push(family.to_string());
+    // 写出的笔记新旧合在一起
     let mut note_seen = HashSet::new();
     let note_ids: Vec<&str> = old_fields
         .and_then(|fields| fields["notes"].as_vec())
@@ -441,6 +475,8 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         .filter(|number| seen.insert(number.clone()))
         .collect();
 
+    let dir = studio.chats(&owner);
+    let folder = format!("Chats/{owner}");
     for (rel, abs) in [
         ("Chats", studio.root.join("Chats")),
         (folder.as_str(), dir.clone()),
@@ -451,7 +487,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             _ => return Err(Failure::Failed(format!("对话目录 {rel} 不是实际文件夹。"))),
         }
     }
-    let old = existing.as_ref().map(|(_, file, _)| file);
+    let old = existing.as_ref().map(|chat| &chat.file);
     let target = if let Some(old) = old {
         old.clone()
     } else {
@@ -480,6 +516,9 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     field("title", json!(title));
     field("client", json!(ctx.client.name));
     field("model", json!(model));
+    if families.len() > 1 {
+        field("families", json!(families));
+    }
     if let Some(started) = started {
         field("started", json!(started));
     }
@@ -493,61 +532,110 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     markdown.push_str(&format!("---\n\n{summary}\n"));
 
     let changed = old.is_some();
+    let rev = notes::form::rev(&markdown);
     // 除了头部的更新时间一字未改的（回话丢了再存一次）不写，快照也没有可撤销的差异。
-    let settled = |text: &str| {
+    let without = |text: &str, keys: &[&str]| {
         let (head, body) = split_head(text).unwrap_or(("", text));
-        (head.split_inclusive('\n').filter(|line| !line.starts_with("updated: ")).collect::<String>(), body.to_string())
+        (head.split_inclusive('\n').filter(|line| !keys.iter().any(|key| line.starts_with(key))).collect::<String>(), body.to_string())
     };
-    let mut log_id = None;
-    if !changed || settled(&String::from_utf8_lossy(&fs::read(&target).map_err(err)?)) != settled(&markdown) {
-        let entry = LogEntry {
-            id: new_uid()?,
-            at,
-            action: if changed { "update" } else { "save" }.into(),
-            kind: "chat".into(),
-            path: path.clone(),
-            note: None,
-            title: title.into(),
-            client: ctx.client.name.clone(),
-            model,
-            deleted: false, skill_manual: None,
-            round: None,
-            undoes: None, merged: None,
-            hashes: Default::default(),
+    let same = |keys: &[&str]| existing.as_ref().is_some_and(|chat| without(&chat.markdown, keys) == without(&markdown, keys));
+    if let Some(chat) = &existing {
+        let now = notes::form::rev(&chat.markdown);
+        let seen = args["rev"].as_str();
+        let free = match seen {
+            Some(seen) => seen == now,
+            None => !foreign && last.as_deref() == Some(family),
         };
-        log_id = Some(entry.id.clone());
-        ctx.go_on()?;
-        notes::commit_files(
-            &ctx.state.paths.root,
-            &studio,
-            &dir,
-            &[Write {
-                expected: None,
-                old: old.cloned(),
-                target,
-                text: Some(markdown),
-            }],
-            entry,
-            true,
-            ctx.cancel(),
-        )?;
+        // 没带、对不上的：内容已经一样就是重试，认回；不一样才退回
+        if same(&["updated: "]) || !free && same(&["updated: ", "client: ", "model: ", "families: "]) {
+            return Ok(chat_out(&id, &path, &now, false, true, warnings));
+        }
+        if !free {
+            let why = match seen {
+                Some(_) => format!("{id} 后来又改过，没有写。"),
+                None if foreign => format!("{id} 是 {owner} 存的，续接要带 rev，没有写。"),
+                None => format!("{id} 后来由 {} 接着写过，要带 rev，没有写。", last.unwrap_or_default()),
+            };
+            return Err(chat.conflict(ctx, &studio, seen, why));
+        }
     }
-    Ok(chat_out(&id, &path, false, changed, warnings).with_log(ctx, log_id))
+    let entry = LogEntry {
+        id: new_uid()?,
+        at,
+        action: if changed { "update" } else { "save" }.into(),
+        kind: "chat".into(),
+        path: path.clone(),
+        note: None,
+        title: title.into(),
+        client: ctx.client.name.clone(),
+        model,
+        deleted: false, skill_manual: None,
+        round: None,
+        undoes: None, merged: None,
+        hashes: Default::default(),
+    };
+    let log_id = Some(entry.id.clone());
+    ctx.go_on()?;
+    notes::commit_files(
+        &ctx.state.paths.root,
+        &studio,
+        &dir,
+        &[Write {
+            expected: existing.as_ref().filter(|chat| chat.exact).map(|chat| Some(chat.markdown.clone())),
+            old: old.cloned(),
+            target,
+            text: Some(markdown),
+        }],
+        entry,
+        true,
+        ctx.cancel(),
+    )?;
+    Ok(chat_out(&id, &path, &rev, false, changed, warnings).with_log(ctx, log_id))
 }
 
-fn chat_out(id: &str, path: &str, duplicate: bool, updated: bool, warnings: Vec<String>) -> Out {
+/// 找到的一份对话摘要
+struct StoredChat {
+    path: String,
+    file: PathBuf,
+    fields: Yaml,
+    markdown: String,
+    /// 读出来的就是盘上的字节（不是 UTF-8 的不是）
+    exact: bool,
+}
+
+impl StoredChat {
+    fn conflict(&self, ctx: &Ctx<'_>, studio: &crate::Studio, seen: Option<&str>, why: String) -> Failure {
+        let target = self.fields["id"].as_str().unwrap_or(&self.path);
+        let folder = studio.chats(chat_owner(&self.path));
+        let mut conflict = Conflict::of(&ctx.state.paths.root, studio, &folder, target, &self.file, &self.markdown, seen);
+        conflict.why = why;
+        Failure::Conflict(Box::new(conflict))
+    }
+}
+
+/// `Chats/<家>/…` 是哪家存的
+fn chat_owner(path: &str) -> &str {
+    path.split('/').nth(1).unwrap_or_default()
+}
+
+/// `Chats/Pith/` 里的：别家一律不改；Pith 自己也不拿摘要盖掉 App 写的全文（全文没有 `saved`）
+fn sealed_chat(path: &str, fields: &Yaml, family: Family) -> bool {
+    chat_owner(path) == Family::Pith.folder() && (family != Family::Pith || fields["saved"].as_str().is_none())
+}
+
+fn chat_out(id: &str, path: &str, rev: &str, duplicate: bool, updated: bool, warnings: Vec<String>) -> Out {
     let status = match (duplicate, updated) {
         (true, _) => "已有相同对话",
         (_, true) => "已更新对话",
         _ => "已存对话",
     };
-    let mut text = format!("{status} {id} · `{path}`");
+    let mut text = format!("{status} {id} · `{path}` · rev `{rev}`");
     for warning in &warnings {
         text.push_str(&format!("\n- {warning}"));
     }
     Out {
         text,
-        data: json!({ "id": id, "path": path, "duplicate": duplicate, "updated": updated, "warnings": warnings }),
+        data: json!({ "id": id, "path": path, "duplicate": duplicate, "updated": updated, "warnings": warnings, "rev": rev }),
     }
 }
 
@@ -1033,7 +1121,12 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         Some(name) => lab::net::page(&studio, &name).map_err(lab_failure)?,
         None => fs::read_to_string(file).map_err(err)?,
     };
-    let rev = matches!(studio_index::kind(path), Some("note" | "report")).then(|| notes::form::rev(&text));
+    let editable = match studio_index::kind(path) {
+        Some("note" | "report") => true,
+        Some("chat") => !sealed_chat(path, &split_head(&text).ok().and_then(|(head, _)| yaml(head).ok()).unwrap_or(Yaml::Null), ctx.client.family),
+        _ => false,
+    };
+    let rev = editable.then(|| notes::form::rev(&text));
     Ok(page(args, asked, text, rev))
 }
 
@@ -1049,7 +1142,7 @@ fn page(args: &Value, asked: Asked, text: String, rev: Option<String>) -> Out {
     let content: String = text.chars().skip(offset).take(limit).collect();
     let end = (offset + limit).min(total);
     let next = (end < total).then_some(end);
-    let shown = rev.as_ref().map(|rev| format!(" · rev `{rev}`")).unwrap_or_default();
+    let shown = rev_text(rev.as_deref());
     let mut text = format!("## `{path}`\n\n字符位置 {offset}–{end}（共 {total} 字）{shown}\n\n{content}");
     if let Some(next) = next {
         text.push_str(&format!(
@@ -1082,13 +1175,13 @@ pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             drop: args["drop"].as_str().unwrap(),
         },
         args["markdown"].as_str().unwrap(),
-        None,
+        Seen::Tool { rev: args["keep_rev"].as_str(), drop: args["drop_rev"].as_str() },
         &ctx.client.name,
         &ctx.model(args),
         &ctx.state.local(),
         ctx.cancel(),
     )?;
-    let mut text = format!("已合并到 {keep} · `{}`", saved.path);
+    let mut text = format!("已合并到 {keep} · `{}`{}", saved.path, rev_text(saved.rev.as_deref()));
     for path in &saved.changed {
         text.push_str(&format!("\n- 已改链接 `{path}`"));
     }
@@ -1097,25 +1190,26 @@ pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }
     Ok(Out {
         text,
-        data: json!({ "id": keep, "path": saved.path, "changed": saved.changed, "warnings": saved.warnings }),
+        data: json!({ "id": keep, "path": saved.path, "changed": saved.changed, "warnings": saved.warnings, "rev": saved.rev }),
     }.with_log(ctx, saved.log_id))
 }
 
 pub(super) fn supersede(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let new = args["new"].as_str().unwrap();
     let old = args["old"].as_str().unwrap();
-    let (path, log_id) = notes::supersede(
+    let (path, log_id, rev) = notes::supersede(
         &ctx.state.paths.root,
         &ctx.state.studio(),
         new,
         old,
+        Seen::Tool { rev: args["rev"].as_str(), drop: None },
         &ctx.client.name,
         ctx.api_model(),
         ctx.cancel(),
     )?;
     Ok(Out {
-        text: format!("{new} 已标记取代 {old} · `{path}`"),
-        data: json!({ "path": path, "new": new, "old": old }),
+        text: format!("{new} 已标记取代 {old} · `{path}`{}", rev_text(Some(&rev))),
+        data: json!({ "path": path, "new": new, "old": old, "rev": rev }),
     }.with_log(ctx, log_id))
 }
 

@@ -168,7 +168,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             assert!(!hint(name, "destructiveHint"), "{name}");
         }
         assert!(hint("pith_format_apply", "destructiveHint") && !hint("pith_search", "destructiveHint"));
-        assert!(hint("pith_save_note", "idempotentHint") && !hint("pith_merge_notes", "idempotentHint"));
+        assert!(hint("pith_save_note", "idempotentHint") && hint("pith_merge_notes", "idempotentHint"));
         assert!(access::annotations(spec("pith_library_trash").unwrap())["destructiveHint"].as_bool().unwrap());
 
         // 先标取代，再合并同一套样例笔记。
@@ -187,6 +187,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 let read = request(&mut client, "tools/call", json!({"name":"pith_map_read","arguments":{"map":args["map"]}}));
                 args["rev"] = read["result"]["structuredContent"]["rev"].clone();
             }
+            super::super::tests::example_revs(&gui, &mut args);
             let reply = request(
                 &mut client,
                 "tools/call",
@@ -949,8 +950,11 @@ fn a_cancel_while_waiting_for_the_lock_still_stops_the_write() {
     assert_eq!(call(name, args, &ctx).unwrap_err().kind, "cancelled");
     assert_eq!(everything(), before);
 
-    for (name, args) in all(2) {
+    for (name, mut args) in all(2) {
         let before = everything();
+        for (key, of) in [("rev", "new"), ("keep_rev", "keep"), ("drop_rev", "drop")] {
+            if let Some(id) = args[of].as_str() { args[key] = super::super::tests::rev_of(&state, id).into(); }
+        }
         call(name, &args, &Ctx::outside(&state, Client::new("Claude"), Origin::Local)).unwrap_or_else(|e| panic!("{name}: {} {}", e.message, e.hint));
         assert!(everything() != before, "{name} 没取消时会写");
     }

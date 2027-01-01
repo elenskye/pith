@@ -105,7 +105,7 @@ pub(super) fn save(data: &Path, studio: &Studio, (name, rev): (&str, &str), insi
     notes::store(data, studio, Edit::Snapshot(&lab), &text, "pith", "", local).map_err(|e| match e {
         EditError::Rejected(e) => LabError::Invalid(e),
         EditError::Failed(e) => LabError::Failed(e),
-        EditError::Missing => LabError::Failed("笔记没存成。".into()),
+        EditError::Missing | EditError::Conflict(_) => LabError::Failed("笔记没存成。".into()),
     })
 }
 

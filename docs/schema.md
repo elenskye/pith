@@ -30,7 +30,7 @@
 | `Library/<条目号>/` | 文献原件；没有父条目的附件在 `Library/a<附件 id>/`。`attachments.path` |
 | `Sources/Web/` | 取回的网页，图在同名 `.assets/`。`web_pages.path`、`web_images.path` |
 | `Sources/` 其他 | 原文层原地读，跳过隐藏文件、`.assets/`、软链接。`kb_files`；抽出的图记在 `kb_images.path` |
-| `Chats/Pith/`、`Chats/<家>/` | 前者是对话全文（`conversations.path`，头部字段看 `chat/export.rs`），后者是外部各家的摘要（头部字段看 `pith_save_chat`） |
+| `Chats/Pith/`、`Chats/<家>/` | 前者是对话全文（`conversations.path`，头部字段看 `chat/export.rs`），后者是外部各家的摘要（头部字段看 `pith_save_chat`）。`families` 是写过这份的各家文件夹名，最后写的排最后；没有就是只有存它的那一家写过。`client`、`model` 是最后一次写的 |
 | `Notes/` | 见[笔记](decisions/data.md#笔记)；头部有 `form` 的是[待办和问卷](#待办和问卷) |
 | `Reports/<名>/`、`Decks/<名>/`、`Maps/<名>/` | 一个文件夹一份，格式见下面三节。`Decks/` 只有受控层能写 |
 | `WonderLab/<名>/` | 一个实验一个文件夹，格式见[实验的文件](#实验的文件) |
@@ -49,7 +49,7 @@
 
 - 头部只有 `id`、`form`、`title`、`due`、`client`、`model`、`created`、`updated`、`edits`、`submitted`；没有 `claim`。别的 `form` 值当普通笔记。
 - 填只动三处：勾选框里那一个字、答案块、头部的 `updated` 和 `submitted`。文字答案存在题目最后的 ` ```answer ` 代码块，每页的话存在这一页末尾的 `### 补充（文字）`。交了以后还能改，`submitted` 不动，再交一次才换时间；Agent 改了整份的，`submitted` 去掉。
-- 新旧按内容版本 `rev`（整份的散列）判，界面填表和 `pith_save_note` 用同一种；`updated` 只到分钟，不拿来比。Agent 没带 `rev` 或对不上，填过的全照文件里的。普通笔记改稿也收 `rev`：对不上就退回，没带的照写。
+- 新旧按内容版本 `rev`（整份的散列）判，界面填表和 `pith_save_note` 用同一种；`updated` 只到分钟，不拿来比。Agent 的 `rev` 对不上，填过的全照文件里的；没带就退回。普通笔记、对话摘要没带或对不上都退回，规矩见 [Agent](decisions/agent.md#pith-工具和本机-mcp)。
 - 页名、题目不能重复，存的时候退回。手写的里有同名的，对不上填的话是哪一处就不写：Agent 的改稿退回；界面上没存的字列在面板末尾，取走或丢掉以前不能提交。
 - 界面没存的字只写回原来那条路径，而且版本接得上自己写的、或者还是同一个非空编号、那一格的字也还是动笔时那样（别人写的不盖掉）；不照编号去别处找。原路径没了、改了名、换了编号、换了 Studio（恢复备份也算）、一直读不了的，字留着，随便打开哪篇都列得出，等站主取走。
 - 界面按「第几个」指一处，带上那一处的字；文件这中间被别人改了、字对不上就不写，让界面重读。

@@ -3,7 +3,7 @@
   "title": "存笔记",
   "summary": "把有依据的结论存成独立笔记；也存能勾的待办、能填的问卷",
   "description": "存改笔记，一篇一事。YAML 填 claim、confidence（高、中、低），正文含结论、依据或 Conclusion、Evidence。限中文 1200 字或英文 800 词。引用原文写编号 [W12]、[P34]；没有编号才写网址或 DOI。待办、问卷见 pith-forms。",
-  "details": "一篇写一件事。头部填写 claim、confidence，可填 answers、as_of 和 supersedes。正文须有「结论」「依据」或 Conclusion、Evidence。中文建议 600 字以内，英文建议 400 词以内，超过两倍会退回。依据里挂双链：笔记 [[编号]]，实验 [[WonderLab/文件夹名]]，对话 [[Chats/…]]。程序填写编号、客户端、模型和修改记录。一字不差再存一次会认回已有的那篇。合并已有笔记用 pith_merge_notes。待办和问卷（form）不要 claim、confidence 和「结论」「依据」，不限字数，不查相似；改旧的时站主勾过、填过的照旧留着，没带 rev 或对不上的全照文件里的。",
+  "details": "一篇写一件事。头部填写 claim、confidence，可填 answers、as_of 和 supersedes。正文须有「结论」「依据」或 Conclusion、Evidence。中文建议 600 字以内，英文建议 400 词以内，超过两倍会退回。依据里挂双链：笔记 [[编号]]，实验 [[WonderLab/文件夹名]]，对话 [[Chats/…]]。程序填写编号、客户端、模型和修改记录。一字不差再存一次会认回已有的那篇。合并已有笔记用 pith_merge_notes。待办和问卷（form）不要 claim、confidence 和「结论」「依据」，不限字数，不查相似；改旧的时站主勾过、填过的照旧留着，rev 对不上的全照文件里的。改已有的没带 rev、笔记对不上都不写，退回现在的 rev、谁改的、改了哪几行；交回的 rev 可以接着用，没交回的先读。",
   "params": {
     "type": "object",
     "properties": {
@@ -21,7 +21,7 @@
       },
       "rev": {
         "type": "string",
-        "description": "改已有的时带上 pith_read 给的 rev：后来又改过的笔记会退回，待办、问卷以站主填的为准"
+        "description": "改已有的必填：pith_read 或上次存完给的 rev"
       }
     },
     "required": [
@@ -29,7 +29,7 @@
       "model"
     ]
   },
-  "result": "编号、Studio 相对路径、警告和相似笔记的编号与主张。",
+  "result": "编号、Studio 相对路径、存成的 rev、警告和相似笔记的编号与主张。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -37,6 +37,9 @@
         "type": "string"
       },
       "path": {
+        "type": "string"
+      },
+      "rev": {
         "type": "string"
       },
       "warnings": {
@@ -101,6 +104,12 @@
       "kind": "rejected",
       "message": "这份修改未通过校验。",
       "hint": "请照拒绝原因修改后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "conflict",
+      "message": "要改的不是你读到的那一版。",
+      "hint": "先用 pith_read 读最新的，把自己的改动合进去，再带新的 rev 交。",
       "retry": true
     },
     {

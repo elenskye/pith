@@ -366,9 +366,9 @@ fn supersedes_cycles_are_rejected() {
     assert!(cycle(save(Edit::Save(Some(&a)), &superseding("甲", &a))), "取代自己");
     let c = save(Edit::Save(None), &superseding("丙", &b)).unwrap().id;
     assert!(cycle(save(Edit::Save(Some(&a)), &superseding("甲", &c))), "三篇绕一圈");
-    assert!(matches!(supersede(&dir, &studio, &a, &c, "pith", None, &NEVER), Err(EditError::Rejected(ref why)) if why.contains("互相取代")));
+    assert!(matches!(supersede(&dir, &studio, &a, &c, Seen::Unasked, "pith", None, &NEVER), Err(EditError::Rejected(ref why)) if why.contains("互相取代")));
     // 换掉原来的取代关系不算环：丙原来取代乙，改成取代甲
-    supersede(&dir, &studio, &c, &a, "pith", None, &NEVER).unwrap();
+    supersede(&dir, &studio, &c, &a, Seen::Unasked, "pith", None, &NEVER).unwrap();
     // 合并：乙并进甲；丙取代甲，甲再取代丙就成环
     assert!(cycle(save(Edit::Merge { keep: &a, drop: &b }, &superseding("甲", &c))));
     save(Edit::Merge { keep: &a, drop: &b }, &note("甲", "## 结论\n## 依据")).unwrap();
@@ -653,7 +653,7 @@ fn saving_the_same_note_again_finds_the_first_one() {
     for _ in 0..2 {
         assert_eq!(save(None, &lost).warnings.len(), 1);
     }
-    let mark = || super::supersede(&dir, &studio, &other.id, &first.id, "pith", None, &NEVER).unwrap().1;
+    let mark = || super::supersede(&dir, &studio, &other.id, &first.id, Seen::Unasked, "pith", None, &NEVER).unwrap().1;
     assert!(mark().is_some() && mark().is_none());
     // 头部长到扫不全的也认得回；编号不合规的不认
     let long = format!("---\nclaim: 长头部\nconfidence: 高\nanswers: {}\n---\n## 结论\n## 依据", json!(vec!["问".repeat(100); 40]));
@@ -668,7 +668,7 @@ fn saving_the_same_note_again_finds_the_first_one() {
     assert_ne!(save(None, &text.replace("试访记录", "普查")).id, first.id);
 }
 
-/// 改稿带着读到的版本：中间别人改过就退回，别人写的还在；已经是这份的认回，没带的照写
+/// 改稿带着读到的版本：没带、中间别人改过就退回，别人写的还在；已经是这份的认回。程序自己改的不核
 #[test]
 fn an_old_rev_never_overwrites_a_later_change() {
     if !undo::git_for_tests() {
@@ -681,16 +681,105 @@ fn an_old_rev_never_overwrites_a_later_change() {
     let text = |body: &str| note("抽样", &format!("## 结论\n{body}\n## 依据"));
     let first = store(&dir, &studio, Edit::Save(None), &text("原稿"), "claude-ai", "", &local).unwrap();
     let disk = || fs::read_to_string(studio.abs(&first.path).unwrap()).unwrap();
-    let save = |body: &str, seen: Option<&str>| store_seen(&dir, &studio, Edit::Save(Some(&first.id)), &text(body), seen, "claude-ai", "", &local, &NEVER);
+    let save = |body: &str, seen: Option<&str>| store_seen(&dir, &studio, Edit::Save(Some(&first.id)), &text(body), Seen::Tool { rev: seen, drop: None }, "claude-ai", "opus", &local, &NEVER);
     let read = form::rev(&disk());
     assert!(save("甲改的", Some(&read)).unwrap().log_id.is_some());
     // 没收到回话，照原样再交：认回，不算冲突
     assert_eq!(save("甲改的", Some(&read)).unwrap().log_id, None);
-    save("乙改的", Some(&form::rev(&disk()))).unwrap();
+    let second = save("乙改的", Some(&form::rev(&disk()))).unwrap();
     let theirs = disk();
-    assert!(matches!(save("甲改的", Some(&read)), Err(EditError::Rejected(e)) if e.contains("pith_read")));
-    assert_eq!(disk(), theirs);
-    assert!(save("没带版本的", None).unwrap().log_id.is_some());
+    // 存完给的就是盘上这一版，能接着用
+    assert_eq!(second.rev, Some(form::rev(&theirs)));
+    let refused = |seen: Option<&str>| {
+        let Err(EditError::Conflict(conflict)) = save("丙改的", seen) else { panic!("该退回") };
+        assert_eq!(disk(), theirs);
+        conflict
+    };
+    let stale = refused(Some(&read));
+    assert_eq!((stale.target.as_str(), stale.path.as_deref(), stale.rev.as_str(), stale.by.as_str()), (first.id.as_str(), Some(first.path.as_str()), form::rev(&theirs).as_str(), "claude-ai · opus"));
+    assert_eq!(stale.at[..10], crate::text::local_day(&crate::text::now_iso()));
+    assert_eq!(stale.changes.as_deref().unwrap(), ["-原稿", "+乙改的"]);
+    let none = refused(None);
+    assert!(none.changes.is_none() && none.message().contains("要带 rev") && none.message().contains(&stale.rev), "{}", none.message());
+    assert_eq!(save("乙改的", None).unwrap().rev, Some(stale.rev));
+    // 编出来的版本：照实说找不到
+    for made in ["0", "不是版本"] {
+        let unknown = refused(Some(made));
+        assert!(unknown.changes.is_none() && unknown.message().contains("找不到你读的那版"));
+    }
+    // 在 Pith 外面改的认得出；改过名的，旧名下的那一版也找得到
+    let renamed = store(&dir, &studio, Edit::Save(Some(&first.id)), &note("抽样改名", "## 结论\n乙改的\n## 依据"), "pith", "", &local).unwrap();
+    let at = studio.abs(&renamed.path).unwrap();
+    fs::write(&at, fs::read_to_string(&at).unwrap().replace("乙改的", "站主手改")).unwrap();
+    let Err(EditError::Conflict(outside)) = save("丙改的", Some(&read)) else { panic!("该退回") };
+    assert!(outside.by.contains("Pith 以外"), "{}", outside.by);
+    assert_eq!(outside.changes.unwrap(), ["-claim: \"抽样\"", "+claim: \"抽样改名\"", "-原稿", "+站主手改"]);
+}
+
+/// 合并两篇都要核；并好了又来一次认回，并好以后又改过的说清楚，撤回了的不算并过
+#[test]
+fn merging_checks_both_notes_and_finds_a_finished_merge() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-merge-rev");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let text = |claim: &str, body: &str| note(claim, &format!("## 结论\n{body}\n## 依据"));
+    let save = |claim: &str| store(&dir, &studio, Edit::Save(None), &text(claim, "原稿"), "claude-ai", "", &local).unwrap();
+    let (keep, drop) = (save("甲"), save("乙"));
+    let linked = store(&dir, &studio, Edit::Save(None), &text("丙", "见 [[乙]]"), "claude-ai", "", &local).unwrap();
+    let merge = |revs: [Option<&str>; 2]| store_seen(&dir, &studio, Edit::Merge { keep: &keep.id, drop: &drop.id }, &text("甲", "合起来").replace("confidence", &format!("supersedes: {}\nconfidence", drop.id)),
+        Seen::Tool { rev: revs[0], drop: revs[1] }, "claude-ai", "", &local, &NEVER);
+    let (a, b) = (keep.rev.as_deref().unwrap(), drop.rev.as_deref().unwrap());
+    for (revs, targets) in [([None, None], vec![&keep.id, &drop.id]), ([Some(a), None], vec![&drop.id]), ([Some("0"), Some(b)], vec![&keep.id])] {
+        let Err(EditError::Conflict(off)) = merge(revs) else { panic!("该退回") };
+        assert_eq!(std::iter::once(&*off).chain(&off.also).map(|c| &c.target).collect::<Vec<_>>(), targets);
+        assert!(targets.iter().all(|id| off.message().contains(id.as_str())));
+        assert!(studio.abs(&drop.path).unwrap().exists());
+    }
+    let done = merge([Some(a), Some(b)]).unwrap();
+    assert_eq!(done.changed, [linked.path.as_str()]);
+    let logs = || log_list(&studio, 100).unwrap();
+    let count = logs().len();
+    for revs in [[Some(a), Some(b)], [None, None]] {
+        let again = merge(revs).unwrap();
+        assert_eq!((again.log_id, again.rev, again.changed), (None, done.rev.clone(), done.changed.clone()));
+    }
+    assert_eq!(logs().len(), count);
+    // 并好以后又改过：不再并一次，也不说找不到
+    store(&dir, &studio, Edit::Save(Some(&keep.id)), &text("甲", "又改了"), "pith", "", &local).unwrap();
+    assert!(matches!(merge([Some(a), Some(b)]), Err(EditError::Rejected(e)) if e.contains("已经并进")));
+    for entry in &logs()[..2] {
+        assert!(log_undo(&dir, &studio, &entry.entry.id).unwrap());
+    }
+    fs::remove_file(studio.abs(&drop.path).unwrap()).unwrap();
+    assert!(matches!(merge([Some(a), Some(b)]), Err(EditError::Missing)));
+}
+
+/// 标取代改的是新笔记，核它的版本；已经标过的不带也算成功
+#[test]
+fn superseding_checks_the_new_note() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-supersede-rev");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |claim: &str| store(&dir, &studio, Edit::Save(None), &note(claim, "## 结论\n## 依据"), "claude-ai", "", &local).unwrap();
+    let (old, new) = (save("旧"), save("新"));
+    let mark = |rev: Option<&str>| super::supersede(&dir, &studio, &new.id, &old.id, Seen::Tool { rev, drop: None }, "claude-ai", None, &NEVER);
+    for rev in [None, old.rev.as_deref()] {
+        assert!(matches!(mark(rev), Err(EditError::Conflict(c)) if c.target == new.id && Some(&c.rev) == new.rev.as_ref()));
+    }
+    let (path, log, rev) = mark(new.rev.as_deref()).unwrap();
+    assert!(log.is_some());
+    assert_eq!(rev, form::rev(&fs::read_to_string(studio.abs(&path).unwrap()).unwrap()));
+    for seen in [None, new.rev.as_deref()] {
+        assert_eq!(mark(seen).unwrap(), (path.clone(), None, rev.clone()));
+    }
 }
 
 /// 改名的双链不动代码：围栏、行内的，和问卷里站主填的话
@@ -862,7 +951,7 @@ fn edits_without_a_rev_still_check_what_they_read() {
     assert_eq!((disk(&one.path), disk(&two.path)), (kept[0].clone(), "外面刚存的".into()));
     fs::write(studio.abs(&two.path).unwrap(), &kept[1]).unwrap();
     meanwhile(&two.path);
-    assert!(super::supersede(&dir, &studio, &two.id, &one.id, "pith", None, &NEVER).is_err());
+    assert!(super::supersede(&dir, &studio, &two.id, &one.id, Seen::Unasked, "pith", None, &NEVER).is_err());
     assert_eq!(disk(&two.path), "外面刚存的");
 }
 
