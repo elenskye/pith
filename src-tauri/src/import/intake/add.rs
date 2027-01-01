@@ -541,6 +541,10 @@ pub fn find(state: &AppState, ids: &[String], allow_duplicate: bool, by: &str, n
                 break Some(Line { status: status.into(), same_as: Some(same_as), ..l });
             }
             if looked {
+                let people = found.lookup.as_ref().map_or(0, |g| g.creators.len());
+                if let Err(why) = creator_count(people) {
+                    break Some(Line { status: INVALID.into(), note: format!("{why}没有加。"), ..l });
+                }
                 batch.push(l);
                 break None;
             }

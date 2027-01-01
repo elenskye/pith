@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Failure, Out};
 use crate::common::err;
+use crate::import::intake::add;
 use crate::kb::cite::{Handle, defang};
 use crate::kb::read::{self, Req};
 use crate::kb::{passages, retrieve};
@@ -366,8 +367,13 @@ fn brief(item: &crate::library::ItemDetail) -> String {
         );
     }
     let container = item.container_title.as_deref().unwrap_or_default();
+    // 名单太长的列前几位和总数；完整的在 CSL、BibTeX 里
+    let people = authors.len();
+    let many = people > add::WHOLE;
+    if many { authors.truncate(add::FIRST); }
     if chinese {
-        let authors = authors.join("、");
+        let mut authors = authors.join("、");
+        if many { authors.push_str(&format!("等 {people} 人")); }
         let year = item.year.map_or_else(String::new, |y| format!("（{y}）"));
         let container = if container.is_empty() {
             String::new()
@@ -377,6 +383,7 @@ fn brief(item: &crate::library::ItemDetail) -> String {
         format!("{authors}{year}《{title}》{container}。")
     } else {
         let mut prefix = authors.join(", ");
+        if many { prefix.push_str(&format!(", et al. [{people} authors]")); }
         if let Some(year) = item.year {
             if !prefix.is_empty() {
                 prefix.push(' ');

@@ -13,16 +13,20 @@ use crate::import::intake::add::{self, Line};
 /// 交回的话：站主在 Pith 里 ⌘Z 能撤（云端、本机 MCP 都是）
 const UNDO: &str = "能在 Pith 里 ⌘Z 撤销";
 
+fn refused(why: Refused) -> Failure {
+    match why {
+        Refused::Why(why) => Failure::Rejected(why),
+        Refused::Conflict(conflict) => Failure::Conflict(conflict),
+    }
+}
+
 fn write(tool: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let caller = match ctx.client.family {
         Family::Other => "MCP",
         f => f.label(),
     };
     let doer = Doer { state: ctx.state, conversation: ctx.conversation, caller: Some(caller), cancel: ctx.cancel(), web: None };
-    let plan = changes::library::plan(&doer, tool, args, ctx.origin == super::Origin::Cloud).map_err(|e| match e {
-        Refused::Why(why) => Failure::Rejected(why),
-        Refused::Conflict(conflict) => Failure::Conflict(conflict),
-    })?;
+    let plan = changes::library::plan(&doer, tool, args, ctx.origin == super::Origin::Cloud).map_err(refused)?;
     let adding = tool == "pith_library_add";
     if adding && args["dry_run"] == true {
         let (text, lines) = add::preview(&plan);
@@ -36,7 +40,7 @@ fn write(tool: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         return Ok(Out { text: "不用改：要的样子已经是这样了。".into(), data: json!({ "changed": 0, "items": [], "undo": "无改动" }) });
     }
     ctx.go_on()?;
-    let applied = changes::apply(&doer, &plan, &[]).map_err(Failure::Rejected)?;
+    let applied = changes::apply(&doer, &plan, &[]).map_err(refused)?;
     // 真做了的那几项：卡出来以后又改过、跳过的不报
     let items: Vec<Value> = applied
         .items

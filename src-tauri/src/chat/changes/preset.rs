@@ -69,7 +69,7 @@ pub(super) fn apply(d: &Doer, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<
         if !crate::chat::perms::change_enabled(c, "chat_preset")? {
             return Err(crate::harness::perms::disabled("chat_preset"));
         }
-        let fresh = super::fresh(d, c, chosen, ops)?;
+        let fresh = chosen.iter().zip(ops).map(|(i, o)| super::stale(d, c, i, o).map(|s| !s)).collect::<Result<Vec<_>, _>>()?;
         if fresh.first() == Some(&true) {
             crate::chat::store::set_preset(c, &conv, Some(preset))?;
         }

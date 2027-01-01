@@ -12,6 +12,7 @@
 
 use crate::common::{err, new_uid};
 use crate::studio::Studio;
+use crate::text;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -314,7 +315,7 @@ pub fn place(c: &Connection, studio: &Studio, att: i64, mut staged: Staged) -> R
     std::fs::rename(&staged.tmp, &abs).map_err(|e| format!("放不进 Studio：{e}"))?;
     staged.tmp = PathBuf::new();
     let placed = Placed { abs, rel: format!("{folder}/{name}") };
-    if let Err(e) = c.execute("UPDATE attachments SET path = ?1, auto_name = ?2, status = 'ok' WHERE id = ?3", params![placed.rel, name, att]) {
+    if let Err(e) = c.execute(&format!("UPDATE attachments SET path = ?1, auto_name = ?2, {BACK} WHERE id = ?4"), params![placed.rel, name, text::now_iso(), att]) {
         placed.undo(studio);
         return Err(err(e));
     }
@@ -421,6 +422,9 @@ fn taken_by_others(c: &Connection, studio: &Studio, id: i64, sha: &str) -> Resul
     Ok(rows.iter().filter_map(|r| studio.abs(r)).collect())
 }
 
+/// 找回来了：原来缺着的才算更新（`?3` 是现在）；原件丢了、回来了都记更新时间，`pith_library_list` 按它增量列
+const BACK: &str = "updated_at = CASE WHEN status = 'ok' THEN updated_at ELSE ?3 END, status = 'ok'";
+
 /// 附件的文件在哪：在记着的位置就交回；不在就按内容在 `Library/` 里找（找到记新位置），找不到记缺失。
 /// 没有文件的附件（网址、导入时就缺的）交回 None
 pub fn file(c: &Connection, studio: &Studio, id: i64) -> Result<Option<PathBuf>, String> {
@@ -429,7 +433,7 @@ pub fn file(c: &Connection, studio: &Studio, id: i64) -> Result<Option<PathBuf>,
     let at = studio.abs(rel);
     if let Some(p) = at.as_ref().filter(|p| fits(p, r.size)) {
         if r.status != "ok" {
-            c.execute("UPDATE attachments SET status = 'ok' WHERE id = ?1", [id]).map_err(err)?;
+            c.execute("UPDATE attachments SET status = 'ok', updated_at = ?2 WHERE id = ?1", params![id, text::now_iso()]).map_err(err)?;
         }
         return Ok(Some(p.clone()));
     }
@@ -439,12 +443,12 @@ pub fn file(c: &Connection, studio: &Studio, id: i64) -> Result<Option<PathBuf>,
         if let Some(found) = find(studio, hint.as_deref(), sha, size, &taken)
             && let Some(new_rel) = studio.rel(&found)
         {
-            c.execute("UPDATE attachments SET path = ?1, status = 'ok' WHERE id = ?2", params![new_rel, id]).map_err(err)?;
+            c.execute(&format!("UPDATE attachments SET path = ?1, {BACK} WHERE id = ?2"), params![new_rel, id, text::now_iso()]).map_err(err)?;
             return Ok(Some(found));
         }
     }
     if r.status != "missing" {
-        c.execute("UPDATE attachments SET status = 'missing' WHERE id = ?1", [id]).map_err(err)?;
+        c.execute("UPDATE attachments SET status = 'missing', updated_at = ?2 WHERE id = ?1", params![id, text::now_iso()]).map_err(err)?;
     }
     Ok(None)
 }
@@ -712,14 +716,15 @@ pub fn scan(db: &impl crate::kb::Db, data: &Path) -> Result<Scanned, String> {
             moves.push((r, rel));
         }
     }
+    let now = text::now_iso();
     db.with(|c| {
         for r in &back {
-            out.back += c.execute("UPDATE attachments SET status = 'ok' WHERE id = ?1 AND path = ?2", params![r.0, r.1]).map_err(err)?;
+            out.back += c.execute(&format!("UPDATE attachments SET {BACK} WHERE id = ?1 AND path = ?2"), params![r.0, r.1, now]).map_err(err)?;
         }
         for (r, rel) in &moves {
             match rel {
-                Some(rel) => out.found += c.execute("UPDATE attachments SET path = ?1, status = 'ok' WHERE id = ?2 AND path = ?3", params![rel, r.0, r.1]).map_err(err)?,
-                None => out.missing += c.execute("UPDATE attachments SET status = 'missing' WHERE id = ?1 AND path = ?2 AND status <> 'missing'", params![r.0, r.1]).map_err(err)?,
+                Some(rel) => out.found += c.execute(&format!("UPDATE attachments SET path = ?4, {BACK} WHERE id = ?1 AND path = ?2"), params![r.0, r.1, now, rel]).map_err(err)?,
+                None => out.missing += c.execute("UPDATE attachments SET status = 'missing', updated_at = ?3 WHERE id = ?1 AND path = ?2 AND status <> 'missing'", params![r.0, r.1, now]).map_err(err)?,
             }
         }
         Ok(())

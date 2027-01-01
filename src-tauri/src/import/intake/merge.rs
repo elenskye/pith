@@ -139,6 +139,7 @@ pub(super) fn merge_into(c: &Connection, item: i64, f: &Found, fill_only: bool, 
     if let Some((list, by)) = creators {
         let has: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM creators WHERE item_id = ?1)", [item], |r| r.get(0)).map_err(err)?;
         if may(edit::CREATORS, has, &by) {
+            super::add::creator_count(list.len())?;
             put(&by, &mut |p| p.creators = Some(list.clone()));
         }
     }

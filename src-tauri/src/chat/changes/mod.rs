@@ -18,7 +18,7 @@ use crate::edit;
 use crate::harness::perms::{self, Applied, ChangeItem, Plan, Row, Spend};
 
 use crate::import::intake::add::{self, New};
-use library::{coll_alive, field_value};
+use library::{Refused, coll_alive, field_value};
 use preset::{preset_conv, preset_now};
 
 /// 一项改动怎么做（存在卡上的每一项里：卡上显示的和真做的是同一份）
@@ -32,9 +32,20 @@ pub enum Op {
         value: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
+        /// 改稿的读到的是哪一版（`library::item_rev`）；没带的照卡上「原来的」核
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
-    /// 作者整组换掉（补全，2.0.0 第 17 期）
-    Creators { item: i64, creators: Vec<edit::CreatorInput>, by: String, #[serde(default)] previous: Option<Vec<edit::CreatorInput>> },
+    /// 作者整组换掉（补全，2.0.0 第 17 期）。`previous`：当时的整组；3.7.3 以前的补全没存
+    Creators {
+        item: i64,
+        creators: Vec<edit::CreatorInput>,
+        by: String,
+        #[serde(default)]
+        previous: Option<Vec<edit::CreatorInput>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     TagAdd { item: i64, tag: String },
     TagRemove { item: i64, tag: String },
     /// 新建集合（同一张卡上放进它的几项认它）
@@ -87,7 +98,7 @@ pub(crate) fn told(i: &ChangeItem) -> (Option<String>, Option<String>) {
     if !matches!(i.op["op"].as_str(), Some("creators" | "add")) { return whole(); }
     match serde_json::from_value(i.op.clone()) {
         Ok(Op::Creators { creators, previous, .. }) => {
-            // 补全的没存原来那组，只有写在卡上的一行字
+            // 旧卡没存原来那组，只有写在卡上的一行字
             let Some(old) = previous else { return (i.before.as_deref().map(add::brief_line), add::brief(&creators)) };
             if !add::long(&old) && !add::long(&creators) { return whole(); }
             let after = add::brief(&creators).unwrap_or_else(|| "没有作者".into());
@@ -128,6 +139,16 @@ pub fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
 
 // ---------- 照计划做 ----------
 
+/// 勾上的一项最后怎么样了
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    Did,
+    /// 卡出来以后又改过，没做
+    Stale,
+    /// 已经是要的样子，不用写
+    Already,
+}
+
 /// 卡出来以后又改过的那一项（照卡上的「原来的」比现在的；条目进了回收站、集合删了、项目里的文件换了）：不做
 fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, String> {
     let live = |id: i64| c.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE id=?1 AND deleted_at IS NULL)", [id], |r| r.get::<_, bool>(0)).map_err(crate::common::err);
@@ -144,9 +165,12 @@ fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, S
         }
         Op::Field { item: id, field, .. } => field_value(c, *id, field)?,
         Op::Creators { item: id, previous, .. } => {
-            let now: Vec<edit::CreatorInput> = crate::library::item_get(c, *id)?.creators.into_iter().map(|x| edit::CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
-            if let Some(old) = previous { return Ok(old != &now); }
-            crate::import::complete::names(&now)
+            let now = library::creators_now(c, *id)?;
+            // 没存原来那组的旧卡：写成一行字的看不出分栏、角色变没变，当时就没有作者的才比得出
+            return Ok(match previous {
+                Some(old) => *old != now,
+                None => item.before.is_some() || !now.is_empty(),
+            });
         }
         Op::Preset { conversation, .. } => Some(preset_now(c, &preset_conv(d, conversation.as_deref())?)?.1),
         // 加文献的由 `add::recheck` 核，一次连结果一起拿
@@ -155,11 +179,11 @@ fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, S
     Ok(now.as_deref().map(str::trim) != item.before.as_deref().map(str::trim))
 }
 
-/// 照计划做：`checked` 空 = 全部。一次算撤销的一步
-pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, String> {
+/// 照计划做：`checked` 空 = 全部。一次算撤销的一步。带了 rev 的有一项对不上就整批不做（[`Refused::Conflict`]）
+pub(crate) fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Refused> {
     let mut chosen: Vec<ChangeItem> = plan.items.iter().filter(|i| checked.is_empty() || checked.contains(&i.id)).cloned().collect();
     if chosen.is_empty() {
-        return Err("一项都没勾。".into());
+        return Err("一项都没勾。".to_string().into());
     }
     let mut notes = Vec::new();
     // 勾了放进新集合、没勾建那个集合：一起建（不然放不进去）
@@ -174,23 +198,27 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     let ops = ops_of(&chosen)?;
     let row_id = crate::common::new_uid()?;
     // 卡上存的旧名（3.4.0 以前出的卡）照新名做。卡出来以后又改过的那几项不做：
-    // 核旧值、筛出仍有效的、写入在各领域的同一个写事务里（[`fresh`]），核完到写入之间别处插不进来
+    // 核旧值、筛出仍有效的、写入在各领域的同一个写事务里，核完到写入之间别处插不进来
     let tool = perms::canonical(&plan.tool);
     let adding = tool == "pith_library_add";
     let mut results = Vec::new();
-    let (kept, undo, said): (Vec<bool>, Value, String) = match tool {
+    let (fates, undo, said): (Vec<Fate>, Value, String) = match tool {
         t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => {
-            let (kept, undo, got) = library::apply(d, plan, &chosen, &ops)?;
+            let (fates, undo, got) = library::apply(d, plan, &chosen, &ops)?;
             if adding {
                 results = add::outcome(plan, got);
             }
-            (kept, undo, String::new())
+            (fates, undo, String::new())
         }
-        "chat_preset" => preset::apply(d, &chosen, &ops)?,
-        t => return Err(format!("{t} 不是改库的工具。")),
+        "chat_preset" => {
+            let (kept, undo, said) = preset::apply(d, &chosen, &ops)?;
+            (kept.into_iter().map(|k| if k { Fate::Did } else { Fate::Stale }).collect(), undo, said)
+        }
+        t => return Err(format!("{t} 不是改库的工具。").into()),
     };
-    let skipped: Vec<String> = chosen.iter().zip(&kept).filter(|(_, k)| !**k).map(|(i, _)| format!("{}（{}）", i.target, i.field)).collect();
-    let mut chosen: Vec<ChangeItem> = chosen.into_iter().zip(kept).filter(|(_, k)| *k).map(|(i, _)| i).collect();
+    let listed = |fate: Fate| chosen.iter().zip(&fates).filter(|(_, f)| **f == fate).map(|(i, _)| format!("{}（{}）", i.target, i.field)).collect::<Vec<_>>();
+    let (skipped, already) = (listed(Fate::Stale), listed(Fate::Already));
+    let mut chosen: Vec<ChangeItem> = chosen.into_iter().zip(fates).filter(|(_, f)| *f == Fate::Did).map(|(i, _)| i).collect();
     if adding {
         for i in &mut chosen {
             if let Some(id) = results.iter().find(|l| i.op["add"]["n"] == l.n).and_then(|l| l.item) {
@@ -199,10 +227,16 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
         }
         notes.extend(results.iter().filter(|l| l.status == add::ADDED && !l.warnings.is_empty()).map(|l| format!("{}：{}", l.input, l.warnings.join("；"))));
         notes.extend(Some(add::left_text(&results)).filter(|t| !t.is_empty()).map(|t| format!("没加的：\n{t}")));
-    } else if chosen.is_empty() {
-        return Err(format!("卡上的这几项在卡出来以后又改过，都没做：{}。要改先重新看一遍现在的样子。", skipped.join("、")));
-    } else if !skipped.is_empty() {
-        notes.push(format!("这几项在卡出来以后又改过，没做：{}。", skipped.join("、")));
+    } else if chosen.is_empty() && !skipped.is_empty() {
+        return Err(format!("卡上的这几项在卡出来以后又改过，都没做：{}。要改先重新看一遍现在的样子。", skipped.join("、")).into());
+    } else {
+        if !skipped.is_empty() {
+            notes.push(format!("这几项在卡出来以后又改过，没做：{}。", skipped.join("、")));
+        }
+        if !already.is_empty() {
+            notes.push(format!("这几项已经是要的样子，没再写：{}。", already.join("、")));
+        }
+        notes.extend(plan.rest.iter().filter_map(Value::as_str).map(str::to_string));
     }
     let undoable = !undo.is_null();
     let summary = perms::summary(tool, chosen.len());
@@ -228,11 +262,6 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     }
     let artifacts = if undoable && crate::pith_tools::LIBRARY_WRITES.contains(&tool) { details } else { Vec::new() };
     Ok(Applied { row, said: lines.join("\n"), artifacts, items: chosen, results })
-}
-
-/// 每一项还算不算数（卡出来以后没改过）：在调用方的写事务里核（[`write_tx`]）
-fn fresh(d: &Doer, c: &Connection, chosen: &[ChangeItem], ops: &[Op]) -> Result<Vec<bool>, String> {
-    chosen.iter().zip(ops).map(|(i, o)| stale(d, c, i, o).map(|s| !s)).collect()
 }
 
 /// 先拿写锁的事务：核旧值到写入之间，别的连接（本机 MCP 的独立进程）提交不进来。

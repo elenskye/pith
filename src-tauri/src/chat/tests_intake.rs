@@ -165,7 +165,7 @@ fn the_mock_model_reads_the_rev_before_replacing_authors() {
 #[test]
 fn nothing_to_add_says_when_it_stopped_and_when_there_was_no_pdf() {
     use crate::import::complete::{Checked, Looked, nothing_to_add};
-    let one = |pdf| Checked { item: 7, title: "Trust".into(), looked: Looked::Off, proposed: 0, pdf };
+    let one = |pdf| Checked { item: 7, title: "Trust".into(), looked: Looked::Off, proposed: 0, pdf, crowd: None };
     assert!(one(true).line().ends_with("没联网，只对了 PDF 第一页"));
     assert!(one(false).line().ends_with("没联网，也没有 PDF 可对"));
     assert!(nothing_to_add(&[one(false)], false).starts_with("查了 1 条，没有能补的"));

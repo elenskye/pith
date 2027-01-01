@@ -257,6 +257,10 @@ fn listing_items_pages_through_everything_once() {
     assert_eq!(next, ids[3]);
     state.with_db(|c| edit::trash(c, &[Target::item(ids[0])])).unwrap();
     let late = item(&state, "book", json!({ "title": "新来的" }), json!([]));
+    // 各类型的条数只在第一页
+    let second = call(LIST, &json!({ "limit": 3, "after": next }), &ctx).unwrap();
+    assert!(first.data["by_type"].is_object() && second.data.get("by_type").is_none() && second.data.get("datasets").is_none() && !second.text.contains("按类型"));
+    assert_eq!(second.data["total"], 7);
     assert_eq!(walk(&ctx, json!({ "limit": 3, "after": next })), [ids[4], ids[5], ids[6], data, late]);
 
     // 只看新改的
@@ -350,4 +354,32 @@ fn a_dataset_missing_parts_is_added_with_a_reminder() {
     // 别的类型不提醒
     let book = json!({ "type": "book", "title": "书", "source": "封面", "creators": [] });
     assert!(!call("pith_library_add", &json!({ "records": [book] }), &ctx).unwrap().text.contains("数据集缺"));
+}
+
+/// 照第一页的 `as_of` 增量：从回收站拿回来的、翻页中途换了类型的都在里面
+#[test]
+fn the_first_pages_time_catches_what_came_back_and_what_moved() {
+    let (_dir, state) = fixture("library-list-since", Mode::Off);
+    let ctx = context(&state);
+    let ids: Vec<i64> = (0..4).map(|i| item(&state, "book", json!({ "title": format!("第 {i} 本") }), json!([]))).collect();
+    let pdf = state.with_db(|c| {
+        edit::trash(c, &[Target::item(ids[3])])?;
+        c.execute("INSERT INTO attachments (uid, item_id, kind, status, title, content_type, created_at, updated_at) VALUES ('a1', ?1, 'stored', 'ok', '全文', 'application/pdf', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", [ids[3]]).map_err(err)?;
+        let att = c.last_insert_rowid().to_string();
+        store::material_add(c, &store::Material { kind: "full".into(), title: "全文".into(), source_kind: Some("attachment".into()), source_ref: Some(att), ..Default::default() }, "2026-01-01T00:00:00Z").map(|m| m.id)
+    }).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let first = call(LIST, &json!({ "type": "book", "limit": 2 }), &ctx).unwrap();
+    assert_eq!((&first.data["total"], &first.data["trashed"]), (&json!(3), &json!(1)));
+    std::thread::sleep(Duration::from_millis(5));
+    state.with_db(|c| {
+        edit::items_set_field(c, &[ids[2]], "itemType", "report")?;
+        edit::restore(c, &[Target::item(ids[3])])?;
+        // 本来就在外面的再「恢复」一次不算
+        edit::restore(c, &[Target::item(ids[0])])
+    }).unwrap();
+    assert_eq!(walk(&ctx, json!({ "type": "book", "limit": 2, "after": first.data["next"] })), [ids[3]], "换了类型的这一轮翻不到");
+    let since = &first.data["as_of"];
+    assert_eq!(walk(&ctx, json!({ "updated_since": since })), [ids[2], ids[3]]);
+    assert_eq!(walk(&ctx, json!({ "kind": "source", "updated_since": since })), [pdf], "它的 PDF 也跟着回来");
 }

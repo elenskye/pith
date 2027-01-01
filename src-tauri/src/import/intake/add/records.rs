@@ -4,6 +4,13 @@ use crate::import::formats::{self, Format};
 use serde_json::Value;
 
 pub fn creators(value: &Value, ty: &str) -> Result<Vec<CreatorInput>, String> {
+    let group = creator_list(value)?;
+    validate_creators(&group, ty)?;
+    Ok(group)
+}
+
+/// 只读出名单，合不合类型另核（[`validate_creators`]）
+pub fn creator_list(value: &Value) -> Result<Vec<CreatorInput>, String> {
     let list = value.as_array().ok_or("creators 要写数组，清空写 []。")?;
     let mut group = Vec::new();
     for (i, person) in list.iter().enumerate() {
@@ -15,7 +22,7 @@ pub fn creators(value: &Value, ty: &str) -> Result<Vec<CreatorInput>, String> {
         let role = if person.get("role").is_some() { part("role")?.unwrap_or_default() } else { "author".into() };
         group.push(CreatorInput { role, family: part("family")?, given: part("given")?, literal: part("name")? });
     }
-    validate_creators(&group, ty)?;
+    creator_count(group.len())?;
     Ok(group)
 }
 
@@ -43,8 +50,14 @@ fn valid_role(role: &str, ty: &str) -> bool {
 /// 一条最多几位作者：大型物理合作组的论文有一万五千位，这里只挡失控的输入
 pub const MAX_CREATORS: usize = 20_000;
 
+/// 超了整条不写、说明白，不截断（查到的、补全的也一样）
+pub fn creator_count(n: usize) -> Result<(), String> {
+    if n > MAX_CREATORS { return Err(format!("作者（creators）最多 {MAX_CREATORS} 人，这里有 {n} 人。")); }
+    Ok(())
+}
+
 pub fn validate_creators(group: &[CreatorInput], ty: &str) -> Result<(), String> {
-    if group.len() > MAX_CREATORS { return Err(format!("creators 最多 {MAX_CREATORS} 人，这里有 {} 人。", group.len())); }
+    creator_count(group.len())?;
     for (i, p) in group.iter().enumerate() {
         let n = i + 1;
         if p.family.is_none() && p.given.is_none() && p.literal.is_none() {
@@ -67,8 +80,8 @@ pub fn names(group: &[CreatorInput]) -> Option<String> {
 }
 
 /// 给模型看的名单这么多位以内全列，再多只列前三位和总数
-const WHOLE: usize = 10;
-const FIRST: usize = 3;
+pub const WHOLE: usize = 10;
+pub const FIRST: usize = 3;
 
 pub fn long(group: &[CreatorInput]) -> bool {
     group.len() > WHOLE

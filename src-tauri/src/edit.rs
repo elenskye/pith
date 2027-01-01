@@ -662,8 +662,9 @@ pub fn trash(c: &Connection, targets: &[Target]) -> Result<Vec<DocRef>, String> 
     Ok(docs(targets))
 }
 
+/// 拿回来也算更新：按更新时间增量同步的（`pith_library_list`）才看得到它。本来就不在回收站的不动
 fn undelete(c: &Connection, table: &str, id: i64) -> Result<(), String> {
-    c.execute(&format!("UPDATE {table} SET deleted_at = NULL WHERE id = ?1"), [id]).map_err(err)?;
+    c.execute(&format!("UPDATE {table} SET deleted_at = NULL, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NOT NULL"), params![id, text::now_iso()]).map_err(err)?;
     Ok(())
 }
 

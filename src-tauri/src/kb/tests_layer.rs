@@ -713,3 +713,55 @@ fn pages_saved_by_hand_into_a_topic_folder_become_searchable_passages() {
     }).unwrap();
     assert!(!pdf.is_empty());
 }
+
+/// 盘点清单：本机文件、EPUB（解析成的书）、文献库 PDF 的原件丢了标出来；丢了、回来了按更新时间都查得到
+#[test]
+fn originals_lost_and_found_show_up_in_the_list() {
+    use crate::pith_tools::{Client, Ctx, Origin, call};
+    use serde_json::{Value, json};
+    let (_d, state, _item, att) = crate::pdf::tests::library_with("layer-list", "A Paper", Sample::Mixed);
+    let studio = state.studio();
+    let files = studio.root.join("Sources/Files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("分工.md"), "# 分工\n\n分工受市场范围的限制。\n").unwrap();
+    std::fs::write(files.join("书.epub"), super::tests::pictured_epub(&png("a"))).unwrap();
+    sync(&state);
+    let paper = state.with_db(|c| crate::originals::file(c, &studio, att)).unwrap().unwrap();
+    let paths = [files.join("分工.md"), files.join("书.epub"), paper];
+    let ctx = Ctx::outside(&state, Client::new("Claude"), Origin::Local);
+    let list = |since: Option<&Value>| {
+        let mut args = json!({ "kind": "source" });
+        if let Some(s) = since { args["updated_since"] = s.clone(); }
+        let out = call("pith_library_list", &args, &ctx).unwrap();
+        let mut rows: Vec<(String, bool)> = out.data["rows"].as_array().unwrap().iter().map(|r| (r["type"].as_str().unwrap().into(), r["missing"] == true)).collect();
+        rows.sort();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        (out, rows)
+    };
+    let seen = || {
+        layer::sync_paths(&state, &studio, &["Sources/Files/分工.md", "Sources/Files/书.epub"], &AtomicBool::new(false)).unwrap();
+        state.with_db(|c| crate::originals::file(c, &studio, att)).unwrap();
+        // 和下一次列出来的时刻错开
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let all = |missing: bool| ["book", "file", "pdf"].map(|t| (t.to_string(), missing)).to_vec();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let (start, rows) = list(None);
+    assert_eq!(rows, all(false));
+    assert!(start.data["rows"].as_array().unwrap().iter().all(|r| r["file"].is_string()), "{}", start.data);
+
+    let away = state.paths.root.join("away");
+    std::fs::create_dir_all(&away).unwrap();
+    for (n, p) in paths.iter().enumerate() { std::fs::rename(p, away.join(n.to_string())).unwrap(); }
+    seen();
+    let (gone, rows) = list(Some(&start.data["as_of"]));
+    assert_eq!(rows, all(true), "{}", gone.text);
+    assert!(gone.text.contains("原件不在了"));
+    // 一直没回来的不反复算更新
+    seen();
+    assert!(list(Some(&gone.data["as_of"])).1.is_empty());
+
+    for (n, p) in paths.iter().enumerate() { std::fs::rename(away.join(n.to_string()), p).unwrap(); }
+    seen();
+    assert_eq!(list(Some(&gone.data["as_of"])).1, all(false));
+}

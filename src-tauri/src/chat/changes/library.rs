@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
-use super::{Doer, Op, change, ints, ops_of, plan_of, strs, text, write_tx};
+use super::{Doer, Fate, Op, change, ints, ops_of, plan_of, strs, text, write_tx};
 use crate::AppState;
 use crate::common::{Tx, err};
 use crate::edit::{self, Target};
@@ -15,7 +15,8 @@ use crate::import::intake::add;
 use crate::notes::Conflict;
 use crate::search::DocRef;
 
-/// 算不出计划的原因
+/// 算不出计划、没照做的原因
+#[derive(Debug)]
 pub(crate) enum Refused {
     Why(String),
     /// 他读过以后条目又变了（或没说读的是哪一版）：现在的样子、和他要写的差在哪
@@ -115,6 +116,11 @@ pub(super) fn field_value(c: &Connection, id: i64, field: &str) -> Result<Option
     Ok(f.get(real).map(|v| if crate::fields::DATE_FIELDS.contains(&real) { crate::text::split_multipart(v).1 } else { v.clone() }).filter(|v| !v.trim().is_empty()))
 }
 
+/// 现在的整组作者
+pub(super) fn creators_now(c: &Connection, id: i64) -> Result<Vec<edit::CreatorInput>, String> {
+    Ok(crate::library::item_get(c, id)?.creators.into_iter().map(|x| edit::CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect())
+}
+
 /// 没在回收站里、叫这个名字的集合
 fn collection_named(c: &Connection, name: &str) -> Result<Option<i64>, String> {
     c.query_row(
@@ -137,8 +143,8 @@ fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
         let target = d.state.with_db(|c| live_item(c, p.item))?;
         let label = if p.field == edit::CREATORS { "作者".to_string() } else { field_label(&p.field) };
         let op = match p.value {
-            Proposed::Field(value) => Op::Field { item: p.item, field: p.field, value, by: Some(p.by) },
-            Proposed::Creators(creators) => Op::Creators { item: p.item, creators, by: p.by, previous: None },
+            Proposed::Field(value) => Op::Field { item: p.item, field: p.field, value, by: Some(p.by), rev: None },
+            Proposed::Creators { from, to } => Op::Creators { item: p.item, creators: to, by: p.by, previous: Some(from), rev: None },
         };
         let n = items.len();
         items.push(change(n, target, &label, p.before, p.after, &op));
@@ -148,7 +154,9 @@ fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
         let stopped = d.cancel.load(std::sync::atomic::Ordering::SeqCst);
         return Err(crate::import::complete::nothing_to_add(&checked, stopped));
     }
-    Ok(plan_of("pith_library_complete", items, None))
+    // 有提议却没提的（作者太多）跟着结果说
+    let rest = checked.iter().filter_map(crate::import::complete::Checked::left).map(Value::from).collect();
+    Ok(Plan { rest, ..plan_of("pith_library_complete", items, None) })
 }
 
 /// 加文献（`import::intake::add`）：当场查好（联网在库锁外），要建的每篇一个勾，建不了的带着原因放在 `rest`
@@ -210,19 +218,80 @@ fn who<'a>(d: &Doer<'a>) -> &'a str {
     if d.conversation.is_some() { "对话" } else { d.caller.unwrap_or("MCP") }
 }
 
-/// 条目 `id` 的 `field` 没写成：交来的 `seen` 不是现在的 `rev`。`now`：现在的内容（`shown` 是写成的字），`differs`：和要写的差在哪
-fn clash(c: &Connection, (id, field): (i64, &str), seen: Option<&str>, rev: String, mut now: Value, shown: &str, differs: String) -> Result<Conflict, String> {
-    let at: String = c.query_row("SELECT updated_at FROM items WHERE id = ?1", [id], |r| r.get(0)).map_err(err)?;
-    // 改字段时来源和更新时间是同一刻记的；对不上的是别的改动，说不出是谁
-    let by = c.query_row("SELECT source, detail FROM field_sources WHERE item_id = ?1 AND at = ?2 ORDER BY field LIMIT 1", rusqlite::params![id, at], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-    }).optional().map_err(err)?.map_or_else(|| "不知道是谁".to_string(), |(source, detail)| match source.as_str() {
+/// 字段、作者最后一次是谁、什么时候改的。条目的更新时间加标签也会动，只用来看那次记录之后还有没有别的改动
+fn last_edit(c: &Connection, id: i64) -> Result<(String, String), String> {
+    let last = c.query_row(
+        "SELECT s.source, s.detail, s.at, i.updated_at > s.at FROM field_sources s JOIN items i ON i.id = s.item_id WHERE s.item_id = ?1 ORDER BY s.at DESC, s.field LIMIT 1",
+        [id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)),
+    ).optional().map_err(err)?;
+    let Some((source, detail, at, later)) = last else { return Ok(("不知道是谁".into(), "不知道什么时候".into())) };
+    let mut by = match source.as_str() {
         edit::By::USER => "站主".into(),
         edit::By::MODEL => "模型".into(),
         edit::By::LOOKUP => detail.map_or_else(|| "联网补全".into(), |d| format!("联网补全（{d}）")),
         edit::By::FILE => "PDF 自带的题录".into(),
-        _ => "导入".into(),
-    });
+        _ => "导入".to_string(),
+    };
+    // 清空字段、撤销不留记录，说不准是不是它
+    if later { by.push_str("（记着的最近一次）"); }
+    Ok((by, crate::notes::local_minute(&at).unwrap_or(at)))
+}
+
+/// 作者没换成：现在的名单和要换成的差在哪
+fn creators_clash(c: &Connection, id: i64, seen: Option<&str>, rev: String, old: &[edit::CreatorInput], new: &[edit::CreatorInput]) -> Result<Conflict, String> {
+    let now = json!({ "creators": creators_json(add::shown(old)), "creators_total": old.len() });
+    let shown = add::brief(old).unwrap_or_else(|| "没有作者".into());
+    clash(c, (id, edit::CREATORS), seen, rev, now, &shown, add::difference(old, new))
+}
+
+/// 一栏没改成：现在的值和要写的
+fn field_clash(c: &Connection, (id, field): (i64, &str), seen: &str, rev: String, old: Option<&str>, new: Option<&str>) -> Result<Conflict, String> {
+    let shown = crate::text::short(old.unwrap_or("空着"), 300);
+    let differs = format!("{shown} → {}", crate::text::short(new.unwrap_or("清空"), 300));
+    clash(c, (id, field), Some(seen), rev, json!({ "value": old.map(|v| crate::text::short(v, 300)) }), &shown, differs)
+}
+
+/// 写之前在同一个写事务里再核一遍：带了 rev 的要和现在的一样，已经是要的样子的不用写；没带的照卡上「原来的」核。
+/// 交回每项怎么办、哪几项对不上（有一项就整批不写）
+fn recheck(d: &Doer, c: &Connection, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<Fate>, Vec<Conflict>), String> {
+    let (mut fates, mut clashes) = (Vec::new(), Vec::new());
+    for (card, op) in chosen.iter().zip(ops) {
+        let (id, seen) = match op {
+            Op::Field { item, rev: Some(rev), .. } | Op::Creators { item, rev: Some(rev), .. } => (*item, rev.as_str()),
+            _ => {
+                fates.push(if super::stale(d, c, card, op)? { Fate::Stale } else { Fate::Did });
+                continue;
+            }
+        };
+        live_item(c, id)?;
+        let rev = crate::library::item_rev(c, id)?;
+        let moved = rev != seen;
+        let fate = match op {
+            Op::Field { field, value, .. } => {
+                let (old, new) = (field_value(c, id, field)?, Some(value.trim()).filter(|v| !v.is_empty()));
+                if old.as_deref().map(str::trim) == new { Fate::Already } else {
+                    if moved { clashes.push(field_clash(c, (id, field), seen, rev, old.as_deref(), new)?); }
+                    Fate::Did
+                }
+            }
+            Op::Creators { creators, .. } => {
+                let old = creators_now(c, id)?;
+                if old == *creators { Fate::Already } else {
+                    if moved { clashes.push(creators_clash(c, id, Some(seen), rev, &old, creators)?); }
+                    Fate::Did
+                }
+            }
+            _ => unreachable!(),
+        };
+        fates.push(fate);
+    }
+    Ok((fates, clashes))
+}
+
+/// 条目 `id` 的 `field` 没写成：交来的 `seen` 不是现在的 `rev`。`now`：现在的内容（`shown` 是写成的字），`differs`：和要写的差在哪
+fn clash(c: &Connection, (id, field): (i64, &str), seen: Option<&str>, rev: String, mut now: Value, shown: &str, differs: String) -> Result<Conflict, String> {
+    let (by, at) = last_edit(c, id)?;
     let target = format!("条目 {id}");
     let why = if seen.is_some() { "后来又改过，没有写" } else { "要带 rev，没有写" };
     now["field"] = field.into();
@@ -235,7 +304,7 @@ fn clash(c: &Connection, (id, field): (i64, &str), seen: Option<&str>, rev: Stri
         path: None,
         rev,
         by,
-        at: crate::notes::local_minute(&at).unwrap_or(at),
+        at,
         changes: None,
         now: Some(now),
         also: Vec::new(),
@@ -253,6 +322,8 @@ fn together(mut all: Vec<Conflict>) -> Option<Box<Conflict>> {
 fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<(Plan, Vec<Conflict>), String> {
     let mut items = Vec::new();
     let mut clashes = Vec::new();
+    // 角色不合类型的放到版本核对之后说：类型可能正是别人刚改的
+    let mut unfit = None;
     let mut push = |target: String, field: &str, before: Option<String>, after: Option<String>, op: Op| {
         let n = items.len();
         items.push(change(n, target, field, before, after, &op));
@@ -276,22 +347,27 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<(Plan, Vec<
                     let d = crate::library::item_get(c, id)?;
                     let ty = changes.iter().rev().find(|x| x["id"] == id && text(x, "field") == "itemType")
                         .and_then(|x| x["value"].as_str()).map(str::trim).unwrap_or(&d.item_type);
-                    let creators = add::creators(&ch["creators"], ty).map_err(|e| format!("第 {n} 项：{e}"))?;
-                    let old: Vec<_> = d.creators.into_iter().map(|x| edit::CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
+                    let creators = add::creator_list(&ch["creators"]).map_err(|e| format!("第 {n} 项：{e}"))?;
+                    let old = creators_now(c, id)?;
+                    if creators == old && ty == d.item_type { continue; }
                     if creators != old {
                         let rev = crate::library::item_rev(c, id)?;
                         if seen.as_ref() != Some(&rev) {
-                            let now = json!({ "creators": creators_json(add::shown(&old)), "creators_total": old.len() });
-                            let shown = add::brief(&old).unwrap_or_else(|| "没有作者".into());
-                            clashes.push(clash(c, (id, &field), seen.as_deref(), rev, now, &shown, add::difference(&old, &creators))?);
+                            clashes.push(creators_clash(c, id, seen.as_deref(), rev, &old, &creators)?);
                             continue;
                         }
+                    }
+                    if let Err(e) = add::validate_creators(&creators, ty) {
+                        unfit.get_or_insert(format!("第 {n} 项：{e}"));
+                        continue;
+                    }
+                    if creators != old {
                         let before = add::names(&old);
                         let mut after = add::names(&creators);
                         if before == after && let Some(name) = &mut after {
                             name.push_str("（改分栏）");
                         }
-                        push(t, "作者", before, after, Op::Creators { item: id, creators, by: "agent".into(), previous: Some(old) });
+                        push(t, "作者", before, after, Op::Creators { item: id, creators, by: "agent".into(), previous: Some(old), rev: seen });
                     }
                     continue;
                 }
@@ -304,15 +380,13 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<(Plan, Vec<
                 if let Some(seen) = &seen {
                     let rev = crate::library::item_rev(c, id)?;
                     if *seen != rev {
-                        let (old, new) = (before.as_deref().unwrap_or("空着"), after.as_deref().unwrap_or("清空"));
-                        let old = crate::text::short(old, 300);
-                        let changes = format!("{old} → {}", crate::text::short(new, 300));
-                        clashes.push(clash(c, (id, &field), Some(seen), rev, json!({ "value": before.as_deref().map(|b| crate::text::short(b, 300)) }), &old, changes)?);
+                        clashes.push(field_clash(c, (id, &field), seen, rev, before.as_deref(), after.as_deref())?);
                         continue;
                     }
                 }
-                push(t, &field_label(&field), before, after, Op::Field { item: id, field, value, by: None });
+                push(t, &field_label(&field), before, after, Op::Field { item: id, field, value, by: None, rev: seen });
             }
+            if let Some(why) = unfit.filter(|_| clashes.is_empty()) { return Err(why); }
         }
         "pith_library_tag" => {
             let ids = ints(input, "items");
@@ -412,8 +486,9 @@ pub(crate) fn creators_json(group: &[edit::CreatorInput]) -> Vec<Value> {
     }).collect()
 }
 
-/// 照计划做：核旧值、筛掉卡出来以后又改过的、写入在同一个写事务里。交回（每项做没做, 怎么撤, 加文献时每项的结果）
-pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<bool>, Value, Vec<add::Line>), String> {
+/// 照计划做：核版本和旧值、筛掉卡出来以后又改过的、写入在同一个写事务里（[`recheck`]），核完到写入之间别处插不进来。
+/// 交回（每项怎么样了, 怎么撤, 加文献时每项的结果）
+pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) -> Result<(Vec<Fate>, Value, Vec<add::Line>), Refused> {
     // 云端 MCP 和窗口共用这一摞，本机 MCP 记进表、App 收进来
     let who = who(d);
     let label = format!("{who} · {}", perms::label(&plan.tool));
@@ -422,22 +497,27 @@ pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) ->
     let stopped = || if d.cancel.load(std::sync::atomic::Ordering::SeqCst) { Err(add::STOPPED.to_string()) } else { Ok(()) };
     let studio = d.state.studio();
     let mut placed = Vec::new();
+    let mut conflict = None;
     let result = crate::undoable_kept(d.state, &label, who, |c| {
         if d.caller.is_none() && !crate::chat::perms::change_enabled(c, perms::canonical(&plan.tool))? {
             return Err(perms::disabled(&plan.tool));
         }
-        let (fresh, refs, got) = write_tx(c, |c| {
+        let (fates, refs, got) = write_tx(c, |c| {
             stopped()?;
             // 写之前核：写了以后会撞上这一批自己的
-            let (mut fresh, mut got) = if adding {
+            let (mut fates, mut got) = if adding {
                 let news: Vec<&add::New> = ops.iter().filter_map(|o| if let Op::Add { add } = o { Some(&**add) } else { None }).collect();
-                add::recheck(c, plan, &news)?
+                let (fresh, got) = add::recheck(c, plan, &news)?;
+                (fresh.into_iter().map(|f| if f { Fate::Did } else { Fate::Stale }).collect::<Vec<_>>(), got)
             } else {
-                (super::fresh(d, c, chosen, ops)?, Vec::new())
+                let (fates, clashes) = recheck(d, c, chosen, ops)?;
+                conflict = together(clashes);
+                if let Some(conflict) = &conflict { return Err(conflict.why.clone()); }
+                (fates, Vec::new())
             };
             let mut refs = Vec::new();
-            for (op, keep) in ops.iter().zip(&mut fresh) {
-                if !*keep { continue; }
+            for (op, fate) in ops.iter().zip(&mut fates) {
+                if *fate != Fate::Did { continue; }
                 stopped()?;
                 let Op::Add { add } = op else { continue };
                 let Some(file) = &add.original else {
@@ -462,28 +542,29 @@ pub(super) fn apply(d: &Doer, plan: &Plan, chosen: &[ChangeItem], ops: &[Op]) ->
                         got.push(add.line(Some(item)));
                     }
                     Err(note) => {
-                        *keep = false;
+                        *fate = Fate::Stale;
                         got.push(add::Line { status: "invalid".into(), note, ..add.line(None) });
                     }
                 }
             }
             if !adding {
-                let live: Vec<Op> = ops.iter().zip(&fresh).filter(|(_, f)| **f).map(|(o, _)| o.clone()).collect();
+                let live: Vec<Op> = ops.iter().zip(&fates).filter(|(_, f)| **f == Fate::Did).map(|(o, _)| o.clone()).collect();
                 refs.extend(run_library(c, &live)?);
             }
             stopped()?;
-            Ok((fresh, refs, got))
+            Ok((fates, refs, got))
         })?;
-        Ok(((fresh, refs.clone(), got), refs))
+        Ok(((fates, refs.clone(), got), refs))
     });
-    let ((fresh, refs, got), kept) = result.inspect_err(|_| {
+    let ((fates, refs, got), kept) = result.map_err(|why| {
         for file in placed { file.undo(&studio); }
+        conflict.map_or(Refused::Why(why), Refused::Conflict)
     })?;
     let undo = match kept {
         Some((step, bytes)) => json!({ "kind": "library", "step": step, "changeset": zotero_import::util::hex(&bytes), "refs": refs_json(&refs), "stableIds": true }),
         None => Value::Null,
     };
-    Ok((fresh, undo, got))
+    Ok((fates, undo, got))
 }
 
 /// 这个集合还在（没进回收站，上面一层也没有）
@@ -535,7 +616,7 @@ fn run_library(c: &Connection, ops: &[Op]) -> Result<Vec<DocRef>, String> {
     let mut refs = Vec::new();
     for op in ops {
         match op {
-            Op::Field { item, field, value, by } => {
+            Op::Field { item, field, value, by, .. } => {
                 let by = by.as_deref().map(crate::import::complete::by_of).unwrap_or_else(|| edit::By::of(edit::By::MODEL, Some("agent")));
                 refs.extend(edit::items_set_field_by(c, &[*item], field, value.trim(), &by)?)
             }
@@ -548,7 +629,10 @@ fn run_library(c: &Connection, ops: &[Op]) -> Result<Vec<DocRef>, String> {
                     }).or(field_value(c, *item, "itemType")?).unwrap_or_default();
                     add::validate_creators(creators, &ty)?;
                     edit::By::of(edit::By::MODEL, Some("agent"))
-                } else { crate::import::complete::by_of(by) };
+                } else {
+                    add::creator_count(creators.len())?;
+                    crate::import::complete::by_of(by)
+                };
                 let patch = edit::ItemPatch { creators: Some(creators.clone()), ..Default::default() };
                 refs.extend(edit::item_update_by(c, *item, &patch, &source)?)
             }

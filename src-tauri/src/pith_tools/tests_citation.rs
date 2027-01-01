@@ -43,3 +43,20 @@ fn citations_stay_word_for_word() {
         assert_eq!(serde_json::to_string(&out.data["items"]).unwrap(), items);
     }
 }
+
+/// 短题录里名单太长的列前三位和总数，十位以内全列；完整的 CSL 不变
+#[test]
+fn a_crowded_short_citation_lists_the_first_few_and_the_count() {
+    let (_dir, state) = fixture("pith-citation-crowd", Mode::Off);
+    let people = |n: usize| (0..n).map(|i| json!({"role": "author", "family": format!("F{i}"), "given": "G"})).collect::<Vec<_>>();
+    let add = |uid: &str, title: &str, n: usize| add(&state, uid, "journalArticle", json!({"fields": {"title": title, "date": "2024"}, "creators": people(n)}));
+    let (ten, many, zh) = (add("01ARZ3NDEKTSV4RRFFQ69G5FB1", "Ten", 10), add("01ARZ3NDEKTSV4RRFFQ69G5FB2", "Many", 3000), add("01ARZ3NDEKTSV4RRFFQ69G5FB3", "合作组论文", 11));
+    let ctx = Ctx::outside(&state, Client::new("claude-ai"), Origin::Local);
+    let out = call("pith_citation", &json!({"ids": [ten, many, zh], "format": "brief"}), &ctx).unwrap();
+    assert!(out.data["items"][0].as_str().unwrap().contains("F9") && !out.data["items"][0].as_str().unwrap().contains("authors"));
+    let (en, cn) = (out.data["items"][1].as_str().unwrap(), out.data["items"][2].as_str().unwrap());
+    assert!(en.contains(", et al. [3000 authors] (2024) Many.") && en.contains("F2") && !en.contains("F3"), "{en}");
+    assert!(cn.contains("等 11 人（2024）《合作组论文》") && !cn.contains("F3"), "{cn}");
+    let full = call("pith_citation", &json!({"ids": [many], "format": "csl-json"}), &ctx).unwrap();
+    assert_eq!(full.data["items"][0]["author"].as_array().unwrap().len(), 3000);
+}

@@ -34,7 +34,8 @@ pub struct Proposal {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Proposed {
     Field(String),
-    Creators(Vec<CreatorInput>),
+    /// `from`：当时的整组，写之前照它核
+    Creators { from: Vec<CreatorInput>, to: Vec<CreatorInput> },
 }
 
 /// 来源标签 → 记进 `field_sources` 的
@@ -60,6 +61,11 @@ struct Now {
 }
 
 impl Now {
+    /// 缺作者，查到的又多过上限：不提，另外说（[`Checked::crowd`]）
+    fn crowded(&self, got: &Got) -> bool {
+        self.creators.is_empty() && !self.by_user(edit::CREATORS) && intake::add::creator_count(got.creators.len()).is_err()
+    }
+
     fn real(&self, field: &str) -> Option<&'static str> {
         match field {
             "title" => Some(crate::fields::title_field(&self.fields)),
@@ -283,13 +289,13 @@ fn propose(id: i64, now: &Now, looked: Option<&Got>, page: &str, pdf_title: Opti
     // 作者：没有的用查到的；有的照规矩改写法
     if !now.by_user(edit::CREATORS) {
         if now.creators.is_empty() {
-            if let Some(g) = looked.filter(|g| !g.creators.is_empty()) {
-                out.push(Proposal { item: id, field: edit::CREATORS.into(), before: None, after: names(&g.creators), value: Proposed::Creators(g.creators.clone()), by: tag.clone().unwrap_or_default() });
+            if let Some(g) = looked.filter(|g| !g.creators.is_empty() && !now.crowded(g)) {
+                out.push(Proposal { item: id, field: edit::CREATORS.into(), before: None, after: names(&g.creators), value: Proposed::Creators { from: Vec::new(), to: g.creators.clone() }, by: tag.clone().unwrap_or_default() });
             }
         } else {
             let tidy: Vec<CreatorInput> = now.creators.iter().map(tidy_creator).collect();
             if tidy != now.creators {
-                out.push(Proposal { item: id, field: edit::CREATORS.into(), before: names(&now.creators), after: names(&tidy), value: Proposed::Creators(tidy), by: "rule".into() });
+                out.push(Proposal { item: id, field: edit::CREATORS.into(), before: names(&now.creators), after: names(&tidy), value: Proposed::Creators { from: now.creators.clone(), to: tidy }, by: "rule".into() });
             }
         }
     }
@@ -306,6 +312,8 @@ pub struct Checked {
     pub proposed: usize,
     /// 有 PDF（第一页拿来对了）
     pub pdf: bool,
+    /// 查到的作者多过上限，没提：有几位
+    pub crowd: Option<usize>,
 }
 
 /// 这一条联网查了没有
@@ -328,7 +336,13 @@ impl Checked {
             Looked::Off if self.pdf => "没联网，只对了 PDF 第一页",
             Looked::Off => "没联网，也没有 PDF 可对",
         };
-        format!("条目 {}《{}》：{looked}", self.item, text::short(&self.title, 40))
+        self.left().unwrap_or_else(|| format!("条目 {}《{}》：{looked}", self.item, text::short(&self.title, 40)))
+    }
+
+    /// 该补却没提的，说清为什么
+    pub fn left(&self) -> Option<String> {
+        let why = intake::add::creator_count(self.crowd?).err()?;
+        Some(format!("条目 {}《{}》的作者没补：{why}", self.item, text::short(&self.title, 40)))
     }
 }
 
@@ -397,6 +411,7 @@ pub fn plan_checked(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> boo
             },
             proposed: proposals.len(),
             pdf: has_pdf,
+            crowd: looked.as_ref().filter(|g| now.crowded(g)).map(|g| g.creators.len()),
         });
         out.extend(proposals);
     }

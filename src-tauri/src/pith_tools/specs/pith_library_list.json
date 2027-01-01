@@ -3,7 +3,7 @@
   "title": "盘点文献库",
   "summary": "按编号翻完全部条目或原文材料，给总数",
   "description": "按编号从小到大列出全部文献条目或原文材料，一页页翻完，给总数和更新时间。盘点、同步、查漏用它，别按编号猜；找某一篇用 pith_library_search。",
-  "details": "交回 next 就用它当 after 接着翻，没有 next 就是到底。by_type 是各类型的条数（不受 type 影响），数据集单列在 datasets，不算论文。回收站里的不列，只给条数。只看新改的：下次 updated_since 写这次的 as_of。材料号交给 pith_read_source 的 material，W 编号交给它的 passage。web 是网页正文，search 是搜索结果的摘要，不是原页，不能当原文引。",
+  "details": "交回 next 就用它当 after 接着翻，没有 next 就是到底。by_type 是各类型的条数（不受 type 影响），数据集单列在 datasets，不算论文，都只在第一页给。回收站里的不列，只给条数。只看新改的：下次 updated_since 写这次第一页的 as_of，翻页中途改了、换了类型的，从回收站恢复的，原件丢了或回来了的都在里面。材料号交给 pith_read_source 的 material，W 编号交给它的 passage。web 是网页正文，search 是搜索结果的摘要，不是原页，不能当原文引。",
   "params": {
     "type": "object",
     "properties": {
@@ -51,11 +51,11 @@
       },
       "by_type": {
         "type": "object",
-        "description": "各类型的条数，不受 type 影响"
+        "description": "各类型的条数，不受 type 影响；只在第一页"
       },
       "datasets": {
         "type": "integer",
-        "description": "数据集的条数，不在 by_type 里"
+        "description": "数据集的条数，不在 by_type 里；只在第一页"
       },
       "trashed": {
         "type": "integer",
@@ -139,7 +139,6 @@
     "required": [
       "kind",
       "total",
-      "by_type",
       "trashed",
       "as_of",
       "rows"

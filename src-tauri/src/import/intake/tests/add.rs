@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::super::add::{self, Line, New};
 use super::*;
-use crate::chat::changes::{self, Doer};
+use crate::chat::changes::{self, Doer, library::Refused};
 use crate::harness::perms::{Applied, Plan};
 use crate::metadata::openalex::OpenAlexEnv;
 use crate::web::Web;
@@ -78,7 +78,7 @@ impl Tool {
     }
 
     fn apply(&self, p: &Plan) -> Result<Applied, String> {
-        self.doing(|d| changes::apply(d, p, &[]))
+        self.doing(|d| changes::apply(d, p, &[])).map_err(String::from)
     }
 
     /// 查好、都建：交回（新条目, 没建的那几条）
@@ -806,7 +806,7 @@ fn creator_group_checks_final_type_and_is_undoable() {
     assert_eq!(plan.items[0].after.as_deref(), Some("Kirby, E. D.; Glenn, M. J.; WHO（bookAuthor）"));
     assert!(t.doing(|d| changes::apply(d, &plan, &["1".into()])).is_err());
     for bad in [json!([{}]), json!([{"name":"a","family":"b"}]), json!([{"role":"wrong","name":"a"}]), group, json!(vec![json!({"name":"a"});add::MAX_CREATORS + 1])] {
-        let err = t.doing(|d| changes::plan(d, update, &json!({"changes":[{"id":id,"field":"title","value":"changed"},{"id":id,"field":"creators","creators":bad}]}))).unwrap_err();
+        let err = t.doing(|d| changes::plan(d, update, &json!({"changes":[{"id":id,"field":"title","value":"changed"},{"id":id,"field":"creators","creators":bad,"rev":t.rev(id)}]}))).unwrap_err();
         assert!(err.contains("第 2 项") && err.contains("creators"), "{err}");
     }
     assert_eq!(t.e.item(id).title.as_deref(), Some("Test"));
@@ -1034,7 +1034,7 @@ fn verified_old_creator_card_skips_gone_items() {
         t.e.state.with_db(|c| c.execute("UPDATE items SET deleted_at=NULL WHERE id=?1",[id]).map_err(err)).unwrap();
         let mut p = t.doing(|d| changes::plan(d, "pith_library_update", &json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"WHO"}],"rev":t.rev(id)},
             {"id":id,"field":"title","value":"new"},{"id":ids[1],"field":"title","value":title}]}))).unwrap();
-        p.items[0].op.as_object_mut().unwrap().remove("previous");
+        for k in ["previous", "rev"] { p.items[0].op.as_object_mut().unwrap().remove(k); }
         t.e.state.with_db(|c| c.execute(sql,[id]).map_err(err)).unwrap();
         assert_eq!(t.apply(&p).unwrap().items.len(), 1);
         assert_eq!(t.e.item(ids[1]).title.as_deref(), Some(title));
@@ -1238,4 +1238,167 @@ fn the_card_keeps_the_whole_list_and_the_model_gets_the_first_few() {
     let p = t.doing(|d| changes::plan(d, "pith_library_update", &json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"甲"}],"rev":t.rev(id)}]}))).unwrap();
     assert!(p.items[0].before.as_deref().unwrap().contains("Family189"));
     assert!(!t.apply(&p).unwrap().said.contains("Family189"));
+}
+
+/// 算完计划、写之前别处又改了：带了 rev 的有一项对不上就整批不写；只勾了几项时只核勾上的；已经是要的样子的认回
+#[test]
+fn a_change_between_planning_and_writing_stops_the_whole_batch() {
+    use crate::pith_tools::conflict_text;
+    let t = tool("rev-recheck");
+    let record = |title: &str| json!({"type":"book","title":title,"creators":[{"family":"Doe","given":"Jane"}],"source":"封面"});
+    let ids = built(&t.apply(&t.plan(json!({"records":[record("Book A"), record("Book B")]}))).unwrap());
+    let (a, b) = (ids[0], ids[1]);
+    let update = |changes: Value| t.doing(|d| changes::plan(d, "pith_library_update", &json!({ "changes": changes }))).unwrap();
+    let elsewhere = |id: i64, field: &str, value: &str| t.e.state.with_db(|c| edit::items_set_field_by(c, &[id], field, value, &edit::By::user()).map(|_| ())).unwrap();
+    let conflict = |r: Result<Applied, Refused>| match r {
+        Err(Refused::Conflict(x)) => serde_json::to_value(*x).unwrap(),
+        Err(Refused::Why(why)) => panic!("{why}"),
+        Ok(a) => panic!("{}", a.said),
+    };
+    let steps = || t.count("SELECT COUNT(*) FROM library_steps");
+
+    // 两条各一项：乙的作者没动，出版社被别处改了
+    let p = update(json!([{"id":a,"field":"title","value":"Book A2","rev":t.rev(a)}, {"id":b,"field":"creators","creators":[{"name":"WHO"}],"rev":t.rev(b)}]));
+    elsewhere(b, "publisher", "示例出版社");
+    let before = steps();
+    let x = conflict(t.doing(|d| changes::apply(d, &p, &[])));
+    assert_eq!((&x["target"], &x["rev"], &x["by"]), (&json!(format!("条目 {b}")), &json!(t.rev(b)), &json!("站主")));
+    assert_eq!(x["now"]["differs"], "第 1 位：Doe, Jane → WHO");
+    assert!(conflict_text(&x).contains("Doe, Jane"));
+    assert_eq!((t.e.item(a).title.as_deref(), steps()), (Some("Book A"), before), "整批不写，也不留撤销");
+    // 对话里是一段话，同样说清
+    assert!(t.apply(&p).unwrap_err().contains("这一批都没写"));
+
+    // 站主只勾了甲：乙不核
+    assert_eq!(t.doing(|d| changes::apply(d, &p, &["1".into()])).unwrap().items.len(), 1);
+    assert_eq!(t.e.item(a).title.as_deref(), Some("Book A2"));
+    assert_eq!(t.e.item(b).creators[0].family.as_deref(), Some("Doe"));
+
+    // 别处已经改成要的样子：认回，不算冲突，另一项照写
+    let p = update(json!([{"id":a,"field":"title","value":"Book A3","rev":t.rev(a)}, {"id":b,"field":"volume","value":"2","rev":t.rev(b)}]));
+    elsewhere(a, "title", "Book A3");
+    let done = t.apply(&p).unwrap();
+    assert_eq!(done.items.len(), 1);
+    assert!(done.said.contains("已经是要的样子"), "{}", done.said);
+    assert_eq!(t.e.sources(a)["title"].0, "user", "认回的不再写一遍");
+    // 全都已经是了：不报错，也没有可撤的
+    let done = t.apply(&p).unwrap();
+    assert!(done.items.is_empty() && !done.row.undoable, "{}", done.said);
+
+    // 没带 rev 的普通字段照旧按原来的值核：别的栏变了照写，这一栏变了跳过
+    let p = update(json!([{"id":a,"field":"place","value":"北京"}, {"id":b,"field":"place","value":"上海"}]));
+    elsewhere(a, "edition", "3");
+    elsewhere(b, "place", "广州");
+    let done = t.apply(&p).unwrap();
+    assert_eq!(done.items.len(), 1);
+    assert!(done.said.contains("又改过，没做"), "{}", done.said);
+
+    // 写之前进了回收站：带了 rev 的整批不写
+    let p = update(json!([{"id":a,"field":"title","value":"Book A4","rev":t.rev(a)}, {"id":b,"field":"title","value":"Book B4","rev":t.rev(b)}]));
+    t.e.state.with_db(|c| edit::trash(c, &[edit::Target::item(b)]).map(|_| ())).unwrap();
+    assert!(t.apply(&p).unwrap_err().contains("回收站"));
+    assert_eq!(t.e.item(a).title.as_deref(), Some("Book A3"));
+}
+
+/// 类型被别人改了，角色跟着不合：报版本冲突，不说成角色写错
+#[test]
+fn the_version_is_checked_before_the_roles() {
+    let t = tool("rev-before-roles");
+    let id = built(&t.apply(&t.plan(json!({"records":[{"type":"bookSection","title":"Chapter","creators":[{"name":"WHO"}],"source":"封面"}]}))).unwrap())[0];
+    let seen = t.rev(id);
+    let plan = |rev: &str| t.doing(|d| changes::library::plan(d, "pith_library_update", &json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"WHO"},{"role":"bookAuthor","name":"甲"}],"rev":rev}]}), false));
+    t.e.state.with_db(|c| edit::items_set_field(c, &[id], "itemType", "journalArticle").map(|_| ())).unwrap();
+    assert!(matches!(plan(&seen), Err(Refused::Conflict(_))));
+    // 读了现在的再交，才说角色不适用
+    assert!(matches!(plan(&t.rev(id)), Err(Refused::Why(why)) if why.contains("bookAuthor") && why.contains("第 1 项")));
+}
+
+/// 谁、什么时候改的看字段和作者的记录：加标签不算，没有记录就说不知道
+#[test]
+fn the_last_edit_comes_from_field_records_not_from_tags() {
+    let t = tool("rev-who");
+    let id = built(&t.apply(&t.plan(json!({"records":[{"type":"book","title":"Book","creators":[],"source":"封面"}]}))).unwrap())[0];
+    let told = || match t.doing(|d| changes::library::plan(d, "pith_library_update", &json!({"changes":[{"id":id,"field":"title","value":"新","rev":"旧"}]}), false)) {
+        Err(Refused::Conflict(x)) => (x.by.clone(), x.at.clone()),
+        _ => panic!("该报冲突"),
+    };
+    t.e.state.with_db(|c| {
+        c.execute("DELETE FROM field_sources", []).map_err(err)?;
+        edit::set_source(c, id, "title", &edit::By::user(), true, "2026-03-01T00:00:00.000Z")?;
+        c.execute("UPDATE items SET updated_at = '2026-03-01T00:00:00.000Z'", []).map_err(err)
+    }).unwrap();
+    let (by, at) = told();
+    assert_eq!(by, "站主");
+    t.e.state.with_db(|c| edit::tags_add(c, &[edit::Target::item(id)], "待读").map(|_| ())).unwrap();
+    assert_eq!(told(), ("站主（记着的最近一次）".into(), at), "加标签不改时间");
+    t.e.state.with_db(|c| c.execute("DELETE FROM field_sources", []).map_err(err)).unwrap();
+    assert_eq!(told(), ("不知道是谁".into(), "不知道什么时候".into()));
+}
+
+/// 补全的作者照当时的整组核：只改了角色，写成一行字看不出来，也不盖；旧卡没存那一组，比不出就不做
+#[test]
+fn completing_authors_compares_the_whole_group() {
+    let t = tool("complete-creators");
+    t.e.lookups(false);
+    let id = built(&t.apply(&t.plan(json!({"records":[{"type":"book","title":"Book","creators":[{"family":"SMITH","given":"JOHN"}],"source":"封面"}]}))).unwrap())[0];
+    let plan = || t.doing(|d| changes::plan(d, "pith_library_complete", &json!({ "items": [id] }))).unwrap();
+    let p = plan();
+    assert_eq!((p.items.len(), &p.items[0].op["previous"][0]["family"]), (1, &json!("SMITH")));
+    t.e.state.with_db(|c| c.execute("UPDATE creators SET role = 'editor' WHERE item_id = ?1", [id]).map_err(err)).unwrap();
+    assert!(t.apply(&p).unwrap_err().contains("又改过"));
+    assert_eq!((t.e.item(id).creators[0].role.as_str(), t.e.item(id).creators[0].family.as_deref()), ("editor", Some("SMITH")));
+    // 存着没点的旧卡
+    let mut old = plan();
+    old.items[0].op.as_object_mut().unwrap().remove("previous");
+    assert!(t.apply(&old).is_err(), "比不出就不盖");
+    assert_eq!(t.apply(&plan()).unwrap().items.len(), 1);
+    assert_eq!(t.e.item(id).creators[0].family.as_deref(), Some("Smith"));
+    // 当时没有作者、现在还没有：比得出，旧卡照做
+    let mut old = plan_empty(&t, id);
+    old.items[0].op.as_object_mut().unwrap().remove("previous");
+    assert_eq!(t.apply(&old).unwrap().items.len(), 1);
+    assert_eq!(t.e.item(id).creators[0].literal.as_deref(), Some("WHO"));
+}
+
+/// 清空作者，再拿一张「补上作者」的卡
+fn plan_empty(t: &Tool, id: i64) -> Plan {
+    t.e.state.with_db(|c| c.execute("DELETE FROM creators WHERE item_id = ?1", [id]).map_err(err)).unwrap();
+    let args = json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"WHO"}],"rev":t.rev(id)}]});
+    let mut p = t.doing(|d| changes::plan(d, "pith_library_update", &args)).unwrap();
+    p.tool = "pith_library_complete".into();
+    let op = p.items[0].op.as_object_mut().unwrap();
+    op.remove("rev");
+    op.insert("by".into(), "lookup:crossref".into());
+    p
+}
+
+/// 联网查到的作者多过上限：加文献、补全都不写、说明白，不截断
+#[test]
+fn a_looked_up_list_over_the_limit_is_refused_not_cut() {
+    let t = tool("lookup-crowd");
+    let people: Vec<Value> = (0..=add::MAX_CREATORS).map(|i| json!({ "family": format!("F{i}"), "given": "G." })).collect();
+    let data = json!({"type":"dataset","title":TITLE,"publisher":"示例数据仓库","DOI":DOI,"version":"1","author":people}).to_string();
+    t.e.fake.on(&net::doi_url(DOI), &data, "https://data.crosscite.org/application/vnd.citationstyles.csl+json/10.5555");
+    let p = t.plan(json!({ "ids": [DOI] }));
+    assert!(p.items.is_empty());
+    let line = &lines(&p)[0];
+    assert!(line.status == "invalid" && line.note.contains("20000") && line.note.contains("20001") && line.note.contains("没有加"), "{}", line.note);
+    t.untouched();
+
+    // 库里那条缺作者、缺出版年：作者不提，说明白；别的照补
+    let id = built(&t.apply(&t.plan(json!({"records":[{"type":"dataset","title":TITLE,"creators":[],"fields":{"DOI":DOI},"source":"首页"}]}))).unwrap())[0];
+    let complete = || t.doing(|d| changes::plan(d, "pith_library_complete", &json!({ "items": [id] })));
+    let why = complete().unwrap_err();
+    assert!(why.contains("作者没补") && why.contains("20001"), "{why}");
+    let second = "10.5555/rl.other";
+    t.e.fake.on(&net::doi_url(second), &json!({"type":"book","title":"Other","DOI":second,"author":[{"family":"Smith","given":"John"}]}).to_string(), "https://api.crossref.org/v1/works/10.5555");
+    let other = built(&t.apply(&t.plan(json!({"records":[{"type":"book","title":"Other","fields":{"DOI":second},"creators":[{"family":"SMITH","given":"JOHN"}],"source":"封面"}]}))).unwrap())[0];
+    let p = t.doing(|d| changes::plan(d, "pith_library_complete", &json!({ "items": [id, other] }))).unwrap();
+    assert_eq!(p.items.len(), 1);
+    assert!(t.apply(&p).unwrap().said.contains("作者没补"));
+    assert!(t.e.item(id).creators.is_empty());
+
+    // 写的那一处自己也核
+    let found = Found { lookup: Some(Got { item_type: "dataset".into(), creators: (0..=add::MAX_CREATORS).map(|i| edit::CreatorInput { role: "author".into(), family: None, given: None, literal: Some(format!("F{i}")) }).collect(), ..Default::default() }), ..Default::default() };
+    assert!(t.e.state.with_db(|c| super::super::merge::merge_into(c, id, &found, false, None).map(|_| ())).unwrap_err().contains("20001"));
 }

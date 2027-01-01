@@ -16,21 +16,25 @@ pub(super) fn open(ctx: &Ctx<'_>) -> Result<bool, String> {
     ctx.state.with_db(|c| Ok(access::enabled_tools(c, ctx.client.family)?.iter().any(|s| s.name == "pith_library_list")))
 }
 
-/// 材料的几类：网页分正文和搜索摘要（`web_pages.kind`），存在 Sources/ 里的网页原件算文件
-const SOURCES: &str = "SELECT m.id, m.title, m.sub, m.tended_at AS at, m.source_kind, m.source_ref,
+/// 材料的几类：网页分正文和搜索摘要（`web_pages.kind`），存在 Sources/ 里的网页原件算文件。EPUB 是解析成的书，原件在 `e`。
+/// 更新时间取材料、原件（丢了、回来了也算）、所属条目和笔记（从回收站拿回来了）里最晚的
+const SOURCES: &str = "SELECT m.id, m.title, m.sub,
+    MAX(m.tended_at, COALESCE(f.updated_at, ''), COALESCE(e.updated_at, ''), COALESCE(a.updated_at, ''), COALESCE(n.updated_at, ''), COALESCE(i.updated_at, '')) AS at,
     CASE WHEN m.source_kind = 'web_page' THEN CASE WHEN w.kind = 'search' THEN 'search' ELSE 'web' END
          WHEN m.source_kind = 'concept_text' THEN 'book'
          WHEN m.source_kind IN ('attachment', 'attachment_gone') OR f.format = 'pdf' THEN 'pdf'
          WHEN m.kind = 'image' THEN 'image' ELSE 'file' END AS type,
     COALESCE(m.source_kind IN ('attachment', 'concept_text') AND (a.deleted_at IS NOT NULL OR n.deleted_at IS NOT NULL OR i.deleted_at IS NOT NULL), 0) AS trashed,
-    w.id AS page, w.final_url AS url, w.fetched_at, f.id AS file, f.format, f.missing_at, a.id AS pdf, i.id AS item,
-    m.source_kind IS 'attachment_gone' AS gone
+    w.id AS page, w.final_url AS url, w.fetched_at, COALESCE(f.id, e.id) AS file, COALESCE(f.format, e.format) AS format, a.id AS pdf, i.id AS item,
+    COALESCE(f.missing_at, e.missing_at) IS NOT NULL OR a.status IS 'missing' OR m.source_kind IS 'attachment_gone' AS missing
   FROM kb_materials m
   LEFT JOIN web_pages w ON m.source_kind = 'web_page' AND w.id = CAST(m.source_ref AS INTEGER)
   LEFT JOIN kb_files f ON m.source_kind = 'file' AND f.id = CAST(m.source_ref AS INTEGER)
   LEFT JOIN attachments a ON m.source_kind = 'attachment' AND a.id = CAST(m.source_ref AS INTEGER)
   LEFT JOIN notes n ON n.id = a.note_id
   LEFT JOIN concept_texts t ON m.source_kind = 'concept_text' AND t.uid = m.source_ref
+  LEFT JOIN (SELECT MIN(id) AS id, json_extract(meta, '$.text') AS text, format, missing_at, updated_at FROM kb_files WHERE format = 'epub' GROUP BY 2) e
+    ON m.source_kind = 'concept_text' AND e.text = m.source_ref
   LEFT JOIN items i ON i.id = COALESCE(m.item_id, a.item_id, t.item_id)";
 
 const ITEMS: &str = "SELECT id, title, item_type AS type, year, doi, updated_at AS at, deleted_at IS NOT NULL AS trashed FROM items";
@@ -68,19 +72,21 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         };
         let from = if source { SOURCES } else { ITEMS };
         let as_of = crate::text::now_iso();
-        let count = |trashed: bool| c.query_row(
-            &format!("SELECT COUNT(*) FROM ({from}) WHERE trashed = ?3 AND {SINCE} AND (?2 IS NULL OR type = ?2)"),
-            params![since, ty, trashed], |r| r.get::<_, i64>(0)).map_err(err);
-        let (total, trashed) = (count(false)?, count(true)?);
-        let mut by_type: Vec<(String, i64)> = c.prepare(&format!("SELECT type, COUNT(*) AS n FROM ({from}) WHERE NOT trashed AND {SINCE} GROUP BY type ORDER BY n DESC, type")).map_err(err)?
-            .query_map([&since], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+        // 各类型、在不在回收站一次数完，总数从它加出来
+        let counts: Vec<(String, bool, i64)> = c.prepare(&format!("SELECT type, trashed, COUNT(*) AS n FROM ({from}) WHERE {SINCE} GROUP BY 1, 2 ORDER BY n DESC, type")).map_err(err)?
+            .query_map([&since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+        let count = |trashed: bool| counts.iter().filter(|(t, gone, _)| *gone == trashed && ty.is_none_or(|ty| ty == t)).map(|(.., n)| n).sum::<i64>();
+        let (total, trashed) = (count(false), count(true));
+        // 按类型的只在第一页给
+        let first = after == 0;
+        let mut by_type: Vec<(String, i64)> = counts.into_iter().filter(|(_, gone, _)| first && !gone).map(|(t, _, n)| (t, n)).collect();
         let mut rows = if source { sources(c, &since, ty, after, limit + 1)? } else { items(c, &since, ty, after, limit + 1)? };
         let more = rows.len() as i64 > limit;
         rows.truncate(limit as usize);
         let next = rows.last().filter(|_| more).and_then(|(v, _)| v["id"].as_i64());
 
         // 数据集单列：能进文献库，但不算论文
-        let datasets = (!source).then(|| by_type.iter().position(|(t, _)| t == "dataset").map_or(0, |i| by_type.remove(i).1));
+        let datasets = (first && !source).then(|| by_type.iter().position(|(t, _)| t == "dataset").map_or(0, |i| by_type.remove(i).1));
         let what = if source { "原文层" } else { "文献库" };
         let filtered = if since.is_some() || ty.is_some() { "符合条件的" } else { "" };
         let mut text = format!("{what}{filtered}共 {total} 条，这里 {} 条。", rows.len());
@@ -97,9 +103,9 @@ pub(super) fn list(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         });
         let mut data = json!({
             "kind": if source { "source" } else { "item" }, "total": total, "trashed": trashed, "as_of": as_of,
-            "by_type": by_type.into_iter().map(|(t, n)| (t, n.into())).collect::<Map<String, Value>>(),
             "rows": rows.into_iter().map(|(v, _)| v).collect::<Vec<_>>(),
         });
+        if first { data["by_type"] = by_type.into_iter().map(|(t, n)| (t, n.into())).collect::<Map<String, Value>>().into(); }
         if let Some(n) = datasets { data["datasets"] = n.into(); }
         if let Some(n) = next { data["next"] = n.into(); }
         Ok(Ok(Out { text, data }))
@@ -146,12 +152,12 @@ fn sources(c: &Connection, since: &Option<String>, ty: Option<&str>, after: i64,
     let mut rows = st.query(params![since, ty, after, limit]).map_err(err)?;
     let mut out = Vec::new();
     while let Some(r) = rows.next().map_err(err)? {
-        out.push(source_row(c, r)?);
+        out.push(source_row(r)?);
     }
     Ok(out)
 }
 
-fn source_row(c: &Connection, r: &rusqlite::Row<'_>) -> Result<(Value, String), String> {
+fn source_row(r: &rusqlite::Row<'_>) -> Result<(Value, String), String> {
     fn get<T: rusqlite::types::FromSql>(r: &rusqlite::Row<'_>, k: &str) -> Result<T, String> { r.get(k).map_err(err) }
     let (id, ty): (i64, String) = (get(r, "id")?, get(r, "type")?);
     let (title, sub) = (short(&get::<String>(r, "title")?, 200), short(&get::<String>(r, "sub")?, 120));
@@ -169,13 +175,11 @@ fn source_row(c: &Connection, r: &rusqlite::Row<'_>) -> Result<(Value, String), 
         Some(crate::pdf::tools::file_id(a))
     } else if let (Some(f), true) = (get::<Option<i64>>(r, "file")?, get::<Option<String>>(r, "format")?.as_deref().and_then(files::Format::from_key).is_some_and(files::Format::engine)) {
         Some(files::file_id(f))
-    } else if ty == "book" {
-        files::tool_id(c, get::<Option<String>>(r, "source_kind")?.as_deref(), get::<Option<String>>(r, "source_ref")?.as_deref())?
     } else {
         None
     };
     let (passages, item): (i64, Option<i64>) = (get(r, "passages")?, get(r, "item")?);
-    let missing = get::<Option<String>>(r, "missing_at")?.is_some() || get::<bool>(r, "gone")?;
+    let missing: bool = get(r, "missing")?;
     let name = SOURCE_TYPES.iter().find(|(k, _)| *k == ty).map_or("", |(_, n)| n);
     let mut rest: Vec<String> = [Some(sub.clone()).filter(|s| !s.is_empty()), url.clone(), span.clone(), fetched.as_ref().filter(|_| web).map(|t| format!("取回 {t}")),
         file.clone(), item.map(|i| format!("条目 {i}"))].into_iter().flatten().collect();

@@ -193,7 +193,7 @@ impl Env for ChatEnv<'_> {
     }
 
     fn change_apply(&self, plan: &harness::perms::Plan, checked: &[String]) -> Result<harness::perms::Applied, String> {
-        self.doing(|d| super::changes::apply(d, plan, checked))
+        self.doing(|d| super::changes::apply(d, plan, checked)).map_err(String::from)
     }
 
     fn spend_ok(&self, card: &AskCard) -> bool {

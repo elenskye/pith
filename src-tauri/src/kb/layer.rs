@@ -191,7 +191,7 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
         let Some(meta) = meta else {
             if let Some(old) = old {
                 db.with(|c| {
-                    c.execute("UPDATE kb_files SET missing_at = COALESCE(missing_at, ?2) WHERE id = ?1", params![old.id, now]).map_err(err)?;
+                    c.execute("UPDATE kb_files SET updated_at = CASE WHEN missing_at IS NULL THEN ?2 ELSE updated_at END, missing_at = COALESCE(missing_at, ?2) WHERE id = ?1", params![old.id, now]).map_err(err)?;
                     Ok(())
                 })?;
             }
@@ -218,7 +218,7 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
                             return Ok(false);
                         }
                     } else if let Some(f) = owned {
-                        c.execute("UPDATE kb_files SET missing_at = NULL, modified = ?2 WHERE id = ?1", params![f.id, modified]).map_err(err)?;
+                        c.execute("UPDATE kb_files SET updated_at = CASE WHEN missing_at IS NULL THEN updated_at ELSE ?3 END, missing_at = NULL, modified = ?2 WHERE id = ?1", params![f.id, modified, now]).map_err(err)?;
                         if f.format == "pdf" {
                             crate::pdf::store::missing_back(c, &f.sha256)?;
                         }
