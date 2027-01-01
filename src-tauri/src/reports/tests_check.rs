@@ -390,7 +390,7 @@ fn records_without_pictures_fall_back_to_the_kept_copy() {
 
 fn unreadable(path: &Path, run: impl FnOnce()) {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o0)).unwrap();
     run();
     fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
 }
