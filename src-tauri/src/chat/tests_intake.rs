@@ -150,6 +150,18 @@ fn the_mock_model_completes_the_last_batch_when_asked() {
     assert!(results(&o).iter().any(|r| r.contains("items 写条目号")), "{:?}", results(&o));
 }
 
+/// 模拟模型换作者：先看条目拿 rev，再带着它改
+#[test]
+fn the_mock_model_reads_the_rev_before_replacing_authors() {
+    let fx = fixture("authors-brain");
+    let cancel = AtomicBool::new(false);
+    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let (o, rows) = go(&env, &toolbox(&[]), crate::harness::brain::brain(), "把这几篇的作者改成「示例编写组」");
+    assert_eq!(rows.len(), 1, "{:?}", results(&o));
+    let d = fx.state.with_db(|c| crate::library::item_get(c, fx.item)).unwrap();
+    assert_eq!(d.creators.iter().map(|c| c.literal.as_deref()).collect::<Vec<_>>(), [Some("示例编写组")]);
+}
+
 #[test]
 fn nothing_to_add_says_when_it_stopped_and_when_there_was_no_pdf() {
     use crate::import::complete::{Checked, Looked, nothing_to_add};
@@ -256,7 +268,13 @@ fn verified_preview_skips_ask_and_only_checked_records_and_creators_are_written(
     assert_eq!(rows.len(), 1);
     assert_eq!(fx.state.with_db(|c| c.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap(), 2);
     let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(1)));
-    let args = json!({"changes":[{"id":fx.item,"field":"creators","creators":[{"family":"Kirby","given":"E. D."}]},
+    // 没带 rev 不出卡，原因和现在的 rev 交回模型；照它说的带上再来
+    let group = json!([{"family":"Kirby","given":"E. D."}]);
+    let (o, rows) = go(&env, &ask, calls(vec![("pith_library_update", json!({"changes":[{"id":fx.item,"field":"creators","creators":group}]}))]), "改作者");
+    let rev = fx.state.with_db(|c| crate::library::item_rev(c, fx.item)).unwrap();
+    assert!(rows.is_empty() && env.cards.lock().unwrap().is_empty());
+    assert!(results(&o).iter().any(|r| r.contains("要带 rev") && r.contains(&rev) && r.contains("pith_library_item")), "{:?}", results(&o));
+    let args = json!({"changes":[{"id":fx.item,"field":"creators","creators":group,"rev":rev},
         {"id":fx.item,"field":"title","value":"不要改"}]});
     let (_, rows) = go(&env, &ask, calls(vec![("pith_library_update", args)]), "改作者");
     let cards = env.cards.lock().unwrap();

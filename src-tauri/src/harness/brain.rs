@@ -188,7 +188,13 @@ fn tidy_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     }
     if authors {
         if let Some(result) = got("pith_library_update") { return Some(Turn::text(result)); }
-        let changes: Vec<_> = items.iter().map(|id| json!({"id":id,"field":"creators","creators":[{"name":tag}]})).collect();
+        // 换作者要带读到的 rev
+        let read: Vec<String> = done.iter().filter(|(n, _)| n == "pith_library_item").map(|(_, r)| r.clone()).collect();
+        if can("pith_library_item") && read.is_empty() {
+            return Some(Turn { calls: items.iter().map(|id| ("pith_library_item".into(), json!({ "id": id }))).collect(), ..Default::default() });
+        }
+        let rev = |id: &i64| read.iter().find(|r| r.contains(&format!("[条目 {id}]"))).and_then(|r| r.lines().find_map(|l| l.strip_prefix("rev=")));
+        let changes: Vec<_> = items.iter().map(|id| json!({"id":id,"field":"creators","creators":[{"name":tag}],"rev":rev(id).unwrap_or_default()})).collect();
         return Some(Turn { calls: vec![("pith_library_update".into(), json!({"changes":changes}))], ..Default::default() });
     }
     let Some(tagged) = got("pith_library_tag") else {
@@ -419,7 +425,7 @@ pub fn brain() -> Brain {
             let needed: Vec<&str> = if q.contains("补全") {
                 vec!["pith_library_complete"]
             } else if q.contains("作者改成") {
-                vec!["pith_library_update"]
+                vec!["pith_library_item", "pith_library_update"]
             } else if q.contains("打上") {
                 if q.contains("集合") { vec!["pith_library_tag", "pith_library_collect"] } else { vec!["pith_library_tag"] }
             } else if q.contains("做一份") && q.contains("汇报") {

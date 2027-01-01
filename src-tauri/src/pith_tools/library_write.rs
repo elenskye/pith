@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 
 use super::{Ctx, Failure, Family, Out};
-use crate::chat::changes::{self, Doer};
+use crate::chat::changes::{self, Doer, library::Refused};
 use crate::import::intake::add::{self, Line};
 
 /// 交回的话：站主在 Pith 里 ⌘Z 能撤（云端、本机 MCP 都是）
@@ -19,7 +19,10 @@ fn write(tool: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         f => f.label(),
     };
     let doer = Doer { state: ctx.state, conversation: ctx.conversation, caller: Some(caller), cancel: ctx.cancel(), web: None };
-    let plan = changes::library::plan(&doer, tool, args, ctx.origin == super::Origin::Cloud).map_err(Failure::Rejected)?;
+    let plan = changes::library::plan(&doer, tool, args, ctx.origin == super::Origin::Cloud).map_err(|e| match e {
+        Refused::Why(why) => Failure::Rejected(why),
+        Refused::Conflict(conflict) => Failure::Conflict(conflict),
+    })?;
     let adding = tool == "pith_library_add";
     if adding && args["dry_run"] == true {
         let (text, lines) = add::preview(&plan);
@@ -38,7 +41,10 @@ fn write(tool: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let items: Vec<Value> = applied
         .items
         .iter()
-        .map(|i| json!({ "target": i.target, "field": i.field, "before": i.before, "after": i.after }))
+        .map(|i| {
+            let (before, after) = changes::told(i);
+            json!({ "target": i.target, "field": i.field, "before": before, "after": after })
+        })
         .collect();
     let undo = if items.is_empty() { "无改动" } else { UNDO };
     let mut data = json!({ "changed": items.len(), "items": items, "undo": undo });

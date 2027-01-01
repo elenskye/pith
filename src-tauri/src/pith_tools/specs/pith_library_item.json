@@ -2,7 +2,7 @@
   "name": "pith_library_item",
   "title": "看条目",
   "summary": "按条目号查看详细题录及附件",
-  "description": "看文献库里一个条目的详情：作者、日期、出处、DOI、ISBN、语言、标签、摘要、附件和笔记的数目、PDF 的编号。id 是 pith_library_search 给的条目号。",
+  "description": "看文献库里一个条目的详情：作者、日期、出处、DOI、ISBN、语言、标签、摘要、附件和笔记的数目、PDF 的编号，和改作者要带的 rev。id 是 pith_library_search 给的条目号。",
   "params": {
     "type": "object",
     "properties": {
@@ -10,13 +10,19 @@
         "type": "integer",
         "minimum": 1,
         "description": "条目号"
+      },
+      "creators_from": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 1,
+        "description": "作者从第几位取"
       }
     },
     "required": [
       "id"
     ]
   },
-  "result": "条目详情；PDF 的编号（如 PDF-12），pdf_read、pdf_find 用。",
+  "result": "条目详情；PDF 的编号（如 PDF-12），pdf_read、pdf_find 用；rev 和作者名单（共几位、从第几位接着取）。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -48,11 +54,30 @@
             }
           }
         }
+      },
+      "item_type": {
+        "type": "string"
+      },
+      "updated_at": {
+        "type": "string"
+      },
+      "rev": {
+        "type": "string",
+        "description": "这一版的编号，换作者时带上"
+      },
+      "creators_total": {
+        "type": "integer"
+      },
+      "creators_next": {
+        "type": "integer",
+        "description": "还有作者时，接着取的位置"
       }
     },
     "required": [
       "id",
-      "pdfs"
+      "pdfs",
+      "rev",
+      "creators_total"
     ]
   },
   "errors": [
@@ -102,5 +127,6 @@
         "error": "not_found"
       }
     }
-  ]
+  ],
+  "details": "作者照署名顺序，一次最多 300 位；还有就交回 creators_next，当 creators_from 接着取，拼起来就是完整的名单。每页的 rev 一样；中途变了，从头取。rev 由类型、字段和作者算出来，标签、集合、附件不算。"
 }

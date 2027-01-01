@@ -68,6 +68,7 @@ pub fn allowed(item_type: &str, field: &str) -> bool {
         "thesis" => &["university", "place", "thesisType", "numPages"],
         "report" => &["institution", "place", "reportNumber", "reportType", "pages"],
         "encyclopediaArticle" | "dictionaryEntry" => &["publisher", "place", "edition", "pages", "volume"],
+        "dataset" | "computerProgram" => &["versionNumber"],
         _ => &[],
     };
     list.contains(&field)

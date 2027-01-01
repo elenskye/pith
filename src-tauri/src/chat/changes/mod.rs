@@ -81,6 +81,23 @@ fn ops_of(items: &[ChangeItem]) -> Result<Vec<Op>, String> {
     items.iter().map(|i| serde_json::from_value(i.op.clone()).map_err(|_| "卡上的这一项读不出来了。".to_string())).collect()
 }
 
+/// 一项改动给模型看的「原来的、改成的」：名单太长的只列前几位和总数，再说改在第几位。卡上的 [`ChangeItem`] 照旧完整
+pub(crate) fn told(i: &ChangeItem) -> (Option<String>, Option<String>) {
+    let whole = || (i.before.clone(), i.after.clone());
+    if !matches!(i.op["op"].as_str(), Some("creators" | "add")) { return whole(); }
+    match serde_json::from_value(i.op.clone()) {
+        Ok(Op::Creators { creators, previous, .. }) => {
+            // 补全的没存原来那组，只有写在卡上的一行字
+            let Some(old) = previous else { return (i.before.as_deref().map(add::brief_line), add::brief(&creators)) };
+            if !add::long(&old) && !add::long(&creators) { return whole(); }
+            let after = add::brief(&creators).unwrap_or_else(|| "没有作者".into());
+            (add::brief(&old), Some(format!("{after}（{}）", add::difference(&old, &creators))))
+        }
+        Ok(Op::Add { add }) => (i.before.clone(), Some(add.brief_head())),
+        _ => whole(),
+    }
+}
+
 fn ints(input: &Value, key: &str) -> Vec<i64> {
     let mut seen = BTreeSet::new();
     input[key].as_array().into_iter().flatten().filter_map(Value::as_i64).filter(|i| seen.insert(*i)).collect()
@@ -191,7 +208,7 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     let summary = perms::summary(tool, chosen.len());
     let row = Row { id: row_id, tool: tool.to_string(), summary, undone: false, undoable, lab: None, undo };
     let details: Vec<String> = chosen.iter().map(|i| {
-        let ch = match (&i.before, &i.after) {
+        let ch = match told(i) {
             (Some(b), Some(a)) => format!("{b} → {a}"),
             (None, Some(a)) => format!("+ {a}"),
             (Some(b), None) => format!("- {b}"),

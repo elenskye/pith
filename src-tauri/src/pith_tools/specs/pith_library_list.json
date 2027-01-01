@@ -1,0 +1,189 @@
+{
+  "name": "pith_library_list",
+  "title": "盘点文献库",
+  "summary": "按编号翻完全部条目或原文材料，给总数",
+  "description": "按编号从小到大列出全部文献条目或原文材料，一页页翻完，给总数和更新时间。盘点、同步、查漏用它，别按编号猜；找某一篇用 pith_library_search。",
+  "details": "交回 next 就用它当 after 接着翻，没有 next 就是到底。by_type 是各类型的条数（不受 type 影响），数据集单列在 datasets，不算论文。回收站里的不列，只给条数。只看新改的：下次 updated_since 写这次的 as_of。材料号交给 pith_read_source 的 material，W 编号交给它的 passage。web 是网页正文，search 是搜索结果的摘要，不是原页，不能当原文引。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "kind": {
+        "type": "string",
+        "enum": [
+          "item",
+          "source"
+        ],
+        "default": "item",
+        "description": "item 文献条目；source 原文材料：书、PDF、文件、网页快照"
+      },
+      "after": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 0,
+        "description": "上一页的 next"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 100
+      },
+      "type": {
+        "type": "string",
+        "description": "item 写条目类型如 dataset；source 写 book、pdf、file、image、web、search"
+      },
+      "updated_since": {
+        "type": "string",
+        "description": "只列这个 ISO 时间以后更新的"
+      }
+    }
+  },
+  "result": "总数、各类型条数、回收站条数，和这一页每条的编号、题名、类型、年份、第一作者和人数、DOI、更新时间。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "kind": {
+        "type": "string"
+      },
+      "total": {
+        "type": "integer",
+        "description": "同样条件下一共几条"
+      },
+      "by_type": {
+        "type": "object",
+        "description": "各类型的条数，不受 type 影响"
+      },
+      "datasets": {
+        "type": "integer",
+        "description": "数据集的条数，不在 by_type 里"
+      },
+      "trashed": {
+        "type": "integer",
+        "description": "同样条件下在回收站的"
+      },
+      "as_of": {
+        "type": "string"
+      },
+      "next": {
+        "type": "integer",
+        "description": "有它就没完，当 after 接着翻"
+      },
+      "rows": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "description": "条目号或材料号"
+            },
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            },
+            "year": {
+              "type": "integer"
+            },
+            "creator": {
+              "type": "string",
+              "description": "第一作者"
+            },
+            "creators": {
+              "type": "integer",
+              "description": "作者人数"
+            },
+            "doi": {
+              "type": "string"
+            },
+            "web": {
+              "type": "string",
+              "description": "网页的 W 编号范围"
+            },
+            "url": {
+              "type": "string"
+            },
+            "fetched_at": {
+              "type": "string"
+            },
+            "file": {
+              "type": "string",
+              "description": "PDF-12 或 FILE-3"
+            },
+            "item": {
+              "type": "integer"
+            },
+            "passages": {
+              "type": "integer"
+            },
+            "note": {
+              "type": "string"
+            },
+            "missing": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "type",
+            "updated_at"
+          ]
+        }
+      }
+    },
+    "required": [
+      "kind",
+      "total",
+      "by_type",
+      "trashed",
+      "as_of",
+      "rows"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {},
+      "expect": {
+        "contains": "条目 1"
+      }
+    },
+    {
+      "args": {
+        "kind": "source",
+        "type": "journalArticle"
+      },
+      "expect": {
+        "error": "invalid_args"
+      }
+    }
+  ]
+}

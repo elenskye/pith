@@ -12,14 +12,46 @@ use crate::common::{Tx, err};
 use crate::edit::{self, Target};
 use crate::harness::perms::{self, ChangeItem, Plan};
 use crate::import::intake::add;
+use crate::notes::Conflict;
 use crate::search::DocRef;
 
+/// 算不出计划的原因
+pub(crate) enum Refused {
+    Why(String),
+    /// 他读过以后条目又变了（或没说读的是哪一版）：现在的样子、和他要写的差在哪
+    Conflict(Box<Conflict>),
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Self::Why(why)
+    }
+}
+
+impl From<Refused> for String {
+    fn from(r: Refused) -> Self {
+        match r {
+            Refused::Why(why) => why,
+            Refused::Conflict(conflict) => format!("{}\n{REREAD}{}", conflict.message(), crate::pith_tools::conflict_text(&json!(conflict))),
+        }
+    }
+}
+
+/// 冲突以后怎么办（清单里 `conflict` 的 hint 同义）
+const REREAD: &str = "这一批都没写。用 pith_library_item 读现在的，还要改就带上它给的 rev 重交。";
+
 /// 算计划，在回滚的事务里试一遍
-pub(crate) fn plan(d: &Doer, tool: &str, input: &Value, cloud: bool) -> Result<Plan, String> {
+pub(crate) fn plan(d: &Doer, tool: &str, input: &Value, cloud: bool) -> Result<Plan, Refused> {
     let p = match tool {
         "pith_library_complete" => complete_plan(d, input)?,
         "pith_library_add" => add_plan(d, input, cloud)?,
-        _ => d.state.with_db(|c| library_plan(c, tool, input))?,
+        _ => {
+            let (p, clashes) = d.state.with_db(|c| library_plan(c, tool, input))?;
+            if let Some(conflict) = together(clashes) {
+                return Err(Refused::Conflict(conflict));
+            }
+            p
+        }
     };
     // 试一遍：真做一次再回滚
     d.state.with_db(|c| {
@@ -178,8 +210,49 @@ fn who<'a>(d: &Doer<'a>) -> &'a str {
     if d.conversation.is_some() { "对话" } else { d.caller.unwrap_or("MCP") }
 }
 
-fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, String> {
+/// 条目 `id` 的 `field` 没写成：交来的 `seen` 不是现在的 `rev`。`now`：现在的内容（`shown` 是写成的字），`differs`：和要写的差在哪
+fn clash(c: &Connection, (id, field): (i64, &str), seen: Option<&str>, rev: String, mut now: Value, shown: &str, differs: String) -> Result<Conflict, String> {
+    let at: String = c.query_row("SELECT updated_at FROM items WHERE id = ?1", [id], |r| r.get(0)).map_err(err)?;
+    // 改字段时来源和更新时间是同一刻记的；对不上的是别的改动，说不出是谁
+    let by = c.query_row("SELECT source, detail FROM field_sources WHERE item_id = ?1 AND at = ?2 ORDER BY field LIMIT 1", rusqlite::params![id, at], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    }).optional().map_err(err)?.map_or_else(|| "不知道是谁".to_string(), |(source, detail)| match source.as_str() {
+        edit::By::USER => "站主".into(),
+        edit::By::MODEL => "模型".into(),
+        edit::By::LOOKUP => detail.map_or_else(|| "联网补全".into(), |d| format!("联网补全（{d}）")),
+        edit::By::FILE => "PDF 自带的题录".into(),
+        _ => "导入".into(),
+    });
+    let target = format!("条目 {id}");
+    let why = if seen.is_some() { "后来又改过，没有写" } else { "要带 rev，没有写" };
+    now["field"] = field.into();
+    now["shown"] = shown.into();
+    now["differs"] = differs.into();
+    Ok(Conflict {
+        kind: "conflict",
+        why: format!("{target} 的 {field} {why}。"),
+        target,
+        path: None,
+        rev,
+        by,
+        at: crate::notes::local_minute(&at).unwrap_or(at),
+        changes: None,
+        now: Some(now),
+        also: Vec::new(),
+        given: seen.is_some(),
+    })
+}
+
+/// 一批里几样都对不上：第一样在最外层，别的进 `also`，原因合在一起说
+fn together(mut all: Vec<Conflict>) -> Option<Box<Conflict>> {
+    let why = all.iter().map(|x| x.why.as_str()).collect::<String>();
+    let also = all.split_off(all.len().min(1));
+    all.pop().map(|first| Box::new(Conflict { why, also, ..first }))
+}
+
+fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<(Plan, Vec<Conflict>), String> {
     let mut items = Vec::new();
+    let mut clashes = Vec::new();
     let mut push = |target: String, field: &str, before: Option<String>, after: Option<String>, op: Op| {
         let n = items.len();
         items.push(change(n, target, field, before, after, &op));
@@ -197,6 +270,7 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
                     return Err(format!("条目 {id} 那一项没写 field。"));
                 }
                 let t = live_item(c, id)?;
+                let seen = Some(text(ch, "rev")).filter(|r| !r.is_empty());
                 if field == "creators" {
                     if !groups.insert(id) { return Err(format!("第 {n} 项重复替换条目 {id} 的作者。")); }
                     let d = crate::library::item_get(c, id)?;
@@ -205,6 +279,13 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
                     let creators = add::creators(&ch["creators"], ty).map_err(|e| format!("第 {n} 项：{e}"))?;
                     let old: Vec<_> = d.creators.into_iter().map(|x| edit::CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
                     if creators != old {
+                        let rev = crate::library::item_rev(c, id)?;
+                        if seen.as_ref() != Some(&rev) {
+                            let now = json!({ "creators": creators_json(add::shown(&old)), "creators_total": old.len() });
+                            let shown = add::brief(&old).unwrap_or_else(|| "没有作者".into());
+                            clashes.push(clash(c, (id, &field), seen.as_deref(), rev, now, &shown, add::difference(&old, &creators))?);
+                            continue;
+                        }
                         let before = add::names(&old);
                         let mut after = add::names(&creators);
                         if before == after && let Some(name) = &mut after {
@@ -219,6 +300,16 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
                 let after = Some(value.clone()).filter(|v| !v.is_empty());
                 if before.as_deref().map(str::trim) == after.as_deref() {
                     continue;
+                }
+                if let Some(seen) = &seen {
+                    let rev = crate::library::item_rev(c, id)?;
+                    if *seen != rev {
+                        let (old, new) = (before.as_deref().unwrap_or("空着"), after.as_deref().unwrap_or("清空"));
+                        let old = crate::text::short(old, 300);
+                        let changes = format!("{old} → {}", crate::text::short(new, 300));
+                        clashes.push(clash(c, (id, &field), Some(seen), rev, json!({ "value": before.as_deref().map(|b| crate::text::short(b, 300)) }), &old, changes)?);
+                        continue;
+                    }
                 }
                 push(t, &field_label(&field), before, after, Op::Field { item: id, field, value, by: None });
             }
@@ -307,7 +398,18 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
         }
         _ => unreachable!(),
     }
-    Ok(plan_of(tool, items, None))
+    Ok((plan_of(tool, items, None), clashes))
+}
+
+/// 作者写成工具认的样子：整名用 `name`
+pub(crate) fn creators_json(group: &[edit::CreatorInput]) -> Vec<Value> {
+    group.iter().map(|p| {
+        let mut v = json!({ "role": p.role });
+        for (k, s) in [("family", &p.family), ("given", &p.given), ("name", &p.literal)] {
+            if let Some(s) = s { v[k] = s.clone().into(); }
+        }
+        v
+    }).collect()
 }
 
 /// 照计划做：核旧值、筛掉卡出来以后又改过的、写入在同一个写事务里。交回（每项做没做, 怎么撤, 加文献时每项的结果）

@@ -297,6 +297,18 @@ fn http_pair_list_write_refresh_and_disconnect() {
     );
     assert!(!local_list["result"]["tools"].as_array().unwrap().is_empty());
 
+    // 两万位作者的名单过得去；没授权的、授权不对的、别的路径照旧 1 MB
+    let wide = rpc("tools/call", json!({ "name": "没有这件", "arguments": { "creators": "名".repeat(1 << 20) } }));
+    assert_eq!(request("POST", "/mcp", &session_headers, &wide.to_string()).status, 200);
+    let room = |path: &str, token: Option<&str>| {
+        let headers = token.map(|t| ("Authorization".to_string(), t.to_string())).into_iter().collect();
+        http.room(&state, &Req { method: "POST".into(), url: path.into(), headers, body: vec![] })
+    };
+    assert_eq!(room("/mcp", Some(&bearer)), CALL_MAX);
+    for (path, token) in [("/mcp", None), ("/mcp", Some("Bearer wrong")), ("/register", Some(bearer.as_str()))] {
+        assert_eq!(room(path, token), BODY_MAX, "{path} {token:?}");
+    }
+
     let notice = json!([{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":5,"result":{}}]);
     assert_eq!(
         request("POST", "/mcp", &headers, &notice.to_string()).status,

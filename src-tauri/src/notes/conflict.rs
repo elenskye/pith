@@ -39,7 +39,10 @@ pub(crate) struct Conflict {
     pub(crate) at: String,
     /// 从他读的那版到现在：`-` 开头是没了的，`+` 开头是新的。没带 rev、找不到那一版是 null
     pub(crate) changes: Option<Vec<String>>,
-    /// 合并时两篇都对不上，另一篇
+    /// 不留旧版、比不出变了哪几行的（文献条目）：现在的内容，和要写的差在哪
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) now: Option<serde_json::Value>,
+    /// 一次改几样时别的也对不上的
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) also: Vec<Conflict>,
     /// 带了 rev，只是对不上
@@ -63,6 +66,7 @@ impl Conflict {
             by,
             at,
             changes: seen.and_then(|seen| earlier(data, studio, folder, &entries, target, &path, seen)).map(|old| changed(&old, text)),
+            now: None,
             also: Vec::new(),
             given: seen.is_some(),
             why: if seen.is_some() { format!("{target} 后来又改过，没有写。") } else { "改已有的要带 rev，没有写。".into() },
@@ -80,7 +84,7 @@ impl Conflict {
         let mut out = self.why.clone();
         for one in std::iter::once(self).chain(&self.also) {
             out.push_str(&format!("{} 现在的 rev 是 `{}`，{} 改于 {}。", one.target, one.rev, one.by, one.at));
-            if one.given && one.changes.is_none() {
+            if one.given && one.changes.is_none() && one.now.is_none() {
                 out.push_str("找不到你读的那版，比不出改了哪几行。");
             }
         }

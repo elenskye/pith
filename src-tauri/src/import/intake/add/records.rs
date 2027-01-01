@@ -40,8 +40,11 @@ fn valid_role(role: &str, ty: &str) -> bool {
     }
 }
 
+/// 一条最多几位作者：大型物理合作组的论文有一万五千位，这里只挡失控的输入
+pub const MAX_CREATORS: usize = 20_000;
+
 pub fn validate_creators(group: &[CreatorInput], ty: &str) -> Result<(), String> {
-    if group.len() > 100 { return Err("creators 最多 100 人，第 101 人超限。".into()); }
+    if group.len() > MAX_CREATORS { return Err(format!("creators 最多 {MAX_CREATORS} 人，这里有 {} 人。", group.len())); }
     for (i, p) in group.iter().enumerate() {
         let n = i + 1;
         if p.family.is_none() && p.given.is_none() && p.literal.is_none() {
@@ -61,6 +64,63 @@ pub fn names(group: &[CreatorInput]) -> Option<String> {
         Some(if p.role == "author" { name } else { format!("{name}（{}）", p.role) })
     }).collect();
     (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// 给模型看的名单这么多位以内全列，再多只列前三位和总数
+const WHOLE: usize = 10;
+const FIRST: usize = 3;
+
+pub fn long(group: &[CreatorInput]) -> bool {
+    group.len() > WHOLE
+}
+
+/// 名单里列给模型看的那几位
+pub fn shown(group: &[CreatorInput]) -> &[CreatorInput] {
+    if long(group) { &group[..FIRST] } else { group }
+}
+
+/// 给模型看的作者（改库卡上的用 [`names`]，照旧完整）
+pub fn brief(group: &[CreatorInput]) -> Option<String> {
+    let first = names(shown(group))?;
+    Some(if long(group) { format!("{first} 等 {} 人", group.len()) } else { first })
+}
+
+/// 同上，手里只有 [`names`] 写好的一行
+pub fn brief_line(line: &str) -> String {
+    let all: Vec<&str> = line.split("; ").collect();
+    if all.len() > WHOLE { format!("{} 等 {} 人", all[..FIRST].join("; "), all.len()) } else { line.into() }
+}
+
+/// 两份名单差在哪：去掉头尾一样的，中间那一截现在是谁、要换成谁
+pub fn difference(now: &[CreatorInput], want: &[CreatorInput]) -> String {
+    let head = now.iter().zip(want).take_while(|(a, b)| a == b).count();
+    let tail = now[head..].iter().rev().zip(want[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&now[head..now.len() - tail], &want[head..want.len() - tail]);
+    let at = if old.len() > 1 { format!("第 {}–{} 位", head + 1, head + old.len()) } else { format!("第 {} 位", head + 1) };
+    let who = |group: &[CreatorInput]| brief(group).unwrap_or_default();
+    match (old.is_empty(), new.is_empty()) {
+        (true, true) => "一样".into(),
+        (true, false) if head == 0 => format!("最前面加 {} 人：{}", new.len(), who(new)),
+        (true, false) => format!("第 {head} 位后面加 {} 人：{}", new.len(), who(new)),
+        (false, true) => format!("{at}去掉：{}", who(old)),
+        _ => {
+            let (a, b) = (who(old), who(new));
+            let split = if a == b { "（改分栏）" } else { "" };
+            format!("{at}：{a} → {b}{split}")
+        }
+    }
+}
+
+/// 学术数据集该有的几样，缺了只提醒：持久编号、版本或日期、作者或机构
+pub(super) fn dataset_gaps(f: &Found, g: &Got) -> Vec<String> {
+    if g.item_type != "dataset" { return Vec::new(); }
+    let has = |k: &str| g.fields.get(k).is_some_and(|v| !v.trim().is_empty());
+    let lasting = f.doi.is_some() || has("DOI") || has("archiveID")
+        || g.fields.get("url").is_some_and(|u| ["doi.org/", "hdl.handle.net/", "/ark:"].iter().any(|k| u.contains(k)));
+    let missing: Vec<&str> = [(lasting, "DOI 这类持久编号"), (has("versionNumber") || has("date"), "版本或日期"), (!g.creators.is_empty(), "作者或机构")]
+        .into_iter().filter(|(ok, _)| !ok).map(|(_, what)| what).collect();
+    if missing.is_empty() { return Vec::new(); }
+    vec![format!("数据集缺{}，引用前请补上；只是拿来用的数据放 Sources/。", missing.join("、"))]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -166,6 +226,7 @@ impl New {
         let extra = g.fields.entry("extra".into()).or_default();
         if !extra.is_empty() { extra.push('\n'); }
         extra.push_str(&format!("核实：{source}"));
+        self.warnings.extend(dataset_gaps(&self.found, &g));
         self.found.record = Some(g);
         if let Some(v) = r.get("file") {
             let file = v.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("file 要写原件路径。")?;

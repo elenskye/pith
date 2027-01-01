@@ -10,7 +10,7 @@ test("Pith permissions and external switches share the tools page", () => {
   const groups = matrix().groups;
   const cells = (name: string) => matrix().groups.flatMap((g) => g.tools).find((row) => row.name === name)!.cells;
   assert.deepEqual(groups.map((g) => g.title), ["脉", "对话和技能", "文献库", "导图", "报告和排版", "联网", "实验"]);
-  assert.equal(groups.reduce((n, g) => n + g.tools.length, 0), 55);
+  assert.equal(groups.reduce((n, g) => n + g.tools.length, 0), 56);
   // 联网八件：计费的六件外部各家默认关
   assert.equal(groups[5].tools.length, 8);
   assert.equal(cells("pith_web_crawl")[0].enabled, true);
@@ -20,6 +20,8 @@ test("Pith permissions and external switches share the tools page", () => {
   assert.equal(cells("pith_web_search")[0].enabled, true);
   assert.equal(cells("pith_web_search")[1].enabled, false);
   assert.equal(cells("pith_save_chat")[0].level, "never");
+  // 盘点清单只默认给外部
+  assert.deepEqual(cells("pith_library_list").slice(0, 2).map((cell) => cell.enabled), [false, true]);
   assert.equal(cells("pith_report_readback")[0].level, undefined);
   assert.equal(cells("pith_report_readback")[0].enabled, true);
   assert.equal(cells("deck_draft")[0].level, "auto");

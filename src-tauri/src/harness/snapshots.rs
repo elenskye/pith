@@ -156,7 +156,7 @@ fn tool_snapshots_and_budgets() {
 #[test]
 fn all_pith_tools_have_summaries() {
     let specs = crate::pith_tools::manifest();
-    assert_eq!(specs.len(), 52);
+    assert_eq!(specs.len(), 53);
     for spec in specs {
         assert!(spec.summary.as_ref().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 30 && !s.contains('\n')), "{}", spec.name);
     }

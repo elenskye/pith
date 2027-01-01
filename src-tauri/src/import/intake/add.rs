@@ -451,8 +451,18 @@ impl New {
 
     /// 卡上题名旁边的：作者、年份
     pub fn head(&self) -> String {
+        self.head_with(self.found.record.as_ref().and_then(|g| names(&g.creators)))
+    }
+
+    /// 同上，给模型看的：名单长的只列前几位
+    pub fn brief_head(&self) -> String {
+        self.head_with(None)
+    }
+
+    fn head_with(&self, authors: Option<String>) -> String {
         let l = self.line(None);
-        let mut head: Vec<String> = l.authors.into_iter().chain(l.year.map(|y| y.to_string())).collect();
+        let authors = authors.or(l.authors);
+        let mut head: Vec<String> = authors.into_iter().chain(l.year.map(|y| y.to_string())).collect();
         if let Some(file) = &self.original {
             head.push(file.file.clone());
         }
@@ -463,8 +473,8 @@ impl New {
     pub fn line(&self, item: Option<i64>) -> Line {
         let (status, note) = if item.is_some() { (ADDED, "加进来了。") } else { (UNCHECKED, "站主没勾，没有加。") };
         let mut l = Line { status: status.into(), item, note: note.into(), ..line_of(self.n, &self.input, &self.found, &self.urls, self.allow_duplicate) };
+        l.warnings.clone_from(&self.warnings);
         if self.found.record.is_some() {
-            l.warnings.clone_from(&self.warnings);
             if let Some(k) = &mut l.key {
                 k.sha = self.original.as_ref().map(|o| o.sha.clone());
             }
@@ -480,17 +490,19 @@ fn line_of(n: usize, input: &str, f: &Found, urls: &[String], allow_duplicate: b
         n,
         input: input.into(),
         title: dup_key(f).map(|(t, _)| t),
-        authors: f.record.as_ref().and_then(|g| names(&g.creators)).or_else(|| f.lookup.as_ref().and_then(|g| who(&g.creators))),
+        authors: f.record.as_ref().and_then(|g| brief(&g.creators)).or_else(|| f.lookup.as_ref().and_then(|g| who(&g.creators))),
         year: year_of(f),
         preview: f.record.as_ref().or(f.lookup.as_ref()).map(|g| {
-            let group: Vec<_> = g.creators.iter().map(|p| {
+            let group: Vec<_> = shown(&g.creators).iter().map(|p| {
                 let mut v = serde_json::json!({"role":p.role});
                 for (k, s) in [("name", &p.literal), ("family", &p.family), ("given", &p.given)] {
                     if let Some(x) = s { v[k] = x.clone().into(); }
                 }
                 v
             }).collect();
-            serde_json::json!({"type": g.item_type, "title": g.fields.get("title"), "creators": group, "date": g.fields.get("date"), "file": null})
+            let mut v = serde_json::json!({"type": g.item_type, "title": g.fields.get("title"), "creators": group, "date": g.fields.get("date"), "file": null});
+            if long(&g.creators) { v["creators_total"] = g.creators.len().into(); }
+            v
         }),
         key: Some(Key::of(f, urls, allow_duplicate)),
         ..Default::default()
@@ -550,7 +562,10 @@ pub fn find(state: &AppState, ids: &[String], allow_duplicate: bool, by: &str, n
         };
         match line {
             Some(l) => lines.push(l),
-            None => news.push(New { n, input: input.clone(), kind, found, urls, allow_duplicate, by: by.into(), original: None, warnings: Vec::new() }),
+            None => {
+                let warnings = found.lookup.as_ref().map(|g| records::dataset_gaps(&found, g)).unwrap_or_default();
+                news.push(New { n, input: input.clone(), kind, found, urls, allow_duplicate, by: by.into(), original: None, warnings });
+            }
         }
     }
     stopped()?;

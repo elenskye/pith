@@ -27,12 +27,15 @@ const OPT_IN: [&str; 8] = [
     "pith_library_add",
 ];
 
+/// Pith 自己的对话默认不给、站主打开才给的只读工具：对话的工具预算留给常用的，盘点多半是外部 Agent 做
+const OUTSIDE: [&str; 1] = ["pith_library_list"];
+
 /// 普通开关的默认值。Pith 的写工具单独读权限档。
 fn enabled(spec: &ToolSpec, family: Family, setting: Option<bool>) -> bool {
     let name = spec.name.as_str();
     setting.unwrap_or_else(|| {
         if family == Family::Pith {
-            true
+            !OUTSIDE.contains(&name)
         } else {
             !paid(spec) && !OPT_IN.contains(&name)
         }

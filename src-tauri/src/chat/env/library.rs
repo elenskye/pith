@@ -19,7 +19,10 @@ pub fn describe_item(c: &rusqlite::Connection, id: i64) -> Result<String, String
     let d = crate::library::item_get(c, id).map_err(|_| format!("文献库里没有条目 {id}。"))?;
     let mut lines = vec![format!("[条目 {}] {}", d.id, d.title.clone().unwrap_or_default()), format!("类型：{}", d.item_type)];
     if !d.creators.is_empty() {
-        lines.push(format!("作者：{}", d.creators.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join("；")));
+        // 几千位的只列前几位；完整的名单 `pith_library_item` 分页另给
+        let names = |n: usize| d.creators.iter().take(n).map(|c| c.name.as_str()).collect::<Vec<_>>().join("；");
+        let total = d.creators.len();
+        lines.push(if total > 20 { format!("作者：{} 等 {total} 人", names(3)) } else { format!("作者：{}", names(total)) });
     }
     for (k, v) in [("日期", &d.date), ("出处", &d.container_title), ("DOI", &d.doi), ("ISBN", &d.isbn), ("语言", &d.language)] {
         if let Some(v) = v.as_ref().filter(|v| !v.trim().is_empty()) {

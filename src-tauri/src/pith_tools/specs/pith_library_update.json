@@ -2,8 +2,8 @@
   "name": "pith_library_update",
   "title": "改条目",
   "summary": "改题录或作者组",
-  "description": "批量改条目。field 写 Zotero 字段名或 itemType，value 空串删除。field 为 creators 时改给 creators 有序数组，整组替换，[] 清空。",
-  "details": "先用 pith_library_item 核对。期刊、书名写 container。每人写 family/given 或整名 name，role 默认 author，也收新类型适用的 editor、translator、contributor 等，最多100人。对话按权限逐项勾选，站主能在 Pith 里 ⌘Z 撤销。",
+  "description": "批量改条目。field 写 Zotero 字段名或 itemType，value 空串删除。field 为 creators 时改给 creators 有序数组，整组替换，[] 清空，必须带 pith_library_item 给的 rev。",
+  "details": "先用 pith_library_item 核对。期刊、书名写 container。每人写 family/given 或整名 name，role 默认 author，也收新类型适用的 editor、translator、contributor 等，最多 20000 人；长名单先分页取全再整组交。rev 对不上时整批不写，交回现在的样子和差别；别的字段带了 rev 也核。对话按权限逐项勾选，站主能在 Pith 里 ⌘Z 撤销。",
   "params": {
     "type": "object",
     "properties": {
@@ -22,9 +22,13 @@
             "value": {
               "type": "string"
             },
+            "rev": {
+              "type": "string",
+              "description": "读到的版本，换 creators 必带"
+            },
             "creators": {
               "type": "array",
-              "maxItems": 100,
+              "maxItems": 20000,
               "items": {
                 "type": "object",
                 "properties": {
@@ -93,6 +97,12 @@
       "retry": true
     },
     {
+      "kind": "conflict",
+      "message": "要改的不是你读到的那一版。",
+      "hint": "这一批都没写。用 pith_library_item 读现在的，还要改就带上它给的 rev 重交。",
+      "retry": true
+    },
+    {
       "kind": "failed",
       "message": "Pith 暂时无法完成这项操作。",
       "hint": "请用户检查 Studio、数据库或文件快照。",
@@ -136,6 +146,24 @@
       },
       "expect": {
         "error": "rejected"
+      }
+    },
+    {
+      "args": {
+        "changes": [
+          {
+            "id": 1,
+            "field": "creators",
+            "creators": [
+              {
+                "name": "示例作者"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "conflict"
       }
     }
   ]

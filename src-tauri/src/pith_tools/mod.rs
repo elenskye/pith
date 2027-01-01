@@ -10,6 +10,7 @@ mod format;
 mod inflight;
 pub(crate) mod library;
 mod labs;
+mod library_list;
 mod library_write;
 mod maps;
 pub(crate) mod mcp;
@@ -28,6 +29,8 @@ mod tests;
 mod tests_annotations;
 #[cfg(test)]
 mod tests_citation;
+#[cfg(test)]
+mod tests_library;
 #[cfg(test)]
 mod tests_search;
 mod web;
@@ -90,6 +93,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         "pith_library_search",
         include_str!("specs/pith_library_search.json"),
         library::search,
+    ),
+    (
+        "pith_library_list",
+        include_str!("specs/pith_library_list.json"),
+        library_list::list,
     ),
     (
         "pith_citation",
@@ -717,19 +725,28 @@ pub(crate) fn error_text(error: &ToolError) -> String {
             format!("\n- {at}{}", p["message"].as_str().unwrap_or_default())
         })
         .collect();
-    let conflict = error.details.as_ref().filter(|d| d["kind"] == "conflict");
-    let changes: String = conflict.into_iter().chain(conflict.and_then(|d| d["also"].as_array()).into_iter().flatten())
+    let changes = error.details.as_ref().map(conflict_text).unwrap_or_default();
+    format!("{}\n{}{lines}{changes}", error.message, error.hint)
+}
+
+/// 撞上别人的改动时列给模型的内容：变了哪几行，或现在的样子和要写的差在哪。调用日志不记这一段
+pub(crate) fn conflict_text(details: &Value) -> String {
+    let conflict = Some(details).filter(|d| d["kind"] == "conflict");
+    conflict.into_iter().chain(conflict.and_then(|d| d["also"].as_array()).into_iter().flatten())
         .filter_map(|one| {
-            let lines: Vec<_> = one["changes"].as_array()?.iter().filter_map(Value::as_str).collect();
             let target = one["target"].as_str().unwrap_or_default();
+            if let Some(now) = one["now"].as_object() {
+                let said = |key: &str| now.get(key).and_then(Value::as_str).unwrap_or_default();
+                return Some(format!("\n\n{target} 的 {} 现在是：{}\n和要写的差在：{}", said("field"), said("shown"), said("differs")));
+            }
+            let lines: Vec<_> = one["changes"].as_array()?.iter().filter_map(Value::as_str).collect();
             Some(if lines.is_empty() {
                 format!("\n\n{target} 从你读的那版到现在，文字没变。")
             } else {
                 format!("\n\n{target} 从你读的那版到现在（- 没了的，+ 新的）：\n{}", lines.join("\n"))
             })
         })
-        .collect();
-    format!("{}\n{}{lines}{changes}", error.message, error.hint)
+        .collect()
 }
 
 /// 没做成的原因照实给模型，路径里的家目录写成 `~`

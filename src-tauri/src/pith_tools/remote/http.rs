@@ -16,6 +16,8 @@ use crate::AppState;
 const SESSIONS: usize = 32;
 const WORKERS: usize = 8;
 const BODY_MAX: u64 = 1 << 20;
+/// 配过对的客户端调工具：两万位作者的名单有两三兆
+const CALL_MAX: u64 = 8 << 20;
 const SESSION: &str = "Mcp-Session-Id";
 const RESOURCE: &str = "/.well-known/oauth-protected-resource";
 const SERVER: &str = "/.well-known/oauth-authorization-server";
@@ -38,6 +40,11 @@ impl Req {
 
     fn header(&self, name: &str) -> Option<&str> {
         self.headers(name).next()
+    }
+
+    fn token(&self) -> Option<&str> {
+        let (scheme, token) = self.header("Authorization")?.split_once(' ')?;
+        scheme.eq_ignore_ascii_case("Bearer").then(|| token.trim())
     }
 }
 
@@ -179,6 +186,13 @@ impl Http {
         Some(base)
     }
 
+    /// 这个请求最多收多大：没授权的照旧 1 MB
+    fn room(&self, state: &AppState, req: &Req) -> u64 {
+        let path = req.url.split('?').next().unwrap_or_default();
+        let known = matches!(path, "/mcp" | "/") && req.token().is_some_and(|t| matches!(self.auth(state, |a| a.check(t).is_some()), Ok(true)));
+        if known { CALL_MAX } else { BODY_MAX }
+    }
+
     fn route(&self, state: &AppState, req: &Req, base: &str) -> Result<Reply, String> {
         let (path, query) = req.url.split_once('?').unwrap_or((&req.url, ""));
         let get = req.method == "GET";
@@ -234,10 +248,7 @@ impl Http {
                 Reply::json(status, data).header("Cache-Control", "no-store".into())
             }
             "/mcp" | "/" => {
-                let token = req.header("Authorization").and_then(|h| {
-                    let (scheme, token) = h.split_once(' ')?;
-                    scheme.eq_ignore_ascii_case("Bearer").then(|| token.trim())
-                });
+                let token = req.token();
                 let authorized = match token {
                     Some(t) => self
                         .auth(state, |a| a.check(t))?
@@ -405,18 +416,19 @@ impl Http {
             body: Vec::new(),
         };
         let mut reply = if let Some(base) = self.base(&req) {
+            let room = self.room(state, &req);
             if !self.active.load(Ordering::Acquire) {
                 Reply::empty(503)
-            } else if raw.body_length().is_some_and(|n| n as u64 > BODY_MAX) {
+            } else if raw.body_length().is_some_and(|n| n as u64 > room) {
                 Reply::empty(413)
             } else {
                 match raw
                     .as_reader()
-                    .take(BODY_MAX + 1)
+                    .take(room + 1)
                     .read_to_end(&mut req.body)
                 {
                     Err(_) => Reply::empty(400),
-                    Ok(n) if n as u64 > BODY_MAX => Reply::empty(413),
+                    Ok(n) if n as u64 > room => Reply::empty(413),
                     Ok(_) => self.route(state, &req, &base).unwrap_or_else(|e| {
                         if !log {
                             eprintln!("云端授权没存上：{e}");

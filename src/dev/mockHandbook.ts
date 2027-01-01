@@ -47,6 +47,7 @@ const PITH_TOOLS = [
   ["pith_format_plan", "排版计划", 0],
   ["pith_format_apply", "应用排版", 0],
   ["pith_library_item", "看条目", 0],
+  ["pith_library_list", "盘点文献库", 0],
   ["pith_annotations", "看标注", 0],
   ["pith_web_search", "联网搜", 0],
   ["pith_web_fetch", "取网页", 0],
@@ -78,7 +79,7 @@ const tools: PithToolRow[] = PITH_TOOLS.map(([name, title, calls]) => ({
   name, title, paid: PAID.has(name),
   cells: pithToolFamilies.map(({ slug: family }) => ({
     family,
-    enabled: family === "pith" ? name !== "pith_save_chat" : !PAID.has(name) && name !== "pith_map_patch" && !LIBRARY_WRITES.has(name),
+    enabled: family === "pith" ? name !== "pith_save_chat" && name !== "pith_library_list" : !PAID.has(name) && name !== "pith_map_patch" && !LIBRARY_WRITES.has(name),
     calls: family === "claude" ? calls : 0,
     ...(family === "pith" && (AUTO.has(name) || ASK_ONLY.has(name)) ? {
       level: name === "pith_save_chat" ? "never" : AUTO.has(name) ? "auto" : "ask",

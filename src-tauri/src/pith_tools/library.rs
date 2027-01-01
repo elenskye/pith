@@ -117,10 +117,13 @@ fn read_web(id: i64, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     Ok(Out { text: near.text, data })
 }
 
-/// 顺序就是署名次序，单栏姓名用改条目工具的 name。
-fn creators(c: &rusqlite::Connection, id: i64) -> Result<Vec<Value>, String> {
-    let mut st = c.prepare_cached("SELECT role, family, given, literal FROM creators WHERE item_id=?1 ORDER BY position").map_err(err)?;
-    st.query_map([id], |r| {
+/// 一次最多交回几位作者
+const CREATORS_PAGE: i64 = 300;
+
+/// 从第 `from` 位（1 起）数一页。顺序就是署名次序，单栏姓名用改条目工具的 name。
+fn creators(c: &rusqlite::Connection, id: i64, from: i64) -> Result<Vec<Value>, String> {
+    let mut st = c.prepare_cached("SELECT role, family, given, literal FROM creators WHERE item_id=?1 ORDER BY position LIMIT ?2 OFFSET ?3").map_err(err)?;
+    st.query_map([id, CREATORS_PAGE, from - 1], |r| {
         let mut v = json!({"role": r.get::<_, String>(0)?});
         for (i, key) in [(1, "family"), (2, "given"), (3, "name")] {
             if let Some(s) = r.get::<_, Option<String>>(i)? { v[key] = s.into(); }
@@ -173,8 +176,12 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         }
         items.push(item);
     }
+    let mut text = hits_text(q, &hits);
+    if hits.is_empty() && super::library_list::open(ctx)? {
+        text.push_str(super::library_list::HINT);
+    }
     Ok(Out {
-        text: hits_text(q, &hits),
+        text,
         data: json!({ "items": items }),
     })
 }
@@ -210,21 +217,44 @@ pub(crate) fn hits_text(q: &str, hits: &[crate::harness::tools::LibHit]) -> Stri
 
 pub(super) fn item(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let id = args["id"].as_i64().unwrap();
-    let (text, pdfs, group) = ctx.state.with_db(|c| {
-        if crate::library::item_get(c, id).is_err() {
+    let from = args["creators_from"].as_i64().unwrap_or(1).max(1);
+    let found = ctx.state.with_db(|c| {
+        // 名单、总数和 rev 出自同一刻
+        let c = &*crate::common::Tx::begin(c)?;
+        let Some((title, ty, at)) = c.query_row("SELECT title, item_type, updated_at FROM items WHERE id = ?1", [id], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        }).optional().map_err(err)? else {
             return Ok(None);
-        }
-        let mut text = crate::chat::env::describe_item(c, id)?;
+        };
+        let total: i64 = c.query_row("SELECT COUNT(*) FROM creators WHERE item_id = ?1", [id], |r| r.get(0)).map_err(err)?;
+        let group = creators(c, id, from)?;
+        let last = from - 1 + group.len() as i64;
+        let next = (!group.is_empty() && last < total).then_some(last + 1);
+        // 接着取名单的那几页只给名单
+        let mut text = if from > 1 { format!("[条目 {id}] {}", title.unwrap_or_default()) } else { crate::chat::env::describe_item(c, id)? };
         let pdfs = crate::chat::env::item_pdfs(c, id)?;
         if !pdfs.is_empty() {
             let how = if crate::engines::has("pdf_read") { "（用 pdf_read、pdf_find 读）" } else { "" };
             text.push_str(&format!("\nPDF：{}{how}", pdfs.join("；")));
         }
-        let group = creators(c, id)?;
-        if !group.is_empty() { text.push_str(&format!("\ncreators={}", json!(group))); }
-        Ok(Some((text, pdfs, group)))
-    })?.ok_or(Failure::Missing)?;
-    Ok(Out { text, data: json!({ "id": id, "pdfs": pdfs, "creators": group }) })
+        let rev = crate::library::item_rev(c, id)?;
+        text.push_str(&format!("\n更新于 {at}\nrev={rev}"));
+        if !group.is_empty() {
+            if total > CREATORS_PAGE { text.push_str(&format!("\n作者共 {total} 位，这里是第 {from}–{last} 位")); }
+            text.push_str(&format!("\ncreators={}", json!(group)));
+        } else if from > 1 {
+            text.push_str(&format!("\n作者共 {total} 位，第 {from} 位起没有了。"));
+        }
+        if let Some(next) = next { text.push_str(&format!("\n（接着取：pith_library_item 的 creators_from={next}。）")); }
+        let mut data = json!({ "id": id, "item_type": ty, "updated_at": at, "rev": rev, "pdfs": pdfs, "creators": group, "creators_total": total });
+        if let Some(next) = next { data["creators_next"] = next.into(); }
+        Ok(Some(Out { text, data }))
+    })?;
+    match found {
+        Some(out) => Ok(out),
+        None if super::library_list::open(ctx)? => Err(Failure::Alike(super::library_list::HINT.into())),
+        None => Err(Failure::Missing),
+    }
 }
 
 pub(super) fn citation(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

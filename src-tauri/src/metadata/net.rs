@@ -267,7 +267,7 @@ pub(super) fn abstract_text(s: &str) -> String {
 const TAKE: &[&str] = &[
     "title", "journalAbbreviation", "volume", "issue", "pages", "publisher", "university", "institution", "place", "ISSN", "ISBN", "DOI",
     "edition", "numPages", "series", "seriesNumber", "abstractNote", "language", "conferenceName", "publicationTitle", "bookTitle",
-    "proceedingsTitle", "websiteTitle", "encyclopediaTitle", "dictionaryTitle", "thesisType", "reportType", "reportNumber",
+    "proceedingsTitle", "websiteTitle", "encyclopediaTitle", "dictionaryTitle", "thesisType", "reportType", "reportNumber", "versionNumber",
 ];
 
 fn from_csl(r: Record, source: &str) -> Found {

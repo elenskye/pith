@@ -123,6 +123,18 @@ fn strings(c: &Connection, sql: &str, id: i64) -> Result<Vec<String>, String> {
     st.query_map(params![id], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
+/// 一条文献的版本：由类型、全部字段、作者（含顺序、分栏）算出来，内容没变就不变。标签、集合、附件不算。
+/// `pith_library_item` 读到时带上，整组换作者时交回来核对
+pub fn item_rev(c: &Connection, id: i64) -> Result<String, String> {
+    let ty: String = c.query_row("SELECT item_type FROM items WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(err)?.ok_or("找不到这条文献，可能已被删除")?;
+    let mut st = c.prepare_cached("SELECT role, family, given, literal FROM creators WHERE item_id = ?1 ORDER BY position").map_err(err)?;
+    #[allow(clippy::type_complexity)]
+    let creators: Vec<(String, Option<String>, Option<String>, Option<String>)> =
+        st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    let whole = serde_json::to_vec(&(ty, fields::load(c, id)?, creators)).map_err(err)?;
+    Ok(zotero_import::util::sha256_hex(&whole)[..16].to_string())
+}
+
 /// 所在的集合（不含回收站里的集合）
 fn collection_refs(c: &Connection, table: &str, col: &str, id: i64) -> Result<Vec<NamedRef>, String> {
     let mut st = c

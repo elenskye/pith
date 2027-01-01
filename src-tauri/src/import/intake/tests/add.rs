@@ -108,6 +108,11 @@ impl Tool {
         }
     }
 
+    /// 换作者要带的版本
+    fn rev(&self, id: i64) -> String {
+        self.e.state.with_db(|c| crate::library::item_rev(c, id)).unwrap()
+    }
+
     fn ty(&self, id: i64) -> String {
         self.e.item(id).item_type
     }
@@ -795,12 +800,12 @@ fn creator_group_checks_final_type_and_is_undoable() {
     let id = built(&t.apply(&t.plan(json!({"records":[{"type":"book","title":"Test","creators":[{"name":"WHO"}],"source":"封面"}]}))).unwrap())[0];
     let update = "pith_library_update";
     let group = json!([{"family":"Kirby","given":"E. D."},{"family":"Glenn","given":"M. J."},{"role":"bookAuthor","name":"WHO"}]);
-    let args = json!({"changes":[{"id":id,"field":"creators","creators":group},{"id":id,"field":"itemType","value":"bookSection"}]});
+    let args = json!({"changes":[{"id":id,"field":"creators","creators":group,"rev":t.rev(id)},{"id":id,"field":"itemType","value":"bookSection"}]});
     let plan = t.doing(|d| changes::plan(d, update, &args)).unwrap();
     assert_eq!(plan.items[0].before.as_deref(), Some("WHO"));
     assert_eq!(plan.items[0].after.as_deref(), Some("Kirby, E. D.; Glenn, M. J.; WHO（bookAuthor）"));
     assert!(t.doing(|d| changes::apply(d, &plan, &["1".into()])).is_err());
-    for bad in [json!([{}]), json!([{"name":"a","family":"b"}]), json!([{"role":"wrong","name":"a"}]), group, json!(vec![json!({"name":"a"});101])] {
+    for bad in [json!([{}]), json!([{"name":"a","family":"b"}]), json!([{"role":"wrong","name":"a"}]), group, json!(vec![json!({"name":"a"});add::MAX_CREATORS + 1])] {
         let err = t.doing(|d| changes::plan(d, update, &json!({"changes":[{"id":id,"field":"title","value":"changed"},{"id":id,"field":"creators","creators":bad}]}))).unwrap_err();
         assert!(err.contains("第 2 项") && err.contains("creators"), "{err}");
     }
@@ -810,7 +815,7 @@ fn creator_group_checks_final_type_and_is_undoable() {
     assert_eq!(detail.data["creators"][2]["role"], "bookAuthor");
     assert_eq!(detail.data["creators"][0]["role"], "author");
     assert!(detail.text.contains("bookAuthor"));
-    let clear = json!({"changes":[{"id":id,"field":"creators","creators":[]}]});
+    let clear = json!({"changes":[{"id":id,"field":"creators","creators":[],"rev":t.rev(id)}]});
     assert_eq!(call(update, &clear, &ctx).unwrap().data["changed"], 1);
     assert!(t.e.item(id).creators.is_empty());
     crate::edit::commands::step_back(&t.e.state, false).unwrap();
@@ -1027,7 +1032,7 @@ fn verified_old_creator_card_skips_gone_items() {
     let id = ids[0];
     for (sql,title) in [("UPDATE items SET deleted_at='now' WHERE id=?1","A"), ("DELETE FROM items WHERE id=?1","B")] {
         t.e.state.with_db(|c| c.execute("UPDATE items SET deleted_at=NULL WHERE id=?1",[id]).map_err(err)).unwrap();
-        let mut p = t.doing(|d| changes::plan(d, "pith_library_update", &json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"WHO"}]},
+        let mut p = t.doing(|d| changes::plan(d, "pith_library_update", &json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"WHO"}],"rev":t.rev(id)},
             {"id":id,"field":"title","value":"new"},{"id":ids[1],"field":"title","value":title}]}))).unwrap();
         p.items[0].op.as_object_mut().unwrap().remove("previous");
         t.e.state.with_db(|c| c.execute(sql,[id]).map_err(err)).unwrap();
@@ -1077,7 +1082,7 @@ fn verified_card_display() {
 fn verified_creator_columns() {
     let t = tool("record-columns");
     let id = built(&t.apply(&t.plan(json!({"records":[{"type":"book","title":"Book","creators":[{"name":"Doe, Jane"}],"source":"目录"}]}))).unwrap())[0];
-    let p = t.doing(|d| changes::plan(d,"pith_library_update",&json!({"changes":[{"id":id,"field":"creators","creators":[{"family":"Doe","given":"Jane"}]}]}))).unwrap();
+    let p = t.doing(|d| changes::plan(d,"pith_library_update",&json!({"changes":[{"id":id,"field":"creators","creators":[{"family":"Doe","given":"Jane"}],"rev":t.rev(id)}]}))).unwrap();
     assert_ne!(p.items[0].before, p.items[0].after);
 }
 
@@ -1089,7 +1094,7 @@ fn verified_schema() {
     assert_eq!(props["dry_run"]["default"], false);
     assert_eq!(props["records"]["items"]["required"], json!(["source"]));
     for arr in [&props["records"], &update["params"]["properties"]["changes"]] {
-        assert_eq!(arr["items"]["properties"]["creators"]["maxItems"], 100);
+        assert_eq!(arr["items"]["properties"]["creators"]["maxItems"], add::MAX_CREATORS);
     }
 }
 
@@ -1178,7 +1183,7 @@ fn creator_and_field_sources_follow_the_edit() {
     t.e.state.with_db(|c| edit::set_source(c, id, "creators", &edit::By::user(), true, "then")).unwrap();
     let before = t.e.sources(id);
     assert!(!before.contains_key("publisher"));
-    let args = json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"WHO"}]},{"id":id,"field":"publisher","value":"Press"}]});
+    let args = json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"WHO"}],"rev":t.rev(id)},{"id":id,"field":"publisher","value":"Press"}]});
     assert_eq!(call("pith_library_update", &args, &ctx).unwrap().data["changed"], 2);
     let after = t.e.sources(id);
     assert_eq!(after["creators"].0, "model");
@@ -1194,4 +1199,43 @@ fn creator_and_field_sources_follow_the_edit() {
     assert!(!t.e.sources(id).contains_key("creators"));
     crate::edit::commands::step_back(&t.e.state, true).unwrap();
     assert_eq!(t.e.sources(id), after);
+}
+
+/// DataCite 登记的数据集：类型、版本号认对，两样都没有的提醒；改库卡上长名单照旧完整，给模型的只列前几位
+#[test]
+fn a_dataset_doi_keeps_its_type_and_version() {
+    let t = tool("add-dataset");
+    let data = |extra: Value| {
+        let mut v = json!({"type":"dataset","title":TITLE,"publisher":"示例数据仓库","DOI":DOI,"author":[{"literal":"示例数据中心"}]});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v.to_string()
+    };
+    let end = "https://data.crosscite.org/application/vnd.citationstyles.csl+json/10.5555";
+    t.e.fake.on(&net::doi_url(DOI), &data(json!({})), end);
+    let p = t.plan(json!({ "ids": [DOI] }));
+    assert!(add::preview(&p).1[0].note.contains("数据集缺版本或日期"), "{:?}", add::preview(&p).1);
+    t.e.fake.on(&net::doi_url(DOI), &data(json!({"version":"3.1","issued":{"date-parts":[[2023]]}})), end);
+    let p = t.plan(json!({ "ids": [DOI] }));
+    assert!(!add::preview(&p).1[0].note.contains("数据集缺"));
+    let id = built(&t.apply(&p).unwrap())[0];
+    assert_eq!(t.ty(id), "dataset");
+    assert_eq!(t.e.field(id, "versionNumber").as_deref(), Some("3.1"));
+}
+
+#[test]
+fn the_card_keeps_the_whole_list_and_the_model_gets_the_first_few() {
+    let t = tool("record-long");
+    let many: Vec<Value> = (0..190).map(|i| json!({"family":format!("Family{i}"),"given":"G."})).collect();
+    let p = t.plan(json!({"records":[{"type":"journalArticle","title":"Paper","source":"首页","creators":many}]}));
+    assert!(p.items[0].target.contains("Family189") || p.items[0].after.as_deref().is_some_and(|a| a.contains("Family189")), "{:?}", p.items[0]);
+    let line = &add::preview(&p).1[0];
+    assert_eq!(line.authors.as_deref(), Some("Family0, G.; Family1, G.; Family2, G. 等 190 人"));
+    let shown = line.preview.as_ref().unwrap();
+    assert_eq!((shown["creators"].as_array().unwrap().len(), &shown["creators_total"]), (3, &json!(190)));
+    let a = t.apply(&p).unwrap();
+    assert!(!a.said.contains("Family189") && a.said.chars().count() < 600, "{}", a.said);
+    let id = built(&a)[0];
+    let p = t.doing(|d| changes::plan(d, "pith_library_update", &json!({"changes":[{"id":id,"field":"creators","creators":[{"name":"甲"}],"rev":t.rev(id)}]}))).unwrap();
+    assert!(p.items[0].before.as_deref().unwrap().contains("Family189"));
+    assert!(!t.apply(&p).unwrap().said.contains("Family189"));
 }
