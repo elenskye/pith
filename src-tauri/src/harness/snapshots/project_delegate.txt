@@ -506,13 +506,11 @@
           "type": "boolean"
         },
         "url": {
-          "description": "http(s) 网址",
+          "description": "http(s) 网址；只用 from 接读时可以不写",
           "type": "string"
         }
       },
-      "required": [
-        "url"
-      ],
+      "required": [],
       "type": "object"
     }
   },
