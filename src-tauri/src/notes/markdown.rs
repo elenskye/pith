@@ -76,11 +76,18 @@ impl Draft {
             Yaml::Integer(year) => Some(year.to_string()),
             _ => string("as_of")?,
         };
+        let supersedes: Vec<String> = match &fields["supersedes"] {
+            Yaml::Array(items) => items.iter().map(|item| item.as_str().map(str::to_string).ok_or("supersedes 请写成一个或一串编号。")).collect::<Result<_, _>>()?,
+            _ => string("supersedes")?.into_iter().collect(),
+        };
+        let mut supersedes: Vec<String> = supersedes.into_iter().map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).collect();
+        let mut seen = std::collections::HashSet::new();
+        supersedes.retain(|id| seen.insert(id.clone()));
         Ok(Self {
             claim: string("claim")?.unwrap_or_default(),
             answers, as_of,
             confidence: string("confidence")?.unwrap_or_default(),
-            supersedes: string("supersedes")?,
+            supersedes,
             body: body.to_string(),
         })
     }

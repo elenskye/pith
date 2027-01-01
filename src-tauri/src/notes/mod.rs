@@ -117,7 +117,8 @@ pub struct Draft {
     pub answers: Vec<String>,
     pub as_of: Option<String>,
     pub confidence: String,
-    pub supersedes: Option<String>,
+    /// 取代了哪几篇（编号，没有重的）
+    pub supersedes: Vec<String>,
     pub body: String,
 }
 
@@ -230,10 +231,7 @@ pub(crate) fn scan(studio: &Studio) -> Result<Vec<Existing>, String> {
         };
         let fields = yaml(head).unwrap_or(Yaml::Null);
         let id = fields["id"].as_str().map(str::to_string);
-        let supersedes = match &fields["supersedes"] {
-            Yaml::Array(list) => list.iter().filter_map(Yaml::as_str).map(str::trim).map(str::to_string).collect(),
-            other => other.as_str().map(str::trim).map(str::to_string).into_iter().collect(),
-        };
+        let supersedes = superseded(&fields);
         let claim = fields["claim"].as_str().map(str::to_string);
         let form = form::kind_of(&fields).is_some();
         notes.push(Existing { path, id, claim, form, supersedes, fields });
@@ -275,7 +273,7 @@ struct Header<'a> {
     as_of: Option<&'a str>,
     confidence: &'a str,
     sources: Vec<String>,
-    supersedes: Option<&'a str>,
+    supersedes: &'a [String],
     /// 实验的快照（`lab::snap`）：哪个实验、哪组参数
     lab: Option<serde_json::Value>,
     client: &'a str,
@@ -299,8 +297,10 @@ impl Header<'_> {
         }
         field("confidence", json!(self.confidence));
         field("sources", json!(self.sources));
-        if let Some(supersedes) = self.supersedes {
-            field("supersedes", json!(supersedes));
+        match self.supersedes {
+            [] => {}
+            [one] => field("supersedes", json!(one)),
+            more => field("supersedes", json!(more)),
         }
         if let Some(lab) = &self.lab {
             field("lab", lab.clone());
@@ -434,7 +434,7 @@ fn same(path: &Path, draft: &Draft) -> Option<String> {
     let text = fs::read_to_string(path).ok()?;
     Draft::from_markdown(&text).is_ok_and(|old| {
         old.claim.trim() == draft.claim.trim() && old.answers == draft.answers && word(&old.as_of) == word(&draft.as_of)
-            && old.confidence.trim() == draft.confidence.trim() && word(&old.supersedes) == word(&draft.supersedes)
+            && old.confidence.trim() == draft.confidence.trim() && old.supersedes == draft.supersedes
             // 首尾的空行写的时候会去掉（`Header::render`）；缩进有意思，不能去
             && old.body.trim_matches(['\r', '\n']) == draft.body.trim_matches(['\r', '\n'])
     }).then_some(text)
@@ -456,14 +456,14 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         };
     }
     let mut draft = Draft::from_markdown(text).map_err(EditError::Rejected)?;
-    if let Edit::Merge { keep, drop } = edit && draft.supersedes.as_deref().map(str::trim).is_some_and(|s| s == keep || s == drop) {
-        draft.supersedes = None;
+    if let Edit::Merge { keep, drop } = edit {
+        draft.supersedes.retain(|s| s != keep && s != drop);
     }
     let draft = draft;
     let mut warnings = validate(&draft).map_err(EditError::Rejected)?;
     let claim = draft.claim.trim();
     let as_of = draft.as_of.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let supersedes = draft.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let supersedes: Vec<&str> = draft.supersedes.iter().map(String::as_str).collect();
 
     let guard = WriteGuard::take_unless(studio, stop)?;
     let dir = studio.notes();
@@ -472,6 +472,7 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         return Err("笔记目录请用实际文件夹。".into());
     }
     let notes = scan(studio)?;
+    let absent = || supersedes.iter().find(|s| !notes.iter().any(|n| n.id.as_deref() == Some(**s)));
     // 回话在路上丢了，客户端会把同一篇再存一次：认回已有的，不另存一篇、不多记一次修改
     if let Edit::Save(wanted) = edit
         && let Some((id, old, text)) = notes.iter()
@@ -481,7 +482,7 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
             .filter(|(id, _)| wanted.is_none_or(|w| w == *id) && notes.iter().filter(|o| o.id.as_deref() == Some(*id)).count() == 1)
             .find_map(|(id, n)| Some((id, n, same(&n.path, &draft)?)))
     {
-        if let Some(target) = supersedes && !notes.iter().any(|n| n.id.as_deref() == Some(target)) {
+        if let Some(target) = absent() {
             warnings.push(missing(target));
         }
         let (id, file) = (id.to_string(), old.path.clone());
@@ -516,7 +517,7 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
             (Some(keep), Some(find(drop).ok_or(EditError::Missing)?))
         }
     };
-    if let Some(id) = supersedes && !notes.iter().any(|note| note.id.as_deref() == Some(id)) {
+    if let Some(id) = absent() {
         warnings.push(missing(id));
     }
 
@@ -554,13 +555,13 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         let lab = if let Edit::Snapshot(lab) = edit { Some(lab.clone()) } else { None };
         (format!("n-{day}-{number:04}"), updated.clone(), 1, lab, None, note_path(&dir, claim, None)?, "save")
     };
-    if let Some(via) = supersedes.and_then(|s| cycle(&notes, &id, &[s], dropped.and_then(|n| n.id.as_deref()))) {
+    if let Some(via) = cycle(&notes, &id, &supersedes, dropped.and_then(|n| n.id.as_deref())) {
         return Err(EditError::Rejected(format!("supersedes 会让 {id} 和 {via} 互相取代，请核对编号。")));
     }
 
     let sources = crate::kb::cite::cited(&draft.body).iter().map(ToString::to_string).collect();
     let header = Header { id: &id, claim, answers: &draft.answers, as_of, confidence: draft.confidence.trim(), sources,
-        supersedes, lab, client, model, created: &created, updated: &updated, edits };
+        supersedes: &draft.supersedes, lab, client, model, created: &created, updated: &updated, edits };
     let text = header.render(&draft.body);
     let rev = Some(form::rev(&text));
     let mut writes = vec![Write { expected, old: old.clone(), target: target.clone(), text: Some(text) }];
@@ -635,6 +636,14 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
     Ok(Saved { id, path, warnings, similar, changed, rev, log_id })
 }
 
+/// 头部 `supersedes` 里的编号（一个或一串）
+fn superseded(fields: &Yaml) -> Vec<String> {
+    match &fields["supersedes"] {
+        Yaml::Array(list) => list.iter().filter_map(Yaml::as_str).map(|s| s.trim().to_string()).collect(),
+        other => other.as_str().map(|s| s.trim().to_string()).into_iter().collect(),
+    }
+}
+
 /// 头部的 `supersedes`（一个或一串）里把 `drop` 换成 `keep`，换完重了的只留一个；里面没有 `drop` 是 `None`
 fn replaced(field: &Yaml, drop: &str, keep: &str) -> Option<Yaml> {
     let hit = |one: &Yaml| one.as_str().is_some_and(|s| s.trim() == drop);
@@ -688,7 +697,6 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, seen
     if notes.iter().any(|n| n.form && matches!(n.id.as_deref(), Some(id) if id == new || id == old)) {
         return Err(EditError::Rejected("待办和问卷没有取代关系。".into()));
     }
-    // 头部的 supersedes 整个换成 old
     if let Some(via) = cycle(&notes, new, &[old], None) {
         return Err(EditError::Rejected(format!("{new} 取代 {old} 会和 {via} 互相取代，请核对编号。")));
     }
@@ -696,7 +704,9 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, seen
     let (head, body) = split_head(&text).map_err(EditError::Rejected)?;
     let mut fields = yaml(head).map_err(EditError::Rejected)?;
     let path = studio.rel(&note.path).ok_or("笔记位置不在 Studio。")?;
-    if fields["supersedes"].as_str().map(str::trim) == Some(old) {
+    let mut supersedes = superseded(&fields);
+    supersedes.retain(|id| !id.is_empty());
+    if supersedes.iter().any(|id| id == old) {
         return Ok((path, None, form::rev(&text)));
     }
     if let Seen::Tool { rev, .. } = seen && let Some(conflict) = Conflict::check(data, studio, (new, &note.path, &text), rev) {
@@ -706,8 +716,10 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, seen
     let at = crate::text::now_iso();
     let title = fields["claim"].as_str().unwrap_or_default().to_string();
     let model = api_model.or_else(|| fields["model"].as_str()).unwrap_or_default().to_string();
+    // 原来取代的照旧留着，接在后面
+    let supersedes = if supersedes.is_empty() { Yaml::String(old.into()) } else { Yaml::Array(supersedes.into_iter().chain([old.to_string()]).map(Yaml::String).collect()) };
     let hash = fields.as_mut_hash().ok_or_else(|| EditError::Rejected("新笔记缺少 YAML 头部。".into()))?;
-    hash.insert(Yaml::String("supersedes".into()), Yaml::String(old.into()));
+    hash.insert(Yaml::String("supersedes".into()), supersedes);
     hash.insert(Yaml::String("edits".into()), Yaml::Integer(edits));
     hash.insert(Yaml::String("updated".into()), Yaml::String(local_minute(&at)?));
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),

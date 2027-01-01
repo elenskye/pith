@@ -367,7 +367,7 @@ fn supersedes_cycles_are_rejected() {
     let c = save(Edit::Save(None), &superseding("丙", &b)).unwrap().id;
     assert!(cycle(save(Edit::Save(Some(&a)), &superseding("甲", &c))), "三篇绕一圈");
     assert!(matches!(supersede(&dir, &studio, &a, &c, Seen::Unasked, "pith", None, &NEVER), Err(EditError::Rejected(ref why)) if why.contains("互相取代")));
-    // 换掉原来的取代关系不算环：丙原来取代乙，改成取代甲
+    // 丙原来取代乙，再取代甲，不算环
     supersede(&dir, &studio, &c, &a, Seen::Unasked, "pith", None, &NEVER).unwrap();
     // 合并：乙并进甲；丙取代甲，甲再取代丙就成环
     assert!(cycle(save(Edit::Merge { keep: &a, drop: &b }, &superseding("甲", &c))));
@@ -1107,6 +1107,42 @@ fn a_finished_merge_is_only_recognized_for_the_note_it_dropped() {
     assert!(!old.contains("\"merged\""));
     fs::write(&log, old).unwrap();
     assert!(matches!(merge("Notes/外面的.md"), Err(EditError::Missing)));
+}
+
+/// 一篇能取代几篇：标取代接在后面，原来的不丢；存笔记收一串，照原样再存认回
+#[test]
+fn a_note_can_supersede_several() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-supersede-several");
+    let studio = Studio::new(dir.join("Studio"));
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |edit, text: &str| store(&dir, &studio, edit, text, "pith", "", &local);
+    let plain = |claim: &str| save(Edit::Save(None), &note(claim, "## 结论\n## 依据")).unwrap().id;
+    let (new, a, b, c) = (plain("新"), plain("甲"), plain("乙"), plain("丙"));
+    let mark = |old: &str| supersede(&dir, &studio, &new, old, Seen::Unasked, "pith", None, &NEVER);
+    let of = |id: &str| scan(&studio).unwrap().into_iter().find(|n| n.id.as_deref() == Some(id)).unwrap();
+    mark(&a).unwrap();
+    assert_eq!(of(&new).fields["supersedes"].as_str(), Some(a.as_str()), "只有一个就不写成一串");
+    mark(&b).unwrap();
+    assert_eq!(of(&new).supersedes, [a.clone(), b.clone()]);
+    assert!(mark(&a).unwrap().1.is_none(), "标过的不再写");
+    assert_eq!(of(&new).fields["edits"].as_i64(), Some(3));
+
+    let text = superseding("新", &format!("[{a}, {b}, {c}, {b}]"));
+    let saved = save(Edit::Save(Some(&new)), &text).unwrap();
+    assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
+    assert_eq!(of(&new).supersedes, [a.clone(), b.clone(), c.clone()]);
+    let edits = of(&new).fields["edits"].clone();
+    assert_eq!(save(Edit::Save(None), &text).unwrap().id, new, "照原样再存认回");
+    assert_eq!(of(&new).fields["edits"], edits);
+    assert!(matches!(save(Edit::Save(Some(&c)), &superseding("丙", &format!("[{a}, {new}]"))), Err(EditError::Rejected(ref why)) if why.contains("互相取代")), "一串里有一个绕回来也拦");
+    assert!(save(Edit::Save(None), &superseding("另", &format!("[{a}, n-20200101-0001]"))).unwrap().warnings.iter().any(|w| w.contains("n-20200101-0001")));
+    assert!(matches!(save(Edit::Save(None), &superseding("数", "[1, 2]")), Err(EditError::Rejected(ref why)) if why.contains("supersedes")));
+    // 合并：全文里写着被并的和留下的都去掉，别的留着
+    save(Edit::Merge { keep: &new, drop: &b }, &superseding("新", &format!("[{a}, {b}, {c}]"))).unwrap();
+    assert_eq!(of(&new).supersedes, [a, c]);
 }
 
 /// 合并时别篇的 `supersedes` 一起改，写成一串的也改，改完重了的只留一个
