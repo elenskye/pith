@@ -807,6 +807,13 @@ fn check(fields: &Yaml, body: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// [`check`]、[`carry`] 退回的原因里带着题目、页名的原文，调用日志只要原因：引号里的去掉。别的原样
+pub(crate) fn untitled(reason: &str) -> String {
+    let Some(from) = reason.find('「').filter(|at| reason[..*at].is_empty() || &reason[..*at] == "文件里有两处") else { return reason.into() };
+    let Some(to) = reason.rfind('」').filter(|to| *to > from) else { return reason.into() };
+    format!("{}…{}", &reason[..from + '「'.len_utf8()], &reason[to..])
+}
+
 struct Head<'a> {
     id: &'a str,
     kind: Kind,
@@ -926,7 +933,11 @@ pub(super) fn store(data: &Path, studio: &Studio, wanted: Option<&str>, text: &s
     let entry = entry(action, at, &rel, &id, title, client, model)?;
     let log_id = entry.id.clone();
     let now = seen_all.then(|| rev(&text));
-    super::commit_files(data, studio, &dir, &[Write { expected: expected.map(Some), old: path, target, text: Some(text) }], entry, true, stop)?;
+    let writes = [Write { expected: expected.map(Some), old: path, target, text: Some(text) }];
+    super::commit_files(data, studio, &dir, &writes, entry, true, stop).map_err(|e| {
+        let own: Vec<_> = writes[0].old.iter().map(|file| (id.as_str(), file.as_path())).collect();
+        super::unwritten(data, studio, seen, e, &own, &writes)
+    })?;
     Ok(Saved { id, path: rel.clone(), warnings, similar: Vec::new(), changed: vec![rel], rev: now, log_id: Some(log_id) })
 }
 

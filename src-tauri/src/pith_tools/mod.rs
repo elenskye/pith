@@ -766,9 +766,9 @@ fn tool_error(spec: &ToolSpec, error: Failure, outside: bool) -> ToolError {
             Failure::Invalid(detail) => ("invalid_args", Some(detail), None),
             Failure::Missing => ("not_found", None, None),
             Failure::Alike(near) => ("not_found", Some(near), None),
-            Failure::Rejected(reason) => ("rejected", Some(reason), None),
+            Failure::Rejected(reason) => ("rejected", Some(plain(&reason)), None),
             Failure::Edited(reason) => ("edited", Some(reason), None),
-            Failure::Conflict(conflict) => ("conflict", Some(conflict.message()), Some(serde_json::json!(conflict))),
+            Failure::Conflict(conflict) => ("conflict", Some(plain(&conflict.message())), Some(serde_json::json!(conflict))),
             Failure::Locked(reason) => ("locked", Some(reason), None),
             Failure::ReportProblems(problems) => ("report_problems", None, Some(serde_json::json!({ "problems": problems }))),
             Failure::LabProblems { tries, problems } => (

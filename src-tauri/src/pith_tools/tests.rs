@@ -1181,7 +1181,7 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
     );
     fs::write(&old, &previous).unwrap();
     let by_link = save(json!({
-        "title": "新标题", "summary": "补充试访结果。", "model": "认不出的模型",
+        "title": "新标题", "summary": "补充试访结果。", "model": "认不出的模型", "rev": notes::form::rev(&previous),
         "link": "https://example.org/chats/1"
     }))
     .unwrap();
@@ -1209,7 +1209,7 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
     assert_eq!(fs::read_to_string(&old).unwrap(), previous);
 
     let update = json!({
-        "id": id, "title": "按编号改标题", "summary": "改按编号更新。", "model": MODEL,
+        "id": id, "title": "按编号改标题", "summary": "改按编号更新。", "model": MODEL, "rev": notes::form::rev(&previous),
         "link": "https://example.org/chats/2"
     });
     let by_id = save(update.clone()).unwrap();
@@ -1929,6 +1929,163 @@ fn another_client_continues_a_chat_with_its_rev() {
         assert!(notes::log_undo(&state.paths.root, &studio, &row.entry.id).unwrap());
     }
     assert_eq!(disk(), original);
+}
+
+/// 空白的 rev 就是没带，改笔记、待办、合并、取代、对话都一样
+#[test]
+fn a_blank_rev_is_no_rev() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-blank-rev", Mode::Off);
+    let (ctx, other) = (context(&state), Ctx::outside(&state, Client::new("chatgpt"), Origin::Cloud));
+    let save = |text: &str| call("pith_save_note", &json!({"markdown": text, "model": MODEL}), &ctx).unwrap().data;
+    let todo = "---\nform: todo\ntitle: 清单\n---\n- [ ] 甲事\n- [ ] 乙事\n";
+    let (a, b, list) = (save(&draft("甲", "稿")), save(&draft("乙", "稿")), save(todo));
+    let chat = call("pith_save_chat", &json!({"title": "抽样", "summary": "第一段。", "model": MODEL}), &ctx).unwrap().data;
+    let before = tracked(&state.studio());
+    for blank in ["", " \n"] {
+        for (name, args, ctx) in [
+            ("pith_save_note", json!({"id": a["id"], "rev": blank, "markdown": draft("甲", "新稿"), "model": MODEL}), &ctx),
+            ("pith_save_note", json!({"id": list["id"], "rev": blank, "markdown": todo.replace("- [ ] 甲事\n", ""), "model": MODEL}), &ctx),
+            ("pith_merge_notes", json!({"keep": a["id"], "keep_rev": a["rev"], "drop": b["id"], "drop_rev": blank, "markdown": draft("甲", "新稿"), "model": MODEL}), &ctx),
+            ("pith_supersede", json!({"new": a["id"], "old": b["id"], "rev": blank}), &ctx),
+            ("pith_save_chat", json!({"id": chat["id"], "rev": blank, "title": "抽样", "summary": "第二段。", "model": MODEL}), &other),
+        ] {
+            let error = call(name, &args, ctx).unwrap_err();
+            assert!(error.kind == "conflict" && error.message.contains("要带 rev") || name == "pith_merge_notes" && error.kind == "conflict", "{name}：{}", error.message);
+            assert!(!error.message.contains("找不到你读的那版"), "{name}：{}", error.message);
+        }
+    }
+    assert_eq!(tracked(&state.studio()), before);
+    // 本家自己存的，空白也照没带的放行
+    call("pith_save_chat", &json!({"id": chat["id"], "rev": "", "title": "抽样", "summary": "第二段。", "model": MODEL}), &ctx).unwrap();
+}
+
+/// 本家不带 rev 只盖得掉自己最后存的那一版：外面改过的、撤回过的、日志里认不出的都要 rev
+#[test]
+fn a_chat_changed_elsewhere_needs_a_rev_even_from_its_own_client() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-chat-outside", Mode::Off);
+    let studio = state.studio();
+    let ctx = context(&state);
+    let save = |summary: &str, id: &Value, rev: &Value| {
+        let mut args = json!({"title": "抽样", "summary": summary, "model": MODEL, "link": "https://example.org/chats/5"});
+        for (key, value) in [("id", id), ("rev", rev)] { if !value.is_null() { args[key] = value.clone(); } }
+        call("pith_save_chat", &args, &ctx)
+    };
+    let none = Value::Null;
+    let first = save("第一段。", &none, &none).unwrap().data;
+    let second = save("第二段。", &none, &none).unwrap().data;
+    let (id, file) = (&first["id"], studio.root.join(first["path"].as_str().unwrap()));
+    let refused = |by: &str| {
+        let disk = fs::read_to_string(&file).unwrap();
+        for id in [id, &none] {
+            let error = save("旧稿。", id, &none).unwrap_err();
+            assert!(error.kind == "conflict" && error.message.contains("不是 Claude 最后存的那一版") && error.message.contains(by), "{}", error.message);
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), disk);
+    };
+    let written = fs::read_to_string(&file).unwrap();
+    fs::write(&file, written.replace("第二段。", "站主改的。")).unwrap();
+    refused("Pith 以外");
+    // 内容一样的照样认回
+    assert_eq!(save("站主改的。", id, &none).unwrap().data["rev"], rev_of(&state, id.as_str().unwrap()));
+    fs::write(&file, &written).unwrap();
+    assert_eq!(rev_of(&state, id.as_str().unwrap()), second["rev"]);
+    assert!(notes::log_undo(&state.paths.root, &studio, &notes::log_list(&studio, 1).unwrap()[0].entry.id).unwrap());
+    refused("Pith 里的撤回");
+    let third = save("第三段。", id, &first["rev"]).unwrap().data;
+    save("第四段。", id, &none).unwrap();
+    // 日志没了：认不出是谁最后写的
+    fs::remove_file(studio.root.join(".pith/log.jsonl")).unwrap();
+    refused("claude-ai");
+    assert_eq!(save("第五段。", id, &third["rev"]).unwrap_err().kind, "conflict");
+    save("第五段。", id, &rev_of(&state, id.as_str().unwrap()).into()).unwrap();
+}
+
+/// 摘要挪进了子文件夹：照样续接，也撤得回
+#[test]
+fn a_chat_in_a_subfolder_can_be_undone() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-chat-subfolder", Mode::Off);
+    let studio = state.studio();
+    let other = Ctx::outside(&state, Client::new("chatgpt"), Origin::Cloud);
+    let first = call("pith_save_chat", &json!({"title": "抽样", "summary": "第一段。", "model": MODEL}), &context(&state)).unwrap().data;
+    let to = "Chats/Claude/2026/抽样讨论.md";
+    fs::create_dir(studio.root.join("Chats/Claude/2026")).unwrap();
+    fs::rename(studio.root.join(first["path"].as_str().unwrap()), studio.root.join(to)).unwrap();
+    let before = fs::read_to_string(studio.root.join(to)).unwrap();
+    let next = call("pith_save_chat", &json!({"id": first["id"], "rev": first["rev"], "title": "抽样", "summary": "第二段。", "model": MODEL}), &other).unwrap().data;
+    assert_eq!(next["path"], to);
+    let row = &notes::log_list(&studio, 1).unwrap()[0];
+    assert!(row.can_undo && notes::log_undo(&state.paths.root, &studio, &row.entry.id).unwrap());
+    assert_eq!(fs::read_to_string(studio.root.join(to)).unwrap(), before);
+}
+
+/// 链接是 Pith 自己那份的：不另存，也不叫人去续接
+#[test]
+fn a_link_owned_by_pith_is_not_saved_again() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-chat-sealed-link", Mode::Off);
+    let studio = state.studio();
+    fs::create_dir_all(studio.chats("Pith")).unwrap();
+    let link = "https://example.org/chats/pith";
+    fs::write(studio.chats("Pith").join("自己的.md"), format!("---\nid: c-20261213-0001\nsaved: 2026-12-13T08:00+08:00\nlink: {link}\n---\n\n摘要。\n")).unwrap();
+    let before = tracked(&studio);
+    let args = json!({"title": "抽样", "summary": "第一段。", "model": MODEL, "link": link});
+    let error = call("pith_save_chat", &args, &context(&state)).unwrap_err();
+    assert_eq!((error.kind.as_str(), &error.details), ("rejected", &None));
+    assert!(error.message.contains("Chats/Pith/自己的.md") && error.message.contains("去掉 link") && !error.message.contains("rev"), "{}", error.message);
+    assert_eq!(tracked(&studio), before);
+}
+
+/// 写的那一刻摘要被外面改了：报冲突，外面的留着
+#[test]
+fn a_chat_changed_while_writing_is_a_conflict() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-chat-raced", Mode::Off);
+    let ctx = context(&state);
+    let first = call("pith_save_chat", &json!({"title": "抽样", "summary": "第一段。", "model": MODEL}), &ctx).unwrap().data;
+    let file = state.studio().root.join(first["path"].as_str().unwrap());
+    let outside = fs::read_to_string(&file).unwrap().replace("第一段。", "站主改的。");
+    let (at, text) = (file.clone(), outside.clone());
+    notes::AFTER_SNAPSHOT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(at, text).unwrap())));
+    let error = call("pith_save_chat", &json!({"id": first["id"], "rev": first["rev"], "title": "抽样", "summary": "第二段。", "model": MODEL}), &ctx).unwrap_err();
+    let details = error.details.unwrap();
+    assert_eq!((error.kind.as_str(), &details["rev"], &details["changes"]), ("conflict", &json!(notes::form::rev(&outside)), &json!(["-第一段。", "+站主改的。"])));
+    assert_eq!(fs::read_to_string(&file).unwrap(), outside);
+}
+
+/// 调用日志留着原因，不带候选的标题、题目原文
+#[test]
+fn the_call_log_leaves_titles_out() {
+    let (_dir, state) = fixture("pith-log-titles", Mode::Off);
+    fs::write(state.studio().notes().join("分层抽样能改善覆盖.md"), format!("---\nid: {FIRST}\nclaim: 分层抽样能改善覆盖\n---\n正文")).unwrap();
+    let c = studio_index::open(&state.paths.root).unwrap();
+    studio_index::sync(&c, &state.studio(), &studio_index::TREES.map(str::to_string), false, true).unwrap();
+    let catalogs = super::engine::Catalogs::new(&state);
+    let ask = |name: &str, args: Value| {
+        let reply = super::mcp::request(&state, &catalogs, Origin::Local, &mut Client::new("claude-ai"), "tools/call", &json!({"name": name, "arguments": args}), None, None).unwrap();
+        assert_eq!(reply["isError"], true);
+        reply["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert!(ask("pith_read", json!({"target": "分层抽样能改善覆盖吗"})).contains("· 分层抽样能改善覆盖"));
+    let survey = "---\nform: survey\ntitle: 回访\n---\n## 一\n### 私密的题\n- [ ] 好\n- [ ] 差\n";
+    assert!(ask("pith_save_note", json!({"markdown": survey, "model": MODEL})).contains("「私密的题」没写题型"));
+    ask("pith_save_note", json!({"markdown": "---\nclaim: 甲\nconfidence: 高\n---\n正文", "model": MODEL}));
+    let log = fs::read_to_string(state.paths.root.join("logs/mcp.jsonl")).unwrap();
+    for (has, part) in [(false, "改善覆盖"), (false, "私密"), (true, "最像的几份没列"), (true, "请先搜索"), (true, "「…」没写题型"), (true, "缺少「结论」和「依据」")] {
+        assert_eq!(log.contains(part), has, "{part}：{log}");
+    }
 }
 
 /// 读笔记、待办时给出的版本，改稿时带回去就认

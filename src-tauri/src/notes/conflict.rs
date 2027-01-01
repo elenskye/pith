@@ -27,6 +27,17 @@ pub(crate) enum Seen<'a> {
     Tool { rev: Option<&'a str>, drop: Option<&'a str> },
 }
 
+impl<'a> Seen<'a> {
+    pub(crate) fn tool(rev: Option<&'a str>, drop: Option<&'a str>) -> Self {
+        Self::Tool { rev: given(rev), drop: given(drop) }
+    }
+}
+
+/// 工具参数里的 rev：空白的就是没带
+pub(crate) fn given(rev: Option<&str>) -> Option<&str> {
+    rev.map(str::trim).filter(|rev| !rev.is_empty())
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Conflict {
     pub(crate) kind: &'static str,
@@ -77,6 +88,19 @@ impl Conflict {
     /// 没带、对不上的交回冲突；对得上、程序自己改的是 `None`
     pub(super) fn check(data: &Path, studio: &Studio, (target, file, text): (&str, &Path, &str), seen: Option<&str>) -> Option<Self> {
         (seen != Some(form::rev(text).as_str())).then(|| Self::of(data, studio, &studio.notes(), target, file, text, seen))
+    }
+
+    /// 核对时还对得上、写的那一刻才发现变了：`read` 是（目标, 文件, 读到的字），变了的都列上。一份都没变是 `None`
+    pub(crate) fn raced(data: &Path, studio: &Studio, folder: &Path, reason: &str, read: &[(&str, &Path, &str)]) -> Option<Self> {
+        let mut off = read.iter().filter_map(|(target, file, was)| {
+            let now = std::fs::read_to_string(file).ok().filter(|now| now != was)?;
+            let mut one = Self::of(data, studio, folder, target, file, &now, None);
+            (one.changes, one.given, one.why) = (Some(changed(was, &now)), true, reason.to_string());
+            Some(one)
+        });
+        let mut first = off.next()?;
+        first.also = off.collect();
+        Some(first)
     }
 
     /// 给模型看的第一段；改了哪几行由调用方另列

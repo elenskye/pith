@@ -225,7 +225,7 @@ pub(super) fn style(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         if next == before && old.is_some() { return Ok(Out { text: "偏好没有变化。".into(), data: json!({"path":rel}) }); }
         notes::commit_files(&ctx.state.paths.root, &studio, &studio.skills(), &[notes::Write {
             old: old.as_ref().map(|_| path.clone()), target: path, text: Some(next), expected: Some(old),
-        }], entry, true, ctx.cancel()).map_err(|e| Failure::Rejected(if e.contains("暂存目录：") { "写入失败，部分文件未能恢复。".into() } else { e }))?;
+        }], entry, true, ctx.cancel()).map_err(String::from).map_err(|e| Failure::Rejected(if e.contains("暂存目录：") { "写入失败，部分文件未能恢复。".into() } else { e }))?;
     }
     Ok(Out { text: format!("已存 `{rel}`。"), data: json!({"path":rel}) }.with_log(ctx, Some(id)))
 }

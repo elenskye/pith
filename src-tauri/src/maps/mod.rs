@@ -432,7 +432,7 @@ fn write_by(
         target,
         text: Some(content.to_string()),
     }];
-    notes::commit_files(data, studio, &dir(studio), &writes, log, require_undo, stop).map(|_| ())
+    notes::commit_files(data, studio, &dir(studio), &writes, log, require_undo, stop).map(|_| ()).map_err(String::from)
 }
 
 /// 新建一张：名字撞了就加「 2」「 3」

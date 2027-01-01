@@ -462,7 +462,7 @@ fn commit(data: &Path, studio: &Studio, before: &Pair, after: &Pair, done: &mut 
             deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: Default::default(),
         };
         done.log_id = Some(entry.id.clone());
-        notes::commit_files_beside(data, studio, &dir, &writes, &beside, entry, true, &crate::notes::NEVER)
+        notes::commit_files_beside(data, studio, &dir, &writes, &beside, entry, true, &crate::notes::NEVER).map_err(String::from)
     });
     if let Err(e) = result {
         done.log_id = None;

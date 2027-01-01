@@ -178,7 +178,7 @@ fn save(data: &Path, studio: &Studio, folder: &str, made: Made, client: &str, mo
     };
     out.log_id = Some(entry.id.clone());
     let writes = [notes::Write { expected: Some(old.clone()), old: old.map(|_| target.clone()), target, text: Some(made.text) }];
-    notes::commit_files(data, studio, &dir, &writes, entry, true, stop).map_err(Rejected::Failed)?;
+    notes::commit_files(data, studio, &dir, &writes, entry, true, stop).map_err(|e| Rejected::Failed(e.into()))?;
     Ok(out)
 }
 

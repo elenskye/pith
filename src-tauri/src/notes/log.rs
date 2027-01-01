@@ -31,7 +31,7 @@ pub struct LogEntry {
     pub round: Option<Round>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undoes: Option<String>,
-    /// 合并时被并掉的那篇的编号。早先的没有这一列
+    /// 合并时被并掉的那篇的编号，没有编号的是它原来的路径。早先的没有这一列
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<String>,
     /// 本回落盘后各路径的内容散列；null 表示删除。旧日志没有这一列。
@@ -521,8 +521,9 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<bool, St
             folder
         }
         ("chat", Some(("Chats", _))) => {
-            let (folder, _) = entry.path.rsplit_once('/').ok_or("对话日志的位置有误。")?;
-            if folder == "Chats" {
+            // 摘要可以放在子文件夹里：快照拍的是整个 `Chats/<家>`
+            let folder = folder_of(&entry.path);
+            if folder == entry.path {
                 return Err("对话日志缺少家族目录。".into());
             }
             folder

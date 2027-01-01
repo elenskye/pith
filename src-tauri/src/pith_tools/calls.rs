@@ -1,5 +1,5 @@
 //! 外部客户端的调用日志：谁、从哪来、哪个工具、成没成、为什么、多久。客户端说「没得到确认」时，
-//! 看这里就知道请求到没到 Pith。不记参数、结果和令牌。
+//! 看这里就知道请求到没到 Pith。不记参数、结果和令牌；原因里的笔记标题、题目原文也不记。
 //! 几个进程（App、各家起的 `--mcp`）写同一份，靠 `.lock` 排队。
 
 use std::fs::{self, OpenOptions};
@@ -72,6 +72,7 @@ pub(super) fn call(root: &Path, client: &Client, origin: Origin, tool: &str, sin
         Ok(_) => "",
         Err((_, message)) => message,
     };
+    let reason = quiet(reason);
     let mut row = row(client, origin);
     row.insert("tool".into(), short(tool).into());
     row.insert("ok".into(), reason.is_empty().into());
@@ -79,7 +80,7 @@ pub(super) fn call(root: &Path, client: &Client, origin: Origin, tool: &str, sin
         row.insert("cancelled".into(), true.into());
     }
     if !reason.is_empty() {
-        row.insert("reason".into(), short(reason).into());
+        row.insert("reason".into(), short(&reason).into());
     }
     row.insert("ms".into(), (since.elapsed().as_millis() as u64).into());
     append(root, Log::Calls, row.into());
@@ -93,6 +94,17 @@ pub(super) fn lost(root: &Path, rpc: &str, reason: &str) {
 /// 云端入口没放进来的一次请求
 pub(super) fn refused(root: &Path, method: &str, path: &str, status: u16, token: bool) {
     append(root, Log::Refused, json!({ "at": now_iso(), "method": short(method), "path": short(path), "status": status, "token": token }));
+}
+
+/// 去掉原因里的内容：最像的几份的标题、问卷的题目
+fn quiet(reason: &str) -> String {
+    if let Some((before, rest)) = reason.split_once(super::studio::NEAR) {
+        return format!("{before}（最像的几份没列）{}", rest.rsplit('\n').next().unwrap_or_default());
+    }
+    match reason.split_once('\n') {
+        Some((first, hint)) => format!("{}\n{hint}", crate::notes::form::untitled(first)),
+        None => crate::notes::form::untitled(reason),
+    }
 }
 
 fn short(text: &str) -> String {

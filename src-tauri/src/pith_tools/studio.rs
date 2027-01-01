@@ -33,7 +33,7 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         &studio,
         Edit::Save(args["id"].as_str()),
         args["markdown"].as_str().unwrap(),
-        Seen::Tool { rev: args["rev"].as_str(), drop: None },
+        Seen::tool(args["rev"].as_str(), None),
         &ctx.client.name,
         &ctx.model(args),
         &ctx.state.local(),
@@ -348,7 +348,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let mut on_disk_max = 0;
     // 按编号、没给编号按链接找到的：自己家的优先
     let (mut mine, mut theirs) = (None, None);
-    let mut sealed = false;
+    let (mut sealed, mut sealed_link) = (false, None);
     let mut link_owners = Vec::new();
     let mut files = BTreeMap::new();
     studio_index::collect(&studio, "Chats", &mut files).map_err(err)?;
@@ -375,6 +375,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         }
         if sealed_chat(&path, &fields, ctx.client.family) {
             sealed |= requested_id.is_some() && requested_id == id;
+            if same_link { sealed_link = Some(path); }
             continue;
         }
         let own = chat_owner(&path) == family;
@@ -406,6 +407,9 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         }
         (mine, theirs) => mine.or(theirs),
     };
+    if existing.is_none() && requested_id.is_none() && let Some(path) = sealed_link {
+        return Err(Failure::Rejected(format!("这个链接已属于 Pith 自己存的对话 `{path}`，别处改不了，没有另存。确实要另存一份就去掉 link。")));
+    }
     if requested_id.is_some() && existing.is_none() {
         return Err(if sealed {
             Failure::Rejected("Chats/Pith/ 里的由 Pith 自己存，不能这样改。要另存就去掉 id。".into())
@@ -536,10 +540,11 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let same = |keys: &[&str]| existing.as_ref().is_some_and(|chat| without(&chat.markdown, keys) == without(&markdown, keys));
     if let Some(chat) = &existing {
         let now = notes::form::rev(&chat.markdown);
-        let seen = args["rev"].as_str();
+        let seen = notes::conflict::given(args["rev"].as_str());
+        let own = !foreign && last.as_deref() == Some(family);
         let free = match seen {
             Some(seen) => seen == now,
-            None => !foreign && last.as_deref() == Some(family),
+            None => own && as_saved(&notes::log::entries(&studio)?, &chat.path, &chat.markdown),
         };
         // 没带、对不上的：内容已经一样就是重试，认回；不一样才退回
         if same(&["updated: "]) || !free && same(&["updated: ", "client: ", "model: ", "families: "]) {
@@ -549,6 +554,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             let why = match seen {
                 Some(_) => format!("{id} 后来又改过，没有写。"),
                 None if foreign => format!("{id} 是 {owner} 存的，续接要带 rev，没有写。"),
+                None if own => format!("盘上的 {id} 不是 {family} 最后存的那一版（在别处改过，或日志里认不出），要带 rev，没有写。"),
                 None => format!("{id} 后来由 {} 接着写过，要带 rev，没有写。", last.unwrap_or_default()),
             };
             return Err(chat.conflict(ctx, &studio, seen, why));
@@ -571,7 +577,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     };
     let log_id = Some(entry.id.clone());
     ctx.go_on()?;
-    notes::commit_files(
+    let done = notes::commit_files(
         &ctx.state.paths.root,
         &studio,
         &dir,
@@ -584,7 +590,16 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         entry,
         true,
         ctx.cancel(),
-    )?;
+    );
+    done.map_err(|e| match (e, &existing) {
+        (notes::Unwritten::Changed(reason), Some(chat)) => {
+            match Conflict::raced(&ctx.state.paths.root, &studio, &dir, &format!("{reason}没有写。"), &[(&id, &chat.file, &chat.markdown)]) {
+                Some(conflict) => Failure::Conflict(Box::new(conflict)),
+                None => Failure::Rejected(format!("{reason}没有写，照原样再交一次。")),
+            }
+        }
+        (e, _) => Failure::Failed(e.into()),
+    })?;
     Ok(chat_out(&id, &path, &rev, false, changed, warnings).with_log(ctx, log_id))
 }
 
@@ -606,6 +621,16 @@ impl StoredChat {
         conflict.why = why;
         Failure::Conflict(Box::new(conflict))
     }
+}
+
+/// 盘上这份就是最后一次经 `pith_save_chat` 写下的：字没变过，头部说的谁写的才可信。
+/// 日志里没有它（太早的、挪过位置的）、最后一条是撤销的都不算
+fn as_saved(log: &[LogEntry], path: &str, text: &str) -> bool {
+    let now = Some(Some(crate::kb::index::sig(text)));
+    let hash = |e: &LogEntry| e.hashes.get(path).copied();
+    // 盯盘晚到、把同一份又记成外面改的，不算后来改过
+    log.iter().rev().filter(|e| hash(e).is_some()).find(|e| e.action != "external" || hash(e) != now)
+        .is_some_and(|e| e.kind == "chat" && matches!(e.action.as_str(), "save" | "update") && hash(e) == now)
 }
 
 /// `Chats/<家>/…` 是哪家存的
@@ -1002,6 +1027,9 @@ fn read_original(ctx: &Ctx<'_>, target: &str, args: &Value) -> Result<Option<Out
     }
 }
 
+/// 后面跟着带标题的几行，调用日志照它认出来不记
+pub(super) const NEAR: &str = "最像的几份，target 照填：";
+
 /// 找不到时最像的几份：题名和能直接填进 target 的写法
 fn alike(ctx: &Ctx<'_>, studio: &crate::Studio, target: &str) -> Failure {
     let bare = bare_target(studio, target);
@@ -1042,7 +1070,7 @@ fn alike(ctx: &Ctx<'_>, studio: &crate::Studio, target: &str) -> Failure {
         return Failure::Missing;
     }
     let lines: String = near.iter().map(|(target, title, ppt)| format!("\n- `{target}` · {}{}", text::short(title, 80), if *ppt { "（用 ppt_read）" } else { "" })).collect();
-    Failure::Alike(format!("最像的几份，target 照填：{lines}\n"))
+    Failure::Alike(format!("{NEAR}{lines}\n"))
 }
 
 /// 两个名字有多像：相邻两个字的组合重合多少（0 到 1）
@@ -1170,7 +1198,7 @@ pub(super) fn merge_notes(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             drop: args["drop"].as_str().unwrap(),
         },
         args["markdown"].as_str().unwrap(),
-        Seen::Tool { rev: args["keep_rev"].as_str(), drop: args["drop_rev"].as_str() },
+        Seen::tool(args["keep_rev"].as_str(), args["drop_rev"].as_str()),
         &ctx.client.name,
         &ctx.model(args),
         &ctx.state.local(),
@@ -1197,7 +1225,7 @@ pub(super) fn supersede(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         &ctx.state.studio(),
         new,
         old,
-        Seen::Tool { rev: args["rev"].as_str(), drop: None },
+        Seen::tool(args["rev"].as_str(), None),
         &ctx.client.name,
         ctx.api_model(),
         ctx.cancel(),

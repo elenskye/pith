@@ -244,7 +244,7 @@ pub(crate) fn write(
     }
     let writes = [notes::Write { expected: Some(before), old, target, text: Some(markdown.into()) }];
     let log_id = entry.id.clone();
-    notes::commit_files(data, studio, &dir, &writes, entry, true, stop).map_err(Rejected::Failed)?;
+    notes::commit_files(data, studio, &dir, &writes, entry, true, stop).map_err(|e| Rejected::Failed(e.into()))?;
     Ok((path, Some(log_id)))
 }
 

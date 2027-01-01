@@ -337,7 +337,7 @@ fn new_and_renamed_notes_preserve_an_occupied_target() {
                 deleted: false, skill_manual: None, round: None, undoes: None, merged: None, hashes: BTreeMap::new(),
             };
             let writes = [Write { expected: None, old, target: target.clone(), text: Some("要写的新内容".into()) }];
-            assert!(commit_files(&dir, &studio, &studio.notes(), &writes, entry, true, &crate::notes::NEVER).unwrap_err().contains("已存在"));
+            assert!(String::from(commit_files(&dir, &studio, &studio.notes(), &writes, entry, true, &crate::notes::NEVER).unwrap_err()).contains("已存在"));
         }
     }
     assert_eq!(fs::read_to_string(&target).unwrap(), "外面刚放进来的笔记");
@@ -749,8 +749,12 @@ fn merging_checks_both_notes_and_finds_a_finished_merge() {
     }
     assert_eq!(logs().len(), count);
     // 并好以后又改过：不再并一次，也不说找不到
-    store(&dir, &studio, Edit::Save(Some(&keep.id)), &text("甲", "又改了"), "pith", "", &local).unwrap();
-    assert!(matches!(merge([Some(a), Some(b)]), Err(EditError::Rejected(e)) if e.contains("已经并进")));
+    let later = store(&dir, &studio, Edit::Save(Some(&keep.id)), &text("甲", "又改了"), "pith", "", &local).unwrap();
+    for (rev, changes) in [(Some(a), Some(vec!["-原稿".to_string(), "+又改了".into()])), (None, None)] {
+        let Err(EditError::Conflict(off)) = merge([rev, Some(b)]) else { panic!("该退回") };
+        assert!(off.message().contains("已经并进") && off.message().contains("pith_save_note"), "{}", off.message());
+        assert_eq!((&off.target, Some(&off.rev), off.by.as_str(), off.changes), (&keep.id, later.rev.as_ref(), "pith", changes));
+    }
     for entry in &logs()[..2] {
         assert!(log_undo(&dir, &studio, &entry.entry.id).unwrap());
     }
@@ -980,4 +984,155 @@ fn a_write_into_the_replaced_file_is_kept() {
     assert!(format!("{:?}", out.unwrap_err()).contains(kept.file_name().unwrap().to_str().unwrap()));
     // 写进去的那一回照常记着、撤得回
     assert_eq!(log_list(&studio, 100).unwrap().len(), 2);
+}
+
+/// 改名、合并删掉的也一样：编辑器写进挪走的原件，另存在旁边、说清在哪；这一回照样撤得回
+#[test]
+fn a_write_into_a_moved_original_is_kept() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-late-moved");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |claim: &str| store(&dir, &studio, Edit::Save(None), &note(claim, "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let (one, two) = (save("甲"), save("乙"));
+    let disk = || fs::read_dir(studio.notes()).unwrap().map(|e| e.unwrap()).map(|e| (e.file_name().into_string().unwrap(), fs::read_to_string(e.path()).unwrap())).collect::<std::collections::BTreeMap<_, _>>();
+    let before = disk();
+    for (edit, claim, gone, left) in [
+        (Edit::Save(Some(&one.id)), "丙", &one.path, "丙.md.rollback-"),
+        (Edit::Merge { keep: &one.id, drop: &two.id }, "甲", &two.path, "乙.md.rollback-"),
+    ] {
+        let mut open = fs::OpenOptions::new().write(true).open(studio.abs(gone).unwrap()).unwrap();
+        super::BEFORE_CLEANUP.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            use std::io::Write;
+            open.set_len(0).unwrap();
+            open.write_all("编辑器刚存的".as_bytes()).unwrap();
+        })));
+        let Err(EditError::Failed(why)) = store(&dir, &studio, edit, &note(claim, "## 结论\n## 依据"), "pith", "", &local) else { panic!("该说另存在哪") };
+        let after = disk();
+        let (name, text) = after.iter().find(|(name, _)| name.starts_with(left)).expect("另存的那份");
+        assert_eq!(text, "编辑器刚存的");
+        assert!(why.contains(name.as_str()) && !studio.abs(gone).unwrap().exists(), "{why}");
+        fs::remove_file(studio.notes().join(name)).unwrap();
+        assert!(log_undo(&dir, &studio, &log_list(&studio, 1).unwrap()[0].entry.id).unwrap());
+        assert_eq!(disk(), before);
+    }
+    assert!(fs::read_dir(studio.root.join(".pith")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".write-")));
+}
+
+/// 认回时给的版本就是比过的那一份：比完外面又改的，下一次照样撞上
+#[test]
+fn a_recognized_retry_returns_the_rev_it_compared() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-recognized-rev");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |id, body: &str, rev| store_seen(&dir, &studio, Edit::Save(id), &note("甲", &format!("## 结论\n{body}\n## 依据")), Seen::tool(rev, None), "claude-ai", "", &local, &NEVER);
+    let first = save(None, "原稿", None).unwrap();
+    let at = studio.abs(&first.path).unwrap();
+    let outside = fs::read_to_string(&at).unwrap().replace("原稿", "站主刚改的");
+    let (file, text) = (at.clone(), outside.clone());
+    super::RECOGNIZED.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(file, text).unwrap())));
+    let again = save(None, "原稿", None).unwrap();
+    assert_eq!((&again.id, &again.rev, again.log_id), (&first.id, &first.rev, None));
+    assert!(matches!(save(Some(&first.id), "接着改", again.rev.as_deref()), Err(EditError::Conflict(_))));
+    assert_eq!(fs::read_to_string(&at).unwrap(), outside);
+}
+
+/// 核对过以后、写的那一刻才变的，也报冲突：改的那篇、被并的那篇、标取代的；跟着改链接的那篇变了，说照原样再交
+#[test]
+fn a_change_while_writing_is_a_conflict() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-raced");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let text = |claim: &str, body: &str| note(claim, &format!("## 结论\n{body}\n## 依据"));
+    let save = |claim: &str, body: &str| store(&dir, &studio, Edit::Save(None), &text(claim, body), "pith", "", &local).unwrap();
+    let (one, two, linked) = (save("甲", "原稿"), save("乙", "原稿"), save("丙", "见 [[甲]]"));
+    let (a, b) = (one.rev.as_deref(), two.rev.as_deref());
+    let edit = |edit, claim: &str, seen| store_seen(&dir, &studio, edit, &text(claim, "新稿"), seen, "claude-ai", "", &local, &NEVER).map(|_| ());
+    let raced = |path: &str, from: &str, run: &dyn Fn() -> Result<(), EditError>| {
+        let at = studio.abs(path).unwrap();
+        let before = fs::read_to_string(&at).unwrap();
+        let (file, now) = (at.clone(), before.replace(from, "外面刚存的"));
+        super::AFTER_SNAPSHOT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || fs::write(file, now).unwrap())));
+        let Err(EditError::Conflict(off)) = run() else { panic!("该是冲突") };
+        let now = fs::read_to_string(&at).unwrap();
+        assert!(now.contains("外面刚存的"));
+        assert_eq!((off.path.as_deref(), &off.rev), (Some(path), &form::rev(&now)));
+        assert!(off.by.contains("Pith 以外") && off.also.is_empty() && !off.message().contains("找不到你读的"), "{}", off.message());
+        fs::write(&at, before).unwrap();
+        off
+    };
+    let off = raced(&one.path, "原稿", &|| edit(Edit::Save(Some(&one.id)), "甲", Seen::tool(a, None)));
+    assert_eq!((&off.target, off.changes.unwrap()), (&one.id, vec!["-原稿".to_string(), "+外面刚存的".into()]));
+    let off = raced(&two.path, "原稿", &|| edit(Edit::Merge { keep: &one.id, drop: &two.id }, "甲", Seen::tool(a, b)));
+    assert_eq!(off.target, two.id);
+    let off = raced(&two.path, "原稿", &|| super::supersede(&dir, &studio, &two.id, &one.id, Seen::tool(b, None), "claude-ai", None, &NEVER).map(|_| ()));
+    assert_eq!(off.target, two.id);
+    let off = raced(&linked.path, "见", &|| edit(Edit::Save(Some(&one.id)), "甲改名", Seen::tool(a, None)));
+    assert!(off.message().contains("照原样再交一次"), "{}", off.message());
+    assert!(studio.abs(&one.path).unwrap().exists() && log_list(&studio, 100).unwrap().len() == 3);
+    edit(Edit::Save(Some(&one.id)), "甲改名", Seen::tool(a, None)).unwrap();
+}
+
+/// 合并认回只认记下的那一篇：`keep` 自己改名前的路径、没记被并是谁的旧日志都不算；没编号的照路径认
+#[test]
+fn a_finished_merge_is_only_recognized_for_the_note_it_dropped() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-merged-who");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let keep = store(&dir, &studio, Edit::Save(None), &note("甲", "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    fs::write(studio.notes().join("外面的.md"), "# 外面放的").unwrap();
+    let merge = |drop: &str| store(&dir, &studio, Edit::Merge { keep: &keep.id, drop }, &note("丙", "## 结论\n合起来\n## 依据"), "pith", "", &local);
+    let done = merge("Notes/外面的.md").unwrap();
+    assert!(done.log_id.is_some());
+    assert_eq!(log_list(&studio, 1).unwrap()[0].entry.merged.as_deref(), Some("Notes/外面的.md"));
+    assert_eq!(merge("Notes/外面的.md").unwrap().log_id, None);
+    assert!(matches!(merge(&keep.path), Err(EditError::Missing)));
+    let log = studio.root.join(".pith/log.jsonl");
+    let old = fs::read_to_string(&log).unwrap().replace(",\"merged\":\"Notes/外面的.md\"", "");
+    assert!(!old.contains("\"merged\""));
+    fs::write(&log, old).unwrap();
+    assert!(matches!(merge("Notes/外面的.md"), Err(EditError::Missing)));
+}
+
+/// 合并时别篇的 `supersedes` 一起改，写成一串的也改，改完重了的只留一个
+#[test]
+fn merging_rewrites_supersedes_lists() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-supersedes-list");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |claim: &str| store(&dir, &studio, Edit::Save(None), &note(claim, "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let (keep, drop, other, one, both) = (save("甲"), save("乙"), save("丙"), save("丁"), save("戊"));
+    let list = |path: &str, ids: &[&str]| {
+        let at = studio.abs(path).unwrap();
+        let ids: String = ids.iter().map(|id| format!("\n  - {id}")).collect();
+        fs::write(&at, fs::read_to_string(&at).unwrap().replacen("\nclient:", &format!("\nsupersedes:{ids}\nclient:"), 1)).unwrap();
+    };
+    list(&one.path, &[&drop.id, &other.id]);
+    list(&both.path, &[&keep.id, &other.id, &drop.id]);
+    let merged = store(&dir, &studio, Edit::Merge { keep: &keep.id, drop: &drop.id }, &note("甲", "## 结论\n合起来\n## 依据"), "pith", "", &local).unwrap();
+    assert_eq!(merged.changed.len(), 2);
+    let notes = scan(&studio).unwrap();
+    for path in [&one.path, &both.path] {
+        let found = notes.iter().find(|n| studio.rel(&n.path).as_ref() == Some(path)).unwrap();
+        assert_eq!(found.supersedes, [keep.id.clone(), other.id.clone()]);
+    }
 }

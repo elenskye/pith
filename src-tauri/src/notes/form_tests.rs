@@ -306,6 +306,18 @@ fn a_stale_rewrite_in_the_same_minute_never_wins() {
     assert_eq!(form(&disk()).pages[1].questions[1].answer, "甲");
 }
 
+/// 记日志用的原因不带题目原文，别的照旧
+#[test]
+fn logged_reasons_leave_titles_out() {
+    let why = |text: &str| { let (h, b) = split_head(text).unwrap(); check(&yaml(h).unwrap(), b).unwrap_err() };
+    assert_eq!(untitled(&why(&SURVEY.replace("## 取舍", "## 布局"))), "「…」出现了两次，页名不能重复。");
+    assert_eq!(untitled("「选「甲」吗」没写题型，请在题目后面加（单选）。"), "「…」没写题型，请在题目后面加（单选）。");
+    assert_eq!(untitled("文件里有两处「反馈」，填的话对不上是哪一处。"), "文件里有两处「…」，填的话对不上是哪一处。");
+    for same in ["缺少「结论」和「依据」，请补上对应的中英文小标题。", "title 不能为空，请写一个题目。", "「没写完"] {
+        assert_eq!(untitled(same), same);
+    }
+}
+
 /// 页名重了不收；盘上手写的有两页同名：认得准才搬，认不准就退回
 #[test]
 fn answers_never_cross_between_pages_with_one_name() {

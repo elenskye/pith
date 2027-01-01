@@ -164,7 +164,7 @@ pub(crate) fn run(
         // 文件已经收走，剩空的文件夹
         prune(&folder);
         let _ = fs::remove_dir(&home);
-        return Err(Rejected::Failed(e));
+        return Err(Rejected::Failed(e.into()));
     }
     Ok(Opened { path, name: round.name, version, chapters: round.chapters.len(), notices, log_id })
 }
