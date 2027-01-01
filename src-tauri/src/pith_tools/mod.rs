@@ -4,6 +4,7 @@
 pub(crate) mod access;
 mod annotations;
 mod calls;
+mod connection;
 pub(crate) mod engine;
 mod format;
 mod inflight;
@@ -12,6 +13,7 @@ mod labs;
 mod library_write;
 mod maps;
 pub(crate) mod mcp;
+mod parent;
 pub(crate) mod remote;
 mod reports;
 mod decks;
@@ -415,18 +417,70 @@ pub(crate) enum Origin {
     Cloud,
 }
 
+impl Origin {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Cloud => "cloud",
+        }
+    }
+}
+
+/// 凭什么认出是哪一家
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum By {
+    /// 客户端报来的名字
+    Name,
+    /// 启动它的程序
+    Parent,
+    /// 云端授权时的回调地址
+    Callback,
+}
+
+impl By {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Parent => "parent",
+            Self::Callback => "callback",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Client {
+    /// 客户端报来的名字，认不认得出都照记
     pub(crate) name: String,
     pub(crate) family: Family,
+    /// 没认出来的是 None
+    pub(crate) by: Option<By>,
 }
 
 impl Client {
     pub(crate) fn new(name: &str) -> Self {
+        let family = Family::from_client_name(name);
         Self {
             name: name.to_lowercase(),
-            family: Family::from_client_name(name),
+            family,
+            by: (family != Family::Other).then_some(By::Name),
         }
+    }
+
+    /// 本机连上来的：名字认不出就看是谁启动的
+    fn local(name: &str) -> Self {
+        let client = Self::new(name);
+        match client.family {
+            Family::Other => match parent::family() {
+                Some(family) => Self { family, by: Some(By::Parent), ..client },
+                None => client,
+            },
+            _ => client,
+        }
+    }
+
+    /// 云端连上来的：哪一家在授权时照回调地址定了
+    fn granted(name: &str, family: Family) -> Self {
+        Self { name: name.into(), family, by: (family != Family::Other).then_some(By::Callback) }
     }
 
     /// Pith 自己的对话
@@ -434,6 +488,7 @@ impl Client {
         Self {
             name: "pith".into(),
             family: Family::Pith,
+            by: None,
         }
     }
 }
@@ -463,7 +518,8 @@ impl Family {
 
     pub(crate) fn from_client_name(name: &str) -> Self {
         let name = name.to_lowercase();
-        if name.contains("claude") {
+        // Claude 桌面版的协作模式报 `local-agent-mode-<连接器名>`，后半截可能带着别家的名字，所以先认它
+        if name.starts_with("local-agent-mode") || name.contains("claude") {
             Self::Claude
         } else if ["chatgpt", "openai", "codex"]
             .iter()

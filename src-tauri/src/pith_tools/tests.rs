@@ -82,6 +82,8 @@ fn family_names_and_slugs() {
         ("Gemini Antigravity", Family::Agy, "agy", "AGY"),
         ("AGY", Family::Agy, "agy", "AGY"),
         ("Muse Code", Family::Muse, "muse", "Muse"),
+        ("local-agent-mode-pith", Family::Claude, "claude", "Claude"),
+        ("local-agent-mode-codex-notes", Family::Claude, "claude", "Claude"),
         ("Pith", Family::Other, "other", "其他"),
     ] {
         let client = Client::new(raw);
@@ -1113,7 +1115,7 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
     assert_eq!(
         initial_text,
         format!(
-            "---\nid: \"{id}\"\ntitle: \"抽样/讨论\"\nclient: \"claude-ai\"\nmodel: \"claude-opus-5-5\"\nstarted: \"2026-12-13T09:10+08:00\"\nsaved: \"{updated}\"\nupdated: \"{updated}\"\nsources: [\"P12\",\"W3\",\"C2\"]\nnotes: [\"{FIRST}\",\"{SECOND}\"]\nlink: \"https://example.org/chats/1\"\n---\n\n抽样问题 [P12]、[W3]、[P12]、[C2]。\n"
+            "---\nid: \"{id}\"\ntitle: \"抽样/讨论\"\nclient: \"claude-ai\"\nmodel: \"claude-opus-5-5\"\nstarted: \"2026-12-13T09:10+08:00\"\nsaved: \"{updated}\"\nupdated: \"{updated}\"\nsources: [\"P12\",\"W3\"]\nnotes: [\"{FIRST}\",\"{SECOND}\"]\nlink: \"https://example.org/chats/1\"\n---\n\n抽样问题 [P12]、[W3]、[P12]、[C2]。\n"
         )
     );
 
@@ -1180,10 +1182,7 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
     assert_eq!(save(with_rev).unwrap_err().kind, "rejected");
     assert!(call("pith_read", &json!({"target": "Chats/Pith/Pith.md"}), &ctx).unwrap().data.get("rev").is_none());
     let pith = Ctx {
-        client: Client {
-            name: "pith".into(),
-            family: Family::Pith,
-        },
+        client: Client::pith(),
         ..ctx
     };
     assert_eq!(

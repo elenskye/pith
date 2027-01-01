@@ -329,10 +329,9 @@ pub fn refs(t: &Json) -> Vec<String> {
         .collect()
 }
 
-/// 原文编号：`P12`、`W3`
+/// 原文编号：`P12`、`W3`（大写、没有前导零）
 pub fn is_ref(s: &str) -> bool {
-    let mut c = s.chars();
-    matches!(c.next(), Some('P' | 'W')) && s.len() > 1 && c.all(|ch| ch.is_ascii_digit())
+    s.starts_with(['P', 'W']) && crate::kb::cite::Handle::parse(s).is_some_and(|h| h.to_string() == s)
 }
 
 pub fn set_title(t: &mut Json, text: &str) {

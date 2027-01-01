@@ -158,7 +158,7 @@ pub(crate) fn unlinked(c: &Connection, body: &str) -> Result<Vec<serde_json::Val
     let keys = address::body(body);
     if keys.is_empty() { return Ok(Vec::new()); }
     let Sources { mats, addresses } = sources(c)?;
-    let handles = crate::kb::cite::handles(body).into_iter().map(|h| h.to_string()).collect();
+    let handles = crate::kb::cite::cited(body).into_iter().map(|h| h.to_string()).collect();
     let mut seen: BTreeSet<_> = resolve_handles(c, &handles, &mats)?.into_values().collect();
     let mut out = Vec::new();
     for key in keys {

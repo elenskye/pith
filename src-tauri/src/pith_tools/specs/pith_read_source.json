@@ -2,14 +2,14 @@
   "name": "pith_read_source",
   "title": "读原文",
   "summary": "读原文段落的上下文或整章",
-  "description": "按 P 段落编号读上下文或章末，按材料编号翻章。整章未读完时，下次用 next_passage 作 passage，并设 scope=chapter。返回段落位置和物理 PDF 页码。",
-  "details": "给 passage 或 material。用 material 和 chapter 从章首读，仅给 material 则返回目录或短材料全文。passage 配合 scope=chapter 会从该段读到章末。整章限长时返回 next_passage，把它填进下次的 passage，scope 用 chapter。",
+  "description": "按 P 段落编号读上下文或章末，按 W 编号读存着的网页段落（不联网），按材料编号翻章。整章未读完时，下次用 next_passage 作 passage，并设 scope=chapter。返回位置和物理 PDF 页码；W 标明是网页正文还是搜索摘要，摘要不能当原文引。",
+  "details": "给 passage 或 material。用 material 和 chapter 从章首读，仅给 material 则返回目录或短材料全文。passage 配合 scope=chapter 会从该段读到章末。整章限长时返回 next_passage，把它填进下次的 passage，scope 用 chapter。W 编号只配 around，scope=chapter 和 translation 不适用；接着读整页用 pith_web_fetch 的 from。",
   "params": {
     "type": "object",
     "properties": {
       "passage": {
         "type": "string",
-        "description": "原文段落编号字符串，如 P123"
+        "description": "段落编号，如 P123、W45"
       },
       "material": {
         "type": "integer",
@@ -45,7 +45,7 @@
     },
     "required": []
   },
-  "result": "带位置的 Markdown、所给的段落或材料编号，以及限长时用于续读的 next_passage。",
+  "result": "带位置的 Markdown、所给的段落或材料编号，以及限长时用于续读的 next_passage。W 编号另给是网页正文还是搜索摘要、网址、取回时间。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -58,6 +58,30 @@
       "next_passage": {
         "type": "string",
         "description": "下一个未读到的段落编号，如 P123"
+      },
+      "block": {
+        "type": "string",
+        "description": "所给的 W 编号"
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "网页正文",
+          "搜索摘要"
+        ]
+      },
+      "url": {
+        "type": "string"
+      },
+      "fetched_at": {
+        "type": "string"
+      },
+      "blocks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "给出的各段 W 编号"
       },
       "markdown": {
         "type": "string"

@@ -170,7 +170,7 @@ edits: 88
         ["id", "claim", "answers", "as_of", "confidence", "sources", "supersedes", "client", "model", "created", "updated", "edits"]);
     assert!(head.contains("answers: [\"是什么\"]"));
     assert!(head.contains("as_of: \"2024\""));
-    assert!(head.contains("sources: [\"W3\",\"C1\",\"P5\",\"P6\",\"P7\",\"C2\"]"));
+    assert!(head.contains("sources: [\"W3\",\"P5\",\"P6\",\"P7\"]"));
     assert_eq!(model_name(" Claude-Opus-5-5-20261211@default "), "claude-opus-5-5");
     assert_eq!(model_name("gemini-4-neon"), "gemini-4-neon");
     assert_eq!(model_name("GPT-6.3-ASTRA"), "gpt-6.3-astra");

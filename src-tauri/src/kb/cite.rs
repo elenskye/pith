@@ -22,11 +22,11 @@ pub enum Handle {
 }
 
 impl Handle {
-    /// `P123` / `W45` → 编号；别的不认
+    /// `P123` / `W45` → 编号；别的不认（工具给的编号没有前导零、正负号）
     pub fn parse(s: &str) -> Option<Handle> {
         let s = s.trim();
         let (k, n) = s.split_at_checked(1)?;
-        let n: i64 = n.parse().ok()?;
+        let n = plain(n)?;
         match k {
             "P" | "p" => Some(Handle::P(n)),
             "W" | "w" => Some(Handle::W(n)),
@@ -173,6 +173,98 @@ pub fn handles(text: &str) -> Vec<Handle> {
         }
     }
     out
+}
+
+/// 没有前导零的正整数
+fn plain(digits: &str) -> Option<i64> {
+    (digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0')).then(|| digits.parse().ok()).flatten()
+}
+
+/// 范围最多展开这么多个（「P1–9999」这种笔误不展开成一万个）
+const RANGE_MAX: i64 = 50;
+
+/// 存下来的文字（笔记、对话摘要、报告、演示稿的大纲……）里引的原文编号，按第一次出现的顺序、不重复，范围展开成每一个。
+/// 这些字不全是照工具给的编号写的，所以比 [`handles`] 严：代码里的、当链接文字的（`[P08](https://…)`、引用式链接和它的定义）、
+/// 带前导零的都不算。`C1` 是 Pith 那一段对话里的计算编号，出了对话就不指什么，也不收（和 P、W 写在一处的只略过它自己）
+pub fn cited(text: &str) -> Vec<Handle> {
+    let code = code_spans(text);
+    let boxes: Vec<(usize, usize, &str)> = brackets(text).into_iter().filter(|(s, ..)| !code.iter().any(|(a, b)| (a..b).contains(&s))).collect();
+    let label = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let defined: Vec<String> = boxes.iter().filter(|(s, e, _)| defines(text, *s, *e)).map(|(_, _, inner)| label(inner)).collect();
+    let is_link = |inner: &str| defined.contains(&label(inner));
+    let mut out = Vec::new();
+    for (i, (_, end, inner)) in boxes.iter().enumerate() {
+        // 挨着写的 `[P12][P34]` 是两个编号；后一个是定义过的链接名才是链接
+        let named = boxes.get(i + 1).is_some_and(|(s, _, next)| s == end && is_link(next));
+        if text[*end..].starts_with('(') || named || is_link(inner) {
+            continue;
+        }
+        for h in listed(inner).unwrap_or_default() {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        }
+    }
+    out
+}
+
+/// 一行里的 `[…]`、`【…】`（里面不再套括号的）：（字节起止, 里面的字）
+fn brackets(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut out = Vec::new();
+    let mut open = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '[' | '【' => open = Some(i + c.len_utf8()),
+            ']' | '】' => {
+                if let Some(from) = open.take() {
+                    let start = from - text[..from].chars().next_back().map_or(1, char::len_utf8);
+                    out.push((start, i + c.len_utf8(), &text[from..i]));
+                }
+            }
+            '\n' => open = None,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 引用式链接的定义：行首 `[名字]: 网址`。后面接的是话的（`[P12]: 原文说……`）不是
+fn defines(text: &str, start: usize, end: usize) -> bool {
+    let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let before = &text[line..start];
+    let Some(to) = text[end..].strip_prefix(':') else { return false };
+    let to = to.trim_start_matches([' ', '\t']).trim_start_matches('<');
+    let scheme = to.split_once(':').is_some_and(|(s, _)| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b)));
+    before.len() <= 3 && before.bytes().all(|b| b == b' ') && (scheme || to.starts_with("www.") || to.starts_with(['/', '.', '#']))
+}
+
+/// 括号里全是编号才认（`P12`、`P12–15`，几个之间用 [`SEPS`] 分开）；有一个写得不对，这一处都不是
+fn listed(inner: &str) -> Option<Vec<Handle>> {
+    let one = |s: &str| {
+        let s = s.trim();
+        let letter = s.chars().next().filter(|c| matches!(c, 'P' | 'p' | 'W' | 'w' | 'C' | 'c'))?.to_ascii_uppercase();
+        Some((letter, plain(&s[1..])?))
+    };
+    let mut out = Vec::new();
+    for part in inner.split(|c: char| SEPS.iter().any(|s| s.starts_with(c))) {
+        let (from, to) = match part.split_once(['–', '—', '-', '~', '～']) {
+            None => (one(part)?, None),
+            Some((a, b)) => {
+                let a = one(a)?;
+                (a, Some(one(b).or_else(|| Some((a.0, plain(b.trim())?)))?))
+            }
+        };
+        let make = |(letter, n)| match letter {
+            'P' => Some(Handle::P(n)),
+            'W' => Some(Handle::W(n)),
+            _ => None,
+        };
+        match to {
+            Some(to) if from.0 == to.0 && from.1 < to.1 && to.1 - from.1 <= RANGE_MAX => out.extend((from.1..=to.1).filter_map(|n| make((from.0, n)))),
+            _ => out.extend([Some(from), to].into_iter().flatten().filter_map(make)),
+        }
+    }
+    Some(out)
 }
 
 /// 打头的编号：一行开头（前面只有空白，或「对照」两个字）的那一处里的编号。交回原文的工具把编号写在每段开头
@@ -695,6 +787,25 @@ pub fn resolve(c: &Connection, text: &str) -> Result<(String, Vec<Cite>), String
 mod tests {
     use super::Handle::{P, W};
     use super::*;
+
+    #[test]
+    fn saved_writing_cites_only_handles_that_are_not_links_code_or_labels() {
+        for (text, want) in [
+            ("分组 [W3, C1；P5–7] 再引 [W3、P5，C2]", vec![W(3), P(5), P(6), P(7)]),
+            ("挨着写 [P12][P34]、【W56】、[w27/W12]、[ p8 ]", vec![P(12), P(34), W(56), W(27), W(12), P(8)]),
+            ("[P12–P15]；[P1–9999]", vec![P(12), P(13), P(14), P(15), P(1), P(9999)]),
+            ("条件 [C1] 和 [C2]", vec![]),
+            ("见 [P08](https://example.org/p8)、![P3](images/x.png)", vec![]),
+            ("[P08] 和 [W012, P5] 带前导零", vec![]),
+            ("代码 `[P12]`\n```\n[P13]\n```\n正文 [P14]", vec![P(14)]),
+            ("引用式 [说明][P7]、[P7]、[P9][src]\n\n[P7]: https://example.org/7\n[src]: <../a.md>\n", vec![]),
+            ("[P7]: 原文说分工受市场限制", vec![P(7)]),
+            ("[P7]（见原文）后面是全角括号", vec![P(7)]),
+            ("[P12, 条件] [P] [PW1] [P7 没收\n]", vec![]),
+        ] {
+            assert_eq!(cited(text), want, "{text}");
+        }
+    }
 
     #[test]
     fn handles_become_numbers_in_order() {

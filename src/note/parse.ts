@@ -32,7 +32,7 @@ export type Doc = {
   tex: boolean;
 };
 
-const ONE = String.raw`[PWpw]\d+`;
+const ONE = String.raw`[PWpw][1-9]\d*`;
 const CITES = new RegExp(String.raw`([\[【]\s*${ONE}(?:\s*[,，;；、/／–—-]\s*${ONE})*\s*[\]】])`);
 
 /** 字里的 [P12]、[P12, W3] 切出来：偶数项是字，奇数项是编号 */

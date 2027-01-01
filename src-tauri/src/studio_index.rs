@@ -37,7 +37,7 @@ CREATE TABLE search.studio_vecs (
     PRIMARY KEY (path, slot)
 );";
 
-const CONTENT_VERSION: i64 = 5;
+const CONTENT_VERSION: i64 = 6;
 
 pub(crate) fn content_outdated(c: &Connection) -> Result<bool, String> {
     let exists: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM search.sqlite_master WHERE name = 'studio_content')", [], |r| r.get(0)).map_err(err)?;
@@ -730,7 +730,7 @@ pub(crate) fn links(kind: &str, fields: &yaml_rust2::Yaml, body: &str) -> Vec<(&
         };
         push("wiki", t.to_string());
     }
-    for h in crate::kb::cite::handles(body) {
+    for h in crate::kb::cite::cited(body) {
         push("cite", h.to_string());
     }
     for s in list(&fields["sources"]) {

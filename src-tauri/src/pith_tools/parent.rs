@@ -1,0 +1,169 @@
+//! 本机客户端报来的名字认不出时，看是谁启动的：沿父进程往上查可执行文件的路径。
+//! 只看路径，不看命令行参数（里面可能有密钥）。查进程和判断分开。
+
+use std::path::{Path, PathBuf};
+
+use super::Family;
+
+/// 往上最多查几层
+const DEPTH: usize = 12;
+
+/// 启动这个进程的那一家；查不到、认不出是 None
+pub(super) fn family() -> Option<Family> {
+    family_of(&ancestors())
+}
+
+/// 由近到远，第一个认得出的算
+fn family_of(paths: &[PathBuf]) -> Option<Family> {
+    paths.iter().find_map(|p| of(p))
+}
+
+/// 认应用包的名字（`…/ChatGPT.app/…`，从里往外）和可执行文件自己的名字；中间的普通文件夹不认，
+/// 免得把放在 `codex/` 文件夹里的脚本当成 Codex。Claude Code 的可执行文件叫版本号，认 `claude/versions/` 这一层
+fn of(path: &Path) -> Option<Family> {
+    let parts: Vec<&str> = path.iter().filter_map(|p| p.to_str()).collect();
+    let (file, dirs) = parts.split_last()?;
+    if let Some(family) = product(file) {
+        return Some(family);
+    }
+    if let [.., owner, "versions"] = dirs
+        && let Some(family) = product(owner)
+    {
+        return Some(family);
+    }
+    dirs.iter().rev().filter_map(|d| d.strip_suffix(".app")).find_map(product)
+}
+
+/// 名字的头一个词整个对上才算：`Claude Helper`、`codex-aarch64-apple-darwin` 算，`MuseScore` 不算
+fn product(name: &str) -> Option<Family> {
+    let word = name.split(|c: char| !c.is_alphanumeric()).next()?.to_lowercase();
+    Some(match word.as_str() {
+        "claude" => Family::Claude,
+        "chatgpt" | "codex" | "codexcli" => Family::ChatGpt,
+        "antigravity" | "agy" => Family::Agy,
+        "gemini" => Family::Gemini,
+        "muse" => Family::Muse,
+        _ => return None,
+    })
+}
+
+/// 父进程、父进程的父进程……的可执行文件，由近到远。查不了的（别的用户的）到那里为止
+#[cfg(all(target_os = "macos", not(test)))]
+fn ancestors() -> Vec<PathBuf> {
+    chain(std::os::unix::process::parent_id())
+}
+
+#[cfg(all(not(target_os = "macos"), not(test)))]
+fn ancestors() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+fn chain(mut pid: u32) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for _ in 0..DEPTH {
+        // 1 是 launchd：再往上没有了
+        if pid <= 1 {
+            break;
+        }
+        paths.extend(sys::path(pid));
+        let Some(up) = sys::parent(pid) else { break };
+        pid = up;
+    }
+    paths
+}
+
+#[cfg(target_os = "macos")]
+mod sys {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    pub(super) fn path(pid: u32) -> Option<PathBuf> {
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // 缓冲区在调用期间有效，长度照实给；交回写了几个字节，出错是 0 或负数。
+        let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
+        buf.truncate(n);
+        Some(OsString::from_vec(buf).into())
+    }
+
+    pub(super) fn parent(pid: u32) -> Option<u32> {
+        // 全零是这个纯数据结构的有效值。
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = size_of::<libc::proc_bsdinfo>() as i32;
+        // 结构和 PROC_PIDTBSDINFO 对应，指针在调用期间有效；写满了才算数。
+        let n = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+        (n == size).then_some(info.pbi_ppid)
+    }
+}
+
+// 测试常由 Claude、Codex 启动：真去查的话结果看是谁在跑，所以默认查不到，要测的自己给
+#[cfg(test)]
+thread_local! {
+    pub(super) static LAUNCHED_BY: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn ancestors() -> Vec<PathBuf> {
+    LAUNCHED_BY.with(|p| p.borrow().clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn by(paths: &[&str]) -> Option<Family> {
+        family_of(&paths.iter().map(PathBuf::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn launchers_are_told_by_app_bundle_or_executable_name() {
+        for (path, family) in [
+            ("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex", Family::ChatGpt),
+            ("/Applications/ChatGPT.app/Contents/MacOS/ChatGPT", Family::ChatGpt),
+            ("/Applications/Codex.app/Contents/Frameworks/Helper", Family::ChatGpt),
+            ("/opt/homebrew/bin/codex-aarch64-apple-darwin", Family::ChatGpt),
+            ("/Applications/Claude.app/Contents/Helpers/disclaimer", Family::Claude),
+            ("/Users/x/Library/Application Support/Claude/claude-code/a/claude.app/Contents/MacOS/claude", Family::Claude),
+            ("/Users/x/.local/share/claude/versions/2.1.352", Family::Claude),
+            ("/Applications/Antigravity.app/Contents/MacOS/Electron", Family::Agy),
+            ("/Users/x/Documents/Studio/CLI/bin/agy", Family::Agy),
+            ("/Applications/Gemini.app/Contents/MacOS/Gemini", Family::Gemini),
+            ("/Applications/Muse.app/Contents/MacOS/Muse", Family::Muse),
+        ] {
+            assert_eq!(by(&[path]), Some(family), "{path}");
+        }
+        for path in [
+            "/bin/zsh",
+            "/Applications/MuseScore 4.app/Contents/MacOS/mscore",
+            "/Users/x/codex/scripts/sync",
+            "/Users/x/claude/bin/python3.13",
+            "/Users/x/Gemini/versions/old/run",
+            "/",
+            "",
+        ] {
+            assert_eq!(by(&[path]), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn nearest_known_launcher_wins() {
+        // Codex 里跑的脚本，脚本再起 Pith
+        assert_eq!(by(&["/usr/bin/python3", "/bin/zsh", "/x/codex", "/Applications/Claude.app/Contents/MacOS/Claude"]), Some(Family::ChatGpt));
+        assert_eq!(by(&["/bin/zsh", "/usr/bin/login", "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"]), None);
+        assert_eq!(by(&[]), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn walks_real_processes_by_executable_path() {
+        let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let paths = chain(std::process::id());
+        assert_eq!(paths[0].canonicalize().unwrap(), exe);
+        assert!((2..=DEPTH).contains(&paths.len()), "{paths:?}");
+        assert!(paths.iter().all(|p| p.is_absolute()));
+        // 没有这个进程
+        assert!(chain(i32::MAX as u32).is_empty());
+    }
+}

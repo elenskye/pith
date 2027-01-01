@@ -599,10 +599,7 @@ impl Auth {
         }
         Some((
             g.id.clone(),
-            ToolClient {
-                name: g.name.clone(),
-                family: g.family,
-            },
+            ToolClient::granted(&g.name, g.family),
         ))
     }
 

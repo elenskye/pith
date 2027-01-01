@@ -690,3 +690,26 @@ fn paths_worth_another_try_are_handed_back() {
     mode(0o644);
     assert!(sync().is_empty());
 }
+
+/// 网站不让程序读时的补录：站主存下的 HTML、PDF 放进 `Sources/<主题>/`，自己读成 P 段，`pith_search` 只找原文也找得到
+#[test]
+fn pages_saved_by_hand_into_a_topic_folder_become_searchable_passages() {
+    use serde_json::json;
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-by-hand", "ByHand", Sample::TextEn);
+    let dir = state.studio().root.join("Sources/示例主题");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("存下的网页.html"), "<!DOCTYPE html>\n<!-- saved from url=(0029)https://example.org/blocked/1 -->\n<html><head><meta charset=\"utf-8\"><title>潮位公报</title></head><body><article><h1>潮位公报</h1><p>这一年的最高潮位出现在九月，超过了警戒线，公报在十月发布。</p><p>观测站一共十二个，分布在三段海岸上，每小时记一次。</p></article></body></html>").unwrap();
+    std::fs::write(dir.join("存下的文件.pdf"), Sample::TextZh.generate().unwrap()).unwrap();
+    sync(&state);
+    crate::pdf::tests::read_all(&state, &crate::pdf::index::Indexer::default());
+    let ctx = crate::pith_tools::Ctx::outside(&state, crate::pith_tools::Client::new("Claude"), crate::pith_tools::Origin::Local);
+    let text = crate::pith_tools::call("pith_search", &json!({"q": "最高潮位", "kinds": ["source"]}), &ctx).unwrap().text;
+    assert!(text.contains("最高潮位出现在九月") && !super::cite::leading(&text).is_empty(), "{text}");
+    // PDF 读完也切成了段
+    let file = local_file(&state);
+    let pdf = state.with_db(|c| {
+        let uid = super::files::material_of(c, &file)?.unwrap();
+        super::passages::all(c, store::material_id(c, &uid)?)
+    }).unwrap();
+    assert!(!pdf.is_empty());
+}

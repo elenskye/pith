@@ -45,12 +45,11 @@ fn append(root: &Path, log: Log, row: Value) {
 }
 
 fn row(client: &Client, origin: Origin) -> Map<String, Value> {
-    let from = match origin {
-        Origin::Local => "local",
-        Origin::Cloud => "cloud",
-    };
-    let json = json!({ "at": now_iso(), "pid": std::process::id(), "client": client.name, "family": client.family.slug(), "from": from });
-    let Value::Object(row) = json else { unreachable!() };
+    let json = json!({ "at": now_iso(), "pid": std::process::id(), "client": client.name, "family": client.family.slug(), "from": origin.slug() });
+    let Value::Object(mut row) = json else { unreachable!() };
+    if let Some(by) = client.by {
+        row.insert("by".into(), by.slug().into());
+    }
     row
 }
 
@@ -114,6 +113,7 @@ mod tests {
         let path = dir.join("logs/mcp.jsonl");
         let first: Value = serde_json::from_str(fs::read_to_string(&path).unwrap().trim()).unwrap();
         assert_eq!((&first["family"], &first["from"], &first["ok"]), (&json!("chatgpt"), &json!("local"), &json!(false)));
+        assert_eq!(first["by"], "name");
         assert_eq!(first["reason"].as_str().unwrap().chars().count(), REASON);
         let file = OpenOptions::new().write(true).open(&path).unwrap();
         file.set_len(2 << 20).unwrap();

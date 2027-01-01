@@ -362,3 +362,46 @@ fn snapshots_compare_blocks_before_writing_files() {
         Ok(())
     }).unwrap();
 }
+
+/// 回 401、403、验证页的网站
+struct Blocked;
+
+impl engine_web::Transport for Blocked {
+    fn resolve(&self, host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, engine_web::Error> {
+        Site.resolve(host, port)
+    }
+
+    fn send(&self, req: &Request, _: &Cancel) -> Result<Response, engine_web::Error> {
+        let status = match req.url.as_str() {
+            "https://news.example.invalid/member" => 401,
+            "https://news.example.invalid/blocked" => 403,
+            _ => 404,
+        };
+        Ok(Response::with(status, "text/html", "<html><body>no</body></html>"))
+    }
+
+    fn simulated(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn blocked_pages_tell_the_model_how_to_add_them_by_hand() {
+    let (_dir, state, ..) = library_with_books("web-blocked");
+    let never = AtomicBool::new(false);
+    let seen = Arc::new(engine_web::SeenUrls::new());
+    seen.add_text("https://news.example.invalid/member https://news.example.invalid/blocked https://news.example.invalid/gone");
+    for any_url in [false, true] {
+        let web = mock_with(&state.paths.root, seen.clone(), Arc::new(Blocked), any_url);
+        for (path, why, by_hand) in [("member", "要登录才能读", true), ("blocked", "不让程序读", true), ("gone", "页面已删", false)] {
+            let url = format!("https://news.example.invalid/{path}");
+            let fetched = fetch(&web, &state, &url, None, FetchArgs::default(), &never).unwrap_err();
+            let found = find(&web, &state, &url, "潮位", None, 5, None, &never).unwrap_err();
+            for e in [fetched, found] {
+                assert!(e.contains(why) && e.contains("Sources/<主题>/") == by_hand, "{path}：{e}");
+                assert!(!e.contains("via") && !e.contains("用 web_"), "{path}：{e}");
+            }
+        }
+    }
+    assert_eq!(state.with_db(|c| c.query_row("SELECT count(*) FROM web_pages", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap(), 0);
+}

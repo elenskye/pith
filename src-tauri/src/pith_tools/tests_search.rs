@@ -254,7 +254,7 @@ fn web_errors_outside_a_conversation_do_not_mention_one() {
     for (tool, args) in [("pith_web_fetch", json!({ "url": "file:///etc/hosts" })), ("pith_web_find", json!({ "url": "file:///etc/hosts", "query": "x" }))] {
         let e = call(tool, &args, &ctx).unwrap_err();
         assert_eq!(e.kind, "rejected");
-        assert!(!e.hint.contains("对话") && e.hint.starts_with("照原因处理"), "{tool}：{}", e.hint);
+        assert!(!e.hint.contains("对话") && e.hint.starts_with("照上面写的原因"), "{tool}：{}", e.hint);
         // 对话里那句留着
         let inside = tool_error(spec(tool).unwrap(), Failure::Rejected("不行".into()), false);
         assert!(inside.hint.contains("这段对话里出现过的"), "{tool}");
@@ -322,4 +322,64 @@ fn reader_checks_the_resolved_path_and_suggestions() {
     }
     assert!(call("pith_read", &json!({"target":RAIN}), &ctx).unwrap().text.contains("库容"));
     assert!(call("pith_read", &json!({"target":"Notes/雨季水库要留多少.md"}), &ctx).unwrap_err().hint.contains(RAIN));
+}
+
+#[test]
+fn stored_web_passages_are_read_by_w_number_without_the_network() {
+    use crate::web::store::{self, NewBlock, NewPage};
+    let (_dir, state) = fixture("read-source-web", Mode::Off);
+    let ctx = context(&state);
+    let (page, search) = state.with_db(|c| {
+        let block = |text: &str, heading: &str, label: &str| NewBlock { role: "body".into(), text: text.into(), heading: heading.into(), label: label.into(), ..Default::default() };
+        let page = store::save(c, &NewPage {
+            url: "https://example.org/tide", final_url: "https://example.org/tide", title: "潮位公报", sha256: "a", ext: "html", kind: "html", fetched_at: NOW,
+            blocks: (1..=5).map(|n| block(&format!("第{n}条记录 [P12]"), "", &format!("第 {n} 段"))).collect(), ..Default::default()
+        }, None)?;
+        let search = store::save(c, &NewPage {
+            url: "search://parallel/web?q=x", final_url: "search://parallel/web?q=x", title: "联网搜索：潮位", sha256: "b", ext: "md", kind: "search", fetched_at: NOW,
+            blocks: vec![block("潮位公报的一句摘要", "https://example.org/tide", "第 1 条")], ..Default::default()
+        }, None)?;
+        Ok((store::blocks(c, page)?.iter().map(|b| b.id).collect::<Vec<_>>(), store::blocks(c, search)?[0].id))
+    }).unwrap();
+    let read = |args: serde_json::Value| call("pith_read_source", &args, &ctx);
+
+    let out = read(json!({"passage": format!("W{}", page[2]), "around": 1})).unwrap();
+    assert_eq!(out.data["blocks"], json!([format!("W{}", page[1]), format!("W{}", page[2]), format!("W{}", page[3])]));
+    assert_eq!((&out.data["kind"], &out.data["url"], &out.data["fetched_at"]), (&json!("网页正文"), &json!("https://example.org/tide"), &json!(NOW)));
+    assert!(out.text.contains("【网页正文】") && out.text.contains("第 3 段") && out.text.contains("2026-12-01") && out.text.contains("https://example.org/tide"), "{}", out.text);
+    assert_eq!(crate::kb::cite::leading(&out.text).len(), 3, "只有这几段的编号，正文里的写法不算：{}", out.text);
+    let alone = read(json!({"passage": format!("[w{}]", page[0]), "around": 0})).unwrap();
+    assert!(alone.text.contains("第1条") && !alone.text.contains("第2条"), "{}", alone.text);
+
+    let found = read(json!({"passage": format!("W{search}")})).unwrap();
+    assert_eq!((&found.data["kind"], &found.data["url"]), (&json!("搜索摘要"), &json!("https://example.org/tide")));
+    assert!(found.text.contains("不能当原文引") && found.text.contains("pith_web_fetch") && !found.text.contains("search://"), "{}", found.text);
+
+    let id = format!("W{}", page[0]);
+    let chapter = read(json!({"passage": id, "scope": "chapter"})).unwrap_err();
+    assert!(chapter.kind == "invalid_args" && chapter.hint.contains("pith_web_fetch") && chapter.hint.contains("from"), "{}", chapter.hint);
+    let pair = read(json!({"passage": id, "translation": true})).unwrap_err();
+    assert!(pair.kind == "invalid_args" && pair.hint.contains("translation"), "{}", pair.hint);
+    assert_eq!(read(json!({"passage": id, "material": 1})).unwrap_err().kind, "invalid_args");
+    assert_eq!(read(json!({"passage": "W999999"})).unwrap_err().kind, "not_found");
+    assert_eq!(read(json!({"passage": "W012"})).unwrap_err().kind, "invalid_args");
+}
+
+#[test]
+fn saved_notes_and_chats_keep_only_real_handles() {
+    let (_dir, state) = fixture("saved-handles", Mode::Off);
+    let ctx = context(&state);
+    let body = "---\nclaim: 条件一更稳\nconfidence: 高\n---\n## 结论\n满足 [C1] 时更稳，见 [P12–13]。\n## 依据\n[P08](https://example.org/8)、`[P9]`、[W3]、[P08]。";
+    let note = call("pith_save_note", &json!({"markdown": body, "model": "claude-opus-5-5"}), &ctx).unwrap();
+    let text = std::fs::read_to_string(state.studio().abs(note.data["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(text.contains("sources: [\"P12\",\"P13\",\"W3\"]"), "{text}");
+    let chat = call("pith_save_chat", &json!({"title": "条件", "summary": "条件 [C1] 见 [W3]，链接 [P08](https://example.org/8)。", "model": "claude-opus-5-5"}), &ctx).unwrap();
+    let path = chat.data["path"].as_str().unwrap();
+    assert!(std::fs::read_to_string(state.studio().abs(path).unwrap()).unwrap().contains("sources: [\"W3\"]"));
+    // 索引和脉照同样的认法
+    let cites = state.with_db(|c| {
+        let mut st = c.prepare("SELECT target FROM search.studio_links WHERE path = ?1 AND kind = 'cite' ORDER BY target").map_err(crate::common::err)?;
+        st.query_map([note.data["path"].as_str().unwrap()], |r| r.get::<_, String>(0)).map_err(crate::common::err)?.collect::<Result<Vec<_>, _>>().map_err(crate::common::err)
+    }).unwrap();
+    assert_eq!(cites, ["P12", "P13", "W3"]);
 }

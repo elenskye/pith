@@ -453,6 +453,16 @@ fn map_env_checks_canvas_id_rev_and_read_scope() {
     assert!(call("pith_read_source", json!({"passage": f.other_passage})).unwrap_err().message.contains("这本没挂在这张画布上"));
     let other_material = f.state.with_db(|c| c.query_row("SELECT id FROM kb_materials WHERE title = '国富论'", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap();
     assert!(call("pith_read_source", json!({"material": other_material})).unwrap_err().message.contains("这本没挂在这张画布上"));
+    // 网页快照照同样的边界：没挂在这张画布上的拒掉
+    let w = f.state.with_db(|c| {
+        let page = crate::web::store::save(c, &crate::web::store::NewPage {
+            url: "https://example.org/", final_url: "https://example.org/", kind: "html", fetched_at: "2026-12-01T00:00:00.000Z",
+            blocks: vec![crate::web::store::NewBlock { role: "body".into(), text: "没挂的网页".into(), ..Default::default() }], ..Default::default()
+        }, None)?;
+        crate::kb::store::plant_web(c, page, "2026-12-01T00:00:00.000Z")?;
+        Ok(crate::web::store::blocks(c, page)?[0].id)
+    }).unwrap();
+    assert!(call("pith_read_source", json!({"passage": format!("W{w}")})).unwrap_err().message.contains("这本没挂在这张画布上"));
     let studio = f.state.studio();
     for target in ["Notes/笔记.md", "Reports/报告/正文.md", "Chats/Pith/对话.md"] {
         let path = studio.root.join(target);

@@ -85,6 +85,7 @@ test("原文编号只当标记", () => {
   assert.deepEqual(parts("话 [P12, P34]"), [[{ kind: "P", n: 12 }, { kind: "P", n: 34 }]]);
   assert.deepEqual(parts("话 [W3]"), [[{ kind: "W", n: 3 }]]);
   assert.equal(all("[P 值]", "cite").length, 0);
+  assert.equal(all("[P08]、[P08](https://example.org/8)、[C1]", "cite").length, 0, "带前导零的、链接文字、计算编号不是原文编号");
 });
 
 test("原始 HTML 当字，危险的链接不能点", () => {

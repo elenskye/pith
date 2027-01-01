@@ -259,7 +259,9 @@ fn bare_numbers_and_aliases_are_read_without_touching_other_brackets() {
     let a = [(3, Handle::P(7))];
     assert_eq!(cite::with_aliases("看 [3]，[4] 不动", &a), "看 [P7]，[4] 不动");
     assert_eq!(Handle::parse("W45"), Some(Handle::W(45)));
-    assert_eq!(Handle::parse("X1"), None);
+    for wrong in ["X1", "P08", "P0", "P-1", "P+1", "P", "P1a"] {
+        assert_eq!(Handle::parse(wrong), None, "{wrong}");
+    }
     let mut t = cite::Numbers::default();
     t.note(Some(Handle::P(1)), 1);
     t.note(Some(Handle::P(2)), 1);

@@ -14,7 +14,8 @@ use engine_core::spend::Ledger;
 use engine_core::tool::{Confirm, Cost, ToolSpec, Writes};
 use serde_json::{Value, json};
 
-use super::{Ctx, Family, Origin};
+use super::connection::{self, Off};
+use super::{Ctx, Family, Origin, spec as pith_spec};
 use crate::agent::secret::{ApiKey, Secret};
 use crate::engines::{self, CALL_TIMEOUT, MAX_IMAGES, MAX_SIDE, SAVE_AS};
 use crate::{AppState, Studio, agent, common::err, gateway, project, studio_index};
@@ -58,6 +59,10 @@ fn stamp(switches: Option<&Path>, engine: Option<&Path>) -> Stamp {
 pub(super) struct Catalog {
     engine: Engine,
     pub(super) tools: Vec<ToolSpec>,
+    /// 没给这一家开、站主打得开的
+    pub(super) off: Vec<Off>,
+    /// 有这件工具、外部各家开不了的（要花钱，或 Pith 有自己的一件）
+    closed: Vec<String>,
     overrides: Overrides,
 }
 
@@ -175,10 +180,29 @@ impl Catalogs {
                 }
                 spec
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let (mut off, mut closed) = (Vec::new(), Vec::new());
+        for t in engine.callers(self.ledger.as_deref())?.tools {
+            if tools.iter().any(|s| s.name == t.name) {
+                continue;
+            }
+            let offered = if family == Family::Pith {
+                t.writes == Writes::None && engines::pith_mcp_offers(&t.name, &t.cost, self.real, quote_on)
+            } else {
+                engines::external_offers(&t.name, &t.cost, self.real, quote_on)
+            };
+            if !offered {
+                closed.push(t.name);
+            } else if t.callers.get(family.slug()).is_some_and(|cell| !cell.on) {
+                let paid = matches!(t.cost, Cost::Metered { .. }) && !engines::LOCAL_ONLY.contains(&t.name.as_str());
+                off.push(Off { name: t.name, paid, engine: true });
+            }
+        }
         Ok(Catalog {
             engine,
             tools,
+            off,
+            closed,
             overrides: context.overrides,
         })
     }
@@ -194,6 +218,10 @@ impl Catalogs {
 
     pub(super) fn call(&self, name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Value, String> {
         let family = ctx.client.family;
+        // 引擎没装、读不了时也分得清：`pith_` 开头的不是引擎的
+        if name.starts_with("pith_") {
+            return Err(connection::unknown(name));
+        }
         let catalog = self.get(family).ok_or("引擎工具不可用。")?;
         let mut context = self.context(family);
         context.overrides.clone_from(&catalog.overrides);
@@ -205,19 +233,22 @@ impl Catalogs {
             ..Default::default()
         };
         let Some(spec) = catalog.tools.iter().find(|s| s.name == name) else {
-            if name == engines::MATHPIX {
-                return Err("没有可用的引擎工具 pdf_mathpix，请检查工具开关和报价开关。".into());
-            }
-            // 开关在校验参数前检查。空值不能通过任何工具的参数校验，重新开了也不会执行。
-            return Err(
-                match catalog
-                    .engine
-                    .call(name, &Value::Null, &context, &options)?
-                {
-                    Called::Failed(e) if e.kind == "disabled" => failed(e),
-                    _ => format!("没有可用的引擎工具 {name}。"),
-                },
-            );
+            return Err(if let Some(off) = catalog.off.iter().find(|o| o.name == name) {
+                // 照样交给引擎退一次，它的用量里才记得到。开关在校验参数前检查；空值过不了任何工具的校验，刚重新打开了也不会执行
+                catalog.engine.call(name, &Value::Null, &context, &options)?;
+                connection::not_enabled(off, &ctx.client, ctx.origin)
+            } else if catalog.closed.iter().any(|n| n == name) {
+                let own = format!("pith_{name}");
+                if name == engines::MATHPIX {
+                    "pdf_mathpix 用不了：报价开关（pdf_mathpix_quote）没开，或这是开发版。请站主在 Pith「设置 › 工具 › 引擎工具」里打开报价开关。".into()
+                } else if pith_spec(&own).is_some() {
+                    format!("引擎工具 {name} 不给外部用，改用 {own}。")
+                } else {
+                    format!("引擎工具 {name} 要花钱，不给外部用，开关也打不开。要用请站主在 Pith 的对话里做。")
+                }
+            } else {
+                connection::unknown(name)
+            });
         };
         let local_only = engines::LOCAL_ONLY.contains(&name);
         let paid = matches!(spec.cost, Cost::Metered { .. }) && !local_only;

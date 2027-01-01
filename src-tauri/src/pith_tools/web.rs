@@ -19,8 +19,8 @@ fn with_web<R>(ctx: &Ctx<'_>, f: impl FnOnce(&Web) -> R) -> R {
 /// 清单里的下一步写着「这段对话里出现过的」网址，只对 Pith 自己的对话成立；MCP 里不限网址，换成这一句
 pub(super) fn outside_hint(tool: &str, outside: bool) -> Option<&'static str> {
     match tool {
-        "pith_web_fetch" if outside => Some("照原因处理：打不开的换一个网址或加 render。"),
-        "pith_web_find" if outside => Some("照原因处理：网址要是 http(s) 的；换个说法再找。"),
+        "pith_web_fetch" if outside => Some("照上面写的原因和下一步处理；网址要是完整的 http(s)。"),
+        "pith_web_find" if outside => Some("照上面写的原因和下一步处理；网址要是完整的 http(s)。"),
         _ => None,
     }
 }

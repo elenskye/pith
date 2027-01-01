@@ -8,12 +8,15 @@ use crate::kb::read::{self, Req};
 use crate::kb::{passages, retrieve};
 
 pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    if let Some(id) = args["passage"].as_str().and_then(web_handle) {
+        return read_web(id, args, ctx);
+    }
     let passage = args["passage"]
         .as_str()
         .map(|id| {
             read::handle(id)
                 .filter(|&n| n > 0)
-                .ok_or_else(|| Failure::Invalid("passage 请用正整数编号，如 P123".into()))
+                .ok_or_else(|| Failure::Invalid("passage 请用正整数编号，如 P123、W45".into()))
         })
         .transpose()?;
     let material = args["material"].as_i64();
@@ -31,14 +34,7 @@ pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         around: args["around"].as_i64().unwrap(),
         translation: args["translation"].as_bool().unwrap(),
     };
-    let attached = ctx.map.map(|scope| {
-        let canvas = crate::maps::agent::read(&ctx.state.studio(), &scope.place.map, Some(scope.place.sheet))
-            .map_err(|_| Failure::Rejected("这本没挂在这张画布上。".into()))?;
-        if canvas.map != scope.place.map || canvas.id != scope.place.id {
-            return Err(Failure::Rejected("这本没挂在这张画布上。".into()));
-        }
-        Ok(canvas.sources)
-    }).transpose()?;
+    let attached = attached(ctx)?;
     let (text, next_passage) = ctx.state.with_db(|c| {
         let materials = attached.as_ref().map(|keys| crate::maps::sources::scope(c, keys)).transpose()?;
         if let Some(id) = req.passage.filter(|_| req.around == 0 && req.scope == "context") {
@@ -65,6 +61,60 @@ pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         data["next_passage"] = format!("P{id}").into();
     }
     Ok(Out { data, text })
+}
+
+/// 导图小窗里只读挂在这张画布上的：挂着哪几本（别处不限，None）
+fn attached(ctx: &Ctx<'_>) -> Result<Option<Vec<String>>, Failure> {
+    let Some(scope) = ctx.map else { return Ok(None) };
+    let gone = || Failure::Rejected(read::NOT_ATTACHED.into());
+    let canvas = crate::maps::agent::read(&ctx.state.studio(), &scope.place.map, Some(scope.place.sheet)).map_err(|_| gone())?;
+    if canvas.map != scope.place.map || canvas.id != scope.place.id {
+        return Err(gone());
+    }
+    Ok(Some(canvas.sources))
+}
+
+/// 网页快照的编号：`W45`、`[W45]`
+fn web_handle(text: &str) -> Option<i64> {
+    use crate::kb::cite::Handle;
+    let bare = text.trim().trim_start_matches(['[', '【']).trim_end_matches([']', '】']);
+    match Handle::parse(bare) {
+        Some(Handle::W(n)) => Some(n),
+        _ => None,
+    }
+}
+
+/// 照 W 编号读存着的网页快照，不联网
+fn read_web(id: i64, args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    if !args["material"].is_null() || !args["chapter"].is_null() {
+        return Err(Failure::Invalid("请给 passage 或 material，章节名与 material 一起用".into()));
+    }
+    if args["scope"] == "chapter" {
+        return Err(Failure::Invalid(format!("W{id} 是网页快照，没有章，scope 用 context。要接着读整页用 pith_web_fetch，同一个网址、from 填 W{id}")));
+    }
+    if args["translation"] == true {
+        return Err(Failure::Invalid(format!("W{id} 是网页快照，没有对照译文，去掉 translation")));
+    }
+    let around = args["around"].as_u64().unwrap_or(0) as usize;
+    let attached = attached(ctx)?;
+    let near = ctx.state.with_db(|c| {
+        let Some(near) = crate::web::near(c, id, around)? else { return Ok(Err(Failure::Missing)) };
+        if let Some(keys) = &attached {
+            let material = c.prepare_cached("SELECT id FROM kb_materials WHERE source_kind = 'web_page' AND source_ref = ?1").map_err(err)?
+                .query_map([near.page.id.to_string()], |r| r.get::<_, i64>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+            let scope = crate::maps::sources::scope(c, keys)?;
+            if !material.iter().any(|id| scope.contains(id)) {
+                return Ok(Err(Failure::Rejected(read::NOT_ATTACHED.into())));
+            }
+        }
+        Ok(Ok(near))
+    })??;
+    let kind = if near.page.is_search() { "搜索摘要" } else { "网页正文" };
+    let data = json!({
+        "markdown": near.text, "block": format!("W{id}"), "kind": kind, "url": near.url,
+        "fetched_at": near.page.fetched_at, "blocks": near.blocks.iter().map(|n| format!("W{n}")).collect::<Vec<_>>(),
+    });
+    Ok(Out { text: near.text, data })
 }
 
 /// 顺序就是署名次序，单栏姓名用改条目工具的 name。

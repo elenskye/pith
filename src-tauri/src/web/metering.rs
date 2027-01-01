@@ -186,7 +186,7 @@ pub(crate) fn call_gated(
     net::linked(cancel, |c| {
         let progress = |_| {};
         let ctx = Ctx { cancel: c, keys: &host, files: &host, approve: &host, prices: &prices, progress: &progress };
-        let mut prepared = web.kit.prepare(name, args, &ctx).map_err(|e| CallError::Other(said_with_key_err(&e, host.take_key_error())))?;
+        let mut prepared = web.kit.prepare(name, args, &ctx).map_err(|e| CallError::Other(said_with_key_err(name, args, &e, host.take_key_error())))?;
         let mut _hold = None;
         if web.real {
             let worst = worst_usd(&web.kit, &prepared, &host, &prices);
@@ -200,7 +200,7 @@ pub(crate) fn call_gated(
                     let why = prepared.why().map(|w| w.to_string()).unwrap_or_else(|| format!("预计最多约 ${worst:.3}，24 小时内已花 ${day_usd:.2}"));
                     pass_gate(web, gate, what, worst, &why, cancel)?;
                     if !hold.is_live().map_err(CallError::Other)? {
-                        prepared = web.kit.prepare(name, args, &ctx).map_err(|e| CallError::Other(said_with_key_err(&e, host.take_key_error())))?;
+                        prepared = web.kit.prepare(name, args, &ctx).map_err(|e| CallError::Other(said_with_key_err(name, args, &e, host.take_key_error())))?;
                         let current = worst_usd(&web.kit, &prepared, &host, &prices);
                         if current > worst {
                             return Err(CallError::Other("报价已提高，请重新确认。".into()));
@@ -226,7 +226,7 @@ pub(crate) fn call_gated(
         }
         drop(_hold);
         res.map_err(|e| {
-            let said = said_with_key_err(&e, host.take_key_error());
+            let said = said_with_key_err(name, args, &e, host.take_key_error());
             // 断了网多半是域名先解析不了；取网页时网站回的 5xx、429 也是过一会儿再试（付费的接口不算，免得重来一遍又花钱）
             let busy = name == "web_fetch" && e.kind == "http_status" && ["HTTP 5", "HTTP 429"].iter().any(|s| e.message.contains(s));
             let later = busy || ["network", "timeout", "rate_limited", "unknown_host"].contains(&e.kind.as_str());
@@ -265,21 +265,116 @@ fn pass_gate(web: &Web, gate: Gate, what: &str, usd: f64, why: &str, cancel: &At
     }
 }
 
-fn said_with_key_err(e: &ToolError, key_err: Option<String>) -> String {
+/// 网站不让程序读的页怎么补：站主自己打开、原样存下来，走入库那条路，不绕过网站
+pub(super) const BY_HAND: &str = "请站主在浏览器里打开，存成 HTML 或 PDF，原样放进 Studio 的 Sources/<主题>/，Pith 会自动读成带 P 编号的段落，再用 pith_search 找，kinds 填 source。论文用 pith_library_add 的 file 挂原件。不要拿搜索摘要当正文，也不要换办法绕过网站";
+
+fn said_with_key_err(name: &str, args: &Value, e: &ToolError, key_err: Option<String>) -> String {
     match key_err {
         Some(err) if e.kind == "auth" => err,
-        Some(err) => format!("{}（{err}）", said(e)),
-        None => said(e),
+        Some(err) => format!("{}（{err}）", said(name, args, e)),
+        None => said(name, args, e),
     }
 }
 
 /// 引擎的出错：一句原因，加给模型的下一步（密钥缺失或无效指向「设置 › API 接口」）
-fn said(e: &ToolError) -> String {
+fn said(name: &str, args: &Value, e: &ToolError) -> String {
     let m = e.message.trim();
     if e.kind == "auth" {
         let sep = if m.ends_with('。') || m.ends_with('！') || m.ends_with('.') { "" } else { "。" };
         return format!("{m}{sep}请到「设置 › API 接口」填写后再试。");
     }
-    let hint = e.hint.trim();
+    let hint = next_step(name, args, e);
     if hint.is_empty() { m.to_string() } else { format!("{m}（{hint}）") }
+}
+
+/// 下一步怎么办。引擎的建议写的是它自己的工具名和参数（`web_fetch`、`via`），`pith_web_*` 没有 `via`（付费后备 Pith 自己会试），
+/// 所以读不到网页的几种在这里另写，别的把工具名换成 Pith 的
+fn next_step(name: &str, args: &Value, e: &ToolError) -> String {
+    let find = name == "web_find";
+    if find || name == "web_fetch" {
+        let status: u16 = e.message.split("HTTP ").nth(1).and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next()).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let own = match e.kind.as_str() {
+            "http_status" => match status {
+                401 | 407 => format!("要登录才能读。{BY_HAND}"),
+                402 => format!("要付费才能读。{BY_HAND}"),
+                403 | 451 => format!("网站不让程序读，也可能要登录。{BY_HAND}"),
+                404 | 410 => "网址错了或页面已删，核对网址".into(),
+                429 => "取得太密，过一会儿再试".into(),
+                500.. => "网站那边出错，过一会儿再试".into(),
+                _ => "核对网址；网址没错就告诉站主这一页打不开".into(),
+            },
+            "bot_check" => format!("网站用验证页挡程序。{BY_HAND}"),
+            "robots_disallowed" if e.message.contains("暂时") => "过一会儿再试，不要换办法绕过".into(),
+            "robots_disallowed" => format!("网站写明不让程序读这个网址。{BY_HAND}"),
+            // 找字时没取过的页先取，报的也是 `web_fetch`；能渲染的只有 pith_web_fetch
+            "no_article" if args["render"] != true => format!("多半要开 JavaScript，用 pith_web_fetch 加 render: true 再取。还读不到就{BY_HAND}"),
+            "no_article" | "render_failed" => format!("渲染了也没读到正文，可能要登录。{BY_HAND}"),
+            "no_heading" => "under 写网页里的小标题，可以只写最后一级；先不带 under 找，或用 pith_web_fetch 看有哪些小标题".into(),
+            "file_too_large" => format!("文件太大，不要分段下载。{BY_HAND}"),
+            "not_web" if find => "这是文件，不是网页；先用 pith_web_fetch 取同一个网址，读得了的再回来找".into(),
+            _ => String::new(),
+        };
+        if !own.is_empty() {
+            return own;
+        }
+    }
+    pith_names(e.hint.trim())
+}
+
+/// 引擎建议里的工具名换成 Pith 的那一件
+fn pith_names(hint: &str) -> String {
+    static NAMES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(pith_)?web_[a-z_]+").expect("联网工具名的正则"));
+    NAMES.replace_all(hint, |found: &regex::Captures| match &found[0] {
+        "web_papers" => "pith_web_search（kind: academic）".into(),
+        "web_extract" => "pith_web_fetch".into(),
+        own if own.starts_with("pith_") => own.to_string(),
+        other => format!("pith_{other}"),
+    }).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(kind: &str, message: &str, hint: &str) -> ToolError {
+        ToolError::new(kind, message, hint, false)
+    }
+
+    /// 清单里每一种出错：交给模型的话里没有 Pith 这几件没有的参数，也没有引擎那边的工具名
+    #[test]
+    fn next_steps_name_only_what_pith_tools_have() {
+        let bare = regex::Regex::new(r"(?:^|[^_a-z])web_[a-z]").unwrap();
+        for tool in engine_web::tools::manifest() {
+            if !["web_fetch", "web_find", "web_paper", "web_citations", "web_paper_pdf", "web_crawl", "web_map"].contains(&tool.name.as_str()) {
+                continue;
+            }
+            for e in &tool.errors {
+                let said = said(&tool.name, &Value::Null, &error(&e.kind, &e.message, &e.hint));
+                assert!(!said.contains("via") && !bare.is_match(&said) && !said.contains("pith_pith"), "{} {}：{said}", tool.name, e.kind);
+            }
+        }
+        assert_eq!(pith_names("用 web_papers 搜，或用 web_search、pith_web_fetch"), "用 pith_web_search（kind: academic） 搜，或用 pith_web_search、pith_web_fetch");
+    }
+
+    #[test]
+    fn blocked_pages_say_why_and_how_to_add_them() {
+        let fetch = |kind: &str, message: &str| said("web_fetch", &Value::Null, &error(kind, message, "试 via: auto"));
+        for (kind, message, why) in [
+            ("http_status", "网站回了 HTTP 401。", "要登录"),
+            ("http_status", "网站回了 HTTP 403。", "不让程序读"),
+            ("bot_check", "网站回的是挡程序的验证页，不是正文。", "挡程序"),
+            ("robots_disallowed", "这个网站的 robots.txt 不让程序读这个网址（Disallow: /）。", "写明不让程序读"),
+        ] {
+            let said = fetch(kind, message);
+            assert!(said.starts_with(message) && said.contains(why) && said.contains("Sources/<主题>/") && said.contains("pith_search") && said.contains("搜索摘要"), "{said}");
+        }
+        for (kind, message) in [("http_status", "网站回了 HTTP 404。"), ("http_status", "网站回了 HTTP 503。"), ("robots_disallowed", "这个网站的 robots.txt 暂时取不到（HTTP 503），照规矩先不读。")] {
+            let said = fetch(kind, message);
+            assert!(!said.contains("Sources/"), "不是网站不让读的不用补：{said}");
+        }
+        let empty = error("no_article", "这个网页里没读到正文。", "");
+        assert!(said("web_fetch", &Value::Null, &empty).contains("用 pith_web_fetch 加 render: true 再取"));
+        assert!(!said("web_fetch", &serde_json::json!({"render": true}), &empty).contains("加 render"));
+        assert!(said("web_find", &Value::Null, &empty).contains("用 pith_web_fetch 加 render: true"));
+    }
 }

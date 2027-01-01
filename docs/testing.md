@@ -83,7 +83,7 @@ Word 端到端：
 
 先用测试目录打开一次 GUI 建库，MCP 自己不建库。
 
-- 本机：`PITH_DATA_DIR=<测试目录> <pith 路径> --mcp`，标准输入逐行发 JSON-RPC：`initialize`（带 `clientInfo.name`，按它认家）、`notifications/initialized`、`tools/list`、`tools/call`。退出 GUI 后再试一次。
+- 本机：`PITH_DATA_DIR=<测试目录> <pith 路径> --mcp`，标准输入逐行发 JSON-RPC：`initialize`（带 `clientInfo.name`，按它认家；认不出会看是谁启动的，从 Claude Code 里跑就归 Claude）、`notifications/initialized`、`tools/list`、`tools/call`。退出 GUI 后再试一次。
 - 真客户端：`codex exec` 加 `-c 'mcp_servers.pith.command="<pith 路径>"' -c 'mcp_servers.pith.args=["--mcp"]' -c 'mcp_servers.pith.env={PITH_DATA_DIR="<测试目录>"}' -c 'mcp_servers.pith.required=true' -c 'mcp_servers.pith.default_tools_approval_mode="approve"'`：盖掉站主配置里连正式版的那条，只对这一次有效。不写 `required`，工具可能赶不上第一轮。调了什么看 `<测试目录>/logs/mcp.jsonl`。
 - 云端：`PITH_DATA_DIR=<测试目录> <pith 路径> --mcp-http 127.0.0.1:<端口>`，不要隧道，配对自动同意。脚本走 OAuth 登记、授权、换令牌（回调设在 `127.0.0.1`），再带 Bearer 向 `/mcp` 发 `initialize`，后面的请求带返回的 `Mcp-Session-Id`。
 - 盯文件：在测试 Studio 里加、改名、删笔记，用 ⌘K 查；往盯着的入库文件夹放夹具，从别的屏回文献库看列表。

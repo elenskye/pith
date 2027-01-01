@@ -506,9 +506,7 @@ pub(crate) fn store_seen(data: &Path, studio: &Studio, edit: Edit<'_>, text: &st
         return Err(EditError::Rejected(format!("supersedes 会让 {id} 和 {via} 互相取代，请核对编号。")));
     }
 
-    let mut seen = HashSet::new();
-    let sources = crate::chat::calcs::groups(&draft.body).iter().flat_map(|group| group.numbers())
-        .filter(|number| seen.insert(number.clone())).collect();
+    let sources = crate::kb::cite::cited(&draft.body).iter().map(ToString::to_string).collect();
     let header = Header { id: &id, claim, answers: &draft.answers, as_of, confidence: draft.confidence.trim(), sources,
         supersedes, lab, client, model, created: &created, updated: &updated, edits };
     let text = header.render(&draft.body);

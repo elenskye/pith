@@ -468,12 +468,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         .chain(note_ids.iter().copied())
         .filter(|id| note_seen.insert(*id))
         .collect();
-    let mut seen = HashSet::new();
-    let sources: Vec<_> = crate::chat::calcs::groups(summary)
-        .iter()
-        .flat_map(|group| group.numbers())
-        .filter(|number| seen.insert(number.clone()))
-        .collect();
+    let sources: Vec<_> = crate::kb::cite::cited(summary).iter().map(ToString::to_string).collect();
 
     let dir = studio.chats(&owner);
     let folder = format!("Chats/{owner}");

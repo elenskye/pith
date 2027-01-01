@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use engine_core::tool::Detail;
 use serde_json::{Value, json};
 
+use super::connection::{self, Connection};
 use super::inflight::{Inflight, Running};
 use super::{Client, Ctx, Family, Origin, access, call, calls, engine, spec};
 use crate::{AppState, Studio, common::err, paths};
@@ -343,7 +344,7 @@ fn answer(
             let (next, name) = match origin {
                 Origin::Local => {
                     let name = params["clientInfo"]["name"].as_str().unwrap_or_default();
-                    (Client::new(name), name)
+                    (Client::local(name), name)
                 }
                 // 云端由入口交进已经认好的客户端。
                 Origin::Cloud => (client.clone(), client.name.as_str()),
@@ -353,6 +354,7 @@ fn answer(
             state
                 .with_db(|c| access::record_client(c, next.family, name))
                 .map_err(db_error)?;
+            let connection = Connection::of(state, catalogs, &next, origin).map_err(db_error)?;
             *client = next;
             if let (Some(listed), Some(names)) = (listed, names) {
                 *listed = Some((client.family, names));
@@ -361,7 +363,8 @@ fn answer(
                 "protocolVersion": version,
                 "capabilities": {"tools":{"listChanged": origin == Origin::Local}},
                 "serverInfo": {"name":"pith","title":"Pith","version":env!("CARGO_PKG_VERSION")},
-                "instructions": instructions()
+                "instructions": format!("{}\n\n{}", instructions(), connection.text()),
+                "_meta": { connection::META: connection.meta() }
             }))
         }
         "notifications/initialized" | CANCELLED | "ping" => Ok(json!({})),
@@ -413,8 +416,7 @@ fn answer(
                 .with_db(|c| access::allow_call(c, client.family, tool))
                 .map_err(db_error)?;
             if !allowed {
-                let message = if name == "pith_deck_readback" { "pith_deck_readback 已关闭。" } else { "这家客户端的工具开关已关闭。" };
-                return Ok(tool_error(message.into()));
+                return Ok(tool_error(connection::not_enabled(&connection::pith_off(tool), client, origin)));
             }
             Ok(match call(&tool.name, args, &ctx) {
                 Ok(out) => json!({
