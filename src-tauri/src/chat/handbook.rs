@@ -10,7 +10,7 @@ use crate::AppState;
 use crate::harness::tools::TOOLS;
 use crate::seeds::{self, Seed};
 use crate::skills::{self, Skill};
-use crate::notes::{self, EditError, LogEntry, Write};
+use crate::notes::{self, Conflict, EditError, LogEntry, Write};
 use crate::studio::Studio;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -488,8 +488,9 @@ fn commit_skill(data: &Path, studio: &Studio, name: &str, folder: &str, change: 
     Ok((path, Some(log_id)))
 }
 
-/// 工具保存额外要求完整的 YAML 头。
-pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &str, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool) -> Result<(String, Option<String>), EditError> {
+/// 工具保存额外要求完整的 YAML 头；改已有的要带读到的那版的 `rev`，写出来一字不差的不核。交回路径、现在的 rev、日志号
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &str, rev: Option<&str>, client: &str, model: &str, stop: &std::sync::atomic::AtomicBool) -> Result<(String, String, Option<String>), EditError> {
     let (head, _) = notes::markdown::split_head(body).map_err(EditError::Rejected)?;
     let fields = notes::markdown::yaml(head).map_err(EditError::Rejected)?;
     if fields["name"].as_str() != Some(name) {
@@ -500,8 +501,22 @@ pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &
     let (folder, text) = user_edit(studio, name, body).map_err(|reason| {
         if reason.starts_with("读不了：") { EditError::Failed(reason) } else { EditError::Rejected(reason) }
     })?;
-    skill_target(studio, &folder).map_err(EditError::Rejected)?;
-    Ok(commit_skill(data, studio, name, &folder, SkillChange::Write(text), client, model, stop)?)
+    let target = skill_target(studio, &folder).map_err(EditError::Rejected)?;
+    let old = match std::fs::read_to_string(&target) {
+        Ok(old) => Some(old),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(EditError::Failed(format!("读不了：{e}"))),
+    };
+    let (seen, now) = (notes::conflict::given(rev), notes::form::rev(&text));
+    if let Some(old) = old.as_ref().filter(|old| **old != text && seen != Some(notes::form::rev(old).as_str())) {
+        return Err(EditError::Conflict(Box::new(Conflict::of(data, studio, &studio.skills(), name, &target, old, seen))));
+    }
+    let (path, log_id) = commit_skill(data, studio, name, &folder, SkillChange::Write(text), client, model, stop).map_err(|reason| {
+        // 核对以后、写的那一刻又变了的
+        let raced = old.as_ref().and_then(|old| Conflict::raced(data, studio, &studio.skills(), &reason, &[(name, &target, old)]));
+        raced.map_or(EditError::Failed(reason), |conflict| EditError::Conflict(Box::new(conflict)))
+    })?;
+    Ok((path, now, log_id))
 }
 
 /// 新建一份站主的技能（说明书里的「＋」）：技能名整理（小写、空格和 `_` 换成 `-`）再校验；

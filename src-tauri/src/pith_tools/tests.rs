@@ -1046,14 +1046,29 @@ fn writes_log_once_and_undo_restores_bytes() {
 
     let skill = json!({"name":"sampling-skill", "body":"---\nname: sampling-skill\n---\n先试访。"});
     check(&ctx, "pith_save_skill", skill.clone(), "skill", "save");
-    call("pith_save_skill", &skill, &ctx).unwrap();
+    let saved = call("pith_save_skill", &skill, &ctx).unwrap();
+    assert_eq!(call("pith_skills", &json!({"name":"sampling-skill"}), &ctx).unwrap().data["rev"], saved.data["rev"]);
+    let again = json!({"name":"sampling-skill", "body":"---\nname: sampling-skill\n---\n再记误差。"});
+    let refused = call("pith_save_skill", &again, &ctx).unwrap_err();
+    assert_eq!(refused.kind, "conflict");
+    assert!(refused.message.contains(saved.data["rev"].as_str().unwrap()), "{}", refused.message);
     check(
         &ctx,
         "pith_save_skill",
-        json!({"name":"sampling-skill", "body":"---\nname: sampling-skill\n---\n再记误差。"}),
+        json!({"name":"sampling-skill", "rev":saved.data["rev"], "body":"---\nname: sampling-skill\n---\n再记误差。"}),
         "skill",
         "update",
     );
+    // `check` 撤回了，这里真存一次
+    let mut with_rev = again.clone();
+    with_rev["rev"] = saved.data["rev"].clone();
+    call("pith_save_skill", &with_rev, &ctx).unwrap();
+    let stale = json!({"name":"sampling-skill", "rev":saved.data["rev"], "body":"---\nname: sampling-skill\n---\n另一家写的。"});
+    let refused = call("pith_save_skill", &stale, &ctx).unwrap_err();
+    assert_eq!(refused.kind, "conflict");
+    let changes = refused.details.unwrap()["changes"].to_string();
+    assert!(changes.contains("再记误差。") && changes.contains("先试访。"), "{changes}");
+    call("pith_save_skill", &again, &ctx).expect("同样内容再交认回");
 
     for client in [
         Client::new("Gemini Antigravity"),
@@ -1135,6 +1150,14 @@ fn a_chat_that_is_not_utf8_is_not_overwritten() {
     let failed = call("pith_save_chat", &json!({ "id": saved.data["id"], "rev": rev, "title": "抽样", "summary": "又问了分层。", "model": MODEL }), &ctx).unwrap_err();
     assert_eq!(failed.kind, "rejected");
     assert!(failed.message.contains("UTF-8") && failed.details.is_none(), "{failed:?}");
+    // 坏在头部、正文一样的，也不当存过的认回
+    let mut bytes = fs::read(&file).unwrap();
+    bytes.truncate(bytes.len() - 3);
+    let at = bytes.windows(4).position(|w| w == b"\n---").unwrap();
+    bytes.splice(at..at, *b"\nnote: \xc4\xe3");
+    fs::write(&file, &bytes).unwrap();
+    let failed = call("pith_save_chat", &json!({ "title": "抽样", "summary": "问了抽样。", "model": MODEL }), &ctx).unwrap_err();
+    assert!(failed.kind == "rejected" && failed.message.contains("UTF-8"), "{failed:?}");
     assert_eq!(fs::read(&file).unwrap(), bytes);
 }
 
@@ -1404,7 +1427,7 @@ fn skills_list_and_read_only_real_files() {
         read.data,
         json!({
             "name": "pith-curate", "path": "Skills/pith-curate/SKILL.md",
-            "content": content, "files": ["references/outline.md"]
+            "content": content, "files": ["references/outline.md"], "rev": notes::form::rev(&content)
         })
     );
     for (name, error) in [

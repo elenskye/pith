@@ -74,12 +74,13 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<Vec<St
         let books = st.query_map([], |r| r.get::<_, String>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
         Ok((pdfs, books))
     })?;
-    let now = crate::text::now_iso();
+    // 每份写的时候才取，同 `sync_paths`
+    let now = crate::text::now_iso;
     for id in pdfs {
         if cancel.load(Ordering::Relaxed) { return Ok(Vec::new()) }
         db.with(|c| {
             let tx = Tx::begin(c)?;
-            if let Some(m) = pdf::ensure(&tx, id, &now)? && m.passages == 0 {
+            if let Some(m) = pdf::ensure(&tx, id, &now())? && m.passages == 0 {
                 super::passages::sync(&tx, m.id)?;
             }
             tx.commit()
@@ -89,7 +90,7 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<Vec<St
         if cancel.load(Ordering::Relaxed) { return Ok(Vec::new()) }
         db.with(|c| {
             let tx = Tx::begin(c)?;
-            book(&tx, &uid, &now)?;
+            book(&tx, &uid, &now())?;
             tx.commit()
         })?;
     }

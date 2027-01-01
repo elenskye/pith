@@ -505,7 +505,7 @@ fn skill_saves_and_deletes_can_be_undone() {
     assert!(prefs.can_undo && prefs.entry.path.ends_with("偏好.md"));
     assert_eq!(latest(), created, "演示稿偏好不在技能墙撤");
 
-    call("pith_save_skill", &json!({"name":"tidy", "body":"---\nname: tidy\n---\nAgent 的做法。"}), &ctx).unwrap();
+    call("pith_save_skill", &json!({"name":"tidy", "rev":crate::notes::form::rev(&read()), "body":"---\nname: tidy\n---\nAgent 的做法。"}), &ctx).unwrap();
     let agent = latest();
     assert!(read().contains("Agent 的做法"));
     assert!(log_undo(data, &st, &agent).unwrap(), "设置页撤 Agent 的改动");

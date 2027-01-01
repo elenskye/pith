@@ -29,7 +29,7 @@
     }
   },
   {
-    "description": "用完整 SKILL.md 新建或覆写站主的技能，自带技能不能改。\n\nname 用小写字母、数字、连字符，最长 64 个，连字符不能在首尾。SKILL.md 的 YAML name 要对应，正文写清何时用和怎么用。文件最多 64 KB。站主可以在日志里撤回修改。",
+    "description": "用完整 SKILL.md 新建或覆写站主的技能，改已有的要带 rev，自带技能不能改。\n\nname 用小写字母、数字、连字符，最长 64 个，连字符不能在首尾。SKILL.md 的 YAML name 要对应，正文写清何时用和怎么用。文件最多 64 KB。站主可以在日志里撤回修改。",
     "name": "pith_save_skill",
     "parameters": {
       "properties": {
@@ -39,6 +39,10 @@
         },
         "name": {
           "description": "技能名，和 YAML 头部里的 name 一致",
+          "type": "string"
+        },
+        "rev": {
+          "description": "改已有的必填：pith_skills 读它或上次存完给的 rev",
           "type": "string"
         }
       },
@@ -50,7 +54,7 @@
     }
   },
   {
-    "description": "列出 Studio 技能（name 留空），或按名读技能全文及附属文件名，file 读取附属文字文件。\n\n不填 name 就列出名字、标题和简介。填 name 会交回完整 SKILL.md，附最多 50 个同目录下其他文件的相对路径。file 与 name 同用，读取清单里的 .md 或 .txt。",
+    "description": "列出 Studio 技能（name 留空），或按名读技能全文及附属文件名，file 读取附属文字文件。\n\n不填 name 就列出名字、标题和简介。填 name 会交回完整 SKILL.md 和 rev（改它时带上），附最多 50 个同目录下其他文件的相对路径。file 与 name 同用，读取清单里的 .md 或 .txt。",
     "name": "pith_skills",
     "parameters": {
       "properties": {

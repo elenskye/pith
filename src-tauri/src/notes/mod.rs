@@ -736,85 +736,77 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, seen
 /// 写到一半崩了留下的暂存放多久以后清掉（留一阵，万一要从里面找回旧版）
 const STALE_WRITE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-/// 调用方持有写锁。清掉 `.pith/.write-<日志号>/` 和 `dirs` 里同目录的 `.write-<日志号>-<n>.pith-write.tmp`，
-/// 原件能无覆盖地放回才清。认不出的原件留在暂存；同目录那份认不出的，里面可能是外部编辑器刚存的，在原文件旁边另存。
-pub(crate) fn clear_stale_writes(studio: &Studio, dirs: &[&Path]) {
+/// 调用方持有写锁。清掉 `.pith/.write-<日志号>/` 和它在原文件旁边放的 `.write-<日志号>-<n>.pith-write.tmp`
+pub(crate) fn clear_stale_writes(studio: &Studio) {
     let pith = studio.root.join(".pith");
     if !fs::symlink_metadata(&pith).is_ok_and(|m| m.is_dir()) {
         return;
     }
-    let stage = |name: &str| name.strip_prefix(".write-").is_some_and(crate::common::is_uid);
-    let adjacent = |name: &str| {
-        name.strip_prefix(".write-").and_then(|n| n.strip_suffix(".pith-write.tmp")).and_then(|n| n.rsplit_once('-'))
-            .filter(|(id, _)| crate::common::is_uid(id)).and_then(|(id, i)| Some((id.to_string(), i.parse::<usize>().ok()?)))
-    };
-    // 先看同目录的：认它要用暂存里的两份
-    for (dir, in_pith) in dirs.iter().map(|d| (*d, false)).chain(std::iter::once((pith.as_path(), true))) {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
-        for e in entries.flatten() {
-            let (Some(name), Ok(meta)) = (e.file_name().to_str().map(str::to_string), e.path().symlink_metadata()) else { continue };
-            if !meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE_WRITE) {
-                continue;
-            }
-            let done = if in_pith && meta.is_dir() && stage(&name) {
-                let path = e.path();
-                let Ok(children) = fs::read_dir(&path).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>()) else { continue };
-                let mut originals = children.iter().filter(|child| child.file_name().to_string_lossy().starts_with("old-")).peekable();
-                if originals.peek().is_some() {
-                    let origins = fs::read(path.join("origins.json")).ok()
-                        .and_then(|bytes| serde_json::from_slice::<Vec<Option<String>>>(&bytes).ok());
-                    let Some(origins) = origins else { continue };
-                    let id = name.trim_start_matches(".write-");
-                    if !log::entries(studio).is_ok_and(|rows| rows.iter().all(|row| row.id != id)) {
-                        continue;
-                    }
-                    let mut keep = false;
-                    for old in originals {
-                        let name = old.file_name();
-                        let target = name.to_str().and_then(|s| s.strip_prefix("old-")).and_then(|i| i.parse::<usize>().ok())
-                            .and_then(|i| origins.get(i)?.as_deref()).filter(|p| studio_index::visible(p))
-                            .and_then(|rel| {
-                                let target = studio.abs(rel)?;
-                                let (parent, _) = rel.rsplit_once('/')?;
-                                studio_index::current(studio, parent).ok().flatten().filter(|(_, m)| m.is_dir())?;
-                                Some(target)
-                            });
-                        if !old.file_type().is_ok_and(|t| t.is_file()) || !target.is_some_and(|target| {
-                            crate::project::write::link_new(&old.path(), &target).and_then(|()| fs::remove_file(old.path())).is_ok()
-                        }) {
-                            keep = true;
-                        }
-                    }
-                    if keep {
-                        continue;
-                    }
-                }
-                fs::remove_dir_all(e.path())
-            } else if let Some((id, i)) = adjacent(&name).filter(|_| meta.is_file()) {
-                clear_adjacent(studio, &pith.join(format!(".write-{id}")), i, &e.path())
-            } else {
-                continue;
-            };
-            if let Err(err) = done {
-                eprintln!("没清掉上次的暂存 {}：{err}", e.path().display());
-            }
+    let Ok(entries) = fs::read_dir(&pith) else { return };
+    for e in entries.flatten() {
+        let (Ok(name), Ok(meta)) = (e.file_name().into_string(), e.path().symlink_metadata()) else { continue };
+        let Some(id) = name.strip_prefix(".write-").filter(|id| crate::common::is_uid(id)) else { continue };
+        if !meta.is_dir() || !meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE_WRITE) {
+            continue;
+        }
+        if let Err(err) = clear_stage(studio, &e.path(), id) {
+            eprintln!("没清掉上次的暂存 {}：{err}", e.path().display());
         }
     }
 }
 
-/// 清原地换时放在旁边的那份：要换上去的（可能只写了半截）、换下来的原文，`stage` 里都有一样的，能清。
-/// 别的是换的那一刻外面刚存的，只有这一份：在原文件旁边另存。暂存不在了、认不出的留着
-fn clear_adjacent(studio: &Studio, stage: &Path, i: usize, path: &Path) -> std::io::Result<()> {
-    let now = fs::read(path)?;
-    let kept = |what: &str| fs::read(stage.join(format!("{what}-{i}")));
-    if !kept("new").is_ok_and(|new| new.starts_with(&now)) && !kept("old").is_ok_and(|old| old == now) {
-        let target = fs::read(stage.join("origins.json")).ok().and_then(|bytes| serde_json::from_slice::<Vec<Option<String>>>(&bytes).ok())
-            .and_then(|origins| studio.abs(origins.get(i)?.as_deref()?)).filter(|target| target.parent() == path.parent());
-        let Some(target) = target else { return Ok(()) };
-        let other = put_beside(path, &target)?;
+/// 清一次没做完的写入。原件原处已有一样的、能无覆盖地放回的才清；认不出的连暂存一起留着
+fn clear_stage(studio: &Studio, stage: &Path, id: &str) -> std::io::Result<()> {
+    let olds: Vec<_> = fs::read_dir(stage)?.collect::<std::io::Result<Vec<_>>>()?.into_iter().filter(|f| f.file_name().to_string_lossy().starts_with("old-")).collect();
+    let origins = fs::read(stage.join("origins.json")).ok().and_then(|bytes| serde_json::from_slice::<Vec<Option<String>>>(&bytes).ok());
+    let Some(origins) = origins else {
+        return if olds.is_empty() { fs::remove_dir_all(stage) } else { Ok(()) };
+    };
+    let target = |i: usize| {
+        let rel = origins.get(i)?.as_deref().filter(|rel| studio_index::visible(rel))?;
+        let (parent, _) = rel.rsplit_once('/')?;
+        studio_index::current(studio, parent).ok().flatten().filter(|(_, m)| m.is_dir())?;
+        studio.abs(rel)
+    };
+    // 旁边那份先清：认它要用暂存里的两份
+    for (i, target) in (0..origins.len()).filter_map(|i| Some((i, target(i)?))) {
+        let beside = target.with_file_name(format!(".write-{id}-{i}.pith-write.tmp"));
+        if fs::symlink_metadata(&beside).is_ok_and(|m| m.is_file()) {
+            clear_adjacent(stage, i, &beside, &target)?;
+        }
+    }
+    if olds.is_empty() {
+        return fs::remove_dir_all(stage);
+    }
+    if !log::entries(studio).is_ok_and(|rows| rows.iter().all(|row| row.id != id)) {
+        return Ok(());
+    }
+    let mut keep = false;
+    for old in olds {
+        let back = || {
+            let target = target(old.file_name().to_str()?.strip_prefix("old-")?.parse().ok()?)?;
+            if !old.file_type().ok()?.is_file() { return None; }
+            // 原地换的，崩在换之前：原文件没动过
+            if fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) && fs::read(&target).ok()? == fs::read(old.path()).ok()? { return Some(()); }
+            crate::project::write::link_new(&old.path(), &target).and_then(|()| fs::remove_file(old.path())).ok()
+        };
+        keep |= back().is_none();
+    }
+    if keep { Ok(()) } else { fs::remove_dir_all(stage) }
+}
+
+/// 清原地换时放在旁边的那份：和要换上去的、换下来的原文有一样的，或还没换、只写了半截的，能清。
+/// 别的是换的那一刻外面刚存的，只有这一份：在原文件旁边另存
+fn clear_adjacent(stage: &Path, i: usize, beside: &Path, target: &Path) -> std::io::Result<()> {
+    let now = fs::read(beside)?;
+    let kept = |what: &str| fs::read(stage.join(format!("{what}-{i}"))).ok();
+    let (new, old) = (kept("new"), kept("old"));
+    let half = || old.is_some() && fs::read(target).ok() == old && new.as_ref().is_some_and(|new| new.starts_with(&now));
+    if new.as_ref() != Some(&now) && old.as_ref() != Some(&now) && !half() {
+        let other = put_beside(beside, target)?;
         eprintln!("上次写到一半时外面存过一份，另存在：{}", other.display());
     }
-    fs::remove_file(path)
+    fs::remove_file(beside)
 }
 
 #[cfg(test)]
@@ -948,8 +940,7 @@ pub(crate) fn commit_files_beside(data: &Path, studio: &Studio, dir: &Path, writ
         studio.check_decks_write(&change.target)?;
         if let Some(old) = &change.old { studio.check_decks_write(old)?; }
     }
-    let parents: Vec<&Path> = writes.iter().filter_map(|w| w.target.parent()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    clear_stale_writes(studio, &parents);
+    clear_stale_writes(studio);
     let mut hashes = BTreeMap::new();
     for change in writes {
         if let Some(old) = change.old.as_ref().filter(|p| **p != change.target).and_then(|p| studio.rel(p)) {

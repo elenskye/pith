@@ -381,7 +381,7 @@ pub fn on_startup(c: &Connection, data: &Path) {
 fn clear_stages(s: &Studio) {
     match crate::notes::WriteGuard::try_take(s) {
         Ok(Some(_guard)) => {
-            crate::notes::clear_stale_writes(s, &[]);
+            crate::notes::clear_stale_writes(s);
             if let Err(e) = crate::maps::package::clear_stages(s) {
                 eprintln!("导图的暂存没清掉：{e}");
             }

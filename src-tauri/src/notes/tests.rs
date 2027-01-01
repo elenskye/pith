@@ -439,6 +439,10 @@ fn stale_write_stages_are_cleared_on_the_next_write() {
     let age = |p: &Path| File::open(p).unwrap().set_modified(old_time).unwrap();
     let stale = pith.join(format!(".write-{}", uid()));
     fs::create_dir(&stale).unwrap();
+    // 崩在换之前：原文件没动，旁边那份只写了半截
+    fs::write(studio.notes().join("旧.md"), "原文").unwrap();
+    fs::write(stale.join("origins.json"), br#"["Notes/\u65e7.md"]"#).unwrap();
+    fs::write(stale.join("old-0"), "原文").unwrap();
     fs::write(stale.join("new-0"), "半截").unwrap();
     let fresh = pith.join(format!(".write-{}", uid()));
     fs::create_dir(&fresh).unwrap();
@@ -453,6 +457,7 @@ fn stale_write_stages_are_cleared_on_the_next_write() {
     fs::write(&fresh_tmp, "正在写").unwrap();
     store(&dir, &studio, Edit::Save(None), &note("甲", "## 结论\n## 依据"), "pith", "", &local).unwrap();
     assert!(!stale.exists() && !tmp.exists());
+    assert_eq!(fs::read_to_string(studio.notes().join("旧.md")).unwrap(), "原文");
     assert!(fresh.is_dir() && lookalike.is_dir() && fresh_tmp.is_file());
 }
 
@@ -475,7 +480,7 @@ fn stale_writes_restore_known_originals_and_keep_the_rest() {
     for stage in [&stale, &legacy] {
         File::open(stage).unwrap().set_modified(age).unwrap();
     }
-    clear_stale_writes(&studio, &[]);
+    clear_stale_writes(&studio);
     assert_eq!(fs::read_to_string(studio.notes().join("a.md")).unwrap(), "甲原件");
     assert!(!stale.join("old-0").exists());
     assert_eq!(fs::read_to_string(studio.notes().join("b.md")).unwrap(), "站主保存");
@@ -490,29 +495,27 @@ fn a_leftover_swap_keeps_what_an_editor_saved() {
     let studio = Studio::new(dir.join("Studio"));
     studio.ensure().unwrap();
     let old_time = std::time::SystemTime::now() - STALE_WRITE * 2;
-    let left = |name: &str, beside: &str, staged: bool| {
+    let left = |name: &str, beside: &str| {
         let id = crate::common::new_uid().unwrap();
         let stage = studio.root.join(".pith").join(format!(".write-{id}"));
+        fs::create_dir_all(&stage).unwrap();
         fs::write(studio.notes().join(name), "新稿").unwrap();
-        if staged {
-            fs::create_dir_all(&stage).unwrap();
-            fs::write(stage.join("origins.json"), json!([format!("Notes/{name}")]).to_string()).unwrap();
-            fs::write(stage.join("old-0"), "原文").unwrap();
-            fs::write(stage.join("new-0"), "新稿").unwrap();
-        }
+        fs::write(stage.join("origins.json"), json!([format!("Notes/{name}")]).to_string()).unwrap();
+        fs::write(stage.join("old-0"), "原文").unwrap();
+        fs::write(stage.join("new-0"), "新稿").unwrap();
         let tmp = studio.notes().join(format!(".write-{id}-0.pith-write.tmp"));
         fs::write(&tmp, beside).unwrap();
-        File::open(&tmp).unwrap().set_modified(old_time).unwrap();
+        File::open(&stage).unwrap().set_modified(old_time).unwrap();
         tmp
     };
-    let (read, half, saved, lost) = (left("a.md", "原文", true), left("b.md", "新", true), left("c.md", "站主刚存的", true), left("d.md", "说不清是谁的", false));
-    clear_stale_writes(&studio, &[&studio.notes()]);
-    assert!(!read.exists() && !half.exists() && !saved.exists());
-    assert_eq!(fs::read_to_string(&lost).unwrap(), "说不清是谁的");
-    let beside: Vec<_> = fs::read_dir(studio.notes()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".rollback-")).collect();
-    assert_eq!(beside.len(), 1);
-    assert!(beside[0].file_name().to_string_lossy().starts_with("c.md."));
-    assert_eq!(fs::read_to_string(beside[0].path()).unwrap(), "站主刚存的");
+    // 已经换上去了，旁边的「新」不会是写了半截的新稿
+    let all = [left("a.md", "原文"), left("b.md", "新"), left("c.md", "站主刚存的")];
+    clear_stale_writes(&studio);
+    assert!(all.iter().all(|tmp| !tmp.exists()));
+    let mut beside: Vec<_> = fs::read_dir(studio.notes()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".rollback-"))
+        .map(|e| (e.file_name().to_string_lossy()[..4].to_string(), fs::read_to_string(e.path()).unwrap())).collect();
+    beside.sort();
+    assert_eq!(beside, [("b.md".to_string(), "新".to_string()), ("c.md".into(), "站主刚存的".into())]);
     assert_eq!(fs::read_to_string(studio.notes().join("c.md")).unwrap(), "新稿");
 }
 

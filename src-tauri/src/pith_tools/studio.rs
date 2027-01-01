@@ -88,18 +88,19 @@ pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             "技能名限 64 个小写字母、数字或连字符".into(),
         ));
     }
-    let (path, log_id) = handbook::save_user_logged(
+    let (path, rev, log_id) = handbook::save_user_logged(
         &ctx.state.paths.root,
         &ctx.state.studio(),
         name,
         args["body"].as_str().unwrap(),
+        args["rev"].as_str(),
         &ctx.client.name,
         ctx.api_model().unwrap_or_default(),
         ctx.cancel(),
     )?;
     Ok(Out {
-        text: format!("已存技能 `{path}`"),
-        data: json!({ "path": path }),
+        text: format!("已存技能 `{path}` · rev `{rev}`"),
+        data: json!({ "path": path, "rev": rev }),
     }.with_log(ctx, log_id))
 }
 
@@ -201,9 +202,11 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                 for file in &files {
                     text.push_str(&format!("\n- `{file}`"));
                 }
+                let rev = notes::form::rev(&content);
+                text.push_str(&format!("\n\nrev `{rev}`"));
                 return Ok(Out {
                     text,
-                    data: json!({ "name": skill.name, "path": path, "content": content, "files": files }),
+                    data: json!({ "name": skill.name, "path": path, "content": content, "files": files, "rev": rev }),
                 });
             }
             if name.is_none() && !manual.contains(&skill.name) && seen.insert(skill.name.clone()) {
@@ -387,6 +390,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             if own && let Some(id) = id
                 && trim_blank_lines(body) == summary
             {
+                if !exact { return Err(garbled(&path)); }
                 return Ok(chat_out(id, &path, &notes::form::rev(&markdown), true, false, warnings));
             }
             false
@@ -396,9 +400,8 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             *found = Some(StoredChat { path, file, fields, markdown, exact });
         }
     }
-    // 认不出原来的字节就比不准版本，也没法保证不盖掉别处刚存的
     if let Some(chat) = mine.as_ref().or(theirs.as_ref()).filter(|chat| !chat.exact) {
-        return Err(Failure::Rejected(format!("`{}` 不是 UTF-8 编码，没有写。先在编辑器里另存成 UTF-8 再接着存。", chat.path)));
+        return Err(garbled(&chat.path));
     }
     let existing = match (mine, theirs) {
         (None, Some(chat)) if requested_id.is_none() => {
@@ -605,6 +608,11 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         (e, _) => Failure::Failed(e.into()),
     })?;
     Ok(chat_out(&id, &path, &rev, false, changed, warnings).with_log(ctx, log_id))
+}
+
+/// 认不出原来的字节就比不准版本，也没法保证不盖掉别处刚存的
+fn garbled(path: &str) -> Failure {
+    Failure::Rejected(format!("`{path}` 不是 UTF-8 编码，没有写。先在编辑器里另存成 UTF-8 再接着存。"))
 }
 
 /// 找到的一份对话摘要

@@ -249,7 +249,7 @@ fn text_that_was_dropped_keeps_numbers_unchecked() {
         assert_eq!(found.numbers.status, "unchecked", "{lost}\n{}", found.text());
         assert!(found.text().contains("正文可能没读全") && found.notices.iter().any(|n| n.starts_with("01.md:")), "{}", found.text());
     }
-    for whole in ["<!-- 2023 年再补 -->", "<br>", "| 指标 | 值 |\n|---|---|\n| 失业率 | {{m:jobs.rate}} |"] {
+    for whole in ["<!-- 2023 年再补 -->", "<br>", "<div title=\"p < 0.05\">显著</div>", "| 指标 | 值 |\n|---|---|\n| 失业率 | {{m:jobs.rate}} |"] {
         put(&dir.join("01.md"), format!("{fine}\n{whole}\n"));
         assert_eq!(check(&studio).numbers.status, "clean", "{whole}");
     }

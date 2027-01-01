@@ -225,7 +225,7 @@ pub(super) fn dropped(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)],
 
 /// 整块的 HTML 里有数：核数字的读不进去。排版另外整块退回。`p < 0.05` 的小于号不是标签
 pub(super) fn walled(masked: &Masked<'_>, events: &[(Event<'_>, Range<usize>)], file: &str, problems: &mut Vec<Problem>) {
-    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->|</?[A-Za-z][^<>]*>").unwrap());
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)<!--.*?-->|</?[A-Za-z](?:"[^"]*"|'[^']*'|[^<>"'])*>"#).unwrap());
     for (_, span) in events.iter().filter(|(event, _)| matches!(event, Event::Start(Tag::HtmlBlock))) {
         let text = TAG.replace_all(masked.raw(span.clone()), " ");
         if text.contains("{{") || text.contains(|c: char| c.is_numeric()) {
