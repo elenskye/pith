@@ -5,7 +5,7 @@
 //! 整库恢复时清空。永久删除、清空回收站不记（它们删文件，照旧先问）。
 //!
 //! 放回去时数据和记下的对不上（比如联网补全、永久删除）就只丢掉冲突的一步，其余仍可尝试撤销。
-//! 只有修改时间（`updated_at`）对不上不算（3.4.3）：别处动过同一条的别的字段也会刷新它；这一步改的列没人动过就照放，放完把修改时间记成现在。
+//! 只有修改时间（`updated_at`）对不上不算（3.4.3）：别处动过同一条的别的字段也会刷新它；这一步改的列没人动过就照放。撤销、重做动到的行修改时间一律记成现在（3.7.3）。
 //! 搜索索引在 `search.db`（不在 session 里）：每一步记下它动过的文档，撤销、重做以后照着更新。
 //!
 //! 本机 MCP 是另一个进程（3.4.0 第 8 期）：它改库的每一步和改动在同一个写事务里记进 `library_steps`（[`stash`]），
@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use rusqlite::{Connection, OptionalExtension};
 use rusqlite::session::{ChangesetItem, ChangesetIter, ConflictAction, ConflictType, Session, invert_strm};
@@ -573,6 +573,8 @@ fn apply(c: &Connection, changeset: &[u8], cleared: &[u8], files: &mut Vec<Origi
     let mut originals = Vec::new();
     let mut passage_materials = HashSet::new();
     let mut only_derived = true;
+    // 改回去的、放回来的行：修改时间记成现在，不跟着退回去，按它增量列的（`pith_library_list`）才看得到
+    let mut touched: std::collections::BTreeSet<(String, i64)> = std::collections::BTreeSet::new();
     let mut bytes = changeset;
     let input: &mut dyn std::io::Read = &mut bytes;
     let mut rows = ChangesetIter::start_strm(&input).map_err(err)?;
@@ -585,6 +587,10 @@ fn apply(c: &Connection, changeset: &[u8], cleared: &[u8], files: &mut Vec<Origi
                 _ => { only_derived = false; continue; }
             };
             if let ValueRef::Integer(id) = parent.map_err(err)? { passage_materials.insert(id); }
+        }
+        if op.code() != Action::SQLITE_DELETE && let Some(stamp) = stamps.get(op.table_name()) {
+            let key = if op.code() == Action::SQLITE_INSERT { row.new_value(stamp.key) } else { row.old_value(stamp.key) };
+            if let ValueRef::Integer(id) = key.map_err(err)? { touched.insert((op.table_name().to_string(), id)); }
         }
         let restore = match op.code() {
             Action::SQLITE_INSERT => true,
@@ -621,9 +627,9 @@ fn apply(c: &Connection, changeset: &[u8], cleared: &[u8], files: &mut Vec<Origi
     // 跳过旧快照，撤销时由 cleared 收下当前整组，重做时按原编号放回。
     let derived_passages = only_derived && !passage_materials.is_empty()
         && passage_materials.iter().all(|id| removed.contains(id) || pdfs.contains(id));
-    let restamp = apply_rows(c, changeset, &stamps, derived_passages)?;
+    apply_rows(c, changeset, &stamps, derived_passages)?;
     let now = crate::text::now_iso();
-    for (table, id) in restamp {
+    for (table, id) in touched {
         let key = &stamps[&table].key_name;
         c.execute(&format!("UPDATE \"{table}\" SET updated_at = ?1 WHERE \"{key}\" = ?2"), rusqlite::params![now, id]).map_err(err)?;
     }
@@ -685,51 +691,46 @@ fn stamps(c: &Connection) -> Result<Stamps, String> {
     Ok(Arc::new(rows.collect::<Result<_, _>>().map_err(err)?))
 }
 
-/// 这一行和记下的只差修改时间：交回（表, 主键）。这一步改的别的列有一处对不上就是 None
-fn only_stamp_differs(item: &ChangesetItem, stamps: &Stamps) -> Option<(String, i64)> {
-    let op = item.op().ok()?;
-    let stamp = stamps.get(op.table_name())?;
-    let mut differs = false;
-    for col in 0..op.number_of_columns() as usize {
-        // UPDATE 里没改的列没有旧值，不比
-        let Ok(old) = item.old_value(col) else { continue };
-        if old != item.conflict(col).ok()? {
-            if col != stamp.column {
-                return None;
+/// 这一行和记下的只差修改时间。这一步改的别的列有一处对不上就不是
+fn only_stamp_differs(item: &ChangesetItem, stamps: &Stamps) -> bool {
+    let differs = || -> Option<bool> {
+        let op = item.op().ok()?;
+        let stamp = stamps.get(op.table_name())?;
+        let mut differs = false;
+        for col in 0..op.number_of_columns() as usize {
+            // UPDATE 里没改的列没有旧值，不比
+            let Ok(old) = item.old_value(col) else { continue };
+            if old != item.conflict(col).ok()? {
+                if col != stamp.column {
+                    return None;
+                }
+                differs = true;
             }
-            differs = true;
         }
-    }
-    match item.conflict(stamp.key).ok()? {
-        ValueRef::Integer(id) if differs => Some((op.table_name().to_string(), id)),
-        _ => None,
-    }
+        Some(differs)
+    };
+    differs().unwrap_or(false)
 }
 
-/// 放一份 changeset；交回只差修改时间、照放了的行（调用方把它们的修改时间记成现在）
-fn apply_rows(c: &Connection, mut changeset: &[u8], stamps: &Stamps, derived_passages: bool) -> Result<Vec<(String, i64)>, String> {
+/// 放一份 changeset。只差修改时间的行照放
+fn apply_rows(c: &Connection, mut changeset: &[u8], stamps: &Stamps, derived_passages: bool) -> Result<(), String> {
     let conflict = Arc::new(AtomicBool::new(false));
     let reported = conflict.clone();
-    let restamp = Arc::new(Mutex::new(Vec::new()));
-    let (seen, known) = (restamp.clone(), stamps.clone());
+    let known = stamps.clone();
     c.apply_strm(&mut changeset, Some(move |table: &str| !derived_passages || table != "passages"), move |kind: ConflictType, item: ChangesetItem| {
-        if matches!(kind, ConflictType::SQLITE_CHANGESET_DATA)
-            && let Some(row) = only_stamp_differs(&item, &known)
-        {
-            seen.lock().unwrap_or_else(|e| e.into_inner()).push(row);
+        if matches!(kind, ConflictType::SQLITE_CHANGESET_DATA) && only_stamp_differs(&item, &known) {
             return ConflictAction::SQLITE_CHANGESET_REPLACE;
         }
         reported.store(true, Ordering::Relaxed);
         ConflictAction::SQLITE_CHANGESET_ABORT
-    }).map_err(|e| if conflict.load(Ordering::Relaxed) { CHANGED.into() } else { err(e) })?;
-    Ok(std::mem::take(&mut *restamp.lock().unwrap_or_else(|e| e.into_inner())))
+    }).map_err(|e| if conflict.load(Ordering::Relaxed) { CHANGED.into() } else { err(e) })
 }
 
 /// 这份 changeset 现在能不能整份放上（只试，不留下）
 fn fits(c: &Connection, changeset: &[u8]) -> Result<bool, String> {
     let _tx = Tx::begin(c)?;
     match apply_rows(c, changeset, &stamps(c)?, false) {
-        Ok(_) => Ok(true),
+        Ok(()) => Ok(true),
         Err(e) if e == CHANGED => Ok(false),
         Err(e) => Err(e),
     }
@@ -1192,6 +1193,43 @@ mod tests {
         assert_eq!(title(&c, a), "新题名");
         assert_eq!(abstract_of(&c), "补全填的摘要");
         assert!(stamp(&c) > undone);
+    }
+
+    /// 撤销、重做也算改动：修改时间记成现在，不退回原来的（清单按它增量列）；连着撤几步不碍事
+    #[test]
+    fn undo_and_redo_count_as_changes() {
+        let c = crate::db::tests::memory_db();
+        let mut h = History::default();
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(3));
+        let a = edit::item_create(&c, "book", None).unwrap();
+        let other = edit::item_create(&c, "book", None).unwrap();
+        let stamp = |id: i64| c.query_row("SELECT updated_at FROM items WHERE id = ?1", [id], |r| r.get::<_, String>(0)).unwrap();
+        let patch = |t: &str| serde_json::from_value::<edit::ItemPatch>(serde_json::json!({ "fields": { "title": t } })).unwrap();
+        let untouched = stamp(other);
+        for t in ["一", "二"] {
+            wait();
+            step(&c, &mut h, "改题名", |c| edit::item_update(c, a, &patch(t)).map(|_| ()));
+        }
+        wait();
+        step(&c, &mut h, "移进回收站", |c| edit::trash(c, &[edit::Target::item(a)]).map(|_| ()));
+        let mut last = stamp(a);
+        let mut moved = |what: &str| {
+            let now = stamp(a);
+            assert!(now > last, "{what}");
+            last = now;
+        };
+        for (title_now, what) in [("二", "撤回收站"), ("一", "撤第二次改名"), ("", "撤第一次改名")] {
+            wait();
+            undo(&c, &mut h).unwrap();
+            assert_eq!(c.query_row("SELECT COALESCE(title, '') FROM items WHERE id = ?1 AND deleted_at IS NULL", [a], |r| r.get::<_, String>(0)).unwrap(), title_now, "{what}");
+            moved(what);
+        }
+        for what in ["重做一", "重做二", "重做三"] {
+            wait();
+            redo(&c, &mut h).unwrap();
+            moved(what);
+        }
+        assert_eq!(stamp(other), untouched, "没动到的不变");
     }
 
     /// 别处改了这一步改过的那一列：照旧整步不做
