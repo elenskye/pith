@@ -1,0 +1,73 @@
+{
+  "api": 1,
+  "title": "伯克利招研究生，偏心男生吗？",
+  "kind": "steps",
+  "scene": "1973 年秋，加州大学伯克利分校招研究生。报名最多的六个系里，每 100 个男生录取了 45 个，每 100 个女生只录取了 30 个。",
+  "goal": "合起来女生录取得少，可是看不出哪个系偏心男生：女生多半报了难进的系（这叫辛普森悖论）。",
+  "intent": { "vars": ["easy"], "expect": "女生报好进的系的越多，合起来录取的越多：34 个左右和男生打平，51 个就反过来比男生多。" },
+  "params": [
+    { "id": "easy", "label": "100 个女生里，报好进的系的", "type": "slider", "min": 0, "max": 100, "step": 1, "default": 7, "unit": " 个" },
+    { "id": "guess", "label": "几个系男生更好进", "type": "choice", "default": "none", "options": [
+      { "value": "none", "label": "没猜" },
+      { "value": "0", "label": "0 个" },
+      { "value": "1", "label": "1 个" },
+      { "value": "2", "label": "2 个" },
+      { "value": "3", "label": "3 个" },
+      { "value": "4", "label": "4 个" },
+      { "value": "5", "label": "5 个" },
+      { "value": "6", "label": "6 个" }
+    ] }
+  ],
+  "steps": [
+    { "text": "猜一猜：把六个系分开看，有几个系是男生更好进？", "values": { "easy": 7 } },
+    { "text": "其实只有两个，每 100 人只差三四个。另外四个系，女生还高一些。", "values": { "easy": 7 } },
+    { "text": "所以看不出哪个系偏心男生。但是左边两个系好进，右边四个难进。", "values": { "easy": 7 } },
+    { "text": "100 个男生，一半报了好进的系。", "marks": ["men"], "values": { "easy": 7 } },
+    { "text": "但是 100 个女生，只有 7 个报好进的系，93 个都报了难进的。", "values": { "easy": 7 } },
+    { "text": "所以合起来，男生录取 45 个，女生只录取 30 个。差在报了哪些系。", "values": { "easy": 7 } },
+    { "text": "要是女生也像男生那样，51 个报好进的系，就会录取 54 个，比男生还多。", "values": { "easy": 51 } },
+    { "text": "回到实际的 7 个。你来拖竖线：几个女生报好进的系，就和男生打平？" }
+  ],
+  "assumptions": [
+    { "from": "simplified", "text": "六个系的报名人数和录取率：Freedman、Pisani、Purves《Statistics》第 4 版（2007）18–19 页，数据来自伯克利研究生院。录取人数：R 自带的 UCBAdmissions，算出的录取率和书上一样。学校没公布系名，只叫 A 到 F。" },
+    { "from": "simplified", "text": "原论文是 Bickel、Hammel、O'Connell 1975 年发在《Science》187 卷 398–404 页的那篇，这里只读到摘要。摘要里说，女生更常报对男女都难进的系；把这一点算进去，全校反而略微偏向女生。" },
+    { "from": "simplified", "text": "A、B 好进，C 到 F 难进，是书上的分法。人数都折成每 100 人，四舍五入。" },
+    { "from": "simplified", "text": "「要是女生也像男生那样报」是假设：两堆的录取率照当年的不变。" },
+    { "from": "simplified", "text": "只比了录取率，没比报名的人条件怎么样，所以只能说看不出偏心。女生为什么多报难进的系，这里也没讲。" }
+  ],
+  "seed": 1,
+  "invariants": [
+    { "rule": "六个系合起来的人数和出处一样，两堆里录取的加得拢", "cases": [
+      { "paths": ["women.easyIn", "women.hardIn"], "op": "sum", "than": "women.all" },
+      { "paths": ["men.easyIn", "men.hardIn"], "op": "sum", "than": "men.all" },
+      { "path": "real.men.asked", "op": "eq", "value": 2691 },
+      { "path": "real.men.admitted", "op": "eq", "value": 1198 },
+      { "path": "real.women.asked", "op": "eq", "value": 1835 },
+      { "path": "real.women.admitted", "op": "eq", "value": 557 },
+      { "path": "men.all", "op": "eq", "value": 45 },
+      { "path": "women.all", "op": "eq", "value": 30 }
+    ] },
+    { "rule": "分开看，六个系里只有 C、E 是男生录取率高", "cases": [
+      { "path": "depts.0.women", "op": "gt", "than": "depts.0.men" },
+      { "path": "depts.1.women", "op": "gt", "than": "depts.1.men" },
+      { "path": "depts.2.men", "op": "gt", "than": "depts.2.women" },
+      { "path": "depts.3.women", "op": "gt", "than": "depts.3.men" },
+      { "path": "depts.4.men", "op": "gt", "than": "depts.4.women" },
+      { "path": "depts.5.women", "op": "gt", "than": "depts.5.men" },
+      { "path": "menAhead", "op": "eq", "value": 2 }
+    ] },
+    { "rule": "好进、难进两堆里，女生的录取率都不比男生低", "cases": [
+      { "path": "real.women.easyRate", "op": "gt", "than": "real.men.easyRate" },
+      { "path": "real.women.hardRate", "op": "gt", "than": "real.men.hardRate" }
+    ] },
+    { "rule": "女生也有 51 个报好进的，就录取 54 个；34 个时和男生打平", "cases": [
+      { "step": 6, "path": "women.all", "op": "eq", "value": 54 },
+      { "values": { "easy": 33 }, "path": "women.all", "op": "lt", "than": "men.all" },
+      { "values": { "easy": 34 }, "path": "women.all", "op": "eq", "than": "men.all" },
+      { "values": { "easy": 36 }, "path": "women.all", "op": "gt", "than": "men.all" }
+    ] },
+    { "rule": "报好进的系的女生越多，录取的女生越多", "cases": [
+      { "path": "women.exact", "op": "rises", "param": "easy" }
+    ] }
+  ]
+}

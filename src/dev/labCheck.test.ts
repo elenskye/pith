@@ -28,7 +28,7 @@ const withState = (canvas: string, more: string) => canvas.replace("return { dep
 const withSvg = (canvas: string, code: string) => canvas.replace('"</svg>"', `(${code}) + "</svg>"`);
 
 test("现有样例都过", () => {
-  for (const name of ["simpson-paradox", "bayes-update", "repeated-prisoner"]) {
+  for (const name of ["simpson-paradox", "bayes-update", "repeated-prisoner", "berkeley-1973"]) {
     const { spec, canvas } = sample(name);
     const { problems, notices, runs } = checkLab(spec, canvas);
     assert.deepEqual({ problems, notices }, { problems: [], notices: [] }, name);

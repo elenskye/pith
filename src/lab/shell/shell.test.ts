@@ -38,6 +38,16 @@ test("样例图上的字：不出画、不互相压着、没有一长串小数",
   const bayes = run("bayes-update");
   for (const prior of [0.01, 0.2, 0.5, 0.99]) for (const hit of [0, 0.05, 0.6, 1]) for (const alarm of [0, 0.05, 0.2, 1]) for (const step of [0, 1, 2, 3])
     look(bayes.draw(bayes.compute({ prior, hit, alarm }, step), view), `贝叶斯 ${prior} ${hit} ${alarm} 第 ${step} 步`);
+  const school = run("berkeley-1973");
+  let was = school.compute({ easy: 0, guess: "none" }).women;
+  for (let easy = 1; easy <= 100; easy++) {
+    const { women } = school.compute({ easy, guess: "none" });
+    assert.ok(women.all >= was.all && women.hardIn <= was.hardIn && women.easyIn >= was.easyIn && women.easyIn <= easy, `挪到 ${easy} 个时倒着变`);
+    was = women;
+  }
+  for (let step = 0; step < 8; step++) assert.match(school.draw(school.compute({ easy: 7, guess: "none" }), { ...view, step }), /class="lab-say"/, `第 ${step} 拍没有放话的地方`);
+  for (let easy = 0; easy <= 100; easy++) for (const guess of ["none", "0", "6"]) for (let step = 0; step < 8; step++)
+    look(school.draw(school.compute({ easy, guess }), { ...view, step }), `伯克利 ${easy} ${guess} 第 ${step} 拍`);
   const shop = run("repeated-prisoner");
   const plans = ["tft", "grim", "coop", "defect"];
   for (const me of plans) for (const you of plans) for (const noise of [0, 0.05, 0.2]) {
@@ -234,8 +244,8 @@ async function boot(t: TestContext, canvas: string, rounds: boolean, seed = 1, {
   };
 }
 
-test("三份样例在 Worker 的脚本里跑得起来", async (t) => {
-  for (const name of ["simpson-paradox", "bayes-update", "repeated-prisoner"]) {
+test("样例在 Worker 的脚本里跑得起来", async (t) => {
+  for (const name of ["simpson-paradox", "bayes-update", "repeated-prisoner", "berkeley-1973"]) {
     const { spec, canvas } = sample(name);
     const worker = await boot(t, canvas, spec.kind === "rounds", spec.seed);
     const frame = await worker.ask(defaults(spec.params), 0, spec.rounds?.default ?? 0);

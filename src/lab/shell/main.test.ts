@@ -32,6 +32,7 @@ class El {
   constructor(tag: string, bitmaps = true) { this.tag = tag; this.bitmaps = bitmaps; }
   classList = {
     add: (name: string) => void this.classes.add(name),
+    contains: (name: string) => this.classes.has(name),
     remove: (name: string) => void this.classes.delete(name),
     toggle: (name: string, on: boolean) => void (on ? this.classes.add(name) : this.classes.delete(name)),
   };
@@ -47,6 +48,7 @@ class El {
   get textContent(): string { return this.kids.map((k) => (typeof k === "string" ? k : k.textContent)).join(""); }
   set textContent(text: string) { this.kids = text ? [text] : []; }
   querySelectorAll() { return []; }
+  querySelector() { return null; }
   closest() { return null; }
   contains(other: unknown): boolean { return other === this || this.children.some((k) => k.contains(other)); }
   animate() { return { cancel() {} }; }
@@ -71,7 +73,7 @@ async function open(name: string, { bitmaps = true, still = { svg: "", under: ""
   const said: { type: string }[] = [];
   const workers: FakeWorker[] = [];
   const scripts: string[] = [];
-  const timers = new Map<number, { f: () => void; ms: number }>();
+  const timers = new Map<number, { f: () => void; ms: number; at: number }>();
   const heard = new Map<string, ((e: Happening) => void)[]>();
   const listen = (type: string, f: (e: Happening) => void) => void heard.set(type, [...(heard.get(type) ?? []), f]);
   const fire = (type: string, more: Partial<Happening> = {}) => { for (const f of heard.get(type) ?? []) f({ target: body, preventDefault() {}, ...more }); };
@@ -94,7 +96,7 @@ async function open(name: string, { bitmaps = true, still = { svg: "", under: ""
     getComputedStyle: () => ({ getPropertyValue: () => "#000" }),
     addEventListener: listen, performance: { now: () => clock },
     ResizeObserver: class { observe() {} }, Element: El, devicePixelRatio: 1, requestAnimationFrame: (f: (now: number) => void) => void beats.push(f),
-    setTimeout: (f: () => void, ms: number) => (timers.set(++n, { f, ms }), n), clearTimeout: (id: number) => void timers.delete(id),
+    setTimeout: (f: () => void, ms: number) => (timers.set(++n, { f, ms, at: clock }), n), clearTimeout: (id: number) => void timers.delete(id),
     Blob: class { constructor(parts: string[]) { scripts.push(parts[0]); } }, URL: { createObjectURL: () => "blob:", revokeObjectURL() {} }, TextEncoder,
     Worker: class extends FakeWorker { constructor() { super(); workers.push(this); answered = taken = 0; } },
     DOMParser: class { parseFromString() { return { getElementsByTagName: () => [], documentElement: { nodeType: 1, localName: "svg", namespaceURI: "http://www.w3.org/2000/svg", attributes: [{ localName: "viewBox", name: "viewBox", namespaceURI: null, value: "0 0 720 480" }], childNodes: [] } }; } },
@@ -138,6 +140,8 @@ async function open(name: string, { bitmaps = true, still = { svg: "", under: ""
     fail: () => reply({ error: "算不出" }),
     /** 等够三秒没回话 */
     late: () => { for (const [id, { f, ms }] of [...timers]) if (ms === 3000) { timers.delete(id); f(); } },
+    /** 讲解停一拍的表，到点的响。只认不是超时（3 秒）、又比放大回弹长的 */
+    ring: () => { for (const [id, { f, ms, at: when }] of [...timers]) if (ms !== 3000 && ms > 2000 && clock - when >= ms) { timers.delete(id); f(); } },
     key: (key: string) => fire("keydown", { key }),
     find: (title: string) => body.all().find((el) => el.title === title)!,
     has: (cls: string) => body.all().find((el) => el.attrs.get("class") === cls)!,
@@ -410,4 +414,78 @@ test("减弱动效、页面藏着、算得太慢：直接到终点", async () =>
   press(heavy, "全反过来");
   const asks = heavy.play(1500, 150).map((a) => a.values.aEasy);
   assert.ok(asks.length <= 3 && asks.at(-1) === 0, asks.join());
+});
+
+// ---- 讲解：按拍演 ----
+
+/** 过 `ms` 毫秒：到点的表先响（讲解停一拍用的），再一帧帧过 */
+function pass(at: At, ms: number) {
+  const asks: ReturnType<At["play"]> = [];
+  for (let left = ms; left > 0; left -= 100) {
+    at.ring();
+    asks.push(...at.play(100));
+  }
+  return asks;
+}
+const steps = (asks: { step: number }[]) => asks.map((a) => a.step).filter((s, i, all) => s !== all[i - 1]);
+
+test("讲解：不摆参数区，停在头一拍等人点；点了猜的就一拍一拍演到底，每拍停够读完", async () => {
+  const { at, intro } = await opened("berkeley-1973");
+  const { params, steps: beats = [] } = at.spec;
+  assert.equal(intro.length, 0);
+  assert.equal(at.body.all().filter((el) => /^param\b/.test(el.attrs.get("class") ?? "")).length, 0);
+  assert.equal(at.has("drawer"), undefined);
+  assert.equal(at.has("goal").hidden, true, "结论先不说");
+  assert.equal(pass(at, 20_000).length, 0, "不点不演");
+  at.find("播放").click();
+  const asks = pass(at, 80_000);
+  allowed(at, asks);
+  assert.deepEqual(steps(asks), beats.slice(1).map((_, i) => i + 1));
+  assert.equal(at.has("goal").hidden, false);
+  assert.equal(at.find("重放").disabled, false);
+  // 挪了女生的那一拍走档：一个个过去，最后正好是那一步写的
+  const moved = asks.filter((a) => a.step === 6).map((a) => a.values.easy as number);
+  assert.ok(moved.length > 20 && moved.at(-1) === 51, moved.join());
+  assert.deepEqual(asks.at(-1)!.values, defaults(params));
+  at.find("重放").click();
+  assert.deepEqual(steps(pass(at, 80_000)), beats.map((_, i) => i));
+});
+
+test("讲解：能暂停、接着演；自己翻就不再往下演；空格也管", async () => {
+  const { at } = await opened("berkeley-1973");
+  at.key(" ");
+  assert.deepEqual(steps(pass(at, 1000)), [1]);
+  at.find("暂停").click();
+  assert.equal(pass(at, 20_000).length, 0);
+  at.key(" ");
+  assert.deepEqual(steps(pass(at, 12_000)), [2]);
+  at.find("上一步").click();
+  assert.deepEqual(steps(pass(at, 20_000)), [1]);
+  assert.ok(at.find("播放"));
+  at.page.document.hidden = true;
+});
+
+test("讲解：减弱动效时不演，没有播放钮，一拍一拍走，每拍一帧到位", async () => {
+  const { at } = await opened("berkeley-1973", { reduce: true });
+  assert.equal(at.find("播放").hidden, true);
+  for (let i = 1; i < at.spec.steps!.length; i++) {
+    at.find("下一步").click();
+    assert.deepEqual(pass(at, 9000).map((a) => a.step), [i]);
+  }
+  assert.equal(at.has("goal").hidden, false);
+});
+
+test("讲解：Worker 起不来，结论和每一拍的话都列出来", async () => {
+  const at = await open("berkeley-1973");
+  at.now().onerror!({ message: "不行", preventDefault() {} });
+  assert.equal(at.has("goal").hidden, false);
+  assert.equal(at.has("lines").children.length, at.spec.steps!.length);
+  at.key("ArrowRight");
+  assert.equal(at.has("goal").hidden, false, "按了键也不收");
+});
+
+test("讲解只认画布里的记号：旧的分步型照旧有参数区、没有播放钮", async () => {
+  const { at } = await opened("bayes-update");
+  assert.equal(at.find("播放"), undefined);
+  assert.ok(at.has("param"));
 });

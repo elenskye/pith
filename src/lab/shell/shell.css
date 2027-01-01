@@ -59,6 +59,32 @@ button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 .fault { position: absolute; left: 50%; bottom: var(--space-4); transform: translateX(-50%); padding: var(--space-1) var(--space-3); border-radius: var(--radius-pill); background: var(--color-tint); color: var(--color-second); white-space: nowrap; }
 .fault:empty { display: none; }
 
+/* ---------- 讲解（画布里有 lab-say 的分步型） ---------- */
+/* 话放在画布留的那块地方，贴着图 */
+.say { position: absolute; display: grid; align-content: center; pointer-events: none; font: 500 var(--text-body)/var(--leading-item) var(--font-serif); color: var(--color-text); text-wrap: pretty; }
+.say > span { animation: rise .4s cubic-bezier(.23, 1, .32, 1); }
+.over .lab-say { visibility: hidden; }
+.is-tale .frame { container-type: inline-size; }
+@container (min-width: 620px) { .say { font-size: var(--text-head); } }
+@container (min-width: 780px) { .say { font-size: var(--text-lead); } }
+/* 图和它下面那排按钮一起居中 */
+.is-tale .stage { align-content: center; gap: var(--space-3); }
+.is-tale .frame { width: min(100cqw, (100cqh - var(--space-7) - var(--space-3)) * 1.5); }
+.reel { width: 100%; max-width: 720px; }
+.reel .count { min-width: 3em; text-align: right; }
+.beats { flex: 1; display: flex; gap: var(--space-1); margin-inline: var(--space-2); }
+.beats > i { flex: 1; height: 3px; border-radius: var(--radius-pill); background: linear-gradient(var(--color-accent), var(--color-accent)) 0 / 0 100% no-repeat var(--color-line-2); }
+.beats > .is-past { background-size: 100% 100%; }
+.is-playing .is-now { animation: fill 5s linear forwards; }
+@keyframes fill { to { background-size: 100% 100%; } }
+.lede { display: flex; flex-direction: column; gap: var(--space-5); padding: var(--bar) var(--space-4) 0; }
+/* 题目在标点那里折行 */
+.is-tale h1 { word-break: keep-all; overflow-wrap: anywhere; }
+.is-tale .head > .tool:not(.is-wanted) { display: none; }
+.is-tale .goal { margin-top: 0; font-size: var(--text-head); color: var(--color-text); animation: rise .6s cubic-bezier(.23, 1, .32, 1); }
+.lines { display: flex; flex-direction: column; gap: var(--space-2); font: 400 var(--text-item)/var(--leading-item) var(--font-serif); color: var(--color-text); }
+.lines:empty { display: none; }
+
 /* ---------- 右栏 ---------- */
 .side { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; padding: var(--bar) var(--space-6) var(--space-6) var(--space-4); overflow-y: auto; overscroll-behavior: contain; }
 .is-alone .side { padding-top: var(--space-6); }
@@ -125,7 +151,7 @@ label.param--line::after { content: ""; position: absolute; inset: min(0px, (100
 .basis blockquote { margin-top: var(--space-2); padding-left: var(--space-3); border-left: 2px solid var(--color-line-2); font-family: var(--font-serif); }
 
 /* Worker 起不来：图是存下的那张，调不动的就不摆 */
-.is-still :is(.head > .tool, .dials, .machine, .guide .row, .hint, .drawer) { display: none; }
+.is-still :is(.head > .tool, .dials, .machine, .guide .row, .hint, .drawer, .reel, .say) { display: none; }
 
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 
@@ -161,6 +187,9 @@ label.param--line::after { content: ""; position: absolute; inset: min(0px, (100
   .guide { margin-top: calc(var(--space-3) * -1); padding-block: 0; border-block: 0; }
   .basis { font-size: var(--text-ui); }
   .side, .is-alone .side { flex: 1; padding: var(--space-5) var(--space-4) var(--space-6); overflow: visible; }
+  .lede { padding-top: var(--top); }
+  .is-tale .stage, .is-tale.is-alone .stage { display: grid; padding-top: var(--space-4); }
+  .is-tale .frame { width: 100%; }
 }
 
 /* ---------- 抽屉（drawer.ts） ---------- */

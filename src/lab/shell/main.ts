@@ -9,7 +9,7 @@ import { Drawer } from "./drawer";
 import { Engine, WIDTH } from "./engine";
 import { Stage } from "./stage";
 import { still } from "./still";
-import { frameAt, isNext, roundAt, sweep, walk, type Path } from "./motion";
+import { dwell, frameAt, isNext, roundAt, sweep, TELLING, walk, type Path } from "./motion";
 import { acceptAll, defaults, isAt, sameValues, type Scalar, type Shot, type Spec, type Values } from "./values";
 import type { ShellData } from "../document";
 
@@ -45,6 +45,8 @@ for (const { family, weight, file } of data.fonts) {
 // ---- 现在的样子 ----
 const { params, steps = [], presets = [] } = spec;
 const rounds = spec.kind === "rounds" ? spec.rounds! : null;
+/** 讲解：分步型的画布里留了放话的地方（`lab-say`）。一拍一拍自己演，话贴着图，不摆参数区，能动的都在图上。只认这几个字，不执行 */
+const tale = spec.kind === "steps" && /\blab-say\b/.test(canvas);
 const fresh = defaults(params);
 /** 站主调的（步骤盖住的不写进来） */
 let given: Values = { ...fresh };
@@ -77,11 +79,13 @@ const engine = new Engine(script, setup(), () => {
 }, {
   frame({ ask, round: at, svg, bitmap }) {
     try {
-      stage.draw(svg, bitmap, ask.step !== shown && !quiet());
+      if (tale) stage.caption = steps[ask.step].text;
+      stage.draw(svg, bitmap, ask.step !== shown && !quiet(), !quiet());
     } catch {
       return this.wrong("画不出");
     }
     shown = ask.step;
+    if (playing && !moving) hold();
     if (rounds) {
       round = at;
       if (engine.idle) aim = round;
@@ -105,6 +109,7 @@ const engine = new Engine(script, setup(), () => {
     else if (untouched) perform();
   },
   wrong(message) {
+    rest();
     greeted = true;
     untouched = false;
     // 路上的一组算不出，不碍终点的事
@@ -117,6 +122,7 @@ const engine = new Engine(script, setup(), () => {
     tell({ type: "fault", message });
   },
   stuck(final) {
+    rest();
     untouched = false;
     if (moving) land();
     else if (hush()) paint();
@@ -128,11 +134,17 @@ const engine = new Engine(script, setup(), () => {
     tell({ type: "fault", message: "停不下来" });
   },
   dead(message) {
+    rest();
     untouched = running = false;
     moving = null;
     acting(false);
     broken = true;
     document.body.classList.add("is-still");
+    // 演不了，话都列出来
+    if (tale) {
+      lines.replaceChildren(...steps.map((s) => h("p", {}, s.text)));
+      goal.hidden = false;
+    }
     // 起不来的浏览器里只有导出时存下的那张
     try {
       if (data.still.svg) stage.show(data.still);
@@ -183,7 +195,7 @@ function land() {
 function changed(far = false) {
   untouched = false;
   hush();
-  const path = far && settled && !quiet() ? walk(params, drawn, values()) : null;
+  const path = far && settled && !quiet() ? walk(params, drawn, values(), tale ? TELLING : undefined) : null;
   moving = path && { ...path, since: 0 };
   drawn = path ? path.frames[0] : values();
   paint();
@@ -284,13 +296,20 @@ function pace(now: number) {
 }
 
 function set(id: string, value: Scalar, held = false) {
-  if (broken || covered(id) || given[id] === value) return;
+  if (broken || covered(id)) return;
+  // 开演前点了图上的一处：选好了，接着演；和上回选的一样也算
+  if (tale && step === 0 && !held) {
+    given = { ...given, [id]: value };
+    return begin();
+  }
+  if (given[id] === value) return;
   const near = isNext(params.find((p) => p.id === id)!, given[id], value);
   given = { ...given, [id]: value };
   changed(!held && !near);
 }
 
 function reset() {
+  rest();
   // 停在算不动的那组上的，路上还会撞见它
   const far = !broken;
   hush();
@@ -305,12 +324,70 @@ function reset() {
   ask();
 }
 
+/** 自己翻的：不再接着演 */
+function turnTo(to: number) {
+  rest();
+  paint();
+  go(to);
+}
+
 function go(to: number) {
   if (broken || to < 0 || to >= steps.length || to === step) return;
   step = to;
   hints = 0;
   changed(true);
 }
+
+// ---- 讲解：按拍演 ----
+let playing = false;
+/** 这一拍停够了就翻；头一拍（重放时）也停 */
+let waiting: ReturnType<typeof setTimeout> | undefined;
+/** 正停着计时的是第几拍，没在计时是 −1 */
+let held = -1;
+function unhold() {
+  clearTimeout(waiting);
+  held = -1;
+}
+function hold() {
+  // 同一拍重画（换颜色）不重新计时
+  if (held === step) return;
+  if (step >= steps.length - 1) return void rest();
+  const ms = dwell(steps[step].text);
+  held = step;
+  beats[step].style.animationDuration = `${ms}ms`;
+  paintReel();
+  waiting = setTimeout(() => {
+    unhold();
+    go(step + 1);
+  }, ms);
+}
+/** 停下，停在这一拍 */
+function rest() {
+  unhold();
+  playing = false;
+  if (tale) paintReel();
+}
+/** 从头一拍往下演；减弱动效时只翻一拍，往后自己翻 */
+function begin() {
+  unhold();
+  playing = !calm.matches;
+  go(step + 1);
+}
+function toggle() {
+  if (broken || calm.matches) return;
+  if (playing) return rest();
+  if (step === 0) return begin();
+  playing = true;
+  if (step < steps.length - 1) return hold();
+  // 重放：猜的留着，挪过的放回去
+  given = { ...given, ...Object.fromEntries(params.filter((p) => "min" in p).map((p) => [p.id, p.default])) };
+  go(0);
+}
+document.addEventListener("visibilitychange", () => document.hidden && playing && rest());
+calm.addEventListener("change", () => {
+  rest();
+  paint();
+});
 
 // ---- 推演 ----
 const beat = rounds ? Math.min(400, Math.max(33, 6000 / rounds.default)) : 0;
@@ -343,7 +420,8 @@ function once() {
 const stage = new Stage(spec.title, params, {
   set,
   read: (id) => ({ value: drawn[id], goal: values()[id], locked: broken || covered(id) }),
-  tap: () => drawer.set(false),
+  // 讲解：点图暂停、接着演；没开演的点选项才开，演完的不重来
+  tap: () => tale ? step > 0 && step < steps.length - 1 && toggle() : drawer.set(false),
   // 位图要照新的大小重画
   zoomed: () => stage.painted && !running && want(),
 });
@@ -378,6 +456,7 @@ function shelve(list: unknown) {
 }
 function recall(shot: Shot) {
   if (broken) return;
+  rest();
   hush();
   running = false;
   given = { ...shot.values };
@@ -394,26 +473,44 @@ const again = iconButton("reset", "重置", reset);
 const words = h("p", { class: "step-text", "aria-live": "polite" });
 const told = h("ol", { class: "hints" });
 const count = h("span", { class: "num count" });
-const back = iconButton("back", "上一步", () => go(step - 1));
-const next = iconButton("next", "下一步", () => go(step + 1));
+const back = iconButton("back", "上一步", () => turnTo(step - 1));
+const next = iconButton("next", "下一步", () => turnTo(step + 1));
 const hint = h("button", { type: "button", class: "hint", click: () => { hints++; paint(); } }, icon("hint"), h("span", {}, "提示"), h("span", { class: "num" }));
 const turns = h("div", { class: "row" }, back, count, next);
 const guide = steps.length > 0 && h("section", { class: "guide" });
 
-const play = h("button", { type: "button", class: "tool tool--main", click: run });
+const play = h("button", { type: "button", class: "tool tool--main", click: () => tale ? toggle() : run() });
 const oneMore = iconButton("once", "走一轮", once);
 const turn = h("span", { class: "num count" });
 const track = h("i");
 const machine = rounds && h("section", { class: "machine" }, h("div", { class: "row" }, play, oneMore, turn), h("div", { class: "track", "aria-hidden": "true" }, track));
 
+function label(name: string, drawn: "pause" | "play" | "reset") {
+  if (play.title === name) return;
+  play.replaceChildren(icon(drawn));
+  play.title = name;
+  play.setAttribute("aria-label", name);
+}
+
+/** 每拍一小段，演到哪一段就满到哪 */
+const beats = tale ? steps.map(() => h("i")) : [];
+const reel = h("div", { class: "reel" });
+const lines = h("div", { class: "lines" });
+function paintReel() {
+  const end = step === steps.length - 1;
+  if (playing) label("暂停", "pause");
+  else if (end) label("重放", "reset");
+  else label("播放", "play");
+  play.disabled = broken;
+  play.hidden = calm.matches;
+  reel.classList.toggle("is-playing", playing);
+  beats.forEach((el, i) => el.setAttribute("class", i < step || (i === step && !playing) ? "is-past" : i === held ? "is-now" : ""));
+  goal.hidden = !end && !document.body.classList.contains("is-still");
+}
+
 function paintRounds() {
   if (!rounds) return;
-  const name = running ? "暂停" : "运行";
-  if (play.title !== name) {
-    play.replaceChildren(icon(running ? "pause" : "play"));
-    play.title = name;
-    play.setAttribute("aria-label", name);
-  }
+  label(running ? "暂停" : "运行", running ? "pause" : "play");
   play.disabled = broken || (!running && round >= rounds.max);
   oneMore.disabled = broken || round >= rounds.max;
   turn.textContent = `${round} / ${rounds.max}`;
@@ -445,6 +542,7 @@ function paint() {
     (hint.lastChild as HTMLElement).textContent = `${hints} / ${all.length}`;
     stage.focus(at.marks ?? []);
   }
+  if (tale) paintReel();
   stage.sync();
   paintRounds();
 }
@@ -454,23 +552,40 @@ const from = (kind: string) => spec.assumptions.filter((a) => a.from === kind).m
 const source = from("source");
 const simplified = from("simplified");
 
+const goal = h("p", { class: "goal" }, spec.goal);
 const intro = [
   h("div", { class: "head" }, h("h1", {}, spec.title), again),
   ...(spec.scene ? [h("p", { class: "scene" }, spec.scene)] : []),
-  h("p", { class: "goal" }, spec.goal),
+  goal,
 ];
 const basis = h("section", { class: "basis" },
   (source.length > 0 || quotes.length > 0) && h("div", {}, h("h2", {}, "依据"), h("ul", {}, ...source), ...quotes.map((q) => h("blockquote", {}, q))),
-  simplified.length > 0 && h("div", {}, h("h2", {}, "简化"), h("ul", {}, ...simplified)));
+  simplified.length > 0 && h("div", {}, h("h2", {}, tale && !source.length ? "出处和简化" : "简化"), h("ul", {}, ...simplified)));
 const box = h("section", { class: "dials" });
 const side = h("aside", { class: "side" });
 const drawer = new Drawer(() => scrollTo({ top: 0, behavior: calm.matches ? "auto" : "smooth" }));
-document.body.append(h("main", { class: "stage" }, stage.el), side);
+const lede = h("header", { class: "lede" });
+if (tale) {
+  document.body.classList.add("is-tale");
+  reel.append(h("div", { class: "row" }, back, play, next, h("div", { class: "beats", "aria-hidden": "true" }, ...beats), count));
+}
+document.body.append(...(tale ? [lede] : []), h("main", { class: "stage" }, stage.el, ...(tale ? [reel] : [])), side);
 document.body.classList.toggle("is-alone", !session);
 
 /** 窄的（手机竖着、小窗口）参数收进抽屉，字顺着滚；别的都在右栏。同一批元素挪来挪去，样子由 shell.css 同一个条件管 */
 const narrow = matchMedia("(max-width: 559px), (max-width: 760px) and (min-height: 501px)");
 function arrange() {
+  if (tale) {
+    // 没有参数区。窄的题目和场景在图上面：先知道问什么，再看图
+    const [head, ...rest] = intro;
+    const top = [head, ...rest.filter((el) => el !== goal)];
+    lede.hidden = !narrow.matches;
+    (narrow.matches ? lede : side).replaceChildren(...top);
+    const below = [goal, lines, shelf, basis];
+    if (narrow.matches) side.replaceChildren(...below);
+    else side.append(...below);
+    return;
+  }
   const rows = dials.map((d) => d.el);
   const all = [shelf, ...rows];
   drawer.el.remove();
@@ -511,7 +626,9 @@ if (session) {
       const found = shots.find((s) => s.shot.note === said.note);
       if (found) recall(found.shot);
     } else if (said.type === "still") {
-      const ask = { values: { ...fresh, ...steps[0]?.values }, given: fresh, step: 0, round: rounds?.default ?? 0 };
+      // 讲解的放最后一拍：图上是结果，正好配结论
+      const at = tale ? steps.length - 1 : 0;
+      const ask = { values: { ...fresh, ...steps[at]?.values }, given: fresh, step: at, round: rounds?.default ?? 0 };
       still(script, setup(), ask).then((image) => tell({ type: "still", id: said.id, ...image }));
     }
   });
@@ -525,9 +642,10 @@ new ResizeObserver(() => {
 addEventListener("keydown", (e) => {
   if (e.key === "Escape" && drawer.open) return drawer.set(false);
   if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element).closest?.("input, select, button")) return;
-  if (e.key === "ArrowRight" && steps.length) go(step + 1);
-  else if (e.key === "ArrowLeft" && steps.length) go(step - 1);
+  if (e.key === "ArrowRight" && steps.length) turnTo(step + 1);
+  else if (e.key === "ArrowLeft" && steps.length) turnTo(step - 1);
   else if (e.key === " " && rounds) run();
+  else if (e.key === " " && tale && !(e.target as Element).closest?.("[role=slider]")) toggle();
   else return;
   e.preventDefault();
 });

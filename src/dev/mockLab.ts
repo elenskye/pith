@@ -3,6 +3,8 @@
 import type { LabDoc, LabInfo, LabKind } from "@/shared/ipc";
 import simpsonSpec from "@/lab/samples/simpson-paradox/spec.json?raw";
 import simpsonCanvas from "@/lab/samples/simpson-paradox/canvas.js?raw";
+import berkeleySpec from "@/lab/samples/berkeley-1973/spec.json?raw";
+import berkeleyCanvas from "@/lab/samples/berkeley-1973/canvas.js?raw";
 import bayesSpec from "@/lab/samples/bayes-update/spec.json?raw";
 import bayesCanvas from "@/lab/samples/bayes-update/canvas.js?raw";
 import prisonerSpec from "@/lab/samples/repeated-prisoner/spec.json?raw";
@@ -23,10 +25,10 @@ function passed(minutes: number, spec: string, canvas: string): MockLab {
 const idOf = (spec: string | null): string => (spec && (JSON.parse(spec) as { id?: string }).id) || "";
 
 const withId = (spec: string, id: string) => JSON.stringify({ ...JSON.parse(spec), id });
-export const SIMPSON = "w-20261220-0001";
+export const BERKELEY = "w-20261220-0001";
 
 const labs = new Map<string, MockLab>([
-  ["Simpson Paradox", passed(1, withId(simpsonSpec, SIMPSON), simpsonCanvas)],
+  ["Berkeley 1973", passed(1, withId(berkeleySpec, BERKELEY), berkeleyCanvas)],
   ["Bayes Update", passed(90, withId(bayesSpec, "w-20261220-0002"), bayesCanvas)],
   ["Repeated Prisoner", passed(60 * 26, withId(prisonerSpec, "w-20261220-0003"), prisonerCanvas)],
   ["Runaway", passed(60 * 50, runawaySpec, runawayCanvas)],

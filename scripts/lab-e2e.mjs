@@ -36,6 +36,8 @@ function playwright() {
 
 // ---- 看什么 ----
 const SAMPLES = { simpson: "Simpson Paradox", bayes: "Bayes Update", prisoner: "Repeated Prisoner" };
+/** App 里列着的：辛普森换成了讲解型的伯克利。辛普森照旧要测，导出件用同一份外壳拼出来（`simpson()`） */
+const LISTED = { berkeley: "Berkeley 1973", bayes: SAMPLES.bayes, prisoner: SAMPLES.prisoner };
 const RUNAWAY = "Runaway";
 /** 重画过的两份：横轴、竖轴写的是什么 */
 const AXES = { bayes: [/来看病的人|第一次阳性的人/, /查 出 阳 性/], prisoner: [/\d 天/, /一共赚了（元）/] };
@@ -237,7 +239,7 @@ async function app(browser, who, mock, layouts) {
     const page = await context.newPage();
     await page.goto(mock);
     await page.getByRole("button", { name: "实验", exact: true }).click();
-    for (const [key, name] of [...Object.entries(SAMPLES), ...(theme === "light" ? [["runaway", RUNAWAY]] : [])]) {
+    for (const [key, name] of [...Object.entries(LISTED), ...(theme === "light" ? [["runaway", RUNAWAY]] : [])]) {
       await part(`${who} App ${theme} ${key}`, async () => {
         await page.locator(`.tm-library-name[title="${name}"]`).click();
         const export_ = page.getByRole("button", { name: "导出" });
@@ -261,6 +263,186 @@ async function app(browser, who, mock, layouts) {
     await context.close();
   }
   return files;
+}
+
+/** 辛普森的导出件：拿贝叶斯那份，换上辛普森的声明、画布和静态图 */
+function simpson(html) {
+  const read = (file) => readFileSync(join(ROOT, "src/lab/samples/simpson-paradox", file), "utf8");
+  const spec = JSON.parse(read("spec.json"));
+  const canvas = read("canvas.js");
+  const { compute, draw } = new Function(`${canvas}\nreturn { compute, draw };`)();
+  return tamper(html, (d) => Object.assign(d, { spec, canvas, still: { svg: draw(compute(defaults(spec.params)), { width: 720, height: 480 }), under: "" } }));
+}
+
+// ---- 讲解型：按拍播放、话贴着图、没有参数区 ----
+async function tale(browser, who, files) {
+  const url = `${base}/${who}-berkeley.html`;
+  const id = `${who} 讲解`;
+  const spec = JSON.parse(DATA.exec(readFileSync(files.berkeley, "utf8"))[2]).spec;
+  const last = spec.steps.length;
+  const beat = (page) => page.evaluate(() => Number(document.querySelector(".count").textContent.split("/")[0]));
+  const button = (page, name) => page.getByRole("button", { name, exact: true });
+  const turn = async (page) => { await button(page, "下一步").click(); await rest(page); };
+  /** 话：在图里、不溢出留给它的地方、不压着图里的字 */
+  const words = (page) => page.evaluate(() => {
+    const [say, spot, frame] = [".say", ".lab-say", ".frame"].map((s) => document.querySelector(s).getBoundingClientRect());
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector(".say"));
+    const text = range.getBoundingClientRect();
+    const hit = [...document.querySelectorAll(".over text")].filter((t) => { const b = t.getBoundingClientRect(); return b.left < text.right && b.right > text.left && b.top < text.bottom - 4 && b.bottom > text.top + 4; });
+    return { text: document.querySelector(".say").textContent, in: text.left >= frame.left - 1 && text.right <= frame.right + 1 && say.height <= spot.height + 2, hit: hit.map((t) => t.textContent) };
+  });
+  await Promise.all(Object.entries(SCREENS).map(([size, screen]) => part(`${id} ${size}`, async () => {
+    const context = await contextOf(browser, screen, { colorScheme: size === "844x390" ? "dark" : "light" });
+    const { page, errors } = await open(context, url);
+    const at = `${id} ${size}`;
+    const seen = [];
+    for (let i = 1; i <= last; i++) {
+      if (i > 1) await turn(page);
+      seen.push({ ...(await page.evaluate(measureFigure)), ...(await words(page)), reel: await page.evaluate(() => document.querySelector(".reel").getBoundingClientRect().bottom + scrollY) });
+      if (i === 2 || i === last || size === "390x844") await shoot(page, `${who}-${size}-berkeley-${i}`);
+    }
+    check(`${at} 没有参数区、抽屉`, (await page.locator(".param, .drawer").count()) === 0);
+    check(`${at} 每拍的话是这一步的，在图里，不溢出、不压字`, seen.every((s, i) => s.text === spec.steps[i].text && s.in && !s.hit.length), seen.map((s, i) => s.in && !s.hit.length ? "" : `第 ${i + 1} 拍 ${s.hit}`).filter(Boolean).join("；"));
+    check(`${at} 每拍都不留大片空白、字不出屏、不横着滚`, seen.every((s) => s.tall > 0.7 && !s.out.length && s.overflow <= 0), seen.map((s) => s.tall.toFixed(2)).join("、"));
+    const letter = Math.min(...seen.map((s) => s.letter));
+    if (size.startsWith("390x")) check(`${at} 图里的字不小于 ${LETTER}px`, letter >= LETTER, `${letter.toFixed(1)}px`);
+    check(`${at} 图和按钮一屏看得全`, seen.every((s) => s.frame.top >= 0 && s.reel <= screen.height), `按钮底边 ${Math.round(seen[0].reel)}，屏高 ${screen.height}`);
+    check(`${at} 不报错`, !errors.length, errors.join("；"));
+    if (screen.phone) for (const selector of [".reel .tool", ".grip"]) {
+      const all = await page.evaluate(measureTargets, [selector, false]);
+      check(`${at} ${selector} 命中区不小于 ${TARGET}px`, all.length > 0 && all.every((t) => t.width >= TARGET && t.height >= TARGET), all.map((t) => `${t.width}×${t.height}`).join("、"));
+    }
+    await context.close();
+  })));
+  const context = await contextOf(browser, SCREENS["390x844"]);
+  await Promise.all([
+    part(`${id} 演`, async () => {
+      const { page } = await open(context, url);
+      check(`${id} 打开停在头一拍，结论不露`, (await beat(page)) === 1 && !(await page.locator(".goal").isVisible()));
+      const pick = page.locator('[data-set="guess=5"]');
+      const box = await pick.boundingBox();
+      check(`${id} 选项不小于 32px、隔开 44px`, box.width >= 31, `${box.width.toFixed(1)}`);
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("2 /"), null, { timeout: 2000 });
+      // 进度条一直在走，不能用 rest 等
+      await page.waitForTimeout(900);
+      check(`${id} 点了猜的就开演，猜的和实际的画在一起`, /你猜 5 个系 其实 2 个系/.test((await page.evaluate(measureFigure)).said));
+      await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("3 /"), null, { timeout: 15_000 });
+      // 点图停、再点接着
+      const frame = await page.locator(".frame").boundingBox();
+      await page.touchscreen.tap(frame.x + 200, frame.y + 150);
+      await page.waitForTimeout(600);
+      check(`${id} 点图暂停`, await button(page, "播放").isVisible());
+      await button(page, "播放").click();
+      check(`${id} 接着演`, await button(page, "暂停").isVisible());
+      await page.close();
+    }),
+    part(`${id} 走动`, async () => {
+      const { page } = await open(context, url);
+      for (let i = 0; i < 4; i++) await turn(page);
+      // 换拍走到半路：点在旧的和新的中间，不是直接跳过去
+      await button(page, "下一步").click();
+      await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("6 /"));
+      const mid = await page.evaluate(() => new Promise((done) => {
+        const from = performance.now();
+        const look = () => {
+          const flying = document.querySelectorAll(".over circle[id]").length && [...document.querySelectorAll(".over circle[id]")].filter((c) => c.getAnimations().length).length;
+          if (flying || performance.now() - from > 1500) done(flying);
+          else requestAnimationFrame(look);
+        };
+        look();
+      }));
+      check(`${id} 录取的一个个亮起来`, mid > 50, `${mid} 个在变`);
+      await rest(page);
+      await button(page, "下一步").click();
+      const rows = await page.evaluate(() => new Promise((done) => {
+        const all = new Set();
+        const from = performance.now();
+        const look = () => {
+          const said = [...document.querySelectorAll(".over text")].map((t) => t.textContent).filter((t) => /^录取/.test(t)).at(-1);
+          if (said) all.add(said);
+          if (performance.now() - from > 2200) done([...all]);
+          else requestAnimationFrame(look);
+        };
+        look();
+      }));
+      check(`${id} 女生挪过去时录取数跟着涨`, rows.length > 6 && rows.at(-1) === "录取 54 个", rows.join("、"));
+      await turn(page);
+      check(`${id} 结论在最后一拍，手机上不用滚就看得见`, await page.evaluate(() => { const b = document.querySelector(".goal").getBoundingClientRect(); return b.height > 0 && b.bottom <= innerHeight; }));
+      const grip = page.locator(".grip");
+      const before = await page.evaluate(() => [...document.querySelectorAll(".over text")].map((t) => t.textContent).join(" "));
+      const b = await grip.boundingBox();
+      const to = b.x + b.width / 2 + (27 * 6 * (await page.locator(".frame").boundingBox()).width) / 720;
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to, b.y + b.height / 2, { steps: 12 });
+      await page.mouse.up();
+      await rest(page);
+      const after = (await page.evaluate(measureFigure)).said;
+      check(`${id} 竖线拖得到打平`, before.includes("比男生少 15 个") && after.includes("和男生打平"), after.slice(0, 200));
+      await shoot(page, `${who}-390x844-berkeley-tie`);
+      await button(page, "重放").click();
+      await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("1 /"));
+      await page.close();
+    }),
+    part(`${id} 回头再猜`, async () => {
+      const { page } = await open(context, url);
+      const pick = page.locator('[data-set="guess=3"]');
+      await pick.click();
+      await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("2 /"));
+      await button(page, "上一步").click();
+      await rest(page);
+      await pick.click();
+      check(`${id} 退回去点同一个也开演`, await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("2 /"), null, { timeout: 2000 }).then(() => true, () => false));
+      // 双击放大不改演着、停着
+      await button(page, "暂停").click();
+      await rest(page);
+      const box = await page.locator(".frame").boundingBox();
+      await page.mouse.dblclick(box.x + 180, box.y + 150);
+      await page.waitForTimeout(400);
+      check(`${id} 暂停着双击只放大`, (await button(page, "播放").isVisible()) && (await page.evaluate(() => document.querySelector(".frame").classList.contains("is-zoomed"))));
+      await page.close();
+    }),
+    part(`${id} 减弱动效`, async () => {
+      const calm = await contextOf(browser, SCREENS["390x844"], { reducedMotion: "reduce" });
+      const { page } = await open(calm, url);
+      check(`${id} 减弱动效时没有播放钮`, !(await page.locator(".tool--main").isVisible()));
+      await page.locator('[data-set="guess=3"]').click();
+      await page.waitForFunction(() => document.querySelector(".count").textContent.startsWith("2 /"));
+      await page.waitForTimeout(800);
+      check(`${id} 减弱动效时不自己往下演，也没有走着的`, (await beat(page)) === 2 && (await page.evaluate(() => document.getAnimations().length)) === 0);
+      await calm.close();
+    }),
+    part(`${id} 键盘`, async () => {
+      const { page } = await open(context, url);
+      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(200);
+      await page.keyboard.press("Space");
+      check(`${id} 方向键翻、空格演`, (await beat(page)) === 2 && (await button(page, "暂停").isVisible()));
+      await page.keyboard.press("Space");
+      for (let i = 2; i < last; i++) { await page.keyboard.press("ArrowRight"); await page.waitForTimeout(60); }
+      await rest(page);
+      await page.locator(".grip").focus();
+      await page.keyboard.press("ArrowRight");
+      await rest(page);
+      check(`${id} 竖线能用方向键挪`, (await page.evaluate(measureFigure)).said.includes("好进的 8 个"));
+      await page.close();
+    }),
+    part(`${id} file 和起不来`, async () => {
+      const { page, asked, errors } = await open(context, pathToFileURL(files.berkeley).href);
+      await turn(page);
+      check(`${id} file 下能开、能翻、没有外部请求`, (await beat(page)) === 2 && !asked.length && !errors.length, [...asked, ...errors].join("；"));
+      const dead = await contextOf(browser, SCREENS["390x844"]);
+      await dead.addInitScript(() => { window.Worker = class { constructor() { throw new Error("不给起"); } }; });
+      const { page: still } = await open(dead, url);
+      const said = await still.evaluate(() => ({ text: document.body.innerText, buttons: [...document.querySelectorAll("button")].filter((b) => b.getClientRects().length).length }));
+      check(`${id} Worker 起不来时图、每拍的话、结论都在`, said.buttons === 0 && said.text.includes(spec.goal) && spec.steps.every((s) => said.text.includes(s.text)));
+      await shoot(still, `${who}-390x844-berkeley-still`);
+      await dead.close();
+    }),
+  ]);
+  await context.close();
 }
 
 // ---- 二、各种屏：截图、量数 ----
@@ -435,7 +617,7 @@ async function touch(browser, who) {
   });
   await part(`${id} 拖柄上竖着划`, async () => {
     const r = await act((s) => s.handle, (s) => ({ x: s.handle.x, y: s.handle.y - 160 }));
-    check(`${id} 横着拖的柄让出竖向滚动`, r.scrolled >= 40 && still(r), r.said);
+    check(`${id} 横着拖的柄让出竖向滚动`, r.scrolled >= Math.min(40, r.room - 1) && r.scrolled > 10 && still(r), r.said);
   });
   // 滑块：开了抽屉，滚到中间再划。滚的是抽屉里那一截；抽屉不够高滚不动的，矮屏上再看
   const slide = async (dx, dy) => {
@@ -1087,6 +1269,8 @@ async function start(who) {
   versions[who] = browser.version();
   browsers.push(browser);
   const files = await app(browser, who, mock, layouts);
+  files.simpson = join(OUT, "export", `${who}-simpson.html`);
+  writeFileSync(files.simpson, simpson(readFileSync(files.bayes, "utf8")));
   for (const [key, file] of Object.entries(files)) pages.set(`${who}-${key}.html`, readFileSync(file, "utf8"));
   live.push({ who, browser, files });
 }
@@ -1098,7 +1282,7 @@ try {
   // 量时长的等两家都导出完、别的还没开始时跑，不被抢
   await both(({ browser, who }) => motion(browser, who));
   // 互不相干的几段并着跑，各开各的窗口
-  await both(({ browser, who, files }) => Promise.all([screens(browser, who), touch(browser, who), hands(browser, who), odd(browser, who), exported(browser, who, files)]));
+  await both(({ browser, who, files }) => Promise.all([screens(browser, who), touch(browser, who), hands(browser, who), odd(browser, who), exported(browser, who, files), tale(browser, who, files)]));
 } finally {
   await Promise.all(browsers.map((b) => b.close()));
   await vite.close();

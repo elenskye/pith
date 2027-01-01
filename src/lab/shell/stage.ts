@@ -2,6 +2,7 @@
 // SVG 每帧全换新，触摸抓在换掉的元素上会被浏览器当场收走，所以抓手单独一层：不重建，每帧只挪到画着的柄上。
 import { h } from "./dom";
 import { rebuild } from "./svg";
+import { Flight } from "./flight";
 import { acceptText, nudge, snap, written, type Dial, type Param, type Scalar } from "./values";
 
 type Axis = "x" | "y";
@@ -44,7 +45,13 @@ export class Stage {
   /** 换步时上一帧留在底下 */
   private past = h("div", { class: "past", "aria-hidden": "true" });
   private hands = h("div", { class: "grips" });
-  private view = h("div", { class: "view" }, this.past, this.under, this.over, this.hands);
+  /** 讲解的那句话：放在画布画出的 `lab-say` 那块地方 */
+  private told = h("p", { class: "say", "aria-live": "polite", hidden: true });
+  private words = h("span");
+  private view = h("div", { class: "view" }, this.past, this.under, this.over, this.told, this.hands);
+  private flight = new Flight();
+  /** 这一拍的话，画下一帧时摆上去；没有的不是讲解 */
+  caption: string | null = null;
   private fault = h("p", { class: "fault", role: "status" });
   private marks: string[] = [];
   private grips = new Map<string, Grip>();
@@ -86,6 +93,8 @@ export class Stage {
     const now = { x: e.clientX, y: e.clientY, time: e.timeStamp };
     if (last && now.time - last.time < TWICE.ms && Math.hypot(now.x - last.x, now.y - last.y) < TWICE.px) {
       this.tapped = null;
+      // 头一下算过点（讲解里会停、会接着演），再算一次抵掉
+      this.hooks.tap();
       this.magnify(now.x, now.y);
     } else {
       this.tapped = now;
@@ -309,8 +318,8 @@ export class Stage {
 
   // ---- 画 ----
 
-  /** 画一帧；表外的东西整帧不要，抛出去。`turned`：换了步，新的淡进来 */
-  draw(svg: string, bitmap: ImageBitmap | null, turned = false) {
+  /** 画一帧；表外的东西整帧不要，抛出去。`turned`：换了步，新的淡进来；`lively`：讲解里同一个 id 的点走过去，不跳 */
+  draw(svg: string, bitmap: ImageBitmap | null, turned = false, lively = false) {
     let next: SVGSVGElement;
     // 新旧两帧叠着时，各自的 url(#…) 别指到对方身上
     const prefix = turned && !this.prefix ? "n-" : turned ? "" : this.prefix;
@@ -320,10 +329,21 @@ export class Stage {
       bitmap?.close();
       throw e;
     }
+    const before = this.prefix;
     this.prefix = prefix;
     next.setAttribute("focusable", "false");
-    if (turned) this.fade();
-    this.over.replaceChildren(next);
+    const tale = this.caption !== null;
+    if (tale) {
+      const was = this.over.querySelector("svg");
+      const land = this.flight.plan(was, next, turned, lively, [before.length, prefix.length]);
+      if (turned) this.fade(false);
+      this.over.replaceChildren(next);
+      land();
+      this.speak(next);
+    } else {
+      if (turned) this.fade();
+      this.over.replaceChildren(next);
+    }
     if (bitmap || this.painted) {
       if (bitmap) {
         this.under.width = bitmap.width;
@@ -339,7 +359,7 @@ export class Stage {
   }
 
   /** 旧的挪到底下，新的盖着它淡进来，盖住大半旧的才退：一样的地方不闪，不一样的字也不叠太久 */
-  private fade() {
+  private fade(whole = true) {
     const was = this.under;
     this.under = h("canvas", { class: "under", "aria-hidden": "true" });
     was.replaceWith(this.under);
@@ -348,7 +368,27 @@ export class Stage {
     const { duration, easing } = FADE;
     const out = this.past.animate([{ opacity: 1 }, { opacity: 0 }], { delay: duration / 4, duration: duration / 2, fill: "both" });
     out.onfinish = () => this.past.replaceChildren();
-    this.fading = [out, ...[this.under, this.over].map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing }))];
+    // 讲解的由 flight.ts 一个个淡进来：走着的点不淡
+    this.fading = [out, ...(whole ? [this.under, this.over] : []).map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing }))];
+  }
+
+  private speak(svg: SVGSVGElement) {
+    const { told } = this;
+    told.hidden = false;
+    if (this.words.textContent !== this.caption) {
+      // 换的是里面那一层：读屏认得出话变了，新的也重新淡进来
+      this.words = h("span", {}, this.caption);
+      told.replaceChildren(this.words);
+    }
+    // 哪一拍漏画了放话的地方，就还放在上一拍那里
+    const spot = svg.querySelector(".lab-say");
+    if (!spot) return;
+    const view = svg.viewBox.baseVal;
+    const at = (name: string) => Number(spot.getAttribute(name)) || 0;
+    told.style.left = `${((at("x") - view.x) / view.width) * 100}%`;
+    told.style.top = `${((at("y") - view.y) / view.height) * 100}%`;
+    told.style.width = `${(at("width") / view.width) * 100}%`;
+    told.style.minHeight = `${(at("height") / view.height) * 100}%`;
   }
 
   /** 存下的那张：位图是一张现成的 PNG，柄拖不动 */

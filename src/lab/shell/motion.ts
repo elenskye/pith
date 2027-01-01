@@ -7,6 +7,8 @@ export type Path = { ms: number; frames: Values[] };
 /** 走档 calm（≤ 0.6 秒），开场 expressive（≤ 1.4 秒）；都留出最后一帧算和画的工夫 */
 const WALK = { ms: 520, frames: 36 };
 export const OPENING = 1250;
+/** 讲解里换拍的走档是内容，不是过渡：走得慢到看得清一个个挪过去（expressive） */
+export const TELLING = { ms: 1300, frames: 80 };
 const SWEEP = 72;
 
 const isDial = (param: Param): param is Dial => "min" in param;
@@ -21,7 +23,7 @@ const swing = (t: number) => t * t * (3 - 2 * t);
 export const isNext = (param: Param, from: unknown, to: unknown) => isDial(param) && Math.abs(notches(param, from as number, to as number)) === 1;
 
 /** 从 `from` 走到 `to`：数值沿档位走，选项、开关一上来就换。都差不到两档的不用走，交回 null */
-export function walk(params: Param[], from: Values, to: Values): Path | null {
+export function walk(params: Param[], from: Values, to: Values, most = WALK): Path | null {
   const legs = params.filter(isDial).map((dial) => {
     const start = from[dial.id] as number;
     const n = notches(dial, start, to[dial.id] as number);
@@ -30,8 +32,8 @@ export function walk(params: Param[], from: Values, to: Values): Path | null {
   if (legs.every((leg) => Math.abs(leg.n) <= 1)) return null;
   const at = (t: number): Values => ({ ...to, ...Object.fromEntries(legs.map(({ dial, start, n }) => [dial.id, nudge(dial, start, Math.round(n * settle(t)))])) });
   return {
-    ms: WALK.ms * (0.4 + 0.6 * Math.max(...legs.map((leg) => leg.share))),
-    frames: Array.from({ length: WALK.frames + 1 }, (_, i) => at(i / WALK.frames)),
+    ms: most.ms * (0.4 + 0.6 * Math.max(...legs.map((leg) => leg.share))),
+    frames: Array.from({ length: most.frames + 1 }, (_, i) => at(i / most.frames)),
   };
 }
 
@@ -56,3 +58,6 @@ export const frameAt = (path: Path, ms: number) => Math.min(path.frames.length -
 
 /** 推演型的开场：过了 `ms` 毫秒该推到第几轮，轮数多就一帧跨几轮 */
 export const roundAt = (total: number, ms: number) => Math.min(total, Math.ceil((ms / OPENING) * total));
+
+/** 讲解的一拍停多久：看一眼画面，加上读完这句话（一秒六个字左右） */
+export const dwell = (text: string) => 2200 + [...text].length * 170;

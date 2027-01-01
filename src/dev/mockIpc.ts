@@ -4,7 +4,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { bookHandlers, mockBookSources } from "./mockBook";
 import { studioLogHandlers } from "./mockStudioLog";
-import { labHandlers, mockLabId, mockLabName, mockLabOpened, SIMPSON } from "./mockLab";
+import { labHandlers, mockLabId, mockLabName, mockLabOpened, BERKELEY } from "./mockLab";
 import { addMockSnapshot, mockNoteFill, mockNoteRead } from "./mockNotes";
 import { pithToolFamilies, pithToolsMatrix, setConfront, setPithTool } from "./mockHandbook";
 import { chatHandlers, lib, mockMapMaterials, mockReaderMaterial, mockReaderPassage } from "./mockChat";
@@ -635,16 +635,16 @@ const engineToolsMatrix = (): EngineToolsMatrix => ({
 
 const studioHits: StudioHit[] = [
   ...["搬家清单", "首页怎么排"].map((title): StudioHit => ({ kind: "form", key: `Notes/${title}.md`, path: `Notes/${title}.md`, tool: "pith_read", title, snippet: title })),
-  { kind: "note", key: "Notes/占比一样就不会反过来.md", path: "Notes/占比一样就不会反过来.md", tool: "pith_read", title: "占比一样就不会反过来", snippet: "占比一样就不会反过来" },
+  { kind: "note", key: "Notes/三十四个女生报好进的就打平.md", path: "Notes/三十四个女生报好进的就打平.md", tool: "pith_read", title: "三十四个女生报好进的就打平", snippet: "三十四个女生报好进的就打平" },
   { kind: "deck", key: "Decks/研究汇报", path: "Decks/研究汇报/研究汇报-v1.pptx", tool: "ppt_read", title: "研究汇报", snippet: "研究汇报" },
   { kind: "report", key: "Reports/分工与市场", path: "Reports/分工与市场/引言.md", tool: "pith_read", title: "分工与市场", snippet: "分工受市场范围限制。" },
   { kind: "note", path: "Notes/抽样误差的估计.md", key: "Notes/抽样误差的估计.md", tool: "pith_read", title: "抽样误差的估计", snippet: "抽样分布的标准差可以估计抽样误差。" },
   { kind: "chat", path: "Chats/Claude/抽样设计讨论.md", key: "Chats/Claude/抽样设计讨论.md", tool: "pith_read", title: "抽样设计讨论", snippet: "怎样比较分层抽样和简单随机抽样？" },
   { kind: "skill", path: "Skills/抽样分析/SKILL.md", key: "Skills/抽样分析/SKILL.md", tool: "pith_read", title: "抽样分析", snippet: "先核对样本覆盖率，再算置信区间。" },
-  { kind: "lab", path: "WonderLab/Simpson Paradox/spec.json", key: "WonderLab/Simpson Paradox", tool: "pith_read", title: "辛普森悖论", snippet: "看清每个分组里都占优的一方，合起来怎么会输。" },
+  { kind: "lab", path: "WonderLab/Berkeley 1973/spec.json", key: "WonderLab/Berkeley 1973", tool: "pith_read", title: "伯克利招研究生，偏心男生吗？", snippet: "合起来女生录取得少，可是看不出哪个系偏心男生。" },
 ];
 
-// 实验的快照和出处。mockLab 的样例没有出处，这里给辛普森添三条：PDF 的一段、笔记、不在了的
+// 实验的快照和出处。mockLab 的样例没有出处，这里给不导出来看的那份（Runaway）添三条：PDF 的一段、笔记、不在了的
 type MockSpec = { title: string; kind: string; params: { id: string; label: string; default: number | boolean | string }[]; rounds?: { default: number }; anchor?: unknown[] };
 const labAnchors = [
   { ref: "P7010", quote: "Political efficacy is the feeling that individual political action does have an impact." },
@@ -653,7 +653,7 @@ const labAnchors = [
 ];
 function mockLabDoc(name: unknown): LabDoc {
   const doc = labHandlers.lab_read({ name });
-  if (doc.title !== "辛普森悖论" || !doc.spec) return doc;
+  if (doc.title !== "调到 7 就停不下来" || !doc.spec) return doc;
   return { ...doc, spec: JSON.stringify({ ...JSON.parse(doc.spec), anchor: labAnchors }) };
 }
 function mockLabSpec(name: unknown): MockSpec {
@@ -662,9 +662,9 @@ function mockLabSpec(name: unknown): MockSpec {
   return JSON.parse(spec);
 }
 const labNotes: (LabSnapshot & { lab: string })[] = [
-  { lab: SIMPSON, note: "n-20261220-0001", path: "Notes/占比一样就不会反过来.md", claim: "占比一样就不会反过来", values: { aEasy: 0.5, bEasy: 0.5, edge: 0.1 }, step: null, round: null, created: "2026-12-20T21:10+08:00" },
+  { lab: BERKELEY, note: "n-20261220-0001", path: "Notes/三十四个女生报好进的就打平.md", claim: "三十四个女生报好进的就打平", values: { easy: 34, guess: "none" }, step: 7, round: null, created: "2026-12-20T21:10+08:00" },
 ];
-for (const n of labNotes) addMockSnapshot(n.path, n.note, n.claim, "辛普森悖论", { id: n.lab, values: n.values }, mockLabName);
+for (const n of labNotes) addMockSnapshot(n.path, n.note, n.claim, "伯克利招研究生，偏心男生吗？", { id: n.lab, values: n.values }, mockLabName);
 
 // 合成有团、有孤点的全图，?mock&graph=3000 可量大图。
 const graphSize = Math.max(24, Math.min(20_000, Math.floor(Number(new URLSearchParams(location.search).get("graph")) || 111)));
@@ -697,7 +697,7 @@ function buildMockGraph(): Graph {
     create("Maps/读《国富论》", "map", "读《国富论》", 23),
     create("Decks/研究汇报", "deck", "研究汇报", 24),
     ...chats.slice(0, 5).map((c) => ({ ...create(`chat:${c.uid}`, "chat", c.title, 20), created: c.createdAt })),
-    create("WonderLab/Simpson Paradox", "lab", "辛普森悖论", 26),
+    create("WonderLab/Berkeley 1973", "lab", "伯克利招研究生，偏心男生吗？", 26),
     create("WonderLab/Repeated Prisoner", "lab", "隔壁店偷偷降价，我跟不跟？", 27),
     create(labNotes[0].path, "note", labNotes[0].claim, 28),
   ];
@@ -727,8 +727,8 @@ function buildMockGraph(): Graph {
   link(2, 6);
   link(3, 0);
   const at = (key: string) => nodes.findIndex((n) => n.key === key);
-  link(at("WonderLab/Simpson Paradox"), at("item:mock-3"), "cite");
-  link(at(labNotes[0].path), at("WonderLab/Simpson Paradox"));
+  link(at("WonderLab/Berkeley 1973"), at("item:mock-3"), "cite");
+  link(at(labNotes[0].path), at("WonderLab/Berkeley 1973"));
   link(8, 7, "paper");
   link(9, 8, "paper");
   const connected = nodes.length - Math.max(3, Math.round(nodes.length * .05));

@@ -20,8 +20,8 @@ const row = (name: string): LabInfo => lab.labHandlers.labs_list().find((l) => l
 const threw = (work: () => unknown) => assert.throws(work, (e) => e === "这个实验换过了。");
 
 test("旧列表上的改名、删除：同名的换成别的就不做；没有编号的看内容", () => {
-  const old = row("Simpson Paradox");
-  lab.mockLabWrite("w-20270101-0001", "Simpson Paradox", "换进来的");
+  const old = row("Berkeley 1973");
+  lab.mockLabWrite("w-20270101-0001", "Berkeley 1973", "换进来的");
   threw(() => lab.labHandlers.lab_rename({ name: old.name, to: "Other", seen: old.mark }));
   threw(() => lab.labHandlers.lab_delete({ name: old.name, seen: old.mark }));
   assert.equal(lab.labHandlers.lab_rename({ name: old.name, to: "Other", seen: row(old.name).mark }), "Other");
